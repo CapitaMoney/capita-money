@@ -2314,6 +2314,7 @@ fn a_secret_poll_on_the_test_chain() {
         for (j, (_, key, proof)) in (1..=5u16).zip(&boxes) {
             assert_ok!(as_trustee(j, pallet_capita_ballot::Call::join { council: 0, box_key: *key, proof: *proof }));
         }
+        let join_call = RuntimeCall::Ballot(pallet_capita_ballot::Call::join { council: 0, box_key: boxes[0].1, proof: boxes[0].2 });
         let keys: Vec<Point> = boxes.iter().map(|b| b.1).collect();
         let deals: Vec<_> = (1..=5u16).map(|i| side::deal(&ctx, i, 3, &keys, &mut rng).unwrap()).collect();
         for (i, d) in (1..=5u16).zip(&deals) {
@@ -2384,7 +2385,9 @@ fn a_secret_poll_on_the_test_chain() {
             assert_ok!(as_trustee(j, pallet_capita_ballot::Call::decrypt { poll: 0, partials, counts: None }));
         }
         let partials = side::partials(&poll.scope.0, 5, &shares[4], &tally, &mut rng).unwrap();
-        assert_ok!(as_trustee(5, pallet_capita_ballot::Call::decrypt { poll: 0, partials, counts: Some(vec![1, 0]) }));
+        let decrypt = pallet_capita_ballot::Call::decrypt { poll: 0, partials: partials.clone(), counts: Some(vec![1, 0]) };
+        let decrypt_call = RuntimeCall::Ballot(decrypt.clone());
+        assert_ok!(as_trustee(5, decrypt));
         let counted = pallet_capita_ballot::Polls::<Runtime>::get(0).unwrap();
         assert_eq!(counted.result.clone().unwrap().into_inner(), vec![1, 0]);
         end_block();
@@ -2413,6 +2416,15 @@ fn a_secret_poll_on_the_test_chain() {
             "leaves": {
                 "at": hex(&pallet_capita_ballot::Leaves::<Runtime>::hashed_key_for(0)),
                 "value": raw(pallet_capita_ballot::Leaves::<Runtime>::hashed_key_for(0)),
+            },
+            "trustee": {
+                "council": { "at": hex(&pallet_capita_ballot::Councils::<Runtime>::hashed_key_for(0)), "value": raw(pallet_capita_ballot::Councils::<Runtime>::hashed_key_for(0)) },
+                "deal1": { "at": hex(&pallet_capita_ballot::Deals::<Runtime>::hashed_key_for(0, 1)), "value": raw(pallet_capita_ballot::Deals::<Runtime>::hashed_key_for(0, 1)) },
+                "tally": { "at": hex(&pallet_capita_ballot::Tally::<Runtime>::hashed_key_for(0)), "value": raw(pallet_capita_ballot::Tally::<Runtime>::hashed_key_for(0)) },
+                "partials1": { "at": hex(&pallet_capita_ballot::Partials::<Runtime>::hashed_key_for(0, 1)), "value": raw(pallet_capita_ballot::Partials::<Runtime>::hashed_key_for(0, 1)) },
+                "join": { "boxKey": boxes[0].1, "proof": boxes[0].2, "call": hex(&join_call.encode()) },
+                "decrypt": { "partials": partials, "counts": [1, 0], "call": hex(&decrypt_call.encode()) },
+                "trustees": trustees.iter().map(|t| hex(t.as_ref())).collect::<Vec<_>>(),
             },
             "storedBallot": {
                 "at": hex(&pallet_capita_ballot::Ballots::<Runtime>::hashed_key_for(0, b.nullifier)),

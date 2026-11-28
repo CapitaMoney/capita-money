@@ -29,6 +29,7 @@ members = [
     "services/door",
     "services/issuer",
     "services/face",
+    "tools/ballot-trustee",
 ]
 # Plain `cargo test` covers the crates without the Polkadot SDK only; the
 # pallets pull in all of it: `cargo test -p pallet-capita`,
