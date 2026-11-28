@@ -209,6 +209,10 @@ jobs:
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v5
+      # the app's tests below (keys, light client) run on Node
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
       # compiler errors and failed tests become annotations of the run
       - run: echo "::add-matcher::.github/rust-problem-matcher.json"
       - run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
@@ -303,3 +307,21 @@ jobs:
             sleep 2
           done
           node app/tests/chain-smoke.mjs http://127.0.0.1:9977 || { tail -n 40 node-keys.log; exit 1; }
+      # The app's light client (ADR 0033): smoldot joins a node over
+      # WebSocket as a browser would, follows GRANDPA finality of the writers
+      # the session pallet gives, and checks storage values by their proofs.
+      - name: the app's light client checks the chain itself
+        run: |
+          ./target/release/capita-node --dev --tmp --rpc-port 9988 --listen-addr /ip4/127.0.0.1/tcp/30389/ws > node-light.log 2>&1 &
+          rpc() { curl -s -H 'Content-Type: application/json' -d "{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"$1\",\"params\":$2}" http://127.0.0.1:9988; }
+          peer=""
+          for i in $(seq 1 60); do
+            peer=$(rpc system_localPeerId '[]' | python3 -c 'import json,sys; print(json.load(sys.stdin).get("result") or "")' 2>/dev/null || true)
+            [ -n "$peer" ] && break
+            sleep 2
+          done
+          [ -n "$peer" ] || { tail -n 30 node-light.log; exit 1; }
+          ./target/release/capita-node build-spec --chain dev --raw 2>/dev/null > dev-spec.json
+          python3 -c 'import json,sys; s=json.load(open("dev-spec.json")); s["bootNodes"]=["/ip4/127.0.0.1/tcp/30389/ws/p2p/"+sys.argv[1]]; json.dump(s,open("dev-spec.json","w"))' "$peer"
+          (cd app && npm ci --no-audit --no-fund)
+          node app/tests/light-smoke.mjs dev-spec.json http://127.0.0.1:9988 || { tail -n 40 node-light.log; exit 1; }
