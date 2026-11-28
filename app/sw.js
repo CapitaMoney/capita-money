@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Offline shell: the app opens without network. Change VERSION with every release.
-const VERSION = "capita-proto-4";
+const VERSION = "capita-proto-5";
 const FILES = ["./", "index.html", "app.css", "app.js", "logic.js", "money.js", "device.js", "screens.js", "scan.js",
-  "chain/keys.js", "chain/blake2b.js", "chain/calls.js", "chain/xxhash.js",
+  "chain/keys.js", "chain/blake2b.js", "chain/calls.js", "chain/xxhash.js", "chain/light.js",
   "native/chip.js", "native/film.js", "native/phone.js", "native/verify.js",
   "vendor/qrcode.mjs", "vendor/jsQR.js", "manifest.webmanifest",
   "icons/icon.svg", "icons/icon-192.png", "fonts/chakra-petch-latin-500-normal.woff2", "fonts/chakra-petch-latin-600-normal.woff2",

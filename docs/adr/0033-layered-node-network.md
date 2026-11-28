@@ -1,6 +1,6 @@
 # ADR 0033 – Layered node network: light clients, full nodes, writers in shifts, archives
 
-Status: stage 1 built (`pallets/writers`, `runtime/src/writers.rs`, test data only); stages 2 and 3 open. Direction decided by the owner on 2026-11-25 (rules diary 31: "Yes, adopt it"); the design and the numbers are Claude's defaults under full automation, the owner's open choices marked `Offene Frage`. Concept with the security discussion: `P04.7_technical-building-details/node-network.md` of the project. Builds on [ADR 0010](0010-test-chain.md) and [ADR 0031](0031-own-copies-of-duniter-code.md).
+Status: stages 1 and 2 built (`pallets/writers`, `runtime/src/writers.rs`; `app/chain/light.js`), test data only; stage 3 open. Direction decided by the owner on 2026-11-25 (rules diary 31: "Yes, adopt it"); the design and the numbers are Claude's defaults under full automation, the owner's open choices marked `Offene Frage`. Concept with the security discussion: `P04.7_technical-building-details/node-network.md` of the project. Builds on [ADR 0010](0010-test-chain.md) and [ADR 0031](0031-own-copies-of-duniter-code.md).
 
 ## Context
 Rule 31 wants a chain without central servers: (1) every app is a light client and checks the chain itself; (2) desktops and always-on devices run a lightweight full node, opt-in, pruned with warp sync, and the next present device takes over; (3) block writers rotate in shifts among verified persons whose devices are online (heartbeat; one person, one node; absent ones drop out; GRANDPA needs more than 2/3 online); (4) a few archive nodes keep the whole history. Until it is built, the alpha/beta plan stands: own servers, before public beta at least 4 nodes at 3 independent operators.
@@ -23,8 +23,13 @@ Duniter, our parent chain, chooses its writers with `pallet-authority-members` (
 - **Key handling:** session keys stay in the node's keystore; the person key never goes to the node, it only signs `join` and `leave`. `pallet-session`'s own `set_keys` and `purge_keys` are closed by the call filter, so keys change only through `writers.join` and `writers.leave`.
 - `spec_version` 9. Calls and storage of the existing pallets are unchanged (pallet indices 5 Writers, 6 Session, 7 Historical are new).
 
-### Stage 2 – light client in the app (open)
-smoldot (the Polkadot light client, Rust compiled to WebAssembly) inside the app – browser and the Capacitor shells – as a second way of `app/device.js` `rpc()` beside the trusted node: headers, GRANDPA justifications, storage proofs checked by the app. Bootnodes = anchors and archive nodes, also listening on `/ws` (browsers reach nodes only over WebSocket or WebRTC); each app release ships a recent finalized checkpoint in its chain spec.
+### Stage 2 – light client in the app (built)
+- **smoldot 3.9.0** (the Polkadot light client, Rust compiled to WebAssembly; GPL-3.0-or-later with Classpath exception, combinable with our AGPL-3) inside the app – browser and the Capacitor shells – as a second way of `app/device.js` `rpc()` beside the trusted node. The app's three methods (`chain_getBlockHash`, `state_getStorage`, `author_submitExtrinsic`) go to smoldot, which checks headers, GRANDPA justifications (following the writer shifts) and storage proofs on the device.
+- Chosen by the chain address: a chain description (`….json`, raw chain spec with reachable `bootNodes`) = light client; `http://…:9944` = trusted node as before. No new screen (UI principle: nothing technical shown).
+- `npm run web` copies smoldot's browser build to `vendor/smoldot/` (3.3 MB, loaded only in light mode); the pages workflow runs `npm ci` first.
+- Nodes for light clients also listen on WebSocket (`--listen-addr …/tcp/30334/ws`); browsers on `https` need `wss` (TLS in front).
+- CI (`node` job): smoldot joins a `--dev` node over WebSocket, sees final blocks and reads values whose proofs it checked; they equal the node's answers.
+- Not yet: chain descriptions shipped with the app per network, a release checkpoint in them (long-range defence), the default switched to light (Offene Frage 5 of the concept).
 
 ### Stage 3 (open)
 - Automatic equivocation reports (GRANDPA and Aura) → offences → blacklist, over the historical roots of stage 1.

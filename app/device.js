@@ -10,6 +10,7 @@
 
 import * as K from "./chain/keys.js";
 import * as C from "./chain/calls.js";
+import * as L from "./chain/light.js";
 
 const SAVED = "capita-device-v1";
 /** `keys.home_delay` of `rules/alpha.toml`: a linked device takes the home after this. */
@@ -37,6 +38,8 @@ export const keyRaw = () => K.fromHex(saved.key.raw);
 /** Forgets the network, this device's key and account (the demo stays). */
 export async function forget() {
   saved = null;
+  lightStarting = null;
+  await L.stop();
   try { storage()?.removeItem(SAVED); } catch { /* nothing kept */ }
   await vault("delete").catch(() => {});
 }
@@ -60,15 +63,34 @@ function vault(op, value) {
 
 // ---------------------------------------------------------------- network
 
+// Two ways to the chain: a node the device trusts (its JSON-RPC address), or
+// the light client, which checks what nodes answer (ADR 0033): the chain
+// address is then a chain description (`….json`) whose bootnodes it joins.
+const isChainSpec = (address) => /\.json(\?|#|$)/i.test(address);
+let lightStarting = null;
+function lightClient() {
+  lightStarting ??= import(new URL("./vendor/smoldot/index-browser.js", import.meta.url).href)
+    .then((smoldot) => L.start(saved.chainSpec, smoldot))
+    .catch((e) => { lightStarting = null; throw e; });
+  return lightStarting;
+}
 async function rpc(method, params = []) {
-  const r = await fetch(saved.node, {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-  });
-  const j = await r.json();
+  let j;
+  if (saved.chainSpec) {
+    await lightClient();
+    j = await L.request(method, params);
+  } else {
+    const r = await fetch(saved.node, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    });
+    j = await r.json();
+  }
   if (j.error) throw new Error(C.refusalWords(j.error));
   return j.result;
 }
+/** Whether this device checks the chain itself (light client). */
+export const checksItself = () => !!saved?.chainSpec;
 async function read(address) {
   const v = await rpc("state_getStorage", ["0x" + K.hex(address)]);
   return v ? K.fromHex(v) : null;
@@ -91,7 +113,15 @@ const clean = (url) => String(url).trim().replace(/\/+$/, "");
 export async function connect(node, serviceUrl) {
   const before = saved;
   saved = { ...(saved ?? {}), node: clean(node), service: clean(serviceUrl) + "/" };
+  delete saved.chainSpec;
   try {
+    if (isChainSpec(saved.node)) {
+      const r = await fetch(saved.node);
+      if (!r.ok) throw new Error("The chain description could not be loaded.");
+      saved.chainSpec = await r.text();
+      await L.stop();
+      lightStarting = null;
+    }
     const genesis = await rpc("chain_getBlockHash", [0]);
     const info = await service("v1/info");
     if (info.audience?.toLowerCase() !== genesis.toLowerCase()) throw new Error("The node and the identity service belong to different networks.");
@@ -104,6 +134,7 @@ export async function connect(node, serviceUrl) {
     return info;
   } catch (e) {
     saved = before;
+    if (L.running()) { await L.stop(); lightStarting = null; }
     throw e;
   }
 }
