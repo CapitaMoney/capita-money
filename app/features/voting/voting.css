@@ -1,0 +1,8 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* The voting feature's own look (ADR 0035), on the core's tokens. */
+.vote-choice{display:flex;align-items:center;gap:12px;padding:14px 4px;border-bottom:1px solid rgba(140,235,175,.14);font-size:17px}
+.vote-choice input{width:22px;height:22px;accent-color:var(--accent)}
+.vote-bar{height:8px;border-radius:4px;background:var(--accent);opacity:.8;margin-top:6px}
+.vote-row{padding:10px 2px;border-bottom:1px solid rgba(140,235,175,.14)}
+.vote-row .c{float:right;font-family:var(--f-disp);font-variant-numeric:tabular-nums}
+.vote-ok{color:var(--good)}

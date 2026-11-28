@@ -1032,9 +1032,14 @@ pub mod pallet {
 
         /// Right before it runs: also the room in the block. A full block is
         /// no fault of the ballot: it waits for the next one.
+        /// The block author's inherent is checked when it runs (every proof);
+        /// it never comes through the pool ([`Self::validate_unsigned`]).
         fn pre_dispatch(call: &Self::Call) -> Result<(), TransactionValidityError> {
             let Call::cast { poll, ballot } = call else {
-                return Err(InvalidTransaction::Call.into());
+                return match call {
+                    Call::reencrypt { .. } => Ok(()),
+                    _ => Err(InvalidTransaction::Call.into()),
+                };
             };
             if Self::block_has_room().is_err() {
                 return Err(InvalidTransaction::ExhaustsResources.into());

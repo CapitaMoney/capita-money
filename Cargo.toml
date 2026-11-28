@@ -5,6 +5,7 @@ resolver = "2"
 members = [
     "crates/capita-attest",
     "crates/capita-ballot",
+    "crates/capita-ballot-wasm",
     "crates/capita-chat",
     "crates/capita-core",
     "crates/capita-credential",
@@ -185,6 +186,15 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.capita-ballot]
 opt-level = 3
+
+# The app's WebAssembly module of the secret ballot (app/scripts/build-ballot-wasm.sh).
+[profile.wasm]
+inherits = "release"
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
 
 [profile.release]
 opt-level = 3

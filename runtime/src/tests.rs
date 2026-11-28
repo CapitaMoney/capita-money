@@ -2251,3 +2251,186 @@ fn a_candidate_whose_claim_is_taken_back_is_taken_off_at_the_next_shift() {
         end_block();
     });
 }
+
+// ------------------------------------------------------------------ ballot
+
+/// A secret poll on the test chain, from the census to the count (ADR
+/// 0035): Charlie, verified, joins the census with a transaction of his own;
+/// Dave, not verified, cannot. Five trustees make the key; a ballot made
+/// with the app's proving key travels as a transaction without signer; the
+/// block author re-encrypts it; three trustees count. What the app reads and
+/// writes is written to `app/features/voting/vectors.json`
+/// (`CAPITA_WRITE_VECTORS=1 cargo test -p capita-runtime a_secret_poll`);
+/// without the variable the test fails if the file is not what the runtime
+/// writes now.
+#[test]
+fn a_secret_poll_on_the_test_chain() {
+    use capita_ballot::ballot::make::{ballot, Voter};
+    use capita_ballot::census::{commitment, path_and_root, poseidon, secret_from};
+    use capita_ballot::snark::prove::proving_key;
+    use capita_ballot::trustee::side;
+    use capita_ballot::wire::{Field32, Point};
+    use curve25519_dalek::scalar::Scalar;
+    use frame_support::inherent::ProvideInherent;
+    use rand_chacha::rand_core::SeedableRng;
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes
+            .iter()
+            .fold(String::from("0x"), |s, b| s + &format!("{b:02x}"))
+    }
+    let mut rng = rand_chacha::ChaCha20Rng::seed_from_u64(35);
+    dev().execute_with(|| {
+        charlie_is_verified();
+        start_block(2, 6);
+        assert!(!pallet_capita_ballot::VerifyingKey::<Runtime>::get().is_empty());
+        let secret = secret_from(&[7; 64]);
+        let mine = Field32::of(&commitment(&poseidon(), &secret));
+        let register = RuntimeCall::Ballot(pallet_capita_ballot::Call::register { commitment: mine });
+        assert_ok!(run(Charlie, 3, register.clone()));
+        // Dave stands for no person: the quota does not even let it in
+        assert_eq!(
+            Executive::apply_extrinsic(signed(Dave, 0, register.clone())),
+            Err(not_let_in(pallet_capita_quota::NOT_FOR_NEW_KEYS))
+        );
+        // and were it let in, the pallet would refuse it
+        assert_eq!(
+            register.clone().dispatch(RuntimeOrigin::signed(Dave.to_account_id())).map_err(|e| e.error),
+            Err(pallet_capita_ballot::Error::<Runtime>::NotAPerson.into())
+        );
+
+        // five trustees make the election key (their own calls, put to
+        // the pallet directly: trustees' accounts are a later question)
+        let trustees: Vec<AccountId> = (1..=5u8).map(|j| AccountId::from([100 + j; 32])).collect();
+        sudo(1, pallet_capita_ballot::Call::open_council { trustees: trustees.clone() });
+        let as_trustee = |j: u16, call: pallet_capita_ballot::Call<Runtime>| {
+            RuntimeCall::Ballot(call)
+                .dispatch(RuntimeOrigin::signed(trustees[usize::from(j - 1)].clone()))
+                .map(|_| ())
+                .map_err(|e| e.error)
+        };
+        let ctx = crate::Ballot::council_context(0);
+        let boxes: Vec<_> = (1..=5u16).map(|j| side::box_key(&ctx, j, &mut rng)).collect();
+        for (j, (_, key, proof)) in (1..=5u16).zip(&boxes) {
+            assert_ok!(as_trustee(j, pallet_capita_ballot::Call::join { council: 0, box_key: *key, proof: *proof }));
+        }
+        let keys: Vec<Point> = boxes.iter().map(|b| b.1).collect();
+        let deals: Vec<_> = (1..=5u16).map(|i| side::deal(&ctx, i, 3, &keys, &mut rng).unwrap()).collect();
+        for (i, d) in (1..=5u16).zip(&deals) {
+            assert_ok!(as_trustee(i, pallet_capita_ballot::Call::deal { council: 0, deal: d.clone() }));
+        }
+        let shares: Vec<Scalar> = (1..=5u16)
+            .map(|j| {
+                (1..=5u16)
+                    .map(|i| {
+                        let d = &deals[usize::from(i - 1)];
+                        side::open(&ctx, i, j, &boxes[usize::from(j - 1)].0, &d.boxes[usize::from(j - 1)], &d.commitments).unwrap()
+                    })
+                    .sum()
+            })
+            .collect();
+        for j in 1..=5u16 {
+            assert_ok!(as_trustee(j, pallet_capita_ballot::Call::check { council: 0, ok: true }));
+        }
+        sudo(
+            2,
+            pallet_capita_ballot::Call::create_poll {
+                council: 0,
+                question: b"Should the market open on Sundays?".to_vec(),
+                options: vec![b"Yes".to_vec(), b"No".to_vec()],
+                min: 1,
+                max: 1,
+                duration: capita_rules::alpha::VOTING_MIN_DURATION.secs(),
+            },
+        );
+        end_block();
+
+        // the phone: the leaves of the poll's census, its own path, a ballot
+        start_block(3, 12);
+        let poll = pallet_capita_ballot::Polls::<Runtime>::get(0).unwrap();
+        let leaves: Vec<_> = crate::Ballot::census_of(&poll).iter().map(|l| l.decode().unwrap()).collect();
+        assert_eq!(leaves.len(), 1);
+        let (path, root) = path_and_root(&poseidon(), capita_rules::alpha::VOTING_CENSUS_DEPTH, &leaves, 0).unwrap();
+        assert_eq!(Field32::of(&root), poll.root);
+        let pk_bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../app/features/voting/keys/census-20.pk")).unwrap();
+        let pk = proving_key(&pk_bytes).unwrap();
+        let voter = Voter { secret, path, depth: 20, proving_key: &pk };
+        let context = crate::Ballot::context(&poll);
+        let b = ballot(&context, &voter, &[true, false], 1, &mut rng).unwrap();
+        let cast = RuntimeCall::Ballot(pallet_capita_ballot::Call::cast { poll: 0, ballot: b.clone() });
+        let bare = UncheckedExtrinsic::new_bare(cast.clone());
+        assert_ok!(Executive::apply_extrinsic(bare.clone()).unwrap());
+        // the same ballot twice: refused before it runs
+        assert!(Executive::apply_extrinsic(bare).is_err());
+        end_block();
+
+        // the block author re-encrypts the fresh ballot
+        start_block(4, 18);
+        let before = pallet_capita_ballot::Ballots::<Runtime>::get(0, b.nullifier).unwrap();
+        let mut data = sp_inherents::InherentData::new();
+        data.put_data(pallet_capita_ballot::INHERENT_IDENTIFIER, &[9u8; 32]).unwrap();
+        let inherent = crate::Ballot::create_inherent(&data).expect("a fresh ballot to re-encrypt");
+        assert_ok!(Executive::apply_extrinsic(UncheckedExtrinsic::new_bare(RuntimeCall::Ballot(inherent))).unwrap());
+        let after = pallet_capita_ballot::Ballots::<Runtime>::get(0, b.nullifier).unwrap();
+        assert_ne!(before.choices, after.choices);
+        end_block();
+
+        // closed: three trustees count
+        let closes = poll.closes - T0;
+        start_block(5, closes + 6);
+        let tally = pallet_capita_ballot::Tally::<Runtime>::get(0).into_inner();
+        for j in [1u16, 3] {
+            let partials = side::partials(&poll.scope.0, j, &shares[usize::from(j - 1)], &tally, &mut rng).unwrap();
+            assert_ok!(as_trustee(j, pallet_capita_ballot::Call::decrypt { poll: 0, partials, counts: None }));
+        }
+        let partials = side::partials(&poll.scope.0, 5, &shares[4], &tally, &mut rng).unwrap();
+        assert_ok!(as_trustee(5, pallet_capita_ballot::Call::decrypt { poll: 0, partials, counts: Some(vec![1, 0]) }));
+        let counted = pallet_capita_ballot::Polls::<Runtime>::get(0).unwrap();
+        assert_eq!(counted.result.clone().unwrap().into_inner(), vec![1, 0]);
+        end_block();
+
+        // what the app reads and writes
+        let raw = |key: Vec<u8>| sp_io::storage::get(&key).map(|v| hex(&v)).unwrap_or_default();
+        let made = serde_json::to_string_pretty(&serde_json::json!({
+            "pallet": 26,
+            "calls": { "register": 0, "cast": 7 },
+            "registerCall": hex(&register.encode()),
+            "castCall": hex(&cast.encode()),
+            "ballot": b,
+            "commitment": mine,
+            "nextPoll": { "at": hex(&pallet_capita_ballot::NextPoll::<Runtime>::hashed_key()), "value": raw(pallet_capita_ballot::NextPoll::<Runtime>::hashed_key().to_vec()) },
+            "poll": {
+                "at": hex(&pallet_capita_ballot::Polls::<Runtime>::hashed_key_for(0)),
+                "value": raw(pallet_capita_ballot::Polls::<Runtime>::hashed_key_for(0)),
+                "question": "Should the market open on Sundays?",
+                "options": ["Yes", "No"],
+                "min": counted.min, "max": counted.max,
+                "opens": counted.opens, "closes": counted.closes,
+                "root": counted.root, "censusSize": counted.census_size, "censusVersion": counted.census_version,
+                "scope": counted.scope, "key": counted.key, "voters": counted.voters,
+                "result": [1, 0],
+            },
+            "leaves": {
+                "at": hex(&pallet_capita_ballot::Leaves::<Runtime>::hashed_key_for(0)),
+                "value": raw(pallet_capita_ballot::Leaves::<Runtime>::hashed_key_for(0)),
+            },
+            "storedBallot": {
+                "at": hex(&pallet_capita_ballot::Ballots::<Runtime>::hashed_key_for(0, b.nullifier)),
+                "value": raw(pallet_capita_ballot::Ballots::<Runtime>::hashed_key_for(0, b.nullifier)),
+                "round": 1,
+            },
+        }))
+        .unwrap()
+            + "\n";
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../app/features/voting/vectors.json");
+        if std::env::var_os("CAPITA_WRITE_VECTORS").is_some() {
+            std::fs::write(path, &made).unwrap();
+        }
+        let file = std::fs::read_to_string(path).unwrap_or_default();
+        assert!(
+            file == made,
+            "app/features/voting/vectors.json is not what the runtime writes now: \
+             CAPITA_WRITE_VECTORS=1 cargo test -p capita-runtime a_secret_poll"
+        );
+    });
+}

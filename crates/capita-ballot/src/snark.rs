@@ -239,6 +239,9 @@ pub mod prove {
         Ok(Keys { proving, verifying })
     }
 
+    /// A proving key of the census proof.
+    pub type ProvingKeyOf = ProvingKey<Bn254>;
+
     /// Reads a proving key (checked).
     pub fn proving_key(bytes: &[u8]) -> Result<ProvingKey<Bn254>, Error> {
         ProvingKey::<Bn254>::deserialize_compressed_unchecked(bytes).map_err(|_| Error::Encoding)

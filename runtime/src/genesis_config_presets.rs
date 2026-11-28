@@ -183,6 +183,9 @@ fn testnet_genesis(
             issuers: vec![test_issuer(top_level)],
         },
         door: pallet_capita_door::GenesisConfig { doors: vec![door] },
+        ballot: pallet_capita_ballot::GenesisConfig {
+            verifying_key: crate::ballot::TEST_VERIFYING_KEY.to_vec(),
+        },
         keys: pallet_capita_keys::GenesisConfig {
             relying_parties: PASSKEY_SITES.iter().map(|s| (*s).into()).collect(),
             origins: PASSKEY_ORIGINS.iter().map(|s| (*s).into()).collect(),

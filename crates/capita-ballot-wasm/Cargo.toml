@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "capita-ballot-wasm"
+description = "The secret ballot for the app (ADR 0035): capita-ballot as a WebAssembly module with a JSON interface – voting secret, ballots with proofs, the bytes of the calls. Built by app/scripts/build-ballot-wasm.sh."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+publish = false
+
+# The module's doors are three C functions over raw memory: the one place
+# of this repository that needs `unsafe` (and only for them, see lib.rs).
+[lints.rust]
+missing_docs = "warn"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+capita-ballot = { workspace = true, features = ["prove", "serde", "scale"] }
+codec = { workspace = true }
+rand_chacha = { version = "0.3", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

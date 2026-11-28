@@ -30,6 +30,7 @@ include!(concat!(env!("OUT_DIR"), "/wasm_binary.rs"));
 extern crate alloc;
 
 pub mod apis;
+pub mod ballot;
 pub mod configs;
 pub mod genesis_config_presets;
 pub mod identity;
@@ -96,7 +97,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     spec_name: alloc::borrow::Cow::Borrowed("capita-test"),
     impl_name: alloc::borrow::Cow::Borrowed("capita-test"),
     authoring_version: 1,
-    spec_version: 9,
+    spec_version: 10,
     impl_version: 1,
     apis: apis::RUNTIME_API_VERSIONS,
     transaction_version: 2,
@@ -278,4 +279,11 @@ mod runtime {
     /// account and present their claim (rules diary 32, ADR 0029).
     #[runtime::pallet_index(25)]
     pub type Quota = pallet_capita_quota;
+
+    /// The secret ballot (ADR 0035): census of verified persons, trustee
+    /// councils, polls, ballots without signer, re-encryption by the block
+    /// author, the count. Test chains, non-binding polls. Its index is part
+    /// of the bytes the app writes (`app/features/voting/chain.js`).
+    #[runtime::pallet_index(26)]
+    pub type Ballot = pallet_capita_ballot;
 }
