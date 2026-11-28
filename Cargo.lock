@@ -6842,6 +6842,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "pallet-capita-writers"
+version = "0.1.0"
+dependencies = [
+ "frame-support",
+ "frame-system",
+ "parity-scale-codec",
+ "scale-info",
+ "sp-core",
+ "sp-io",
+ "sp-runtime",
+]
+
+[[package]]
 name = "pallet-grandpa"
 version = "46.0.0"
 source = "git+https://github.com/CapitaMoney/capita-polkadot-sdk?rev=4fd8081b96595ff1341ba4e7754a21dd8a28bfb8#4fd8081b96595ff1341ba4e7754a21dd8a28bfb8"

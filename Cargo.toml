@@ -20,6 +20,7 @@ members = [
     "pallets/door",
     "pallets/keys",
     "pallets/quota",
+    "pallets/writers",
     "runtime",
     "node",
     "services/door",
@@ -69,6 +70,7 @@ pallet-capita-credential = { path = "pallets/credential", default-features = fal
 pallet-capita-door = { path = "pallets/door", default-features = false }
 pallet-capita-keys = { path = "pallets/keys", default-features = false }
 pallet-capita-quota = { path = "pallets/quota", default-features = false }
+pallet-capita-writers = { path = "pallets/writers", default-features = false }
 capita-runtime = { path = "runtime", default-features = false }
 
 clap = { version = "4.5" }
