@@ -29,6 +29,7 @@ Rules as code with tests (M1): `capita-core`. The same rules inside a Substrate 
 - [`pallets/capita`](pallets/capita) – the rules inside a Substrate runtime (FRAME pallet)
 - [`pallets/credential`](pallets/credential) – trusted identity services and their claims on chain (FRAME pallet)
 - [`pallets/door`](pallets/door) – the euro doors and the vouchers they sign, on chain (FRAME pallet)
+- [`pallets/writers`](pallets/writers) – who writes the blocks: verified persons whose node is online, in one-hour shifts beside a few anchor nodes, with a heartbeat ([ADR 0033](docs/adr/0033-layered-node-network.md))
 - [`runtime`](runtime) – runtime of the test chain: the pallets, Duniter's identity and membership, consensus
 - [`node`](node) – node of the test chain
 - [`app`](app) – the app, a clickable prototype ([concept](docs/app-concept.md))
@@ -140,7 +141,7 @@ Root can still attest by hand (`sudo` → `capita.attest`), and keeps the list o
 ## Approach
 - **Modular:** all monetary rules live in one small Rust library (`capita-core`). The same rules can run on a central ledger or on a peer-to-peer blockchain.
 - **Built on existing open source** instead of starting from scratch:
-  - [Duniter v2](https://git.duniter.org/nodes/rust/duniter-v2s): Substrate modules for identity and membership, and its maintained fork of the Polkadot SDK. Capita builds from its own copies, [capita-chain-pallets](https://github.com/CapitaMoney/capita-chain-pallets) and [capita-polkadot-sdk](https://github.com/CapitaMoney/capita-polkadot-sdk) ([ADR 0031](docs/adr/0031-own-copies-of-duniter-code.md))
+  - [Duniter v2](https://git.duniter.org/nodes/rust/duniter-v2s): Substrate modules for identity and membership, the model of the writer shifts (`authority-members`, ADR 0033), and its maintained fork of the Polkadot SDK. Capita builds from its own copies, [capita-chain-pallets](https://github.com/CapitaMoney/capita-chain-pallets) and [capita-polkadot-sdk](https://github.com/CapitaMoney/capita-polkadot-sdk) ([ADR 0031](docs/adr/0031-own-copies-of-duniter-code.md))
   - [Ğecko](https://git.duniter.org/clients/gecko): mobile wallet (Flutter)
   - [GNU Taler](https://taler.net): privacy-friendly payments and shop integration
   - [Polkadot SDK / Substrate](https://github.com/paritytech/polkadot-sdk): blockchain framework
