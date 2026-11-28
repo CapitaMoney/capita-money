@@ -282,8 +282,8 @@ pub mod prove {
 mod tests {
     use super::prove::*;
     use super::*;
-    use alloc::vec::Vec;
     use crate::census::{commitment, nullifier, path_and_root, poseidon, scope};
+    use alloc::vec::Vec;
     use rand_chacha::rand_core::SeedableRng;
 
     #[test]

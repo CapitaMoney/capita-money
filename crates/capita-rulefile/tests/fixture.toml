@@ -325,6 +325,95 @@ status = "default"
 source = "owner 2026-11-16, diary 27"
 note = "A buyer may sell the licence on. Off in alpha; later the seller opts in per listing and the price is free."
 
+# ------------------------------------------------------------------ voting
+# The secret ballot (ADR 0035): census, trustees, polls, ballots, count.
+# Read by the chain (pallet-capita-ballot) and the app's voting feature.
+# Test chain, non-binding polls only, until an outside audit.
+
+[voting.proof_system]
+value = "groth16-bn254-poseidon"
+status = "default"
+source = "ADR 0035 (Claude's default)"
+note = "How a ballot proves that a verified person cast it without saying which one: Groth16 over BN254 with a Poseidon Merkle path (arkworks). A swappable part (ADR 0034): another name here picks another implementation of capita_ballot::MembershipProof."
+
+[voting.count_method]
+value = "homomorphic-elgamal"
+status = "default"
+source = "ADR 0035 (Claude's default)"
+note = "How ballots are counted: the chain adds the encrypted choices; the trustees decrypt only the sum. A swappable part (ADR 0034): capita_ballot::CountMethod."
+
+[voting.census_depth]
+value = 20
+status = "default"
+source = "ADR 0035 (Claude's default)"
+note = "Depth of the census tree: room for 2^20 (about one million) persons. Changing it needs new proving keys."
+
+[voting.trustees]
+value = 5
+status = "default"
+source = "voting concept (owner question 4: test keys now, real trustees later), ADR 0035"
+note = "Trustees of a council: each holds a share of the key that opens the count. None of them is the authority."
+
+[voting.threshold]
+value = 3
+status = "default"
+source = "voting concept (≥ 3 of 5), ADR 0035"
+note = "Trustees needed to count. Fewer cannot decrypt anything; this many together decrypt only the sum, never a single ballot."
+
+[voting.max_options]
+value = 8
+status = "default"
+source = "ADR 0035 (Claude's default)"
+note = "Most options of one poll."
+
+[voting.min_duration]
+value = "1 day"
+status = "default"
+source = "ADR 0035 (Claude's default)"
+note = "Shortest time a poll is open."
+
+[voting.max_duration]
+value = "90 days"
+status = "default"
+source = "ADR 0035 (Claude's default)"
+note = "Longest time a poll is open."
+
+[voting.count_window]
+value = "14 days"
+status = "default"
+source = "ADR 0035 (Claude's default)"
+note = "Time the trustees have to publish the count after a poll closes. A poll still uncounted after it shows as such."
+
+[voting.max_revotes]
+value = 10
+status = "default"
+source = "voting concept (owner question 2, Claude's default: re-voting allowed, the last ballot counts; ~10 re-votes), ADR 0035"
+note = "How often a voter may change the ballot in one poll; the last ballot counts. The answer to vote buying and coercion: a bought vote can be changed in quiet. 0 = no change."
+
+[voting.ballots_per_block]
+value = 10
+status = "default"
+source = "ADR 0035 (Claude's default)"
+note = "Ballots one block takes. Ballots have no signer and pay no quota (ADR 0029): this number keeps them from filling blocks."
+
+[voting.reencrypt_per_block]
+value = 8
+status = "default"
+source = "ADR 0035 (Claude's default)"
+note = "Stored ballots the block author re-encrypts in each block, fresh ones first: the voter's own randomness stops being a receipt. 0 = off."
+
+[voting.max_text]
+value = 1000
+status = "default"
+source = "ADR 0035 (Claude's default)"
+note = "Most bytes of a poll's question and options together."
+
+[voting.send_delay]
+value = "10 minutes"
+status = "default"
+source = "voting concept (network threat), ADR 0035"
+note = "Longest random wait of the app between the tap and sending a ballot, so that the time does not point to the phone. The app shows the vote as sent at once."
+
 # ---------------------------------------------------------------- register
 #
 # Rules that are behaviour, not numbers. They live in code; this list says
