@@ -20,6 +20,7 @@
 //! and whoever knew the old randomness can no longer show what the stored
 //! ballot holds. A [`DleqProof`] shows the author changed nothing else.
 
+use blake2::Digest;
 use curve25519_dalek::constants::RISTRETTO_BASEPOINT_POINT as G;
 use curve25519_dalek::ristretto::RistrettoPoint;
 use curve25519_dalek::scalar::Scalar;
@@ -133,6 +134,31 @@ pub fn reencrypt(
         nonce,
     );
     Ok((new, proof))
+}
+
+/// [`reencrypt`] with the secret and the nonce drawn from `seed`: what a
+/// block author does with the seed its node gives for the block (never
+/// published). The same seed, ballot and option give the same values; a
+/// new seed for every block keeps them fresh.
+pub fn reencrypt_from_seed(
+    key: &RistrettoPoint,
+    old: &Ciphertext,
+    context: &[u8],
+    option: u32,
+    seed: &[u8; 32],
+) -> Result<(Ciphertext, DleqProof), Error> {
+    let draw = |label: &[u8]| {
+        let mut h = blake2::Blake2b512::new();
+        h.update(b"capita-ballot/reencrypt-seed");
+        h.update(label);
+        h.update(seed);
+        h.update((context.len() as u64).to_le_bytes());
+        h.update(context);
+        h.update(option.to_le_bytes());
+        let wide: [u8; 64] = h.finalize().into();
+        Scalar::from_bytes_mod_order_wide(&wide)
+    };
+    reencrypt(key, old, context, option, &draw(b"s"), &draw(b"nonce"))
 }
 
 /// Checks that `new` is `old` plus an encryption of zero under `key`.

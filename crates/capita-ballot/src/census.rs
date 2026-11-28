@@ -27,7 +27,7 @@
 
 use alloc::vec::Vec;
 
-use ark_bn254::Fr;
+pub use ark_bn254::Fr;
 use ark_crypto_primitives::sponge::poseidon::{
     find_poseidon_ark_and_mds, PoseidonConfig, PoseidonSponge,
 };
@@ -37,6 +37,15 @@ use blake2::{Blake2b512, Digest};
 
 use crate::wire::Field32;
 use crate::Error;
+
+/// The Poseidon parameters' type.
+pub type Poseidon = PoseidonConfig<Fr>;
+
+/// The element 0: an empty leaf.
+#[must_use]
+pub fn empty() -> Fr {
+    Fr::zero()
+}
 
 /// Full rounds of the Poseidon permutation.
 pub const FULL_ROUNDS: u64 = 8;

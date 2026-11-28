@@ -1,0 +1,1311 @@
+// Capita Money – pallet-capita-ballot
+// Copyright (C) 2026 Capita Money contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+//
+// This program is free software: you can redistribute it and/or modify it
+// under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, version 3.
+//
+// This program is distributed in the hope that it will be useful, but WITHOUT
+// ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+// FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
+// for more details: <https://www.gnu.org/licenses/>.
+
+//! # pallet-capita-ballot
+//!
+//! The secret ballot on the chain (`docs/adr/0035-secret-ballot.md`), stage
+//! 2: non-binding polls on test chains. The cryptography is `capita-ballot`;
+//! this pallet keeps the state and checks every step.
+//!
+//! 1. **Census** ([`Pallet::register`]): a verified person's phone sends the
+//!    fingerprint of its voting secret. One leaf per person; a new one
+//!    (new phone) empties the old leaf. The tree is kept node by node.
+//! 2. **Council** ([`Pallet::open_council`] → [`Pallet::join`] →
+//!    [`Pallet::deal`] → [`Pallet::check`]): `voting.trustees` trustees make
+//!    the election key together; `voting.threshold` of them are needed to
+//!    count. Any trustee who finds a bad share stops the council (it can
+//!    stop, never read).
+//! 3. **Poll** ([`Pallet::create_poll`]): question, options, closing time,
+//!    census root and election key fixed at the opening (rules diary 22:
+//!    never retroactive).
+//! 4. **Ballot** ([`Pallet::cast`]): a transaction without signer. All
+//!    proofs are checked before the pool takes it. The next round of the
+//!    same nullifier replaces the voter's ballot; the last one counts.
+//! 5. **Re-encryption** ([`Pallet::reencrypt`]): an inherent of the block
+//!    author, from a seed only its node knows: fresh ballots first, then
+//!    random ones, each with a proof. The voter's randomness stops being a
+//!    receipt.
+//! 6. **Count** ([`Pallet::decrypt`]): after the closing, each trustee
+//!    decrypts the encrypted sum with a proof; with `threshold` of them the
+//!    claimed counts are checked and published.
+//!
+//! The pallet never learns who voted what, nor whether a given person voted:
+//! a ballot carries no account, only a nullifier.
+//!
+//! Needs from other pallets go through [`Config`] (ADR 0034): who is a
+//! person ([`Persons`]); the membership proof and the count method are
+//! swappable parts, named in the rules file.
+
+#![cfg_attr(not(feature = "std"), no_std)]
+#![forbid(unsafe_code)]
+
+extern crate alloc;
+
+pub use pallet::*;
+
+#[cfg(test)]
+mod mock;
+#[cfg(test)]
+mod tests;
+
+/// Identifier of the inherent data a node gives for re-encryption: 32
+/// random bytes, new for every block, never published.
+pub const INHERENT_IDENTIFIER: sp_inherents::InherentIdentifier = *b"ballotrr";
+
+/// Leaves of the census per storage page.
+pub const PAGE: u32 = 256;
+
+/// Most councils' and polls' text and keys: bounds of the storage, not
+/// rules.
+pub const MAX_KEY_LEN: u32 = 1024;
+
+/// Who stands behind an account: the runtime asks the identity pallets.
+pub trait Persons<AccountId> {
+    /// The verified person behind `who`, as 32 bytes; `None`: nobody.
+    fn person(who: &AccountId) -> Option<[u8; 32]>;
+}
+
+/// Why a ballot is not let into the pool, as `InvalidTransaction::Custom`.
+pub mod refusal {
+    /// The poll is not open (unknown, not yet, or closed).
+    pub const NOT_OPEN: u8 = 40;
+    /// Not the next round of this voter: an old or repeated ballot.
+    pub const ROUND: u8 = 41;
+    /// The voter changed the ballot as often as the rules allow.
+    pub const REVOTES: u8 = 42;
+    /// A proof does not hold.
+    pub const PROOF: u8 = 43;
+}
+
+#[frame_support::pallet]
+pub mod pallet {
+    use alloc::vec::Vec;
+
+    use capita_ballot::ballot::{Ballot, PollContext};
+    use capita_ballot::census;
+    use capita_ballot::count::CountMethod;
+    use capita_ballot::elgamal;
+    use capita_ballot::proofs::{DleqProof, SchnorrProof};
+    use capita_ballot::snark::MembershipProof;
+    use capita_ballot::trustee::{self, Deal, Partial, ShareBox};
+    use capita_ballot::wire::{Ciphertext, Field32, Point};
+    use frame_support::pallet_prelude::*;
+    use frame_support::traits::UnixTime;
+    use frame_system::pallet_prelude::*;
+    use sp_runtime::traits::Zero;
+
+    use super::{refusal, Persons, INHERENT_IDENTIFIER, MAX_KEY_LEN, PAGE};
+
+    #[pallet::pallet]
+    pub struct Pallet<T>(_);
+
+    /// What the runtime supplies. The numbers are rules of `voting.*`.
+    #[pallet::config]
+    pub trait Config: frame_system::Config<RuntimeEvent: From<Event<Self>>> {
+        /// Who is a verified person.
+        type Persons: Persons<Self::AccountId>;
+        /// The chain's clock.
+        type Time: UnixTime;
+        /// Who opens councils, polls, and sets the verifying key: the
+        /// authority (root on the test chains). It cannot read ballots.
+        type PollOrigin: EnsureOrigin<Self::RuntimeOrigin>;
+        /// The membership proof (`voting.proof_system`).
+        type Membership: MembershipProof;
+        /// The count method (`voting.count_method`).
+        type Count: CountMethod;
+        /// Depth of the census tree (`voting.census_depth`).
+        #[pallet::constant]
+        type CensusDepth: Get<u8>;
+        /// Trustees of a council (`voting.trustees`).
+        #[pallet::constant]
+        type Trustees: Get<u32>;
+        /// Trustees needed to count (`voting.threshold`).
+        #[pallet::constant]
+        type Threshold: Get<u32>;
+        /// Most options of a poll (`voting.max_options`).
+        #[pallet::constant]
+        type MaxOptions: Get<u32>;
+        /// Shortest time a poll is open, in seconds (`voting.min_duration`).
+        #[pallet::constant]
+        type MinDuration: Get<u64>;
+        /// Longest time a poll is open, in seconds (`voting.max_duration`).
+        #[pallet::constant]
+        type MaxDuration: Get<u64>;
+        /// Seconds the trustees have to count (`voting.count_window`).
+        #[pallet::constant]
+        type CountWindow: Get<u64>;
+        /// Changes of a ballot a voter may make (`voting.max_revotes`).
+        #[pallet::constant]
+        type MaxRevotes: Get<u8>;
+        /// Ballots one block takes (`voting.ballots_per_block`).
+        #[pallet::constant]
+        type BallotsPerBlock: Get<u32>;
+        /// Ballots re-encrypted per block (`voting.reencrypt_per_block`).
+        #[pallet::constant]
+        type ReencryptPerBlock: Get<u32>;
+        /// Most bytes of question and options (`voting.max_text`).
+        #[pallet::constant]
+        type MaxText: Get<u32>;
+        /// Place of a ballot in the pool.
+        #[pallet::constant]
+        type UnsignedPriority: Get<TransactionPriority>;
+    }
+
+    /// One leaf of the census.
+    #[derive(
+        Clone,
+        Copy,
+        Debug,
+        PartialEq,
+        Eq,
+        Encode,
+        Decode,
+        DecodeWithMemTracking,
+        MaxEncodedLen,
+        TypeInfo,
+    )]
+    pub struct Leaf {
+        /// The fingerprint of a voting secret.
+        pub commitment: Field32,
+        /// The census version that emptied this leaf (a new phone); `None`:
+        /// in force.
+        pub removed: Option<u32>,
+    }
+
+    /// Where a council stands.
+    #[derive(
+        Clone,
+        Copy,
+        Debug,
+        PartialEq,
+        Eq,
+        Encode,
+        Decode,
+        DecodeWithMemTracking,
+        MaxEncodedLen,
+        TypeInfo,
+    )]
+    pub enum CouncilState {
+        /// Trustees send their box keys.
+        Joining,
+        /// Trustees send their deals.
+        Dealing,
+        /// Trustees check the shares they got.
+        Checking,
+        /// The election key stands: polls may use it.
+        Ready,
+        /// A trustee found a bad share: never used.
+        Failed,
+    }
+
+    /// A council of trustees.
+    #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, MaxEncodedLen, TypeInfo)]
+    #[scale_info(skip_type_params(T))]
+    pub struct Council<T: Config> {
+        /// Trustee 1, 2, … in this order.
+        pub trustees: BoundedVec<T::AccountId, T::Trustees>,
+        /// Trustees needed to count.
+        pub threshold: u16,
+        /// Each trustee's box key, once joined.
+        pub box_keys: BoundedVec<Option<Point>, T::Trustees>,
+        /// Each trustee's deal is in.
+        pub dealt: BoundedVec<bool, T::Trustees>,
+        /// Each trustee found its shares good.
+        pub checked: BoundedVec<bool, T::Trustees>,
+        /// Where it stands.
+        pub state: CouncilState,
+        /// The election key, once ready.
+        pub key: Option<Point>,
+    }
+
+    /// A trustee's published deal (the proof was checked and is not kept).
+    #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, MaxEncodedLen, TypeInfo)]
+    #[scale_info(skip_type_params(T))]
+    pub struct StoredDeal<T: Config> {
+        /// `C_ik`.
+        pub commitments: BoundedVec<Point, T::Threshold>,
+        /// The sealed shares, trustee 1 first.
+        pub boxes: BoundedVec<ShareBox, T::Trustees>,
+    }
+
+    /// A poll, fixed at its opening.
+    #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, MaxEncodedLen, TypeInfo)]
+    #[scale_info(skip_type_params(T))]
+    pub struct Poll<T: Config> {
+        /// The council whose key encrypts the ballots.
+        pub council: u32,
+        /// The question.
+        pub question: BoundedVec<u8, T::MaxText>,
+        /// The options.
+        pub options: BoundedVec<BoundedVec<u8, T::MaxText>, T::MaxOptions>,
+        /// Fewest options a ballot chooses.
+        pub min: u8,
+        /// Most options a ballot chooses.
+        pub max: u8,
+        /// Opening, in seconds of the chain's clock.
+        pub opens: u64,
+        /// Closing, in seconds.
+        pub closes: u64,
+        /// Census: root, number of leaves and version at the opening.
+        pub root: Field32,
+        /// Leaves of the census at the opening.
+        pub census_size: u32,
+        /// Version of the census at the opening.
+        pub census_version: u32,
+        /// What makes nullifiers differ between polls and chains.
+        pub scope: Field32,
+        /// The election key.
+        pub key: Point,
+        /// Voters with a ballot (the turnout; not who).
+        pub voters: u32,
+        /// The count, once published.
+        pub result: Option<BoundedVec<u64, T::MaxOptions>>,
+    }
+
+    /// The last ballot of one voter.
+    #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, MaxEncodedLen, TypeInfo)]
+    #[scale_info(skip_type_params(T))]
+    pub struct StoredBallot<T: Config> {
+        /// The encrypted choices, re-encrypted since perhaps.
+        pub choices: BoundedVec<Ciphertext, T::MaxOptions>,
+        /// The voter's round: how many ballots it sent.
+        pub round: u8,
+    }
+
+    /// One re-encrypted ballot, as the block author's inherent carries it.
+    #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo)]
+    pub struct Reencryption {
+        /// The poll.
+        pub poll: u32,
+        /// The voter's tag.
+        pub nullifier: Field32,
+        /// The new ciphertexts.
+        pub choices: Vec<Ciphertext>,
+        /// A proof per option: only zero was added.
+        pub proofs: Vec<DleqProof>,
+    }
+
+    /// Leaves of the census, [`PAGE`] per page.
+    #[pallet::storage]
+    pub type Leaves<T: Config> =
+        StorageMap<_, Twox64Concat, u32, BoundedVec<Leaf, ConstU32<PAGE>>, ValueQuery>;
+
+    /// Number of leaves ever placed.
+    #[pallet::storage]
+    pub type LeafCount<T: Config> = StorageValue<_, u32, ValueQuery>;
+
+    /// Version of the census: +1 at every change.
+    #[pallet::storage]
+    pub type CensusVersion<T: Config> = StorageValue<_, u32, ValueQuery>;
+
+    /// The leaf of a person.
+    #[pallet::storage]
+    pub type LeafOf<T: Config> = StorageMap<_, Blake2_128Concat, [u8; 32], u32>;
+
+    /// The nodes of the census tree; missing = empty subtree.
+    #[pallet::storage]
+    pub type Nodes<T: Config> = StorageDoubleMap<_, Twox64Concat, u8, Twox64Concat, u32, Field32>;
+
+    /// The roots of empty subtrees, level 0 up to the depth.
+    #[pallet::storage]
+    pub type Zeros<T: Config> = StorageValue<_, BoundedVec<Field32, ConstU32<33>>, ValueQuery>;
+
+    /// Root of the census now.
+    #[pallet::storage]
+    pub type Root<T: Config> = StorageValue<_, Field32, ValueQuery>;
+
+    /// The verifying key of the membership proof.
+    #[pallet::storage]
+    pub type VerifyingKey<T: Config> =
+        StorageValue<_, BoundedVec<u8, ConstU32<MAX_KEY_LEN>>, ValueQuery>;
+
+    /// The number of the next council.
+    #[pallet::storage]
+    pub type NextCouncil<T: Config> = StorageValue<_, u32, ValueQuery>;
+
+    /// The councils.
+    #[pallet::storage]
+    pub type Councils<T: Config> = StorageMap<_, Twox64Concat, u32, Council<T>>;
+
+    /// The deals of a council, by trustee (1-based).
+    #[pallet::storage]
+    pub type Deals<T: Config> =
+        StorageDoubleMap<_, Twox64Concat, u32, Twox64Concat, u16, StoredDeal<T>>;
+
+    /// The public share of each trustee of a ready council.
+    #[pallet::storage]
+    pub type ShareKeys<T: Config> =
+        StorageDoubleMap<_, Twox64Concat, u32, Twox64Concat, u16, Point>;
+
+    /// The number of the next poll.
+    #[pallet::storage]
+    pub type NextPoll<T: Config> = StorageValue<_, u32, ValueQuery>;
+
+    /// The polls.
+    #[pallet::storage]
+    pub type Polls<T: Config> = StorageMap<_, Twox64Concat, u32, Poll<T>>;
+
+    /// Polls not yet closed, for the re-encryption.
+    #[pallet::storage]
+    pub type OpenPolls<T: Config> = StorageValue<_, BoundedVec<u32, ConstU32<64>>, ValueQuery>;
+
+    /// The last ballot of each voter, by nullifier.
+    #[pallet::storage]
+    pub type Ballots<T: Config> =
+        StorageDoubleMap<_, Twox64Concat, u32, Blake2_128Concat, Field32, StoredBallot<T>>;
+
+    /// The voters of a poll in the order of their first ballot: for the
+    /// random choice of the re-encryption.
+    #[pallet::storage]
+    pub type Slots<T: Config> = StorageDoubleMap<_, Twox64Concat, u32, Twox64Concat, u32, Field32>;
+
+    /// The encrypted sum of the last ballots of a poll.
+    #[pallet::storage]
+    pub type Tally<T: Config> =
+        StorageMap<_, Twox64Concat, u32, BoundedVec<Ciphertext, T::MaxOptions>, ValueQuery>;
+
+    /// The trustees' decryptions of a closed poll's sum.
+    #[pallet::storage]
+    pub type Partials<T: Config> = StorageDoubleMap<
+        _,
+        Twox64Concat,
+        u32,
+        Twox64Concat,
+        u16,
+        BoundedVec<Partial, T::MaxOptions>,
+    >;
+
+    /// Ballots changed lately, to be re-encrypted first.
+    #[pallet::storage]
+    pub type Fresh<T: Config> =
+        StorageValue<_, BoundedVec<(u32, Field32), ConstU32<256>>, ValueQuery>;
+
+    /// Ballots in the block of that number.
+    #[pallet::storage]
+    pub type BallotsInBlock<T: Config> = StorageValue<_, (BlockNumberFor<T>, u32), ValueQuery>;
+
+    /// The last block that re-encrypted.
+    #[pallet::storage]
+    pub type LastReencryption<T: Config> = StorageValue<_, BlockNumberFor<T>, OptionQuery>;
+
+    /// The verifying key of the chain's first block.
+    #[pallet::genesis_config]
+    #[derive(frame_support::DefaultNoBound)]
+    pub struct GenesisConfig<T: Config> {
+        /// The membership proof's verifying key (empty: none yet).
+        pub verifying_key: Vec<u8>,
+        #[serde(skip)]
+        pub _config: core::marker::PhantomData<T>,
+    }
+
+    #[pallet::genesis_build]
+    impl<T: Config> BuildGenesisConfig for GenesisConfig<T> {
+        fn build(&self) {
+            let p = census::poseidon();
+            let zeros = census::zeros(&p, T::CensusDepth::get());
+            let wire: Vec<Field32> = zeros.iter().map(Field32::of).collect();
+            if let Some(root) = wire.last() {
+                Root::<T>::put(root);
+            }
+            Zeros::<T>::put(BoundedVec::truncate_from(wire));
+            if !self.verifying_key.is_empty() {
+                assert!(
+                    T::Membership::check_key(&self.verifying_key).is_ok(),
+                    "the verifying key of the genesis is broken"
+                );
+                VerifyingKey::<T>::put(BoundedVec::truncate_from(self.verifying_key.clone()));
+            }
+        }
+    }
+
+    #[pallet::event]
+    #[pallet::generate_deposit(pub(super) fn deposit_event)]
+    pub enum Event<T: Config> {
+        /// The census changed: so many leaves.
+        CensusChanged {
+            /// Leaves ever placed.
+            leaves: u32,
+        },
+        /// A council was opened.
+        CouncilOpened {
+            /// Its number.
+            council: u32,
+        },
+        /// A council's election key stands.
+        CouncilReady {
+            /// Its number.
+            council: u32,
+        },
+        /// A trustee stopped a council.
+        CouncilFailed {
+            /// Its number.
+            council: u32,
+            /// The trustee who found a bad share.
+            by: u16,
+        },
+        /// A poll opened.
+        PollCreated {
+            /// Its number.
+            poll: u32,
+        },
+        /// A ballot was cast or changed.
+        BallotCast {
+            /// The poll.
+            poll: u32,
+        },
+        /// Ballots were re-encrypted.
+        Reencrypted {
+            /// How many.
+            count: u32,
+        },
+        /// A trustee decrypted the sum of a poll.
+        Decrypted {
+            /// The poll.
+            poll: u32,
+            /// The trustee.
+            trustee: u16,
+        },
+        /// The count of a poll.
+        Counted {
+            /// The poll.
+            poll: u32,
+            /// Per option.
+            counts: Vec<u64>,
+        },
+    }
+
+    #[pallet::error]
+    pub enum Error<T> {
+        /// No verified person stands behind the account.
+        NotAPerson,
+        /// Bytes that are no field element, point or proof.
+        Encoding,
+        /// The census is full.
+        CensusFull,
+        /// No verifying key is set.
+        NoKey,
+        /// The number of trustees does not match the rules, or one twice.
+        Trustees,
+        /// No such council.
+        UnknownCouncil,
+        /// The account is no trustee of the council.
+        NotATrustee,
+        /// The council is not at this step.
+        WrongStep,
+        /// The trustee did this step already.
+        AlreadyDone,
+        /// A trustee's proof does not hold.
+        TrusteeProof,
+        /// No such poll.
+        UnknownPoll,
+        /// Question or options out of bounds, or too few options.
+        Text,
+        /// The fewest and most options to choose do not fit.
+        Choices,
+        /// The duration is out of the bounds of the rules.
+        Duration,
+        /// The poll is not open.
+        NotOpen,
+        /// The poll is still open, or the time to count is over.
+        NotCountable,
+        /// Not the voter's next round.
+        Round,
+        /// The voter changed the ballot as often as allowed.
+        Revotes,
+        /// A proof of the ballot does not hold.
+        BallotProof,
+        /// The block has taken its ballots.
+        BlockFull,
+        /// The poll was counted already.
+        Counted,
+        /// Not enough trustees decrypted.
+        TooFewTrustees,
+        /// The claimed counts do not match.
+        WrongCount,
+        /// Re-encrypted twice in a block.
+        Twice,
+        /// Too many open polls.
+        TooManyPolls,
+    }
+
+    fn weight_of<T: Config>(base: u64, reads: u64, writes: u64) -> Weight {
+        Weight::from_parts(base, 0).saturating_add(T::DbWeight::get().reads_writes(reads, writes))
+    }
+
+    /// Vermutung (Claude, ungeprüft): times of the WebAssembly runtime as a
+    /// multiple of the measured native ones (Groth16 2.8 ms, Poseidon 41
+    /// hashes ≈ 3 ms), until benchmarks measure them.
+    const CAST_TIME: u64 = 80_000_000_000;
+    const REGISTER_TIME: u64 = 40_000_000_000;
+    const REENCRYPT_TIME_PER_OPTION: u64 = 2_000_000_000;
+    const TRUSTEE_TIME: u64 = 30_000_000_000;
+
+    #[pallet::hooks]
+    impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
+        /// Closed polls leave the list of the re-encryption.
+        fn on_initialize(_n: BlockNumberFor<T>) -> Weight {
+            let now = Self::now();
+            let mut open = OpenPolls::<T>::get();
+            let before = open.len();
+            open.retain(|poll| Polls::<T>::get(poll).is_some_and(|p| now < p.closes));
+            if open.len() != before {
+                OpenPolls::<T>::put(open);
+            }
+            weight_of::<T>(
+                1_000_000,
+                u64::try_from(before).unwrap_or(64).saturating_add(1),
+                1,
+            )
+        }
+    }
+
+    #[pallet::call]
+    impl<T: Config> Pallet<T> {
+        /// Puts the fingerprint of this person's voting secret into the
+        /// census. A person has one leaf: a new one (new phone) empties the
+        /// old one. Polls already open keep the census of their opening.
+        #[pallet::call_index(0)]
+        #[pallet::weight(weight_of::<T>(REGISTER_TIME, 6, 2 + 2 * u64::from(T::CensusDepth::get())))]
+        pub fn register(origin: OriginFor<T>, commitment: Field32) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            let person = T::Persons::person(&who).ok_or(Error::<T>::NotAPerson)?;
+            let value = commitment.decode().map_err(|_| Error::<T>::Encoding)?;
+            ensure!(commitment != Field32::default(), Error::<T>::Encoding);
+            let depth = T::CensusDepth::get();
+            let index = LeafCount::<T>::get();
+            ensure!(
+                depth >= 32 || u64::from(index) < (1u64 << depth),
+                Error::<T>::CensusFull
+            );
+            let version = CensusVersion::<T>::get().saturating_add(1);
+            let p = census::poseidon();
+            let zeros: Vec<_> = Zeros::<T>::get()
+                .iter()
+                .filter_map(|z| z.decode().ok())
+                .collect();
+            if let Some(old) = LeafOf::<T>::get(person) {
+                Self::set_leaf(old, None, Some(version))?;
+                Self::set_node_path(&p, &zeros, old, census::empty())?;
+            }
+            Self::set_leaf(index, Some(commitment), None)?;
+            let root = Self::set_node_path(&p, &zeros, index, value)?;
+            Root::<T>::put(Field32::of(&root));
+            LeafOf::<T>::insert(person, index);
+            LeafCount::<T>::put(index.saturating_add(1));
+            CensusVersion::<T>::put(version);
+            Self::deposit_event(Event::CensusChanged {
+                leaves: index.saturating_add(1),
+            });
+            Ok(())
+        }
+
+        /// Sets the verifying key of the membership proof (a new setup).
+        #[pallet::call_index(1)]
+        #[pallet::weight(weight_of::<T>(10_000_000_000, 0, 1))]
+        pub fn set_verifying_key(origin: OriginFor<T>, key: Vec<u8>) -> DispatchResult {
+            T::PollOrigin::ensure_origin(origin)?;
+            T::Membership::check_key(&key).map_err(|_| Error::<T>::Encoding)?;
+            let key = BoundedVec::try_from(key).map_err(|_| Error::<T>::Encoding)?;
+            VerifyingKey::<T>::put(key);
+            Ok(())
+        }
+
+        /// Opens a council of `voting.trustees` trustees, in this order.
+        #[pallet::call_index(2)]
+        #[pallet::weight(weight_of::<T>(10_000_000, 1, 2))]
+        pub fn open_council(origin: OriginFor<T>, trustees: Vec<T::AccountId>) -> DispatchResult {
+            T::PollOrigin::ensure_origin(origin)?;
+            let n = T::Trustees::get();
+            ensure!(
+                u32::try_from(trustees.len()).ok() == Some(n),
+                Error::<T>::Trustees
+            );
+            for (i, a) in trustees.iter().enumerate() {
+                ensure!(
+                    !trustees.iter().skip(i.saturating_add(1)).any(|b| a == b),
+                    Error::<T>::Trustees
+                );
+            }
+            let threshold = u16::try_from(T::Threshold::get()).map_err(|_| Error::<T>::Trustees)?;
+            let count = usize::try_from(n).map_err(|_| Error::<T>::Trustees)?;
+            let council = Council::<T> {
+                trustees: BoundedVec::try_from(trustees).map_err(|_| Error::<T>::Trustees)?,
+                threshold,
+                box_keys: BoundedVec::truncate_from(alloc::vec![None; count]),
+                dealt: BoundedVec::truncate_from(alloc::vec![false; count]),
+                checked: BoundedVec::truncate_from(alloc::vec![false; count]),
+                state: CouncilState::Joining,
+                key: None,
+            };
+            let id = NextCouncil::<T>::get();
+            Councils::<T>::insert(id, council);
+            NextCouncil::<T>::put(id.saturating_add(1));
+            Self::deposit_event(Event::CouncilOpened { council: id });
+            Ok(())
+        }
+
+        /// A trustee's box key: the other trustees seal its shares for it.
+        #[pallet::call_index(3)]
+        #[pallet::weight(weight_of::<T>(TRUSTEE_TIME, 1, 1))]
+        pub fn join(
+            origin: OriginFor<T>,
+            council: u32,
+            box_key: Point,
+            proof: SchnorrProof,
+        ) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            let mut c = Councils::<T>::get(council).ok_or(Error::<T>::UnknownCouncil)?;
+            ensure!(c.state == CouncilState::Joining, Error::<T>::WrongStep);
+            let (slot, j) = Self::trustee_index(&c, &who)?;
+            let context = Self::council_context(council);
+            trustee::verify_box_key(&context, j, &box_key, &proof)
+                .map_err(|_| Error::<T>::TrusteeProof)?;
+            let entry = c.box_keys.get_mut(slot).ok_or(Error::<T>::NotATrustee)?;
+            ensure!(entry.is_none(), Error::<T>::AlreadyDone);
+            *entry = Some(box_key);
+            if c.box_keys.iter().all(Option::is_some) {
+                c.state = CouncilState::Dealing;
+            }
+            Councils::<T>::insert(council, c);
+            Ok(())
+        }
+
+        /// A trustee's deal: commitments, proof, sealed shares.
+        #[pallet::call_index(4)]
+        #[pallet::weight(weight_of::<T>(TRUSTEE_TIME, 1, 2))]
+        pub fn deal(origin: OriginFor<T>, council: u32, deal: Deal) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            let mut c = Councils::<T>::get(council).ok_or(Error::<T>::UnknownCouncil)?;
+            ensure!(c.state == CouncilState::Dealing, Error::<T>::WrongStep);
+            let (slot, j) = Self::trustee_index(&c, &who)?;
+            ensure!(
+                !c.dealt.get(slot).copied().unwrap_or(true),
+                Error::<T>::AlreadyDone
+            );
+            let n = u16::try_from(c.trustees.len()).map_err(|_| Error::<T>::Trustees)?;
+            trustee::verify_deal(&Self::council_context(council), j, c.threshold, n, &deal)
+                .map_err(|_| Error::<T>::TrusteeProof)?;
+            let stored = StoredDeal::<T> {
+                commitments: BoundedVec::try_from(deal.commitments)
+                    .map_err(|_| Error::<T>::Encoding)?,
+                boxes: BoundedVec::try_from(deal.boxes).map_err(|_| Error::<T>::Encoding)?,
+            };
+            Deals::<T>::insert(council, j, stored);
+            if let Some(d) = c.dealt.get_mut(slot) {
+                *d = true;
+            }
+            if c.dealt.iter().all(|d| *d) {
+                c.state = CouncilState::Checking;
+            }
+            Councils::<T>::insert(council, c);
+            Ok(())
+        }
+
+        /// A trustee opened its boxes: `ok` – every share matched its
+        /// dealer's commitments; otherwise the council stops. When all found
+        /// their shares good, the election key stands.
+        #[pallet::call_index(5)]
+        #[pallet::weight(weight_of::<T>(TRUSTEE_TIME, 2 + u64::from(T::Trustees::get()), 2 + u64::from(T::Trustees::get())))]
+        pub fn check(origin: OriginFor<T>, council: u32, ok: bool) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            let mut c = Councils::<T>::get(council).ok_or(Error::<T>::UnknownCouncil)?;
+            ensure!(c.state == CouncilState::Checking, Error::<T>::WrongStep);
+            let (slot, j) = Self::trustee_index(&c, &who)?;
+            if !ok {
+                c.state = CouncilState::Failed;
+                Councils::<T>::insert(council, c);
+                Self::deposit_event(Event::CouncilFailed { council, by: j });
+                return Ok(());
+            }
+            let entry = c.checked.get_mut(slot).ok_or(Error::<T>::NotATrustee)?;
+            ensure!(!*entry, Error::<T>::AlreadyDone);
+            *entry = true;
+            if c.checked.iter().all(|d| *d) {
+                let n = u16::try_from(c.trustees.len()).map_err(|_| Error::<T>::Trustees)?;
+                let deals: Vec<Vec<Point>> = (1..=n)
+                    .map(|i| {
+                        Deals::<T>::get(council, i)
+                            .map(|d| d.commitments.into_inner())
+                            .unwrap_or_default()
+                    })
+                    .collect();
+                let views: Vec<&[Point]> = deals.iter().map(Vec::as_slice).collect();
+                let key = trustee::election_key(&views).map_err(|_| Error::<T>::Encoding)?;
+                for i in 1..=n {
+                    let share = trustee::share_key(&views, i).map_err(|_| Error::<T>::Encoding)?;
+                    ShareKeys::<T>::insert(council, i, share);
+                }
+                c.key = Some(key);
+                c.state = CouncilState::Ready;
+                Self::deposit_event(Event::CouncilReady { council });
+            }
+            Councils::<T>::insert(council, c);
+            Ok(())
+        }
+
+        /// Opens a poll now, for `duration` seconds: question, options, how
+        /// many to choose; census and election key as they stand now.
+        #[pallet::call_index(6)]
+        #[pallet::weight(weight_of::<T>(20_000_000, 6, 3))]
+        pub fn create_poll(
+            origin: OriginFor<T>,
+            council: u32,
+            question: Vec<u8>,
+            options: Vec<Vec<u8>>,
+            min: u8,
+            max: u8,
+            duration: u64,
+        ) -> DispatchResult {
+            T::PollOrigin::ensure_origin(origin)?;
+            let c = Councils::<T>::get(council).ok_or(Error::<T>::UnknownCouncil)?;
+            ensure!(c.state == CouncilState::Ready, Error::<T>::WrongStep);
+            let key = c.key.ok_or(Error::<T>::WrongStep)?;
+            ensure!(!VerifyingKey::<T>::get().is_empty(), Error::<T>::NoKey);
+            let text = options
+                .iter()
+                .fold(question.len(), |sum, o| sum.saturating_add(o.len()));
+            ensure!(
+                !question.is_empty()
+                    && options.len() >= 2
+                    && options.iter().all(|o| !o.is_empty())
+                    && u32::try_from(text).is_ok_and(|t| t <= T::MaxText::get()),
+                Error::<T>::Text
+            );
+            let count = u8::try_from(options.len()).map_err(|_| Error::<T>::Text)?;
+            ensure!(u32::from(count) <= T::MaxOptions::get(), Error::<T>::Text);
+            ensure!(min >= 1 && min <= max && max <= count, Error::<T>::Choices);
+            ensure!(
+                duration >= T::MinDuration::get() && duration <= T::MaxDuration::get(),
+                Error::<T>::Duration
+            );
+            let options: Vec<BoundedVec<u8, T::MaxText>> = options
+                .into_iter()
+                .map(|o| BoundedVec::try_from(o).map_err(|_| Error::<T>::Text))
+                .collect::<Result<_, _>>()?;
+            let id = NextPoll::<T>::get();
+            let opens = Self::now();
+            let poll = Poll::<T> {
+                council,
+                question: BoundedVec::try_from(question).map_err(|_| Error::<T>::Text)?,
+                options: BoundedVec::try_from(options).map_err(|_| Error::<T>::Text)?,
+                min,
+                max,
+                opens,
+                closes: opens.saturating_add(duration),
+                root: Root::<T>::get(),
+                census_size: LeafCount::<T>::get(),
+                census_version: CensusVersion::<T>::get(),
+                scope: census::scope(&Self::chain(), id),
+                key,
+                voters: 0,
+                result: None,
+            };
+            OpenPolls::<T>::try_mutate(|open| open.try_push(id))
+                .map_err(|_| Error::<T>::TooManyPolls)?;
+            Polls::<T>::insert(id, poll);
+            NextPoll::<T>::put(id.saturating_add(1));
+            Self::deposit_event(Event::PollCreated { poll: id });
+            Ok(())
+        }
+
+        /// A ballot: no signer, no account. Taken when every proof holds and
+        /// it is the voter's next round; it replaces the voter's ballot.
+        #[pallet::call_index(7)]
+        #[pallet::weight(weight_of::<T>(CAST_TIME, 6, 5))]
+        pub fn cast(origin: OriginFor<T>, poll: u32, ballot: Ballot) -> DispatchResult {
+            ensure_none(origin)?;
+            Self::block_has_room()?;
+            let (mut p, old) = Self::check_cast(poll, &ballot)?;
+            let choices: BoundedVec<Ciphertext, T::MaxOptions> =
+                BoundedVec::try_from(ballot.choices.clone()).map_err(|_| Error::<T>::Encoding)?;
+            let sum = T::Count::replace(
+                &Tally::<T>::get(poll),
+                old.as_ref().map(|o| o.choices.as_slice()),
+                &choices,
+            )
+            .map_err(|_| Error::<T>::Encoding)?;
+            Tally::<T>::insert(
+                poll,
+                BoundedVec::<Ciphertext, T::MaxOptions>::truncate_from(sum),
+            );
+            if old.is_none() {
+                Slots::<T>::insert(poll, p.voters, ballot.nullifier);
+                p.voters = p.voters.saturating_add(1);
+                Polls::<T>::insert(poll, p);
+            }
+            Ballots::<T>::insert(
+                poll,
+                ballot.nullifier,
+                StoredBallot::<T> {
+                    choices,
+                    round: ballot.round,
+                },
+            );
+            Fresh::<T>::mutate(|fresh| {
+                if !fresh
+                    .iter()
+                    .any(|(q, n)| *q == poll && *n == ballot.nullifier)
+                {
+                    let _ = fresh.try_push((poll, ballot.nullifier));
+                }
+            });
+            let (block, count) = BallotsInBlock::<T>::get();
+            let now = frame_system::Pallet::<T>::block_number();
+            BallotsInBlock::<T>::put((
+                now,
+                if block == now {
+                    count.saturating_add(1)
+                } else {
+                    1
+                },
+            ));
+            Self::deposit_event(Event::BallotCast { poll });
+            Ok(())
+        }
+
+        /// The block author's re-encryption of stored ballots, each with a
+        /// proof that only zero was added. An inherent: once per block.
+        #[pallet::call_index(8)]
+        #[pallet::weight((
+            weight_of::<T>(
+                REENCRYPT_TIME_PER_OPTION
+                    .saturating_mul(u64::from(T::MaxOptions::get()))
+                    .saturating_mul(u64::from(T::ReencryptPerBlock::get())),
+                4 * u64::from(T::ReencryptPerBlock::get()),
+                3 * u64::from(T::ReencryptPerBlock::get()),
+            ),
+            DispatchClass::Mandatory
+        ))]
+        pub fn reencrypt(origin: OriginFor<T>, items: Vec<Reencryption>) -> DispatchResult {
+            ensure_none(origin)?;
+            let now = frame_system::Pallet::<T>::block_number();
+            ensure!(LastReencryption::<T>::get() != Some(now), Error::<T>::Twice);
+            ensure!(
+                u32::try_from(items.len()).is_ok_and(|n| n <= T::ReencryptPerBlock::get()),
+                Error::<T>::BlockFull
+            );
+            let time = Self::now();
+            for item in &items {
+                let p = Polls::<T>::get(item.poll).ok_or(Error::<T>::UnknownPoll)?;
+                ensure!(time < p.closes, Error::<T>::NotOpen);
+                let mut stored =
+                    Ballots::<T>::get(item.poll, item.nullifier).ok_or(Error::<T>::UnknownPoll)?;
+                ensure!(
+                    item.choices.len() == stored.choices.len()
+                        && item.proofs.len() == stored.choices.len(),
+                    Error::<T>::Encoding
+                );
+                let key = p.key.decode().map_err(|_| Error::<T>::Encoding)?;
+                let context = Self::ballot_context(&p.scope, &item.nullifier);
+                for (option, ((old, new), proof)) in stored
+                    .choices
+                    .iter()
+                    .zip(&item.choices)
+                    .zip(&item.proofs)
+                    .enumerate()
+                {
+                    let option = u32::try_from(option).map_err(|_| Error::<T>::Encoding)?;
+                    elgamal::verify_reencryption(&key, old, new, &context, option, proof)
+                        .map_err(|_| Error::<T>::BallotProof)?;
+                }
+                let sum = T::Count::replace(
+                    &Tally::<T>::get(item.poll),
+                    Some(&stored.choices),
+                    &item.choices,
+                )
+                .map_err(|_| Error::<T>::Encoding)?;
+                Tally::<T>::insert(
+                    item.poll,
+                    BoundedVec::<Ciphertext, T::MaxOptions>::truncate_from(sum),
+                );
+                stored.choices = BoundedVec::truncate_from(item.choices.clone());
+                Ballots::<T>::insert(item.poll, item.nullifier, stored);
+            }
+            Fresh::<T>::mutate(|fresh| {
+                fresh.retain(|(q, n)| !items.iter().any(|i| i.poll == *q && i.nullifier == *n))
+            });
+            LastReencryption::<T>::put(now);
+            Self::deposit_event(Event::Reencrypted {
+                count: u32::try_from(items.len()).unwrap_or(u32::MAX),
+            });
+            Ok(())
+        }
+
+        /// A trustee's decryption of a closed poll's sum, with proofs, and
+        /// – when enough trustees decrypted – the counts it found. The
+        /// chain checks the counts; it publishes them once right.
+        #[pallet::call_index(9)]
+        #[pallet::weight(weight_of::<T>(TRUSTEE_TIME.saturating_mul(2), 4 + u64::from(T::Trustees::get()), 2))]
+        pub fn decrypt(
+            origin: OriginFor<T>,
+            poll: u32,
+            partials: Vec<Partial>,
+            counts: Option<Vec<u64>>,
+        ) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            let mut p = Polls::<T>::get(poll).ok_or(Error::<T>::UnknownPoll)?;
+            ensure!(p.result.is_none(), Error::<T>::Counted);
+            let now = Self::now();
+            ensure!(
+                now >= p.closes && now < p.closes.saturating_add(T::CountWindow::get()),
+                Error::<T>::NotCountable
+            );
+            let c = Councils::<T>::get(p.council).ok_or(Error::<T>::UnknownCouncil)?;
+            let (_, j) = Self::trustee_index(&c, &who)?;
+            let tally = Tally::<T>::get(poll);
+            if tally.is_empty() {
+                // nobody voted: nothing to decrypt
+                let zeros = alloc::vec![0u64; p.options.len()];
+                p.result = Some(BoundedVec::truncate_from(zeros.clone()));
+                Polls::<T>::insert(poll, p);
+                Self::deposit_event(Event::Counted {
+                    poll,
+                    counts: zeros,
+                });
+                return Ok(());
+            }
+            let share = ShareKeys::<T>::get(p.council, j).ok_or(Error::<T>::NotATrustee)?;
+            T::Count::check_partials(&p.scope.0, j, &share, &tally, &partials)
+                .map_err(|_| Error::<T>::TrusteeProof)?;
+            Partials::<T>::insert(
+                poll,
+                j,
+                BoundedVec::<Partial, T::MaxOptions>::try_from(partials)
+                    .map_err(|_| Error::<T>::Encoding)?,
+            );
+            Self::deposit_event(Event::Decrypted { poll, trustee: j });
+            let Some(counts) = counts else {
+                return Ok(());
+            };
+            let all: Vec<(u16, BoundedVec<Partial, T::MaxOptions>)> =
+                Partials::<T>::iter_prefix(poll).collect();
+            ensure!(
+                all.len() >= usize::from(c.threshold),
+                Error::<T>::TooFewTrustees
+            );
+            let by: Vec<(u16, &[Partial])> =
+                all.iter().map(|(j, ps)| (*j, ps.as_slice())).collect();
+            ensure!(
+                counts.iter().all(|n| *n <= u64::from(p.voters)),
+                Error::<T>::WrongCount
+            );
+            T::Count::check_result(&tally, &by, c.threshold, &counts)
+                .map_err(|_| Error::<T>::WrongCount)?;
+            p.result =
+                Some(BoundedVec::try_from(counts.clone()).map_err(|_| Error::<T>::WrongCount)?);
+            Polls::<T>::insert(poll, p);
+            Self::deposit_event(Event::Counted { poll, counts });
+            Ok(())
+        }
+    }
+
+    #[pallet::validate_unsigned]
+    impl<T: Config> ValidateUnsigned for Pallet<T> {
+        type Call = Call<T>;
+
+        /// A ballot enters the pool when every proof holds and it is the
+        /// voter's next round. One per voter and round (`provides`).
+        fn validate_unsigned(_source: TransactionSource, call: &Self::Call) -> TransactionValidity {
+            let Call::cast { poll, ballot } = call else {
+                return InvalidTransaction::Call.into();
+            };
+            match Self::check_cast(*poll, ballot) {
+                Ok(_) => ValidTransaction::with_tag_prefix("CapitaBallot")
+                    .priority(T::UnsignedPriority::get())
+                    .and_provides((poll, ballot.nullifier, ballot.round))
+                    .longevity(64)
+                    .propagate(true)
+                    .build(),
+                Err(e) => Self::refusal(e).into(),
+            }
+        }
+
+        /// Right before it runs: also the room in the block. A full block is
+        /// no fault of the ballot: it waits for the next one.
+        fn pre_dispatch(call: &Self::Call) -> Result<(), TransactionValidityError> {
+            let Call::cast { poll, ballot } = call else {
+                return Err(InvalidTransaction::Call.into());
+            };
+            if Self::block_has_room().is_err() {
+                return Err(InvalidTransaction::ExhaustsResources.into());
+            }
+            Self::check_cast(*poll, ballot)
+                .map(|_| ())
+                .map_err(|e| Self::refusal(e).into())
+        }
+    }
+
+    #[pallet::inherent]
+    impl<T: Config> ProvideInherent for Pallet<T> {
+        type Call = Call<T>;
+        type Error = sp_inherents::MakeFatalError<()>;
+        const INHERENT_IDENTIFIER: InherentIdentifier = INHERENT_IDENTIFIER;
+
+        /// From the node's seed: fresh ballots first, then random ones of
+        /// open polls. No seed (a node that does not re-encrypt) or nothing
+        /// to do: no inherent.
+        fn create_inherent(data: &InherentData) -> Option<Self::Call> {
+            let seed: [u8; 32] = data.get_data(&INHERENT_IDENTIFIER).ok().flatten()?;
+            let items = Self::plan_reencryption(&seed);
+            if items.is_empty() {
+                None
+            } else {
+                Some(Call::reencrypt { items })
+            }
+        }
+
+        fn is_inherent(call: &Self::Call) -> bool {
+            matches!(call, Call::reencrypt { .. })
+        }
+    }
+
+    impl<T: Config> Pallet<T> {
+        /// Seconds of the chain's clock.
+        pub fn now() -> u64 {
+            T::Time::now().as_secs()
+        }
+
+        /// The hash of the chain's first block: part of every scope and
+        /// council context.
+        pub fn chain() -> [u8; 32] {
+            let genesis = frame_system::Pallet::<T>::block_hash(BlockNumberFor::<T>::zero());
+            let mut out = [0u8; 32];
+            for (to, from) in out.iter_mut().zip(genesis.as_ref()) {
+                *to = *from;
+            }
+            out
+        }
+
+        /// The context of a council's proofs and boxes.
+        pub fn council_context(council: u32) -> [u8; 32] {
+            trustee::council_context(&Self::chain(), council)
+        }
+
+        /// The context of a ballot's re-encryption proofs.
+        pub fn ballot_context(scope: &Field32, nullifier: &Field32) -> Vec<u8> {
+            let mut out = scope.0.to_vec();
+            out.extend_from_slice(&nullifier.0);
+            out
+        }
+
+        /// What a phone needs to make a ballot for `poll`.
+        pub fn context(poll: &Poll<T>) -> PollContext {
+            PollContext {
+                scope: poll.scope,
+                key: poll.key,
+                root: poll.root,
+                options: u8::try_from(poll.options.len()).unwrap_or(u8::MAX),
+                min: poll.min,
+                max: poll.max,
+            }
+        }
+
+        /// The leaves of a poll's census as they were at its opening, in
+        /// order; emptied ones as zero. What a phone rebuilds the tree
+        /// from.
+        pub fn census_of(poll: &Poll<T>) -> Vec<Field32> {
+            let mut out = Vec::new();
+            let pages = poll.census_size.div_ceil(PAGE);
+            for page in 0..pages {
+                for leaf in Leaves::<T>::get(page) {
+                    if u32::try_from(out.len()).is_ok_and(|n| n >= poll.census_size) {
+                        break;
+                    }
+                    let live = leaf.removed.is_none_or(|v| v > poll.census_version);
+                    out.push(if live {
+                        leaf.commitment
+                    } else {
+                        Field32::default()
+                    });
+                }
+            }
+            out
+        }
+
+        fn trustee_index(
+            c: &Council<T>,
+            who: &T::AccountId,
+        ) -> Result<(usize, u16), DispatchError> {
+            let slot = c
+                .trustees
+                .iter()
+                .position(|t| t == who)
+                .ok_or(Error::<T>::NotATrustee)?;
+            let j = u16::try_from(slot.saturating_add(1)).map_err(|_| Error::<T>::NotATrustee)?;
+            Ok((slot, j))
+        }
+
+        fn set_leaf(
+            index: u32,
+            commitment: Option<Field32>,
+            removed: Option<u32>,
+        ) -> DispatchResult {
+            let page = index / PAGE;
+            let at = usize::try_from(index % PAGE).map_err(|_| Error::<T>::CensusFull)?;
+            Leaves::<T>::try_mutate(page, |leaves| {
+                if let Some(c) = commitment {
+                    ensure!(leaves.len() == at, Error::<T>::CensusFull);
+                    leaves
+                        .try_push(Leaf {
+                            commitment: c,
+                            removed: None,
+                        })
+                        .map_err(|_| Error::<T>::CensusFull)?;
+                } else if let Some(leaf) = leaves.get_mut(at) {
+                    leaf.removed = removed;
+                }
+                Ok(())
+            })
+        }
+
+        fn set_node_path(
+            p: &census::Poseidon,
+            zeros: &[census::Fr],
+            index: u32,
+            value: census::Fr,
+        ) -> Result<census::Fr, DispatchError> {
+            census::update(
+                p,
+                zeros,
+                T::CensusDepth::get(),
+                index,
+                value,
+                |level, i| Nodes::<T>::get(level, i).and_then(|n| n.decode().ok()),
+                |level, i, v| Nodes::<T>::insert(level, i, Field32::of(&v)),
+            )
+            .map_err(|_| Error::<T>::CensusFull.into())
+        }
+
+        fn block_has_room() -> DispatchResult {
+            let (block, count) = BallotsInBlock::<T>::get();
+            let full = block == frame_system::Pallet::<T>::block_number()
+                && count >= T::BallotsPerBlock::get();
+            ensure!(!full, Error::<T>::BlockFull);
+            Ok(())
+        }
+
+        /// Everything that decides whether a ballot is taken, without
+        /// changing anything: the poll and the voter's earlier ballot.
+        /// Cheap checks first, the proofs last.
+        #[allow(clippy::type_complexity)]
+        pub fn check_cast(
+            poll: u32,
+            ballot: &Ballot,
+        ) -> Result<(Poll<T>, Option<StoredBallot<T>>), DispatchError> {
+            let p = Polls::<T>::get(poll).ok_or(Error::<T>::NotOpen)?;
+            let now = Self::now();
+            ensure!(now >= p.opens && now < p.closes, Error::<T>::NotOpen);
+            let old = Ballots::<T>::get(poll, ballot.nullifier);
+            let next = old.as_ref().map_or(1, |o| o.round.saturating_add(1));
+            ensure!(ballot.round == next, Error::<T>::Round);
+            ensure!(
+                u16::from(ballot.round) <= u16::from(T::MaxRevotes::get()).saturating_add(1),
+                Error::<T>::Revotes
+            );
+            let key = VerifyingKey::<T>::get();
+            ensure!(!key.is_empty(), Error::<T>::NoKey);
+            ballot
+                .verify::<T::Membership>(&Self::context(&p), &key)
+                .map_err(|_| Error::<T>::BallotProof)?;
+            Ok((p, old))
+        }
+
+        fn refusal(error: DispatchError) -> InvalidTransaction {
+            let code = if error == Error::<T>::NotOpen.into() {
+                refusal::NOT_OPEN
+            } else if error == Error::<T>::Round.into() {
+                return InvalidTransaction::Stale;
+            } else if error == Error::<T>::Revotes.into() {
+                refusal::REVOTES
+            } else {
+                refusal::PROOF
+            };
+            InvalidTransaction::Custom(code)
+        }
+
+        /// The ballots the block author re-encrypts with `seed`: changed
+        /// ones first, then random ones of open polls.
+        pub fn plan_reencryption(seed: &[u8; 32]) -> Vec<Reencryption> {
+            let most = usize::try_from(T::ReencryptPerBlock::get()).unwrap_or(0);
+            let now = Self::now();
+            let mut picked: Vec<(u32, Field32)> = Vec::new();
+            for (poll, nullifier) in Fresh::<T>::get() {
+                if picked.len() >= most {
+                    break;
+                }
+                if Polls::<T>::get(poll).is_some_and(|p| now < p.closes) {
+                    picked.push((poll, nullifier));
+                }
+            }
+            let open = OpenPolls::<T>::get();
+            let mut round: u32 = 0;
+            while picked.len() < most
+                && !open.is_empty()
+                && round < T::ReencryptPerBlock::get().saturating_mul(2)
+            {
+                let draw =
+                    sp_io::hashing::blake2_256(&(b"capita-ballot/pick", seed, round).encode());
+                round = round.saturating_add(1);
+                let number = u32::from_le_bytes([draw[0], draw[1], draw[2], draw[3]]);
+                let slot_number = u32::from_le_bytes([draw[4], draw[5], draw[6], draw[7]]);
+                let Some(poll) = open
+                    .get(usize::try_from(number).unwrap_or(0) % open.len())
+                    .copied()
+                else {
+                    continue;
+                };
+                let Some(p) = Polls::<T>::get(poll) else {
+                    continue;
+                };
+                if p.voters == 0 || now >= p.closes {
+                    continue;
+                }
+                let Some(nullifier) = Slots::<T>::get(poll, slot_number % p.voters) else {
+                    continue;
+                };
+                if !picked.contains(&(poll, nullifier)) {
+                    picked.push((poll, nullifier));
+                }
+            }
+            picked
+                .into_iter()
+                .filter_map(|(poll, nullifier)| {
+                    let p = Polls::<T>::get(poll)?;
+                    let stored = Ballots::<T>::get(poll, nullifier)?;
+                    let key = p.key.decode().ok()?;
+                    let context = Self::ballot_context(&p.scope, &nullifier);
+                    let mut choices = Vec::new();
+                    let mut proofs = Vec::new();
+                    for (option, old) in stored.choices.iter().enumerate() {
+                        let (new, proof) = elgamal::reencrypt_from_seed(
+                            &key,
+                            old,
+                            &context,
+                            u32::try_from(option).ok()?,
+                            seed,
+                        )
+                        .ok()?;
+                        choices.push(new);
+                        proofs.push(proof);
+                    }
+                    Some(Reencryption {
+                        poll,
+                        nullifier,
+                        choices,
+                        proofs,
+                    })
+                })
+                .collect()
+        }
+    }
+}

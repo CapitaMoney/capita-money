@@ -734,6 +734,13 @@ pub mod pallet {
             Accounts::<T>::get(account).is_some_and(|state| state.person.is_some())
         }
 
+        /// The verified person behind the account, if one stands behind it:
+        /// one person, one account (rules diary 29). For the census of the
+        /// secret ballot (`pallet-capita-ballot`).
+        pub fn person_of(account: &CoreId) -> Option<capita_core::types::PersonId> {
+            Accounts::<T>::get(account).and_then(|state| state.person)
+        }
+
         /// The life-cycle state of an account, if it is open. For identity
         /// pallets of the same runtime.
         pub fn status_of(account: &CoreId) -> Option<AccountStatus> {
