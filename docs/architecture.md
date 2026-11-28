@@ -15,6 +15,12 @@ GNU Taler stays as the **euro door** only (ADR 0016, ADR 0018).
 
 Same rules, same tests, either host. Swapping ledger or identity provider touches one adapter, never the rules.
 
+**Modular build (owner 2026-11-28, ADR 0034)** – applies to every change:
+- Every value a rule might change lives in `rules/*.toml` under its owning module's namespace (`<module>.<name>`), read-only, never hard-coded; a module reads only its own namespace.
+- A rule that is still open sits behind a trait in `capita-core`; each formula version is a named implementation, picked in the rule file (`<module>.policy`).
+- One public door per crate, pallet, service and app feature; nobody reaches into another module's internals or storage; one pallet per feature.
+- App = core + feature modules in `app/features/<name>/`, each with a manifest, loaded from one list, storage keys prefixed with the feature id – so features can later become plugins of a smaller app.
+
 ## 2. Components
 
 ```mermaid
