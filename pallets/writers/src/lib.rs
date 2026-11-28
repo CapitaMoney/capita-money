@@ -1,0 +1,709 @@
+// Capita Money – pallet-capita-writers
+// Copyright (C) 2026 Capita Money contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+//
+// This program is free software: you can redistribute it and/or modify it
+// under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, version 3.
+//
+// This program is distributed in the hope that it will be useful, but WITHOUT
+// ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+// FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
+// for more details: <https://www.gnu.org/licenses/>.
+//
+// The idea of members who go online and offline and of a session manager
+// that turns them into the writers of a later session follows Duniter's
+// `pallet-authority-members` (AGPL-3.0, https://git.duniter.org/nodes/rust/duniter-v2s);
+// the heartbeat follows `pallet-im-online` of the Polkadot SDK. The code
+// here is new.
+
+//! # pallet-capita-writers
+//!
+//! Who writes the blocks (rules diary 31, `docs/adr/0033-layered-node-network.md`).
+//!
+//! - **Candidates** are verified persons who registered a node with
+//!   [`Pallet::join`]: the node's session keys and the proof that the node
+//!   holds them, sent from the person's own account. One person, one seat:
+//!   a candidate is kept under the person, not under a key.
+//! - **Anchors** are a few nodes the authority keeps on a list (the alpha
+//!   and beta nodes of rule 31). They write in every shift and carry the
+//!   chain when too few persons are online.
+//! - Every candidate node sends one **heartbeat** per shift (a transaction
+//!   without signer from its offchain worker, signed with its block-writing
+//!   key). Absent ones drop out of the choice until they send one again.
+//! - A **shift** is a session of `pallet-session`. At each change the
+//!   runtime asks [`Pallet::plan`] for the writers of the shift after next:
+//!   all anchors with keys, plus up to [`Config::PerShift`] online
+//!   candidates, taken in turn along a fixed ring on which nobody chooses
+//!   their place ([`ring_of`], [`choose`]). Fewer than
+//!   [`Config::MinPersons`] online candidates: the anchors alone. No
+//!   anchors and too few candidates: the writers stay – never an empty list.
+//! - The authority can **blacklist** a person (a node that signed two
+//!   blocks or votes for the same place); a blacklisted person cannot join.
+//!
+//! What the runtime provides: who is a person ([`Persons`]) and the session
+//! keys ([`NodeKeys`]), so that the pallet stays free of `pallet-session`.
+
+#![cfg_attr(not(feature = "std"), no_std)]
+#![forbid(unsafe_code)]
+
+extern crate alloc;
+
+pub use pallet::*;
+
+#[cfg(test)]
+mod mock;
+#[cfg(test)]
+mod tests;
+
+use alloc::vec::Vec;
+use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
+use frame_support::Parameter;
+use scale_info::TypeInfo;
+use sp_runtime::DispatchError;
+
+/// Number of a shift: the session index of `pallet-session`.
+pub type ShiftIndex = u32;
+
+/// Place on the ring of candidates.
+pub type Ring = [u8; 16];
+
+/// What the runtime knows about persons.
+pub trait Persons<AccountId, PersonId> {
+    /// The verified person whose account is `who`, if there is one now.
+    fn person_of(who: &AccountId) -> Option<PersonId>;
+    /// Whether `person` still is a verified person under the account `who`.
+    fn is_person(person: &PersonId, who: &AccountId) -> bool;
+}
+
+/// The session keys of the nodes, kept by the runtime (`pallet-session`).
+pub trait NodeKeys<AccountId, AuthorityId> {
+    /// The keys a node holds: one for writing blocks, one for finality.
+    type Keys: Parameter;
+    /// Registers `keys` for the account `who` once `proof` shows that the
+    /// holder of the keys signed `who`; answers the key that signs the
+    /// heartbeats. Fails if the proof is wrong or another account holds one
+    /// of the keys.
+    fn register(
+        who: &AccountId,
+        keys: Self::Keys,
+        proof: &[u8],
+    ) -> Result<AuthorityId, DispatchError>;
+    /// Removes the keys of `who`, if any.
+    fn unregister(who: &AccountId);
+    /// Whether keys are registered for `who`.
+    fn has_keys(who: &AccountId) -> bool;
+}
+
+/// What a candidate node signs once per shift: "the node of `person` is
+/// online in `shift`".
+#[derive(
+    Encode, Decode, DecodeWithMemTracking, Clone, PartialEq, Eq, Debug, TypeInfo, MaxEncodedLen,
+)]
+pub struct Heartbeat<PersonId> {
+    /// The person whose node sends it.
+    pub person: PersonId,
+    /// The shift it is sent in.
+    pub shift: ShiftIndex,
+}
+
+/// Prefix of the bytes a node signs for a heartbeat.
+pub const HEARTBEAT_DOMAIN: &[u8; 24] = b"capita/writers/heartbeat";
+
+/// Prefix of the place on the ring.
+pub const RING_SALT: &[u8; 14] = b"capita/writers";
+
+/// The bytes a node signs for a heartbeat: a fixed prefix, so that the
+/// signature means nothing else to anyone, then the heartbeat.
+pub fn heartbeat_payload<PersonId: Encode>(heartbeat: &Heartbeat<PersonId>) -> Vec<u8> {
+    (HEARTBEAT_DOMAIN, heartbeat).encode()
+}
+
+/// A registered node of a person.
+#[derive(Encode, Decode, Clone, PartialEq, Eq, Debug, TypeInfo, MaxEncodedLen)]
+pub struct Candidate<AccountId, AuthorityId> {
+    /// The person's account that registered the node.
+    pub account: AccountId,
+    /// The node's key for writing blocks, which signs the heartbeats.
+    pub key: AuthorityId,
+    /// The person's place on the ring ([`ring_of`]).
+    pub ring: Ring,
+    /// The last shift in which the node sent a heartbeat.
+    pub last_heartbeat: Option<ShiftIndex>,
+}
+
+/// The place of `person` on the ring: a hash of the person's number, which
+/// the chain gives in order. Nobody chooses it, and no block writer can
+/// move it – a choice seeded by a block hash could be ground by the writer
+/// of that block.
+pub fn ring_of<PersonId: Encode>(person: &PersonId) -> Ring {
+    sp_io::hashing::blake2_128(&(RING_SALT, person).encode())
+}
+
+/// The next `count` of `online` (sorted by place on the ring) after the
+/// place `cursor`, going round the ring: everybody online serves in turn.
+pub fn choose<A: Clone>(
+    online: &[(Ring, A)],
+    cursor: Option<Ring>,
+    count: usize,
+) -> Vec<(Ring, A)> {
+    let start = match cursor {
+        Some(cursor) => online.partition_point(|(ring, _)| *ring <= cursor),
+        None => 0,
+    };
+    online
+        .iter()
+        .skip(start)
+        .chain(online.iter().take(start))
+        .take(count)
+        .cloned()
+        .collect()
+}
+
+#[frame_support::pallet]
+pub mod pallet {
+    use super::*;
+    use frame_support::pallet_prelude::*;
+    use frame_system::offchain::{CreateBare, SubmitTransaction};
+    use frame_system::pallet_prelude::*;
+    use sp_runtime::offchain::storage::{StorageRetrievalError, StorageValueRef};
+    use sp_runtime::traits::Saturating;
+    use sp_runtime::RuntimeAppPublic;
+
+    /// Blocks an offchain worker waits for its heartbeat to arrive before it
+    /// sends it again.
+    pub const RESEND_AFTER: u32 = 10;
+
+    #[pallet::pallet]
+    pub struct Pallet<T>(_);
+
+    #[pallet::config]
+    pub trait Config:
+        frame_system::Config<RuntimeEvent: From<Event<Self>>> + CreateBare<Call<Self>>
+    {
+        /// Number of a person (Duniter's identity index).
+        type PersonId: Parameter + MaxEncodedLen + Copy + Ord;
+        /// Who is a person.
+        type Persons: Persons<Self::AccountId, Self::PersonId>;
+        /// The key a node writes blocks with; it signs the heartbeats.
+        type AuthorityId: Member
+            + Parameter
+            + RuntimeAppPublic
+            + Ord
+            + MaybeSerializeDeserialize
+            + MaxEncodedLen;
+        /// The session keys of the nodes.
+        type NodeKeys: NodeKeys<Self::AccountId, Self::AuthorityId>;
+        /// Who keeps the anchors and the blacklist.
+        ///
+        /// Offene Frage: E1 – who governs; root on the test chains.
+        type AuthorityOrigin: EnsureOrigin<Self::RuntimeOrigin>;
+        /// Candidates who write in one shift, beside the anchors.
+        #[pallet::constant]
+        type PerShift: Get<u32>;
+        /// Online candidates needed before any of them writes; with fewer,
+        /// the anchors write alone.
+        #[pallet::constant]
+        type MinPersons: Get<u32>;
+        /// Shifts a heartbeat still counts after the one it was sent in.
+        #[pallet::constant]
+        type Grace: Get<ShiftIndex>;
+        /// Most anchors.
+        #[pallet::constant]
+        type MaxAnchors: Get<u32>;
+        /// Most writers of a shift: at least `PerShift + MaxAnchors`.
+        #[pallet::constant]
+        type MaxWriters: Get<u32>;
+        /// Most candidates.
+        #[pallet::constant]
+        type MaxCandidates: Get<u32>;
+        /// Place of a heartbeat in the pool.
+        #[pallet::constant]
+        type UnsignedPriority: Get<TransactionPriority>;
+        /// Blocks a heartbeat may wait in the pool.
+        #[pallet::constant]
+        type HeartbeatLongevity: Get<u64>;
+    }
+
+    /// The registered nodes of persons, by person.
+    #[pallet::storage]
+    pub type Candidates<T: Config> = CountedStorageMap<
+        _,
+        Twox64Concat,
+        T::PersonId,
+        Candidate<T::AccountId, T::AuthorityId>,
+        OptionQuery,
+    >;
+
+    /// Whose node writes with a key: for the offchain worker.
+    #[pallet::storage]
+    pub type KeyOwner<T: Config> =
+        StorageMap<_, Blake2_128Concat, T::AuthorityId, T::PersonId, OptionQuery>;
+
+    /// The anchor nodes (rule 31 alpha and beta), kept by the authority.
+    #[pallet::storage]
+    pub type Anchors<T: Config> =
+        StorageValue<_, BoundedVec<T::AccountId, T::MaxAnchors>, ValueQuery>;
+
+    /// Persons who may not write.
+    #[pallet::storage]
+    pub type Blacklist<T: Config> = StorageMap<_, Twox64Concat, T::PersonId, (), OptionQuery>;
+
+    /// The place on the ring of the last candidate chosen.
+    #[pallet::storage]
+    pub type Cursor<T: Config> = StorageValue<_, Ring, OptionQuery>;
+
+    /// The shift now running.
+    #[pallet::storage]
+    pub type CurrentShift<T: Config> = StorageValue<_, ShiftIndex, ValueQuery>;
+
+    /// The writers last planned.
+    #[pallet::storage]
+    pub type Planned<T: Config> =
+        StorageValue<_, BoundedVec<T::AccountId, T::MaxWriters>, ValueQuery>;
+
+    #[pallet::genesis_config]
+    #[derive(frame_support::DefaultNoBound)]
+    pub struct GenesisConfig<T: Config> {
+        /// The anchors of the first block. Their keys go in the genesis of
+        /// `pallet-session`.
+        pub anchors: Vec<T::AccountId>,
+    }
+
+    #[pallet::genesis_build]
+    impl<T: Config> BuildGenesisConfig for GenesisConfig<T> {
+        fn build(&self) {
+            let anchors = BoundedVec::<T::AccountId, T::MaxAnchors>::try_from(self.anchors.clone())
+                .unwrap_or_else(|_| panic!("more anchors than MaxAnchors"));
+            Anchors::<T>::put(anchors);
+        }
+    }
+
+    #[pallet::event]
+    #[pallet::generate_deposit(pub(super) fn deposit_event)]
+    pub enum Event<T: Config> {
+        /// A person registered a node.
+        Joined { person: T::PersonId },
+        /// A person registered new keys for their node.
+        KeysChanged { person: T::PersonId },
+        /// A person took their node back.
+        Left { person: T::PersonId },
+        /// A candidate is no longer a verified person, or has no keys, and
+        /// was taken off.
+        Dropped { person: T::PersonId },
+        /// An anchor registered its keys.
+        AnchorKeysSet { anchor: T::AccountId },
+        /// An anchor took its keys back.
+        AnchorLeft { anchor: T::AccountId },
+        /// The authority added an anchor.
+        AnchorAdded { anchor: T::AccountId },
+        /// The authority removed an anchor.
+        AnchorRemoved { anchor: T::AccountId },
+        /// The authority barred a person from writing.
+        Blacklisted { person: T::PersonId },
+        /// The authority lifted the bar.
+        Unblacklisted { person: T::PersonId },
+        /// The writers of `shift` were chosen.
+        ShiftPlanned {
+            shift: ShiftIndex,
+            anchors: u32,
+            persons: u32,
+        },
+    }
+
+    #[pallet::error]
+    pub enum Error<T> {
+        /// The account is no verified person.
+        NotAPerson,
+        /// The person may not write.
+        Blacklisted,
+        /// No room for another candidate.
+        TooManyCandidates,
+        /// The person has no node registered.
+        NotACandidate,
+        /// No room for another anchor.
+        TooManyAnchors,
+        /// The account is an anchor already.
+        AlreadyAnAnchor,
+        /// The account is no anchor.
+        NotAnAnchor,
+        /// The person is not on the blacklist.
+        NotBlacklisted,
+        /// The heartbeat is not for now, from nobody known, or wrongly signed.
+        BadHeartbeat,
+    }
+
+    fn weight_of<T: Config>(base: u64, reads: u64, writes: u64) -> Weight {
+        Weight::from_parts(base, 0).saturating_add(T::DbWeight::get().reads_writes(reads, writes))
+    }
+
+    #[pallet::call]
+    impl<T: Config> Pallet<T> {
+        /// Register the node whose session keys are `keys`; `proof` = each
+        /// key's signature of the sender's account (what the node's
+        /// `author_rotateKeysWithOwner` answers). A verified person becomes
+        /// a candidate (again: new keys, same seat); an anchor sets its keys.
+        #[pallet::call_index(0)]
+        #[pallet::weight(weight_of::<T>(60_000_000, 7, 5))]
+        pub fn join(
+            origin: OriginFor<T>,
+            keys: <T::NodeKeys as NodeKeys<T::AccountId, T::AuthorityId>>::Keys,
+            proof: Vec<u8>,
+        ) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            if Anchors::<T>::get().contains(&who) {
+                T::NodeKeys::register(&who, keys, &proof)?;
+                Self::deposit_event(Event::AnchorKeysSet { anchor: who });
+                return Ok(());
+            }
+            let person = T::Persons::person_of(&who).ok_or(Error::<T>::NotAPerson)?;
+            ensure!(
+                !Blacklist::<T>::contains_key(person),
+                Error::<T>::Blacklisted
+            );
+            let old = Candidates::<T>::get(person);
+            if old.is_none() {
+                ensure!(
+                    Candidates::<T>::count() < T::MaxCandidates::get(),
+                    Error::<T>::TooManyCandidates
+                );
+            }
+            let key = T::NodeKeys::register(&who, keys, &proof)?;
+            if let Some(old) = &old {
+                if old.key != key {
+                    KeyOwner::<T>::remove(&old.key);
+                }
+                if old.account != who {
+                    T::NodeKeys::unregister(&old.account);
+                }
+            }
+            KeyOwner::<T>::insert(&key, person);
+            Candidates::<T>::insert(
+                person,
+                Candidate {
+                    account: who,
+                    key,
+                    ring: ring_of(&person),
+                    // a new node shows first that it runs
+                    last_heartbeat: None,
+                },
+            );
+            Self::deposit_event(if old.is_some() {
+                Event::KeysChanged { person }
+            } else {
+                Event::Joined { person }
+            });
+            Ok(())
+        }
+
+        /// Take the node back: the person is no candidate any more, the
+        /// keys are removed; an anchor removes its keys.
+        #[pallet::call_index(1)]
+        #[pallet::weight(weight_of::<T>(40_000_000, 4, 4))]
+        pub fn leave(origin: OriginFor<T>) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            if Anchors::<T>::get().contains(&who) {
+                T::NodeKeys::unregister(&who);
+                Self::deposit_event(Event::AnchorLeft { anchor: who });
+                return Ok(());
+            }
+            let person = T::Persons::person_of(&who).ok_or(Error::<T>::NotAPerson)?;
+            let candidate = Candidates::<T>::get(person).ok_or(Error::<T>::NotACandidate)?;
+            Self::remove_candidate(person, &candidate);
+            Self::deposit_event(Event::Left { person });
+            Ok(())
+        }
+
+        /// The node of a candidate is online in this shift. Sent without
+        /// signer by the node's offchain worker; `signature` by the node's
+        /// block-writing key over [`heartbeat_payload`].
+        #[pallet::call_index(2)]
+        #[pallet::weight(weight_of::<T>(30_000_000, 2, 1))]
+        pub fn heartbeat(
+            origin: OriginFor<T>,
+            heartbeat: Heartbeat<T::PersonId>,
+            signature: <T::AuthorityId as RuntimeAppPublic>::Signature,
+        ) -> DispatchResult {
+            ensure_none(origin)?;
+            Self::check_heartbeat(&heartbeat, &signature).map_err(|_| Error::<T>::BadHeartbeat)?;
+            Candidates::<T>::mutate(heartbeat.person, |candidate| {
+                if let Some(candidate) = candidate {
+                    candidate.last_heartbeat = Some(heartbeat.shift);
+                }
+            });
+            Ok(())
+        }
+
+        /// Add an anchor. It writes from the shift after next once it has
+        /// set its keys with [`Pallet::join`].
+        #[pallet::call_index(3)]
+        #[pallet::weight(weight_of::<T>(20_000_000, 1, 1))]
+        pub fn add_anchor(origin: OriginFor<T>, anchor: T::AccountId) -> DispatchResult {
+            T::AuthorityOrigin::ensure_origin(origin)?;
+            Anchors::<T>::try_mutate(|anchors| {
+                ensure!(!anchors.contains(&anchor), Error::<T>::AlreadyAnAnchor);
+                anchors
+                    .try_push(anchor.clone())
+                    .map_err(|_| Error::<T>::TooManyAnchors)
+            })?;
+            Self::deposit_event(Event::AnchorAdded { anchor });
+            Ok(())
+        }
+
+        /// Remove an anchor. It writes no more from the shift after next.
+        #[pallet::call_index(4)]
+        #[pallet::weight(weight_of::<T>(20_000_000, 1, 1))]
+        pub fn remove_anchor(origin: OriginFor<T>, anchor: T::AccountId) -> DispatchResult {
+            T::AuthorityOrigin::ensure_origin(origin)?;
+            Anchors::<T>::try_mutate(|anchors| {
+                let before = anchors.len();
+                anchors.retain(|a| *a != anchor);
+                ensure!(anchors.len() < before, Error::<T>::NotAnAnchor);
+                Ok::<(), Error<T>>(())
+            })?;
+            Self::deposit_event(Event::AnchorRemoved { anchor });
+            Ok(())
+        }
+
+        /// Bar a person from writing, e.g. after their node signed two
+        /// blocks or votes for the same place. Takes their node off.
+        ///
+        /// Offene Frage: for good (until lifted) or for a time.
+        #[pallet::call_index(5)]
+        #[pallet::weight(weight_of::<T>(40_000_000, 3, 4))]
+        pub fn blacklist(origin: OriginFor<T>, person: T::PersonId) -> DispatchResult {
+            T::AuthorityOrigin::ensure_origin(origin)?;
+            Blacklist::<T>::insert(person, ());
+            if let Some(candidate) = Candidates::<T>::get(person) {
+                Self::remove_candidate(person, &candidate);
+            }
+            Self::deposit_event(Event::Blacklisted { person });
+            Ok(())
+        }
+
+        /// Lift the bar.
+        #[pallet::call_index(6)]
+        #[pallet::weight(weight_of::<T>(20_000_000, 1, 1))]
+        pub fn unblacklist(origin: OriginFor<T>, person: T::PersonId) -> DispatchResult {
+            T::AuthorityOrigin::ensure_origin(origin)?;
+            ensure!(
+                Blacklist::<T>::take(person).is_some(),
+                Error::<T>::NotBlacklisted
+            );
+            Self::deposit_event(Event::Unblacklisted { person });
+            Ok(())
+        }
+    }
+
+    #[pallet::validate_unsigned]
+    impl<T: Config> ValidateUnsigned for Pallet<T> {
+        type Call = Call<T>;
+
+        fn validate_unsigned(_source: TransactionSource, call: &Self::Call) -> TransactionValidity {
+            let Call::heartbeat {
+                heartbeat,
+                signature,
+            } = call
+            else {
+                return InvalidTransaction::Call.into();
+            };
+            Self::check_heartbeat(heartbeat, signature)?;
+            ValidTransaction::with_tag_prefix("CapitaWritersHeartbeat")
+                .priority(T::UnsignedPriority::get())
+                .and_provides((heartbeat.person, heartbeat.shift))
+                .longevity(T::HeartbeatLongevity::get())
+                .propagate(true)
+                .build()
+        }
+    }
+
+    #[pallet::hooks]
+    impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
+        fn offchain_worker(now: BlockNumberFor<T>) {
+            if sp_io::offchain::is_validator() {
+                Self::send_heartbeats(now);
+            }
+        }
+
+        fn integrity_test() {
+            assert!(
+                T::PerShift::get().saturating_add(T::MaxAnchors::get()) <= T::MaxWriters::get(),
+                "MaxWriters must hold PerShift candidates and MaxAnchors anchors"
+            );
+            assert!(T::MinPersons::get() >= 1, "MinPersons is at least one");
+        }
+    }
+
+    impl<T: Config> Pallet<T> {
+        /// Whether `heartbeat` is one the chain takes now.
+        pub fn check_heartbeat(
+            heartbeat: &Heartbeat<T::PersonId>,
+            signature: &<T::AuthorityId as RuntimeAppPublic>::Signature,
+        ) -> Result<(), InvalidTransaction> {
+            let current = CurrentShift::<T>::get();
+            if heartbeat.shift < current {
+                return Err(InvalidTransaction::Stale);
+            }
+            if heartbeat.shift > current {
+                return Err(InvalidTransaction::Future);
+            }
+            let candidate =
+                Candidates::<T>::get(heartbeat.person).ok_or(InvalidTransaction::BadSigner)?;
+            if candidate
+                .last_heartbeat
+                .is_some_and(|last| last >= heartbeat.shift)
+            {
+                return Err(InvalidTransaction::Stale);
+            }
+            if !candidate
+                .key
+                .verify(&heartbeat_payload(heartbeat), signature)
+            {
+                return Err(InvalidTransaction::BadProof);
+            }
+            Ok(())
+        }
+
+        /// The offchain worker of a node: one heartbeat per shift for each
+        /// candidate whose key this node holds; again after
+        /// [`RESEND_AFTER`] blocks if it did not arrive.
+        pub fn send_heartbeats(now: BlockNumberFor<T>) {
+            let shift = CurrentShift::<T>::get();
+            for key in T::AuthorityId::all() {
+                let Some(person) = KeyOwner::<T>::get(&key) else {
+                    continue;
+                };
+                let Some(candidate) = Candidates::<T>::get(person) else {
+                    continue;
+                };
+                if candidate.key != key || candidate.last_heartbeat == Some(shift) {
+                    continue;
+                }
+                let local = (b"capita/writers/sent", person).encode();
+                let resend = BlockNumberFor::<T>::from(RESEND_AFTER);
+                let due = StorageValueRef::persistent(&local).mutate(
+                    |last: Result<
+                        Option<(ShiftIndex, BlockNumberFor<T>)>,
+                        StorageRetrievalError,
+                    >| {
+                        match last {
+                            Ok(Some((sent, at)))
+                                if sent == shift && now.saturating_sub(at) < resend =>
+                            {
+                                Err(())
+                            }
+                            _ => Ok((shift, now)),
+                        }
+                    },
+                );
+                if due.is_err() {
+                    continue;
+                }
+                let heartbeat = Heartbeat { person, shift };
+                let Some(signature) = key.sign(&heartbeat_payload(&heartbeat)) else {
+                    continue;
+                };
+                let call = Call::heartbeat {
+                    heartbeat,
+                    signature,
+                };
+                // refused by the pool: tried again after RESEND_AFTER blocks
+                let _ = SubmitTransaction::<T, Call<T>>::submit_transaction(T::create_bare(
+                    call.into(),
+                ));
+            }
+        }
+
+        /// The writers of shift `next`, for `pallet-session`'s
+        /// `SessionManager::new_session`; `None` = the same as now. Called
+        /// when shift `next - 1` starts, so the heartbeats of `next - 2` are
+        /// the newest. Also takes off candidates who are no persons any more
+        /// or whose keys are gone.
+        pub fn plan(next: ShiftIndex) -> Option<Vec<T::AccountId>> {
+            let ended = next.saturating_sub(2);
+            let floor = ended.saturating_sub(T::Grace::get());
+            let anchors = Anchors::<T>::get();
+            let mut gone = Vec::new();
+            let mut online = Vec::new();
+            for (person, candidate) in Candidates::<T>::iter() {
+                if !T::Persons::is_person(&person, &candidate.account)
+                    || !T::NodeKeys::has_keys(&candidate.account)
+                {
+                    gone.push((person, candidate));
+                    continue;
+                }
+                if anchors.contains(&candidate.account) {
+                    continue;
+                }
+                if candidate.last_heartbeat.is_some_and(|last| last >= floor) {
+                    online.push((candidate.ring, candidate.account));
+                }
+            }
+            for (person, candidate) in gone {
+                Self::remove_candidate(person, &candidate);
+                Self::deposit_event(Event::Dropped { person });
+            }
+            online.sort();
+            let min = usize::try_from(T::MinPersons::get()).unwrap_or(usize::MAX);
+            let per_shift = usize::try_from(T::PerShift::get()).unwrap_or(0);
+            let persons = if online.len() >= min {
+                choose(&online, Cursor::<T>::get(), per_shift)
+            } else {
+                Vec::new()
+            };
+            if let Some((ring, _)) = persons.last() {
+                Cursor::<T>::put(ring);
+            }
+            let mut writers: Vec<T::AccountId> =
+                anchors.into_iter().filter(T::NodeKeys::has_keys).collect();
+            let anchor_count = u32::try_from(writers.len()).unwrap_or(u32::MAX);
+            let person_count = u32::try_from(persons.len()).unwrap_or(u32::MAX);
+            writers.extend(persons.into_iter().map(|(_, account)| account));
+            writers.sort();
+            writers.dedup();
+            if writers.is_empty() {
+                // nobody to write: the writers stay (never an empty list)
+                return None;
+            }
+            let writers = BoundedVec::<T::AccountId, T::MaxWriters>::truncate_from(writers);
+            Self::deposit_event(Event::ShiftPlanned {
+                shift: next,
+                anchors: anchor_count,
+                persons: person_count,
+            });
+            if writers == Planned::<T>::get() {
+                return None;
+            }
+            Planned::<T>::put(&writers);
+            Some(writers.into_inner())
+        }
+
+        /// The writers of the first two shifts: the anchors with keys.
+        pub fn plan_genesis() -> Option<Vec<T::AccountId>> {
+            let mut writers: Vec<T::AccountId> = Anchors::<T>::get()
+                .into_iter()
+                .filter(T::NodeKeys::has_keys)
+                .collect();
+            writers.sort();
+            if writers.is_empty() {
+                return None;
+            }
+            Planned::<T>::put(BoundedVec::truncate_from(writers.clone()));
+            Some(writers)
+        }
+
+        /// Shift `shift` starts (`SessionManager::start_session`).
+        pub fn start(shift: ShiftIndex) {
+            CurrentShift::<T>::put(shift);
+        }
+
+        fn remove_candidate(
+            person: T::PersonId,
+            candidate: &Candidate<T::AccountId, T::AuthorityId>,
+        ) {
+            Candidates::<T>::remove(person);
+            KeyOwner::<T>::remove(&candidate.key);
+            T::NodeKeys::unregister(&candidate.account);
+        }
+    }
+}

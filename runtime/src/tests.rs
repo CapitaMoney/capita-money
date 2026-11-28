@@ -2027,3 +2027,227 @@ fn a_block_takes_only_so_many_device_keys_without_a_person() {
         end_block();
     });
 }
+
+// ---------------------------------------------------------------- writers
+
+use crate::{SessionKeys, HOURS};
+use pallet_capita_writers::{heartbeat_payload, Heartbeat};
+use sp_consensus_aura::sr25519::AuthorityId as AuraId;
+use sp_consensus_grandpa::AuthorityId as GrandpaId;
+use sp_core::proof_of_possession::ProofOfPossessionGenerator as _;
+use sp_keyring::Sr25519Keyring::{Eve, Ferdie};
+
+/// The node of `who`: its two session keys, made from the name.
+fn node_of(who: Sr25519Keyring) -> (sp_core::sr25519::Pair, sp_core::ed25519::Pair) {
+    let seed = format!("//node-of-{who:?}");
+    (
+        sp_core::sr25519::Pair::from_string(&seed, None).unwrap(),
+        sp_core::ed25519::Pair::from_string(&seed, None).unwrap(),
+    )
+}
+
+/// What `who` sends to register their node: the keys and each key's proof
+/// that it signed `who`'s account, as `author_rotateKeysWithOwner` answers.
+fn join_call(who: Sr25519Keyring) -> pallet_capita_writers::Call<Runtime> {
+    let (mut aura, mut grandpa) = node_of(who);
+    let owner = who.to_account_id().encode();
+    let keys = SessionKeys {
+        aura: AuraId::from(aura.public()),
+        grandpa: GrandpaId::from(grandpa.public()),
+    };
+    let proof = (
+        aura.generate_proof_of_possession(&owner),
+        grandpa.generate_proof_of_possession(&owner),
+    )
+        .encode();
+    pallet_capita_writers::Call::join { keys, proof }
+}
+
+/// The heartbeat the node of `who` (person `person`) sends in the shift now.
+fn heartbeat_of(who: Sr25519Keyring, person: u32) -> UncheckedExtrinsic {
+    let heartbeat = Heartbeat {
+        person,
+        shift: pallet_capita_writers::CurrentShift::<Runtime>::get(),
+    };
+    let signature = node_of(who).0.sign(&heartbeat_payload(&heartbeat));
+    UncheckedExtrinsic::new_bare(RuntimeCall::Writers(
+        pallet_capita_writers::Call::heartbeat {
+            heartbeat,
+            signature: signature.into(),
+        },
+    ))
+}
+
+const FOUR: [Sr25519Keyring; 4] = [Charlie, Dave, Eve, Ferdie];
+
+/// Block 1: Bob is the verification service; blocks 2 to 5: Charlie, Dave,
+/// Eve and Ferdie open accounts and verify, one per block (a block takes
+/// few transactions of keys without a person) – identities 2 to 5. Each
+/// has sent three transactions.
+fn four_are_verified() {
+    start_block(1, 6);
+    assert_ok!(run(Bob, 0, pallet_capita::Call::open {}));
+    sudo(
+        0,
+        pallet_capita::Call::set_service_account {
+            account: Bob.to_account_id(),
+        },
+    );
+    end_block();
+    for (serial, who) in (1u8..).zip(FOUR) {
+        let number = BlockNumber::from(serial) + 1;
+        start_block(number, u64::from(number) * 6);
+        assert_ok!(run(who, 0, pallet_capita::Call::open {}));
+        assert_ok!(run(who, 1, pallet_capita::Call::pay_verification {}));
+        let name = format!("{who:?}");
+        assert_ok!(run(
+            who,
+            2,
+            present(claim(who, 1, serial, 730), Some(&name))
+        ));
+        end_block();
+    }
+    for (index, who) in (2u32..).zip(FOUR) {
+        assert_eq!(
+            Identity::identity_index_of(who.to_account_id()),
+            Some(index)
+        );
+    }
+}
+
+fn writers_now() -> Vec<AccountId> {
+    let mut writers = pallet_session::Validators::<Runtime>::get();
+    writers.sort();
+    writers
+}
+
+/// Opens and closes block `number` of a chain with a block every 6 seconds.
+fn block(number: BlockNumber) {
+    skip_to(number);
+    start_block(number, u64::from(number) * 6);
+    end_block();
+}
+
+#[test]
+fn verified_persons_write_in_shifts_beside_the_anchor_and_drop_out_when_absent() {
+    dev().execute_with(|| {
+        // the anchor of the development chain writes alone
+        assert_eq!(writers_now(), vec![Alice.to_account_id()]);
+        assert_eq!(pallet_aura::Authorities::<Runtime>::get().len(), 1);
+        four_are_verified();
+
+        // block 6, shift 0: the four register their nodes, which beat
+        start_block(6, 36);
+        // not a person: refused
+        assert_noop!(
+            RuntimeCall::from(join_call(Bob)).dispatch(RuntimeOrigin::signed(Bob.to_account_id())),
+            pallet_capita_writers::Error::<Runtime>::NotAPerson
+        );
+        // keys whose proof names another account: refused
+        let proof_for_dave = join_call(Dave);
+        assert_noop!(
+            RuntimeCall::from(proof_for_dave.clone())
+                .dispatch(RuntimeOrigin::signed(Charlie.to_account_id())),
+            pallet_session::Error::<Runtime>::InvalidProof
+        );
+        // the session pallet's own calls are closed
+        let pallet_capita_writers::Call::join { keys, proof } = proof_for_dave else {
+            unreachable!()
+        };
+        assert_noop!(
+            RuntimeCall::Session(pallet_session::Call::set_keys { keys, proof })
+                .dispatch(RuntimeOrigin::signed(Dave.to_account_id())),
+            frame_system::Error::<Runtime>::CallFiltered
+        );
+        for who in FOUR {
+            assert_ok!(run(who, 3, join_call(who)));
+        }
+        // only signed by the person's own node key
+        assert_eq!(
+            Executive::apply_extrinsic(heartbeat_of(Charlie, 3)),
+            Err(TransactionValidityError::Invalid(
+                InvalidTransaction::BadProof
+            ))
+        );
+        for (index, who) in (2u32..).zip(FOUR) {
+            assert_ok!(Executive::apply_extrinsic(heartbeat_of(who, index)).unwrap());
+        }
+        // once per shift
+        assert_eq!(
+            Executive::apply_extrinsic(heartbeat_of(Charlie, 2)),
+            Err(TransactionValidityError::Invalid(InvalidTransaction::Stale))
+        );
+        end_block();
+        assert_eq!(pallet_capita_writers::Candidates::<Runtime>::count(), 4);
+
+        // shift 1 starts: the writers of shift 2 are chosen from the
+        // heartbeats of shift 0 – the anchor and the four
+        block(HOURS);
+        assert_eq!(writers_now(), vec![Alice.to_account_id()]);
+        let mut expected: Vec<AccountId> = FOUR.iter().map(|w| w.to_account_id()).collect();
+        expected.push(Alice.to_account_id());
+        expected.sort();
+        assert_eq!(
+            pallet_capita_writers::Planned::<Runtime>::get().into_inner(),
+            expected
+        );
+
+        // shift 2: they write; Aura and GRANDPA have the new list
+        block(2 * HOURS);
+        assert_eq!(writers_now(), expected);
+        assert_eq!(pallet_aura::Authorities::<Runtime>::get().len(), 5);
+        // one change of the GRANDPA list: the anchor alone → the five
+        assert_eq!(pallet_grandpa::CurrentSetId::<Runtime>::get(), 1);
+
+        // nobody beat in shifts 1 and 2: at shift 3 the anchor is planned
+        // alone, and writes alone from shift 4
+        block(3 * HOURS);
+        block(4 * HOURS);
+        assert_eq!(writers_now(), vec![Alice.to_account_id()]);
+        assert_eq!(pallet_aura::Authorities::<Runtime>::get().len(), 1);
+        assert_eq!(pallet_grandpa::CurrentSetId::<Runtime>::get(), 2);
+        // still candidates, back with their next heartbeat
+        assert_eq!(pallet_capita_writers::Candidates::<Runtime>::count(), 4);
+    });
+}
+
+#[test]
+fn a_candidate_whose_claim_is_taken_back_is_taken_off_at_the_next_shift() {
+    dev().execute_with(|| {
+        four_are_verified();
+        start_block(6, 36);
+        assert_ok!(run(Charlie, 3, join_call(Charlie)));
+        assert_ok!(run(Dave, 3, join_call(Dave)));
+        // the identity service takes the claim of Charlie (serial 1) back
+        let revocation = Revocation {
+            issuer: IssuerId(0),
+            serial: Serial([1; 16]),
+        };
+        let bytes = revocation_bytes(&Credential::audience(), &revocation);
+        let signature = capita_credential::types::Signature::Ed25519(issuer_key().sign(&bytes).0);
+        assert_ok!(run(
+            Dave,
+            4,
+            pallet_capita_credential::Call::revoke {
+                revocation,
+                signature
+            }
+        ));
+        assert!(!Membership::is_member(&2));
+        end_block();
+        // at the next shift change Charlie is no candidate, the keys are gone
+        block(HOURS);
+        assert_eq!(pallet_capita_writers::Candidates::<Runtime>::get(2), None);
+        assert!(pallet_capita_writers::Candidates::<Runtime>::get(3).is_some());
+        assert!(!pallet_session::NextKeys::<Runtime>::contains_key(
+            Charlie.to_account_id()
+        ));
+        // and cannot register again
+        start_block(HOURS + 1, u64::from(HOURS + 1) * 6);
+        assert_eq!(
+            run(Charlie, 4, join_call(Charlie)),
+            Err(pallet_capita_writers::Error::<Runtime>::NotAPerson.into())
+        );
+        end_block();
+    });
+}

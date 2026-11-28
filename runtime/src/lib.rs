@@ -16,7 +16,8 @@
 //! Runtime of the Capita Money test chain.
 //!
 //! The rules live in `capita-core`, their chain form in `pallet-capita`. This
-//! crate only composes: consensus (Aura, GRANDPA), time, a sudo key that
+//! crate only composes: consensus (Aura, GRANDPA, writers in shifts by
+//! `pallet-capita-writers` and `pallet-session`, ADR 0033), time, a sudo key that
 //! stands in for governance, the rules, Duniter's identity and membership
 //! pallets, and the credential pallet that decides who is a person. Design:
 //! `docs/adr/0010-test-chain.md`, `docs/adr/0011-identity-by-credentials.md`.
@@ -36,6 +37,7 @@ pub mod nonce;
 pub mod quota;
 #[cfg(test)]
 mod tests;
+pub mod writers;
 
 use alloc::vec::Vec;
 use sp_runtime::{
@@ -94,7 +96,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     spec_name: alloc::borrow::Cow::Borrowed("capita-test"),
     impl_name: alloc::borrow::Cow::Borrowed("capita-test"),
     authoring_version: 1,
-    spec_version: 8,
+    spec_version: 9,
     impl_version: 1,
     apis: apis::RUNTIME_API_VERSIONS,
     transaction_version: 2,
@@ -231,6 +233,16 @@ mod runtime {
 
     #[runtime::pallet_index(4)]
     pub type Sudo = pallet_sudo;
+
+    // before the session pallet: its genesis asks for the first writers
+    #[runtime::pallet_index(5)]
+    pub type Writers = pallet_capita_writers;
+
+    #[runtime::pallet_index(6)]
+    pub type Session = pallet_session;
+
+    #[runtime::pallet_index(7)]
+    pub type Historical = pallet_session::historical;
 
     /// The rules of Capita Money.
     #[runtime::pallet_index(10)]

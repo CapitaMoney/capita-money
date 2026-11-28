@@ -178,19 +178,21 @@ jobs:
       # compiler errors and failed tests become annotations of the run
       - run: echo "::add-matcher::.github/rust-problem-matcher.json"
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --target wasm32v1-none
-      - run: cargo clippy -p pallet-capita -p pallet-capita-credential -p pallet-capita-door -p pallet-capita-keys -p pallet-capita-quota --all-targets -- -D warnings
-      - run: cargo test -p pallet-capita -p pallet-capita-credential -p pallet-capita-door -p pallet-capita-keys -p pallet-capita-quota
+      - run: cargo clippy -p pallet-capita -p pallet-capita-credential -p pallet-capita-door -p pallet-capita-keys -p pallet-capita-quota -p pallet-capita-writers --all-targets -- -D warnings
+      - run: cargo test -p pallet-capita -p pallet-capita-credential -p pallet-capita-door -p pallet-capita-keys -p pallet-capita-quota -p pallet-capita-writers
       - run: cargo check -p pallet-capita --features try-runtime
       - run: cargo check -p pallet-capita-credential --features try-runtime
       - run: cargo check -p pallet-capita-door --features try-runtime
       - run: cargo check -p pallet-capita-keys --features try-runtime
       - run: cargo check -p pallet-capita-quota --features try-runtime
+      - run: cargo check -p pallet-capita-writers --features try-runtime
       # the form the pallets take inside a runtime: WebAssembly, no std
       - run: cargo check -p pallet-capita --no-default-features --target wasm32v1-none
       - run: cargo check -p pallet-capita-credential --no-default-features --target wasm32v1-none
       - run: cargo check -p pallet-capita-door --no-default-features --target wasm32v1-none
       - run: cargo check -p pallet-capita-keys --no-default-features --target wasm32v1-none
       - run: cargo check -p pallet-capita-quota --no-default-features --target wasm32v1-none
+      - run: cargo check -p pallet-capita-writers --no-default-features --target wasm32v1-none
   # The test chain, natively: genesis, signed transactions, invariants.
   runtime:
     runs-on: ubuntu-latest
@@ -235,6 +237,23 @@ jobs:
           tail -n 50 node.log
           tail -n 6 node.log | cut -c 1-300 | while IFS= read -r line; do echo "::error::$line"; done
           exit 1
+      # The writers come from the session pallet (ADR 0033): GRANDPA still
+      # finalizes, and a node makes session keys with the proof `writers.join`
+      # takes.
+      - name: the chain finalizes blocks and a node makes keys for a writer
+        run: |
+          rpc() { curl -s -H 'Content-Type: application/json' -d "{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"$1\",\"params\":$2}" http://127.0.0.1:9944; }
+          for i in $(seq 1 30); do
+            sleep 6
+            head=$(rpc chain_getFinalizedHead '[]' | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"])')
+            number=$(rpc chain_getHeader "[\"$head\"]" | python3 -c 'import json,sys; print(int(json.load(sys.stdin)["result"]["number"], 16))')
+            echo "finalized: $number"
+            [ "$number" -gt 0 ] && break
+          done
+          [ "$number" -gt 0 ] || { tail -n 30 node.log; echo "::error::no block finalized"; exit 1; }
+          keys=$(rpc author_rotateKeysWithOwner '["0x90b5ab205c6974c9ea841be688864633dc9ca8a357843eeacf2314649965fe22"]')
+          echo "$keys"
+          echo "$keys" | python3 -c 'import json,sys; r=json.load(sys.stdin)["result"]; assert len(r["keys"]) == 2 + 2 * 64 and len(r["proof"]) == 2 + 2 * 128, r'
       # A real node checks what the door writes by hand: the voucher of the
       # door of the test chains passes the signature check and waits for an
       # account to be opened; one signed with another key is refused.

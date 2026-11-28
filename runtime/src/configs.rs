@@ -36,13 +36,16 @@ use sp_consensus_aura::sr25519::AuthorityId as AuraId;
 use sp_runtime::{traits::Verify, Perbill};
 use sp_version::RuntimeVersion;
 
+use super::writers::{
+    DuniterPersons, Identified, NoDeposit, NoDirectSessionCalls, SessionNodeKeys, Shifts,
+};
 use super::{
     blocks,
     identity::{CapitaPurchases, CapitaRules, CredentialLink, DuniterIdentities},
     quota::{KeysGate, WhoSends},
     AccountId, Aura, Block, BlockNumber, Hash, Identity, IdtyIndex, Nonce, PalletInfo, Runtime,
-    RuntimeCall, RuntimeEvent, RuntimeOrigin, RuntimeTask, Signature, Timestamp, DAYS,
-    SLOT_DURATION, VERSION,
+    RuntimeCall, RuntimeEvent, RuntimeOrigin, RuntimeTask, SessionKeys, Signature, Timestamp, DAYS,
+    HOURS, SLOT_DURATION, VERSION,
 };
 
 const NORMAL_DISPATCH_RATIO: Perbill = Perbill::from_percent(75);
@@ -80,8 +83,12 @@ impl frame_system::Config for Runtime {
     /// 42 = generic address format. Offene Frage: an own prefix for Capita.
     type SS58Prefix = SS58Prefix;
     type MaxConsumers = ConstU32<16>;
+    /// Every call but the session pallet's own: node keys are set through
+    /// `writers.join` (ADR 0033).
+    type BaseCallFilter = NoDirectSessionCalls;
 }
 
+/// The writers come from the session pallet, shift by shift (ADR 0033).
 impl pallet_aura::Config for Runtime {
     type AuthorityId = AuraId;
     type DisabledValidators = ();
@@ -98,6 +105,70 @@ impl pallet_grandpa::Config for Runtime {
     type MaxSetIdSessionEntries = ConstU64<0>;
     type KeyOwnerProof = sp_core::Void;
     type EquivocationReportSystem = ();
+}
+
+parameter_types! {
+    /// Length of a shift of the block writers: one hour (ADR 0033).
+    /// Offene Frage (owner): 1 hour?
+    pub const ShiftBlocks: BlockNumber = HOURS;
+    /// Shifts start at block 0.
+    pub const ShiftOffset: BlockNumber = 0;
+}
+
+/// Shifts of the block writers = sessions (rules diary 31, ADR 0033). Keys
+/// cost no deposit: there are no fees (diary 12, 32).
+impl pallet_session::Config for Runtime {
+    type RuntimeEvent = RuntimeEvent;
+    type ValidatorId = AccountId;
+    type ValidatorIdOf = sp_runtime::traits::ConvertInto;
+    type ShouldEndSession = pallet_session::PeriodicSessions<ShiftBlocks, ShiftOffset>;
+    type NextSessionRotation = pallet_session::PeriodicSessions<ShiftBlocks, ShiftOffset>;
+    type SessionManager = pallet_session::historical::NoteHistoricalRoot<Runtime, Shifts>;
+    type SessionHandler = <SessionKeys as sp_runtime::traits::OpaqueKeys>::KeyTypeIdProviders;
+    type Keys = SessionKeys;
+    type DisablingStrategy = ();
+    type WeightInfo = ();
+    type Currency = NoDeposit;
+    type KeyDeposit = ConstU64<0>;
+}
+
+/// The writers of past shifts, kept as a root of their keys: proofs that a
+/// key wrote in a shift (equivocation reports, ADR 0033 stage 1b). Pruned to
+/// `writers::KEEP_SHIFTS`.
+impl pallet_session::historical::Config for Runtime {
+    type RuntimeEvent = RuntimeEvent;
+    type FullIdentification = ();
+    type FullIdentificationOf = Identified;
+}
+
+parameter_types! {
+    /// Place of a heartbeat in the pool: below a redeeming voucher.
+    pub const HeartbeatPriority: u64 = 1 << 19;
+}
+
+/// Who writes the blocks: verified persons in shifts beside the anchors
+/// (rules diary 31, ADR 0033). The numbers are Claude defaults:
+/// Offene Frage (owner): 21 persons per shift, at least 4 online?
+impl pallet_capita_writers::Config for Runtime {
+    type PersonId = IdtyIndex;
+    type Persons = DuniterPersons;
+    type AuthorityId = AuraId;
+    type NodeKeys = SessionNodeKeys;
+    /// Offene Frage: E1 – who governs; root on the test chains.
+    type AuthorityOrigin = EnsureRoot<AccountId>;
+    /// GRANDPA needs more than 2/3: 15 of 21 online, 6 may drop out.
+    type PerShift = ConstU32<21>;
+    /// With fewer online persons the anchors write alone (rule 31 plan).
+    type MinPersons = ConstU32<4>;
+    /// A heartbeat counts for the shift it was sent in and the next.
+    type Grace = ConstU32<1>;
+    type MaxAnchors = ConstU32<8>;
+    /// The most Aura and GRANDPA take (`MaxAuthorities`).
+    type MaxWriters = ConstU32<32>;
+    type MaxCandidates = ConstU32<1000>;
+    type UnsignedPriority = HeartbeatPriority;
+    /// About one tenth of a shift.
+    type HeartbeatLongevity = ConstU64<64>;
 }
 
 impl pallet_timestamp::Config for Runtime {

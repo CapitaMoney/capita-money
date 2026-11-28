@@ -20,6 +20,7 @@ members = [
     "pallets/door",
     "pallets/keys",
     "pallets/quota",
+    "pallets/writers",
     "runtime",
     "node",
     "services/door",
@@ -69,6 +70,7 @@ pallet-capita-credential = { path = "pallets/credential", default-features = fal
 pallet-capita-door = { path = "pallets/door", default-features = false }
 pallet-capita-keys = { path = "pallets/keys", default-features = false }
 pallet-capita-quota = { path = "pallets/quota", default-features = false }
+pallet-capita-writers = { path = "pallets/writers", default-features = false }
 capita-runtime = { path = "runtime", default-features = false }
 
 clap = { version = "4.5" }
@@ -95,6 +97,7 @@ frame-system-rpc-runtime-api = { git = "https://github.com/CapitaMoney/capita-po
 frame-try-runtime = { git = "https://github.com/CapitaMoney/capita-polkadot-sdk", rev = "4fd8081b96595ff1341ba4e7754a21dd8a28bfb8", default-features = false }
 pallet-aura = { git = "https://github.com/CapitaMoney/capita-polkadot-sdk", rev = "4fd8081b96595ff1341ba4e7754a21dd8a28bfb8", default-features = false }
 pallet-grandpa = { git = "https://github.com/CapitaMoney/capita-polkadot-sdk", rev = "4fd8081b96595ff1341ba4e7754a21dd8a28bfb8", default-features = false }
+pallet-session = { git = "https://github.com/CapitaMoney/capita-polkadot-sdk", rev = "4fd8081b96595ff1341ba4e7754a21dd8a28bfb8", default-features = false }
 pallet-sudo = { git = "https://github.com/CapitaMoney/capita-polkadot-sdk", rev = "4fd8081b96595ff1341ba4e7754a21dd8a28bfb8", default-features = false }
 pallet-timestamp = { git = "https://github.com/CapitaMoney/capita-polkadot-sdk", rev = "4fd8081b96595ff1341ba4e7754a21dd8a28bfb8", default-features = false }
 sp-api = { git = "https://github.com/CapitaMoney/capita-polkadot-sdk", rev = "4fd8081b96595ff1341ba4e7754a21dd8a28bfb8", default-features = false }

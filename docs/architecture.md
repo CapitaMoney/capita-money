@@ -42,6 +42,7 @@ flowchart TB
 | `capita-core` | rules, data model, ports | `crates/capita-core` |
 | `pallet-capita` | same core inside a runtime (ADR 0009) | `pallets/capita` |
 | runtime + node | local test chain: `pallet-capita`, Duniter identity + membership, Aura/GRANDPA, sudo (ADR 0010) | `runtime`, `node` |
+| `pallet-capita-writers` | block writers: verified persons in one-hour shifts (session pallet) beside anchor nodes, heartbeat, blacklist (ADR 0033) | `pallets/writers`, wiring `runtime/src/writers.rs` |
 | `capita-credential` | claims of identity services: format, signed bytes, check (ADR 0011) | `crates/capita-credential` |
 | `pallet-capita-credential` | list of trusted issuers and their claims on chain; steers Duniter's identity and membership | `pallets/credential`, wiring `runtime/src/identity.rs` |
 | `capita-door`, `pallet-capita-door`, door service | euro door: GNU Taler payment in, voucher (chain mints once) or tickets (identity service accepts once) out (ADR 0018) | `crates/capita-door`, `pallets/door`, `services/door` |

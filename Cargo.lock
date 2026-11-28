@@ -1313,9 +1313,11 @@ dependencies = [
  "pallet-capita-door",
  "pallet-capita-keys",
  "pallet-capita-quota",
+ "pallet-capita-writers",
  "pallet-grandpa",
  "pallet-identity",
  "pallet-membership",
+ "pallet-session",
  "pallet-sudo",
  "pallet-timestamp",
  "parity-scale-codec",
@@ -6837,6 +6839,19 @@ dependencies = [
  "frame-system",
  "parity-scale-codec",
  "scale-info",
+ "sp-io",
+ "sp-runtime",
+]
+
+[[package]]
+name = "pallet-capita-writers"
+version = "0.1.0"
+dependencies = [
+ "frame-support",
+ "frame-system",
+ "parity-scale-codec",
+ "scale-info",
+ "sp-core",
  "sp-io",
  "sp-runtime",
 ]
