@@ -98,7 +98,11 @@ pub struct ListedKeys;
 impl crate::NodeKeys<u64, UintAuthorityId> for ListedKeys {
     type Keys = UintAuthorityId;
 
-    fn register(who: &u64, keys: UintAuthorityId, proof: &[u8]) -> Result<UintAuthorityId, DispatchError> {
+    fn register(
+        who: &u64,
+        keys: UintAuthorityId,
+        proof: &[u8],
+    ) -> Result<UintAuthorityId, DispatchError> {
         if proof != PROOF {
             return Err(DispatchError::Other("bad proof"));
         }

@@ -24,7 +24,7 @@
 
 use crate::{
     identity::{creator, CREATOR_NAME},
-    AccountId, BlockNumber, IdtyIndex, Runtime, RuntimeGenesisConfig,
+    AccountId, BlockNumber, IdtyIndex, Runtime, RuntimeGenesisConfig, SessionKeys,
 };
 use alloc::{collections::BTreeMap, vec, vec::Vec};
 use capita_core::attributes::VerificationLevel;
@@ -121,13 +121,14 @@ pub const PASSKEY_ORIGINS: [&str; 5] = [
     "android:apk-key-hash:tBJj4apsvlOD17ABfX121JoOTV102WbBwb8DU1HhcO4",
 ];
 
-/// Genesis of a test network: `initial_authorities` produce and finalise
-/// blocks, `root` holds the sudo key, `params` are the monetary rules and
+/// Genesis of a test network: `initial_authorities` (account, Aura key,
+/// GRANDPA key) are the anchors that produce and finalise blocks (ADR
+/// 0033; persons join them later), `root` holds the sudo key, `params` are the monetary rules and
 /// `top_level` the highest verification level they ask for. No person is a
 /// member yet: members come from claims. The one identity is the creator of
 /// identities, with a membership that never runs out.
 fn testnet_genesis(
-    initial_authorities: Vec<(AuraId, GrandpaId)>,
+    initial_authorities: Vec<(AccountId, AuraId, GrandpaId)>,
     root: AccountId,
     params: Option<Params>,
     top_level: VerificationLevel,
@@ -152,16 +153,26 @@ fn testnet_genesis(
         },
     )]);
     build_struct_json_patch!(RuntimeGenesisConfig {
-        aura: pallet_aura::GenesisConfig {
-            authorities: initial_authorities
+        // Aura and GRANDPA take their writers from the session pallet
+        writers: pallet_capita_writers::GenesisConfig {
+            anchors: initial_authorities
                 .iter()
                 .map(|x| x.0.clone())
                 .collect::<Vec<_>>(),
         },
-        grandpa: pallet_grandpa::GenesisConfig {
-            authorities: initial_authorities
+        session: pallet_session::GenesisConfig {
+            keys: initial_authorities
                 .iter()
-                .map(|x| (x.1.clone(), 1))
+                .map(|(account, aura, grandpa)| {
+                    (
+                        account.clone(),
+                        account.clone(),
+                        SessionKeys {
+                            aura: aura.clone(),
+                            grandpa: grandpa.clone(),
+                        },
+                    )
+                })
                 .collect::<Vec<_>>(),
         },
         sudo: pallet_sudo::GenesisConfig { key: Some(root) },
@@ -184,6 +195,7 @@ fn testnet_genesis(
 pub fn development_config_genesis() -> Value {
     testnet_genesis(
         vec![(
+            Sr25519Keyring::Alice.to_account_id(),
             Sr25519Keyring::Alice.public().into(),
             Ed25519Keyring::Alice.public().into(),
         )],
@@ -203,10 +215,12 @@ pub fn local_config_genesis() -> Value {
     testnet_genesis(
         vec![
             (
+                Sr25519Keyring::Alice.to_account_id(),
                 Sr25519Keyring::Alice.public().into(),
                 Ed25519Keyring::Alice.public().into(),
             ),
             (
+                Sr25519Keyring::Bob.to_account_id(),
                 Sr25519Keyring::Bob.public().into(),
                 Ed25519Keyring::Bob.public().into(),
             ),

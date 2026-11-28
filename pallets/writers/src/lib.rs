@@ -142,7 +142,11 @@ pub fn ring_of<PersonId: Encode>(person: &PersonId) -> Ring {
 
 /// The next `count` of `online` (sorted by place on the ring) after the
 /// place `cursor`, going round the ring: everybody online serves in turn.
-pub fn choose<A: Clone>(online: &[(Ring, A)], cursor: Option<Ring>, count: usize) -> Vec<(Ring, A)> {
+pub fn choose<A: Clone>(
+    online: &[(Ring, A)],
+    cursor: Option<Ring>,
+    count: usize,
+) -> Vec<(Ring, A)> {
     let start = match cursor {
         Some(cursor) => online.partition_point(|(ring, _)| *ring <= cursor),
         None => 0,
@@ -578,7 +582,10 @@ pub mod pallet {
                 let local = (b"capita/writers/sent", person).encode();
                 let resend = BlockNumberFor::<T>::from(RESEND_AFTER);
                 let due = StorageValueRef::persistent(&local).mutate(
-                    |last: Result<Option<(ShiftIndex, BlockNumberFor<T>)>, StorageRetrievalError>| {
+                    |last: Result<
+                        Option<(ShiftIndex, BlockNumberFor<T>)>,
+                        StorageRetrievalError,
+                    >| {
                         match last {
                             Ok(Some((sent, at)))
                                 if sent == shift && now.saturating_sub(at) < resend =>
@@ -647,10 +654,8 @@ pub mod pallet {
             if let Some((ring, _)) = persons.last() {
                 Cursor::<T>::put(ring);
             }
-            let mut writers: Vec<T::AccountId> = anchors
-                .into_iter()
-                .filter(|anchor| T::NodeKeys::has_keys(anchor))
-                .collect();
+            let mut writers: Vec<T::AccountId> =
+                anchors.into_iter().filter(T::NodeKeys::has_keys).collect();
             let anchor_count = u32::try_from(writers.len()).unwrap_or(u32::MAX);
             let person_count = u32::try_from(persons.len()).unwrap_or(u32::MAX);
             writers.extend(persons.into_iter().map(|(_, account)| account));
@@ -677,7 +682,7 @@ pub mod pallet {
         pub fn plan_genesis() -> Option<Vec<T::AccountId>> {
             let mut writers: Vec<T::AccountId> = Anchors::<T>::get()
                 .into_iter()
-                .filter(|anchor| T::NodeKeys::has_keys(anchor))
+                .filter(T::NodeKeys::has_keys)
                 .collect();
             writers.sort();
             if writers.is_empty() {

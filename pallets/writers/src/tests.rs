@@ -19,10 +19,10 @@ use frame_support::{assert_noop, assert_ok};
 use sp_core::offchain::testing::{TestOffchainExt, TestTransactionPoolExt};
 use sp_core::offchain::{OffchainDbExt, OffchainWorkerExt, TransactionPoolExt};
 use sp_runtime::testing::UintAuthorityId;
+use sp_runtime::traits::ValidateUnsigned;
 use sp_runtime::transaction_validity::{
     InvalidTransaction, TransactionSource, TransactionValidity, TransactionValidityError,
 };
-use sp_runtime::traits::ValidateUnsigned;
 use sp_runtime::{DispatchError, RuntimeAppPublic};
 
 use crate::mock::*;
@@ -41,7 +41,11 @@ fn person(n: u32) -> u64 {
 }
 
 fn join(who: u64, key: u64) -> frame_support::dispatch::DispatchResult {
-    Writers::join(RuntimeOrigin::signed(who), UintAuthorityId(key), PROOF.to_vec())
+    Writers::join(
+        RuntimeOrigin::signed(who),
+        UintAuthorityId(key),
+        PROOF.to_vec(),
+    )
 }
 
 fn heartbeat_call(person: u32, key: u64, shift: u32) -> crate::Call<Test> {
@@ -83,7 +87,12 @@ fn invalid(e: InvalidTransaction) -> TransactionValidity {
 #[test]
 fn choose_takes_the_next_ones_round_the_ring() {
     let ring = |n: u8| [n; 16];
-    let online = vec![(ring(1), 'a'), (ring(3), 'b'), (ring(5), 'c'), (ring(7), 'd')];
+    let online = vec![
+        (ring(1), 'a'),
+        (ring(3), 'b'),
+        (ring(5), 'c'),
+        (ring(7), 'd'),
+    ];
     let names = |v: Vec<([u8; 16], char)>| v.into_iter().map(|(_, a)| a).collect::<String>();
     assert_eq!(names(choose(&online, None, 3)), "abc");
     assert_eq!(names(choose(&online, Some(ring(5)), 3)), "dab");
@@ -110,7 +119,11 @@ fn only_a_verified_person_joins_with_a_proof_and_has_one_seat() {
         assert_noop!(join(50, 50), Error::<Test>::NotAPerson);
         let alice = person(1);
         assert_noop!(
-            Writers::join(RuntimeOrigin::signed(alice), UintAuthorityId(1), b"no".to_vec()),
+            Writers::join(
+                RuntimeOrigin::signed(alice),
+                UintAuthorityId(1),
+                b"no".to_vec()
+            ),
             DispatchError::Other("bad proof")
         );
         // the key of an anchor's node is taken
@@ -197,7 +210,10 @@ fn a_heartbeat_counts_once_per_shift_from_the_node_key() {
         assert_eq!(ok.longevity, 10);
         assert_eq!(ok.priority, 100);
         beat(1);
-        assert_eq!(Candidates::<Test>::get(1).and_then(|c| c.last_heartbeat), Some(4));
+        assert_eq!(
+            Candidates::<Test>::get(1).and_then(|c| c.last_heartbeat),
+            Some(4)
+        );
         // once per shift
         assert_eq!(validity(1, 1, 4), invalid(InvalidTransaction::Stale));
         assert_noop!(
@@ -283,7 +299,10 @@ fn online_persons_serve_in_turn() {
             // all anchors plus three persons
             assert_eq!(writers.len(), 5);
             assert!(ANCHORS.iter().all(|a| writers.contains(a)));
-            let persons: Vec<u64> = writers.into_iter().filter(|w| !ANCHORS.contains(w)).collect();
+            let persons: Vec<u64> = writers
+                .into_iter()
+                .filter(|w| !ANCHORS.contains(w))
+                .collect();
             served.extend(persons);
             if s == 2 {
                 // two shifts of three cover all five
