@@ -4,6 +4,8 @@
 resolver = "2"
 members = [
     "crates/capita-attest",
+    "crates/capita-ballot",
+    "crates/capita-ballot-wasm",
     "crates/capita-chat",
     "crates/capita-core",
     "crates/capita-credential",
@@ -15,6 +17,7 @@ members = [
     "crates/capita-person-key",
     "crates/capita-rulefile",
     "crates/capita-rules",
+    "pallets/ballot",
     "pallets/capita",
     "pallets/credential",
     "pallets/door",
@@ -26,12 +29,14 @@ members = [
     "services/door",
     "services/issuer",
     "services/face",
+    "tools/ballot-trustee",
 ]
 # Plain `cargo test` covers the crates without the Polkadot SDK only; the
 # pallets pull in all of it: `cargo test -p pallet-capita`,
 # `-p pallet-capita-credential`, `-p capita-runtime`, `-p capita-node`.
 default-members = [
     "crates/capita-attest",
+    "crates/capita-ballot",
     "crates/capita-chat",
     "crates/capita-core",
     "crates/capita-credential",
@@ -66,6 +71,8 @@ capita-person-key = { path = "crates/capita-person-key", default-features = fals
 capita-rulefile = { path = "crates/capita-rulefile" }
 capita-rules = { path = "crates/capita-rules", default-features = false }
 pallet-capita = { path = "pallets/capita", default-features = false }
+pallet-capita-ballot = { path = "pallets/ballot", default-features = false }
+capita-ballot = { path = "crates/capita-ballot", default-features = false }
 pallet-capita-credential = { path = "pallets/credential", default-features = false }
 pallet-capita-door = { path = "pallets/door", default-features = false }
 pallet-capita-keys = { path = "pallets/keys", default-features = false }
@@ -153,6 +160,42 @@ panic = "deny"
 # smaller. The crates of this workspace keep theirs.
 [profile.dev.package."*"]
 debug = false
+
+# The cryptography of the secret ballot (arkworks, dalek) optimised in
+# tests too: unoptimised, one membership proof takes minutes.
+[profile.dev.package.ark-ff]
+opt-level = 3
+[profile.dev.package.ark-ec]
+opt-level = 3
+[profile.dev.package.ark-bn254]
+opt-level = 3
+[profile.dev.package.ark-poly]
+opt-level = 3
+[profile.dev.package.ark-groth16]
+opt-level = 3
+[profile.dev.package.ark-relations]
+opt-level = 3
+[profile.dev.package.ark-r1cs-std]
+opt-level = 3
+[profile.dev.package.ark-crypto-primitives]
+opt-level = 3
+[profile.dev.package.ark-serialize]
+opt-level = 3
+[profile.dev.package.ark-std]
+opt-level = 3
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+[profile.dev.package.capita-ballot]
+opt-level = 3
+
+# The app's WebAssembly module of the secret ballot (app/scripts/build-ballot-wasm.sh).
+[profile.wasm]
+inherits = "release"
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
 
 [profile.release]
 opt-level = 3

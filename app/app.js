@@ -11,6 +11,7 @@ import * as M from "./money.js";
 import qrcode from "./vendor/qrcode.mjs";
 import * as D from "./device.js";
 import { install, plain } from "./screens.js";
+import { FEATURES } from "./features/list.js";
 
 const KEY = "capita-proto-v1";
 const BOOK = "capita-money-v1";
@@ -530,8 +531,51 @@ function toast(text) {
   toastTimer = setTimeout(() => { t.hidden = true; }, 3200);
 }
 
+// ------------------------------------------------------------ features
+// Feature modules (ADR 0034, point 5): each adds its screens and its
+// entries; it gets the core's services, and storage keys under its own id.
+const featureEntries = [];
+function core(id) {
+  const key = (k) => `${id}.${k}`;
+  return {
+    go,
+    toast,
+    store: { get: (k) => store.get(key(k)), set: (k, v) => store.set(key(k), v), del: (k) => store.del(key(k)) },
+    device: { on: () => D.on() && D.hasKey(), read: D.read, act: D.act, submitBare: D.submitBare, waitFor: D.waitFor },
+  };
+}
+function paintEntries() {
+  const box = $("#feature-entries");
+  box.replaceChildren();
+  for (const e of featureEntries) {
+    if (e.place !== "home" || !e.visible()) continue;
+    const b = Object.assign(document.createElement("button"), { className: "btn small", textContent: e.label });
+    b.dataset.go = e.go;
+    box.append(b);
+  }
+  box.hidden = !box.children.length;
+}
+async function loadFeatures() {
+  for (const id of FEATURES) {
+    try {
+      const mod = await import(`./features/${id}/index.js`);
+      for (const css of mod.manifest.styles ?? []) {
+        document.head.append(Object.assign(document.createElement("link"), { rel: "stylesheet", href: `features/${id}/${css}` }));
+      }
+      const f = mod.install(core(id));
+      $("main").insertAdjacentHTML("beforeend", f.html);
+      for (const [name, fn] of Object.entries(f.render)) render[name] = fn;
+      featureEntries.push(...f.entries);
+    } catch (e) {
+      console.warn(`feature ${id} not loaded`, e);
+    }
+  }
+  const home = render.home;
+  render.home = () => { home?.(); paintEntries(); };
+}
+
 // ------------------------------------------------------------ start
-route();
+loadFeatures().finally(route);
 if ("serviceWorker" in navigator && location.protocol === "https:") {
   navigator.serviceWorker.register("sw.js").catch(() => {});
 }

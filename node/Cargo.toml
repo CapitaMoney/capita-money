@@ -16,6 +16,9 @@ unsafe_code = "forbid"
 
 [dependencies]
 capita-runtime = { workspace = true, default-features = true }
+async-trait = "0.1"
+getrandom = "0.2"
+pallet-capita-ballot = { workspace = true, default-features = true }
 clap = { workspace = true, features = ["derive"] }
 futures = { workspace = true, features = ["thread-pool"] }
 jsonrpsee = { workspace = true, features = ["server"] }

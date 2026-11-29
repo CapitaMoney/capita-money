@@ -275,6 +275,40 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
          \x20   /// Transactions of keys without a person one block takes\n\
          \x20   /// (`spam.new_keys_per_block`).\n\
          \x20   pub const SPAM_NEW_KEYS_PER_BLOCK: u32 = {new_keys_per_block};\n\
+         \x20   /// Membership proof of the secret ballot (`voting.proof_system`).\n\
+         \x20   pub const VOTING_PROOF_SYSTEM: &str = {v_proof:?};\n\
+         \x20   /// Count method of the secret ballot (`voting.count_method`).\n\
+         \x20   pub const VOTING_COUNT_METHOD: &str = {v_count:?};\n\
+         \x20   /// Depth of the census tree (`voting.census_depth`).\n\
+         \x20   pub const VOTING_CENSUS_DEPTH: u8 = {v_depth};\n\
+         \x20   /// Trustees of a council (`voting.trustees`).\n\
+         \x20   pub const VOTING_TRUSTEES: u16 = {v_trustees};\n\
+         \x20   /// Trustees needed to count (`voting.threshold`).\n\
+         \x20   pub const VOTING_THRESHOLD: u16 = {v_threshold};\n\
+         \x20   /// Most options of a poll (`voting.max_options`).\n\
+         \x20   pub const VOTING_MAX_OPTIONS: u8 = {v_options};\n\
+         \x20   /// Shortest time a poll is open (`voting.min_duration`).\n\
+         \x20   pub const VOTING_MIN_DURATION: capita_core::types::Duration =\n\
+         \x20       capita_core::types::Duration::from_secs({v_min});\n\
+         \x20   /// Longest time a poll is open (`voting.max_duration`).\n\
+         \x20   pub const VOTING_MAX_DURATION: capita_core::types::Duration =\n\
+         \x20       capita_core::types::Duration::from_secs({v_max});\n\
+         \x20   /// Time to count after a poll closes (`voting.count_window`).\n\
+         \x20   pub const VOTING_COUNT_WINDOW: capita_core::types::Duration =\n\
+         \x20       capita_core::types::Duration::from_secs({v_window});\n\
+         \x20   /// How often a voter may change the ballot (`voting.max_revotes`).\n\
+         \x20   pub const VOTING_MAX_REVOTES: u8 = {v_revotes};\n\
+         \x20   /// Ballots one block takes (`voting.ballots_per_block`).\n\
+         \x20   pub const VOTING_BALLOTS_PER_BLOCK: u32 = {v_per_block};\n\
+         \x20   /// Ballots a block author re-encrypts per block\n\
+         \x20   /// (`voting.reencrypt_per_block`).\n\
+         \x20   pub const VOTING_REENCRYPT_PER_BLOCK: u32 = {v_reencrypt};\n\
+         \x20   /// Most bytes of a poll's question and options (`voting.max_text`).\n\
+         \x20   pub const VOTING_MAX_TEXT: u32 = {v_text};\n\
+         \x20   /// Longest random wait of the app before it sends a ballot\n\
+         \x20   /// (`voting.send_delay`).\n\
+         \x20   pub const VOTING_SEND_DELAY: capita_core::types::Duration =\n\
+         \x20       capita_core::types::Duration::from_secs({v_delay});\n\
          \n\
          \x20   /// The goods rules (`[goods]`) as parameters of `capita-goods`.\n\
          \x20   /// Checked when this crate was built: never `None`.\n\
@@ -329,6 +363,20 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
         g_match = goods.match_threshold.ppm(),
         g_gift = goods.gift,
         g_resale = goods.resale,
+        v_proof = set.voting.proof_system.value,
+        v_count = set.voting.count_method.value,
+        v_depth = set.voting.census_depth.value,
+        v_trustees = set.voting.trustees.value,
+        v_threshold = set.voting.threshold.value,
+        v_options = set.voting.max_options.value,
+        v_min = set.voting.min_duration.value.0.secs(),
+        v_max = set.voting.max_duration.value.0.secs(),
+        v_window = set.voting.count_window.value.0.secs(),
+        v_revotes = set.voting.max_revotes.value,
+        v_per_block = set.voting.ballots_per_block.value,
+        v_reencrypt = set.voting.reencrypt_per_block.value,
+        v_text = set.voting.max_text.value,
+        v_delay = set.voting.send_delay.value.0.secs(),
     );
     written.map_err(|e| Error(e.to_string()))?;
     Ok(out)

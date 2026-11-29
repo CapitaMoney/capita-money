@@ -16,7 +16,7 @@ The owner: every Capita must stay covered by a year of paid sales between member
 ## Consequences
 + The owner's rule is the code; every number is one dial; anyone can recompute every day from the chain.
 + One big sale cannot lift the ceiling (tested: 400-day hold vs 365-day revenue window).
-− **Storage layout changed** (Params, AccountState, events, errors, calls): test chains start fresh (`spec_version` 10). No migration – only test data exists (C22).
+− **Storage layout changed** (Params, AccountState, events, errors, calls): test chains start fresh (`spec_version` 11). No migration – only test data exists (C22).
 − A day close loops over every day missed; a long idle chain pays that weight in one call. A recount of all weights runs when rules change.
 − Lazy claims: birthdays claimed later are minted later; the room of the days between does not see them yet (Vermutung (Claude, ungeprüft): small, claims come within 14 days).
 - Offene Frage: a verified person without a date of birth stays an expected new member, not a member. A lapsed verification stays counted until the account closes.

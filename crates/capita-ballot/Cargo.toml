@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "capita-ballot"
+description = "Secret ballot of Capita Money (ADR 0035): threshold ElGamal on Ristretto255 with Belenios-style proofs, a Poseidon census tree with a Groth16 membership proof (arkworks), trustee key generation, homomorphic count, re-encryption. no_std; proving and the trustee side behind features."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+default = []
+std = ["ark-std/std", "codec?/std", "scale-info?/std", "serde?/std", "curve25519-dalek/precomputed-tables"]
+# SCALE encoding and type information, for storage and calls of a runtime.
+scale = ["dep:codec", "dep:scale-info"]
+# JSON forms of the data types (app, trustee tool).
+serde = ["dep:serde"]
+# Making ballots and keys: needs randomness (given by the caller).
+prove = ["dep:rand_core", "dep:ark-r1cs-std", "ark-crypto-primitives/r1cs", "curve25519-dalek/rand_core"]
+# The trustee side: share boxes (ChaCha20-Poly1305), counting.
+trustee = ["prove", "dep:chacha20poly1305"]
+
+[dependencies]
+ark-bn254 = { version = "0.5", default-features = false, features = ["curve"] }
+ark-crypto-primitives = { version = "0.5", default-features = false, features = ["sponge"] }
+ark-ec = { version = "0.5", default-features = false }
+ark-ff = { version = "0.5", default-features = false }
+ark-groth16 = { version = "0.5", default-features = false }
+ark-r1cs-std = { version = "0.5", default-features = false, optional = true }
+ark-relations = { version = "0.5", default-features = false }
+ark-serialize = { version = "0.5", default-features = false }
+ark-snark = { version = "0.5", default-features = false }
+ark-std = { version = "0.5", default-features = false }
+blake2 = { version = "0.10", default-features = false }
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"], optional = true }
+codec = { package = "parity-scale-codec", version = "3.7.4", default-features = false, features = ["derive", "max-encoded-len"], optional = true }
+curve25519-dalek = { version = "4.1.3", default-features = false, features = ["alloc", "zeroize"] }
+merlin = { version = "3", default-features = false }
+rand_core = { version = "0.6", default-features = false, optional = true }
+scale-info = { version = "2.11", default-features = false, features = ["derive"], optional = true }
+serde = { version = "1", default-features = false, features = ["derive", "alloc"], optional = true }
+
+[dev-dependencies]
+rand = "0.8"
+rand_chacha = "0.3"
+
+[[example]]
+name = "measure"
+required-features = ["prove"]
+
+[[example]]
+name = "test_setup"
+required-features = ["prove"]

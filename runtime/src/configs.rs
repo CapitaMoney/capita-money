@@ -22,7 +22,7 @@ use frame_support::{
     derive_impl,
     dispatch::DispatchClass,
     parameter_types,
-    traits::{ConstBool, ConstU32, ConstU64},
+    traits::{ConstBool, ConstU32, ConstU64, ConstU8},
     weights::{
         constants::{ParityDbWeight, WEIGHT_REF_TIME_PER_SECOND},
         Weight,
@@ -36,6 +36,7 @@ use sp_consensus_aura::sr25519::AuthorityId as AuraId;
 use sp_runtime::{traits::Verify, Perbill};
 use sp_version::RuntimeVersion;
 
+use super::ballot::VerifiedPersons;
 use super::writers::{
     DuniterPersons, Identified, NoDeposit, NoDirectSessionCalls, SessionNodeKeys, Shifts,
 };
@@ -348,4 +349,37 @@ impl pallet_membership::Config for Runtime {
     type OnNewMembership = CredentialLink;
     type OnRemoveMembership = CredentialLink;
     type WeightInfo = ();
+}
+
+/// The secret ballot (ADR 0035). Every number is a rule of `voting.*` in
+/// `rules/alpha.toml`; the two swappable parts are the ones the rule file
+/// names (checked when this is built, `crate::ballot`).
+impl pallet_capita_ballot::Config for Runtime {
+    type Persons = VerifiedPersons;
+    type Time = Timestamp;
+    type PollOrigin = EnsureRoot<AccountId>;
+    type Membership = capita_ballot::Groth16Poseidon;
+    type Count = capita_ballot::HomomorphicElGamal;
+    type CensusDepth = ConstU8<{ capita_rules::alpha::VOTING_CENSUS_DEPTH }>;
+    type Trustees = ConstU32<{ capita_rules::alpha::VOTING_TRUSTEES as u32 }>;
+    type Threshold = ConstU32<{ capita_rules::alpha::VOTING_THRESHOLD as u32 }>;
+    type MaxOptions = ConstU32<{ capita_rules::alpha::VOTING_MAX_OPTIONS as u32 }>;
+    type MinDuration = PollMinDuration;
+    type MaxDuration = ConstU64<{ capita_rules::alpha::VOTING_MAX_DURATION.secs() }>;
+    type CountWindow = ConstU64<{ capita_rules::alpha::VOTING_COUNT_WINDOW.secs() }>;
+    type MaxRevotes = ConstU8<{ capita_rules::alpha::VOTING_MAX_REVOTES }>;
+    type BallotsPerBlock = ConstU32<{ capita_rules::alpha::VOTING_BALLOTS_PER_BLOCK }>;
+    type ReencryptPerBlock = ConstU32<{ capita_rules::alpha::VOTING_REENCRYPT_PER_BLOCK }>;
+    type MaxText = ConstU32<{ capita_rules::alpha::VOTING_MAX_TEXT }>;
+    type UnsignedPriority = BallotPriority;
+}
+
+parameter_types! {
+    /// Priority of a ballot (no signer, no fee) in the pool.
+    pub const BallotPriority: u64 = 1 << 20;
+    /// Shortest time a poll is open, in seconds. A rule
+    /// (`voting.min_duration` of `rules/alpha.toml`). Kept in storage like
+    /// `KeyMoveDelay`, so that root can shorten it on a test chain
+    /// (`system.setStorage`, key `:PollMinDuration:` hashed with twox_128).
+    pub storage PollMinDuration: u64 = capita_rules::alpha::VOTING_MIN_DURATION.secs();
 }

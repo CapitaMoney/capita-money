@@ -92,7 +92,8 @@ async function rpc(method, params = []) {
 }
 /** Whether this device checks the chain itself (light client). */
 export const checksItself = () => !!saved?.chainSpec;
-async function read(address) {
+/** The raw storage value at `address`, or null. Checked by the light client when it runs. */
+export async function read(address) {
   const v = await rpc("state_getStorage", ["0x" + K.hex(address)]);
   return v ? K.fromHex(v) : null;
 }
@@ -233,6 +234,11 @@ export async function act(call, title) {
   const counted = await waitFor(async () => (await nonce()) > n);
   if (!counted) throw new Error("The network did not take it. Try again.");
   if (opening) { saved.opened = true; keep(); }
+}
+
+/** Sends `call` as a transaction without signer (a ballot: no account, ADR 0035). */
+export async function submitBare(call) {
+  await rpc("author_submitExtrinsic", ["0x" + K.hex(K.bareExtrinsic(call))]);
 }
 
 /** Opens the account on the ledger (no Capita yet: they come with the verification), if it is not open. */
