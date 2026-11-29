@@ -26,11 +26,12 @@ use crate::errors::CoreError;
 use crate::issuance::{cap_at, carry_forward, effective_rate, level_at, take_birth};
 use crate::params::{check_sequence, in_force_at, ClosedBalance, Params};
 use crate::plan::{begin, next_op, require_active, require_settled, Plan};
-use crate::ports::{BurnReason, Event, LedgerOp, MintKind, TierGate};
+use crate::ports::{BurnReason, Event, LedgerOp, PayoutDays, TierGate};
 use crate::types::{AccountId, Amount, Balance, Rate, TierId, Timestamp};
 
-/// Plans the opening of a new account: lowest ladder step, unverified, and
-/// the one-time start grant.
+/// Plans the opening of a new account: lowest ladder step, unverified. No
+/// Capita before the first verification (rule 5 v0.33; the welcome gift
+/// comes with it, ADR 0036).
 pub fn plan_open(id: AccountId, params: &Params, now: Timestamp) -> Result<Plan, CoreError> {
     let first = params
         .ladder
@@ -47,12 +48,11 @@ pub fn plan_open(id: AccountId, params: &Params, now: Timestamp) -> Result<Plan,
         level_until: None,
         residence: None,
         born: None,
-        first_payout_made: false,
+        welcome_gift_made: false,
         cap_ramp: CapRamp {
             from: Rate::new(params.caps.global_cap, params.caps.period)?,
             since: now,
         },
-        start_grant_reserved: params.start_grant,
         issuance: IssuanceState {
             anchor: now,
             rate: Rate::ZERO,
@@ -70,25 +70,15 @@ pub fn plan_open(id: AccountId, params: &Params, now: Timestamp) -> Result<Plan,
         revision: 1,
     };
     state.issuance.rate = effective_rate(params, &state, now)?;
-    let mut ops = Vec::new();
-    let mut events = vec![Event::AccountOpened {
+    let events = vec![Event::AccountOpened {
         account: id,
         at: now,
     }];
-    if !params.start_grant.is_zero() {
-        ops.push(LedgerOp::Mint {
-            id: next_op(&mut state)?,
-            to: id,
-            amount: params.start_grant,
-            kind: MintKind::Issued,
-        });
-        events.push(Event::StartGranted {
-            account: id,
-            amount: params.start_grant,
-            at: now,
-        });
-    }
-    Ok(Plan { state, ops, events })
+    Ok(Plan {
+        state,
+        ops: Vec::new(),
+        events,
+    })
 }
 
 /// Plans what follows from a statement of the identity provider.
@@ -120,6 +110,7 @@ pub fn plan_open(id: AccountId, params: &Params, now: Timestamp) -> Result<Plan,
 pub fn plan_attest(
     state: &AccountState,
     list: &[Params],
+    days: &dyn PayoutDays,
     attestation: Option<&Attestation>,
     held_by_person: Option<AccountId>,
     now: Timestamp,
@@ -132,7 +123,7 @@ pub fn plan_attest(
     let params = in_force_at(list, now)?;
     let Some(att) = attestation else {
         if level_at(state, now) != VerificationLevel(0) {
-            carry_forward(&mut next, list, now)?;
+            carry_forward(&mut next, list, days, now)?;
         }
         next.level = VerificationLevel(0);
         next.level_until = None;
@@ -159,7 +150,7 @@ pub fn plan_attest(
     };
     let born_changed = att.born.is_some_and(|born| state.born != Some(born));
     if moved || born_changed || level_at(state, now) != att.level {
-        carry_forward(&mut next, list, now)?;
+        carry_forward(&mut next, list, days, now)?;
     }
     if state.residence.is_some() && moved {
         next.cap_ramp = CapRamp {
@@ -173,7 +164,7 @@ pub fn plan_attest(
     if att.residence.is_some() {
         next.residence = att.residence;
     }
-    take_birth(&mut next, params, att.born, now)?;
+    take_birth(&mut next, params, days, att.born, now)?;
     Ok(Plan::of(next))
 }
 
@@ -184,6 +175,7 @@ pub fn plan_attest(
 pub fn plan_set_tier(
     state: &AccountState,
     list: &[Params],
+    days: &dyn PayoutDays,
     gate: &impl TierGate,
     to: TierId,
     now: Timestamp,
@@ -206,7 +198,7 @@ pub fn plan_set_tier(
     if to == state.tier {
         return Ok(Plan::of(next));
     }
-    carry_forward(&mut next, list, now)?;
+    carry_forward(&mut next, list, days, now)?;
     next.tier = to;
     next.tier_since = now;
     let mut plan = Plan::of(next);
@@ -238,6 +230,7 @@ pub fn plan_set_status(
     state: &AccountState,
     balance: Balance,
     list: &[Params],
+    days: &dyn PayoutDays,
     to: AccountStatus,
     now: Timestamp,
 ) -> Result<Plan, CoreError> {
@@ -251,7 +244,7 @@ pub fn plan_set_status(
     }
     let params = in_force_at(list, now)?;
     if state.status.accrues() && !to.accrues() {
-        carry_forward(&mut next, list, now)?;
+        carry_forward(&mut next, list, days, now)?;
     }
     let mut ops = Vec::new();
     let mut events = vec![Event::StatusChanged {
@@ -273,7 +266,6 @@ pub fn plan_set_status(
         AccountStatus::Frozen => {}
         AccountStatus::Closed => {
             next.issuance.carried = Amount::ZERO;
-            next.start_grant_reserved = Amount::ZERO;
             let rest = balance.positive_part();
             if params.closed_balance == ClosedBalance::Burn && !rest.is_zero() {
                 require_settled(state, params, now)?;

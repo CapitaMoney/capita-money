@@ -30,9 +30,7 @@ use capita_core::demurrage::{charge, plan_demurrage};
 use capita_core::errors::CoreError;
 use capita_core::issuance::{cap_at, plan_claim, plan_purchase};
 use capita_core::lifecycle::{plan_attest, plan_open, plan_set_status, plan_set_tier};
-use capita_core::loans::{
-    plan_lend, plan_payment, plan_repay, plan_set_credit_line, plan_spend_start_grant,
-};
+use capita_core::loans::{plan_lend, plan_payment, plan_repay, plan_set_credit_line};
 use capita_core::params::{check_sequence, in_force_at, ClosedBalance, CountryCap, Params};
 use capita_core::ports::{
     Applied, BurnReason, Event, Ledger, LedgerOp, MintKind, NoGate, TierGate, TransferPurpose,
@@ -59,12 +57,12 @@ fn issued(plan: &capita_core::plan::Plan) -> u64 {
 fn one_cent_per_minute_rounds_down_and_keeps_the_remainder() {
     let p = [params()];
     let a = open_verified(1, 1, &p[0], ts(0));
-    let first = plan_claim(&a, &p, ts(90)).unwrap();
+    let first = plan_claim(&a, &p, &DAYS, ts(90)).unwrap();
     assert_eq!(issued(&first), 1);
     // The 30 seconds left over are not lost: at 120 s the second cent is due.
-    let second = plan_claim(&first.state, &p, ts(120)).unwrap();
+    let second = plan_claim(&first.state, &p, &DAYS, ts(120)).unwrap();
     assert_eq!(issued(&second), 1);
-    let third = plan_claim(&second.state, &p, ts(130)).unwrap();
+    let third = plan_claim(&second.state, &p, &DAYS, ts(130)).unwrap();
     assert_eq!(issued(&third), 0);
     assert!(third.ops.is_empty() && third.events.is_empty());
 }
@@ -73,7 +71,7 @@ fn one_cent_per_minute_rounds_down_and_keeps_the_remainder() {
 fn claim_mints_issued_money_with_the_next_operation_id() {
     let p = [params()];
     let a = open_verified(1, 1, &p[0], ts(0));
-    let plan = plan_claim(&a, &p, ts(HOUR)).unwrap();
+    let plan = plan_claim(&a, &p, &DAYS, ts(HOUR)).unwrap();
     assert_eq!(plan.ops.len(), 1);
     match plan.ops[0] {
         LedgerOp::Mint {
@@ -99,7 +97,7 @@ fn claim_mints_issued_money_with_the_next_operation_id() {
 fn entitlement_older_than_the_claim_window_lapses() {
     let p = [params()];
     let a = open_verified(1, 1, &p[0], ts(0));
-    let plan = plan_claim(&a, &p, ts(20 * DAY)).unwrap();
+    let plan = plan_claim(&a, &p, &DAYS, ts(20 * DAY)).unwrap();
     assert_eq!(issued(&plan), 14 * DAY / MINUTE);
     match plan.events[0] {
         Event::Claimed { from, to, .. } => {
@@ -117,7 +115,7 @@ fn a_change_of_rules_splits_the_claim_and_never_reaches_back() {
     v2.ladder[1] = step(1, 1, 2, MINUTE);
     let list = [v1, v2];
     let a = open_verified(1, 1, &list[0], ts(0));
-    let plan = plan_claim(&a, &list, ts(2 * DAY)).unwrap();
+    let plan = plan_claim(&a, &list, &DAYS, ts(2 * DAY)).unwrap();
     assert_eq!(issued(&plan), DAY / MINUTE + 2 * DAY / MINUTE);
     assert_eq!(plan.state.issuance.anchor, ts(DAY));
 }
@@ -129,7 +127,7 @@ fn the_global_cap_limits_the_rate() {
     p.claim_window = secs(3 * MONTH);
     let a = open_verified(1, 1, &p, ts(0));
     // 1 cent per minute would be 43 830 cents in a month.
-    let plan = plan_claim(&a, &[p], ts(MONTH)).unwrap();
+    let plan = plan_claim(&a, &[p], &DAYS, ts(MONTH)).unwrap();
     assert_eq!(issued(&plan), 1_000);
 }
 
@@ -165,7 +163,7 @@ fn resident(
 ) -> capita_core::account::AccountState {
     let mut a = open_verified(n, 1, p, at);
     let att = attestation(n, 1, Some(country), at, None);
-    a = plan_attest(&a, core::slice::from_ref(p), Some(&att), None, at)
+    a = plan_attest(&a, core::slice::from_ref(p), &DAYS, Some(&att), None, at)
         .unwrap()
         .state;
     a
@@ -180,7 +178,7 @@ fn the_country_cap_follows_residence_and_never_falls_below_the_global_cap() {
     assert_eq!(cap_at(&p, &german, ts(0)).unwrap(), cents(10_000));
     assert_eq!(cap_at(&p, &burundian, ts(0)).unwrap(), cents(1_000));
     assert_eq!(cap_at(&p, &unknown, ts(0)).unwrap(), cents(1_000));
-    let plan = plan_claim(&german, &[p], ts(MONTH)).unwrap();
+    let plan = plan_claim(&german, &[p], &DAYS, ts(MONTH)).unwrap();
     assert_eq!(issued(&plan), 10_000);
 }
 
@@ -194,7 +192,7 @@ fn the_seniority_ramp_raises_the_cap_step_by_step() {
     assert_eq!(cap_at(&p, &a, ts(MONTH)).unwrap(), cents(5_500));
     assert_eq!(cap_at(&p, &a, ts(2 * MONTH)).unwrap(), cents(10_000));
     assert_eq!(cap_at(&p, &a, ts(50 * MONTH)).unwrap(), cents(10_000));
-    let plan = plan_claim(&a, &[p], ts(3 * MONTH)).unwrap();
+    let plan = plan_claim(&a, &[p], &DAYS, ts(3 * MONTH)).unwrap();
     assert_eq!(issued(&plan), 1_000 + 5_500 + 10_000);
 }
 
@@ -205,7 +203,7 @@ fn moving_to_a_poorer_country_applies_its_cap_at_once() {
     let list = [p.clone()];
     let a = resident(1, b"DE", &p, ts(0));
     let att = attestation(1, 1, Some(b"BI"), ts(5 * MONTH), None);
-    let moved = plan_attest(&a, &list, Some(&att), None, ts(5 * MONTH))
+    let moved = plan_attest(&a, &list, &DAYS, Some(&att), None, ts(5 * MONTH))
         .unwrap()
         .state;
     assert_eq!(cap_at(&p, &moved, ts(5 * MONTH)).unwrap(), cents(1_000));
@@ -221,7 +219,9 @@ fn moving_to_a_richer_country_ramps_up_the_difference_from_the_move() {
     let a = resident(1, b"DE", &p, ts(0));
     let at = ts(5 * MONTH);
     let att = attestation(1, 1, Some(b"FR"), at, None);
-    let moved = plan_attest(&a, &list, Some(&att), None, at).unwrap().state;
+    let moved = plan_attest(&a, &list, &DAYS, Some(&att), None, at)
+        .unwrap()
+        .state;
     assert_eq!(cap_at(&p, &moved, at).unwrap(), cents(10_000));
     assert_eq!(cap_at(&p, &moved, ts(6 * MONTH)).unwrap(), cents(15_000));
     assert_eq!(cap_at(&p, &moved, ts(7 * MONTH)).unwrap(), cents(20_000));
@@ -232,25 +232,32 @@ fn an_expired_verification_falls_back_to_the_step_still_reached() {
     let p = [params()];
     let a = open_verified(1, 1, &p[0], ts(0));
     let att = attestation(1, 1, None, ts(0), Some(ts(HOUR)));
-    let a = plan_attest(&a, &p, Some(&att), None, ts(0)).unwrap().state;
+    let a = plan_attest(&a, &p, &DAYS, Some(&att), None, ts(0))
+        .unwrap()
+        .state;
     // One hour at 1 cent per minute, then one hour at 1 cent per hour.
-    let plan = plan_claim(&a, &p, ts(2 * HOUR)).unwrap();
+    let plan = plan_claim(&a, &p, &DAYS, ts(2 * HOUR)).unwrap();
     assert_eq!(issued(&plan), 60 + 1);
     // Renewed without a gap: nothing is lost, nothing is paid twice.
     let renewed = attestation(1, 1, None, ts(30 * MINUTE), Some(ts(3 * HOUR)));
-    let b = plan_attest(&a, &p, Some(&renewed), None, ts(30 * MINUTE))
+    let b = plan_attest(&a, &p, &DAYS, Some(&renewed), None, ts(30 * MINUTE))
         .unwrap()
         .state;
-    assert_eq!(issued(&plan_claim(&b, &p, ts(2 * HOUR)).unwrap()), 120);
+    assert_eq!(
+        issued(&plan_claim(&b, &p, &DAYS, ts(2 * HOUR)).unwrap()),
+        120
+    );
 }
 
 #[test]
 fn a_revoked_verification_counts_from_the_moment_of_revocation() {
     let p = [params()];
     let a = open_verified(1, 1, &p[0], ts(0));
-    let revoked = plan_attest(&a, &p, None, None, ts(HOUR)).unwrap().state;
+    let revoked = plan_attest(&a, &p, &DAYS, None, None, ts(HOUR))
+        .unwrap()
+        .state;
     assert_eq!(revoked.issuance.carried, cents(60));
-    let plan = plan_claim(&revoked, &p, ts(3 * HOUR)).unwrap();
+    let plan = plan_claim(&revoked, &p, &DAYS, ts(3 * HOUR)).unwrap();
     assert_eq!(issued(&plan), 60 + 2);
 }
 
@@ -261,8 +268,11 @@ fn ripening_delays_the_mint_but_not_purchases() {
     p.claim_window = secs(30 * DAY);
     let list = [p.clone()];
     let a = open_verified(1, 1, &p, ts(0));
-    assert_eq!(issued(&plan_claim(&a, &list, ts(6 * DAY)).unwrap()), 0);
-    let plan = plan_claim(&a, &list, ts(10 * DAY)).unwrap();
+    assert_eq!(
+        issued(&plan_claim(&a, &list, &DAYS, ts(6 * DAY)).unwrap()),
+        0
+    );
+    let plan = plan_claim(&a, &list, &DAYS, ts(10 * DAY)).unwrap();
     assert_eq!(issued(&plan), 3 * DAY / MINUTE);
     let bought = plan_purchase(&plan.state, &p, cents(500), ts(10 * DAY)).unwrap();
     assert!(matches!(
@@ -273,17 +283,17 @@ fn ripening_delays_the_mint_but_not_purchases() {
         }
     ));
     // Money set aside at a change of step ripens one period after the change.
-    let changed = plan_set_tier(&plan.state, &list, &NoGate, TierId(0), ts(10 * DAY))
+    let changed = plan_set_tier(&plan.state, &list, &DAYS, &NoGate, TierId(0), ts(10 * DAY))
         .unwrap()
         .state;
     assert_eq!(changed.issuance.carried, cents(7 * DAY / MINUTE));
     assert_eq!(changed.issuance.carried_ripe_at, ts(17 * DAY));
     assert_eq!(
-        issued(&plan_claim(&changed, &list, ts(16 * DAY)).unwrap()),
+        issued(&plan_claim(&changed, &list, &DAYS, ts(16 * DAY)).unwrap()),
         0
     );
     // At day 17: the carried amount is ripe; nothing new has ripened yet.
-    let later = plan_claim(&changed, &list, ts(17 * DAY)).unwrap();
+    let later = plan_claim(&changed, &list, &DAYS, ts(17 * DAY)).unwrap();
     assert_eq!(issued(&later), 7 * DAY / MINUTE);
 }
 
@@ -304,14 +314,15 @@ fn time_going_backwards_is_refused_everywhere() {
             }
         );
     };
-    err(plan_claim(&a, &list, back));
+    err(plan_claim(&a, &list, &DAYS, back));
     err(plan_purchase(&a, &p, cents(1), back));
-    err(plan_attest(&a, &list, None, None, back));
-    err(plan_set_tier(&a, &list, &NoGate, TierId(0), back));
+    err(plan_attest(&a, &list, &DAYS, None, None, back));
+    err(plan_set_tier(&a, &list, &DAYS, &NoGate, TierId(0), back));
     err(plan_set_status(
         &a,
         zero,
         &list,
+        &DAYS,
         AccountStatus::Frozen,
         back,
     ));
@@ -325,80 +336,17 @@ fn time_going_backwards_is_refused_everywhere() {
 // --------------------------------------------------------------- lifecycle
 
 #[test]
-fn a_new_account_gets_the_start_grant_once_and_spends_it_on_verification() {
+fn a_new_account_starts_with_nothing() {
+    // No Capita before the first verification (rule 5 v0.33, ADR 0036):
+    // the welcome gift comes with it.
     let p = params();
     let mut world = World::default();
     world.apply(plan_open(id(1), &p, ts(0)).unwrap());
     world.apply(plan_open(id(9), &p, ts(0)).unwrap());
-    assert_eq!(world.balance(1), Balance::from_cents(100));
+    assert_eq!(world.balance(1), Balance::ZERO);
     assert_eq!(world.state(1).tier, TierId(0));
     assert_eq!(world.totals.accounts_opened, 2);
-    assert_eq!(world.totals.start_grants, 200);
-
-    let service = world.state(9).clone();
-    let plan =
-        plan_spend_start_grant(world.state(1), world.balance(1), &service, &p, ts(10)).unwrap();
-    world.apply(plan);
-    assert_eq!(world.balance(1), Balance::ZERO);
-    assert_eq!(world.balance(9), Balance::from_cents(200));
-    assert!(world.state(1).start_grant_reserved.is_zero());
-    assert_eq!(
-        plan_spend_start_grant(world.state(1), world.balance(1), &service, &p, ts(20)),
-        Err(CoreError::StartGrantAlreadySpent)
-    );
-}
-
-#[test]
-fn the_start_grant_can_be_spent_on_nothing_but_verification() {
-    let mut p = with_demurrage(params());
-    p.demurrage.free_allowance = Amount::ZERO;
-    let list = [p.clone()];
-    let mut world = World::default();
-    for n in [1, 2, 9] {
-        world.apply(plan_open(id(n), &p, ts(0)).unwrap());
-    }
-    let (other, service) = (world.state(2).clone(), world.state(9).clone());
-    let (a, grant) = (world.state(1).clone(), world.balance(1));
-    assert_eq!(a.start_grant_reserved, cents(100));
-    // Not as a payment, not as a loan, not even one cent of it.
-    assert_eq!(
-        plan_payment(&a, grant, &other, cents(1), &p, ts(0)),
-        Err(CoreError::InsufficientFunds)
-    );
-    assert_eq!(
-        plan_lend(&other, &a, grant, cents(1), &p, ts(0)),
-        Err(CoreError::InsufficientFunds)
-    );
-    // Money on top of the grant is free; a credit line does not unlock it.
-    let more = Balance::from_cents(150);
-    assert!(plan_payment(&a, more, &other, cents(50), &p, ts(0)).is_ok());
-    assert_eq!(
-        plan_payment(&a, more, &other, cents(51), &p, ts(0)),
-        Err(CoreError::InsufficientFunds)
-    );
-    let mut with_line = a.clone();
-    with_line.loan.credit_line = cents(30);
-    assert!(plan_payment(&with_line, grant, &other, cents(30), &p, ts(0)).is_ok());
-    assert_eq!(
-        plan_payment(&with_line, grant, &other, cents(31), &p, ts(0)),
-        Err(CoreError::InsufficientFunds)
-    );
-    // Demurrage leaves it alone.
-    let later = ts(12 * MONTH);
-    let year = plan_demurrage(&a, grant, &list, later).unwrap();
-    assert!(year.ops.is_empty());
-    // It still buys the verification, in full.
-    let service = plan_demurrage(&service, world.balance(9), &list, later)
-        .unwrap()
-        .state;
-    let spent = plan_spend_start_grant(&year.state, grant, &service, &p, later).unwrap();
-    assert!(matches!(spent.ops[0], LedgerOp::Transfer { amount, .. } if amount == cents(100)));
-    // A later change of the grant in the rules does not change what was
-    // granted.
-    let mut dearer = p.clone();
-    dearer.start_grant = cents(500);
-    let spent = plan_spend_start_grant(&year.state, grant, &service, &dearer, later).unwrap();
-    assert!(matches!(spent.ops[0], LedgerOp::Transfer { amount, .. } if amount == cents(100)));
+    assert_eq!(world.totals.minted().unwrap(), 0);
 }
 
 #[test]
@@ -427,25 +375,25 @@ fn one_person_one_account() {
     let a = open(1, &p[0], ts(0));
     let att = attestation(7, 1, None, ts(0), None);
     assert_eq!(
-        plan_attest(&a, &p, Some(&att), Some(id(2)), ts(1)),
+        plan_attest(&a, &p, &DAYS, Some(&att), Some(id(2)), ts(1)),
         Err(CoreError::DuplicatePerson)
     );
-    let bound = plan_attest(&a, &p, Some(&att), Some(id(1)), ts(1))
+    let bound = plan_attest(&a, &p, &DAYS, Some(&att), Some(id(1)), ts(1))
         .unwrap()
         .state;
     let other = attestation(8, 1, None, ts(1), None);
     assert_eq!(
-        plan_attest(&bound, &p, Some(&other), None, ts(2)),
+        plan_attest(&bound, &p, &DAYS, Some(&other), None, ts(2)),
         Err(CoreError::PersonMismatch)
     );
     let stale = attestation(7, 1, None, ts(0), Some(ts(2)));
     assert_eq!(
-        plan_attest(&bound, &p, Some(&stale), None, ts(2)),
+        plan_attest(&bound, &p, &DAYS, Some(&stale), None, ts(2)),
         Err(CoreError::AttestationNotValid)
     );
     let early = attestation(7, 1, None, ts(5), None);
     assert_eq!(
-        plan_attest(&bound, &p, Some(&early), None, ts(2)),
+        plan_attest(&bound, &p, &DAYS, Some(&early), None, ts(2)),
         Err(CoreError::AttestationNotValid)
     );
 }
@@ -462,25 +410,25 @@ fn a_step_needs_its_level_and_an_open_gate_and_changes_nothing_in_the_past() {
     let p = [params()];
     let a = open_verified(1, 1, &p[0], ts(0));
     assert_eq!(
-        plan_set_tier(&a, &p, &NoGate, TierId(2), ts(HOUR)),
+        plan_set_tier(&a, &p, &DAYS, &NoGate, TierId(2), ts(HOUR)),
         Err(CoreError::LevelTooLow)
     );
     assert_eq!(
-        plan_set_tier(&a, &p, &NoGate, TierId(5), ts(HOUR)),
+        plan_set_tier(&a, &p, &DAYS, &NoGate, TierId(5), ts(HOUR)),
         Err(CoreError::UnknownTier)
     );
     let att = attestation(1, 2, None, ts(HOUR), None);
-    let a = plan_attest(&a, &p, Some(&att), None, ts(HOUR))
+    let a = plan_attest(&a, &p, &DAYS, Some(&att), None, ts(HOUR))
         .unwrap()
         .state;
     assert_eq!(
-        plan_set_tier(&a, &p, &Locked(TierId(2)), TierId(2), ts(HOUR)),
+        plan_set_tier(&a, &p, &DAYS, &Locked(TierId(2)), TierId(2), ts(HOUR)),
         Err(CoreError::TierGated)
     );
-    let plan = plan_set_tier(&a, &p, &NoGate, TierId(2), ts(2 * HOUR)).unwrap();
+    let plan = plan_set_tier(&a, &p, &DAYS, &NoGate, TierId(2), ts(2 * HOUR)).unwrap();
     assert!(matches!(plan.events[0], Event::TierChanged { .. }));
     // Two hours on step 1, then one hour on step 2.
-    let claim = plan_claim(&plan.state, &p, ts(3 * HOUR)).unwrap();
+    let claim = plan_claim(&plan.state, &p, &DAYS, ts(3 * HOUR)).unwrap();
     assert_eq!(issued(&claim), 120 + 180);
 }
 
@@ -490,11 +438,11 @@ fn frozen_and_closed_accounts_receive_nothing() {
     let list = [p.clone()];
     let a = open_verified(1, 1, &p, ts(0));
     let zero = Balance::ZERO;
-    let frozen = plan_set_status(&a, zero, &list, AccountStatus::Frozen, ts(HOUR))
+    let frozen = plan_set_status(&a, zero, &list, &DAYS, AccountStatus::Frozen, ts(HOUR))
         .unwrap()
         .state;
     assert_eq!(
-        plan_claim(&frozen, &list, ts(2 * HOUR)),
+        plan_claim(&frozen, &list, &DAYS, ts(2 * HOUR)),
         Err(CoreError::AccountNotActive(AccountStatus::Frozen))
     );
     assert_eq!(
@@ -503,27 +451,41 @@ fn frozen_and_closed_accounts_receive_nothing() {
     );
     // A change of level while frozen accrues nothing either.
     let att = attestation(1, 2, None, ts(2 * HOUR), None);
-    let frozen = plan_attest(&frozen, &list, Some(&att), None, ts(2 * HOUR))
+    let frozen = plan_attest(&frozen, &list, &DAYS, Some(&att), None, ts(2 * HOUR))
         .unwrap()
         .state;
     // Reopened after five hours: the hour before the freeze is still owed,
     // the frozen hours are not.
-    let open_again = plan_set_status(&frozen, zero, &list, AccountStatus::Active, ts(6 * HOUR))
-        .unwrap()
-        .state;
-    let claim = plan_claim(&open_again, &list, ts(7 * HOUR)).unwrap();
+    let open_again = plan_set_status(
+        &frozen,
+        zero,
+        &list,
+        &DAYS,
+        AccountStatus::Active,
+        ts(6 * HOUR),
+    )
+    .unwrap()
+    .state;
+    let claim = plan_claim(&open_again, &list, &DAYS, ts(7 * HOUR)).unwrap();
     assert_eq!(issued(&claim), 60 + 60);
 
-    let closed = plan_set_status(&a, zero, &list, AccountStatus::Closed, ts(HOUR))
+    let closed = plan_set_status(&a, zero, &list, &DAYS, AccountStatus::Closed, ts(HOUR))
         .unwrap()
         .state;
     assert_eq!(closed.issuance.carried, Amount::ZERO);
     assert_eq!(
-        plan_claim(&closed, &list, ts(2 * HOUR)),
+        plan_claim(&closed, &list, &DAYS, ts(2 * HOUR)),
         Err(CoreError::AccountNotActive(AccountStatus::Closed))
     );
     assert_eq!(
-        plan_set_status(&closed, zero, &list, AccountStatus::Active, ts(2 * HOUR)),
+        plan_set_status(
+            &closed,
+            zero,
+            &list,
+            &DAYS,
+            AccountStatus::Active,
+            ts(2 * HOUR)
+        ),
         Err(CoreError::AccountNotActive(AccountStatus::Closed))
     );
     let other = open_verified(2, 1, &p, ts(0));
@@ -545,10 +507,18 @@ fn closing_burns_the_balance_only_if_the_rules_say_so() {
     let mut p = params();
     let a = open_verified(1, 1, &p, ts(0));
     let balance = Balance::from_cents(250);
-    let keep = plan_set_status(&a, balance, &[p.clone()], AccountStatus::Closed, ts(1)).unwrap();
+    let keep = plan_set_status(
+        &a,
+        balance,
+        &[p.clone()],
+        &DAYS,
+        AccountStatus::Closed,
+        ts(1),
+    )
+    .unwrap();
     assert!(keep.ops.is_empty());
     p.closed_balance = ClosedBalance::Burn;
-    let burn = plan_set_status(&a, balance, &[p], AccountStatus::Closed, ts(1)).unwrap();
+    let burn = plan_set_status(&a, balance, &[p], &DAYS, AccountStatus::Closed, ts(1)).unwrap();
     assert!(matches!(
         burn.ops[0],
         LedgerOp::Burn {
@@ -572,14 +542,7 @@ fn a_payment_may_draw_the_credit_line_but_not_more() {
     world.apply(plan_open(id(1), &p, ts(0)).unwrap());
     world.apply(plan_open(id(2), &p, ts(0)).unwrap());
     let payee = world.state(2).clone();
-    // Both have spent their start grant on verification; account 1 then
-    // bought 100 cents.
-    for n in [1, 2] {
-        world.bank.balances.insert(id(n), 0);
-        world.accounts.get_mut(&id(n)).unwrap().start_grant_reserved = Amount::ZERO;
-    }
-    world.bank.minted = 0;
-    world.totals.start_grants = 0;
+    // Account 1 bought 100 cents.
     world.apply(plan_purchase(world.state(1), &p, cents(100), ts(1)).unwrap());
     assert_eq!(
         plan_payment(
@@ -705,7 +668,7 @@ fn a_loan_is_repaid_from_a_share_of_each_claim_without_interest() {
     );
 
     // One hour: 60 cents issued, half of it goes to the lender.
-    let claim = plan_claim(world.state(1), &list, ts(HOUR)).unwrap();
+    let claim = plan_claim(world.state(1), &list, &DAYS, ts(HOUR)).unwrap();
     assert!(matches!(
         claim.ops[1],
         LedgerOp::Transfer {
@@ -725,7 +688,7 @@ fn a_loan_is_repaid_from_a_share_of_each_claim_without_interest() {
     );
     world.apply(plan_repay(world.state(1), world.balance(1), cents(60), &p, ts(HOUR)).unwrap());
     // The last 10 cents come out of the next claim – never more than owed.
-    world.apply(plan_claim(world.state(1), &list, ts(2 * HOUR)).unwrap());
+    world.apply(plan_claim(world.state(1), &list, &DAYS, ts(2 * HOUR)).unwrap());
     assert_eq!(world.state(1).loan.outstanding, Amount::ZERO);
     assert_eq!(world.state(1).loan.lender, None);
     // Lent 100, repaid exactly 100: no interest, no fee.
@@ -845,7 +808,7 @@ fn with_demurrage_on_money_moves_only_on_settled_accounts() {
     let now = ts(HOUR);
     let rich = Balance::from_cents(5_000);
     assert_eq!(
-        plan_claim(&a, &list, now),
+        plan_claim(&a, &list, &DAYS, now),
         Err(CoreError::DemurrageNotSettled)
     );
     assert_eq!(
@@ -859,7 +822,7 @@ fn with_demurrage_on_money_moves_only_on_settled_accounts() {
     );
     let b = plan_demurrage(&b, Balance::ZERO, &list, now).unwrap().state;
     assert!(plan_payment(&a, rich, &b, cents(1), &p, now).is_ok());
-    assert!(plan_claim(&a, &list, now).is_ok());
+    assert!(plan_claim(&a, &list, &DAYS, now).is_ok());
 }
 
 // ------------------------------------------------------------------ params
@@ -1004,7 +967,7 @@ fn rates_compare_by_value_without_floats() {
 fn a_replayed_operation_changes_nothing() {
     let p = [params()];
     let a = open_verified(1, 1, &p[0], ts(0));
-    let plan = plan_claim(&a, &p, ts(HOUR)).unwrap();
+    let plan = plan_claim(&a, &p, &DAYS, ts(HOUR)).unwrap();
     let mut bank = Bank::default();
     assert_eq!(bank.apply(&plan.ops[0]), Ok(Applied::Done));
     assert_eq!(bank.apply(&plan.ops[0]), Ok(Applied::AlreadyApplied));

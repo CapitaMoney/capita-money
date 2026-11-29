@@ -45,7 +45,7 @@ use crate::errors::CoreError;
 use crate::issuance::{carry_forward, take_birth};
 use crate::params::{check_sequence, in_force_at, Params};
 use crate::plan::{begin, next_op, require_active, require_settled};
-use crate::ports::{Event, LedgerOp, TransferPurpose};
+use crate::ports::{Event, LedgerOp, PayoutDays, TransferPurpose};
 use crate::types::{Amount, Balance, Timestamp};
 
 /// The outcome of [`plan_move`]: both accounts change together. The host
@@ -73,7 +73,7 @@ pub struct MovePlan {
 /// - Neither account may have a credit line or recorded debt.
 ///
 /// `to` takes over person, verification as stated, residence, date of
-/// birth, step, seniority, the balance, an unspent start grant and
+/// birth, step, seniority, the balance and
 /// everything accrued under the old key up to `now` (set aside for the next
 /// claim; the claim window applies as always). `from` is closed for good.
 pub fn plan_move(
@@ -81,6 +81,7 @@ pub fn plan_move(
     from_balance: Balance,
     to: &AccountState,
     list: &[Params],
+    days: &dyn PayoutDays,
     attestation: &Attestation,
     now: Timestamp,
 ) -> Result<MovePlan, CoreError> {
@@ -118,8 +119,8 @@ pub fn plan_move(
     require_settled(to, params, now)?;
 
     // Everything accrued so far, on either side, under the old conditions.
-    carry_forward(&mut old, list, now)?;
-    carry_forward(&mut new, list, now)?;
+    carry_forward(&mut old, list, days, now)?;
+    carry_forward(&mut new, list, days, now)?;
     if !old.issuance.carried.is_zero() {
         new.issuance.carried_ripe_at = if new.issuance.carried.is_zero() {
             old.issuance.carried_ripe_at
@@ -129,11 +130,6 @@ pub fn plan_move(
         new.issuance.carried = new.issuance.carried.checked_add(old.issuance.carried)?;
         old.issuance.carried = Amount::ZERO;
     }
-    new.start_grant_reserved = new
-        .start_grant_reserved
-        .checked_add(old.start_grant_reserved)?;
-    old.start_grant_reserved = Amount::ZERO;
-
     let mut ops = Vec::new();
     let mut events = Vec::new();
     if !rest.is_zero() {
@@ -161,11 +157,11 @@ pub fn plan_move(
     new.cap_ramp = from.cap_ramp;
     new.tier = from.tier;
     new.tier_since = from.tier_since;
-    // The date of birth and the one-time amount follow the person: a new
-    // key earns no second one.
+    // The date of birth and the welcome gift follow the person: a new key
+    // earns no second one.
     new.born = from.born;
-    new.first_payout_made = from.first_payout_made || to.first_payout_made;
-    take_birth(&mut new, params, attestation.born, now)?;
+    new.welcome_gift_made = from.welcome_gift_made || to.welcome_gift_made;
+    take_birth(&mut new, params, days, attestation.born, now)?;
 
     old.person = None;
     old.level = VerificationLevel(0);

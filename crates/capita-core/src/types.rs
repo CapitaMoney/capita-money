@@ -464,6 +464,35 @@ impl Date {
             .map(Timestamp)
     }
 
+    /// Days since 1970-01-01: the number a host keys its daily records
+    /// with (ADR 0036). `None` before 1970.
+    #[must_use]
+    pub fn day_number(self) -> Option<u32> {
+        self.days_since_year_one()
+            .checked_sub(DAYS_TO_EPOCH)
+            .and_then(|days| u32::try_from(days).ok())
+    }
+
+    /// The day with this number (days since 1970-01-01).
+    pub fn from_day_number(number: u32) -> Result<Self, CoreError> {
+        Self::of(Timestamp(u64::from(number).saturating_mul(SECS_PER_DAY)))
+    }
+
+    /// The day after this one; `None` after 9999-12-31.
+    #[must_use]
+    pub fn next(self) -> Option<Self> {
+        Self::new(self.year, self.month, self.day.saturating_add(1))
+            .or_else(|_| Self::new(self.year, self.month.saturating_add(1), 1))
+            .or_else(|_| Self::new(self.year.saturating_add(1), 1, 1))
+            .ok()
+    }
+
+    /// `true` in a year with a 29 February.
+    #[must_use]
+    pub const fn in_leap_year(self) -> bool {
+        is_leap(self.year)
+    }
+
     /// The age, in completed years, that a person born on this day has on
     /// the day `today`. Zero if `today` is earlier.
     #[must_use]
@@ -619,6 +648,124 @@ impl Share {
     /// This share of `amount`, rounded down.
     pub fn of(self, amount: Amount) -> Result<Amount, ArithmeticError> {
         mul_div(amount.cents(), u64::from(self.0), u64::from(Self::SCALE)).map(Amount)
+    }
+}
+
+/// A multiplier in parts per million (1 000 000 = × 1), without an upper
+/// limit below that of its integer: a group weight (× 1, × 2 …) or the
+/// backing target (100 % = × 1) of the payout schedule (ADR 0036).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "scale",
+    derive(
+        codec::Encode,
+        codec::Decode,
+        codec::DecodeWithMemTracking,
+        codec::MaxEncodedLen,
+        scale_info::TypeInfo
+    )
+)]
+pub struct Factor(u32);
+
+impl Factor {
+    /// × 0.
+    pub const ZERO: Self = Self(0);
+    /// × 1.
+    pub const ONE: Self = Self(Self::SCALE);
+    /// Parts in one.
+    pub const SCALE: u32 = 1_000_000;
+
+    /// Factor from parts per million.
+    #[must_use]
+    pub const fn from_ppm(ppm: u32) -> Self {
+        Self(ppm)
+    }
+
+    /// Parts per million.
+    #[must_use]
+    pub const fn ppm(self) -> u32 {
+        self.0
+    }
+
+    /// `true` for × 0.
+    #[must_use]
+    pub const fn is_zero(self) -> bool {
+        self.0 == 0
+    }
+}
+
+/// Years of age after the group weight of the payout schedule, in
+/// millionths of a year (ADR 0036): a person of working age with weight 1
+/// counts 18 000 000, the sum over all members is the total age weight.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "scale",
+    derive(
+        codec::Encode,
+        codec::Decode,
+        codec::DecodeWithMemTracking,
+        codec::MaxEncodedLen,
+        scale_info::TypeInfo
+    )
+)]
+pub struct WeightedYears(u64);
+
+impl WeightedYears {
+    /// Nothing.
+    pub const ZERO: Self = Self(0);
+    /// Millionths in one weighted year.
+    pub const SCALE: u64 = 1_000_000;
+
+    /// From millionths of a weighted year.
+    #[must_use]
+    pub const fn from_millionths(millionths: u64) -> Self {
+        Self(millionths)
+    }
+
+    /// From whole weighted years.
+    pub fn from_years(years: u64) -> Result<Self, ArithmeticError> {
+        years
+            .checked_mul(Self::SCALE)
+            .map(Self)
+            .ok_or(ArithmeticError::Overflow)
+    }
+
+    /// Millionths of a weighted year.
+    #[must_use]
+    pub const fn millionths(self) -> u64 {
+        self.0
+    }
+
+    /// `true` for nothing.
+    #[must_use]
+    pub const fn is_zero(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Sum, or an error on overflow.
+    pub fn checked_add(self, rhs: Self) -> Result<Self, ArithmeticError> {
+        self.0
+            .checked_add(rhs.0)
+            .map(Self)
+            .ok_or(ArithmeticError::Overflow)
+    }
+
+    /// Difference, or an error if `rhs` is larger.
+    pub fn checked_sub(self, rhs: Self) -> Result<Self, ArithmeticError> {
+        self.0
+            .checked_sub(rhs.0)
+            .map(Self)
+            .ok_or(ArithmeticError::Underflow)
+    }
+
+    /// `count` times this weight.
+    pub fn times(self, count: u64) -> Result<Self, ArithmeticError> {
+        self.0
+            .checked_mul(count)
+            .map(Self)
+            .ok_or(ArithmeticError::Overflow)
     }
 }
 
