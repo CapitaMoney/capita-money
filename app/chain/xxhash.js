@@ -59,6 +59,9 @@ export function xxhash64(data, seed = 0n) {
 
 const le8 = (v) => Uint8Array.from({ length: 8 }, (_, k) => Number((v >> BigInt(8 * k)) & 255n));
 
+/** twox64: xxHash64 with seed 0, little-endian (the hash of `Twox64Concat`). */
+export const twox64 = (data) => le8(xxhash64(data, 0n));
+
 /** twox128: xxHash64 with seeds 0 and 1, each little-endian. */
 export function twox128(data) {
   const out = new Uint8Array(16);
