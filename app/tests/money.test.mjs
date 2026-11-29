@@ -4,8 +4,8 @@
 // the runtime's own numbers in chain-read.test.mjs.
 import test from "node:test";
 import assert from "node:assert/strict";
-import * as M from "../money.js";
-import * as D from "../device.js";
+import * as M from "../features/wallet/money.js";
+import * as D from "../core/device.js";
 
 const DAY = 86400;
 const T0 = 1800000000; // 15 January 2027, seconds

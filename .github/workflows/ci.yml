@@ -20,7 +20,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
-      - run: for f in app/*.js app/vendor/*.mjs app/features/*.js app/features/*/*.js; do node --check "$f"; done
+      - run: for f in app/*.js app/core/*.js app/vendor/*.mjs app/features/*.js app/features/*/*.js; do node --check "$f"; done
       - run: npm test
         working-directory: app
   # The Android shell: the web app plus chip reader and passkeys (ADR 0023).

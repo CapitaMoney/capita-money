@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { xxhash64, twox128 } from "../chain/xxhash.js";
 import * as C from "../chain/calls.js";
 import { hex, fromHex, concat, compact } from "../chain/keys.js";
-import * as M from "../money.js";
+import * as M from "../features/wallet/money.js";
 import { vectors } from "./make-call-vectors.mjs";
 
 const enc = new TextEncoder();

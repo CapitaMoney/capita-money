@@ -13,8 +13,8 @@
 import { webcrypto as crypto, createPrivateKey, sign as signWith } from "node:crypto";
 import * as K from "../chain/keys.js";
 import * as C from "../chain/calls.js";
-import * as M from "../money.js";
-import { ageAt } from "../logic.js";
+import * as M from "../features/wallet/money.js";
+import { ageAt } from "../features/wallet/logic.js";
 import { twox128 } from "../chain/xxhash.js";
 
 const rpc = process.argv[2] ?? "http://127.0.0.1:9944";

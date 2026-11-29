@@ -1,0 +1,581 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The wallet (ADR 0034 point 5): the balance, birthdays, receiving and
+// sending, the history – and the demo. On a test network the money is the
+// ledger's (ADR 0027): balance, payments and birthdays come from the chain,
+// every payment is signed by this device's key. Without one the app is a
+// demo; its rules live in logic.js.
+// Battery: no timers, no polling – money is read and collected when the app
+// comes to the screen. One exception: the Receive screen looks for the
+// payment it waits for, while it is open.
+//
+// Keeps (prefixed "wallet."): "demo" – the demo's state, "book" – what this
+// device last read from the ledger (money.js), "offset" – the demo's jump
+// ahead in time.
+import * as L from "./logic.js";
+import * as M from "./money.js";
+
+export const manifest = Object.freeze({
+  id: "wallet",
+  title: "Wallet",
+  screens: ["gift", "verified", "receive", "send", "amount", "sent", "history"],
+  start: "gift",
+  entries: [],
+  settings: [],
+  parts: ["home.top", "home.bottom", "settings.about", "settings.more"],
+  rules: ["issuance", "verification"],
+  uses: [
+    "go", "toast", "store", "bus", "scan", "task.run", "account.name", "account.exists", "account.reset", "ui.plain", "ui.drawQr",
+    "device.on", "device.hasKey", "device.current", "device.money", "device.claimDue", "device.waitFor",
+    "device.canReceive", "device.pay", "device.payCode",
+  ],
+  events: {
+    on: ["core.account.created", "core.account.renamed", "core.key.ready", "core.screen.home", "core.screen.settings", "verify.done"],
+    emit: [],
+  },
+});
+
+export const html = `
+  <!-- 25–40 s: the moment -->
+  <section class="screen center" data-screen="gift">
+    <p class="kicker" id="gift-hello">Welcome</p>
+    <div class="amount huge glow" aria-label="1.00 Capita"><span>1.00</span><small>Capita</small></div>
+    <p class="lead">Your first Capita. A gift – everyone gets one.</p>
+    <p>It pays for your verification. Then you receive your age in Capita – and twice your age on every birthday.</p>
+    <div class="grow"></div>
+    <button class="btn primary" data-go="home">Open Capita</button>
+  </section>
+
+  <!-- the moment after a verification: the age in Capita, at once (ADR 0026) -->
+  <section class="screen center" data-screen="verified">
+    <div class="tick" aria-hidden="true">✓</div>
+    <p class="kicker">Verified</p>
+    <div class="amount huge glow" id="verified-amount"><span id="verified-cents">0.00</span><small>Capita</small></div>
+    <p class="lead" id="verified-lead"></p>
+    <p id="verified-next"></p>
+    <div class="grow"></div>
+    <button class="btn" id="verified-notify" hidden>Allow notifications</button>
+    <p class="sub" id="verified-notify-note" hidden>So Capita can tell you when your birthday Capita arrive.</p>
+    <button class="btn primary" data-go="home">Done</button>
+  </section>
+
+  <section class="screen center" data-screen="receive">
+    <button class="back" data-back aria-label="Back">‹</button>
+    <h2 class="glow">Receive</h2>
+    <p>Show this to the person paying you.</p>
+    <div class="qr" id="qr" role="img" aria-label="Your payment code"></div>
+    <p class="who" id="receive-name"></p>
+    <p class="sub" id="receive-state" role="status"></p>
+    <label class="label" for="receive-amount">Ask for an amount (optional)</label>
+    <input id="receive-amount" class="field small" inputmode="decimal" placeholder="0.00">
+  </section>
+
+  <section class="screen" data-screen="send">
+    <button class="back" data-back aria-label="Back">‹</button>
+    <h2 class="glow">Send to</h2>
+    <button class="btn" id="scan">Scan their code</button>
+    <h3 class="section">People</h3>
+    <ul class="list pick" id="people"></ul>
+  </section>
+
+  <section class="screen" data-screen="amount">
+    <button class="back" data-back aria-label="Back">‹</button>
+    <h2 class="glow" id="amount-to">To</h2>
+    <div class="amount big entry"><span id="amount-show">0</span><small>Capita</small></div>
+    <p class="sub" id="amount-hint"></p>
+    <div class="keys" id="keys">
+      <button>1</button><button>2</button><button>3</button>
+      <button>4</button><button>5</button><button>6</button>
+      <button>7</button><button>8</button><button>9</button>
+      <button>.</button><button>0</button><button aria-label="Delete">⌫</button>
+    </div>
+    <button class="btn primary" id="send-go" disabled>Send</button>
+  </section>
+
+  <section class="screen center" data-screen="sent">
+    <div class="tick" aria-hidden="true">✓</div>
+    <h2 class="glow" id="sent-text">Sent</h2>
+    <div class="grow"></div>
+    <button class="btn primary" data-go="home">Done</button>
+  </section>
+
+  <section class="screen" data-screen="history">
+    <button class="back" data-back aria-label="Back">‹</button>
+    <h2 class="glow">History</h2>
+    <ul class="list" id="all"></ul>
+  </section>`;
+
+export const parts = {
+  "home.top": `
+    <div class="balance">
+      <div class="amount big glow"><span id="balance">0.00</span><small>Capita</small></div>
+      <p class="sub" id="balance-sub"></p>
+    </div>
+    <div class="card next" id="next-card"></div>
+    <div class="row">
+      <button class="btn" data-go="receive">Receive</button>
+      <button class="btn" data-go="send">Send</button>
+    </div>`,
+  "home.bottom": `
+    <h3 class="section">Recent</h3>
+    <ul class="list" id="recent"></ul>
+    <button class="link" data-go="history">See all</button>`,
+  "settings.about": `
+      <p class="fine" id="verified-until"></p>`,
+  "settings.more": `
+    <div class="card demo" id="settings-demo">
+      <p class="label">Demo</p>
+      <div class="row wrap">
+        <button class="btn small" id="demo-pay">A friend pays you 2.00</button>
+        <button class="btn small" id="demo-week">One week later</button>
+        <button class="btn small" id="demo-reset">Start again</button>
+      </div>
+    </div>`,
+};
+
+const DEMO_PEOPLE = ["Anna", "Ben", "Chiara", "Dev", "Ewa"];
+/** The ledger's clock follows its blocks: a birthday counts a minute after it began. */
+const CLOCK_SLACK = 60000;
+
+export function install(core) {
+  const { go, toast, store, bus, account, ui, device: D } = core;
+  const $ = (sel) => document.querySelector(sel);
+
+  // ------------------------------------------------------------ the demo's state
+  /** Money on the ledger: this device is on a test network and has its key. */
+  const real = () => D.on() && D.hasKey();
+  // The demo can jump ahead in time; the ledger's time is the world's.
+  const now = () => Date.now() + (real() ? 0 : Number(store.get("offset") || 0));
+  let state = load();
+  function load() {
+    try { const s = JSON.parse(store.get("demo")); return s && s.v === 1 ? s : null; } catch { return null; }
+  }
+  function save() { store.set("demo", JSON.stringify(state)); }
+  /** The state of the account the core knows – made afresh if this feature has none yet. */
+  function mine() {
+    if (!account.exists()) return (state = null);
+    if (!state) { state = L.newAccount(account.name(), now()); save(); }
+    return state;
+  }
+  bus.on("core.account.created", ({ name }) => { state = L.newAccount(name, now()); save(); });
+  bus.on("core.account.renamed", ({ name }) => { if (mine()) { state = { ...state, name }; save(); } });
+
+  // ------------------------------------------------------------ screens
+  const render = {
+    gift() {
+      if (!mine()) return go("welcome", true);
+      $("#gift-hello").textContent = `Welcome, ${account.name()}`;
+    },
+    // The moment after a verification: the age in Capita, what comes on
+    // birthdays, and the ask to allow notifications (rules diary 4).
+    verified() {
+      if (!mine()) return go("home", true);
+      const f = face();
+      if (!f.verified) return go("home", true);
+      const first = firstCents > 0;
+      $("#verified-amount").hidden = !first;
+      $("#verified-cents").textContent = L.formatCents(firstCents);
+      $("#verified-lead").textContent = first ? "Your age in Capita. It is yours now." : "You are verified for a year.";
+      const next = f.next;
+      $("#verified-next").textContent = next
+        ? `From now on every birthday brings twice your age, all at once – next: ${L.formatCents(next.cents)} Capita on ${birthdayText(next.t)}.`
+        : "";
+      const ask = canAskNotifications();
+      $("#verified-notify").hidden = !ask;
+      $("#verified-notify-note").hidden = !ask;
+    },
+    receive() {
+      $("#receive-name").textContent = account.name();
+      $("#receive-state").textContent = "";
+      drawQr();
+      if (real()) watchReceive();
+    },
+    send() {
+      mine();
+      // On the ledger: the people this device paid before. Demo: made-up people.
+      const recent = [...new Set(state.history.filter((h) => h.who).map((h) => h.who).reverse())];
+      const people = real()
+        ? theBook().people
+        : [...recent, ...DEMO_PEOPLE.filter((p) => !recent.includes(p))].slice(0, 6).map((name) => ({ name }));
+      const ul = $("#people");
+      if (!people.length) {
+        const li = document.createElement("li");
+        li.className = "empty";
+        li.textContent = "People you pay appear here.";
+        return ul.replaceChildren(li);
+      }
+      ul.replaceChildren(...people.map((p) => {
+        const li = document.createElement("li");
+        li.textContent = p.name;
+        li.tabIndex = 0;
+        li.addEventListener("click", () => pickPerson(p));
+        li.addEventListener("keydown", (e) => { if (e.key === "Enter") pickPerson(p); });
+        return li;
+      }));
+    },
+    amount() {
+      if (!sendTo) return go("send", true);
+      $("#amount-to").textContent = `To ${sendTo.name}`;
+      entry = asked ? (asked / 100).toFixed(2) : "";
+      asked = null;
+      showEntry();
+      // What may be sent is the ledger's word, read afresh.
+      if (real()) sync().then(() => { if (location.hash === "#amount") showEntry(); }).catch(() => {});
+    },
+    history() {
+      mine();
+      list($("#all"), [...face().history].reverse());
+    },
+  };
+  bus.on("core.screen.home", () => {
+    if (!mine()) return;
+    if (real()) refreshHome(); else collectNow();
+    paintHome();
+  });
+  bus.on("core.screen.settings", () => {
+    if (!mine()) return;
+    $("#settings-demo").hidden = real();
+    const d = real() ? M.daysLeft(view(), now()) : L.daysLeft(state, now());
+    $("#verified-until").textContent = d === null ? "Not verified yet." : d > 0 ? `Verified – ${d} days left this year.` : "Verification has run out.";
+  });
+
+  function list(ul, items) {
+    if (!items.length) {
+      const li = document.createElement("li");
+      li.className = "empty";
+      li.textContent = "Nothing yet";
+      return ul.replaceChildren(li);
+    }
+    ul.replaceChildren(...items.map((h) => {
+      const li = document.createElement("li");
+      const left = document.createElement("span");
+      left.textContent = L.describe(h);
+      const when = document.createElement("span");
+      when.className = "when";
+      when.textContent = day(h.t);
+      left.append(when);
+      const c = document.createElement("span");
+      c.className = "c" + (h.cents > 0 ? " plus" : "");
+      c.textContent = (h.cents > 0 ? "+" : "") + L.formatCents(h.cents);
+      li.append(left, c);
+      return li;
+    }));
+  }
+  function day(t) {
+    const n = now();
+    if (L.sameDay(t, n)) return "Today";
+    if (L.sameDay(t, n - 86400000)) return "Yesterday";
+    return new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+  }
+
+  /** A birthday as a day: it begins at 00:00 UTC, so the day is read in UTC. */
+  function birthdayText(t) {
+    return new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" });
+  }
+
+  // ------------------------------------------------------------ notifications
+  // Asked once, right after a verification, and only by a tap (rules diary 4).
+  // Not built: the reminder itself – nothing is sent yet.
+  function canAskNotifications() {
+    return typeof Notification !== "undefined" && Notification.permission === "default";
+  }
+  $("#verified-notify").addEventListener("click", async () => {
+    try { await Notification.requestPermission(); } catch { /* the device does not offer them */ }
+    render.verified();
+  });
+
+  // ------------------------------------------------------------ what the screens show
+  // One face for both kinds of money: the ledger's on a test network, else the demo's.
+  function face() {
+    const t = now();
+    if (!real()) {
+      return {
+        cents: state.balanceCents, reserved: state.reservedCents, spendable: L.spendableCents(state),
+        verified: L.isVerified(state, t), renew: state.verifiedAt !== null, next: L.nextBirthday(state, t),
+        history: state.history, due: 0, note: "",
+      };
+    }
+    const v = view();
+    return {
+      cents: v?.cents ?? 0, reserved: v?.account?.reservedCents ?? 0, spendable: M.spendableCents(v),
+      verified: M.isVerified(v, t), renew: M.wasVerified(v), next: M.nextBirthday(v, t),
+      history: theBook().history, due: waiting ? M.claimableCents(v, t - CLOCK_SLACK) : 0,
+      note: note || M.statusNote(v) || (v && !v.account ? "Capita opens your account when you verify." : ""),
+    };
+  }
+
+  function paintHome() {
+    const f = face();
+    $("#balance").textContent = L.formatCents(f.cents);
+    const card = $("#next-card");
+    // On the ledger the welcome gift stays earmarked after the verification,
+    // until the identity service is paid from it (not built yet, ADR 0027).
+    const kept = f.reserved <= 0 ? ""
+      : f.verified ? `${L.formatCents(f.reserved)} of it pays for your verification`
+      : f.reserved === f.cents ? "Kept for your verification" : `${L.formatCents(f.reserved)} of it kept for your verification`;
+    $("#balance-sub").textContent = f.note || kept;
+    // Built from text nodes: nothing of a person's data is ever read as markup.
+    const title = document.createElement("p");
+    title.className = "title";
+    const text = document.createElement("p");
+    const items = [title, text];
+    if (!f.verified) {
+      title.textContent = f.renew ? "Verify again" : "Receive your age in Capita";
+      text.textContent = f.renew
+        ? "Your year is over. Verify again to receive Capita on your next birthday."
+        : "Verify once – about two minutes. Your welcome gift pays for it. Then every birthday brings twice your age.";
+      const b = document.createElement("button");
+      b.className = "btn primary";
+      b.dataset.go = "verify";
+      b.textContent = "Verify";
+      items.push(b);
+    } else if (f.due > 0) {
+      // The birthday Capita wait for a confirmation with this device's key.
+      title.textContent = `${L.formatCents(f.due)} Capita for your birthday`;
+      text.textContent = "Happy birthday! Confirm on this device to receive them.";
+      const b = document.createElement("button");
+      b.className = "btn primary";
+      b.textContent = "Receive";
+      b.addEventListener("click", async () => { b.disabled = true; await birthdays(true); paintHome(); });
+      items.push(b);
+    } else if (f.next) {
+      title.textContent = `${L.formatCents(f.next.cents)} Capita on your birthday`;
+      text.textContent = `Twice your age, all at once, on ${birthdayText(f.next.t)}. Open Capita within two weeks of that day to receive it.`;
+    } else {
+      title.textContent = "You are verified";
+      text.textContent = "Capita arrive on your birthdays once your date of birth is known: verify with your passport.";
+    }
+    card.replaceChildren(...items);
+    list($("#recent"), f.history.slice(-4).reverse());
+  }
+
+  // ------------------------------------------------------------ money on the ledger (ADR 0027)
+  // The book of this device: what it last read from the ledger and the lines
+  // of its history (money.js). The ledger is asked when a screen needs it.
+  let book = null;
+  let note = ""; // said under the balance when the ledger cannot be reached
+  let waiting = false; // birthday Capita wait for a tap (the confirmation did not come by itself)
+  let quietUntil = 0; // after a claim that brought nothing: do not ask again at once
+  let busy = false;
+  let firstCents = 0; // what the verification just made brought, for the Verified screen
+
+  function theBook() {
+    const acc = D.current().account;
+    if (book?.account === acc) return book;
+    try {
+      const saved = JSON.parse(store.get("book"));
+      book = saved && saved.v === 1 && saved.account === acc ? saved : M.newBook(acc);
+    } catch { book = M.newBook(acc); }
+    return book;
+  }
+  function keepBook(next) { book = next; store.set("book", JSON.stringify(book)); }
+  const view = () => theBook().view;
+
+  /** Reads the ledger and writes down what changed; `as` names what this device just did. */
+  async function sync(as = null) {
+    const seen = await D.money();
+    keepBook(M.settle(theBook(), seen, Date.now(), as));
+    return seen;
+  }
+
+  const onHome = () => location.hash === "#home";
+  async function refreshHome() {
+    if (busy) return;
+    busy = true;
+    try {
+      await sync();
+      note = "";
+      if (onHome()) paintHome();
+      await birthdays(false);
+    } catch (e) {
+      note = ui.plain(e) ? "No connection – this is what Capita saw last." : "";
+    } finally {
+      busy = false;
+      if (onHome()) paintHome();
+    }
+  }
+  // The core made this device's key after a new account (first minute).
+  bus.on("core.key.ready", () => { if (onHome() && mine()) refreshHome(); });
+
+  /**
+   * Claims the birthdays that fell due – by itself when the app comes to the
+   * screen. The device's key signs: a phone asks for fingerprint or face. If
+   * that is not given (or the browser wants a tap first), the home screen
+   * offers it.
+   */
+  async function birthdays(byTap) {
+    const due = M.claimableCents(view(), Date.now() - CLOCK_SLACK);
+    if (due <= 0) { waiting = false; return; }
+    if (!byTap && (waiting || Date.now() < quietUntil)) return;
+    try {
+      const before = theBook().cents ?? 0;
+      const after = await D.claimDue("Receive your birthday Capita");
+      waiting = false;
+      if (!after) { quietUntil = Date.now() + 3600000; return; }
+      keepBook(M.settle(theBook(), after, Date.now(), { kind: "birthday" }));
+      toast(`Happy birthday! +${L.formatCents(after.cents - before)} Capita`);
+    } catch (e) {
+      waiting = true;
+      const why = ui.plain(e);
+      if (byTap && why) toast(why);
+    }
+  }
+
+  // ------------------------------------------------------------ collecting (demo)
+  function collectNow() {
+    if (!state) return;
+    const r = L.collect(state, now());
+    if (r.state === state) return;
+    state = r.state;
+    save();
+    if (r.lapsed > 0) toast(`${L.formatCents(r.lapsed)} birthday Capita lapsed – open Capita within two weeks of your birthday.`);
+    if (r.collected > 0) toast(`Happy birthday! +${L.formatCents(r.collected)} Capita`);
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && mine() && onHome()) {
+      if (real()) refreshHome(); else collectNow();
+      paintHome();
+    }
+  });
+
+  // ------------------------------------------------------------ verification (features/verify)
+  // On a test network the ledger pays the age in the transaction that takes
+  // the claim: the book notes it. The demo verifies at a tap, a person of 30,
+  // and its start grant pays. Answers false when the demo cannot pay.
+  bus.on("verify.done", async ({ onLedger }) => {
+    if (onLedger) {
+      const before = theBook().cents;
+      const seen = await sync({ kind: "age" });
+      firstCents = Math.max(0, seen.cents - (before ?? seen.account?.reservedCents ?? 0));
+      return true;
+    }
+    if (!mine()) return false;
+    const t = now();
+    try { state = L.verify(state, t, L.demoBorn(t)); } catch { return false; }
+    save();
+    firstCents = [...state.history].reverse().find((h) => h.kind === "age" && h.t === state.verifiedAt)?.cents ?? 0;
+    return true;
+  });
+
+  // ------------------------------------------------------------ receive
+  function drawQr() {
+    const cents = L.parseAmount($("#receive-amount").value);
+    // The code carries the address; the screen never shows it.
+    const name = account.name();
+    ui.drawQr($("#qr"), real() ? D.payCode(name, cents) : `capita:demo/${encodeURIComponent(name)}${cents ? `?amount=${cents}` : ""}`);
+  }
+  $("#receive-amount").addEventListener("input", drawQr);
+
+  // While the code is shown, the screen looks for the payment (every 3 s, at
+  // most 5 minutes) and says when it has come. Leaving the screen stops it.
+  async function watchReceive() {
+    const signal = core.task.run("receive");
+    try {
+      await sync();
+      const got = await D.waitFor(async () => {
+        const before = theBook().cents ?? 0;
+        const seen = await sync();
+        return seen.cents > before ? seen.cents - before : null;
+      }, 300, signal, 3000);
+      if (got) $("#receive-state").textContent = `✓ ${L.formatCents(got)} Capita received`;
+    } catch { /* left the screen, or no connection: the home screen reads again */ }
+  }
+
+  // ------------------------------------------------------------ send
+  let sendTo = null; // { name, account } – the demo's people have no account
+  let asked = null; // cents a scanned code asks for
+  let entry = "";
+  function pickPerson(p) { sendTo = p; asked = null; go("amount"); }
+  // Paying: the code on the other person's Receive screen (ADR 0027).
+  $("#scan").addEventListener("click", () => {
+    if (!real()) return toast("Here the camera opens. Demo: choose a person below.");
+    core.scan("Scan their code", "The code on their Receive screen.", (code) => {
+      if (code.what !== "pay") {
+        toast(code.what === "demo" ? "That code comes from the demo. It is not on this network." : "That is not a payment code. Ask for the code on their Receive screen.");
+        return go("send", true);
+      }
+      if (code.account === D.current().account) { toast("That is your own code."); return go("send", true); }
+      sendTo = { name: L.cleanName(code.name) || "Someone", account: code.account };
+      asked = code.cents;
+      go("amount", true);
+    }, "send");
+  });
+  $("#keys").addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    const k = b.textContent;
+    if (k === "⌫") entry = entry.slice(0, -1);
+    else if (k === ".") { if (!entry.includes(".")) entry = (entry || "0") + "."; }
+    else if (/^\d$/.test(k)) {
+      const [, dec] = entry.split(".");
+      if (dec !== undefined && dec.length >= 2) return;
+      if (entry === "0") entry = "";
+      if (entry.replace(".", "").length >= 7) return;
+      entry += k;
+    }
+    showEntry();
+  });
+  function showEntry() {
+    $("#amount-show").textContent = entry || "0";
+    const cents = L.parseAmount(entry || "0") ?? 0;
+    const can = face().spendable;
+    const ok = cents > 0 && cents <= can;
+    $("#send-go").disabled = !ok;
+    $("#send-go").textContent = cents > 0 ? `Send ${L.formatCents(cents)} Capita` : "Send";
+    $("#amount-hint").textContent = cents > can
+      ? `You have ${L.formatCents(can)} to send.`
+      : `Available: ${L.formatCents(can)}`;
+  }
+  $("#send-go").addEventListener("click", async () => {
+    const cents = L.parseAmount(entry);
+    const to = sendTo;
+    if (!real()) {
+      try {
+        state = L.send(mine(), to.name, cents, now());
+        save();
+      } catch {
+        return showEntry();
+      }
+    } else {
+      // The ledger makes the payment; this device's key signs it (a phone
+      // asks for fingerprint or face, and names amount and person).
+      const amount = L.formatCents(cents);
+      $("#send-go").disabled = true;
+      $("#send-go").textContent = "Sending …";
+      try {
+        if (!(await D.canReceive(to.account))) throw new Error(`${to.name} has no Capita account on this network.`);
+        await sync();
+        const after = await D.pay(to.account, cents, `Send ${amount} Capita to ${to.name}`);
+        keepBook(M.remember(M.settle(theBook(), after, Date.now(), { kind: "out", who: to.name }), to.name, to.account));
+      } catch (e) {
+        showEntry();
+        const why = ui.plain(e);
+        if (why) $("#amount-hint").textContent = why;
+        return;
+      }
+    }
+    $("#sent-text").textContent = `${L.formatCents(cents)} Capita to ${to.name}`;
+    sendTo = null;
+    go("sent", true);
+  });
+
+  // ------------------------------------------------------------ demo
+  $("#demo-pay").addEventListener("click", () => {
+    if (real() || !mine()) return;
+    const who = DEMO_PEOPLE[state.history.length % DEMO_PEOPLE.length];
+    state = L.receive(state, who, 200, now());
+    save();
+    toast(`${who} sent you 2.00 Capita`);
+  });
+  $("#demo-week").addEventListener("click", () => {
+    if (real()) return;
+    store.set("offset", String(Number(store.get("offset") || 0) + 7 * 86400000));
+    go("home");
+  });
+  $("#demo-reset").addEventListener("click", () => {
+    store.del("demo"); store.del("offset"); state = null;
+    account.reset();
+    go("welcome", true);
+  });
+
+  return { render };
+}

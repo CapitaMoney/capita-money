@@ -3,16 +3,17 @@
 // key, the account the key acts for, the node and the identity service it
 // talks to, and the hand-over box between two devices. No screens here.
 //
-// Without a test network the app stays the demo of app.js: nothing leaves
+// Without a test network the app stays the demo (features/wallet): nothing leaves
 // the device. With one, verification, devices and money are real: the
 // balance is the ledger's, a payment is signed by this device's key
 // (ADR 0027).
 
-import * as K from "./chain/keys.js";
-import * as C from "./chain/calls.js";
-import * as L from "./chain/light.js";
+import * as K from "../chain/keys.js";
+import * as C from "../chain/calls.js";
+import * as L from "../chain/light.js";
 
-const SAVED = "capita-device-v1";
+/** Kept under the core's own prefix (ADR 0034 point 5; core/store.js moves the old key). */
+const SAVED = "core.device";
 /** `keys.home_delay` of `rules/alpha.toml`: a linked device takes the home after this. */
 export const HOME_DELAY_SECS = 7 * 86400;
 /** Sites whose passkeys the test chains accept (`runtime/src/genesis_config_presets.rs`). */
@@ -69,7 +70,7 @@ function vault(op, value) {
 const isChainSpec = (address) => /\.json(\?|#|$)/i.test(address);
 let lightStarting = null;
 function lightClient() {
-  lightStarting ??= import(new URL("./vendor/smoldot/index-browser.js", import.meta.url).href)
+  lightStarting ??= import(new URL("../vendor/smoldot/index-browser.js", import.meta.url).href)
     .then((smoldot) => L.start(saved.chainSpec, smoldot))
     .catch((e) => { lightStarting = null; throw e; });
   return lightStarting;

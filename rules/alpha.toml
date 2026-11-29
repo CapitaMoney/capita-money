@@ -781,7 +781,7 @@ id = "first-payout"
 rule = "Right at the first verification an account receives issuance.age.at_verification x age at once, without a claim; once per person – a new key after a lost one earns no second. From the first birthday on: the age factor x age. The app says so on the spot and asks to allow notifications."
 status = "decided"
 source = "owner 2026-11-15 and 2026-11-16 (first birthday already 2 x age; the first payout at once, not spread), diary 4, ADR 0026"
-code = ["crates/capita-core/src/issuance.rs", "crates/capita-core/src/lifecycle.rs", "pallets/capita/src/lib.rs", "app/screens.js"]
+code = ["crates/capita-core/src/issuance.rs", "crates/capita-core/src/lifecycle.rs", "pallets/capita/src/lib.rs", "app/features/wallet/index.js"]
 
 [[register]]
 id = "goods-sanction-ladder"
