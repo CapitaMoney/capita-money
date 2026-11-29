@@ -196,6 +196,9 @@ impl pallet_capita::Config for Runtime {
     type IdentityOrigin = EnsureRoot<AccountId>;
     type PurchaseOrigin = EnsureRoot<AccountId>;
     type CreditOrigin = EnsureRoot<AccountId>;
+    /// Paid sales between members, until the market with escrow exists
+    /// (ADR 0036, 2discuss AF).
+    type MarketOrigin = EnsureRoot<AccountId>;
     type TierGate = capita_core::ports::NoGate;
 }
 

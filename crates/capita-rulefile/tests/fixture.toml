@@ -14,12 +14,6 @@ params_version = 1
 
 # ---------------------------------------------------------------- issuance
 
-[issuance.start_grant]
-value = "1.00"
-status = "decided"
-source = "diary 5"
-note = "One Capita for every new account. It can only pay the account's own verification."
-
 [issuance.claim_window]
 value = "14 days"
 status = "example"
@@ -32,23 +26,113 @@ status = "decided"
 source = "diary, reconsider later (A1d)"
 note = "Delay before issued Capita can be used. Off: usable at once."
 
-[issuance.age.per_year]
-value = "3.00"
-status = "example"
-source = "fixture"
-note = "Capita per year of age on each birthday."
-
-[issuance.age.at_verification]
-value = "1.50"
-status = "example"
-source = "fixture"
-note = "Capita per year of age at the first verification."
-
-[issuance.age.min_level]
+[issuance.min_level]
 value = 1
 status = "example"
 source = "fixture"
-note = "Level needed for money by age."
+note = "Level needed for the payout schedule."
+
+[issuance.age_group.working_from_age]
+value = 18
+status = "example"
+source = "fixture"
+note = "First year of working age."
+
+[issuance.age_group.pension_from_age]
+value = 67
+status = "example"
+source = "fixture"
+note = "First year of pension age."
+
+[issuance.age_group.kids.group_weight]
+value = "0.5"
+status = "example"
+source = "fixture"
+note = "Kids weight."
+
+[issuance.age_group.kids.yearly_cap]
+value = "gni"
+status = "example"
+source = "fixture"
+note = "Kids cap."
+
+[issuance.age_group.working.age_lid]
+value = 15
+status = "example"
+source = "fixture"
+note = "Working age lid."
+
+[issuance.age_group.working.group_weight]
+value = "1"
+status = "example"
+source = "fixture"
+note = "Working weight."
+
+[issuance.age_group.working.yearly_cap]
+value = "120.00"
+status = "example"
+source = "fixture"
+note = "Working cap, lowered."
+
+[issuance.age_group.pension.group_weight]
+value = "2"
+status = "example"
+source = "fixture"
+note = "Pension weight."
+
+[issuance.age_group.pension.yearly_cap]
+value = "gni"
+status = "example"
+source = "fixture"
+note = "Pension cap."
+
+[issuance.gni.default]
+value = "300.00"
+status = "example"
+source = "fixture"
+note = "Cap without a residence."
+
+[issuance.gni.table]
+value = "gni.csv"
+status = "example"
+source = "fixture"
+note = "The GNI table."
+
+[issuance.baseline.step]
+value = "0.05"
+status = "example"
+source = "fixture"
+note = "Baseline steps."
+
+[issuance.baseline.backing_target]
+value = "200 %"
+status = "example"
+source = "fixture"
+note = "Backing target."
+
+[issuance.payout_ceiling.start]
+value = "1.00"
+status = "example"
+source = "fixture"
+note = "Lowest ceiling."
+
+[issuance.payout_ceiling.max]
+value = "3.00"
+status = "example"
+source = "fixture"
+note = "Highest ceiling."
+
+[issuance.payout_ceiling.hold_days]
+value = 365
+status = "example"
+source = "fixture"
+note = "Hold days."
+
+[issuance.welcome.seed]
+value = "2.00"
+status = "example"
+source = "fixture"
+note = "Welcome seed."
 
 # The steps an account can stand on, lowest first. A new account stands on
 # the first step. The incentive ladder with many steps was dropped for now

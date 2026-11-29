@@ -30,47 +30,131 @@
 [set]
 name = "alpha"
 title = "Alpha rules"
-diary = "rules diary v0.20 (2026-11-16; not yet mirrored: rule 3 change of v0.14, rule 14 without claim window of v0.19)"
+diary = "rules diary v0.41 (2026-11-28; rule 4 payout schedule v3 and rule 5 without start grant mirrored; not yet mirrored: rule 3 change of v0.14, rule 14 without claim window of v0.19)"
 # Rises by one with every change of the monetary rules below that is to be
 # enacted on a running host.
-params_version = 1
+params_version = 2
 
 # ---------------------------------------------------------------- issuance
 
-[issuance.start_grant]
-value = "1.00"
-status = "decided"
-source = "diary 5"
-note = "One Capita for every new account. It can only pay the account's own verification."
-
-# Money by age (diary 4, docs/adr/0026): the only way Capita come into being
-# for a verified person. The date of birth comes from the identity document.
-[issuance.age.per_year]
-value = "2.00"
-status = "decided"
-source = "owner 2026-11-15, diary 4, 2discuss Y"
-note = "The age factor: Capita per completed year of age, paid on each birthday, all at once. Age 37: 74 Capita. One value for the world."
-
-[issuance.age.at_verification]
-value = "1.00"
-status = "decided"
-source = "owner 2026-11-15, diary 4"
-note = "Capita per completed year of age, paid once per person, right at the first verification. Age 36: 36 Capita."
-
-[issuance.age.min_level]
+# The payout schedule (rule 4 v0.41, docs/adr/0036; spec
+# P04.2_money-rules/payout-variables.md): every Capita comes out of the
+# uncovered room = paid sales between members of the last 365 days ÷
+# backing target − Capita in circulation, so each Capita stays covered by a
+# year of sales. The chain counts the live numbers every day; these dials
+# say how. Paid per weighted year of age = min(distribution baseline,
+# payout ceiling); a birthday pays that × the age weight, at most the
+# yearly cap, with the amount of the birthday itself.
+[issuance.min_level]
 value = 1
 status = "decided"
 source = "diary 9, 30"
-note = "Verification level an account needs, on the day itself, for a birthday or a first verification to pay. A birthday on which the verification had run out pays nothing."
+note = "Verification level an account needs, on the day itself, for a birthday or the welcome gift to pay, and to count as a member. A birthday on which the verification had run out pays nothing."
 
-# Another birthday amount for the people of one country (diary 4, 2discuss
-# Y). None for now. To use it, add one table per country:
-#   [[issuance.age.country]]
-#   country = "IN"
-#   per_year = "4.00"
-#   status = "example"
-#   source = "2discuss Y"
-#   note = "…"
+# Age groups (owner O32, O33): kids below working_from_age, pension age from
+# pension_from_age on, working age in between – two borders, no gap, no
+# overlap. Age weight = counted years × group weight.
+[issuance.age_group.working_from_age]
+value = 18
+status = "decided"
+source = "owner O32, O33; Claude agrees C32"
+note = "First year of working age: the age of majority. Kids are 0 to 17."
+
+[issuance.age_group.pension_from_age]
+value = 65
+status = "decided"
+source = "owner O32"
+note = "First year of pension age. Working age is 18 to 64."
+
+[issuance.age_group.kids.group_weight]
+value = "1"
+status = "decided"
+source = "owner O32, O34"
+note = "Kids count their age × this. A 10-year-old weighs 10."
+
+[issuance.age_group.kids.yearly_cap]
+value = "gni"
+status = "decided"
+source = "owner O32, O33"
+note = "Most Capita per person and year: gni = the GNI per person of the country of residence (issuance.gni). A government door may lower it (an amount, never above the GNI)."
+
+[issuance.age_group.working.age_lid]
+value = 18
+status = "decided"
+source = "owner O33"
+note = "Working age counts min(age, this): every adult of working age weighs 18. Governments may lower it."
+
+[issuance.age_group.working.group_weight]
+value = "1"
+status = "decided"
+source = "owner O32, O34"
+note = "Working age counts min(age, age_lid) × this."
+
+[issuance.age_group.working.yearly_cap]
+value = "gni"
+status = "decided"
+source = "owner O33, M14"
+note = "Most Capita per person and year. Recommended for a government door: lower it for the working age only (work willingness)."
+
+[issuance.age_group.pension.group_weight]
+value = "1"
+status = "decided"
+source = "owner O34 (was 2, O32)"
+note = "Pension age counts the full age × this: old ones get more already due to their age (a 70-year-old weighs 70)."
+
+[issuance.age_group.pension.yearly_cap]
+value = "gni"
+status = "decided"
+source = "owner O32, O33"
+note = "Most Capita per person and year."
+
+[issuance.gni.default]
+value = "240.00"
+status = "decided"
+source = "owner O32 (lowest in the world); Claude default C32 for unknown residence"
+note = "The yearly cap while the residence is unknown or unproven, and for a country the table does not list: the lowest GNI per person in the world (Burundi 240 US$, 2025). Claiming a richer country needs proof; faking a poorer one gains nothing."
+
+[issuance.gni.table]
+value = "gni.csv"
+status = "decided"
+source = "owner O32 (GNI[usersCountry]); World Bank WDI, NY.GNP.PCAP.CD"
+note = "GNI per person and year by country of residence, file next to this one: World Bank, Atlas method, current US$; 1 Capita ≈ 1 US$ (rule 2). The World Bank publishes once a year (July): renew the file then."
+
+[issuance.baseline.step]
+value = "0.01"
+status = "decided"
+source = "owner O30"
+note = "The distribution baseline counts in whole cents, rounded down: uncovered room ÷ total age weight."
+
+[issuance.baseline.backing_target]
+value = "100 %"
+status = "decided"
+source = "owner O33 (uncovered room); Claude, C31"
+note = "Uncovered room = market revenue of the last 365 days ÷ this − Capita in circulation. 100 %: every Capita covered by a year of paid sales. Lower = more Capita, less backing."
+
+[issuance.payout_ceiling.start]
+value = "1.00"
+status = "decided"
+source = "owner O34 (C32, C33)"
+note = "The lowest payout ceiling: up to it payouts follow the market at once. No promise: in a drought the baseline is paid, possibly 0."
+
+[issuance.payout_ceiling.max]
+value = "4.00"
+status = "decided"
+source = "owner O31"
+note = "The highest payout ceiling: at most 4 Capita per weighted year of age."
+
+[issuance.payout_ceiling.hold_days]
+value = 400
+status = "decided"
+source = "owner O34 (C32, C33)"
+note = "The ceiling is the lowest baseline of the last this many days, within start and max: it rises only after the market covered the higher level every day for 400 days, and falls after a drought. Longer than the 365 days of revenue, so one big sale alone can never lift it."
+
+[issuance.welcome.seed]
+value = "1.00"
+status = "decided"
+source = "owner O35 (C33), O30"
+note = "Capita per verified member, once, at the first verification (more if one weighted year pays more that day). Counted in circulation: sales cover it before any new Capita come (seed thermometer). May go to 0 once enough bought Capita circulate."
 
 [issuance.claim_window]
 value = "14 days"
@@ -105,7 +189,7 @@ amount = "0.00"
 per = "1 month"
 status = "decided"
 source = "owner 2026-11-15, diary 4"
-note = "No monthly amount: Capita come only by age (register issuance-by-age, first-payout). This step only marks verified."
+note = "No monthly amount: Capita come only by the payout schedule (issuance.*, register payout-schedule, welcome-gift). This step only marks verified."
 
 # -------------------------------------------------------------------- caps
 
@@ -214,7 +298,7 @@ note = "What makes a person one person for the identity services: \"name-birthda
 value = 0
 status = "decided"
 source = "owner 2026-11-14, diary 19, 2discuss C"
-note = "Youngest age in years at which a person is verified. 0: no minimum age; the amount grows with age (register issuance-by-age)."
+note = "Youngest age in years at which a person is verified. 0: no minimum age; the amount grows with age (register payout-schedule)."
 
 [identity.key_move_delay]
 value = "7 days"
@@ -274,7 +358,7 @@ note = "No fees: transactions a verified person may send per day (UTC), free –
 value = 5
 status = "default"
 source = "owner 2026-11-15, diary 32 (the number: Claude's default), ADR 0029"
-note = "Transactions a key without a person may send per day. It may only open an account, pay its verification from the start grant, present its claim and ask for the move of a lost account (register spam-quota)."
+note = "Transactions a key without a person may send per day. It may only open an account, present its claim and ask for the move of a lost account (register spam-quota)."
 
 [spam.new_keys_per_block]
 value = 10
@@ -466,7 +550,7 @@ id = "one-way"
 rule = "Capita can be bought with ordinary money. There is no way back: no function sells Capita."
 status = "decided"
 source = "diary 3"
-code = ["crates/capita-core/src/issuance.rs", "pallets/door/src/lib.rs", "services/door/src/door.rs"]
+code = ["crates/capita-core/src/issuance/mod.rs", "pallets/door/src/lib.rs", "services/door/src/door.rs"]
 
 [[register]]
 id = "device-keys"
@@ -529,7 +613,7 @@ id = "verification-lapses"
 rule = "When a verification runs out, the account falls back to the highest step it still reaches, and returns by a new verification."
 status = "decided"
 source = "diary 9"
-code = ["crates/capita-core/src/issuance.rs", "pallets/credential/src/lib.rs"]
+code = ["crates/capita-core/src/issuance/mod.rs", "pallets/credential/src/lib.rs"]
 
 [[register]]
 id = "renewal-by-holder"
@@ -560,11 +644,11 @@ source = "owner 2026-11-14, diary 15, 2discuss M"
 code = ["crates/capita-core/src/account.rs", "crates/capita-core/src/lifecycle.rs", "pallets/credential/src/lib.rs", "runtime/src/configs.rs"]
 
 [[register]]
-id = "issuance-by-age"
-rule = "Capita come by age only: on each birthday an account receives the age factor (issuance.age.per_year) x the age in completed years, all at once; no monthly amount. One global value, changeable later, with an optional value per country (issuance.age.country; the country of residence until decided otherwise). The same worldwide; no minimum age; age 0 gets nothing. The date of birth is read from the identity document and stated in the claim. A birthday begins at 00:00 UTC; born on 29 February, it is 1 March in other years. It pays if the account is verified on that day, and it is claimed within the claim window."
+id = "payout-schedule"
+rule = "Capita come by the payout schedule only (rule 4 v0.41): every day the chain counts the live numbers – verified members, expected new members (unverified accounts of the last 12 months, at the average age weight), market revenue of the last 365 days (paid sales between verified members, each item once per buyer and seller; offers, gifts and kudos never count), Capita in circulation (everything issued incl. seeds and bought Capita), uncovered room, total age weight, distribution baseline, payout ceiling and the change of the baseline. On each birthday an account receives min(baseline, ceiling) of that day × its age weight, at most the yearly cap of its age group; if the account is verified on that day, and claimed within the claim window. A birthday begins at 00:00 UTC; born on 29 February, it is 1 March in other years. The date of birth is read from the identity document. No monthly amount."
 status = "decided"
-source = "owner 2026-11-15, diary 4, 19, 2discuss Y, ADR 0026"
-code = ["crates/capita-core/src/issuance.rs", "crates/capita-core/src/types.rs", "crates/capita-credential/src/types.rs", "pallets/capita/src/lib.rs", "services/issuer/src/issue.rs"]
+source = "owner O30–O35 (2026-11-25 to 2026-11-28), diary 4, ADR 0036 (replaces ADR 0026)"
+code = ["crates/capita-core/src/issuance/schedule.rs", "crates/capita-core/src/issuance/mod.rs", "crates/capita-core/src/types.rs", "pallets/capita/src/lib.rs", "pallets/capita/src/days.rs", "services/issuer/src/issue.rs"]
 
 [[register]]
 id = "move-without-debt"
@@ -634,7 +718,7 @@ id = "claim-not-automatic"
 rule = "Issued Capita arrives when the holder claims it, not by itself."
 status = "default"
 source = "B4, ADR 0002"
-code = ["crates/capita-core/src/issuance.rs"]
+code = ["crates/capita-core/src/issuance/mod.rs"]
 
 [[register]]
 id = "authorities"
@@ -771,17 +855,24 @@ planned = "chain spec of the beta (set of block authors)"
 
 [[register]]
 id = "spam-quota"
-rule = "No fees. Every verified person may send a free number of transactions per day (spam.person_per_day); whoever sent less today comes first. A key without a person may only open an account, pay its verification from the start grant, present its claim and ask for, withdraw or complete the move of a lost account – a few times a day (spam.new_key_per_day), and a block takes only so many such transactions (spam.new_keys_per_block). The key of the authority is not counted. The same at both ways into the chain: signed transactions and the actions of device keys. ADR 0029."
+rule = "No fees. Every verified person may send a free number of transactions per day (spam.person_per_day); whoever sent less today comes first. A key without a person may only open an account, present its claim and ask for, withdraw or complete the move of a lost account – a few times a day (spam.new_key_per_day), and a block takes only so many such transactions (spam.new_keys_per_block). The key of the authority is not counted. The same at both ways into the chain: signed transactions and the actions of device keys. ADR 0029."
 status = "decided"
 source = "owner 2026-11-15, diary 32, diary 12"
 code = ["crates/capita-core/src/quota.rs", "pallets/quota/src/lib.rs", "runtime/src/quota.rs", "runtime/src/nonce.rs", "pallets/keys/src/lib.rs"]
 
 [[register]]
-id = "first-payout"
-rule = "Right at the first verification an account receives issuance.age.at_verification x age at once, without a claim; once per person – a new key after a lost one earns no second. From the first birthday on: the age factor x age. The app says so on the spot and asks to allow notifications."
+id = "welcome-gift"
+rule = "Right at the first verification with a date of birth an account receives the welcome gift at once, without a claim: issuance.welcome.seed, or what one weighted year is paid that day when more; once per person – a new key after a lost one earns no second. It makes the person a member (counted in verified_members and the total age weight). No Capita before it: a new account starts with nothing, and verification is not paid in Capita (rule 5 v0.33). The app says so on the spot and asks to allow notifications."
 status = "decided"
-source = "owner 2026-11-15 and 2026-11-16 (first birthday already 2 x age; the first payout at once, not spread), diary 4, ADR 0026"
-code = ["crates/capita-core/src/issuance.rs", "crates/capita-core/src/lifecycle.rs", "pallets/capita/src/lib.rs", "app/features/wallet/index.js"]
+source = "owner O20, O30, O35, ADR 0036"
+code = ["crates/capita-core/src/issuance/mod.rs", "crates/capita-core/src/lifecycle.rs", "pallets/capita/src/lib.rs", "app/features/wallet/index.js"]
+
+[[register]]
+id = "recruit-commission"
+rule = "Not built (2discuss E, owner O33, C34): a commission per verified recruit, paid out of the uncovered room and counted in circulation, so the backing holds. Size open: one weighted year that day (min(baseline, ceiling)) per recruit, or one birthday payout of the recruiter; a yearly cap per recruiter and protection against fake recruits are the next questions."
+status = "default"
+source = "owner O33, C34 (open)"
+planned = "pallets/capita/src/days.rs: where a member is counted (count_member); rule values under issuance.recruit"
 
 [[register]]
 id = "goods-sanction-ladder"

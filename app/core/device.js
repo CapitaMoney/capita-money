@@ -241,7 +241,7 @@ export async function submitBare(call) {
   await rpc("author_submitExtrinsic", ["0x" + K.hex(K.bareExtrinsic(call))]);
 }
 
-/** Opens the account on the ledger (the start grant), if it is not open. */
+/** Opens the account on the ledger (no Capita yet: they come with the verification), if it is not open. */
 export async function ensureOpen() {
   if (await read(C.at.capitaAccount(account()))) { if (!saved.opened) { saved.opened = true; keep(); } return; }
   await act(C.openAccount(), "Open your account");
@@ -261,13 +261,31 @@ export async function present(answer) {
 // ---------------------------------------------------------------- money (ADR 0027)
 
 /**
- * The account's money as the ledger has it: { cents, account, rules } –
- * `account` null while the ledger does not know it (app/chain/calls.js).
+ * The account's money as the ledger has it: { cents, account, rules, days,
+ * today } – `account` null while the ledger does not know it; `days` the
+ * live numbers of the days a claim now would pay birthdays with, `today`
+ * those of the last day the ledger closed (app/chain/calls.js, ADR 0036).
  */
+// Which day records a reading needs is the wallet's business (the payout
+// schedule, features/wallet/money.js): it says so once (`wantDays`), the
+// core reads them with every look at the money, also after a payment.
+let daysWanted = () => [];
+/** `fn(view)` answers the day numbers whose live numbers the money screens need. */
+export function wantDays(fn) { daysWanted = fn; }
+
 export async function money() {
   const acc = account();
-  const [balance, state, rules] = await Promise.all([read(C.at.balance(acc)), read(C.at.capitaAccount(acc)), read(C.at.rules())]);
-  return { cents: C.decodeBalance(balance), account: C.decodeAccount(state), rules: C.decodeRules(rules) };
+  const [balance, state, rules, closed] = await Promise.all([
+    read(C.at.balance(acc)), read(C.at.capitaAccount(acc)), read(C.at.rules()), read(C.at.closedUntil()),
+  ]);
+  const view = { cents: C.decodeBalance(balance), account: C.decodeAccount(state), rules: C.decodeRules(rules), days: {}, today: null };
+  const last = C.decodeClosedUntil(closed);
+  const wanted = new Set(daysWanted(view));
+  if (last !== null) wanted.add(last);
+  const records = await Promise.all([...wanted].map(async (day) => [day, C.decodeDay(await read(C.at.dayRecord(day)))]));
+  for (const [day, numbers] of records) if (numbers) view.days[day] = numbers;
+  view.today = last !== null ? view.days[last] ?? null : null;
+  return view;
 }
 
 /** Whether Capita can be paid to `toHex`: the ledger knows the account. */

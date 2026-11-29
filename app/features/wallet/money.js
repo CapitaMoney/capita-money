@@ -6,7 +6,8 @@
 //
 // The ledger decides every amount. What is counted here only says when a
 // claim is worth sending and what the next birthday will bring – with the
-// rules read from the chain, never with numbers of the app's own.
+// rules and the live numbers of the payout schedule read from the chain
+// (ADR 0036), never with numbers of the app's own.
 
 import { ageAt, birthdayAt } from "./logic.js";
 
@@ -19,14 +20,56 @@ export function rulesAt(rules, secs) {
   return hit;
 }
 
-const perYearIn = (age, country) => age.byCountry.find((c) => c.country === country)?.perYearCents ?? age.perYearCents;
+// ---------------------------------------------------------------- the payout schedule (ADR 0036)
+// As `capita_core::issuance::schedule`: a birthday pays what one weighted
+// year of age is paid that day – min(baseline, ceiling) – times the age
+// weight, at most the yearly cap.
+
+const DAY = 86400;
+const PPM = 1000000n;
+
+/** The day number of a moment in seconds (days since 1970-01-01, UTC). */
+export const dayOf = (secs) => Math.floor(secs / DAY);
+
+/** The age group of `age`: kids, working age or pension age. */
+export function groupOf(issuance, age) {
+  if (age >= issuance.pensionFromAge) return issuance.pension;
+  return age >= issuance.workingFromAge ? issuance.working : issuance.kids;
+}
+
+/** The age weight in millionths of a weighted year: min(age, lid) × group weight. */
+export function ageWeight(issuance, age) {
+  const g = groupOf(issuance, age);
+  return (g.ageLid === null ? age : Math.min(age, g.ageLid)) * g.weightPpm;
+}
+
+/** Most Capita per year: the GNI per person of the country (unknown: the default), or the group's lower cap. */
+export function yearlyCap(issuance, age, country) {
+  const gni = issuance.gni.find((c) => c.country === country)?.cents ?? issuance.gniDefaultCents;
+  const cap = groupOf(issuance, age).capCents;
+  return cap === null ? gni : Math.min(cap, gni);
+}
+
+/** What a birthday of `age` pays at `paidCents` per weighted year, in cents. */
+export function birthdayPayout(issuance, age, country, paidCents) {
+  const cents = Number((BigInt(paidCents) * BigInt(ageWeight(issuance, age))) / PPM);
+  return Math.min(cents, yearlyCap(issuance, age, country));
+}
+
+/** What one weighted year is paid by the numbers of a day: min(baseline, ceiling); null without them. */
+export const paidOf = (day) => (day ? Math.min(day.baselineCents, day.ceilingCents) : null);
+
+/** The numbers a birthday on day `number` is paid with: that day's, else (not read or not closed yet) the latest. */
+const numbersOf = (view, number) => view.days?.[number] ?? view.today ?? null;
 
 /** The verification level that counts at `secs`: none once it has run out. */
 export const levelAt = (account, secs) => (account.levelUntil !== null && secs >= account.levelUntil ? 0 : account.level);
 
 // ---------------------------------------------------------------- what a view says
-// A view is what the device read: { cents, account, rules } – `account` is
-// null while the ledger does not know the account.
+// A view is what the device read: { cents, account, rules, days, today } –
+// `account` is null while the ledger does not know the account; `days`
+// the live numbers of the days asked for, by day number; `today` those of
+// the last day the ledger closed.
 
 export function isVerified(view, now) {
   return !!view?.account && view.account.status === "active" && levelAt(view.account, Math.floor(now / 1000)) >= 1;
@@ -35,9 +78,8 @@ export function isVerified(view, now) {
 /** Whether the account was verified before and the year is over. */
 export const wasVerified = (view) => !!view?.account?.person;
 
-/** What may be sent: the balance without the earmarked start grant; nothing while the account is frozen or locked. */
-export const spendableCents = (view) =>
-  (view?.account?.status === "active" ? Math.max(0, view.cents - view.account.reservedCents) : 0);
+/** What may be sent: the balance; nothing while the account is frozen or locked. */
+export const spendableCents = (view) => (view?.account?.status === "active" ? Math.max(0, view.cents) : 0);
 
 /**
  * What to say under the balance while the account is not in normal
@@ -61,28 +103,41 @@ export function daysLeft(view, now) {
   return Math.max(0, Math.ceil((until * 1000 - now) / 86400000));
 }
 
-/**
- * What a claim sent at `now` would bring for birthdays, in cents: every
- * birthday since the ledger last counted, at most the claim window back,
- * on which the verification held (`capita_core::issuance::birthdays_due`).
- */
-export function birthdaysDue(view, now) {
+/** The birthdays a claim sent at `now` would reach: [{ age, day (seconds) }]. */
+function birthdaysReached(view, now) {
   const a = view?.account;
-  if (!a || a.status !== "active" || !a.born || !view.rules.length) return 0;
+  if (!a || a.status !== "active" || !a.born || !view.rules.length) return [];
   const secs = Math.floor(now / 1000);
   const current = rulesAt(view.rules, secs);
   const upto = secs - current.ripening;
   let from = a.paidUntil;
-  if (upto <= from) return 0;
+  if (upto <= from) return [];
   if (upto - from > current.claimWindow) from = upto - current.claimWindow;
-  let cents = 0;
+  const out = [];
   for (let age = ageAt(a.born, from * 1000) + 1; ; age++) {
     const day = birthdayAt(a.born, age) / 1000;
     if (day > upto) break;
-    if (day <= from) continue; // counted before
-    const rules = rulesAt(view.rules, day).age;
-    if (levelAt(a, day) < rules.minLevel) continue; // not verified on that day
-    cents += age * perYearIn(rules, a.country);
+    if (day > from) out.push({ age, day }); // else counted before
+  }
+  return out;
+}
+
+/** The day numbers whose live numbers a claim sent at `now` would be paid with (for the device to read). */
+export const birthdayDays = (view, now) => birthdaysReached(view, now).map((b) => dayOf(b.day));
+
+/**
+ * What a claim sent at `now` would bring for birthdays, in cents: every
+ * birthday since the ledger last counted, at most the claim window back,
+ * on which the verification held, each at the numbers of its own day
+ * (`capita_core::issuance::birthdays_due`).
+ */
+export function birthdaysDue(view, now) {
+  let cents = 0;
+  for (const { age, day } of birthdaysReached(view, now)) {
+    const rules = rulesAt(view.rules, day).issuance;
+    if (levelAt(view.account, day) < rules.minLevel) continue; // not verified on that day
+    const paid = paidOf(numbersOf(view, dayOf(day))) ?? 0;
+    cents += birthdayPayout(rules, age, view.account.country, paid);
   }
   return cents;
 }
@@ -99,13 +154,18 @@ export function claimableCents(view, now) {
   return ripe + birthdaysDue(view, now);
 }
 
-/** The next birthday after `now`: { t (ms), age, cents }, or null without a date of birth. */
+/**
+ * The next birthday after `now`: { t (ms), age, cents } – the cents at
+ * today's numbers: the market decides what the day itself pays (no
+ * promise). Null without a date of birth.
+ */
 export function nextBirthday(view, now) {
   const a = view?.account;
   if (!a?.born || !view.rules.length) return null;
   const age = ageAt(a.born, now) + 1;
   const t = birthdayAt(a.born, age);
-  return { t, age, cents: age * perYearIn(rulesAt(view.rules, t / 1000).age, a.country) };
+  const paid = paidOf(view.today) ?? 0;
+  return { t, age, cents: birthdayPayout(rulesAt(view.rules, t / 1000).issuance, age, a.country, paid) };
 }
 
 // ---------------------------------------------------------------- the book of this device
@@ -126,12 +186,9 @@ export const newBook = (account) => ({ v: 1, account, cents: null, history: [], 
 export function settle(book, view, now, as = null) {
   if (!view?.account) return { ...book, view };
   if (book.cents === null) {
-    // First sight of the account: the welcome gift, and what was there before.
-    const gift = Math.min(view.account.reservedCents, Math.max(0, view.cents));
-    const rest = view.cents - gift;
-    const history = [];
-    if (gift > 0) history.push({ t: now, kind: "gift", cents: gift });
-    if (rest !== 0) history.push({ t: now, kind: "before", cents: rest, ...(as ?? {}) });
+    // First sight of the account: what was there before – or, named, what
+    // this device just did (the welcome gift of its verification).
+    const history = view.cents !== 0 ? [{ t: now, kind: "before", cents: view.cents, ...(as ?? {}) }] : [];
     return { ...book, cents: view.cents, history, view };
   }
   const delta = view.cents - book.cents;

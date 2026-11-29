@@ -75,6 +75,16 @@ test("balance, account and rules read as the runtime wrote them", () => {
   const v = JSON.parse(readFileSync(new URL("./state-vectors.json", import.meta.url), "utf8"));
   const ledgerRules = C.decodeRules(fromHex(v.rules.bytes));
   assert.deepEqual(ledgerRules, v.rules.view);
+  // The live numbers of the days the chain closed (ADR 0036).
+  const days = {};
+  assert.ok(v.days.length >= 2);
+  for (const d of v.days) {
+    const bytes = fromHex(d.bytes);
+    days[d.day] = C.decodeDay(bytes);
+    assert.deepEqual(days[d.day], d.view, `day ${d.day}`);
+    assert.throws(() => C.decodeDay(concat(bytes, Uint8Array.of(0))), RangeError);
+  }
+  assert.ok(v.days.some((d) => d.view.baselineCents > 0), "a day with room in the vectors");
   assert.ok(v.accounts.length >= 5);
   for (const a of v.accounts) {
     const bytes = fromHex(a.account.bytes);
@@ -85,7 +95,7 @@ test("balance, account and rules read as the runtime wrote them", () => {
     if (a.rules) assert.deepEqual(rules, a.rules.view, a.name);
     // What a claim would bring for birthdays: the app counts as the rules do.
     for (const d of a.due) {
-      assert.equal(M.birthdaysDue({ cents: a.balance.cents, account, rules }, d.at * 1000), d.cents, `${a.name}, at ${d.at}`);
+      assert.equal(M.birthdaysDue({ cents: a.balance.cents, account, rules, days, today: null }, d.at * 1000), d.cents, `${a.name}, at ${d.at}`);
     }
     // A value laid out differently is refused, not guessed.
     assert.throws(() => C.decodeAccount(bytes.slice(0, -1)), RangeError);
@@ -95,6 +105,9 @@ test("balance, account and rules read as the runtime wrote them", () => {
   assert.equal(C.decodeAccount(null), null);
   assert.equal(C.decodeBalance(null), 0);
   assert.deepEqual(C.decodeRules(null), []);
+  assert.equal(C.decodeDay(null), null);
+  assert.equal(C.decodeClosedUntil(null), null);
+  assert.equal(C.decodeClosedUntil(Uint8Array.of(0x61, 0x51, 0, 0)), 20833);
   assert.throws(() => C.decodeRules(concat(fromHex(v.rules.bytes), Uint8Array.of(0))), RangeError);
 });
 

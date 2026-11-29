@@ -49,7 +49,7 @@ fn apply_move(world: &mut World, plan: MovePlan) {
 }
 
 /// Person 1 on account 1: verified at level 1, on step 1 (1 cent a minute),
-/// start grant spent, 500 cents bought. Account 2 opened later with a new
+/// 500 cents bought. Account 2 opened later with a new
 /// key.
 fn world() -> (World, [capita_core::params::Params; 1]) {
     let p = params();
@@ -67,22 +67,29 @@ fn a_person_known_under_a_new_identifier_keeps_the_account() {
     let mut att = attestation(7, 1, None, ts(DAY), None);
     // Another person: refused as before.
     assert_eq!(
-        plan_attest(world.state(1), &list, Some(&att), None, ts(DAY)),
+        plan_attest(world.state(1), &list, &DAYS, Some(&att), None, ts(DAY)),
         Err(CoreError::PersonMismatch)
     );
     // Stated to replace another identifier than the one the account has.
     att.replaces = Some(PersonId([3; 32]));
     assert_eq!(
-        plan_attest(world.state(1), &list, Some(&att), None, ts(DAY)),
+        plan_attest(world.state(1), &list, &DAYS, Some(&att), None, ts(DAY)),
         Err(CoreError::PersonMismatch)
     );
     // Stated to replace the identifier of the account: rebound.
     att.replaces = Some(PersonId([1; 32]));
-    let plan = plan_attest(world.state(1), &list, Some(&att), None, ts(DAY)).unwrap();
+    let plan = plan_attest(world.state(1), &list, &DAYS, Some(&att), None, ts(DAY)).unwrap();
     assert_eq!(plan.state.person, Some(PersonId([7; 32])));
     // The new identifier already holds another account: refused.
     assert_eq!(
-        plan_attest(world.state(1), &list, Some(&att), Some(id(5)), ts(DAY)),
+        plan_attest(
+            world.state(1),
+            &list,
+            &DAYS,
+            Some(&att),
+            Some(id(5)),
+            ts(DAY)
+        ),
         Err(CoreError::DuplicatePerson)
     );
 }
@@ -98,6 +105,7 @@ fn a_lost_key_moves_person_money_and_entitlement_to_the_new_account() {
         world.balance(1),
         world.state(2),
         &list,
+        &DAYS,
         &att,
         now,
     );
@@ -114,15 +122,14 @@ fn a_lost_key_moves_person_money_and_entitlement_to_the_new_account() {
     assert_eq!(world.state(1).level, VerificationLevel(0));
     assert_eq!(world.balance(1), Balance::ZERO);
     assert!(world.state(1).issuance.carried.is_zero());
-    // The new one: the person, the money (500 bought + its own start
-    // grant), the step and the seniority.
+    // The new one: the person, the money (500 bought), the step and the
+    // seniority.
     assert_eq!(world.state(2).person, Some(PersonId([1; 32])));
     assert_eq!(world.state(2).level, VerificationLevel(1));
     assert_eq!(world.state(2).level_until, Some(ts(375 * DAY)));
     assert_eq!(world.state(2).tier, TierId(1));
     assert_eq!(world.state(2).opened_at, ts(0));
-    assert_eq!(world.balance(2), Balance::from_cents(600));
-    assert_eq!(world.state(2).start_grant_reserved, cents(100));
+    assert_eq!(world.balance(2), Balance::from_cents(500));
     // No money was made or lost, and a move is no payment.
     assert_eq!(world.bank.total_supply().unwrap(), supply);
     assert_eq!(world.totals.paid, 0);
@@ -130,22 +137,22 @@ fn a_lost_key_moves_person_money_and_entitlement_to_the_new_account() {
     // minute, never claimed) is claimed with the new one – together with
     // the one cent the new account accrued in its hour on step 0 – and
     // accrual goes on from there.
-    let claim = plan_claim(world.state(2), &list, now).unwrap();
+    let claim = plan_claim(world.state(2), &list, &DAYS, now).unwrap();
     world.apply(claim);
     let accrued = (10 * DAY + HOUR) / MINUTE + 1;
     assert_eq!(
         world.balance(2),
-        Balance::from_cents(600 + i64::try_from(accrued).unwrap())
+        Balance::from_cents(500 + i64::try_from(accrued).unwrap())
     );
-    let later = plan_claim(world.state(2), &list, ts(10 * DAY + 2 * HOUR)).unwrap();
+    let later = plan_claim(world.state(2), &list, &DAYS, ts(10 * DAY + 2 * HOUR)).unwrap();
     world.apply(later);
     assert_eq!(
         world.balance(2),
-        Balance::from_cents(600 + i64::try_from(accrued).unwrap() + 60)
+        Balance::from_cents(500 + i64::try_from(accrued).unwrap() + 60)
     );
     // The closed account stays closed.
     assert_eq!(
-        plan_claim(world.state(1), &list, ts(11 * DAY)),
+        plan_claim(world.state(1), &list, &DAYS, ts(11 * DAY)),
         Err(CoreError::AccountNotActive(AccountStatus::Closed))
     );
 }
@@ -156,7 +163,7 @@ fn a_move_is_refused_where_it_would_take_or_hide_something() {
     let now = ts(10 * DAY + HOUR);
     let att = attestation(1, 1, None, now, None);
     let go = |w: &World, a: u8, b: u8, att| {
-        plan_move(w.state(a), w.balance(a), w.state(b), &list, att, now).map(|_| ())
+        plan_move(w.state(a), w.balance(a), w.state(b), &list, &DAYS, att, now).map(|_| ())
     };
     // Another person than the one the old account belongs to.
     let other = attestation(4, 1, None, now, None);
@@ -197,6 +204,7 @@ fn a_move_is_refused_where_it_would_take_or_hide_something() {
         world.state(1),
         world.balance(1),
         &list,
+        &DAYS,
         AccountStatus::Frozen,
         now,
     );
@@ -212,7 +220,7 @@ fn a_move_is_refused_where_it_would_take_or_hide_something() {
     // Locked by its own holder (a stolen key), or by a stopped move the
     // second check then grants: these move (rules diary 15).
     for lock in [AccountStatus::HolderFrozen, AccountStatus::Disputed] {
-        let locked = plan_set_status(world.state(1), world.balance(1), &list, lock, now);
+        let locked = plan_set_status(world.state(1), world.balance(1), &list, &DAYS, lock, now);
         let mut with_lock = World {
             accounts: world.accounts.clone(),
             ..World::default()

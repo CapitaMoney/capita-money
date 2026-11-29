@@ -15,11 +15,13 @@
 
 use capita_core::attributes::VerificationLevel;
 use capita_core::params::{
-    AgeParams, CapParams, ClosedBalance, DemurrageParams, LadderStep, LoanParams, Params,
+    AgeGroup, CapParams, ClosedBalance, DemurrageParams, IssuanceParams, LadderStep, LoanParams,
+    Params, YearlyCap,
 };
 use capita_core::ports::{Event as RuleEvent, NoGate};
 use capita_core::types::{
-    AccountId as CoreId, Amount, Duration, ParamsVersion, Rate, Share, TierId, Timestamp as Instant,
+    AccountId as CoreId, Amount, Duration, Factor, ParamsVersion, Rate, Share, TierId,
+    Timestamp as Instant,
 };
 use frame_support::derive_impl;
 use frame_system::EnsureRoot;
@@ -54,6 +56,7 @@ impl pallet_capita::Config for Test {
     type IdentityOrigin = EnsureRoot<AccountId32>;
     type PurchaseOrigin = EnsureRoot<AccountId32>;
     type CreditOrigin = EnsureRoot<AccountId32>;
+    type MarketOrigin = EnsureRoot<AccountId32>;
     type TierGate = NoGate;
 }
 
@@ -114,13 +117,12 @@ pub fn params() -> Params {
     Params {
         version: ParamsVersion(1),
         valid_from: Instant::from_secs(0),
-        start_grant: cents(100),
         ladder: vec![
             step(0, 0, 1, HOUR),
             step(1, 1, 1, MINUTE),
             step(2, 2, 3, MINUTE),
         ],
-        age: AgeParams::OFF,
+        issuance: IssuanceParams::off(),
         claim_window: Duration::from_secs(14 * DAY),
         caps: CapParams {
             period: Duration::MONTH,
@@ -147,18 +149,29 @@ pub fn params() -> Params {
 /// [`params`] with money by age instead of the ladder (ADR 0026): 2 Capita
 /// per year of age on each birthday, 1 Capita per year of age at the first
 /// verification, nothing by rate.
-pub fn params_by_age() -> Params {
+/// The payout schedule with the presets of the alpha rules (rule 4
+/// v0.41) and no ladder amount.
+pub fn params_schedule() -> Params {
     let mut p = params();
     p.ladder = vec![step(0, 0, 0, MONTH), step(1, 1, 0, MONTH)];
-    p.age = AgeParams {
-        per_year: cents(200),
-        at_verification: cents(100),
-        ..AgeParams::OFF
+    let group = |lid| AgeGroup {
+        group_weight: Factor::ONE,
+        age_lid: lid,
+        yearly_cap: YearlyCap::Gni,
     };
+    let mut issuance = IssuanceParams::off();
+    issuance.age_group.kids = group(None);
+    issuance.age_group.working = group(Some(18));
+    issuance.age_group.pension = group(None);
+    issuance.gni.default = cents(24_000);
+    issuance.payout_ceiling.start = cents(100);
+    issuance.payout_ceiling.max = cents(400);
+    issuance.payout_ceiling.hold_days = 400;
+    issuance.welcome.seed = cents(100);
+    p.issuance = issuance;
     p
 }
 
-/// [`params`] with demurrage of 1 % per month on everything above 10 Capita.
 pub fn params_with_demurrage() -> Params {
     let mut p = params();
     p.demurrage.rate = Share::from_ppm(10_000).unwrap();

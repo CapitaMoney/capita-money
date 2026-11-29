@@ -6,7 +6,7 @@
 // them.
 //
 // Sends "verify.done" { onLedger } once a person is verified – the wallet
-// books the Capita it brought (an answer false: the demo could not pay) –
+// books the welcome gift it brought (an answer false: the demo could not verify) –
 // then shows the "verified" screen. Hears "verify.for" { account, name, box }:
 // check someone else's document on this phone (features/helper).
 import { chipReader, cancelChip } from "../../native/chip.js";
@@ -37,10 +37,10 @@ export const html = `
     <p>We check that you are a real person with only one account. Then the check forgets you: no copy of your documents is kept.</p>
     <div class="card">
       <p class="label">You receive</p>
-      <p class="amount mid"><span>Your age</span><small>in Capita, at once</small></p>
-      <p>And twice your age on every birthday.</p>
+      <p class="amount mid"><span>Your welcome gift</span><small>at once</small></p>
+      <p>Then Capita by your age on every birthday – as many as sales between members cover.</p>
       <p class="label">It costs</p>
-      <p>Your welcome gift. Nothing else.</p>
+      <p>Nothing.</p>
     </div>
     <div class="grow"></div>
     <div class="ways" id="verify-ways"></div>
@@ -208,7 +208,7 @@ export function install(core) {
         say("Almost there …", "wait");
         await D.present(answer);
         await verified(true);
-        // The ledger paid the age at once: say so, and what comes next.
+        // The ledger paid the welcome gift at once: say so, and what comes next.
         task.stop();
         return go("verified", true);
       }

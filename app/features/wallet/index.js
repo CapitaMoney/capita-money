@@ -26,7 +26,7 @@ export const manifest = Object.freeze({
   uses: [
     "go", "toast", "store", "bus", "scan", "task.run", "account.name", "account.exists", "account.reset", "ui.plain", "ui.drawQr",
     "device.on", "device.hasKey", "device.current", "device.money", "device.claimDue", "device.waitFor",
-    "device.canReceive", "device.pay", "device.payCode",
+    "device.canReceive", "device.pay", "device.payCode", "device.wantDays",
   ],
   events: {
     on: ["core.account.created", "core.account.renamed", "core.key.ready", "core.screen.home", "core.screen.settings", "verify.done"],
@@ -38,14 +38,15 @@ export const html = `
   <!-- 25–40 s: the moment -->
   <section class="screen center" data-screen="gift">
     <p class="kicker" id="gift-hello">Welcome</p>
+    <!-- issuance.welcome.seed of rules/alpha.toml -->
     <div class="amount huge glow" aria-label="1.00 Capita"><span>1.00</span><small>Capita</small></div>
-    <p class="lead">Your first Capita. A gift – everyone gets one.</p>
-    <p>It pays for your verification. Then you receive your age in Capita – and twice your age on every birthday.</p>
+    <p class="lead">Your welcome gift – everyone gets one, once verified.</p>
+    <p>Verify once, free. Then every birthday brings Capita by your age – as many as sales between members cover.</p>
     <div class="grow"></div>
     <button class="btn primary" data-go="home">Open Capita</button>
   </section>
 
-  <!-- the moment after a verification: the age in Capita, at once (ADR 0026) -->
+  <!-- the moment after a verification: the welcome gift, at once (ADR 0036) -->
   <section class="screen center" data-screen="verified">
     <div class="tick" aria-hidden="true">✓</div>
     <p class="kicker">Verified</p>
@@ -165,8 +166,8 @@ export function install(core) {
       if (!mine()) return go("welcome", true);
       $("#gift-hello").textContent = `Welcome, ${account.name()}`;
     },
-    // The moment after a verification: the age in Capita, what comes on
-    // birthdays, and the ask to allow notifications (rules diary 4).
+    // The moment after a verification: the welcome gift, what birthdays bring
+    // at today's numbers, and the ask to allow notifications (ADR 0036).
     verified() {
       if (!mine()) return go("home", true);
       const f = face();
@@ -174,11 +175,12 @@ export function install(core) {
       const first = firstCents > 0;
       $("#verified-amount").hidden = !first;
       $("#verified-cents").textContent = L.formatCents(firstCents);
-      $("#verified-lead").textContent = first ? "Your age in Capita. It is yours now." : "You are verified for a year.";
+      $("#verified-lead").textContent = first ? "Your welcome gift. It is yours now." : "You are verified for a year.";
       const next = f.next;
-      $("#verified-next").textContent = next
-        ? `From now on every birthday brings twice your age, all at once – next: ${L.formatCents(next.cents)} Capita on ${birthdayText(next.t)}.`
-        : "";
+      $("#verified-next").textContent = !next ? ""
+        : next.cents > 0
+          ? `From now on every birthday brings Capita by your age, all at once – at today's numbers ${L.formatCents(next.cents)} Capita on ${birthdayText(next.t)}.`
+          : `From now on your birthdays bring Capita by your age, as soon as sales between members cover them. Next birthday: ${birthdayText(next.t)}.`;
       const ask = canAskNotifications();
       $("#verified-notify").hidden = !ask;
       $("#verified-notify-note").hidden = !ask;
@@ -289,14 +291,14 @@ export function install(core) {
     const t = now();
     if (!real()) {
       return {
-        cents: state.balanceCents, reserved: state.reservedCents, spendable: L.spendableCents(state),
+        cents: state.balanceCents, spendable: L.spendableCents(state),
         verified: L.isVerified(state, t), renew: state.verifiedAt !== null, next: L.nextBirthday(state, t),
         history: state.history, due: 0, note: "",
       };
     }
     const v = view();
     return {
-      cents: v?.cents ?? 0, reserved: v?.account?.reservedCents ?? 0, spendable: M.spendableCents(v),
+      cents: v?.cents ?? 0, spendable: M.spendableCents(v),
       verified: M.isVerified(v, t), renew: M.wasVerified(v), next: M.nextBirthday(v, t),
       history: theBook().history, due: waiting ? M.claimableCents(v, t - CLOCK_SLACK) : 0,
       note: note || M.statusNote(v) || (v && !v.account ? "Capita opens your account when you verify." : ""),
@@ -307,22 +309,17 @@ export function install(core) {
     const f = face();
     $("#balance").textContent = L.formatCents(f.cents);
     const card = $("#next-card");
-    // On the ledger the welcome gift stays earmarked after the verification,
-    // until the identity service is paid from it (not built yet, ADR 0027).
-    const kept = f.reserved <= 0 ? ""
-      : f.verified ? `${L.formatCents(f.reserved)} of it pays for your verification`
-      : f.reserved === f.cents ? "Kept for your verification" : `${L.formatCents(f.reserved)} of it kept for your verification`;
-    $("#balance-sub").textContent = f.note || kept;
+    $("#balance-sub").textContent = f.note;
     // Built from text nodes: nothing of a person's data is ever read as markup.
     const title = document.createElement("p");
     title.className = "title";
     const text = document.createElement("p");
     const items = [title, text];
     if (!f.verified) {
-      title.textContent = f.renew ? "Verify again" : "Receive your age in Capita";
+      title.textContent = f.renew ? "Verify again" : "Receive your welcome gift";
       text.textContent = f.renew
         ? "Your year is over. Verify again to receive Capita on your next birthday."
-        : "Verify once – about two minutes. Your welcome gift pays for it. Then every birthday brings twice your age.";
+        : "Verify once – about two minutes, free. Then every birthday brings Capita by your age.";
       const b = document.createElement("button");
       b.className = "btn primary";
       b.dataset.go = "verify";
@@ -338,8 +335,14 @@ export function install(core) {
       b.addEventListener("click", async () => { b.disabled = true; await birthdays(true); paintHome(); });
       items.push(b);
     } else if (f.next) {
-      title.textContent = `${L.formatCents(f.next.cents)} Capita on your birthday`;
-      text.textContent = `Twice your age, all at once, on ${birthdayText(f.next.t)}. Open Capita within two weeks of that day to receive it.`;
+      // No promise: sales between members decide what the day pays (ADR 0036).
+      if (f.next.cents > 0) {
+        title.textContent = `${L.formatCents(f.next.cents)} Capita on your birthday`;
+        text.textContent = `By your age, at today's numbers, all at once, on ${birthdayText(f.next.t)}. Sales between members decide the day's amount. Open Capita within two weeks of that day to receive it.`;
+      } else {
+        title.textContent = "Capita on your birthdays";
+        text.textContent = `By your age, as soon as sales between members cover them. Next birthday: ${birthdayText(f.next.t)}.`;
+      }
     } else {
       title.textContent = "You are verified";
       text.textContent = "Capita arrive on your birthdays once your date of birth is known: verify with your passport.";
@@ -369,6 +372,9 @@ export function install(core) {
   }
   function keepBook(next) { book = next; store.set("book", JSON.stringify(book)); }
   const view = () => theBook().view;
+  // Every look at the money also reads the live numbers of the days its
+  // birthdays would be paid with (payout schedule, ADR 0036).
+  D.wantDays((seen) => M.birthdayDays(seen, Date.now()));
 
   /** Reads the ledger and writes down what changed; `as` names what this device just did. */
   async function sync(as = null) {
@@ -438,21 +444,21 @@ export function install(core) {
   });
 
   // ------------------------------------------------------------ verification (features/verify)
-  // On a test network the ledger pays the age in the transaction that takes
-  // the claim: the book notes it. The demo verifies at a tap, a person of 30,
-  // and its start grant pays. Answers false when the demo cannot pay.
+  // On a test network the ledger pays the welcome gift in the transaction
+  // that takes the claim: the book notes it. The demo verifies at a tap, a
+  // person of 30, for free. Answers false when the demo cannot verify.
   bus.on("verify.done", async ({ onLedger }) => {
     if (onLedger) {
       const before = theBook().cents;
-      const seen = await sync({ kind: "age" });
-      firstCents = Math.max(0, seen.cents - (before ?? seen.account?.reservedCents ?? 0));
+      const seen = await sync({ kind: "welcome" });
+      firstCents = Math.max(0, seen.cents - (before ?? 0));
       return true;
     }
     if (!mine()) return false;
     const t = now();
     try { state = L.verify(state, t, L.demoBorn(t)); } catch { return false; }
     save();
-    firstCents = [...state.history].reverse().find((h) => h.kind === "age" && h.t === state.verifiedAt)?.cents ?? 0;
+    firstCents = [...state.history].reverse().find((h) => h.kind === "welcome" && h.t === state.verifiedAt)?.cents ?? 0;
     return true;
   });
 

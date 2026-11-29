@@ -9,22 +9,32 @@ import * as D from "../core/device.js";
 
 const DAY = 86400;
 const T0 = 1800000000; // 15 January 2027, seconds
-const rules = [{
-  version: 1, validFrom: 0, startGrantCents: 100, claimWindow: 14 * DAY, ripening: 0,
-  age: { minLevel: 1, perYearCents: 200, atVerificationCents: 100, byCountry: [{ country: "DE", perYearCents: 250 }] },
-}];
+// The presets of rules/alpha.toml (payout schedule, ADR 0036), a short GNI table.
+const group = (ageLid = null, capCents = null) => ({ weightPpm: 1000000, ageLid, capCents });
+const issuance = {
+  minLevel: 1, workingFromAge: 18, pensionFromAge: 65, kids: group(), working: group(18), pension: group(),
+  gniDefaultCents: 24000, gni: [{ country: "DE", cents: 6020000, year: 2025 }, { country: "BI", cents: 24000, year: 2025 }],
+  stepCents: 1, backingTargetPpm: 1000000, ceilingStartCents: 100, ceilingMaxCents: 400, holdDays: 400, seedCents: 100,
+};
+const rules = [{ version: 2, validFrom: 0, issuance, claimWindow: 14 * DAY, ripening: 0 }];
+// The live numbers of a day: what one weighted year is paid is min(baseline, ceiling).
+const numbers = (baselineCents, ceilingCents = 100) => ({
+  verifiedMembers: 35, expectedNewMembers: 0, revenueCents: 66500, circulationCents: 3500, roomCents: 63000,
+  totalAgeWeight: 630000000, baselineCents, ceilingCents, change: { kind: "same", cents: 0 },
+});
+const BIRTHDAY = Date.UTC(2027, 4, 17) / 1000;
+const BDAY = Math.floor(BIRTHDAY / DAY);
 const account = (over = {}) => ({
   person: true, status: "active", openedAt: T0, level: 1, levelUntil: T0 + 300 * DAY, country: null, born: "1990-05-17",
-  firstPaid: true, reservedCents: 100, paidUntil: T0, lastClaim: T0, carriedCents: 0, carriedRipeAt: 0, moves: 2, ...over,
+  welcomed: true, paidUntil: T0, lastClaim: T0, carriedCents: 0, carriedRipeAt: 0, moves: 2, ...over,
 });
-const view = (over = {}, cents = 3700) => ({ cents, account: account(over), rules });
+const view = (over = {}, cents = 3700, days = { [BDAY]: numbers(100) }, today = numbers(100)) =>
+  ({ cents, account: account(over), rules, days, today });
 const ms = (secs) => secs * 1000;
-const BIRTHDAY = Date.UTC(2027, 4, 17) / 1000;
 
-test("what may be sent leaves the welcome gift out", () => {
-  assert.equal(M.spendableCents(view()), 3600);
-  assert.equal(M.spendableCents(view({ reservedCents: 0 })), 3700);
-  assert.equal(M.spendableCents({ cents: 100, account: account(), rules }), 0);
+test("what may be sent is the balance", () => {
+  assert.equal(M.spendableCents(view()), 3700);
+  assert.equal(M.spendableCents(view({}, -5)), 0);
   assert.equal(M.spendableCents({ cents: 0, account: null, rules }), 0);
   assert.equal(M.spendableCents(null), 0);
   // Frozen or locked: nothing can be sent, and the screen says why (ADR 0028).
@@ -50,11 +60,32 @@ test("verified while the level holds and the account is active", () => {
   assert.ok(M.wasVerified(view({ level: 1 })) && !M.wasVerified(view({ person: false })));
 });
 
-test("the next birthday brings the age times the amount of the country", () => {
+test("age groups, weights and caps are those of the core", () => {
+  assert.equal(M.ageWeight(issuance, 10), 10000000, "kids by age");
+  assert.equal(M.ageWeight(issuance, 37), 18000000, "working age at most 18");
+  assert.equal(M.ageWeight(issuance, 70), 70000000, "pension age by age");
+  assert.equal(M.birthdayPayout(issuance, 37, null, 100), 1800);
+  assert.equal(M.birthdayPayout(issuance, 37, null, 133), 2394);
+  // At the highest ceiling a 90-year-old: 360, capped at the GNI of the residence.
+  assert.equal(M.birthdayPayout(issuance, 90, "DE", 400), 36000);
+  assert.equal(M.birthdayPayout(issuance, 90, "BI", 400), 24000);
+  assert.equal(M.birthdayPayout(issuance, 90, null, 400), 24000, "unknown residence: the lowest");
+  assert.equal(M.birthdayPayout(issuance, 90, "FR", 400), 24000, "a country not listed: the default");
+  // A lowered cap, never above the GNI.
+  const lowered = { ...issuance, working: group(18, 1000) };
+  assert.equal(M.yearlyCap(lowered, 37, "DE"), 1000);
+  assert.equal(M.yearlyCap({ ...issuance, working: group(18, 99999) }, 37, "BI"), 24000);
+  assert.equal(M.paidOf(numbers(140)), 100, "above the ceiling the rest stays unissued");
+  assert.equal(M.paidOf(numbers(40)), 40, "a drought pays the baseline");
+  assert.equal(M.paidOf(null), null);
+});
+
+test("the next birthday brings, at today's numbers, the age weight", () => {
   const next = M.nextBirthday(view(), ms(T0));
-  assert.deepEqual(next, { t: ms(BIRTHDAY), age: 37, cents: 7400 });
-  assert.equal(M.nextBirthday(view({ country: "DE" }), ms(T0)).cents, 9250);
-  assert.equal(M.nextBirthday(view({ country: "FR" }), ms(T0)).cents, 7400);
+  assert.deepEqual(next, { t: ms(BIRTHDAY), age: 37, cents: 1800 });
+  assert.equal(M.nextBirthday(view({}, 0, {}, numbers(0)), ms(T0)).cents, 0, "no room: nothing, no promise");
+  assert.equal(M.nextBirthday(view({}, 0, {}, null), ms(T0)).cents, 0, "numbers not read: nothing");
+  assert.equal(M.nextBirthday(view({ born: "1960-02-01" }), ms(T0)).cents, 6700, "pension age");
   assert.equal(M.nextBirthday(view({ born: null }), ms(T0)), null);
   // On the birthday itself the next one is a year away.
   assert.equal(M.nextBirthday(view(), ms(BIRTHDAY)).age, 38);
@@ -64,8 +95,14 @@ test("the next birthday brings the age times the amount of the country", () => {
 
 test("a birthday is due from its first second, for two weeks, once, if verified that day", () => {
   assert.equal(M.birthdaysDue(view(), ms(BIRTHDAY - 1)), 0);
-  assert.equal(M.birthdaysDue(view(), ms(BIRTHDAY)), 7400);
-  assert.equal(M.birthdaysDue(view(), ms(BIRTHDAY + 14 * DAY - 1)), 7400);
+  assert.equal(M.birthdaysDue(view(), ms(BIRTHDAY)), 1800);
+  assert.equal(M.birthdaysDue(view(), ms(BIRTHDAY + 14 * DAY - 1)), 1800);
+  // At the numbers of the birthday itself, not today's.
+  assert.equal(M.birthdaysDue(view({}, 0, { [BDAY]: numbers(50) }, numbers(100)), ms(BIRTHDAY + 5)), 900);
+  // The day not read (or not closed yet): today's numbers stand in.
+  assert.equal(M.birthdaysDue(view({}, 0, {}, numbers(30)), ms(BIRTHDAY + 5)), 540);
+  assert.deepEqual(M.birthdayDays(view(), ms(BIRTHDAY + 5)), [BDAY]);
+  assert.deepEqual(M.birthdayDays(view(), ms(BIRTHDAY - 1)), []);
   assert.equal(M.birthdaysDue(view(), ms(BIRTHDAY + 14 * DAY + 1)), 0, "lapsed");
   assert.equal(M.birthdaysDue(view({ paidUntil: BIRTHDAY + 5 }), ms(BIRTHDAY + DAY)), 0, "claimed");
   assert.equal(M.birthdaysDue(view({ levelUntil: BIRTHDAY - DAY }), ms(BIRTHDAY + 5)), 0, "verification had run out");
@@ -73,23 +110,25 @@ test("a birthday is due from its first second, for two weeks, once, if verified 
   assert.equal(M.birthdaysDue(view({ status: "frozen" }), ms(BIRTHDAY + 5)), 0);
   assert.equal(M.birthdaysDue({ cents: 0, account: null, rules }, ms(BIRTHDAY + 5)), 0);
   assert.equal(M.birthdaysDue({ cents: 0, account: account(), rules: [] }, ms(BIRTHDAY + 5)), 0);
-  // A rule change counts from its day: the amount in force on the birthday.
-  const later = [...rules, { ...rules[0], version: 2, validFrom: BIRTHDAY + DAY, age: { ...rules[0].age, perYearCents: 300 } }];
-  assert.equal(M.birthdaysDue({ cents: 0, account: account(), rules: later }, ms(BIRTHDAY + 2 * DAY)), 7400);
-  assert.equal(M.rulesAt(later, BIRTHDAY + 2 * DAY).version, 2);
+  // A rule change counts from its day: the rules in force on the birthday.
+  const heavier = { ...issuance, working: { ...group(18), weightPpm: 2000000 } };
+  const later = [...rules, { ...rules[0], version: 3, validFrom: BIRTHDAY + DAY, issuance: heavier }];
+  const days = { [BDAY]: numbers(100) };
+  assert.equal(M.birthdaysDue({ cents: 0, account: account(), rules: later, days }, ms(BIRTHDAY + 2 * DAY)), 1800);
+  assert.equal(M.rulesAt(later, BIRTHDAY + 2 * DAY).version, 3);
   // Money that ripens is due only once ripe.
   const ripening = [{ ...rules[0], ripening: DAY }];
-  assert.equal(M.birthdaysDue({ cents: 0, account: account(), rules: ripening }, ms(BIRTHDAY + 5)), 0);
-  assert.equal(M.birthdaysDue({ cents: 0, account: account(), rules: ripening }, ms(BIRTHDAY + DAY)), 7400);
+  assert.equal(M.birthdaysDue({ cents: 0, account: account(), rules: ripening, days }, ms(BIRTHDAY + 5)), 0);
+  assert.equal(M.birthdaysDue({ cents: 0, account: account(), rules: ripening, days }, ms(BIRTHDAY + DAY)), 1800);
 });
 
 test("a claim is worth sending for birthdays due and for what the ledger set aside", () => {
   assert.equal(M.claimableCents(view(), ms(BIRTHDAY - 1)), 0);
-  assert.equal(M.claimableCents(view(), ms(BIRTHDAY + 5)), 7400);
+  assert.equal(M.claimableCents(view(), ms(BIRTHDAY + 5)), 1800);
   // Verified again after the birthday, before claiming: the birthday waits, set aside.
-  const renewed = { paidUntil: BIRTHDAY + DAY, carriedCents: 7400, carriedRipeAt: BIRTHDAY + DAY };
+  const renewed = { paidUntil: BIRTHDAY + DAY, carriedCents: 1800, carriedRipeAt: BIRTHDAY + DAY };
   assert.equal(M.birthdaysDue(view(renewed), ms(BIRTHDAY + 2 * DAY)), 0);
-  assert.equal(M.claimableCents(view(renewed), ms(BIRTHDAY + 2 * DAY)), 7400);
+  assert.equal(M.claimableCents(view(renewed), ms(BIRTHDAY + 2 * DAY)), 1800);
   assert.equal(M.claimableCents(view({ ...renewed, carriedRipeAt: BIRTHDAY + 9 * DAY }), ms(BIRTHDAY + 2 * DAY)), 0, "not ripe yet");
   assert.equal(M.claimableCents(view({ ...renewed, status: "frozen" }), ms(BIRTHDAY + 2 * DAY)), 0);
   assert.equal(M.claimableCents(null, ms(BIRTHDAY)), 0);
@@ -100,12 +139,13 @@ test("the book notes what this device did and one line for what came from elsewh
   // Not opened yet: nothing to write down.
   book = M.settle(book, { cents: 0, account: null, rules }, 1);
   assert.deepEqual([book.cents, book.history], [null, []]);
-  // First sight: the welcome gift.
-  book = M.settle(book, view({}, 100), 2);
-  assert.deepEqual(book.history, [{ t: 2, kind: "gift", cents: 100 }]);
-  // The verification brought the age.
-  book = M.settle(book, view({}, 3700), 3, { kind: "age" });
-  assert.deepEqual(book.history.at(-1), { t: 3, kind: "age", cents: 3600 });
+  // First sight: opened, nothing yet.
+  book = M.settle(book, view({}, 0), 2);
+  assert.deepEqual([book.cents, book.history], [0, []]);
+  // The verification brought the welcome gift; then Capita came in.
+  book = M.settle(book, view({}, 100), 3, { kind: "welcome" });
+  assert.deepEqual(book.history.at(-1), { t: 3, kind: "welcome", cents: 100 });
+  book = M.settle(book, view({}, 3700), 3, { kind: "in" });
   // Nothing changed: nothing written, the view kept.
   const same = M.settle(book, view({ moves: 9 }, 3700), 4);
   assert.equal(same.history, book.history);
@@ -119,12 +159,12 @@ test("the book notes what this device did and one line for what came from elsewh
   book = M.settle(book, view({}, 2600), 7);
   assert.deepEqual(book.history.at(-1), { t: 7, kind: "out", cents: -50 });
   assert.equal(book.cents, 2600);
-  // A device that joins an account later: the gift, and the rest in one line.
+  // A device that joins an account later: what is there, in one line.
   const joined = M.settle(M.newBook("aa"), view({}, 2600), 8);
-  assert.deepEqual(joined.history, [{ t: 8, kind: "gift", cents: 100 }, { t: 8, kind: "before", cents: 2500 }]);
-  // … or verified before the first look: the rest is the age.
-  const fresh = M.settle(M.newBook("aa"), view({}, 3700), 9, { kind: "age" });
-  assert.deepEqual(fresh.history.at(-1), { t: 9, kind: "age", cents: 3600 });
+  assert.deepEqual(joined.history, [{ t: 8, kind: "before", cents: 2600 }]);
+  // … or verified before the first look: the welcome gift.
+  const fresh = M.settle(M.newBook("aa"), view({}, 100), 9, { kind: "welcome" });
+  assert.deepEqual(fresh.history, [{ t: 9, kind: "welcome", cents: 100 }]);
   // The history does not grow without end.
   let long = book;
   for (let i = 0; i < 300; i++) long = M.settle(long, view({}, 2600 + (i % 2)), 10 + i);
