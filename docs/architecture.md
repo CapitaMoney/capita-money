@@ -55,6 +55,7 @@ flowchart TB
 | `capita-door`, `pallet-capita-door`, door service | euro door: GNU Taler payment in, voucher (chain mints once) or tickets (identity service accepts once) out (ADR 0018) | `crates/capita-door`, `pallets/door`, `services/door` |
 | `capita-goods`, `capita-marks` | sold digital goods: sanction ladder, compensation, work registry and text print (pure); personal copies with a hidden mark, mark reader, fingerprints (ADR 0019) | `crates/capita-goods`, `crates/capita-marks` |
 | `rules/*.toml`, `capita-rulefile`, `capita-rules` | every rule value in one file; read, checked and compiled for the hosts (ADR 0012) | `rules`, `crates/capita-rulefile`, `crates/capita-rules` |
+| swappable formulas, rule check | open payout formulas as traits with named versions, picked by `issuance.<formula>.policy` (ADR 0037); `capita-rule-check compare` runs every version on 100 / 1 000 / 100 000 members | `crates/capita-core/src/issuance/policy.rs`, `tools/rule-check` |
 | identity services (issuers) | verify people, sign claims | after M3 |
 | app, website | user interface | M5 |
 | messaging, content distribution | later ports (libp2p, iroh) | – |

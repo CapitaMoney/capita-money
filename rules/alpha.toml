@@ -30,7 +30,7 @@
 [set]
 name = "alpha"
 title = "Alpha rules"
-diary = "rules diary v0.41 (2026-11-28; rule 4 payout schedule v3 and rule 5 without start grant mirrored; not yet mirrored: rule 3 change of v0.14, rule 14 without claim window of v0.19)"
+diary = "rules diary v0.44 (2026-11-29; rule 4 payout schedule v3 and rule 5 without start grant mirrored; open rule 4 formulas as named versions (ADR 0037), recruit commission O38 to compare; not yet mirrored: rule 3 change of v0.14, rule 14 without claim window of v0.19)"
 # Rises by one with every change of the monetary rules below that is to be
 # enacted on a running host.
 params_version = 2
@@ -1044,10 +1044,10 @@ code = ["crates/capita-core/src/issuance/mod.rs", "crates/capita-core/src/lifecy
 
 [[register]]
 id = "recruit-commission"
-rule = "Not built (2discuss E, owner O33, C34): a commission per verified recruit, paid out of the uncovered room and counted in circulation, so the backing holds. Size open: one weighted year that day (min(baseline, ceiling)) per recruit, or one birthday payout of the recruiter; a yearly cap per recruiter and protection against fake recruits are the next questions."
+rule = "Formula built, payment on the chain not yet (2discuss E; ADR 0037): owner O38 chose a flat 1 Capita per verified recruit, at most 18 paid recruits per recruiter in any 365 days (issuance.recruit_commission.*; named version flat, O36 as weighted-year), counted in circulation like the seed. The chain does not record the recruiter yet, so issuance.recruit_commission.policy stays none. Open: keep the limit 18 (C38), protection against fake recruits."
 status = "default"
-source = "owner O33, C34 (open)"
-planned = "pallets/capita/src/days.rs: where a member is counted (count_member); rule values under issuance.recruit"
+source = "owner O38, O39 (C35-C38)"
+planned = "pallets/capita/src/days.rs: where a member is counted (count_member) – record the recruiter, count paid recruits per 365 days, pay IssuanceParams::recruit_commission"
 
 [[register]]
 id = "goods-sanction-ladder"
