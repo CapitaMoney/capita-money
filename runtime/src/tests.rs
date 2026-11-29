@@ -264,23 +264,16 @@ fn present(claim: Claim, name: Option<&str>) -> pallet_capita_credential::Call<R
     }
 }
 
-/// Block 1: Bob opens an account and becomes the verification service;
-/// Charlie opens one, pays the verification and presents a claim of level 1
-/// that is valid for two years. Charlie is identity 2.
+/// Block 1: Bob opens an account; Charlie opens one and presents a claim
+/// of level 1 that is valid for two years – verification is not paid in
+/// Capita (rule 5 v0.33). Charlie is identity 2.
 fn charlie_is_verified() {
     start_block(1, 0);
     assert_ok!(run(Bob, 0, pallet_capita::Call::open {}));
-    sudo(
-        0,
-        pallet_capita::Call::set_service_account {
-            account: Bob.to_account_id(),
-        },
-    );
     assert_ok!(run(Charlie, 0, pallet_capita::Call::open {}));
-    assert_ok!(run(Charlie, 1, pallet_capita::Call::pay_verification {}));
     assert_ok!(run(
         Charlie,
-        2,
+        1,
         present(claim(Charlie, 1, 1, 730), Some("Charlie"))
     ));
     end_block();
@@ -363,7 +356,7 @@ fn a_new_key_sends_transactions_without_fee_and_each_runs_once() {
             Err(TransactionValidityError::Invalid(InvalidTransaction::Stale))
         );
         // a transaction that skips a number waits; it does not run early
-        let early = signed(Charlie, 5, pallet_capita::Call::pay_verification {}.into());
+        let early = signed(Charlie, 5, pallet_capita::Call::open {}.into());
         assert_eq!(
             Executive::apply_extrinsic(early),
             Err(TransactionValidityError::Invalid(
@@ -371,7 +364,7 @@ fn a_new_key_sends_transactions_without_fee_and_each_runs_once() {
             ))
         );
         // a signature by another key is refused
-        let mut forged = signed(Charlie, 1, pallet_capita::Call::pay_verification {}.into());
+        let mut forged = signed(Charlie, 1, pallet_capita::Call::open {}.into());
         forged.function = pallet_capita::Call::close {}.into();
         assert_eq!(
             Executive::apply_extrinsic(forged),
@@ -398,130 +391,130 @@ fn the_alpha_rules_run_on_the_chain_whatever_their_numbers() {
         let cents = step.rate.accrued(counted).unwrap().cents();
         i64::try_from(cents.min(rules.caps.global_cap.cents())).unwrap()
     };
-    let grant = i64::try_from(rules.start_grant.cents()).unwrap();
 
     new_ext(sp_genesis_builder::LOCAL_TESTNET_RUNTIME_PRESET).execute_with(|| {
         start_block(1, 0);
         assert_ok!(run(Bob, 0, pallet_capita::Call::open {}));
-        sudo(
-            0,
-            pallet_capita::Call::set_service_account {
-                account: Bob.to_account_id(),
-            },
-        );
-        // Charlie: verified at the highest level of the ladder, on its top step
+        // Charlie: verified at the highest level of the ladder, on its top
+        // step (no date of birth: no welcome gift)
         assert_ok!(run(Charlie, 0, pallet_capita::Call::open {}));
-        assert_ok!(run(Charlie, 1, pallet_capita::Call::pay_verification {}));
         let level = capita_rules::alpha::TOP_LEVEL.0;
         assert_ok!(run(
             Charlie,
-            2,
+            1,
             present(claim(Charlie, level, 1, 730), None)
         ));
         assert_ok!(run(
             Charlie,
-            3,
+            2,
             pallet_capita::Call::set_tier { tier: top.id }
         ));
         // Dave: an account and nothing else
         assert_ok!(run(Dave, 0, pallet_capita::Call::open {}));
-        assert_eq!((balance(Charlie), balance(Dave)), (0, grant));
+        assert_eq!((balance(Charlie), balance(Dave)), (0, 0));
         end_block();
 
         // one cap period later
         start_block(2, elapsed);
-        assert_ok!(run(Charlie, 4, pallet_capita::Call::claim {}));
+        assert_ok!(run(Charlie, 3, pallet_capita::Call::claim {}));
         assert_ok!(past_the_door(Dave, 1, pallet_capita::Call::claim {}));
         assert_eq!(balance(Charlie), due(&top));
-        assert_eq!(balance(Dave), grant + due(&first));
+        assert_eq!(balance(Dave), due(&first));
         end_block();
     });
 }
 
-/// Money by age under the alpha rules, from the identity service's claim
-/// to the ledger (ADR 0026): the first verification pays the age at once,
-/// each birthday the age factor times the age. The numbers come from the
-/// rules file.
+/// The payout schedule under the alpha rules, from the identity service's
+/// claim to the ledger (ADR 0036): the first verification pays the welcome
+/// gift at once; sales between members make room; a birthday pays that
+/// day's amount per weighted year times the age weight. The numbers come
+/// from the rules file and the chain's own live numbers.
 #[test]
-fn a_verified_person_receives_money_by_age_under_the_alpha_rules() {
+fn a_verified_person_is_paid_from_the_market_under_the_alpha_rules() {
+    use capita_core::issuance::schedule::{birthday_payout, welcome_gift};
     let rules = capita_rules::alpha::params().expect("checked by the build");
-    let cents = |amount: capita_core::types::Amount, age: u16| {
-        i64::try_from(amount.cents()).unwrap() * i64::from(age)
-    };
+    let cents = |amount: capita_core::types::Amount| i64::try_from(amount.cents()).unwrap();
     let born = Date::new(1990, 5, 17).unwrap();
-    let dated = |who, serial| Claim {
+    let elder = Date::new(1950, 1, 1).unwrap();
+    let dated = |who, serial, born| Claim {
         born: Some(born),
         ..claim(who, capita_rules::alpha::TOP_LEVEL.0, serial, 300)
     };
+    let today = || {
+        let day = capita_core::types::Date::of(Capita::now()).unwrap();
+        pallet_capita::DayRecords::<Runtime>::get(day.day_number().unwrap()).unwrap()
+    };
 
     new_ext(sp_genesis_builder::LOCAL_TESTNET_RUNTIME_PRESET).execute_with(|| {
-        // The test clock starts on 15 January 2027: Charlie is 36.
+        // The test clock starts on 15 January 2027: Charlie is 36, Dave 77.
         let age = born.age_on(Date::of(Timestamp::from_secs(T0)).unwrap());
         assert_eq!(age, 36);
         start_block(1, 0);
-        assert_ok!(run(Bob, 0, pallet_capita::Call::open {}));
-        sudo(
-            0,
-            pallet_capita::Call::set_service_account {
-                account: Bob.to_account_id(),
-            },
-        );
         assert_ok!(run(Charlie, 0, pallet_capita::Call::open {}));
-        assert_ok!(run(Charlie, 1, pallet_capita::Call::pay_verification {}));
         assert_eq!(balance(Charlie), 0);
-        // Presenting the claim is all Charlie does: the age arrives at once.
-        assert_ok!(run(Charlie, 2, present(dated(Charlie, 1), None)));
-        let first = cents(rules.age.at_verification, age);
-        assert_eq!(balance(Charlie), first);
+        // Presenting the claim is all Charlie does: the gift arrives at once.
+        assert_ok!(run(Charlie, 1, present(dated(Charlie, 1, born), None)));
+        let gift = cents(welcome_gift(
+            &rules.issuance.welcome,
+            today().paid_per_weighted_year(),
+        ));
+        assert_eq!(gift, cents(rules.issuance.welcome.seed));
+        assert_eq!(balance(Charlie), gift);
         let state = pallet_capita::Accounts::<Runtime>::get(core_id(Charlie)).unwrap();
         assert_eq!(state.born, Some(born));
-        assert!(state.first_payout_made);
-        // Dave is verified without a date of birth: nothing by age.
+        assert!(state.welcome_gift_made);
+        // Dave joins too; the two are members. (Verified without a date of
+        // birth one would be no member and get no gift: pallet tests.)
         assert_ok!(run(Dave, 0, pallet_capita::Call::open {}));
-        assert_ok!(run(
-            Dave,
-            1,
-            present(claim(Dave, capita_rules::alpha::TOP_LEVEL.0, 2, 300), None)
-        ));
-        let grant = i64::try_from(rules.start_grant.cents()).unwrap();
-        assert_eq!(balance(Dave), grant);
+        assert_ok!(run(Dave, 1, present(dated(Dave, 4, elder), None)));
+        assert_eq!(pallet_capita::VerifiedMembers::<Runtime>::get(), 2);
+        // Dave sells Charlie something: the market (here root) records it.
+        let total_weight = 18 + 77;
+        let sold = 100 * (total_weight + 2);
+        sudo(
+            0,
+            pallet_capita::Call::record_sale {
+                buyer: Charlie.to_account_id(),
+                seller: Dave.to_account_id(),
+                item: [1; 32],
+                amount: capita_core::types::Amount::from_cents(sold),
+            },
+        );
         end_block();
 
-        // A newer claim a week later: no second amount.
+        // A newer claim a week later: no second gift. The sale made room:
+        // revenue minus the two seeds, over 18 + 77 weighted years: 1.00.
         start_block(2, 7 * 86_400);
-        assert_ok!(run(Charlie, 3, present(dated(Charlie, 3), None)));
-        assert_ok!(run(Charlie, 4, pallet_capita::Call::claim {}));
-        assert_eq!(balance(Charlie), first);
+        assert_ok!(run(Charlie, 2, present(dated(Charlie, 3, born), None)));
+        assert_ok!(run(Charlie, 3, pallet_capita::Call::claim {}));
+        assert_eq!(balance(Charlie), gift);
+        assert_eq!(
+            pallet_capita::UncoveredRoom::<Runtime>::get().cents(),
+            sold - 200
+        );
+        assert_eq!(
+            pallet_capita::DistributionBaseline::<Runtime>::get().cents(),
+            100
+        );
         end_block();
 
         // The second before the 37th birthday (17 May 2027, 00:00 UTC).
         let birthday = born.birthday(37).and_then(Date::start).unwrap().secs() - T0;
         start_block(3, birthday - 1);
-        assert_ok!(run(Charlie, 5, pallet_capita::Call::claim {}));
-        assert_eq!(balance(Charlie), first);
+        assert_ok!(run(Charlie, 4, pallet_capita::Call::claim {}));
+        assert_eq!(balance(Charlie), gift);
         end_block();
-        // The birthday.
+        // The birthday: min(37, 18) × that day's amount, at most the cap.
         start_block(4, birthday + 5);
-        assert_ok!(run(Charlie, 6, pallet_capita::Call::claim {}));
-        assert_ok!(run(Dave, 2, pallet_capita::Call::claim {}));
-        let by_rate = |from: u64| {
-            let window = capita_core::types::Duration::from_secs(
-                (birthday + 5 - from).min(rules.claim_window.secs()),
-            );
-            let top = rules.ladder[rules.ladder.len() - 1];
-            i64::try_from(top.rate.accrued(window).unwrap().cents()).unwrap()
-        };
-        assert_eq!(
-            balance(Charlie),
-            first + cents(rules.age.per_year, 37) + by_rate(birthday - 1)
-        );
-        assert_eq!(balance(Dave), grant + by_rate(0));
+        assert_ok!(run(Charlie, 5, pallet_capita::Call::claim {}));
+        let paid = today().paid_per_weighted_year();
+        assert_eq!(paid.cents(), 100);
+        let payout = cents(birthday_payout(&rules.issuance, 37, None, paid).unwrap());
+        assert_eq!(payout, 1_800);
+        assert_eq!(balance(Charlie), gift + payout);
         // Claimed once.
-        assert_ok!(run(Charlie, 7, pallet_capita::Call::claim {}));
-        assert_eq!(
-            balance(Charlie),
-            first + cents(rules.age.per_year, 37) + by_rate(birthday - 1)
-        );
+        assert_ok!(run(Charlie, 6, pallet_capita::Call::claim {}));
+        assert_eq!(balance(Charlie), gift + payout);
         end_block();
     });
 }
@@ -530,19 +523,11 @@ fn a_verified_person_receives_money_by_age_under_the_alpha_rules() {
 fn the_rules_run_on_the_chain_from_opening_to_claim() {
     dev().execute_with(|| {
         start_block(1, 0);
-        // Bob opens an account and becomes the verification service.
+        // Bob opens an account; Charlie opens one. No Capita before a
+        // verification (rule 5 v0.33).
         assert_ok!(run(Bob, 0, pallet_capita::Call::open {}));
-        sudo(
-            0,
-            pallet_capita::Call::set_service_account {
-                account: Bob.to_account_id(),
-            },
-        );
-        // Charlie opens, pays the verification with the start grant …
         assert_ok!(run(Charlie, 0, pallet_capita::Call::open {}));
-        assert_ok!(run(Charlie, 1, pallet_capita::Call::pay_verification {}));
-        // Bob: own start grant (still earmarked) plus the payment
-        assert_eq!(balance(Bob), 200);
+        assert_eq!((balance(Bob), balance(Charlie)), (0, 0));
         // … the identity service (here: root) attests level 1 …
         let attestation = Attestation {
             replaces: None,
@@ -555,7 +540,7 @@ fn the_rules_run_on_the_chain_from_opening_to_claim() {
             expires_at: None,
         };
         sudo(
-            1,
+            0,
             pallet_capita::Call::attest {
                 account: Charlie.to_account_id(),
                 attestation: Some(attestation),
@@ -564,7 +549,7 @@ fn the_rules_run_on_the_chain_from_opening_to_claim() {
         // … and Charlie moves to the ladder step of that level.
         assert_ok!(run(
             Charlie,
-            2,
+            1,
             pallet_capita::Call::set_tier { tier: TierId(1) }
         ));
         // only root may attest: the same call from Charlie fails and changes nothing
@@ -580,19 +565,21 @@ fn the_rules_run_on_the_chain_from_opening_to_claim() {
 
         // One hour of block time later: 60 minutes at 1 cent.
         start_block(2, 3_600);
-        assert_ok!(run(Charlie, 3, pallet_capita::Call::claim {}));
+        assert_ok!(run(Charlie, 2, pallet_capita::Call::claim {}));
+        // the hour at 1 cent a minute; Charlie came without a date of birth
+        // (no welcome gift)
         assert_eq!(balance(Charlie), 60);
         // a payment, without fee
         assert_ok!(run(
             Charlie,
-            4,
+            3,
             pallet_capita::Call::transfer {
                 to: Bob.to_account_id(),
                 amount: capita_core::types::Amount::from_cents(25),
             }
         ));
-        assert_eq!((balance(Charlie), balance(Bob)), (35, 225));
-        assert_eq!(pallet_capita::TotalSupply::<Runtime>::get(), 260);
+        assert_eq!((balance(Charlie), balance(Bob)), (35, 25));
+        assert_eq!(pallet_capita::TotalSupply::<Runtime>::get(), 60);
         end_block();
     });
 }
@@ -622,12 +609,12 @@ fn a_person_becomes_a_member_by_presenting_a_claim() {
         start_block(2, 6);
         assert_ok!(run(
             Charlie,
-            3,
+            2,
             pallet_capita::Call::set_tier { tier: TierId(1) }
         ));
         end_block();
         start_block(3, 3_606);
-        assert_ok!(run(Charlie, 4, pallet_capita::Call::claim {}));
+        assert_ok!(run(Charlie, 3, pallet_capita::Call::claim {}));
         assert_eq!(balance(Charlie), 60);
 
         // Dave: the claim of somebody else is of no use, …
@@ -648,7 +635,7 @@ fn a_person_becomes_a_member_by_presenting_a_claim() {
             owner_key: Dave.to_account_id(),
         };
         assert_eq!(
-            run(Charlie, 5, create.clone()),
+            run(Charlie, 4, create.clone()),
             Err(DispatchError::Other(
                 "identities are created by presenting a claim"
             ))
@@ -717,7 +704,7 @@ fn a_membership_that_runs_out_takes_the_level_until_renewed() {
             pallet_capita_credential::Credentials::<Runtime>::contains_key(Charlie.to_account_id())
         );
         // Charlie renews with the claim held: no new signature needed.
-        assert_ok!(run(Charlie, 3, pallet_capita_credential::Call::renew {}));
+        assert_ok!(run(Charlie, 2, pallet_capita_credential::Call::renew {}));
         assert!(Membership::is_member(&2));
         assert_eq!(status(2), IdtyStatus::Member);
         assert_eq!(level(Charlie), 1);
@@ -725,7 +712,7 @@ fn a_membership_that_runs_out_takes_the_level_until_renewed() {
 
         // A renewal before the membership ran out extends it.
         start_block(2 + MembershipPeriod::get(), period * 6 + 6);
-        assert_ok!(run(Charlie, 4, pallet_capita_credential::Call::renew {}));
+        assert_ok!(run(Charlie, 3, pallet_capita_credential::Call::renew {}));
         assert_eq!(
             Membership::membership(2).map(|data| data.expire_on),
             Some(2 + 2 * MembershipPeriod::get())
@@ -738,7 +725,7 @@ fn a_membership_that_runs_out_takes_the_level_until_renewed() {
         start_block(3 + MembershipPeriod::get(), 730 * 86_400);
         assert_eq!(level(Charlie), 0);
         assert_eq!(
-            run(Charlie, 5, pallet_capita_credential::Call::renew {}),
+            run(Charlie, 4, pallet_capita_credential::Call::renew {}),
             Err(pallet_capita_credential::Error::<Runtime>::NoLongerCounts.into())
         );
         assert!(Membership::is_member(&2));
@@ -752,7 +739,7 @@ fn a_membership_that_runs_out_takes_the_level_until_renewed() {
         assert!(!Membership::is_member(&2));
         assert_eq!(status(2), IdtyStatus::NotMember);
         // A new claim makes the same identity a member again.
-        assert_ok!(run(Charlie, 6, present(claim(Charlie, 2, 2, 30), None)));
+        assert_ok!(run(Charlie, 5, present(claim(Charlie, 2, 2, 30), None)));
         assert_eq!(
             Identity::identity_index_of(Charlie.to_account_id()),
             Some(2)
@@ -794,7 +781,7 @@ fn an_identity_service_takes_a_claim_back_or_is_struck_off() {
         let state = pallet_capita::Accounts::<Runtime>::get(core_id(Charlie)).unwrap();
         assert_eq!(state.status, AccountStatus::Active);
         assert_eq!(
-            run(Charlie, 3, pallet_capita_credential::Call::renew {}),
+            run(Charlie, 2, pallet_capita_credential::Call::renew {}),
             Err(pallet_capita_credential::Error::<Runtime>::NoCredential.into())
         );
 
@@ -804,7 +791,7 @@ fn an_identity_service_takes_a_claim_back_or_is_struck_off() {
             account: Dave.to_account_id(),
         };
         assert_eq!(
-            run(Charlie, 4, drop_dave.clone()),
+            run(Charlie, 3, drop_dave.clone()),
             Err(pallet_capita_credential::Error::<Runtime>::StillCounts.into())
         );
         // only root keeps the list
@@ -820,12 +807,12 @@ fn an_identity_service_takes_a_claim_back_or_is_struck_off() {
                 .dispatch(RuntimeOrigin::signed(Charlie.to_account_id())),
             DispatchError::BadOrigin
         );
-        sudo(1, struck_off);
-        assert_ok!(run(Charlie, 5, drop_dave));
+        sudo(0, struck_off);
+        assert_ok!(run(Charlie, 4, drop_dave));
         assert!(!Membership::is_member(&3));
         assert_eq!(level(Dave), 0);
         assert_eq!(
-            run(Charlie, 6, present(claim(Charlie, 1, 3, 30), None)),
+            run(Charlie, 5, present(claim(Charlie, 1, 3, 30), None)),
             Err(pallet_capita_credential::Error::<Runtime>::IssuerNotActive.into())
         );
         end_block();
@@ -853,7 +840,7 @@ fn a_revoked_identity_freezes_the_account_and_no_identity_moves_to_another_key()
         assert_eq!(
             run(
                 Charlie,
-                3,
+                2,
                 pallet_identity::Call::change_owner_key {
                     new_key: Dave.to_account_id(),
                     new_key_sig: Signature::Sr25519(agreed),
@@ -901,19 +888,19 @@ fn a_revoked_identity_freezes_the_account_and_no_identity_moves_to_another_key()
         let state = pallet_capita::Accounts::<Runtime>::get(core_id(Charlie)).unwrap();
         assert_eq!(state.status, AccountStatus::HolderFrozen);
         assert_eq!(
-            run(Charlie, 4, pallet_capita::Call::claim {}),
+            run(Charlie, 3, pallet_capita::Call::claim {}),
             Err(pallet_capita::Error::<Runtime>::AccountNotActive.into())
         );
         // A revoked identity is final: a new claim for the same key is
         // refused. The account can move to a new key after a new
         // verification (rules diary 15).
         assert_eq!(
-            run(Charlie, 5, present(claim(Charlie, 1, 2, 30), None)),
+            run(Charlie, 4, present(claim(Charlie, 1, 2, 30), None)),
             Err(DispatchError::Other("identity revoked"))
         );
         // root can reopen the account by hand
         sudo(
-            1,
+            0,
             pallet_capita::Call::set_status {
                 account: Charlie.to_account_id(),
                 status: AccountStatus::Active,
@@ -945,7 +932,7 @@ fn a_stopped_move_locks_the_account_until_the_board_decides() {
         start_block(2, 6);
         assert_ok!(run(
             Charlie,
-            3,
+            2,
             pallet_capita::Call::set_tier { tier: TierId(1) }
         ));
         end_block();
@@ -969,7 +956,7 @@ fn a_stopped_move_locks_the_account_until_the_board_decides() {
         assert_ok!(run(Dave, 1, request_move(again)));
         assert_ok!(run(
             Charlie,
-            4,
+            3,
             pallet_capita_credential::Call::stop_move {}
         ));
         assert_eq!(status(), AccountStatus::Disputed);
@@ -979,9 +966,9 @@ fn a_stopped_move_locks_the_account_until_the_board_decides() {
             to: Bob.to_account_id(),
             amount: capita_core::types::Amount::from_cents(1),
         };
-        assert_eq!(run(Charlie, 5, pay), not_active);
-        assert_eq!(run(Charlie, 6, pallet_capita::Call::claim {}), not_active);
-        assert_eq!(run(Charlie, 7, pallet_capita::Call::close {}), not_active);
+        assert_eq!(run(Charlie, 4, pay), not_active);
+        assert_eq!(run(Charlie, 5, pallet_capita::Call::claim {}), not_active);
+        assert_eq!(run(Charlie, 6, pallet_capita::Call::close {}), not_active);
         assert_eq!(level(Dave), 0);
         end_block();
 
@@ -1004,8 +991,8 @@ fn a_stopped_move_locks_the_account_until_the_board_decides() {
             past_the_door(Dave, 2, decide(true)),
             Err(DispatchError::BadOrigin)
         );
-        assert_eq!(run(Charlie, 8, decide(true)), Err(DispatchError::BadOrigin));
-        sudo(1, decide(true));
+        assert_eq!(run(Charlie, 7, decide(true)), Err(DispatchError::BadOrigin));
+        sudo(0, decide(true));
         let old = pallet_capita::Accounts::<Runtime>::get(core_id(Charlie)).unwrap();
         assert_eq!(old.status, AccountStatus::Closed);
         assert_eq!(old.person, None);
@@ -1034,11 +1021,11 @@ fn a_refused_move_returns_the_account_to_the_old_key() {
         assert_ok!(run(Dave, 1, request_move(again)));
         assert_ok!(run(
             Charlie,
-            3,
+            2,
             pallet_capita_credential::Call::stop_move {}
         ));
         sudo(
-            1,
+            0,
             pallet_capita_credential::Call::decide_move {
                 from: charlie.clone(),
                 grant: false,
@@ -1050,12 +1037,12 @@ fn a_refused_move_returns_the_account_to_the_old_key() {
         assert_eq!(level(Charlie), 1);
         assert_eq!(level(Dave), 0);
         assert!(pallet_capita_credential::Moves::<Runtime>::get(&charlie).is_none());
-        assert_ok!(run(Charlie, 4, pallet_capita::Call::claim {}));
+        assert_ok!(run(Charlie, 3, pallet_capita::Call::claim {}));
         // The holder's own lock ("my key was stolen") is one-way for the
         // key: it cannot claim, and cannot open the account again.
-        assert_ok!(run(Charlie, 5, pallet_capita::Call::freeze_own {}));
+        assert_ok!(run(Charlie, 4, pallet_capita::Call::freeze_own {}));
         assert_eq!(
-            run(Charlie, 6, pallet_capita::Call::claim {}),
+            run(Charlie, 5, pallet_capita::Call::claim {}),
             Err(pallet_capita::Error::<Runtime>::AccountNotActive.into())
         );
         end_block();
@@ -1069,7 +1056,7 @@ fn a_lost_key_is_replaced_by_verifying_again() {
         start_block(2, 6);
         assert_ok!(run(
             Charlie,
-            3,
+            2,
             pallet_capita::Call::set_tier { tier: TierId(1) }
         ));
         end_block();
@@ -1129,7 +1116,7 @@ fn a_lost_key_is_replaced_by_verifying_again() {
         assert_eq!(old.status, capita_core::account::AccountStatus::Closed);
         assert_eq!(old.person, None);
         assert_eq!(
-            past_the_door(Charlie, 4, pallet_capita::Call::claim {}),
+            past_the_door(Charlie, 3, pallet_capita::Call::claim {}),
             Err(pallet_capita::Error::<Runtime>::AccountNotActive.into())
         );
         // what accrued under the lost key is claimed with the new one: the
@@ -1141,7 +1128,7 @@ fn a_lost_key_is_replaced_by_verifying_again() {
         // a payment to the old account reaches the new one
         let before = balance(Dave);
         sudo(
-            1,
+            0,
             pallet_capita::Call::purchase {
                 account: Bob.to_account_id(),
                 amount: capita_core::types::Amount::from_cents(500),
@@ -1363,6 +1350,15 @@ fn the_apps_calls_and_storage_addresses_are_the_runtimes() {
     let account = AccountId::from(raw);
     let at = &v["storage"];
     assert_eq!(
+        pallet_capita::DayRecords::<Runtime>::hashed_key_for(
+            at["day"]
+                .as_u64()
+                .map(|d| u32::try_from(d).unwrap())
+                .unwrap()
+        ),
+        bytes(&at["dayRecord"])
+    );
+    assert_eq!(
         pallet_capita::Balances::<Runtime>::hashed_key_for(CoreId(raw)),
         bytes(&at["balance"])
     );
@@ -1400,21 +1396,53 @@ fn the_apps_calls_and_storage_addresses_are_the_runtimes() {
     );
 }
 
-/// What the app reads of the ledger (`app/chain/calls.js`, ADR 0027): the
-/// balance, the state of an account and the rules, as raw storage values of
-/// a chain under the alpha rules – after a verification with a date of
-/// birth, a payment and a birthday – next to what the runtime's own types
-/// say they mean. The app's tests decode the same bytes
-/// (`app/tests/state-vectors.json`, `app/tests/chain-read.test.mjs`).
+/// What the app reads of the ledger (`app/chain/calls.js`, ADR 0027, ADR
+/// 0036): the balance, the state of an account, the rules and the live
+/// numbers of a day, as raw storage values of a chain under the alpha
+/// rules – after verifications with a date of birth, a sale, a payment and
+/// a birthday – next to what the runtime's own types say they mean. The
+/// app's tests decode the same bytes (`app/tests/state-vectors.json`,
+/// `app/tests/chain-read.test.mjs`).
 ///
 /// The file is written by this test: `CAPITA_WRITE_VECTORS=1 cargo test -p
 /// capita-runtime the_app_reads`. Without the variable the test fails if
 /// the file is not what the runtime writes now.
+/// The app names the swappable formulas (ADR 0037) by their tag on the
+/// chain: its lists (`POLICY_NAMES` in `app/chain/calls.js`) are the core's,
+/// in the same order.
+#[test]
+fn the_app_knows_every_formula_by_its_tag() {
+    use capita_core::issuance::policy::{
+        BackingPolicy, DistributionPolicy, PayoutPolicy, RecruitCommissionPolicy, ReleasePolicy,
+    };
+    fn list(key: &str, names: impl Iterator<Item = &'static str>) -> String {
+        let quoted: Vec<String> = names.map(|n| format!("\"{n}\"")).collect();
+        format!("{key}: [{}],", quoted.join(", "))
+    }
+    let app = include_str!("../../app/chain/calls.js");
+    for line in [
+        list("payout", PayoutPolicy::ALL.iter().map(|p| p.name())),
+        list("backing", BackingPolicy::ALL.iter().map(|p| p.name())),
+        list(
+            "distribution",
+            DistributionPolicy::ALL.iter().map(|p| p.name()),
+        ),
+        list("release", ReleasePolicy::ALL.iter().map(|p| p.name())),
+        list(
+            "recruitCommission",
+            RecruitCommissionPolicy::ALL.iter().map(|p| p.name()),
+        ),
+    ] {
+        assert!(app.contains(&line), "app/chain/calls.js lacks {line}");
+    }
+}
+
 #[test]
 fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
     use capita_core::account::AccountState;
     use capita_core::attributes::{AttrKey, Residence};
-    use capita_core::params::{in_force_at, CountryAge, CountryCap, Params};
+    use capita_core::issuance::schedule::{BaselineChange, LiveNumbers};
+    use capita_core::params::{in_force_at, AgeGroup, CountryCap, Params, YearlyCap};
     use capita_core::types::{Amount, CountryCode, ParamsVersion, Share};
     use serde_json::json;
 
@@ -1449,8 +1477,7 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
             "levelUntil": state.level_until.map(Timestamp::secs),
             "country": state.residence.map(|r| country(r.country)),
             "born": state.born.map(date),
-            "firstPaid": state.first_payout_made,
-            "reservedCents": state.start_grant_reserved.cents(),
+            "welcomed": state.welcome_gift_made,
             "paidUntil": state.issuance.paid_until.secs(),
             "lastClaim": state.issuance.last_claim.secs(),
             "carriedCents": state.issuance.carried.cents(),
@@ -1458,22 +1485,53 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
             "moves": state.next_op_seq,
         })
     }
+    fn group_view(g: &AgeGroup) -> Value {
+        json!({
+            "weightPpm": g.group_weight.ppm(),
+            "ageLid": g.age_lid,
+            "capCents": match g.yearly_cap {
+                YearlyCap::Gni => None,
+                YearlyCap::Lowered(amount) => Some(amount.cents()),
+            },
+        })
+    }
     // What `decodeRules` of the app answers for `list`.
     fn rules_view(list: &[Params]) -> Value {
         list.iter()
             .map(|p| {
+                let i = &p.issuance;
                 json!({
                     "version": p.version.0,
                     "validFrom": p.valid_from.secs(),
-                    "startGrantCents": p.start_grant.cents(),
-                    "age": {
-                        "minLevel": p.age.min_level.0,
-                        "perYearCents": p.age.per_year.cents(),
-                        "atVerificationCents": p.age.at_verification.cents(),
-                        "byCountry": p.age.by_country.iter().map(|c| json!({
+                    "issuance": {
+                        "minLevel": i.min_level.0,
+                        "workingFromAge": i.age_group.working_from_age,
+                        "pensionFromAge": i.age_group.pension_from_age,
+                        "kids": group_view(&i.age_group.kids),
+                        "working": group_view(&i.age_group.working),
+                        "pension": group_view(&i.age_group.pension),
+                        "gniDefaultCents": i.gni.default.cents(),
+                        "gni": i.gni.by_country.iter().map(|c| json!({
                             "country": country(c.country),
-                            "perYearCents": c.per_year.cents(),
+                            "cents": c.gni_per_person.cents(),
+                            "year": c.year,
                         })).collect::<Vec<_>>(),
+                        "stepCents": i.baseline.step.cents(),
+                        "backingTargetPpm": i.baseline.backing_target.ppm(),
+                        "ceilingStartCents": i.payout_ceiling.start.cents(),
+                        "ceilingMaxCents": i.payout_ceiling.max.cents(),
+                        "holdDays": i.payout_ceiling.hold_days,
+                        "seedCents": i.welcome.seed.cents(),
+                        "policy": {
+                            "payout": i.policy.payout.name(),
+                            "backing": i.policy.backing.name(),
+                            "distribution": i.policy.distribution.name(),
+                            "release": i.policy.release.name(),
+                            "recruitCommission": i.policy.recruit_commission.name(),
+                        },
+                        "moneyTargetMonths": i.backing.money_target_months,
+                        "recruitCents": i.recruit_commission.amount.cents(),
+                        "recruitYearlyMax": i.recruit_commission.yearly_max_recruits,
                     },
                     "claimWindow": p.claim_window.secs(),
                     "ripening": p.ripening.secs(),
@@ -1481,7 +1539,27 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
             })
             .collect()
     }
-    // What a claim at `secs` pays for birthdays, by the rules themselves.
+    // What `decodeDay` of the app answers for the numbers of a day.
+    fn day_view(n: &LiveNumbers) -> Value {
+        let (kind, cents) = match n.distribution_baseline_change {
+            BaselineChange::Same => ("same", 0),
+            BaselineChange::Rise(a) => ("rise", a.cents()),
+            BaselineChange::Fall(a) => ("fall", a.cents()),
+        };
+        json!({
+            "verifiedMembers": n.verified_members,
+            "expectedNewMembers": n.expected_new_members,
+            "revenueCents": n.market_revenue_last_365_days.cents(),
+            "circulationCents": n.capita_in_circulation.cents(),
+            "roomCents": n.uncovered_room.cents(),
+            "totalAgeWeight": n.total_age_weight.millionths(),
+            "baselineCents": n.distribution_baseline.cents(),
+            "ceilingCents": n.payout_ceiling.cents(),
+            "change": { "kind": kind, "cents": cents },
+        })
+    }
+    // What a claim at `secs` pays for birthdays, by the rules themselves
+    // and the numbers of the days the chain closed.
     fn due(state: &AccountState, list: &[Params], secs: u64) -> u64 {
         let now = Timestamp::from_secs(secs);
         let current = in_force_at(list, now).unwrap();
@@ -1493,7 +1571,8 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
         if upto.duration_since(from).unwrap() > current.claim_window {
             from = upto.checked_sub(current.claim_window).unwrap();
         }
-        capita_core::issuance::birthdays_due(state, list, from, upto)
+        let days = pallet_capita::days::ChainDays::<Runtime>::default();
+        capita_core::issuance::birthdays_due(state, list, &days, from, upto)
             .unwrap()
             .cents()
     }
@@ -1518,9 +1597,20 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
             })).collect::<Vec<_>>(),
         })
     }
+    // The live numbers of a closed day as stored, and what they mean.
+    fn day_record(day: u32) -> Value {
+        let numbers = pallet_capita::DayRecords::<Runtime>::get(day).unwrap();
+        json!({
+            "day": day,
+            "bytes": hex(&raw(&pallet_capita::DayRecords::<Runtime>::hashed_key_for(day))),
+            "view": day_view(&numbers),
+        })
+    }
 
     let born = Date::new(1990, 5, 17).unwrap();
+    let elder = Date::new(1950, 1, 1).unwrap();
     let mut accounts = Vec::new();
+    let mut days = Vec::new();
     let mut rules = Value::Null;
     new_ext(sp_genesis_builder::LOCAL_TESTNET_RUNTIME_PRESET).execute_with(|| {
         let list = pallet_capita::ParamsHistory::<Runtime>::get();
@@ -1528,28 +1618,58 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
             .unwrap()
             .claim_window
             .secs();
-        // 15 January 2027: Charlie, 36, opens an account and is verified;
-        // Dave opens one. Charlie pays Dave 12.50.
+        let dated = |who, serial, born| Claim {
+            born: Some(born),
+            ..claim(who, capita_rules::alpha::TOP_LEVEL.0, serial, 300)
+        };
+        // 15 January 2027: Charlie, 36, and Eve, 77, open accounts and are
+        // verified (the welcome gift); Dave opens one. Eve buys from
+        // Charlie for 97.00 (recorded by the market, here root); Charlie
+        // pays Dave 0.25.
         start_block(1, 0);
         assert_ok!(run(Charlie, 0, pallet_capita::Call::open {}));
-        let dated = Claim {
-            born: Some(born),
-            ..claim(Charlie, capita_rules::alpha::TOP_LEVEL.0, 1, 300)
-        };
-        assert_ok!(run(Charlie, 1, present(dated, None)));
+        assert_ok!(run(Charlie, 1, present(dated(Charlie, 1, born), None)));
+        assert_ok!(run(Sr25519Keyring::Eve, 0, pallet_capita::Call::open {}));
+        assert_ok!(run(
+            Sr25519Keyring::Eve,
+            1,
+            present(dated(Sr25519Keyring::Eve, 2, elder), None)
+        ));
         assert_ok!(run(Dave, 0, pallet_capita::Call::open {}));
+        sudo(
+            0,
+            pallet_capita::Call::record_sale {
+                buyer: Sr25519Keyring::Eve.to_account_id(),
+                seller: Charlie.to_account_id(),
+                item: [7; 32],
+                amount: Amount::from_cents(9_700),
+            },
+        );
         assert_ok!(run(
             Charlie,
             2,
             pallet_capita::Call::transfer {
                 to: Dave.to_account_id(),
-                amount: Amount::from_cents(1250),
+                amount: Amount::from_cents(25),
             }
         ));
         end_block();
-        // The 37th birthday (17 May 2027, 00:00 UTC), seen from before,
-        // from the day itself, from within the claim window and from after.
+        let first_day = pallet_capita::ClosedUntil::<Runtime>::get().unwrap();
+        days.push(day_record(first_day));
+
+        // The 37th birthday (17 May 2027, 00:00 UTC). Eve's claim closes
+        // the days up to it; Charlie's account, unclaimed, is seen from
+        // before, from the day itself, from within the claim window and
+        // from after.
         let birthday = born.birthday(37).and_then(Date::start).unwrap().secs();
+        skip_to(2);
+        start_block(2, birthday + 5 - T0);
+        assert_ok!(run(Sr25519Keyring::Eve, 2, pallet_capita::Call::claim {}));
+        let birthday_day = Date::of(Timestamp::from_secs(birthday))
+            .unwrap()
+            .day_number()
+            .unwrap();
+        days.push(day_record(birthday_day));
         let moments = [
             birthday - 1,
             birthday,
@@ -1565,8 +1685,6 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
             &[birthday + 5],
         ));
         // The birthday: Charlie claims; the money is there, nothing is due.
-        skip_to(2);
-        start_block(2, birthday + 5 - T0);
         let before = balance(Charlie);
         let expected = due(
             &pallet_capita::Accounts::<Runtime>::get(core_id(Charlie)).unwrap(),
@@ -1586,7 +1704,8 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
 
         // The same account with everything optional present: a residence, a
         // lender, a level without end, frozen. And rules in two versions,
-        // the second with amounts per country.
+        // the second with a lowered cap for the working age and a GNI of
+        // 10.00 for Germany.
         let mut state = pallet_capita::Accounts::<Runtime>::get(core_id(Charlie)).unwrap();
         state.status = AccountStatus::Frozen;
         state.level_until = None;
@@ -1595,7 +1714,7 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
             proven_at: Timestamp::from_secs(T0),
         });
         state.loan.lender = Some(core_id(Dave));
-        state.issuance.carried = Amount::from_cents(7400);
+        state.issuance.carried = Amount::from_cents(1_800);
         state.issuance.carried_ripe_at = Timestamp::from_secs(birthday + 86_400);
         accounts.push(json!({
             "name": "every optional field",
@@ -1606,10 +1725,12 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
         let mut second = list[list.len() - 1].clone();
         second.version = ParamsVersion(second.version.0 + 1);
         second.valid_from = Timestamp::from_secs(birthday);
-        second.age.by_country.push(CountryAge {
-            country: CountryCode(*b"DE"),
-            per_year: Amount::from_cents(250),
-        });
+        for entry in &mut second.issuance.gni.by_country {
+            if entry.country == CountryCode(*b"DE") {
+                entry.gni_per_person = Amount::from_cents(1_000);
+            }
+        }
+        second.issuance.age_group.kids.yearly_cap = YearlyCap::Lowered(Amount::from_cents(500));
         second.caps.by_country.push(CountryCap {
             country: CountryCode(*b"DE"),
             gni_per_capita: Amount::from_cents(4_800_000),
@@ -1619,15 +1740,17 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
         assert_eq!(second.validate(), Ok(()));
         let mut two = list.clone();
         two.push(second);
-        // A resident of Germany under the second version: the country's amount.
+        // A resident of Germany under the second version: the cap of 10.00.
         state.status = AccountStatus::Active;
         state.issuance.paid_until = Timestamp::from_secs(birthday - 86_400);
+        let capped = due(&state, &two, birthday + 5);
+        assert_eq!(capped, 1_000);
         accounts.push(json!({
-            "name": "resident of a country with its own amount",
+            "name": "resident of a country with a low cap",
             "rules": { "bytes": hex(&two.encode()), "view": rules_view(&two) },
             "balance": { "bytes": hex(&capita_core::types::Balance::from_cents(0).encode()), "cents": 0 },
             "account": { "bytes": hex(&state.encode()), "view": account_view(&state) },
-            "due": [{ "at": birthday + 5, "cents": due(&state, &two, birthday + 5) }],
+            "due": [{ "at": birthday + 5, "cents": capped }],
         }));
         rules = json!({
             "bytes": hex(&raw(&pallet_capita::ParamsHistory::<Runtime>::hashed_key())),
@@ -1638,6 +1761,7 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
     let made = serde_json::to_string_pretty(&json!({
         "note": "Written by runtime/src/tests.rs (the_app_reads_the_ledger_as_the_runtime_wrote_it). Do not edit.",
         "rules": rules,
+        "days": days,
         "accounts": accounts,
     }))
     .unwrap()
@@ -1749,19 +1873,19 @@ fn a_key_without_a_person_only_opens_an_account_and_presents_its_claim() {
         }
         assert_eq!(System::account_nonce(&dave), 1);
 
-        // A few a day, whatever becomes of them (here: nobody to pay the
-        // verification to) – then the day is used up.
+        // A few a day, whatever becomes of them (here: opening again, which
+        // fails) – then the day is used up.
         for nonce in 1..NewKeyPerDay::get() {
             assert_eq!(
-                run(Dave, nonce, pallet_capita::Call::pay_verification {}),
-                Err(pallet_capita::Error::<Runtime>::NoServiceAccount.into())
+                run(Dave, nonce, pallet_capita::Call::open {}),
+                Err(pallet_capita::Error::<Runtime>::AccountExists.into())
             );
         }
         assert_eq!(Quota::left(&dave), Some(0));
         let more = signed(
             Dave,
             NewKeyPerDay::get(),
-            pallet_capita::Call::pay_verification {}.into(),
+            pallet_capita::Call::open {}.into(),
         );
         assert_eq!(pool(more.clone()), Err(not_let_in(USED_UP)));
         assert_eq!(Executive::apply_extrinsic(more), Err(not_let_in(USED_UP)));
@@ -1787,14 +1911,14 @@ fn a_person_sends_so_many_transactions_a_day_and_the_authority_is_not_counted() 
     dev().execute_with(|| {
         charlie_is_verified();
         let charlie = Charlie.to_account_id();
-        // Charlie sent three today, before a person stood behind the key;
-        // they count on. With six a day, three are left.
+        // Charlie sent two today, before a person stood behind the key;
+        // they count on. With five a day, three are left.
         start_block(2, 60);
-        PersonPerDay::set(&6);
+        PersonPerDay::set(&5);
         assert_eq!(Quota::left(&charlie), Some(3));
         // whoever has more left comes first; a person before any new key
         assert_eq!(
-            pool(signed(Charlie, 3, remark())).unwrap().priority,
+            pool(signed(Charlie, 2, remark())).unwrap().priority,
             PERSON_PRIORITY + 3
         );
         assert_eq!(
@@ -1803,28 +1927,28 @@ fn a_person_sends_so_many_transactions_a_day_and_the_authority_is_not_counted() 
                 .priority,
             u64::from(NewKeyPerDay::get())
         );
-        assert_ok!(run(Charlie, 3, remark()));
-        assert_ok!(run(Charlie, 4, pallet_capita::Call::claim {}));
+        assert_ok!(run(Charlie, 2, remark()));
+        assert_ok!(run(Charlie, 3, pallet_capita::Call::claim {}));
         // a call that fails counts as well: it filled the block all the same
-        assert!(run(Charlie, 5, pay(Dave)).is_err());
+        assert!(run(Charlie, 4, pay(Dave)).is_err());
         assert_eq!(Quota::left(&charlie), Some(0));
-        let more = signed(Charlie, 6, pallet_capita::Call::claim {}.into());
+        let more = signed(Charlie, 5, pallet_capita::Call::claim {}.into());
         assert_eq!(pool(more.clone()), Err(not_let_in(USED_UP)));
         assert_eq!(
             Executive::apply_extrinsic(more.clone()),
             Err(not_let_in(USED_UP))
         );
-        assert_eq!(System::account_nonce(&charlie), 6);
+        assert_eq!(System::account_nonce(&charlie), 5);
 
         // The key of the authority keeps the lists and the rules: not
         // counted, and first in the pool.
         let alice = Alice.to_account_id();
         assert_eq!(Quota::left(&alice), None);
-        for nonce in 1..20 {
+        for nonce in 0..19 {
             assert_ok!(run(Alice, nonce, remark()));
         }
         assert_eq!(
-            pool(signed(Alice, 20, remark())).unwrap().priority,
+            pool(signed(Alice, 19, remark())).unwrap().priority,
             SERVICE_PRIORITY
         );
         end_block();
@@ -1832,7 +1956,7 @@ fn a_person_sends_so_many_transactions_a_day_and_the_authority_is_not_counted() 
         // The next day of UTC (the test clock starts at 08:00) the same
         // transaction runs.
         start_block(3, 16 * 3_600);
-        assert_eq!(Quota::left(&charlie), Some(6));
+        assert_eq!(Quota::left(&charlie), Some(5));
         assert_ok!(Executive::apply_extrinsic(more).unwrap());
         end_block();
     });
@@ -1845,10 +1969,8 @@ fn a_block_takes_only_so_many_keys_without_a_person() {
         start_block(2, 6);
         NewKeysPerBlock::set(&2);
         let open = || -> RuntimeCall { pallet_capita::Call::open {}.into() };
-        let pay_verification =
-            || -> RuntimeCall { pallet_capita::Call::pay_verification {}.into() };
         assert_ok!(run(Dave, 0, open()));
-        assert_ok!(run(Dave, 1, pay_verification()));
+        assert_ok!(run(Ferdie, 0, open()));
         // The block is full for a third one: it is not wrong, it waits –
         // the pool keeps it, the next block takes it.
         let third = signed(Sr25519Keyring::Eve, 0, open());
@@ -1864,8 +1986,8 @@ fn a_block_takes_only_so_many_keys_without_a_person() {
             0
         );
         // persons and the authority are not held up
-        assert_ok!(run(Charlie, 3, pallet_capita::Call::claim {}));
-        sudo(1, frame_system::Call::remark { remark: vec![] });
+        assert_ok!(run(Charlie, 2, pallet_capita::Call::claim {}));
+        sudo(0, frame_system::Call::remark { remark: vec![] });
         end_block();
 
         start_block(3, 12);
@@ -2083,26 +2205,19 @@ const FOUR: [Sr25519Keyring; 4] = [Charlie, Dave, Eve, Ferdie];
 /// Block 1: Bob is the verification service; blocks 2 to 5: Charlie, Dave,
 /// Eve and Ferdie open accounts and verify, one per block (a block takes
 /// few transactions of keys without a person) – identities 2 to 5. Each
-/// has sent three transactions.
+/// has sent two transactions.
 fn four_are_verified() {
     start_block(1, 6);
     assert_ok!(run(Bob, 0, pallet_capita::Call::open {}));
-    sudo(
-        0,
-        pallet_capita::Call::set_service_account {
-            account: Bob.to_account_id(),
-        },
-    );
     end_block();
     for (serial, who) in (1u8..).zip(FOUR) {
         let number = BlockNumber::from(serial) + 1;
         start_block(number, u64::from(number) * 6);
         assert_ok!(run(who, 0, pallet_capita::Call::open {}));
-        assert_ok!(run(who, 1, pallet_capita::Call::pay_verification {}));
         let name = format!("{who:?}");
         assert_ok!(run(
             who,
-            2,
+            1,
             present(claim(who, 1, serial, 730), Some(&name))
         ));
         end_block();
@@ -2160,7 +2275,7 @@ fn verified_persons_write_in_shifts_beside_the_anchor_and_drop_out_when_absent()
             frame_system::Error::<Runtime>::CallFiltered
         );
         for who in FOUR {
-            assert_ok!(run(who, 3, join_call(who)));
+            assert_ok!(run(who, 2, join_call(who)));
         }
         // only signed by the person's own node key
         assert_eq!(
@@ -2216,8 +2331,8 @@ fn a_candidate_whose_claim_is_taken_back_is_taken_off_at_the_next_shift() {
     dev().execute_with(|| {
         four_are_verified();
         start_block(6, 36);
-        assert_ok!(run(Charlie, 3, join_call(Charlie)));
-        assert_ok!(run(Dave, 3, join_call(Dave)));
+        assert_ok!(run(Charlie, 2, join_call(Charlie)));
+        assert_ok!(run(Dave, 2, join_call(Dave)));
         // the identity service takes the claim of Charlie (serial 1) back
         let revocation = Revocation {
             issuer: IssuerId(0),
@@ -2227,7 +2342,7 @@ fn a_candidate_whose_claim_is_taken_back_is_taken_off_at_the_next_shift() {
         let signature = capita_credential::types::Signature::Ed25519(issuer_key().sign(&bytes).0);
         assert_ok!(run(
             Dave,
-            4,
+            3,
             pallet_capita_credential::Call::revoke {
                 revocation,
                 signature
@@ -2245,7 +2360,7 @@ fn a_candidate_whose_claim_is_taken_back_is_taken_off_at_the_next_shift() {
         // and cannot register again
         start_block(HOURS + 1, u64::from(HOURS + 1) * 6);
         assert_eq!(
-            run(Charlie, 4, join_call(Charlie)),
+            run(Charlie, 3, join_call(Charlie)),
             Err(pallet_capita_writers::Error::<Runtime>::NotAPerson.into())
         );
         end_block();
@@ -2287,7 +2402,7 @@ fn a_secret_poll_on_the_test_chain() {
         let secret = secret_from(&[7; 64]);
         let mine = Field32::of(&commitment(&poseidon(), &secret));
         let register = RuntimeCall::Ballot(pallet_capita_ballot::Call::register { commitment: mine });
-        assert_ok!(run(Charlie, 3, register.clone()));
+        assert_ok!(run(Charlie, 2, register.clone()));
         // Dave stands for no person: the quota does not even let it in
         assert_eq!(
             Executive::apply_extrinsic(signed(Dave, 0, register.clone())),
@@ -2302,7 +2417,7 @@ fn a_secret_poll_on_the_test_chain() {
         // five trustees make the election key (their own calls, put to
         // the pallet directly: trustees' accounts are a later question)
         let trustees: Vec<AccountId> = (1..=5u8).map(|j| AccountId::from([100 + j; 32])).collect();
-        sudo(1, pallet_capita_ballot::Call::open_council { trustees: trustees.clone() });
+        sudo(0, pallet_capita_ballot::Call::open_council { trustees: trustees.clone() });
         let as_trustee = |j: u16, call: pallet_capita_ballot::Call<Runtime>| {
             RuntimeCall::Ballot(call)
                 .dispatch(RuntimeOrigin::signed(trustees[usize::from(j - 1)].clone()))
@@ -2334,7 +2449,7 @@ fn a_secret_poll_on_the_test_chain() {
             assert_ok!(as_trustee(j, pallet_capita_ballot::Call::check { council: 0, ok: true }));
         }
         sudo(
-            2,
+            1,
             pallet_capita_ballot::Call::create_poll {
                 council: 0,
                 question: b"Should the market open on Sundays?".to_vec(),

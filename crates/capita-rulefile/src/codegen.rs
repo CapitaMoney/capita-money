@@ -20,7 +20,7 @@
 
 use core::fmt::Write as _;
 
-use capita_core::params::{ClosedBalance, Params};
+use capita_core::params::{AgeGroup, ClosedBalance, IssuanceParams, Params, YearlyCap};
 
 use crate::{Error, RuleSet};
 
@@ -28,6 +28,110 @@ use crate::{Error, RuleSet};
 #[must_use]
 pub fn module_name(set_name: &str) -> String {
     set_name.replace('-', "_")
+}
+
+fn group_source(g: &AgeGroup) -> String {
+    let lid = g
+        .age_lid
+        .map_or_else(|| String::from("None"), |lid| format!("Some({lid})"));
+    let cap = match g.yearly_cap {
+        YearlyCap::Gni => String::from("capita_core::params::YearlyCap::Gni"),
+        YearlyCap::Lowered(amount) => format!(
+            "capita_core::params::YearlyCap::Lowered(capita_core::types::Amount::from_cents({}))",
+            amount.cents()
+        ),
+    };
+    format!(
+        "capita_core::params::AgeGroup {{\n\
+         \x20                   group_weight: capita_core::types::Factor::from_ppm({}),\n\
+         \x20                   age_lid: {lid},\n\
+         \x20                   yearly_cap: {cap},\n\
+         \x20               }}",
+        g.group_weight.ppm(),
+    )
+}
+
+fn issuance_source(i: &IssuanceParams) -> String {
+    let amount = |cents: u64| format!("capita_core::types::Amount::from_cents({cents})");
+    let countries: String = i
+        .gni
+        .by_country
+        .iter()
+        .map(|c| {
+            let [first, second] = c.country.0;
+            format!(
+                "                    capita_core::params::CountryGni {{ \
+                 country: capita_core::types::CountryCode([{first}, {second}]), \
+                 gni_per_person: {}, year: {} }},\n",
+                amount(c.gni_per_person.cents()),
+                c.year,
+            )
+        })
+        .collect();
+    let by_country = if countries.is_empty() {
+        String::from("alloc::vec::Vec::new()")
+    } else {
+        format!("alloc::vec![\n{countries}                ]")
+    };
+    format!(
+        "capita_core::params::IssuanceParams {{\n\
+         \x20               min_level: capita_core::attributes::VerificationLevel({min_level}),\n\
+         \x20               age_group: capita_core::params::AgeGroups {{\n\
+         \x20                   working_from_age: {working_from_age},\n\
+         \x20                   pension_from_age: {pension_from_age},\n\
+         \x20                   kids: {kids},\n\
+         \x20                   working: {working},\n\
+         \x20                   pension: {pension},\n\
+         \x20               }},\n\
+         \x20               gni: capita_core::params::GniParams {{\n\
+         \x20                   default: {gni_default},\n\
+         \x20                   by_country: {by_country},\n\
+         \x20               }},\n\
+         \x20               baseline: capita_core::params::BaselineParams {{\n\
+         \x20                   step: {step},\n\
+         \x20                   backing_target: capita_core::types::Factor::from_ppm({target}),\n\
+         \x20               }},\n\
+         \x20               payout_ceiling: capita_core::params::PayoutCeilingParams {{\n\
+         \x20                   start: {start},\n\
+         \x20                   max: {max},\n\
+         \x20                   hold_days: {hold_days},\n\
+         \x20               }},\n\
+         \x20               welcome: capita_core::params::WelcomeParams {{ seed: {seed} }},\n\
+         \x20               policy: capita_core::issuance::policy::Policies {{\n\
+         \x20                   payout: capita_core::issuance::policy::PayoutPolicy::{payout:?},\n\
+         \x20                   backing: capita_core::issuance::policy::BackingPolicy::{backing:?},\n\
+         \x20                   distribution: capita_core::issuance::policy::DistributionPolicy::{distribution:?},\n\
+         \x20                   release: capita_core::issuance::policy::ReleasePolicy::{release:?},\n\
+         \x20                   recruit_commission: capita_core::issuance::policy::RecruitCommissionPolicy::{recruit:?},\n\
+         \x20               }},\n\
+         \x20               backing: capita_core::params::BackingParams {{ money_target_months: {months} }},\n\
+         \x20               recruit_commission: capita_core::params::RecruitCommissionParams {{\n\
+         \x20                   amount: {recruit_amount},\n\
+         \x20                   yearly_max_recruits: {recruit_max},\n\
+         \x20               }},\n\
+         \x20           }}",
+        min_level = i.min_level.0,
+        working_from_age = i.age_group.working_from_age,
+        pension_from_age = i.age_group.pension_from_age,
+        kids = group_source(&i.age_group.kids),
+        working = group_source(&i.age_group.working),
+        pension = group_source(&i.age_group.pension),
+        gni_default = amount(i.gni.default.cents()),
+        step = amount(i.baseline.step.cents()),
+        target = i.baseline.backing_target.ppm(),
+        start = amount(i.payout_ceiling.start.cents()),
+        max = amount(i.payout_ceiling.max.cents()),
+        hold_days = i.payout_ceiling.hold_days,
+        seed = amount(i.welcome.seed.cents()),
+        payout = i.policy.payout,
+        backing = i.policy.backing,
+        distribution = i.policy.distribution,
+        release = i.policy.release,
+        recruit = i.policy.recruit_commission,
+        months = i.backing.money_target_months,
+        recruit_amount = amount(i.recruit_commission.amount.cents()),
+        recruit_max = i.recruit_commission.yearly_max_recruits,
+    )
 }
 
 fn params_source(p: &Params) -> String {
@@ -79,24 +183,6 @@ fn params_source(p: &Params) -> String {
             })
             .collect(),
     );
-    let age_by_country = list(
-        p.age
-            .by_country
-            .iter()
-            .map(|c| {
-                let [first, second] = c.country.0;
-                format!(
-                    "                capita_core::params::CountryAge {{\n\
-                     \x20                   country: capita_core::types::CountryCode([{}, {}]),\n\
-                     \x20                   per_year: {},\n\
-                     \x20               }},\n",
-                    first,
-                    second,
-                    amount(c.per_year.cents()),
-                )
-            })
-            .collect(),
-    );
     let sponsor_keys = list(
         p.sponsor_keys
             .iter()
@@ -116,14 +202,8 @@ fn params_source(p: &Params) -> String {
         "        Some(capita_core::params::Params {{\n\
          \x20           version: capita_core::types::ParamsVersion({version}),\n\
          \x20           valid_from: capita_core::types::Timestamp::from_secs({valid_from}),\n\
-         \x20           start_grant: {start_grant},\n\
          \x20           ladder: {ladder},\n\
-         \x20           age: capita_core::params::AgeParams {{\n\
-         \x20               min_level: capita_core::attributes::VerificationLevel({age_level}),\n\
-         \x20               per_year: {age_per_year},\n\
-         \x20               at_verification: {age_at_verification},\n\
-         \x20               by_country: {age_by_country},\n\
-         \x20           }},\n\
+         \x20           issuance: {issuance},\n\
          \x20           claim_window: {claim_window},\n\
          \x20           caps: capita_core::params::CapParams {{\n\
          \x20               period: {cap_period},\n\
@@ -147,10 +227,7 @@ fn params_source(p: &Params) -> String {
          \x20       }})\n",
         version = p.version.0,
         valid_from = p.valid_from.secs(),
-        start_grant = amount(p.start_grant.cents()),
-        age_level = p.age.min_level.0,
-        age_per_year = amount(p.age.per_year.cents()),
-        age_at_verification = amount(p.age.at_verification.cents()),
+        issuance = issuance_source(&p.issuance),
         claim_window = span(p.claim_window.secs()),
         cap_period = span(p.caps.period.secs()),
         global_cap = amount(p.caps.global_cap.cents()),

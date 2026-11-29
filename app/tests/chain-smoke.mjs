@@ -117,11 +117,17 @@ const openLedgerAccount = async (label, who) => {
   await until(`${label}: the ledger knows the account`, async () => !!(await read(C.at.capitaAccount(who.account))));
 };
 /** The account's money as app/device.js `money()` reads it. */
-const money = async (account) => ({
-  cents: C.decodeBalance(await read(C.at.balance(account))),
-  account: C.decodeAccount(await read(C.at.capitaAccount(account))),
-  rules: C.decodeRules(await read(C.at.rules())),
-});
+const money = async (account) => {
+  const last = C.decodeClosedUntil(await read(C.at.closedUntil()));
+  const today = last === null ? null : C.decodeDay(await read(C.at.dayRecord(last)));
+  return {
+    cents: C.decodeBalance(await read(C.at.balance(account))),
+    account: C.decodeAccount(await read(C.at.capitaAccount(account))),
+    rules: C.decodeRules(await read(C.at.rules())),
+    days: today ? { [last]: today } : {},
+    today,
+  };
+};
 
 // The identity service of the test chains (its key is public) – what it
 // signs, and a person born half a year away from today's date.
@@ -184,8 +190,8 @@ const verify = async (label, who) => {
 }
 
 // the money screens (ADR 0027): a person is verified by the identity
-// service of the test chains (its key is public), receives the age in
-// Capita in that transaction, and pays somebody. The app's readers see it.
+// service of the test chains (its key is public), receives the welcome
+// gift in that transaction (ADR 0036), and pays somebody. The app's readers see it.
 {
   const anna = await device();
   const ben = await device();
@@ -193,27 +199,28 @@ const verify = async (label, who) => {
   await openLedgerAccount("Ben opens his account", ben);
   const fresh = await money(anna.account);
   const rules = M.rulesAt(fresh.rules, now);
-  sure("the app reads the rules of the chain", !!rules && rules.age.perYearCents > 0 && rules.age.atVerificationCents > 0 && rules.claimWindow > 0);
-  sure("a new account holds the welcome gift, earmarked", fresh.cents === rules.startGrantCents && fresh.account.reservedCents === rules.startGrantCents
-    && M.spendableCents(fresh) === 0 && !M.isVerified(fresh, now * 1000));
+  sure("the app reads the rules of the chain", !!rules && rules.issuance.seedCents > 0 && rules.issuance.ceilingMaxCents > 0 && rules.claimWindow > 0);
+  sure("a new account holds nothing yet", fresh.cents === 0 && M.spendableCents(fresh) === 0 && !M.isVerified(fresh, now * 1000));
 
   // Not verified: no payment – the node takes nothing from her but her verification.
   await refused("Anna tries to pay before she is verified", anna, C.transfer(ben.account, 1));
   await verify("Anna presents her verification", anna);
-  const first = age * rules.age.atVerificationCents;
-  await until("the ledger paid her age in Capita at once", async () => (await money(anna.account)).cents === rules.startGrantCents + first);
+  // No sales on this chain: no room, the welcome gift is the seed.
+  const first = rules.issuance.seedCents;
+  await until("the ledger paid her welcome gift at once", async () => (await money(anna.account)).cents === first);
   const verified = await money(anna.account);
-  sure("the app reads her as verified, with her date of birth", M.isVerified(verified, now * 1000) && verified.account.born === born
-    && verified.account.firstPaid && M.spendableCents(verified) === first);
+  sure("the app reads her as verified, a member, with her date of birth", M.isVerified(verified, now * 1000) && verified.account.born === born
+    && verified.account.welcomed && M.spendableCents(verified) === first);
+  sure("the chain counted the day: a member, no room", !!verified.today && verified.today.verifiedMembers >= 1 && verified.today.roomCents === 0);
   const next = M.nextBirthday(verified, now * 1000);
-  sure("the next birthday is known, and nothing is due before it", next.age === age + 1 && next.cents === (age + 1) * rules.age.perYearCents
+  sure("the next birthday is known, at today's numbers nothing, and nothing is due before it", next.age === age + 1 && next.cents === 0
     && M.birthdaysDue(verified, now * 1000) === 0);
 
   const benBefore = await money(ben.account);
-  await act("Anna pays Ben 12.50", anna, C.transfer(ben.account, 1250));
-  await until("Ben has the money", async () => (await money(ben.account)).cents === rules.startGrantCents + 1250);
+  await act("Anna pays Ben 0.25", anna, C.transfer(ben.account, 25));
+  await until("Ben has the money", async () => (await money(ben.account)).cents === 25);
   const paid = await money(anna.account);
-  sure("Anna's balance went down by 12.50, one ledger operation more", paid.cents === verified.cents - 1250 && paid.account.moves === verified.account.moves + 1);
+  sure("Anna's balance went down by 0.25, one ledger operation more", paid.cents === verified.cents - 25 && paid.account.moves === verified.account.moves + 1);
   sure("a payment received is no operation of the receiver", (await money(ben.account)).account.moves === benBefore.account.moves);
 
   // No debt: more than she may send changes nothing (the call is counted, the payment refused).
@@ -221,16 +228,15 @@ const verify = async (label, who) => {
   const after = await money(anna.account);
   sure("nothing left her account", after.cents === paid.cents && after.account.moves === paid.account.moves);
   // Ben is not verified: what he received waits until he is.
-  await refused("Ben tries to send before he is verified", ben, C.transfer(anna.account, 1250));
-  sure("Ben keeps it", (await money(ben.account)).cents === rules.startGrantCents + 1250);
+  await refused("Ben tries to send before he is verified", ben, C.transfer(anna.account, 25));
+  sure("Ben keeps it", (await money(ben.account)).cents === 25);
   await verify("Ben presents his verification", ben);
-  await until("the ledger paid Ben his age too", async () => (await money(ben.account)).cents === rules.startGrantCents + 1250 + first);
-  // The welcome gift cannot be sent on.
+  await until("the ledger paid Ben his welcome gift too", async () => (await money(ben.account)).cents === 25 + first);
   const benVerified = await money(ben.account);
-  sure("Ben may send all but the welcome gift", M.spendableCents(benVerified) === 1250 + first);
-  await act("Ben tries to send his welcome gift on", ben, C.transfer(anna.account, 1250 + first + 1));
+  sure("Ben may send it all", M.spendableCents(benVerified) === 25 + first);
+  await act("Ben tries to send more than he has", ben, C.transfer(anna.account, 25 + first + 1));
   sure("Ben keeps it all", (await money(ben.account)).cents === benVerified.cents);
-  await act("Ben sends what he received", ben, C.transfer(anna.account, 1250));
+  await act("Ben sends what he received", ben, C.transfer(anna.account, 25));
   await until("Anna has it back", async () => (await money(anna.account)).cents === verified.cents);
 
   // A claim with no birthday due is counted and brings no birthday money.

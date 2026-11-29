@@ -101,6 +101,9 @@ jobs:
       # the rules files: read, checked, compiled, run through the core
       - run: cargo clippy -p capita-rulefile -p capita-rules --all-targets --all-features -- -D warnings
       - run: cargo test -p capita-rulefile -p capita-rules --all-features
+      # Rule check: every named version of the open payout formulas (ADR 0037)
+      - run: cargo clippy -p capita-rule-check --all-targets -- -D warnings
+      - run: cargo test -p capita-rule-check
       # the person key: canonical forms, keyed function
       - run: cargo clippy -p capita-person-key --all-targets -- -D warnings
       - run: cargo test -p capita-person-key

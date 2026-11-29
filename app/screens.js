@@ -160,7 +160,7 @@ export function install({ go, toast, getState, onVerified }) {
         say("Almost there …", "wait");
         await D.present(answer);
         await onVerified(true, answer.claim.born);
-        // The ledger paid the age at once: say so, and what comes next.
+        // The ledger paid the welcome gift at once: say so, and what comes next.
         stop();
         return go("verified", true);
       }

@@ -44,6 +44,8 @@ export function vectors() {
       balance: h(C.at.balance(account)),
       movedTo: h(C.at.movedTo(account)),
       rules: h(C.at.rules()),
+      day: 20833,
+      dayRecord: h(C.at.dayRecord(20833)),
     },
   };
 }

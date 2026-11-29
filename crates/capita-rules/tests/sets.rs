@@ -27,13 +27,18 @@
 
 use capita_core::attributes::{Attestation, VerificationLevel};
 use capita_core::issuance::plan_claim;
+use capita_core::issuance::schedule::{birthday_payout, welcome_gift};
 use capita_core::lifecycle::{plan_attest, plan_open, plan_set_tier};
 use capita_core::params::Params;
 use capita_core::plan::Plan;
-use capita_core::ports::{LedgerOp, NoGate};
-use capita_core::types::{AccountId, Date, Duration, PersonId, Timestamp};
+use capita_core::ports::{FlatPayout, LedgerOp, NoGate};
+use capita_core::types::{AccountId, Amount, Date, Duration, PersonId, Timestamp};
 
 const T0: u64 = 1_800_000_000;
+
+/// A host whose live numbers pay 1.00 per weighted year of age every day.
+const PAID: Amount = Amount::from_cents(100);
+const DAYS: FlatPayout = FlatPayout(PAID);
 
 fn sets() -> Vec<(&'static str, Params)> {
     capita_rules::SETS
@@ -87,8 +92,8 @@ fn a_person_goes_from_opening_to_claims_under_every_set() {
         let list = [params.clone()];
         let t0 = Timestamp::from_secs(T0);
         let opened = plan_open(AccountId([1; 32]), &params, t0).unwrap();
-        // the start grant, and nothing else, exists from the first moment
-        assert_eq!(minted(&opened), params.start_grant.cents(), "{name}");
+        // nothing exists before the first verification
+        assert_eq!(minted(&opened), 0, "{name}");
 
         let top = params.ladder.iter().map(|s| s.min_level).max().unwrap();
         let attestation = Attestation {
@@ -101,18 +106,18 @@ fn a_person_goes_from_opening_to_claims_under_every_set() {
             issued_at: t0,
             expires_at: None,
         };
-        let mut state = plan_attest(&opened.state, &list, Some(&attestation), None, t0)
+        let mut state = plan_attest(&opened.state, &list, &DAYS, Some(&attestation), None, t0)
             .unwrap()
             .state;
 
         let period = params.caps.period;
         let mut now = t0;
         for step in &params.ladder {
-            state = plan_set_tier(&state, &list, &NoGate, step.id, now)
+            state = plan_set_tier(&state, &list, &DAYS, &NoGate, step.id, now)
                 .unwrap_or_else(|e| panic!("{name}, step {}: {e}", step.id.0))
                 .state;
             now = now.checked_add(period).unwrap();
-            let claim = plan_claim(&state, &list, now).unwrap();
+            let claim = plan_claim(&state, &list, &DAYS, now).unwrap();
             let issued = minted(&claim);
             // never more than the rate of the step over the time that
             // counts, and never more than the cap of the period
@@ -128,18 +133,19 @@ fn a_person_goes_from_opening_to_claims_under_every_set() {
             // amounts to a cent or more within the time issues something
             assert_eq!(issued == 0, at_most == 0, "{name}, step {}", step.id.0);
             // claiming again at the same moment gives nothing
-            let again = plan_claim(&claim.state, &list, now).unwrap();
+            let again = plan_claim(&claim.state, &list, &DAYS, now).unwrap();
             assert_eq!(minted(&again), 0, "{name}");
             state = claim.state;
         }
     }
 }
 
-/// Money by age follows the file under every set: the first verification
-/// pays the age times `at_verification`, once; the next birthday pays the
-/// age times `per_year` on top of what the ladder gives.
+/// The payout schedule follows the file under every set: the first
+/// verification pays the welcome gift, once; the next birthday pays the
+/// day's amount times the age weight (at most the yearly cap) on top of
+/// what the ladder gives.
 #[test]
-fn a_person_with_a_date_of_birth_gets_money_by_age_under_every_set() {
+fn a_person_with_a_date_of_birth_gets_the_payout_schedule_under_every_set() {
     for (name, params) in sets() {
         let list = [params.clone()];
         let t0 = Timestamp::from_secs(T0);
@@ -151,7 +157,7 @@ fn a_person_with_a_date_of_birth_gets_money_by_age_under_every_set() {
         let attestation = |born| Attestation {
             replaces: None,
             person: PersonId([1; 32]),
-            level: params.age.min_level,
+            level: params.issuance.min_level,
             residence: None,
             born,
             attributes: vec![],
@@ -159,33 +165,42 @@ fn a_person_with_a_date_of_birth_gets_money_by_age_under_every_set() {
             expires_at: None,
         };
 
-        // without a date of birth: nothing by age
-        let undated = plan_attest(&opened.state, &list, Some(&attestation(None)), None, t0);
-        let undated = plan_claim(&undated.unwrap().state, &list, t0).unwrap();
+        // without a date of birth: no member, no gift
+        let undated = plan_attest(
+            &opened.state,
+            &list,
+            &DAYS,
+            Some(&attestation(None)),
+            None,
+            t0,
+        );
+        let undated = plan_claim(&undated.unwrap().state, &list, &DAYS, t0).unwrap();
         assert_eq!(minted(&undated), 0, "{name}");
 
         let verified = plan_attest(
             &opened.state,
             &list,
+            &DAYS,
             Some(&attestation(Some(born))),
             None,
             t0,
         );
-        let first = plan_claim(&verified.unwrap().state, &list, t0).unwrap();
+        let first = plan_claim(&verified.unwrap().state, &list, &DAYS, t0).unwrap();
         assert_eq!(
             minted(&first),
-            params.age.at_verification.cents() * u64::from(age),
+            welcome_gift(&params.issuance.welcome, PAID).cents(),
             "{name}"
         );
         // a second statement pays no second time
         let again = plan_attest(
             &first.state,
             &list,
+            &DAYS,
             Some(&attestation(Some(born))),
             None,
             t0,
         );
-        let again = plan_claim(&again.unwrap().state, &list, t0).unwrap();
+        let again = plan_claim(&again.unwrap().state, &list, &DAYS, t0).unwrap();
         assert_eq!(minted(&again), 0, "{name}");
 
         // the birthday: the amount by age, plus at most what the ladder
@@ -194,10 +209,14 @@ fn a_person_with_a_date_of_birth_gets_money_by_age_under_every_set() {
         let eve = plan_claim(
             &first.state,
             &list,
+            &DAYS,
             birthday.checked_sub(Duration::DAY).unwrap(),
         );
-        let day = plan_claim(&eve.unwrap().state, &list, birthday).unwrap();
-        let by_age = params.age.per_year.cents() * u64::from(age + 1);
+        let day = plan_claim(&eve.unwrap().state, &list, &DAYS, birthday).unwrap();
+        let by_age = birthday_payout(&params.issuance, age + 1, None, PAID)
+            .unwrap()
+            .cents();
+        assert!(by_age > 0, "{name}");
         let by_rate = params
             .ladder
             .iter()
@@ -207,7 +226,7 @@ fn a_person_with_a_date_of_birth_gets_money_by_age_under_every_set() {
         let issued = minted(&day);
         assert!(
             (by_age..=by_age + by_rate).contains(&issued),
-            "{name}: {issued} for {by_age} by age"
+            "{name}: {issued} for {by_age} by the schedule"
         );
     }
 }
@@ -229,7 +248,7 @@ fn an_unverified_account_stays_on_the_first_step_under_every_set() {
             .filter(|s| s.min_level > VerificationLevel(0))
         {
             assert!(
-                plan_set_tier(&state, &list, &NoGate, step.id, t0).is_err(),
+                plan_set_tier(&state, &list, &DAYS, &NoGate, step.id, t0).is_err(),
                 "{name}: step {} without verification",
                 step.id.0
             );

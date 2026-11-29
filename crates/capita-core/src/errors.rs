@@ -105,8 +105,10 @@ pub enum CoreError {
     OtherLenderOutstanding,
     /// More would be repaid than is owed.
     RepaymentExceedsDebt,
-    /// The start grant has been spent before.
-    StartGrantAlreadySpent,
+    /// A birthday or a welcome gift falls on a day whose live numbers the
+    /// host has not recorded yet (`ports::PayoutDays`): close that day
+    /// first.
+    DayNotClosed,
     /// A sponsor filter uses an attribute key that is not published.
     UnknownSponsorKey,
     /// A claim would have to be split into more pieces than the core
@@ -146,7 +148,7 @@ impl fmt::Display for CoreError {
             Self::DebtLimitExceeded => f.write_str("debt above the maximum"),
             Self::OtherLenderOutstanding => f.write_str("debt to another lender outstanding"),
             Self::RepaymentExceedsDebt => f.write_str("repayment exceeds the debt"),
-            Self::StartGrantAlreadySpent => f.write_str("start grant already spent"),
+            Self::DayNotClosed => f.write_str("live numbers of the day not recorded yet"),
             Self::UnknownSponsorKey => f.write_str("attribute key not published for sponsors"),
             Self::TooManySegments => f.write_str("too many accrual segments"),
         }

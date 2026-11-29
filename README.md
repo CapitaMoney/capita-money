@@ -39,7 +39,8 @@ Rules as code with tests (M1): `capita-core`. The same rules inside a Substrate 
 
 ## The core
 `capita-core` holds every monetary rule and nothing else – no storage, no network, no clock:
-- **Issuance by age** ([ADR 0026](docs/adr/0026-issuance-by-age.md)): right at the first verification a person receives the age in Capita, at once; from then on every birthday brings the age factor times the age, all at once. Nothing is created until claimed; a claim reaches back a limited time. (The core also knows a rate per step of an incentive ladder, limited by caps; the alpha rules set it to zero.)
+- **Payout schedule** ([ADR 0036](docs/adr/0036-payout-schedule.md)): Capita come only out of the uncovered room – paid sales between members of the last 365 days minus every Capita in circulation – so each Capita stays covered by a year of sales. Every day the chain counts the live numbers (distribution baseline, payout ceiling); a birthday pays that day's amount per weighted year of age times the age weight, at most the GNI of the residence country; the first verification pays a welcome gift (seed). Nothing is created until claimed.
+- **Swappable formulas** ([ADR 0037](docs/adr/0037-swappable-formulas.md)): the formulas of the payout schedule that are still open (payout per age group, backing measure, distribution, release rate, recruit commission) each sit behind one trait with named versions; the rules file picks one (`issuance.<formula>.policy`), the chain switches only with a new `params_version`. [`docs/rule-check-formulas.md`](docs/rule-check-formulas.md) compares all versions on 100, 1 000 and 100 000 members (`cargo run --release -p capita-rule-check -- compare`).
 - **No debt:** the alpha rules grant no credit line and record no loan; no balance goes below zero. (The core knows interest-free credit lines and loans; the rules file switches them off. The data model has no interest field.)
 - **Lost key:** after a new verification an account moves to a new key – person, balance, what was accrued.
 - **One way in:** Capita can be bought with ordinary money; there is no function for the way back.
@@ -65,7 +66,7 @@ The tests use fixed numbers of their own, so a change of rules breaks none of th
 
 ## Identity
 Who is a person is not decided by the chain and not by a web of trust: identity services check people – an e-mail address, an identity document, a letter to the home address – and sign what they found. `capita-credential` defines that statement and checks it ([ADR 0011](docs/adr/0011-identity-by-credentials.md)):
-- **A claim** names an account, a person as a person key, a verification level, optionally a country of residence and the date of birth, and how long it holds. No name, no document. The date of birth is there because Capita come by age ([ADR 0026](docs/adr/0026-issuance-by-age.md)).
+- **A claim** names an account, a person as a person key, a verification level, optionally a country of residence and the date of birth, and how long it holds. No name, no document. The date of birth is there because Capita come by age ([ADR 0036](docs/adr/0036-payout-schedule.md)).
 - **The person key** is a keyed function of what a check established – by default name and date of birth – computed by the identity services ([ADR 0013](docs/adr/0013-person-key.md)). Without their secret nobody can tell whose key it is.
 - **A public list** holds the trusted services: a decentralised identifier (DID), keys, and what each may state at most.
 - **A claim counts** for one host, one account, once; a later one replaces it; its issuer can take it back.

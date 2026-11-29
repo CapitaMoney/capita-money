@@ -10,12 +10,13 @@
 // State: storage addresses (twox128 of pallet and item, then BLAKE2b-128 ‖
 // key) and the few values the screens need – the keys of an account, its
 // nonce, a pending home claim, the claim it holds, its balance, what the
-// ledger remembers of it and the rules in force. The runtime writes those
+// ledger remembers of it, the rules in force and the live numbers of the
+// payout schedule by day (ADR 0036). The runtime writes those
 // values for fixed inputs (`app/tests/state-vectors.json`); the app's tests
 // read the same bytes. Nothing here is shown to the person.
 
 import { blake2b } from "./blake2b.js";
-import { twox128 } from "./xxhash.js";
+import { twox64, twox128 } from "./xxhash.js";
 import { KEYS, concat, compact, bytesVec, fromHex, hex, keyBytes } from "./keys.js";
 
 /** Pallet indexes of the runtime (`runtime/src/lib.rs`) and the calls used. */
@@ -64,7 +65,7 @@ export function refusalWords(error) {
 
 // ---------------------------------------------------------------- calls
 
-/** `capita.open()`: the account joins the ledger (start grant). */
+/** `capita.open()`: the account joins the ledger (no Capita before the verification). */
 export const openAccount = () => Uint8Array.of(PALLETS.capita, CAPITA.open);
 
 /** `capita.claim()`: the Capita that fell due – the birthdays – reach the account. */
@@ -134,6 +135,12 @@ const prefix = (pallet, item) => concat(twox128(enc.encode(pallet)), twox128(enc
 /** Address of a `Blake2_128Concat` map entry. */
 export const mapKey = (pallet, item, key) => concat(prefix(pallet, item), blake2b(key, 16), key);
 
+/** A day number (days since 1970-01-01) as SCALE `u32`. */
+const dayBytes = (day) => {
+  if (!Number.isInteger(day) || day < 0 || day > 0xffffffff) throw new TypeError("day");
+  return Uint8Array.of(day & 255, (day >>> 8) & 255, (day >>> 16) & 255, (day >>> 24) & 255);
+};
+
 export const at = Object.freeze({
   keys: (account) => mapKey("Keys", "Keys", account),
   nonce: (account) => mapKey("Keys", "Nonce", account),
@@ -144,6 +151,8 @@ export const at = Object.freeze({
   balance: (account) => mapKey("Capita", "Balances", account),
   movedTo: (account) => mapKey("Capita", "MovedTo", account),
   rules: () => prefix("Capita", "ParamsHistory"),
+  closedUntil: () => prefix("Capita", "ClosedUntil"),
+  dayRecord: (day) => concat(prefix("Capita", "DayRecords"), twox64(dayBytes(day)), dayBytes(day)),
 });
 
 // ---------------------------------------------------------------- reading values
@@ -257,9 +266,8 @@ export function decodeAccount(bytes) {
   const levelUntil = r.option(() => r.u64());
   const country = r.option(() => { const c = r.country(); r.take(8); return c; });
   const born = r.option(() => r.date());
-  const firstPaid = r.u8() === 1;
+  const welcomed = r.u8() === 1; // the welcome gift was paid: a member
   r.take(16 + 8); // seniority ramp of the cap
-  const reservedCents = r.u64();
   r.take(8 + 16 + 8); // issuance by rate: anchor, rate, paid since the anchor
   const paidUntil = r.u64();
   const lastClaim = r.u64();
@@ -271,17 +279,70 @@ export function decodeAccount(bytes) {
   const moves = r.u64(); // ledger operations of this account so far
   r.take(8); // revision
   r.end("account");
-  return { person, status, openedAt, level, levelUntil, country, born, firstPaid, reservedCents, paidUntil, lastClaim, carriedCents, carriedRipeAt, moves };
+  return { person, status, openedAt, level, levelUntil, country, born, welcomed, paidUntil, lastClaim, carriedCents, carriedRipeAt, moves };
+}
+
+/** One age group of the payout schedule: weight (ppm), lid (years or null), cap (cents, null = the GNI). */
+function ageGroup(r) {
+  const weightPpm = r.u32();
+  const ageLid = r.option(() => r.u16());
+  const tag = r.u8();
+  if (tag > 1) throw new RangeError("rules: unknown yearly cap");
+  const capCents = tag === 1 ? r.u64() : null;
+  return { weightPpm, ageLid, capCents };
+}
+
+/**
+ * The names of the swappable formulas (ADR 0037), by their tag on the chain:
+ * the order of `capita_core::issuance::policy` (append only). The runtime
+ * test `the_app_reads_the_ledger_as_the_runtime_wrote_it` checks them.
+ */
+export const POLICY_NAMES = {
+  payout: ["age-weight", "flat-per-person"],
+  backing: ["uncovered-room", "full-revenue", "money-target"],
+  distribution: ["members-and-expected", "verified-only", "digi-pot"],
+  release: ["lowest-of-hold-days", "straight-baseline", "never-falling"],
+  recruitCommission: ["none", "flat", "weighted-year"],
+};
+
+/** The payout schedule (rules file `issuance.*`, ADR 0036; formulas ADR 0037). */
+function issuance(r) {
+  const minLevel = r.u8();
+  const workingFromAge = r.u16();
+  const pensionFromAge = r.u16();
+  const kids = ageGroup(r);
+  const working = ageGroup(r);
+  const pension = ageGroup(r);
+  const gniDefaultCents = r.u64();
+  const gni = Array.from({ length: r.compact() }, () => ({ country: r.country(), cents: r.u64(), year: r.u16() }));
+  const stepCents = r.u64();
+  const backingTargetPpm = r.u32();
+  const ceilingStartCents = r.u64();
+  const ceilingMaxCents = r.u64();
+  const holdDays = r.u16();
+  const seedCents = r.u64();
+  const policy = {};
+  for (const [formula, names] of Object.entries(POLICY_NAMES)) {
+    const tag = r.u8();
+    if (tag >= names.length) throw new RangeError(`rules: unknown ${formula} policy`);
+    policy[formula] = names[tag];
+  }
+  const moneyTargetMonths = r.u8();
+  const recruitCents = r.u64();
+  const recruitYearlyMax = r.u16();
+  return {
+    minLevel, workingFromAge, pensionFromAge, kids, working, pension, gniDefaultCents, gni,
+    stepCents, backingTargetPpm, ceilingStartCents, ceilingMaxCents, holdDays, seedCents,
+    policy, moneyTargetMonths, recruitCents, recruitYearlyMax,
+  };
 }
 
 /** One version of the rules: the values the money screens show or count with. */
 function rulesVersion(r) {
   const version = r.u32();
   const validFrom = r.u64();
-  const startGrantCents = r.u64();
   for (let n = r.compact(); n > 0; n--) r.take(2 + 1 + 16); // the ladder
-  const age = { minLevel: r.u8(), perYearCents: r.u64(), atVerificationCents: r.u64(), byCountry: [] };
-  for (let n = r.compact(); n > 0; n--) age.byCountry.push({ country: r.country(), perYearCents: r.u64() });
+  const schedule = issuance(r);
   const claimWindow = r.u64();
   r.take(8 + 8); // caps: period, global cap
   for (let n = r.compact(); n > 0; n--) r.take(2 + 8 + 4); // caps per country
@@ -291,7 +352,7 @@ function rulesVersion(r) {
   const ripening = r.u64();
   for (let n = r.compact(); n > 0; n--) r.take(2); // sponsor keys
   r.take(1); // balance of a closed account
-  return { version, validFrom, startGrantCents, age, claimWindow, ripening };
+  return { version, validFrom, issuance: schedule, claimWindow, ripening };
 }
 
 /** `Capita::ParamsHistory`: every version of the rules, oldest first. */
@@ -301,6 +362,35 @@ export function decodeRules(bytes) {
   const list = Array.from({ length: r.compact() }, () => rulesVersion(r));
   r.end("rules");
   return list;
+}
+
+/** `Capita::ClosedUntil`: the last day the ledger closed (days since 1970-01-01), or null. */
+export const decodeClosedUntil = (bytes) => (bytes ? new Reader(bytes).u32() : null);
+
+const CHANGE = ["same", "rise", "fall"];
+
+/**
+ * `Capita::DayRecords`: the live numbers of one closed day (ADR 0036), or
+ * null. Amounts in cents; `totalAgeWeight` in millionths of a weighted year.
+ */
+export function decodeDay(bytes) {
+  if (!bytes) return null;
+  const r = new Reader(bytes);
+  const day = {
+    verifiedMembers: r.u64(),
+    expectedNewMembers: r.u64(),
+    revenueCents: r.u64(),
+    circulationCents: r.u64(),
+    roomCents: r.u64(),
+    totalAgeWeight: r.u64(),
+    baselineCents: r.u64(),
+    ceilingCents: r.u64(),
+  };
+  const kind = CHANGE[r.u8()];
+  if (!kind) throw new RangeError("day: unknown change");
+  day.change = { kind, cents: kind === "same" ? 0 : r.u64() };
+  r.end("day");
+  return day;
 }
 
 /** The kind of device a key stands for, in the words the screens use. */

@@ -33,10 +33,10 @@ use capita_core::account::AccountState;
 use capita_core::attributes::{Attestation, Residence, VerificationLevel};
 use capita_core::lifecycle::{plan_attest, plan_open};
 use capita_core::params::{
-    AgeParams, CapParams, ClosedBalance, DemurrageParams, LadderStep, LoanParams, Params,
+    CapParams, ClosedBalance, DemurrageParams, IssuanceParams, LadderStep, LoanParams, Params,
 };
 use capita_core::plan::Plan;
-use capita_core::ports::{Applied, Ledger, LedgerOp};
+use capita_core::ports::{Applied, FlatPayout, Ledger, LedgerOp};
 use capita_core::totals::Totals;
 use capita_core::types::{
     AccountId, Amount, Balance, CountryCode, Duration, OpId, ParamsVersion, PersonId, Rate, Share,
@@ -48,6 +48,10 @@ pub const MINUTE: u64 = 60;
 pub const HOUR: u64 = 3_600;
 pub const DAY: u64 = 86_400;
 pub const MONTH: u64 = 2_629_800;
+
+/// The live numbers of the payout schedule for tests that are not about
+/// it: nothing is paid per weighted year (the seed of the rules still is).
+pub const DAYS: FlatPayout = FlatPayout(Amount::ZERO);
 
 /// `T0` plus `offset` seconds.
 pub fn ts(offset: u64) -> Timestamp {
@@ -86,13 +90,12 @@ pub fn params() -> Params {
     Params {
         version: ParamsVersion(1),
         valid_from: Timestamp::from_secs(0),
-        start_grant: cents(100),
         ladder: vec![
             step(0, 0, 1, HOUR),
             step(1, 1, 1, MINUTE),
             step(2, 2, 3, MINUTE),
         ],
-        age: AgeParams::OFF,
+        issuance: IssuanceParams::off(),
         claim_window: secs(14 * DAY),
         caps: CapParams {
             period: Duration::MONTH,
@@ -152,18 +155,16 @@ pub fn open(n: u8, params: &Params, at: Timestamp) -> AccountState {
 }
 
 /// A new account `n`, opened and verified at `at` with `level` (no expiry),
-/// standing on the ladder step with the same number. Its start grant has
-/// been spent on that verification.
+/// standing on the ladder step with the same number.
 pub fn open_verified(n: u8, level: u8, params: &Params, at: Timestamp) -> AccountState {
     let state = open(n, params, at);
     let att = attestation(n, level, None, at, None);
     let list = [params.clone()];
-    let mut state = plan_attest(&state, &list, Some(&att), None, at)
+    let mut state = plan_attest(&state, &list, &DAYS, Some(&att), None, at)
         .unwrap()
         .state;
     state.tier = TierId(u16::from(level));
     state.tier_since = at;
-    state.start_grant_reserved = Amount::ZERO;
     state.issuance.rate = capita_core::issuance::effective_rate(params, &state, at).unwrap();
     state
 }

@@ -30,9 +30,7 @@ use capita_core::demurrage::{charge, plan_demurrage};
 use capita_core::errors::CoreError;
 use capita_core::issuance::{cap_at, effective_rate, plan_claim, plan_purchase};
 use capita_core::lifecycle::{plan_attest, plan_set_status, plan_set_tier};
-use capita_core::loans::{
-    plan_lend, plan_payment, plan_repay, plan_set_credit_line, plan_spend_start_grant,
-};
+use capita_core::loans::{plan_lend, plan_payment, plan_repay, plan_set_credit_line};
 use capita_core::params::{CountryCap, DemurrageParams, Params};
 use capita_core::plan::Plan;
 use capita_core::ports::{Event, Ledger, LedgerOp, NoGate, TransferPurpose};
@@ -72,7 +70,7 @@ proptest! {
     ) {
         let p = random_rules(amount, per, cap);
         let a = open_verified(1, 1, &p, ts(0));
-        let plan = plan_claim(&a, core::slice::from_ref(&p), ts(elapsed)).unwrap();
+        let plan = plan_claim(&a, core::slice::from_ref(&p), &DAYS, ts(elapsed)).unwrap();
         let counted = secs(elapsed.min(14 * DAY));
         let by_rate = p.ladder[1].rate.accrued(counted).unwrap();
         let by_cap = Rate::new(cents(cap), Duration::MONTH).unwrap().accrued(counted).unwrap();
@@ -107,14 +105,14 @@ proptest! {
         let list = [v1, v2];
         let a = open_verified(1, 1, &list[0], ts(0));
         let att = attestation(1, 1, Some(b"DE"), ts(0), expires_at.map(ts));
-        let a = plan_attest(&a, &list, Some(&att), None, ts(0)).unwrap().state;
+        let a = plan_attest(&a, &list, &DAYS, Some(&att), None, ts(0)).unwrap().state;
 
         let end = *times.last().unwrap();
-        let once = issued(&plan_claim(&a, &list, ts(end)).unwrap());
+        let once = issued(&plan_claim(&a, &list, &DAYS, ts(end)).unwrap());
         let mut state = a;
         let mut sum = 0;
         for t in times {
-            let plan = plan_claim(&state, &list, ts(t)).unwrap();
+            let plan = plan_claim(&state, &list, &DAYS, ts(t)).unwrap();
             sum += issued(&plan);
             state = plan.state;
         }
@@ -178,14 +176,14 @@ proptest! {
         let list = [p.clone()];
         let mut a = open_verified(1, 1, &p, opened);
         let att = attestation(1, 1, Some(b"DE"), opened, None);
-        a = plan_attest(&a, &list, Some(&att), None, opened).unwrap().state;
+        a = plan_attest(&a, &list, &DAYS, Some(&att), None, opened).unwrap().state;
         a.loan.credit_line = cents(line);
         a.loan.outstanding = cents(outstanding);
         a.loan.lender = Some(id(2));
         let b = open_verified(2, 1, &p, opened);
         let balance = Balance::from_cents(balance);
 
-        let claim = plan_claim(&a, &list, now);
+        let claim = plan_claim(&a, &list, &DAYS, now);
         if let Ok(plan) = &claim {
             for e in &plan.events {
                 if let Event::Claimed { issued, repaid, .. } = e {
@@ -200,9 +198,9 @@ proptest! {
         let _ = plan_repay(&a, balance, cents(pay), &p, now);
         let _ = plan_set_credit_line(&a, balance, cents(pay), &p, now);
         let _ = plan_purchase(&a, &p, cents(pay), now);
-        let _ = plan_set_tier(&a, &list, &NoGate, TierId(0), now);
-        let _ = plan_set_status(&a, balance, &list, AccountStatus::Closed, now);
-        let _ = plan_attest(&a, &list, None, None, now);
+        let _ = plan_set_tier(&a, &list, &DAYS, &NoGate, TierId(0), now);
+        let _ = plan_set_status(&a, balance, &list, &DAYS, AccountStatus::Closed, now);
+        let _ = plan_attest(&a, &list, &DAYS, None, None, now);
         let _ = cap_at(&p, &a, now);
         let _ = p.validate();
     }
@@ -216,7 +214,7 @@ proptest! {
         let now = Timestamp::from_secs(seen.saturating_sub(back));
         prop_assume!(now < a.last_seen);
         let refused = matches!(
-            plan_claim(&a, &[p], now),
+            plan_claim(&a, &[p], &DAYS, now),
             Err(CoreError::ClockWentBackwards { .. })
         );
         prop_assert!(refused);
@@ -266,7 +264,6 @@ enum Action {
     Tier(u8, u16),
     Status(u8, u8),
     Verify(u8, u8),
-    SpendGrant(u8, u8),
 }
 
 fn action() -> impl Strategy<Value = Action> {
@@ -280,8 +277,7 @@ fn action() -> impl Strategy<Value = Action> {
         1 => (who.clone(), 1u64..5_000).prop_map(|(a, c)| Action::Purchase(a, c)),
         1 => (who.clone(), 0u16..4).prop_map(|(a, t)| Action::Tier(a, t)),
         1 => (who.clone(), 0u8..3).prop_map(|(a, s)| Action::Status(a, s)),
-        1 => (who.clone(), 0u8..3).prop_map(|(a, l)| Action::Verify(a, l)),
-        1 => (who, 1u8..=3).prop_map(|(a, b)| Action::SpendGrant(a, b)),
+        1 => (who, 0u8..3).prop_map(|(a, l)| Action::Verify(a, l)),
     ]
 }
 
@@ -330,7 +326,6 @@ proptest! {
     ///   public totals;
     /// - recorded debt equals lent minus repaid;
     /// - frozen and closed accounts receive no issuance and no payments;
-    /// - a start grant not yet spent on verification is never touched.
     #[test]
     fn random_histories_keep_every_invariant(
         demurrage in proptest::option::of(1u32..200_000),
@@ -351,6 +346,10 @@ proptest! {
         let mut world = World::default();
         for n in 1..=3u8 {
             world.apply(capita_core::lifecycle::plan_open(id(n), &p, ts(0)).unwrap());
+            // Money to start with: no Capita come before a verification
+            // (ADR 0036). Bought, so that demurrage on money made by a
+            // credit line never burns more than was ever minted.
+            world.apply(plan_purchase(world.state(n), &p, cents(100_000), ts(0)).unwrap());
         }
         let mut clock = 0;
         for (action, wait) in steps {
@@ -365,7 +364,7 @@ proptest! {
                 .collect();
             let w = &world;
             let plan = match action {
-                Action::Claim(a) => plan_claim(w.state(a), &list, now),
+                Action::Claim(a) => plan_claim(w.state(a), &list, &DAYS, now),
                 Action::Pay(a, b, c) => {
                     plan_payment(w.state(a), w.balance(a), w.state(b), cents(c), &p, now)
                 }
@@ -377,21 +376,18 @@ proptest! {
                     plan_set_credit_line(w.state(a), w.balance(a), cents(c), &p, now)
                 }
                 Action::Purchase(a, c) => plan_purchase(w.state(a), &p, cents(c), now),
-                Action::Tier(a, t) => plan_set_tier(w.state(a), &list, &NoGate, TierId(t), now),
+                Action::Tier(a, t) => plan_set_tier(w.state(a), &list, &DAYS, &NoGate, TierId(t), now),
                 Action::Status(a, s) => {
                     let to = [
                         AccountStatus::Active,
                         AccountStatus::Frozen,
                         AccountStatus::Closed,
                     ][usize::from(s)];
-                    plan_set_status(w.state(a), w.balance(a), &list, to, now)
-                }
-                Action::SpendGrant(a, b) => {
-                    plan_spend_start_grant(w.state(a), w.balance(a), w.state(b), &p, now)
+                    plan_set_status(w.state(a), w.balance(a), &list, &DAYS, to, now)
                 }
                 Action::Verify(a, l) => {
                     let att = attestation(a, l, None, now, None);
-                    plan_attest(w.state(a), &list, Some(&att), None, now)
+                    plan_attest(w.state(a), &list, &DAYS, Some(&att), None, now)
                 }
             };
             let repaid_to = try_apply(&mut world, plan)?;
@@ -412,10 +408,6 @@ proptest! {
                     world.bank.lines.get(&s.id).copied().unwrap_or(0),
                     s.loan.credit_line.cents()
                 );
-                // An unspent start grant is still there.
-                let free = i128::from(world.bank.balance_of(&s.id).cents())
-                    + i128::from(s.loan.credit_line.cents());
-                prop_assert!(free >= i128::from(s.start_grant_reserved.cents()));
             }
             for n in 1..=3u8 {
                 let i = usize::from(n - 1);

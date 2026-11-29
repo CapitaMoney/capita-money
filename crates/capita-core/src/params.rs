@@ -22,7 +22,10 @@ use alloc::vec::Vec;
 
 use crate::attributes::{AttrKey, VerificationLevel};
 use crate::errors::CoreError;
-use crate::types::{Amount, CountryCode, Duration, ParamsVersion, Rate, Share, TierId, Timestamp};
+use crate::issuance::policy::Policies;
+use crate::types::{
+    Amount, CountryCode, Duration, Factor, ParamsVersion, Rate, Share, TierId, Timestamp,
+};
 
 /// Most pieces a single claim may be split into (changes of rules, expiry
 /// of a verification, steps of the seniority ramp). A guard against
@@ -113,7 +116,11 @@ pub struct CapParams {
     pub ramp: Duration,
 }
 
-/// Another birthday amount for the people of one country.
+/// Longest `hold_days` of the payout ceiling: bounds the record of recent
+/// baselines a host keeps (ADR 0036).
+pub const MAX_HOLD_DAYS: u16 = 1_000;
+
+/// Most Capita a person may receive per year, by age group (rule 4 v0.41).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(
@@ -126,24 +133,91 @@ pub struct CapParams {
         scale_info::TypeInfo
     )
 )]
-pub struct CountryAge {
-    /// The country.
-    pub country: CountryCode,
-    /// Paid on each birthday per completed year of age, instead of
-    /// [`AgeParams::per_year`].
-    pub per_year: Amount,
+pub enum YearlyCap {
+    /// The GNI per person of the country of residence
+    /// ([`IssuanceParams::gni`]).
+    Gni,
+    /// This amount, never above the GNI per person: how a government door
+    /// lowers the cap for its people.
+    Lowered(Amount),
 }
 
-/// Issuance by age (ADR 0026): on each birthday an account receives an
-/// amount per completed year of its holder's age, all at once; and once,
-/// right at the first verification, an amount per year of age as well.
-///
-/// The date of birth comes from the identity service
-/// (`Attestation::born`). An account without one receives nothing by age.
-///
-/// Offene Frage: whether the first birthday after the verification already
-/// pays the full amount (built: yes). Offene Frage: the country of a
-/// country amount – residence (built) or the country of the document.
+/// One age group of the payout schedule: kids, working age or pension
+/// age (rule 4 v0.41, ADR 0036).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "scale",
+    derive(
+        codec::Encode,
+        codec::Decode,
+        codec::DecodeWithMemTracking,
+        codec::MaxEncodedLen,
+        scale_info::TypeInfo
+    )
+)]
+pub struct AgeGroup {
+    /// Times the counted years of age: the group's share per year of age.
+    pub group_weight: Factor,
+    /// Years of age counted at most ("age lid"); `None` = the full age.
+    pub age_lid: Option<u16>,
+    /// Most Capita per person and year.
+    pub yearly_cap: YearlyCap,
+}
+
+/// The three age groups. Two borders: below `working_from_age` a person is
+/// a kid, from `pension_from_age` on of pension age, in between of working
+/// age – no gap, no overlap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "scale",
+    derive(
+        codec::Encode,
+        codec::Decode,
+        codec::DecodeWithMemTracking,
+        codec::MaxEncodedLen,
+        scale_info::TypeInfo
+    )
+)]
+pub struct AgeGroups {
+    /// First year of working age (18: age of majority).
+    pub working_from_age: u16,
+    /// First year of pension age (65).
+    pub pension_from_age: u16,
+    /// Below `working_from_age`.
+    pub kids: AgeGroup,
+    /// From `working_from_age` up to below `pension_from_age`.
+    pub working: AgeGroup,
+    /// From `pension_from_age` on.
+    pub pension: AgeGroup,
+}
+
+/// Gross national income per person and year of one country: the yearly
+/// cap of the people living there (World Bank, Atlas method, current US$;
+/// 1 Capita ≈ 1 US$, rule 2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "scale",
+    derive(
+        codec::Encode,
+        codec::Decode,
+        codec::DecodeWithMemTracking,
+        codec::MaxEncodedLen,
+        scale_info::TypeInfo
+    )
+)]
+pub struct CountryGni {
+    /// The country.
+    pub country: CountryCode,
+    /// GNI per person and year, as Capita.
+    pub gni_per_person: Amount,
+    /// The year the number is for.
+    pub year: u16,
+}
+
+/// The GNI table (`rules/gni.csv`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(
@@ -155,37 +229,258 @@ pub struct CountryAge {
         scale_info::TypeInfo
     )
 )]
-pub struct AgeParams {
-    /// Verification level an account needs, on the day itself, for a
-    /// birthday or a first verification to pay.
-    pub min_level: VerificationLevel,
-    /// Paid on each birthday, per completed year of age (the "age
-    /// factor"). Zero = off.
-    pub per_year: Amount,
-    /// Paid once per person, right at the first verification, per completed
-    /// year of age. Zero = off.
-    pub at_verification: Amount,
-    /// Other birthday amounts per country of residence. Empty = the same
-    /// worldwide.
-    pub by_country: Vec<CountryAge>,
+pub struct GniParams {
+    /// Used while the residence is unknown or unproven, and for a country
+    /// the table does not list: the lowest in the world (240).
+    pub default: Amount,
+    /// One entry per country.
+    pub by_country: Vec<CountryGni>,
 }
 
-impl AgeParams {
-    /// No issuance by age.
-    pub const OFF: Self = Self {
-        min_level: VerificationLevel(1),
-        per_year: Amount::ZERO,
-        at_verification: Amount::ZERO,
-        by_country: Vec::new(),
-    };
-
-    /// The birthday amount per year of age for a person living in
-    /// `country`.
+impl GniParams {
+    /// GNI per person of the country of residence, or the default.
     #[must_use]
-    pub fn per_year_in(&self, country: Option<CountryCode>) -> Amount {
-        country
+    pub fn of(&self, residence: Option<CountryCode>) -> Amount {
+        residence
             .and_then(|c| self.by_country.iter().find(|entry| entry.country == c))
-            .map_or(self.per_year, |entry| entry.per_year)
+            .map_or(self.default, |entry| entry.gni_per_person)
+    }
+}
+
+/// How the distribution baseline is counted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "scale",
+    derive(
+        codec::Encode,
+        codec::Decode,
+        codec::DecodeWithMemTracking,
+        codec::MaxEncodedLen,
+        scale_info::TypeInfo
+    )
+)]
+pub struct BaselineParams {
+    /// The baseline moves in these steps, rounded down (1 cent, O30).
+    pub step: Amount,
+    /// Uncovered room = market revenue ÷ this − Capita in circulation.
+    /// × 1 (100 %): every Capita covered by a year of sales; lower = more
+    /// Capita, less backing.
+    pub backing_target: Factor,
+}
+
+/// The payout ceiling: the most Capita per weighted year of age anyone may
+/// get. No promise: below it the market decides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "scale",
+    derive(
+        codec::Encode,
+        codec::Decode,
+        codec::DecodeWithMemTracking,
+        codec::MaxEncodedLen,
+        scale_info::TypeInfo
+    )
+)]
+pub struct PayoutCeilingParams {
+    /// The lowest ceiling: up to it payouts follow the baseline at once.
+    pub start: Amount,
+    /// The highest ceiling.
+    pub max: Amount,
+    /// The ceiling is the lowest baseline of the last this many days.
+    /// Longer than the 365 days of market revenue, so that one big sale
+    /// alone can never lift it.
+    pub hold_days: u16,
+}
+
+/// The welcome gift.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "scale",
+    derive(
+        codec::Encode,
+        codec::Decode,
+        codec::DecodeWithMemTracking,
+        codec::MaxEncodedLen,
+        scale_info::TypeInfo
+    )
+)]
+pub struct WelcomeParams {
+    /// Capita per verified member, once (the "seed"). Counted in
+    /// circulation like every other Capita: sales cover it before any new
+    /// Capita come.
+    pub seed: Amount,
+}
+
+/// Dials of the backing measures that need more than `baseline`
+/// ([`crate::issuance::policy::BackingMeasure`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "scale",
+    derive(
+        codec::Encode,
+        codec::Decode,
+        codec::DecodeWithMemTracking,
+        codec::MaxEncodedLen,
+        scale_info::TypeInfo
+    )
+)]
+pub struct BackingParams {
+    /// `money-target`: months of average monthly market revenue the money
+    /// in circulation may reach (Claude C12: "e.g. 2 months"), 1 to 12.
+    pub money_target_months: u8,
+}
+
+/// Dials of the recruit commission
+/// ([`crate::issuance::policy::RecruitReward`]; owner O38).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "scale",
+    derive(
+        codec::Encode,
+        codec::Decode,
+        codec::DecodeWithMemTracking,
+        codec::MaxEncodedLen,
+        scale_info::TypeInfo
+    )
+)]
+pub struct RecruitCommissionParams {
+    /// `flat`: Capita per verified recruit.
+    pub amount: Amount,
+    /// Paid recruits per recruiter in any 365 days; further recruits only
+    /// on the public counter.
+    pub yearly_max_recruits: u16,
+}
+
+/// The payout schedule (rule 4 v0.41, ADR 0036; rules file `issuance.*`):
+/// how many Capita come into being, and who receives them.
+///
+/// Every day the host counts the live numbers
+/// ([`crate::issuance::schedule`]): the uncovered room shared over the
+/// total age weight gives the distribution baseline; the payout ceiling
+/// limits it. On a birthday a person receives what one weighted year of
+/// age is paid that day, times the own age weight, at most the yearly cap
+/// of the own age group. At the first verification the welcome gift.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "scale",
+    derive(
+        codec::Encode,
+        codec::Decode,
+        codec::DecodeWithMemTracking,
+        scale_info::TypeInfo
+    )
+)]
+pub struct IssuanceParams {
+    /// Verification level an account needs, on the day itself, for a
+    /// birthday or the welcome gift to pay (and to count as a member).
+    pub min_level: VerificationLevel,
+    /// Age groups and their weights.
+    pub age_group: AgeGroups,
+    /// GNI per person: the yearly caps.
+    pub gni: GniParams,
+    /// The distribution baseline.
+    pub baseline: BaselineParams,
+    /// The payout ceiling.
+    pub payout_ceiling: PayoutCeilingParams,
+    /// The welcome gift.
+    pub welcome: WelcomeParams,
+    /// Which version of each open formula is in force (ADR 0037).
+    pub policy: Policies,
+    /// Dials of the backing measures.
+    pub backing: BackingParams,
+    /// Dials of the recruit commission.
+    pub recruit_commission: RecruitCommissionParams,
+}
+
+impl IssuanceParams {
+    /// Nothing is issued: no seed, a ceiling of zero.
+    #[must_use]
+    pub fn off() -> Self {
+        let group = AgeGroup {
+            group_weight: Factor::ONE,
+            age_lid: None,
+            yearly_cap: YearlyCap::Gni,
+        };
+        Self {
+            min_level: VerificationLevel(1),
+            age_group: AgeGroups {
+                working_from_age: 18,
+                pension_from_age: 65,
+                kids: group,
+                working: group,
+                pension: group,
+            },
+            gni: GniParams {
+                default: Amount::ZERO,
+                by_country: Vec::new(),
+            },
+            baseline: BaselineParams {
+                step: Amount::from_cents(1),
+                backing_target: Factor::ONE,
+            },
+            payout_ceiling: PayoutCeilingParams {
+                start: Amount::ZERO,
+                max: Amount::ZERO,
+                hold_days: 1,
+            },
+            welcome: WelcomeParams { seed: Amount::ZERO },
+            policy: Policies::default(),
+            backing: BackingParams {
+                money_target_months: 12,
+            },
+            recruit_commission: RecruitCommissionParams {
+                amount: Amount::ZERO,
+                yearly_max_recruits: 0,
+            },
+        }
+    }
+
+    /// Checks the structural rules of the schedule.
+    pub fn validate(&self) -> Result<(), CoreError> {
+        let groups = &self.age_group;
+        if groups.working_from_age > groups.pension_from_age {
+            return Err(CoreError::InvalidParams(
+                "working age starts after pension age",
+            ));
+        }
+        for (i, entry) in self.gni.by_country.iter().enumerate() {
+            if !entry.country.0.iter().all(u8::is_ascii_uppercase) {
+                return Err(CoreError::InvalidParams("country code not upper-case"));
+            }
+            let later = self.gni.by_country.iter().skip(i.saturating_add(1));
+            if later.into_iter().any(|c| c.country == entry.country) {
+                return Err(CoreError::InvalidParams("country listed twice"));
+            }
+        }
+        if self.baseline.step.is_zero() {
+            return Err(CoreError::InvalidParams("baseline step is zero"));
+        }
+        if self.baseline.backing_target.is_zero() {
+            return Err(CoreError::InvalidParams("backing target is zero"));
+        }
+        let ceiling = &self.payout_ceiling;
+        if ceiling.start > ceiling.max {
+            return Err(CoreError::InvalidParams(
+                "payout ceiling starts above its maximum",
+            ));
+        }
+        if ceiling.hold_days == 0 || ceiling.hold_days > MAX_HOLD_DAYS {
+            return Err(CoreError::InvalidParams(
+                "payout ceiling hold days not between 1 and 1000",
+            ));
+        }
+        if !(1..=12).contains(&self.backing.money_target_months) {
+            return Err(CoreError::InvalidParams(
+                "money target months not between 1 and 12",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -281,13 +576,10 @@ pub struct Params {
     pub version: ParamsVersion,
     /// From when this version applies.
     pub valid_from: Timestamp,
-    /// One-time grant for a new account, to be spent on its own
-    /// verification.
-    pub start_grant: Amount,
     /// The incentive ladder, lowest step first.
     pub ladder: Vec<LadderStep>,
-    /// Issuance by age: birthdays and the first verification.
-    pub age: AgeParams,
+    /// The payout schedule: birthdays and the welcome gift.
+    pub issuance: IssuanceParams,
     /// How far back a claim may reach; older entitlement lapses.
     pub claim_window: Duration,
     /// Issuance caps.
@@ -338,15 +630,7 @@ impl Params {
         if self.claim_window.is_zero() {
             return Err(CoreError::InvalidParams("claim window is zero"));
         }
-        for (i, entry) in self.age.by_country.iter().enumerate() {
-            if !entry.country.0.iter().all(u8::is_ascii_uppercase) {
-                return Err(CoreError::InvalidParams("country code not upper-case"));
-            }
-            let later = self.age.by_country.iter().skip(i.saturating_add(1));
-            if later.into_iter().any(|c| c.country == entry.country) {
-                return Err(CoreError::InvalidParams("country listed twice"));
-            }
-        }
+        self.issuance.validate()?;
         if self.caps.period.is_zero() {
             return Err(CoreError::InvalidParams("cap period is zero"));
         }

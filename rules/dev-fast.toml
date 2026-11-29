@@ -100,13 +100,7 @@ note = "Longest random wait of the app between the tap and sending a ballot, so 
 name = "dev-fast"
 title = "Fast numbers for developers"
 diary = "none – examples"
-params_version = 1
-
-[issuance.start_grant]
-value = "1.00"
-status = "example"
-source = "test chain"
-note = "One Capita for every new account, to pay its own verification."
+params_version = 2
 
 [issuance.claim_window]
 value = "14 days"
@@ -120,26 +114,173 @@ status = "example"
 source = "test chain"
 note = "Issued Capita is usable at once."
 
-# Money by age as in the alpha rules, so that a verification on a test
-# chain shows what a person will see; the ladder below adds money by the
-# minute, which the alpha rules do not have.
-[issuance.age.per_year]
-value = "2.00"
-status = "example"
-source = "test chain"
-note = "Capita per completed year of age on each birthday."
-
-[issuance.age.at_verification]
-value = "1.00"
-status = "example"
-source = "test chain"
-note = "Capita per completed year of age, once, at the first verification."
-
-[issuance.age.min_level]
+# The payout schedule as in the alpha rules, so that a verification on a
+# test chain shows what a person will see – except the ceiling, which
+# follows the baseline of the day (one day of hold, not 400); the ladder
+# below adds money by the minute, which the alpha rules do not have.
+[issuance.min_level]
 value = 1
 status = "example"
 source = "test chain"
-note = "Verification level needed for money by age."
+note = "Verification level needed for the payout schedule."
+
+[issuance.age_group.working_from_age]
+value = 18
+status = "example"
+source = "test chain"
+note = "First year of working age."
+
+[issuance.age_group.pension_from_age]
+value = 65
+status = "example"
+source = "test chain"
+note = "First year of pension age."
+
+[issuance.age_group.kids.group_weight]
+value = "1"
+status = "example"
+source = "test chain"
+note = "Kids count their age."
+
+[issuance.age_group.kids.yearly_cap]
+value = "gni"
+status = "example"
+source = "test chain"
+note = "GNI per person of the residence."
+
+[issuance.age_group.working.age_lid]
+value = 18
+status = "example"
+source = "test chain"
+note = "Working age counts at most 18 years."
+
+[issuance.age_group.working.group_weight]
+value = "1"
+status = "example"
+source = "test chain"
+note = "Working age counts min(age, 18)."
+
+[issuance.age_group.working.yearly_cap]
+value = "gni"
+status = "example"
+source = "test chain"
+note = "GNI per person of the residence."
+
+[issuance.age_group.pension.group_weight]
+value = "1"
+status = "example"
+source = "test chain"
+note = "Pension age counts its age."
+
+[issuance.age_group.pension.yearly_cap]
+value = "gni"
+status = "example"
+source = "test chain"
+note = "GNI per person of the residence."
+
+[issuance.gni.default]
+value = "240.00"
+status = "example"
+source = "test chain"
+note = "Cap while the residence is unknown."
+
+[issuance.gni.table]
+value = "gni.csv"
+status = "example"
+source = "test chain"
+note = "The same table as the alpha rules."
+
+[issuance.baseline.step]
+value = "0.01"
+status = "example"
+source = "test chain"
+note = "Baseline in whole cents."
+
+[issuance.baseline.backing_target]
+value = "100 %"
+status = "example"
+source = "test chain"
+note = "One year of sales per Capita."
+
+[issuance.payout_ceiling.start]
+value = "1.00"
+status = "example"
+source = "test chain"
+note = "Lowest ceiling."
+
+[issuance.payout_ceiling.max]
+value = "4.00"
+status = "example"
+source = "test chain"
+note = "Highest ceiling."
+
+[issuance.payout_ceiling.hold_days]
+value = 1
+status = "example"
+source = "test chain"
+note = "The ceiling follows the baseline of the day."
+
+[issuance.welcome.seed]
+value = "1.00"
+status = "example"
+source = "test chain"
+note = "One Capita at the first verification."
+
+# Swappable formulas (ADR 0034 point 2, ADR 0037). Each open formula of
+# rule 4 is one trait in capita-core (capita_core::issuance::policy); each
+# version is one named implementation; `policy` picks one. The first names
+# below are what the chain did before (ADR 0036): nothing changed. Switch a
+# running chain only with params_version + 1. Names marked "comparison
+# only" are refused here (nothing on the chain pays them yet); compare all
+# of them with `cargo run -p capita-rule-check -- compare`.
+
+[issuance.payout.policy]
+value = "age-weight"
+status = "example"
+source = "test chain"
+note = "Payout per person and age group. age-weight: a birthday pays min(baseline, ceiling) × age weight (kids by age, working age min(age, 18), pension age by age; × group weight), at most the yearly cap. Other names: flat-per-person (O30: one weighted year per member, whatever the age)."
+
+[issuance.backing.policy]
+value = "uncovered-room"
+status = "example"
+source = "test chain"
+note = "How many new Capita may come. uncovered-room: market revenue of the last 365 days ÷ backing target − Capita in circulation. Other names: full-revenue (O32 as written: circulation not subtracted, the same sales pay again each year), money-target (C12, O14: money_target_months of average monthly revenue − circulation)."
+
+[issuance.backing.money_target_months]
+value = 2
+status = "example"
+source = "test chain"
+note = "Only for backing.policy = money-target: months of average monthly revenue the Capita in circulation may reach, 1 to 12 (12 = uncovered-room). Not used by uncovered-room."
+
+[issuance.distribution.policy]
+value = "members-and-expected"
+status = "example"
+source = "test chain"
+note = "Over whom the room is shared. members-and-expected: the age weights of the verified members plus the expected new members (unverified accounts of the last 12 months) at the average weight. Other names: verified-only (O32 as written), digi-pot (O13, C26: comparison only, the chain has no digi-pot claim yet)."
+
+[issuance.release.policy]
+value = "lowest-of-hold-days"
+status = "example"
+source = "test chain"
+note = "The payout ceiling. lowest-of-hold-days: the lowest baseline of the last hold_days days, within payout_ceiling.start … max; falls after a drought. Other names: straight-baseline (O33: no ceiling below max), never-falling (C32, replaced by C33). Paid per weighted year is always min(baseline, ceiling)."
+
+[issuance.recruit_commission.policy]
+value = "none"
+status = "example"
+source = "test chain"
+note = "Capita for the recruiter when a recruit's first verification succeeds. none: nothing (the chain does not record recruiters yet). Other names, comparison only until the chain records the recruiter: flat (O38: amount per recruit, at most yearly_max_recruits in any 365 days), weighted-year (O36, replaced by O38)."
+
+[issuance.recruit_commission.amount]
+value = "1.00"
+status = "example"
+source = "test chain"
+note = "flat: Capita per verified recruit, the same at any payout level; counted in circulation like the seed."
+
+[issuance.recruit_commission.yearly_max_recruits]
+value = 18
+status = "example"
+source = "test chain"
+note = "flat and weighted-year: paid recruits per recruiter in any 365 days; further recruits only on the public recruit counter."
 
 [[issuance.ladder]]
 step = 0

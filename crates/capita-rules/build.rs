@@ -40,8 +40,9 @@ fn generate() -> Result<(), String> {
     for file in &files {
         println!("cargo:rerun-if-changed={}", file.display());
         let shown = file.strip_prefix(&dir).unwrap_or(file).display();
-        let text = fs::read_to_string(file).map_err(|e| format!("rules/{shown}: {e}"))?;
-        let set = RuleSet::from_toml(&text).map_err(|e| format!("rules/{shown}: {e}"))?;
+        let set = RuleSet::read(file).map_err(|e| format!("rules/{shown}: {e}"))?;
+        let table = dir.join(&set.issuance.gni.table.value);
+        println!("cargo:rerun-if-changed={}", table.display());
         if file.file_stem().and_then(|stem| stem.to_str()) != Some(set.set.name.as_str()) {
             return Err(format!(
                 "rules/{shown}: set.name is \"{}\" – it must equal the name of the file",
