@@ -192,6 +192,12 @@ jobs:
       - run: cargo clippy -p capita-trustee --all-targets -- -D warnings
       - run: cargo test -p capita-trustee
       - run: app/scripts/build-ballot-wasm.sh --check
+      # the module CI built: to compare with the shipped one when they differ
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: ballot-wasm
+          path: target/ballot-wasm/wasm32-unknown-unknown/wasm/capita_ballot_wasm.wasm
   pallet:
     runs-on: ubuntu-latest
     steps:
