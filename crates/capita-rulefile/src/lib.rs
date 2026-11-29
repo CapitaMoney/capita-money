@@ -383,6 +383,48 @@ pub struct ChatRules {
     pub cert_days: Rule<u32>,
 }
 
+/// The secret ballot (ADR 0035): census, trustees, polls, ballots and the
+/// count. Read by the chain (`pallet-capita-ballot`) and the app's voting
+/// feature, not by the core. Every value under `voting.`; the two names
+/// pick swappable parts (ADR 0034).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VotingRules {
+    /// Name of the membership proof (`capita_ballot::MembershipProof`).
+    pub proof_system: Rule<String>,
+    /// Name of the count method (`capita_ballot::CountMethod`).
+    pub count_method: Rule<String>,
+    /// Depth of the census tree: room for 2^depth persons.
+    pub census_depth: Rule<u8>,
+    /// Trustees of a council.
+    pub trustees: Rule<u16>,
+    /// Trustees needed to count.
+    pub threshold: Rule<u16>,
+    /// Most options of a poll.
+    pub max_options: Rule<u8>,
+    /// Shortest time a poll is open.
+    pub min_duration: Rule<Span>,
+    /// Longest time a poll is open.
+    pub max_duration: Rule<Span>,
+    /// Time the trustees have to count after a poll closes.
+    pub count_window: Rule<Span>,
+    /// How often a voter may change the ballot.
+    pub max_revotes: Rule<u8>,
+    /// Ballots one block takes.
+    pub ballots_per_block: Rule<u32>,
+    /// Ballots a block author re-encrypts per block.
+    pub reencrypt_per_block: Rule<u32>,
+    /// Most bytes of a poll's question and options together.
+    pub max_text: Rule<u32>,
+    /// Longest random wait of the app before it sends a ballot.
+    pub send_delay: Rule<Span>,
+}
+
+/// Names of the membership proofs `capita-ballot` implements.
+pub const PROOF_SYSTEMS: &[&str] = &["groth16-bn254-poseidon"];
+/// Names of the count methods `capita-ballot` implements.
+pub const COUNT_METHODS: &[&str] = &["homomorphic-elgamal"];
+
 /// Sold digital goods (rules diary 27 and 28, ADR 0019): the sanction
 /// ladder, compensation, the work registry, downloads and gifts. Read by the
 /// market service and the chain (`capita-goods`), not by the core.
@@ -483,6 +525,8 @@ pub struct RuleSet {
     pub goods: GoodsRules,
     /// The verified chat.
     pub chat: ChatRules,
+    /// The secret ballot.
+    pub voting: VotingRules,
     /// Rules that are behaviour and live in code.
     #[serde(default)]
     pub register: Vec<RegisterEntry>,
@@ -681,6 +725,7 @@ impl RuleSet {
         if !(1..=400).contains(&self.chat.cert_days.value) {
             return Err(Error::at("chat.cert_days", "between 1 and 400"));
         }
+        self.check_voting()?;
         self.goods.params()?;
         if self.identity.membership_period.value.0.is_zero() {
             return Err(Error::at(
@@ -712,6 +757,56 @@ impl RuleSet {
                     "name either \"code\" (files that hold the rule) or \"planned\" (not built yet)",
                 ));
             }
+        }
+        Ok(())
+    }
+
+    fn check_voting(&self) -> Result<(), Error> {
+        let v = &self.voting;
+        if !PROOF_SYSTEMS.contains(&v.proof_system.value.as_str()) {
+            return Err(Error::at(
+                "voting.proof_system",
+                format!("one of {PROOF_SYSTEMS:?}"),
+            ));
+        }
+        if !COUNT_METHODS.contains(&v.count_method.value.as_str()) {
+            return Err(Error::at(
+                "voting.count_method",
+                format!("one of {COUNT_METHODS:?}"),
+            ));
+        }
+        if !(1..=32).contains(&v.census_depth.value) {
+            return Err(Error::at("voting.census_depth", "between 1 and 32"));
+        }
+        if v.threshold.value < 2 || v.threshold.value > v.trustees.value || v.trustees.value > 32 {
+            return Err(Error::at(
+                "voting.threshold",
+                "at least 2 (nobody counts alone) and at most voting.trustees (at most 32)",
+            ));
+        }
+        if !(2..=16).contains(&v.max_options.value) {
+            return Err(Error::at("voting.max_options", "between 2 and 16"));
+        }
+        if v.min_duration.value.0.is_zero() || v.max_duration.value.0 < v.min_duration.value.0 {
+            return Err(Error::at(
+                "voting.max_duration",
+                "voting.min_duration above zero, voting.max_duration not below it",
+            ));
+        }
+        if v.count_window.value.0.is_zero() {
+            return Err(Error::at(
+                "voting.count_window",
+                "must be above zero: the trustees need time",
+            ));
+        }
+        if v.ballots_per_block.value == 0 {
+            return Err(Error::at(
+                "voting.ballots_per_block",
+                "must be above zero: nobody could vote",
+            ));
+        }
+        if !(1..=4000).contains(&v.max_text.value) {
+            return Err(Error::at("voting.max_text", "between 1 and 4000"));
         }
         Ok(())
     }
@@ -938,6 +1033,71 @@ impl RuleSet {
             ),
             value("goods.gift", &g.gift, g.gift.value.to_string()),
             value("goods.resale", &g.resale, g.resale.value.to_string()),
+        ]);
+        let v = &self.voting;
+        lines.extend([
+            value(
+                "voting.proof_system",
+                &v.proof_system,
+                v.proof_system.value.clone(),
+            ),
+            value(
+                "voting.count_method",
+                &v.count_method,
+                v.count_method.value.clone(),
+            ),
+            value(
+                "voting.census_depth",
+                &v.census_depth,
+                v.census_depth.value.to_string(),
+            ),
+            value("voting.trustees", &v.trustees, v.trustees.value.to_string()),
+            value(
+                "voting.threshold",
+                &v.threshold,
+                v.threshold.value.to_string(),
+            ),
+            value(
+                "voting.max_options",
+                &v.max_options,
+                v.max_options.value.to_string(),
+            ),
+            value(
+                "voting.min_duration",
+                &v.min_duration,
+                v.min_duration.value.to_string(),
+            ),
+            value(
+                "voting.max_duration",
+                &v.max_duration,
+                v.max_duration.value.to_string(),
+            ),
+            value(
+                "voting.count_window",
+                &v.count_window,
+                v.count_window.value.to_string(),
+            ),
+            value(
+                "voting.max_revotes",
+                &v.max_revotes,
+                v.max_revotes.value.to_string(),
+            ),
+            value(
+                "voting.ballots_per_block",
+                &v.ballots_per_block,
+                v.ballots_per_block.value.to_string(),
+            ),
+            value(
+                "voting.reencrypt_per_block",
+                &v.reencrypt_per_block,
+                v.reencrypt_per_block.value.to_string(),
+            ),
+            value("voting.max_text", &v.max_text, v.max_text.value.to_string()),
+            value(
+                "voting.send_delay",
+                &v.send_delay,
+                v.send_delay.value.to_string(),
+            ),
         ]);
         lines.extend(self.register.iter().map(|e| Line {
             path: format!("register {}", e.id),

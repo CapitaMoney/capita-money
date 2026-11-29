@@ -15,7 +15,9 @@ capita-core = { workspace = true }
 capita-credential = { workspace = true }
 capita-door = { workspace = true, features = ["scale", "serde"] }
 capita-rules = { workspace = true }
+capita-ballot = { workspace = true, features = ["scale"] }
 pallet-capita = { workspace = true }
+pallet-capita-ballot = { workspace = true }
 pallet-capita-credential = { workspace = true }
 pallet-capita-door = { workspace = true }
 pallet-capita-keys = { workspace = true }
@@ -55,7 +57,11 @@ sp-transaction-pool = { workspace = true }
 sp-version = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
+capita-ballot = { workspace = true, features = ["scale", "trustee", "std", "serde"] }
 capita-keys = { workspace = true, features = ["scale", "std"] }
+ark-bn254 = { version = "0.5", default-features = false }
+curve25519-dalek = { version = "4.1.3", default-features = false }
+rand_chacha = "0.3"
 sp-core = { workspace = true, default-features = true }
 sp-io = { workspace = true, default-features = true }
 
@@ -65,6 +71,7 @@ substrate-wasm-builder = { workspace = true, optional = true, default-features =
 [features]
 default = ["std"]
 std = [
+    "capita-ballot/std",
     "capita-core/std",
     "capita-credential/std",
     "capita-door/std",
@@ -77,6 +84,7 @@ std = [
     "frame-system/std",
     "frame-try-runtime?/std",
     "pallet-aura/std",
+    "pallet-capita-ballot/std",
     "pallet-capita-credential/std",
     "pallet-capita-door/std",
     "pallet-capita-keys/std",
@@ -113,6 +121,7 @@ try-runtime = [
     "frame-system/try-runtime",
     "frame-try-runtime/try-runtime",
     "pallet-aura/try-runtime",
+    "pallet-capita-ballot/try-runtime",
     "pallet-capita-credential/try-runtime",
     "pallet-capita-door/try-runtime",
     "pallet-capita-keys/try-runtime",

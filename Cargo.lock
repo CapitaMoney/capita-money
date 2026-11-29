@@ -272,6 +272,52 @@ dependencies = [
 ]
 
 [[package]]
+name = "ark-bn254"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d69eab57e8d2663efa5c63135b2af4f396d66424f88954c21104125ab6b3e6bc"
+dependencies = [
+ "ark-ec 0.5.0",
+ "ark-ff 0.5.0",
+ "ark-std 0.5.0",
+]
+
+[[package]]
+name = "ark-crypto-primitives"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1e0c292754729c8a190e50414fd1a37093c786c709899f29c9f7daccecfa855e"
+dependencies = [
+ "ahash 0.8.12",
+ "ark-crypto-primitives-macros",
+ "ark-ec 0.5.0",
+ "ark-ff 0.5.0",
+ "ark-r1cs-std",
+ "ark-relations",
+ "ark-serialize 0.5.0",
+ "ark-snark",
+ "ark-std 0.5.0",
+ "blake2 0.10.6",
+ "derivative",
+ "digest 0.10.7",
+ "fnv",
+ "merlin",
+ "sha2 0.10.9",
+ "tracing",
+]
+
+[[package]]
+name = "ark-crypto-primitives-macros"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e7e89fe77d1f0f4fe5b96dfc940923d88d17b6a773808124f21e764dfb063c6a"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "ark-ec"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -408,6 +454,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ark-groth16"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "88f1d0f3a534bb54188b8dcc104307db6c56cdae574ddc3212aec0625740fc7e"
+dependencies = [
+ "ark-crypto-primitives",
+ "ark-ec 0.5.0",
+ "ark-ff 0.5.0",
+ "ark-poly 0.5.0",
+ "ark-relations",
+ "ark-serialize 0.5.0",
+ "ark-std 0.5.0",
+]
+
+[[package]]
 name = "ark-poly"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -433,6 +494,34 @@ dependencies = [
  "educe",
  "fnv",
  "hashbrown 0.15.5",
+]
+
+[[package]]
+name = "ark-r1cs-std"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "941551ef1df4c7a401de7068758db6503598e6f01850bdb2cfdb614a1f9dbea1"
+dependencies = [
+ "ark-ec 0.5.0",
+ "ark-ff 0.5.0",
+ "ark-relations",
+ "ark-std 0.5.0",
+ "educe",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "tracing",
+]
+
+[[package]]
+name = "ark-relations"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ec46ddc93e7af44bcab5230937635b06fb5744464dd6a7e7b083e80ebd274384"
+dependencies = [
+ "ark-ff 0.5.0",
+ "ark-std 0.5.0",
+ "tracing",
 ]
 
 [[package]]
@@ -480,6 +569,18 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "ark-snark"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d368e2848c2d4c129ce7679a7d0d2d612b6a274d3ea6a13bad4445d61b381b88"
+dependencies = [
+ "ark-ff 0.5.0",
+ "ark-relations",
+ "ark-serialize 0.5.0",
+ "ark-std 0.5.0",
 ]
 
 [[package]]
@@ -1086,6 +1187,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "capita-ballot"
+version = "0.1.0"
+dependencies = [
+ "ark-bn254",
+ "ark-crypto-primitives",
+ "ark-ec 0.5.0",
+ "ark-ff 0.5.0",
+ "ark-groth16",
+ "ark-r1cs-std",
+ "ark-relations",
+ "ark-serialize 0.5.0",
+ "ark-snark",
+ "ark-std 0.5.0",
+ "blake2 0.10.6",
+ "chacha20poly1305",
+ "curve25519-dalek 4.1.3",
+ "merlin",
+ "parity-scale-codec",
+ "rand 0.8.8",
+ "rand_chacha 0.3.1",
+ "rand_core 0.6.4",
+ "scale-info",
+ "serde",
+]
+
+[[package]]
+name = "capita-ballot-wasm"
+version = "0.1.0"
+dependencies = [
+ "capita-ballot",
+ "parity-scale-codec",
+ "rand_chacha 0.3.1",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "capita-chat"
 version = "0.1.0"
 dependencies = [
@@ -1235,10 +1373,13 @@ dependencies = [
 name = "capita-node"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "capita-runtime",
  "clap",
  "futures",
+ "getrandom 0.2.17",
  "jsonrpsee",
+ "pallet-capita-ballot",
  "sc-basic-authorship",
  "sc-cli",
  "sc-client-api",
@@ -1296,11 +1437,14 @@ dependencies = [
 name = "capita-runtime"
 version = "0.1.0"
 dependencies = [
+ "ark-bn254",
+ "capita-ballot",
  "capita-core",
  "capita-credential",
  "capita-door",
  "capita-keys",
  "capita-rules",
+ "curve25519-dalek 4.1.3",
  "duniter-primitives",
  "frame-executive",
  "frame-support",
@@ -1309,6 +1453,7 @@ dependencies = [
  "frame-try-runtime",
  "pallet-aura",
  "pallet-capita",
+ "pallet-capita-ballot",
  "pallet-capita-credential",
  "pallet-capita-door",
  "pallet-capita-keys",
@@ -1321,6 +1466,7 @@ dependencies = [
  "pallet-sudo",
  "pallet-timestamp",
  "parity-scale-codec",
+ "rand_chacha 0.3.1",
  "scale-info",
  "serde_json",
  "sp-api",
@@ -1339,6 +1485,22 @@ dependencies = [
  "sp-transaction-pool",
  "sp-version",
  "substrate-wasm-builder",
+]
+
+[[package]]
+name = "capita-trustee"
+version = "0.1.0"
+dependencies = [
+ "blake2 0.10.6",
+ "capita-ballot",
+ "clap",
+ "curve25519-dalek 4.1.3",
+ "parity-scale-codec",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "twox-hash",
+ "ureq",
 ]
 
 [[package]]
@@ -6779,6 +6941,25 @@ dependencies = [
  "pallet-timestamp",
  "parity-scale-codec",
  "scale-info",
+ "sp-io",
+ "sp-runtime",
+]
+
+[[package]]
+name = "pallet-capita-ballot"
+version = "0.1.0"
+dependencies = [
+ "ark-bn254",
+ "ark-groth16",
+ "capita-ballot",
+ "curve25519-dalek 4.1.3",
+ "frame-support",
+ "frame-system",
+ "parity-scale-codec",
+ "rand_chacha 0.3.1",
+ "scale-info",
+ "sp-core",
+ "sp-inherents",
  "sp-io",
  "sp-runtime",
 ]

@@ -26,6 +26,42 @@ use sc_transaction_pool_api::OffchainTransactionPoolFactory;
 use sp_consensus_aura::sr25519::AuthorityPair as AuraPair;
 use std::{sync::Arc, time::Duration};
 
+/// 32 random bytes for each block this node writes: the seed of the
+/// re-encryption of ballots (`pallet-capita-ballot`, ADR 0035). It never
+/// leaves the node; only the re-encrypted ballots and their proofs go into
+/// the block.
+pub struct ReencryptionSeed(Option<[u8; 32]>);
+
+impl ReencryptionSeed {
+    /// A new seed from the operating system. Without one the block simply
+    /// re-encrypts nothing.
+    pub fn fresh() -> Self {
+        let mut seed = [0u8; 32];
+        Self(getrandom::getrandom(&mut seed).ok().map(|()| seed))
+    }
+}
+
+#[async_trait::async_trait]
+impl sp_inherents::InherentDataProvider for ReencryptionSeed {
+    async fn provide_inherent_data(
+        &self,
+        data: &mut sp_inherents::InherentData,
+    ) -> Result<(), sp_inherents::Error> {
+        match self.0 {
+            Some(seed) => data.put_data(pallet_capita_ballot::INHERENT_IDENTIFIER, &seed),
+            None => Ok(()),
+        }
+    }
+
+    async fn try_handle_error(
+        &self,
+        _identifier: &sp_inherents::InherentIdentifier,
+        _error: &[u8],
+    ) -> Option<Result<(), sp_inherents::Error>> {
+        None
+    }
+}
+
 pub(crate) type FullClient = sc_service::TFullClient<
     Block,
     RuntimeApi,
@@ -293,7 +329,7 @@ pub fn new_full<
 							slot_duration,
 						);
 
-                    Ok((slot, timestamp))
+                    Ok((slot, timestamp, ReencryptionSeed::fresh()))
                 },
                 force_authoring,
                 backoff_authoring_blocks,

@@ -1,0 +1,267 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The voting feature (ADR 0035): secret polls on the test network.
+//
+// The phone makes a voting secret of its own (rule 24: it never leaves the
+// phone) and puts only its fingerprint into the chain's census. A ballot is
+// made here, by the WebAssembly module, with the proofs the chain checks:
+// "a verified person cast this", never which one. It travels without
+// signer, after a random wait. The screens show no keys, ids or hashes
+// (rule 16): questions, options, dates, "your vote is in", the count.
+//
+// Talks to the core only through `core` (install): navigation, a short
+// note, its own storage (keys prefixed "voting."), and the device's chain
+// services.
+import * as V from "./chain.js";
+import { RULES } from "./rules.js";
+import { open as openWasm, randomHex } from "./wasm.js";
+
+export const manifest = Object.freeze({
+  id: "voting",
+  title: "Polls",
+  screens: ["polls", "poll"],
+  entries: [{ place: "home", label: "Polls", go: "polls" }],
+  settings: [],
+  rules: ["voting"],
+  uses: ["go", "toast", "store", "device.on", "device.read", "device.act", "device.submitBare", "device.waitFor"],
+  styles: ["voting.css"],
+});
+
+const HTML = `
+  <section class="screen" data-screen="polls">
+    <button class="back" data-back aria-label="Back">‹</button>
+    <h2 class="glow">Polls</h2>
+    <p class="fine">Your vote is secret. Nobody – not Capita, not the people who count – sees what you chose, or whether you voted.</p>
+    <div class="card" id="polls-join" hidden>
+      <p>To vote, this phone makes a secret of its own. It never leaves the phone.</p>
+      <button class="btn primary" id="polls-join-btn">Take part in polls</button>
+    </div>
+    <ul class="list" id="polls-list"></ul>
+  </section>
+  <section class="screen" data-screen="poll">
+    <button class="back" data-back aria-label="Back">‹</button>
+    <h2 class="glow" id="poll-question"></h2>
+    <p class="fine" id="poll-when"></p>
+    <div id="poll-choices"></div>
+    <button class="btn primary" id="poll-vote" hidden>Vote</button>
+    <p class="sub" id="poll-status" role="status"></p>
+    <button class="link fine" id="poll-now" hidden>Send now</button>
+    <div id="poll-result"></div>
+    <p class="fine">Test network: polls without legal force.</p>
+  </section>`;
+
+/** Installs the feature into the core. Answers its screens and entries. */
+export function install(core) {
+  const { go, toast, store, device: D } = core;
+  const base = new URL(".", import.meta.url);
+  const $ = (sel) => document.querySelector(sel);
+  let module = null;
+  let chosenPoll = null;
+
+  // ------------------------------------------------------------ the module
+  async function wasm() {
+    if (module) return module;
+    const bytes = await (await fetch(new URL("ballot.wasm", base))).arrayBuffer();
+    module = await openWasm(bytes);
+    return module;
+  }
+  let keyLoaded = false;
+  async function withKey() {
+    const m = await wasm();
+    if (!keyLoaded) {
+      const pk = new Uint8Array(await (await fetch(new URL("keys/census-20.pk", base))).arrayBuffer());
+      m.loadKey(pk);
+      keyLoaded = true;
+    }
+    return m;
+  }
+
+  // ------------------------------------------------------------ reading
+  async function readPoll(n) {
+    const raw = await D.read(V.at.poll(n));
+    return raw ? { n, ...V.decodePoll(raw) } : null;
+  }
+  async function polls() {
+    const raw = await D.read(V.at.nextPoll());
+    const next = raw ? new DataView(raw.buffer, raw.byteOffset).getUint32(0, true) : 0;
+    const out = [];
+    for (let n = next - 1; n >= 0 && n >= next - 20; n--) {
+      const p = await readPoll(n);
+      if (p) out.push(p);
+    }
+    return out;
+  }
+  async function census(p) {
+    const pages = [];
+    for (let page = 0; page * V.PAGE < p.censusSize; page++) {
+      const raw = await D.read(V.at.leaves(page));
+      pages.push(raw ? V.decodeLeaves(raw) : []);
+    }
+    return V.censusOf(p, pages);
+  }
+  const secret = () => store.get("secret");
+  async function myRound(p) {
+    if (!secret()) return 0;
+    const { nullifier } = (await wasm()).run("nullifier", { scope: p.scope, secret: secret() });
+    const raw = await D.read(V.at.ballot(p.n, nullifier));
+    return raw ? V.decodeStoredBallot(raw).round : 0;
+  }
+
+  // ------------------------------------------------------------ words
+  const now = () => Math.floor(Date.now() / 1000);
+  const date = (secs) => new Date(secs * 1000).toLocaleDateString(undefined, { day: "numeric", month: "long" });
+  function when(p) {
+    if (now() < p.closes) return `Open until ${date(p.closes)}`;
+    if (p.result) return `Closed ${date(p.closes)} · counted`;
+    if (now() < p.closes + RULES.countWindow) return `Closed ${date(p.closes)} · being counted`;
+    return `Closed ${date(p.closes)} · not counted in time`;
+  }
+  function words(e) {
+    const m = String(e?.message ?? e);
+    if (/NotAPerson|not.*person/i.test(m)) return "Only verified persons take part in polls. Verify first.";
+    if (/not in the census/i.test(m)) return "This poll opened before this phone took part. You can vote in the next one.";
+    return "That did not work. Try again.";
+  }
+
+  // ------------------------------------------------------------ polls
+  async function paintPolls() {
+    const ul = $("#polls-list");
+    $("#polls-join").hidden = !!secret() || !D.on();
+    $("#polls-join-btn").onclick = join;
+    ul.replaceChildren();
+    if (!D.on()) {
+      ul.append(Object.assign(document.createElement("li"), { className: "empty", textContent: "Polls run on the test network. Connect in Settings." }));
+      return;
+    }
+    let list = [];
+    try { list = await polls(); } catch { /* shown as empty */ }
+    if (!list.length) {
+      ul.append(Object.assign(document.createElement("li"), { className: "empty", textContent: "No polls yet." }));
+      return;
+    }
+    for (const p of list) {
+      const li = document.createElement("li");
+      const left = document.createElement("span");
+      left.textContent = p.question;
+      const sub = Object.assign(document.createElement("span"), { className: "when", textContent: when(p) });
+      left.append(sub);
+      const right = Object.assign(document.createElement("span"), { className: "c" });
+      li.append(left, right);
+      li.addEventListener("click", () => { chosenPoll = p.n; go("poll"); });
+      ul.append(li);
+      if (now() < p.closes) myRound(p).then((r) => { if (r) { right.textContent = "✓"; right.classList.add("vote-ok"); } }).catch(() => {});
+    }
+  }
+
+  async function join() {
+    const btn = $("#polls-join-btn");
+    btn.disabled = true;
+    try {
+      const m = await wasm();
+      const made = m.run("secret", { random: randomHex(64) });
+      const { call } = m.run("register", { commitment: made.commitment });
+      await D.act(Uint8Array.from(call.match(/../g), (h) => parseInt(h, 16)), "Take part in polls");
+      store.set("secret", made.secret);
+      toast("You take part in polls from now on.");
+      paintPolls();
+    } catch (e) {
+      toast(words(e));
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  // ------------------------------------------------------------ one poll
+  async function paintPoll() {
+    const p = chosenPoll === null ? null : await readPoll(chosenPoll).catch(() => null);
+    if (!p) return go("polls", true);
+    $("#poll-question").textContent = p.question;
+    $("#poll-when").textContent = when(p);
+    $("#poll-status").textContent = "";
+    $("#poll-now").hidden = true;
+    const box = $("#poll-choices");
+    const result = $("#poll-result");
+    box.replaceChildren();
+    result.replaceChildren();
+    const open = now() < p.closes;
+    $("#poll-vote").hidden = !open || !secret();
+    if (!open) return paintResult(p, result);
+    const type = p.max === 1 ? "radio" : "checkbox";
+    p.options.forEach((text, i) => {
+      const label = Object.assign(document.createElement("label"), { className: "vote-choice" });
+      const input = Object.assign(document.createElement("input"), { type, name: "poll-choice", value: String(i) });
+      label.append(input, document.createTextNode(text));
+      box.append(label);
+    });
+    if (p.max > 1) $("#poll-when").textContent += ` · choose ${p.min === p.max ? p.max : `${p.min} to ${p.max}`}`;
+    if (!secret()) $("#poll-status").textContent = "Take part in polls first (on the list of polls).";
+    const round = await myRound(p).catch(() => 0);
+    if (round) {
+      $("#poll-status").textContent = `Your vote is in. You can change it until ${date(p.closes)}.`;
+      $("#poll-vote").textContent = "Change my vote";
+      if (round > RULES.maxRevotes) $("#poll-vote").hidden = true;
+    } else {
+      $("#poll-vote").textContent = "Vote";
+    }
+    $("#poll-vote").onclick = () => vote(p, round);
+  }
+
+  function paintResult(p, box) {
+    if (!p.result) return;
+    const total = p.result.reduce((a, b) => a + b, 0);
+    p.options.forEach((text, i) => {
+      const row = Object.assign(document.createElement("div"), { className: "vote-row" });
+      const c = Object.assign(document.createElement("span"), { className: "c", textContent: String(p.result[i]) });
+      const bar = Object.assign(document.createElement("div"), { className: "vote-bar" });
+      bar.style.width = `${total ? Math.round((100 * p.result[i]) / total) : 0}%`;
+      row.append(c, document.createTextNode(text), bar);
+      box.append(row);
+    });
+    box.append(Object.assign(document.createElement("p"), { className: "fine", textContent: `${p.voters} of ${p.censusSize} took part.` }));
+  }
+
+  async function vote(p, round) {
+    const chosen = Array.from(document.querySelectorAll('input[name="poll-choice"]'), (i) => i.checked);
+    const count = chosen.filter(Boolean).length;
+    if (count < p.min || count > p.max) return toast(p.max === 1 ? "Choose one." : `Choose ${p.min} to ${p.max}.`);
+    const btn = $("#poll-vote");
+    const status = $("#poll-status");
+    btn.disabled = true;
+    status.textContent = "Sealing your vote…";
+    try {
+      const m = await withKey();
+      const leaves = await census(p);
+      const made = m.run("ballot", {
+        poll: p.n, context: V.contextOf(p), leaves, secret: secret(), chosen, round: round + 1, random: randomHex(32),
+      });
+      // A random wait, so that the moment does not point to this phone.
+      // Leaving the app sends at once: a vote never stays behind.
+      status.textContent = "Your vote is sealed. It goes out within minutes – keep this screen open.";
+      $("#poll-now").hidden = false;
+      await new Promise((resolve) => {
+        const t = setTimeout(resolve, Math.random() * RULES.sendDelay * 1000);
+        const sendNow = () => { clearTimeout(t); document.removeEventListener("visibilitychange", hidden); resolve(); };
+        const hidden = () => { if (document.hidden) sendNow(); };
+        document.addEventListener("visibilitychange", hidden);
+        $("#poll-now").onclick = sendNow;
+      });
+      $("#poll-now").hidden = true;
+      status.textContent = "Sending…";
+      await D.submitBare(Uint8Array.from(made.call.match(/../g), (h) => parseInt(h, 16)));
+      const inBlock = await D.waitFor(async () => (await myRound(p)) > round, 60);
+      status.textContent = inBlock
+        ? `Your vote is in. You can change it until ${date(p.closes)}.`
+        : "Sent. The network has not shown it yet – look again in a minute.";
+      btn.textContent = "Change my vote";
+    } catch (e) {
+      status.textContent = words(e);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  return {
+    html: HTML,
+    render: { polls: paintPolls, poll: paintPoll },
+    entries: manifest.entries.map((e) => ({ ...e, visible: () => D.on() })),
+  };
+}

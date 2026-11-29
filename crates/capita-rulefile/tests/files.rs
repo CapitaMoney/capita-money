@@ -259,7 +259,7 @@ fn the_register_names_files_that_exist() {
 fn the_overview_lists_every_rule_with_its_status() {
     let set = fixture();
     let lines = set.lines();
-    let values = 43 + set.issuance.ladder.len() + set.caps.country.len();
+    let values = 57 + set.issuance.ladder.len() + set.caps.country.len();
     assert_eq!(lines.len(), values + set.register.len());
     let line = |path: &str| lines.iter().find(|l| l.path == path).unwrap();
     assert_eq!(line("issuance.start_grant").value, "1.00");
@@ -280,6 +280,9 @@ fn the_overview_lists_every_rule_with_its_status() {
     assert_eq!(line("goods.reset_after").value, "2 years");
     assert_eq!(line("goods.match_threshold").value, "50 %");
     assert_eq!(line("goods.gift").value, "false");
+    assert_eq!(line("voting.proof_system").value, "groth16-bn254-poseidon");
+    assert_eq!(line("voting.threshold").value, "3");
+    assert_eq!(line("voting.send_delay").value, "10 minutes");
 }
 
 #[test]
@@ -336,6 +339,22 @@ fn a_wrong_value_is_refused_with_the_name_of_the_rule() {
 
 #[test]
 fn rules_that_do_not_fit_together_are_refused() {
+    // the secret ballot: nobody counts alone, an unknown part is refused
+    let problem = fixture_with(
+        "[voting.threshold]\nvalue = 3",
+        "[voting.threshold]\nvalue = 1",
+    )
+    .unwrap_err();
+    assert!(problem.contains("voting.threshold"), "{problem}");
+    let problem = fixture_with(
+        "[voting.threshold]\nvalue = 3",
+        "[voting.threshold]\nvalue = 6",
+    )
+    .unwrap_err();
+    assert!(problem.contains("voting.threshold"), "{problem}");
+    let problem = fixture_with("\"homomorphic-elgamal\"", "\"mixnet\"").unwrap_err();
+    assert!(problem.contains("voting.count_method"), "{problem}");
+
     // a claim that reaches back no time at all
     let problem = fixture_with("value = \"14 days\"", "value = \"off\"").unwrap_err();
     assert!(problem.contains("claim window"), "{problem}");
@@ -397,6 +416,9 @@ fn the_source_of_a_rule_set_names_its_values() {
     assert!(source.contains("SPAM_NEW_KEYS_PER_BLOCK: u32 = 10"));
     assert!(source.contains("pub fn goods() -> Option<capita_goods::GoodsParams>"));
     assert!(source.contains("ban_months: 1,"));
+    assert!(source.contains("VOTING_PROOF_SYSTEM: &str = \"groth16-bn254-poseidon\""));
+    assert!(source.contains("VOTING_THRESHOLD: u16 = 3"));
+    assert!(source.contains("VOTING_CENSUS_DEPTH: u8 = 20"));
     let both = codegen::library(&[set.clone(), set]).unwrap_err();
     assert!(both.0.contains("two rule sets"), "{}", both.0);
 }

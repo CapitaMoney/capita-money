@@ -1,0 +1,293 @@
+// Capita Money – capita-ballot-wasm
+// Copyright (C) 2026 Capita Money contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+//
+// This program is free software: you can redistribute it and/or modify it
+// under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, version 3.
+//
+// This program is distributed in the hope that it will be useful, but WITHOUT
+// ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+// FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
+// for more details: <https://www.gnu.org/licenses/>.
+
+//! # capita-ballot-wasm
+//!
+//! The phone's side of the secret ballot (ADR 0035), as WebAssembly: the
+//! same code the chain checks ballots with makes them. No JavaScript
+//! cryptography.
+//!
+//! The interface is [`run`]: an operation and a JSON request, a JSON answer
+//! (`{"ok": …}` or `{"error": "…"}`). Randomness comes from the caller
+//! (`crypto.getRandomValues`), so the module needs nothing of the host.
+//!
+//! | op | request | answer |
+//! |---|---|---|
+//! | `secret` | `random` (64 bytes) | `secret`, `commitment` |
+//! | `register` | `commitment` | `call` (bytes of `ballot.register`) |
+//! | `nullifier` | `scope`, `secret` | `nullifier` |
+//! | `ballot` | `poll`, `context`, `leaves`, `secret`, `chosen`, `round`, `random` (32 bytes) | `ballot`, `call` (bytes of `ballot.cast`) |
+//! | `cast` | `poll`, `ballot` | `call` |
+//! | `verify` | `context`, `ballot`, `key` | `true` |
+//!
+//! The proving key is loaded once with [`load_key`]. In memory, the bytes
+//! go in and out through three exported functions (`ballot_alloc`, `ballot_free`,
+//! `ballot_call`), the only `unsafe` code of the repository.
+
+#![allow(unsafe_code)]
+
+use std::sync::Mutex;
+
+use capita_ballot::ballot::make::{ballot, nullifier_of, Voter};
+use capita_ballot::census::{commitment, path_and_root, poseidon, secret_from};
+use capita_ballot::snark::prove::proving_key;
+use capita_ballot::{Ballot, Field32, Groth16Poseidon, PollContext};
+use codec::Encode;
+use rand_chacha::rand_core::SeedableRng;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+/// Index of the ballot pallet in the runtime (`runtime/src/lib.rs`).
+pub const PALLET: u8 = 26;
+/// Call index of `register`.
+pub const REGISTER: u8 = 0;
+/// Call index of `cast`.
+pub const CAST: u8 = 7;
+/// Depth of the census of the keys this module is built for.
+pub const DEPTH: u8 = 20;
+
+static KEY: Mutex<Option<capita_ballot::snark::prove::ProvingKeyOf>> = Mutex::new(None);
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex<const N: usize>(text: &str) -> Result<[u8; N], String> {
+    let text = text.strip_prefix("0x").unwrap_or(text);
+    if text.len() != N * 2 {
+        return Err(format!("expected {N} bytes"));
+    }
+    let mut out = [0u8; N];
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(text.get(2 * i..2 * i + 2).ok_or("not hex")?, 16)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(out)
+}
+
+/// Loads the proving key (the bytes of `census-20.pk`).
+pub fn load_key(bytes: &[u8]) -> Result<(), String> {
+    let key = proving_key(bytes).map_err(|e| format!("{e:?}"))?;
+    *KEY.lock().map_err(|_| "key lock")? = Some(key);
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct SecretReq {
+    random: String,
+}
+
+#[derive(Deserialize)]
+struct RegisterReq {
+    commitment: Field32,
+}
+
+#[derive(Deserialize)]
+struct NullifierReq {
+    scope: Field32,
+    secret: Field32,
+}
+
+#[derive(Deserialize)]
+struct BallotReq {
+    poll: u32,
+    context: PollContext,
+    leaves: Vec<Field32>,
+    secret: Field32,
+    chosen: Vec<bool>,
+    round: u8,
+    random: String,
+}
+
+#[derive(Deserialize)]
+struct CastReq {
+    poll: u32,
+    ballot: Ballot,
+}
+
+#[derive(Deserialize)]
+struct VerifyReq {
+    context: PollContext,
+    ballot: Ballot,
+    key: String,
+}
+
+fn cast_call(poll: u32, b: &Ballot) -> Vec<u8> {
+    let mut out = vec![PALLET, CAST];
+    poll.encode_to(&mut out);
+    b.encode_to(&mut out);
+    out
+}
+
+fn op(name: &str, request: &str) -> Result<Value, String> {
+    let p = poseidon();
+    let parse = |e: serde_json::Error| e.to_string();
+    match name {
+        "secret" => {
+            let r: SecretReq = serde_json::from_str(request).map_err(parse)?;
+            let random: [u8; 64] = unhex(&r.random)?;
+            let secret = secret_from(&random);
+            Ok(
+                json!({ "secret": Field32::of(&secret), "commitment": Field32::of(&commitment(&p, &secret)) }),
+            )
+        }
+        "register" => {
+            let r: RegisterReq = serde_json::from_str(request).map_err(parse)?;
+            let mut call = vec![PALLET, REGISTER];
+            r.commitment.encode_to(&mut call);
+            Ok(json!({ "call": hex(&call) }))
+        }
+        "nullifier" => {
+            let r: NullifierReq = serde_json::from_str(request).map_err(parse)?;
+            let secret = r.secret.decode().map_err(|e| format!("{e:?}"))?;
+            let ctx = PollContext {
+                scope: r.scope,
+                key: Default::default(),
+                root: Default::default(),
+                options: 1,
+                min: 0,
+                max: 1,
+            };
+            Ok(json!({ "nullifier": nullifier_of(&ctx, &secret).map_err(|e| format!("{e:?}"))? }))
+        }
+        "ballot" => {
+            let r: BallotReq = serde_json::from_str(request).map_err(parse)?;
+            let secret = r.secret.decode().map_err(|e| format!("{e:?}"))?;
+            let leaves = r
+                .leaves
+                .iter()
+                .map(Field32::decode)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("{e:?}"))?;
+            let mine = commitment(&p, &secret);
+            let index = leaves
+                .iter()
+                .position(|l| *l == mine)
+                .ok_or("not in the census of this poll")?;
+            let index = u32::try_from(index).map_err(|e| e.to_string())?;
+            let (path, root) =
+                path_and_root(&p, DEPTH, &leaves, index).map_err(|e| format!("{e:?}"))?;
+            if Field32::of(&root) != r.context.root {
+                return Err("the census read does not match the poll".into());
+            }
+            let guard = KEY.lock().map_err(|_| "key lock")?;
+            let key = guard.as_ref().ok_or("no proving key loaded")?;
+            let voter = Voter {
+                secret,
+                path,
+                depth: DEPTH,
+                proving_key: key,
+            };
+            let mut rng = rand_chacha::ChaCha20Rng::from_seed(unhex::<32>(&r.random)?);
+            let b = ballot(&r.context, &voter, &r.chosen, r.round, &mut rng)
+                .map_err(|e| format!("{e:?}"))?;
+            Ok(json!({ "call": hex(&cast_call(r.poll, &b)), "ballot": b }))
+        }
+        "cast" => {
+            let r: CastReq = serde_json::from_str(request).map_err(parse)?;
+            Ok(json!({ "call": hex(&cast_call(r.poll, &r.ballot)) }))
+        }
+        "verify" => {
+            let r: VerifyReq = serde_json::from_str(request).map_err(parse)?;
+            let text = r.key.strip_prefix("0x").unwrap_or(&r.key);
+            let key: Vec<u8> = (0..text.len() / 2)
+                .map(|i| u8::from_str_radix(text.get(2 * i..2 * i + 2).unwrap_or("zz"), 16))
+                .collect::<Result<_, _>>()
+                .map_err(|e| e.to_string())?;
+            r.ballot
+                .verify::<Groth16Poseidon>(&r.context, &key)
+                .map_err(|e| format!("{e:?}"))?;
+            Ok(json!(true))
+        }
+        other => Err(format!("unknown operation {other}")),
+    }
+}
+
+/// Runs operation `name` on a JSON request: `{"ok": …}` or `{"error": …}`.
+#[must_use]
+pub fn run(name: &str, request: &str) -> String {
+    match op(name, request) {
+        Ok(v) => json!({ "ok": v }).to_string(),
+        Err(e) => json!({ "error": e }).to_string(),
+    }
+}
+
+// ------------------------------------------------------------ the doors of the module
+
+/// Memory for `len` bytes the caller writes into.
+#[no_mangle]
+pub extern "C" fn ballot_alloc(len: usize) -> *mut u8 {
+    let mut v = Vec::<u8>::with_capacity(len);
+    let p = v.as_mut_ptr();
+    std::mem::forget(v);
+    p
+}
+
+/// Gives back memory from [`ballot_alloc`] or an answer of [`ballot_call`].
+///
+/// # Safety
+/// `ptr` and `len` must come from `ballot_alloc(len)` or from an answer.
+#[no_mangle]
+pub unsafe extern "C" fn ballot_free(ptr: *mut u8, len: usize) {
+    drop(Vec::from_raw_parts(ptr, 0, len));
+}
+
+/// Runs an operation. `op`: 0 = load the proving key (the input is its
+/// bytes), otherwise the input is `name\nJSON`. Answers the place of the
+/// JSON answer: address in the high 32 bits, length in the low ones.
+///
+/// # Safety
+/// `ptr` must point to `len` bytes written after `ballot_alloc(len)`.
+#[no_mangle]
+pub unsafe extern "C" fn ballot_call(op_code: u32, ptr: *const u8, len: usize) -> u64 {
+    let input = std::slice::from_raw_parts(ptr, len);
+    let answer = if op_code == 0 {
+        match load_key(input) {
+            Ok(()) => json!({ "ok": true }).to_string(),
+            Err(e) => json!({ "error": e }).to_string(),
+        }
+    } else {
+        let text = String::from_utf8_lossy(input);
+        let (name, request) = text.split_once('\n').unwrap_or((&text, "{}"));
+        run(name, request)
+    };
+    let mut bytes = answer.into_bytes();
+    bytes.shrink_to_fit();
+    let (p, n) = (bytes.as_mut_ptr(), bytes.len());
+    std::mem::forget(bytes);
+    ((p as u64) << 32) | (n as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secret_register_and_errors() {
+        let random = "11".repeat(64);
+        let a: Value =
+            serde_json::from_str(&run("secret", &format!("{{\"random\":\"{random}\"}}"))).unwrap();
+        let commitment = a["ok"]["commitment"].as_str().unwrap();
+        assert_eq!(commitment.len(), 64);
+        let r: Value = serde_json::from_str(&run(
+            "register",
+            &format!("{{\"commitment\":\"{commitment}\"}}"),
+        ))
+        .unwrap();
+        assert_eq!(&r["ok"]["call"].as_str().unwrap()[..4], "1a00");
+        let e: Value = serde_json::from_str(&run("nope", "{}")).unwrap();
+        assert!(e["error"].is_string());
+        let e: Value = serde_json::from_str(&run("ballot", "{}")).unwrap();
+        assert!(e["error"].is_string());
+    }
+}

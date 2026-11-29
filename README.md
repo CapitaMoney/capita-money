@@ -30,6 +30,9 @@ Rules as code with tests (M1): `capita-core`. The same rules inside a Substrate 
 - [`pallets/credential`](pallets/credential) – trusted identity services and their claims on chain (FRAME pallet)
 - [`pallets/door`](pallets/door) – the euro doors and the vouchers they sign, on chain (FRAME pallet)
 - [`pallets/writers`](pallets/writers) – who writes the blocks: verified persons whose node is online, in one-hour shifts beside a few anchor nodes, with a heartbeat ([ADR 0033](docs/adr/0033-layered-node-network.md))
+- [`crates/capita-ballot`](crates/capita-ballot) – the secret ballot's cryptography: anonymous census, encrypted choices with proofs, trustees, encrypted count (Rust, `no_std`; [ADR 0035](docs/adr/0035-secret-ballot.md))
+- [`pallets/ballot`](pallets/ballot) – secret polls on the test chain: census, trustee councils, ballots without signer, re-encryption, count (FRAME pallet)
+- [`tools/ballot-trustee`](tools/ballot-trustee) – the trustee's tool: box key, deal, share check, count; command line `capita-trustee`
 - [`runtime`](runtime) – runtime of the test chain: the pallets, Duniter's identity and membership, consensus
 - [`node`](node) – node of the test chain
 - [`app`](app) – the app, a clickable prototype ([concept](docs/app-concept.md))

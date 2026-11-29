@@ -1,0 +1,73 @@
+// Capita Money – runtime of the test chain
+// Copyright (C) 2026 Capita Money contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+//
+// This program is free software: you can redistribute it and/or modify it
+// under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, version 3.
+//
+// This program is distributed in the hope that it will be useful, but WITHOUT
+// ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+// FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
+// for more details: <https://www.gnu.org/licenses/>.
+
+//! The secret ballot in this runtime (ADR 0035): who is a person for the
+//! census, the verifying key of the first block, and the check that the
+//! swappable parts wired here are the ones the rules file names (ADR 0034).
+
+use capita_ballot::count::CountMethod;
+use capita_ballot::snark::MembershipProof;
+
+use crate::{AccountId, Capita};
+
+/// The census asks `pallet-capita`: one person, one account (rules diary
+/// 29), and so one leaf.
+pub struct VerifiedPersons;
+
+impl pallet_capita_ballot::Persons<AccountId> for VerifiedPersons {
+    fn person(who: &AccountId) -> Option<[u8; 32]> {
+        Capita::person_of(&Capita::id(who.clone())).map(|person| person.0)
+    }
+}
+
+/// The verifying key of the census proof of the test chains (single-party
+/// test setup: `crates/capita-ballot/examples/test_setup.rs`). The app holds
+/// the proving key that belongs to it.
+pub const TEST_VERIFYING_KEY: &[u8] =
+    include_bytes!("../../crates/capita-ballot/keys/census-20.vk");
+
+const fn same(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+// The rules file picks the parts by name; this runtime is built with these.
+const _: () = assert!(
+    same(
+        capita_rules::alpha::VOTING_PROOF_SYSTEM,
+        <capita_ballot::Groth16Poseidon as MembershipProof>::NAME
+    ),
+    "voting.proof_system names another membership proof than the runtime wires"
+);
+const _: () = assert!(
+    same(
+        capita_rules::alpha::VOTING_COUNT_METHOD,
+        <capita_ballot::HomomorphicElGamal as CountMethod>::NAME
+    ),
+    "voting.count_method names another count method than the runtime wires"
+);
+// The test keys are made for a census of depth 20.
+const _: () = assert!(
+    capita_rules::alpha::VOTING_CENSUS_DEPTH == 20,
+    "voting.census_depth changed: make new keys (test_setup) and name them here"
+);
