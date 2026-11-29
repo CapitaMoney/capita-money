@@ -1407,6 +1407,36 @@ fn the_apps_calls_and_storage_addresses_are_the_runtimes() {
 /// The file is written by this test: `CAPITA_WRITE_VECTORS=1 cargo test -p
 /// capita-runtime the_app_reads`. Without the variable the test fails if
 /// the file is not what the runtime writes now.
+/// The app names the swappable formulas (ADR 0037) by their tag on the
+/// chain: its lists (`POLICY_NAMES` in `app/chain/calls.js`) are the core's,
+/// in the same order.
+#[test]
+fn the_app_knows_every_formula_by_its_tag() {
+    use capita_core::issuance::policy::{
+        BackingPolicy, DistributionPolicy, PayoutPolicy, RecruitCommissionPolicy, ReleasePolicy,
+    };
+    fn list(key: &str, names: impl Iterator<Item = &'static str>) -> String {
+        let quoted: Vec<String> = names.map(|n| format!("\"{n}\"")).collect();
+        format!("{key}: [{}],", quoted.join(", "))
+    }
+    let app = include_str!("../../app/chain/calls.js");
+    for line in [
+        list("payout", PayoutPolicy::ALL.iter().map(|p| p.name())),
+        list("backing", BackingPolicy::ALL.iter().map(|p| p.name())),
+        list(
+            "distribution",
+            DistributionPolicy::ALL.iter().map(|p| p.name()),
+        ),
+        list("release", ReleasePolicy::ALL.iter().map(|p| p.name())),
+        list(
+            "recruitCommission",
+            RecruitCommissionPolicy::ALL.iter().map(|p| p.name()),
+        ),
+    ] {
+        assert!(app.contains(&line), "app/chain/calls.js lacks {line}");
+    }
+}
+
 #[test]
 fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
     use capita_core::account::AccountState;
@@ -1492,6 +1522,16 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
                         "ceilingMaxCents": i.payout_ceiling.max.cents(),
                         "holdDays": i.payout_ceiling.hold_days,
                         "seedCents": i.welcome.seed.cents(),
+                        "policy": {
+                            "payout": i.policy.payout.name(),
+                            "backing": i.policy.backing.name(),
+                            "distribution": i.policy.distribution.name(),
+                            "release": i.policy.release.name(),
+                            "recruitCommission": i.policy.recruit_commission.name(),
+                        },
+                        "moneyTargetMonths": i.backing.money_target_months,
+                        "recruitCents": i.recruit_commission.amount.cents(),
+                        "recruitYearlyMax": i.recruit_commission.yearly_max_recruits,
                     },
                     "claimWindow": p.claim_window.secs(),
                     "ripening": p.ripening.secs(),
