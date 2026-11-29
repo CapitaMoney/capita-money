@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "capita-rule-check"
+description = "Rule check: compares the named versions of the open payout formulas (ADR 0037) on 100, 1 000 and 100 000 members, with the rules file and the core the chain uses."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "rule-check"
+path = "src/main.rs"
+
+[lib]
+name = "capita_rule_check"
+path = "src/lib.rs"
+
+[dependencies]
+capita-core = { workspace = true }
+capita-rulefile = { workspace = true }

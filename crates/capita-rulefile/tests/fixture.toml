@@ -134,6 +134,54 @@ status = "example"
 source = "fixture"
 note = "Welcome seed."
 
+[issuance.payout.policy]
+value = "age-weight"
+status = "example"
+source = "fixture"
+note = "Fixture."
+
+[issuance.backing.policy]
+value = "uncovered-room"
+status = "example"
+source = "fixture"
+note = "Fixture."
+
+[issuance.backing.money_target_months]
+value = 2
+status = "example"
+source = "fixture"
+note = "Fixture."
+
+[issuance.distribution.policy]
+value = "members-and-expected"
+status = "example"
+source = "fixture"
+note = "Fixture."
+
+[issuance.release.policy]
+value = "lowest-of-hold-days"
+status = "example"
+source = "fixture"
+note = "Fixture."
+
+[issuance.recruit_commission.policy]
+value = "none"
+status = "example"
+source = "fixture"
+note = "Fixture."
+
+[issuance.recruit_commission.amount]
+value = "1.00"
+status = "example"
+source = "fixture"
+note = "Fixture."
+
+[issuance.recruit_commission.yearly_max_recruits]
+value = 18
+status = "example"
+source = "fixture"
+note = "Fixture."
+
 # The steps an account can stand on, lowest first. A new account stands on
 # the first step. The incentive ladder with many steps was dropped for now
 # (diary 2026-11-13); what remains is: not verified, verified.

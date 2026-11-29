@@ -156,6 +156,62 @@ status = "decided"
 source = "owner O35 (C33), O30"
 note = "Capita per verified member, once, at the first verification (more if one weighted year pays more that day). Counted in circulation: sales cover it before any new Capita come (seed thermometer). May go to 0 once enough bought Capita circulate."
 
+# Swappable formulas (ADR 0034 point 2, ADR 0037). Each open formula of
+# rule 4 is one trait in capita-core (capita_core::issuance::policy); each
+# version is one named implementation; `policy` picks one. The first names
+# below are what the chain did before (ADR 0036): nothing changed. Switch a
+# running chain only with params_version + 1. Names marked "comparison
+# only" are refused here (nothing on the chain pays them yet); compare all
+# of them with `cargo run -p capita-rule-check -- compare`.
+
+[issuance.payout.policy]
+value = "age-weight"
+status = "decided"
+source = "owner O32-O34 (rule 4 v0.41)"
+note = "Payout per person and age group. age-weight: a birthday pays min(baseline, ceiling) × age weight (kids by age, working age min(age, 18), pension age by age; × group weight), at most the yearly cap. Other names: flat-per-person (O30: one weighted year per member, whatever the age)."
+
+[issuance.backing.policy]
+value = "uncovered-room"
+status = "decided"
+source = "owner O33 (C31 b)"
+note = "How many new Capita may come. uncovered-room: market revenue of the last 365 days ÷ backing target − Capita in circulation. Other names: full-revenue (O32 as written: circulation not subtracted, the same sales pay again each year), money-target (C12, O14: money_target_months of average monthly revenue − circulation)."
+
+[issuance.backing.money_target_months]
+value = 2
+status = "example"
+source = "Claude C12 (\"e.g. 2 months\")"
+note = "Only for backing.policy = money-target: months of average monthly revenue the Capita in circulation may reach, 1 to 12 (12 = uncovered-room). Not used by uncovered-room."
+
+[issuance.distribution.policy]
+value = "members-and-expected"
+status = "decided"
+source = "owner O30, O32"
+note = "Over whom the room is shared. members-and-expected: the age weights of the verified members plus the expected new members (unverified accounts of the last 12 months) at the average weight. Other names: verified-only (O32 as written), digi-pot (O13, C26: comparison only, the chain has no digi-pot claim yet)."
+
+[issuance.release.policy]
+value = "lowest-of-hold-days"
+status = "decided"
+source = "owner O34 (Claude C33)"
+note = "The payout ceiling. lowest-of-hold-days: the lowest baseline of the last hold_days days, within payout_ceiling.start … max; falls after a drought. Other names: straight-baseline (O33: no ceiling below max), never-falling (C32, replaced by C33). Paid per weighted year is always min(baseline, ceiling)."
+
+[issuance.recruit_commission.policy]
+value = "none"
+status = "default"
+source = "not built (ADR 0036); owner O38 chose flat"
+note = "Capita for the recruiter when a recruit's first verification succeeds. none: nothing (the chain does not record recruiters yet). Other names, comparison only until the chain records the recruiter: flat (O38: amount per recruit, at most yearly_max_recruits in any 365 days), weighted-year (O36, replaced by O38)."
+
+[issuance.recruit_commission.amount]
+value = "1.00"
+status = "decided"
+source = "owner O38 (C36)"
+note = "flat: Capita per verified recruit, the same at any payout level; counted in circulation like the seed."
+
+[issuance.recruit_commission.yearly_max_recruits]
+value = 18
+status = "default"
+source = "owner O38 (C35); keep or drop open (O39, C38)"
+note = "flat and weighted-year: paid recruits per recruiter in any 365 days; further recruits only on the public recruit counter."
+
 [issuance.claim_window]
 value = "14 days"
 status = "decided"

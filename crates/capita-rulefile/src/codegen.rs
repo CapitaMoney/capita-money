@@ -97,6 +97,18 @@ fn issuance_source(i: &IssuanceParams) -> String {
          \x20                   hold_days: {hold_days},\n\
          \x20               }},\n\
          \x20               welcome: capita_core::params::WelcomeParams {{ seed: {seed} }},\n\
+         \x20               policy: capita_core::issuance::policy::Policies {{\n\
+         \x20                   payout: capita_core::issuance::policy::PayoutPolicy::{payout:?},\n\
+         \x20                   backing: capita_core::issuance::policy::BackingPolicy::{backing:?},\n\
+         \x20                   distribution: capita_core::issuance::policy::DistributionPolicy::{distribution:?},\n\
+         \x20                   release: capita_core::issuance::policy::ReleasePolicy::{release:?},\n\
+         \x20                   recruit_commission: capita_core::issuance::policy::RecruitCommissionPolicy::{recruit:?},\n\
+         \x20               }},\n\
+         \x20               backing: capita_core::params::BackingParams {{ money_target_months: {months} }},\n\
+         \x20               recruit_commission: capita_core::params::RecruitCommissionParams {{\n\
+         \x20                   amount: {recruit_amount},\n\
+         \x20                   yearly_max_recruits: {recruit_max},\n\
+         \x20               }},\n\
          \x20           }}",
         min_level = i.min_level.0,
         working_from_age = i.age_group.working_from_age,
@@ -111,6 +123,14 @@ fn issuance_source(i: &IssuanceParams) -> String {
         max = amount(i.payout_ceiling.max.cents()),
         hold_days = i.payout_ceiling.hold_days,
         seed = amount(i.welcome.seed.cents()),
+        payout = i.policy.payout,
+        backing = i.policy.backing,
+        distribution = i.policy.distribution,
+        release = i.policy.release,
+        recruit = i.policy.recruit_commission,
+        months = i.backing.money_target_months,
+        recruit_amount = amount(i.recruit_commission.amount.cents()),
+        recruit_max = i.recruit_commission.yearly_max_recruits,
     )
 }
 

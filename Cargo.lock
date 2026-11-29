@@ -1864,6 +1864,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "capita-rule-check"
+version = "0.1.0"
+dependencies = [
+ "capita-core",
+ "capita-rulefile",
+]
+
+[[package]]
 name = "capita-rulefile"
 version = "0.1.0"
 dependencies = [
