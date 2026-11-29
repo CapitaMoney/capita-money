@@ -136,7 +136,12 @@ fn members(a: &Assumptions) -> Vec<Member> {
                 age: u16::try_from(age).unwrap_or(0),
                 birthday: (i * 97) % YEAR,
                 opens,
-                recruiter: recruited.then(|| (i * 7_919) % i),
+                // An earlier member, spread evenly (a multiplicative hash).
+                recruiter: recruited.then(|| {
+                    let spread =
+                        (u64::from(i).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) % u64::from(i);
+                    u32::try_from(spread).unwrap_or(0)
+                }),
             }
         })
         .collect()
