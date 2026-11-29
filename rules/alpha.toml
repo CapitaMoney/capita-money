@@ -461,7 +461,7 @@ id = "one-way"
 rule = "Capita can be bought with ordinary money. There is no way back: no function sells Capita."
 status = "decided"
 source = "diary 3"
-code = ["crates/capita-core/src/issuance.rs", "pallets/door/src/lib.rs", "services/door/src/door.rs"]
+code = ["crates/capita-core/src/issuance/mod.rs", "pallets/door/src/lib.rs", "services/door/src/door.rs"]
 
 [[register]]
 id = "device-keys"
@@ -524,7 +524,7 @@ id = "verification-lapses"
 rule = "When a verification runs out, the account falls back to the highest step it still reaches, and returns by a new verification."
 status = "decided"
 source = "diary 9"
-code = ["crates/capita-core/src/issuance.rs", "pallets/credential/src/lib.rs"]
+code = ["crates/capita-core/src/issuance/mod.rs", "pallets/credential/src/lib.rs"]
 
 [[register]]
 id = "renewal-by-holder"
@@ -629,7 +629,7 @@ id = "claim-not-automatic"
 rule = "Issued Capita arrives when the holder claims it, not by itself."
 status = "default"
 source = "B4, ADR 0002"
-code = ["crates/capita-core/src/issuance.rs"]
+code = ["crates/capita-core/src/issuance/mod.rs"]
 
 [[register]]
 id = "authorities"

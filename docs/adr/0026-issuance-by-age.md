@@ -1,6 +1,6 @@
 # ADR 0026 – Issuance by age
 
-Status: accepted for the alpha (2026-11-15; rules diary 4, 19, v0.15: owner decisions; design by Claude under the owner's rule "always the best solution"). Changes [ADR 0003](0003-integer-cents.md) (the core now knows one calendar function), [ADR 0011](0011-identity-by-credentials.md) (a claim states the date of birth; claim format v3) and [ADR 0012](0012-rules-file.md) (`issuance.age`). Builds on [ADR 0002](0002-lazy-issuance.md) (nothing is issued until claimed).
+Status: superseded by [ADR 0036](0036-payout-schedule.md) (2026-11-29). Was: accepted for the alpha (2026-11-15; rules diary 4, 19, v0.15: owner decisions; design by Claude under the owner's rule "always the best solution"). Changes [ADR 0003](0003-integer-cents.md) (the core now knows one calendar function), [ADR 0011](0011-identity-by-credentials.md) (a claim states the date of birth; claim format v3) and [ADR 0012](0012-rules-file.md) (`issuance.age`). Builds on [ADR 0002](0002-lazy-issuance.md) (nothing is issued until claimed).
 
 ## Context
 The owner decided how Capita come into being (diary 4): **by age only**. Right at the first verification a person receives the age in Capita, at once ("you get your age in Capita"). From then on every birthday brings the age factor (2) times the age, all at once – a gift, not a daily trickle. No monthly amount, no income test, no minimum age (diary 19); the same worldwide, with an optional value per country.
