@@ -17,7 +17,8 @@
 //! cargo run -p capita-rulefile --example overview -- rules/alpha.toml
 //! ```
 
-use std::{env, fs, process};
+use std::path::Path;
+use std::{env, process};
 
 use capita_rulefile::{RuleSet, Status};
 
@@ -26,10 +27,7 @@ fn main() {
         eprintln!("usage: overview <rules file>");
         process::exit(2);
     };
-    let set = match fs::read_to_string(&path)
-        .map_err(|e| e.to_string())
-        .and_then(|text| RuleSet::from_toml(&text).map_err(|e| e.0))
-    {
+    let set = match RuleSet::read(Path::new(&path)) {
         Ok(set) => set,
         Err(problem) => {
             eprintln!("{path}: {problem}");
