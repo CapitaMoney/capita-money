@@ -125,10 +125,20 @@ fn nothing_works_before_rules_are_enacted() {
         let mut broken = params();
         broken.ladder.clear();
         assert_noop!(
-            call(root(), Call::enact_params { params: broken }),
+            call(
+                root(),
+                Call::enact_params {
+                    params: Box::new(broken)
+                }
+            ),
             Error::<Test>::InvalidParams
         );
-        assert_ok!(call(root(), Call::enact_params { params: params() }));
+        assert_ok!(call(
+            root(),
+            Call::enact_params {
+                params: Box::new(params())
+            }
+        ));
         open(1);
         check();
     });
@@ -281,7 +291,9 @@ fn only_the_named_origins_may_use_the_privileged_calls() {
                 item: [0; 32],
                 amount: cents(1),
             },
-            Call::enact_params { params: params() },
+            Call::enact_params {
+                params: Box::new(params()),
+            },
         ];
         for privileged_call in privileged {
             assert_noop!(call(signed(1), privileged_call), BadOrigin);
@@ -300,7 +312,12 @@ fn new_rules_apply_from_their_start_and_never_before() {
         v2.valid_from = ts(DAY);
         v2.ladder[1].rate =
             capita_core::types::Rate::new(cents(2), capita_core::types::Duration::MINUTE).unwrap();
-        assert_ok!(call(root(), Call::enact_params { params: v2.clone() }));
+        assert_ok!(call(
+            root(),
+            Call::enact_params {
+                params: Box::new(v2.clone())
+            }
+        ));
         assert_eq!(
             rule_events().last(),
             Some(&RuleEvent::ParamsEnacted {
@@ -320,7 +337,12 @@ fn new_rules_apply_from_their_start_and_never_before() {
         same_version.valid_from = ts(3 * DAY);
         for refused in [retroactive, same_version] {
             assert_noop!(
-                call(root(), Call::enact_params { params: refused }),
+                call(
+                    root(),
+                    Call::enact_params {
+                        params: Box::new(refused)
+                    }
+                ),
                 Error::<Test>::InvalidParams
             );
         }
@@ -603,6 +625,53 @@ fn sale(buyer: u8, seller: u8, item: u8, amount: u64) -> sp_runtime::DispatchRes
 
 fn years(n: u64) -> WeightedYears {
     WeightedYears::from_years(n).unwrap()
+}
+
+/// A formula switches only with a new version of the rules (ADR 0037):
+/// the days before keep what they paid.
+#[test]
+fn a_new_rules_version_switches_the_release_rate() {
+    use capita_core::issuance::policy::ReleasePolicy;
+    new_test_ext(params_schedule()).execute_with(|| {
+        let born = |n: u8| Date::new(1996, 3 + (n - 1) / 28, 1 + (n - 1) % 28).unwrap();
+        for n in 1..=35 {
+            open(n);
+            verify_born(n, born(n));
+        }
+        // Seeds covered, then room for 2.00 per weighted year (2 × 630).
+        assert_ok!(sale(1, 2, 1, 3_500));
+        assert_ok!(sale(3, 4, 2, 63_000));
+        assert_ok!(sale(5, 6, 3, 63_000));
+        let mut v2 = params_schedule();
+        v2.version = ParamsVersion(2);
+        // From the start of day 2.
+        v2.valid_from = capita_core::types::Timestamp::from_secs(u64::from(capita_day(2)) * DAY);
+        v2.issuance.policy.release = ReleasePolicy::StraightBaseline;
+        assert_ok!(call(
+            root(),
+            Call::enact_params {
+                params: Box::new(v2)
+            }
+        ));
+        set_time(DAY);
+        assert_ok!(call(signed(1), Call::claim {}));
+        // Version 1, lowest-of-hold-days: a young record keeps the lowest
+        // ceiling, 1.00.
+        assert_eq!(DistributionBaseline::<Test>::get(), cents(200));
+        assert_eq!(PayoutCeiling::<Test>::get(), cents(100));
+        set_time(2 * DAY);
+        assert_ok!(call(signed(1), Call::claim {}));
+        // Version 2, straight-baseline: no ceiling below the max (4.00).
+        assert_eq!(PayoutCeiling::<Test>::get(), cents(400));
+        let paid = |day| {
+            DayRecords::<Test>::get(capita_day(day))
+                .unwrap()
+                .paid_per_weighted_year()
+        };
+        assert_eq!(paid(1), cents(100));
+        assert_eq!(paid(2), cents(200));
+        check();
+    });
 }
 
 /// The spec example (C32, C33) on chain: 35 members of working age, one

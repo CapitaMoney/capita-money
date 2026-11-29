@@ -37,8 +37,13 @@ export function groupOf(issuance, age) {
   return age >= issuance.workingFromAge ? issuance.working : issuance.kids;
 }
 
-/** The age weight in millionths of a weighted year: min(age, lid) × group weight. */
+/**
+ * The age weight in millionths of a weighted year, by the payout formula of
+ * the rules (`issuance.payout.policy`, ADR 0037): `age-weight` min(age, lid)
+ * × group weight; `flat-per-person` one weighted year whatever the age.
+ */
 export function ageWeight(issuance, age) {
+  if (issuance.policy?.payout === "flat-per-person") return Number(PPM);
   const g = groupOf(issuance, age);
   return (g.ageLid === null ? age : Math.min(age, g.ageLid)) * g.weightPpm;
 }

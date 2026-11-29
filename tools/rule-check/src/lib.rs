@@ -522,6 +522,7 @@ fn capita_count(n: u32) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -530,6 +531,45 @@ mod tests {
         assert_eq!(capita(Amount::from_cents(1_234_567)), "12 345.67");
         assert_eq!(capita(Amount::from_cents(5)), "0.05");
         assert_eq!(capita_count(100_000), "100 000");
+    }
+
+    fn alpha() -> IssuanceParams {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../rules/alpha.toml");
+        capita_rulefile::RuleSet::read(std::path::Path::new(path))
+            .unwrap()
+            .params()
+            .unwrap()
+            .issuance
+    }
+
+    #[test]
+    fn the_same_input_gives_the_same_tables() {
+        let rules = alpha();
+        let a = Assumptions::for_members(1_000);
+        assert_eq!(
+            simulate(&rules, &a, 2).unwrap(),
+            simulate(&rules, &a, 2).unwrap()
+        );
+    }
+
+    #[test]
+    fn the_uncovered_room_keeps_the_backing_and_full_revenue_does_not() {
+        let rules = alpha();
+        let a = Assumptions::for_members(1_000);
+        let file = simulate(&rules, &a, 5).unwrap();
+        for e in &file {
+            assert!(e.backing_percent().unwrap() >= 100, "{e:?}");
+        }
+        let full = IssuanceParams {
+            policy: Policies {
+                backing: BackingPolicy::FullRevenue,
+                ..rules.policy
+            },
+            ..rules.clone()
+        };
+        let last = simulate(&full, &a, 5).unwrap().pop().unwrap();
+        assert!(last.backing_percent().unwrap() < 100, "{last:?}");
+        assert!(last.issued > file.last().unwrap().issued);
     }
 
     #[test]
