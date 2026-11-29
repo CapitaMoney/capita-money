@@ -5,13 +5,16 @@
 // checks no signature and keeps everything in memory. The values it serves
 // are laid out as the runtime lays them out (the rules are the bytes of
 // `state-vectors.json`); what the real chain does is tested in
-// `chain-smoke.mjs`.
+// `chain-smoke.mjs`. Money follows the payout schedule (rule 4 v0.41, ADR
+// 0036): no Capita before the verification, the welcome gift with it, and
+// birthdays paid from the uncovered room – which only sales make.
 //
 //   node tests/play-network.mjs [port]      (from app/, default port 8000)
 //
 // Then open the address it prints. Besides the app:
 //   /play/verify?born=1990-05-17&ago=3   the newest account is verified, as if `ago` days ago
-//   /play/pay?cents=250                  somebody pays the newest account
+//   /play/pay?cents=250                  somebody pays the newest account (bought Capita: in circulation)
+//   /play/sell?cents=66500               members sold each other this much (market revenue, no money moves)
 //   /play/code                           the payment code of "Ben", an account that can be paid
 
 import { createServer } from "node:http";
@@ -31,6 +34,7 @@ const GENESIS = "0x" + "c0".repeat(32);
 const rulesBytes = K.fromHex(JSON.parse(readFileSync(new URL("./state-vectors.json", import.meta.url), "utf8")).rules.bytes);
 const rules = C.decodeRules(rulesBytes);
 const secs = () => Math.floor(Date.now() / 1000);
+const DAY = 86400;
 
 // ---------------------------------------------------------------- the ledger, in memory
 const accounts = new Map(); // account hex -> state
@@ -48,18 +52,56 @@ function accountBytes(a) {
   return K.concat(
     a.id, some(a.person ? zero(32) : null), Uint8Array.of(0), u64(a.openedAt), zero(2 + 8),
     Uint8Array.of(a.level), some(a.levelUntil === null ? null : u64(a.levelUntil)), Uint8Array.of(0),
-    some(a.born ? Uint8Array.of(y & 255, y >> 8, m, d) : null), Uint8Array.of(a.firstPaid ? 1 : 0), zero(16 + 8),
-    u64(a.reserved), zero(8 + 16 + 8), u64(a.paidUntil), u64(a.paidUntil), zero(8 + 8), zero(8 + 8), Uint8Array.of(0),
+    some(a.born ? Uint8Array.of(y & 255, y >> 8, m, d) : null), Uint8Array.of(a.welcomed ? 1 : 0), zero(16 + 8),
+    zero(8 + 16 + 8), u64(a.paidUntil), u64(a.paidUntil), zero(8 + 8), zero(8 + 8), Uint8Array.of(0),
     zero(8 + 8 + 8), u64(a.moves), zero(8),
   );
 }
-const viewOf = (a) => ({ cents: a.cents, account: C.decodeAccount(accountBytes(a)), rules });
+
+// ---------------------------------------------------------------- the live numbers (ADR 0036)
+// As `capita_core::issuance::schedule::live_numbers`, for today: the room
+// that sales leave over all Capita issued, shared by the age weights of the
+// members. A young record keeps the payout ceiling at its start.
+let sales = []; // { at (seconds), cents }
+let circulation = 0; // every Capita issued: welcome gifts, birthdays, bought
+
+function today() {
+  const now = secs();
+  const issuance = M.rulesAt(rules, now).issuance;
+  const members = [...accounts.values()].filter((a) => a.welcomed);
+  const weight = members.reduce((sum, a) => sum + M.ageWeight(issuance, ageAt(a.born, now * 1000)), 0);
+  const expected = [...accounts.values()].filter((a) => !a.welcomed && now - a.openedAt < 365 * DAY).length;
+  const total = members.length ? weight + Math.floor((weight * expected) / members.length) : 0;
+  const revenue = sales.filter((s) => now - s.at < 365 * DAY).reduce((sum, s) => sum + s.cents, 0);
+  const room = Math.max(0, Math.floor((revenue * 1e6) / issuance.backingTargetPpm) - circulation);
+  const raw = total ? Math.floor((room * 1e6) / total) : 0;
+  const baseline = raw - (raw % issuance.stepCents);
+  const ceiling = issuance.holdDays <= 1
+    ? Math.min(Math.max(baseline, issuance.ceilingStartCents), issuance.ceilingMaxCents)
+    : issuance.ceilingStartCents;
+  return { verifiedMembers: members.length, expectedNewMembers: expected, revenueCents: revenue, circulationCents: circulation,
+    roomCents: room, totalAgeWeight: total, baselineCents: baseline, ceilingCents: ceiling, change: { kind: "same", cents: 0 } };
+}
+
+/** `LiveNumbers` as the runtime stores it (read by `decodeDay`). */
+const dayBytes = (n) => K.concat(u64(n.verifiedMembers), u64(n.expectedNewMembers), u64(n.revenueCents), u64(n.circulationCents),
+  u64(n.roomCents), u64(n.totalAgeWeight), u64(n.baselineCents), u64(n.ceilingCents), Uint8Array.of(0));
+
+// Every day of the last year shows today's numbers: the play network keeps no history.
+storage.set(K.hex(C.at.closedUntil()), () => u32(M.dayOf(secs())));
+for (let d = M.dayOf(secs()) - 400; d <= M.dayOf(secs()) + 400; d++) storage.set(K.hex(C.at.dayRecord(d)), () => dayBytes(today()));
+
+const viewOf = (a) => {
+  const numbers = today();
+  const days = {};
+  for (let d = M.dayOf(secs()) - 400; d <= M.dayOf(secs()); d++) days[d] = numbers;
+  return { cents: a.cents, account: C.decodeAccount(accountBytes(a)), rules, days, today: numbers };
+};
 
 function open(id, keyRaw = null) {
   const hex = K.hex(id);
   if (accounts.has(hex)) return accounts.get(hex);
-  const grant = M.rulesAt(rules, secs()).startGrantCents;
-  const a = { id, cents: grant, reserved: grant, person: false, level: 0, levelUntil: null, born: null, firstPaid: false,
+  const a = { id, cents: 0, person: false, level: 0, levelUntil: null, born: null, welcomed: false,
     openedAt: secs(), paidUntil: secs(), moves: 1, nonce: 0 };
   accounts.set(hex, a);
   storage.set(K.hex(C.at.capitaAccount(id)), () => accountBytes(a));
@@ -91,13 +133,13 @@ function submit(bytes) {
   if (pallet !== C.PALLETS.capita) return;
   if (call === C.CAPITA.claim) {
     const due = M.claimableCents(viewOf(a), Date.now());
-    if (due > 0) { a.cents += due; a.moves++; }
+    if (due > 0) { a.cents += due; a.moves++; circulation += due; }
     a.paidUntil = secs();
   }
   if (call === C.CAPITA.transfer) {
     const to = accounts.get(K.hex(bytes.slice(i + 2, i + 34)));
     const cents = Number(new DataView(bytes.buffer, bytes.byteOffset + i + 34, 8).getBigUint64(0, true));
-    if (!to || cents <= 0 || cents > a.cents - a.reserved) return; // refused: nothing moves
+    if (!to || cents <= 0 || cents > a.cents) return; // refused: nothing moves
     a.cents -= cents; a.moves++;
     to.cents += cents;
   }
@@ -110,15 +152,24 @@ function play(path, q) {
   if (path === "pay") {
     const cents = Number(q.get("cents") ?? 250);
     newest.cents += cents;
+    circulation += cents;
     return `Paid ${cents} cents to the newest account.`;
+  }
+  if (path === "sell") {
+    const cents = Number(q.get("cents") ?? 66500);
+    sales.push({ at: secs(), cents });
+    const n = today();
+    return `Members sold each other ${cents} cents. Room ${n.roomCents}, baseline ${n.baselineCents}, ceiling ${n.ceilingCents} cents per weighted year.`;
   }
   if (path === "verify") {
     const born = q.get("born") ?? "1990-05-17";
     const at = secs() - Number(q.get("ago") ?? 0) * 86400;
-    const first = newest.firstPaid ? 0 : ageAt(born, at * 1000) * M.rulesAt(rules, at).age.atVerificationCents;
-    Object.assign(newest, { person: true, level: 1, levelUntil: at + 365 * 86400, born, firstPaid: true, paidUntil: at });
+    const paid = M.paidOf(today());
+    const first = newest.welcomed ? 0 : Math.max(M.rulesAt(rules, at).issuance.seedCents, paid);
+    Object.assign(newest, { person: true, level: 1, levelUntil: at + 365 * 86400, born, welcomed: true, paidUntil: at });
     newest.cents += first; newest.moves++;
-    return `Verified, born ${born}, ${q.get("ago") ?? 0} days ago; ${first} cents by age.`;
+    circulation += first;
+    return `Verified, born ${born}, ${q.get("ago") ?? 0} days ago; welcome gift ${first} cents.`;
   }
   return null;
 }
@@ -159,4 +210,5 @@ createServer(async (req, res) => {
 }).listen(port, "127.0.0.1", () => {
   console.log(`Play network (no chain, no signature checked): ${origin}/?node=${origin}/rpc&service=${origin}/svc`);
   console.log(`Verify the newest account: ${origin}/play/verify?born=1990-05-17 · pay it: ${origin}/play/pay?cents=250`);
+  console.log(`Make room with sales between members: ${origin}/play/sell?cents=66500`);
 });
