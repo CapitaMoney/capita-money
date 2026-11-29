@@ -1,0 +1,265 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Verification (ADR 0021, 0024, 0025; docs/app-full.md step 5): which ways
+// this device has, the document, the check of chip and face, and the
+// hand-over to a phone. Real on a test network; the demo verifies at a tap.
+// Words only – no keys, addresses or codes are ever shown; QR codes carry
+// them.
+//
+// Sends "verify.done" { onLedger } once a person is verified – the wallet
+// books the welcome gift it brought (an answer false: the demo could not verify) –
+// then shows the "verified" screen. Hears "verify.for" { account, name, box }:
+// check someone else's document on this phone (features/helper).
+import { chipReader, cancelChip } from "../../native/chip.js";
+import { phoneCheckPossible } from "../../native/phone.js";
+import { verifyWithDocument } from "../../native/verify.js";
+import { openCamera, close as closeCamera } from "../../native/film.js";
+
+export const manifest = Object.freeze({
+  id: "verify",
+  title: "Verification",
+  screens: ["verify", "doc", "check", "handover"],
+  entries: [],
+  settings: [],
+  parts: [],
+  rules: ["identity", "verification"],
+  uses: [
+    "go", "toast", "need", "bus", "task", "account.name", "ui",
+    "device.on", "device.current", "device.account", "device.checkFor", "device.put", "device.take",
+    "device.present", "device.newBox", "device.verifyCode", "device.waitFor",
+  ],
+  events: { on: ["verify.for"], emit: ["verify.done"] },
+});
+
+export const html = `
+  <section class="screen" data-screen="verify">
+    <button class="back" data-back aria-label="Back">‹</button>
+    <h2 class="glow">Verify once</h2>
+    <p>We check that you are a real person with only one account. Then the check forgets you: no copy of your documents is kept.</p>
+    <div class="card">
+      <p class="label">You receive</p>
+      <p class="amount mid"><span>Your welcome gift</span><small>at once</small></p>
+      <p>Then Capita by your age on every birthday – as many as sales between members cover.</p>
+      <p class="label">It costs</p>
+      <p>Nothing.</p>
+    </div>
+    <div class="grow"></div>
+    <div class="ways" id="verify-ways"></div>
+    <button class="link" data-back>Not now</button>
+  </section>
+
+  <!-- verification: the document, then the chip, then the face (ADR 0021, 0024) -->
+  <section class="screen" data-screen="doc">
+    <button class="back" data-back aria-label="Back">‹</button>
+    <h2 class="glow" id="doc-title">Your document</h2>
+    <p class="sub" id="doc-for" hidden></p>
+    <div class="row seg" role="group" aria-label="Document">
+      <button class="btn small" type="button" data-doc="passport" aria-pressed="true">Passport</button>
+      <button class="btn small" type="button" data-doc="card" aria-pressed="false">ID card</button>
+    </div>
+    <form id="doc-form" autocomplete="off">
+      <div class="fields" data-fields="mrz">
+        <label class="label" for="doc-number">Document number</label>
+        <input id="doc-number" class="field small" autocapitalize="characters" maxlength="12" spellcheck="false" required>
+        <label class="label" for="doc-born">Date of birth</label>
+        <input id="doc-born" class="field small" type="date" required>
+        <label class="label" for="doc-expiry">Valid until</label>
+        <input id="doc-expiry" class="field small" type="date" required>
+      </div>
+      <div class="fields" data-fields="can" hidden>
+        <label class="label" for="doc-can">The six digits on the front</label>
+        <input id="doc-can" class="field small" inputmode="numeric" maxlength="6" pattern="[0-9]{6}">
+        <button type="button" class="link" id="doc-mrz">Use the numbers on the back instead</button>
+      </div>
+      <p class="fine">Only to open the chip. Not kept, not sent.</p>
+      <p class="fine warn" id="doc-note" hidden>A German ID card does not let anyone but the authorities read its photo. Use a passport – the ID card with its PIN comes later.</p>
+      <div class="grow"></div>
+      <button class="btn primary" type="submit">Continue</button>
+    </form>
+  </section>
+
+  <section class="screen center" data-screen="check">
+    <div class="cam" id="check-cam" hidden><video id="check-video" playsinline muted></video></div>
+    <div class="tick" id="check-icon" aria-hidden="true">◎</div>
+    <h2 class="glow" id="check-say">One moment …</h2>
+    <p class="sub" id="check-sub"></p>
+    <div class="grow"></div>
+    <button class="btn primary" id="check-done" hidden>Done</button>
+    <button class="btn" id="check-again" hidden>Try again</button>
+    <button class="link" id="check-cancel">Cancel</button>
+  </section>
+
+  <!-- a device that cannot check hands the check to a phone (ADR 0024, 0025) -->
+  <section class="screen center" data-screen="handover">
+    <button class="back" data-back aria-label="Back">‹</button>
+    <h2 class="glow">Verify with a phone</h2>
+    <p>On a phone with Capita – your own or a helper's – open Settings, choose “Help someone verify” and scan this code.</p>
+    <div class="qr" id="handover-qr" role="img" aria-label="Code for the phone"></div>
+    <p class="sub" id="handover-state">Waiting for the phone …</p>
+  </section>`;
+
+const platform = () => globalThis.Capacitor?.getPlatform?.() ?? "web";
+
+export function install(core) {
+  const { go, toast, bus, task, account, ui, device: D } = core;
+  const { plain, button, para } = ui;
+  const $ = (sel) => document.querySelector(sel);
+  /** Tells the features that a person is verified; false if one says it could not be done. */
+  const verified = async (onLedger) => !(await bus.emit("verify.done", { onLedger })).includes(false);
+
+  // ------------------------------------------------------------ which ways this device has
+  let target = null; // whom the next document check is for
+  bus.on("verify.for", (who) => { target = who; go("doc", true); });
+
+  async function ways() {
+    const box = $("#verify-ways");
+    box.replaceChildren();
+    if (!D.on()) {
+      box.append(
+        para("With your passport: your phone reads its chip and films your face – about two minutes. This demo is not connected to a network, so it verifies at a tap."),
+        button("Verify (demo)", true, async () => {
+          if (!(await verified(false))) return toast("Not enough Capita to pay the verification.");
+          go("verified", true);
+        }),
+      );
+      return;
+    }
+    const reader = await chipReader().catch(() => "no");
+    const canCheck = reader !== "no" && phoneCheckPossible() && (D.current().checks ?? []).includes("document");
+    if (canCheck) {
+      box.append(
+        para("Your passport's chip and your face, on this phone – about two minutes."),
+        button("Use my passport", true, () => { target = { account: D.account(), name: null, box: null }; go("doc"); }),
+        button("Use a phone", false, () => go("handover")),
+      );
+      if (reader === "off") box.append(para("Switch on NFC in the phone's settings first.", "warn"));
+    } else {
+      box.append(
+        para("This device cannot read a passport chip. A phone with Capita – yours or a helper's – does it for this account."),
+        button("Use a phone", true, () => go("handover")),
+      );
+    }
+  }
+
+  // ------------------------------------------------------------ the document
+  let kind = "passport";
+  let useCan = platform() !== "ios"; // iPhones open a chip only with the numbers
+  function docFields() {
+    document.querySelectorAll("[data-doc]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.doc === kind)));
+    const can = kind === "card" && useCan;
+    $('[data-fields="mrz"]').hidden = can;
+    $('[data-fields="can"]').hidden = !can;
+    $("#doc-note").hidden = kind !== "card";
+    for (const id of ["#doc-number", "#doc-born", "#doc-expiry"]) $(id).required = !can;
+    $("#doc-can").required = can;
+  }
+  document.querySelectorAll("[data-doc]").forEach((b) => b.addEventListener("click", () => { kind = b.dataset.doc; docFields(); }));
+  $("#doc-mrz").addEventListener("click", () => { useCan = false; docFields(); });
+  $("#doc-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const can = kind === "card" && useCan;
+    const key = can
+      ? { can: $("#doc-can").value.trim() }
+      : { documentNumber: $("#doc-number").value, birthDate: $("#doc-born").value, expiryDate: $("#doc-expiry").value };
+    if (can && !/^\d{6}$/.test(key.can)) return $("#doc-can").focus();
+    // The numbers leave the form at once: nothing typed is kept.
+    $("#doc-form").reset();
+    useCan = platform() !== "ios";
+    docFields();
+    check(key);
+    go("check", true);
+  });
+
+  // ------------------------------------------------------------ the check: chip, film, claim
+  const say = (text, word) => {
+    $("#check-say").textContent = text;
+    $("#check-icon").textContent = { chip: "▭", wait: "◎" }[word] ?? "◉";
+  };
+  function checkView({ camera = false, done = false, again = false, cancel = true } = {}) {
+    $("#check-cam").hidden = !camera;
+    $("#check-icon").hidden = camera;
+    $("#check-done").hidden = !done;
+    $("#check-again").hidden = !again;
+    $("#check-cancel").hidden = !cancel;
+  }
+  async function check(key) {
+    // Leaving the screen while the chip is read stops the reader too.
+    const signal = task.run("check", () => cancelChip().catch(() => {}));
+    const video = $("#check-video");
+    let stream = null;
+    const helping = !!target.box;
+    $("#check-sub").textContent = helping && target.name ? `For ${target.name}` : "";
+    checkView();
+    say("One moment …", "wait");
+    try {
+      const answer = await verifyWithDocument({
+        ...D.checkFor(target.account),
+        key, video, say,
+        camera: async () => { stream = await openCamera(video); checkView({ camera: true }); },
+      });
+      closeCamera(stream); stream = null;
+      if (signal.aborted) return;
+      checkView({ cancel: false });
+      if (helping) {
+        say("Handing over …", "wait");
+        await D.put(target.box, "claim", answer);
+        say("Done", "ok");
+        $("#check-sub").textContent = target.name ? `${target.name}'s Capita finishes by itself.` : "The other device finishes by itself.";
+      } else {
+        say("Almost there …", "wait");
+        await D.present(answer);
+        await verified(true);
+        // The ledger paid the welcome gift at once: say so, and what comes next.
+        task.stop();
+        return go("verified", true);
+      }
+      $("#check-icon").textContent = "✓";
+      checkView({ done: true, cancel: false });
+    } catch (e) {
+      closeCamera(stream);
+      const why = plain(e);
+      if (!why || signal.aborted) return;
+      checkView({ again: true });
+      say("Not verified", "no");
+      $("#check-sub").textContent = why;
+    }
+  }
+  $("#check-cancel").addEventListener("click", () => { cancelChip().catch(() => {}); task.stop(); go(target?.box ? "helper" : "home", true); });
+  $("#check-again").addEventListener("click", () => go("doc", true));
+  $("#check-done").addEventListener("click", () => go("home", true));
+
+  // ------------------------------------------------------------ hand-over: this device waits for a phone
+  async function handover() {
+    const signal = task.run("handover");
+    const box = D.newBox();
+    ui.drawQr($("#handover-qr"), D.verifyCode(box, account.name()));
+    $("#handover-state").textContent = "Waiting for the phone …";
+    try {
+      // The code lives ten minutes (ADR 0025).
+      const answer = await D.waitFor(() => D.take(box, "claim"), 600, signal);
+      if (!answer) { $("#handover-state").textContent = "The code ran out. Go back and try again."; return; }
+      $("#handover-state").textContent = "Checked. Confirm on this device …";
+      await D.present(answer);
+      await verified(true);
+      task.stop();
+      go("verified", true);
+    } catch (e) {
+      const why = plain(e);
+      if (why && !signal.aborted) $("#handover-state").textContent = why;
+    }
+  }
+
+  return {
+    render: {
+      verify: ways,
+      doc: core.need(() => {
+        if (!target) target = { account: D.account(), name: null, box: null };
+        $("#doc-title").textContent = target.box ? "Their document" : "Your document";
+        $("#doc-for").hidden = !target.name;
+        $("#doc-for").textContent = target.name ? `Verifying ${target.name}` : "";
+        docFields();
+      }),
+      handover: core.need(handover),
+      check() { if (task.running() !== "check") go("home", true); },
+    },
+  };
+}

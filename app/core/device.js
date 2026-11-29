@@ -3,17 +3,17 @@
 // key, the account the key acts for, the node and the identity service it
 // talks to, and the hand-over box between two devices. No screens here.
 //
-// Without a test network the app stays the demo of app.js: nothing leaves
+// Without a test network the app stays the demo (features/wallet): nothing leaves
 // the device. With one, verification, devices and money are real: the
 // balance is the ledger's, a payment is signed by this device's key
 // (ADR 0027).
 
-import * as K from "./chain/keys.js";
-import * as C from "./chain/calls.js";
-import * as L from "./chain/light.js";
-import { birthdayDays } from "./money.js";
+import * as K from "../chain/keys.js";
+import * as C from "../chain/calls.js";
+import * as L from "../chain/light.js";
 
-const SAVED = "capita-device-v1";
+/** Kept under the core's own prefix (ADR 0034 point 5; core/store.js moves the old key). */
+const SAVED = "core.device";
 /** `keys.home_delay` of `rules/alpha.toml`: a linked device takes the home after this. */
 export const HOME_DELAY_SECS = 7 * 86400;
 /** Sites whose passkeys the test chains accept (`runtime/src/genesis_config_presets.rs`). */
@@ -70,7 +70,7 @@ function vault(op, value) {
 const isChainSpec = (address) => /\.json(\?|#|$)/i.test(address);
 let lightStarting = null;
 function lightClient() {
-  lightStarting ??= import(new URL("./vendor/smoldot/index-browser.js", import.meta.url).href)
+  lightStarting ??= import(new URL("../vendor/smoldot/index-browser.js", import.meta.url).href)
     .then((smoldot) => L.start(saved.chainSpec, smoldot))
     .catch((e) => { lightStarting = null; throw e; });
   return lightStarting;
@@ -266,6 +266,13 @@ export async function present(answer) {
  * live numbers of the days a claim now would pay birthdays with, `today`
  * those of the last day the ledger closed (app/chain/calls.js, ADR 0036).
  */
+// Which day records a reading needs is the wallet's business (the payout
+// schedule, features/wallet/money.js): it says so once (`wantDays`), the
+// core reads them with every look at the money, also after a payment.
+let daysWanted = () => [];
+/** `fn(view)` answers the day numbers whose live numbers the money screens need. */
+export function wantDays(fn) { daysWanted = fn; }
+
 export async function money() {
   const acc = account();
   const [balance, state, rules, closed] = await Promise.all([
@@ -273,7 +280,7 @@ export async function money() {
   ]);
   const view = { cents: C.decodeBalance(balance), account: C.decodeAccount(state), rules: C.decodeRules(rules), days: {}, today: null };
   const last = C.decodeClosedUntil(closed);
-  const wanted = new Set(birthdayDays(view, Date.now()));
+  const wanted = new Set(daysWanted(view));
   if (last !== null) wanted.add(last);
   const records = await Promise.all([...wanted].map(async (day) => [day, C.decodeDay(await read(C.at.dayRecord(day)))]));
   for (const [day, numbers] of records) if (numbers) view.days[day] = numbers;

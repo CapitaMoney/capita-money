@@ -21,12 +21,14 @@ export const manifest = Object.freeze({
   screens: ["polls", "poll"],
   entries: [{ place: "home", label: "Polls", go: "polls" }],
   settings: [],
+  parts: [],
   rules: ["voting"],
-  uses: ["go", "toast", "store", "device.on", "device.read", "device.act", "device.submitBare", "device.waitFor"],
+  uses: ["go", "toast", "store", "device.ready", "device.read", "device.act", "device.submitBare", "device.waitFor"],
+  events: {},
   styles: ["voting.css"],
 });
 
-const HTML = `
+export const html = `
   <section class="screen" data-screen="polls">
     <button class="back" data-back aria-label="Back">‹</button>
     <h2 class="glow">Polls</h2>
@@ -49,7 +51,7 @@ const HTML = `
     <p class="fine">Test network: polls without legal force.</p>
   </section>`;
 
-/** Installs the feature into the core. Answers its screens and entries. */
+/** Installs the feature into the core (its html is in place). Answers its screens and entries. */
 export function install(core) {
   const { go, toast, store, device: D } = core;
   const base = new URL(".", import.meta.url);
@@ -125,10 +127,10 @@ export function install(core) {
   // ------------------------------------------------------------ polls
   async function paintPolls() {
     const ul = $("#polls-list");
-    $("#polls-join").hidden = !!secret() || !D.on();
+    $("#polls-join").hidden = !!secret() || !D.ready();
     $("#polls-join-btn").onclick = join;
     ul.replaceChildren();
-    if (!D.on()) {
+    if (!D.ready()) {
       ul.append(Object.assign(document.createElement("li"), { className: "empty", textContent: "Polls run on the test network. Connect in Settings." }));
       return;
     }
@@ -260,8 +262,7 @@ export function install(core) {
   }
 
   return {
-    html: HTML,
     render: { polls: paintPolls, poll: paintPoll },
-    entries: manifest.entries.map((e) => ({ ...e, visible: () => D.on() })),
+    entries: manifest.entries.map((e) => ({ ...e, visible: () => D.ready() })),
   };
 }

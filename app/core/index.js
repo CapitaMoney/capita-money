@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The core of the app (ADR 0034 point 5): the shell and its screens
+// (welcome, name, home, settings, scan), navigation, the account's name,
+// storage, the event bus, words and the device on the chain (device.js).
+// Everything else is a feature (features/list.js) that gets the core's
+// services through install() and nothing more (loader.js).
+// Battery: no timers, no polling here.
+import * as D from "./device.js";
+import { raw, scoped, migrate } from "./store.js";
+import { bus as makeBus, scopedBus } from "./bus.js";
+import { CORE_SCREENS, assemble, scope, screensOf } from "./loader.js";
+import { plain, button, para, drawQr } from "./ui.js";
+import { scan as readQr } from "./scan.js";
+import { FEATURES } from "../features/list.js";
+
+const $ = (sel) => document.querySelector(sel);
+const warn = (what) => (e) => console.warn(what, e);
+
+migrate(raw);
+D.load();
+const events = makeBus();
+const coreStore = scoped("core");
+
+// ------------------------------------------------------------ the account
+// Only its name is the core's; what it holds is the features' business.
+const MAX_NAME = 40;
+const cleanName = (name) => String(name ?? "").replace(/\s+/g, " ").trim().slice(0, MAX_NAME);
+function theAccount() {
+  try { const a = JSON.parse(coreStore.get("account")); return a && a.v === 1 && a.name ? a : null; } catch { return null; }
+}
+const account = {
+  name: () => theAccount()?.name ?? null,
+  exists: () => !!theAccount(),
+  /** A new account on this device; features hear core.account.created. */
+  create(name) {
+    const clean = cleanName(name);
+    if (!clean) throw new Error("name");
+    coreStore.set("account", JSON.stringify({ v: 1, name: clean }));
+    return events.emit("core.account.created", { name: clean });
+  },
+  rename(name) {
+    const clean = cleanName(name);
+    if (!clean) return null;
+    coreStore.set("account", JSON.stringify({ ...theAccount(), name: clean }));
+    events.emit("core.account.renamed", { name: clean }).catch(warn("rename"));
+    return clean;
+  },
+  /** Forgets the account on this device (the demo's "Start again"). */
+  reset() { coreStore.del("account"); },
+};
+
+// ------------------------------------------------------------ navigation
+// Hash routes, so the phone's back button works.
+const render = {};
+const access = new Map(CORE_SCREENS.map((s) => [s.id, s.account]));
+let startScreen = null;
+function show(name) {
+  document.querySelectorAll(".screen").forEach((el) => el.classList.toggle("on", el.dataset.screen === name));
+  render[name]?.();
+  window.scrollTo(0, 0);
+  const first = document.querySelector(`.screen.on input`);
+  if (first && name === "name") setTimeout(() => first.focus(), 250);
+}
+function go(name, replace = false) {
+  if (replace) location.replace(`#${name}`); else location.hash = name;
+}
+function route() {
+  const has = account.exists();
+  const want = location.hash.slice(1) || (has ? "home" : "welcome");
+  if (task.screen && task.screen !== want) { task.leave?.(); stopTask(); }
+  const need = access.get(want) ?? "need";
+  if (!has && need === "need") return go("welcome", true);
+  if (has && need === "none") return go("home", true);
+  if (!access.has(want)) return go(has ? "home" : "welcome", true);
+  show(want);
+}
+window.addEventListener("hashchange", route);
+document.addEventListener("click", (e) => {
+  const t = e.target.closest("[data-go],[data-back]");
+  if (!t) return;
+  if (t.hasAttribute("data-back")) history.length > 1 ? history.back() : go("home");
+  else go(t.dataset.go);
+});
+
+// One task at a time runs behind a screen (a check, a wait, the camera);
+// leaving that screen stops it, and calls its `leave` first.
+const task = { ctl: null, screen: null, leave: null };
+function stopTask() { task.ctl?.abort(); task.ctl = null; task.screen = null; task.leave = null; }
+function runTask(screen, leave = null) {
+  stopTask();
+  task.ctl = new AbortController();
+  task.screen = screen;
+  task.leave = leave;
+  return task.ctl.signal;
+}
+
+// Screens that act on the chain need the test network and this device's key.
+const needNet = (fn) => (...args) => {
+  if (D.on() && D.hasKey()) return fn(...args);
+  toast(D.on() ? "Open your account first." : "Connect to the test network first.");
+  go(D.on() ? "home" : "network", true);
+};
+
+// ------------------------------------------------------------ toast
+let toastTimer = 0;
+function toast(text) {
+  const t = $("#toast");
+  t.textContent = text;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 3200);
+}
+
+// ------------------------------------------------------------ first minute
+$("#name-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const name = cleanName($("#name-input").value);
+  if (!name) return $("#name-input").focus();
+  account.create(name).catch(warn("new account"));
+  go(startScreen ?? "home", true);
+  // On a test network the device makes its key now and opens the account.
+  if (D.on() && !D.hasKey()) {
+    D.makeKey(name).then(() => D.ensureOpen()).then(() => events.emit("core.key.ready"))
+      .catch(() => toast("Not connected yet – Capita tries again when you verify."));
+  }
+});
+
+// ------------------------------------------------------------ core screens
+// Features paint their parts of these when they hear core.screen.<name>.
+const entries = { home: [], settings: [] };
+function paintEntries(box, list, frame = box) {
+  box.replaceChildren();
+  for (const e of list) {
+    if (e.visible && !e.visible()) continue;
+    const b = Object.assign(document.createElement("button"), { className: "btn small", textContent: e.label });
+    b.dataset.go = e.go;
+    box.append(b);
+  }
+  frame.hidden = !box.children.length;
+}
+const screenEvent = (name) => events.emit(`core.screen.${name}`).catch(warn(name));
+render.welcome = () => screenEvent("welcome");
+render.home = () => {
+  screenEvent("home");
+  paintEntries($("#feature-entries"), entries.home);
+};
+render.settings = () => {
+  $("#rename").value = account.name() ?? "";
+  paintEntries($("#settings-entries"), entries.settings, $("#settings-net"));
+  screenEvent("settings");
+};
+$("#rename").addEventListener("change", (e) => {
+  const n = account.rename(e.target.value);
+  if (n) toast("Name changed"); else e.target.value = account.name() ?? "";
+});
+
+// ------------------------------------------------------------ scanning a code
+let scanned = null; // what to do with an accepted code
+let scanBack = "helper"; // where a code that does not fit leads back to
+async function scanner() {
+  const signal = runTask("scan");
+  try {
+    const text = await readQr($("#scan-video"), (t) => !!D.readCode(t), signal);
+    const code = D.readCode(text);
+    if (!code.sameService) { toast("This code belongs to another test network."); return go(scanBack, true); }
+    scanned?.(code);
+  } catch (e) {
+    const why = plain(e);
+    if (why && !signal.aborted) $("#scan-sub").textContent = e?.name === "NotAllowedError" ? "The camera is needed to read the code." : why;
+  }
+}
+/** Opens the camera for a Capita code; `then(code)` gets what D.readCode read. */
+function startScan(title, sub, then, back = "helper") {
+  $("#scan-title").textContent = title;
+  $("#scan-sub").textContent = sub;
+  scanned = then;
+  scanBack = back;
+  go("scan");
+}
+render.scan = needNet(scanner);
+
+// ------------------------------------------------------------ features
+function services(id, m, offs) {
+  const b = scopedBus(events, id, m.events);
+  const all = {
+    go, toast, need: needNet, scan: startScan,
+    store: scoped(id),
+    bus: Object.freeze({ on: (name, fn) => { const off = b.on(name, fn); offs.push(off); return off; }, emit: b.emit }),
+    "task.run": runTask, "task.stop": stopTask, "task.running": () => task.screen,
+    "account.name": account.name, "account.exists": account.exists, "account.create": account.create, "account.reset": account.reset,
+    "ui.plain": plain, "ui.button": button, "ui.para": para, "ui.drawQr": drawQr,
+    "device.ready": () => D.on() && D.hasKey(),
+  };
+  for (const [k, v] of Object.entries(D)) all[`device.${k}`] = v;
+  return all;
+}
+function insert(html, into) {
+  const t = document.createElement("template");
+  t.innerHTML = html;
+  const nodes = [...t.content.childNodes];
+  into.append(...nodes);
+  return nodes;
+}
+async function loadFeatures() {
+  const modules = {};
+  for (const id of FEATURES) {
+    try { modules[id] = await import(`../features/${id}/index.js`); } catch (e) { console.warn(`feature ${id} not loaded`, e); }
+  }
+  const put = assemble(FEATURES, modules);
+  for (const s of put.skipped) console.warn(`feature ${s.id} not loaded: ${s.why}`);
+  for (const { id, manifest: m, module: mod } of put.features) {
+    const added = [];
+    const offs = []; // what it hears, stopped again if it fails to install
+    try {
+      for (const css of m.styles ?? []) {
+        added.push(document.head.appendChild(Object.assign(document.createElement("link"), { rel: "stylesheet", href: `features/${id}/${css}` })));
+      }
+      added.push(...insert(mod.html ?? "", $("main")));
+      for (const slot of m.parts ?? []) added.push(...insert(mod.parts[slot], $(`[data-slot="${slot}"]`)));
+      const f = mod.install(scope(m, services(id, m, offs))) ?? {};
+      for (const s of screensOf(m)) access.set(s.id, s.account);
+      Object.assign(render, f.render ?? {});
+      entries.home.push(...(f.entries ?? m.entries ?? []));
+      entries.settings.push(...(f.settings ?? m.settings ?? []));
+      if (m.start && !startScreen) startScreen = m.start;
+    } catch (e) {
+      added.forEach((n) => n.remove());
+      offs.forEach((off) => off());
+      console.warn(`feature ${id} not loaded`, e);
+    }
+  }
+}
+
+// ------------------------------------------------------------ start
+export function start() {
+  loadFeatures().finally(route);
+  if ("serviceWorker" in navigator && location.protocol === "https:") {
+    navigator.serviceWorker.register("sw.js").catch(() => {});
+  }
+}

@@ -26,6 +26,8 @@
 *{box-sizing:border-box}
 /* `hidden` wins over the display of cards, buttons and rows. */
 [hidden]{display:none!important}
+/* A slot a feature fills (index.html, ADR 0034): its content sits in the screen as if written there. */
+[data-slot]{display:contents}
 html,body{margin:0;height:100%}
 body{
   background:

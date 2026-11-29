@@ -2,7 +2,7 @@
 // Run: node --test app/tests/
 import test from "node:test";
 import assert from "node:assert/strict";
-import * as L from "../logic.js";
+import * as L from "../features/wallet/logic.js";
 
 const T0 = Date.UTC(2026, 10, 14, 9, 0, 0);
 const DAY = 86400000;

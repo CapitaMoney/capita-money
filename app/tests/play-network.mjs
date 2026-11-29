@@ -21,8 +21,8 @@ import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as K from "../chain/keys.js";
 import * as C from "../chain/calls.js";
-import * as M from "../money.js";
-import { ageAt } from "../logic.js";
+import * as M from "../features/wallet/money.js";
+import { ageAt } from "../features/wallet/logic.js";
 
 const port = Number(process.argv[2] ?? 8000);
 const root = join(fileURLToPath(new URL(".", import.meta.url)), "..");

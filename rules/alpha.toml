@@ -865,7 +865,7 @@ id = "welcome-gift"
 rule = "Right at the first verification with a date of birth an account receives the welcome gift at once, without a claim: issuance.welcome.seed, or what one weighted year is paid that day when more; once per person – a new key after a lost one earns no second. It makes the person a member (counted in verified_members and the total age weight). No Capita before it: a new account starts with nothing, and verification is not paid in Capita (rule 5 v0.33). The app says so on the spot and asks to allow notifications."
 status = "decided"
 source = "owner O20, O30, O35, ADR 0036"
-code = ["crates/capita-core/src/issuance/mod.rs", "crates/capita-core/src/lifecycle.rs", "pallets/capita/src/lib.rs", "app/screens.js"]
+code = ["crates/capita-core/src/issuance/mod.rs", "crates/capita-core/src/lifecycle.rs", "pallets/capita/src/lib.rs", "app/features/wallet/index.js"]
 
 [[register]]
 id = "recruit-commission"

@@ -16,26 +16,41 @@ The money screens with a ledger, without building a chain: `node tests/play-netw
 cd app
 npm test
 ```
-Tests cover `logic.js` (the demo: start grant, verification, Capita by age, claim window, no debt, amounts), `money.js` (the ledger's money as the screens show it) and `chain/` (the calls sent and the values read; the same bytes are checked by the runtime).
+Tests cover `features/wallet/logic.js` (the demo: start grant, verification, Capita by age, claim window, no debt, amounts), `features/wallet/money.js` (the ledger's money as the screens show it), `chain/` (the calls sent and the values read; the same bytes are checked by the runtime), the voting feature, and the app as core plus features (`tests/features.test.mjs`: every manifest, each feature switched off in turn, imports only through the core, the move of old storage keys, what the offline shell caches).
+
+## Core and features (ADR 0034 point 5)
+The app is a small core and features it loads from one list, `features/list.js`. A feature is a folder `features/<id>/` whose `index.js` exports a `manifest` (id, screens, start screen, home and settings buttons, the slots of core screens it fills, the rule namespaces it follows, the core services it uses, the events it hears and sends), its screens as `html`, its `parts` for the core's slots and `install(core)`. `core/loader.js` says what each field holds and checks it; the core gives a feature only the services its manifest names. Features never import each other: they talk through the core's services and its event bus (`core/bus.js`) – for example "verify.done" (the wallet books the age in Capita) or "verify.for" (the helper asks the verify feature to check someone else's document). What a feature keeps on the device starts with its id (`wallet.book`, `voting.secret`); the core's keys start with `core.`. Old keys from before the split move once (`core/store.js`), so nobody testing loses anything.
+
+**Switching a feature off:** take it off `features/list.js`; the folder can stay. Its screens, buttons and parts disappear, the rest works (tested for each feature). **A new feature:** a new folder with its manifest, one line in the list, its files in `sw.js`.
+
+| Feature | Screens | What |
+|---|---|---|
+| `wallet` | gift, verified, receive, send, amount, sent, history (+ balance and recent on home, demo in settings) | the money – the ledger's on a test network (ADR 0027), else the demo (`logic.js`); `money.js`: the ledger's money as the screens show it |
+| `verify` | verify, doc, check, handover | verification on this phone (chip and face) or handed to a phone (ADR 0021, 0024, 0025) |
+| `devices` | devices, adddevice, link | the devices of one account, linking a new one, the main device (ADR 0020) |
+| `helper` | helper | help someone verify: scan their code, then the verify feature checks their document |
+| `network` | network | joining and leaving a test network |
+| `voting` | polls, poll | secret polls on the test network (ADR 0035) |
 
 ## Files
 | File | What |
 |---|---|
-| `index.html` | all screens |
+| `index.html` | the shell and the core's screens (welcome, name, home, settings, scan) with the slots features fill |
 | `app.css` | look (P02 sci-fi colours and type, reduced) |
-| `app.js` | screens, navigation, storage |
-| `logic.js` | the demo's money and rules; mirrors `rules/alpha.toml` |
-| `money.js` | the ledger's money as the screens show it: what may be sent, birthdays due, the device's own history (ADR 0027) |
-| `device.js` | this device on a test network: its key, its account, acting on the chain, reading and paying money, the hand-over box (ADR 0025) |
-| `screens.js` | verify (own phone, another phone, helper), devices, linking, test network |
-| `scan.js` | reading QR codes with the camera (the browser's detector, else `vendor/jsQR.js`) |
+| `app.js` | starts the core |
+| `core/index.js` | navigation, the account's name, toast, settings, the code scanner, loading the features |
+| `core/loader.js`, `core/bus.js`, `core/store.js`, `core/ui.js` | the feature contract, the event bus, storage with prefixes and the move of old keys, words and small pieces of screens |
+| `core/device.js` | this device on a test network: its key, its account, acting on the chain, reading and paying money, the hand-over box (ADR 0025) |
+| `core/scan.js` | reading QR codes with the camera (the browser's detector, else `vendor/jsQR.js`) |
 | `chain/calls.js`, `chain/xxhash.js` | the calls these screens send and the chain state they read; vectors `tests/call-vectors.json` (checked by the runtime) and `tests/state-vectors.json` (written by the runtime) |
+| `native/` | the phone's chip reader, film and phone check (Capacitor plugins) |
+| `features/` | the features above |
 | `sw.js`, `manifest.webmanifest`, `icons/` | install and offline |
 | `vendor/qrcode.mjs` | QR code generator, MIT, Kazuhiko Arase |
 | `vendor/jsQR.js` | QR code reader jsQR 1.4.0, Apache-2.0, Cosmo Wolfe (licence beside it) |
 | `fonts/` | Chakra Petch, IBM Plex Sans (SIL OFL 1.1, licences beside them) |
 
-Changing a rule value: change it in `rules/alpha.toml` and in `RULES` in `logic.js` (the demo only – on a test network the app reads the rules from the chain).
+Changing a rule value: change it in `rules/alpha.toml` and in `RULES` in `features/wallet/logic.js` (the demo only – on a test network the app reads the rules from the chain).
 
 ## Test network (build plan step 5)
 Without one the app is the demo above. Settings → *Test network* (or a link `…/?node=http://HOST:9944&service=http://HOST:8787`) joins a test chain (`capita-node --dev --rpc-cors all`) and an identity service (`capita-issuer`, with `[checks.document]` for passports) on a computer in the same network. Then:

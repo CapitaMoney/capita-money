@@ -15,6 +15,9 @@
 <body>
 <main id="app" aria-live="polite">
 
+  <!-- the core's screens (core/index.js); features add theirs and fill the
+       data-slot places (features/list.js, ADR 0034 point 5) -->
+
   <!-- 0–10 s: one sentence, one button -->
   <section class="screen center" data-screen="welcome">
     <div class="mark" aria-hidden="true">C</div>
@@ -22,9 +25,9 @@
     <p class="lead">Money everyone receives, equally.</p>
     <div class="grow"></div>
     <button class="btn primary" data-go="name">Start</button>
-    <button class="link" data-go="link" id="welcome-link" hidden>I already use Capita on another device</button>
+    <div data-slot="welcome.join"></div>
     <p class="fine">An experiment. No sign-up, no e-mail, no password.</p>
-    <button class="link fine" data-go="network">Test network</button>
+    <div data-slot="welcome.end"></div>
   </section>
 
   <!-- 10–25 s: the only thing we ask -->
@@ -39,131 +42,15 @@
     </form>
   </section>
 
-  <!-- 25–40 s: the moment -->
-  <section class="screen center" data-screen="gift">
-    <p class="kicker" id="gift-hello">Welcome</p>
-    <!-- issuance.welcome.seed of rules/alpha.toml -->
-    <div class="amount huge glow" aria-label="1.00 Capita"><span>1.00</span><small>Capita</small></div>
-    <p class="lead">Your welcome gift – everyone gets one, once verified.</p>
-    <p>Verify once, free. Then every birthday brings Capita by your age – as many as sales between members cover.</p>
-    <div class="grow"></div>
-    <button class="btn primary" data-go="home">Open Capita</button>
-  </section>
-
   <!-- 40–60 s and every day after -->
   <section class="screen" data-screen="home">
     <header class="top">
       <span class="brand">Capita</span>
       <button class="icon" data-go="settings" aria-label="Settings">⚙</button>
     </header>
-    <div class="balance">
-      <div class="amount big glow"><span id="balance">0.00</span><small>Capita</small></div>
-      <p class="sub" id="balance-sub"></p>
-    </div>
-    <div class="card next" id="next-card"></div>
-    <div class="row">
-      <button class="btn" data-go="receive">Receive</button>
-      <button class="btn" data-go="send">Send</button>
-    </div>
+    <div data-slot="home.top"></div>
     <div class="row wrap" id="feature-entries" hidden></div>
-    <h3 class="section">Recent</h3>
-    <ul class="list" id="recent"></ul>
-    <button class="link" data-go="history">See all</button>
-  </section>
-
-  <section class="screen" data-screen="verify">
-    <button class="back" data-back aria-label="Back">‹</button>
-    <h2 class="glow">Verify once</h2>
-    <p>We check that you are a real person with only one account. Then the check forgets you: no copy of your documents is kept.</p>
-    <div class="card">
-      <p class="label">You receive</p>
-      <p class="amount mid"><span>Your welcome gift</span><small>at once</small></p>
-      <p>Then Capita by your age on every birthday – as many as sales between members cover.</p>
-      <p class="label">It costs</p>
-      <p>Nothing.</p>
-    </div>
-    <div class="grow"></div>
-    <div class="ways" id="verify-ways"></div>
-    <button class="link" data-back>Not now</button>
-  </section>
-
-  <!-- verification: the document, then the chip, then the face (ADR 0021, 0024) -->
-  <section class="screen" data-screen="doc">
-    <button class="back" data-back aria-label="Back">‹</button>
-    <h2 class="glow" id="doc-title">Your document</h2>
-    <p class="sub" id="doc-for" hidden></p>
-    <div class="row seg" role="group" aria-label="Document">
-      <button class="btn small" type="button" data-doc="passport" aria-pressed="true">Passport</button>
-      <button class="btn small" type="button" data-doc="card" aria-pressed="false">ID card</button>
-    </div>
-    <form id="doc-form" autocomplete="off">
-      <div class="fields" data-fields="mrz">
-        <label class="label" for="doc-number">Document number</label>
-        <input id="doc-number" class="field small" autocapitalize="characters" maxlength="12" spellcheck="false" required>
-        <label class="label" for="doc-born">Date of birth</label>
-        <input id="doc-born" class="field small" type="date" required>
-        <label class="label" for="doc-expiry">Valid until</label>
-        <input id="doc-expiry" class="field small" type="date" required>
-      </div>
-      <div class="fields" data-fields="can" hidden>
-        <label class="label" for="doc-can">The six digits on the front</label>
-        <input id="doc-can" class="field small" inputmode="numeric" maxlength="6" pattern="[0-9]{6}">
-        <button type="button" class="link" id="doc-mrz">Use the numbers on the back instead</button>
-      </div>
-      <p class="fine">Only to open the chip. Not kept, not sent.</p>
-      <p class="fine warn" id="doc-note" hidden>A German ID card does not let anyone but the authorities read its photo. Use a passport – the ID card with its PIN comes later.</p>
-      <div class="grow"></div>
-      <button class="btn primary" type="submit">Continue</button>
-    </form>
-  </section>
-
-  <section class="screen center" data-screen="check">
-    <div class="cam" id="check-cam" hidden><video id="check-video" playsinline muted></video></div>
-    <div class="tick" id="check-icon" aria-hidden="true">◎</div>
-    <h2 class="glow" id="check-say">One moment …</h2>
-    <p class="sub" id="check-sub"></p>
-    <div class="grow"></div>
-    <button class="btn primary" id="check-done" hidden>Done</button>
-    <button class="btn" id="check-again" hidden>Try again</button>
-    <button class="link" id="check-cancel">Cancel</button>
-  </section>
-
-  <!-- the moment after a verification: the welcome gift, at once (ADR 0036) -->
-  <section class="screen center" data-screen="verified">
-    <div class="tick" aria-hidden="true">✓</div>
-    <p class="kicker">Verified</p>
-    <div class="amount huge glow" id="verified-amount"><span id="verified-cents">0.00</span><small>Capita</small></div>
-    <p class="lead" id="verified-lead"></p>
-    <p id="verified-next"></p>
-    <div class="grow"></div>
-    <button class="btn" id="verified-notify" hidden>Allow notifications</button>
-    <p class="sub" id="verified-notify-note" hidden>So Capita can tell you when your birthday Capita arrive.</p>
-    <button class="btn primary" data-go="home">Done</button>
-  </section>
-
-  <!-- a device that cannot check hands the check to a phone (ADR 0024, 0025) -->
-  <section class="screen center" data-screen="handover">
-    <button class="back" data-back aria-label="Back">‹</button>
-    <h2 class="glow">Verify with a phone</h2>
-    <p>On a phone with Capita – your own or a helper's – open Settings, choose “Help someone verify” and scan this code.</p>
-    <div class="qr" id="handover-qr" role="img" aria-label="Code for the phone"></div>
-    <p class="sub" id="handover-state">Waiting for the phone …</p>
-  </section>
-
-  <section class="screen" data-screen="helper">
-    <button class="back" data-back aria-label="Back">‹</button>
-    <h2 class="glow">Help someone verify</h2>
-    <p>Your phone reads their passport and films their face. The identity service checks both and forgets them – your phone keeps nothing either.</p>
-    <div class="card">
-      <p class="label">They have Capita</p>
-      <p>They open Verify and choose “Use a phone”. Scan the code they show – it can be your own laptop too.</p>
-      <button class="btn primary" id="helper-scan">Scan their code</button>
-    </div>
-    <div class="card muted">
-      <p class="label">They have no phone</p>
-      <p>Coming later: an account they use by showing their passport and face at a helper, each time.</p>
-    </div>
-    <p class="fine" id="helper-note"></p>
+    <div data-slot="home.bottom"></div>
   </section>
 
   <section class="screen center" data-screen="scan">
@@ -171,97 +58,6 @@
     <h2 class="glow" id="scan-title">Scan the code</h2>
     <div class="cam"><video id="scan-video" playsinline muted></video></div>
     <p class="sub" id="scan-sub"></p>
-  </section>
-
-  <!-- devices of one account (ADR 0020, 0024) -->
-  <section class="screen" data-screen="devices">
-    <button class="back" data-back aria-label="Back">‹</button>
-    <h2 class="glow">Your devices</h2>
-    <ul class="list" id="devices-list"><li class="empty">One moment …</li></ul>
-    <div class="card" id="devices-claim" hidden></div>
-    <button class="btn" id="devices-add">Use Capita on another device</button>
-    <div class="card" id="devices-lost"></div>
-    <p class="fine">Up to three devices. Removing Capita from a device removes its key.</p>
-  </section>
-
-  <section class="screen" data-screen="adddevice">
-    <button class="back" data-back aria-label="Back">‹</button>
-    <h2 class="glow">Add this device?</h2>
-    <p id="add-what">It will pay from your account, like this phone.</p>
-    <p class="sub" id="add-state">Waiting for the other device …</p>
-    <div class="grow"></div>
-    <button class="btn primary" id="add-go" disabled>Add</button>
-    <button class="link" data-back>Not now</button>
-  </section>
-
-  <section class="screen center" data-screen="link">
-    <button class="back" data-back aria-label="Back">‹</button>
-    <h2 class="glow">Join your account</h2>
-    <p>On your phone: Settings → Your devices → “Use Capita on another device”. Then scan this code.</p>
-    <div class="qr" id="link-qr" role="img" aria-label="Code for your phone"></div>
-    <p class="sub" id="link-state">Waiting for your phone …</p>
-  </section>
-
-  <section class="screen" data-screen="network">
-    <button class="back" data-back aria-label="Back">‹</button>
-    <h2 class="glow">Test network</h2>
-    <p>For testing with the people who build Capita: a test chain and an identity service on a computer near you. Test money only.</p>
-    <form id="net-form" autocomplete="off">
-      <label class="label" for="net-node">Chain address</label>
-      <input id="net-node" class="field small" inputmode="url" spellcheck="false" placeholder="http://192.168.1.20:9944" required>
-      <label class="label" for="net-service">Identity service address</label>
-      <input id="net-service" class="field small" inputmode="url" spellcheck="false" placeholder="http://192.168.1.20:8787" required>
-      <p class="sub" id="net-state"></p>
-      <div class="grow"></div>
-      <button class="btn primary" type="submit">Connect</button>
-    </form>
-    <button class="link" id="net-leave" hidden>Leave the test network</button>
-  </section>
-
-  <section class="screen center" data-screen="receive">
-    <button class="back" data-back aria-label="Back">‹</button>
-    <h2 class="glow">Receive</h2>
-    <p>Show this to the person paying you.</p>
-    <div class="qr" id="qr" role="img" aria-label="Your payment code"></div>
-    <p class="who" id="receive-name"></p>
-    <p class="sub" id="receive-state" role="status"></p>
-    <label class="label" for="receive-amount">Ask for an amount (optional)</label>
-    <input id="receive-amount" class="field small" inputmode="decimal" placeholder="0.00">
-  </section>
-
-  <section class="screen" data-screen="send">
-    <button class="back" data-back aria-label="Back">‹</button>
-    <h2 class="glow">Send to</h2>
-    <button class="btn" id="scan">Scan their code</button>
-    <h3 class="section">People</h3>
-    <ul class="list pick" id="people"></ul>
-  </section>
-
-  <section class="screen" data-screen="amount">
-    <button class="back" data-back aria-label="Back">‹</button>
-    <h2 class="glow" id="amount-to">To</h2>
-    <div class="amount big entry"><span id="amount-show">0</span><small>Capita</small></div>
-    <p class="sub" id="amount-hint"></p>
-    <div class="keys" id="keys">
-      <button>1</button><button>2</button><button>3</button>
-      <button>4</button><button>5</button><button>6</button>
-      <button>7</button><button>8</button><button>9</button>
-      <button>.</button><button>0</button><button aria-label="Delete">⌫</button>
-    </div>
-    <button class="btn primary" id="send-go" disabled>Send</button>
-  </section>
-
-  <section class="screen center" data-screen="sent">
-    <div class="tick" aria-hidden="true">✓</div>
-    <h2 class="glow" id="sent-text">Sent</h2>
-    <div class="grow"></div>
-    <button class="btn primary" data-go="home">Done</button>
-  </section>
-
-  <section class="screen" data-screen="history">
-    <button class="back" data-back aria-label="Back">‹</button>
-    <h2 class="glow">History</h2>
-    <ul class="list" id="all"></ul>
   </section>
 
   <section class="screen" data-screen="settings">
@@ -272,29 +68,16 @@
       <input id="rename" class="field small" maxlength="40">
     </div>
     <div class="card" id="settings-net" hidden>
-      <div class="row wrap">
-        <button class="btn small" data-go="devices">Your devices</button>
-        <button class="btn small" data-go="helper">Help someone verify</button>
-      </div>
+      <div class="row wrap" id="settings-entries"></div>
     </div>
-    <div class="card" id="settings-lost">
-      <p class="label">Lost your phone?</p>
-      <p>Install Capita on the new one and verify again. Your Capita move over after a week – no passwords or secret words to keep.</p>
-    </div>
+    <div data-slot="settings.cards"></div>
     <div class="card">
       <p class="label">About Capita</p>
       <p>An experiment: what happens when every person receives the same small income? Capita cannot be borrowed and cannot be sold for euros. It is spent among people.</p>
-      <p class="fine" id="verified-until"></p>
+      <div data-slot="settings.about"></div>
     </div>
-    <div class="card demo" id="settings-demo">
-      <p class="label">Demo</p>
-      <div class="row wrap">
-        <button class="btn small" id="demo-pay">A friend pays you 2.00</button>
-        <button class="btn small" id="demo-week">One week later</button>
-        <button class="btn small" id="demo-reset">Start again</button>
-      </div>
-    </div>
-    <button class="link fine" data-go="network">Test network</button>
+    <div data-slot="settings.more"></div>
+    <div data-slot="settings.end"></div>
   </section>
 
 </main>
