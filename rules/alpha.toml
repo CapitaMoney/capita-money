@@ -547,10 +547,17 @@ note = "Longest random wait of the app between the tap and sending a ballot, so 
 
 [[register]]
 id = "one-way"
-rule = "Capita can be bought with ordinary money. There is no way back: no function sells Capita."
+rule = "Capita can be bought with ordinary money. There is no way back: Capita are never traded against any currency, and no function sells them. The one exception, paying in person, is the entry `in-person`."
 status = "decided"
 source = "diary 3"
 code = ["crates/capita-core/src/issuance/mod.rs", "pallets/door/src/lib.rs", "services/door/src/door.rs"]
+
+[[register]]
+id = "in-person"
+rule = "A guest may pay a real purchase in person (food, dining) with Capita by phone; the merchant is credited in euros. Where the euros come from is open (2discuss Z)."
+status = "decided"
+source = "owner 2026-11-15, rules v0.14 rule 3"
+planned = "app (receiver QR) and euro source, after 2discuss Z"
 
 [[register]]
 id = "device-keys"
