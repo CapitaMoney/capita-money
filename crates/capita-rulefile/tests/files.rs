@@ -27,8 +27,9 @@
 
 use std::path::{Path, PathBuf};
 
-use capita_core::types::{Amount, Duration, Share};
-use capita_rulefile::units::{Money, Percent, Span};
+use capita_core::params::YearlyCap;
+use capita_core::types::{Amount, CountryCode, Duration, Factor, Share};
+use capita_rulefile::units::{CapValue, Money, Multiplier, Percent, Ratio, Span};
 use capita_rulefile::{codegen, RuleSet, Status};
 
 fn root() -> PathBuf {
@@ -146,15 +147,36 @@ fn a_file_becomes_the_parameters_of_the_core() {
     let set = fixture();
     let p = set.params().unwrap();
     assert_eq!(p.version.0, 1);
-    assert_eq!(p.start_grant, Amount::from_cents(100));
     assert_eq!(p.ladder.len(), 2);
     assert!(p.ladder[0].rate.is_zero());
     assert_eq!(p.ladder[1].rate.amount(), Amount::from_cents(1_000));
     assert_eq!(p.ladder[1].rate.per(), Duration::MONTH);
-    assert_eq!(p.age.per_year, Amount::from_cents(300));
-    assert_eq!(p.age.at_verification, Amount::from_cents(150));
-    assert_eq!(p.age.min_level.0, 1);
-    assert!(p.age.by_country.is_empty());
+    let i = &p.issuance;
+    assert_eq!(i.min_level.0, 1);
+    assert_eq!(i.age_group.working_from_age, 18);
+    assert_eq!(i.age_group.pension_from_age, 67);
+    assert_eq!(i.age_group.kids.group_weight, Factor::from_ppm(500_000));
+    assert_eq!(i.age_group.kids.age_lid, None);
+    assert_eq!(i.age_group.kids.yearly_cap, YearlyCap::Gni);
+    assert_eq!(i.age_group.working.age_lid, Some(15));
+    assert_eq!(i.age_group.working.group_weight, Factor::ONE);
+    assert_eq!(
+        i.age_group.working.yearly_cap,
+        YearlyCap::Lowered(Amount::from_cents(12_000))
+    );
+    assert_eq!(
+        i.age_group.pension.group_weight,
+        Factor::from_ppm(2_000_000)
+    );
+    assert_eq!(i.gni.default, Amount::from_cents(30_000));
+    // The table is read only with the file (`RuleSet::read`).
+    assert!(i.gni.by_country.is_empty());
+    assert_eq!(i.baseline.step, Amount::from_cents(5));
+    assert_eq!(i.baseline.backing_target, Factor::from_ppm(2_000_000));
+    assert_eq!(i.payout_ceiling.start, Amount::from_cents(100));
+    assert_eq!(i.payout_ceiling.max, Amount::from_cents(300));
+    assert_eq!(i.payout_ceiling.hold_days, 365);
+    assert_eq!(i.welcome.seed, Amount::from_cents(200));
     assert_eq!(p.claim_window.secs(), 14 * 86_400);
     assert_eq!(p.caps.global_cap, Amount::from_cents(100_000_000));
     assert_eq!(p.loans.repayment_share.ppm(), 500_000);
@@ -170,7 +192,7 @@ fn a_file_becomes_the_parameters_of_the_core() {
     assert_eq!(set.identity.minimum_age.value, 0);
     assert_eq!(set.identity.key_move_delay.value.0.secs(), 7 * 86_400);
     assert!(!set.identity.face_dedup.value);
-    assert_eq!(set.issuance.start_grant.status, Status::Decided);
+    assert_eq!(set.issuance.welcome.seed.status, Status::Example);
 }
 
 #[test]
@@ -191,47 +213,99 @@ fn caps_per_country_are_read() {
     assert!(problem.unwrap_err().contains("two capital letters"));
 }
 
+const TABLE: &str = "# a comment\ncountry,gni_per_person,year,name\n\
+    IN,2760,2025,India\nBI,240,2025,Burundi\n\nKR,36000,2024,\"Korea, Rep.\"\n";
+
 #[test]
-fn age_amounts_per_country_are_read() {
-    let with_country = "[[issuance.age.country]]\ncountry = \"IN\"\nper_year = \"4.00\"\n\
-        status = \"example\"\nsource = \"2discuss Y\"\nnote = \"n\"\n\n[lending.max_credit_line]";
-    let set = fixture_with("[lending.max_credit_line]", with_country).unwrap();
+fn the_gni_table_is_read() {
+    let set = fixture().with_gni_table(TABLE).unwrap();
     let p = set.params().unwrap();
-    assert_eq!(p.age.by_country.len(), 1);
-    assert_eq!(p.age.by_country[0].country.0, *b"IN");
-    assert_eq!(p.age.by_country[0].per_year, Amount::from_cents(400));
+    let gni = &p.issuance.gni;
+    assert_eq!(gni.by_country.len(), 3);
+    assert_eq!(gni.by_country[0].country.0, *b"IN");
     assert_eq!(
-        p.age.per_year_in(Some(p.age.by_country[0].country)).cents(),
-        400
+        gni.by_country[0].gni_per_person,
+        Amount::from_cents(276_000)
     );
-    assert_eq!(p.age.per_year_in(None).cents(), 300);
+    assert_eq!(gni.by_country[2].year, 2024);
+    assert_eq!(set.gni_table[2].name, "\"Korea, Rep.\"");
+    assert_eq!(
+        gni.of(Some(CountryCode(*b"BI"))),
+        Amount::from_cents(24_000)
+    );
+    assert_eq!(gni.of(None), Amount::from_cents(30_000));
     let source = codegen::module(&set).unwrap();
-    assert!(source.contains("CountryAge"));
+    assert!(source.contains("CountryGni"));
     assert!(source.contains("CountryCode([73, 78])"));
     assert!(set
         .lines()
         .iter()
-        .any(|l| l.path == "issuance.age.country IN" && l.value == "4.00 per year of age"));
-    let problem = fixture_with(
-        "[lending.max_credit_line]",
-        &with_country.replace("IN", "India"),
+        .any(|l| l.path == "issuance.gni.table" && l.value == "gni.csv (3 countries, 2024–2025)"));
+    let wrong = |table: &str| fixture().with_gni_table(table).unwrap_err().0;
+    assert!(wrong("IN,2760,2025,India\n").contains("the first line must be"));
+    let header = "country,gni_per_person,year,name\n";
+    assert!(wrong(&format!("{header}India,2760,2025,India\n")).contains("two capital letters"));
+    assert!(
+        wrong(&format!("{header}IN,2760,2025,a\nIN,1,2025,b\n")).contains("country listed twice")
     );
-    assert!(problem.unwrap_err().contains("two capital letters"));
-    // listed twice
-    let twice = with_country.replace("[lending.max_credit_line]", "") + with_country;
-    let problem = fixture_with("[lending.max_credit_line]", &twice);
-    assert!(problem.unwrap_err().contains("country listed twice"));
+    assert!(wrong(&format!("{header}IN,2760,last year,a\n")).contains("line 2"));
+    assert!(wrong(&format!("{header}IN,2760\n")).contains("four fields"));
+    assert!(wrong(&format!("{header}IN,lots,2025,a\n")).contains("not an amount"));
 }
 
 #[test]
-fn money_by_age_needs_a_verified_person() {
+fn the_gni_table_of_the_repository_is_read_with_its_rules() {
+    let set = RuleSet::read(&root().join("rules").join("alpha.toml")).unwrap();
+    let gni = set.params().unwrap().issuance.gni;
+    assert!(gni.by_country.len() > 150, "{}", gni.by_country.len());
+    // The lowest in the world is the default (owner O32).
+    let lowest = gni
+        .by_country
+        .iter()
+        .map(|c| c.gni_per_person)
+        .min()
+        .unwrap();
+    assert_eq!(lowest, gni.default);
+    assert_eq!(gni.of(Some(CountryCode(*b"BI"))), gni.default);
+    // A table the file does not name in the form asked for.
+    let problem = fixture_with("value = \"gni.csv\"", "value = \"../gni.csv\"").unwrap_err();
+    assert!(problem.contains("issuance.gni.table"), "{problem}");
+}
+
+#[test]
+fn schedule_units_are_read_as_written() {
+    for text in ["1", "0.5", "2", "1.2345"] {
+        assert_eq!(text.parse::<Multiplier>().unwrap().to_string(), text);
+    }
+    assert_eq!(
+        "1.5".parse::<Multiplier>().unwrap().0,
+        Factor::from_ppm(1_500_000)
+    );
+    assert!("1.23456".parse::<Multiplier>().is_err());
+    assert!("x2".parse::<Multiplier>().is_err());
+    for text in ["100 %", "50 %", "200 %", "0.5 %"] {
+        assert_eq!(text.parse::<Ratio>().unwrap().to_string(), text);
+    }
+    assert_eq!("100 %".parse::<Ratio>().unwrap().0, Factor::ONE);
+    assert!("100".parse::<Ratio>().is_err());
+    assert_eq!("gni".parse::<CapValue>().unwrap(), CapValue::Gni);
+    assert_eq!(
+        "120.00".parse::<CapValue>().unwrap(),
+        CapValue::Lowered(Amount::from_cents(12_000))
+    );
+    assert_eq!(CapValue::Gni.to_string(), "gni");
+    assert!("lots".parse::<CapValue>().is_err());
+}
+
+#[test]
+fn the_payout_schedule_needs_a_verified_person() {
     let problem = fixture_with(
         "value = 1\nstatus = \"example\"\nsource = \"fixture\"\nnote = \"Level needed",
         "value = 0\nstatus = \"example\"\nsource = \"fixture\"\nnote = \"Level needed",
     )
     .unwrap_err();
-    assert!(problem.contains("issuance.age.min_level"), "{problem}");
-    // The level of money by age counts for the highest level of the set.
+    assert!(problem.contains("issuance.min_level"), "{problem}");
+    // The level of the payout schedule counts for the highest level of the set.
     let set = fixture_with(
         "value = 1\nstatus = \"example\"\nsource = \"fixture\"\nnote = \"Level needed",
         "value = 3\nstatus = \"example\"\nsource = \"fixture\"\nnote = \"Level needed",
@@ -259,15 +333,23 @@ fn the_register_names_files_that_exist() {
 fn the_overview_lists_every_rule_with_its_status() {
     let set = fixture();
     let lines = set.lines();
-    let values = 57 + set.issuance.ladder.len() + set.caps.country.len();
+    let values = 71 + set.issuance.ladder.len() + set.caps.country.len();
     assert_eq!(lines.len(), values + set.register.len());
     let line = |path: &str| lines.iter().find(|l| l.path == path).unwrap();
-    assert_eq!(line("issuance.start_grant").value, "1.00");
     assert_eq!(line("chat.messages_per_day").value, "500");
     assert_eq!(line("issuance.claim_window").value, "2 weeks");
-    assert_eq!(line("issuance.age.per_year").value, "3.00");
-    assert_eq!(line("issuance.age.at_verification").value, "1.50");
-    assert_eq!(line("issuance.age.min_level").value, "1");
+    assert_eq!(line("issuance.min_level").value, "1");
+    assert_eq!(line("issuance.age_group.kids.group_weight").value, "0.5");
+    assert_eq!(line("issuance.age_group.working.age_lid").value, "15");
+    assert_eq!(
+        line("issuance.age_group.working.yearly_cap").value,
+        "120.00"
+    );
+    assert_eq!(line("issuance.age_group.pension.yearly_cap").value, "gni");
+    assert_eq!(line("issuance.gni.table").value, "gni.csv (not read)");
+    assert_eq!(line("issuance.baseline.backing_target").value, "200 %");
+    assert_eq!(line("issuance.payout_ceiling.hold_days").value, "365");
+    assert_eq!(line("issuance.welcome.seed").value, "2.00");
     assert_eq!(line("identity.membership_period").value, "365 days");
     assert_eq!(line("identity.face_dedup").value, "false");
     assert_eq!(line("demurrage.rate").value, "off");

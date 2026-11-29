@@ -1,0 +1,220 @@
+# Capita Money – GNI per person and year by country (rules/alpha.toml: issuance.gni.table)
+# SPDX-License-Identifier: CC-BY-4.0
+# The numbers: © World Bank, licensed under Creative Commons Attribution 4.0.
+#
+# Source: World Bank, World Development Indicators, NY.GNP.PCAP.CD (GNI per
+# capita, Atlas method, current US$), most recent value per country; data
+# updated 2026-11-11, read 2026-11-29. 1 Capita ≈ 1 US$ (rule 2): the
+# number is used as Capita per year – the yearly cap of the people living
+# there (rule 4 v0.41). A country not listed: issuance.gni.default.
+# The World Bank publishes once a year (July): renew the file then.
+# Codes: ISO 3166-1 alpha-2 as the World Bank writes them (XK = Kosovo,
+# JG = Channel Islands).
+country,gni_per_person,year,name
+AD,53230,2025,Andorra
+AE,51550,2024,United Arab Emirates
+AF,390,2024,Afghanistan
+AG,23790,2025,Antigua and Barbuda
+AL,12060,2025,Albania
+AM,9020,2025,Armenia
+AO,2860,2025,Angola
+AR,14650,2025,Argentina
+AT,60360,2025,Austria
+AU,64120,2025,Australia
+AW,35200,2024,Aruba
+AZ,7360,2025,Azerbaijan
+BA,9940,2025,Bosnia and Herzegovina
+BB,27080,2025,Barbados
+BD,2840,2025,Bangladesh
+BE,59500,2025,Belgium
+BF,980,2025,Burkina Faso
+BG,17780,2025,Bulgaria
+BH,28790,2025,Bahrain
+BI,240,2025,Burundi
+BJ,1600,2025,Benin
+BM,139370,2024,Bermuda
+BN,34790,2025,Brunei Darussalam
+BO,4420,2025,Bolivia
+BR,10550,2025,Brazil
+BS,37020,2024,Bahamas, The
+BT,4310,2025,Bhutan
+BW,7390,2025,Botswana
+BY,9160,2025,Belarus
+BZ,7530,2025,Belize
+CA,56420,2025,Canada
+CD,720,2025,Congo, Dem. Rep.
+CF,560,2025,Central African Republic
+CG,2280,2025,Congo, Rep.
+CH,110330,2025,Switzerland
+CI,2780,2025,Cote d'Ivoire
+CL,16960,2025,Chile
+CM,1860,2025,Cameroon
+CN,14230,2025,China
+CO,7900,2025,Colombia
+CR,17930,2025,Costa Rica
+CU,9010,2019,Cuba
+CV,5590,2025,Cabo Verde
+CW,22570,2024,Curacao
+CY,36110,2025,Cyprus
+CZ,32960,2025,Czechia
+DE,60200,2025,Germany
+DJ,3960,2025,Djibouti
+DK,77190,2025,Denmark
+DM,10690,2025,Dominica
+DO,10620,2025,Dominican Republic
+DZ,5850,2025,Algeria
+EC,6890,2025,Ecuador
+EE,32310,2025,Estonia
+EG,3260,2025,Egypt, Arab Rep.
+ER,650,2011,Eritrea
+ES,37120,2025,Spain
+ET,1110,2025,Ethiopia
+FI,55250,2025,Finland
+FJ,6230,2025,Fiji
+FM,4760,2025,Micronesia, Fed. Sts.
+FO,73120,2024,Faroe Islands
+FR,48630,2025,France
+GA,8090,2025,Gabon
+GB,54550,2025,United Kingdom
+GD,11660,2025,Grenada
+GE,8990,2025,Georgia
+GH,2630,2025,Ghana
+GL,34800,2007,Greenland
+GM,930,2025,Gambia, The
+GN,1730,2025,Guinea
+GQ,5890,2025,Equatorial Guinea
+GR,25360,2025,Greece
+GT,6360,2025,Guatemala
+GW,1090,2025,Guinea-Bissau
+GY,28470,2025,Guyana
+HK,62500,2025,Hong Kong SAR, China
+HN,3270,2025,Honduras
+HR,25360,2025,Croatia
+HT,2010,2025,Haiti
+HU,23850,2025,Hungary
+ID,5120,2025,Indonesia
+IE,87360,2025,Ireland
+IL,56180,2025,Israel
+IM,87030,2023,Isle of Man
+IN,2760,2025,India
+IQ,5690,2025,Iraq
+IR,4650,2025,Iran, Islamic Rep.
+IS,89220,2025,Iceland
+IT,42080,2025,Italy
+JM,7790,2025,Jamaica
+JO,5260,2025,Jordan
+JP,38340,2025,Japan
+KE,2200,2025,Kenya
+KG,2800,2025,Kyrgyz Republic
+KH,2750,2025,Cambodia
+KI,3930,2025,Kiribati
+KM,1950,2025,Comoros
+KN,24530,2025,St. Kitts and Nevis
+KR,37880,2025,Korea, Rep.
+KW,41110,2024,Kuwait
+KY,81920,2024,Cayman Islands
+KZ,13740,2025,Kazakhstan
+LA,2150,2025,Lao PDR
+LB,3560,2024,Lebanon
+LC,13410,2025,St. Lucia
+LI,116380,2009,Liechtenstein
+LK,4670,2025,Sri Lanka
+LR,830,2025,Liberia
+LS,1280,2025,Lesotho
+LT,30500,2025,Lithuania
+LU,95720,2025,Luxembourg
+LV,24980,2025,Latvia
+LY,7250,2025,Libya
+MA,4360,2025,Morocco
+MD,8050,2025,Moldova
+ME,14150,2025,Montenegro
+MG,560,2025,Madagascar
+MH,9710,2025,Marshall Islands
+MK,9490,2025,North Macedonia
+ML,1120,2025,Mali
+MM,1320,2025,Myanmar
+MN,6210,2025,Mongolia
+MO,69920,2024,Macao SAR, China
+MR,2210,2025,Mauritania
+MT,41440,2025,Malta
+MU,14040,2025,Mauritius
+MV,12950,2025,Maldives
+MW,600,2025,Malawi
+MX,13730,2025,Mexico
+MY,12380,2025,Malaysia
+MZ,570,2025,Mozambique
+NA,4340,2025,Namibia
+NC,30070,2024,New Caledonia
+NE,750,2025,Niger
+NG,1360,2025,Nigeria
+NI,2850,2025,Nicaragua
+NL,68530,2025,Netherlands
+NO,97310,2025,Norway
+NP,1570,2025,Nepal
+NR,20690,2025,Naoero
+NZ,46630,2025,New Zealand
+OM,19520,2024,Oman
+PA,19140,2025,Panama
+PE,8430,2025,Peru
+PF,24100,2024,French Polynesia
+PG,2890,2025,Papua New Guinea
+PH,4850,2025,Philippines
+PK,1500,2025,Pakistan
+PL,25520,2025,Poland
+PR,27320,2025,Puerto Rico (US)
+PS,3250,2025,West Bank and Gaza
+PT,29930,2025,Portugal
+PW,19890,2025,Palau
+PY,6750,2025,Paraguay
+QA,74330,2025,Qatar
+RO,20190,2025,Romania
+RS,13480,2025,Serbia
+RU,15960,2025,Russian Federation
+RW,1150,2025,Rwanda
+SA,36070,2025,Saudi Arabia
+SB,2020,2025,Solomon Islands
+SC,19200,2025,Seychelles
+SD,900,2025,Sudan
+SE,63010,2025,Sweden
+SG,81760,2025,Singapore
+SI,35520,2025,Slovenia
+SK,26410,2025,Slovak Republic
+SL,830,2025,Sierra Leone
+SM,53910,2023,San Marino
+SN,1780,2025,Senegal
+SO,640,2025,Somalia, Fed. Rep.
+SR,6140,2025,Suriname
+SS,1050,2015,South Sudan
+ST,3800,2025,Sao Tome and Principe
+SV,5410,2025,El Salvador
+SX,38950,2024,Sint Maarten (Dutch part)
+SY,720,2022,Syrian Arab Republic
+SZ,3730,2025,Eswatini
+TC,36760,2024,Turks and Caicos Islands
+TD,970,2025,Chad
+TG,1350,2025,Togo
+TH,7690,2025,Thailand
+TJ,2080,2025,Tajikistan
+TL,1510,2025,Timor-Leste
+TM,6340,2025,Turkmenistan
+TN,4300,2025,Tunisia
+TO,6840,2025,Tonga
+TR,16300,2025,Turkiye
+TT,18550,2025,Trinidad and Tobago
+TV,9780,2025,Tuvalu
+TZ,1270,2025,Tanzania
+UA,5510,2025,Ukraine
+UG,1120,2025,Uganda
+US,88810,2025,United States
+UY,24020,2025,Uruguay
+UZ,3670,2025,Uzbekistan
+VC,12000,2025,St. Vincent and the Grenadines
+VE,3860,2025,Venezuela, RB
+VN,4970,2025,Viet Nam
+VU,4410,2025,Vanuatu
+WS,5640,2025,Samoa
+XK,7760,2025,Kosovo
+YE,740,2018,Yemen, Rep.
+ZA,6270,2025,South Africa
+ZM,1200,2025,Zambia
+ZW,2660,2025,Zimbabwe

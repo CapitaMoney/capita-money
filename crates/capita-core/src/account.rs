@@ -199,15 +199,11 @@ pub struct AccountState {
     /// Date of birth of the holder, as an identity service stated it:
     /// the basis of issuance by age (ADR 0026). `None` until stated.
     pub born: Option<Date>,
-    /// Whether the one-time amount at the first verification was accounted.
-    /// Once per person: it follows the person to a new key.
-    pub first_payout_made: bool,
+    /// Whether the welcome gift of the first verification was accounted
+    /// (ADR 0036). Once per person: it follows the person to a new key.
+    pub welcome_gift_made: bool,
     /// Seniority ramp of the cap.
     pub cap_ramp: CapRamp,
-    /// Start grant received and not yet spent. Earmarked: it can be paid
-    /// only for the verification of the account itself, and no demurrage is
-    /// charged on it. Zero once spent.
-    pub start_grant_reserved: Amount,
     /// Lazy-issuance bookkeeping.
     pub issuance: IssuanceState,
     /// Credit line and outstanding debt.

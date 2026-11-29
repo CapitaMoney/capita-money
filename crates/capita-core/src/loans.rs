@@ -38,9 +38,9 @@ use crate::types::{Amount, Balance, OpId, Timestamp};
 
 /// Plans a payment from `payer` to `payee`.
 ///
-/// The balance of the payer may not fall below minus the credit line; a
-/// start grant not yet spent stays untouched. With demurrage switched on,
-/// both accounts must be settled up to `now` first.
+/// The balance of the payer may not fall below minus the credit line.
+/// With demurrage switched on, both accounts must be settled up to `now`
+/// first.
 pub fn plan_payment(
     payer: &AccountState,
     payer_balance: Balance,
@@ -50,33 +50,9 @@ pub fn plan_payment(
     now: Timestamp,
 ) -> Result<Plan, CoreError> {
     let mut next = begin(payer, now)?;
-    let reserved = payer.start_grant_reserved;
-    transfer_checks(payer, payer_balance, reserved, payee, amount, params, now)?;
+    transfer_checks(payer, payer_balance, payee, amount, params, now)?;
     let id = next_op(&mut next)?;
     Ok(payment(next, id, payee, amount, now))
-}
-
-/// Plans the payment of the start grant for the verification of the
-/// account itself, to the account of the verification service. Once only:
-/// the grant is earmarked for this and can be spent on nothing else.
-///
-/// The host passes the account it has designated as verification service.
-pub fn plan_spend_start_grant(
-    state: &AccountState,
-    balance: Balance,
-    service: &AccountState,
-    params: &Params,
-    now: Timestamp,
-) -> Result<Plan, CoreError> {
-    let mut next = begin(state, now)?;
-    let grant = state.start_grant_reserved;
-    if grant.is_zero() {
-        return Err(CoreError::StartGrantAlreadySpent);
-    }
-    transfer_checks(state, balance, Amount::ZERO, service, grant, params, now)?;
-    next.start_grant_reserved = Amount::ZERO;
-    let id = next_op(&mut next)?;
-    Ok(payment(next, id, service, grant, now))
 }
 
 /// The plan of a payment whose checks have passed.
@@ -123,7 +99,7 @@ pub fn plan_set_credit_line(
     if limit > params.loans.max_credit_line {
         return Err(CoreError::CreditLineTooHigh);
     }
-    balance.check_debit(state.start_grant_reserved, limit)?;
+    balance.check_debit(Amount::ZERO, limit)?;
     if limit == state.loan.credit_line {
         return Ok(Plan::of(next));
     }
@@ -162,16 +138,7 @@ pub fn plan_lend(
     now: Timestamp,
 ) -> Result<Plan, CoreError> {
     let mut next = begin(borrower, now)?;
-    let reserved = lender.start_grant_reserved;
-    transfer_checks(
-        lender,
-        lender_balance,
-        reserved,
-        borrower,
-        amount,
-        params,
-        now,
-    )?;
+    transfer_checks(lender, lender_balance, borrower, amount, params, now)?;
     if borrower.loan.lender.is_some_and(|l| l != lender.id) {
         return Err(CoreError::OtherLenderOutstanding);
     }
@@ -230,8 +197,7 @@ pub fn plan_repay(
         .loan
         .lender
         .ok_or(CoreError::InvalidState("debt without a lender"))?;
-    let needed = amount.checked_add(borrower.start_grant_reserved)?;
-    balance.check_debit(needed, borrower.loan.credit_line)?;
+    balance.check_debit(amount, borrower.loan.credit_line)?;
     next.loan.outstanding = borrower.loan.outstanding.checked_sub(amount)?;
     if next.loan.outstanding.is_zero() {
         next.loan.lender = None;
@@ -261,7 +227,6 @@ pub fn plan_repay(
 fn transfer_checks(
     from: &AccountState,
     from_balance: Balance,
-    reserved: Amount,
     to: &AccountState,
     amount: Amount,
     params: &Params,
@@ -279,6 +244,5 @@ fn transfer_checks(
     }
     require_settled(from, params, now)?;
     require_settled(to, params, now)?;
-    let needed = amount.checked_add(reserved)?;
-    from_balance.check_debit(needed, from.loan.credit_line)
+    from_balance.check_debit(amount, from.loan.credit_line)
 }

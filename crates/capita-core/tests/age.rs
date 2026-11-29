@@ -2,8 +2,10 @@
 // Copyright (C) 2026 Capita Money contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Issuance by age (ADR 0026): the calendar, the amount at the first
-//! verification, the birthdays.
+//! Birthdays and the welcome gift (ADR 0026, ADR 0036): the calendar, the
+//! gift at the first verification, the birthdays – the mechanics, with a
+//! host that pays 2.00 per weighted year every day ([`PAID`]). The
+//! numbers of the schedule itself: `schedule.rs`.
 
 #![allow(
     missing_docs,
@@ -21,15 +23,20 @@ use capita_core::attributes::Attestation;
 use capita_core::errors::CoreError;
 use capita_core::issuance::{birthdays_due, plan_claim};
 use capita_core::lifecycle::{plan_attest, plan_set_status};
-use capita_core::params::{AgeParams, CountryAge, Params};
+use capita_core::params::{AgeGroup, CountryGni, IssuanceParams, Params, WelcomeParams, YearlyCap};
 use capita_core::plan::Plan;
-use capita_core::ports::{Event, LedgerOp};
+use capita_core::ports::{Event, FlatPayout, LedgerOp};
 use capita_core::recovery::plan_move;
-use capita_core::types::{Amount, Balance, CountryCode, Date, Duration, Timestamp};
+use capita_core::types::{Amount, Balance, CountryCode, Date, Duration, Factor, Timestamp};
 use common::{attestation, cents, id, open, params, secs, successor, DAY};
 use proptest::prelude::*;
 
 const YEAR: u64 = 365 * DAY;
+
+/// The host's live numbers: every day one weighted year of age is paid
+/// 2.00. A birthday then pays 2 × the age weight; the welcome gift 2.00
+/// (more than the seed of 1.00).
+const PAID: FlatPayout = FlatPayout(Amount::from_cents(200));
 
 fn date(year: u16, month: u8, day: u8) -> Date {
     Date::new(year, month, day).unwrap()
@@ -44,19 +51,25 @@ fn plus(t: Timestamp, s: u64) -> Timestamp {
     t.checked_add(secs(s)).unwrap()
 }
 
-/// Rules by age only: 2.00 per year of age on each birthday, 1.00 per year
-/// of age at the first verification, no ladder amount, no start grant.
+/// The payout schedule only, no ladder amount: every age group weight 1
+/// and no lid (the age weight is the age), a seed of 1.00, caps far away.
 fn rules() -> Params {
     let mut p = params();
-    p.start_grant = Amount::ZERO;
     for step in &mut p.ladder {
         step.rate = capita_core::types::Rate::new(Amount::ZERO, Duration::MONTH).unwrap();
     }
-    p.age = AgeParams {
-        per_year: cents(200),
-        at_verification: cents(100),
-        ..AgeParams::OFF
+    let mut issuance = IssuanceParams::off();
+    let group = AgeGroup {
+        group_weight: Factor::ONE,
+        age_lid: None,
+        yearly_cap: YearlyCap::Gni,
     };
+    issuance.age_group.kids = group;
+    issuance.age_group.working = group;
+    issuance.age_group.pension = group;
+    issuance.gni.default = cents(100_000_000);
+    issuance.welcome = WelcomeParams { seed: cents(100) };
+    p.issuance = issuance;
     p
 }
 
@@ -83,16 +96,16 @@ fn verified(p: &Params, day: Date, when: Timestamp, valid: u64) -> (AccountState
     let list = [p.clone()];
     let state = open(1, p, when);
     let att = born(attestation(1, 1, None, when, Some(plus(when, valid))), day);
-    let state = plan_attest(&state, &list, Some(&att), None, when)
+    let state = plan_attest(&state, &list, &PAID, Some(&att), None, when)
         .unwrap()
         .state;
-    let plan = plan_claim(&state, &list, when).unwrap();
+    let plan = plan_claim(&state, &list, &PAID, when).unwrap();
     let paid = minted(&plan);
     (plan.state, paid)
 }
 
 fn claim(state: &AccountState, p: &Params, now: Timestamp) -> (AccountState, u64) {
-    let plan = plan_claim(state, std::slice::from_ref(p), now).unwrap();
+    let plan = plan_claim(state, std::slice::from_ref(p), &PAID, now).unwrap();
     let paid = minted(&plan);
     (plan.state, paid)
 }
@@ -222,13 +235,14 @@ proptest! {
 // ------------------------------------------------ the first verification
 
 #[test]
-fn the_first_verification_pays_the_age_once() {
+fn the_first_verification_pays_the_welcome_gift_once() {
     let p = rules();
     let when = at(2026, 11, 15);
-    // Verified at 36: 36 × 1.00, at once.
+    // Verified at 36: the day pays 2.00 per weighted year, more than the
+    // seed of 1.00 – the gift is 2.00, at once, whatever the age.
     let (state, paid) = verified(&p, date(1990, 5, 17), when, YEAR);
-    assert_eq!(paid, 3_600);
-    assert!(state.first_payout_made);
+    assert_eq!(paid, 200);
+    assert!(state.welcome_gift_made);
     assert_eq!(state.born, Some(date(1990, 5, 17)));
 
     // Verified again a month later, by a fresh statement: nothing more.
@@ -238,7 +252,7 @@ fn the_first_verification_pays_the_age_once() {
         date(1990, 5, 17),
     );
     let list = [p.clone()];
-    let state = plan_attest(&state, &list, Some(&att), None, later)
+    let state = plan_attest(&state, &list, &PAID, Some(&att), None, later)
         .unwrap()
         .state;
     assert_eq!(claim(&state, &p, later).1, 0);
@@ -251,22 +265,30 @@ fn the_amount_of_the_first_verification_waits_for_a_claim() {
     let when = at(2026, 11, 15);
     let state = open(1, &p, when);
     let att = born(attestation(1, 1, None, when, None), date(2000, 1, 1));
-    let plan = plan_attest(&state, std::slice::from_ref(&p), Some(&att), None, when).unwrap();
+    let plan = plan_attest(
+        &state,
+        std::slice::from_ref(&p),
+        &PAID,
+        Some(&att),
+        None,
+        when,
+    )
+    .unwrap();
     assert!(plan.ops.is_empty());
-    assert_eq!(plan.state.issuance.carried, cents(2_600));
+    assert_eq!(plan.state.issuance.carried, cents(200));
     // Not lost if the claim comes long after the claim window.
     let (_, paid) = claim(&plan.state, &p, plus(when, 100 * DAY));
-    assert_eq!(paid, 2_600);
+    assert_eq!(paid, 200);
 }
 
 #[test]
-fn a_baby_gets_nothing_at_first_and_its_age_from_the_first_birthday() {
+fn a_baby_gets_the_welcome_gift_and_its_age_from_the_first_birthday() {
     let p = rules();
     let when = at(2026, 11, 15);
+    // The welcome gift is per verified member, whatever the age.
     let (state, paid) = verified(&p, date(2026, 6, 1), when, 3 * YEAR);
-    assert_eq!(paid, 0);
-    // The amount of the first verification is used up, although it was zero.
-    assert!(state.first_payout_made);
+    assert_eq!(paid, 200);
+    assert!(state.welcome_gift_made);
     let (state, paid) = claim(&state, &p, at(2027, 6, 1));
     assert_eq!(paid, 200);
     let (_, paid) = claim(&state, &p, at(2028, 6, 1));
@@ -280,20 +302,20 @@ fn without_a_date_of_birth_nothing_comes_by_age() {
     let state = open(1, &p, when);
     let att = attestation(1, 1, None, when, None);
     let list = [p.clone()];
-    let state = plan_attest(&state, &list, Some(&att), None, when)
+    let state = plan_attest(&state, &list, &PAID, Some(&att), None, when)
         .unwrap()
         .state;
-    assert!(!state.first_payout_made);
+    assert!(!state.welcome_gift_made);
     assert_eq!(claim(&state, &p, plus(when, 10 * DAY)).1, 0);
 
-    // The date of birth arrives with a later statement: the amount of the
-    // first verification is paid then.
+    // The date of birth arrives with a later statement (a document
+    // check): the welcome gift is paid then.
     let later = plus(when, 20 * DAY);
     let att = born(attestation(1, 1, None, later, None), date(1990, 5, 17));
-    let state = plan_attest(&state, &list, Some(&att), None, later)
+    let state = plan_attest(&state, &list, &PAID, Some(&att), None, later)
         .unwrap()
         .state;
-    assert_eq!(claim(&state, &p, later).1, 3_600);
+    assert_eq!(claim(&state, &p, later).1, 200);
 }
 
 #[test]
@@ -303,33 +325,94 @@ fn a_date_of_birth_in_the_future_is_refused() {
     let state = open(1, &p, when);
     let att = born(attestation(1, 1, None, when, None), date(2026, 11, 16));
     assert_eq!(
-        plan_attest(&state, std::slice::from_ref(&p), Some(&att), None, when),
+        plan_attest(
+            &state,
+            std::slice::from_ref(&p),
+            &PAID,
+            Some(&att),
+            None,
+            when
+        ),
         Err(CoreError::AttestationNotValid)
     );
     // Born today: fine.
     let att = born(attestation(1, 1, None, when, None), date(2026, 11, 15));
-    assert!(plan_attest(&state, &[p], Some(&att), None, when).is_ok());
+    assert!(plan_attest(&state, &[p], &PAID, Some(&att), None, when).is_ok());
 }
 
 #[test]
-fn a_level_below_the_rule_gets_no_first_amount() {
+fn a_level_below_the_rule_gets_no_welcome_gift() {
     let mut p = rules();
-    p.age.min_level = capita_core::attributes::VerificationLevel(2);
+    p.issuance.min_level = capita_core::attributes::VerificationLevel(2);
     let when = at(2026, 11, 15);
     let (state, paid) = verified(&p, date(1990, 5, 17), when, YEAR);
     assert_eq!(paid, 0);
-    assert!(!state.first_payout_made);
+    assert!(!state.welcome_gift_made);
 }
 
 #[test]
-fn rules_without_age_change_nothing() {
+fn a_schedule_that_is_off_pays_nothing() {
+    // No seed, and a host whose ceiling of 0 pays 0 every day.
     let mut p = rules();
-    p.age = AgeParams::OFF;
+    p.issuance = IssuanceParams::off();
+    let none = FlatPayout(Amount::ZERO);
     let when = at(2026, 11, 15);
-    let (state, paid) = verified(&p, date(1990, 5, 17), when, 3 * YEAR);
-    assert_eq!(paid, 0);
-    assert!(!state.first_payout_made);
-    assert_eq!(claim(&state, &p, at(2027, 5, 17)).1, 0);
+    let list = [p.clone()];
+    let state = open(1, &p, when);
+    let att = born(attestation(1, 1, None, when, None), date(1990, 5, 17));
+    let state = plan_attest(&state, &list, &none, Some(&att), None, when)
+        .unwrap()
+        .state;
+    // Counted as a member all the same: the gift was 0.
+    assert!(state.welcome_gift_made);
+    let plan = plan_claim(&state, &list, &none, at(2027, 5, 17)).unwrap();
+    assert_eq!(minted(&plan), 0);
+}
+
+#[test]
+fn a_day_the_host_has_not_closed_is_refused_not_lost() {
+    struct Closed(Date);
+    impl capita_core::ports::PayoutDays for Closed {
+        fn paid_on(&self, day: Date) -> Option<Amount> {
+            (day <= self.0).then_some(cents(200))
+        }
+    }
+    let p = rules();
+    let list = [p.clone()];
+    let when = at(2026, 11, 15);
+    let state = open(1, &p, when);
+    let att = born(attestation(1, 1, None, when, None), date(1990, 5, 17));
+    // The day of the verification is not closed: no welcome gift yet.
+    assert_eq!(
+        plan_attest(
+            &state,
+            &list,
+            &Closed(date(2026, 11, 14)),
+            Some(&att),
+            None,
+            when
+        ),
+        Err(CoreError::DayNotClosed)
+    );
+    let state = plan_attest(
+        &state,
+        &list,
+        &Closed(date(2026, 11, 15)),
+        Some(&att),
+        None,
+        when,
+    )
+    .unwrap()
+    .state;
+    // A claim over a birthday the host has not closed: refused, and the
+    // birthday stays due.
+    let birthday = at(2027, 5, 17);
+    assert_eq!(
+        plan_claim(&state, &list, &Closed(date(2027, 5, 16)), birthday).map(|_| ()),
+        Err(CoreError::DayNotClosed)
+    );
+    let plan = plan_claim(&state, &list, &Closed(date(2027, 5, 17)), birthday).unwrap();
+    assert_eq!(minted(&plan), 200 + 37 * 200);
 }
 
 // ---------------------------------------------------------- the birthdays
@@ -355,7 +438,7 @@ fn the_claim_says_what_it_paid() {
     let p = rules();
     let (state, _) = verified(&p, date(1990, 5, 17), at(2026, 11, 15), YEAR);
     let now = plus(at(2027, 5, 17), 3_600);
-    let plan = plan_claim(&state, std::slice::from_ref(&p), now).unwrap();
+    let plan = plan_claim(&state, std::slice::from_ref(&p), &PAID, now).unwrap();
     assert_eq!(
         plan.events,
         vec![Event::Claimed {
@@ -409,7 +492,7 @@ fn a_birthday_on_which_the_verification_had_run_out_pays_nothing() {
         date(1990, 5, 17),
     );
     let list = [p.clone()];
-    let state = plan_attest(&state, &list, Some(&att), None, again)
+    let state = plan_attest(&state, &list, &PAID, Some(&att), None, again)
         .unwrap()
         .state;
     assert_eq!(claim(&state, &p, again).1, 0);
@@ -427,7 +510,7 @@ fn a_verification_renewed_in_time_keeps_the_birthday() {
         date(1990, 5, 17),
     );
     let list = [p.clone()];
-    let state = plan_attest(&state, &list, Some(&att), None, renewed)
+    let state = plan_attest(&state, &list, &PAID, Some(&att), None, renewed)
         .unwrap()
         .state;
     assert_eq!(claim(&state, &p, at(2027, 5, 17)).1, 7_400);
@@ -442,7 +525,7 @@ fn a_verification_that_ends_takes_the_birthdays_before_it_along() {
     // was earned while verified and is set aside.
     let revoked = at(2027, 5, 24);
     let list = [p.clone()];
-    let state = plan_attest(&state, &list, None, None, revoked)
+    let state = plan_attest(&state, &list, &PAID, None, None, revoked)
         .unwrap()
         .state;
     assert_eq!(state.issuance.carried, cents(7_400));
@@ -461,11 +544,11 @@ fn a_locked_account_keeps_its_birthday() {
         (AccountStatus::HolderFrozen, at(2027, 5, 1)),
         (AccountStatus::Disputed, at(2027, 5, 10)),
     ] {
-        state = plan_set_status(&state, Balance::ZERO, &list, status, when)
+        state = plan_set_status(&state, Balance::ZERO, &list, &PAID, status, when)
             .unwrap()
             .state;
         assert_eq!(
-            plan_claim(&state, &list, plus(when, DAY)).map(|_| ()),
+            plan_claim(&state, &list, &PAID, plus(when, DAY)).map(|_| ()),
             Err(CoreError::AccountNotActive(status))
         );
     }
@@ -473,6 +556,7 @@ fn a_locked_account_keeps_its_birthday() {
         &state,
         Balance::ZERO,
         &list,
+        &PAID,
         AccountStatus::Active,
         at(2027, 5, 20),
     )
@@ -485,6 +569,7 @@ fn a_locked_account_keeps_its_birthday() {
         &state,
         Balance::ZERO,
         &list,
+        &PAID,
         AccountStatus::Frozen,
         at(2027, 5, 20),
     )
@@ -502,6 +587,7 @@ fn a_frozen_account_earns_no_birthday() {
         &state,
         Balance::ZERO,
         &list,
+        &PAID,
         AccountStatus::Frozen,
         at(2027, 5, 1),
     )
@@ -512,6 +598,7 @@ fn a_frozen_account_earns_no_birthday() {
         &frozen,
         Balance::ZERO,
         &list,
+        &PAID,
         AccountStatus::Active,
         at(2027, 5, 20),
     )
@@ -539,64 +626,77 @@ fn born_on_29_february_the_money_comes_on_1_march() {
 #[test]
 fn verified_on_the_birthday_itself_the_day_is_not_paid_twice() {
     let p = rules();
-    // Verified at noon of the 37th birthday: 37 × 1.00 for the
-    // verification; the birthday began before it and does not count.
+    // Verified at noon of the 37th birthday: the welcome gift; the
+    // birthday began before it and does not count.
     let noon = plus(at(2027, 5, 17), 12 * 3_600);
     let (state, paid) = verified(&p, date(1990, 5, 17), noon, 2 * YEAR);
-    assert_eq!(paid, 3_700);
+    assert_eq!(paid, 200);
     assert_eq!(claim(&state, &p, plus(noon, DAY)).1, 0);
     assert_eq!(claim(&state, &p, at(2028, 5, 17)).1, 7_600);
 }
 
 #[test]
-fn a_new_amount_counts_from_the_day_it_starts() {
+fn a_new_weight_counts_from_the_day_it_starts() {
     let v1 = rules();
     let mut v2 = successor(&v1, at(2028, 1, 1));
-    v2.age.per_year = cents(300);
+    v2.issuance.age_group.working.group_weight = Factor::from_ppm(1_500_000);
     let mut list = vec![v1.clone()];
     let (state, _) = verified(&v1, date(1990, 5, 17), at(2026, 11, 15), 5 * YEAR);
     // Birthday 2027: old amount.
-    let plan = plan_claim(&state, &list, at(2027, 5, 17)).unwrap();
+    let plan = plan_claim(&state, &list, &PAID, at(2027, 5, 17)).unwrap();
     assert_eq!(minted(&plan), 37 * 200);
     // Birthday 2028: the new amount is in force.
     list.push(v2);
-    let plan = plan_claim(&plan.state, &list, at(2028, 5, 17)).unwrap();
+    let plan = plan_claim(&plan.state, &list, &PAID, at(2028, 5, 17)).unwrap();
     assert_eq!(minted(&plan), 38 * 300);
 }
 
 #[test]
-fn a_country_can_have_its_own_amount() {
+fn the_yearly_cap_is_the_gni_of_the_country_of_residence() {
     let mut p = rules();
-    p.age.by_country = vec![CountryAge {
+    p.issuance.gni.default = cents(5_000);
+    p.issuance.gni.by_country = vec![CountryGni {
         country: CountryCode(*b"IN"),
-        per_year: cents(400),
+        gni_per_person: cents(6_000),
+        year: 2025,
     }];
     p.validate().unwrap();
     let when = at(2026, 11, 15);
-    let list = [p.clone()];
-    let in_india = |country: Option<&[u8; 2]>| {
-        let state = open(1, &p, when);
+    let payouts = |p: &Params, country: Option<&[u8; 2]>| {
+        let list = [p.clone()];
+        let state = open(1, p, when);
         let att = born(
             attestation(1, 1, country, when, Some(plus(when, YEAR))),
             date(1990, 5, 17),
         );
-        let state = plan_attest(&state, &list, Some(&att), None, when)
+        let state = plan_attest(&state, &list, &PAID, Some(&att), None, when)
             .unwrap()
             .state;
-        let (state, first) = claim(&state, &p, when);
-        (first, claim(&state, &p, at(2027, 5, 17)).1)
+        let (state, first) = claim(&state, p, when);
+        (first, claim(&state, p, at(2027, 5, 17)).1)
     };
-    // The amount of the first verification is the same everywhere.
-    assert_eq!(in_india(Some(b"IN")), (3_600, 37 * 400));
-    assert_eq!(in_india(Some(b"DE")), (3_600, 37 * 200));
-    assert_eq!(in_india(None), (3_600, 37 * 200));
+    // 37 × 2.00 = 74.00, at most the GNI per person: India 60, a country
+    // not listed or no proven residence the default 50. The welcome gift
+    // is the same everywhere.
+    assert_eq!(payouts(&p, Some(b"IN")), (200, 6_000));
+    assert_eq!(payouts(&p, Some(b"DE")), (200, 5_000));
+    assert_eq!(payouts(&p, None), (200, 5_000));
+    // A government door may lower the cap, never raise it above the GNI.
+    let mut lowered = p.clone();
+    lowered.issuance.age_group.working.yearly_cap = YearlyCap::Lowered(cents(5_500));
+    assert_eq!(payouts(&lowered, Some(b"IN")), (200, 5_500));
+    assert_eq!(payouts(&lowered, None), (200, 5_000));
 
     // A country may be listed once, in capital letters.
     let mut twice = p.clone();
-    twice.age.by_country.push(twice.age.by_country[0]);
+    twice
+        .issuance
+        .gni
+        .by_country
+        .push(twice.issuance.gni.by_country[0]);
     assert!(twice.validate().is_err());
     let mut small = p;
-    small.age.by_country[0].country = CountryCode(*b"in");
+    small.issuance.gni.by_country[0].country = CountryCode(*b"in");
     assert!(small.validate().is_err());
 }
 
@@ -612,7 +712,7 @@ fn a_corrected_date_of_birth_counts_from_the_correction() {
         attestation(1, 1, None, fixed, Some(plus(fixed, 5 * YEAR))),
         date(1985, 9, 1),
     );
-    let state = plan_attest(&state, &list, Some(&att), None, fixed)
+    let state = plan_attest(&state, &list, &PAID, Some(&att), None, fixed)
         .unwrap()
         .state;
     // The birthday that passed under the old date is paid as it was then;
@@ -638,9 +738,18 @@ fn the_age_follows_the_person_to_a_new_key() {
         attestation(1, 1, None, now, Some(plus(now, YEAR))),
         date(1990, 5, 17),
     );
-    let plan = plan_move(&old, Balance::from_cents(3_600), &new, &list, &att, now).unwrap();
+    let plan = plan_move(
+        &old,
+        Balance::from_cents(3_600),
+        &new,
+        &list,
+        &PAID,
+        &att,
+        now,
+    )
+    .unwrap();
     assert_eq!(plan.to.born, Some(date(1990, 5, 17)));
-    assert!(plan.to.first_payout_made);
+    assert!(plan.to.welcome_gift_made);
     assert_eq!(plan.from.born, None);
     // The birthday under the old key comes along; no second amount for a
     // verification.
@@ -658,7 +767,7 @@ fn ripening_delays_the_money_by_age_too() {
     let (state, paid) = verified(&p, date(1990, 5, 17), when, 2 * YEAR);
     assert_eq!(paid, 0);
     let (state, paid) = claim(&state, &p, plus(when, 7 * DAY));
-    assert_eq!(paid, 3_600);
+    assert_eq!(paid, 200);
     // A birthday becomes money seven days later.
     let (state, paid) = claim(&state, &p, plus(at(2027, 5, 17), 6 * DAY));
     assert_eq!(paid, 0);
@@ -666,14 +775,18 @@ fn ripening_delays_the_money_by_age_too() {
 }
 
 #[test]
-fn an_absurd_age_is_an_error_not_a_wrong_number() {
-    let mut p = rules();
-    p.age.at_verification = cents(u64::MAX / 2);
+fn an_absurd_amount_is_an_error_not_a_wrong_number() {
+    let p = rules();
+    let huge = FlatPayout(cents(u64::MAX / 2));
     let when = at(2026, 11, 15);
+    let list = [p.clone()];
     let state = open(1, &p, when);
     let att = born(attestation(1, 1, None, when, None), date(1, 1, 1));
+    let state = plan_attest(&state, &list, &huge, Some(&att), None, when)
+        .unwrap()
+        .state;
     assert!(matches!(
-        plan_attest(&state, &[p], Some(&att), None, when),
+        plan_claim(&state, &list, &huge, at(2027, 1, 1)),
         Err(CoreError::Arithmetic(_))
     ));
 }
@@ -692,7 +805,7 @@ proptest! {
         let b = Date::of(Timestamp::from_secs(born_day * DAY)).unwrap();
         let start = at(2026, 11, 15);
         let (mut state, first) = verified(&p, b, start, 100 * YEAR);
-        prop_assert_eq!(first, u64::from(b.age_on(date(2026, 11, 15))) * 100);
+        prop_assert_eq!(first, 200);
         let mut now = start;
         let mut total = 0;
         for gap in gaps {
@@ -707,7 +820,7 @@ proptest! {
         let expected: u64 = (from + 1..=upto).map(|age| u64::from(age) * 200).sum();
         prop_assert_eq!(total, expected);
         prop_assert_eq!(
-            birthdays_due(&state, &[p], now, now).unwrap(),
+            birthdays_due(&state, &[p], &PAID, now, now).unwrap(),
             Amount::ZERO
         );
     }

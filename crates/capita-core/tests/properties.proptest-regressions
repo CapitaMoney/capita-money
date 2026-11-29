@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 3ab3a0f7088b123543cfe9ada08dd4f46ffe6312caec3bdd32873dd1696960ae # shrinks to amount = 0, per = 1, cap = 0, gni = 0, ramp = 0, window = 1, ripening = 0, opened = 253402300800, now = 0, balance = 0, line = 0, pay = 0, dem_rate = 0, dem_period = 1, allowance = 0, outstanding = 0
+cc 529c42e9a86b6ecf51d2123118c5fc5c6a5e046770245a4a1c2227649cd2b24a # shrinks to demurrage = Some(41125), share = 0, ripening = 0, steps = [(Line(3, 167), 0), (Pay(3, 1, 167), 0), (Pay(1, 1, 0), 159740), (Pay(1, 1, 0), 181508), (Pay(1, 1, 0), 150408), (Tier(1, 0), 24873), (Tier(1, 0), 116195), (Pay(1, 1, 0), 122181), (Pay(1, 1, 0), 134021), (Pay(1, 1, 0), 31564), (Pay(1, 1, 0), 33936)]

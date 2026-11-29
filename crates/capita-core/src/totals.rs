@@ -37,8 +37,6 @@ use crate::types::Amount;
 pub struct Totals {
     /// Accounts ever opened.
     pub accounts_opened: u64,
-    /// Start grants issued, in cents.
-    pub start_grants: u128,
     /// Per-capita money claimed, in cents.
     pub issued: u128,
     /// Money bought with ordinary money, in cents.
@@ -65,7 +63,6 @@ impl Totals {
                     .checked_add(1)
                     .ok_or(ArithmeticError::Overflow)?;
             }
-            Event::StartGranted { amount, .. } => add(&mut self.start_grants, amount)?,
             Event::Claimed { issued, repaid, .. } => {
                 add(&mut self.issued, issued)?;
                 add(&mut self.repaid, repaid)?;
@@ -95,9 +92,8 @@ impl Totals {
 
     /// Everything ever minted, in cents.
     pub fn minted(&self) -> Result<u128, ArithmeticError> {
-        self.start_grants
-            .checked_add(self.issued)
-            .and_then(|sum| sum.checked_add(self.purchased))
+        self.issued
+            .checked_add(self.purchased)
             .ok_or(ArithmeticError::Overflow)
     }
 

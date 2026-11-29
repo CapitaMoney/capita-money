@@ -37,14 +37,17 @@ pub mod units;
 use core::fmt;
 
 use capita_core::attributes::{AttrKey, VerificationLevel};
+use std::path::Path;
+
 use capita_core::params::{
-    AgeParams, CapParams, ClosedBalance, CountryAge, CountryCap, DemurrageParams, LadderStep,
-    LoanParams, Params,
+    AgeGroup, AgeGroups, BaselineParams, CapParams, ClosedBalance, CountryCap, CountryGni,
+    DemurrageParams, GniParams, IssuanceParams, LadderStep, LoanParams, Params,
+    PayoutCeilingParams, WelcomeParams, YearlyCap,
 };
 use capita_core::types::{CountryCode, ParamsVersion, Rate, TierId, Timestamp};
 use serde::Deserialize;
 
-use crate::units::{Money, Percent, Span};
+use crate::units::{CapValue, Money, Multiplier, Percent, Ratio, Span};
 
 /// What is wrong with a rules file, in words for the person who edits it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -137,47 +140,150 @@ pub struct Step {
     pub note: String,
 }
 
-/// Another birthday amount for the people of one country.
+/// One age group of the payout schedule (rule 4 v0.41, ADR 0036).
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct AgeCountryRule {
-    /// Two capital letters (ISO 3166-1).
-    pub country: String,
-    /// Paid on each birthday per year of age, in this country.
-    pub per_year: Money,
-    /// How firm the entry is.
-    pub status: Status,
-    /// Where it comes from.
-    pub source: String,
-    /// What it means.
-    pub note: String,
-}
-
-/// Money by age (ADR 0026): on each birthday, and once at the first
-/// verification.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Age {
-    /// Paid on each birthday, per completed year of age: the age factor.
-    pub per_year: Rule<Money>,
-    /// Paid once, right at the first verification, per completed year of
-    /// age.
-    pub at_verification: Rule<Money>,
-    /// Verification level an account needs for either.
-    pub min_level: Rule<u8>,
-    /// Other birthday amounts per country; none = the same worldwide.
+pub struct AgeGroupRules {
+    /// Times the counted years of age.
+    pub group_weight: Rule<Multiplier>,
+    /// Years of age counted at most; none = the full age.
     #[serde(default)]
-    pub country: Vec<AgeCountryRule>,
+    pub age_lid: Option<Rule<u16>>,
+    /// Most Capita per person and year: `"gni"` or a lower amount.
+    pub yearly_cap: Rule<CapValue>,
 }
 
-/// How money comes into being.
+/// The age groups: kids below `working_from_age`, pension age from
+/// `pension_from_age`, working age in between.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgeGroupsRules {
+    /// First year of working age.
+    pub working_from_age: Rule<u16>,
+    /// First year of pension age.
+    pub pension_from_age: Rule<u16>,
+    /// Kids.
+    pub kids: AgeGroupRules,
+    /// Working age.
+    pub working: AgeGroupRules,
+    /// Pension age.
+    pub pension: AgeGroupRules,
+}
+
+/// GNI per person: the yearly caps.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GniRules {
+    /// Used while the residence is unknown or unproven.
+    pub default: Rule<Money>,
+    /// The file with one line per country, next to the rules file.
+    pub table: Rule<String>,
+}
+
+/// The distribution baseline.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BaselineRules {
+    /// Steps of the baseline, rounded down.
+    pub step: Rule<Money>,
+    /// Revenue ÷ this − circulation = uncovered room.
+    pub backing_target: Rule<Ratio>,
+}
+
+/// The payout ceiling.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PayoutCeilingRules {
+    /// The lowest ceiling.
+    pub start: Rule<Money>,
+    /// The highest ceiling.
+    pub max: Rule<Money>,
+    /// Days the baseline must hold.
+    pub hold_days: Rule<u16>,
+}
+
+/// The welcome gift.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WelcomeRules {
+    /// Capita per verified member, once.
+    pub seed: Rule<Money>,
+}
+
+/// One line of the GNI table (`rules/gni.csv`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GniRow {
+    /// Two capital letters (ISO 3166-1; World Bank codes).
+    pub country: String,
+    /// GNI per person and year, as Capita.
+    pub gni_per_person: Money,
+    /// The year of the number.
+    pub year: u16,
+    /// The country for people.
+    pub name: String,
+}
+
+/// The header line of a GNI table.
+pub const GNI_HEADER: &str = "country,gni_per_person,year,name";
+
+/// Reads a GNI table: a header line, then `country,gni_per_person,year,name`
+/// per line; empty lines and lines starting with `#` are skipped.
+pub fn parse_gni_table(file: &str, text: &str) -> Result<Vec<GniRow>, Error> {
+    let mut lines = text
+        .lines()
+        .enumerate()
+        .map(|(n, line)| (n.saturating_add(1), line.trim()))
+        .filter(|(_, line)| !line.is_empty() && !line.starts_with('#'));
+    match lines.next() {
+        Some((_, GNI_HEADER)) => {}
+        _ => {
+            return Err(Error::at(
+                file,
+                format!("the first line must be \"{GNI_HEADER}\""),
+            ))
+        }
+    }
+    lines
+        .map(|(n, line)| {
+            let at = format!("{file} line {n}");
+            let mut parts = line.splitn(4, ',');
+            let (Some(country), Some(gni), Some(year), Some(name)) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+            else {
+                return Err(Error::at(
+                    &at,
+                    "four fields: country,gni_per_person,year,name",
+                ));
+            };
+            Ok(GniRow {
+                country: country.trim().to_owned(),
+                gni_per_person: gni.trim().parse().map_err(|e: String| Error::at(&at, e))?,
+                year: year
+                    .trim()
+                    .parse()
+                    .map_err(|_| Error::at(&at, "the year is a number like 2025"))?,
+                name: name.trim().to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// The payout schedule (rule 4 v0.41, ADR 0036).
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Issuance {
-    /// One-time grant for a new account.
-    pub start_grant: Rule<Money>,
-    /// Money by age.
-    pub age: Age,
+    /// Verification level needed on the day of a payout.
+    pub min_level: Rule<u8>,
+    /// Age groups and weights.
+    pub age_group: AgeGroupsRules,
+    /// GNI per person: the yearly caps.
+    pub gni: GniRules,
+    /// The distribution baseline.
+    pub baseline: BaselineRules,
+    /// The payout ceiling.
+    pub payout_ceiling: PayoutCeilingRules,
+    /// The welcome gift.
+    pub welcome: WelcomeRules,
     /// How far back a claim reaches.
     pub claim_window: Rule<Span>,
     /// Delay before issued money is usable.
@@ -530,12 +636,17 @@ pub struct RuleSet {
     /// Rules that are behaviour and live in code.
     #[serde(default)]
     pub register: Vec<RegisterEntry>,
+    /// The GNI table named by `issuance.gni.table`, once read
+    /// ([`RuleSet::with_gni_table`], [`RuleSet::read`]). Empty: every
+    /// country has the default.
+    #[serde(skip)]
+    pub gni_table: Vec<GniRow>,
 }
 
 /// One line of the overview of a rule set: any rule, value or behaviour.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
-    /// Where the rule stands in the file, for example `issuance.start_grant`.
+    /// Where the rule stands in the file, for example `issuance.welcome.seed`.
     pub path: String,
     /// The value as written, or the wording of a rule of the register.
     pub value: String,
@@ -546,11 +657,85 @@ pub struct Line {
 }
 
 impl RuleSet {
-    /// Reads a rules file and checks it ([`RuleSet::check`]).
+    /// Reads a rules file and checks it ([`RuleSet::check`]). The GNI table
+    /// stays empty (every country has the default) until
+    /// [`RuleSet::with_gni_table`]; [`RuleSet::read`] does both.
     pub fn from_toml(text: &str) -> Result<Self, Error> {
         let set: Self = toml::from_str(text).map_err(|e| Error(e.to_string()))?;
         set.check()?;
         Ok(set)
+    }
+
+    /// Takes over the GNI table (the text of the file
+    /// `issuance.gni.table` names) and checks the set again.
+    pub fn with_gni_table(mut self, text: &str) -> Result<Self, Error> {
+        self.gni_table = parse_gni_table(&self.issuance.gni.table.value, text)?;
+        self.check()?;
+        Ok(self)
+    }
+
+    /// Reads the rules file at `path` and the GNI table next to it.
+    pub fn read(path: &Path) -> Result<Self, Error> {
+        let shown = path.display();
+        let text = std::fs::read_to_string(path).map_err(|e| Error(format!("{shown}: {e}")))?;
+        let set = Self::from_toml(&text).map_err(|e| Error(format!("{shown}: {e}")))?;
+        let table = path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(&set.issuance.gni.table.value);
+        let csv = std::fs::read_to_string(&table)
+            .map_err(|e| Error(format!("{}: {e}", table.display())))?;
+        set.with_gni_table(&csv)
+    }
+
+    /// The payout schedule as parameters of the core.
+    fn issuance_params(&self) -> Result<IssuanceParams, Error> {
+        let i = &self.issuance;
+        let group = |rules: &AgeGroupRules| AgeGroup {
+            group_weight: rules.group_weight.value.0,
+            age_lid: rules.age_lid.as_ref().map(|lid| lid.value),
+            yearly_cap: match rules.yearly_cap.value {
+                CapValue::Gni => YearlyCap::Gni,
+                CapValue::Lowered(amount) => YearlyCap::Lowered(amount),
+            },
+        };
+        let by_country = self
+            .gni_table
+            .iter()
+            .map(|row| {
+                Ok(CountryGni {
+                    country: country_code(&i.gni.table.value, &row.country)?,
+                    gni_per_person: row.gni_per_person.0,
+                    year: row.year,
+                })
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        Ok(IssuanceParams {
+            min_level: VerificationLevel(i.min_level.value),
+            age_group: AgeGroups {
+                working_from_age: i.age_group.working_from_age.value,
+                pension_from_age: i.age_group.pension_from_age.value,
+                kids: group(&i.age_group.kids),
+                working: group(&i.age_group.working),
+                pension: group(&i.age_group.pension),
+            },
+            gni: GniParams {
+                default: i.gni.default.value.0,
+                by_country,
+            },
+            baseline: BaselineParams {
+                step: i.baseline.step.value.0,
+                backing_target: i.baseline.backing_target.value.0,
+            },
+            payout_ceiling: PayoutCeilingParams {
+                start: i.payout_ceiling.start.value.0,
+                max: i.payout_ceiling.max.value.0,
+                hold_days: i.payout_ceiling.hold_days.value,
+            },
+            welcome: WelcomeParams {
+                seed: i.welcome.seed.value.0,
+            },
+        })
     }
 
     /// The monetary rules as the parameters of the core, in force from the
@@ -586,28 +771,11 @@ impl RuleSet {
                 })
             })
             .collect::<Result<Vec<_>, Error>>()?;
-        let age = &self.issuance.age;
-        let age_by_country = age
-            .country
-            .iter()
-            .map(|c| {
-                Ok(CountryAge {
-                    country: country_code("issuance.age.country", &c.country)?,
-                    per_year: c.per_year.0,
-                })
-            })
-            .collect::<Result<Vec<_>, Error>>()?;
         let params = Params {
             version: ParamsVersion(self.set.params_version),
             valid_from: Timestamp::from_secs(0),
-            start_grant: self.issuance.start_grant.value.0,
             ladder,
-            age: AgeParams {
-                min_level: VerificationLevel(age.min_level.value),
-                per_year: age.per_year.value.0,
-                at_verification: age.at_verification.value.0,
-                by_country: age_by_country,
-            },
+            issuance: self.issuance_params()?,
             claim_window: self.issuance.claim_window.value.0,
             caps: CapParams {
                 period: self.caps.period.value.0,
@@ -645,14 +813,14 @@ impl RuleSet {
     }
 
     /// The highest verification level the rules ask for: by a step of the
-    /// ladder, or for money by age.
+    /// ladder, or for the payout schedule.
     #[must_use]
     pub fn top_level(&self) -> u8 {
         self.issuance
             .ladder
             .iter()
             .map(|s| s.min_level)
-            .chain([self.issuance.age.min_level.value])
+            .chain([self.issuance.min_level.value])
             .max()
             .unwrap_or(0)
     }
@@ -680,10 +848,23 @@ impl RuleSet {
                 "the first step must have min_level 0: a new account stands on it",
             ));
         }
-        if self.issuance.age.min_level.value == 0 {
+        if self.issuance.min_level.value == 0 {
             return Err(Error::at(
-                "issuance.age.min_level",
+                "issuance.min_level",
                 "at least 1: only a verified person has an age",
+            ));
+        }
+        if self.issuance.gni.default.value.0.is_zero() {
+            return Err(Error::at(
+                "issuance.gni.default",
+                "must be above zero: else nobody without a proven residence gets anything",
+            ));
+        }
+        let table = &self.issuance.gni.table.value;
+        if !table.ends_with(".csv") || table.contains(['/', '\\']) || table.starts_with('.') {
+            return Err(Error::at(
+                "issuance.gni.table",
+                "the name of a .csv file next to the rules file, like \"gni.csv\"",
             ));
         }
         if self.door.capita_per_euro.value.0.is_zero() {
@@ -823,34 +1004,94 @@ impl RuleSet {
             }
         }
         let i = &self.issuance;
+        let g = &i.age_group;
         let mut lines = vec![
             value(
-                "issuance.start_grant",
-                &i.start_grant,
-                i.start_grant.value.to_string(),
+                "issuance.min_level",
+                &i.min_level,
+                i.min_level.value.to_string(),
             ),
             value(
-                "issuance.age.per_year",
-                &i.age.per_year,
-                i.age.per_year.value.to_string(),
+                "issuance.age_group.working_from_age",
+                &g.working_from_age,
+                g.working_from_age.value.to_string(),
             ),
             value(
-                "issuance.age.at_verification",
-                &i.age.at_verification,
-                i.age.at_verification.value.to_string(),
-            ),
-            value(
-                "issuance.age.min_level",
-                &i.age.min_level,
-                i.age.min_level.value.to_string(),
+                "issuance.age_group.pension_from_age",
+                &g.pension_from_age,
+                g.pension_from_age.value.to_string(),
             ),
         ];
-        lines.extend(i.age.country.iter().map(|k| Line {
-            path: format!("issuance.age.country {}", k.country),
-            value: format!("{} per year of age", k.per_year),
-            status: k.status,
-            source: k.source.clone(),
-        }));
+        for (name, group) in [
+            ("kids", &g.kids),
+            ("working", &g.working),
+            ("pension", &g.pension),
+        ] {
+            if let Some(lid) = &group.age_lid {
+                lines.push(value(
+                    &format!("issuance.age_group.{name}.age_lid"),
+                    lid,
+                    lid.value.to_string(),
+                ));
+            }
+            lines.push(value(
+                &format!("issuance.age_group.{name}.group_weight"),
+                &group.group_weight,
+                group.group_weight.value.to_string(),
+            ));
+            lines.push(value(
+                &format!("issuance.age_group.{name}.yearly_cap"),
+                &group.yearly_cap,
+                group.yearly_cap.value.to_string(),
+            ));
+        }
+        let years = self.gni_table.iter().map(|row| row.year);
+        let table = match (years.clone().min(), years.max()) {
+            (Some(first), Some(last)) => format!(
+                "{} ({} countries, {first}–{last})",
+                i.gni.table.value,
+                self.gni_table.len()
+            ),
+            _ => format!("{} (not read)", i.gni.table.value),
+        };
+        lines.extend([
+            value(
+                "issuance.gni.default",
+                &i.gni.default,
+                i.gni.default.value.to_string(),
+            ),
+            value("issuance.gni.table", &i.gni.table, table),
+            value(
+                "issuance.baseline.step",
+                &i.baseline.step,
+                i.baseline.step.value.to_string(),
+            ),
+            value(
+                "issuance.baseline.backing_target",
+                &i.baseline.backing_target,
+                i.baseline.backing_target.value.to_string(),
+            ),
+            value(
+                "issuance.payout_ceiling.start",
+                &i.payout_ceiling.start,
+                i.payout_ceiling.start.value.to_string(),
+            ),
+            value(
+                "issuance.payout_ceiling.max",
+                &i.payout_ceiling.max,
+                i.payout_ceiling.max.value.to_string(),
+            ),
+            value(
+                "issuance.payout_ceiling.hold_days",
+                &i.payout_ceiling.hold_days,
+                i.payout_ceiling.hold_days.value.to_string(),
+            ),
+            value(
+                "issuance.welcome.seed",
+                &i.welcome.seed,
+                i.welcome.seed.value.to_string(),
+            ),
+        ]);
         lines.extend([
             value(
                 "issuance.claim_window",

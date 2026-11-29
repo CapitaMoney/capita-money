@@ -26,9 +26,13 @@ use sp_runtime::DispatchError::BadOrigin;
 
 use crate::mock::*;
 use crate::{
-    Accounts, Backed, Call, Error, Event, LoanOffers, MovedTo, ParamsHistory, PersonAccount,
-    PublicTotals, ServiceAccount, TotalSupply,
+    Accounts, Backed, Call, CapitaInCirculation, ClosedUntil, DayRecords, DistributionBaseline,
+    DistributionBaselineChange, Error, Event, ExpectedNewMembers, LoanOffers,
+    MarketRevenueLast365Days, Members, MovedTo, ParamsHistory, PayoutCeiling, PersonAccount,
+    PublicTotals, TotalAgeWeight, TotalSupply, UncoveredRoom, VerifiedMembers,
 };
+use capita_core::issuance::schedule::BaselineChange;
+use capita_core::types::{Amount, WeightedYears};
 
 fn open(n: u8) {
     assert_ok!(call(signed(n), Call::open {}));
@@ -47,17 +51,10 @@ fn attestation(person: u8, level: u8) -> Attestation {
     }
 }
 
-/// Opens account 9 and names it verification service.
-fn service() {
-    open(9);
-    assert_ok!(call(root(), Call::set_service_account { account: acct(9) }));
-}
-
-/// Opens account `n`, pays its verification with the start grant, attests
-/// `level` and moves it to the ladder step of the same number.
+/// Opens account `n`, attests `level` and moves it to the ladder step of
+/// the same number.
 fn member(n: u8, level: u8) {
     open(n);
-    assert_ok!(call(signed(n), Call::pay_verification {}));
     let attestation = Some(attestation(n, level));
     assert_ok!(call(
         root(),
@@ -96,30 +93,25 @@ fn check() {
 }
 
 #[test]
-fn opening_an_account_grants_the_start_capita_once() {
+fn opening_an_account_creates_no_capita() {
     new_test_ext(params()).execute_with(|| {
         assert_eq!(System::providers(&acct(1)), 0);
         open(1);
-        assert_eq!(balance(1), 100);
+        // No Capita before the first verification (rule 5 v0.33, ADR 0036).
+        assert_eq!(balance(1), 0);
         // the account now exists for every other pallet of the chain
         assert_eq!(System::providers(&acct(1)), 1);
-        assert_eq!(TotalSupply::<Test>::get(), 100);
-        assert_eq!(PublicTotals::<Test>::get().start_grants, 100);
+        assert_eq!(TotalSupply::<Test>::get(), 0);
         assert_eq!(PublicTotals::<Test>::get().accounts_opened, 1);
         assert_eq!(
             rule_events(),
-            vec![
-                RuleEvent::AccountOpened {
-                    account: cid(1),
-                    at: ts(0)
-                },
-                RuleEvent::StartGranted {
-                    account: cid(1),
-                    amount: cents(100),
-                    at: ts(0)
-                },
-            ]
+            vec![RuleEvent::AccountOpened {
+                account: cid(1),
+                at: ts(0)
+            }]
         );
+        // An expected new member, for 12 months.
+        assert_eq!(ExpectedNewMembers::<Test>::get(), 1);
         assert_noop!(call(signed(1), Call::open {}), Error::<Test>::AccountExists);
         assert_noop!(call(signed(2), Call::claim {}), Error::<Test>::NoAccount);
         check();
@@ -143,39 +135,8 @@ fn nothing_works_before_rules_are_enacted() {
 }
 
 #[test]
-fn the_start_grant_buys_the_verification_and_nothing_else() {
-    new_test_ext(params()).execute_with(|| {
-        open(1);
-        open(2);
-        assert_noop!(transfer(1, 2, 1), Error::<Test>::InsufficientFunds);
-        assert_noop!(
-            call(signed(1), Call::pay_verification {}),
-            Error::<Test>::NoServiceAccount
-        );
-        assert_noop!(
-            call(signed(1), Call::set_service_account { account: acct(9) }),
-            BadOrigin
-        );
-        assert_noop!(
-            call(root(), Call::set_service_account { account: acct(9) }),
-            Error::<Test>::NoAccount
-        );
-        service();
-        assert_eq!(ServiceAccount::<Test>::get(), Some(cid(9)));
-        assert_ok!(call(signed(1), Call::pay_verification {}));
-        assert_eq!((balance(1), balance(9)), (0, 200));
-        assert_noop!(
-            call(signed(1), Call::pay_verification {}),
-            Error::<Test>::StartGrantAlreadySpent
-        );
-        check();
-    });
-}
-
-#[test]
 fn a_member_claims_one_cent_per_minute_of_block_time() {
     new_test_ext(params()).execute_with(|| {
-        service();
         member(1, 1);
         set_time(HOUR);
         assert_ok!(call(signed(1), Call::claim {}));
@@ -205,7 +166,6 @@ fn a_member_claims_one_cent_per_minute_of_block_time() {
 #[test]
 fn payments_respect_balance_and_credit_line() {
     new_test_ext(params()).execute_with(|| {
-        service();
         member(1, 1);
         member(2, 1);
         purchase(1, 500);
@@ -229,8 +189,8 @@ fn payments_respect_balance_and_credit_line() {
         // The line cannot be cut below what is drawn.
         assert_noop!(call(root(), line(399)), Error::<Test>::InsufficientFunds);
         // Money moved, none was created.
-        assert_eq!(TotalSupply::<Test>::get(), 300 + 500);
-        assert_eq!(PublicTotals::<Test>::get().paid, 200 + 900);
+        assert_eq!(TotalSupply::<Test>::get(), 500);
+        assert_eq!(PublicTotals::<Test>::get().paid, 900);
         check();
     });
 }
@@ -238,7 +198,6 @@ fn payments_respect_balance_and_credit_line() {
 #[test]
 fn a_loan_needs_both_sides_and_is_repaid_from_claims_without_interest() {
     new_test_ext(params()).execute_with(|| {
-        service();
         member(1, 1);
         member(2, 1);
         purchase(2, 1_000);
@@ -316,7 +275,12 @@ fn only_the_named_origins_may_use_the_privileged_calls() {
                 account: account.clone(),
                 limit: cents(1),
             },
-            Call::set_service_account { account },
+            Call::record_sale {
+                buyer: account.clone(),
+                seller: account,
+                item: [0; 32],
+                amount: cents(1),
+            },
             Call::enact_params { params: params() },
         ];
         for privileged_call in privileged {
@@ -330,7 +294,6 @@ fn only_the_named_origins_may_use_the_privileged_calls() {
 #[test]
 fn new_rules_apply_from_their_start_and_never_before() {
     new_test_ext(params()).execute_with(|| {
-        service();
         member(1, 1);
         let mut v2 = params();
         v2.version = ParamsVersion(2);
@@ -369,7 +332,6 @@ fn new_rules_apply_from_their_start_and_never_before() {
 #[test]
 fn demurrage_is_settled_by_the_pallet_before_money_moves() {
     new_test_ext(params_with_demurrage()).execute_with(|| {
-        service();
         member(1, 1);
         member(2, 1);
         purchase(1, 101_000);
@@ -395,7 +357,6 @@ fn demurrage_is_settled_by_the_pallet_before_money_moves() {
 #[test]
 fn frozen_and_closed_accounts_receive_nothing() {
     new_test_ext(params()).execute_with(|| {
-        service();
         member(1, 1);
         member(2, 1);
         purchase(2, 50);
@@ -534,7 +495,6 @@ fn a_person_known_under_a_new_identifier_keeps_the_account_and_the_old_one_stays
 #[test]
 fn an_account_moves_to_a_new_key_and_payments_to_the_old_one_follow() {
     new_test_ext(params()).execute_with(|| {
-        service();
         member(1, 1);
         open(3);
         purchase(1, 500);
@@ -565,9 +525,9 @@ fn an_account_moves_to_a_new_key_and_payments_to_the_old_one_follow() {
         assert_eq!(old.person, None);
         assert_eq!(new.person, Some(PersonId([1; 32])));
         assert_eq!(new.tier, TierId(1));
-        // 500 bought, and the start grant of the new account.
+        // 500 bought.
         assert_eq!(balance(1), 0);
-        assert_eq!(balance(2), 600);
+        assert_eq!(balance(2), 500);
         assert_eq!(TotalSupply::<Test>::get(), supply);
         assert!(rule_events()
             .iter()
@@ -581,7 +541,7 @@ fn an_account_moves_to_a_new_key_and_payments_to_the_old_one_follow() {
         // accrued in its hour on the first step.
         assert_ok!(call(signed(2), Call::claim {}));
         let accrued = i64::try_from((10 * DAY + HOUR) / MINUTE).unwrap() + 1;
-        assert_eq!(balance(2), 600 + accrued);
+        assert_eq!(balance(2), 500 + accrued);
         // The old key moves nothing any more; a payment to the old account
         // reaches the new one.
         assert_noop!(transfer(1, 3, 1), Error::<Test>::AccountNotActive);
@@ -591,7 +551,7 @@ fn an_account_moves_to_a_new_key_and_payments_to_the_old_one_follow() {
         );
         assert_ok!(transfer(3, 1, 200));
         assert_eq!(balance(1), 0);
-        assert_eq!(balance(2), 800 + accrued);
+        assert_eq!(balance(2), 700 + accrued);
         // The person cannot be verified for a third account, and the new
         // account moves on if its key is lost as well.
         open(4);
@@ -608,87 +568,247 @@ fn an_account_moves_to_a_new_key_and_payments_to_the_old_one_follow() {
         assert_ok!(Capita::do_move(cid(2), cid(4), &attestation(1, 1)));
         assert_eq!(Capita::resolve(cid(1)), cid(4));
         assert_ok!(transfer(3, 1, 100));
-        assert_eq!(balance(4), 800 + accrued + 100 + 100);
+        assert_eq!(balance(4), 700 + accrued + 100);
         assert_eq!(Backed::<Test>::get(cid(4)), cents(500));
         check();
     });
 }
 
+/// Verifies account `n` for a person born on `born`.
+fn verify_born(n: u8, born: Date) {
+    let stated = Attestation {
+        born: Some(born),
+        ..attestation(n, 1)
+    };
+    assert_ok!(call(
+        root(),
+        Call::attest {
+            account: acct(n),
+            attestation: Some(stated),
+        }
+    ));
+}
+
+fn sale(buyer: u8, seller: u8, item: u8, amount: u64) -> sp_runtime::DispatchResult {
+    call(
+        root(),
+        Call::record_sale {
+            buyer: acct(buyer),
+            seller: acct(seller),
+            item: [item; 32],
+            amount: cents(amount),
+        },
+    )
+}
+
+fn years(n: u64) -> WeightedYears {
+    WeightedYears::from_years(n).unwrap()
+}
+
+/// The spec example (C32, C33) on chain: 35 members of working age, one
+/// seed each; sales cover the seeds first; with a room of 630 the baseline
+/// is 1.00 and a birthday pays 18.
 #[test]
-fn a_first_verification_pays_the_age_at_once_and_each_birthday_twice_the_age() {
-    new_test_ext(params_by_age()).execute_with(|| {
-        service();
-        open(1);
-        assert_ok!(call(signed(1), Call::pay_verification {}));
-        assert_eq!(balance(1), 0);
-        // Born on 17 May 1990: 36 years old at the start of the test clock
-        // (15 January 2027).
-        let born = Date::new(1990, 5, 17).unwrap();
-        let stated = Attestation {
-            born: Some(born),
-            ..attestation(1, 1)
-        };
-        let attest = |stated: &Attestation| {
+fn thirty_five_members_are_paid_from_the_uncovered_room() {
+    new_test_ext(params_schedule()).execute_with(|| {
+        // Born 1996 (30 years old at the start of the test clock, 15 January
+        // 2027), birthdays spread from 1 March on.
+        let born = |n: u8| Date::new(1996, 3 + (n - 1) / 28, 1 + (n - 1) % 28).unwrap();
+        for n in 1..=35 {
+            open(n);
+            verify_born(n, born(n));
+        }
+        // The welcome gift: the seed, at once – nothing else yet.
+        assert_eq!(balance(1), 100);
+        assert_eq!(VerifiedMembers::<Test>::get(), 35);
+        assert_eq!(ExpectedNewMembers::<Test>::get(), 0);
+        assert_eq!(TotalSupply::<Test>::get(), 3_500);
+        assert_eq!(ClosedUntil::<Test>::get(), Some(capita_day(0)));
+        check();
+
+        // Sales of 35.00: the seeds are covered, still no room.
+        assert_ok!(sale(1, 2, 1, 3_500));
+        set_time(DAY);
+        assert_ok!(call(signed(1), Call::claim {}));
+        assert_eq!(MarketRevenueLast365Days::<Test>::get(), cents(3_500));
+        assert_eq!(CapitaInCirculation::<Test>::get(), cents(3_500));
+        assert_eq!(UncoveredRoom::<Test>::get(), Amount::ZERO);
+        assert_eq!(DistributionBaseline::<Test>::get(), Amount::ZERO);
+        assert_eq!(PayoutCeiling::<Test>::get(), cents(100));
+
+        // 630.00 more: room 630, total age weight 630 → baseline 1.00.
+        assert_ok!(sale(3, 4, 2, 63_000));
+        // Counted once per buyer, seller and item; only between members.
+        assert_ok!(sale(3, 4, 2, 63_000));
+        assert_eq!(MarketRevenueLast365Days::<Test>::get(), cents(66_500));
+        open(40);
+        assert_noop!(sale(40, 1, 3, 100), Error::<Test>::NotAMember);
+        assert_noop!(sale(1, 1, 3, 100), Error::<Test>::SameAccount);
+        assert_noop!(
             call(
-                root(),
-                Call::attest {
-                    account: acct(1),
-                    attestation: Some(stated.clone()),
-                },
-            )
-        };
-        // Verified: 36 Capita, at once, without a claim.
-        assert_ok!(attest(&stated));
-        assert_eq!(balance(1), 3_600);
+                signed(1),
+                Call::record_sale {
+                    buyer: acct(1),
+                    seller: acct(2),
+                    item: [9; 32],
+                    amount: cents(1),
+                }
+            ),
+            sp_runtime::DispatchError::BadOrigin
+        );
+        set_time(2 * DAY);
+        assert_ok!(call(signed(1), Call::claim {}));
+        assert_eq!(UncoveredRoom::<Test>::get(), cents(63_000));
+        // Account 40 is an expected new member: 35 × 18 + 18.
+        assert_eq!(TotalAgeWeight::<Test>::get(), years(648));
+        assert_eq!(DistributionBaseline::<Test>::get(), cents(97));
+        assert_ok!(Capita::do_set_status(cid(40), AccountStatus::Closed));
+        set_time(3 * DAY);
+        assert_ok!(call(signed(1), Call::claim {}));
+        assert_eq!(TotalAgeWeight::<Test>::get(), years(630));
+        assert_eq!(DistributionBaseline::<Test>::get(), cents(100));
+        assert_eq!(
+            DistributionBaselineChange::<Test>::get(),
+            BaselineChange::Rise(cents(3))
+        );
+        assert_eq!(PayoutCeiling::<Test>::get(), cents(100));
+        let record = DayRecords::<Test>::get(capita_day(3)).unwrap();
+        assert_eq!(record.paid_per_weighted_year(), cents(100));
+
+        // Member 1 turns 31 on 1 March 2027: min(31, 18) × 1.00 = 18.
+        let birthday = born(1).birthday(31).and_then(Date::start).unwrap().secs() - T0;
+        set_time(birthday);
+        assert_ok!(call(signed(1), Call::claim {}));
+        assert_eq!(balance(1), 100 + 1_800);
+        // Never twice.
+        assert_ok!(call(signed(1), Call::claim {}));
+        assert_eq!(balance(1), 1_900);
+        check();
+    });
+}
+
+/// The day number of the test clock plus `days`.
+fn capita_day(days: u64) -> u32 {
+    u32::try_from((T0 + days * DAY) / DAY).unwrap()
+}
+
+#[test]
+fn the_welcome_gift_comes_once_per_person_and_the_count_follows_the_person() {
+    new_test_ext(params_schedule()).execute_with(|| {
+        let born = Date::new(1990, 5, 17).unwrap();
+        open(1);
+        open(2);
+        assert_eq!(ExpectedNewMembers::<Test>::get(), 2);
+        // Without a date of birth: verified, but no member and no gift.
+        assert_ok!(call(
+            root(),
+            Call::attest {
+                account: acct(1),
+                attestation: Some(attestation(1, 1)),
+            }
+        ));
+        assert_eq!(balance(1), 0);
+        assert_eq!(VerifiedMembers::<Test>::get(), 0);
+        verify_born(1, born);
+        assert_eq!(balance(1), 100);
         assert_eq!(
             rule_events().last(),
             Some(&RuleEvent::Claimed {
                 account: cid(1),
-                issued: cents(3_600),
+                issued: cents(100),
                 repaid: cents(0),
                 from: ts(0),
                 to: ts(0)
             })
         );
+        assert_eq!(VerifiedMembers::<Test>::get(), 1);
+        assert_eq!(ExpectedNewMembers::<Test>::get(), 1);
+        assert_eq!(Members::<Test>::get(cid(1)), Some(born));
         // Once per person: a later statement pays nothing more.
         set_time(DAY);
-        assert_ok!(attest(&stated));
+        verify_born(1, born);
         assert_ok!(call(signed(1), Call::claim {}));
-        assert_eq!(balance(1), 3_600);
+        assert_eq!(balance(1), 100);
+        // A corrected date of birth is filed anew.
+        let corrected = Date::new(1950, 5, 17).unwrap();
+        verify_born(1, corrected);
+        assert_eq!(Members::<Test>::get(cid(1)), Some(corrected));
+        set_time(2 * DAY);
+        assert_ok!(call(signed(1), Call::claim {}));
+        assert_eq!(TotalAgeWeight::<Test>::get(), years(76 + 76));
+        check();
 
-        // The 37th birthday begins at 00:00 UTC of 17 May 2027.
-        let birthday = born.birthday(37).and_then(Date::start).unwrap().secs() - T0;
-        set_time(birthday - 1);
-        assert_ok!(call(signed(1), Call::claim {}));
-        assert_eq!(balance(1), 3_600);
-        set_time(birthday);
-        assert_ok!(call(signed(1), Call::claim {}));
-        assert_eq!(balance(1), 3_600 + 7_400);
-        assert_ok!(call(signed(1), Call::claim {}));
-        assert_eq!(balance(1), 11_000);
-        assert_eq!(PublicTotals::<Test>::get().issued, 11_000);
-
-        // The key is lost: the account moves, the age with it, and the new
-        // key earns no second amount for a verification.
-        open(2);
+        // The key is lost: the account moves to account 2, the count with
+        // it; the new key earns no second gift and is no longer expected.
+        let stated = Attestation {
+            born: Some(corrected),
+            ..attestation(1, 1)
+        };
         assert_ok!(Capita::do_move(cid(1), cid(2), &stated));
-        let new = Accounts::<Test>::get(cid(2)).unwrap();
-        assert_eq!(new.born, Some(born));
-        assert!(new.first_payout_made);
-        assert_eq!(balance(2), 11_000 + 100);
-        assert_eq!(PublicTotals::<Test>::get().issued, 11_000);
-        // Next birthday, new key: 38 × 2.
-        let birthday = born.birthday(38).and_then(Date::start).unwrap().secs() - T0;
-        set_time(birthday);
-        assert_ok!(call(signed(2), Call::claim {}));
-        assert_eq!(balance(2), 11_100 + 7_600);
+        assert_eq!(balance(2), 100);
+        assert_eq!(VerifiedMembers::<Test>::get(), 1);
+        assert_eq!(ExpectedNewMembers::<Test>::get(), 0);
+        assert_eq!(Members::<Test>::get(cid(2)), Some(corrected));
+        assert!(Accounts::<Test>::get(cid(2)).unwrap().welcome_gift_made);
+        // Closed for good: no member any more.
+        assert_ok!(Capita::do_set_status(cid(2), AccountStatus::Closed));
+        assert_eq!(VerifiedMembers::<Test>::get(), 0);
+        set_time(3 * DAY);
+        open(3);
+        assert_eq!(TotalAgeWeight::<Test>::get(), years(0));
         check();
     });
 }
 
 #[test]
-fn a_frozen_account_gets_the_amount_of_its_verification_when_reopened() {
-    new_test_ext(params_by_age()).execute_with(|| {
+fn days_without_any_call_are_closed_in_order_and_sales_leave_after_365_days() {
+    new_test_ext(params_schedule()).execute_with(|| {
+        for n in 1..=2 {
+            open(n);
+            verify_born(n, Date::new(1990, 6, n).unwrap());
+        }
+        assert_ok!(sale(1, 2, 1, 5_000));
+        // The 37th birthday of member 1, 1 June 2027, the first call since
+        // the sale: paid at that day's numbers. Room 50 − 2 seeds = 48 over
+        // 36 weighted years → baseline 1.33; a young record keeps the
+        // ceiling at 1.00 → min(37, 18) × 1.00 = 18.
+        let birthday = Date::new(2027, 6, 1).unwrap().start().unwrap().secs() - T0;
+        set_time(birthday);
+        assert_ok!(call(signed(1), Call::claim {}));
+        assert_eq!(balance(1), 100 + 1_800);
+        assert_eq!(DistributionBaseline::<Test>::get(), cents(133));
+        assert_eq!(PayoutCeiling::<Test>::get(), cents(100));
+        // Then nothing for a long time: the next call closes every day.
+        set_time(400 * DAY);
+        assert_ok!(call(signed(1), Call::claim {}));
+        assert_eq!(ClosedUntil::<Test>::get(), Some(capita_day(400)));
+        for day in [0, 1, 200, 365, 366, 399, 400] {
+            assert!(DayRecords::<Test>::get(capita_day(day)).is_some(), "{day}");
+        }
+        // The sale counted for the 365 days after it, then left.
+        let revenue = |day| {
+            DayRecords::<Test>::get(capita_day(day))
+                .unwrap()
+                .market_revenue_last_365_days
+        };
+        assert_eq!(revenue(0), Amount::ZERO);
+        assert_eq!(revenue(1), cents(5_000));
+        assert_eq!(revenue(365), cents(5_000));
+        assert_eq!(revenue(366), Amount::ZERO);
+        assert_eq!(MarketRevenueLast365Days::<Test>::get(), Amount::ZERO);
+        // Drought: no room, no payout.
+        assert_eq!(DistributionBaseline::<Test>::get(), Amount::ZERO);
+        // Member 2 never claimed its birthday: lapsed after the claim
+        // window, as always.
+        assert_ok!(call(signed(2), Call::claim {}));
+        assert_eq!(balance(2), 100);
+        check();
+    });
+}
+
+#[test]
+fn a_frozen_account_gets_its_welcome_gift_when_reopened() {
+    new_test_ext(params_schedule()).execute_with(|| {
         open(1);
         assert_ok!(Capita::do_set_status(cid(1), AccountStatus::Frozen));
         let stated = Attestation {
@@ -697,11 +817,11 @@ fn a_frozen_account_gets_the_amount_of_its_verification_when_reopened() {
         };
         assert_ok!(Capita::do_attest(cid(1), Some(stated)));
         // Set aside, not paid: a frozen account receives nothing.
-        assert_eq!(balance(1), 100);
+        assert_eq!(balance(1), 0);
         set_time(DAY);
         assert_ok!(Capita::do_set_status(cid(1), AccountStatus::Active));
         assert_ok!(call(signed(1), Call::claim {}));
-        assert_eq!(balance(1), 100 + 3_600);
+        assert_eq!(balance(1), 100);
         check();
     });
 }
@@ -709,7 +829,6 @@ fn a_frozen_account_gets_the_amount_of_its_verification_when_reopened() {
 #[test]
 fn bought_money_is_recorded_apart_and_spends_like_any_other() {
     new_test_ext(params()).execute_with(|| {
-        service();
         member(1, 1);
         member(2, 1);
         assert!(Capita::can_buy(&cid(1)) && !Capita::can_buy(&cid(8)));
@@ -786,7 +905,6 @@ impl Rng {
 /// chain keeps every invariant after every single call – successful or not.
 fn random_history(rules: capita_core::params::Params, seed: u64, steps: u32) -> Totals {
     new_test_ext(rules).execute_with(|| {
-        service();
         for n in 1..=4 {
             open(n);
         }
@@ -815,7 +933,15 @@ fn random_history(rules: capita_core::params::Params, seed: u64, steps: u32) -> 
                 ),
                 7 => call(signed(a), Call::accept_loan { lender: acct(b) }),
                 8 => call(signed(a), Call::repay { amount }),
-                9 => call(signed(a), Call::pay_verification {}),
+                9 => call(
+                    root(),
+                    Call::record_sale {
+                        buyer: acct(a),
+                        seller: acct(b),
+                        item: [u8::try_from(rng.next(4)).unwrap(); 32],
+                        amount,
+                    },
+                ),
                 10 => {
                     let tier = TierId(u16::try_from(rng.next(4)).unwrap());
                     call(signed(a), Call::set_tier { tier })
@@ -836,7 +962,19 @@ fn random_history(rules: capita_core::params::Params, seed: u64, steps: u32) -> 
                 ),
                 13..=14 => {
                     let level = u8::try_from(rng.next(3)).unwrap();
-                    let attestation = Some(attestation(a, level));
+                    let mut stated = attestation(a, level);
+                    if rng.next(2) == 0 {
+                        // A date of birth makes a member (and a cohort).
+                        // Born on 29 February 2000 (birthday 1 March in
+                        // other years), or on 1 March.
+                        let born = if a == 4 {
+                            (2000, 2, 29)
+                        } else {
+                            (1940 + u16::from(a) * 15, 3, 1)
+                        };
+                        stated.born = Some(Date::new(born.0, born.1, born.2).unwrap());
+                    }
+                    let attestation = Some(stated);
                     call(
                         root(),
                         Call::attest {

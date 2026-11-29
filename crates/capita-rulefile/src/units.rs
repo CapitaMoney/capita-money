@@ -23,7 +23,7 @@
 use core::fmt;
 use core::str::FromStr;
 
-use capita_core::types::{Amount, Duration, Share};
+use capita_core::types::{Amount, Duration, Factor, Share};
 use serde::de::{Deserialize, Deserializer, Error as _};
 
 /// The word for "none" of a time or a share.
@@ -165,6 +165,114 @@ impl FromStr for Percent {
     }
 }
 
+/// A multiplier like a group weight: `"1"`, `"0.5"`, `"2"` – at most
+/// four decimals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Multiplier(pub Factor);
+
+impl FromStr for Multiplier {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        decimal(text.trim())
+            .and_then(|(whole, fraction)| scaled(&whole, &fraction, 4))
+            .and_then(|tenths| tenths.checked_mul(100))
+            .and_then(|ppm| u32::try_from(ppm).ok())
+            .map(|ppm| Self(Factor::from_ppm(ppm)))
+            .ok_or_else(|| {
+                format!("\"{text}\" is not a multiplier – write it like \"1\" or \"1.5\" (at most four decimals)")
+            })
+    }
+}
+
+/// A percentage that may pass 100 %, like a backing target: `"100 %"`,
+/// `"200 %"` – at most four decimals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ratio(pub Factor);
+
+impl FromStr for Ratio {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        text.trim()
+            .strip_suffix('%')
+            .and_then(|number| decimal(number.trim_end()))
+            .and_then(|(whole, fraction)| scaled(&whole, &fraction, 4))
+            .and_then(|ppm| u32::try_from(ppm).ok())
+            .map(|ppm| Self(Factor::from_ppm(ppm)))
+            .ok_or_else(|| {
+                format!("\"{text}\" is not a percentage – write it like \"100 %\" (at most four decimals)")
+            })
+    }
+}
+
+/// The yearly cap of an age group: `"gni"` (the GNI per person of the
+/// country of residence) or an amount like `"120.00"` (lower, never above
+/// the GNI).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CapValue {
+    /// The GNI per person of the country of residence.
+    Gni,
+    /// This amount, never above the GNI.
+    Lowered(Amount),
+}
+
+/// How the GNI cap is written.
+pub const GNI: &str = "gni";
+
+impl FromStr for CapValue {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        if text.trim() == GNI {
+            return Ok(Self::Gni);
+        }
+        text.parse::<Money>()
+            .map(|money| Self::Lowered(money.0))
+            .map_err(|_| {
+                format!(
+                    "\"{text}\" is not a yearly cap – write \"gni\" or an amount like \"120.00\""
+                )
+            })
+    }
+}
+
+/// Writes parts per million with up to four decimals of `scale`ths.
+fn write_ppm(f: &mut fmt::Formatter<'_>, ppm: u32, per_unit: u32) -> fmt::Result {
+    let step = per_unit.checked_div(10_000).unwrap_or(1).max(1);
+    let units = ppm.checked_div(step).unwrap_or(0);
+    let whole = units.checked_div(10_000).unwrap_or(0);
+    let fraction = format!("{:04}", units.checked_rem(10_000).unwrap_or(0));
+    let fraction = fraction.trim_end_matches('0');
+    if fraction.is_empty() {
+        write!(f, "{whole}")
+    } else {
+        write!(f, "{whole}.{fraction}")
+    }
+}
+
+impl fmt::Display for Multiplier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_ppm(f, self.0.ppm(), Factor::SCALE)
+    }
+}
+
+impl fmt::Display for Ratio {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_ppm(f, self.0.ppm(), 10_000)?;
+        f.write_str(" %")
+    }
+}
+
+impl fmt::Display for CapValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Gni => f.write_str(GNI),
+            Self::Lowered(amount) => Money(*amount).fmt(f),
+        }
+    }
+}
+
 macro_rules! read_from_text {
     ($($name:ident),*) => {$(
         impl<'de> Deserialize<'de> for $name {
@@ -177,7 +285,7 @@ macro_rules! read_from_text {
     )*};
 }
 
-read_from_text!(Money, Span, Percent);
+read_from_text!(Money, Span, Percent, Multiplier, Ratio, CapValue);
 
 impl fmt::Display for Span {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

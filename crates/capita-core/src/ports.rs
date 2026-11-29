@@ -41,7 +41,9 @@ use alloc::vec::Vec;
 use crate::account::{AccountState, AccountStatus};
 use crate::attributes::Attestation;
 use crate::params::Params;
-use crate::types::{AccountId, Amount, Balance, OpId, ParamsVersion, PersonId, TierId, Timestamp};
+use crate::types::{
+    AccountId, Amount, Balance, Date, OpId, ParamsVersion, PersonId, TierId, Timestamp,
+};
 
 /// How new money comes into being.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -312,15 +314,6 @@ pub enum Event {
         /// When.
         at: Timestamp,
     },
-    /// The one-time start grant was issued to a new account.
-    StartGranted {
-        /// The account.
-        account: AccountId,
-        /// How much.
-        amount: Amount,
-        /// When.
-        at: Timestamp,
-    },
     /// An account changed its life-cycle state.
     StatusChanged {
         /// The account.
@@ -438,6 +431,28 @@ pub struct NoGate;
 impl TierGate for NoGate {
     fn unlocked(&self, _tier: TierId, _now: Timestamp) -> bool {
         true
+    }
+}
+
+/// What one weighted year of age is paid, day by day: the live numbers of
+/// the payout schedule as the host recorded them (ADR 0036). A birthday
+/// pays the amount of its own day; the welcome gift that of the day of the
+/// first verification.
+pub trait PayoutDays {
+    /// `min(distribution_baseline, payout_ceiling)` of `day`, or `None`
+    /// while the host has not closed that day.
+    fn paid_on(&self, day: Date) -> Option<Amount>;
+}
+
+/// The same amount every day: for hosts without a market (tests, a
+/// service host on its own). `FlatPayout(Amount::ZERO)` pays nothing but
+/// the seed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FlatPayout(pub Amount);
+
+impl PayoutDays for FlatPayout {
+    fn paid_on(&self, _day: Date) -> Option<Amount> {
+        Some(self.0)
     }
 }
 

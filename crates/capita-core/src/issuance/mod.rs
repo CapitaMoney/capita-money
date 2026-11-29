@@ -15,16 +15,19 @@
 //!
 //! Nothing is issued until claimed. Two sources feed a claim:
 //!
-//! - **By age** (ADR 0026): every birthday of the holder since the last
-//!   claim pays an amount per completed year of age, all at once – if the
-//!   account was verified on that day. The first verification pays once as
-//!   well ([`crate::lifecycle::plan_attest`]).
+//! - **The payout schedule** (ADR 0036, [`schedule`]): every birthday of
+//!   the holder since the last claim pays what one weighted year of age was
+//!   paid that day, times the age weight of the holder, at most the yearly
+//!   cap – if the account was verified on that day. The first verification
+//!   pays the welcome gift once ([`crate::lifecycle::plan_attest`]).
 //! - **By rate**: the rate of the ladder step of the account, limited by
 //!   its cap. Between two claims the rate may change – a new parameter
 //!   version starts, a verification expires, the seniority ramp rises – so
 //!   the time is walked piece by piece and split wherever the rate changes.
 //!
 //! Both obey the claim window: what fell due longer ago lapses.
+
+pub mod schedule;
 
 use core::cmp::max;
 
@@ -35,7 +38,7 @@ use crate::attributes::VerificationLevel;
 use crate::errors::{ArithmeticError, CoreError};
 use crate::params::{check_sequence, in_force_at, next_change, Params, MAX_SEGMENTS};
 use crate::plan::{begin, next_op, require_active, require_settled, Plan};
-use crate::ports::{Event, LedgerOp, MintKind, TransferPurpose};
+use crate::ports::{Event, LedgerOp, MintKind, PayoutDays, TransferPurpose};
 use crate::types::{mul_div, Amount, Date, Duration, Rate, Timestamp};
 
 /// Verification level that counts at `t`: the attested level until it
@@ -162,22 +165,14 @@ fn next_break(
         .filter(|b| *b < end))
 }
 
-/// `per_year` × `age`: what a person of that age receives.
-pub(crate) fn amount_for_age(per_year: Amount, age: u16) -> Result<Amount, CoreError> {
-    let cents = per_year
-        .cents()
-        .checked_mul(u64::from(age))
-        .ok_or(ArithmeticError::Overflow)?;
-    Ok(Amount::from_cents(cents))
-}
-
 /// What the birthdays of the holder pay that begin after `from` and not
-/// after `upto` (ADR 0026).
+/// after `upto` (ADR 0026, ADR 0036).
 ///
-/// A birthday begins at 00:00 UTC of its day and pays the amount per year
-/// of age that is in force at that moment, times the age completed – if
-/// the account is verified at that moment. A birthday on which the
-/// verification had run out pays nothing, and never will.
+/// A birthday begins at 00:00 UTC of its day and pays what one weighted
+/// year of age is paid that day (`days`), times the age weight of the age
+/// completed, at most the yearly cap – under the rules in force at that
+/// moment, if the account is verified at that moment. A birthday on which
+/// the verification had run out pays nothing, and never will.
 ///
 /// The verification of the account must not have changed between `from`
 /// and `upto` other than by running out: every such change accounts the
@@ -185,6 +180,7 @@ pub(crate) fn amount_for_age(per_year: Amount, age: u16) -> Result<Amount, CoreE
 pub fn birthdays_due(
     state: &AccountState,
     list: &[Params],
+    days: &dyn PayoutDays,
     from: Timestamp,
     upto: Timestamp,
 ) -> Result<Amount, CoreError> {
@@ -200,7 +196,10 @@ pub fn birthdays_due(
             None => break,
         };
         // No birthday that a timestamp cannot name lies after `from`.
-        let Some(day) = born.birthday(age).and_then(Date::start) else {
+        let Some(date) = born.birthday(age) else {
+            break;
+        };
+        let Some(day) = date.start() else {
             break;
         };
         if day > upto {
@@ -215,12 +214,14 @@ pub fn birthdays_due(
             // birthday up to `from`. Kept so that none can pay twice.
             continue;
         }
-        let rules = &in_force_at(list, day)?.age;
+        let rules = &in_force_at(list, day)?.issuance;
         if level_at(state, day) < rules.min_level {
             continue;
         }
-        let per_year = rules.per_year_in(state.residence.map(|r| r.country));
-        total = total.checked_add(amount_for_age(per_year, age)?)?;
+        let paid = days.paid_on(date).ok_or(CoreError::DayNotClosed)?;
+        let residence = state.residence.map(|r| r.country);
+        let payout = schedule::birthday_payout(rules, age, residence, paid)?;
+        total = total.checked_add(payout)?;
     }
     Ok(total)
 }
@@ -247,6 +248,7 @@ pub struct Accrued {
 pub fn accrue(
     state: &AccountState,
     list: &[Params],
+    days: &dyn PayoutDays,
     upto: Timestamp,
 ) -> Result<Accrued, CoreError> {
     let mut iss = state.issuance;
@@ -290,7 +292,7 @@ pub fn accrue(
     }
     let due = iss.rate.accrued(upto.duration_since(iss.anchor)?)?;
     total = total.checked_add(due.checked_sub(iss.paid_since_anchor)?)?;
-    total = total.checked_add(birthdays_due(state, list, from, upto)?)?;
+    total = total.checked_add(birthdays_due(state, list, days, from, upto)?)?;
     iss.paid_since_anchor = due;
     iss.paid_until = upto;
     Ok(Accrued {
@@ -310,12 +312,13 @@ pub fn accrue(
 pub(crate) fn carry_forward(
     state: &mut AccountState,
     list: &[Params],
+    days: &dyn PayoutDays,
     now: Timestamp,
 ) -> Result<(), CoreError> {
     if !state.status.accrues() {
         return Ok(());
     }
-    let accrued = accrue(state, list, now)?;
+    let accrued = accrue(state, list, days, now)?;
     state.issuance = accrued.issuance;
     set_aside(state, in_force_at(list, now)?, accrued.amount, now)
 }
@@ -343,9 +346,11 @@ pub(crate) fn set_aside(
 }
 
 /// Takes over the date of birth an identity service states and accounts
-/// the one-time amount of the first verification (ADR 0026): `age` ×
-/// `at_verification`, once per person, set aside for the next claim – a
-/// host pays it at once by claiming right after.
+/// the welcome gift of the first verification (ADR 0036): the seed, or
+/// what one weighted year is paid today when that is more – once per
+/// person, set aside for the next claim; a host pays it at once by
+/// claiming right after. Only a statement with a date of birth makes a
+/// member (a document check, diary 30).
 ///
 /// `state` already carries the level the statement gives. Whatever fell due
 /// under the old date of birth must have been accounted before
@@ -354,6 +359,7 @@ pub(crate) fn set_aside(
 pub(crate) fn take_birth(
     state: &mut AccountState,
     params: &Params,
+    days: &dyn PayoutDays,
     born: Option<Date>,
     now: Timestamp,
 ) -> Result<(), CoreError> {
@@ -363,18 +369,15 @@ pub(crate) fn take_birth(
         }
         state.born = Some(born);
     }
-    let rules = &params.age;
-    let Some(born) = state.born else {
-        return Ok(());
-    };
-    if state.first_payout_made
-        || rules.at_verification.is_zero()
-        || level_at(state, now) < rules.min_level
-    {
+    let rules = &params.issuance;
+    if state.born.is_none() || state.welcome_gift_made || level_at(state, now) < rules.min_level {
         return Ok(());
     }
-    let amount = amount_for_age(rules.at_verification, born.age_on(Date::of(now)?))?;
-    state.first_payout_made = true;
+    let paid = days
+        .paid_on(Date::of(now)?)
+        .ok_or(CoreError::DayNotClosed)?;
+    let amount = schedule::welcome_gift(&rules.welcome, paid);
+    state.welcome_gift_made = true;
     set_aside(state, params, amount, now)
 }
 
@@ -391,13 +394,16 @@ pub(crate) fn take_birth(
 /// does not see that account here).
 ///
 /// `list`: every parameter version in force between
-/// `state.issuance.paid_until` and `now`.
+/// `state.issuance.paid_until` and `now`; `days`: the live numbers of the
+/// days since then (a birthday on a day not closed yet is refused:
+/// [`CoreError::DayNotClosed`]).
 ///
 /// Offene Frage: B4 claim or automatic – "automatic" is the host calling
 /// this function on a schedule.
 pub fn plan_claim(
     state: &AccountState,
     list: &[Params],
+    days: &dyn PayoutDays,
     now: Timestamp,
 ) -> Result<Plan, CoreError> {
     check_sequence(list)?;
@@ -410,7 +416,7 @@ pub fn plan_claim(
     let mut issued = Amount::ZERO;
     let mut covered = (state.issuance.paid_until, state.issuance.paid_until);
     if let Ok(horizon) = now.checked_sub(params.ripening) {
-        let accrued = accrue(state, list, horizon)?;
+        let accrued = accrue(state, list, days, horizon)?;
         next.issuance = accrued.issuance;
         issued = accrued.amount;
         covered = (accrued.from, accrued.issuance.paid_until);

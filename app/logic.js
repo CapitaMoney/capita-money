@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The prototype's money rules, mirrored from rules/alpha.toml: Capita come
-// by age – the age at the first verification, twice the age on each birthday.
+// The prototype's money rules, mirrored from rules/alpha.toml (payout
+// schedule, ADR 0036): the welcome gift at the first verification, and on
+// each birthday the age weight times what one weighted year is paid – which
+// the market decides. The demo has no market: it pays as if one weighted
+// year were covered at the lowest payout ceiling.
 // Pure functions: state in, new state out. No storage, no clock, no screen.
 // Integer cents everywhere (ADR 0003). No function lets a balance go below
 // zero (rules.md rule 10: no debt).
 
 export const RULES = Object.freeze({
-  startGrantCents: 100, // issuance.start_grant = "1.00" (decided)
-  verificationPriceCents: 100, // verification.price_eur = "1.00" (decided); paid by the start grant
-  ageFirstCents: 100, // issuance.age.at_verification = "1.00" per year of age, once, at the first verification (decided)
-  agePerYearCents: 200, // issuance.age.per_year = "2.00" per year of age on each birthday (decided)
+  seedCents: 100, // issuance.welcome.seed = "1.00" (decided): the welcome gift
+  demoPaidPerWeightedYearCents: 100, // demo only: as if the market covered issuance.payout_ceiling.start = "1.00"
+  workingFromAge: 18, // issuance.age_group.working_from_age (decided)
+  pensionFromAge: 65, // issuance.age_group.pension_from_age (decided)
+  workingAgeLid: 18, // issuance.age_group.working.age_lid (decided); every group weight is 1
+  yearlyCapCents: 24000, // issuance.gni.default = "240.00": the demo person's residence is not known
   claimWindowMs: 14 * 86400000, // issuance.claim_window = "14 days" (decided)
   membershipMs: 365 * 86400000, // membership 365 days: verify again once a year
 });
@@ -44,11 +49,18 @@ export function birthdayAt(born, age) {
   return Date.UTC(y + age, mo - 1, d);
 }
 
+/** What the demo's birthday of `age` brings: the age weight (working age at most 18) times the demo amount, at most the cap. */
+export function birthdayCents(age) {
+  const working = age >= RULES.workingFromAge && age < RULES.pensionFromAge;
+  const weight = working ? Math.min(age, RULES.workingAgeLid) : age;
+  return Math.min(weight * RULES.demoPaidPerWeightedYearCents, RULES.yearlyCapCents);
+}
+
 /** The next birthday after `now`: { t, age, cents }, or null without a date of birth. */
 export function nextBirthday(s, now) {
   if (!s.born) return null;
   const age = ageAt(s.born, now) + 1;
-  return { t: birthdayAt(s.born, age), age, cents: age * RULES.agePerYearCents };
+  return { t: birthdayAt(s.born, age), age, cents: birthdayCents(age) };
 }
 
 /** The demo is not connected: its person turns 30 on the day of the tap. */
@@ -62,7 +74,7 @@ export function demoBorn(now) {
 
 export const MAX_NAME = 40;
 
-/** A fresh account: the start grant is there at once, earmarked for the own verification. */
+/** A fresh account: nothing yet – Capita come with the first verification. */
 export function newAccount(name, now) {
   const clean = cleanName(name);
   if (!clean) throw new Error("name");
@@ -70,13 +82,12 @@ export function newAccount(name, now) {
     v: 1,
     name: clean,
     createdAt: now,
-    balanceCents: RULES.startGrantCents,
-    reservedCents: RULES.startGrantCents,
+    balanceCents: 0,
     verifiedAt: null,
     lastClaimAt: null,
     born: null,
-    firstPaid: false,
-    history: [{ t: now, kind: "gift", cents: RULES.startGrantCents }],
+    firstPaid: false, // the welcome gift was paid
+    history: [],
   };
 }
 
@@ -88,61 +99,45 @@ export function isVerified(s, now) {
   return s.verifiedAt !== null && now - s.verifiedAt < RULES.membershipMs;
 }
 
-/** What may be sent: the balance without the earmarked start grant. */
+/** What may be sent: the balance. */
 export function spendableCents(s) {
-  return Math.max(0, s.balanceCents - s.reservedCents);
+  return Math.max(0, s.balanceCents);
 }
 
 /**
- * Pays the verification with the start grant (demo: the check itself is a placeholder)
- * and records it. `born` is the date of birth the check read, if any.
- * Returns the new state; throws if nothing is there to pay with.
+ * Verifies (demo: the check itself is a placeholder; it costs no Capita,
+ * rule 5 v0.33). `born` is the date of birth the check read, if any.
+ * Returns the new state.
  */
 export function verify(s, now, born = null) {
   if (isVerified(s, now)) {
-    // Verified already: nothing to pay; a date of birth learned only now counts.
+    // Verified already: a date of birth learned only now counts.
     return born && !s.born ? verified(s, now, born) : s;
   }
-  let reserved = s.reservedCents;
-  let balance = s.balanceCents;
-  const price = RULES.verificationPriceCents;
-  // The start grant pays first; a renewal a year later is paid from the balance.
-  const fromGrant = Math.min(reserved, price);
-  const rest = price - fromGrant;
-  if (rest > spendableCents(s)) throw new Error("funds");
-  reserved -= fromGrant;
-  balance -= price;
-  const paid = {
-    ...s,
-    balanceCents: balance,
-    reservedCents: reserved,
-    history: [...s.history, { t: now, kind: "verify", cents: -price }],
-  };
-  return verified(paid, now, born);
+  return verified(s, now, born);
 }
 
 /**
- * Records a verification that is already paid. The first one with a date of
- * birth brings the age in Capita, at once and once per person; birthdays
- * count from `now`.
+ * Records a verification. The first one with a date of birth brings the
+ * welcome gift, at once and once per person; birthdays count from `now`.
  */
 export function verified(s, now, born = null) {
   // What fell due under the old verification first: nothing reaches back.
   const settled = collect(s, now).state;
   const next = { ...settled, verifiedAt: now, lastClaimAt: now, born: isDate(born) ? born : settled.born ?? null };
   if (!next.born || settled.firstPaid) return next;
-  const cents = ageAt(next.born, now) * RULES.ageFirstCents;
+  const cents = Math.max(RULES.seedCents, RULES.demoPaidPerWeightedYearCents);
   return {
     ...next,
     firstPaid: true,
     balanceCents: next.balanceCents + cents,
-    history: cents > 0 ? [...next.history, { t: now, kind: "age", cents }] : next.history,
+    history: [...next.history, { t: now, kind: "welcome", cents }],
   };
 }
 
 /**
  * Collects the birthdays since the last collection: each brings the age
- * times the age factor, all at once – if the verification held on that day
+ * weight times the demo amount, all at once – if the verification held on that day
  * and the birthday is at most the claim window back. Returns
  * { state, collected, lapsed } in cents. Called whenever the app comes to
  * the screen – never by a timer (battery).
@@ -159,7 +154,7 @@ export function collect(s, now) {
     const t = birthdayAt(s.born, age);
     if (t > now) break;
     if (t <= s.lastClaimAt || t >= until) continue; // counted before, or not verified on that day
-    const cents = age * RULES.agePerYearCents;
+    const cents = birthdayCents(age);
     if (t > from) {
       collected += cents;
       history.push({ t: now, kind: "birthday", cents });
@@ -207,9 +202,10 @@ export function formatCents(cents) {
 /** Plain words for one line of history. Never ids, keys or codes. */
 export function describe(item) {
   switch (item.kind) {
-    case "gift": return "Welcome gift";
-    case "verify": return "Verification";
-    case "age": return "Your age in Capita";
+    case "welcome": return "Welcome gift";
+    case "gift": return "Welcome gift"; // from before: the start grant
+    case "verify": return "Verification"; // from before: paid in Capita
+    case "age": return "Your age in Capita"; // from before the payout schedule
     case "birthday": return "Birthday";
     case "monthly": return "Your Capita"; // from before Capita came by age
     // On the ledger a line carries a name only if this device knew it (money.js).
