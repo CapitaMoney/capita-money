@@ -20,7 +20,8 @@
 //!
 //! What the pallet adds is what a host has to supply:
 //! - **storage**: account states, the versions of the rules, the public
-//!   totals;
+//!   totals, and the live numbers of the payout schedule, counted every day
+//!   (ADR 0036, [`days`]);
 //! - **the ledger**: a balance per account that may go below zero down to
 //!   the credit line (which is why `pallet-balances` is not used, see
 //!   `docs/adr/0009`);
@@ -48,6 +49,7 @@ extern crate alloc;
 
 pub use pallet::*;
 
+pub mod days;
 #[cfg(test)]
 mod mock;
 #[cfg(test)]
@@ -60,11 +62,17 @@ pub mod pallet {
     use capita_core::account::{AccountState, AccountStatus};
     use capita_core::attributes::Attestation;
     use capita_core::errors::{ArithmeticError, CoreError};
-    use capita_core::params::{in_force_at, Params};
+    use capita_core::issuance::schedule::{BaselineChange, LiveNumbers};
+    use capita_core::params::{in_force_at, Params, MAX_HOLD_DAYS};
     use capita_core::plan::Plan;
     use capita_core::ports::{Event as RuleEvent, LedgerOp, MintKind, TierGate};
     use capita_core::totals::Totals;
-    use capita_core::types::{AccountId as CoreId, Amount, Balance, PersonId, TierId, Timestamp};
+    use capita_core::types::{
+        AccountId as CoreId, Amount, Balance, Date, ParamsVersion, PersonId, TierId, Timestamp,
+        WeightedYears,
+    };
+
+    use crate::days::ChainDays;
     use capita_core::{demurrage, issuance, lifecycle, loans, recovery};
     use frame_support::pallet_prelude::*;
     use frame_support::traits::UnixTime;
@@ -97,6 +105,12 @@ pub mod pallet {
         ///
         /// Offene Frage: C1 – who grants credit lines.
         type CreditOrigin: EnsureOrigin<Self::RuntimeOrigin>;
+
+        /// Who may record a paid sale between members (the market revenue
+        /// of the payout schedule, ADR 0036). Until the market with escrow
+        /// exists (2discuss AF), an origin; a market pallet of the same
+        /// runtime calls [`Pallet::do_record_sale`].
+        type MarketOrigin: EnsureOrigin<Self::RuntimeOrigin>;
         /// Whether a step of the ladder is unlocked.
         ///
         /// Offene Frage: B3 – default `capita_core::ports::NoGate`.
@@ -138,10 +152,100 @@ pub mod pallet {
     #[pallet::storage]
     pub type PublicTotals<T: Config> = StorageValue<_, Totals, ValueQuery>;
 
-    /// The account of the verification service: the only place a start
-    /// grant can be paid to.
+    // ------------------------------------------- the live numbers (ADR 0036)
+    // What the chain counts for the payout schedule. Nobody sets them; the
+    // names are those of `rules/alpha.toml` and the spec.
+
+    /// Verified members (first verification with a date of birth).
     #[pallet::storage]
-    pub type ServiceAccount<T: Config> = StorageValue<_, CoreId>;
+    pub type VerifiedMembers<T: Config> = StorageValue<_, u64, ValueQuery>;
+
+    /// Unverified accounts that joined in the last 12 months.
+    #[pallet::storage]
+    pub type ExpectedNewMembers<T: Config> = StorageValue<_, u64, ValueQuery>;
+
+    /// Paid sales between members, rolling 365 days (recounted daily).
+    #[pallet::storage]
+    pub type MarketRevenueLast365Days<T: Config> = StorageValue<_, Amount, ValueQuery>;
+
+    /// All issued Capita on the last closed day (incl. seeds and bought
+    /// Capita, minus what was burnt).
+    #[pallet::storage]
+    pub type CapitaInCirculation<T: Config> = StorageValue<_, Amount, ValueQuery>;
+
+    /// How many new Capita may come: max(0, revenue ÷ backing target −
+    /// circulation), on the last closed day.
+    #[pallet::storage]
+    pub type UncoveredRoom<T: Config> = StorageValue<_, Amount, ValueQuery>;
+
+    /// Age weights of the members plus the expected new members at the
+    /// average weight, on the last closed day.
+    #[pallet::storage]
+    pub type TotalAgeWeight<T: Config> = StorageValue<_, WeightedYears, ValueQuery>;
+
+    /// What the market could pay per weighted year of age today.
+    #[pallet::storage]
+    pub type DistributionBaseline<T: Config> = StorageValue<_, Amount, ValueQuery>;
+
+    /// The most anyone may get per weighted year of age today.
+    #[pallet::storage]
+    pub type PayoutCeiling<T: Config> = StorageValue<_, Amount, ValueQuery>;
+
+    /// Rise or fall of the baseline since the day before (▲ ▼).
+    #[pallet::storage]
+    pub type DistributionBaselineChange<T: Config> = StorageValue<_, BaselineChange, ValueQuery>;
+
+    // --------------------------------------------- what they are counted from
+
+    /// The last day closed, in days since 1970-01-01.
+    #[pallet::storage]
+    pub type ClosedUntil<T: Config> = StorageValue<_, u32>;
+
+    /// The live numbers of every closed day: birthdays and welcome gifts
+    /// are paid with the numbers of their own day; the history behind the
+    /// dashboard.
+    #[pallet::storage]
+    pub type DayRecords<T: Config> = StorageMap<_, Twox64Concat, u32, LiveNumbers>;
+
+    /// The baselines of the last closed days, oldest first: the payout
+    /// ceiling is the lowest of the last `hold_days` of them.
+    #[pallet::storage]
+    pub type RecentBaselines<T: Config> =
+        StorageValue<_, BoundedVec<Amount, ConstU32<{ MAX_HOLD_DAYS as u32 }>>, ValueQuery>;
+
+    /// Counted sales per day.
+    #[pallet::storage]
+    pub type SalesOn<T: Config> = StorageMap<_, Twox64Concat, u32, Amount, ValueQuery>;
+
+    /// Sales counted, once per buyer, seller and item (counting limits C13).
+    #[pallet::storage]
+    pub type CountedSales<T: Config> =
+        StorageDoubleMap<_, Blake2_128Concat, (CoreId, CoreId), Blake2_128Concat, [u8; 32], ()>;
+
+    /// Accounts opened per day that are not members yet (expected new
+    /// members, while within 12 months).
+    #[pallet::storage]
+    pub type OpenedOn<T: Config> = StorageMap<_, Twox64Concat, u32, u32, ValueQuery>;
+
+    /// The members and the date of birth they are counted with.
+    #[pallet::storage]
+    pub type Members<T: Config> = StorageMap<_, Blake2_128Concat, CoreId, Date>;
+
+    /// Members by birthday: (month, day) → year of birth → how many. A day
+    /// close reads only the cohort of its own date.
+    #[pallet::storage]
+    pub type BirthdayCohorts<T: Config> =
+        StorageDoubleMap<_, Twox64Concat, (u8, u8), Twox64Concat, u16, u32, ValueQuery>;
+
+    /// Sum of the age weights of the members, at their age on the last
+    /// closed day.
+    #[pallet::storage]
+    pub type WeightOfVerifiedMembers<T: Config> = StorageValue<_, WeightedYears, ValueQuery>;
+
+    /// The version of the rules the age weights were counted with; another
+    /// version in force counts them all anew.
+    #[pallet::storage]
+    pub type WeightsCountedWith<T: Config> = StorageValue<_, ParamsVersion>;
 
     /// Capita bought with ordinary money that reached each account, in
     /// total: a record, not a second kind of money. Spent or not, bought
@@ -199,10 +303,32 @@ pub mod pallet {
             /// To whom.
             borrower: CoreId,
         },
-        /// The account of the verification service was set.
-        ServiceAccountSet {
+        /// A day was closed: its live numbers (ADR 0036).
+        DayClosed {
+            /// Days since 1970-01-01.
+            day: u32,
+            /// The numbers of the day.
+            numbers: LiveNumbers,
+        },
+        /// A person became a member: counted in the verified members and
+        /// the age weights.
+        MemberCounted {
             /// The account.
             account: CoreId,
+        },
+        /// A paid sale between members was recorded.
+        SaleRecorded {
+            /// Who bought.
+            buyer: CoreId,
+            /// Who sold.
+            seller: CoreId,
+            /// What, as the market names it.
+            item: [u8; 32],
+            /// For how much.
+            amount: Amount,
+            /// Whether it counts for the market revenue (an item counts once
+            /// per buyer and seller).
+            counted: bool,
         },
     }
 
@@ -216,8 +342,10 @@ pub mod pallet {
         NoAccount,
         /// The account has been opened before.
         AccountExists,
-        /// No verification service account has been set.
-        NoServiceAccount,
+        /// A day the payout schedule needs has not been closed.
+        DayNotClosed,
+        /// Buyer and seller of a recorded sale must both be members.
+        NotAMember,
         /// There is no loan offer from this lender.
         NoLoanOffer,
         /// A calculation left the range of its integer type.
@@ -242,8 +370,7 @@ pub mod pallet {
         ZeroAmount,
         /// Both sides are the same account.
         SameAccount,
-        /// The balance would fall below minus the credit line, or an unspent
-        /// start grant would be touched.
+        /// The balance would fall below minus the credit line.
         InsufficientFunds,
         /// Demurrage has not been settled.
         DemurrageNotSettled,
@@ -273,8 +400,6 @@ pub mod pallet {
         OtherLenderOutstanding,
         /// More would be repaid than is owed.
         RepaymentExceedsDebt,
-        /// The start grant has been spent before.
-        StartGrantAlreadySpent,
         /// A sponsor filter uses an attribute key that is not published.
         UnknownSponsorKey,
         /// The claim would have to be split into too many pieces.
@@ -310,7 +435,7 @@ pub mod pallet {
                 CoreError::DebtLimitExceeded => Self::DebtLimitExceeded,
                 CoreError::OtherLenderOutstanding => Self::OtherLenderOutstanding,
                 CoreError::RepaymentExceedsDebt => Self::RepaymentExceedsDebt,
-                CoreError::StartGrantAlreadySpent => Self::StartGrantAlreadySpent,
+                CoreError::DayNotClosed => Self::DayNotClosed,
                 CoreError::UnknownSponsorKey => Self::UnknownSponsorKey,
                 CoreError::TooManySegments => Self::TooManySegments,
             }
@@ -338,17 +463,20 @@ pub mod pallet {
 
     #[pallet::call]
     impl<T: Config> Pallet<T> {
-        /// Open an account for the caller: lowest step of the ladder, and
-        /// the one-time start grant.
+        /// Open an account for the caller: lowest step of the ladder, no
+        /// Capita before the first verification (ADR 0036). It counts as an
+        /// expected new member for 12 months.
         #[pallet::call_index(0)]
-        #[pallet::weight(weight_of::<T>(5, 6))]
+        #[pallet::weight(weight_of::<T>(8, 8))]
         pub fn open(origin: OriginFor<T>) -> DispatchResult {
             let account = ensure_signed(origin)?;
             let who = Self::id(account.clone());
             ensure!(!Accounts::<T>::contains_key(who), Error::<T>::AccountExists);
             let (now, list) = Self::context()?;
             let params = in_force_at(&list, now).map_err(Self::rule)?;
-            Self::apply(lifecycle::plan_open(who, params, now).map_err(Self::rule)?)?;
+            let plan = lifecycle::plan_open(who, params, now).map_err(Self::rule)?;
+            Self::count_opened(&plan.state);
+            Self::apply(plan)?;
             // For the rest of the chain a key exists once the system pallet
             // counts a provider for it; other pallets ask there (Duniter's
             // identity pallet before it creates an identity). The Capita
@@ -359,11 +487,11 @@ pub mod pallet {
         }
 
         /// Claim the per-capita money that fell due since the last claim:
-        /// the birthdays of the holder (ADR 0026) and what accrued by
-        /// rate. While debt is recorded, a share of it goes on to the
+        /// the birthdays of the holder, each at the numbers of its own day
+        /// (ADR 0036), and what accrued by rate. While debt is recorded, a share of it goes on to the
         /// lender.
         #[pallet::call_index(1)]
-        #[pallet::weight(weight_of::<T>(7, 7))]
+        #[pallet::weight(weight_of::<T>(10, 7))]
         pub fn claim(origin: OriginFor<T>) -> DispatchResult {
             let who = Self::id(ensure_signed(origin)?);
             let (now, list) = Self::context()?;
@@ -387,23 +515,6 @@ pub mod pallet {
             Self::apply(plan.map_err(Self::rule)?)
         }
 
-        /// Pay the start grant to the verification service, for the
-        /// verification of the caller. Once only.
-        #[pallet::call_index(3)]
-        #[pallet::weight(weight_of::<T>(8, 7))]
-        pub fn pay_verification(origin: OriginFor<T>) -> DispatchResult {
-            let who = Self::id(ensure_signed(origin)?);
-            let service = ServiceAccount::<T>::get().ok_or(Error::<T>::NoServiceAccount)?;
-            let (now, list) = Self::context()?;
-            let params = in_force_at(&list, now).map_err(Self::rule)?;
-            Self::settle(&who, &list, now)?;
-            Self::settle(&service, &list, now)?;
-            let (state, service) = (Self::account(&who)?, Self::account(&service)?);
-            let balance = Balances::<T>::get(who);
-            let plan = loans::plan_spend_start_grant(&state, balance, &service, params, now);
-            Self::apply(plan.map_err(Self::rule)?)
-        }
-
         /// Move the caller to another step of the incentive ladder.
         #[pallet::call_index(4)]
         #[pallet::weight(weight_of::<T>(3, 3))]
@@ -412,7 +523,8 @@ pub mod pallet {
             let (now, list) = Self::context()?;
             let state = Self::account(&who)?;
             let gate = T::TierGate::default();
-            let plan = lifecycle::plan_set_tier(&state, &list, &gate, tier, now);
+            let days = ChainDays::<T>::default();
+            let plan = lifecycle::plan_set_tier(&state, &list, &days, &gate, tier, now);
             Self::apply(plan.map_err(Self::rule)?)
         }
 
@@ -569,6 +681,22 @@ pub mod pallet {
             Self::do_set_status(Self::id(account), status)
         }
 
+        /// Record a paid sale between two members for the market revenue
+        /// of the payout schedule (ADR 0036). It moves no money: the market
+        /// does. Each item counts once per buyer and seller.
+        #[pallet::call_index(24)]
+        #[pallet::weight(weight_of::<T>(6, 4))]
+        pub fn record_sale(
+            origin: OriginFor<T>,
+            buyer: T::AccountId,
+            seller: T::AccountId,
+            item: [u8; 32],
+            amount: Amount,
+        ) -> DispatchResult {
+            T::MarketOrigin::ensure_origin(origin)?;
+            Self::do_record_sale(Self::id(buyer), Self::id(seller), item, amount).map(|_| ())
+        }
+
         /// Put a new version of the rules into force from
         /// `params.valid_from`: valid in itself, a higher version, a start
         /// that is not in the past. Rules never change retroactively.
@@ -590,18 +718,6 @@ pub mod pallet {
             list.push(params);
             ParamsHistory::<T>::put(list);
             Self::deposit_event(Event::Rule(event));
-            Ok(())
-        }
-
-        /// Name the account of the verification service.
-        #[pallet::call_index(31)]
-        #[pallet::weight(weight_of::<T>(1, 1))]
-        pub fn set_service_account(origin: OriginFor<T>, account: T::AccountId) -> DispatchResult {
-            T::GovernanceOrigin::ensure_origin(origin)?;
-            let account = Self::id(account);
-            Self::account(&account)?;
-            ServiceAccount::<T>::put(account);
-            Self::deposit_event(Event::ServiceAccountSet { account });
             Ok(())
         }
     }
@@ -641,21 +757,25 @@ pub mod pallet {
         /// pallets of the same runtime; the call `attest` does the same for
         /// an origin.
         ///
-        /// A first verification with a date of birth pays its one-time
-        /// amount by age at once (ADR 0026).
+        /// A first verification with a date of birth makes the person a
+        /// member and pays the welcome gift at once (ADR 0036).
         pub fn do_attest(account: CoreId, attestation: Option<Attestation>) -> DispatchResult {
             let (now, list) = Self::context()?;
             let state = Self::account(&account)?;
             let attestation = attestation.as_ref();
             let held = attestation.and_then(|a| Self::holder_of(&a.person));
-            let plan = lifecycle::plan_attest(&state, &list, attestation, held, now);
+            let days = ChainDays::<T>::default();
+            let plan = lifecycle::plan_attest(&state, &list, &days, attestation, held, now);
             let plan = plan.map_err(Self::rule)?;
             if let Some(attestation) = attestation {
                 PersonAccount::<T>::insert(attestation.person, account);
             }
-            let first_payout = plan.state.first_payout_made && !state.first_payout_made;
+            let welcome = plan.state.welcome_gift_made && !state.welcome_gift_made;
+            if let (true, Some(born)) = (plan.state.welcome_gift_made, plan.state.born) {
+                Self::count_member(&list, &plan.state, born)?;
+            }
             Self::apply(plan)?;
-            Self::pay_first(&account, first_payout, &list, now)
+            Self::pay_first(&account, welcome, &list, now)
         }
 
         /// The account a person holds, if any: one person, one account. An
@@ -694,10 +814,18 @@ pub mod pallet {
                 Error::<T>::DuplicatePerson
             );
             let balance = Balances::<T>::get(from);
-            let plan = recovery::plan_move(&old, balance, &new, &list, attestation, now)
+            let days = ChainDays::<T>::default();
+            let plan = recovery::plan_move(&old, balance, &new, &list, &days, attestation, now)
                 .map_err(Self::rule)?;
-            let first_payout =
-                plan.to.first_payout_made && !(old.first_payout_made || new.first_payout_made);
+            let welcome =
+                plan.to.welcome_gift_made && !(old.welcome_gift_made || new.welcome_gift_made);
+            // The count follows the person; the new key is no longer an
+            // expected new member.
+            Self::move_member(from, to);
+            Self::forget_opened(&new);
+            if let (true, Some(born)) = (plan.to.welcome_gift_made, plan.to.born) {
+                Self::count_member(&list, &plan.to, born)?;
+            }
             ensure!(
                 old.revision.checked_add(1) == Some(plan.from.revision)
                     && new.revision.checked_add(1) == Some(plan.to.revision),
@@ -725,7 +853,7 @@ pub mod pallet {
             for event in plan.events {
                 Self::deposit_event(Event::Rule(event));
             }
-            Self::pay_first(&to, first_payout, &list, now)
+            Self::pay_first(&to, welcome, &list, now)
         }
 
         /// Whether a verified person stands behind the account: the basis
@@ -747,8 +875,18 @@ pub mod pallet {
             Self::settle(&account, &list, now)?;
             let state = Self::account(&account)?;
             let balance = Balances::<T>::get(account);
-            let plan = lifecycle::plan_set_status(&state, balance, &list, status, now);
-            Self::apply(plan.map_err(Self::rule)?)
+            let days = ChainDays::<T>::default();
+            let plan = lifecycle::plan_set_status(&state, balance, &list, &days, status, now);
+            let plan = plan.map_err(Self::rule)?;
+            if plan.state.status == AccountStatus::Closed && state.status != AccountStatus::Closed {
+                // Closed for good: no member, no longer expected.
+                if Members::<T>::contains_key(account) {
+                    Self::uncount_member(&list, account)?;
+                } else {
+                    Self::forget_opened(&state);
+                }
+            }
+            Self::apply(plan)
         }
 
         /// Mints what fell due for `account` since its last claim.
@@ -758,39 +896,44 @@ pub mod pallet {
             if let Some(lender) = state.loan.lender {
                 Self::settle(&lender, list, now)?;
             }
-            Self::apply(issuance::plan_claim(&state, list, now).map_err(Self::rule)?)
+            let days = ChainDays::<T>::default();
+            Self::apply(issuance::plan_claim(&state, list, &days, now).map_err(Self::rule)?)
         }
 
-        /// Pays the one-time amount of a first verification at once, if a
-        /// statement just set it aside (`first_payout`): the person need
-        /// not claim it. A frozen account receives it with its first claim
+        /// Pays the welcome gift of a first verification at once, if a
+        /// statement just set it aside (`welcome`): the person need not
+        /// claim it. A frozen account receives it with its first claim
         /// after it is reopened.
         fn pay_first(
             account: &CoreId,
-            first_payout: bool,
+            welcome: bool,
             list: &[Params],
             now: Timestamp,
         ) -> DispatchResult {
             let active = Accounts::<T>::get(account)
                 .is_some_and(|state| state.status == AccountStatus::Active);
-            if first_payout && active {
+            if welcome && active {
                 Self::do_claim(account, list, now)?;
             }
             Ok(())
         }
 
-        /// Time and rules of this call.
-        fn context() -> Result<(Timestamp, Vec<Params>), DispatchError> {
+        /// Time and rules of this call. Closes the days not closed yet
+        /// first: whatever the call does happens after the live numbers of
+        /// its day are counted.
+        pub(crate) fn context() -> Result<(Timestamp, Vec<Params>), DispatchError> {
             let list = ParamsHistory::<T>::get();
             ensure!(!list.is_empty(), Error::<T>::NoParams);
-            Ok((Self::now(), list))
+            let now = Self::now();
+            Self::close_days(&list, now)?;
+            Ok((now, list))
         }
 
         fn account(id: &CoreId) -> Result<AccountState, DispatchError> {
             Accounts::<T>::get(id).ok_or_else(|| Error::<T>::NoAccount.into())
         }
 
-        fn rule(error: CoreError) -> DispatchError {
+        pub(crate) fn rule(error: CoreError) -> DispatchError {
             Error::<T>::from(error).into()
         }
 
@@ -916,9 +1059,6 @@ pub mod pallet {
                 if free < 0 {
                     return Err("balance below the credit line");
                 }
-                if free < i128::from(state.start_grant_reserved.cents()) {
-                    return Err("start grant touched");
-                }
             }
             if i128::try_from(supply) != Ok(sum) {
                 return Err("sum of balances differs from the supply");
@@ -977,7 +1117,7 @@ pub mod pallet {
             if !list.is_empty() && capita_core::params::check_sequence(&list).is_err() {
                 return Err("parameter versions out of order");
             }
-            Ok(())
+            Self::days_try_state()
         }
     }
 }
