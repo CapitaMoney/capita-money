@@ -211,7 +211,9 @@ const verify = async (label, who) => {
   const verified = await money(anna.account);
   sure("the app reads her as verified, a member, with her date of birth", M.isVerified(verified, now * 1000) && verified.account.born === born
     && verified.account.welcomed && M.spendableCents(verified) === first);
-  sure("the chain counted the day: a member, no room", !!verified.today && verified.today.verifiedMembers >= 1 && verified.today.roomCents === 0);
+  // The day's numbers are counted at its first call – before she joined: the
+  // count of members moves with the next day.
+  sure("the chain closed the day: no sales, no room", !!verified.today && verified.today.roomCents === 0 && verified.today.baselineCents === 0);
   const next = M.nextBirthday(verified, now * 1000);
   sure("the next birthday is known, at today's numbers nothing, and nothing is due before it", next.age === age + 1 && next.cents === 0
     && M.birthdaysDue(verified, now * 1000) === 0);
