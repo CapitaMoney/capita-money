@@ -49,6 +49,7 @@ flowchart TB
 | `pallet-capita` | same core inside a runtime (ADR 0009) | `pallets/capita` |
 | runtime + node | local test chain: `pallet-capita`, Duniter identity + membership, Aura/GRANDPA, sudo (ADR 0010) | `runtime`, `node` |
 | `pallet-capita-writers` | block writers: verified persons in one-hour shifts (session pallet) beside anchor nodes, heartbeat, blacklist (ADR 0033) | `pallets/writers`, wiring `runtime/src/writers.rs` |
+| `capita-ballot`, `pallet-capita-ballot`, `capita-trustee` | secret ballot, test chains: anonymous census (Groth16 + Poseidon), choices encrypted (ElGamal on Ristretto255), counted encrypted, decrypted only as sums by 3 of 5 trustees, re-encrypted by block authors; values `voting.*`, app feature `app/features/voting/` (ADR 0035) | `crates/capita-ballot`, `pallets/ballot`, wiring `runtime/src/ballot.rs`, `tools/ballot-trustee` |
 | `capita-credential` | claims of identity services: format, signed bytes, check (ADR 0011) | `crates/capita-credential` |
 | `pallet-capita-credential` | list of trusted issuers and their claims on chain; steers Duniter's identity and membership | `pallets/credential`, wiring `runtime/src/identity.rs` |
 | `capita-door`, `pallet-capita-door`, door service | euro door: GNU Taler payment in, voucher (chain mints once) or tickets (identity service accepts once) out (ADR 0018) | `crates/capita-door`, `pallets/door`, `services/door` |
