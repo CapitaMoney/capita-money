@@ -23,6 +23,7 @@ path = "src/lib.rs"
 
 [dependencies]
 blake2 = "0.10"
+clap = { workspace = true, features = ["derive"] }
 capita-ballot = { workspace = true, features = ["scale", "serde", "trustee", "std"] }
 codec = { workspace = true, features = ["std", "derive"] }
 curve25519-dalek = { version = "4.1.3", default-features = false }

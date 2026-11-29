@@ -85,7 +85,8 @@ fn twox64_concat(data: &[u8]) -> Vec<u8> {
 fn blake2_128_concat(data: &[u8]) -> Vec<u8> {
     let mut h = Blake2b::<U16>::new();
     h.update(data);
-    [h.finalize().as_slice(), data].concat()
+    let digest: [u8; 16] = h.finalize().into();
+    [digest.as_slice(), data].concat()
 }
 
 /// Storage addresses of the ballot pallet.
@@ -105,7 +106,12 @@ pub mod at {
     /// `Deals(council, dealer)`
     #[must_use]
     pub fn deal(council: u32, dealer: u16) -> Vec<u8> {
-        [prefix("Deals"), twox64_concat(&council.encode()), twox64_concat(&dealer.encode())].concat()
+        [
+            prefix("Deals"),
+            twox64_concat(&council.encode()),
+            twox64_concat(&dealer.encode()),
+        ]
+        .concat()
     }
 
     /// `Polls(poll)`
@@ -123,13 +129,23 @@ pub mod at {
     /// `Partials(poll, trustee)`
     #[must_use]
     pub fn partials(poll: u32, trustee: u16) -> Vec<u8> {
-        [prefix("Partials"), twox64_concat(&poll.encode()), twox64_concat(&trustee.encode())].concat()
+        [
+            prefix("Partials"),
+            twox64_concat(&poll.encode()),
+            twox64_concat(&trustee.encode()),
+        ]
+        .concat()
     }
 
     /// `Ballots(poll, nullifier)`
     #[must_use]
     pub fn ballot(poll: u32, nullifier: &Field32) -> Vec<u8> {
-        [prefix("Ballots"), twox64_concat(&poll.encode()), blake2_128_concat(&nullifier.0)].concat()
+        [
+            prefix("Ballots"),
+            twox64_concat(&poll.encode()),
+            blake2_128_concat(&nullifier.0),
+        ]
+        .concat()
     }
 }
 
@@ -213,7 +229,9 @@ pub struct Secrets {
 }
 
 fn read<T: Decode>(chain: &dyn Chain, key: &[u8], what: &str) -> Result<T, Fail> {
-    let raw = chain.get(key)?.ok_or_else(|| format!("{what}: not on the chain"))?;
+    let raw = chain
+        .get(key)?
+        .ok_or_else(|| format!("{what}: not on the chain"))?;
     T::decode(&mut raw.as_slice()).map_err(|e| format!("{what}: {e}"))
 }
 
@@ -226,8 +244,15 @@ fn call(index: u8, args: impl Encode) -> Vec<u8> {
 /// This trustee's number in the council: from its account.
 pub fn index_of(chain: &dyn Chain, council: u32, account: &[u8; 32]) -> Result<u16, Fail> {
     let c: Council = read(chain, &at::council(council), "council")?;
-    let slot = c.trustees.iter().position(|t| t == account).ok_or("this account is no trustee of the council")?;
-    u16::try_from(slot + 1).map_err(|e| e.to_string())
+    let slot = c
+        .trustees
+        .iter()
+        .position(|t| t == account)
+        .ok_or("this account is no trustee of the council")?;
+    u16::try_from(slot)
+        .ok()
+        .and_then(|s| s.checked_add(1))
+        .ok_or_else(|| "too many trustees".into())
 }
 
 /// Step 1: a box key. Answers the secrets to keep and the call data.
@@ -239,19 +264,35 @@ pub fn join(
 ) -> Result<(Secrets, Vec<u8>), Fail> {
     let ctx = trustee::council_context(&chain.genesis()?, council);
     let (secret, key, proof): (Scalar, Point, SchnorrProof) = side::box_key(&ctx, index, rng);
-    let secrets = Secrets { council, index, box_secret: Scalar32::of(&secret), share: None };
+    let secrets = Secrets {
+        council,
+        index,
+        box_secret: Scalar32::of(&secret),
+        share: None,
+    };
     Ok((secrets, call(calls::JOIN, (council, key, proof))))
 }
 
 /// Step 2: the deal, for the box keys of all trustees. Answers the call data.
-pub fn deal(chain: &dyn Chain, me: &Secrets, rng: &mut (impl rand::RngCore + rand::CryptoRng)) -> Result<Vec<u8>, Fail> {
+pub fn deal(
+    chain: &dyn Chain,
+    me: &Secrets,
+    rng: &mut (impl rand::RngCore + rand::CryptoRng),
+) -> Result<Vec<u8>, Fail> {
     let c: Council = read(chain, &at::council(me.council), "council")?;
     if c.state != 1 {
-        return Err("the council is not at the step of dealing (all trustees must have joined)".into());
+        return Err(
+            "the council is not at the step of dealing (all trustees must have joined)".into(),
+        );
     }
-    let keys: Vec<Point> = c.box_keys.iter().map(|k| k.ok_or("a trustee has not joined")).collect::<Result<_, _>>()?;
+    let keys: Vec<Point> = c
+        .box_keys
+        .iter()
+        .map(|k| k.ok_or("a trustee has not joined"))
+        .collect::<Result<_, _>>()?;
     let ctx = trustee::council_context(&chain.genesis()?, me.council);
-    let d: Deal = side::deal(&ctx, me.index, c.threshold, &keys, rng).map_err(|e| format!("{e:?}"))?;
+    let d: Deal =
+        side::deal(&ctx, me.index, c.threshold, &keys, rng).map_err(|e| format!("{e:?}"))?;
     Ok(call(calls::DEAL, (me.council, d)))
 }
 
@@ -261,7 +302,9 @@ pub fn deal(chain: &dyn Chain, me: &Secrets, rng: &mut (impl rand::RngCore + ran
 pub fn check(chain: &dyn Chain, me: &Secrets) -> Result<(Secrets, Vec<u8>), Fail> {
     let c: Council = read(chain, &at::council(me.council), "council")?;
     if c.state != 2 {
-        return Err("the council is not at the step of checking (all trustees must have dealt)".into());
+        return Err(
+            "the council is not at the step of checking (all trustees must have dealt)".into(),
+        );
     }
     let ctx = trustee::council_context(&chain.genesis()?, me.council);
     let secret = me.box_secret.decode().map_err(|e| format!("{e:?}"))?;
@@ -270,16 +313,22 @@ pub fn check(chain: &dyn Chain, me: &Secrets) -> Result<(Secrets, Vec<u8>), Fail
     let mut good = true;
     for dealer in 1..=n {
         let d: StoredDeal = read(chain, &at::deal(me.council, dealer), "deal")?;
-        let sealed = d.boxes.get(usize::from(me.index) - 1).ok_or("no box for this trustee")?;
+        let sealed = d
+            .boxes
+            .get(usize::from(me.index).checked_sub(1).ok_or("trustee 0")?)
+            .ok_or("no box for this trustee")?;
         match side::open(&ctx, dealer, me.index, &secret, sealed, &d.commitments) {
+            // scalars add modulo the group order: no overflow
+            #[allow(clippy::arithmetic_side_effects)]
             Ok(share) => sum += share,
             Err(_) => good = false,
         }
     }
-    let mut out = me.clone();
-    if good {
-        out.share = Some(Scalar32::of(&sum));
-    }
+    // a bad share leaves no share: the council stops, the key never stands
+    let out = Secrets {
+        share: good.then(|| Scalar32::of(&sum)),
+        ..me.clone()
+    };
     Ok((out, call(calls::CHECK, (me.council, good))))
 }
 
@@ -296,27 +345,42 @@ pub fn count(
         return Err("this poll belongs to another council".into());
     }
     let c: Council = read(chain, &at::council(me.council), "council")?;
-    let share = me.share.ok_or("no share: run the check first")?.decode().map_err(|e| format!("{e:?}"))?;
+    let share = me
+        .share
+        .ok_or("no share: run the check first")?
+        .decode()
+        .map_err(|e| format!("{e:?}"))?;
     let tally: Vec<Ciphertext> = chain
         .get(&at::tally(poll))?
         .map(|raw| Vec::<Ciphertext>::decode(&mut raw.as_slice()).map_err(|e| e.to_string()))
         .transpose()?
         .unwrap_or_default();
     if tally.is_empty() {
-        return Ok((call(calls::DECRYPT, (poll, Vec::<Partial>::new(), Option::<Vec<u64>>::None)), Some(vec![0; p.options.len()])));
+        return Ok((
+            call(
+                calls::DECRYPT,
+                (poll, Vec::<Partial>::new(), Option::<Vec<u64>>::None),
+            ),
+            Some(vec![0; p.options.len()]),
+        ));
     }
-    let mine = side::partials(&p.scope.0, me.index, &share, &tally, rng).map_err(|e| format!("{e:?}"))?;
+    let mine =
+        side::partials(&p.scope.0, me.index, &share, &tally, rng).map_err(|e| format!("{e:?}"))?;
     let n = u16::try_from(c.trustees.len()).map_err(|e| e.to_string())?;
     let mut all: BTreeMap<u16, Vec<Partial>> = BTreeMap::new();
     for j in (1..=n).filter(|j| *j != me.index) {
         if let Some(raw) = chain.get(&at::partials(poll, j))? {
-            all.insert(j, Vec::<Partial>::decode(&mut raw.as_slice()).map_err(|e| e.to_string())?);
+            all.insert(
+                j,
+                Vec::<Partial>::decode(&mut raw.as_slice()).map_err(|e| e.to_string())?,
+            );
         }
     }
     all.insert(me.index, mine.clone());
     let counts = if all.len() >= usize::from(c.threshold) {
         let by: Vec<(u16, &[Partial])> = all.iter().map(|(j, ps)| (*j, ps.as_slice())).collect();
-        let decrypted = trustee::decrypted(&tally, &by, c.threshold).map_err(|e| format!("{e:?}"))?;
+        let decrypted =
+            trustee::decrypted(&tally, &by, c.threshold).map_err(|e| format!("{e:?}"))?;
         Some(side::find_counts(&decrypted, u64::from(p.voters)).map_err(|e| format!("{e:?}"))?)
     } else {
         None
@@ -327,14 +391,25 @@ pub fn count(
 /// Lower-case hex with `0x`.
 #[must_use]
 pub fn hex(bytes: &[u8]) -> String {
-    bytes.iter().fold(String::from("0x"), |s, b| s + &format!("{b:02x}"))
+    bytes
+        .iter()
+        .fold(String::from("0x"), |s, b| s + &format!("{b:02x}"))
 }
 
 /// Bytes from hex, `0x` or not.
 pub fn unhex(text: &str) -> Result<Vec<u8>, Fail> {
     let text = text.trim().trim_start_matches("0x");
-    (0..text.len() / 2)
-        .map(|i| u8::from_str_radix(text.get(2 * i..2 * i + 2).unwrap_or("zz"), 16).map_err(|e| e.to_string()))
+    if !text.len().is_multiple_of(2) {
+        return Err(format!("not hex (odd length): {text}"));
+    }
+    text.as_bytes()
+        .chunks(2)
+        .map(|pair| {
+            std::str::from_utf8(pair)
+                .ok()
+                .and_then(|p| u8::from_str_radix(p, 16).ok())
+                .ok_or_else(|| format!("not hex: {text}"))
+        })
         .collect()
 }
 
@@ -346,7 +421,8 @@ pub struct Rpc {
 
 impl Rpc {
     fn ask(&self, method: &str, params: serde_json::Value) -> Result<serde_json::Value, Fail> {
-        let body = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+        let body =
+            serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
         let answer: serde_json::Value = ureq::post(&self.url)
             .send_json(body)
             .map_err(|e| format!("node: {e}"))?
@@ -355,7 +431,10 @@ impl Rpc {
         if let Some(e) = answer.get("error") {
             return Err(format!("node: {e}"));
         }
-        Ok(answer.get("result").cloned().unwrap_or(serde_json::Value::Null))
+        Ok(answer
+            .get("result")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null))
     }
 }
 

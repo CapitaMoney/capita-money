@@ -1488,6 +1488,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "capita-trustee"
+version = "0.1.0"
+dependencies = [
+ "blake2 0.10.6",
+ "capita-ballot",
+ "clap",
+ "curve25519-dalek 4.1.3",
+ "parity-scale-codec",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "twox-hash",
+ "ureq",
+]
+
+[[package]]
 name = "cargo-platform"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
