@@ -298,6 +298,55 @@ fn schedule_units_are_read_as_written() {
 }
 
 #[test]
+fn a_formula_is_picked_by_name() {
+    use capita_core::issuance::policy::{RecruitCommissionPolicy, ReleasePolicy};
+    // The names of the file reach the chain parameters.
+    let set = fixture_with(
+        "[issuance.release.policy]\nvalue = \"lowest-of-hold-days\"",
+        "[issuance.release.policy]\nvalue = \"straight-baseline\"",
+    )
+    .unwrap();
+    let p = set.params().unwrap().issuance.policy;
+    assert_eq!(p.release, ReleasePolicy::StraightBaseline);
+    assert_eq!(p.recruit_commission, RecruitCommissionPolicy::Off);
+    let line = set
+        .lines()
+        .into_iter()
+        .find(|l| l.path == "issuance.release.policy")
+        .unwrap();
+    assert_eq!(line.value, "straight-baseline");
+    // An unknown name says which names there are.
+    let problem = fixture_with(
+        "[issuance.payout.policy]\nvalue = \"age-weight\"",
+        "[issuance.payout.policy]\nvalue = \"age-wieght\"",
+    )
+    .unwrap_err();
+    assert!(problem.contains("issuance.payout.policy"), "{problem}");
+    assert!(problem.contains("\"flat-per-person\""), "{problem}");
+    // A name the chain cannot run yet is refused: comparison only.
+    for (from, to) in [
+        (
+            "[issuance.recruit_commission.policy]\nvalue = \"none\"",
+            "[issuance.recruit_commission.policy]\nvalue = \"flat\"",
+        ),
+        (
+            "[issuance.distribution.policy]\nvalue = \"members-and-expected\"",
+            "[issuance.distribution.policy]\nvalue = \"digi-pot\"",
+        ),
+    ] {
+        let problem = fixture_with(from, to).unwrap_err();
+        assert!(problem.contains("comparison only"), "{problem}");
+    }
+    // money_target_months: 1 to 12.
+    let problem = fixture_with(
+        "[issuance.backing.money_target_months]\nvalue = 2",
+        "[issuance.backing.money_target_months]\nvalue = 13",
+    )
+    .unwrap_err();
+    assert!(problem.contains("money target months"), "{problem}");
+}
+
+#[test]
 fn the_payout_schedule_needs_a_verified_person() {
     let problem = fixture_with(
         "value = 1\nstatus = \"example\"\nsource = \"fixture\"\nnote = \"Level needed",
@@ -333,7 +382,7 @@ fn the_register_names_files_that_exist() {
 fn the_overview_lists_every_rule_with_its_status() {
     let set = fixture();
     let lines = set.lines();
-    let values = 57 + set.issuance.ladder.len() + set.caps.country.len();
+    let values = 79 + set.issuance.ladder.len() + set.caps.country.len();
     assert_eq!(lines.len(), values + set.register.len());
     let line = |path: &str| lines.iter().find(|l| l.path == path).unwrap();
     assert_eq!(line("chat.messages_per_day").value, "500");

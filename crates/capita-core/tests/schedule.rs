@@ -22,14 +22,15 @@
 )]
 
 use capita_core::attributes::VerificationLevel;
+use capita_core::issuance::policy::Policies;
 use capita_core::issuance::schedule::{
     age_group, age_weight, birthday_payout, distribution_baseline, live_numbers, lowest_baseline,
     paid_per_weighted_year, payout_ceiling, total_age_weight, uncovered_room, welcome_gift,
     yearly_cap, BaselineChange, DayCounts, LiveNumbers, REVENUE_DAYS,
 };
 use capita_core::params::{
-    AgeGroup, AgeGroups, BaselineParams, CountryGni, GniParams, IssuanceParams,
-    PayoutCeilingParams, WelcomeParams, YearlyCap,
+    AgeGroup, AgeGroups, BackingParams, BaselineParams, CountryGni, GniParams, IssuanceParams,
+    PayoutCeilingParams, RecruitCommissionParams, WelcomeParams, YearlyCap,
 };
 use capita_core::types::{Amount, CountryCode, Factor, WeightedYears};
 use proptest::prelude::*;
@@ -87,6 +88,14 @@ fn alpha() -> IssuanceParams {
             hold_days: 400,
         },
         welcome: WelcomeParams { seed: capita(1) },
+        policy: Policies::default(),
+        backing: BackingParams {
+            money_target_months: 2,
+        },
+        recruit_commission: RecruitCommissionParams {
+            amount: capita(1),
+            yearly_max_recruits: 18,
+        },
     }
 }
 
@@ -253,6 +262,7 @@ fn below_the_ceiling_the_baseline_is_paid_above_it_the_rest_stays_unissued() {
 struct Days {
     rules: IssuanceParams,
     baselines: Vec<Amount>,
+    ceiling: Option<Amount>,
 }
 
 impl Days {
@@ -260,12 +270,14 @@ impl Days {
         Self {
             rules,
             baselines: Vec::new(),
+            ceiling: None,
         }
     }
 
     fn close(&mut self, counts: &DayCounts) -> LiveNumbers {
-        let numbers = live_numbers(&self.rules, counts, &self.baselines).unwrap();
+        let numbers = live_numbers(&self.rules, counts, &self.baselines, self.ceiling).unwrap();
         self.baselines.push(numbers.distribution_baseline);
+        self.ceiling = Some(numbers.payout_ceiling);
         numbers
     }
 }
@@ -468,7 +480,7 @@ proptest! {
             capita_in_circulation: cents(circulation),
         };
         let earlier: Vec<Amount> = earlier.into_iter().map(cents).collect();
-        let n = live_numbers(&rules, &counts, &earlier).unwrap();
+        let n = live_numbers(&rules, &counts, &earlier, None).unwrap();
         let spent = u128::from(n.distribution_baseline.cents())
             * u128::from(n.total_age_weight.millionths())
             / u128::from(WeightedYears::SCALE);

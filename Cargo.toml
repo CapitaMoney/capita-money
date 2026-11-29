@@ -30,6 +30,7 @@ members = [
     "services/issuer",
     "services/face",
     "tools/ballot-trustee",
+    "tools/rule-check",
 ]
 # Plain `cargo test` covers the crates without the Polkadot SDK only; the
 # pallets pull in all of it: `cargo test -p pallet-capita`,
@@ -48,6 +49,7 @@ default-members = [
     "crates/capita-person-key",
     "crates/capita-rulefile",
     "crates/capita-rules",
+    "tools/rule-check",
 ]
 
 [workspace.package]
