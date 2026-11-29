@@ -58,7 +58,7 @@ Later, not in the alpha: buy Capita with euros (GNU Taler, ADR 0004, 2discuss N)
 | Lost your phone? Verify again | seed phrase, recovery key, key move |
 
 ## Rules the app follows
-From [`rules/alpha.toml`](../rules/alpha.toml); the prototype mirrors them in `app/logic.js`.
+From [`rules/alpha.toml`](../rules/alpha.toml); the prototype mirrors them in `app/features/wallet/logic.js`.
 - Start grant 1.00, earmarked: it pays the own verification and cannot be sent.
 - Verification costs 1.00 (1 € = 1 verification); the gift pays the first one; it holds 365 days.
 - Verified: Capita by age (ADR 0026) – the age × 1.00 at the first verification, at once; the age × 2.00 on each birthday, all at once, collected on opening within the claim window.
