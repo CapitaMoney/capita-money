@@ -97,6 +97,8 @@ sp-membership = { git = "https://github.com/CapitaMoney/capita-chain-pallets", r
 # Polkadot SDK, from our unchanged copy of Duniter's fork (docs/adr/0031): Duniter's pallets are built against
 # it, and a runtime holds one copy of the SDK. The branch equals the
 # crates.io release line of frame-support 46.
+frame-benchmarking = { git = "https://github.com/CapitaMoney/capita-polkadot-sdk", rev = "4fd8081b96595ff1341ba4e7754a21dd8a28bfb8", default-features = false }
+frame-benchmarking-cli = { git = "https://github.com/CapitaMoney/capita-polkadot-sdk", rev = "4fd8081b96595ff1341ba4e7754a21dd8a28bfb8", default-features = false }
 frame-executive = { git = "https://github.com/CapitaMoney/capita-polkadot-sdk", rev = "4fd8081b96595ff1341ba4e7754a21dd8a28bfb8", default-features = false }
 frame-support = { git = "https://github.com/CapitaMoney/capita-polkadot-sdk", rev = "4fd8081b96595ff1341ba4e7754a21dd8a28bfb8", default-features = false }
 frame-system = { git = "https://github.com/CapitaMoney/capita-polkadot-sdk", rev = "4fd8081b96595ff1341ba4e7754a21dd8a28bfb8", default-features = false }

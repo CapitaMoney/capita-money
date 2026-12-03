@@ -6954,6 +6954,7 @@ dependencies = [
  "ark-groth16",
  "capita-ballot",
  "curve25519-dalek 4.1.3",
+ "frame-benchmarking",
  "frame-support",
  "frame-system",
  "parity-scale-codec",

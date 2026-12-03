@@ -15,6 +15,10 @@ unsafe_code = "forbid"
 
 [dependencies]
 capita-ballot = { workspace = true, features = ["scale"] }
+# The benchmarks make trustee keys, deals and decryptions inside the runtime.
+curve25519-dalek = { version = "4.1.3", default-features = false, optional = true }
+frame-benchmarking = { workspace = true, optional = true }
+rand_chacha = { version = "0.3", default-features = false, optional = true }
 codec = { workspace = true, features = ["derive", "max-encoded-len"] }
 scale-info = { workspace = true, features = ["derive"] }
 # Polkadot SDK: source and version are set once, in the workspace (docs/adr/0010).
@@ -38,12 +42,22 @@ default = ["std"]
 std = [
     "capita-ballot/std",
     "codec/std",
+    "frame-benchmarking?/std",
     "frame-support/std",
     "frame-system/std",
     "scale-info/std",
     "sp-inherents/std",
     "sp-io/std",
     "sp-runtime/std",
+]
+runtime-benchmarks = [
+    "capita-ballot/trustee",
+    "dep:curve25519-dalek",
+    "dep:rand_chacha",
+    "frame-benchmarking/runtime-benchmarks",
+    "frame-support/runtime-benchmarks",
+    "frame-system/runtime-benchmarks",
+    "sp-runtime/runtime-benchmarks",
 ]
 try-runtime = [
     "frame-support/try-runtime",
