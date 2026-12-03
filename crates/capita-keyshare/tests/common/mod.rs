@@ -97,7 +97,7 @@ pub fn ceremony(
     let mut r = rng(seed);
     let mut deals = Vec::new();
     for (party, old) in dealers {
-        let old_secret = old.map(|o| share_scalar(o));
+        let old_secret = old.map(share_scalar);
         let mut deal = Deal::make(s, &party.secret, party.index, old_secret.as_ref(), &mut r)?;
         cheat(party.index, &mut deal);
         deals.push(deal);
