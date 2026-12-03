@@ -26,6 +26,7 @@ use openmls_rust_crypto::OpenMlsRustCrypto;
 use crate::chain::ChainView;
 use crate::check::{Checked, Context, Identity};
 use crate::message::{message_id, ChatMessage};
+use crate::reach::{Reach, SignedReach};
 use crate::ChatError;
 
 /// The one MLS cipher suite: X25519, AES-128-GCM, SHA-256, Ed25519 (the
@@ -73,6 +74,21 @@ impl ChatDevice {
         use openmls_traits::signatures::Signer as _;
         let sig = self.signer.sign(payload).map_err(mls)?;
         <[u8; 64]>::try_from(sig.as_slice()).map_err(|_| ChatError::Malformed("signature"))
+    }
+
+    /// Signs this device's reach card (ADR 0039) with the chat key: where
+    /// it waits on the network and the key letters to it are sealed to.
+    ///
+    /// # Errors
+    /// Addresses that are no addresses; the signer failed.
+    pub fn sign_reach(&self, reach: Reach) -> Result<SignedReach, ChatError> {
+        let chat_key = self.chat_key()?;
+        let signature = self.sign(&reach.signed_message(&chat_key)?)?;
+        Ok(SignedReach {
+            reach,
+            chat_key,
+            signature,
+        })
     }
 
     /// Sets the identity: the certificate signed by the Capita key, and the
