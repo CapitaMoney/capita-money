@@ -12,6 +12,7 @@ members = [
     "crates/capita-door",
     "crates/capita-goods",
     "crates/capita-keys",
+    "crates/capita-keyshare",
     "crates/capita-marks",
     "crates/capita-mrtd",
     "crates/capita-person-key",
@@ -43,6 +44,7 @@ default-members = [
     "crates/capita-door",
     "crates/capita-goods",
     "crates/capita-keys",
+    "crates/capita-keyshare",
     "crates/capita-marks",
     "crates/capita-mrtd",
     "crates/capita-person-key",
@@ -66,6 +68,7 @@ capita-credential = { path = "crates/capita-credential", default-features = fals
 capita-door = { path = "crates/capita-door", default-features = false }
 capita-goods = { path = "crates/capita-goods", default-features = false }
 capita-keys = { path = "crates/capita-keys", default-features = false }
+capita-keyshare = { path = "crates/capita-keyshare" }
 capita-mrtd = { path = "crates/capita-mrtd" }
 capita-person-key = { path = "crates/capita-person-key", default-features = false }
 capita-rulefile = { path = "crates/capita-rulefile" }

@@ -101,8 +101,9 @@ pub struct LocalKey(voprf::OprfServer<voprf::Ristretto255>);
 #[cfg(feature = "local")]
 impl LocalKey {
     /// Text that separates the key derived from a secret here from any
-    /// other use of the same secret.
-    const INFO: &'static [u8] = b"capita-person-key-v1";
+    /// other use of the same secret (also used when the secret is handed
+    /// to share holders, `capita-keyshare`).
+    pub const INFO: &'static [u8] = b"capita-person-key-v1";
 
     /// From a secret of at least 32 random bytes. The key of the function
     /// is derived from it as RFC 9497 says (`DeriveKeyPair`), so any
