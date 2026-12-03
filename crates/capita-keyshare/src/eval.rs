@@ -511,6 +511,24 @@ impl<H: Holders> KeyService for ThresholdKey<H> {
     }
 }
 
+/// The scalar RFC 9497 derives from a seed and an info text
+/// (`DeriveKeyPair`, mode 0).
+///
+/// # Errors
+/// [`KeyError::Secret`] if the derivation fails.
+pub fn derive_scalar(
+    seed: &[u8],
+    info: &[u8],
+) -> Result<curve25519_dalek::scalar::Scalar, KeyError> {
+    let server = voprf::OprfServer::<Ristretto255>::new_from_seed(seed, info)
+        .map_err(|_| KeyError::Secret)?;
+    let serialized = server.serialize();
+    let mut raw: [u8; 32] = <[u8; 32]>::try_from(&*serialized).map_err(|_| KeyError::Secret)?;
+    let out = crate::group::scalar(&raw).ok_or(KeyError::Secret);
+    zeroize::Zeroize::zeroize(&mut raw);
+    out
+}
+
 /// The secret of a key that one service held (`LocalKey`, ADR 0013 a), as
 /// the scalar the shares are of: the start of handing it to share holders
 /// with the same person keys ([`KeyRecord::whole`]).
@@ -521,14 +539,7 @@ pub fn scalar_of_local_secret(secret: &[u8]) -> Result<curve25519_dalek::scalar:
     if secret.len() < 32 {
         return Err(KeyError::Secret);
     }
-    let server =
-        voprf::OprfServer::<Ristretto255>::new_from_seed(secret, capita_person_key::LocalKey::INFO)
-            .map_err(|_| KeyError::Secret)?;
-    let serialized = server.serialize();
-    let mut raw: [u8; 32] = <[u8; 32]>::try_from(&*serialized).map_err(|_| KeyError::Secret)?;
-    let out = crate::group::scalar(&raw).ok_or(KeyError::Secret);
-    zeroize::Zeroize::zeroize(&mut raw);
-    out
+    derive_scalar(secret, capita_person_key::LocalKey::INFO)
 }
 
 /// Random 32 bytes from the system (for seeds and ids).
