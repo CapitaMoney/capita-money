@@ -63,7 +63,7 @@ use curve25519_dalek::scalar::Scalar;
 use curve25519_dalek::traits::Identity;
 use rand_core::CryptoRngCore;
 use serde::{Deserialize, Serialize};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::group::{
     base, bytes, commitments_at, hash32, lagrange_at, lagrange_at_zero, point, polynomial_at,
@@ -232,6 +232,17 @@ impl Session {
     }
 }
 
+/// [`KeyRecord::quorum`] for `n` holders and threshold `t`.
+#[must_use]
+pub fn quorum(n: usize, t: usize) -> usize {
+    n.saturating_add(t)
+        .saturating_sub(1)
+        .checked_div(2)
+        .unwrap_or(0)
+        .saturating_add(1)
+        .max(t)
+}
+
 fn check_holders(holders: &[Holder], t: u16) -> Result<(), DkgError> {
     let n = holders.len();
     if t == 0 || usize::from(t) > n || n > MAX_HOLDERS {
@@ -249,6 +260,11 @@ fn check_holders(holders: &[Holder], t: u16) -> Result<(), DkgError> {
         }
         if point(&h.seal).is_none() {
             return Err(DkgError::Malformed("holder sealing keys"));
+        }
+        if !h.card_ok() {
+            return Err(DkgError::Malformed(
+                "holder card not signed by the holder's own key",
+            ));
         }
     }
     Ok(())
@@ -352,9 +368,9 @@ impl Deal {
         let info = session
             .dealers()
             .into_iter()
-            .find(|d| d.holder.index == dealer && d.holder.sign == me.verifying_key())
+            .find(|d| d.holder.index == dealer && d.holder.is_me(me))
             .ok_or(DkgError::NotAHolder)?;
-        let first = match (&info.old, old) {
+        let mut first = match (&info.old, old) {
             (None, None) => nonzero(rng),
             (Some(public), Some(share)) if base(share) == *public => *share,
             _ => return Err(DkgError::WrongShare),
@@ -379,8 +395,9 @@ impl Deal {
             let mut value = polynomial_at(&coefficients, h.index);
             let mut r = nonzero(rng);
             let ephemeral = base(&r);
-            let shared = to_point * r;
+            let mut shared = to_point * r;
             let pad = pad(&context, dealer, h.index, &ephemeral, &shared);
+            shared.zeroize();
             let (d, to) = (dealer.to_be_bytes(), h.index.to_be_bytes());
             let knowledge = Knowledge::prove(&seal_context(&context, &d, &to), &r, rng).to_bytes();
             let mut masked = value.to_bytes();
@@ -397,6 +414,7 @@ impl Deal {
             r.zeroize();
         }
         coefficients.zeroize();
+        first.zeroize();
         let mut deal = Self {
             dealer,
             commitments,
@@ -695,7 +713,7 @@ pub fn open(
     let holder = session
         .holders
         .iter()
-        .find(|h| h.index == me_index && h.sign == me.verifying_key())
+        .find(|h| h.index == me_index && h.is_me(me))
         .ok_or(DkgError::NotAHolder)?;
     let Some(dealer) = session
         .dealers()
@@ -730,12 +748,14 @@ pub fn open(
         ephemeral,
         rng,
     );
-    debug_assert!(proof.verify(
+    if !proof.verify(
         &complaint_context(&context, &from, &against),
         &seal_point,
         ephemeral,
-        &shared
-    ));
+        &shared,
+    ) {
+        return Err(DkgError::NotAHolder);
+    }
     let mut complaint = Complaint {
         from: me_index,
         against: deal.dealer,
@@ -1000,8 +1020,8 @@ pub struct KeyShare {
 impl KeyShare {
     /// The share as hexadecimal text (for the holder's secret file).
     #[must_use]
-    pub fn to_hex(&self) -> String {
-        wire::hex(self.secret.as_bytes())
+    pub fn to_hex(&self) -> Zeroizing<String> {
+        Zeroizing::new(wire::hex(self.secret.as_bytes()))
     }
 
     /// From the holder's secret file; `None` unless 32 bytes of a canonical
@@ -1059,7 +1079,7 @@ pub fn share_of(
             .record
             .holders
             .iter()
-            .any(|h| h.holder.index == me_index && h.holder.sign == me.verifying_key())
+            .any(|h| h.holder.index == me_index && h.holder.is_me(me))
     {
         return Err(DkgError::NotAHolder);
     }
@@ -1077,8 +1097,10 @@ pub fn share_of(
         let checked =
             check_deal(session, dealer, deal, &context).map_err(|_| DkgError::WrongShare)?;
         let (ephemeral, masked) = checked.sealed.get(&me_index).ok_or(DkgError::WrongShare)?;
-        let shared = ephemeral * me.seal_secret();
-        let mut value = unseal(&context, i, me_index, ephemeral, &shared, masked)
+        let mut shared = ephemeral * me.seal_secret();
+        let opened = unseal(&context, i, me_index, ephemeral, &shared, masked);
+        shared.zeroize();
+        let mut value = opened
             .filter(|v| base(v) == commitments_at(&checked.commitments, me_index))
             .ok_or(DkgError::WrongShare)?;
         let weight = if session.from.is_some() {
@@ -1093,6 +1115,7 @@ pub fn share_of(
         index: me_index,
         secret: sum,
     };
+    sum.zeroize();
     if share.fits(&resolution.record) {
         Ok(share)
     } else {
@@ -1204,7 +1227,7 @@ impl KeyRecord {
             .collect()
     }
 
-    /// Checks the record: well formed, at least `t` confirmations, and the
+    /// Checks the record: well formed, a quorum of confirmations ([`KeyRecord::quorum`]), and the
     /// public shares of all holders lie on one polynomial of degree `t − 1`
     /// whose value at zero is the key.
     ///
@@ -1239,13 +1262,21 @@ impl KeyRecord {
             }
         }
         let confirmed = self.active().len();
-        if confirmed < t {
-            return Err(DkgError::Unconfirmed {
-                confirmed,
-                needed: t,
-            });
+        let needed = self.quorum();
+        if confirmed < needed {
+            return Err(DkgError::Unconfirmed { confirmed, needed });
         }
         Ok(())
+    }
+
+    /// Confirmations a record needs to stand: more than `(n + t − 1) / 2`,
+    /// and at least `t`. Two records of one ceremony then share more than
+    /// `t − 1` confirming holders – and an honest holder confirms only one
+    /// – so while fewer than `t` holders cheat, at most one record can
+    /// stand, whatever a cheating board shows each holder (3 of 5: 4).
+    #[must_use]
+    pub fn quorum(&self) -> usize {
+        quorum(self.holders.len(), usize::from(self.threshold))
     }
 
     /// A record of one holder that holds the whole secret: the start of a

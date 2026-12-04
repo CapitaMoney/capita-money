@@ -46,8 +46,8 @@ pub mod proof;
 pub mod wire;
 
 pub use dkg::{
-    open, resolve, share_of, Blame, Complaint, Deal, DkgError, KeyRecord, KeyShare, Opened, Party,
-    Resolution, Session, Why,
+    open, quorum, resolve, share_of, Blame, Complaint, Deal, DkgError, KeyRecord, KeyShare, Opened,
+    Party, Resolution, Session, Why,
 };
 pub use eval::{
     answer, combine, Answer, Ask, BadAnswer, Combined, Gate, Holders, NotEnough, Refused,

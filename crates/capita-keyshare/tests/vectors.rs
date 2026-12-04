@@ -107,7 +107,7 @@ fn a_fixed_new_key_of_three_of_five() {
     let shares: Vec<Value> = out
         .shares
         .values()
-        .map(|sh| json!({ "index": sh.index, "share": sh.to_hex() }))
+        .map(|sh| json!({ "index": sh.index, "share": sh.to_hex().as_str() }))
         .collect();
     let seeds: Vec<Value> = holders
         .iter()

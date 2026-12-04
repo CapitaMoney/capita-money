@@ -20,9 +20,11 @@
 //! capita-keyshare session <t> <holder.json>... [--from <record.json>]
 //!                                                      a session (JSON): new key, or the key of the record handed on
 //! capita-keyshare plan <session.json> <board url> <minutes per round>
-//!                                                      the ceremony (JSON), its rounds from now
-//! capita-keyshare ceremony <seed file> <plan.json> <share out> <record out> [--old-share <file>] [--open]
-//!                                                      this party's part; --open: this holder hosts the board
+//!                                                      the ceremony (JSON), its rounds from now, with a fresh
+//!                                                      session id (deals of an earlier try never count)
+//! capita-keyshare ceremony <seed file> <plan.json> <share out> <record out> --rules <rules file> [--old-share <file>] [--open]
+//!                                                      this party's part; refuses a session the rules do not ask
+//!                                                      for; --open: this holder hosts the board
 //! capita-keyshare whole <person-key secret file> <seed file> <url> <record out> <share out>
 //!                                                      the one secret of an identity service as a key of one holder,
 //!                                                      to hand on to share holders (same person keys)
@@ -43,11 +45,12 @@ use capita_keyshare_service::board::Plan;
 use capita_keyshare_service::ceremony::{run as take_part, Part, SystemClock};
 use capita_keyshare_service::client::{HttpBoard, HttpHolders};
 use capita_keyshare_service::config::{
-    private, read_holder, read_record, read_seed, read_share, write_public, write_secret,
-    write_share, Config,
+    private, read_holder, read_record, read_seed, read_share, session_fits_rules, write_public,
+    write_secret, write_share, Config,
 };
 use capita_keyshare_service::{hex, unhex};
 use capita_person_key::{KeyService, LocalKey};
+use capita_rulefile::RuleSet;
 use zeroize::Zeroizing;
 
 const USAGE: &str = "usage: capita-keyshare seed|public|client-key|session|plan|ceremony|whole|record|ask|serve … (see the source's head)";
@@ -98,6 +101,19 @@ fn local_secret(path: &Path) -> Result<Zeroizing<Vec<u8>>, String> {
         .ok_or_else(|| format!("{}: not hexadecimal", path.display()))
 }
 
+/// The parties' signing keys, to compare by other means (phone, in
+/// person) with what each holder printed for itself: whoever writes the
+/// session could list holders of its own.
+fn parties(plan: &Plan) {
+    for h in plan.dealers() {
+        eprintln!("dealer {:>3}  {}  {}", h.index, hex(&h.sign), h.url);
+    }
+    for h in &plan.session.holders {
+        eprintln!("holder {:>3}  {}  {}", h.index, hex(&h.sign), h.url);
+    }
+    eprintln!("compare these signing keys with the holders before going on");
+}
+
 fn left_out(bad: &BadAnswer) {
     eprintln!(
         "capita-keyshare: holder {} left out: {}",
@@ -119,7 +135,12 @@ fn run() -> Result<(), String> {
             if index == 0 {
                 return Err("index: 1 … 65535".into());
             }
-            print(&me.public(index, arg(3)?))
+            let card = me.public(index, arg(3)?);
+            eprintln!(
+                "signing key {} – give it the other holders by other means (phone, in person)",
+                hex(&card.sign)
+            );
+            print(&card)
         }
         "client-key" => {
             let seed = read_seed(Path::new(arg(1)?))?;
@@ -151,7 +172,10 @@ fn run() -> Result<(), String> {
             print(&session)
         }
         "plan" => {
-            let session: Session = read_json(arg(1)?)?;
+            let mut session: Session = read_json(arg(1)?)?;
+            // every plan its own session: a retry never takes up the deals
+            // of an earlier one
+            session.id = random32();
             let minutes: u64 = arg(3)?.parse().map_err(|_| "minutes: a number")?;
             let round = minutes.saturating_mul(60);
             let deal_by = capita_keyshare_service::now().saturating_add(round);
@@ -165,6 +189,7 @@ fn run() -> Result<(), String> {
             };
             plan.check()?;
             eprintln!("ceremony {}", hex(&plan.id()));
+            parties(&plan);
             print(&plan)
         }
         "ceremony" => {
@@ -178,6 +203,7 @@ fn run() -> Result<(), String> {
             }
             let mut old = None;
             let mut open_board = false;
+            let mut rules = None;
             let mut rest = args.iter().skip(5);
             while let Some(a) = rest.next() {
                 match a.as_str() {
@@ -185,10 +211,16 @@ fn run() -> Result<(), String> {
                     "--old-share" => {
                         old = Some(read_share(Path::new(rest.next().ok_or(USAGE)?))?);
                     }
+                    "--rules" => rules = Some(rest.next().ok_or(USAGE)?),
                     _ => return Err(USAGE.into()),
                 }
             }
+            let rules = rules.ok_or("--rules <rules file>: the session must be what the rules ask for (keyshare.threshold of keyshare.holders)")?;
+            let text = std::fs::read_to_string(rules).map_err(|e| format!("{rules}: {e}"))?;
+            let set = RuleSet::from_toml(&text).map_err(|e| format!("{rules}: {e}"))?;
+            session_fits_rules(&plan.session, &set)?;
             eprintln!("ceremony {}", hex(&plan.id()));
+            parties(&plan);
             let log = |line: &str| eprintln!("capita-keyshare: {line}");
             let part = Part {
                 plan: &plan,

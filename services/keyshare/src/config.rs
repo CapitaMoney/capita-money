@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use capita_keyshare::{Gate, HolderSecret, KeyRecord, KeyShare};
+use capita_keyshare::{Gate, HolderSecret, KeyRecord, KeyShare, Session};
 use capita_rulefile::RuleSet;
 use serde::Deserialize;
 use zeroize::{Zeroize, Zeroizing};
@@ -170,7 +170,7 @@ pub fn read_share(path: &Path) -> Result<KeyShare, String> {
 /// # Errors
 /// As [`write_secret`].
 pub fn write_share(path: &Path, share: &KeyShare) -> Result<(), String> {
-    let text = Zeroizing::new(format!("{} {}\n", share.index, share.to_hex()));
+    let text = Zeroizing::new(format!("{} {}\n", share.index, share.to_hex().as_str()));
     write_secret(path, &text)
 }
 
@@ -201,6 +201,26 @@ pub fn fits_rules(record: &KeyRecord, set: &RuleSet) -> Result<(), String> {
             "the key record is {} of {}, the rules say {t} of {n} (keyshare.threshold, keyshare.holders)",
             record.threshold,
             record.holders.len()
+        ))
+    }
+}
+
+/// Whether a session makes a key the rules ask for: `keyshare.threshold`
+/// of `keyshare.holders`. Every party checks this before it deals, so a
+/// session that hands a key on to fewer holders or a lower threshold is
+/// never dealt (ADR 0038).
+///
+/// # Errors
+/// What does not fit.
+pub fn session_fits_rules(session: &Session, set: &RuleSet) -> Result<(), String> {
+    let (t, n) = (set.keyshare.threshold.value, set.keyshare.holders.value);
+    if session.threshold == t && session.holders.len() == usize::from(n) {
+        Ok(())
+    } else {
+        Err(format!(
+            "the session makes a key of {} of {}, the rules say {t} of {n} (keyshare.threshold, keyshare.holders)",
+            session.threshold,
+            session.holders.len()
         ))
     }
 }

@@ -89,7 +89,7 @@ impl Node {
         let mine = record
             .holders
             .iter()
-            .any(|h| h.holder.index == share.index && h.holder.sign == self.me.verifying_key());
+            .any(|h| h.holder.index == share.index && h.holder.is_me(&self.me));
         if !mine || !share.fits(&record) {
             return Err("the share is not this holder's share of the record".into());
         }

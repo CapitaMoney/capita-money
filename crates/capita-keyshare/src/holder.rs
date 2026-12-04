@@ -39,9 +39,41 @@ pub struct Holder {
     /// Where it answers (its address), for clients and the ceremony.
     #[serde(default)]
     pub url: String,
+    /// Its own signature over index, both keys and address
+    /// ([`Holder::card_message`]): only the owner of `sign` can list a
+    /// sealing key for it, so whoever writes a session cannot slip in a
+    /// sealing key of its own (ADR 0038).
+    #[serde(with = "wire::hex64")]
+    pub card: [u8; 64],
 }
 
 impl Holder {
+    /// What the holder's card signs.
+    #[must_use]
+    pub fn card_message(&self) -> [u8; 32] {
+        hash32(
+            "holder-card",
+            &[
+                &self.index.to_be_bytes(),
+                &self.sign,
+                &self.seal,
+                self.url.as_bytes(),
+            ],
+        )
+    }
+
+    /// Whether the card is signed by the holder's own key.
+    #[must_use]
+    pub fn card_ok(&self) -> bool {
+        self.signed(&self.card_message(), &self.card)
+    }
+
+    /// Whether this entry is `me`'s: its signing key and its sealing key.
+    #[must_use]
+    pub fn is_me(&self, me: &HolderSecret) -> bool {
+        self.sign == me.verifying_key() && self.seal == me.seal_public()
+    }
+
     /// Whether `signature` is this holder's over `message`.
     #[must_use]
     pub fn signed(&self, message: &[u8], signature: &[u8; 64]) -> bool {
@@ -74,14 +106,23 @@ impl HolderSecret {
     /// This holder's public part, at `index`, answering at `url`.
     #[must_use]
     pub fn public(&self, index: u16, url: &str) -> Holder {
-        Holder {
+        let mut holder = Holder {
             index,
             sign: SigningKey::from_bytes(&self.sign)
                 .verifying_key()
                 .to_bytes(),
-            seal: bytes(&base(&self.seal)),
+            seal: self.seal_public(),
             url: url.to_owned(),
-        }
+            card: [0u8; 64],
+        };
+        holder.card = self.sign(&holder.card_message());
+        holder
+    }
+
+    /// The point shares are sealed to.
+    #[must_use]
+    pub fn seal_public(&self) -> [u8; 32] {
+        bytes(&base(&self.seal))
     }
 
     /// Signs `message`.

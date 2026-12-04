@@ -487,15 +487,17 @@ fn a_record_must_be_confirmed_and_consistent() {
     let out = new_key(3, &holders, &no_cheat, &[]).unwrap();
     let mut r = out.record.clone();
     r.check().unwrap();
-    // drop confirmations until fewer than t
-    for h in r.holders.iter_mut().skip(2) {
-        h.confirmation = None;
-    }
+    // one confirmation missing: 4 of 5 is the quorum, the record stands
+    r.holders[4].confirmation = None;
+    r.check().unwrap();
+    // t = 3 confirmations are not enough: two such records of one
+    // ceremony could share only cheaters (ADR 0038, quorum)
+    r.holders[3].confirmation = None;
     assert_eq!(
         r.check(),
         Err(DkgError::Unconfirmed {
-            confirmed: 2,
-            needed: 3
+            confirmed: 3,
+            needed: 4
         })
     );
     // a public share off the polynomial
@@ -510,10 +512,69 @@ fn a_record_must_be_confirmed_and_consistent() {
     let json = serde_json::to_string(&out.record).unwrap();
     let back: KeyRecord = serde_json::from_str(&json).unwrap();
     assert_eq!(back, out.record);
-    // an address may change, the confirmations stay valid
+    // an address may change: the holder signs a new card, the
+    // confirmations stay valid; another address without its card does not
     let mut r = out.record.clone();
     r.holders[0].holder.url = "https://elsewhere".into();
+    assert!(matches!(r.check(), Err(DkgError::Malformed(_))));
+    r.holders[0].holder = holders[0].secret.public(1, "https://elsewhere");
     r.check().unwrap();
+}
+
+#[test]
+fn a_sealing_key_the_holder_did_not_sign_is_refused() {
+    // the session's author lists a sealing key of its own for holders 1
+    // and 2: with it and one more holder it would get t shares
+    let holders = parties(&[1, 2, 3, 4, 5], 21);
+    let author = common::Party::new(9, 99);
+    let mut s = session(3, &holders, None, 22);
+    s.check().unwrap();
+    for h in s.holders.iter_mut().take(2) {
+        h.seal = author.secret.seal_public();
+    }
+    assert!(matches!(s.check(), Err(DkgError::Malformed(_))));
+    for p in &holders {
+        assert!(matches!(
+            Deal::make(&s, &p.secret, p.index, None, &mut common::rng(2)),
+            Err(DkgError::Malformed(_))
+        ));
+    }
+    // a whole card of the author's in place of holder 1 is well formed –
+    // another holder – but holder 1's seed is then no party: it deals
+    // nothing, opens nothing (its signing key, given by other means, is
+    // missing from the list every party prints)
+    let mut s = session(3, &holders, None, 23);
+    s.holders[0] = author.secret.public(1, "http://author");
+    s.check().unwrap();
+    assert_eq!(
+        Deal::make(&s, &holders[0].secret, 1, None, &mut common::rng(3)).err(),
+        Some(DkgError::NotAHolder)
+    );
+    let deal = Deal::make(&s, &holders[1].secret, 2, None, &mut common::rng(4)).unwrap();
+    assert_eq!(
+        capita_keyshare::open(&s, &deal, &holders[0].secret, 1, &mut common::rng(5)).err(),
+        Some(DkgError::NotAHolder)
+    );
+}
+
+#[test]
+fn two_records_of_one_ceremony_cannot_both_stand_while_fewer_than_t_cheat() {
+    use capita_keyshare::quorum;
+    assert_eq!(quorum(5, 3), 4);
+    assert_eq!(quorum(3, 2), 3);
+    assert_eq!(quorum(1, 1), 1);
+    assert_eq!(quorum(64, 33), 49);
+    for n in 1..=64usize {
+        for t in 1..=n {
+            let q = quorum(n, t);
+            assert!(t <= q && q <= n, "n {n} t {t} q {q}");
+            // two sets of q among n holders share at least 2q − n, more
+            // than the t − 1 cheaters there may be
+            assert!(2 * q > n + t - 1, "n {n} t {t} q {q}");
+            // and no smaller quorum would do
+            assert!(q == t || 2 * (q - 1) <= n + t - 1, "n {n} t {t} q {q}");
+        }
+    }
 }
 
 #[test]

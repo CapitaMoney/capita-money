@@ -186,11 +186,22 @@ pub fn run(part: &Part<'_>, link: &dyn Link, clock: &dyn Clock) -> Result<Done, 
     let me = part.me;
     let key = me.verifying_key();
     let dealers = plan.dealers();
-    let as_dealer = dealers.iter().find(|h| h.sign == key).map(|h| h.index);
+    // the session must list this party with its own sealing key, not only
+    // its signing key (ADR 0038: holder cards)
+    if dealers
+        .iter()
+        .chain(session.holders.iter())
+        .any(|h| h.sign == key && !h.is_me(me))
+    {
+        return Err(
+            "the session lists this seed's signing key with another sealing key: refused".into(),
+        );
+    }
+    let as_dealer = dealers.iter().find(|h| h.is_me(me)).map(|h| h.index);
     let as_holder = session
         .holders
         .iter()
-        .find(|h| h.sign == key)
+        .find(|h| h.is_me(me))
         .map(|h| h.index);
     if as_dealer.is_none() && as_holder.is_none() {
         return Err("this seed is no party of the ceremony".into());

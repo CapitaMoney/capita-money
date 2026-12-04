@@ -265,6 +265,29 @@ fn the_configuration_loads_a_holder_and_refuses_open_secrets() {
         .unwrap();
     assert!(err.contains("go together"), "{err}");
 
+    // a session hands a key on only as the rules ask: 3 of 5, never 1 of 1
+    // or 2 of 3 (every party checks before dealing)
+    let set = Config::load(&write("a2.toml", &toml))
+        .unwrap()
+        .rule_set()
+        .unwrap();
+    let cards = |n: u16| -> Vec<capita_keyshare::Holder> {
+        (1..=n)
+            .map(|i| HolderSecret::from_seed(&holder_seed(i)).public(i, "x"))
+            .collect()
+    };
+    let session = |t: u16, n: u16| Session {
+        id: [7; 32],
+        threshold: t,
+        holders: cards(n),
+        from: Some(whole.clone()),
+    };
+    config::session_fits_rules(&session(3, 5), &set).unwrap();
+    for (t, n) in [(1, 1), (2, 3), (2, 5), (3, 4)] {
+        let err = config::session_fits_rules(&session(t, n), &set).unwrap_err();
+        assert!(err.contains("the rules say 3 of 5"), "{err}");
+    }
+
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
