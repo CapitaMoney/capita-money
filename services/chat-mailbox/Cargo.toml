@@ -32,3 +32,12 @@ tracing-subscriber = { version = "0.3.20", features = ["env-filter", "fmt"] }
 capita-chat-net = { path = "../../crates/capita-chat-net", features = ["test-utils"] }
 capita-chat-relay = { path = "../chat-relay" }
 rcgen = "0.14"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+patchbay = { version = "0.8.0", default-features = false }
+
+# NAT lab in network namespaces: its own main (the user namespace comes
+# before any thread).
+[[test]]
+name = "nat"
+harness = false
