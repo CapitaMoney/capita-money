@@ -984,7 +984,21 @@ code = ["crates/capita-chat/src/group.rs", "crates/capita-chat/src/post.rs"]
 
 [[register]]
 id = "chat-transport"
-rule = "Chat messages and forum posts travel app to app (iroh), with mailboxes that hold ciphertext for devices that are offline: alpha on the owner's mini server with test data, later on always-on member devices."
+rule = "Chat messages and forum posts travel app to app over iroh (QUIC, hole punching), through relays members run themselves (rule 43) where no direct path exists. Every connection starts with the device showing its Capita identity and its reach card; a device that cannot is not let in, and only devices that showed one take part in forum gossip. In the browser the same code runs as WebAssembly on the relay path. libp2p is the fallback behind the same interface."
 status = "default"
-source = "diary 24, diary 31 (direction), ADR 0032"
-planned = "transport (iroh), device store, mailbox service"
+source = "diary 24, diary 31 (direction), rule 43, ADR 0032, ADR 0039 (Claude's design)"
+code = ["crates/capita-chat-net/src/transport.rs", "crates/capita-chat-net/src/iroh_net.rs", "crates/capita-chat-net/src/hello.rs", "crates/capita-chat/src/reach.rs", "services/chat-relay/src/lib.rs"]
+
+[[register]]
+id = "chat-mailbox"
+rule = "Mailboxes keep letters for devices that are offline, sealed to the receiving device so the mailbox cannot read them: a box only for an account that may receive (a posting ban still receives, a ban from social interaction does not), a letter only from an account that may write, within chat.messages_per_day; deleted when fetched, at the latest after chat.mailbox_keep_days; at most chat.mailbox_item_bytes per letter and chat.mailbox_box_bytes per box. Alpha: the owner's mini server with test data; any always-on device can run one."
+status = "default"
+source = "diary 24, diary 31 (direction), diary 32, ADR 0039 (Claude's design)"
+code = ["crates/capita-chat-net/src/host.rs", "crates/capita-chat-net/src/store_fs.rs", "crates/capita-chat/src/seal.rs", "services/chat-mailbox/src/lib.rs"]
+
+[[register]]
+id = "chat-forum-gossip"
+rule = "Forum posts spread by gossip among the devices that follow a forum; every device checks every post (identity, signature, right to write, chat.posts_per_day) and drops what fails; a neighbour that sends posts that cannot hold three times is not let in again. Always-on keepers keep the posts for chat.forum_keep_days so that devices that were offline catch up."
+status = "default"
+source = "diary 24, diary 32, ADR 0032, ADR 0039 (Claude's design)"
+code = ["crates/capita-chat-net/src/forum.rs", "crates/capita-chat-net/src/host.rs"]
