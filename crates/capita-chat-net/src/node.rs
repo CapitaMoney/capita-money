@@ -602,7 +602,10 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
         out
     }
 
-    /// Leaves sealed letters at a mailbox; one status per letter.
+    /// Leaves one letter (`id`) at a mailbox for several boxes: `items` =
+    /// (box = the receiving device's chat key, the letter sealed for it).
+    /// One status per item. A mailbox named here – taken from a receiver's
+    /// checked reach card – counts as a host from now on.
     ///
     /// # Errors
     /// The mailbox was not reached or refused the whole deposit.
@@ -613,6 +616,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
         items: Vec<([u8; 32], Vec<u8>)>,
     ) -> Result<Vec<Option<Refusal>>, NetError> {
         let n = items.len();
+        self.trust_host(mailbox);
         let (conn, _) = self.connect_host(mailbox).await?;
         match self
             .ask(&conn, &Request::Deposit { id, items }, MAX_SMALL)
@@ -736,6 +740,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
     /// # Errors
     /// Not reached; no such box.
     pub async fn lookup(&self, mailbox: &Hop, chat_key: [u8; 32]) -> Result<SignedReach, NetError> {
+        self.trust_host(mailbox);
         let (conn, _) = self.connect_host(mailbox).await?;
         match self
             .ask(&conn, &Request::Lookup { chat_key }, MAX_SMALL)

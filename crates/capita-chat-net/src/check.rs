@@ -69,6 +69,20 @@ pub struct Checker<C> {
     pub clock: Clock,
 }
 
+impl<C> Clone for Checker<C> {
+    fn clone(&self) -> Self {
+        Self {
+            chain: self.chain.clone(),
+            audience: self.audience,
+            relying_parties: self.relying_parties.clone(),
+            origins: self.origins.clone(),
+            issuers: self.issuers.clone(),
+            cert_days: self.cert_days,
+            clock: self.clock.clone(),
+        }
+    }
+}
+
 impl<C> core::fmt::Debug for Checker<C> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Checker")
