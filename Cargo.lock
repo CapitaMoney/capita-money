@@ -1394,6 +1394,7 @@ dependencies = [
  "getrandom 0.4.3",
  "iroh",
  "iroh-gossip",
+ "n0-error",
  "n0-future",
  "rustls-pki-types",
  "tokio",

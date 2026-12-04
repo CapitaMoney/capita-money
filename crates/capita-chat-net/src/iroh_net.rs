@@ -267,6 +267,10 @@ impl IrohTransport {
             );
         }
         builder = builder.ca_tls_config(tls);
+        #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+        {
+            builder = builder.dns_resolver(system::resolver());
+        }
         // In a browser there is no UDP: the relay path is all there is.
         #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
         if !config.direct {
@@ -505,5 +509,132 @@ impl Transport for IrohTransport {
             tracing::debug!("router shutdown: {e}");
         }
         self.endpoint.close().await;
+    }
+}
+
+/// Host names of relays through the operating system's resolver
+/// (`getaddrinfo`), as every other program on the device: `/etc/hosts`,
+/// mDNS names of the home network (`talerserver.local`), VPNs, the
+/// router's names. iroh's own resolver reads only the name servers of
+/// `/etc/resolv.conf` and would miss them. Answers `0.0.0.0` / `::` (some
+/// routers give them for names they do not know) are dropped. TXT records
+/// (not used: no DNS address lookup, ADR 0039) go to iroh's resolver.
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+mod system {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    use std::time::Duration;
+
+    use iroh::dns::{BoxIter, DnsError, DnsResolver, Resolver, TxtRecordData};
+    use n0_future::boxed::BoxFuture;
+
+    /// TXT lookups through iroh's resolver.
+    const TXT_TIMEOUT: Duration = Duration::from_secs(5);
+
+    #[derive(Debug, Clone)]
+    struct System {
+        txt: DnsResolver,
+    }
+
+    pub(super) fn resolver() -> DnsResolver {
+        DnsResolver::custom(System {
+            txt: DnsResolver::new(),
+        })
+    }
+
+    async fn addrs(host: String) -> Result<Vec<IpAddr>, DnsError> {
+        let found = tokio::net::lookup_host((host.as_str(), 0))
+            .await
+            .map_err(|e| DnsError::from(n0_error::AnyError::from_std(e)))?;
+        let mut ips: Vec<IpAddr> = Vec::new();
+        for ip in found.map(|a| a.ip()) {
+            if !ip.is_unspecified() && !ips.contains(&ip) {
+                ips.push(ip);
+            }
+        }
+        Ok(ips)
+    }
+
+    fn none(host: &str) -> DnsError {
+        DnsError::from(n0_error::AnyError::from_std(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("no address for {host}"),
+        )))
+    }
+
+    impl Resolver for System {
+        fn lookup_ipv4(&self, host: String) -> BoxFuture<Result<BoxIter<Ipv4Addr>, DnsError>> {
+            Box::pin(async move {
+                let v4: Vec<Ipv4Addr> = addrs(host.clone())
+                    .await?
+                    .into_iter()
+                    .filter_map(|ip| match ip {
+                        IpAddr::V4(a) => Some(a),
+                        IpAddr::V6(_) => None,
+                    })
+                    .collect();
+                if v4.is_empty() {
+                    return Err(none(&host));
+                }
+                let it: BoxIter<Ipv4Addr> = Box::new(v4.into_iter());
+                Ok(it)
+            })
+        }
+
+        fn lookup_ipv6(&self, host: String) -> BoxFuture<Result<BoxIter<Ipv6Addr>, DnsError>> {
+            Box::pin(async move {
+                let v6: Vec<Ipv6Addr> = addrs(host.clone())
+                    .await?
+                    .into_iter()
+                    .filter_map(|ip| match ip {
+                        IpAddr::V6(a) => Some(a),
+                        IpAddr::V4(_) => None,
+                    })
+                    .collect();
+                if v6.is_empty() {
+                    return Err(none(&host));
+                }
+                let it: BoxIter<Ipv6Addr> = Box::new(v6.into_iter());
+                Ok(it)
+            })
+        }
+
+        fn lookup_txt(&self, host: String) -> BoxFuture<Result<BoxIter<TxtRecordData>, DnsError>> {
+            let txt = self.txt.clone();
+            Box::pin(async move {
+                let found: Vec<TxtRecordData> = txt.lookup_txt(host, TXT_TIMEOUT).await?.collect();
+                let it: BoxIter<TxtRecordData> = Box::new(found.into_iter());
+                Ok(it)
+            })
+        }
+
+        fn clear_cache(&self) {
+            self.txt.clear_cache();
+        }
+
+        fn reset(&self) -> Box<dyn Resolver> {
+            self.txt.reset();
+            Box::new(self.clone())
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #![allow(clippy::unwrap_used, clippy::expect_used)]
+        use super::*;
+
+        #[tokio::test]
+        async fn localhost_through_the_system() {
+            let r = resolver();
+            let v4: Vec<IpAddr> = r
+                .lookup_ipv4("localhost", Duration::from_secs(5))
+                .await
+                .expect("localhost resolves")
+                .collect();
+            assert!(v4.contains(&IpAddr::V4(Ipv4Addr::LOCALHOST)), "{v4:?}");
+            assert!(r
+                .lookup_ipv4("no-such-host.invalid", Duration::from_secs(5))
+                .await
+                .is_err());
+        }
     }
 }
