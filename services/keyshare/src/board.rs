@@ -364,6 +364,14 @@ impl Board {
                 if !dealer.signed(&deal.digest(&e.context), &deal.signature) {
                     return Err(Refusal::Signature);
                 }
+                // The shape, so that no dealer can fill the board: `t`
+                // commitments, one seal per holder. (The rest of the checks
+                // is everybody's, in the blame step.)
+                if deal.commitments.len() != usize::from(e.plan.session.threshold)
+                    || deal.sealed.len() != e.plan.session.holders.len()
+                {
+                    return Err(Refusal::Malformed("a deal of another shape".into()));
+                }
                 first(&mut e.deals, deal.dealer, deal)
             }
             Post::Complaints(list) => {

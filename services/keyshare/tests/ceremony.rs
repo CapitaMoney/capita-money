@@ -224,6 +224,14 @@ fn the_board_refuses_what_it_must() {
     // deals: by a dealer, first one counts, closed at the deadline
     let mut rng = rand_core::OsRng;
     let deal = capita_keyshare::Deal::make(&s, &me, 1, None, &mut rng).unwrap();
+    // a signed deal of another shape (it would fill the board)
+    let mut fat = deal.clone();
+    fat.sealed.extend(deal.sealed.iter().cloned());
+    fat.signature = me.sign(&fat.digest(&s.context()));
+    assert!(matches!(
+        board.post(&id, Post::Deal(fat), START),
+        Err(Refusal::Malformed(_))
+    ));
     let mut forged = deal.clone();
     forged.dealer = 2;
     assert_eq!(
