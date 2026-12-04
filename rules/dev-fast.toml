@@ -426,6 +426,30 @@ status = "default"
 source = "ADR 0032 (Claude's default)"
 note = "Days a chat certificate holds: the Capita key signs a chat key of the device for this long; the app renews it quietly. Shorter: a stolen phone's chat key ends sooner; longer: fewer fingerprint prompts."
 
+[chat.mailbox_keep_days]
+value = 14
+status = "default"
+source = "ADR 0039 (Claude's default)"
+note = "Days a mailbox keeps a sealed letter for a device that was offline. Fetched letters go at once; older ones are dropped. Longer: a phone that was off for a holiday still gets its messages; shorter: less waiting ciphertext on the always-on devices that host mailboxes."
+
+[chat.mailbox_item_bytes]
+value = 262144
+status = "default"
+source = "ADR 0039 (Claude's default)"
+note = "Largest sealed letter, in bytes (256 KiB), that a mailbox keeps or a device takes directly. A chat message of the longest text (16 KiB) fits many times; the welcome into a large group carries the group's tree and needs the room."
+
+[chat.mailbox_box_bytes]
+value = 16777216
+status = "default"
+source = "ADR 0039 (Claude's default)"
+note = "Most bytes (16 MiB) one device's box at a mailbox holds. Beyond it the mailbox refuses new letters for that device until it fetches; the senders keep them and try again."
+
+[chat.forum_keep_days]
+value = 30
+status = "default"
+source = "ADR 0039 (Claude's default)"
+note = "Days a forum keeper (an always-on device, alpha: the owner's mini server) keeps a public post, so that a phone that was offline catches up. The devices that follow a forum keep their own copies as long as they like."
+
 # ------------------------------------------------------------------- goods
 # Sold digital goods (diary 27, 28; ADR 0019): protection by identity, not
 # by locks. Read by the market service and the chain (capita-goods).

@@ -26,6 +26,7 @@ use openmls_rust_crypto::OpenMlsRustCrypto;
 use crate::chain::ChainView;
 use crate::check::{Checked, Context, Identity};
 use crate::message::{message_id, ChatMessage};
+use crate::reach::{Reach, SignedReach};
 use crate::ChatError;
 
 /// The one MLS cipher suite: X25519, AES-128-GCM, SHA-256, Ed25519 (the
@@ -60,6 +61,31 @@ impl ChatDevice {
         })
     }
 
+    /// A device whose chat key comes from a 32-byte seed it keeps (the
+    /// Ed25519 secret key). For a device that keeps its chat key over a
+    /// restart – a mailbox test device, later the app's own store; the MLS
+    /// state of its groups is not in the seed.
+    ///
+    /// # Errors
+    /// The key could not be stored.
+    pub fn from_seed(seed: &[u8; 32]) -> Result<Self, ChatError> {
+        let public = ed25519_dalek::SigningKey::from_bytes(seed)
+            .verifying_key()
+            .to_bytes();
+        let provider = OpenMlsRustCrypto::default();
+        let signer = SignatureKeyPair::from_raw(
+            CIPHERSUITE.signature_algorithm(),
+            seed.to_vec(),
+            public.to_vec(),
+        );
+        signer.store(provider.storage()).map_err(mls)?;
+        Ok(Self {
+            provider,
+            signer,
+            identity: None,
+        })
+    }
+
     /// The chat key the Capita key is to sign.
     ///
     /// # Errors
@@ -73,6 +99,21 @@ impl ChatDevice {
         use openmls_traits::signatures::Signer as _;
         let sig = self.signer.sign(payload).map_err(mls)?;
         <[u8; 64]>::try_from(sig.as_slice()).map_err(|_| ChatError::Malformed("signature"))
+    }
+
+    /// Signs this device's reach card (ADR 0039) with the chat key: where
+    /// it waits on the network and the key letters to it are sealed to.
+    ///
+    /// # Errors
+    /// Addresses that are no addresses; the signer failed.
+    pub fn sign_reach(&self, reach: Reach) -> Result<SignedReach, ChatError> {
+        let chat_key = self.chat_key()?;
+        let signature = self.sign(&reach.signed_message(&chat_key)?)?;
+        Ok(SignedReach {
+            reach,
+            chat_key,
+            signature,
+        })
     }
 
     /// Sets the identity: the certificate signed by the Capita key, and the

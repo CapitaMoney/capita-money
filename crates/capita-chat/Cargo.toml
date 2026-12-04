@@ -23,3 +23,7 @@ openmls_traits = "0.6.0"
 
 [dev-dependencies]
 capita-rulefile = { workspace = true }
+
+# In the browser: OpenMLS takes randomness and time from JavaScript.
+[target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
+openmls = { version = "0.9.2", features = ["js"] }

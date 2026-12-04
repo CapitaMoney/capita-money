@@ -18,6 +18,9 @@ use capita_chat::message::ChatMessage;
 use capita_chat::name::NameCard;
 use capita_chat::post::{Post, SignedPost};
 use capita_chat::quota::{Limits, Quota, What};
+use capita_chat::reach::{Hop, Reach, SignedReach};
+use capita_chat::rights::{may_post, may_receive};
+use capita_chat::seal::{BoxKey, Letter, LetterKind};
 use capita_chat::{ChatError, Context, Denied};
 use capita_keys::encoding::account_of;
 use capita_keys::types::{AccountBytes, Audience, DeviceKey, Proof};
@@ -518,6 +521,13 @@ fn the_limits_come_from_the_rules_file() {
     assert_eq!(limits.messages_per_day, 500);
     assert_eq!(limits.posts_per_day, 20);
     assert_eq!(set.chat.cert_days.value, DAYS);
+    // The mailbox values (ADR 0039): a longest message fits into a letter,
+    // a letter into a box.
+    let item = usize::try_from(set.chat.mailbox_item_bytes.value).unwrap();
+    assert!(item > capita_chat::message::MAX_TEXT * 4);
+    assert!(set.chat.mailbox_box_bytes.value >= set.chat.mailbox_item_bytes.value);
+    assert_eq!(set.chat.mailbox_keep_days.value, 14);
+    assert_eq!(set.chat.forum_keep_days.value, 30);
 }
 
 #[test]
@@ -530,4 +540,245 @@ fn identities_survive_their_bytes() {
     bytes.push(0);
     assert!(Identity::from_bytes(&bytes).is_err());
     assert!(Identity::from_bytes(&bytes[..10]).is_err());
+}
+
+// ------------------------------------------------------------ reach cards
+
+fn reach(w: &World, member: &Member, net: u8, from: u32, until: u32) -> SignedReach {
+    let _ = w;
+    member
+        .device
+        .sign_reach(Reach {
+            device: Hop {
+                key: [net; 32],
+                relays: vec!["https://relay.example.org".into()],
+                direct: vec!["192.0.2.7:7843".into(), "[2001:db8::7]:7843".into()],
+            },
+            box_key: BoxKey::from_seed([net; 32]).unwrap().public(),
+            mailbox: Some(Hop {
+                key: [77; 32],
+                relays: vec!["http://10.0.0.2:3340".into()],
+                direct: vec![],
+            }),
+            from_day: from,
+            until_day: until,
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_reach_card_binds_network_and_box_key_to_the_chat_key() {
+    let mut w = World::new();
+    let alice = w.member(1, Some(1), "Erika Mustermann");
+    let bob = w.member(2, Some(2), "Max Mustermann");
+    let card = reach(&w, &alice, 5, TODAY, TODAY + 6);
+    let key = alice.device.chat_key().unwrap();
+    card.verify(&key, TODAY, DAYS).unwrap();
+    let again = SignedReach::from_bytes(&card.to_bytes().unwrap()).unwrap();
+    assert_eq!(again, card);
+    again.verify(&key, TODAY + 6, DAYS).unwrap();
+
+    // Another member's chat key: not hers.
+    assert_eq!(
+        card.verify(&bob.device.chat_key().unwrap(), TODAY, DAYS),
+        Err(ChatError::KeyMismatch)
+    );
+    // Out of its days, or longer than a certificate.
+    assert_eq!(card.verify(&key, TODAY + 7, DAYS), Err(ChatError::Expired));
+    assert_eq!(card.verify(&key, TODAY - 1, DAYS), Err(ChatError::Expired));
+    let long = reach(&w, &alice, 5, TODAY, TODAY + DAYS);
+    assert_eq!(long.verify(&key, TODAY, DAYS), Err(ChatError::Expired));
+    // A changed network key breaks the signature.
+    let mut forged = card.clone();
+    forged.reach.device.key = [6; 32];
+    assert_eq!(
+        forged.verify(&key, TODAY, DAYS),
+        Err(ChatError::BadSignature)
+    );
+    // A card Bob signs with Alice's chat key named in it does not hold.
+    let mut stolen = reach(&w, &bob, 5, TODAY, TODAY + 6);
+    stolen.chat_key = key;
+    assert_eq!(
+        stolen.verify(&key, TODAY, DAYS),
+        Err(ChatError::BadSignature)
+    );
+}
+
+#[test]
+fn reach_cards_refuse_addresses_that_are_none() {
+    let mut w = World::new();
+    let alice = w.member(1, Some(1), "Erika Mustermann");
+    let bad = |hop: Hop| {
+        alice
+            .device
+            .sign_reach(Reach {
+                device: hop,
+                box_key: [1; 32],
+                mailbox: None,
+                from_day: TODAY,
+                until_day: TODAY,
+            })
+            .err()
+    };
+    let malformed = |what| Some(ChatError::Malformed(what));
+    assert_eq!(
+        bad(Hop {
+            key: [1; 32],
+            relays: vec!["ftp://x".into()],
+            direct: vec![]
+        }),
+        malformed("relay url")
+    );
+    assert_eq!(
+        bad(Hop {
+            key: [1; 32],
+            relays: vec![],
+            direct: vec!["somewhere".into()]
+        }),
+        malformed("direct address")
+    );
+    assert_eq!(
+        bad(Hop {
+            key: [1; 32],
+            relays: vec!["https://a b".into()],
+            direct: vec![]
+        }),
+        malformed("relay url")
+    );
+    assert_eq!(
+        bad(Hop {
+            key: [1; 32],
+            relays: vec!["https://r".into(); 5],
+            direct: vec![]
+        }),
+        malformed("too many addresses")
+    );
+    // Cut short anywhere: refused, never a panic.
+    let card = reach(&w, &alice, 5, TODAY, TODAY).to_bytes().unwrap();
+    for n in 0..card.len() {
+        assert!(SignedReach::from_bytes(&card[..n]).is_err());
+    }
+}
+
+// -------------------------------------------------------- sealed letters
+
+#[test]
+fn a_sealed_letter_opens_only_with_its_box_key() {
+    let bob_box = BoxKey::generate().unwrap();
+    let carol_box = BoxKey::generate().unwrap();
+    let letter = Letter::new(LetterKind::Welcome, b"welcome bytes".to_vec());
+    let sealed = letter.seal(&bob_box.public()).unwrap();
+    assert!(
+        !sealed.windows(7).any(|x| x == b"welcome"),
+        "nothing readable"
+    );
+    assert_eq!(
+        sealed.len() % 256,
+        1 + 32 + 4 + 16,
+        "padded: version, kem, length, tag"
+    );
+    assert_eq!(bob_box.open(&sealed).unwrap(), letter);
+    assert_eq!(carol_box.open(&sealed), Err(ChatError::Unreadable));
+    // Two seals of the same letter look different (fresh KEM output).
+    assert_ne!(letter.seal(&bob_box.public()).unwrap(), sealed);
+    // Any changed byte: refused.
+    for i in [1, 20, 40, sealed.len() - 1] {
+        let mut bad = sealed.clone();
+        bad[i] ^= 1;
+        assert!(bob_box.open(&bad).is_err(), "byte {i}");
+    }
+    // Cut short: refused.
+    assert!(bob_box.open(&sealed[..sealed.len() - 1]).is_err());
+    // The same seed gives the same key (the device keeps the seed).
+    let again = BoxKey::from_seed(*bob_box.seed()).unwrap();
+    assert_eq!(again.public(), bob_box.public());
+    assert_eq!(again.open(&sealed).unwrap(), letter);
+}
+
+#[test]
+fn padding_hides_the_length_in_steps() {
+    let key = BoxKey::generate().unwrap();
+    let size = |n: usize| {
+        Letter::new(LetterKind::Mls, vec![7; n])
+            .seal(&key.public())
+            .unwrap()
+            .len()
+    };
+    assert_eq!(size(1), size(200));
+    assert!(size(300) > size(200));
+    let big = Letter::new(LetterKind::Other(99), vec![1; 100_000]);
+    let opened = key.open(&big.seal(&key.public()).unwrap()).unwrap();
+    assert_eq!(opened.kind, LetterKind::Other(99));
+    assert_eq!(opened.body.len(), 100_000);
+}
+
+#[test]
+fn the_letter_id_of_a_chat_message_is_its_message_id() {
+    let mut w = World::new();
+    let alice = w.member(1, Some(1), "Erika Mustermann");
+    let bob = w.member(2, Some(2), "Max Mustermann");
+    let (mut a, mut b) = pair(&w, &alice, &bob);
+    let c = w.ctx();
+    let out = a
+        .send(&alice.device, &c, &ChatMessage::new("through the mailbox"))
+        .unwrap();
+    let letter = Letter::new(LetterKind::Mls, out.wire.clone());
+    assert_eq!(letter.id(), out.id);
+    let bob_box = BoxKey::generate().unwrap();
+    let opened = bob_box
+        .open(&letter.seal(&bob_box.public()).unwrap())
+        .unwrap();
+    let Received::Message(m) = b.receive(&bob.device, &c, &opened.body).unwrap() else {
+        panic!("a message")
+    };
+    assert_eq!(m.id, letter.id());
+    assert_ne!(
+        Letter::new(LetterKind::Welcome, out.wire.clone()).id(),
+        letter.id(),
+        "other kinds have their own ids"
+    );
+}
+
+#[test]
+fn a_posting_ban_still_receives_a_social_ban_does_not() {
+    let mut w = World::new();
+    let alice = w.member(1, Some(1), "Erika Mustermann");
+    let carol = w.member(3, None, "");
+    w.chain
+        .update(&alice.account, |i| i.posting_ban_until = Some(TODAY + 30));
+    assert!(may_post(&w.chain, &alice.account, TODAY).is_err());
+    assert_eq!(may_receive(&w.chain, &alice.account, TODAY), Ok([1; 32]));
+    w.chain
+        .update(&alice.account, |i| i.social_ban_until = Some(TODAY + 30));
+    assert_eq!(
+        may_receive(&w.chain, &alice.account, TODAY),
+        Err(Denied::SocialBan { until: TODAY + 30 })
+    );
+    assert_eq!(
+        may_receive(&w.chain, &carol.account, TODAY),
+        Err(Denied::NotVerified)
+    );
+}
+
+#[test]
+fn a_device_from_a_seed_keeps_its_chat_key_and_its_signatures_hold() {
+    use capita_chat::seal::BoxKey;
+    let one = ChatDevice::from_seed(&[9; 32]).unwrap();
+    let two = ChatDevice::from_seed(&[9; 32]).unwrap();
+    assert_eq!(one.chat_key().unwrap(), two.chat_key().unwrap());
+    assert_ne!(
+        one.chat_key().unwrap(),
+        ChatDevice::from_seed(&[8; 32]).unwrap().chat_key().unwrap()
+    );
+    let reach = Reach {
+        device: Hop::key([1; 32]),
+        box_key: BoxKey::from_seed([2; 32]).unwrap().public(),
+        mailbox: None,
+        from_day: TODAY,
+        until_day: TODAY + 1,
+    };
+    let signed = one.sign_reach(reach).unwrap();
+    signed
+        .verify(&two.chat_key().unwrap(), TODAY, DAYS)
+        .unwrap();
 }

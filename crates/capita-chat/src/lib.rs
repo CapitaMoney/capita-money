@@ -36,8 +36,16 @@
 //! - [`post`]: public forum posts and their comments, signed, not
 //!   encrypted (everybody may read them).
 //! - [`quota`]: the free daily quota (diary 32).
+//! - [`reach`]: the **reach card** – where a device waits on the network
+//!   (its network key, relays, mailbox) and the key letters are sealed
+//!   to, signed by its chat key (ADR 0039).
+//! - [`seal`]: **sealed letters** – what travels to a device directly or
+//!   through a mailbox, encrypted to its box key (HPKE, RFC 9180): a
+//!   mailbox sees no content, not even the MLS header.
+//! - [`codec`]: the byte format helpers.
 //!
-//! Transport (iroh), storage on the device and screens are not part of this
+//! The network itself (iroh, mailboxes, forum gossip) is in
+//! `capita-chat-net`; storage on the device and screens are not part of this
 //! crate (ADR 0032, stages).
 
 #![forbid(unsafe_code)]
@@ -45,13 +53,15 @@
 pub mod cert;
 pub mod chain;
 pub mod check;
-mod codec;
+pub mod codec;
 pub mod group;
 pub mod message;
 pub mod name;
 pub mod post;
 pub mod quota;
+pub mod reach;
 pub mod rights;
+pub mod seal;
 
 pub use check::Context;
 pub use rights::Denied;
@@ -84,6 +94,8 @@ pub enum ChatError {
     NoIdentity,
     /// An error of the MLS library.
     Mls(String),
+    /// A sealed letter that does not open with this device's box key.
+    Unreadable,
 }
 
 impl core::fmt::Display for ChatError {
