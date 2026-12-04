@@ -1,0 +1,33 @@
+# Capita Money – a share holder of the person key (ADR 0038, section 6).
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+#   capita-keyshare serve keyshare.example.toml
+
+# Where it listens, and where the others reach it (as the session lists it).
+listen = "127.0.0.1:9101"
+url = "http://127.0.0.1:9101"
+
+# The rules file: keyshare.holders, keyshare.threshold (the record must be
+# that), keyshare.per_client_per_day (inputs per identity service and day).
+rules = "../../rules/alpha.toml"
+
+# The holder's secret seed: `capita-keyshare seed secrets/holder.seed`.
+# Mode 600; the service refuses a seed others may read.
+seed_file = "secrets/holder.seed"
+
+# Written by the ceremony (`capita-keyshare ceremony …`). Without them the
+# holder only answers /v1/info and, if on, hosts the board.
+# share_file = "secrets/holder.share"
+# record_file = "key-record.json"
+
+# Seconds an identity service's ask may be off this clock.
+# window_seconds = 300
+
+# Host the board of key ceremonies (one holder does).
+board = false
+
+# The identity services this holder answers: `capita-keyshare client-key
+# <their client seed file>`.
+# [[clients]]
+# name = "identity service 1"
+# key = "…64 hexadecimal digits…"

@@ -133,6 +133,9 @@ jobs:
       # The phone check: Android key attestation, Apple App Attest (ADR 0024).
       - run: cargo clippy -p capita-attest --all-targets -- -D warnings
       - run: cargo test -p capita-attest
+      # The person key's secret shared (ADR 0038): DKG, threshold OPRF, holders.
+      - run: cargo clippy -p capita-keyshare -p capita-keyshare-service --all-targets -- -D warnings
+      - run: cargo test -p capita-keyshare -p capita-keyshare-service
   # The euro door: orders, vouchers, tickets, GNU Taler client, node client.
   door:
     runs-on: ubuntu-latest

@@ -104,6 +104,19 @@ impl Node {
         Ok(())
     }
 
+    /// A new gate in front of the share (another list of clients), the
+    /// counts starting afresh.
+    ///
+    /// # Errors
+    /// If the holder has no share yet.
+    pub fn replace_gate(&self, gate: Gate) -> Result<(), String> {
+        let keyed = self.keyed.read().map_err(|_| "lock poisoned")?;
+        let k = keyed.as_ref().ok_or("no share yet")?;
+        let mut old = k.gate.lock().map_err(|_| "lock poisoned")?;
+        *old = gate;
+        Ok(())
+    }
+
     /// This holder as the board knows it.
     #[must_use]
     pub fn public(&self) -> Holder {
