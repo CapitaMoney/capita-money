@@ -30,6 +30,7 @@ members = [
     "services/door",
     "services/issuer",
     "services/face",
+    "services/keyshare",
     "tools/ballot-trustee",
 ]
 # Plain `cargo test` covers the crates without the Polkadot SDK only; the
@@ -69,6 +70,7 @@ capita-door = { path = "crates/capita-door", default-features = false }
 capita-goods = { path = "crates/capita-goods", default-features = false }
 capita-keys = { path = "crates/capita-keys", default-features = false }
 capita-keyshare = { path = "crates/capita-keyshare" }
+capita-keyshare-service = { path = "services/keyshare" }
 # Without OpenSSL (`check`) for the phone (WebAssembly); the identity
 # service turns `check` on.
 capita-mrtd = { path = "crates/capita-mrtd", default-features = false }

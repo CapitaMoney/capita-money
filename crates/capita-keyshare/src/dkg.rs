@@ -409,6 +409,27 @@ impl Deal {
     }
 }
 
+impl Deal {
+    /// The deal of an old holder handing its share of `session.from` on
+    /// (its dealer number is the share's index).
+    ///
+    /// # Errors
+    /// As [`Deal::make`]: also if the share is not this holder's share of
+    /// the key handed on.
+    pub fn hand_on(
+        session: &Session,
+        me: &HolderSecret,
+        share: &KeyShare,
+        rng: &mut impl CryptoRngCore,
+    ) -> Result<Self, DkgError> {
+        let from = session.from.as_ref().ok_or(DkgError::WrongShare)?;
+        if !share.fits(from) {
+            return Err(DkgError::WrongShare);
+        }
+        Self::make(session, me, share.index, Some(&share.secret), rng)
+    }
+}
+
 fn nonzero(rng: &mut impl CryptoRngCore) -> Scalar {
     loop {
         let mut wide = [0u8; 64];

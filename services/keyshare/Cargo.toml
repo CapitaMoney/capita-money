@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "capita-keyshare-service"
+description = "Share holder of the person key (ADR 0038): answers identity services with its share of the key, hosts the board of a key ceremony, and takes its part in one."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "capita-keyshare"
+path = "src/main.rs"
+
+[dependencies]
+capita-keyshare = { workspace = true }
+capita-person-key = { workspace = true, features = ["local"] }
+capita-rulefile = { workspace = true }
+ed25519-dalek = "2.2.0"
+rand_core = { version = "0.6", features = ["getrandom"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tiny_http = "0.12"
+toml = { version = "1.2", default-features = false, features = ["parse", "serde"] }
+ureq = { version = "2.12", default-features = false, features = ["tls", "json"] }
+zeroize = "1"
