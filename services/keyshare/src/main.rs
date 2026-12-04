@@ -27,6 +27,9 @@
 //!                                                      the one secret of an identity service as a key of one holder,
 //!                                                      to hand on to share holders (same person keys)
 //! capita-keyshare record <record.json>                 what a key record says
+//! capita-keyshare ask <record.json> <client seed file> <input> [--local <person-key secret file>]
+//!                                                      the person key of `input` through the holders (a check
+//!                                                      of a running key); --local: and from the one secret, compared
 //! capita-keyshare serve <configuration file>           run the holder
 //! ```
 
@@ -35,18 +38,19 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use capita_keyshare::eval::{random32, scalar_of_local_secret};
-use capita_keyshare::{Holder, KeyRecord, Session};
+use capita_keyshare::{BadAnswer, Holder, KeyRecord, Session, ThresholdKey};
 use capita_keyshare_service::board::Plan;
 use capita_keyshare_service::ceremony::{run as take_part, Part, SystemClock};
-use capita_keyshare_service::client::HttpBoard;
+use capita_keyshare_service::client::{HttpBoard, HttpHolders};
 use capita_keyshare_service::config::{
     private, read_holder, read_record, read_seed, read_share, write_public, write_secret,
     write_share, Config,
 };
 use capita_keyshare_service::{hex, unhex};
+use capita_person_key::{KeyService, LocalKey};
 use zeroize::Zeroizing;
 
-const USAGE: &str = "usage: capita-keyshare seed|public|client-key|session|plan|ceremony|whole|record|serve … (see the source's head)";
+const USAGE: &str = "usage: capita-keyshare seed|public|client-key|session|plan|ceremony|whole|record|ask|serve … (see the source's head)";
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &str) -> Result<T, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
@@ -80,6 +84,25 @@ fn describe(record: &KeyRecord) {
             h.holder.url
         );
     }
+}
+
+/// The one secret of an identity service (`keys.person_key_secret_file`):
+/// hexadecimal, mode 600.
+fn local_secret(path: &Path) -> Result<Zeroizing<Vec<u8>>, String> {
+    private(path)?;
+    let text = Zeroizing::new(
+        std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?,
+    );
+    unhex(text.trim())
+        .map(Zeroizing::new)
+        .ok_or_else(|| format!("{}: not hexadecimal", path.display()))
+}
+
+fn left_out(bad: &BadAnswer) {
+    eprintln!(
+        "capita-keyshare: holder {} left out: {}",
+        bad.holder, bad.why
+    );
 }
 
 fn run() -> Result<(), String> {
@@ -194,16 +217,7 @@ fn run() -> Result<(), String> {
             Ok(())
         }
         "whole" => {
-            let secret_file = Path::new(arg(1)?);
-            private(secret_file)?;
-            let text = Zeroizing::new(
-                std::fs::read_to_string(secret_file)
-                    .map_err(|e| format!("{}: {e}", secret_file.display()))?,
-            );
-            let secret = Zeroizing::new(
-                unhex(text.trim())
-                    .ok_or_else(|| format!("{}: not hexadecimal", secret_file.display()))?,
-            );
+            let secret = local_secret(Path::new(arg(1)?))?;
             let scalar = Zeroizing::new(
                 scalar_of_local_secret(&secret).map_err(|_| "the secret: at least 32 bytes")?,
             );
@@ -217,6 +231,36 @@ fn run() -> Result<(), String> {
         }
         "record" => {
             describe(&read_record(Path::new(arg(1)?))?);
+            Ok(())
+        }
+        "ask" => {
+            let record_file = arg(1)?;
+            let record = read_record(Path::new(record_file))?;
+            let client = read_seed(Path::new(arg(2)?))?;
+            let input = arg(3)?.as_bytes();
+            let key = ThresholdKey::new(
+                record,
+                &client,
+                HttpHolders::new(Duration::from_secs(10)),
+                left_out,
+            )
+            .map_err(|e| format!("{record_file}: {e}"))?;
+            let shared = key
+                .evaluate(input)
+                .map_err(|e| format!("the holders: {e:?}"))?;
+            println!("shared      {}", hex(&shared));
+            if arg(4).ok() == Some("--local") {
+                let secret = local_secret(Path::new(arg(5)?))?;
+                let local = LocalKey::from_secret(&secret)
+                    .map_err(|_| "the secret: at least 32 bytes")?
+                    .evaluate(input)
+                    .map_err(|e| format!("{e:?}"))?;
+                println!("local       {}", hex(&local));
+                if local != shared {
+                    return Err("the holders' key is not the one secret's key".into());
+                }
+                println!("the same");
+            }
             Ok(())
         }
         "serve" => {

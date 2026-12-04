@@ -46,8 +46,16 @@ capita-keyshare session 3 holder-*.json --from old-record.json > session.json
 # … plan; the mover takes part with --old-share secrets/mover.share
 ```
 
-Afterwards delete the mover's share and seed and the old secret, on every
-machine and backup (`alpha-roles.md`).
+Before deleting anything, check the running holders give the same person
+keys as the old secret (`ask`, with the identity service's client seed):
+
+```sh
+capita-keyshare ask key-record.json secrets/client.seed "any test input" --local secrets/person-key-secret.hex
+```
+
+It prints both keys and `the same`, or fails. Afterwards delete the mover's
+share and seed and the old secret, on every machine and backup
+(`alpha-roles.md`).
 
 ## Run
 
