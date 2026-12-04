@@ -19,7 +19,8 @@
 //! | `POST /v1/test-check` | test chains only: believes the data sent, answers with a claim |
 //! | `POST /v1/challenger/start` | opens a check by code; answers with the address to send the person to |
 //! | `GET /v1/challenger/callback` | where Challenger sends the person back; answers with a claim |
-//! | `POST /v1/document/start`, `…/moves`, `…/finish` | the document check from a checked phone (ADR 0024); `helper` names the phone's own account when it checks somebody else (ADR 0022) |
+//! | `POST /v1/document/start`, `…/moves`, `…/finish` | the document check from a checked phone (ADR 0024); `helper` names the phone's own account when it checks somebody else (ADR 0022); the face check on the phone or here by `ondevice.policy` (ADR 0038) |
+//! | `GET /v1/face-models/<file>` | the two pinned face models, for the app's check on the phone (ADR 0038) |
 //! | `POST /v1/relay/put`, `POST /v1/relay/take` | the hand-over box between two devices (ADR 0025) |
 //!
 //! A claim comes as the call the app sends to the chain – the app shows
@@ -47,13 +48,17 @@ use std::io::Read;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use capita_face::live::Step;
+use capita_face::outcome::Outcome;
+use capita_mrtd::digests::GroupDigests;
 use capita_person_key::KeyService;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::checks::{unescape, Challenger, Stated};
-use crate::document::{ChipData, DocumentCheck, Nonces};
+use crate::document::{ChipData, DocumentCheck, DocumentRefusal, FaceAnswer, Nonces};
 use crate::issue::{Action, Issued, Person, Refusal, Request, Service};
+use crate::ondevice::{Policy, CHALLENGE_SECS};
 use crate::phone::PhoneProof;
 use crate::relay::Relay;
 use crate::store::Store;
@@ -66,9 +71,10 @@ const SESSION_SECS: u64 = 3 * 3_600;
 /// Longest request of a document check: chip data and frames, in base64.
 const DOCUMENT_MAX_BODY: u64 = 16 * 1024 * 1024;
 /// How long a document check may take from start to finish, in seconds:
-/// holding a document to the phone may take a while; the head movements are
-/// asked for separately and hold one minute (`capita-face`).
-const DOCUMENT_SECS: u64 = 5 * 60;
+/// holding a document to the phone may take a while, and a failed face
+/// check may be tried again (`ondevice.tries`); each challenge holds
+/// [`CHALLENGE_SECS`].
+const DOCUMENT_SECS: u64 = 15 * 60;
 /// Most checks by code open at a time.
 const MAX_SESSIONS: usize = 10_000;
 
@@ -112,13 +118,15 @@ struct RelayWord {
     data: Option<String>,
 }
 
-/// A document check under way (ADR 0024): the session, its nonces and the
-/// face challenge once asked for.
+/// A document check under way (ADR 0024): the session, its nonces, the
+/// face challenge once asked for (with the time it was), and how many
+/// challenges it had.
 struct DocumentSession {
     base: Session,
     phone_nonce: [u8; 32],
     chip_nonce: [u8; 8],
-    challenge: Option<String>,
+    challenge: Option<(Vec<Step>, u64)>,
+    tries: u8,
 }
 
 /// The service with its network side.
@@ -132,8 +140,10 @@ pub struct App<K: KeyService, S: Store> {
     relay: Mutex<Relay>,
 }
 
-/// What `POST /v1/document/finish` accepts: the chip data and the frames of
-/// the head movements, in base64 (frames may be `data:` addresses).
+/// What `POST /v1/document/finish` accepts, in base64: the chip data and
+/// either – face check on the phone (`ondevice.policy` = `phone`) – DG2's
+/// hashes and the outcome, or – face check here – DG2 and the frames
+/// (frames may be `data:` addresses).
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Finish {
@@ -143,8 +153,17 @@ pub struct Finish {
     pub sod: String,
     /// DG1.
     pub dg1: String,
-    /// DG2.
-    pub dg2: String,
+    /// DG2 (the photo): face check here only.
+    #[serde(default)]
+    pub dg2: Option<String>,
+    /// DG2 under SHA-1, SHA-224, SHA-256, SHA-384, SHA-512 (192 bytes):
+    /// face check on the phone.
+    #[serde(default, rename = "dg2Digests")]
+    pub dg2_digests: Option<String>,
+    /// The outcome of the check on the phone (13 bytes,
+    /// `capita_face::outcome`).
+    #[serde(default)]
+    pub outcome: Option<String>,
     /// DG14, if the chip has it.
     #[serde(default)]
     pub dg14: Option<String>,
@@ -158,7 +177,9 @@ pub struct Finish {
     /// Whether the phone ran chip authentication successfully.
     #[serde(default, rename = "chipAuthenticated")]
     pub chip_authenticated: bool,
-    /// JPEG or PNG pictures: straight, the movements, straight again.
+    /// JPEG or PNG pictures – straight, the steps, straight again: face
+    /// check here only.
+    #[serde(default)]
     pub frames: Vec<String>,
     /// The phone check (ADR 0024).
     pub phone: PhoneJson,
@@ -295,6 +316,12 @@ impl<K: KeyService, S: Store> App<K, S> {
         }
     }
 
+    /// Runs `f` with the service (the command line, tests); `None` if it
+    /// is unavailable.
+    pub fn with_service<R>(&self, f: impl FnOnce(&Service<K, S>) -> R) -> Option<R> {
+        self.service.lock().ok().map(|service| f(&service))
+    }
+
     /// The service with the document check (chip + face) as well.
     #[must_use]
     pub fn with_document(mut self, document: DocumentCheck) -> Self {
@@ -318,6 +345,28 @@ impl<K: KeyService, S: Store> App<K, S> {
         if self.document.is_some() {
             checks.push("document");
         }
+        let face = self.document.as_ref().map(|d| {
+            let r = d.rules();
+            let s = &r.settings;
+            json!({
+                "policy": r.policy.as_str(),
+                "samePerson": s.same_person,
+                "moves": s.moves,
+                "blink": s.blink,
+                "blinkShare": s.blink_share,
+                "depthMin": s.depth_min,
+                "tries": r.tries,
+                "frames": [s.frames.0, s.frames.1],
+                "validSeconds": CHALLENGE_SECS,
+                "models": d.models().list().iter().map(|(file, sha256, bytes)| json!({
+                    "file": file,
+                    "sha256": sha256,
+                    "bytes": bytes,
+                    "url": format!("/v1/face-models/{file}"),
+                })).collect::<Vec<_>>(),
+                "spotCheck": d.spot_check(),
+            })
+        });
         (
             200,
             json!({
@@ -333,6 +382,9 @@ impl<K: KeyService, S: Store> App<K, S> {
                 "faceDedup": settings.rules.face_dedup,
                 "checks": checks,
                 "phones": phones.unwrap_or_default(),
+                // The face check of the document check (ADR 0038): where it
+                // runs and the rule values the app checks with first.
+                "faceCheck": face.unwrap_or(Value::Null),
                 "handover": true,
             }),
         )
@@ -525,6 +577,7 @@ impl<K: KeyService, S: Store> App<K, S> {
                 phone_nonce,
                 chip_nonce,
                 challenge: None,
+                tries: 0,
             },
         );
         (
@@ -555,12 +608,48 @@ impl<K: KeyService, S: Store> App<K, S> {
         else {
             return refuse(404, "session", "unknown or used session; start again");
         };
-        let (challenge, words) = match document.start() {
-            Ok(challenge) => challenge,
+        let tries = document.rules().tries;
+        if session.tries >= tries {
+            return (
+                429,
+                json!({
+                    "error": "tries",
+                    "message": "no try left in this session: verify with Didit, or start again later",
+                    "didit": true,
+                }),
+            );
+        }
+        let steps = match document.challenge() {
+            Ok(steps) => steps,
             Err(e) => return refuse(500, "system", &e),
         };
-        session.challenge = Some(challenge);
-        (200, json!({ "moves": words, "validSeconds": 60 }))
+        let words: Vec<&str> = steps.iter().map(|s| s.word()).collect();
+        session.challenge = Some((steps, now));
+        session.tries = session.tries.saturating_add(1);
+        (
+            200,
+            json!({
+                "steps": words,
+                "moves": words,
+                "validSeconds": CHALLENGE_SECS,
+                "triesLeft": tries.saturating_sub(session.tries),
+            }),
+        )
+    }
+
+    /// Puts a session back after a try that may be repeated, without its
+    /// used challenge.
+    fn put_back(&self, id: String, mut session: DocumentSession) {
+        session.challenge = None;
+        self.keep(id, session);
+    }
+
+    /// Puts a session back as it was (a request that could not be read
+    /// costs no try).
+    fn keep(&self, id: String, session: DocumentSession) {
+        if let Ok(mut sessions) = self.documents.lock() {
+            sessions.insert(id, session);
+        }
     }
 
     fn document_finish(&self, body: &[u8], now: u64) -> Answer {
@@ -579,72 +668,106 @@ impl<K: KeyService, S: Store> App<K, S> {
         else {
             return refuse(404, "session", "unknown or used session; start again");
         };
-        let Some(challenge) = &session.challenge else {
-            return refuse(409, "session", "ask for the movements first");
+        let steps = match &session.challenge {
+            Some((steps, issued)) if now.saturating_sub(*issued) <= CHALLENGE_SECS => steps.clone(),
+            Some(_) => {
+                self.put_back(finish.session.clone(), session);
+                return refuse(
+                    409,
+                    "challenge",
+                    "the steps were asked for too long ago; ask for new ones",
+                );
+            }
+            None => {
+                self.put_back(finish.session.clone(), session);
+                return refuse(409, "session", "ask for the steps first");
+            }
         };
-        let (Some(sod), Some(dg1), Some(dg2)) = (
-            unbase64(&finish.sod),
-            unbase64(&finish.dg1),
-            unbase64(&finish.dg2),
-        ) else {
-            return refuse(400, "request", "chip data: base64");
+        let parsed = match parse_finish(&finish) {
+            Ok(parsed) => parsed,
+            Err(answer) => {
+                self.keep(finish.session.clone(), session);
+                return answer;
+            }
         };
-        let optional = |field: &Option<String>| match field {
-            Some(text) => unbase64(text).map(Some),
-            None => Some(None),
-        };
-        let (Some(dg14), Some(dg15), Some(active)) = (
-            optional(&finish.dg14),
-            optional(&finish.dg15),
-            optional(&finish.active),
-        ) else {
-            return refuse(400, "request", "chip data: base64");
-        };
-        let Some(frames) = finish
-            .frames
-            .iter()
-            .map(|f| unbase64(f))
-            .collect::<Option<Vec<_>>>()
-        else {
-            return refuse(400, "request", "frames: base64 pictures");
-        };
-        let Some(phone) = finish.phone.decode() else {
-            return refuse(400, "request", "phone check: base64");
-        };
-        let chip = ChipData {
-            sod,
-            dg1,
-            dg2,
-            dg14,
-            dg15,
-            active,
-            chip_authenticated: finish.chip_authenticated,
+        let answer = match &parsed.face {
+            Face::Phone(dg2, outcome) => FaceAnswer::Phone { dg2, outcome },
+            Face::Frames(dg2, frames) => FaceAnswer::Frames { dg2, frames },
         };
         let nonces = Nonces {
             session: &finish.session,
             phone: &session.phone_nonce,
             chip: &session.chip_nonce,
         };
-        let checked = match document.finish(&nonces, challenge, &chip, &phone, &frames, now) {
+        let checked = match document.finish(
+            &nonces,
+            &steps,
+            &parsed.chip,
+            &answer,
+            &parsed.phone,
+            now,
+        ) {
             Ok(checked) => checked,
+            Err(DocumentRefusal::Face(words)) => {
+                let left = document.rules().tries.saturating_sub(session.tries);
+                if left > 0 {
+                    self.put_back(finish.session.clone(), session);
+                    return (
+                        422,
+                        json!({
+                            "error": "face",
+                            "message": words,
+                            "retry": true,
+                            "triesLeft": left,
+                        }),
+                    );
+                }
+                return (
+                    422,
+                    json!({
+                        "error": "face",
+                        "message": format!("{words} – no try left in this session: verify with Didit"),
+                        "retry": false,
+                        "didit": true,
+                    }),
+                );
+            }
+            Err(why @ DocumentRefusal::Request(_)) => {
+                self.keep(finish.session.clone(), session);
+                return refuse(400, why.code(), &why.message());
+            }
+            Err(why @ DocumentRefusal::Spot(_)) => return refuse(409, why.code(), &why.message()),
             Err(why) => return refuse(422, why.code(), &why.message()),
+        };
+        let proof = match (&session.base.helper, document.rules().policy) {
+            (Some(_), _) => "via-helper",
+            (None, Policy::Phone) => "document-phone",
+            (None, Policy::Server) => "document-chip",
         };
         self.issue(
             Request {
                 account: session.base.account,
                 person: checked.person,
-                proof: if session.base.helper.is_some() {
-                    "via-helper".into()
-                } else {
-                    "document-chip".into()
-                },
+                proof: proof.into(),
                 former: session.base.former,
                 ticket: session.base.ticket,
                 helper: session.base.helper,
-                face: Some(checked.print),
+                face: checked.print,
             },
             now,
         )
+    }
+
+    /// The file of a face model a request names (`GET
+    /// /v1/face-models/<file>`); `None` for any other address or name.
+    #[must_use]
+    pub fn model_file(&self, method: &str, target: &str) -> Option<Option<std::path::PathBuf>> {
+        let path = target.split('?').next()?;
+        let name = path.strip_prefix("/v1/face-models/")?;
+        if method != "GET" {
+            return Some(None);
+        }
+        Some(self.document.as_ref().and_then(|d| d.models().path(name)))
     }
 
     fn relay(&self, body: &[u8], now: u64, put: bool) -> Answer {
@@ -697,6 +820,86 @@ impl<K: KeyService, S: Store> App<K, S> {
             _ => refuse(404, "not-found", "no such address"),
         }
     }
+}
+
+/// The face part of a finish request, decoded.
+enum Face {
+    Phone(GroupDigests, Outcome),
+    Frames(Vec<u8>, Vec<Vec<u8>>),
+}
+
+/// A finish request, decoded.
+struct Parsed {
+    chip: ChipData,
+    face: Face,
+    phone: PhoneProof,
+}
+
+fn parse_finish(finish: &Finish) -> Result<Parsed, Answer> {
+    let bad = |what: &str| refuse(400, "request", what);
+    let (Some(sod), Some(dg1)) = (unbase64(&finish.sod), unbase64(&finish.dg1)) else {
+        return Err(bad("chip data: base64"));
+    };
+    let optional = |field: &Option<String>| match field {
+        Some(text) => unbase64(text).map(Some),
+        None => Some(None),
+    };
+    let (Some(dg14), Some(dg15), Some(active)) = (
+        optional(&finish.dg14),
+        optional(&finish.dg15),
+        optional(&finish.active),
+    ) else {
+        return Err(bad("chip data: base64"));
+    };
+    let face = match (
+        &finish.dg2,
+        finish.frames.is_empty(),
+        &finish.dg2_digests,
+        &finish.outcome,
+    ) {
+        (None, true, Some(digests), Some(outcome)) => {
+            let digests = unbase64(digests)
+                .as_deref()
+                .and_then(GroupDigests::from_bytes)
+                .ok_or_else(|| bad("dg2Digests: 192 bytes in base64"))?;
+            let outcome = unbase64(outcome)
+                .as_deref()
+                .and_then(Outcome::from_bytes)
+                .ok_or_else(|| bad("outcome: 13 bytes in base64 (capita_face::outcome)"))?;
+            Face::Phone(digests, outcome)
+        }
+        (Some(dg2), false, None, None) => {
+            let dg2 = unbase64(dg2).ok_or_else(|| bad("dg2: base64"))?;
+            let frames = finish
+                .frames
+                .iter()
+                .map(|f| unbase64(f))
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| bad("frames: base64 pictures"))?;
+            Face::Frames(dg2, frames)
+        }
+        _ => {
+            return Err(bad(
+                "either dg2Digests and outcome (face check on the phone) or dg2 and frames (face check here)",
+            ))
+        }
+    };
+    let phone = finish
+        .phone
+        .decode()
+        .ok_or_else(|| bad("phone check: base64"))?;
+    Ok(Parsed {
+        chip: ChipData {
+            sod,
+            dg1,
+            dg14,
+            dg15,
+            active,
+            chip_authenticated: finish.chip_authenticated,
+        },
+        face,
+        phone,
+    })
 }
 
 fn parse(body: &[u8]) -> Result<(Ask, [u8; 32]), Answer> {
@@ -759,6 +962,45 @@ where
                             response.add_header(header);
                         }
                         let _ = request.respond(response);
+                        continue;
+                    }
+                    let method = request.method().as_str().to_owned();
+                    if let Some(file) = app.model_file(&method, request.url()) {
+                        let path = request.url().split('?').next().unwrap_or_default();
+                        let opened = file.and_then(|f| std::fs::File::open(f).ok());
+                        eprintln!(
+                            "{method} {path} {}",
+                            if opened.is_some() { 200 } else { 404 }
+                        );
+                        let _ = match opened {
+                            Some(opened) => {
+                                let mut response = tiny_http::Response::from_file(opened);
+                                for (k, v) in [
+                                    ("Content-Type", "application/octet-stream"),
+                                    ("Cache-Control", "public, max-age=31536000, immutable"),
+                                ] {
+                                    if let Ok(h) =
+                                        tiny_http::Header::from_bytes(k.as_bytes(), v.as_bytes())
+                                    {
+                                        response.add_header(h);
+                                    }
+                                }
+                                for header in cors() {
+                                    response.add_header(header);
+                                }
+                                request.respond(response)
+                            }
+                            None => {
+                                let mut response = tiny_http::Response::from_string(
+                                    refuse(404, "not-found", "no such model").1.to_string(),
+                                )
+                                .with_status_code(404);
+                                for header in cors() {
+                                    response.add_header(header);
+                                }
+                                request.respond(response)
+                            }
+                        };
                         continue;
                     }
                     let (status, answer) = match read {

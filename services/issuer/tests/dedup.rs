@@ -558,11 +558,27 @@ fn the_configuration_needs_a_face_store_of_its_own_once_the_rules_switch_it_on()
         dir.join(name)
     };
     let alpha = include_str!("../../../rules/alpha.toml");
-    let switched = alpha.replace(
+    // face dedup needs the chip photo here: the face check on the server
+    // (ADR 0038, ondevice.policy)
+    let switched = alpha
+        .replace(
+            "[identity.face_dedup]\nvalue = false",
+            "[identity.face_dedup]\nvalue = true",
+        )
+        .replace(
+            "[ondevice.policy]\nvalue = \"phone\"",
+            "[ondevice.policy]\nvalue = \"server\"",
+        );
+    assert_eq!(
+        switched.matches("value = true").count(),
+        alpha.matches("value = true").count() + 1
+    );
+    assert!(switched.contains("[ondevice.policy]\nvalue = \"server\""));
+    let phone = alpha.replace(
         "[identity.face_dedup]\nvalue = false",
         "[identity.face_dedup]\nvalue = true",
     );
-    assert_ne!(alpha, switched);
+    write("phone.toml", &phone);
     write("off.toml", alpha);
     write("on.toml", &switched);
     write("seed.hex", &hex(&[2; 32]));
@@ -593,6 +609,11 @@ fn the_configuration_needs_a_face_store_of_its_own_once_the_rules_switch_it_on()
             .unwrap()
             .service()
     };
+    // on while the face check runs on the phone: refused by the rules file
+    let Err(why) = config("phone.toml", Some("faces.hex")) else {
+        panic!("face dedup on with the face check on the phone");
+    };
+    assert!(why.contains("ondevice.policy"), "{why}");
     // on, without a face store: the service does not start
     let Err(why) = config("on.toml", None) else {
         panic!("started without a face store");

@@ -43,6 +43,7 @@ pub mod dedup;
 pub mod document;
 pub mod http;
 pub mod issue;
+pub mod ondevice;
 pub mod phone;
 pub mod relay;
 pub mod store;

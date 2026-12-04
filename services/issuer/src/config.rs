@@ -149,11 +149,16 @@ impl Config {
         toml::from_str(&read(path)?).map_err(|e| format!("{}: {e}", path.display()))
     }
 
+    /// The rules file, read and checked.
+    pub fn rule_set(&self) -> Result<RuleSet, String> {
+        RuleSet::from_toml(&read(&self.rules)?)
+            .map_err(|e| format!("{}: {e}", self.rules.display()))
+    }
+
     /// The service this configuration describes: rules read, secrets read,
     /// store opened.
     pub fn service(&self) -> Result<Service<LocalKey, FileStore>, String> {
-        let set = RuleSet::from_toml(&read(&self.rules)?)
-            .map_err(|e| format!("{}: {e}", self.rules.display()))?;
+        let set = self.rule_set()?;
         let rules = Rules::from_set(&set, self.policy.level)?;
         let audience = crate::unhex_n::<32>(&self.host.audience)
             .ok_or("host.audience: 32 bytes in hexadecimal")?;
