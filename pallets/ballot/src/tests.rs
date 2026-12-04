@@ -12,7 +12,7 @@ use capita_ballot::census::{commitment, path_and_root, poseidon, secret_from};
 use capita_ballot::elgamal::{reencrypt, Pair};
 use capita_ballot::snark::prove::{proving_key, setup};
 use capita_ballot::trustee::{side, Partial};
-use capita_ballot::wire::{Field32, Point};
+use capita_ballot::wire::{Field32, Point, Scalar32};
 use curve25519_dalek::scalar::Scalar;
 use frame_support::{assert_noop, assert_ok};
 use rand_chacha::rand_core::SeedableRng;
@@ -20,7 +20,10 @@ use rand_chacha::ChaCha20Rng;
 use sp_runtime::AccountId32;
 
 use crate::mock::*;
-use crate::{Ballots, Call, CouncilState, Councils, Error, LeafCount, Polls, Root, Tally};
+use crate::{
+    Ballots, Call, Complaints, CouncilState, Councils, Error, Fault, LeafCount, Polls, Root,
+    ShareKeys, Tally,
+};
 
 struct Keys {
     proving: ark_groth16::ProvingKey<Bn254>,
@@ -119,7 +122,7 @@ fn ready_council(r: &mut ChaCha20Rng) -> Vec<Scalar> {
         })
         .collect();
     for j in 1..=5u16 {
-        assert_ok!(Ballot::check(signed(&trustee_account(j)), council, true));
+        assert_ok!(Ballot::check(signed(&trustee_account(j)), council, vec![]));
     }
     let c = Councils::<Test>::get(council).unwrap();
     assert_eq!(c.state, CouncilState::Ready);
@@ -173,6 +176,11 @@ fn make(
         proving_key: &keys.proving,
     };
     ballot(&ctx, &v, &chosen, round, r).unwrap()
+}
+
+/// The fingerprint of a poll's encrypted sum, as a trustee names it.
+fn digest(poll: u32) -> [u8; 32] {
+    capita_ballot::trustee::tally_digest(&Tally::<Test>::get(poll))
 }
 
 fn next_block() {
@@ -231,7 +239,7 @@ fn census_one_leaf_per_person() {
 }
 
 #[test]
-fn council_steps_in_order_and_a_complaint_stops_it() {
+fn council_steps_in_order() {
     let k = keys();
     new_test_ext(k.verifying).execute_with(|| {
         let mut r = rng(1);
@@ -247,7 +255,7 @@ fn council_steps_in_order_and_a_complaint_stops_it() {
             sp_runtime::DispatchError::BadOrigin
         );
         ready_council(&mut r);
-        // a second council: one trustee finds a bad share
+        // a second council: steps out of order are refused
         assert_ok!(Ballot::open_council(
             root(),
             (1..=5).map(trustee_account).collect()
@@ -258,19 +266,33 @@ fn council_steps_in_order_and_a_complaint_stops_it() {
             Ballot::join(signed(&account(1)), 1, boxes[0].1, boxes[0].2),
             Error::<Test>::NotATrustee
         );
+        assert_noop!(
+            Ballot::check(signed(&trustee_account(1)), 1, vec![]),
+            Error::<Test>::WrongStep
+        );
+        // the step's time is not over: nobody can close it
+        assert_noop!(
+            Ballot::close_step(signed(&account(9)), 1),
+            Error::<Test>::StepNotOver
+        );
         for (j, (_, key, proof)) in (1..=5u16).zip(&boxes) {
             assert_ok!(Ballot::join(signed(&trustee_account(j)), 1, *key, *proof));
         }
+        assert_noop!(
+            Ballot::join(signed(&trustee_account(1)), 1, boxes[0].1, boxes[0].2),
+            Error::<Test>::WrongStep
+        );
         let keys: Vec<Point> = boxes.iter().map(|b| b.1).collect();
         for i in 1..=5u16 {
             let d = side::deal(&ctx, i, 3, &keys, &mut r).unwrap();
             assert_ok!(Ballot::deal(signed(&trustee_account(i)), 1, d));
         }
-        assert_ok!(Ballot::check(signed(&trustee_account(4)), 1, false));
         assert_eq!(
             Councils::<Test>::get(1).unwrap().state,
-            CouncilState::Failed
+            CouncilState::Checking
         );
+        // a ready council cannot be closed again
+        assert_noop!(Ballot::close_step(root(), 0), Error::<Test>::WrongStep);
         assert_noop!(
             Ballot::create_poll(
                 root(),
@@ -405,7 +427,13 @@ fn a_secret_poll_from_opening_to_count() {
 
         // counting before the closing: refused
         assert_noop!(
-            Ballot::decrypt(signed(&trustee_account(1)), poll, vec![], None),
+            Ballot::decrypt(
+                signed(&trustee_account(1)),
+                poll,
+                digest(poll),
+                vec![],
+                None
+            ),
             Error::<Test>::NotCountable
         );
         advance(DAY);
@@ -419,28 +447,55 @@ fn a_secret_poll_from_opening_to_count() {
             assert_ok!(Ballot::decrypt(
                 signed(&trustee_account(j)),
                 poll,
+                digest(poll),
                 partials_of(poll, j, &shares, &mut r),
                 None
             ));
         }
         let p1 = partials_of(poll, 4, &shares, &mut r);
-        // a partial of trustee 4 sent by trustee 3
+        // a decryption of another sum (made too early): stale, not judged
         assert_noop!(
-            Ballot::decrypt(signed(&trustee_account(3)), poll, p1.clone(), None),
-            Error::<Test>::TrusteeProof
+            Ballot::decrypt(signed(&trustee_account(4)), poll, [7; 32], p1.clone(), None),
+            Error::<Test>::StaleTally
         );
         assert_noop!(
             Ballot::decrypt(
                 signed(&trustee_account(4)),
                 poll,
+                digest(poll),
                 p1.clone(),
                 Some(vec![3, 0, 1])
             ),
             Error::<Test>::WrongCount
         );
+        // a decryption of trustee 4 sent by trustee 3: its proof fails –
+        // trustee 3 is left out of the council for good, nothing else kept
+        assert_ok!(Ballot::decrypt(
+            signed(&trustee_account(3)),
+            poll,
+            digest(poll),
+            p1.clone(),
+            Some(vec![2, 1, 1])
+        ));
+        let c = Councils::<Test>::get(0).unwrap();
+        assert_eq!(c.out[2], Some(Fault::WrongDecryption { poll }));
+        assert_eq!(c.state, CouncilState::Ready);
+        assert!(crate::Partials::<Test>::get(poll, 3).is_none());
+        assert!(Polls::<Test>::get(poll).unwrap().result.is_none());
+        assert_noop!(
+            Ballot::decrypt(
+                signed(&trustee_account(3)),
+                poll,
+                digest(poll),
+                partials_of(poll, 3, &shares, &mut r),
+                None
+            ),
+            Error::<Test>::LeftOut
+        );
         assert_ok!(Ballot::decrypt(
             signed(&trustee_account(4)),
             poll,
+            digest(poll),
             p1,
             Some(vec![2, 1, 1])
         ));
@@ -453,7 +508,13 @@ fn a_secret_poll_from_opening_to_count() {
             vec![2, 1, 1]
         );
         assert_noop!(
-            Ballot::decrypt(signed(&trustee_account(1)), poll, vec![], None),
+            Ballot::decrypt(
+                signed(&trustee_account(1)),
+                poll,
+                digest(poll),
+                vec![],
+                None
+            ),
             Error::<Test>::Counted
         );
     });
@@ -511,6 +572,7 @@ fn the_pool_checks_ballots_before_taking_them() {
         assert_ok!(Ballot::decrypt(
             signed(&trustee_account(1)),
             empty,
+            digest(empty),
             vec![],
             None
         ));
@@ -525,8 +587,610 @@ fn the_pool_checks_ballots_before_taking_them() {
         // after the time to count: refused
         advance(14 * DAY);
         assert_noop!(
-            Ballot::decrypt(signed(&trustee_account(1)), poll, vec![], None),
+            Ballot::decrypt(
+                signed(&trustee_account(1)),
+                poll,
+                digest(poll),
+                vec![],
+                None
+            ),
             Error::<Test>::NotCountable
         );
     });
+}
+
+// ------------------------------------------------------------ the blame step
+
+/// A council's trustees as the tests play them: box secrets, deals, the
+/// shares each dealer sealed.
+struct Played {
+    id: u32,
+    ctx: [u8; 32],
+    boxes: Vec<Scalar>,
+    deals: Vec<capita_ballot::trustee::Deal>,
+    dealt: Vec<Vec<Scalar>>,
+}
+
+/// Opens a council; the trustees in `join` send box keys, then – when the
+/// council reaches the deals – the trustees in `deal` deal. `spoil` may
+/// change the deals before they are sent.
+fn play(
+    r: &mut ChaCha20Rng,
+    join: &[u16],
+    deal: &[u16],
+    spoil: impl FnOnce(&mut Played),
+) -> Played {
+    let id = crate::NextCouncil::<Test>::get();
+    assert_ok!(Ballot::open_council(
+        root(),
+        (1..=5).map(trustee_account).collect()
+    ));
+    let ctx = Ballot::council_context(id);
+    let made: Vec<_> = (1..=5u16).map(|j| side::box_key(&ctx, j, r)).collect();
+    for j in join {
+        let (_, key, proof) = made[usize::from(*j - 1)];
+        assert_ok!(Ballot::join(signed(&trustee_account(*j)), id, key, proof));
+    }
+    if join.len() < 5 {
+        advance(DAY);
+        assert_ok!(Ballot::close_step(signed(&account(99)), id));
+    }
+    let keys: Vec<Option<Point>> = (1..=5u16)
+        .map(|j| join.contains(&j).then_some(made[usize::from(j - 1)].1))
+        .collect();
+    let (deals, dealt): (Vec<_>, Vec<_>) = (1..=5u16)
+        .map(|i| side::deal_keeping(&ctx, i, 3, &keys, r).unwrap())
+        .unzip();
+    let mut p = Played {
+        id,
+        ctx,
+        boxes: made.iter().map(|m| m.0).collect(),
+        deals,
+        dealt,
+    };
+    spoil(&mut p);
+    if Councils::<Test>::get(id).unwrap().state == CouncilState::Dealing {
+        for i in deal {
+            assert_ok!(Ballot::deal(
+                signed(&trustee_account(*i)),
+                id,
+                p.deals[usize::from(*i - 1)].clone()
+            ));
+        }
+    }
+    p
+}
+
+impl Played {
+    /// Trustee `j` opens its boxes from the dealers left in: good shares,
+    /// complaints.
+    fn check(&self, j: u16) -> (Vec<(u16, Scalar)>, Vec<u16>) {
+        let c = Councils::<Test>::get(self.id).unwrap();
+        let view: Vec<(u16, &[Point], &capita_ballot::trustee::ShareBox)> = (1..=5u16)
+            .filter(|i| c.out[usize::from(*i - 1)].is_none())
+            .map(|i| {
+                let d = &self.deals[usize::from(i - 1)];
+                (i, d.commitments.as_slice(), &d.boxes[usize::from(j - 1)])
+            })
+            .collect();
+        side::check_boxes(&self.ctx, j, &self.boxes[usize::from(j - 1)], &view)
+    }
+
+    /// Trustee `j`'s share once the council stands, from its boxes and the
+    /// answers on the chain; checked against its public share.
+    fn share(&self, j: u16) -> Scalar {
+        let c = Councils::<Test>::get(self.id).unwrap();
+        let qual: Vec<u16> = (1..=5u16)
+            .filter(|i| c.out[usize::from(*i - 1)].is_none())
+            .collect();
+        let revealed: Vec<(u16, Scalar)> = qual
+            .iter()
+            .filter_map(|i| {
+                Complaints::<Test>::get(self.id, i)
+                    .iter()
+                    .find(|k| k.by == j)
+                    .and_then(|k| k.answer)
+                    .map(|s| (*i, s.decode().unwrap()))
+            })
+            .collect();
+        let x = side::final_share(&self.check(j).0, &revealed, &qual).unwrap();
+        assert_eq!(
+            Point::of(&(x * curve25519_dalek::constants::RISTRETTO_BASEPOINT_POINT)),
+            ShareKeys::<Test>::get(self.id, j).unwrap()
+        );
+        x
+    }
+}
+
+fn out(council: u32) -> Vec<Option<Fault>> {
+    Councils::<Test>::get(council).unwrap().out.into_inner()
+}
+
+fn state(council: u32) -> CouncilState {
+    Councils::<Test>::get(council).unwrap().state
+}
+
+/// Polls with a council whose key was made by the trustees left in: three
+/// of them count it right.
+fn count_with(council: u32, by: &[(u16, Scalar)], r: &mut ChaCha20Rng, k: &Keys) {
+    for n in 1..=3 {
+        if LeafCount::<Test>::get() < 3 {
+            register(n);
+        }
+    }
+    let poll = crate::NextPoll::<Test>::get();
+    assert_ok!(Ballot::create_poll(
+        root(),
+        council,
+        b"Which?".to_vec(),
+        vec![b"a".to_vec(), b"b".to_vec()],
+        1,
+        1,
+        DAY
+    ));
+    for (n, choice) in [(1u8, 0usize), (2, 1), (3, 1)] {
+        assert_ok!(Ballot::cast(
+            RuntimeOrigin::none(),
+            poll,
+            make(k, poll, n, choice, 1, r)
+        ));
+    }
+    advance(DAY);
+    let p = Polls::<Test>::get(poll).unwrap();
+    for (k, (j, x)) in by.iter().enumerate() {
+        let partials = side::partials(&p.scope.0, *j, x, &Tally::<Test>::get(poll), r).unwrap();
+        let counts = (k + 1 == by.len()).then(|| vec![1, 2]);
+        assert_ok!(Ballot::decrypt(
+            signed(&trustee_account(*j)),
+            poll,
+            digest(poll),
+            partials,
+            counts
+        ));
+    }
+    assert_eq!(
+        Polls::<Test>::get(poll)
+            .unwrap()
+            .result
+            .unwrap()
+            .into_inner(),
+        vec![1, 2]
+    );
+}
+
+/// Dealer 2 seals trustee 4 a share off its polynomial. Trustee 4
+/// complains; dealer 2 answers with the committed share in public; the
+/// complaint is settled and the council stands with all five.
+#[test]
+fn a_complaint_answered_right_is_settled() {
+    let k = keys();
+    new_test_ext(k.verifying.clone()).execute_with(|| {
+        let mut r = rng(11);
+        let p = play(&mut r, &[1, 2, 3, 4, 5], &[1, 2, 3, 4, 5], |p| {
+            let off = p.dealt[1][3] + Scalar::ONE;
+            let key = Councils::<Test>::get(p.id).unwrap().box_keys[3].unwrap();
+            p.deals[1].boxes[3] = side::seal(&p.ctx, 2, 4, &key, &off, &mut rng(12)).unwrap();
+        });
+        for j in 1..=5u16 {
+            let complaints = p.check(j).1;
+            assert_eq!(complaints, if j == 4 { vec![2] } else { vec![] });
+            assert_ok!(Ballot::check(signed(&trustee_account(j)), p.id, complaints));
+        }
+        assert_eq!(state(p.id), CouncilState::Answering);
+        // only dealer 2 has something to answer, and only trustee 4's
+        assert_noop!(
+            Ballot::answer(
+                signed(&trustee_account(3)),
+                p.id,
+                vec![(4, Scalar32::of(&Scalar::ONE))]
+            ),
+            Error::<Test>::NoComplaint
+        );
+        let answers = side::answers(&p.dealt[1], &[4]).unwrap();
+        assert_noop!(
+            Ballot::answer(
+                signed(&trustee_account(2)),
+                p.id,
+                side::answers(&p.dealt[1], &[3]).unwrap()
+            ),
+            Error::<Test>::NoComplaint
+        );
+        assert_noop!(
+            Ballot::answer(
+                signed(&trustee_account(2)),
+                p.id,
+                vec![answers[0], answers[0]]
+            ),
+            Error::<Test>::NoComplaint
+        );
+        assert_noop!(
+            Ballot::answer(signed(&trustee_account(2)), p.id, vec![]),
+            Error::<Test>::NoComplaint
+        );
+        assert_ok!(Ballot::answer(signed(&trustee_account(2)), p.id, answers));
+        assert_eq!(state(p.id), CouncilState::Ready);
+        assert_eq!(out(p.id), vec![None; 5]);
+        let x: Vec<(u16, Scalar)> = [1u16, 4, 5].iter().map(|j| (*j, p.share(*j))).collect();
+        count_with(p.id, &x, &mut r, &k);
+    });
+}
+
+/// Dealer 2 cheats and answers the complaint with another share: proven,
+/// it is left out with its polynomial. The council stands with four; the
+/// key is theirs, and three of them count.
+#[test]
+fn a_wrong_answer_leaves_the_dealer_out() {
+    let k = keys();
+    new_test_ext(k.verifying.clone()).execute_with(|| {
+        let mut r = rng(13);
+        let p = play(&mut r, &[1, 2, 3, 4, 5], &[1, 2, 3, 4, 5], |p| {
+            p.deals[1].boxes[0].sealed[3] ^= 8;
+        });
+        for j in 1..=5u16 {
+            let complaints = p.check(j).1;
+            assert_ok!(Ballot::check(signed(&trustee_account(j)), p.id, complaints));
+        }
+        assert_eq!(state(p.id), CouncilState::Answering);
+        let wrong = vec![(1u16, Scalar32::of(&(p.dealt[1][0] + Scalar::ONE)))];
+        assert_ok!(Ballot::answer(signed(&trustee_account(2)), p.id, wrong));
+        assert_eq!(
+            out(p.id),
+            vec![None, Some(Fault::WrongAnswer), None, None, None]
+        );
+        assert_eq!(state(p.id), CouncilState::Ready);
+        assert!(ShareKeys::<Test>::get(p.id, 2).is_none());
+        // the dealer left out can do nothing more
+        assert_noop!(
+            Ballot::answer(
+                signed(&trustee_account(2)),
+                p.id,
+                side::answers(&p.dealt[1], &[1]).unwrap()
+            ),
+            Error::<Test>::WrongStep
+        );
+        let x: Vec<(u16, Scalar)> = [1u16, 3, 5].iter().map(|j| (*j, p.share(*j))).collect();
+        count_with(p.id, &x, &mut r, &k);
+        // and never decrypts
+        let poll = crate::NextPoll::<Test>::get();
+        assert_ok!(Ballot::create_poll(
+            root(),
+            p.id,
+            b"Again?".to_vec(),
+            vec![b"a".to_vec(), b"b".to_vec()],
+            1,
+            1,
+            DAY
+        ));
+        advance(DAY);
+        assert_noop!(
+            Ballot::decrypt(
+                signed(&trustee_account(2)),
+                poll,
+                digest(poll),
+                vec![],
+                None
+            ),
+            Error::<Test>::LeftOut
+        );
+    });
+}
+
+/// Nobody answers a complaint in time: after the step closes the dealer is
+/// out (`NoAnswer`). A false complaint against an honest dealer is answered
+/// right and costs it nothing.
+#[test]
+fn no_answer_in_time_and_a_false_complaint() {
+    let k = keys();
+    new_test_ext(k.verifying.clone()).execute_with(|| {
+        let mut r = rng(14);
+        let p = play(&mut r, &[1, 2, 3, 4, 5], &[1, 2, 3, 4, 5], |p| {
+            p.deals[4].boxes[2].ephemeral =
+                Point::of(&curve25519_dalek::constants::RISTRETTO_BASEPOINT_POINT);
+        });
+        // trustee 3 rightly complains about dealer 5; trustee 1 falsely
+        // about dealer 4; trustees 2 and 4 check nothing (silence is no
+        // complaint)
+        assert_eq!(p.check(3).1, vec![5]);
+        assert_ok!(Ballot::check(signed(&trustee_account(3)), p.id, vec![5]));
+        assert_ok!(Ballot::check(signed(&trustee_account(1)), p.id, vec![4]));
+        assert_noop!(
+            Ballot::check(signed(&trustee_account(1)), p.id, vec![]),
+            Error::<Test>::AlreadyDone
+        );
+        for bad in [vec![5u16], vec![0], vec![6], vec![1, 1]] {
+            assert_noop!(
+                Ballot::check(signed(&trustee_account(5)), p.id, bad),
+                Error::<Test>::BadComplaint
+            );
+        }
+        assert_ok!(Ballot::check(signed(&trustee_account(5)), p.id, vec![]));
+        assert_eq!(state(p.id), CouncilState::Checking);
+        assert_noop!(
+            Ballot::close_step(signed(&account(99)), p.id),
+            Error::<Test>::StepNotOver
+        );
+        advance(DAY);
+        assert_ok!(Ballot::close_step(signed(&account(99)), p.id));
+        assert_eq!(state(p.id), CouncilState::Answering);
+        // dealer 4 answers the false complaint: settled, nobody blamed
+        let answer = side::answers(&p.dealt[3], &[1]).unwrap();
+        assert_eq!(answer[0].1, Scalar32::of(&p.check(1).0[3].1));
+        assert_ok!(Ballot::answer(signed(&trustee_account(4)), p.id, answer));
+        assert_eq!(state(p.id), CouncilState::Answering);
+        // dealer 5 stays silent
+        advance(DAY);
+        assert_ok!(Ballot::close_step(root(), p.id));
+        assert_eq!(
+            out(p.id),
+            vec![None, None, None, None, Some(Fault::NoAnswer)]
+        );
+        assert_eq!(state(p.id), CouncilState::Ready);
+        let x: Vec<(u16, Scalar)> = [2u16, 3, 4].iter().map(|j| (*j, p.share(*j))).collect();
+        count_with(p.id, &x, &mut r, &k);
+    });
+}
+
+/// Two trustees never join: the others go on, dealing the empty box to
+/// them, and the council stands with three. With only two joined it fails.
+#[test]
+fn absent_trustees_are_left_out() {
+    let k = keys();
+    new_test_ext(k.verifying.clone()).execute_with(|| {
+        let mut r = rng(15);
+        let p = play(&mut r, &[1, 3, 5], &[1, 3, 5], |_| {});
+        assert_eq!(
+            out(p.id),
+            vec![
+                None,
+                Some(Fault::NoBoxKey),
+                None,
+                Some(Fault::NoBoxKey),
+                None
+            ]
+        );
+        assert_eq!(state(p.id), CouncilState::Checking);
+        assert_noop!(
+            Ballot::deal(signed(&trustee_account(2)), p.id, p.deals[1].clone()),
+            Error::<Test>::WrongStep
+        );
+        // a complaint against a trustee left out is no complaint
+        assert_noop!(
+            Ballot::check(signed(&trustee_account(1)), p.id, vec![2]),
+            Error::<Test>::BadComplaint
+        );
+        assert_noop!(
+            Ballot::check(signed(&trustee_account(2)), p.id, vec![]),
+            Error::<Test>::LeftOut
+        );
+        for j in [1u16, 3, 5] {
+            assert!(p.check(j).1.is_empty());
+            assert_ok!(Ballot::check(signed(&trustee_account(j)), p.id, vec![]));
+        }
+        assert_eq!(state(p.id), CouncilState::Ready);
+        let x: Vec<(u16, Scalar)> = [1u16, 3, 5].iter().map(|j| (*j, p.share(*j))).collect();
+        count_with(p.id, &x, &mut r, &k);
+
+        // too few: two join
+        let q = play(&mut r, &[2, 4], &[], |_| {});
+        assert_eq!(state(q.id), CouncilState::Failed);
+        assert_noop!(Ballot::close_step(root(), q.id), Error::<Test>::WrongStep);
+    });
+}
+
+/// A trustee who never deals is left out (`NoDeal`); the others' shares
+/// sum without its polynomial.
+#[test]
+fn a_dealer_who_never_deals_is_left_out() {
+    let k = keys();
+    new_test_ext(k.verifying.clone()).execute_with(|| {
+        let mut r = rng(16);
+        let p = play(&mut r, &[1, 2, 3, 4, 5], &[1, 2, 4, 5], |_| {});
+        assert_eq!(state(p.id), CouncilState::Dealing);
+        advance(DAY);
+        assert_ok!(Ballot::close_step(signed(&account(99)), p.id));
+        assert_eq!(out(p.id), vec![None, None, Some(Fault::NoDeal), None, None]);
+        assert_eq!(state(p.id), CouncilState::Checking);
+        // nobody checks; the step ends without complaints: the key stands
+        advance(DAY);
+        assert_ok!(Ballot::close_step(signed(&account(99)), p.id));
+        assert_eq!(state(p.id), CouncilState::Ready);
+        let x: Vec<(u16, Scalar)> = [2u16, 4, 5].iter().map(|j| (*j, p.share(*j))).collect();
+        count_with(p.id, &x, &mut r, &k);
+    });
+}
+
+/// Three dealers cheat and none answers: two are left in, fewer than the
+/// threshold – the council fails, every cheater recorded.
+#[test]
+fn too_many_cheaters_fail_the_council() {
+    let k = keys();
+    new_test_ext(k.verifying).execute_with(|| {
+        let mut r = rng(17);
+        let p = play(&mut r, &[1, 2, 3, 4, 5], &[1, 2, 3, 4, 5], |p| {
+            for i in [2usize, 3, 4] {
+                p.deals[i].boxes[0].sealed[0] ^= 1;
+            }
+        });
+        assert_eq!(p.check(1).1, vec![3, 4, 5]);
+        assert_ok!(Ballot::check(
+            signed(&trustee_account(1)),
+            p.id,
+            vec![3, 4, 5]
+        ));
+        for j in 2..=5u16 {
+            assert_ok!(Ballot::check(signed(&trustee_account(j)), p.id, vec![]));
+        }
+        advance(DAY);
+        assert_ok!(Ballot::close_step(signed(&account(99)), p.id));
+        assert_eq!(state(p.id), CouncilState::Failed);
+        assert_eq!(
+            out(p.id),
+            vec![
+                None,
+                None,
+                Some(Fault::NoAnswer),
+                Some(Fault::NoAnswer),
+                Some(Fault::NoAnswer)
+            ]
+        );
+        assert!(System::events().iter().any(|e| matches!(
+            e.event,
+            RuntimeEvent::Ballot(crate::Event::TrusteeLeftOut {
+                trustee: 5,
+                fault: Fault::NoAnswer,
+                ..
+            })
+        )));
+    });
+}
+
+/// Bad decryptions leave trustees out one by one; with fewer than the
+/// threshold left in, the council fails and takes no new poll.
+#[test]
+fn bad_decryptions_until_the_council_fails() {
+    let k = keys();
+    new_test_ext(k.verifying.clone()).execute_with(|| {
+        let mut r = rng(18);
+        let shares = ready_council(&mut r);
+        register(1);
+        let poll = open_poll(2);
+        assert_ok!(Ballot::cast(
+            RuntimeOrigin::none(),
+            poll,
+            make(&k, poll, 1, 0, 1, &mut r)
+        ));
+        advance(DAY);
+        let wrong: Vec<Scalar> = shares.iter().map(|s| s + Scalar::ONE).collect();
+        for j in [1u16, 2] {
+            assert_ok!(Ballot::decrypt(
+                signed(&trustee_account(j)),
+                poll,
+                digest(poll),
+                partials_of(poll, j, &wrong, &mut r),
+                None
+            ));
+            assert_eq!(state(0), CouncilState::Ready);
+        }
+        // a decryption of the wrong length is refused, not judged
+        assert_noop!(
+            Ballot::decrypt(
+                signed(&trustee_account(3)),
+                poll,
+                digest(poll),
+                partials_of(poll, 3, &wrong, &mut r)[..1].to_vec(),
+                None
+            ),
+            Error::<Test>::Encoding
+        );
+        assert_ok!(Ballot::decrypt(
+            signed(&trustee_account(3)),
+            poll,
+            digest(poll),
+            partials_of(poll, 3, &wrong, &mut r),
+            None
+        ));
+        assert_eq!(state(0), CouncilState::Failed);
+        assert_eq!(
+            out(0),
+            vec![
+                Some(Fault::WrongDecryption { poll }),
+                Some(Fault::WrongDecryption { poll }),
+                Some(Fault::WrongDecryption { poll }),
+                None,
+                None
+            ]
+        );
+        assert_noop!(
+            Ballot::create_poll(
+                root(),
+                0,
+                b"q".to_vec(),
+                vec![b"a".to_vec(), b"b".to_vec()],
+                1,
+                1,
+                DAY
+            ),
+            Error::<Test>::WrongStep
+        );
+    });
+}
+
+// ------------------------------------------------------------ the benchmarks' ballots
+
+/// The file of ballots the benchmark of `cast` takes (`bench-ballots.scale`).
+const BENCH_BALLOTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/bench-ballots.scale");
+const TEST_VK: &[u8] = include_bytes!("../../../crates/capita-ballot/keys/census-20.vk");
+
+/// Makes `bench-ballots.scale` again: one voter in a census of one leaf of
+/// the test chains' depth 20, a re-vote (round 2) with 2 … 8 options
+/// choosing all of them (the widest range proof). Run after a change of
+/// the ballot or its proofs:
+/// `cargo test -p pallet-capita-ballot write_bench_ballots -- --ignored`.
+#[test]
+#[ignore]
+fn write_bench_ballots() {
+    use capita_ballot::ballot::PollContext;
+    use codec::Encode;
+    let pk = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../app/features/voting/keys/census-20.pk"
+    ))
+    .unwrap();
+    let proving = proving_key(&pk).unwrap();
+    let p = poseidon();
+    let voter_secret = secret(77);
+    let (path, census_root) = path_and_root(&p, 20, &[commitment(&p, &voter_secret)], 0).unwrap();
+    let mut r = rng(77);
+    let key = Point::of(
+        &(Scalar::from(123_456_789u64) * curve25519_dalek::constants::RISTRETTO_BASEPOINT_POINT),
+    );
+    let scope = capita_ballot::census::scope(&[0xbe; 32], 0);
+    let root = Field32::of(&census_root);
+    let ballots: Vec<BallotData> = (2u8..=8)
+        .map(|options| {
+            let ctx = PollContext {
+                scope,
+                key,
+                root,
+                options,
+                min: 1,
+                max: options,
+            };
+            let voter = Voter {
+                secret: voter_secret,
+                path: path.clone(),
+                depth: 20,
+                proving_key: &proving,
+            };
+            let all = vec![true; usize::from(options)];
+            ballot(&ctx, &voter, &all, 2, &mut r).unwrap()
+        })
+        .collect();
+    std::fs::write(BENCH_BALLOTS, (scope, key, root, ballots).encode()).unwrap();
+}
+
+/// The benchmarks' ballots still pass the chain's checks with the test
+/// key: a change of the ballot's proofs must make them again
+/// ([`write_bench_ballots`]).
+#[test]
+fn bench_ballots_hold() {
+    use capita_ballot::ballot::PollContext;
+    use codec::Decode;
+    let bytes = std::fs::read(BENCH_BALLOTS).unwrap();
+    let (scope, key, root, ballots) =
+        <(Field32, Point, Field32, Vec<BallotData>)>::decode(&mut bytes.as_slice()).unwrap();
+    assert_eq!(ballots.len(), 7);
+    for (b, options) in ballots.iter().zip(2u8..) {
+        let ctx = PollContext {
+            scope,
+            key,
+            root,
+            options,
+            min: 1,
+            max: options,
+        };
+        assert_eq!(b.round, 2);
+        b.verify::<capita_ballot::Groth16Poseidon>(&ctx, TEST_VK)
+            .unwrap();
+    }
 }

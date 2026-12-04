@@ -64,6 +64,11 @@ impl crate::Persons<AccountId32> for Lists {
             out
         })
     }
+
+    #[cfg(feature = "runtime-benchmarks")]
+    fn make_person(who: &AccountId32) {
+        PERSONS.with(|p| p.borrow_mut().insert(who.clone()));
+    }
 }
 
 impl pallet_capita_ballot::Config for Test {
@@ -83,7 +88,9 @@ impl pallet_capita_ballot::Config for Test {
     type BallotsPerBlock = ConstU32<3>;
     type ReencryptPerBlock = ConstU32<4>;
     type MaxText = ConstU32<200>;
+    type CouncilStep = ConstU64<DAY>;
     type UnsignedPriority = ConstU64<{ 1 << 20 }>;
+    type WeightInfo = ();
 }
 
 pub fn account(n: u8) -> AccountId32 {

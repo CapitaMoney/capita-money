@@ -572,7 +572,7 @@ fn two_records_of_one_ceremony_cannot_both_stand_while_fewer_than_t_cheat() {
             // than the t − 1 cheaters there may be
             assert!(2 * q > n + t - 1, "n {n} t {t} q {q}");
             // and no smaller quorum would do
-            assert!(q == t || 2 * (q - 1) <= n + t - 1, "n {n} t {t} q {q}");
+            assert!(q == t || 2 * (q - 1) < n + t, "n {n} t {t} q {q}");
         }
     }
 }
