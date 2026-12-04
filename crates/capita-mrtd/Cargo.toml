@@ -13,7 +13,18 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+default = ["check"]
+# Checking a chip – passive and active authentication – with OpenSSL. Without
+# it only the reading of the files and their hashes: what the app's
+# WebAssembly needs (ADR 0038).
+check = ["dep:openssl"]
+
 [dependencies]
 # The system's OpenSSL: CMS, X.509 and every curve states use – brainpool
 # included, which RustCrypto lacks. Build needs libssl-dev (Debian, Ubuntu).
-openssl = "0.10.73"
+openssl = { version = "0.10.73", optional = true }
+# The hashes of a data group under every algorithm a security object may
+# name (pure Rust: also in WebAssembly).
+sha1 = "0.10"
+sha2 = "0.10"

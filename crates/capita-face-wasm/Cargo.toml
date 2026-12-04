@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "capita-face-wasm"
+description = "The face check for the app (ADR 0038): capita-face as a WebAssembly module – liveness and likeness measured on the phone, and the request digest v2 its attested key signs. Built by app/scripts/build-face-wasm.sh."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+publish = false
+
+# The module's doors are three C functions over raw memory (as in
+# capita-ballot-wasm): `unsafe` only for them, see lib.rs.
+[lints.rust]
+missing_docs = "warn"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+base64 = "0.22"
+capita-face = { path = "../../services/face", features = ["jpeg2000"] }
+capita-mrtd = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"

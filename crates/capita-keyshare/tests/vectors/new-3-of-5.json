@@ -1,0 +1,151 @@
+{
+  "about": "A key made by five holders, 3 needed. Holder seeds and the ChaCha20 seed 22 of the test fix every draw; shares are test secrets.",
+  "holders": [
+    {
+      "index": 1,
+      "seed": "0100dcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdc"
+    },
+    {
+      "index": 2,
+      "seed": "0200dcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdc"
+    },
+    {
+      "index": 3,
+      "seed": "0300dcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdc"
+    },
+    {
+      "index": 4,
+      "seed": "0400dcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdc"
+    },
+    {
+      "index": 5,
+      "seed": "0500dcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdc"
+    }
+  ],
+  "record": {
+    "context": "ecfa08e0b31257b660e5678d068d60fa924614718165b2b3d54de57df7345781",
+    "holders": [
+      {
+        "confirmation": "f492d577fe3510105713bc69648b391df86b041dd40bc5c658afdc7f8571f502d40adcd89f6c441357431f71b3a6995cac78190410da678229004561476fa00f",
+        "holder": {
+          "card": "f9cfde066f5982bc82186a6350250ffa8e9700a12cf6b7ac7f6b3cac0a0bc022afce6ff2b3e641dbf39fe497c3105fce242a4b2ff6251a03751da02e0cb6b301",
+          "index": 1,
+          "seal": "fc00433816b4a147adec2758b9cab046663846bc25a726448427915f29b75967",
+          "sign": "9a6f689d62097543811821e5ed187c0b7ed5f3225449eed44dbf830343c57e9a",
+          "url": "http://holder-1"
+        },
+        "public": "ae2d97beaec12b850d0f92a58708767f28e3272da97d01ac980853761e695e71"
+      },
+      {
+        "confirmation": "83fabfe11f196904c38fcffbf6e97408e21ba91a03974258091729068ed0276faf2a05593b8d6198a75c8ece58f3381b74dbbb14415133c20919ef8afc1b8e05",
+        "holder": {
+          "card": "615d7a8ff4c3756966e78acc44510f24763b076c013c7aed04e41a09cf1dcf18884fa21f296277b3bc2dd28b17568094fa83f10686d040fafb14953847f3ad09",
+          "index": 2,
+          "seal": "d013bd90f9a02c25e3b074bb55adb38f05bd710f79dd43412506cba697323a1d",
+          "sign": "72a78a6d7e8c5cad156c6d37276424d3ac0f66da844c051ece745fa25c76054b",
+          "url": "http://holder-2"
+        },
+        "public": "d6ce93bd37be120463b4ca815eafe1bbeef9eb7564e35427bfda0fa9e9ff0b4c"
+      },
+      {
+        "confirmation": "f6122eb6170332c4beddaa72e2aa7d36d8db271cce2e856132f78b74ba31776507e5706b7c63f1f9398645e0392760d86a8bf44a3655058255f11ee4f742bb07",
+        "holder": {
+          "card": "5aca57649f1f782065dfd6d99b2f4814f2be29f883da5fa81895204345d9ea4f85397b1b15bb0ea98d12b0e4a97619d60576e7257b1479f8eceb868431a55c02",
+          "index": 3,
+          "seal": "3af285729cca1078879145138861627c19487730cd3431825f89b01197bd6270",
+          "sign": "d2ff460e9183bdf565304f18856c6c39542db90b50add673a60a652d62a1f23b",
+          "url": "http://holder-3"
+        },
+        "public": "58f6a4f49d383a7523c85dacb6089333c9246d0f8ea55ffa5b1f3e594a3d0145"
+      },
+      {
+        "confirmation": "f62d020af4036612a9b4da8b5e45d5d9bc295b4f2531e4604b8a3f02f57e788c62ad3e9493e138d79e7008fdd0f533d420c531707ac901f68607c5609498df0b",
+        "holder": {
+          "card": "c2629ee7d111bf3c9286c72887c6a7042d31fb4585bba74c99bca7651caa4aec25a57168ed24159063af27b684f21a5d5c8b9fa75d2b46a700273699469fc40e",
+          "index": 4,
+          "seal": "b89f0923613d3a51e69eb8f3e60d27dd42c181a090d1341391540b9a00335b12",
+          "sign": "69bf20a1e46a2ad06be0b7177f6a4c5da2e6ce6cf4a0e50c0802466ef1b47552",
+          "url": "http://holder-4"
+        },
+        "public": "627c8b4af00e50de5dc5ce74f3c73e1d0b7752548b62f61ed38f1531a7a6f01d"
+      },
+      {
+        "confirmation": "45ec8ed2597964be1c9001ac04df56b059d07bacb292c886696a75d414dd41173057917c4aa229ac54e3f5ce35d37ceeff7c0c5e1926ebda84bdede5a1c3da02",
+        "holder": {
+          "card": "8494840986bda68aec9963a9503290fe550c68122f0e1087679bbd58c5a056fbf072a288a55ab46280d15206abbaafffeda96168a8490c735c5de40fea213b06",
+          "index": 5,
+          "seal": "90f495a0eb57c21f966766515f54291af3b5b46f3bde8a97a458ed0e43266976",
+          "sign": "114316f48cda653e808cc63b22d22c12076704b0f436afb9ea436220cbf764bd",
+          "url": "http://holder-5"
+        },
+        "public": "c830cc69a604195ad41c5b911d929ea7a22fa3db7b0d2d5b6333dedb0972d82b"
+      }
+    ],
+    "key": "6aafc3949b163cc41993bc0a9a74979ab7661ee1e4b4a1c66a7c0d2fc4731100",
+    "threshold": 3
+  },
+  "session": {
+    "from": null,
+    "holders": [
+      {
+        "card": "f9cfde066f5982bc82186a6350250ffa8e9700a12cf6b7ac7f6b3cac0a0bc022afce6ff2b3e641dbf39fe497c3105fce242a4b2ff6251a03751da02e0cb6b301",
+        "index": 1,
+        "seal": "fc00433816b4a147adec2758b9cab046663846bc25a726448427915f29b75967",
+        "sign": "9a6f689d62097543811821e5ed187c0b7ed5f3225449eed44dbf830343c57e9a",
+        "url": "http://holder-1"
+      },
+      {
+        "card": "615d7a8ff4c3756966e78acc44510f24763b076c013c7aed04e41a09cf1dcf18884fa21f296277b3bc2dd28b17568094fa83f10686d040fafb14953847f3ad09",
+        "index": 2,
+        "seal": "d013bd90f9a02c25e3b074bb55adb38f05bd710f79dd43412506cba697323a1d",
+        "sign": "72a78a6d7e8c5cad156c6d37276424d3ac0f66da844c051ece745fa25c76054b",
+        "url": "http://holder-2"
+      },
+      {
+        "card": "5aca57649f1f782065dfd6d99b2f4814f2be29f883da5fa81895204345d9ea4f85397b1b15bb0ea98d12b0e4a97619d60576e7257b1479f8eceb868431a55c02",
+        "index": 3,
+        "seal": "3af285729cca1078879145138861627c19487730cd3431825f89b01197bd6270",
+        "sign": "d2ff460e9183bdf565304f18856c6c39542db90b50add673a60a652d62a1f23b",
+        "url": "http://holder-3"
+      },
+      {
+        "card": "c2629ee7d111bf3c9286c72887c6a7042d31fb4585bba74c99bca7651caa4aec25a57168ed24159063af27b684f21a5d5c8b9fa75d2b46a700273699469fc40e",
+        "index": 4,
+        "seal": "b89f0923613d3a51e69eb8f3e60d27dd42c181a090d1341391540b9a00335b12",
+        "sign": "69bf20a1e46a2ad06be0b7177f6a4c5da2e6ce6cf4a0e50c0802466ef1b47552",
+        "url": "http://holder-4"
+      },
+      {
+        "card": "8494840986bda68aec9963a9503290fe550c68122f0e1087679bbd58c5a056fbf072a288a55ab46280d15206abbaafffeda96168a8490c735c5de40fea213b06",
+        "index": 5,
+        "seal": "90f495a0eb57c21f966766515f54291af3b5b46f3bde8a97a458ed0e43266976",
+        "sign": "114316f48cda653e808cc63b22d22c12076704b0f436afb9ea436220cbf764bd",
+        "url": "http://holder-5"
+      }
+    ],
+    "id": "1515151515151515151515151515151515151515151515151515151515151515",
+    "threshold": 3
+  },
+  "shares": [
+    {
+      "index": 1,
+      "share": "34660daeed22f627f30b16ae703fe88e5dd8c5901d15cf57ff1da9ce6a6b7e02"
+    },
+    {
+      "index": 2,
+      "share": "e2174d1905fcb5beb799cb5fd3fdda16987ea81e20368ad858087d986a6f4c09"
+    },
+    {
+      "index": 3,
+      "share": "fbce1175dda9cd035620c537c3b9dbdfa76054f9eb1c252d7ac90814225b3002"
+    },
+    {
+      "index": 4,
+      "share": "5933477babf261a77ad9f17bfd66a8138d7ec92081c99f5563614c41912e2a0d"
+    },
+    {
+      "index": 5,
+      "share": "229d01723a104ef9788b62e6c411838847d80795df3bfa5114d04720b8e9390a"
+    }
+  ]
+}

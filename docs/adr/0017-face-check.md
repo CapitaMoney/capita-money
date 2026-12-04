@@ -1,6 +1,6 @@
 # ADR 0017 – The face check
 
-Status: accepted (task 1c, 2026-11-14). Built and tested: `services/face` (`capita-face`): face finding, cut-out, face print, comparison with the document photo, liveness by challenge. Not built: reading the document photo from the chip (task 1a; the photo comes in as a JPEG or PNG file until then), the HTTP interface in `capita-issuer`, the app side (filming).
+Status: accepted (task 1c, 2026-11-14); superseded in part by [ADR 0038](0038-on-device-verification.md) – the server check is the fallback. Built and tested: `services/face` (`capita-face`): face finding, cut-out, face print, comparison with the document photo, liveness by challenge. Not built: reading the document photo from the chip (task 1a; the photo comes in as a JPEG or PNG file until then), the HTTP interface in `capita-issuer`, the app side (filming).
 
 ## Context
 A document check (2discuss F) proves that a document is genuine. It does not prove that the person sending it is the person on it: a stolen or borrowed passport would do. The usual answer: compare a selfie with the photo on the chip, and make sure the selfie is of a living person in front of the camera, not a photo of a photo.
@@ -8,6 +8,8 @@ A document check (2discuss F) proves that a document is genuine. It does not pro
 ## Decision
 
 ### Where it runs: in the identity service (owner 2026-11-14)
+Superseded in part by [ADR 0038](0038-on-device-verification.md) (rule 43): the check now runs in the attested app, the result signed with the app's attested key; the server check below stays as the fallback behind the switch `ondevice.policy`.
+
 Not on the phone. A changed app could simply answer "same person"; only a check the person cannot change counts. The app sends the frames; the service decides.
 
 ### Nothing is kept

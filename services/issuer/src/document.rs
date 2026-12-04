@@ -5,31 +5,51 @@
 //! The document check (ADR 0021): the chip of a passport or identity card,
 //! read by the phone, and the person in front of its camera.
 //!
-//! 1. `POST /v1/document/start` – the service answers a random challenge
-//!    of head movements (ADR 0017).
-//! 2. The phone reads the chip (EF.SOD, DG1, DG2) and films the movements.
-//! 3. `POST /v1/document/finish` – the service checks the chip against its
-//!    trust list (`capita-mrtd`), refuses expired documents, compares the
-//!    chip photo with the film and checks the movements (`capita-face`).
+//! 1. `POST /v1/document/start` – a session with the nonces of the phone
+//!    check (ADR 0024) and of the chip.
+//! 2. `POST /v1/document/moves` – a random challenge: head movements and
+//!    one blink ([`crate::ondevice`]); again after a failed try, up to
+//!    `ondevice.tries`.
+//! 3. The phone reads the chip (EF.SOD, DG1, DG2, DG14, DG15) and films the
+//!    challenge.
+//! 4. `POST /v1/document/finish` – by the rules value `ondevice.policy`
+//!    (ADR 0038):
+//!    - `phone`: the phone ran the face check itself and sends DG2 only as
+//!      its hashes and the [`Outcome`]; its attested key signed request
+//!      digest v2 over all of it. Checked here: the phone, the chip (DG2 by
+//!      its hash, [`capita_mrtd::check_chip_without_photo`]), the expiry,
+//!      the outcome against the rules ([`capita_face::judge`]), a spot
+//!      check drawn. No photo, no face print, no model here.
+//!    - `server` (ADR 0017, the fallback): DG2 and the frames come here;
+//!      the same `capita-face` check runs here.
+//!
 //!    Name and date of birth from the chip make the person key; the claim
 //!    is signed as by every other check.
 //!
-//! Nothing is kept: chip data, photo and frames live for one call. The face
-//! print of the chip photo goes on to face dedup, which keeps it only when
-//! the rules switch it on (rule 33, `crate::dedup`, ADR 0030).
+//! Nothing is kept: chip data, photo and frames live for one call. On the
+//! server path the face print of the chip photo goes on to face dedup,
+//! which keeps it only when the rules switch it on (rule 33,
+//! `crate::dedup`, ADR 0030); face dedup needs the server path.
 
 use std::path::PathBuf;
 
 use capita_attest::AttestError;
 use capita_face::embed::Print;
-use capita_face::{FaceCheck, Refusal as FaceRefusal, Settings};
+use capita_face::live::{Fault, Step};
+use capita_face::outcome::{request_digest as digest_v2, Outcome, Request as DigestV2};
+use capita_face::{FaceCheck, Refusal as FaceRefusal};
+use capita_mrtd::digests::GroupDigests;
 use capita_mrtd::groups::ImageFormat;
+use capita_mrtd::mrz::Mrz;
 use capita_mrtd::pa::TrustList;
-use capita_mrtd::{check_chip, Chip, ChipFiles, ChipProof, MrtdError};
+use capita_mrtd::{
+    check_chip, check_chip_without_photo, Chip, ChipFiles, ChipProof, FilesWithoutPhoto, MrtdError,
+};
 use capita_person_key::canonical::{Date, Name};
 use serde::Deserialize;
 
 use crate::issue::Person;
+use crate::ondevice::{FaceRules, Models, NoAdapter, Policy, Spot, SpotCheck};
 use crate::phone::{request_digest, DigestParts, PhoneCheck, PhoneConfig, PhoneProof};
 
 /// `[checks.document]` of the configuration.
@@ -39,14 +59,10 @@ pub struct DocumentConfig {
     /// Country signing certificates: a folder of PEM/DER files or an ICAO
     /// master list (`.ml`).
     pub trust: PathBuf,
-    /// The face models (`services/face/fetch-models.sh`).
+    /// The face models (`services/face/fetch-models.sh`): served to the
+    /// phones, and run here on the server path. Thresholds and challenge
+    /// are rule values (`ondevice.*`).
     pub face_models: PathBuf,
-    /// Same person from this likeness on (default of `capita-face`).
-    #[serde(default)]
-    pub same_person: Option<f32>,
-    /// Head movements per challenge (default of `capita-face`).
-    #[serde(default)]
-    pub moves: Option<usize>,
     /// The phone check (ADR 0024). Required: a document check counts only
     /// from a checked phone.
     #[serde(default)]
@@ -71,8 +87,12 @@ pub enum DocumentRefusal {
     BadDate,
     /// The chip photo or a frame is not a readable picture.
     Picture(String),
-    /// The face check said no.
+    /// The face check said no – this try; another may pass (rule 35).
     Face(String),
+    /// The request does not fit the service's policy (`ondevice.policy`).
+    Request(String),
+    /// A spot check holds the verification (ADR 0038).
+    Spot(String),
     /// The service failed.
     System(String),
 }
@@ -88,6 +108,8 @@ impl DocumentRefusal {
             Self::BadDate => "chip",
             Self::Picture(_) => "picture",
             Self::Face(_) => "face",
+            Self::Request(_) => "request",
+            Self::Spot(_) => "spot-check",
             Self::System(_) => "system",
         }
     }
@@ -100,36 +122,41 @@ impl DocumentRefusal {
             Self::Chip(e) => e.to_string(),
             Self::Expired => "the document has expired".into(),
             Self::BadDate => "a date on the chip is not a day of the calendar".into(),
-            Self::Picture(e) | Self::Face(e) | Self::System(e) => e.clone(),
+            Self::Picture(e)
+            | Self::Face(e)
+            | Self::Request(e)
+            | Self::Spot(e)
+            | Self::System(e) => e.clone(),
         }
     }
 }
 
-/// What a document check established: the person the chip names, and the
-/// face print of the chip photo – for face dedup (rule 33), which keeps it
-/// only when the rules switch it on.
+/// What a document check established: the person the chip names, and – on
+/// the server path – the face print of the chip photo for face dedup
+/// (rule 33), which keeps it only when the rules switch it on.
 pub struct Checked {
     /// Name and date of birth from the chip.
     pub person: Person,
-    /// The face print of the chip photo.
-    pub print: Print,
+    /// The face print of the chip photo; `None` on the phone path.
+    pub print: Option<Print>,
 }
 
 /// The chip check and the face check, loaded once.
 pub struct DocumentCheck {
     trust: TrustList,
-    face: FaceCheck,
+    rules: FaceRules,
+    models: Models,
+    face: Option<FaceCheck>,
     phone: PhoneCheck,
+    spot: Box<dyn SpotCheck>,
 }
 
-/// What the phone read from the chip.
+/// What the phone read from the chip, but the photo.
 pub struct ChipData {
     /// EF.SOD.
     pub sod: Vec<u8>,
     /// DG1.
     pub dg1: Vec<u8>,
-    /// DG2.
-    pub dg2: Vec<u8>,
     /// DG14, if the chip has it.
     pub dg14: Option<Vec<u8>>,
     /// DG15, if the chip has it.
@@ -138,6 +165,25 @@ pub struct ChipData {
     pub active: Option<Vec<u8>>,
     /// Whether the phone ran chip authentication successfully.
     pub chip_authenticated: bool,
+}
+
+/// The face part of a finished document check.
+pub enum FaceAnswer<'a> {
+    /// The phone checked (`ondevice.policy` = `phone`): DG2's hashes and
+    /// the outcome.
+    Phone {
+        /// DG2 under every hash algorithm.
+        dg2: &'a GroupDigests,
+        /// What the check on the phone found.
+        outcome: &'a Outcome,
+    },
+    /// The service checks (`server`): DG2 and the frames.
+    Frames {
+        /// DG2.
+        dg2: &'a [u8],
+        /// JPEG or PNG pictures.
+        frames: &'a [Vec<u8>],
+    },
 }
 
 /// What one document check session holds: its id, the 32-byte nonce of the
@@ -152,11 +198,12 @@ pub struct Nonces<'a> {
 }
 
 impl DocumentCheck {
-    /// Loads trust list and face models.
+    /// Loads trust list and face models (run here only on the server
+    /// path), with the rule values of the face check.
     ///
     /// # Errors
     /// What could not be loaded.
-    pub fn load(config: &DocumentConfig) -> Result<Self, String> {
+    pub fn load(config: &DocumentConfig, rules: FaceRules) -> Result<Self, String> {
         let trust = TrustList::load(&config.trust).map_err(|e| e.to_string())?;
         if trust.is_empty() {
             return Err(format!(
@@ -164,18 +211,57 @@ impl DocumentCheck {
                 config.trust.display()
             ));
         }
-        let mut settings = Settings::default();
-        if let Some(same) = config.same_person {
-            settings.same_person = same;
-        }
-        if let Some(moves) = config.moves {
-            settings.moves = moves;
-        }
         let phone = PhoneCheck::load(config.phone.as_ref().ok_or(
             "document check without [checks.document.phone]: a verification counts only from a checked phone (ADR 0024)",
         )?)?;
-        let face = FaceCheck::load(&config.face_models, settings).map_err(|e| format!("{e:?}"))?;
-        Ok(Self { trust, face, phone })
+        let models = Models::load(&config.face_models)?;
+        let face = match rules.policy {
+            Policy::Phone => None,
+            Policy::Server => Some(
+                FaceCheck::load(&config.face_models, rules.settings.clone())
+                    .map_err(|e| format!("{e:?}"))?,
+            ),
+        };
+        Ok(Self {
+            trust,
+            rules,
+            models,
+            face,
+            phone,
+            spot: Box::new(NoAdapter::default()),
+        })
+    }
+
+    /// From loaded parts ([`DocumentCheck::load`] reads them from a
+    /// configuration). The server path needs `face`.
+    ///
+    /// # Errors
+    /// Policy `server` without the face check.
+    pub fn assemble(
+        trust: TrustList,
+        phone: PhoneCheck,
+        rules: FaceRules,
+        models: Models,
+        face: Option<FaceCheck>,
+    ) -> Result<Self, String> {
+        if rules.policy == Policy::Server && face.is_none() {
+            return Err("ondevice.policy = server needs the face models loaded".into());
+        }
+        Ok(Self {
+            trust,
+            rules,
+            models,
+            face,
+            phone,
+            spot: Box::new(NoAdapter::default()),
+        })
+    }
+
+    /// The same with another spot-check adapter.
+    #[must_use]
+    pub fn with_spot_check(mut self, spot: Box<dyn SpotCheck>) -> Self {
+        self.spot = spot;
+        self
     }
 
     /// How many country signing certificates the trust list holds.
@@ -190,39 +276,143 @@ impl DocumentCheck {
         self.phone.kinds()
     }
 
-    /// A new challenge: its id and the head movements, as words.
+    /// The rule values of the face check.
+    #[must_use]
+    pub const fn rules(&self) -> &FaceRules {
+        &self.rules
+    }
+
+    /// The pinned face models.
+    #[must_use]
+    pub const fn models(&self) -> &Models {
+        &self.models
+    }
+
+    /// The spot-check adapter's name.
+    #[must_use]
+    pub fn spot_check(&self) -> &'static str {
+        self.spot.name()
+    }
+
+    /// A new challenge.
     ///
     /// # Errors
     /// If no random numbers are available.
-    pub fn start(&self) -> Result<(String, Vec<&'static str>), String> {
-        let challenge = self.face.challenge().map_err(|e| format!("{e:?}"))?;
-        Ok((
-            challenge.id,
-            challenge.moves.iter().map(|m| m.word()).collect(),
-        ))
+    pub fn challenge(&self) -> Result<Vec<Step>, String> {
+        self.rules.challenge()
     }
 
-    /// Checks phone, chip and film, in this order. Answers the person the
-    /// chip names, with the face print of the chip photo.
+    /// Checks phone, chip and face, in this order, for the challenge
+    /// `steps`. Answers the person the chip names.
     ///
     /// # Errors
-    /// Why the check fails ([`DocumentRefusal`]).
+    /// Why the check fails ([`DocumentRefusal`]); [`DocumentRefusal::Face`]
+    /// may be tried again.
     pub fn finish(
         &self,
         nonces: &Nonces<'_>,
-        challenge: &str,
+        steps: &[Step],
         chip: &ChipData,
+        answer: &FaceAnswer<'_>,
         phone: &PhoneProof,
-        frames: &[Vec<u8>],
         now: u64,
     ) -> Result<Checked, DocumentRefusal> {
+        match (self.rules.policy, answer) {
+            (Policy::Phone, FaceAnswer::Phone { dg2, outcome }) => {
+                self.finish_phone(nonces, steps, chip, dg2, outcome, phone, now)
+            }
+            (Policy::Server, FaceAnswer::Frames { dg2, frames }) => {
+                self.finish_server(nonces, steps, chip, dg2, frames, phone, now)
+            }
+            (Policy::Phone, FaceAnswer::Frames { .. }) => Err(DocumentRefusal::Request(
+                "this service checks faces on the phone (ondevice.policy = phone): send dg2Digests and outcome, never the photo".into(),
+            )),
+            (Policy::Server, FaceAnswer::Phone { .. }) => Err(DocumentRefusal::Request(
+                "this service checks faces itself (ondevice.policy = server): send dg2 and frames".into(),
+            )),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_phone(
+        &self,
+        nonces: &Nonces<'_>,
+        steps: &[Step],
+        chip: &ChipData,
+        dg2: &GroupDigests,
+        outcome: &Outcome,
+        phone: &PhoneProof,
+        now: u64,
+    ) -> Result<Checked, DocumentRefusal> {
+        let digest = digest_v2(&DigestV2 {
+            nonce: nonces.phone,
+            session: nonces.session,
+            sod: &chip.sod,
+            dg1: &chip.dg1,
+            dg14: chip.dg14.as_deref(),
+            dg15: chip.dg15.as_deref(),
+            active: chip.active.as_deref(),
+            chip_authenticated: chip.chip_authenticated,
+            dg2,
+            steps,
+            detector: &self.models.detector,
+            recogniser: &self.models.recogniser,
+            outcome,
+        });
+        self.phone
+            .check(phone, nonces.phone, &digest, now)
+            .map_err(DocumentRefusal::Phone)?;
+        let facts = check_chip_without_photo(
+            &FilesWithoutPhoto {
+                sod: &chip.sod,
+                dg1: &chip.dg1,
+                dg2,
+                dg14: chip.dg14.as_deref(),
+                dg15: chip.dg15.as_deref(),
+            },
+            &ChipProof {
+                nonce: nonces.chip,
+                active: chip.active.as_deref(),
+                chip_authenticated: chip.chip_authenticated,
+            },
+            &self.trust,
+        )
+        .map_err(DocumentRefusal::Chip)?;
+        let person = person_of_mrz(&facts.mrz, now)?;
+        capita_face::judge(outcome, &self.rules.settings, steps)
+            .map_err(|refusal| DocumentRefusal::Face(face_words(&refusal)))?;
+        let drawn = self.rules.draw().map_err(DocumentRefusal::System)?;
+        match self.spot.after(drawn) {
+            Spot::Go => Ok(Checked {
+                person,
+                print: None,
+            }),
+            Spot::Hold(words) => Err(DocumentRefusal::Spot(words)),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_server(
+        &self,
+        nonces: &Nonces<'_>,
+        steps: &[Step],
+        chip: &ChipData,
+        dg2: &[u8],
+        frames: &[Vec<u8>],
+        phone: &PhoneProof,
+        now: u64,
+    ) -> Result<Checked, DocumentRefusal> {
+        let face = self
+            .face
+            .as_ref()
+            .ok_or_else(|| DocumentRefusal::System("face models not loaded".into()))?;
         let digest = request_digest(
             nonces.phone,
             nonces.session,
             &DigestParts {
                 sod: &chip.sod,
                 dg1: &chip.dg1,
-                dg2: &chip.dg2,
+                dg2,
                 dg14: chip.dg14.as_deref(),
                 dg15: chip.dg15.as_deref(),
                 active: chip.active.as_deref(),
@@ -237,7 +427,7 @@ impl DocumentCheck {
             &ChipFiles {
                 sod: &chip.sod,
                 dg1: &chip.dg1,
-                dg2: &chip.dg2,
+                dg2,
                 dg14: chip.dg14.as_deref(),
                 dg15: chip.dg15.as_deref(),
             },
@@ -258,10 +448,10 @@ impl DocumentCheck {
                     .map_err(|e| DocumentRefusal::Picture(format!("{e:?}")))?,
             );
         }
-        match self.face.check(challenge, &photo, &pictures) {
+        match face.check_steps(steps, &photo, &pictures) {
             Ok(Ok(passed)) => Ok(Checked {
                 person,
-                print: passed.document,
+                print: Some(passed.document),
             }),
             Ok(Err(refusal)) => Err(DocumentRefusal::Face(face_words(&refusal))),
             Err(e) => Err(DocumentRefusal::System(format!("{e:?}"))),
@@ -269,15 +459,35 @@ impl DocumentCheck {
     }
 }
 
-fn face_words(refusal: &FaceRefusal) -> String {
+/// What the person reads after a failed try: what to do better, never a
+/// final no (rule 35).
+#[must_use]
+pub fn face_words(refusal: &FaceRefusal) -> String {
     match refusal {
-        FaceRefusal::Challenge => "the movements were asked for too long ago; start again".into(),
-        FaceRefusal::FrameCount => "too few or too many pictures".into(),
+        FaceRefusal::Challenge => "the steps were asked for too long ago; try again".into(),
+        FaceRefusal::FrameCount => "too few or too many pictures; try again".into(),
         FaceRefusal::DocumentPhoto => "the photo on the chip shows no single face".into(),
-        FaceRefusal::NotLive(fault) => {
-            format!("the film does not show the movements in one take ({fault:?})")
+        FaceRefusal::NotLive(Fault::NoBlink) => {
+            "the closed eyes were not seen; close them a moment when asked, then try again".into()
         }
-        FaceRefusal::NotSamePerson { .. } => "the face is not the face of the document".into(),
+        FaceRefusal::NotLive(Fault::NoFace(_) | Fault::TooSmall(_)) => {
+            "the face was not seen well enough; hold the phone closer, in good light, and try again"
+                .into()
+        }
+        FaceRefusal::NotLive(Fault::SeveralFaces(_)) => {
+            "more than one face was seen; be alone in the picture and try again".into()
+        }
+        FaceRefusal::NotLive(_) => {
+            "the movements were not seen in one take; follow the steps slowly and try again".into()
+        }
+        FaceRefusal::Flat { .. } => {
+            "the face did not look three-dimensional; turn the head a little further and try again"
+                .into()
+        }
+        FaceRefusal::NotSamePerson { .. } => {
+            "the face could not be matched with the document; try again in good light, or verify with Didit"
+                .into()
+        }
     }
 }
 
@@ -286,9 +496,16 @@ fn face_words(refusal: &FaceRefusal) -> String {
 /// # Errors
 /// [`DocumentRefusal::Expired`], [`DocumentRefusal::BadDate`].
 pub fn person_of(chip: &Chip, now: u64) -> Result<Person, DocumentRefusal> {
+    person_of_mrz(&chip.mrz, now)
+}
+
+/// [`person_of`] from the machine-readable zone alone.
+///
+/// # Errors
+/// [`DocumentRefusal::Expired`], [`DocumentRefusal::BadDate`].
+pub fn person_of_mrz(mrz: &Mrz, now: u64) -> Result<Person, DocumentRefusal> {
     let today = Date::from_days_since_epoch(now / 86_400)
         .ok_or_else(|| DocumentRefusal::System("clock outside the calendar".into()))?;
-    let mrz = &chip.mrz;
     let expiry = Date::new(mrz.expiry.expiry_year(), mrz.expiry.mm, mrz.expiry.dd)
         .map_err(|_| DocumentRefusal::BadDate)?;
     if expiry < today {

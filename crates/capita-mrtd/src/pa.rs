@@ -25,6 +25,7 @@ use openssl::x509::store::{X509Store, X509StoreBuilder};
 use openssl::x509::verify::X509VerifyFlags;
 use openssl::x509::{X509Ref, X509StoreContext, X509};
 
+use crate::digests::GroupDigests;
 use crate::tlv;
 use crate::MrtdError;
 
@@ -228,6 +229,15 @@ fn security_object(content: &[u8]) -> Result<(&'static str, MessageDigest, Hashe
     Ok((name, md, hashes))
 }
 
+/// A data group as passive authentication gets it.
+#[derive(Clone, Copy, Debug)]
+pub enum GroupData<'a> {
+    /// The bytes of the file.
+    File(&'a [u8]),
+    /// Only its hashes (the photo a checked phone keeps, ADR 0038).
+    Digests(&'a GroupDigests),
+}
+
 /// Checks the security object `sod` (EF.SOD, as read from the chip) and the
 /// data groups `groups` (number, bytes of the file) against `trust`.
 ///
@@ -236,6 +246,22 @@ fn security_object(content: &[u8]) -> Result<(&'static str, MessageDigest, Hashe
 pub fn passive_authentication(
     sod: &[u8],
     groups: &[(u8, &[u8])],
+    trust: &TrustList,
+) -> Result<Authenticated, MrtdError> {
+    let groups: Vec<(u8, GroupData<'_>)> = groups
+        .iter()
+        .map(|(n, data)| (*n, GroupData::File(data)))
+        .collect();
+    passive_authentication_of(sod, &groups, trust)
+}
+
+/// [`passive_authentication`] where a data group may come as its hashes.
+///
+/// # Errors
+/// Why the data are not the ones the state signed ([`MrtdError`]).
+pub fn passive_authentication_of(
+    sod: &[u8],
+    groups: &[(u8, GroupData<'_>)],
     trust: &TrustList,
 ) -> Result<Authenticated, MrtdError> {
     let outer = tlv::one(sod)?;
@@ -271,8 +297,11 @@ pub fn passive_authentication(
             .iter()
             .find(|(n, _)| n == number)
             .ok_or(MrtdError::MissingGroup(*number))?;
-        let got = hash(md, data)?;
-        if &*got != want.as_slice() {
+        let fits = match data {
+            GroupData::File(bytes) => &*hash(md, bytes)? == want.as_slice(),
+            GroupData::Digests(d) => d.under(algorithm) == Some(want.as_slice()),
+        };
+        if !fits {
             return Err(MrtdError::HashMismatch(*number));
         }
         checked.push(*number);

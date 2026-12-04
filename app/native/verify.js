@@ -6,6 +6,7 @@
 
 import { readChip } from "./chip.js";
 import { filmMoves } from "./film.js";
+import { faceCheck } from "./ondevice.js";
 import { preparePhone, requestDigest, unb64 } from "./phone.js";
 
 async function post(url, body) {
@@ -14,9 +15,19 @@ async function post(url, body) {
   if (!r.ok) {
     const e = new Error(j.message ?? `identity service: ${r.status}`);
     e.code = j.error ?? "service";
+    // the face check (ADR 0038): may it be tried again, or is Didit next?
+    e.retry = !!j.retry;
+    e.didit = !!j.didit;
     throw e;
   }
   return j;
+}
+
+/** `GET /v1/info`: the service's settings – `faceCheck` says where the face check runs. */
+export async function serviceInfo(service) {
+  const r = await fetch(new URL("/v1/info", service));
+  if (!r.ok) throw new Error(`identity service: ${r.status}`);
+  return r.json();
 }
 
 const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
@@ -30,7 +41,7 @@ export const documentStart = (service, account, ticket, helper) =>
     account: hex(account), ...(ticket ? { ticket } : {}), ...(helper ? { helper } : {}),
   });
 
-/** `POST /v1/document/moves`: the head movements, valid one minute from now. */
+/** `POST /v1/document/moves`: the steps of the challenge (movements, one blink), each try a new one. */
 export const documentMoves = (service, session) => post(new URL("/v1/document/moves", service), { session });
 
 /** `POST /v1/document/finish` with chip data (base64), pictures (data addresses) and the phone check. */
@@ -43,7 +54,24 @@ export const documentFinish = (service, session, chip, frames, phone) =>
     frames, phone,
   });
 
+/**
+ * `POST /v1/document/finish` with the face check done on the phone (ADR 0038):
+ * the photo only as its hashes, the pictures not at all – the outcome instead.
+ */
+export const documentFinishPhone = (service, session, chip, dg2Digests, outcome, phone) =>
+  post(new URL("/v1/document/finish", service), {
+    session, sod: chip.sod, dg1: chip.dg1, dg2Digests, outcome,
+    ...(chip.dg14 ? { dg14: chip.dg14 } : {}), ...(chip.dg15 ? { dg15: chip.dg15 } : {}),
+    ...(chip.active ? { active: chip.active } : {}),
+    chipAuthenticated: !!chip.chipAuthenticated,
+    phone,
+  });
+
 const opt = (text) => (text ? unb64(text) : undefined);
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** What the person reads when the face check is to be done another way (rule 26, 35). */
+export const DIDIT = "The face check did not succeed this time. Another way to check (a short video call with Didit) will be offered here; you can also try again later.";
 
 /**
  * The whole check on one phone (ADR 0024): start (nonces), the phone's
@@ -51,16 +79,26 @@ const opt = (text) => (text ? unb64(text) : undefined);
  * `say` shows requests on the screen.
  */
 export async function verifyWithDocument({ service, account, ticket, helper, key, video, say, camera }) {
+  const info = await serviceInfo(service).catch(() => ({}));
+  const rules = info.faceCheck;
+  if (rules?.policy === "phone") {
+    const face = faceCheck();
+    try {
+      return await onPhone({ service, account, ticket, helper, key, video, say, camera, rules, face });
+    } finally {
+      face.close();
+    }
+  }
   const { session, nonce, chipNonce } = await documentStart(service, account, ticket, helper);
   const phoneNonce = unb64(nonce);
   const phone = await preparePhone(phoneNonce);
   say("Hold your document to the back of the phone", "chip");
   const chip = await readChip(key, chipNonce);
-  // The movements are asked for only now: they hold one minute, holding a
-  // document may take longer (capita-face, Settings::valid_for).
-  const { moves } = await documentMoves(service, session);
+  // The steps are asked for only now: they hold a few minutes, holding a
+  // document may take longer.
+  const { steps, moves } = await documentMoves(service, session);
   await camera?.();
-  const frames = await filmMoves({ video, moves, say });
+  const frames = await filmMoves({ video, moves: steps ?? moves, say });
   say("Checking …", "wait");
   const digest = await requestDigest(phoneNonce, session, {
     sod: unb64(chip.sod), dg1: unb64(chip.dg1), dg2: unb64(chip.dg2),
@@ -69,4 +107,35 @@ export async function verifyWithDocument({ service, account, ticket, helper, key
     frames: frames.map(unb64),
   });
   return documentFinish(service, session, chip, frames, await phone.prove(digest));
+}
+
+/**
+ * The check with the face check on this phone (ADR 0038): the models are
+ * fetched and checked first; the chip is read; then up to `faceCheck.tries`
+ * challenges, each filmed, measured here and sent as numbers with the phone
+ * key's signature. A failed try is never final (rule 35): again, or Didit.
+ */
+async function onPhone({ service, account, ticket, helper, key, video, say, camera, rules, face }) {
+  say("Preparing the face check … (the first time it loads about 40 MB)", "wait");
+  await face.prepare(service, rules.models);
+  const { session, nonce, chipNonce } = await documentStart(service, account, ticket, helper);
+  const phone = await preparePhone(unb64(nonce));
+  say("Hold your document to the back of the phone", "chip");
+  const chip = await readChip(key, chipNonce);
+  await camera?.();
+  for (;;) {
+    try {
+      const { steps } = await documentMoves(service, session);
+      const frames = await filmMoves({ video, moves: steps, say });
+      say("Checking on this phone …", "wait");
+      const measured = await face.measure(steps, rules, chip.dg2, frames);
+      const { digest, dg2Digests } = await face.digest(nonce, session, chip, steps, measured.outcome);
+      return await documentFinishPhone(service, session, chip, dg2Digests, measured.outcome, await phone.prove(unb64(digest)));
+    } catch (e) {
+      if (e.didit) throw Object.assign(new Error(DIDIT), { code: "didit" });
+      if (!e.retry) throw e;
+      say(`${e.message} Once more, please.`, "again");
+      await pause(3000);
+    }
+  }
 }

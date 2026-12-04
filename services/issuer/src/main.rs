@@ -76,6 +76,10 @@ fn run() -> Result<(), String> {
                     Ok::<_, String>(Challenger::new(settings, secret.trim().to_owned()))
                 })
                 .transpose()?;
+            eprintln!(
+                "capita-issuer: person key {}",
+                service.person_key_service().describe()
+            );
             if config.checks.test {
                 eprintln!(
                     "capita-issuer: the TEST CHECK is on – this service verifies nobody. Test chains only."
@@ -92,10 +96,16 @@ fn run() -> Result<(), String> {
             }
             let mut app = App::new(service, config.checks.test, challenger);
             if let Some(document) = &config.checks.document {
-                let check = capita_issuer::document::DocumentCheck::load(document)?;
+                let rules = capita_issuer::ondevice::FaceRules::from_set(&config.rule_set()?);
+                let check = capita_issuer::document::DocumentCheck::load(document, rules)?;
                 eprintln!(
-                    "capita-issuer: document check on – {} country signing certificates",
-                    check.countries()
+                    "capita-issuer: document check on – {} country signing certificates; face check {} (ondevice.policy); spot checks: {}",
+                    check.countries(),
+                    match check.rules().policy {
+                        capita_issuer::ondevice::Policy::Phone => "on the phone – no photo comes here",
+                        capita_issuer::ondevice::Policy::Server => "here (fallback, ADR 0017)",
+                    },
+                    check.spot_check()
                 );
                 app = app.with_document(check);
             }

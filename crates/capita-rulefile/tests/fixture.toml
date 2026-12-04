@@ -528,6 +528,88 @@ status = "default"
 source = "voting concept (network threat), ADR 0035"
 note = "Longest random wait of the app between the tap and sending a ballot, so that the time does not point to the phone. The app shows the vote as sent at once."
 
+# ---------------------------------------------------------------- ondevice
+# The face check and liveness of a document verification (rules diary 35
+# and 43, ADR 0038). Read by identity services and, through their
+# /v1/info, by the app; not by the ledger.
+
+[ondevice.policy]
+value = "phone"
+status = "default"
+source = "diary 43, ADR 0038 (Claude's default, owner did not object 2026-12-04)"
+note = "Where the face check runs: \"phone\" (in the attested app; the photo never leaves the phone; the identity service checks the signed result) or \"server\" (ADR 0017: frames and chip photo go to the identity service – the fallback). \"phone\" needs identity.face_dedup off."
+
+[ondevice.same_person]
+value = "36.3 %"
+status = "default"
+source = "ADR 0017, ADR 0038 (SFace's published value)"
+note = "Likeness (cosine of the face prints) from which the face in front of the camera is the document's."
+
+[ondevice.moves]
+value = 2
+status = "default"
+source = "diary 35, ADR 0017, ADR 0038"
+note = "Random head movements per challenge (of left, right, up, down)."
+
+[ondevice.blink]
+value = true
+status = "default"
+source = "diary 35, ADR 0038 (Claude's default, owner did not object 2026-12-04)"
+note = "One \"close your eyes\" step at a random place of the challenge."
+
+[ondevice.blink_share]
+value = "60 %"
+status = "default"
+source = "ADR 0038 (Claude's default; geometry, not measured on people)"
+note = "Eyes count as closed below this share of the person's own open-eye height."
+
+[ondevice.passive]
+value = "depth"
+status = "default"
+source = "diary 35, ADR 0038 (Claude's default, owner did not object 2026-12-04)"
+note = "Passive check besides the challenge: \"depth\" (while the head turns the nose moves against the plane of eyes and mouth corners; a flat picture shows none) or \"off\"."
+
+[ondevice.depth_min]
+value = "4 %"
+status = "default"
+source = "ADR 0038 (Claude's default; geometry, not measured on people)"
+note = "Least nose parallax, in eye distances, for the depth check."
+
+[ondevice.tries]
+value = 3
+status = "default"
+source = "diary 35, ADR 0038 (Claude's default, owner did not object 2026-12-04)"
+note = "Challenges per document session. A failed try is never final: after the last one the app offers Didit (diary 26)."
+
+[ondevice.spot_check_one_in]
+value = 50
+status = "default"
+source = "diary 43, ADR 0038 (Claude's default, owner did not object 2026-12-04)"
+note = "One in this many on-device verifications also gets a Didit check, drawn after the phone's result. 0 = none. Active once the Didit adapter (task 2.10) exists; until then counted only."
+
+# ---------------------------------------------------------------- keyshare
+# The person key's secret, shared (ADR 0013 way c, ADR 0038): share holders
+# compute it together. Read by identity services, the share-holder service
+# and its ceremony; not by the ledger.
+
+[keyshare.holders]
+value = 5
+status = "default"
+source = "diary 43, ADR 0038 (test setting)"
+note = "Share holders of the person key's secret. None of them holds the secret; with 2 × threshold − 1 or more, a ceremony goes on while up to threshold − 1 of them cheat."
+
+[keyshare.threshold]
+value = 3
+status = "default"
+source = "diary 43, ADR 0038 (test setting)"
+note = "Holders needed to compute a person key. Fewer learn nothing about the secret; this many together could rebuild it."
+
+[keyshare.per_client_per_day]
+value = 2000
+status = "default"
+source = "ADR 0038 (Claude's default)"
+note = "Inputs a share holder answers one identity service per day: an identity service that tests names is slowed down and seen at every holder."
+
 # ---------------------------------------------------------------- register
 #
 # Rules that are behaviour, not numbers. They live in code; this list says

@@ -419,6 +419,12 @@ impl<K: KeyService, S: Store> Service<K, S> {
         self.find(&self.key, person).map(|(key, _, _)| key)
     }
 
+    /// The keyed function of the person keys (for the log).
+    #[must_use]
+    pub const fn person_key_service(&self) -> &K {
+        &self.key
+    }
+
     /// The public key the host lists for this service.
     #[must_use]
     pub fn public_key(&self) -> [u8; 32] {

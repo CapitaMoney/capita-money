@@ -51,9 +51,15 @@ pub struct Recogniser {
 impl Recogniser {
     /// Load `face_recognition_sface_2021dec.onnx`.
     pub fn load(path: &std::path::Path) -> Result<Self, Error> {
+        let bytes = std::fs::read(path).map_err(|e| Error::Model(format!("recogniser: {e}")))?;
+        Self::from_bytes(&bytes)
+    }
+
+    /// The recogniser from the bytes of its model file.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
         let side = crate::align::SIDE as usize;
         let plan = tract_onnx::onnx()
-            .model_for_path(path)
+            .model_for_read(&mut std::io::Cursor::new(bytes))
             .and_then(|m| m.with_input_fact(0, f32::fact([1, 3, side, side]).into()))
             .and_then(|m| m.into_optimized())
             .and_then(|m| m.into_runnable())

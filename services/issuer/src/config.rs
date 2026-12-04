@@ -26,7 +26,9 @@ use std::path::{Path, PathBuf};
 
 use capita_credential::types::{Audience, IssuerId};
 use capita_door::types::DoorId;
-use capita_person_key::LocalKey;
+use capita_keyshare::{BadAnswer, ThresholdKey};
+use capita_keyshare_service::client::HttpHolders;
+use capita_person_key::{KeyError, KeyService, LocalKey};
 use capita_rulefile::RuleSet;
 use serde::Deserialize;
 
@@ -77,12 +79,80 @@ pub struct Host {
 pub struct Keys {
     /// The Ed25519 secret the claims are signed with: 32 bytes.
     pub signing_seed_file: PathBuf,
-    /// The secret of the person keys: at least 32 random bytes. Shared by
-    /// every service of one realm; whoever has it can test names.
-    pub person_key_secret_file: PathBuf,
+    /// The secret of the person keys, held by this service: at least 32
+    /// random bytes. Shared by every service of one realm; whoever has it
+    /// can test names. Either this or [`Keys::shared`].
+    #[serde(default)]
+    pub person_key_secret_file: Option<PathBuf>,
+    /// The secret of the person keys shared among share holders (ADR
+    /// 0038): nobody holds it. Either this or `person_key_secret_file`.
+    #[serde(default)]
+    pub shared: Option<SharedKey>,
     /// Secrets of person keys used before, newest first.
     #[serde(default)]
     pub previous_person_key_secret_files: Vec<PathBuf>,
+}
+
+/// The person key's secret shared among share holders
+/// (`services/keyshare`, ADR 0038).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharedKey {
+    /// The record of the key (`capita-keyshare ceremony` writes it): the
+    /// holders, their addresses, the threshold. Must be what the rules say
+    /// (`keyshare.threshold` of `keyshare.holders`).
+    pub record_file: PathBuf,
+    /// This service's client seed (`capita-keyshare seed`, mode 600); the
+    /// holders list its public key (`capita-keyshare client-key`).
+    pub client_seed_file: PathBuf,
+    /// How long to wait for a holder, in milliseconds.
+    #[serde(default = "holder_timeout")]
+    pub timeout_ms: u64,
+}
+
+const fn holder_timeout() -> u64 {
+    3000
+}
+
+/// The keyed function of the person keys: the secret here, or shared among
+/// share holders.
+pub enum PersonKey {
+    /// One secret, held by this service (ADR 0013 a).
+    Local(LocalKey),
+    /// Shared among share holders (ADR 0013 c, ADR 0038).
+    Shared(Box<ThresholdKey<HttpHolders>>),
+}
+
+impl KeyService for PersonKey {
+    fn evaluate(&self, input: &[u8]) -> Result<[u8; 64], KeyError> {
+        match self {
+            Self::Local(key) => key.evaluate(input),
+            Self::Shared(key) => key.evaluate(input),
+        }
+    }
+}
+
+impl PersonKey {
+    /// For the log.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Local(_) => "held by this service".into(),
+            Self::Shared(key) => format!(
+                "shared, {} of {} holders, key {}",
+                key.record().threshold,
+                key.record().holders.len(),
+                crate::hex(&key.record().key_id())
+            ),
+        }
+    }
+}
+
+fn holder_left_out(bad: &BadAnswer) {
+    eprintln!(
+        "capita-issuer: share holder {} left out: {}",
+        bad.holder, bad.why
+    );
 }
 
 /// What the claims state.
@@ -149,16 +219,49 @@ impl Config {
         toml::from_str(&read(path)?).map_err(|e| format!("{}: {e}", path.display()))
     }
 
+    /// The rules file, read and checked.
+    pub fn rule_set(&self) -> Result<RuleSet, String> {
+        RuleSet::from_toml(&read(&self.rules)?)
+            .map_err(|e| format!("{}: {e}", self.rules.display()))
+    }
+
+    /// The person key: the secret file, or the share holders.
+    ///
+    /// # Errors
+    /// Neither or both given, a file that cannot be read, a record that
+    /// does not stand or does not fit the rules.
+    pub fn person_key(&self, set: &RuleSet) -> Result<PersonKey, String> {
+        match (&self.keys.person_key_secret_file, &self.keys.shared) {
+            (Some(path), None) => LocalKey::from_secret(&secret(path)?)
+                .map(PersonKey::Local)
+                .map_err(|_| format!("{}: at least 32 bytes", path.display())),
+            (None, Some(shared)) => {
+                let record = capita_keyshare_service::config::read_record(&shared.record_file)?;
+                capita_keyshare_service::config::fits_rules(&record, set)
+                    .map_err(|e| format!("{}: {e}", shared.record_file.display()))?;
+                let seed = capita_keyshare_service::config::read_seed(&shared.client_seed_file)?;
+                let holders = HttpHolders::new(std::time::Duration::from_millis(shared.timeout_ms));
+                ThresholdKey::new(record, &seed, holders, holder_left_out)
+                    .map(|key| PersonKey::Shared(Box::new(key)))
+                    .map_err(|e| format!("{}: {e}", shared.record_file.display()))
+            }
+            (Some(_), Some(_)) => {
+                Err("keys: person_key_secret_file or [keys.shared], not both".into())
+            }
+            (None, None) => Err("keys: person_key_secret_file or [keys.shared] is needed".into()),
+        }
+    }
+
     /// The service this configuration describes: rules read, secrets read,
     /// store opened.
-    pub fn service(&self) -> Result<Service<LocalKey, FileStore>, String> {
-        let set = RuleSet::from_toml(&read(&self.rules)?)
-            .map_err(|e| format!("{}: {e}", self.rules.display()))?;
+    pub fn service(&self) -> Result<Service<PersonKey, FileStore>, String> {
+        let set = self.rule_set()?;
         let rules = Rules::from_set(&set, self.policy.level)?;
         let audience = crate::unhex_n::<32>(&self.host.audience)
             .ok_or("host.audience: 32 bytes in hexadecimal")?;
         let key = |path: &PathBuf| {
             LocalKey::from_secret(&secret(path)?)
+                .map(PersonKey::Local)
                 .map_err(|_| format!("{}: at least 32 bytes", path.display()))
         };
         let seed = <[u8; 32]>::try_from(secret(&self.keys.signing_seed_file)?)
@@ -204,7 +307,7 @@ impl Config {
         };
         let service = Service::new(
             settings,
-            key(&self.keys.person_key_secret_file)?,
+            self.person_key(&set)?,
             previous,
             &seed,
             FileStore::open(&self.store)?,
@@ -213,7 +316,11 @@ impl Config {
         match dedup {
             Some(dedup) => {
                 let own = secret(&dedup.key_file)?;
-                if own == secret(&self.keys.person_key_secret_file)? {
+                let same = match &self.keys.person_key_secret_file {
+                    Some(path) => own == secret(path)?,
+                    None => false,
+                };
+                if same {
                     return Err(format!(
                         "{}: the face store needs a secret of its own, not the secret of the person keys",
                         dedup.key_file.display()

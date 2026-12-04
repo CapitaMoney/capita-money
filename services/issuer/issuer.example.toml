@@ -23,6 +23,16 @@ person_key_secret_file = "secrets/person-key-secret.hex"
 # account.
 previous_person_key_secret_files = []
 
+# Instead of person_key_secret_file: the secret shared among share holders,
+# none of which holds it (ADR 0038, services/keyshare). The record lists
+# them and must be what the rules say (keyshare.threshold of
+# keyshare.holders); the holders list this service's client key
+# (`capita-keyshare client-key secrets/keyshare-client.seed`).
+# [keys.shared]
+# record_file = "key-record.json"
+# client_seed_file = "secrets/keyshare-client.seed"
+# timeout_ms = 3000
+
 [policy]
 # The verification level the claims state.
 level = 1

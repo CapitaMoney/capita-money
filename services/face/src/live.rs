@@ -23,6 +23,11 @@
 //!
 //! Frames are taken as the camera sees them, not mirrored: when the person
 //! turns to their own left, the nose moves to the right of the picture.
+//!
+//! A challenge may also hold one "close your eyes" step ([`Step::Blink`],
+//! ADR 0038): a frame looking ahead with the eyes closed, measured by
+//! [`crate::eyes`] against the person's own open eyes; the straight looks
+//! around it must then show the eyes open.
 
 use crate::detect::Face;
 use crate::embed::Print;
@@ -71,6 +76,49 @@ impl Pose {
 /// The movements that can be asked for.
 pub const MOVES: [Pose; 4] = [Pose::Left, Pose::Right, Pose::Up, Pose::Down];
 
+/// One step of a challenge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// A head movement (never [`Pose::Straight`]).
+    Move(Pose),
+    /// Close the eyes, looking ahead.
+    Blink,
+}
+
+impl Step {
+    /// Word used in challenges: the movement's, or `blink`.
+    pub fn word(self) -> &'static str {
+        match self {
+            Step::Move(p) => p.word(),
+            Step::Blink => "blink",
+        }
+    }
+    /// Step from its word; `straight` is no step.
+    pub fn from_word(w: &str) -> Option<Step> {
+        if w == "blink" {
+            return Some(Step::Blink);
+        }
+        Pose::from_word(w)
+            .filter(|p| *p != Pose::Straight)
+            .map(Step::Move)
+    }
+    /// The words of `steps` joined by `,` – as signed in the request
+    /// digest (ADR 0038).
+    pub fn words(steps: &[Step]) -> String {
+        steps.iter().map(|s| s.word()).collect::<Vec<_>>().join(",")
+    }
+    /// Steps from words joined by `,`; `None` if one is unknown.
+    pub fn parse(words: &str) -> Option<Vec<Step>> {
+        if words.trim().is_empty() {
+            return Some(Vec::new());
+        }
+        words
+            .split(',')
+            .map(|w| Step::from_word(w.trim()))
+            .collect()
+    }
+}
+
 /// Limits of the challenge. Technical values (ADR 0017), not rules.
 #[derive(Clone, Debug)]
 pub struct Limits {
@@ -117,6 +165,36 @@ pub enum Fault {
     Jump(usize),
     /// The movements asked for were not seen, in this order, between two straight looks.
     WrongMoves,
+    /// The movements were seen, the closed eyes asked for were not.
+    NoBlink,
+}
+
+impl Fault {
+    /// Its number in the outcome a phone signs (ADR 0038): 1 no face, 2
+    /// several faces, 3 too small, 4 not one take, 5 movements not seen,
+    /// 6 no blink.
+    pub fn code(&self) -> u8 {
+        match self {
+            Fault::NoFace(_) => 1,
+            Fault::SeveralFaces(_) => 2,
+            Fault::TooSmall(_) => 3,
+            Fault::Jump(_) => 4,
+            Fault::WrongMoves => 5,
+            Fault::NoBlink => 6,
+        }
+    }
+    /// The fault of a number (frame numbers are not in the outcome: 0).
+    pub fn from_code(code: u8) -> Option<Fault> {
+        Some(match code {
+            1 => Fault::NoFace(0),
+            2 => Fault::SeveralFaces(0),
+            3 => Fault::TooSmall(0),
+            4 => Fault::Jump(0),
+            5 => Fault::WrongMoves,
+            6 => Fault::NoBlink,
+            _ => return None,
+        })
+    }
 }
 
 /// Turn and nose height of a face.
@@ -163,10 +241,101 @@ pub struct Take {
     pub first: usize,
     /// Frame of the last straight look, after all movements.
     pub last: usize,
+    /// Frame of each movement asked for, in order.
+    pub moves: Vec<usize>,
+    /// Frame of the closed eyes, if asked for.
+    pub blink: Option<usize>,
 }
 
-/// Check one take: `faces[n]` = all faces found in frame `n`.
+/// Check one take of head movements only: `faces[n]` = all faces found in
+/// frame `n`.
 pub fn check(faces: &[Vec<Face>], asked: &[Pose], l: &Limits) -> Result<Take, Fault> {
+    let steps: Vec<Step> = asked
+        .iter()
+        .filter(|p| **p != Pose::Straight)
+        .map(|p| Step::Move(*p))
+        .collect();
+    check_steps(faces, &[], &steps, l, 0.0)
+}
+
+/// What one straight look, movement or blink of the expected sequence is.
+#[derive(Clone, Copy, PartialEq)]
+enum Want {
+    Straight,
+    Move(Pose),
+    Blink,
+}
+
+/// Check one take: `faces[n]` = all faces found in frame `n`; `eyes[n]` =
+/// the openness of the eyes in frame `n` ([`crate::eyes::openness`], only
+/// needed when `asked` holds [`Step::Blink`]); eyes count as closed below
+/// `blink_share` of the median openness of the straight looks.
+pub fn check_steps(
+    faces: &[Vec<Face>],
+    eyes: &[Option<f32>],
+    asked: &[Step],
+    l: &Limits,
+    blink_share: f32,
+) -> Result<Take, Fault> {
+    let one = one_face_each(faces, l)?;
+    // the first frame looking straight sets the person's own nose height
+    let Some(base) = one
+        .iter()
+        .map(|f| angles(f))
+        .find(|(t, _)| t.abs() < l.straight_turn)
+        .map(|(_, h)| h)
+    else {
+        return Err(Fault::WrongMoves);
+    };
+    let poses: Vec<Option<Pose>> = one.iter().map(|f| pose(f, base, l)).collect();
+    let mut want: Vec<Want> = Vec::with_capacity(asked.len() + 2);
+    want.push(Want::Straight);
+    for s in asked {
+        match s {
+            Step::Move(Pose::Straight) => {}
+            Step::Move(p) => want.push(Want::Move(*p)),
+            Step::Blink => want.push(Want::Blink),
+        }
+    }
+    want.push(Want::Straight);
+    if !want.contains(&Want::Blink) {
+        return follow(&one, &poses, &want, None, base, l).ok_or(Fault::WrongMoves);
+    }
+    // eyes closed: below the share of the person's own open eyes, the
+    // median of the straight looks
+    let mut open: Vec<f32> = poses
+        .iter()
+        .zip(eyes.iter().chain(std::iter::repeat(&None)))
+        .filter(|(p, _)| **p == Some(Pose::Straight))
+        .filter_map(|(_, e)| *e)
+        .filter(|e| e.is_finite())
+        .collect();
+    open.sort_by(f32::total_cmp);
+    let closed: Option<Vec<Option<bool>>> = open.get(open.len() / 2).map(|&median| {
+        (0..one.len())
+            .map(|n| {
+                eyes.get(n)
+                    .copied()
+                    .flatten()
+                    .map(|e| e < blink_share * median)
+            })
+            .collect()
+    });
+    if let Some(take) = closed
+        .as_deref()
+        .and_then(|c| follow(&one, &poses, &want, Some(c), base, l))
+    {
+        return Ok(take);
+    }
+    let without: Vec<Want> = want.into_iter().filter(|w| *w != Want::Blink).collect();
+    match follow(&one, &poses, &without, None, base, l) {
+        Some(_) => Err(Fault::NoBlink),
+        None => Err(Fault::WrongMoves),
+    }
+}
+
+/// One face per frame, big enough, in one take.
+fn one_face_each<'a>(faces: &'a [Vec<Face>], l: &Limits) -> Result<Vec<&'a Face>, Fault> {
     let mut one: Vec<&Face> = Vec::with_capacity(faces.len());
     for (n, fs) in faces.iter().enumerate() {
         let f = match fs.as_slice() {
@@ -188,36 +357,51 @@ pub fn check(faces: &[Vec<Face>], asked: &[Pose], l: &Limits) -> Result<Take, Fa
         }
         one.push(f);
     }
-    // the first frame looking straight sets the person's own nose height
-    let Some(base) = one
-        .iter()
-        .map(|f| angles(f))
-        .find(|(t, _)| t.abs() < l.straight_turn)
-        .map(|(_, h)| h)
-    else {
-        return Err(Fault::WrongMoves);
+    Ok(one)
+}
+
+/// The sequence `want` in the frames, in order, each step at the first
+/// frame that shows it. With `closed` (per frame: eyes closed?), a straight
+/// look needs open eyes and a blink closed eyes, looking ahead.
+fn follow(
+    one: &[&Face],
+    poses: &[Option<Pose>],
+    want: &[Want],
+    closed: Option<&[Option<bool>]>,
+    base: f32,
+    l: &Limits,
+) -> Option<Take> {
+    let shut = |n: usize| closed.and_then(|c| c.get(n).copied().flatten());
+    let mut take = Take {
+        first: 0,
+        last: 0,
+        moves: Vec::new(),
+        blink: None,
     };
-    let mut want: Vec<Pose> = Vec::with_capacity(asked.len() + 2);
-    want.push(Pose::Straight);
-    want.extend(asked.iter().copied().filter(|p| *p != Pose::Straight));
-    want.push(Pose::Straight);
-    let (mut k, mut first, mut last) = (0usize, None, None);
+    let mut k = 0usize;
     for (n, f) in one.iter().enumerate() {
         let Some(&w) = want.get(k) else { break };
-        if pose(f, base, l) == Some(w) {
-            if k == 0 {
-                first = Some(n);
+        let p = poses.get(n).copied().flatten();
+        let fits = match w {
+            Want::Straight => p == Some(Pose::Straight) && shut(n) != Some(true),
+            Want::Move(m) => p == Some(m),
+            Want::Blink => {
+                let (turn, height) = angles(f);
+                turn.abs() < l.turn && (height - base).abs() < l.nod && shut(n) == Some(true)
             }
-            if k + 1 == want.len() {
-                last = Some(n);
-            }
-            k += 1;
+        };
+        if !fits {
+            continue;
         }
+        match w {
+            Want::Straight if k == 0 => take.first = n,
+            Want::Straight => take.last = n,
+            Want::Move(_) => take.moves.push(n),
+            Want::Blink => take.blink = Some(n),
+        }
+        k += 1;
     }
-    match (first, last) {
-        (Some(first), Some(last)) => Ok(Take { first, last }),
-        _ => Err(Fault::WrongMoves),
-    }
+    (k == want.len() && want.len() >= 2).then_some(take)
 }
 
 /// Lowest likeness of the two straight looks to the document photo.
@@ -275,7 +459,15 @@ mod tests {
             face(0.0, 0.0, 0.0),
         ];
         let t = check(&frames, &[Pose::Left, Pose::Right], &Limits::default());
-        assert_eq!(t, Ok(Take { first: 0, last: 5 }));
+        assert_eq!(
+            t,
+            Ok(Take {
+                first: 0,
+                last: 5,
+                moves: vec![2, 4],
+                blink: None
+            })
+        );
     }
 
     #[test]
@@ -325,6 +517,108 @@ mod tests {
             check(&[s(), face(0.0, 0.0, 400.0)], &[Pose::Left], &l),
             Err(Fault::Jump(1))
         );
+    }
+
+    /// Frames with the eyes' openness: `o` = open (8 rows), `c` = closed.
+    fn eyes(pattern: &str) -> Vec<Option<f32>> {
+        pattern
+            .chars()
+            .map(|c| match c {
+                'o' => Some(8.0),
+                'c' => Some(1.0),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn closed_eyes_looking_ahead_pass_the_blink_step() {
+        let l = Limits::default();
+        let frames = vec![s(), s(), face(L, 0.0, 0.0), s(), s(), s()];
+        let steps = [Step::Move(Pose::Left), Step::Blink];
+        let t = check_steps(&frames, &eyes("ooocoo"), &steps, &l, 0.6);
+        assert_eq!(
+            t,
+            Ok(Take {
+                first: 0,
+                last: 4,
+                moves: vec![2],
+                blink: Some(3)
+            })
+        );
+        // blink first, then the movement
+        let steps = [Step::Blink, Step::Move(Pose::Left)];
+        let t = check_steps(&frames, &eyes("ocoooo"), &steps, &l, 0.6);
+        assert_eq!(t.map(|t| (t.blink, t.moves)), Ok((Some(1), vec![2])));
+    }
+
+    #[test]
+    fn eyes_never_closed_or_closed_at_the_wrong_time_fail_with_no_blink() {
+        let l = Limits::default();
+        let frames = vec![s(), face(L, 0.0, 0.0), s(), s()];
+        let steps = [Step::Move(Pose::Left), Step::Blink];
+        assert_eq!(
+            check_steps(&frames, &eyes("oooo"), &steps, &l, 0.6),
+            Err(Fault::NoBlink)
+        );
+        // closed only before the movement: the blink comes after it
+        assert_eq!(
+            check_steps(&frames, &eyes("cooo"), &steps, &l, 0.6),
+            Err(Fault::NoBlink)
+        );
+        // closed to the end: no straight look with open eyes after it
+        assert_eq!(
+            check_steps(&frames, &eyes("oocc"), &steps, &l, 0.6),
+            Err(Fault::NoBlink)
+        );
+        // eyes not measurable: no blink, the movements alone still count
+        assert_eq!(
+            check_steps(&frames, &eyes("...."), &steps, &l, 0.6),
+            Err(Fault::NoBlink)
+        );
+        // and without the movement it is the movement that is missing
+        let still = vec![s(), s(), s(), s()];
+        assert_eq!(
+            check_steps(&still, &eyes("ocoo"), &steps, &l, 0.6),
+            Err(Fault::WrongMoves)
+        );
+    }
+
+    #[test]
+    fn a_turned_head_with_closed_eyes_is_no_blink() {
+        let l = Limits::default();
+        let frames = vec![s(), face(L, 0.0, 0.0), face(L, 0.0, 0.0), s(), s()];
+        let steps = [Step::Move(Pose::Left), Step::Blink];
+        assert_eq!(
+            check_steps(&frames, &eyes("oocoo"), &steps, &l, 0.6),
+            Err(Fault::NoBlink)
+        );
+    }
+
+    #[test]
+    fn fault_codes_round_trip() {
+        for f in [
+            Fault::NoFace(0),
+            Fault::SeveralFaces(0),
+            Fault::TooSmall(0),
+            Fault::Jump(0),
+            Fault::WrongMoves,
+            Fault::NoBlink,
+        ] {
+            assert_eq!(Fault::from_code(f.code()), Some(f));
+        }
+        assert_eq!(Fault::from_code(0), None);
+        assert_eq!(Fault::from_code(7), None);
+    }
+
+    #[test]
+    fn steps_read_and_write_their_words() {
+        let steps = [Step::Move(Pose::Up), Step::Blink, Step::Move(Pose::Left)];
+        assert_eq!(Step::words(&steps), "up,blink,left");
+        assert_eq!(Step::parse("up, blink,left"), Some(steps.to_vec()));
+        assert_eq!(Step::parse("up,straight"), None);
+        assert_eq!(Step::parse("up,wink"), None);
+        assert_eq!(Step::parse(""), Some(vec![]));
     }
 
     #[test]

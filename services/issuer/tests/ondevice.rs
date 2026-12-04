@@ -1,0 +1,728 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The face check on the phone (ADR 0038), end to end through the HTTP
+//! interface: a test phone with an attested key (its own test root), the
+//! test chip of Utopia (`crates/capita-mrtd/tests/fixtures/proof`), the
+//! outcome signed in request digest v2. No photo and no frame reaches the
+//! service; a failed try may be repeated up to `ondevice.tries`.
+
+#![allow(
+    missing_docs,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation
+)]
+
+use std::path::{Path, PathBuf};
+
+use base64::Engine;
+use capita_credential::types::{Audience, IssuerId};
+use capita_face::live::Step;
+use capita_face::outcome::{request_digest, Outcome, Request as DigestV2};
+use capita_issuer::document::DocumentCheck;
+use capita_issuer::http::App;
+use capita_issuer::issue::{Payment, Rules, Service, Settings};
+use capita_issuer::ondevice::{FaceRules, Models};
+use capita_issuer::phone::{PhoneCheck, PhoneConfig};
+use capita_issuer::store::{MemoryStore, Store};
+use capita_mrtd::digests::GroupDigests;
+use capita_mrtd::pa::TrustList;
+use capita_person_key::canonical::Basis;
+use capita_person_key::LocalKey;
+use capita_rulefile::RuleSet;
+use openssl::asn1::{Asn1Integer, Asn1Object, Asn1OctetString, Asn1Time};
+use openssl::bn::BigNum;
+use openssl::ec::{EcGroup, EcKey};
+use openssl::ecdsa::EcdsaSig;
+use openssl::hash::{hash, MessageDigest};
+use openssl::nid::Nid;
+use openssl::pkey::{PKey, Private};
+use openssl::sign::Signer;
+use openssl::x509::{X509Builder, X509Extension, X509NameBuilder, X509};
+use serde_json::{json, Value};
+
+const FIXTURES: &str = "../../crates/capita-mrtd/tests/fixtures";
+const SOD: &[u8] = include_bytes!("../../../crates/capita-mrtd/tests/fixtures/proof/sod.bin");
+const DG1: &[u8] = include_bytes!("../../../crates/capita-mrtd/tests/fixtures/dg1.bin");
+const DG2: &[u8] = include_bytes!("../../../crates/capita-mrtd/tests/fixtures/dg2.bin");
+const DG14: &[u8] = include_bytes!("../../../crates/capita-mrtd/tests/fixtures/proof/dg14.bin");
+const DG15: &[u8] = include_bytes!("../../../crates/capita-mrtd/tests/fixtures/proof/dg15.bin");
+const AA_KEY: &[u8] = include_bytes!("../../../crates/capita-mrtd/tests/fixtures/proof/aa.key");
+/// 2011-06-01: the test document is valid until 2012-04-15.
+const NOW: u64 = 1_306_886_400;
+const PACKAGE: &str = "com.capitamoney.app";
+const SIGNER: [u8; 32] = [0x5a; 32];
+
+fn b64(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+fn unb64(text: &str) -> Vec<u8> {
+    base64::engine::general_purpose::STANDARD
+        .decode(text)
+        .unwrap()
+}
+
+// ------------------------------------------------- a test phone (ADR 0024)
+
+fn tlv(tag: &[u8], content: &[u8]) -> Vec<u8> {
+    let mut out = tag.to_vec();
+    let n = content.len();
+    if n < 128 {
+        out.push(n as u8);
+    } else if n < 256 {
+        out.extend_from_slice(&[0x81, n as u8]);
+    } else {
+        out.extend_from_slice(&[0x82, (n >> 8) as u8, n as u8]);
+    }
+    out.extend_from_slice(content);
+    out
+}
+fn seq(parts: &[Vec<u8>]) -> Vec<u8> {
+    tlv(&[0x30], &parts.concat())
+}
+fn set(parts: &[Vec<u8>]) -> Vec<u8> {
+    tlv(&[0x31], &parts.concat())
+}
+fn int(n: u64) -> Vec<u8> {
+    let mut b: Vec<u8> = n
+        .to_be_bytes()
+        .into_iter()
+        .skip_while(|x| *x == 0)
+        .collect();
+    if b.first().is_none_or(|x| x & 0x80 != 0) {
+        b.insert(0, 0);
+    }
+    tlv(&[0x02], &b)
+}
+fn enumerated(n: u64) -> Vec<u8> {
+    let mut i = int(n);
+    i[0] = 0x0a;
+    i
+}
+fn octets(b: &[u8]) -> Vec<u8> {
+    tlv(&[0x04], b)
+}
+fn ctx(n: u32, inner: Vec<u8>) -> Vec<u8> {
+    if n < 31 {
+        return tlv(&[0xa0 | n as u8], &inner);
+    }
+    let mut digits = vec![(n & 0x7f) as u8];
+    let mut rest = n >> 7;
+    while rest > 0 {
+        digits.push(0x80 | (rest & 0x7f) as u8);
+        rest >>= 7;
+    }
+    digits.reverse();
+    let mut tag = vec![0xbf];
+    tag.extend_from_slice(&digits);
+    tlv(&tag, &inner)
+}
+
+/// The key description of a phone with a locked, verified system running
+/// the app, for the attestation challenge `challenge`.
+fn description(challenge: &[u8]) -> Vec<u8> {
+    let app_id = seq(&[
+        set(&[seq(&[octets(PACKAGE.as_bytes()), int(1)])]),
+        set(&[octets(&SIGNER)]),
+    ]);
+    let trust = seq(&[
+        octets(&[7; 32]),
+        vec![0x01, 0x01, 0xff],
+        enumerated(0),
+        octets(&[0; 32]),
+    ]);
+    let hardware = seq(&[
+        ctx(1, set(&[int(2)])),
+        ctx(2, int(3)),
+        ctx(3, int(256)),
+        ctx(5, set(&[int(4)])),
+        ctx(10, int(1)),
+        ctx(702, int(0)),
+        ctx(704, trust),
+        ctx(706, int(202_610)),
+    ]);
+    seq(&[
+        int(300),
+        enumerated(1),
+        int(300),
+        enumerated(1),
+        octets(challenge),
+        octets(b""),
+        seq(&[ctx(709, octets(&app_id))]),
+        hardware,
+    ])
+}
+
+fn ec_key(nid: Nid) -> PKey<Private> {
+    PKey::from_ec_key(EcKey::generate(&EcGroup::from_curve_name(nid).unwrap()).unwrap()).unwrap()
+}
+
+fn cert(
+    cn: &str,
+    key: &PKey<Private>,
+    issuer: &str,
+    issuer_key: &PKey<Private>,
+    extension: Option<Vec<u8>>,
+) -> X509 {
+    let name = |cn: &str| {
+        let mut n = X509NameBuilder::new().unwrap();
+        n.append_entry_by_text("CN", cn).unwrap();
+        n.build()
+    };
+    let mut b = X509Builder::new().unwrap();
+    b.set_version(2).unwrap();
+    let serial: Asn1Integer = BigNum::from_u32(7).unwrap().to_asn1_integer().unwrap();
+    b.set_serial_number(&serial).unwrap();
+    b.set_subject_name(&name(cn)).unwrap();
+    b.set_issuer_name(&name(issuer)).unwrap();
+    b.set_pubkey(key).unwrap();
+    b.set_not_before(&Asn1Time::from_unix(0).unwrap()).unwrap();
+    b.set_not_after(&Asn1Time::from_unix(4_000_000_000).unwrap())
+        .unwrap();
+    if let Some(der) = extension {
+        let oid = Asn1Object::from_str("1.3.6.1.4.1.11129.2.1.17").unwrap();
+        let value = Asn1OctetString::new_from_bytes(&der).unwrap();
+        b.append_extension(X509Extension::new_from_der(&oid, false, &value).unwrap())
+            .unwrap();
+    }
+    b.sign(issuer_key, MessageDigest::sha256()).unwrap();
+    b.build()
+}
+
+/// A phone maker's root, and the phones it vouches for.
+struct Maker {
+    root: PKey<Private>,
+    intermediate: PKey<Private>,
+}
+
+impl Maker {
+    fn new() -> Self {
+        Self {
+            root: ec_key(Nid::SECP384R1),
+            intermediate: ec_key(Nid::X9_62_PRIME256V1),
+        }
+    }
+    fn root_pem(&self) -> Vec<u8> {
+        cert("root", &self.root, "root", &self.root, None)
+            .to_pem()
+            .unwrap()
+    }
+    /// A session key attested for `challenge`, and its chain.
+    fn phone(&self, challenge: &[u8]) -> (PKey<Private>, Vec<Vec<u8>>) {
+        let session = ec_key(Nid::X9_62_PRIME256V1);
+        let leaf = cert(
+            "Android Keystore Key",
+            &session,
+            "phone chip",
+            &self.intermediate,
+            Some(description(challenge)),
+        );
+        let middle = cert("phone chip", &self.intermediate, "root", &self.root, None);
+        let root = cert("root", &self.root, "root", &self.root, None);
+        (
+            session,
+            vec![
+                leaf.to_der().unwrap(),
+                middle.to_der().unwrap(),
+                root.to_der().unwrap(),
+            ],
+        )
+    }
+}
+
+fn sign(key: &PKey<Private>, message: &[u8]) -> Vec<u8> {
+    Signer::new(MessageDigest::sha256(), key)
+        .unwrap()
+        .sign_oneshot_to_vec(message)
+        .unwrap()
+}
+
+/// What the test chip answers to `nonce` (active authentication).
+fn chip_answer(nonce: &[u8]) -> Vec<u8> {
+    let key = EcKey::private_key_from_pem(AA_KEY).unwrap();
+    let digest = hash(MessageDigest::sha256(), nonce).unwrap();
+    let sig = EcdsaSig::sign(&digest, &key).unwrap();
+    let mut out = sig.r().to_vec_padded(32).unwrap();
+    out.extend_from_slice(&sig.s().to_vec_padded(32).unwrap());
+    out
+}
+
+// ------------------------------------------------- the service
+
+fn dir(name: &str) -> PathBuf {
+    let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn rule_set(edit: &dyn Fn(String) -> String) -> RuleSet {
+    RuleSet::from_toml(&edit(include_str!("../../../rules/alpha.toml").to_owned())).unwrap()
+}
+
+fn app(maker: &Maker, set: &RuleSet, name: &str) -> App<LocalKey, MemoryStore> {
+    let d = dir(name);
+    std::fs::write(d.join("root.pem"), maker.root_pem()).unwrap();
+    let phone = PhoneCheck::load(&PhoneConfig {
+        android_roots: d.join("root.pem"),
+        android_revoked: None,
+        packages: vec![PACKAGE.into()],
+        signers: vec![capita_issuer::hex(&SIGNER)],
+        boot_keys: vec![],
+        strongbox_only: false,
+        apple_root: None,
+        apple_app_ids: vec![],
+        apple_development: false,
+    })
+    .unwrap();
+    let trust = TrustList::load(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("{FIXTURES}/proof/csca.pem")),
+    )
+    .unwrap();
+    let check = DocumentCheck::assemble(
+        trust,
+        phone,
+        FaceRules::from_set(set),
+        Models::pinned(&d).unwrap(),
+        None,
+    )
+    .unwrap();
+    let settings = Settings {
+        audience: Audience([7; 32]),
+        issuer: IssuerId(0),
+        rules: Rules {
+            basis: Basis::NameBirthdate,
+            minimum_age: 0,
+            validity: 365 * 86_400,
+            level: 1,
+            face_dedup: false,
+        },
+        payment: Payment::Off,
+        allow_name_change: false,
+    };
+    let service = Service::new(
+        settings,
+        LocalKey::from_secret(&[1; 32]).unwrap(),
+        vec![],
+        &[2; 32],
+        MemoryStore::default(),
+    );
+    App::new(service, false, None).with_document(check)
+}
+
+fn post(app: &App<LocalKey, MemoryStore>, path: &str, body: &Value) -> (u16, Value) {
+    app.handle("POST", path, body.to_string().as_bytes(), NOW)
+}
+
+/// A session of the phone: its nonces and its attested key.
+struct Phone {
+    session: String,
+    nonce: [u8; 32],
+    chip_nonce: Vec<u8>,
+    key: PKey<Private>,
+    chain: Vec<Vec<u8>>,
+}
+
+fn start(app: &App<LocalKey, MemoryStore>, maker: &Maker, account: &str) -> Phone {
+    let (status, s) = post(app, "/v1/document/start", &json!({ "account": account }));
+    assert_eq!(status, 200, "{s}");
+    let nonce: [u8; 32] = unb64(s["nonce"].as_str().unwrap()).try_into().unwrap();
+    let (key, chain) = maker.phone(&nonce);
+    Phone {
+        session: s["session"].as_str().unwrap().to_owned(),
+        nonce,
+        chip_nonce: unb64(s["chipNonce"].as_str().unwrap()),
+        key,
+        chain,
+    }
+}
+
+fn steps(app: &App<LocalKey, MemoryStore>, phone: &Phone) -> (u16, Value, Vec<Step>) {
+    let (status, m) = post(
+        app,
+        "/v1/document/moves",
+        &json!({ "session": phone.session }),
+    );
+    let words: Vec<String> = m["steps"]
+        .as_array()
+        .map(|a| a.iter().map(|w| w.as_str().unwrap().to_owned()).collect())
+        .unwrap_or_default();
+    let steps = Step::parse(&words.join(",")).unwrap_or_default();
+    (status, m, steps)
+}
+
+/// A good outcome for `steps`.
+fn passing(steps: &[Step]) -> Outcome {
+    Outcome {
+        frames: 24,
+        fault: 0,
+        likeness: Some(0.71),
+        depth: Some(0.2),
+        blink_seen: steps.contains(&Step::Blink),
+    }
+}
+
+/// The finish request: what is signed is `signed`, what is sent `sent`.
+fn finish(phone: &Phone, steps: &[Step], signed: &Outcome, sent: &Outcome, dg2: &[u8]) -> Value {
+    let active = chip_answer(&phone.chip_nonce);
+    let digests = GroupDigests::of(dg2);
+    let detector: [u8; 32] = capita_issuer::unhex_n(capita_face::DETECTOR_SHA256).unwrap();
+    let recogniser: [u8; 32] = capita_issuer::unhex_n(capita_face::RECOGNISER_SHA256).unwrap();
+    let digest = request_digest(&DigestV2 {
+        nonce: &phone.nonce,
+        session: &phone.session,
+        sod: SOD,
+        dg1: DG1,
+        dg14: Some(DG14),
+        dg15: Some(DG15),
+        active: Some(&active),
+        chip_authenticated: true,
+        dg2: &digests,
+        steps,
+        detector: &detector,
+        recogniser: &recogniser,
+        outcome: signed,
+    });
+    json!({
+        "session": phone.session,
+        "sod": b64(SOD),
+        "dg1": b64(DG1),
+        "dg14": b64(DG14),
+        "dg15": b64(DG15),
+        "active": b64(&active),
+        "chipAuthenticated": true,
+        "dg2Digests": b64(&digests.to_bytes()),
+        "outcome": b64(&sent.to_bytes()),
+        "phone": {
+            "kind": "android",
+            "chain": phone.chain.iter().map(|c| b64(c)).collect::<Vec<_>>(),
+            "signature": b64(&sign(&phone.key, &digest)),
+        },
+    })
+}
+
+const ACCOUNT: &str = "0101010101010101010101010101010101010101010101010101010101010101";
+
+#[test]
+fn a_phone_that_checked_the_face_itself_is_verified_without_sending_the_photo() {
+    let maker = Maker::new();
+    let set = rule_set(&|s| s);
+    let app = app(&maker, &set, "ondevice-pass");
+    let (_, info) = app.handle("GET", "/v1/info", b"", NOW);
+    let face = &info["faceCheck"];
+    assert_eq!(face["policy"], "phone");
+    assert_eq!(face["tries"], 3);
+    assert_eq!(face["blink"], true);
+    assert!((face["samePerson"].as_f64().unwrap() - 0.363).abs() < 1e-6);
+    assert!((face["depthMin"].as_f64().unwrap() - 0.04).abs() < 1e-6);
+    assert_eq!(face["models"][1]["sha256"], capita_face::RECOGNISER_SHA256);
+
+    let phone = start(&app, &maker, ACCOUNT);
+    let (status, m, steps) = steps(&app, &phone);
+    assert_eq!(status, 200, "{m}");
+    assert_eq!(steps.len(), 3, "two movements and a blink: {m}");
+    assert_eq!(m["triesLeft"], 2);
+    let good = passing(&steps);
+    let (status, claim) = post(
+        &app,
+        "/v1/document/finish",
+        &finish(&phone, &steps, &good, &good, DG2),
+    );
+    assert_eq!(status, 200, "{claim}");
+    assert_eq!(claim["call"], "credential.present");
+    assert_eq!(claim["claim"]["born"], "1974-08-12");
+    // the session is used up
+    let (status, _) = post(
+        &app,
+        "/v1/document/finish",
+        &finish(&phone, &steps, &good, &good, DG2),
+    );
+    assert_eq!(status, 404);
+}
+
+#[test]
+fn the_proof_kind_says_the_phone_checked() {
+    let maker = Maker::new();
+    let app = app(&maker, &rule_set(&|s| s), "ondevice-proof");
+    let phone = start(&app, &maker, ACCOUNT);
+    let (_, _, steps) = steps(&app, &phone);
+    let good = passing(&steps);
+    let (status, claim) = post(
+        &app,
+        "/v1/document/finish",
+        &finish(&phone, &steps, &good, &good, DG2),
+    );
+    assert_eq!(status, 200, "{claim}");
+    let entry = app
+        .with_service(|s| s.store().by_account(ACCOUNT))
+        .flatten()
+        .unwrap();
+    assert_eq!(entry.proof, "document-phone");
+}
+
+#[test]
+fn a_failed_try_may_be_repeated_then_didit_is_offered() {
+    let maker = Maker::new();
+    let app = app(&maker, &rule_set(&|s| s), "ondevice-retry");
+    let phone = start(&app, &maker, ACCOUNT);
+    for left in [2u64, 1] {
+        let (status, m, steps) = steps(&app, &phone);
+        assert_eq!(status, 200, "{m}");
+        let mut weak = passing(&steps);
+        weak.likeness = Some(0.2);
+        let (status, answer) = post(
+            &app,
+            "/v1/document/finish",
+            &finish(&phone, &steps, &weak, &weak, DG2),
+        );
+        assert_eq!(status, 422, "{answer}");
+        assert_eq!(answer["error"], "face");
+        assert_eq!(answer["retry"], true);
+        assert_eq!(answer["triesLeft"], left);
+        // without new steps the session asks for them
+        let (status, _) = post(
+            &app,
+            "/v1/document/finish",
+            &finish(&phone, &steps, &weak, &weak, DG2),
+        );
+        assert_eq!(status, 409);
+    }
+    // the third try fails too: no try left, Didit
+    let (_, _, steps3) = steps(&app, &phone);
+    let mut flat = passing(&steps3);
+    flat.depth = Some(0.01);
+    let (status, answer) = post(
+        &app,
+        "/v1/document/finish",
+        &finish(&phone, &steps3, &flat, &flat, DG2),
+    );
+    assert_eq!(status, 422, "{answer}");
+    assert_eq!(answer["retry"], false);
+    assert_eq!(answer["didit"], true);
+    // a session has three challenges at most
+    let phone = start(&app, &maker, ACCOUNT);
+    for _ in 0..3 {
+        assert_eq!(steps(&app, &phone).0, 200);
+    }
+    let (status, m, _) = steps(&app, &phone);
+    assert_eq!(status, 429, "{m}");
+    assert_eq!(m["didit"], true);
+}
+
+#[test]
+fn a_retry_after_a_failure_can_still_pass() {
+    let maker = Maker::new();
+    let app = app(&maker, &rule_set(&|s| s), "ondevice-second");
+    let phone = start(&app, &maker, ACCOUNT);
+    let (_, _, first) = steps(&app, &phone);
+    let mut no_blink = passing(&first);
+    no_blink.blink_seen = false;
+    let (status, answer) = post(
+        &app,
+        "/v1/document/finish",
+        &finish(&phone, &first, &no_blink, &no_blink, DG2),
+    );
+    assert_eq!(status, 422, "{answer}");
+    assert!(answer["message"].as_str().unwrap().contains("closed eyes"));
+    let (_, _, second) = steps(&app, &phone);
+    let good = passing(&second);
+    // the old challenge's result no longer counts
+    let (status, answer) = post(
+        &app,
+        "/v1/document/finish",
+        &finish(&phone, &first, &passing(&first), &passing(&first), DG2),
+    );
+    assert_ne!(status, 200, "{answer}");
+    // that cost the session (a bad signature is final); a new session passes
+    let phone = start(&app, &maker, ACCOUNT);
+    let (_, _, steps) = steps(&app, &phone);
+    let good2 = passing(&steps);
+    let (status, claim) = post(
+        &app,
+        "/v1/document/finish",
+        &finish(&phone, &steps, &good2, &good2, DG2),
+    );
+    assert_eq!(status, 200, "{claim} {good:?}");
+}
+
+#[test]
+fn what_the_phone_did_not_sign_or_the_chip_did_not_hold_is_refused() {
+    let maker = Maker::new();
+    let app = app(&maker, &rule_set(&|s| s), "ondevice-refuse");
+    // an outcome changed after signing
+    let phone = start(&app, &maker, ACCOUNT);
+    let (_, _, steps1) = steps(&app, &phone);
+    let mut weak = passing(&steps1);
+    weak.likeness = Some(0.1);
+    let (status, answer) = post(
+        &app,
+        "/v1/document/finish",
+        &finish(&phone, &steps1, &weak, &passing(&steps1), DG2),
+    );
+    assert_eq!((status, answer["error"].as_str()), (422, Some("phone")));
+    // the hashes of another photo, signed: the chip does not hold it
+    let phone = start(&app, &maker, ACCOUNT);
+    let (_, _, steps2) = steps(&app, &phone);
+    let good = passing(&steps2);
+    let (status, answer) = post(
+        &app,
+        "/v1/document/finish",
+        &finish(&phone, &steps2, &good, &good, b"another photo"),
+    );
+    assert_eq!(
+        (status, answer["error"].as_str()),
+        (422, Some("chip")),
+        "{answer}"
+    );
+    // another phone maker's key
+    let stranger = Maker::new();
+    let mut phone = start(&app, &maker, ACCOUNT);
+    let (key, chain) = stranger.phone(&phone.nonce);
+    phone.key = key;
+    phone.chain = chain;
+    let (_, _, steps3) = steps(&app, &phone);
+    let good = passing(&steps3);
+    let (status, answer) = post(
+        &app,
+        "/v1/document/finish",
+        &finish(&phone, &steps3, &good, &good, DG2),
+    );
+    assert_eq!((status, answer["error"].as_str()), (422, Some("phone")));
+}
+
+#[test]
+fn the_photo_never_comes_here_and_requests_must_be_whole() {
+    let maker = Maker::new();
+    let app = app(&maker, &rule_set(&|s| s), "ondevice-shape");
+    let phone = start(&app, &maker, ACCOUNT);
+    let (_, _, steps) = steps(&app, &phone);
+    let good = passing(&steps);
+    let base = finish(&phone, &steps, &good, &good, DG2);
+    let mut with_photo = base.clone();
+    with_photo["dg2"] = json!(b64(DG2));
+    let mut server_shape = base.clone();
+    server_shape["dg2"] = json!(b64(DG2));
+    server_shape["frames"] = json!([b64(b"frame")]);
+    server_shape.as_object_mut().unwrap().remove("dg2Digests");
+    server_shape.as_object_mut().unwrap().remove("outcome");
+    let mut short = base.clone();
+    short["outcome"] = json!(b64(&[1, 0, 4]));
+    let mut no_outcome = base.clone();
+    no_outcome.as_object_mut().unwrap().remove("outcome");
+    for (body, status) in [
+        (&with_photo, 400),
+        (&server_shape, 400),
+        (&short, 400),
+        (&no_outcome, 400),
+    ] {
+        let (got, answer) = post(&app, "/v1/document/finish", body);
+        assert_eq!(got, status, "{answer}");
+    }
+    // none of these used the session up
+    let (status, claim) = post(&app, "/v1/document/finish", &base);
+    assert_eq!(status, 200, "{claim}");
+}
+
+#[test]
+fn the_models_are_served_by_name_only() {
+    let maker = Maker::new();
+    let app = app(&maker, &rule_set(&|s| s), "ondevice-models");
+    let file = |m: &str, t: &str| app.model_file(m, t);
+    assert!(file(
+        "GET",
+        &format!("/v1/face-models/{}", capita_face::DETECTOR_FILE)
+    )
+    .unwrap()
+    .unwrap()
+    .ends_with(capita_face::DETECTOR_FILE));
+    assert_eq!(file("GET", "/v1/face-models/../secrets/seed"), Some(None));
+    assert_eq!(file("GET", "/v1/face-models/"), Some(None));
+    assert_eq!(
+        file(
+            "POST",
+            &format!("/v1/face-models/{}", capita_face::RECOGNISER_FILE)
+        ),
+        Some(None)
+    );
+    assert_eq!(file("GET", "/v1/info"), None);
+}
+
+#[test]
+fn the_server_policy_refuses_the_phone_shape() {
+    let maker = Maker::new();
+    let set = rule_set(&|s| {
+        s.replace(
+            "[ondevice.policy]\nvalue = \"phone\"",
+            "[ondevice.policy]\nvalue = \"server\"",
+        )
+    });
+    // the server path needs the models loaded
+    let d = dir("ondevice-server");
+    let built = DocumentCheck::assemble(
+        TrustList::load(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("{FIXTURES}/proof/csca.pem")),
+        )
+        .unwrap(),
+        PhoneCheck::load(&PhoneConfig {
+            android_roots: {
+                std::fs::write(d.join("root.pem"), maker.root_pem()).unwrap();
+                d.join("root.pem")
+            },
+            android_revoked: None,
+            packages: vec![PACKAGE.into()],
+            signers: vec![capita_issuer::hex(&SIGNER)],
+            boot_keys: vec![],
+            strongbox_only: false,
+            apple_root: None,
+            apple_app_ids: vec![],
+            apple_development: false,
+        })
+        .unwrap(),
+        FaceRules::from_set(&set),
+        Models::pinned(&d).unwrap(),
+        None,
+    );
+    assert!(built.is_err());
+}
+
+#[test]
+fn spot_checks_are_drawn_one_in_the_rules_number_and_only_counted_for_now() {
+    use capita_issuer::ondevice::{NoAdapter, Spot, SpotCheck};
+    let mut rules = FaceRules::from_set(&rule_set(&|s| s));
+    assert_eq!(rules.spot_check_one_in, 50);
+    let drawn = (0..20_000).filter(|_| rules.draw().unwrap()).count();
+    // 400 expected; far outside 250 … 560 would be a broken draw
+    assert!((250..560).contains(&drawn), "{drawn}");
+    rules.spot_check_one_in = 0;
+    assert!((0..1000).all(|_| !rules.draw().unwrap()));
+    rules.spot_check_one_in = 1;
+    assert!((0..1000).all(|_| rules.draw().unwrap()));
+    let hook = NoAdapter::default();
+    assert_eq!(hook.after(true), Spot::Go);
+    assert_eq!(hook.after(false), Spot::Go);
+    assert_eq!(hook.counts(), (2, 1));
+}
+
+#[test]
+fn challenges_follow_the_rules() {
+    let rules = FaceRules::from_set(&rule_set(&|s| {
+        s.replace("[ondevice.moves]\nvalue = 2", "[ondevice.moves]\nvalue = 4")
+            .replace(
+                "[ondevice.blink]\nvalue = true",
+                "[ondevice.blink]\nvalue = false",
+            )
+            .replace(
+                "[ondevice.passive]\nvalue = \"depth\"",
+                "[ondevice.passive]\nvalue = \"off\"",
+            )
+    }));
+    assert_eq!(rules.settings.depth_min, None);
+    for _ in 0..50 {
+        let steps = rules.challenge().unwrap();
+        assert_eq!(steps.len(), 4);
+        assert!(!steps.contains(&Step::Blink));
+    }
+}

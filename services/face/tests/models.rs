@@ -17,7 +17,7 @@
 
 #![allow(clippy::panic)]
 
-use capita_face::live::Pose;
+use capita_face::live::{Pose, Step};
 use capita_face::{align, embed::Recogniser, FaceCheck, Refusal, Settings, RECOGNISER_FILE};
 use image::{Rgb, RgbImage};
 use std::path::PathBuf;
@@ -109,9 +109,10 @@ fn a_challenge_is_random_and_usable_once() {
     };
     assert_eq!(a.id.len(), 32);
     assert_ne!(a.id, b.id);
-    assert_eq!(a.moves.len(), 2);
-    assert!(a.moves.windows(2).all(|w| w.first() != w.get(1)));
-    assert!(!a.moves.contains(&Pose::Straight));
+    // two movements and one blink (the default settings mirror the rules)
+    assert_eq!(a.steps.len(), 3);
+    assert_eq!(a.steps.iter().filter(|s| **s == Step::Blink).count(), 1);
+    assert!(!a.steps.contains(&Step::Move(Pose::Straight)));
     let frames = vec![drawing(0); 6];
     assert_eq!(
         fc.check(&a.id, &drawing(0), &frames),
@@ -129,4 +130,43 @@ fn a_challenge_is_random_and_usable_once() {
         fc.check(&b.id, &drawing(0), &frames[..2]),
         Ok(Err(Refusal::FrameCount))
     );
+}
+
+#[test]
+fn models_load_from_their_bytes_and_their_pins_are_the_script_s() {
+    let script = include_str!("../fetch-models.sh");
+    for (file, sum) in [
+        (capita_face::DETECTOR_FILE, capita_face::DETECTOR_SHA256),
+        (RECOGNISER_FILE, capita_face::RECOGNISER_SHA256),
+    ] {
+        assert!(
+            script.contains(&format!("get {file} {sum} ")),
+            "{file}: pin differs from fetch-models.sh"
+        );
+    }
+    let Some(m) = models() else {
+        eprintln!("CAPITA_FACE_MODELS not set: skipped");
+        return;
+    };
+    let read = |f: &str| std::fs::read(m.join(f)).unwrap_or_default();
+    let Ok(fc) = FaceCheck::from_bytes(
+        &read(capita_face::DETECTOR_FILE),
+        &read(RECOGNISER_FILE),
+        Settings::default(),
+    ) else {
+        panic!("models do not load from bytes")
+    };
+    assert_eq!(fc.faces(&drawing(0)).map(|f| f.len()), Ok(0));
+    assert!(FaceCheck::from_bytes(b"no model", b"none", Settings::default()).is_err());
+    // the outcome of a drawing: the document photo shows no face
+    let m = fc
+        .measure(
+            &[Step::Move(Pose::Left), Step::Blink],
+            &drawing(0),
+            &vec![drawing(0); 6],
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(m.outcome.fault, capita_face::outcome::DOCUMENT_PHOTO);
+    assert_eq!(m.outcome.frames, 6);
+    assert_eq!(m.document, None);
 }

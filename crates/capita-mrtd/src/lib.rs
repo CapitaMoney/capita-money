@@ -34,13 +34,21 @@
 //! ([`aa`]: active authentication checked here, chip authentication as the
 //! checked phone reports it; ADR 0024).
 //!
+//! [`check_chip_without_photo`] is the same for a checked phone that keeps
+//! the photo and sends DG2's hashes ([`digests`], ADR 0038). Without the
+//! feature `check` (OpenSSL) only the reading and hashing remain: the app's
+//! WebAssembly.
+//!
 //! Not here (yet): revocation lists of document signers.
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "check")]
 pub mod aa;
+pub mod digests;
 pub mod groups;
 pub mod mrz;
+#[cfg(feature = "check")]
 pub mod pa;
 pub mod tlv;
 
@@ -95,6 +103,7 @@ impl fmt::Display for MrtdError {
 
 impl std::error::Error for MrtdError {}
 
+#[cfg(feature = "check")]
 impl From<openssl::error::ErrorStack> for MrtdError {
     fn from(e: openssl::error::ErrorStack) -> Self {
         Self::Crypto(e.to_string())
@@ -102,6 +111,7 @@ impl From<openssl::error::ErrorStack> for MrtdError {
 }
 
 /// What a checked chip says.
+#[cfg(feature = "check")]
 #[derive(Clone, Debug)]
 pub struct Chip {
     /// The machine-readable zone.
@@ -118,6 +128,7 @@ pub struct Chip {
 ///
 /// # Errors
 /// Why the data are refused ([`MrtdError`]).
+#[cfg(feature = "check")]
 pub fn read_chip(
     sod: &[u8],
     dg1: &[u8],
@@ -162,6 +173,32 @@ pub struct ChipProof<'a> {
     pub chip_authenticated: bool,
 }
 
+/// The files a checked phone sends when it keeps the photo (ADR 0038):
+/// DG2 only as its hashes.
+#[derive(Clone, Copy, Debug)]
+pub struct FilesWithoutPhoto<'a> {
+    /// EF.SOD.
+    pub sod: &'a [u8],
+    /// DG1, the machine-readable zone.
+    pub dg1: &'a [u8],
+    /// DG2's hashes under every algorithm.
+    pub dg2: &'a digests::GroupDigests,
+    /// DG14, the security infos, if the chip has it.
+    pub dg14: Option<&'a [u8]>,
+    /// DG15, the active authentication key, if the chip has it.
+    pub dg15: Option<&'a [u8]>,
+}
+
+/// What a chip checked without its photo says.
+#[cfg(feature = "check")]
+#[derive(Clone, Debug)]
+pub struct ChipFacts {
+    /// The machine-readable zone.
+    pub mrz: mrz::Mrz,
+    /// What passive authentication established.
+    pub authenticated: pa::Authenticated,
+}
+
 /// Checks the files against the trust list, and the chip's proof where its
 /// security object lists DG14 or DG15: a file the security object lists
 /// must be sent (else [`MrtdError::MissingFile`]), DG15 demands a valid
@@ -170,39 +207,82 @@ pub struct ChipProof<'a> {
 ///
 /// # Errors
 /// Why the chip is refused ([`MrtdError`]).
+#[cfg(feature = "check")]
 pub fn check_chip(
     files: &ChipFiles<'_>,
     proof: &ChipProof<'_>,
     trust: &pa::TrustList,
 ) -> Result<Chip, MrtdError> {
-    let mut groups: Vec<(u8, &[u8])> = vec![(1, files.dg1), (2, files.dg2)];
-    if let Some(dg14) = files.dg14 {
-        groups.push((14, dg14));
+    let facts = check_files(
+        files.sod,
+        files.dg1,
+        pa::GroupData::File(files.dg2),
+        (files.dg14, files.dg15),
+        proof,
+        trust,
+    )?;
+    let (photo_format, photo) = groups::face_image(files.dg2)?;
+    Ok(Chip {
+        mrz: facts.mrz,
+        photo_format,
+        photo: photo.to_vec(),
+        authenticated: facts.authenticated,
+    })
+}
+
+/// [`check_chip`] for a phone that keeps the photo: DG2 is checked by its
+/// hash under the algorithm the security object names, which must list
+/// DG2 (else [`MrtdError::MissingGroup`]). The photo itself is never seen.
+///
+/// # Errors
+/// Why the chip is refused ([`MrtdError`]).
+#[cfg(feature = "check")]
+pub fn check_chip_without_photo(
+    files: &FilesWithoutPhoto<'_>,
+    proof: &ChipProof<'_>,
+    trust: &pa::TrustList,
+) -> Result<ChipFacts, MrtdError> {
+    check_files(
+        files.sod,
+        files.dg1,
+        pa::GroupData::Digests(files.dg2),
+        (files.dg14, files.dg15),
+        proof,
+        trust,
+    )
+}
+
+#[cfg(feature = "check")]
+fn check_files(
+    sod: &[u8],
+    dg1: &[u8],
+    dg2: pa::GroupData<'_>,
+    (dg14, dg15): (Option<&[u8]>, Option<&[u8]>),
+    proof: &ChipProof<'_>,
+    trust: &pa::TrustList,
+) -> Result<ChipFacts, MrtdError> {
+    let mut groups: Vec<(u8, pa::GroupData<'_>)> = vec![(1, pa::GroupData::File(dg1)), (2, dg2)];
+    if let Some(dg14) = dg14 {
+        groups.push((14, pa::GroupData::File(dg14)));
     }
-    if let Some(dg15) = files.dg15 {
-        groups.push((15, dg15));
+    if let Some(dg15) = dg15 {
+        groups.push((15, pa::GroupData::File(dg15)));
     }
-    let authenticated = pa::passive_authentication(files.sod, &groups, trust)?;
+    let authenticated = pa::passive_authentication_of(sod, &groups, trust)?;
     for n in [14u8, 15] {
         if authenticated.listed.contains(&n) && !authenticated.groups.contains(&n) {
             return Err(MrtdError::MissingFile(n));
         }
     }
-    if let Some(dg15) = files.dg15 {
+    if let Some(dg15) = dg15 {
         let signature = proof.active.ok_or(MrtdError::ChipNotProven)?;
-        aa::active_authentication(dg15, files.dg14, proof.nonce, signature)?;
+        aa::active_authentication(dg15, dg14, proof.nonce, signature)?;
     }
-    if let Some(dg14) = files.dg14 {
+    if let Some(dg14) = dg14 {
         if aa::needs_chip_authentication(dg14)? && !proof.chip_authenticated {
             return Err(MrtdError::ChipNotProven);
         }
     }
-    let mrz = mrz::parse(&groups::mrz_text(files.dg1)?)?;
-    let (photo_format, photo) = groups::face_image(files.dg2)?;
-    Ok(Chip {
-        mrz,
-        photo_format,
-        photo: photo.to_vec(),
-        authenticated,
-    })
+    let mrz = mrz::parse(&groups::mrz_text(dg1)?)?;
+    Ok(ChipFacts { mrz, authenticated })
 }

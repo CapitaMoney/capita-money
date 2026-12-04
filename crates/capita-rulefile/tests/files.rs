@@ -333,7 +333,7 @@ fn the_register_names_files_that_exist() {
 fn the_overview_lists_every_rule_with_its_status() {
     let set = fixture();
     let lines = set.lines();
-    let values = 76 + set.issuance.ladder.len() + set.caps.country.len();
+    let values = 88 + set.issuance.ladder.len() + set.caps.country.len();
     assert_eq!(lines.len(), values + set.register.len());
     let line = |path: &str| lines.iter().find(|l| l.path == path).unwrap();
     assert_eq!(line("chat.messages_per_day").value, "500");
@@ -366,6 +366,31 @@ fn the_overview_lists_every_rule_with_its_status() {
     assert_eq!(line("voting.threshold").value, "3");
     assert_eq!(line("voting.send_delay").value, "10 minutes");
     assert_eq!(line("voting.council_step").value, "3 days");
+    assert_eq!(line("ondevice.policy").value, "phone");
+    assert_eq!(line("ondevice.same_person").value, "36.3 %");
+    assert_eq!(line("ondevice.blink").value, "true");
+    assert_eq!(line("ondevice.passive").value, "depth");
+    assert_eq!(line("ondevice.spot_check_one_in").value, "50");
+    assert_eq!(line("keyshare.threshold").value, "3");
+    assert_eq!(line("keyshare.per_client_per_day").value, "2000");
+}
+
+#[test]
+fn the_on_device_check_and_the_shared_key_are_read() {
+    let set = alpha();
+    let o = &set.ondevice;
+    assert_eq!(o.policy.value, capita_rulefile::FacePolicy::Phone);
+    assert_eq!(o.same_person.value.0.ppm(), 363_000);
+    assert_eq!(o.moves.value, 2);
+    assert!(o.blink.value);
+    assert_eq!(o.blink_share.value.0.ppm(), 600_000);
+    assert_eq!(o.passive.value, capita_rulefile::PassiveCheck::Depth);
+    assert_eq!(o.depth_min.value.0.ppm(), 40_000);
+    assert_eq!(o.tries.value, 3);
+    assert_eq!(o.spot_check_one_in.value, 50);
+    assert_eq!(set.keyshare.holders.value, 5);
+    assert_eq!(set.keyshare.threshold.value, 3);
+    assert_eq!(set.keyshare.per_client_per_day.value, 2000);
 }
 
 #[test]
@@ -437,6 +462,82 @@ fn rules_that_do_not_fit_together_are_refused() {
     assert!(problem.contains("voting.threshold"), "{problem}");
     let problem = fixture_with("\"homomorphic-elgamal\"", "\"mixnet\"").unwrap_err();
     assert!(problem.contains("voting.count_method"), "{problem}");
+
+    // the on-device check: face dedup needs the photo on the service; no
+    // holder alone; numbers in their ranges; an unknown place is refused
+    let problem = fixture_with(
+        "[identity.face_dedup]\nvalue = false",
+        "[identity.face_dedup]\nvalue = true",
+    )
+    .unwrap_err();
+    assert!(problem.contains("ondevice.policy"), "{problem}");
+    let both = FIXTURE
+        .replace(
+            "[identity.face_dedup]\nvalue = false",
+            "[identity.face_dedup]\nvalue = true",
+        )
+        .replace(
+            "[ondevice.policy]\nvalue = \"phone\"",
+            "[ondevice.policy]\nvalue = \"server\"",
+        );
+    RuleSet::from_toml(&both).unwrap();
+    for (from, to, rule) in [
+        (
+            "[keyshare.threshold]\nvalue = 3",
+            "[keyshare.threshold]\nvalue = 1",
+            "keyshare.threshold",
+        ),
+        (
+            "[keyshare.threshold]\nvalue = 3",
+            "[keyshare.threshold]\nvalue = 6",
+            "keyshare.threshold",
+        ),
+        (
+            "[keyshare.holders]\nvalue = 5",
+            "[keyshare.holders]\nvalue = 65",
+            "keyshare.threshold",
+        ),
+        (
+            "[keyshare.per_client_per_day]\nvalue = 2000",
+            "[keyshare.per_client_per_day]\nvalue = 0",
+            "keyshare.per_client_per_day",
+        ),
+        (
+            "[ondevice.same_person]\nvalue = \"36.3 %\"",
+            "[ondevice.same_person]\nvalue = \"5 %\"",
+            "ondevice.same_person",
+        ),
+        (
+            "[ondevice.moves]\nvalue = 2",
+            "[ondevice.moves]\nvalue = 5",
+            "ondevice.moves",
+        ),
+        (
+            "[ondevice.moves]\nvalue = 2",
+            "[ondevice.moves]\nvalue = 0",
+            "ondevice.moves",
+        ),
+        (
+            "[ondevice.blink_share]\nvalue = \"60 %\"",
+            "[ondevice.blink_share]\nvalue = \"95 %\"",
+            "ondevice.blink_share",
+        ),
+        (
+            "[ondevice.depth_min]\nvalue = \"4 %\"",
+            "[ondevice.depth_min]\nvalue = \"60 %\"",
+            "ondevice.depth_min",
+        ),
+        (
+            "[ondevice.tries]\nvalue = 3",
+            "[ondevice.tries]\nvalue = 0",
+            "ondevice.tries",
+        ),
+    ] {
+        let problem = fixture_with(from, to).unwrap_err();
+        assert!(problem.contains(rule), "{from} → {to}: {problem}");
+    }
+    let problem = fixture_with("value = \"phone\"", "value = \"cloud\"").unwrap_err();
+    assert!(problem.contains("cloud"), "{problem}");
 
     // a claim that reaches back no time at all
     let problem = fixture_with("value = \"14 days\"", "value = \"off\"").unwrap_err();

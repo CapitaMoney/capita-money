@@ -29,3 +29,6 @@ services/face/models/
 
 # app: what `npm run web` copies
 app/www/
+
+# app: the face check module (app/scripts/build-face-wasm.sh), about 11 MB
+app/features/verify/face.wasm

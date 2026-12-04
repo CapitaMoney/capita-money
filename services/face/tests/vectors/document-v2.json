@@ -1,0 +1,18 @@
+{
+  "about": "request digest v2 (ADR 0038): capita_face::outcome::request_digest, in the app (capita-face-wasm) and the identity service",
+  "nonce": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "session": "0123456789abcdef0123456789abcdef",
+  "sod": "7703736f64",
+  "dg1": "6103646731",
+  "dg2": "750b70686f746f206279746573",
+  "dg2Digests": "9f0f7d38e9f541df38ec9a4c9b544737d3104e91eb6e26ddbf5e2163306f734f075f3d91829dca4a02c840ecc2ea98d88d762fbbb6defa34fda8a7d04ee510cae519937933f1ac3c7379dfc6e11a2328cb66ffa497c027b32803d4e8440c5a3fa04c230bdd4d8c443e5a3a7af197dfefa44d4eed912ce96995f691557cf7b1a96f02b4b33b47e5c8f1dd110874eb5451c73c0c8bebd13f5fbe0e5850d175583448594f672d0e67032e097ab55dadd791a8ccdfe714c86fa3a9f4670d12938341",
+  "dg14": null,
+  "dg15": "6f0464673135",
+  "active": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+  "chipAuthenticated": false,
+  "steps": "left,blink,up",
+  "detector": "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+  "recogniser": "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
+  "outcome": "01001700000ade990002cba001",
+  "digest": "9a4d84c9a216dc02eee9638344bf4e4fabd8f407cd3e952430e61d22df46acc4"
+}

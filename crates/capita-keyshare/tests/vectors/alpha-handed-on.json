@@ -1,0 +1,8 @@
+{
+  "about": "The alpha's one secret (ADR 0013 a) handed to five holders, 3 needed: the person key stays.",
+  "canonical": "014d55535445524d414e4e3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c4552494b413c3c3c3c3c3c3c3139363430383132",
+  "key": "f69a1d2bb6dd4ca12a15ab9465bdcf7d453e2007f035ed144ad8885cb20a1825",
+  "personKey": "163f5638929144c1abbfc010c415a06601e81b6f17685da31dbc5e2d1684ddf2",
+  "scalar": "6412593d6dbd4044155afb832a4a9dbeaaf77e793285705da1fccd4a96909c03",
+  "secret": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+}
