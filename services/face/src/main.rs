@@ -17,14 +17,14 @@
 //! capita-face <models> faces <picture>
 //! capita-face <models> compare <document photo> <selfie>
 //! capita-face <models> challenge
-//! capita-face <models> check <moves, e.g. left,up> <document photo> <frame> <frame> ...
+//! capita-face <models> check <steps, e.g. left,blink,up> <document photo> <frame> <frame> ...
 //! capita-face <models> measure <folder: one folder per person, pictures inside>
 //! ```
 //! `measure` gives the numbers face dedup chooses its `same_person` value
 //! from (rule 33, ADR 0030): missed doubles and false holds per value.
 //! Prints results only; keeps nothing.
 
-use capita_face::live::Pose;
+use capita_face::live::Step;
 use capita_face::{read_picture, FaceCheck, Settings};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -33,7 +33,7 @@ const USAGE: &str = "usage:
   capita-face <models folder> faces <picture>
   capita-face <models folder> compare <document photo> <selfie>
   capita-face <models folder> challenge
-  capita-face <models folder> check <moves, e.g. left,up> <document photo> <frame>...
+  capita-face <models folder> check <steps, e.g. left,blink,up> <document photo> <frame>...
   capita-face <models folder> measure <folder with one folder per person>
 models: ./fetch-models.sh <models folder>";
 
@@ -111,26 +111,26 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         },
         ("challenge", []) => {
             let c = fc.challenge().map_err(|e| e.to_string())?;
-            let words: Vec<&str> = c.moves.iter().map(|m| m.word()).collect();
+            let words: Vec<&str> = c.steps.iter().map(|m| m.word()).collect();
             println!(
                 "look straight, then: {}, then straight again",
                 words.join(", ")
             );
-            println!("moves: {}", words.join(","));
+            println!("steps: {}", words.join(","));
             Ok(ExitCode::SUCCESS)
         }
-        ("check", [moves, doc, frames @ ..]) => {
-            let moves = moves
-                .split(',')
-                .map(|w| Pose::from_word(w.trim()).ok_or(format!("unknown move: {w}")))
-                .collect::<Result<Vec<_>, _>>()?;
+        ("check", [steps, doc, frames @ ..]) => {
+            let steps = Step::parse(steps).ok_or(format!("unknown step in: {steps}"))?;
             let frames = frames.iter().map(pic).collect::<Result<Vec<_>, _>>()?;
             match fc
-                .check_moves(&moves, &pic(doc)?, &frames)
+                .check_steps(&steps, &pic(doc)?, &frames)
                 .map_err(|e| e.to_string())?
             {
                 Ok(p) => {
-                    println!("passed: alive, same person (likeness {:.3})", p.likeness);
+                    println!(
+                        "passed: alive, same person (likeness {:.3}, depth {:?})",
+                        p.likeness, p.depth
+                    );
                     Ok(ExitCode::SUCCESS)
                 }
                 Err(r) => {
