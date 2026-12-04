@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "capita-chat-relay"
+description = "Relay of the verified chat of Capita Money: an iroh relay any member can run (rule 43), with its own TLS certificate or Let's Encrypt, rate limits and an optional list of allowed keys (ADR 0039)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+iroh-relay = { version = "1.6.0", features = ["server"] }
+iroh-base = "1.6.0"
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "logging", "tls12"] }
+rustls-pki-types = "1.16"
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1.44", features = ["rt-multi-thread", "macros", "signal", "time", "fs"] }
+toml = { version = "1.2", default-features = false, features = ["parse", "serde"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3.20", features = ["env-filter", "fmt"] }
+
+[dev-dependencies]
+capita-chat-net = { path = "../../crates/capita-chat-net", features = ["test-utils"] }
+iroh = "1.6.0"
+rcgen = "0.14"

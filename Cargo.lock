@@ -1376,6 +1376,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "capita-chat-relay"
+version = "0.1.0"
+dependencies = [
+ "capita-chat-net",
+ "iroh",
+ "iroh-base",
+ "iroh-relay",
+ "rcgen 0.14.10",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "tokio",
+ "toml 1.2.1+spec-1.1.0",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "capita-core"
 version = "0.1.0"
 dependencies = [

@@ -27,6 +27,7 @@ members = [
     "pallets/writers",
     "runtime",
     "node",
+    "services/chat-relay",
     "services/door",
     "services/issuer",
     "services/face",
