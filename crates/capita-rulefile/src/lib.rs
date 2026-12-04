@@ -531,6 +531,95 @@ pub const PROOF_SYSTEMS: &[&str] = &["groth16-bn254-poseidon"];
 /// Names of the count methods `capita-ballot` implements.
 pub const COUNT_METHODS: &[&str] = &["homomorphic-elgamal"];
 
+/// Where the face check of a document verification runs (ADR 0038).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FacePolicy {
+    /// In the attested app; the identity service checks the signed result.
+    Phone,
+    /// In the identity service (ADR 0017): frames and chip photo are sent.
+    Server,
+}
+
+impl FacePolicy {
+    /// The word a rules file uses for it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Phone => "phone",
+            Self::Server => "server",
+        }
+    }
+}
+
+/// The passive liveness check besides the challenge (ADR 0038).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PassiveCheck {
+    /// The nose moves against the plane of eyes and mouth corners while
+    /// the head turns (parallax): a flat picture shows none.
+    Depth,
+    /// None.
+    Off,
+}
+
+impl PassiveCheck {
+    /// The word a rules file uses for it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Depth => "depth",
+            Self::Off => "off",
+        }
+    }
+}
+
+/// The face check and liveness of a document verification (rules diary 35
+/// and 43, ADR 0038). Read by identity services and, through their
+/// `/v1/info`, by the app; not by the ledger.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OndeviceRules {
+    /// Where the face check runs.
+    pub policy: Rule<FacePolicy>,
+    /// Likeness (cosine of the face prints) from which a face is the
+    /// document's.
+    pub same_person: Rule<Percent>,
+    /// Head movements per challenge.
+    pub moves: Rule<u8>,
+    /// One "close your eyes" step per challenge.
+    pub blink: Rule<bool>,
+    /// Eyes count as closed below this share of the person's open-eye
+    /// height.
+    pub blink_share: Rule<Percent>,
+    /// The passive check.
+    pub passive: Rule<PassiveCheck>,
+    /// Least nose parallax, in eye distances.
+    pub depth_min: Rule<Percent>,
+    /// Challenges per session before the app offers Didit.
+    pub tries: Rule<u8>,
+    /// One in this many on-device verifications gets a Didit spot check;
+    /// 0 = none.
+    pub spot_check_one_in: Rule<u32>,
+}
+
+/// The shared secret of the person key (ADR 0013 way c, ADR 0038): share
+/// holders and their gate. Read by identity services, the share-holder
+/// service and its ceremony; not by the ledger.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyshareRules {
+    /// Share holders of the secret.
+    pub holders: Rule<u16>,
+    /// Holders needed to compute a person key.
+    pub threshold: Rule<u16>,
+    /// Inputs a holder answers one identity service per day.
+    pub per_client_per_day: Rule<u32>,
+}
+
+/// Most share holders of one key (`capita_keyshare::dkg::MAX_HOLDERS`).
+pub const MAX_KEY_HOLDERS: u16 = 64;
+
 /// Sold digital goods (rules diary 27 and 28, ADR 0019): the sanction
 /// ladder, compensation, the work registry, downloads and gifts. Read by the
 /// market service and the chain (`capita-goods`), not by the core.
@@ -633,6 +722,10 @@ pub struct RuleSet {
     pub chat: ChatRules,
     /// The secret ballot.
     pub voting: VotingRules,
+    /// The face check and liveness of a document verification.
+    pub ondevice: OndeviceRules,
+    /// The shared secret of the person key.
+    pub keyshare: KeyshareRules,
     /// Rules that are behaviour and live in code.
     #[serde(default)]
     pub register: Vec<RegisterEntry>,
@@ -907,6 +1000,7 @@ impl RuleSet {
             return Err(Error::at("chat.cert_days", "between 1 and 400"));
         }
         self.check_voting()?;
+        self.check_ondevice()?;
         self.goods.params()?;
         if self.identity.membership_period.value.0.is_zero() {
             return Err(Error::at(
@@ -988,6 +1082,58 @@ impl RuleSet {
         }
         if !(1..=4000).contains(&v.max_text.value) {
             return Err(Error::at("voting.max_text", "between 1 and 4000"));
+        }
+        Ok(())
+    }
+
+    fn check_ondevice(&self) -> Result<(), Error> {
+        let o = &self.ondevice;
+        let same = o.same_person.value.0.ppm();
+        if !(100_000..=900_000).contains(&same) {
+            return Err(Error::at(
+                "ondevice.same_person",
+                "between 10 % and 90 %: below, strangers pass; above, nobody does",
+            ));
+        }
+        if !(1..=4).contains(&o.moves.value) {
+            return Err(Error::at(
+                "ondevice.moves",
+                "between 1 and 4: there are four head movements",
+            ));
+        }
+        if !(100_000..=900_000).contains(&o.blink_share.value.0.ppm()) {
+            return Err(Error::at("ondevice.blink_share", "between 10 % and 90 %"));
+        }
+        if o.depth_min.value.0.ppm() > 500_000 {
+            return Err(Error::at(
+                "ondevice.depth_min",
+                "at most 50 %: a real nose moves less",
+            ));
+        }
+        if !(1..=10).contains(&o.tries.value) {
+            return Err(Error::at("ondevice.tries", "between 1 and 10"));
+        }
+        if self.identity.face_dedup.value && o.policy.value == FacePolicy::Phone {
+            return Err(Error::at(
+                "ondevice.policy",
+                "face dedup (identity.face_dedup) needs the chip photo on the identity service: policy \"server\"",
+            ));
+        }
+        let k = &self.keyshare;
+        if k.threshold.value < 2
+            || k.threshold.value > k.holders.value
+            || k.holders.value > MAX_KEY_HOLDERS
+        {
+            return Err(Error::at(
+                "keyshare.threshold",
+                "at least 2 (no holder alone) and at most keyshare.holders (at most 64)",
+            ));
+        }
+        if k.per_client_per_day.value == 0 {
+            return Err(Error::at(
+                "keyshare.per_client_per_day",
+                "must be above zero: nobody could be verified",
+            ));
         }
         Ok(())
     }
@@ -1338,6 +1484,56 @@ impl RuleSet {
                 "voting.send_delay",
                 &v.send_delay,
                 v.send_delay.value.to_string(),
+            ),
+        ]);
+        let o = &self.ondevice;
+        lines.extend([
+            value(
+                "ondevice.policy",
+                &o.policy,
+                o.policy.value.as_str().to_owned(),
+            ),
+            value(
+                "ondevice.same_person",
+                &o.same_person,
+                o.same_person.value.to_string(),
+            ),
+            value("ondevice.moves", &o.moves, o.moves.value.to_string()),
+            value("ondevice.blink", &o.blink, o.blink.value.to_string()),
+            value(
+                "ondevice.blink_share",
+                &o.blink_share,
+                o.blink_share.value.to_string(),
+            ),
+            value(
+                "ondevice.passive",
+                &o.passive,
+                o.passive.value.as_str().to_owned(),
+            ),
+            value(
+                "ondevice.depth_min",
+                &o.depth_min,
+                o.depth_min.value.to_string(),
+            ),
+            value("ondevice.tries", &o.tries, o.tries.value.to_string()),
+            value(
+                "ondevice.spot_check_one_in",
+                &o.spot_check_one_in,
+                o.spot_check_one_in.value.to_string(),
+            ),
+        ]);
+        let k = &self.keyshare;
+        lines.extend([
+            value("keyshare.holders", &k.holders, k.holders.value.to_string()),
+            value(
+                "keyshare.threshold",
+                &k.threshold,
+                k.threshold.value.to_string(),
+            ),
+            value(
+                "keyshare.per_client_per_day",
+                &k.per_client_per_day,
+                k.per_client_per_day.value.to_string(),
             ),
         ]);
         lines.extend(self.register.iter().map(|e| Line {
