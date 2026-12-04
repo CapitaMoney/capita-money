@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { requestDigest, b64, unb64 } from "../native/phone.js";
-import { documentFinish } from "../native/verify.js";
+import { documentFinish, documentFinishPhone, documentMoves, DIDIT } from "../native/verify.js";
 
 const enc = new TextEncoder();
 const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
@@ -40,4 +40,27 @@ test("the finish request carries chip proof and phone check", async () => {
   assert.deepEqual(Object.keys(sent.body).sort(), ["active", "chipAuthenticated", "dg1", "dg15", "dg2", "frames", "phone", "session", "sod"]);
   assert.equal(sent.body.chipAuthenticated, true);
   assert.deepEqual(sent.body.phone, phone);
+});
+
+test("on the phone, the finish carries the hashes of the photo and the outcome, no pictures", async () => {
+  let sent;
+  globalThis.fetch = async (url, init) => {
+    sent = { url: String(url), body: JSON.parse(init.body) };
+    return { ok: true, json: async () => ({ call: "0x00" }) };
+  };
+  const chip = { sod: "c29k", dg1: "ZGcx", dg2: "ZGcy", dg14: "ZGcxNA==", chipAuthenticated: false };
+  const phone = { kind: "apple", keyId: "a", attestation: "b", assertion: "c" };
+  await documentFinishPhone("http://127.0.0.1:8787", "s1", chip, "RElHRVNUUw==", "AQ==", phone);
+  assert.deepEqual(Object.keys(sent.body).sort(), ["chipAuthenticated", "dg1", "dg14", "dg2Digests", "outcome", "phone", "session", "sod"]);
+  assert.equal(sent.body.dg2, undefined, "the photo stays on the phone");
+  assert.equal(sent.body.frames, undefined, "the pictures too");
+});
+
+test("a refused try says whether it may be tried again or Didit is next", async () => {
+  const answer = (status, body) => { globalThis.fetch = async () => ({ ok: false, status, json: async () => body }); };
+  answer(422, { error: "face", message: "Not the same person.", retry: true, triesLeft: 1 });
+  await assert.rejects(documentMoves("http://s", "s1"), (e) => e.code === "face" && e.retry && !e.didit && e.message === "Not the same person.");
+  answer(429, { error: "tries", didit: true });
+  await assert.rejects(documentMoves("http://s", "s1"), (e) => e.didit && !e.retry);
+  assert.match(DIDIT, /Didit/);
 });

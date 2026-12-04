@@ -10,6 +10,7 @@ members = [
     "crates/capita-core",
     "crates/capita-credential",
     "crates/capita-door",
+    "crates/capita-face-wasm",
     "crates/capita-goods",
     "crates/capita-keys",
     "crates/capita-keyshare",

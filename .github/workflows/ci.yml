@@ -39,6 +39,9 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+      # the face check on the phone (ADR 0038), shipped in the app
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
+      - run: app/scripts/build-face-wasm.sh
       - run: npm ci
         working-directory: app
       - run: npm run android
@@ -70,6 +73,8 @@ jobs:
         with:
           node-version: 22
       - run: xcodebuild -version
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
+      - run: app/scripts/build-face-wasm.sh
       - run: npm ci
         working-directory: app
       - run: npm run ios
@@ -175,6 +180,12 @@ jobs:
       - run: cargo test --release -p capita-face
         env:
           CAPITA_FACE_MODELS: ${{ runner.temp }}/face-models
+      # The app's module of the check on the phone (ADR 0038): it builds for
+      # WebAssembly, and its request digest is the shared vector.
+      - run: cargo clippy -p capita-face-wasm --all-targets -- -D warnings
+      - run: cargo test -p capita-face-wasm
+      - run: app/scripts/build-face-wasm.sh
+      - run: node --test app/tests/ondevice.test.mjs
   # The secret ballot (ADR 0035): its cryptography in each feature set, the
   # app's WebAssembly module (the shipped bytes are the built bytes), the
   # trustee tool against what the runtime writes.

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Filming the head movements of the face check (ADR 0017, ADR 0021).
-// The identity service names the movements; the app asks for each in plain
-// words and takes pictures as the camera sees them (not mirrored – the
-// service expects that). Pictures go to the service and are dropped there.
+// Filming the head movements of the face check (ADR 0017, ADR 0021, ADR 0038).
+// The identity service names the steps – movements and one blink; the app
+// asks for each in plain words and takes pictures as the camera sees them
+// (not mirrored – the check expects that). The pictures are checked on the
+// phone (ADR 0038) or, where the service still checks, sent there and
+// dropped there.
 // Works in a browser (laptop camera) and in the Android shell.
 
 /** What the person is asked, per movement word of the service. */
@@ -12,6 +14,7 @@ export const ASK = Object.freeze({
   right: "Turn your head to your right",
   up: "Look up",
   down: "Look down",
+  blink: "Close your eyes for a moment, then open them",
 });
 
 /** The service takes 4 to 60 pictures per answer (capita-face, Settings::frames). */

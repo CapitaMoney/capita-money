@@ -1300,6 +1300,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "capita-face-wasm"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "capita-face",
+ "capita-mrtd",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "capita-goods"
 version = "0.1.0"
 dependencies = [

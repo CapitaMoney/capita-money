@@ -19,6 +19,14 @@ test("the pictures stay within what the service takes", () => {
   }
 });
 
+test("a blink is asked in plain words, within the film", () => {
+  const steps = plan(["left", "blink", "up"]);
+  assert.deepEqual(steps.map(([w]) => w), ["straight", "left", "blink", "up", "straight"]);
+  assert.match(ASK.blink, /close your eyes/i);
+  const p = pictures(steps, rateFor(steps));
+  assert.ok(p >= FRAMES.min && p <= FRAMES.max);
+});
+
 test("dates for the chip key", () => {
   assert.equal(yymmdd("1974-08-12"), "740812");
 });
