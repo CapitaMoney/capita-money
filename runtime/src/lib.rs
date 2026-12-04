@@ -89,10 +89,12 @@ impl_opaque_keys! {
     }
 }
 
-/// The pallets with benchmarks (`scripts/benchmark-pallet.sh`).
+/// The pallets with benchmarks (`scripts/benchmark-pallet.sh`). The names
+/// are resolved where `list_benchmarks!` and `add_benchmarks!` are used
+/// (`apis.rs`, with the crate's items in scope).
 #[cfg(feature = "runtime-benchmarks")]
 mod benches {
-    frame_benchmarking::define_benchmarks!([pallet_capita_ballot, crate::Ballot]);
+    frame_benchmarking::define_benchmarks!([pallet_capita_ballot, Ballot]);
 }
 /// Name and version of this runtime. `spec_version` rises with every change
 /// of the rules of the chain, `transaction_version` with every change of the

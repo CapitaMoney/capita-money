@@ -59,7 +59,8 @@ default = []
 # and adds a long build step.
 rocksdb = ["sc-cli/rocksdb", "sc-service/rocksdb"]
 try-runtime = ["capita-runtime/try-runtime", "sp-runtime/try-runtime"]
-# The `benchmark pallet` subcommand, for the weights (scripts/benchmark-pallet.sh).
+# The `benchmark pallet` subcommand, for the weights (scripts/benchmark-pallet.sh;
+# build with SKIP_FRAME_STORAGE_ACCESS_TEST_RUNTIME_WASM_BUILD=1, see there).
 runtime-benchmarks = [
 	"capita-runtime/runtime-benchmarks",
 	"dep:frame-benchmarking-cli",

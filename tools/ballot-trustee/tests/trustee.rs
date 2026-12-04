@@ -555,6 +555,35 @@ fn a_dealer_left_out_does_not_count_in_the_share() {
 }
 
 #[test]
+fn a_false_decryption_later_leaves_the_others_shares_as_they_were() {
+    let mut rng = StdRng::seed_from_u64(40);
+    let (chain, mut secrets) = dealt(&mut rng);
+    checks(&chain, &mut secrets);
+    chain.set(|c| c.state = state::ANSWERING);
+    let call = answer(&chain, &secrets[1]).unwrap().unwrap();
+    let (_, shares): (u32, Vec<(u16, Scalar32)>) = args(&call, calls::ANSWER);
+    let mut list = chain.complaints(2);
+    for (k, (_, s)) in list.iter_mut().zip(&shares) {
+        k.answer = Some(*s);
+    }
+    chain.put(at::complaints(C, 2), &list);
+    chain.finish();
+    // trustee 1 sent a false decryption after the key stood: left out, but
+    // its deal is still part of the key and of every share
+    chain.set(|c| c.out[0] = Some(Fault::WrongDecryption { poll: 0 }));
+    assert_eq!(chain.council().qual(), vec![1, 2, 3, 4, 5]);
+    assert_eq!(chain.council().left_in(), vec![2, 3, 4, 5]);
+    assert!(share(&chain, &secrets[0]).is_err(), "left out");
+    for j in [2u16, 3, 4, 5] {
+        let s = share(&chain, &secrets[usize::from(j) - 1]).unwrap();
+        secrets[usize::from(j) - 1] = s;
+    }
+    closed_poll(&chain, 1, &[0, 2, 1], &mut rng);
+    chain.clock(6_000);
+    decrypt_by(&chain, &mut secrets, 1, &[2, 4, 5], &[0, 2, 1], &mut rng);
+}
+
+#[test]
 fn a_share_off_the_chain_is_never_used() {
     let mut rng = StdRng::seed_from_u64(38);
     let (chain, mut secrets) = dealt(&mut rng);

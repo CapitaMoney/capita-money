@@ -292,6 +292,16 @@ impl Council {
             .collect()
     }
 
+    /// The dealers whose deals make the election key: those left in when
+    /// the key was made. A trustee left out later – for a false decryption,
+    /// the only fault after the key stands – still dealt into it.
+    #[must_use]
+    pub fn qual(&self) -> Vec<u16> {
+        (1..=u16::try_from(self.trustees.len()).unwrap_or(u16::MAX))
+            .filter(|j| matches!(self.fault(*j), None | Some(Fault::WrongDecryption { .. })))
+            .collect()
+    }
+
     fn flag(list: &[bool], j: u16) -> bool {
         usize::from(j)
             .checked_sub(1)
@@ -622,7 +632,7 @@ pub fn share(chain: &dyn Chain, me: &Secrets) -> Result<Secrets, Fail> {
                 .map(|(i, s)| s.decode().map(|s| (*i, s)))
                 .collect::<Result<_, _>>()
                 .map_err(fail)?;
-            let qual = c.left_in();
+            let qual = c.qual();
             let mut revealed = Vec::new();
             for dealer in &qual {
                 let list: Vec<Complaint> =
