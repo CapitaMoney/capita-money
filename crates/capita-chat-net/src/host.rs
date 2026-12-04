@@ -17,7 +17,8 @@
 //! - a **letter** only from a member who may write today, within the daily
 //!   quota (`chat.messages_per_day`, one letter id counted once however many
 //!   boxes it goes to), at most `chat.mailbox_item_bytes`, while the box
-//!   holds less than `chat.mailbox_box_bytes`;
+//!   holds less than `chat.mailbox_box_bytes`, and one sender fills at
+//!   most a quarter of a box a day ([`SENDER_SHARE`]);
 //! - letters go **after fetch** (the device says which ones it took) or
 //!   after `chat.mailbox_keep_days`;
 //! - **forum posts**: checked like any reader checks them, within
@@ -47,6 +48,11 @@ use crate::{NetError, DAY_SECS};
 
 /// Most letters a fetch answer holds, whatever the device asks.
 pub const MAX_FETCH: u32 = 256;
+
+/// One sender may fill at most this part of a box a day (1/4): the quota
+/// counts a letter to a whole group once, so without it one member could
+/// fill every box of a host with a few letters.
+pub const SENDER_SHARE: u64 = 4;
 
 /// A box at a host.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,6 +108,9 @@ pub trait Store: Send + Sync + 'static {
     /// Drops posts of days before `before_day`; answers how many went.
     fn expire_posts(&self, before_day: u32) -> usize;
 }
+
+/// Bytes per (sender, day, box).
+type Shares = BTreeMap<(Person, u32, [u8; 32]), u64>;
 
 /// The posts of one forum by (day, id).
 type Posts = BTreeMap<(u32, [u8; 32]), Vec<u8>>;
@@ -289,6 +298,9 @@ struct HostInner<T: Transport, C, S> {
     config: HostConfig,
     quota: Mutex<Quota>,
     counted: Mutex<BTreeSet<(Person, u32, [u8; 32])>>,
+    /// Bytes each sender left in each box today; also keeps deposits one
+    /// at a time (a letter id is put once per box).
+    shares: Mutex<Shares>,
     peers: Mutex<BTreeMap<NetKey, (T::Conn, Peer)>>,
     topics: Mutex<BTreeMap<[u8; 32], mpsc::Sender<Vec<u8>>>>,
     seen: Mutex<Seen>,
@@ -331,6 +343,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static, S: Store> Host<T, C, S>
                 config,
                 quota: Mutex::new(Quota::new()),
                 counted: Mutex::new(BTreeSet::new()),
+                shares: Mutex::new(BTreeMap::new()),
                 peers: Mutex::new(BTreeMap::new()),
                 topics: Mutex::new(BTreeMap::new()),
                 seen: Mutex::new(Seen::default()),
@@ -393,6 +406,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static, S: Store> Host<T, C, S>
             .store
             .expire_posts(today.saturating_sub(c.forum_keep_days));
         lock(&self.inner.counted).retain(|(_, d, _)| *d >= today);
+        lock(&self.inner.shares).retain(|(_, d, _), _| *d >= today);
         (letters, posts)
     }
 
@@ -554,6 +568,8 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static, S: Store> Host<T, C, S>
         }
         let now = self.inner.checker.now();
         let c = &self.inner.config;
+        let share = c.box_bytes / SENDER_SHARE;
+        let mut shares = lock(&self.inner.shares);
         let statuses = items
             .iter()
             .map(|(box_id, sealed)| {
@@ -571,13 +587,20 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static, S: Store> Host<T, C, S>
                 if self.inner.store.box_bytes(box_id).saturating_add(size) > c.box_bytes {
                     return Some(Refusal::BoxFull);
                 }
+                let mine = shares.entry((person, today, *box_id)).or_insert(0);
+                if mine.saturating_add(size) > share {
+                    return Some(Refusal::BoxFull);
+                }
                 let item = Item {
                     id,
                     at: now,
                     sealed: sealed.clone(),
                 };
                 match self.inner.store.put(box_id, &item) {
-                    Ok(()) => None,
+                    Ok(()) => {
+                        *mine = mine.saturating_add(size);
+                        None
+                    }
                     Err(e) => {
                         tracing::warn!("store: {}", e.0);
                         Some(Refusal::Busy)
@@ -622,12 +645,15 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static, S: Store> Host<T, C, S>
         if self.inner.store.forums().len() >= self.inner.config.max_forums {
             return Reply::Refused(Refusal::Busy);
         }
-        self.inner.store.keep_forum(&forum);
         match self
             .join_forum(forum, vec![member.reach.reach.device.clone()])
             .await
         {
-            Ok(()) => Reply::Ok,
+            // Noted on disk only once joined: a failed join keeps nothing.
+            Ok(()) => {
+                self.inner.store.keep_forum(&forum);
+                Reply::Ok
+            }
             Err(e) => {
                 tracing::warn!("forum not joined: {e}");
                 Reply::Refused(Refusal::Busy)

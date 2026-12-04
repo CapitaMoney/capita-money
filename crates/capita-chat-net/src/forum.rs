@@ -52,9 +52,17 @@ pub fn topic_of(forum: &[u8; 32]) -> [u8; 32] {
 }
 
 /// The forums a device follows.
+/// A followed forum.
+pub(crate) struct Joined {
+    send: mpsc::Sender<Vec<u8>>,
+    _taking: n0_future::task::AbortOnDropHandle<()>,
+}
+
 #[derive(Default)]
 pub(crate) struct Forums {
-    joined: Mutex<BTreeMap<[u8; 32], mpsc::Sender<Vec<u8>>>>,
+    /// Per forum: where posts go out, and the task taking posts in
+    /// (dropping it leaves the topic).
+    joined: Mutex<BTreeMap<[u8; 32], Joined>>,
     strikes: Mutex<BTreeMap<NetKey, u32>>,
 }
 
@@ -111,10 +119,9 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
                 .transport
                 .join(topic_of(&forum), keepers.to_vec())
                 .await?;
-            lock(&self.inner.forums.joined).insert(forum, topic.send);
             let weak = Arc::downgrade(&self.inner);
             let mut recv = topic.recv;
-            n0_future::task::spawn(async move {
+            let taking = n0_future::task::spawn(async move {
                 while let Some(g) = recv.recv().await {
                     let Some(inner) = Weak::upgrade(&weak) else {
                         break;
@@ -132,6 +139,13 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
                         .await;
                 }
             });
+            lock(&self.inner.forums.joined).insert(
+                forum,
+                Joined {
+                    send: topic.send,
+                    _taking: n0_future::task::AbortOnDropHandle::new(taking),
+                },
+            );
         }
         let since = since_day.unwrap_or_else(|| {
             self.inner
@@ -149,7 +163,8 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
         Ok(got)
     }
 
-    /// Stops following a forum (the topic is left once nothing holds it).
+    /// Stops following a forum: no more posts of it come in, and the
+    /// gossip topic is left (both of its halves are dropped).
     pub fn unfollow(&self, forum: &[u8; 32]) {
         lock(&self.inner.forums.joined).remove(forum);
     }
@@ -195,7 +210,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
     pub async fn publish(&self, post: &SignedPost) -> Result<[u8; 32], NetError> {
         let send = lock(&self.inner.forums.joined)
             .get(&post.post.forum)
-            .cloned()
+            .map(|j| j.send.clone())
             .ok_or_else(|| NetError::Unreachable("not following this forum".into()))?;
         let writer = self.inner.checker.with(|ctx| post.verify(ctx))?;
         let person = self.inner.checker.with(|ctx| ctx.writer(&writer))?;

@@ -223,16 +223,17 @@ async fn a_full_box_takes_no_more_and_too_long_letters_are_refused() {
     let net = MemoryNet::new();
     let mut hc = host_config();
     hc.item_bytes = 4096;
-    hc.box_bytes = 4096 * 2;
+    hc.box_bytes = 4096 * 4;
     let host = w.host(net.transport(key(9)), memory_store(), hc).await;
-    let alice = w.member(1, Some(1));
     let bob = w.member(2, Some(2));
-    let (a, _arx) = w.node(&alice, net.transport(key(1)), None, node_config());
     let (b, _brx) = w.node(&bob, net.transport(key(2)), Some(host.hop()), node_config());
     b.register().await.unwrap();
     let boxk = bob.box_key.public();
+    // Letters of about 3.6 KiB sealed: four fit into the box of 16 KiB.
+    let alice = w.member(1, Some(1));
+    let (a, _arx) = w.node(&alice, net.transport(key(1)), None, node_config());
     let mut st = Vec::new();
-    for (n, tag) in [(3000, 1), (3000, 2), (3000, 3), (5000, 4)] {
+    for (n, tag) in [(3500, 1), (3500, 2), (5000, 3)] {
         let l = Letter::new(LetterKind::Other(42), vec![tag; n]);
         let r = a
             .deposit(
@@ -244,10 +245,28 @@ async fn a_full_box_takes_no_more_and_too_long_letters_are_refused() {
             .unwrap();
         st.extend(r);
     }
+    // One sender fills at most a quarter of a box a day.
     assert_eq!(
         st,
-        vec![None, None, Some(Refusal::BoxFull), Some(Refusal::TooLarge)]
+        vec![None, Some(Refusal::BoxFull), Some(Refusal::TooLarge)]
     );
+    // Others still get in, until the box is full.
+    let mut st = Vec::new();
+    for m in 3u8..=6 {
+        let other = w.member(m, Some(m));
+        let (o, _orx) = w.node(&other, net.transport(key(m)), None, node_config());
+        let l = Letter::new(LetterKind::Other(42), vec![m; 3500]);
+        st.extend(
+            o.deposit(
+                &host.hop(),
+                l.id(),
+                vec![(bob.chat_key(), l.seal(&boxk).unwrap())],
+            )
+            .await
+            .unwrap(),
+        );
+    }
+    assert_eq!(st, vec![None, None, None, Some(Refusal::BoxFull)]);
     let l = letter("nobody");
     let st = a
         .deposit(&host.hop(), l.id(), vec![([5; 32], l.seal(&boxk).unwrap())])
@@ -558,4 +577,23 @@ async fn a_mailbox_on_disk_keeps_its_letters_over_a_restart() {
     .count();
     assert_eq!(left, 1, "only the registration is left on disk");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn after_unfollow_no_post_of_the_forum_comes_in() {
+    let w = World::new();
+    let net = MemoryNet::new();
+    let forum = [43; 32];
+    let alice = w.member(1, Some(1));
+    let bob = w.member(2, Some(2));
+    let (a, _arx) = w.node(&alice, net.transport(key(1)), None, node_config());
+    let (b, mut brx) = w.node(&bob, net.transport(key(2)), None, node_config());
+    a.follow(forum, &[], None).await.unwrap();
+    b.follow(forum, &[], None).await.unwrap();
+    a.publish(&w.post(&alice, forum, "before")).await.unwrap();
+    assert_eq!(body(&next(&mut brx, 5).await.unwrap()), "before");
+    b.unfollow(&forum);
+    a.publish(&w.post(&alice, forum, "after")).await.unwrap();
+    assert!(quiet(&mut brx, 300).await, "bob left the forum");
+    assert!(b.publish(&w.post(&bob, forum, "x")).await.is_err());
 }

@@ -13,8 +13,9 @@ rules = "rules/alpha.toml"
 key_file = "secrets/mailbox-key.hex"
 # Own relays (rule 43).
 relays = ["https://relay.example.org:3443"]
-# UDP for direct connections.
-bind = "0.0.0.0:7843"
+# UDP for direct connections, one address per IP family (fixed ports the
+# firewall opens; left out: random ports).
+bind = ["0.0.0.0:7843", "[::]:7843"]
 # Whether the hop names direct addresses (an always-on host: yes).
 publish_direct = true
 # CA certificates to trust for the relays, e.g. the alpha's own CA.

@@ -62,8 +62,10 @@ pub struct IrohConfig {
     /// Relay URLs (own relays, rule 43). Empty: no relay at all, only
     /// direct connections (a LAN, tests).
     pub relays: Vec<String>,
-    /// Where to bind the UDP socket (default: any port on all addresses).
-    pub bind: Option<SocketAddr>,
+    /// Where to bind the UDP sockets, at most one address per IP family
+    /// (default: any port on all addresses, IPv4 and IPv6). A family not
+    /// named keeps its default socket on a random port.
+    pub bind: Vec<SocketAddr>,
     /// `false`: relay only, no UDP sockets (what a browser has).
     pub direct: bool,
     /// Whether [`Transport::hop`] names direct addresses. Phones: no (an IP
@@ -275,10 +277,18 @@ impl IrohTransport {
         #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
         if !config.direct {
             builder = builder.clear_ip_transports();
-        } else if let Some(bind) = config.bind {
-            builder = builder
-                .bind_addr(bind)
-                .map_err(|e| NetError::Transport(e.to_string()))?;
+        } else {
+            let v4 = config.bind.iter().filter(|a| a.is_ipv4()).count();
+            if v4 > 1 || config.bind.len().saturating_sub(v4) > 1 {
+                return Err(NetError::Transport(
+                    "bind: at most one address per IP family".to_string(),
+                ));
+            }
+            for addr in &config.bind {
+                builder = builder
+                    .bind_addr(*addr)
+                    .map_err(|e| NetError::Transport(e.to_string()))?;
+            }
         }
         let endpoint = builder
             .bind()
@@ -453,7 +463,14 @@ impl Transport for IrohTransport {
             }
         });
         n0_future::task::spawn(async move {
-            while let Some(event) = receiver.next().await {
+            loop {
+                // Ends when the follower lets go (unfollow): the topic is
+                // left at once, not at the next message.
+                let event = tokio::select! {
+                    () = in_tx.closed() => break,
+                    event = receiver.next() => event,
+                };
+                let Some(event) = event else { break };
                 match event {
                     Ok(Event::Received(m)) => {
                         let g = Gossip {

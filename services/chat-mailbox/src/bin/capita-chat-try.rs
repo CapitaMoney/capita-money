@@ -34,7 +34,7 @@ use capita_chat_mailbox::{
 };
 use capita_chat_net::check::{system_clock, Checker};
 use capita_chat_net::iroh_net::{IrohConfig, IrohTransport};
-use capita_chat_net::node::{draft_reach, Delivery, Incoming, Node, NodeConfig};
+use capita_chat_net::node::{draft_reach, Delivery, Incoming, Node, NodeConfig, Via};
 use capita_chat_net::{Connection as _, Transport as _};
 use capita_keys::encoding::account_of;
 use capita_keys::types::{Audience, DeviceKey, Proof};
@@ -192,7 +192,7 @@ async fn device(
     let transport = IrohTransport::bind(IrohConfig {
         secret: unhex::<32>(&m.net_seed)?,
         relays: t.relays.clone(),
-        bind: None,
+        bind: Vec::new(),
         direct: t.direct,
         publish_direct: false,
         extra_roots: roots,
@@ -256,10 +256,16 @@ fn mailbox_of(dir: &Path, name: &str) -> Result<Option<capita_chat::reach::Hop>,
 
 fn show(name: &str, i: &Incoming) {
     match i {
-        Incoming::Letter { letter, via, .. } => println!(
-            "{name}: letter {via:?}: {}",
-            String::from_utf8_lossy(&letter.body)
-        ),
+        Incoming::Letter { letter, via, .. } => {
+            let via = match via {
+                Via::Direct(account) => format!("directly from account {}", hex(account)),
+                Via::Mailbox(key) => format!("from mailbox {}", hex(key)),
+            };
+            println!(
+                "{name}: letter {via}: {}",
+                String::from_utf8_lossy(&letter.body)
+            );
+        }
         Incoming::Post { post, .. } => println!("{name}: post: {}", post.post.text),
     }
 }

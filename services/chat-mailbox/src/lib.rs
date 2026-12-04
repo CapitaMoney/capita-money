@@ -295,8 +295,11 @@ pub struct Settings {
     /// Relays (own, rule 43). Empty: direct connections only.
     #[serde(default)]
     pub relays: Vec<String>,
-    /// UDP address to bind.
-    pub bind: Option<SocketAddr>,
+    /// UDP addresses to bind, at most one per IP family, e.g.
+    /// `["0.0.0.0:7843", "[::]:7843"]` (a fixed port the firewall opens).
+    /// Left out: random ports.
+    #[serde(default)]
+    pub bind: Vec<SocketAddr>,
     /// Whether its direct addresses go into its hop (LAN, public host).
     #[serde(default = "yes")]
     pub publish_direct: bool,
@@ -511,7 +514,7 @@ pub async fn transport(s: &Settings) -> Result<IrohTransport, String> {
     IrohTransport::bind(IrohConfig {
         secret: s.secret(false)?,
         relays: s.relays.clone(),
-        bind: s.bind,
+        bind: s.bind.clone(),
         direct: true,
         publish_direct: s.publish_direct,
         extra_roots: s.roots()?,

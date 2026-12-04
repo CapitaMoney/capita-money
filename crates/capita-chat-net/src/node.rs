@@ -135,6 +135,11 @@ pub(crate) struct Seen {
 }
 
 impl Seen {
+    /// Whether an id was seen.
+    pub(crate) fn contains(&self, id: &[u8; 32]) -> bool {
+        self.set.contains(id)
+    }
+
     /// Notes an id; `false` when it was seen before.
     pub(crate) fn first(&mut self, id: [u8; 32]) -> bool {
         if !self.set.insert(id) {
@@ -428,10 +433,6 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
         if sealed.len() > self.inner.config.item_bytes {
             return Err(Refusal::TooLarge);
         }
-        let today = self.inner.checker.today();
-        lock(&self.inner.quota)
-            .count(&self.inner.config.limits, &person, today, What::Message)
-            .map_err(|_| Refusal::Quota)?;
         // Not for this box key: the sender holds an old reach card.
         let letter = self
             .inner
@@ -439,6 +440,15 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
             .open(sealed)
             .map_err(|_| Refusal::Reach)?;
         let id = letter.id();
+        // A letter taken before (sent again after a lost answer, or come
+        // through the mailbox too) costs the sender nothing more.
+        if lock(&self.inner.seen).contains(&id) {
+            return Ok(());
+        }
+        let today = self.inner.checker.today();
+        lock(&self.inner.quota)
+            .count(&self.inner.config.limits, &person, today, What::Message)
+            .map_err(|_| Refusal::Quota)?;
         if lock(&self.inner.seen).first(id) {
             let _ = self
                 .inner

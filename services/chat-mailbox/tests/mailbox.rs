@@ -117,7 +117,7 @@ async fn two_test_devices_meet_through_relay_and_mailbox() {
     std::fs::write(
         dir.join("mailbox.toml"),
         format!(
-            "data_dir = \"data\"\nrules = {:?}\nkey_file = \"secrets/mailbox.hex\"\nrelays = [\"{url}\"]\nbind = \"127.0.0.1:0\"\ntrust_ca_files = [\"ca.pem\"]\n[chain]\naudience = \"{}\"\n{issuers}\naccounts_file = \"accounts.toml\"\n",
+            "data_dir = \"data\"\nrules = {:?}\nkey_file = \"secrets/mailbox.hex\"\nrelays = [\"{url}\"]\nbind = [\"127.0.0.1:0\"]\ntrust_ca_files = [\"ca.pem\"]\n[chain]\naudience = \"{}\"\n{issuers}\naccounts_file = \"accounts.toml\"\n",
             s(&rules),
             "07".repeat(32)
         ),

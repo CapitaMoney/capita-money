@@ -28,7 +28,11 @@ async fn device(relay: Option<&RelayMap>, secret: u8, direct: bool) -> IrohTrans
         secret: [secret; 32],
         direct,
         publish_direct: direct,
-        bind: direct.then(|| "127.0.0.1:0".parse().unwrap()),
+        bind: if direct {
+            vec!["127.0.0.1:0".parse().unwrap()]
+        } else {
+            Vec::new()
+        },
         insecure_relay_tls: true,
         ..IrohConfig::default()
     };

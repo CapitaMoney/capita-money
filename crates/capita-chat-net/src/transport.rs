@@ -148,16 +148,28 @@ pub async fn write_frame(w: &mut Writer, bytes: &[u8]) -> Result<(), NetError> {
 ///
 /// # Errors
 /// [`NetError::Closed`] when the stream ends first; [`NetError::TooLarge`]
-/// for a longer frame (nothing of it is read into memory).
+/// for a longer frame (nothing of it is read into memory). Memory grows
+/// with the bytes that really arrive, not with the length announced: a
+/// peer that announces 8 MiB and sends nothing holds no 8 MiB.
 pub async fn read_frame(r: &mut Reader, max: usize) -> Result<Vec<u8>, NetError> {
+    /// What is set aside before the bytes come.
+    const FIRST: usize = 64 * 1024;
     let mut len = [0u8; 4];
     r.read_exact(&mut len).await.map_err(|_| NetError::Closed)?;
-    let n = usize::try_from(u32::from_le_bytes(len)).map_err(|_| NetError::TooLarge)?;
-    if n > max {
+    let n = u32::from_le_bytes(len);
+    let size = usize::try_from(n).map_err(|_| NetError::TooLarge)?;
+    if size > max {
         return Err(NetError::TooLarge);
     }
-    let mut buf = vec![0u8; n];
-    r.read_exact(&mut buf).await.map_err(|_| NetError::Closed)?;
+    let mut buf = Vec::with_capacity(size.min(FIRST));
+    (&mut *r)
+        .take(u64::from(n))
+        .read_to_end(&mut buf)
+        .await
+        .map_err(|_| NetError::Closed)?;
+    if buf.len() != size {
+        return Err(NetError::Closed);
+    }
     Ok(buf)
 }
 
