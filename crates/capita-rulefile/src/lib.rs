@@ -514,6 +514,8 @@ pub struct VotingRules {
     pub max_duration: Rule<Span>,
     /// Time the trustees have to count after a poll closes.
     pub count_window: Rule<Span>,
+    /// Time each step of a council may take (join, deal, check, answer).
+    pub council_step: Rule<Span>,
     /// How often a voter may change the ballot.
     pub max_revotes: Rule<u8>,
     /// Ballots one block takes.
@@ -980,6 +982,12 @@ impl RuleSet {
                 "must be above zero: the trustees need time",
             ));
         }
+        if v.council_step.value.0.is_zero() {
+            return Err(Error::at(
+                "voting.council_step",
+                "must be above zero: the trustees need time",
+            ));
+        }
         if v.ballots_per_block.value == 0 {
             return Err(Error::at(
                 "voting.ballots_per_block",
@@ -1317,6 +1325,11 @@ impl RuleSet {
                 "voting.count_window",
                 &v.count_window,
                 v.count_window.value.to_string(),
+            ),
+            value(
+                "voting.council_step",
+                &v.council_step,
+                v.council_step.value.to_string(),
             ),
             value(
                 "voting.max_revotes",

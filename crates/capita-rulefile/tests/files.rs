@@ -333,7 +333,7 @@ fn the_register_names_files_that_exist() {
 fn the_overview_lists_every_rule_with_its_status() {
     let set = fixture();
     let lines = set.lines();
-    let values = 71 + set.issuance.ladder.len() + set.caps.country.len();
+    let values = 72 + set.issuance.ladder.len() + set.caps.country.len();
     assert_eq!(lines.len(), values + set.register.len());
     let line = |path: &str| lines.iter().find(|l| l.path == path).unwrap();
     assert_eq!(line("chat.messages_per_day").value, "500");
@@ -365,6 +365,7 @@ fn the_overview_lists_every_rule_with_its_status() {
     assert_eq!(line("voting.proof_system").value, "groth16-bn254-poseidon");
     assert_eq!(line("voting.threshold").value, "3");
     assert_eq!(line("voting.send_delay").value, "10 minutes");
+    assert_eq!(line("voting.council_step").value, "3 days");
 }
 
 #[test]

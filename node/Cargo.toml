@@ -20,6 +20,7 @@ async-trait = "0.1"
 getrandom = "0.2"
 pallet-capita-ballot = { workspace = true, default-features = true }
 clap = { workspace = true, features = ["derive"] }
+frame-benchmarking-cli = { workspace = true, optional = true }
 futures = { workspace = true, features = ["thread-pool"] }
 jsonrpsee = { workspace = true, features = ["server"] }
 
@@ -58,3 +59,12 @@ default = []
 # and adds a long build step.
 rocksdb = ["sc-cli/rocksdb", "sc-service/rocksdb"]
 try-runtime = ["capita-runtime/try-runtime", "sp-runtime/try-runtime"]
+# The `benchmark pallet` subcommand, for the weights (scripts/benchmark-pallet.sh).
+runtime-benchmarks = [
+	"capita-runtime/runtime-benchmarks",
+	"dep:frame-benchmarking-cli",
+	"frame-benchmarking-cli/runtime-benchmarks",
+	"pallet-capita-ballot/runtime-benchmarks",
+	"sc-service/runtime-benchmarks",
+	"sp-runtime/runtime-benchmarks",
+]

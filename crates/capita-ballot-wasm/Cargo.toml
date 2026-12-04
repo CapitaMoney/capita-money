@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 [package]
 name = "capita-ballot-wasm"
-description = "The secret ballot for the app (ADR 0035): capita-ballot as a WebAssembly module with a JSON interface – voting secret, ballots with proofs, the bytes of the calls. Built by app/scripts/build-ballot-wasm.sh."
+description = "The secret ballot for the app (ADR 0035): capita-ballot as a WebAssembly module with a JSON interface – voting secret, ballots with proofs, the trustee's steps (capita-trustee), the bytes of the calls. Built by app/scripts/build-ballot-wasm.sh."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -20,6 +20,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 capita-ballot = { workspace = true, features = ["prove", "serde", "scale"] }
+capita-trustee = { path = "../../tools/ballot-trustee", default-features = false }
 codec = { workspace = true }
 rand_chacha = { version = "0.3", default-features = false }
 serde = { version = "1", features = ["derive"] }
