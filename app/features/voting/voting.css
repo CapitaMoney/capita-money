@@ -6,3 +6,7 @@
 .vote-row{padding:10px 2px;border-bottom:1px solid rgba(140,235,175,.14)}
 .vote-row .c{float:right;font-family:var(--f-disp);font-variant-numeric:tabular-nums}
 .vote-ok{color:var(--good)}
+.trustee-card{margin-bottom:14px}
+.trustee-card .trustee-step{font-family:var(--f-disp);font-size:19px;color:var(--ink)}
+.trustee-card .trustee-out{color:var(--warn)}
+.trustee-card .btn{margin-top:8px}

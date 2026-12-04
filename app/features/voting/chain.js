@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // What the voting feature reads of the chain (pallet-capita-ballot, index
-// 26): storage addresses and the SCALE forms of its values. The runtime
+// 26): storage addresses and the SCALE forms of its values – the voter's
+// and the trustee's. The runtime
 // writes the same bytes into vectors.json (runtime/src/tests.rs,
 // a_secret_poll_on_the_test_chain); tests/voting.test.mjs decodes them.
 import { twox128, xxhash64 } from "../../chain/xxhash.js";
@@ -16,6 +17,7 @@ function u64le(n) {
   for (let i = 0; i < 8; i++) { out[i] = Number(v & 0xffn); v >>= 8n; }
   return out;
 }
+const u16le = (n) => Uint8Array.of(n & 0xff, (n >> 8) & 0xff);
 const twox64Concat = (bytes) => concat(u64le(xxhash64(bytes)), bytes);
 const blake2_128Concat = (bytes) => concat(blake2b(bytes, 16), bytes);
 
@@ -25,6 +27,16 @@ export const at = Object.freeze({
   poll: (n) => concat(prefix("Polls"), twox64Concat(u32le(n))),
   leaves: (page) => concat(prefix("Leaves"), twox64Concat(u32le(page))),
   ballot: (poll, nullifierHex) => concat(prefix("Ballots"), twox64Concat(u32le(poll)), blake2_128Concat(fromHex(nullifierHex))),
+  // the trustees' side
+  nextCouncil: () => prefix("NextCouncil"),
+  council: (n) => concat(prefix("Councils"), twox64Concat(u32le(n))),
+  deal: (council, dealer) => concat(prefix("Deals"), twox64Concat(u32le(council)), twox64Concat(u16le(dealer))),
+  complaints: (council, dealer) => concat(prefix("Complaints"), twox64Concat(u32le(council)), twox64Concat(u16le(dealer))),
+  shareKey: (council, trustee) => concat(prefix("ShareKeys"), twox64Concat(u32le(council)), twox64Concat(u16le(trustee))),
+  tally: (poll) => concat(prefix("Tally"), twox64Concat(u32le(poll))),
+  partials: (poll, trustee) => concat(prefix("Partials"), twox64Concat(u32le(poll)), twox64Concat(u16le(trustee))),
+  /** The chain's clock (`Timestamp::Now`, milliseconds). */
+  now: () => concat(twox128(enc.encode("Timestamp")), twox128(enc.encode("Now"))),
 });
 
 /** Leaves per page of the census (pallet's PAGE). */
@@ -36,6 +48,7 @@ function reader(bytes) {
   const take = (n) => { if (i + n > bytes.length) throw new Error("short value"); const s = bytes.subarray(i, i + n); i += n; return s; };
   const r = {
     u8: () => take(1)[0],
+    u16: () => { const b = take(2); return b[0] | (b[1] << 8); },
     u32: () => { const b = take(4); return (b[0] | (b[1] << 8) | (b[2] << 16)) + b[3] * 2 ** 24; },
     u64: () => { const b = take(8); let v = 0n; for (let k = 7; k >= 0; k--) v = (v << 8n) | BigInt(b[k]); return Number(v); },
     compact() {
@@ -93,6 +106,49 @@ export function decodeStoredBallot(bytes) {
   const round = r.u8();
   if (!r.done()) throw new Error("ballot: bytes left over");
   return { round };
+}
+
+/** Where a council stands (`CouncilState`, by index). */
+export const STATES = Object.freeze(["joining", "dealing", "checking", "ready", "failed", "answering"]);
+/** Why a trustee was left out (`Fault`, by index). */
+export const FAULTS = Object.freeze(["noBoxKey", "noDeal", "noAnswer", "wrongAnswer", "wrongDecryption"]);
+
+/** A council of trustees as stored. */
+export function decodeCouncil(bytes) {
+  const r = reader(bytes);
+  const flag = () => r.u8() === 1;
+  const fault = () => {
+    const kind = FAULTS[r.u8()];
+    if (!kind) throw new Error("council: unknown fault");
+    return kind === "wrongDecryption" ? { kind, poll: r.u32() } : { kind };
+  };
+  const c = {
+    trustees: r.vec(r.bytes32),
+    threshold: r.u16(),
+    boxKeys: r.vec(() => r.option(r.bytes32)),
+    dealt: r.vec(flag),
+    checked: r.vec(flag),
+    out: r.vec(() => r.option(fault)),
+    state: STATES[r.u8()],
+    stepEnds: r.u64(),
+    key: r.option(r.bytes32),
+  };
+  if (!c.state) throw new Error("council: unknown state");
+  if (!r.done()) throw new Error("council: bytes left over");
+  return c;
+}
+
+/** The complaints against one dealer: who complained, whether answered. */
+export function decodeComplaints(bytes) {
+  const r = reader(bytes);
+  const out = r.vec(() => ({ by: r.u16(), answered: r.option(r.bytes32) !== null }));
+  if (!r.done()) throw new Error("complaints: bytes left over");
+  return out;
+}
+
+/** The chain's clock in seconds (`Timestamp::Now` is in milliseconds). */
+export function decodeNow(bytes) {
+  return Math.floor(reader(bytes).u64() / 1000);
 }
 
 /** The poll's census as it was at the opening: emptied leaves as zero. */

@@ -26,8 +26,32 @@ pub struct VerifiedPersons;
 
 impl pallet_capita_ballot::Persons<AccountId> for VerifiedPersons {
     fn person(who: &AccountId) -> Option<[u8; 32]> {
-        Capita::person_of(&Capita::id(who.clone())).map(|person| person.0)
+        let person = Capita::person_of(&Capita::id(who.clone())).map(|person| person.0);
+        #[cfg(feature = "runtime-benchmarks")]
+        let person = person.or_else(|| benchmark_person(who));
+        person
     }
+
+    /// The benchmarks' persons: a mark of their own in storage, read in
+    /// place of a verified account (one read, as the real check).
+    #[cfg(feature = "runtime-benchmarks")]
+    fn make_person(who: &AccountId) {
+        let key = benchmark_key(who);
+        frame_support::storage::unhashed::put_raw(&key, &[1]);
+    }
+}
+
+#[cfg(feature = "runtime-benchmarks")]
+fn benchmark_key(who: &AccountId) -> alloc::vec::Vec<u8> {
+    let mut key = b":bench:person:".to_vec();
+    key.extend_from_slice(who.as_ref());
+    key
+}
+
+#[cfg(feature = "runtime-benchmarks")]
+fn benchmark_person(who: &AccountId) -> Option<[u8; 32]> {
+    frame_support::storage::unhashed::get_raw(&benchmark_key(who))
+        .map(|_| sp_core::hashing::blake2_256(who.as_ref()))
 }
 
 /// The verifying key of the census proof of the test chains (single-party

@@ -296,6 +296,9 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
          \x20   /// Time to count after a poll closes (`voting.count_window`).\n\
          \x20   pub const VOTING_COUNT_WINDOW: capita_core::types::Duration =\n\
          \x20       capita_core::types::Duration::from_secs({v_window});\n\
+         \x20   /// Time each step of a council may take (`voting.council_step`).\n\
+         \x20   pub const VOTING_COUNCIL_STEP: capita_core::types::Duration =\n\
+         \x20       capita_core::types::Duration::from_secs({v_step});\n\
          \x20   /// How often a voter may change the ballot (`voting.max_revotes`).\n\
          \x20   pub const VOTING_MAX_REVOTES: u8 = {v_revotes};\n\
          \x20   /// Ballots one block takes (`voting.ballots_per_block`).\n\
@@ -372,6 +375,7 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
         v_min = set.voting.min_duration.value.0.secs(),
         v_max = set.voting.max_duration.value.0.secs(),
         v_window = set.voting.count_window.value.0.secs(),
+        v_step = set.voting.council_step.value.0.secs(),
         v_revotes = set.voting.max_revotes.value,
         v_per_block = set.voting.ballots_per_block.value,
         v_reencrypt = set.voting.reencrypt_per_block.value,

@@ -29,6 +29,15 @@
 //! | `ballot` | `poll`, `context`, `leaves`, `secret`, `chosen`, `round`, `random` (32 bytes) | `ballot`, `call` (bytes of `ballot.cast`) |
 //! | `cast` | `poll`, `ballot` | `call` |
 //! | `verify` | `context`, `ballot`, `key` | `true` |
+//! | `trustee` | `step`, `genesis`, `store`, `secrets`, `council`, `index`, `poll`, `random` (32 bytes) | `secrets`, `call`, `complaints`, `counts` |
+//!
+//! `trustee` runs one step of a trustee of a council (`capita-trustee`, the
+//! same code as the command line tool): `join`, `deal`, `check`, `answer`,
+//! `close`, `share`, `count`. `store` is the chain as the app read it –
+//! storage values by address, hex – and `genesis` the first block's hash;
+//! `secrets` is what the trustee keeps (the answer's `secrets` replaces
+//! it). `call` is null when there is nothing to send (`answer` without an
+//! open complaint).
 //!
 //! The proving key is loaded once with [`load_key`]. In memory, the bytes
 //! go in and out through three exported functions (`ballot_alloc`, `ballot_free`,
@@ -36,6 +45,7 @@
 
 #![allow(unsafe_code)]
 
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use capita_ballot::ballot::make::{ballot, nullifier_of, Voter};
@@ -113,6 +123,69 @@ struct BallotReq {
 struct CastReq {
     poll: u32,
     ballot: Ballot,
+}
+
+#[derive(Deserialize)]
+struct TrusteeReq {
+    step: String,
+    genesis: String,
+    #[serde(default)]
+    store: BTreeMap<String, String>,
+    #[serde(default)]
+    secrets: Option<capita_trustee::Secrets>,
+    #[serde(default)]
+    council: u32,
+    #[serde(default)]
+    index: u16,
+    #[serde(default)]
+    poll: u32,
+    #[serde(default)]
+    random: Option<String>,
+}
+
+fn trustee(r: TrusteeReq) -> Result<Value, String> {
+    use capita_trustee as t;
+    let mut store = BTreeMap::new();
+    for (at, value) in &r.store {
+        store.insert(t::unhex(at)?, t::unhex(value)?);
+    }
+    let chain = t::Snapshot {
+        store,
+        genesis: unhex::<32>(&r.genesis)?,
+    };
+    let mut rng = rand_chacha::ChaCha20Rng::from_seed(unhex::<32>(
+        r.random.as_deref().unwrap_or(&"00".repeat(32)),
+    )?);
+    if r.random.is_none() && matches!(r.step.as_str(), "join" | "deal" | "count") {
+        return Err("this step needs 32 random bytes".into());
+    }
+    let me = || r.secrets.clone().ok_or("no secrets of this trustee");
+    let call = |c: &[u8]| hex(c);
+    Ok(match r.step.as_str() {
+        "join" => {
+            let (secrets, c) = t::join(&chain, r.council, r.index, &mut rng)?;
+            json!({ "secrets": secrets, "call": call(&c) })
+        }
+        "deal" => {
+            let (secrets, c) = t::deal(&chain, &me()?, &mut rng)?;
+            json!({ "secrets": secrets, "call": call(&c) })
+        }
+        "check" => {
+            let (secrets, c, complaints) = t::check(&chain, &me()?)?;
+            json!({ "secrets": secrets, "call": call(&c), "complaints": complaints })
+        }
+        "answer" => {
+            let c = t::answer(&chain, &me()?)?;
+            json!({ "call": c.map(|c| call(&c)) })
+        }
+        "close" => json!({ "call": call(&t::close(&chain, r.council)?) }),
+        "share" => json!({ "secrets": t::share(&chain, &me()?)? }),
+        "count" => {
+            let (secrets, c, counts) = t::count(&chain, &me()?, r.poll, &mut rng)?;
+            json!({ "secrets": secrets, "call": call(&c), "counts": counts })
+        }
+        other => return Err(format!("unknown trustee step {other}")),
+    })
 }
 
 #[derive(Deserialize)]
@@ -209,6 +282,7 @@ fn op(name: &str, request: &str) -> Result<Value, String> {
                 .map_err(|e| format!("{e:?}"))?;
             Ok(json!(true))
         }
+        "trustee" => trustee(serde_json::from_str(request).map_err(parse)?),
         other => Err(format!("unknown operation {other}")),
     }
 }
