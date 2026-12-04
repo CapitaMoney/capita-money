@@ -69,7 +69,9 @@ capita-door = { path = "crates/capita-door", default-features = false }
 capita-goods = { path = "crates/capita-goods", default-features = false }
 capita-keys = { path = "crates/capita-keys", default-features = false }
 capita-keyshare = { path = "crates/capita-keyshare" }
-capita-mrtd = { path = "crates/capita-mrtd" }
+# Without OpenSSL (`check`) for the phone (WebAssembly); the identity
+# service turns `check` on.
+capita-mrtd = { path = "crates/capita-mrtd", default-features = false }
 capita-person-key = { path = "crates/capita-person-key", default-features = false }
 capita-rulefile = { path = "crates/capita-rulefile" }
 capita-rules = { path = "crates/capita-rules", default-features = false }

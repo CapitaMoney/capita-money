@@ -134,6 +134,68 @@ fn false_complaint(s: &Session, liar: &P, deal: &Deal) -> Complaint {
     c
 }
 
+/// The attack the warning of task 2.8 describes: dealer 2 posts dealer 1's
+/// ephemeral key (or a multiple of it) in its seal to holder 4 and seals
+/// garbage. Were holder 4 to complain, it would reveal `x_4 · E` – the
+/// secret of dealer 1's seal to holder 4 – and enough such reveals give away
+/// the key. The proof of knowledge on every ephemeral key stops it before
+/// any complaint: the deal fails the public checks, holder 4 has nothing to
+/// complain about, and dealer 2 is left out.
+#[test]
+fn a_dealer_who_borrows_another_dealer_s_seal_key_is_left_out_and_nothing_is_revealed() {
+    use std::cell::RefCell;
+    let holders = parties(&[1, 2, 3, 4, 5], 6);
+    let s = session(3, &holders, None, 7);
+    for variant in 0..3u8 {
+        let first: RefCell<Option<Deal>> = RefCell::new(None);
+        let cheat = |dealer: u16, deal: &mut Deal| {
+            if dealer == 1 {
+                *first.borrow_mut() = Some(deal.clone());
+            }
+            if dealer == 2 {
+                let honest = first.borrow().clone().unwrap();
+                let theirs = &honest.sealed[3];
+                match variant {
+                    // the same key, with dealer 1's proof
+                    0 => {
+                        deal.sealed[3].ephemeral = theirs.ephemeral;
+                        deal.sealed[3].knowledge = theirs.knowledge;
+                    }
+                    // the same key, with its own (other) proof
+                    1 => deal.sealed[3].ephemeral = theirs.ephemeral,
+                    // twice the key
+                    _ => {
+                        let e = point(&theirs.ephemeral).unwrap() * Scalar::from(2u8);
+                        deal.sealed[3].ephemeral = bytes(&e);
+                    }
+                }
+                deal.sealed[3].value = [7u8; 32];
+                resign(&s, &holders[1], deal);
+            }
+        };
+        let dealers: Vec<_> = holders.iter().map(|p| (p, None)).collect();
+        let out = ceremony(&s, &dealers, &holders, &cheat, &[], 11).unwrap();
+        assert!(
+            out.complaints.is_empty(),
+            "variant {variant}: a seal key revealed"
+        );
+        assert_eq!(
+            out.resolution.dealers,
+            vec![1, 3, 4, 5],
+            "variant {variant}"
+        );
+        assert!(out
+            .resolution
+            .blamed
+            .iter()
+            .any(|b| b.party == Party::Dealer(2)
+                && matches!(&b.why, Why::Malformed(m) if m.contains("proof of knowledge"))));
+        // the cheater is left out as a holder too (by its signing key)
+        let active: Vec<u16> = out.record.active().iter().map(|h| h.holder.index).collect();
+        assert_eq!(active, vec![1, 3, 4, 5]);
+    }
+}
+
 #[test]
 fn a_holder_who_complains_about_a_good_value_is_blamed() {
     let holders = parties(&[1, 2, 3, 4, 5], 4);
@@ -262,6 +324,7 @@ fn malformed_deals_are_left_out() {
                     to: 6,
                     ephemeral: deal.sealed[0].ephemeral,
                     value: [0; 32],
+                    knowledge: deal.sealed[0].knowledge,
                 });
             }
             _ => return,

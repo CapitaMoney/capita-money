@@ -21,7 +21,9 @@
 //!
 //! 1. **Deal.** Each dealer draws a polynomial of degree `t − 1`, posts the
 //!    commitments `a_k · G` of its coefficients and, sealed to each holder,
-//!    the holder's value of the polynomial. A new key: every holder deals a
+//!    the holder's value of the polynomial, each seal with a proof that the
+//!    dealer knows its one-time key (else a complaint could reveal another
+//!    dealer's seal). A new key: every holder deals a
 //!    random secret and proves it knows it ([`Knowledge`]). A handed-on key:
 //!    the old holders deal their old shares; their first commitment must be
 //!    their public share of the old record.
@@ -277,6 +279,16 @@ pub struct Sealed {
     /// The value, masked with a pad from `r · seal`.
     #[serde(with = "wire::hex32")]
     pub value: [u8; 32],
+    /// Proof that the dealer knows `r`, bound to the session, the dealer
+    /// and the holder. Without it a cheating dealer could post another
+    /// dealer's ephemeral key (or a multiple of it) to a holder: the honest
+    /// complaint would then reveal the secret of the other dealer's seal.
+    #[serde(with = "wire::hex64")]
+    pub knowledge: [u8; 64],
+}
+
+fn seal_context<'a>(context: &'a [u8; 32], dealer: &'a [u8; 2], to: &'a [u8; 2]) -> [&'a [u8]; 4] {
+    [context, b"seal", dealer, to]
 }
 
 /// Round 1: one dealer's commitments and sealed values.
@@ -308,6 +320,7 @@ impl Deal {
             sealed.extend_from_slice(&s.to.to_be_bytes());
             sealed.extend_from_slice(&s.ephemeral);
             sealed.extend_from_slice(&s.value);
+            sealed.extend_from_slice(&s.knowledge);
         }
         let knowledge: &[u8] = self.knowledge.as_ref().map_or(&[], |k| k.as_slice());
         hash32(
@@ -368,6 +381,8 @@ impl Deal {
             let ephemeral = base(&r);
             let shared = to_point * r;
             let pad = pad(&context, dealer, h.index, &ephemeral, &shared);
+            let (d, to) = (dealer.to_be_bytes(), h.index.to_be_bytes());
+            let knowledge = Knowledge::prove(&seal_context(&context, &d, &to), &r, rng).to_bytes();
             let mut masked = value.to_bytes();
             for (m, p) in masked.iter_mut().zip(pad.iter()) {
                 *m ^= p;
@@ -376,6 +391,7 @@ impl Deal {
                 to: h.index,
                 ephemeral: bytes(&ephemeral),
                 value: masked,
+                knowledge,
             });
             value.zeroize();
             r.zeroize();
@@ -604,6 +620,14 @@ fn check_deal(
         }
         let e =
             point(&s.ephemeral).ok_or_else(|| Why::Malformed("ephemeral not a point".into()))?;
+        let (d, to) = (deal.dealer.to_be_bytes(), s.to.to_be_bytes());
+        let known = Knowledge::from_bytes(&s.knowledge)
+            .is_some_and(|k| k.verify(&seal_context(context, &d, &to), &e));
+        if !known {
+            return Err(Why::Malformed(
+                "ephemeral key without proof of knowledge".into(),
+            ));
+        }
         sealed.insert(s.to, (e, s.value));
     }
     Ok(Checked {
