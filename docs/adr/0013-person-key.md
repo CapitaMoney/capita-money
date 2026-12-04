@@ -26,7 +26,7 @@ RFC 9497, OPRF(ristretto255, SHA-512), mode 0; the key of the function derived f
 - **b. In a separate key service**, asked blindly: the identity service sends blinded data, the key service never sees a name, the identity service never sees the secret; a rate limit stops the testing of names.
 - **c. Shared among several services** (threshold): no centre.
 
-All three compute the same function. Going from a to b to c changes no person key, no claim and no chain code: one interface (`KeyService`). b and c are not built.
+All three compute the same function. Going from a to b to c changes no person key, no claim and no chain code: one interface (`KeyService`). b is not built; c is built: `capita-keyshare` with the share-holder service, [ADR 0038](0038-on-device-verification.md) section 6 – the alpha's secret is handed to the holders, every person key stays.
 
 ### Namesakes
 Two people with the same canonical form (same name, same birthday). The service keeps, next to a person key, a keyed tag of a further fact – the place of birth, where the document states it. A request with the same canonical form and another tag is another person and gets the key with the next counter (up to four). Without the further fact a namesake counts as the same person. The tag is never published.
