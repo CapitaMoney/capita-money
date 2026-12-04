@@ -18,6 +18,8 @@ capita-credential = { workspace = true, features = ["std"] }
 capita-attest = { workspace = true }
 capita-door = { workspace = true, features = ["std"] }
 capita-face = { path = "../face" }
+capita-keyshare = { workspace = true }
+capita-keyshare-service = { workspace = true }
 capita-mrtd = { workspace = true, features = ["check"] }
 capita-person-key = { workspace = true, features = ["local"] }
 capita-rulefile = { workspace = true }
@@ -36,3 +38,4 @@ ureq = { version = "2.12", default-features = false, features = ["tls", "json"] 
 
 [dev-dependencies]
 blake2 = "0.10.6"
+rand_core = { version = "0.6", features = ["getrandom"] }

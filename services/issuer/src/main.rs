@@ -76,6 +76,10 @@ fn run() -> Result<(), String> {
                     Ok::<_, String>(Challenger::new(settings, secret.trim().to_owned()))
                 })
                 .transpose()?;
+            eprintln!(
+                "capita-issuer: person key {}",
+                service.person_key_service().describe()
+            );
             if config.checks.test {
                 eprintln!(
                     "capita-issuer: the TEST CHECK is on – this service verifies nobody. Test chains only."

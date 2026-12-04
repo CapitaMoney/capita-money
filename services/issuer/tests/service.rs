@@ -881,3 +881,139 @@ fn two_devices_hand_words_over_through_a_box() {
     );
     assert_eq!(status, 400);
 }
+
+/// The person key's secret shared among five holders on this machine
+/// (ADR 0038): the configured service computes the same person keys as
+/// with the secret in its own file.
+#[test]
+fn the_person_key_shared_among_holders_is_the_same_as_the_local_one() {
+    use capita_issuer::config::PersonKey;
+    use capita_keyshare::dkg::Opened;
+    use capita_keyshare::{open, resolve, share_of, Deal, Gate, HolderSecret, KeyRecord, Session};
+    use capita_keyshare_service::http::{serve_on, Node};
+    use capita_person_key::KeyService;
+    use std::sync::Arc;
+
+    let dir = temp("shared");
+    let alpha = [1u8; 32];
+    let client_seed = [0x42u8; 32];
+    let client_key = ed25519_dalek::SigningKey::from_bytes(&client_seed)
+        .verifying_key()
+        .to_bytes();
+    // five holders, listening
+    let seeds: Vec<[u8; 32]> = (1..=5u8).map(|i| [i; 32]).collect();
+    let mut nodes = Vec::new();
+    let mut holders = Vec::new();
+    for (seed, i) in seeds.iter().zip(1u16..) {
+        let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+        let url = format!("http://{}", server.server_addr().to_ip().unwrap());
+        let me = HolderSecret::from_seed(seed);
+        holders.push(me.public(i, &url));
+        let node = Arc::new(Node::new(me, url, false));
+        let (n, s) = (node.clone(), server);
+        std::thread::spawn(move || serve_on(&n, &s));
+        nodes.push(node);
+    }
+    // the alpha secret handed on to them, 3 of 5 (without a board: the
+    // functions of capita-keyshare directly)
+    let mover = HolderSecret::from_seed(&[0x77; 32]);
+    let scalar = capita_keyshare::eval::scalar_of_local_secret(&alpha).unwrap();
+    let (whole, whole_share) = KeyRecord::whole(&scalar, &mover, "x");
+    let session = Session {
+        id: [3; 32],
+        threshold: 3,
+        holders,
+        from: Some(whole),
+    };
+    let mut rng = rand_core::OsRng;
+    let deals = vec![Deal::hand_on(&session, &mover, &whole_share, &mut rng).unwrap()];
+    for (seed, i) in seeds.iter().zip(1u16..) {
+        let me = HolderSecret::from_seed(seed);
+        let opened = open(&session, &deals[0], &me, i, &mut rng).unwrap();
+        assert!(matches!(opened, Some(Opened::Value(_))));
+    }
+    let resolution = resolve(&session, &deals, &[]).unwrap();
+    let mut record = resolution.record.clone();
+    let mut shares = Vec::new();
+    for (seed, i) in seeds.iter().zip(1u16..) {
+        let me = HolderSecret::from_seed(seed);
+        shares.push(share_of(&session, &resolution, &deals, &me, i).unwrap());
+        let signature = record.confirm(&me);
+        record.add_confirmation(i, signature).unwrap();
+    }
+    for (node, share) in nodes.iter().zip(shares) {
+        let mut clients = std::collections::BTreeMap::new();
+        clients.insert(client_key, "identity service".to_owned());
+        node.put_key(share, record.clone(), Gate::new(clients, 100, 300))
+            .unwrap();
+    }
+    // the identity service's files
+    let write = |name: &str, text: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    write("seed.hex", &hex(&[2; 32]));
+    write("secret.hex", &hex(&alpha));
+    write("record.json", &serde_json::to_string(&record).unwrap());
+    let client_file = dir.join("client.seed");
+    capita_keyshare_service::config::write_secret(&client_file, &hex(&client_seed)).unwrap();
+    let rules = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rules/alpha.toml");
+    let config = |keys: &str, store: &str| {
+        let text = format!(
+            "listen = \"127.0.0.1:0\"\nrules = {rules:?}\nstore = {store:?}\n\
+             [host]\naudience = \"0x{audience}\"\nissuer = 0\n\
+             [keys]\nsigning_seed_file = {seed:?}\n{keys}\n\
+             [policy]\nlevel = 1\n[checks]\ntest = true\n",
+            store = dir.join(store),
+            audience = hex(&AUDIENCE.0),
+            seed = dir.join("seed.hex"),
+        );
+        Config::load(&write("issuer.toml", &text)).unwrap()
+    };
+    let local = config(
+        &format!("person_key_secret_file = {:?}", dir.join("secret.hex")),
+        "local.jsonl",
+    )
+    .service()
+    .unwrap();
+    let shared_keys = format!(
+        "[keys.shared]\nrecord_file = {:?}\nclient_seed_file = {client_file:?}\n",
+        dir.join("record.json")
+    );
+    let shared = config(&shared_keys, "shared.jsonl").service().unwrap();
+    assert!(matches!(shared.person_key_service(), PersonKey::Shared(_)));
+    assert!(shared.person_key_service().describe().contains("3 of 5"));
+    for p in [
+        person("Kim", "Min", "1980-01-01"),
+        person("Anna", "Berg", "1974-08-12"),
+    ] {
+        assert_eq!(
+            shared.person_key_of(&p).unwrap(),
+            local.person_key_of(&p).unwrap(),
+            "same person key"
+        );
+    }
+    assert_eq!(
+        shared.person_key_service().evaluate(b"x").unwrap(),
+        local.person_key_service().evaluate(b"x").unwrap()
+    );
+    // both, or neither, is refused
+    let both = format!(
+        "person_key_secret_file = {:?}\n{shared_keys}",
+        dir.join("secret.hex")
+    );
+    let refused = |keys: &str| config(keys, "x.jsonl").service().err().unwrap();
+    assert!(refused(&both).contains("not both"));
+    assert!(refused("").contains("is needed"));
+    // a record changed after the holders confirmed it does not stand
+    let mut small = record.clone();
+    small.holders.truncate(4);
+    write("small.json", &serde_json::to_string(&small).unwrap());
+    let small_keys = format!(
+        "[keys.shared]\nrecord_file = {:?}\nclient_seed_file = {client_file:?}\n",
+        dir.join("small.json")
+    );
+    assert!(refused(&small_keys).contains("small.json"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
