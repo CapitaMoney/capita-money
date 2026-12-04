@@ -1,6 +1,6 @@
 # ADR 0032 – Verified chat: Capita key, one account per person, MLS
 
-Status: prototype built (`crates/capita-chat`), test data only. Not built: transport (iroh), the device store, mailboxes, chat sanctions as a field on the chain, screens, video chat. Concept with the comparison of bases and the owner's open choices: `P04.7_technical-building-details/verified-chat.md` of the project.
+Status: prototype built (`crates/capita-chat`), test data only. The network – iroh transport, mailboxes, forum gossip, relays – is built and decided in ADR 0039 (2026-12-04). Not built: the device store, chat sanctions as a field on the chain, screens, video chat. Concept with the comparison of bases and the owner's open choices: `P04.7_technical-building-details/verified-chat.md` of the project.
 
 ## Context
 The owner wants a chat among verified members (rules diary 2discuss AB, 2026-11-14 to 16): open source, no bots, real names – „politeness because the name is published and nobody can walk away and open a new account“ –, comments under each chat, forums inspired by diaspora*, the data with the members (diary 24). Unverified members read but do not take part (diary 5, 32). The sanction ladder of diary 27 already takes social interaction away from step 3.
@@ -45,7 +45,7 @@ No fees (diary 12); free quota per person and day from the rules file: `chat.mes
 Not allowed (owner). The certificate has a field *kind*; every kind other than *person* is refused. A later bot kind belongs to 2discuss AG.
 
 ### Not in this crate
-Transport (iroh first, libp2p as fallback), the encrypted store on the device, the hand-over of chat archives with the device (ADR 0025), mailboxes (alpha on the owner's mini server, later always-on member devices, diary 31 direction), chat sanctions as a field of the account on the chain, reports and the decider, screens, video chat (LiveKit with keys from the MLS group).
+Transport, mailboxes and forum gossip (ADR 0039: `crates/capita-chat-net`, `services/chat-mailbox`, `services/chat-relay`; this crate holds the reach card and the sealed letter), the encrypted store on the device, the hand-over of chat archives with the device (ADR 0025), chat sanctions as a field of the account on the chain, reports and the decider, screens, video chat (LiveKit with keys from the MLS group).
 
 ## Consequences
 - The chat trusts the same things as the money: the chain and the identity services. A wrong account status on the chain is a wrong chat right.
@@ -54,4 +54,4 @@ Transport (iroh first, libp2p as fallback), the encrypted store on the device, t
 - Metadata (who talks with whom, IP addresses) stays visible to relays and mailboxes; hiding it is later research.
 - The name card is a new statement of the identity services: they need to sign it at verification (`services/issuer`, not built).
 - OpenMLS is a new dependency (MIT, compatible with AGPL-3.0); its updates are followed like the Polkadot SDK's.
-- Register entries: `chat-login`, `chat-one-account`, `chat-sanctions`, `chat-no-bots`, `chat-on-devices`, `chat-transport`.
+- Register entries: `chat-login`, `chat-one-account`, `chat-sanctions`, `chat-no-bots`, `chat-on-devices`, `chat-transport` (ADR 0039).

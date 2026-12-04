@@ -386,6 +386,30 @@ status = "default"
 source = "ADR 0032 (Claude's default)"
 note = "Days a chat certificate holds: the Capita key signs a chat key of the device for this long; the app renews it quietly. Shorter: a stolen phone's chat key ends sooner; longer: fewer fingerprint prompts."
 
+[chat.mailbox_keep_days]
+value = 14
+status = "default"
+source = "ADR 0039 (Claude's default)"
+note = "Days a mailbox keeps a sealed letter for a device that was offline. Fetched letters go at once; older ones are dropped. Longer: a phone that was off for a holiday still gets its messages; shorter: less waiting ciphertext on the always-on devices that host mailboxes."
+
+[chat.mailbox_item_bytes]
+value = 262144
+status = "default"
+source = "ADR 0039 (Claude's default)"
+note = "Largest sealed letter, in bytes (256 KiB), that a mailbox keeps or a device takes directly. A chat message of the longest text (16 KiB) fits many times; the welcome into a large group carries the group's tree and needs the room."
+
+[chat.mailbox_box_bytes]
+value = 16777216
+status = "default"
+source = "ADR 0039 (Claude's default)"
+note = "Most bytes (16 MiB) one device's box at a mailbox holds. Beyond it the mailbox refuses new letters for that device until it fetches; the senders keep them and try again."
+
+[chat.forum_keep_days]
+value = 30
+status = "default"
+source = "ADR 0039 (Claude's default)"
+note = "Days a forum keeper (an always-on device, alpha: the owner's mini server) keeps a public post, so that a phone that was offline catches up. The devices that follow a forum keep their own copies as long as they like."
+
 # ------------------------------------------------------------------- goods
 # Sold digital goods (diary 27, 28; ADR 0019): protection by identity, not
 # by locks. Read by the market service and the chain (capita-goods).
@@ -1048,7 +1072,21 @@ code = ["crates/capita-chat/src/group.rs", "crates/capita-chat/src/post.rs"]
 
 [[register]]
 id = "chat-transport"
-rule = "Chat messages and forum posts travel app to app (iroh), with mailboxes that hold ciphertext for devices that are offline: alpha on the owner's mini server with test data, later on always-on member devices."
+rule = "Chat messages and forum posts travel app to app over iroh (QUIC, hole punching), through relays members run themselves (rule 43) where no direct path exists. Every connection starts with the device showing its Capita identity and its reach card; a device that cannot is not let in, and only devices that showed one take part in forum gossip. In the browser the same code runs as WebAssembly on the relay path. libp2p is the fallback behind the same interface."
 status = "default"
-source = "diary 24, diary 31 (direction), ADR 0032"
-planned = "transport (iroh), device store, mailbox service"
+source = "diary 24, diary 31 (direction), rule 43, ADR 0032, ADR 0039 (Claude's design)"
+code = ["crates/capita-chat-net/src/transport.rs", "crates/capita-chat-net/src/iroh_net.rs", "crates/capita-chat-net/src/hello.rs", "crates/capita-chat/src/reach.rs", "services/chat-relay/src/lib.rs"]
+
+[[register]]
+id = "chat-mailbox"
+rule = "Mailboxes keep letters for devices that are offline, sealed to the receiving device so the mailbox cannot read them: a box only for an account that may receive (a posting ban still receives, a ban from social interaction does not), a letter only from an account that may write, within chat.messages_per_day; deleted when fetched, at the latest after chat.mailbox_keep_days; at most chat.mailbox_item_bytes per letter and chat.mailbox_box_bytes per box. Alpha: the owner's mini server with test data; any always-on device can run one."
+status = "default"
+source = "diary 24, diary 31 (direction), diary 32, ADR 0039 (Claude's design)"
+code = ["crates/capita-chat-net/src/host.rs", "crates/capita-chat-net/src/store_fs.rs", "crates/capita-chat/src/seal.rs", "services/chat-mailbox/src/lib.rs"]
+
+[[register]]
+id = "chat-forum-gossip"
+rule = "Forum posts spread by gossip among the devices that follow a forum; every device checks every post (identity, signature, right to write, chat.posts_per_day) and drops what fails; a neighbour that sends posts that cannot hold three times is not let in again. Always-on keepers keep the posts for chat.forum_keep_days so that devices that were offline catch up."
+status = "default"
+source = "diary 24, diary 32, ADR 0032, ADR 0039 (Claude's design)"
+code = ["crates/capita-chat-net/src/forum.rs", "crates/capita-chat-net/src/host.rs"]

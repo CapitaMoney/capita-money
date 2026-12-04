@@ -62,3 +62,24 @@ pub fn may_post(
     }
     Ok(person)
 }
+
+/// Whether `account` may receive private chats on `today` – keep a box at a
+/// mailbox, be a member of a group: the same as [`may_post`], except that a
+/// posting ban does not stop it (reading stays, ladder step 2). A ban from
+/// social interaction does (rule 27, step 3 and further).
+///
+/// # Errors
+/// [`Denied`]: why not.
+pub fn may_receive(
+    chain: &impl ChainView,
+    account: &AccountBytes,
+    today: u32,
+) -> Result<Person, Denied> {
+    match may_post(chain, account, today) {
+        Err(Denied::PostingBan { .. }) => chain
+            .account(account)
+            .and_then(|info| info.person)
+            .ok_or(Denied::NotVerified),
+        other => other,
+    }
+}

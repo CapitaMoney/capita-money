@@ -1,0 +1,35 @@
+# Capita Money – chat mailbox, example configuration (ADR 0039)
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Rule values (how many letters a day, how long letters and posts are kept,
+# how big a letter and a box may be) are not set here: the mailbox reads
+# them from the rules file (chat.*).
+
+# Boxes, letters and forum posts; one file each. While the mailbox runs,
+# hop.toml here says where devices reach it.
+data_dir = "data"
+rules = "rules/alpha.toml"
+# The network secret key. Make it, and see the hop: capita-chat-mailbox <this file> key
+key_file = "secrets/mailbox-key.hex"
+# Own relays (rule 43).
+relays = ["https://relay.example.org:3443"]
+# UDP for direct connections, one address per IP family (fixed ports the
+# firewall opens; left out: random ports).
+bind = ["0.0.0.0:7843", "[::]:7843"]
+# Whether the hop names direct addresses (an always-on host: yes).
+publish_direct = true
+# CA certificates to trust for the relays, e.g. the alpha's own CA.
+trust_ca_files = []
+# The operator's own limits.
+max_boxes = 10000
+max_forums = 1000
+sweep_minutes = 60
+
+[chain]
+# Hash of the chain's first block (what Capita keys sign for).
+audience = "0x0000000000000000000000000000000000000000000000000000000000000000"
+# Keys of the identity services whose name cards count (credential.issuers).
+issuers = []
+# Alpha: the members, from a file (test data) until the mailbox reads the
+# chain itself (P04 task 2.12). Read again when it changes.
+accounts_file = "accounts.toml"

@@ -1,0 +1,35 @@
+# Capita Money – chat relay, example configuration (ADR 0039, rule 43)
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# A relay sees which network keys talk, when and how much – never what.
+# Devices name it in their reach cards with one of public_urls.
+
+# Plain HTTP: captive-portal probe (and the relay itself without [tls]).
+http = "0.0.0.0:3340"
+# The URLs devices use; the relay signs them in its handshake.
+public_urls = ["https://relay.example.org:3443"]
+# QUIC address discovery: tells devices their public address (UDP).
+quic = "0.0.0.0:7842"
+# Only these network keys may use the relay (hex, one per line). Leave out:
+# everybody.
+# allow_file = "relay-allow.txt"
+
+[tls]
+https = "0.0.0.0:3443"
+# A certificate of its own (on the mini server: from the alpha's own CA,
+# make-ca.sh) ...
+cert_file = "secrets/relay.crt"
+key_file = "secrets/relay.key"
+# ... or Let's Encrypt (then no cert_file/key_file):
+# [tls.acme]
+# domains = ["relay.example.org"]
+# contact = ["mailto:relay@example.org"]
+# cache_dir = "acme"
+
+[limits]
+# Per client, through the relay.
+bytes_per_second = 2097152
+burst_bytes = 4194304
+# New connections per second.
+accept_per_second = 50.0
+accept_burst = 100

@@ -1,0 +1,592 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! `capita-chat-mailbox` – the always-on host of the verified chat
+//! (ADR 0039): mailboxes for devices that are offline and keeper of forum
+//! posts.
+//!
+//! - Only members: every device shows its Capita identity first
+//!   ([`capita_chat_net::hello`]); a box is opened only for an account that
+//!   may receive, a letter is taken only from one that may write, within
+//!   `chat.messages_per_day`.
+//! - Only sealed letters: the mailbox cannot open what it keeps. A letter
+//!   is deleted when its device fetched it, at the latest after
+//!   `chat.mailbox_keep_days`.
+//! - The values come from the rules file (`chat.*`); what is the
+//!   operator's own (ports, store, how many boxes) from the configuration.
+//!
+//! **Alpha:** who is a member is read from an accounts file (test data
+//! only) until the mailbox reads the chain itself (P04 task 2.12).
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, SystemTime};
+
+use capita_chat::chain::{AccountInfo, ChainView, Person};
+use capita_chat::quota::Limits;
+use capita_chat::reach::Hop;
+use capita_chat_net::check::{system_clock, Checker};
+use capita_chat_net::host::{Host, HostConfig};
+use capita_chat_net::iroh_net::{IrohConfig, IrohTransport};
+use capita_chat_net::store_fs::FsStore;
+use capita_keys::types::{AccountBytes, Audience, DeviceKey};
+use capita_rulefile::RuleSet;
+use rustls_pki_types::pem::PemObject as _;
+use rustls_pki_types::CertificateDer;
+use serde::{Deserialize, Serialize};
+
+/// How often the accounts file is checked for changes.
+pub const ACCOUNTS_RELOAD: Duration = Duration::from_secs(30);
+
+/// Lower-case hex.
+#[must_use]
+pub fn hex(bytes: &[u8]) -> String {
+    use core::fmt::Write as _;
+    let mut s = String::with_capacity(bytes.len().saturating_mul(2));
+    for b in bytes {
+        let _ = write!(s, "{b:02x}");
+    }
+    s
+}
+
+/// `N` bytes from hex (with or without `0x`).
+///
+/// # Errors
+/// Not `2 N` hex digits.
+pub fn unhex<const N: usize>(text: &str) -> Result<[u8; N], String> {
+    let t = text.trim();
+    let t = t.strip_prefix("0x").unwrap_or(t);
+    if t.len() != N.saturating_mul(2) || !t.is_ascii() {
+        return Err(format!("not {N} bytes in hex: {text}"));
+    }
+    let mut out = [0u8; N];
+    for (i, o) in out.iter_mut().enumerate() {
+        let pair = t
+            .get(i.saturating_mul(2)..i.saturating_mul(2).saturating_add(2))
+            .ok_or_else(|| format!("not hex: {text}"))?;
+        *o = u8::from_str_radix(pair, 16).map_err(|_| format!("not hex: {text}"))?;
+    }
+    Ok(out)
+}
+
+/// Where a device or host can be reached, as a file (`hop.toml`).
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct HopFile {
+    /// The network key (hex).
+    pub key: String,
+    /// Relay URLs.
+    #[serde(default)]
+    pub relays: Vec<String>,
+    /// Direct addresses.
+    #[serde(default)]
+    pub direct: Vec<String>,
+}
+
+impl HopFile {
+    /// From a hop.
+    #[must_use]
+    pub fn of(hop: &Hop) -> Self {
+        Self {
+            key: hex(&hop.key),
+            relays: hop.relays.clone(),
+            direct: hop.direct.clone(),
+        }
+    }
+
+    /// The hop.
+    ///
+    /// # Errors
+    /// The key is not 32 bytes in hex.
+    pub fn hop(&self) -> Result<Hop, String> {
+        Ok(Hop {
+            key: unhex::<32>(&self.key)?,
+            relays: self.relays.clone(),
+            direct: self.direct.clone(),
+        })
+    }
+
+    /// Reads a hop file.
+    ///
+    /// # Errors
+    /// Not readable, not valid.
+    pub fn read(path: &Path) -> Result<Hop, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let f: Self = toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        f.hop()
+    }
+
+    /// The file's text.
+    ///
+    /// # Errors
+    /// Never in practice.
+    pub fn text(hop: &Hop) -> Result<String, String> {
+        toml::to_string(&Self::of(hop)).map_err(|e| e.to_string())
+    }
+}
+
+/// One account of the accounts file.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AccountEntry {
+    /// The account (hex).
+    pub account: String,
+    /// Its keys: `ed25519:<hex>`, `passkey:<hex>`, `hardware:<hex>`.
+    pub keys: Vec<String>,
+    /// The person (hex) once verified.
+    pub person: Option<String>,
+    /// Whether it is active.
+    #[serde(default = "yes")]
+    pub active: bool,
+    /// Last day (exclusive) of a posting ban.
+    pub posting_ban_until: Option<u32>,
+    /// Last day (exclusive) of a ban from social interaction.
+    pub social_ban_until: Option<u32>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// The accounts file: `[[account]]` tables.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AccountsFile {
+    /// The accounts.
+    #[serde(default)]
+    pub account: Vec<AccountEntry>,
+}
+
+fn device_key(text: &str) -> Result<DeviceKey, String> {
+    let (kind, h) = text
+        .split_once(':')
+        .ok_or_else(|| format!("key without kind: {text}"))?;
+    match kind {
+        "ed25519" => Ok(DeviceKey::Ed25519(unhex::<32>(h)?)),
+        "passkey" => Ok(DeviceKey::Passkey(unhex::<33>(h)?)),
+        "hardware" => Ok(DeviceKey::Hardware(unhex::<33>(h)?)),
+        _ => Err(format!("unknown kind of key: {kind}")),
+    }
+}
+
+/// What the chain says about accounts, as far as the chat needs it.
+#[derive(Default, Debug)]
+struct Accounts {
+    accounts: BTreeMap<AccountBytes, AccountInfo>,
+    persons: BTreeMap<Person, AccountBytes>,
+}
+
+impl AccountsFile {
+    fn parse(&self) -> Result<Accounts, String> {
+        let mut out = Accounts::default();
+        for a in &self.account {
+            let account = unhex::<32>(&a.account)?;
+            let keys = a
+                .keys
+                .iter()
+                .map(|k| device_key(k))
+                .collect::<Result<Vec<_>, _>>()?;
+            let person = a.person.as_deref().map(unhex::<32>).transpose()?;
+            if let Some(p) = person {
+                // The first account of a person counts (one account per
+                // person, rule 1): the file's order is the chain's.
+                out.persons.entry(p).or_insert(account);
+            }
+            out.accounts.insert(
+                account,
+                AccountInfo {
+                    keys,
+                    person,
+                    active: a.active,
+                    posting_ban_until: a.posting_ban_until,
+                    social_ban_until: a.social_ban_until,
+                },
+            );
+        }
+        Ok(out)
+    }
+}
+
+/// The chain view of the alpha: an accounts file, read again when it
+/// changes.
+#[derive(Debug)]
+pub struct FileChain {
+    path: PathBuf,
+    state: RwLock<(Option<SystemTime>, Accounts)>,
+}
+
+impl FileChain {
+    /// Reads the file.
+    ///
+    /// # Errors
+    /// Not readable, not valid.
+    pub fn open(path: PathBuf) -> Result<Arc<Self>, String> {
+        let chain = Arc::new(Self {
+            path,
+            state: RwLock::new((None, Accounts::default())),
+        });
+        chain.reload()?;
+        Ok(chain)
+    }
+
+    /// Reads the file again if it changed; answers whether it did.
+    ///
+    /// # Errors
+    /// Not readable, not valid (the old state stays).
+    pub fn reload(&self) -> Result<bool, String> {
+        let mtime = std::fs::metadata(&self.path)
+            .and_then(|m| m.modified())
+            .map_err(|e| format!("{}: {e}", self.path.display()))?;
+        if self.read().0 == Some(mtime) {
+            return Ok(false);
+        }
+        let text = std::fs::read_to_string(&self.path)
+            .map_err(|e| format!("{}: {e}", self.path.display()))?;
+        let file: AccountsFile =
+            toml::from_str(&text).map_err(|e| format!("{}: {e}", self.path.display()))?;
+        let accounts = file
+            .parse()
+            .map_err(|e| format!("{}: {e}", self.path.display()))?;
+        *self
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = (Some(mtime), accounts);
+        Ok(true)
+    }
+
+    fn read(&self) -> std::sync::RwLockReadGuard<'_, (Option<SystemTime>, Accounts)> {
+        self.state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// How many accounts it knows.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.read().1.accounts.len()
+    }
+
+    /// Whether it knows none.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl ChainView for FileChain {
+    fn account(&self, account: &AccountBytes) -> Option<AccountInfo> {
+        self.read().1.accounts.get(account).cloned()
+    }
+    fn first_account_of(&self, person: &Person) -> Option<AccountBytes> {
+        self.read().1.persons.get(person).copied()
+    }
+}
+
+/// The configuration file.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    /// Where boxes, letters and posts are kept.
+    pub data_dir: PathBuf,
+    /// The rules file (`chat.*` values).
+    pub rules: PathBuf,
+    /// The network secret key (64 hex digits); made by the `key` command.
+    pub key_file: PathBuf,
+    /// Relays (own, rule 43). Empty: direct connections only.
+    #[serde(default)]
+    pub relays: Vec<String>,
+    /// UDP addresses to bind, at most one per IP family, e.g.
+    /// `["0.0.0.0:7843", "[::]:7843"]` (a fixed port the firewall opens).
+    /// Left out: random ports.
+    #[serde(default)]
+    pub bind: Vec<SocketAddr>,
+    /// Whether its direct addresses go into its hop (LAN, public host).
+    #[serde(default = "yes")]
+    pub publish_direct: bool,
+    /// CA certificates (PEM) to trust for the relays, e.g. the alpha's own.
+    #[serde(default)]
+    pub trust_ca_files: Vec<PathBuf>,
+    /// At most this many boxes.
+    pub max_boxes: Option<usize>,
+    /// At most this many forums kept.
+    pub max_forums: Option<usize>,
+    /// Minutes between sweeps of old letters and posts.
+    pub sweep_minutes: Option<u64>,
+    /// Who the members are.
+    pub chain: ChainSettings,
+}
+
+/// Who the members are.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChainSettings {
+    /// Hash of the chain's first block (hex): what Capita keys sign for.
+    pub audience: String,
+    /// Keys of the identity services whose name cards count (hex).
+    #[serde(default)]
+    pub issuers: Vec<String>,
+    /// Alpha: the accounts, from a file (test data).
+    pub accounts_file: PathBuf,
+}
+
+impl Settings {
+    /// Reads a configuration file; relative paths are taken from its
+    /// directory.
+    ///
+    /// # Errors
+    /// Not readable, not valid.
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut s: Self = toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        let base = path.parent().unwrap_or_else(|| Path::new("."));
+        let fix = |p: &mut PathBuf| {
+            if p.is_relative() {
+                *p = base.join(&*p);
+            }
+        };
+        fix(&mut s.data_dir);
+        fix(&mut s.rules);
+        fix(&mut s.key_file);
+        fix(&mut s.chain.accounts_file);
+        s.trust_ca_files.iter_mut().for_each(fix);
+        unhex::<32>(&s.chain.audience)?;
+        for i in &s.chain.issuers {
+            unhex::<32>(i)?;
+        }
+        Ok(s)
+    }
+
+    /// The network secret key; with `make`, a new one is written if the
+    /// file is missing.
+    ///
+    /// # Errors
+    /// Not readable or not writable; not 32 bytes in hex.
+    pub fn secret(&self, make: bool) -> Result<[u8; 32], String> {
+        read_or_make_secret(&self.key_file, make)
+    }
+
+    /// The DER of the CA certificates to trust.
+    ///
+    /// # Errors
+    /// A file is not readable or holds no certificate.
+    pub fn roots(&self) -> Result<Vec<Vec<u8>>, String> {
+        let mut out = Vec::new();
+        for f in &self.trust_ca_files {
+            let certs = CertificateDer::pem_file_iter(f)
+                .map_err(|e| format!("{}: {e}", f.display()))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("{}: {e}", f.display()))?;
+            if certs.is_empty() {
+                return Err(format!("{}: no certificate", f.display()));
+            }
+            out.extend(certs.into_iter().map(|c| c.to_vec()));
+        }
+        Ok(out)
+    }
+}
+
+/// Reads a secret key file (64 hex digits); with `make`, writes a new one
+/// (mode 0600) if it is missing.
+///
+/// # Errors
+/// Not readable, not writable, not valid.
+pub fn read_or_make_secret(path: &Path, make: bool) -> Result<[u8; 32], String> {
+    match std::fs::read_to_string(path) {
+        Ok(t) => unhex::<32>(&t).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if make && e.kind() == std::io::ErrorKind::NotFound => {
+            let mut secret = [0u8; 32];
+            getrandom::fill(&mut secret).map_err(|e| e.to_string())?;
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            }
+            write_private(path, format!("{}\n", hex(&secret)).as_bytes())?;
+            Ok(secret)
+        }
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// Writes a file only its owner may read.
+///
+/// # Errors
+/// Not writable.
+pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    f.write_all(bytes)
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The rule values the mailbox uses.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatValues {
+    /// `chat.messages_per_day`.
+    pub messages_per_day: u32,
+    /// `chat.posts_per_day`.
+    pub posts_per_day: u32,
+    /// `chat.cert_days`.
+    pub cert_days: u32,
+    /// `chat.mailbox_keep_days`.
+    pub keep_days: u32,
+    /// `chat.mailbox_item_bytes`.
+    pub item_bytes: u32,
+    /// `chat.mailbox_box_bytes`.
+    pub box_bytes: u32,
+    /// `chat.forum_keep_days`.
+    pub forum_keep_days: u32,
+}
+
+impl ChatValues {
+    /// From a rules file.
+    ///
+    /// # Errors
+    /// Not readable, not valid.
+    pub fn read(path: &Path) -> Result<Self, String> {
+        let rules = RuleSet::read(path).map_err(|e| e.to_string())?;
+        let c = &rules.chat;
+        Ok(Self {
+            messages_per_day: c.messages_per_day.value,
+            posts_per_day: c.posts_per_day.value,
+            cert_days: c.cert_days.value,
+            keep_days: c.mailbox_keep_days.value,
+            item_bytes: c.mailbox_item_bytes.value,
+            box_bytes: c.mailbox_box_bytes.value,
+            forum_keep_days: c.forum_keep_days.value,
+        })
+    }
+
+    /// The host settings from these values and the operator's own.
+    #[must_use]
+    pub fn host_config(&self, s: &Settings) -> HostConfig {
+        let mut c = HostConfig::new(
+            self.keep_days,
+            self.item_bytes,
+            self.box_bytes,
+            self.forum_keep_days,
+            Limits {
+                messages_per_day: self.messages_per_day,
+                posts_per_day: self.posts_per_day,
+            },
+        );
+        if let Some(n) = s.max_boxes {
+            c.max_boxes = n;
+        }
+        if let Some(n) = s.max_forums {
+            c.max_forums = n;
+        }
+        if let Some(m) = s.sweep_minutes {
+            c.sweep_every = Duration::from_secs(m.saturating_mul(60).max(60));
+        }
+        c
+    }
+}
+
+/// A running mailbox.
+pub struct Running {
+    /// The host.
+    pub host: Host<IrohTransport, FileChain, FsStore>,
+    /// The members, as the accounts file says.
+    pub chain: Arc<FileChain>,
+    /// Whether a relay was reached at start.
+    pub online: bool,
+}
+
+impl core::fmt::Debug for Running {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Running")
+            .field("hop", &self.host.hop())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The transport of a host from its settings.
+///
+/// # Errors
+/// Key or certificates not readable; the socket cannot be bound.
+pub async fn transport(s: &Settings) -> Result<IrohTransport, String> {
+    IrohTransport::bind(IrohConfig {
+        secret: s.secret(false)?,
+        relays: s.relays.clone(),
+        bind: s.bind.clone(),
+        direct: true,
+        publish_direct: s.publish_direct,
+        extra_roots: s.roots()?,
+        insecure_relay_tls: false,
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Starts the mailbox.
+///
+/// # Errors
+/// The configuration, the rules file or the accounts file do not hold; the
+/// store cannot be opened; the socket cannot be bound.
+pub async fn start(s: &Settings) -> Result<Running, String> {
+    let values = ChatValues::read(&s.rules)?;
+    let chain = FileChain::open(s.chain.accounts_file.clone())?;
+    let checker = Checker {
+        chain: chain.clone(),
+        audience: Audience(unhex::<32>(&s.chain.audience)?),
+        relying_parties: Vec::new(),
+        origins: Vec::new(),
+        issuers: s
+            .chain
+            .issuers
+            .iter()
+            .map(|i| unhex::<32>(i))
+            .collect::<Result<_, _>>()?,
+        cert_days: values.cert_days,
+        clock: system_clock(),
+    };
+    let store = FsStore::open(&s.data_dir).map_err(|e| e.0)?;
+    let transport = transport(s).await?;
+    let online = s.relays.is_empty() || transport.online(Duration::from_secs(10)).await;
+    let host = Host::start(transport, checker, store, values.host_config(s)).await;
+    let weak = Arc::downgrade(&chain);
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(ACCOUNTS_RELOAD).await;
+            let Some(chain) = weak.upgrade() else {
+                break;
+            };
+            match chain.reload() {
+                Ok(true) => tracing::info!("accounts file read again: {} accounts", chain.len()),
+                Ok(false) => {}
+                Err(e) => tracing::warn!("accounts file kept as it was: {e}"),
+            }
+        }
+    });
+    Ok(Running {
+        host,
+        chain,
+        online,
+    })
+}
+
+/// The hop of a host before it runs (for the `key` command): its key and
+/// relays; direct addresses come once it runs.
+///
+/// # Errors
+/// The key file cannot be read or made.
+pub fn planned_hop(s: &Settings, make: bool) -> Result<Hop, String> {
+    let secret = s.secret(make)?;
+    let key = iroh::SecretKey::from_bytes(&secret).public();
+    Ok(Hop {
+        key: *key.as_bytes(),
+        relays: s
+            .relays
+            .iter()
+            .map(|r| r.parse::<iroh::RelayUrl>().map(|u| u.to_string()))
+            .collect::<Result<_, _>>()
+            .map_err(|e| e.to_string())?,
+        direct: Vec::new(),
+    })
+}

@@ -159,15 +159,25 @@ jobs:
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
       - run: cargo clippy -p capita-marks --all-targets -- -D warnings
       - run: cargo test -p capita-marks
-  # The verified chat (ADR 0032): chat certificates, MLS groups, posts.
+  # The verified chat (ADR 0032): chat certificates, MLS groups, posts; its
+  # network (ADR 0039): transport on iroh, mailbox and relay services, a
+  # NAT lab in network namespaces, the browser build.
   chat:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - run: echo "::add-matcher::.github/rust-problem-matcher.json"
-      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
-      - run: cargo clippy -p capita-chat --all-targets -- -D warnings
-      - run: cargo test -p capita-chat
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --target wasm32-unknown-unknown
+      - run: cargo clippy -p capita-chat -p capita-chat-net -p capita-chat-relay -p capita-chat-mailbox --all-targets -- -D warnings
+      - run: cargo test -p capita-chat -p capita-chat-net -p capita-chat-relay
+      # The NAT lab needs unprivileged user namespaces (Ubuntu's AppArmor
+      # restricts them) and nft; without them it skips and says why.
+      - run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          command -v nft >/dev/null || sudo apt-get install -y --no-install-recommends nftables
+      - run: cargo test -p capita-chat-mailbox
+      # In the browser the chat network runs as WebAssembly (relay path only).
+      - run: cargo check -p capita-chat-net --target wasm32-unknown-unknown --no-default-features --features iroh
   # The face check: detector + recogniser of OpenCV Zoo, liveness challenge.
   face:
     runs-on: ubuntu-latest
