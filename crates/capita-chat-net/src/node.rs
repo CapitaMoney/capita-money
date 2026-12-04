@@ -1,0 +1,780 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! A member's device on the network.
+//!
+//! **Sending** a letter to another device: seal it to the receiver's box key
+//! (from its reach card), try to hand it over directly; when the receiver is
+//! not there (phone off, no path), leave it at the receiver's mailbox, named
+//! in the same reach card. One letter to many devices goes to each one
+//! directly at the same time; the rest go to their mailboxes, one deposit
+//! per mailbox (counted once in the quota).
+//!
+//! **Receiving**: letters from members who may write, within the daily quota
+//! (diary 32), opened with the own box key, each id once – the same letter
+//! may come directly and through the mailbox. Everything arrives on one
+//! channel ([`Incoming`]); the app hands MLS messages to `capita-chat`.
+//!
+//! **Fetching**: at start and whenever the app likes (later on a push
+//! message), the device asks its mailbox for what waits, takes it and tells
+//! the mailbox which letters to delete. A letter the app did not get stays
+//! in the mailbox (at least once, never lost on the way).
+
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
+use std::time::Duration;
+
+use capita_chat::chain::ChainView;
+use capita_chat::check::{Checked, Identity};
+use capita_chat::post::SignedPost;
+use capita_chat::quota::{Limits, Quota, What};
+use capita_chat::reach::{Hop, Reach, SignedReach};
+use capita_chat::seal::{BoxKey, Letter};
+use capita_chat::ChatError;
+use capita_keys::types::AccountBytes;
+use tokio::sync::mpsc;
+
+use crate::check::Checker;
+use crate::error::Refusal;
+use crate::forum::Forums;
+use crate::hello::{self, Peer, Role};
+use crate::transport::{finish, read_frame, write_frame, Connection, NetKey, Transport};
+use crate::wire::{Item, Reply, Request, MAX_DEPOSIT_BYTES, MAX_DEPOSIT_ITEMS, MAX_SMALL};
+use crate::NetError;
+
+/// How many letter and post ids a device remembers to drop doubles.
+const SEEN: usize = 20_000;
+
+/// Settings of a device's network side. The limits come from the rules
+/// file (`chat.*`); the times are the app's.
+#[derive(Clone, Debug)]
+pub struct NodeConfig {
+    /// Largest sealed letter (`chat.mailbox_item_bytes`).
+    pub item_bytes: usize,
+    /// Letters a person may send this device per day
+    /// (`chat.messages_per_day`) and posts per day (`chat.posts_per_day`).
+    pub limits: Limits,
+    /// Days a forum keeper keeps posts (`chat.forum_keep_days`): how far
+    /// back a catch-up asks.
+    pub forum_keep_days: u32,
+    /// How long to try a receiver directly before its mailbox.
+    pub dial_timeout: Duration,
+    /// How long one request may take.
+    pub request_timeout: Duration,
+    /// Most letters per fetch answer.
+    pub fetch_batch: u32,
+}
+
+impl NodeConfig {
+    /// The settings with the limits of the rules file (`chat.*`).
+    #[must_use]
+    pub fn new(item_bytes: u32, messages_per_day: u32, posts_per_day: u32) -> Self {
+        Self {
+            item_bytes: usize::try_from(item_bytes).unwrap_or(usize::MAX),
+            limits: Limits {
+                messages_per_day,
+                posts_per_day,
+            },
+            forum_keep_days: 30,
+            dial_timeout: Duration::from_secs(5),
+            request_timeout: Duration::from_secs(20),
+            fetch_batch: 64,
+        }
+    }
+}
+
+/// How a letter came.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Via {
+    /// Directly from this account's device.
+    Direct(AccountBytes),
+    /// From the mailbox with this network key. Who sent it, the letter
+    /// itself says (MLS).
+    Mailbox(NetKey),
+}
+
+/// What arrives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)] // made once per connection or message and moved on; a box gains nothing
+pub enum Incoming {
+    /// A letter for this device, opened.
+    Letter {
+        /// Its id.
+        id: [u8; 32],
+        /// The letter.
+        letter: Letter,
+        /// How it came.
+        via: Via,
+    },
+    /// A forum post that holds (identity, signature, right to write,
+    /// quota).
+    Post {
+        /// The forum.
+        forum: [u8; 32],
+        /// The post's id.
+        id: [u8; 32],
+        /// The post.
+        post: SignedPost,
+        /// Its writer.
+        writer: Checked,
+    },
+}
+
+/// Where a letter went.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    /// Handed to the receiving device.
+    Direct,
+    /// Left at the mailbox with this network key.
+    Mailbox(NetKey),
+}
+
+/// Ids seen lately, oldest dropped first.
+#[derive(Default)]
+pub(crate) struct Seen {
+    set: HashSet<[u8; 32]>,
+    order: VecDeque<[u8; 32]>,
+}
+
+impl Seen {
+    /// Notes an id; `false` when it was seen before.
+    pub(crate) fn first(&mut self, id: [u8; 32]) -> bool {
+        if !self.set.insert(id) {
+            return false;
+        }
+        self.order.push_back(id);
+        if self.order.len() > SEEN {
+            if let Some(old) = self.order.pop_front() {
+                self.set.remove(&old);
+            }
+        }
+        true
+    }
+}
+
+pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(crate) struct Inner<T: Transport, C> {
+    pub(crate) transport: T,
+    pub(crate) checker: Checker<C>,
+    pub(crate) config: NodeConfig,
+    role: RwLock<(Identity, SignedReach)>,
+    box_key: BoxKey,
+    pub(crate) hosts: Mutex<BTreeSet<NetKey>>,
+    peers: Mutex<BTreeMap<NetKey, (T::Conn, Peer)>>,
+    pub(crate) inbox: mpsc::Sender<Incoming>,
+    pub(crate) seen: Mutex<Seen>,
+    pub(crate) quota: Mutex<Quota>,
+    pub(crate) forums: Forums,
+}
+
+/// A member's device on the network. Cloning gives another handle.
+pub struct Node<T: Transport, C> {
+    pub(crate) inner: Arc<Inner<T, C>>,
+}
+
+impl<T: Transport, C> Clone for Node<T, C> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+        }
+    }
+}
+
+impl<T: Transport, C> core::fmt::Debug for Node<T, C> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Node")
+            .field("key", &self.inner.transport.hop().key)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A reach card for a device: its own hop as the transport sees it now,
+/// its box key, its mailbox, valid from `today` for `days` days. The app
+/// signs it with the chat key (`ChatDevice::sign_reach`).
+#[must_use]
+pub fn draft_reach(
+    hop: Hop,
+    box_key: &BoxKey,
+    mailbox: Option<Hop>,
+    today: u32,
+    days: u32,
+) -> Reach {
+    Reach {
+        device: hop,
+        box_key: box_key.public(),
+        mailbox,
+        from_day: today,
+        until_day: today.saturating_add(days.saturating_sub(1)),
+    }
+}
+
+async fn timed<F: core::future::Future<Output = Result<R, NetError>>, R>(
+    d: Duration,
+    f: F,
+) -> Result<R, NetError> {
+    n0_future::time::timeout(d, f)
+        .await
+        .map_err(|_| NetError::Timeout)?
+}
+
+impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
+    /// Starts a device on `transport`: shows `identity` and `reach` to
+    /// everybody it meets, opens letters with `box_key`. Answers the
+    /// channel of what arrives.
+    ///
+    /// # Errors
+    /// A reach card that does not fit: another chat key, box key or
+    /// network key, or not valid today.
+    pub fn start(
+        transport: T,
+        checker: Checker<C>,
+        identity: Identity,
+        reach: SignedReach,
+        box_key: BoxKey,
+        config: NodeConfig,
+    ) -> Result<(Self, mpsc::Receiver<Incoming>), NetError> {
+        Self::fits(&transport, &checker, &identity, &reach, &box_key)?;
+        let (tx, rx) = mpsc::channel(1024);
+        let mut hosts = BTreeSet::new();
+        if let Some(m) = &reach.reach.mailbox {
+            transport.learn(m);
+            hosts.insert(m.key);
+        }
+        let node = Self {
+            inner: Arc::new(Inner {
+                transport,
+                checker,
+                config,
+                role: RwLock::new((identity, reach)),
+                box_key,
+                hosts: Mutex::new(hosts),
+                peers: Mutex::new(BTreeMap::new()),
+                inbox: tx,
+                seen: Mutex::new(Seen::default()),
+                quota: Mutex::new(Quota::new()),
+                forums: Forums::default(),
+            }),
+        };
+        let weak = Arc::downgrade(&node.inner);
+        node.inner.transport.set_admit(Arc::new(
+            move |hop: Hop| -> crate::transport::BoxFuture<bool> {
+                let weak: Weak<Inner<T, C>> = weak.clone();
+                Box::pin(async move {
+                    match weak.upgrade() {
+                        Some(inner) => Node { inner }.connect(&hop).await.is_ok(),
+                        None => false,
+                    }
+                })
+            },
+        ));
+        let accept = node.clone();
+        n0_future::task::spawn(async move { accept.accept_loop().await });
+        Ok((node, rx))
+    }
+
+    fn fits(
+        transport: &T,
+        checker: &Checker<C>,
+        identity: &Identity,
+        reach: &SignedReach,
+        box_key: &BoxKey,
+    ) -> Result<(), NetError> {
+        checker.reach(&identity.cert.cert.chat_key, reach)?;
+        if reach.reach.box_key != box_key.public() || reach.reach.device.key != transport.hop().key
+        {
+            return Err(NetError::Chat(ChatError::KeyMismatch));
+        }
+        Ok(())
+    }
+
+    /// This device's current reach card.
+    #[must_use]
+    pub fn reach(&self) -> SignedReach {
+        self.role().1
+    }
+
+    fn role(&self) -> (Identity, SignedReach) {
+        self.inner
+            .role
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn me(&self) -> Role {
+        let (identity, reach) = self.role();
+        Role::Member { identity, reach }
+    }
+
+    /// Replaces the reach card (new relay, new mailbox, renewed days).
+    ///
+    /// # Errors
+    /// A card that does not fit this device.
+    pub fn set_reach(&self, reach: SignedReach) -> Result<(), NetError> {
+        let identity = self.role().0;
+        Self::fits(
+            &self.inner.transport,
+            &self.inner.checker,
+            &identity,
+            &reach,
+            &self.inner.box_key,
+        )?;
+        if let Some(m) = &reach.reach.mailbox {
+            self.inner.transport.learn(m);
+            lock(&self.inner.hosts).insert(m.key);
+        }
+        *self
+            .inner
+            .role
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = (identity, reach);
+        Ok(())
+    }
+
+    /// Trusts a host (a forum keeper) by its network key.
+    pub fn trust_host(&self, hop: &Hop) {
+        self.inner.transport.learn(hop);
+        lock(&self.inner.hosts).insert(hop.key);
+    }
+
+    /// The transport (for its own hop and for tests).
+    #[must_use]
+    pub fn transport(&self) -> &T {
+        &self.inner.transport
+    }
+
+    /// The checker.
+    #[must_use]
+    pub fn checker(&self) -> &Checker<C> {
+        &self.inner.checker
+    }
+
+    fn trusted(&self) -> impl Fn(&NetKey) -> bool + Send + Sync + '_ {
+        move |k: &NetKey| lock(&self.inner.hosts).contains(k)
+    }
+
+    async fn accept_loop(&self) {
+        while let Some(conn) = self.inner.transport.incoming().await {
+            let node = self.clone();
+            n0_future::task::spawn(async move {
+                let me = node.me();
+                let peer = timed(
+                    node.inner.config.request_timeout,
+                    hello::answer(&conn, &me, &node.inner.checker, &node.trusted()),
+                )
+                .await;
+                match peer {
+                    Ok(peer) => node.adopt(conn, peer).await,
+                    Err(e) => {
+                        tracing::debug!("hello refused: {e}");
+                        conn.close();
+                    }
+                }
+            });
+        }
+    }
+
+    /// Keeps a connection whose other side showed who it is, and serves
+    /// what it asks on it.
+    async fn adopt(&self, conn: T::Conn, peer: Peer) {
+        let key = conn.remote();
+        self.inner.transport.allow(key, true);
+        lock(&self.inner.peers).insert(key, (conn.clone(), peer.clone()));
+        while let Ok((w, r)) = conn.accept().await {
+            let node = self.clone();
+            let peer = peer.clone();
+            n0_future::task::spawn(async move {
+                let mut w = w;
+                let mut r = r;
+                if let Err(e) = node.serve(&peer, &mut w, &mut r).await {
+                    tracing::debug!("request failed: {e}");
+                }
+                finish(&mut w).await;
+            });
+        }
+        let mut peers = lock(&self.inner.peers);
+        if peers.get(&key).is_some_and(|(c, _)| c.is_closed()) {
+            peers.remove(&key);
+        }
+    }
+
+    async fn serve(
+        &self,
+        peer: &Peer,
+        w: &mut crate::transport::Writer,
+        r: &mut crate::transport::Reader,
+    ) -> Result<(), NetError> {
+        let max = self.inner.config.item_bytes.saturating_add(64);
+        let reply = match Request::from_bytes(&read_frame(r, max).await?) {
+            Ok(Request::Letter(sealed)) => match self.take_letter(peer, &sealed).await {
+                Ok(()) => Reply::Ok,
+                Err(why) => Reply::Refused(why),
+            },
+            Ok(_) => Reply::Refused(Refusal::Role),
+            Err(NetError::Refused(why)) => Reply::Refused(why),
+            Err(_) => Reply::Refused(Refusal::Malformed),
+        };
+        write_frame(w, &reply.to_bytes()?).await
+    }
+
+    async fn take_letter(&self, peer: &Peer, sealed: &[u8]) -> Result<(), Refusal> {
+        let member = peer.member().ok_or(Refusal::Role)?;
+        let person = self
+            .inner
+            .checker
+            .writer(member)
+            .map_err(|e| Refusal::of(&e))?;
+        if sealed.len() > self.inner.config.item_bytes {
+            return Err(Refusal::TooLarge);
+        }
+        let today = self.inner.checker.today();
+        lock(&self.inner.quota)
+            .count(&self.inner.config.limits, &person, today, What::Message)
+            .map_err(|_| Refusal::Quota)?;
+        // Not for this box key: the sender holds an old reach card.
+        let letter = self
+            .inner
+            .box_key
+            .open(sealed)
+            .map_err(|_| Refusal::Reach)?;
+        let id = letter.id();
+        if lock(&self.inner.seen).first(id) {
+            let _ = self
+                .inner
+                .inbox
+                .send(Incoming::Letter {
+                    id,
+                    letter,
+                    via: Via::Direct(member.checked.account),
+                })
+                .await;
+        }
+        Ok(())
+    }
+
+    /// A connection to `hop` whose other side showed who it is: a member's
+    /// device, or a host this device trusts. Reused while it lasts.
+    ///
+    /// # Errors
+    /// Not reached, or it did not hold.
+    pub async fn connect(&self, hop: &Hop) -> Result<(T::Conn, Peer), NetError> {
+        if let Some((conn, peer)) = lock(&self.inner.peers).get(&hop.key).cloned() {
+            if !conn.is_closed() {
+                return Ok((conn, peer));
+            }
+        }
+        self.inner.transport.learn(hop);
+        let conn = timed(
+            self.inner.config.dial_timeout,
+            self.inner.transport.dial(hop),
+        )
+        .await?;
+        let peer = timed(
+            self.inner.config.request_timeout,
+            hello::dial(&conn, &self.me(), &self.inner.checker, &self.trusted()),
+        )
+        .await;
+        let peer = match peer {
+            Ok(p) => p,
+            Err(e) => {
+                conn.close();
+                return Err(e);
+            }
+        };
+        let node = self.clone();
+        let (c2, p2) = (conn.clone(), peer.clone());
+        lock(&self.inner.peers).insert(hop.key, (conn.clone(), peer.clone()));
+        self.inner.transport.allow(hop.key, true);
+        n0_future::task::spawn(async move { node.adopt(c2, p2).await });
+        Ok((conn, peer))
+    }
+
+    /// Sends one request on a new stream and reads the first answer.
+    pub(crate) async fn ask(
+        &self,
+        conn: &T::Conn,
+        req: &Request,
+        max_answer: usize,
+    ) -> Result<Reply, NetError> {
+        timed(self.inner.config.request_timeout, async {
+            let (mut w, mut r) = conn.open().await?;
+            write_frame(&mut w, &req.to_bytes()?).await?;
+            let reply = Reply::from_bytes(&read_frame(&mut r, max_answer).await?)?;
+            finish(&mut w).await;
+            reply.ok()
+        })
+        .await
+    }
+
+    async fn direct(&self, to: &SignedReach, sealed: &[u8]) -> Result<(), NetError> {
+        let (conn, peer) = self.connect(&to.reach.device).await?;
+        let Some(member) = peer.member() else {
+            return Err(NetError::Refused(Refusal::Role));
+        };
+        if member.chat_key() != to.chat_key {
+            return Err(NetError::Chat(ChatError::KeyMismatch));
+        }
+        match self
+            .ask(&conn, &Request::Letter(sealed.to_vec()), MAX_SMALL)
+            .await?
+        {
+            Reply::Ok => Ok(()),
+            _ => Err(NetError::Malformed("answer to a letter")),
+        }
+    }
+
+    /// Sends a letter to one device: directly, else through its mailbox.
+    ///
+    /// # Errors
+    /// The receiver refused (why); not reachable and no mailbox took it.
+    pub async fn send(&self, to: &SignedReach, letter: &Letter) -> Result<Delivery, NetError> {
+        self.send_many(core::slice::from_ref(to), letter)
+            .await
+            .pop()
+            .unwrap_or(Err(NetError::Malformed("no receiver")))
+    }
+
+    /// Sends one letter to many devices (all members of a chat): each one
+    /// directly at the same time; those not reached go to their mailboxes,
+    /// one deposit per mailbox. The answer has one result per receiver, in
+    /// order.
+    pub async fn send_many(
+        &self,
+        to: &[SignedReach],
+        letter: &Letter,
+    ) -> Vec<Result<Delivery, NetError>> {
+        let id = letter.id();
+        let sealed: Vec<Result<Vec<u8>, NetError>> = to
+            .iter()
+            .map(|r| {
+                let s = letter.seal(&r.reach.box_key)?;
+                if s.len() > self.inner.config.item_bytes {
+                    return Err(NetError::TooLarge);
+                }
+                Ok(s)
+            })
+            .collect();
+        let tries = to.iter().zip(&sealed).map(|(r, s)| async move {
+            match s {
+                Ok(s) => self.direct(r, s).await,
+                Err(e) => Err(e.clone()),
+            }
+        });
+        let direct = n0_future::join_all(tries).await;
+        let mut out: Vec<Result<Delivery, NetError>> = Vec::with_capacity(to.len());
+        // Mailbox key → (hop, [(index, box, sealed)]).
+        let mut later: BTreeMap<NetKey, (Hop, Vec<Pending>)> = BTreeMap::new();
+        for (i, ((r, s), d)) in to.iter().zip(sealed).zip(direct).enumerate() {
+            match (d, s, &r.reach.mailbox) {
+                (Ok(()), _, _) => out.push(Ok(Delivery::Direct)),
+                (Err(e), Ok(s), Some(m)) if e.is_unreachable() => {
+                    out.push(Err(e));
+                    later
+                        .entry(m.key)
+                        .or_insert_with(|| (m.clone(), Vec::new()))
+                        .1
+                        .push((i, r.chat_key, s));
+                }
+                (Err(e), _, _) => out.push(Err(e)),
+            }
+        }
+        for (key, (hop, items)) in later {
+            for chunk in chunks(items) {
+                let list: Vec<([u8; 32], Vec<u8>)> =
+                    chunk.iter().map(|(_, b, s)| (*b, s.clone())).collect();
+                let result = self.deposit(&hop, id, list).await;
+                for (n, (i, _, _)) in chunk.iter().enumerate() {
+                    let r = match &result {
+                        Ok(statuses) => match statuses.get(n) {
+                            Some(None) => Ok(Delivery::Mailbox(key)),
+                            Some(Some(why)) => Err(NetError::Refused(*why)),
+                            None => Err(NetError::Malformed("deposit answer")),
+                        },
+                        Err(e) => Err(e.clone()),
+                    };
+                    if let Some(slot) = out.get_mut(*i) {
+                        *slot = r;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Leaves sealed letters at a mailbox; one status per letter.
+    ///
+    /// # Errors
+    /// The mailbox was not reached or refused the whole deposit.
+    pub async fn deposit(
+        &self,
+        mailbox: &Hop,
+        id: [u8; 32],
+        items: Vec<([u8; 32], Vec<u8>)>,
+    ) -> Result<Vec<Option<Refusal>>, NetError> {
+        let n = items.len();
+        let (conn, _) = self.connect_host(mailbox).await?;
+        match self
+            .ask(&conn, &Request::Deposit { id, items }, MAX_SMALL)
+            .await?
+        {
+            Reply::Deposited(list) if list.len() == n => Ok(list),
+            _ => Err(NetError::Malformed("answer to a deposit")),
+        }
+    }
+
+    pub(crate) async fn connect_host(&self, hop: &Hop) -> Result<(T::Conn, Peer), NetError> {
+        if !lock(&self.inner.hosts).contains(&hop.key) {
+            return Err(NetError::Refused(Refusal::Role));
+        }
+        let (conn, peer) = self.connect(hop).await?;
+        match peer {
+            Peer::Host(_) => Ok((conn, peer)),
+            Peer::Member(_) => Err(NetError::Refused(Refusal::Role)),
+        }
+    }
+
+    fn my_mailbox(&self) -> Result<Hop, NetError> {
+        self.reach()
+            .reach
+            .mailbox
+            .ok_or_else(|| NetError::Unreachable("no mailbox".into()))
+    }
+
+    /// Opens (or renews) this device's box at the mailbox its reach card
+    /// names.
+    ///
+    /// # Errors
+    /// No mailbox in the card; not reached; refused.
+    pub async fn register(&self) -> Result<(), NetError> {
+        let mailbox = self.my_mailbox()?;
+        let (conn, _) = self.connect_host(&mailbox).await?;
+        let reach = self.reach().to_bytes()?;
+        self.ask(&conn, &Request::Register(reach), MAX_SMALL)
+            .await
+            .map(|_| ())
+    }
+
+    /// Takes what waits in this device's box: opens each letter, hands new
+    /// ones to the channel, then lets the mailbox delete them. Answers how
+    /// many new letters arrived.
+    ///
+    /// # Errors
+    /// No mailbox; not reached; refused.
+    pub async fn fetch(&self) -> Result<usize, NetError> {
+        let mailbox = self.my_mailbox()?;
+        let (conn, _) = self.connect_host(&mailbox).await?;
+        let batch = self.inner.config.fetch_batch.max(1);
+        let mut new = 0usize;
+        loop {
+            let (got, fresh) = timed(
+                self.inner.config.request_timeout,
+                self.fetch_once(&conn, batch, mailbox.key),
+            )
+            .await?;
+            new = new.saturating_add(fresh);
+            if got < usize::try_from(batch).unwrap_or(usize::MAX) {
+                return Ok(new);
+            }
+        }
+    }
+
+    async fn fetch_once(
+        &self,
+        conn: &T::Conn,
+        batch: u32,
+        mailbox: NetKey,
+    ) -> Result<(usize, usize), NetError> {
+        let (mut w, mut r) = conn.open().await?;
+        write_frame(&mut w, &Request::Fetch { max: batch }.to_bytes()?).await?;
+        let max = self.inner.config.item_bytes.saturating_add(128);
+        let mut items: Vec<Item> = Vec::new();
+        loop {
+            match Reply::from_bytes(&read_frame(&mut r, max).await?)?.ok()? {
+                Reply::Item(item) => items.push(item),
+                Reply::End => break,
+                _ => return Err(NetError::Malformed("fetch answer")),
+            }
+            if items.len() > usize::try_from(batch).unwrap_or(usize::MAX) {
+                return Err(NetError::Malformed("more items than asked"));
+            }
+        }
+        let mut fresh = 0usize;
+        let mut ack = Vec::with_capacity(items.len());
+        for item in &items {
+            // Unreadable letters are deleted too: nobody can ever open them.
+            if let Ok(letter) = self.inner.box_key.open(&item.sealed) {
+                let id = letter.id();
+                if lock(&self.inner.seen).first(id) {
+                    fresh = fresh.saturating_add(1);
+                    self.inner
+                        .inbox
+                        .send(Incoming::Letter {
+                            id,
+                            letter,
+                            via: Via::Mailbox(mailbox),
+                        })
+                        .await
+                        .map_err(|_| NetError::Closed)?;
+                }
+            }
+            ack.push(item.id);
+        }
+        write_frame(&mut w, &Reply::Ack(ack).to_bytes()?).await?;
+        let done = Reply::from_bytes(&read_frame(&mut r, MAX_SMALL).await?)?.ok()?;
+        finish(&mut w).await;
+        match done {
+            Reply::Ok => Ok((items.len(), fresh)),
+            _ => Err(NetError::Malformed("answer to an ack")),
+        }
+    }
+
+    /// Asks a mailbox for the reach card registered for a device (its chat
+    /// key). The app checks it against the member's identity
+    /// ([`Checker::reach`]) before using it.
+    ///
+    /// # Errors
+    /// Not reached; no such box.
+    pub async fn lookup(&self, mailbox: &Hop, chat_key: [u8; 32]) -> Result<SignedReach, NetError> {
+        let (conn, _) = self.connect_host(mailbox).await?;
+        match self
+            .ask(&conn, &Request::Lookup { chat_key }, MAX_SMALL)
+            .await?
+        {
+            Reply::Reach(bytes) => Ok(SignedReach::from_bytes(&bytes)?),
+            _ => Err(NetError::Malformed("answer to a lookup")),
+        }
+    }
+
+    /// Closes the network side.
+    pub async fn shutdown(&self) {
+        for (conn, _) in lock(&self.inner.peers).values() {
+            conn.close();
+        }
+        self.inner.transport.shutdown().await;
+    }
+}
+
+/// Splits deposit items into deposits within the limits.
+type Pending = (usize, [u8; 32], Vec<u8>);
+
+fn chunks(items: Vec<Pending>) -> Vec<Vec<Pending>> {
+    let mut out = Vec::new();
+    let mut cur: Vec<Pending> = Vec::new();
+    let mut bytes = 0usize;
+    for it in items {
+        let size = it.2.len().saturating_add(40);
+        if !cur.is_empty()
+            && (cur.len() >= MAX_DEPOSIT_ITEMS || bytes.saturating_add(size) > MAX_DEPOSIT_BYTES)
+        {
+            out.push(core::mem::take(&mut cur));
+            bytes = 0;
+        }
+        bytes = bytes.saturating_add(size);
+        cur.push(it);
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
