@@ -371,7 +371,9 @@ impl pallet_capita_ballot::Config for Runtime {
     type BallotsPerBlock = ConstU32<{ capita_rules::alpha::VOTING_BALLOTS_PER_BLOCK }>;
     type ReencryptPerBlock = ConstU32<{ capita_rules::alpha::VOTING_REENCRYPT_PER_BLOCK }>;
     type MaxText = ConstU32<{ capita_rules::alpha::VOTING_MAX_TEXT }>;
+    type CouncilStep = CouncilStep;
     type UnsignedPriority = BallotPriority;
+    type WeightInfo = pallet_capita_ballot::weights::SubstrateWeight<Runtime>;
 }
 
 parameter_types! {
@@ -382,4 +384,9 @@ parameter_types! {
     /// `KeyMoveDelay`, so that root can shorten it on a test chain
     /// (`system.setStorage`, key `:PollMinDuration:` hashed with twox_128).
     pub storage PollMinDuration: u64 = capita_rules::alpha::VOTING_MIN_DURATION.secs();
+    /// Time each step of a trustee council may take, in seconds. A rule
+    /// (`voting.council_step`), kept in storage like `PollMinDuration`
+    /// (key `:CouncilStep:`), so that a test chain can try the blame step
+    /// without waiting days.
+    pub storage CouncilStep: u64 = capita_rules::alpha::VOTING_COUNCIL_STEP.secs();
 }

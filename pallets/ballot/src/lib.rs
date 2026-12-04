@@ -21,10 +21,16 @@
 //!    fingerprint of its voting secret. One leaf per person; a new one
 //!    (new phone) empties the old leaf. The tree is kept node by node.
 //! 2. **Council** ([`Pallet::open_council`] → [`Pallet::join`] →
-//!    [`Pallet::deal`] → [`Pallet::check`]): `voting.trustees` trustees make
-//!    the election key together; `voting.threshold` of them are needed to
-//!    count. Any trustee who finds a bad share stops the council (it can
-//!    stop, never read).
+//!    [`Pallet::deal`] → [`Pallet::check`] → [`Pallet::answer`]):
+//!    `voting.trustees` trustees make the election key together;
+//!    `voting.threshold` of them are needed to count. A trustee who finds a
+//!    bad share complains; the dealer must answer with that share in public,
+//!    and the chain checks it against the dealer's commitments (the blame
+//!    step). A wrong answer, or none, leaves the dealer out. Each step has
+//!    `voting.council_step` seconds; whoever has not acted by then is left
+//!    out ([`Pallet::close_step`]). The council stands with the trustees left
+//!    in, as long as at least `threshold` remain, and records for good who was
+//!    left out and why ([`Fault`]).
 //! 3. **Poll** ([`Pallet::create_poll`]): question, options, closing time,
 //!    census root and election key fixed at the opening (rules diary 22:
 //!    never retroactive).
@@ -37,7 +43,8 @@
 //!    receipt.
 //! 6. **Count** ([`Pallet::decrypt`]): after the closing, each trustee
 //!    decrypts the encrypted sum with a proof; with `threshold` of them the
-//!    claimed counts are checked and published.
+//!    claimed counts are checked and published. A decryption whose proof
+//!    fails is proven cheating: the trustee is left out of its council.
 //!
 //! The pallet never learns who voted what, nor whether a given person voted:
 //! a ballot carries no account, only a nullifier.
@@ -53,10 +60,14 @@ extern crate alloc;
 
 pub use pallet::*;
 
+#[cfg(feature = "runtime-benchmarks")]
+mod benchmarking;
 #[cfg(test)]
 mod mock;
 #[cfg(test)]
 mod tests;
+pub mod weights;
+pub use weights::WeightInfo;
 
 /// Identifier of the inherent data a node gives for re-encryption: 32
 /// random bytes, new for every block, never published.
@@ -73,6 +84,10 @@ pub const MAX_KEY_LEN: u32 = 1024;
 pub trait Persons<AccountId> {
     /// The verified person behind `who`, as 32 bytes; `None`: nobody.
     fn person(who: &AccountId) -> Option<[u8; 32]>;
+
+    /// Makes `who` a verified person: for the benchmarks only.
+    #[cfg(feature = "runtime-benchmarks")]
+    fn make_person(who: &AccountId);
 }
 
 /// Why a ballot is not let into the pool, as `InvalidTransaction::Custom`.
@@ -98,13 +113,13 @@ pub mod pallet {
     use capita_ballot::proofs::{DleqProof, SchnorrProof};
     use capita_ballot::snark::MembershipProof;
     use capita_ballot::trustee::{self, Deal, Partial, ShareBox};
-    use capita_ballot::wire::{Ciphertext, Field32, Point};
+    use capita_ballot::wire::{Ciphertext, Field32, Point, Scalar32};
     use frame_support::pallet_prelude::*;
     use frame_support::traits::UnixTime;
     use frame_system::pallet_prelude::*;
     use sp_runtime::traits::Zero;
 
-    use super::{refusal, Persons, INHERENT_IDENTIFIER, MAX_KEY_LEN, PAGE};
+    use super::{refusal, Persons, WeightInfo, INHERENT_IDENTIFIER, MAX_KEY_LEN, PAGE};
 
     #[pallet::pallet]
     pub struct Pallet<T>(_);
@@ -156,9 +171,15 @@ pub mod pallet {
         /// Most bytes of question and options (`voting.max_text`).
         #[pallet::constant]
         type MaxText: Get<u32>;
+        /// Seconds each step of a council may take: joining, dealing,
+        /// checking, answering (`voting.council_step`).
+        #[pallet::constant]
+        type CouncilStep: Get<u64>;
         /// Place of a ballot in the pool.
         #[pallet::constant]
         type UnsignedPriority: Get<TransactionPriority>;
+        /// The weights of the calls, measured by the benchmarks.
+        type WeightInfo: WeightInfo;
     }
 
     /// One leaf of the census.
@@ -200,12 +221,69 @@ pub mod pallet {
         Joining,
         /// Trustees send their deals.
         Dealing,
-        /// Trustees check the shares they got.
+        /// Trustees check the shares they got, and complain.
         Checking,
         /// The election key stands: polls may use it.
         Ready,
-        /// A trustee found a bad share: never used.
+        /// Fewer than `threshold` trustees are left in: never used.
         Failed,
+        /// Dealers answer the complaints against them.
+        Answering,
+    }
+
+    /// Why a trustee was left out of its council: kept on the chain for
+    /// good. The first two are absence; the others are cheating or count
+    /// as such.
+    #[derive(
+        Clone,
+        Copy,
+        Debug,
+        PartialEq,
+        Eq,
+        Encode,
+        Decode,
+        DecodeWithMemTracking,
+        MaxEncodedLen,
+        TypeInfo,
+    )]
+    pub enum Fault {
+        /// Sent no box key in its step.
+        NoBoxKey,
+        /// Sent no deal in its step.
+        NoDeal,
+        /// Left a complaint against its deal unanswered: the complaint
+        /// stands.
+        NoAnswer,
+        /// Answered a complaint with a share that is not on the polynomial
+        /// it committed to: proven cheating.
+        WrongAnswer,
+        /// Sent a decryption of a poll's sum whose proof fails: proven
+        /// cheating.
+        WrongDecryption {
+            /// The poll.
+            poll: u32,
+        },
+    }
+
+    /// A trustee's complaint against a dealer's share, and the dealer's
+    /// public answer: the share itself.
+    #[derive(
+        Clone,
+        Copy,
+        Debug,
+        PartialEq,
+        Eq,
+        Encode,
+        Decode,
+        DecodeWithMemTracking,
+        MaxEncodedLen,
+        TypeInfo,
+    )]
+    pub struct Complaint {
+        /// The trustee who complained.
+        pub by: u16,
+        /// The dealer's answer, once given and found right.
+        pub answer: Option<Scalar32>,
     }
 
     /// A council of trustees.
@@ -220,10 +298,14 @@ pub mod pallet {
         pub box_keys: BoundedVec<Option<Point>, T::Trustees>,
         /// Each trustee's deal is in.
         pub dealt: BoundedVec<bool, T::Trustees>,
-        /// Each trustee found its shares good.
+        /// Each trustee checked its shares (and complained, perhaps).
         pub checked: BoundedVec<bool, T::Trustees>,
+        /// Each trustee left out, and why: for good.
+        pub out: BoundedVec<Option<Fault>, T::Trustees>,
         /// Where it stands.
         pub state: CouncilState,
+        /// End of the present step, in seconds of the chain's clock.
+        pub step_ends: u64,
         /// The election key, once ready.
         pub key: Option<Point>,
     }
@@ -342,6 +424,18 @@ pub mod pallet {
     pub type Deals<T: Config> =
         StorageDoubleMap<_, Twox64Concat, u32, Twox64Concat, u16, StoredDeal<T>>;
 
+    /// The complaints against each dealer of a council, with the answers.
+    #[pallet::storage]
+    pub type Complaints<T: Config> = StorageDoubleMap<
+        _,
+        Twox64Concat,
+        u32,
+        Twox64Concat,
+        u16,
+        BoundedVec<Complaint, T::Trustees>,
+        ValueQuery,
+    >;
+
     /// The public share of each trustee of a ready council.
     #[pallet::storage]
     pub type ShareKeys<T: Config> =
@@ -446,12 +540,40 @@ pub mod pallet {
             /// Its number.
             council: u32,
         },
-        /// A trustee stopped a council.
+        /// Fewer than `threshold` trustees are left in: the council is never
+        /// used (a new one is opened).
         CouncilFailed {
             /// Its number.
             council: u32,
-            /// The trustee who found a bad share.
+        },
+        /// A trustee complained about the shares of these dealers.
+        Complained {
+            /// The council.
+            council: u32,
+            /// The trustee.
             by: u16,
+            /// The dealers.
+            against: Vec<u16>,
+        },
+        /// A dealer answered a complaint with the right share: settled.
+        ComplaintSettled {
+            /// The council.
+            council: u32,
+            /// The dealer.
+            dealer: u16,
+            /// The trustee who complained.
+            by: u16,
+        },
+        /// A trustee was left out of its council, for good.
+        TrusteeLeftOut {
+            /// The council.
+            council: u32,
+            /// Its number in the council.
+            trustee: u16,
+            /// Its account.
+            account: T::AccountId,
+            /// Why.
+            fault: Fault,
         },
         /// A poll opened.
         PollCreated {
@@ -536,19 +658,24 @@ pub mod pallet {
         Twice,
         /// Too many open polls.
         TooManyPolls,
+        /// The step's time is not over yet.
+        StepNotOver,
+        /// A complaint against oneself, an unknown or left-out dealer, or
+        /// twice the same.
+        BadComplaint,
+        /// No open complaint of that trustee against this dealer.
+        NoComplaint,
+        /// The trustee was left out of the council.
+        LeftOut,
+        /// The decryption names another sum than the poll's: made before
+        /// the closing, perhaps. Not judged; decrypt the sum as it stands.
+        StaleTally,
     }
 
-    fn weight_of<T: Config>(base: u64, reads: u64, writes: u64) -> Weight {
-        Weight::from_parts(base, 0).saturating_add(T::DbWeight::get().reads_writes(reads, writes))
+    /// A length as a component of a weight, at most `most`.
+    fn part(len: usize, most: u32) -> u32 {
+        u32::try_from(len).unwrap_or(u32::MAX).min(most)
     }
-
-    /// Vermutung (Claude, ungeprüft): times of the WebAssembly runtime as a
-    /// multiple of the measured native ones (Groth16 2.8 ms, Poseidon 41
-    /// hashes ≈ 3 ms), until benchmarks measure them.
-    const CAST_TIME: u64 = 80_000_000_000;
-    const REGISTER_TIME: u64 = 40_000_000_000;
-    const REENCRYPT_TIME_PER_OPTION: u64 = 2_000_000_000;
-    const TRUSTEE_TIME: u64 = 30_000_000_000;
 
     #[pallet::hooks]
     impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
@@ -561,11 +688,7 @@ pub mod pallet {
             if open.len() != before {
                 OpenPolls::<T>::put(open);
             }
-            weight_of::<T>(
-                1_000_000,
-                u64::try_from(before).unwrap_or(64).saturating_add(1),
-                1,
-            )
+            T::WeightInfo::on_initialize(part(before, 64))
         }
     }
 
@@ -575,7 +698,7 @@ pub mod pallet {
         /// census. A person has one leaf: a new one (new phone) empties the
         /// old one. Polls already open keep the census of their opening.
         #[pallet::call_index(0)]
-        #[pallet::weight(weight_of::<T>(REGISTER_TIME, 6, 2 + 2 * u64::from(T::CensusDepth::get())))]
+        #[pallet::weight(T::WeightInfo::register())]
         pub fn register(origin: OriginFor<T>, commitment: Field32) -> DispatchResult {
             let who = ensure_signed(origin)?;
             let person = T::Persons::person(&who).ok_or(Error::<T>::NotAPerson)?;
@@ -611,7 +734,7 @@ pub mod pallet {
 
         /// Sets the verifying key of the membership proof (a new setup).
         #[pallet::call_index(1)]
-        #[pallet::weight(weight_of::<T>(10_000_000_000, 0, 1))]
+        #[pallet::weight(T::WeightInfo::set_verifying_key())]
         pub fn set_verifying_key(origin: OriginFor<T>, key: Vec<u8>) -> DispatchResult {
             T::PollOrigin::ensure_origin(origin)?;
             T::Membership::check_key(&key).map_err(|_| Error::<T>::Encoding)?;
@@ -621,8 +744,9 @@ pub mod pallet {
         }
 
         /// Opens a council of `voting.trustees` trustees, in this order.
+        /// Its first step, joining, ends after `voting.council_step`.
         #[pallet::call_index(2)]
-        #[pallet::weight(weight_of::<T>(10_000_000, 1, 2))]
+        #[pallet::weight(T::WeightInfo::open_council())]
         pub fn open_council(origin: OriginFor<T>, trustees: Vec<T::AccountId>) -> DispatchResult {
             T::PollOrigin::ensure_origin(origin)?;
             let n = T::Trustees::get();
@@ -637,6 +761,10 @@ pub mod pallet {
                 );
             }
             let threshold = u16::try_from(T::Threshold::get()).map_err(|_| Error::<T>::Trustees)?;
+            ensure!(
+                threshold >= 1 && u32::from(threshold) <= n,
+                Error::<T>::Trustees
+            );
             let count = usize::try_from(n).map_err(|_| Error::<T>::Trustees)?;
             let council = Council::<T> {
                 trustees: BoundedVec::try_from(trustees).map_err(|_| Error::<T>::Trustees)?,
@@ -644,7 +772,9 @@ pub mod pallet {
                 box_keys: BoundedVec::truncate_from(alloc::vec![None; count]),
                 dealt: BoundedVec::truncate_from(alloc::vec![false; count]),
                 checked: BoundedVec::truncate_from(alloc::vec![false; count]),
+                out: BoundedVec::truncate_from(alloc::vec![None; count]),
                 state: CouncilState::Joining,
+                step_ends: Self::step_end(),
                 key: None,
             };
             let id = NextCouncil::<T>::get();
@@ -655,8 +785,9 @@ pub mod pallet {
         }
 
         /// A trustee's box key: the other trustees seal its shares for it.
+        /// When all joined, dealing begins.
         #[pallet::call_index(3)]
-        #[pallet::weight(weight_of::<T>(TRUSTEE_TIME, 1, 1))]
+        #[pallet::weight(T::WeightInfo::join())]
         pub fn join(
             origin: OriginFor<T>,
             council: u32,
@@ -675,19 +806,22 @@ pub mod pallet {
             *entry = Some(box_key);
             if c.box_keys.iter().all(Option::is_some) {
                 c.state = CouncilState::Dealing;
+                c.step_ends = Self::step_end();
             }
             Councils::<T>::insert(council, c);
             Ok(())
         }
 
-        /// A trustee's deal: commitments, proof, sealed shares.
+        /// A trustee's deal: commitments, proof, sealed shares (the empty box
+        /// for a trustee left out). When all trustees left in dealt,
+        /// checking begins.
         #[pallet::call_index(4)]
-        #[pallet::weight(weight_of::<T>(TRUSTEE_TIME, 1, 2))]
+        #[pallet::weight(T::WeightInfo::deal())]
         pub fn deal(origin: OriginFor<T>, council: u32, deal: Deal) -> DispatchResult {
             let who = ensure_signed(origin)?;
             let mut c = Councils::<T>::get(council).ok_or(Error::<T>::UnknownCouncil)?;
             ensure!(c.state == CouncilState::Dealing, Error::<T>::WrongStep);
-            let (slot, j) = Self::trustee_index(&c, &who)?;
+            let (slot, j) = Self::trustee_in(&c, &who)?;
             ensure!(
                 !c.dealt.get(slot).copied().unwrap_or(true),
                 Error::<T>::AlreadyDone
@@ -704,50 +838,198 @@ pub mod pallet {
             if let Some(d) = c.dealt.get_mut(slot) {
                 *d = true;
             }
-            if c.dealt.iter().all(|d| *d) {
+            if Self::all_in(&c, &c.dealt) {
                 c.state = CouncilState::Checking;
+                c.step_ends = Self::step_end();
             }
             Councils::<T>::insert(council, c);
             Ok(())
         }
 
-        /// A trustee opened its boxes: `ok` – every share matched its
-        /// dealer's commitments; otherwise the council stops. When all found
-        /// their shares good, the election key stands.
+        /// A trustee opened its boxes and checked every share against its
+        /// dealer's commitments: `complaints` names the dealers whose share
+        /// did not open or did not match (empty: all good). Once per
+        /// trustee. When all trustees left in checked, the dealers accused
+        /// must answer; without complaints the election key stands.
         #[pallet::call_index(5)]
-        #[pallet::weight(weight_of::<T>(TRUSTEE_TIME, 2 + u64::from(T::Trustees::get()), 2 + u64::from(T::Trustees::get())))]
-        pub fn check(origin: OriginFor<T>, council: u32, ok: bool) -> DispatchResult {
+        #[pallet::weight(
+            T::WeightInfo::check(part(complaints.len(), T::Trustees::get()))
+                .saturating_add(T::WeightInfo::finish())
+        )]
+        pub fn check(origin: OriginFor<T>, council: u32, complaints: Vec<u16>) -> DispatchResult {
             let who = ensure_signed(origin)?;
             let mut c = Councils::<T>::get(council).ok_or(Error::<T>::UnknownCouncil)?;
             ensure!(c.state == CouncilState::Checking, Error::<T>::WrongStep);
-            let (slot, j) = Self::trustee_index(&c, &who)?;
-            if !ok {
-                c.state = CouncilState::Failed;
-                Councils::<T>::insert(council, c);
-                Self::deposit_event(Event::CouncilFailed { council, by: j });
-                return Ok(());
+            let (slot, j) = Self::trustee_in(&c, &who)?;
+            ensure!(
+                !c.checked.get(slot).copied().unwrap_or(true),
+                Error::<T>::AlreadyDone
+            );
+            for (k, dealer) in complaints.iter().enumerate() {
+                let at = usize::from(*dealer).checked_sub(1);
+                ensure!(
+                    *dealer != j
+                        && at.is_some_and(|at| at < c.trustees.len())
+                        && at.is_some_and(|at| c.out.get(at).is_some_and(Option::is_none))
+                        && !complaints.iter().take(k).any(|d| d == dealer),
+                    Error::<T>::BadComplaint
+                );
             }
-            let entry = c.checked.get_mut(slot).ok_or(Error::<T>::NotATrustee)?;
-            ensure!(!*entry, Error::<T>::AlreadyDone);
-            *entry = true;
-            if c.checked.iter().all(|d| *d) {
-                let n = u16::try_from(c.trustees.len()).map_err(|_| Error::<T>::Trustees)?;
-                let deals: Vec<Vec<Point>> = (1..=n)
-                    .map(|i| {
-                        Deals::<T>::get(council, i)
-                            .map(|d| d.commitments.into_inner())
-                            .unwrap_or_default()
+            for dealer in &complaints {
+                Complaints::<T>::try_mutate(council, dealer, |list| {
+                    list.try_push(Complaint {
+                        by: j,
+                        answer: None,
                     })
-                    .collect();
-                let views: Vec<&[Point]> = deals.iter().map(Vec::as_slice).collect();
-                let key = trustee::election_key(&views).map_err(|_| Error::<T>::Encoding)?;
-                for i in 1..=n {
-                    let share = trustee::share_key(&views, i).map_err(|_| Error::<T>::Encoding)?;
-                    ShareKeys::<T>::insert(council, i, share);
+                })
+                .map_err(|_| Error::<T>::BadComplaint)?;
+            }
+            if let Some(entry) = c.checked.get_mut(slot) {
+                *entry = true;
+            }
+            if !complaints.is_empty() {
+                Self::deposit_event(Event::Complained {
+                    council,
+                    by: j,
+                    against: complaints,
+                });
+            }
+            if Self::all_in(&c, &c.checked) {
+                Self::after_checks(council, &mut c)?;
+            }
+            Councils::<T>::insert(council, c);
+            Ok(())
+        }
+
+        /// A dealer's answers to the complaints against it: for each
+        /// complaining trustee, the share the dealer sealed for it, in
+        /// public. The chain checks each against the dealer's commitments:
+        /// a right one settles the complaint (the trustee takes the share
+        /// from here), a wrong one leaves the dealer out for good. When no
+        /// complaint is open any more, the election key stands.
+        #[pallet::call_index(10)]
+        #[pallet::weight(
+            T::WeightInfo::answer(part(shares.len(), T::Trustees::get()))
+                .saturating_add(T::WeightInfo::finish())
+        )]
+        pub fn answer(
+            origin: OriginFor<T>,
+            council: u32,
+            shares: Vec<(u16, Scalar32)>,
+        ) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            let mut c = Councils::<T>::get(council).ok_or(Error::<T>::UnknownCouncil)?;
+            ensure!(c.state == CouncilState::Answering, Error::<T>::WrongStep);
+            let (_, j) = Self::trustee_in(&c, &who)?;
+            ensure!(
+                !shares.is_empty()
+                    && u32::try_from(shares.len()).is_ok_and(|n| n <= T::Trustees::get()),
+                Error::<T>::NoComplaint
+            );
+            let deal = Deals::<T>::get(council, j).ok_or(Error::<T>::WrongStep)?;
+            let mut list = Complaints::<T>::get(council, j);
+            let mut right: Vec<(usize, u16, Scalar32)> = Vec::with_capacity(shares.len());
+            for (by, share) in &shares {
+                let at = list
+                    .iter()
+                    .position(|k| k.by == *by && k.answer.is_none())
+                    .ok_or(Error::<T>::NoComplaint)?;
+                ensure!(
+                    !right.iter().any(|(a, _, _)| *a == at),
+                    Error::<T>::NoComplaint
+                );
+                if trustee::verify_answer(&deal.commitments, *by, share).is_err() {
+                    // Proven: the share it owed is not the one it committed
+                    // to. Only this is kept of the call.
+                    Self::leave_out(council, &mut c, j, Fault::WrongAnswer);
+                    Self::finish_if_settled(council, &mut c)?;
+                    Councils::<T>::insert(council, c);
+                    return Ok(());
                 }
-                c.key = Some(key);
-                c.state = CouncilState::Ready;
-                Self::deposit_event(Event::CouncilReady { council });
+                right.push((at, *by, *share));
+            }
+            for (at, by, share) in right {
+                if let Some(k) = list.get_mut(at) {
+                    k.answer = Some(share);
+                }
+                Self::deposit_event(Event::ComplaintSettled {
+                    council,
+                    dealer: j,
+                    by,
+                });
+            }
+            Complaints::<T>::insert(council, j, list);
+            Self::finish_if_settled(council, &mut c)?;
+            Councils::<T>::insert(council, c);
+            Ok(())
+        }
+
+        /// Closes a council's step once its time is over: whoever has not
+        /// acted is left out (no box key, no deal, no answer to a complaint;
+        /// a trustee who did not check simply made no complaint). The
+        /// council goes on with the trustees left in, or fails when fewer
+        /// than `threshold` remain. Anyone may call it.
+        #[pallet::call_index(11)]
+        #[pallet::weight(T::WeightInfo::close_step().saturating_add(T::WeightInfo::finish()))]
+        pub fn close_step(origin: OriginFor<T>, council: u32) -> DispatchResult {
+            if ensure_signed(origin.clone()).is_err() {
+                T::PollOrigin::ensure_origin(origin)?;
+            }
+            let mut c = Councils::<T>::get(council).ok_or(Error::<T>::UnknownCouncil)?;
+            ensure!(
+                !matches!(c.state, CouncilState::Ready | CouncilState::Failed),
+                Error::<T>::WrongStep
+            );
+            ensure!(Self::now() >= c.step_ends, Error::<T>::StepNotOver);
+            match c.state {
+                CouncilState::Joining => {
+                    let late: Vec<u16> = Self::numbers(&c)
+                        .filter(|(slot, _)| c.box_keys.get(*slot).is_some_and(Option::is_none))
+                        .map(|(_, j)| j)
+                        .collect();
+                    for j in late {
+                        Self::leave_out(council, &mut c, j, Fault::NoBoxKey);
+                    }
+                    if !Self::fail_if_few(council, &mut c) {
+                        c.state = CouncilState::Dealing;
+                        c.step_ends = Self::step_end();
+                    }
+                }
+                CouncilState::Dealing => {
+                    let late: Vec<u16> = Self::numbers(&c)
+                        .filter(|(slot, _)| {
+                            c.out.get(*slot).is_some_and(Option::is_none)
+                                && !c.dealt.get(*slot).copied().unwrap_or(true)
+                        })
+                        .map(|(_, j)| j)
+                        .collect();
+                    for j in late {
+                        Self::leave_out(council, &mut c, j, Fault::NoDeal);
+                    }
+                    if !Self::fail_if_few(council, &mut c) {
+                        c.state = CouncilState::Checking;
+                        c.step_ends = Self::step_end();
+                    }
+                }
+                CouncilState::Checking => Self::after_checks(council, &mut c)?,
+                CouncilState::Answering => {
+                    let silent: Vec<u16> = Self::numbers(&c)
+                        .filter(|(slot, j)| {
+                            c.out.get(*slot).is_some_and(Option::is_none)
+                                && Complaints::<T>::get(council, j)
+                                    .iter()
+                                    .any(|k| k.answer.is_none())
+                        })
+                        .map(|(_, j)| j)
+                        .collect();
+                    for j in silent {
+                        Self::leave_out(council, &mut c, j, Fault::NoAnswer);
+                    }
+                    Self::finish(council, &mut c)?;
+                }
+                CouncilState::Ready | CouncilState::Failed => {
+                    return Err(Error::<T>::WrongStep.into())
+                }
             }
             Councils::<T>::insert(council, c);
             Ok(())
@@ -756,7 +1038,7 @@ pub mod pallet {
         /// Opens a poll now, for `duration` seconds: question, options, how
         /// many to choose; census and election key as they stand now.
         #[pallet::call_index(6)]
-        #[pallet::weight(weight_of::<T>(20_000_000, 6, 3))]
+        #[pallet::weight(T::WeightInfo::create_poll(part(options.len(), T::MaxOptions::get())))]
         pub fn create_poll(
             origin: OriginFor<T>,
             council: u32,
@@ -821,7 +1103,7 @@ pub mod pallet {
         /// A ballot: no signer, no account. Taken when every proof holds and
         /// it is the voter's next round; it replaces the voter's ballot.
         #[pallet::call_index(7)]
-        #[pallet::weight(weight_of::<T>(CAST_TIME, 6, 5))]
+        #[pallet::weight(T::WeightInfo::cast(part(ballot.choices.len(), T::MaxOptions::get())))]
         pub fn cast(origin: OriginFor<T>, poll: u32, ballot: Ballot) -> DispatchResult {
             ensure_none(origin)?;
             Self::block_has_room()?;
@@ -877,12 +1159,12 @@ pub mod pallet {
         /// proof that only zero was added. An inherent: once per block.
         #[pallet::call_index(8)]
         #[pallet::weight((
-            weight_of::<T>(
-                REENCRYPT_TIME_PER_OPTION
-                    .saturating_mul(u64::from(T::MaxOptions::get()))
-                    .saturating_mul(u64::from(T::ReencryptPerBlock::get())),
-                4 * u64::from(T::ReencryptPerBlock::get()),
-                3 * u64::from(T::ReencryptPerBlock::get()),
+            T::WeightInfo::reencrypt(
+                part(items.len(), T::ReencryptPerBlock::get()),
+                part(
+                    items.iter().map(|i| i.choices.len()).max().unwrap_or(0),
+                    T::MaxOptions::get(),
+                ),
             ),
             DispatchClass::Mandatory
         ))]
@@ -941,14 +1223,18 @@ pub mod pallet {
             Ok(())
         }
 
-        /// A trustee's decryption of a closed poll's sum, with proofs, and
-        /// – when enough trustees decrypted – the counts it found. The
-        /// chain checks the counts; it publishes them once right.
+        /// A trustee's decryption of a closed poll's sum (`tally`: its
+        /// fingerprint, [`trustee::tally_digest`]), with proofs, and – when
+        /// enough trustees decrypted – the counts it found. The chain checks
+        /// the counts; it publishes them once right. A decryption of the
+        /// poll's sum whose proof fails is proven cheating: the trustee is
+        /// left out of its council for good, and only that is kept.
         #[pallet::call_index(9)]
-        #[pallet::weight(weight_of::<T>(TRUSTEE_TIME.saturating_mul(2), 4 + u64::from(T::Trustees::get()), 2))]
+        #[pallet::weight(T::WeightInfo::decrypt(part(partials.len(), T::MaxOptions::get())))]
         pub fn decrypt(
             origin: OriginFor<T>,
             poll: u32,
+            tally: [u8; 32],
             partials: Vec<Partial>,
             counts: Option<Vec<u64>>,
         ) -> DispatchResult {
@@ -960,9 +1246,11 @@ pub mod pallet {
                 now >= p.closes && now < p.closes.saturating_add(T::CountWindow::get()),
                 Error::<T>::NotCountable
             );
-            let c = Councils::<T>::get(p.council).ok_or(Error::<T>::UnknownCouncil)?;
-            let (_, j) = Self::trustee_index(&c, &who)?;
-            let tally = Tally::<T>::get(poll);
+            let mut c = Councils::<T>::get(p.council).ok_or(Error::<T>::UnknownCouncil)?;
+            let (_, j) = Self::trustee_in(&c, &who)?;
+            let sum = Tally::<T>::get(poll);
+            ensure!(trustee::tally_digest(&sum) == tally, Error::<T>::StaleTally);
+            let tally = sum;
             if tally.is_empty() {
                 // nobody voted: nothing to decrypt
                 let zeros = alloc::vec![0u64; p.options.len()];
@@ -975,8 +1263,17 @@ pub mod pallet {
                 return Ok(());
             }
             let share = ShareKeys::<T>::get(p.council, j).ok_or(Error::<T>::NotATrustee)?;
-            T::Count::check_partials(&p.scope.0, j, &share, &tally, &partials)
-                .map_err(|_| Error::<T>::TrusteeProof)?;
+            if partials.len() != tally.len() {
+                return Err(Error::<T>::Encoding.into());
+            }
+            if T::Count::check_partials(&p.scope.0, j, &share, &tally, &partials).is_err() {
+                Self::leave_out(p.council, &mut c, j, Fault::WrongDecryption { poll });
+                if c.state == CouncilState::Ready {
+                    Self::fail_if_few(p.council, &mut c);
+                }
+                Councils::<T>::insert(p.council, c);
+                return Ok(());
+            }
             Partials::<T>::insert(
                 poll,
                 j,
@@ -1148,6 +1445,133 @@ pub mod pallet {
                 .ok_or(Error::<T>::NotATrustee)?;
             let j = u16::try_from(slot.saturating_add(1)).map_err(|_| Error::<T>::NotATrustee)?;
             Ok((slot, j))
+        }
+
+        /// [`Self::trustee_index`] of a trustee not left out.
+        fn trustee_in(c: &Council<T>, who: &T::AccountId) -> Result<(usize, u16), DispatchError> {
+            let (slot, j) = Self::trustee_index(c, who)?;
+            ensure!(
+                c.out.get(slot).is_some_and(Option::is_none),
+                Error::<T>::LeftOut
+            );
+            Ok((slot, j))
+        }
+
+        /// Slot (0-based) and number (1-based) of every trustee.
+        fn numbers(c: &Council<T>) -> impl Iterator<Item = (usize, u16)> {
+            (0..c.trustees.len()).filter_map(|slot| {
+                u16::try_from(slot.saturating_add(1))
+                    .ok()
+                    .map(|j| (slot, j))
+            })
+        }
+
+        /// The numbers of the trustees left in.
+        pub fn left_in(c: &Council<T>) -> Vec<u16> {
+            Self::numbers(c)
+                .filter(|(slot, _)| c.out.get(*slot).is_some_and(Option::is_none))
+                .map(|(_, j)| j)
+                .collect()
+        }
+
+        /// Whether every trustee left in has done the step `done` marks.
+        fn all_in(c: &Council<T>, done: &[bool]) -> bool {
+            c.out
+                .iter()
+                .zip(done)
+                .all(|(out, done)| out.is_some() || *done)
+        }
+
+        /// When the next step ends.
+        fn step_end() -> u64 {
+            Self::now().saturating_add(T::CouncilStep::get())
+        }
+
+        /// Leaves trustee `j` out of the council, for good, and says why.
+        fn leave_out(council: u32, c: &mut Council<T>, j: u16, fault: Fault) {
+            let Some(slot) = usize::from(j).checked_sub(1) else {
+                return;
+            };
+            if let (Some(entry @ None), Some(account)) = (c.out.get_mut(slot), c.trustees.get(slot))
+            {
+                *entry = Some(fault);
+                Self::deposit_event(Event::TrusteeLeftOut {
+                    council,
+                    trustee: j,
+                    account: account.clone(),
+                    fault,
+                });
+            }
+        }
+
+        /// Fails the council when fewer than `threshold` trustees are left
+        /// in. Answers whether it did.
+        fn fail_if_few(council: u32, c: &mut Council<T>) -> bool {
+            if Self::left_in(c).len() < usize::from(c.threshold) {
+                c.state = CouncilState::Failed;
+                Self::deposit_event(Event::CouncilFailed { council });
+                true
+            } else {
+                false
+            }
+        }
+
+        /// After the checks: the accused dealers answer, or – no complaint
+        /// open – the key stands.
+        fn after_checks(council: u32, c: &mut Council<T>) -> DispatchResult {
+            if Self::open_complaints(council, c) {
+                c.state = CouncilState::Answering;
+                c.step_ends = Self::step_end();
+                Ok(())
+            } else {
+                Self::finish(council, c)
+            }
+        }
+
+        /// Whether a dealer left in has a complaint without answer.
+        fn open_complaints(council: u32, c: &Council<T>) -> bool {
+            Self::left_in(c).iter().any(|i| {
+                Complaints::<T>::get(council, i)
+                    .iter()
+                    .any(|k| k.answer.is_none())
+            })
+        }
+
+        /// While answering: finishes once no complaint is open.
+        fn finish_if_settled(council: u32, c: &mut Council<T>) -> DispatchResult {
+            if Self::open_complaints(council, c) {
+                Ok(())
+            } else {
+                Self::finish(council, c)
+            }
+        }
+
+        /// The end of the key generation: the election key and the public
+        /// shares from the deals of the trustees left in – or failure, when
+        /// fewer than `threshold` are left.
+        pub fn finish(council: u32, c: &mut Council<T>) -> DispatchResult {
+            if Self::fail_if_few(council, c) {
+                return Ok(());
+            }
+            let qual = Self::left_in(c);
+            let deals: Vec<Vec<Point>> = qual
+                .iter()
+                .map(|i| {
+                    Deals::<T>::get(council, i)
+                        .map(|d| d.commitments.into_inner())
+                        .unwrap_or_default()
+                })
+                .collect();
+            let views: Vec<&[Point]> = deals.iter().map(Vec::as_slice).collect();
+            let key = trustee::election_key(&views).map_err(|_| Error::<T>::Encoding)?;
+            for j in &qual {
+                let share = trustee::share_key(&views, *j).map_err(|_| Error::<T>::Encoding)?;
+                ShareKeys::<T>::insert(council, j, share);
+            }
+            c.key = Some(key);
+            c.state = CouncilState::Ready;
+            Self::deposit_event(Event::CouncilReady { council });
+            Ok(())
         }
 
         fn set_leaf(

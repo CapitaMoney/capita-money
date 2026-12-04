@@ -22,6 +22,18 @@
 //! holds `x_j = Σ_i f_i(j)` and everybody can compute its public share
 //! `X_j = x_j·G` from the commitments. The secret `Σ a_i0` exists nowhere.
 //!
+//! **Complaints** (the complaint step of Pedersen's protocol, as in Gennaro,
+//! Jarecki, Krawczyk, Rabin 1999): a trustee whose share from dealer `i` does
+//! not open or does not match `i`'s commitments complains on the chain. The
+//! dealer answers in public with the share `f_i(j)`; anyone checks it with
+//! [`verify_answer`]. A wrong answer, or none in time, proves the dealer
+//! dishonest: it is left out, and so is its polynomial. A right answer
+//! settles the complaint and the complainer takes the share from the chain.
+//! The answer reveals only `f_i(j)`, which the complainer was owed anyway: a
+//! dishonest complainer learns nothing new, and an honest dealer never
+//! receives more than `t − 1` complaints from the at most `t − 1` dishonest
+//! trustees the scheme allows.
+//!
 //! **Count**: each trustee publishes `D_j = x_j·A` for the summed
 //! ciphertext `(A, B)` of each option, with a proof that it used its share.
 //! Any `t` of them give `x·A = Σ λ_j·D_j` (Lagrange at 0), and the count `m`
@@ -40,7 +52,7 @@ use merlin::Transcript;
 
 use crate::proofs::{verify_dleq, verify_schnorr, DleqProof, SchnorrProof};
 use crate::transcript::{start, wire_point};
-use crate::wire::{Ciphertext, Point};
+use crate::wire::{Ciphertext, Point, Scalar32};
 use crate::Error;
 
 type Blake2b256 = Blake2b<U32>;
@@ -49,6 +61,7 @@ type Blake2b256 = Blake2b<U32>;
 pub const SEALED_LEN: usize = 48;
 
 /// A share sealed for one trustee: ephemeral key and ChaCha20-Poly1305.
+/// A trustee left out before the deals gets [`ShareBox::EMPTY`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(
     feature = "scale",
@@ -65,6 +78,14 @@ pub struct ShareBox {
     pub ephemeral: Point,
     /// The share, sealed.
     pub sealed: [u8; SEALED_LEN],
+}
+
+impl ShareBox {
+    /// The place of a trustee who sent no box key: nothing sealed.
+    pub const EMPTY: Self = Self {
+        ephemeral: Point([0; 32]),
+        sealed: [0; SEALED_LEN],
+    };
 }
 
 /// One trustee's part of the key generation, as published.
@@ -204,6 +225,39 @@ pub fn share_key(deals: &[&[Point]], j: u16) -> Result<Point, Error> {
         sum += evaluate(commitments, j)?;
     }
     Ok(Point::of(&sum))
+}
+
+/// Checks a dealer's answer to a complaint: `share` must be the value of the
+/// dealer's committed polynomial at `complainer` (1-based), `share·G =
+/// Σ_k complainer^k·C_k`. Anyone can check it; the chain does.
+pub fn verify_answer(
+    commitments: &[Point],
+    complainer: u16,
+    share: &Scalar32,
+) -> Result<(), Error> {
+    if complainer == 0 || commitments.is_empty() {
+        return Err(Error::Trustees);
+    }
+    if share.decode()? * G == evaluate(commitments, complainer)? {
+        Ok(())
+    } else {
+        Err(Error::TrusteeProof)
+    }
+}
+
+/// The fingerprint of an encrypted sum: a trustee names the sum it
+/// decrypted, so that a decryption of another sum (made too early) is
+/// refused as stale instead of judged a false proof.
+#[must_use]
+pub fn tally_digest(tally: &[Ciphertext]) -> [u8; 32] {
+    let mut h = Blake2b256::new();
+    h.update(b"capita-ballot/tally");
+    h.update(u64::try_from(tally.len()).unwrap_or(u64::MAX).to_le_bytes());
+    for c in tally {
+        h.update(c.a.0);
+        h.update(c.b.0);
+    }
+    h.finalize().into()
 }
 
 /// Checks a trustee's partial decryptions of the sum `tally` (one per
@@ -408,6 +462,21 @@ pub mod side {
         box_keys: &[Point],
         rng: &mut impl CryptoRngCore,
     ) -> Result<Deal, Error> {
+        let keys: Vec<Option<Point>> = box_keys.iter().copied().map(Some).collect();
+        deal_keeping(council, dealer, threshold, &keys, rng).map(|(d, _)| d)
+    }
+
+    /// The deal, and the shares `f(1) … f(n)` it sealed: the dealer keeps
+    /// them until the council stands, to answer complaints. A trustee
+    /// without box key (`None`, left out before the deals) gets
+    /// [`ShareBox::EMPTY`]; its share is still kept (and never used).
+    pub fn deal_keeping(
+        council: &[u8; 32],
+        dealer: u16,
+        threshold: u16,
+        box_keys: &[Option<Point>],
+        rng: &mut impl CryptoRngCore,
+    ) -> Result<(Deal, Vec<Scalar>), Error> {
         if threshold == 0 || usize::from(threshold) > box_keys.len() {
             return Err(Error::Trustees);
         }
@@ -416,6 +485,7 @@ pub mod side {
         let commitments = coefficients.iter().map(|a| Point::of(&(a * G))).collect();
         let proof = prove_schnorr(dealer_transcript(council, dealer), &first, rng);
         let mut boxes = Vec::with_capacity(box_keys.len());
+        let mut shares = Vec::with_capacity(box_keys.len());
         for (index, key) in box_keys.iter().enumerate() {
             let to = u16::try_from(index)
                 .ok()
@@ -427,13 +497,80 @@ pub mod side {
                 .iter()
                 .rev()
                 .fold(Scalar::ZERO, |acc, a| acc * x + a);
-            boxes.push(seal(council, dealer, to, key, &value, rng)?);
+            boxes.push(match key {
+                Some(key) => seal(council, dealer, to, key, &value, rng)?,
+                None => ShareBox::EMPTY,
+            });
+            shares.push(value);
         }
-        Ok(Deal {
-            commitments,
-            proof,
-            boxes,
-        })
+        Ok((
+            Deal {
+                commitments,
+                proof,
+                boxes,
+            },
+            shares,
+        ))
+    }
+
+    /// Opens every box for trustee `me` and checks each share against its
+    /// dealer's commitments. `deals`: dealer number, its commitments, its
+    /// box for `me`. Answers the good shares and the dealers to complain
+    /// about (box does not open, or share off the polynomial).
+    #[allow(clippy::type_complexity)]
+    pub fn check_boxes(
+        council: &[u8; 32],
+        me: u16,
+        secret: &Scalar,
+        deals: &[(u16, &[Point], &ShareBox)],
+    ) -> (Vec<(u16, Scalar)>, Vec<u16>) {
+        let mut good = Vec::new();
+        let mut complaints = Vec::new();
+        for (dealer, commitments, sealed) in deals {
+            match open(council, *dealer, me, secret, sealed, commitments) {
+                Ok(share) => good.push((*dealer, share)),
+                Err(_) => complaints.push(*dealer),
+            }
+        }
+        (good, complaints)
+    }
+
+    /// A dealer's answers to the complaints of `complainers`: the shares it
+    /// sealed for them (`dealt[j − 1] = f(j)`), in public.
+    pub fn answers(dealt: &[Scalar], complainers: &[u16]) -> Result<Vec<(u16, Scalar32)>, Error> {
+        complainers
+            .iter()
+            .map(|j| {
+                let at = usize::from(*j).checked_sub(1).ok_or(Error::Trustees)?;
+                dealt
+                    .get(at)
+                    .map(|s| (*j, Scalar32::of(s)))
+                    .ok_or(Error::Trustees)
+            })
+            .collect()
+    }
+
+    /// The trustee's share of the election key once the council stands: the
+    /// sum over the dealers left in (`qual`) of the share each sealed for
+    /// it, or – where it complained and the dealer answered – the share
+    /// the dealer revealed. A missing one: no share (the trustee cannot
+    /// count; it never sends a decryption it cannot prove).
+    pub fn final_share(
+        opened: &[(u16, Scalar)],
+        revealed: &[(u16, Scalar)],
+        qual: &[u16],
+    ) -> Result<Scalar, Error> {
+        let mut sum = Scalar::ZERO;
+        for dealer in qual {
+            let share = opened
+                .iter()
+                .chain(revealed)
+                .find(|(i, _)| i == dealer)
+                .map(|(_, s)| *s)
+                .ok_or(Error::Box)?;
+            sum += share;
+        }
+        Ok(sum)
     }
 
     /// A trustee's decryption of the sum, with proofs.

@@ -468,6 +468,12 @@ status = "default"
 source = "ADR 0035 (Claude's default)"
 note = "Time the trustees have to publish the count after a poll closes. A poll still uncounted after it shows as such."
 
+[voting.council_step]
+value = "3 days"
+status = "default"
+source = "ADR 0035 (blame step, Claude's default)"
+note = "Time each step of a trustee council may take: sending the box key, dealing, checking the shares, answering complaints. Who has not acted by then is left out of the council (recorded on the chain); the council goes on while at least voting.threshold trustees are left in."
+
 [voting.max_revotes]
 value = 10
 status = "default"

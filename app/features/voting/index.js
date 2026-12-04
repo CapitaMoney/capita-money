@@ -8,22 +8,26 @@
 // signer, after a random wait. The screens show no keys, ids or hashes
 // (rule 16): questions, options, dates, "your vote is in", the count.
 //
+// Trustees have a screen of their own (trustee.js, from Settings): the
+// steps of making the election key and of counting.
+//
 // Talks to the core only through `core` (install): navigation, a short
 // note, its own storage (keys prefixed "voting."), and the device's chain
 // services.
 import * as V from "./chain.js";
 import { RULES } from "./rules.js";
 import { open as openWasm, randomHex } from "./wasm.js";
+import { html as trusteeHtml, installTrustee } from "./trustee.js";
 
 export const manifest = Object.freeze({
   id: "voting",
   title: "Polls",
-  screens: ["polls", "poll"],
+  screens: ["polls", "poll", "trustee"],
   entries: [{ place: "home", label: "Polls", go: "polls" }],
-  settings: [],
+  settings: [{ label: "Trustee of polls", go: "trustee" }],
   parts: [],
   rules: ["voting"],
-  uses: ["go", "toast", "store", "device.ready", "device.read", "device.act", "device.submitBare", "device.waitFor"],
+  uses: ["go", "toast", "store", "device.ready", "device.read", "device.act", "device.submitBare", "device.waitFor", "device.account", "device.current"],
   events: {},
   styles: ["voting.css"],
 });
@@ -49,7 +53,7 @@ export const html = `
     <button class="link fine" id="poll-now" hidden>Send now</button>
     <div id="poll-result"></div>
     <p class="fine">Test network: polls without legal force.</p>
-  </section>`;
+  </section>` + trusteeHtml;
 
 /** Installs the feature into the core (its html is in place). Answers its screens and entries. */
 export function install(core) {
@@ -261,8 +265,10 @@ export function install(core) {
     }
   }
 
+  const paintTrustee = installTrustee(core, wasm);
+
   return {
-    render: { polls: paintPolls, poll: paintPoll },
+    render: { polls: paintPolls, poll: paintPoll, trustee: paintTrustee },
     entries: manifest.entries.map((e) => ({ ...e, visible: () => D.ready() })),
   };
 }

@@ -22,11 +22,14 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use capita_trustee::{check, count, deal, hex, index_of, join, unhex, Fail, Rpc, Secrets};
+use capita_trustee::{
+    answer, check, close, count, deal, hex, index_of, join, status, unhex, Fail, Rpc, Secrets,
+};
 use clap::{Parser, Subcommand};
 use rand::rngs::OsRng;
 
-/// A trustee of the secret ballot: box key, deal, share check, count.
+/// A trustee of the secret ballot: box key, deal, share check and
+/// complaints, answers, count. The app's trustee screen does the same.
 #[derive(Parser)]
 #[command(version, about)]
 struct Cli {
@@ -57,13 +60,28 @@ enum Step {
         #[arg(long)]
         council: u32,
     },
-    /// Step 3: open the own boxes, check the shares, keep the sum.
+    /// Step 3: open the own boxes, check the shares; complain about the
+    /// dealers whose share is wrong.
     Check {
         /// The council.
         #[arg(long)]
         council: u32,
     },
-    /// Step 4: decrypt a closed poll with the share; counts once enough
+    /// Step 4: answer the complaints against the own deal (the shares owed,
+    /// in public; the chain checks them).
+    Answer {
+        /// The council.
+        #[arg(long)]
+        council: u32,
+    },
+    /// End a step whose time is over: who did not act is left out (anyone
+    /// may send it).
+    Close {
+        /// The council.
+        #[arg(long)]
+        council: u32,
+    },
+    /// Step 5: decrypt a closed poll with the share; counts once enough
     /// trustees did.
     Count {
         /// The council.
@@ -72,6 +90,12 @@ enum Step {
         /// The poll.
         #[arg(long)]
         poll: u32,
+    },
+    /// Where a council stands: step, trustees left out, complaints.
+    Status {
+        /// The council.
+        #[arg(long)]
+        council: u32,
     },
 }
 
@@ -140,32 +164,70 @@ fn run(cli: Cli) -> Result<(), Fail> {
         }
         Step::Deal { council } => {
             let me = load(&cli.dir, council)?;
-            let call = deal(&chain, &me, &mut OsRng)?;
-            println!(
-                "Deal of trustee {} of council {council}; the polynomial is forgotten.",
-                me.index
-            );
+            let again = me.deal.is_some();
+            let (dealt, call) = deal(&chain, &me, &mut OsRng)?;
+            save(&cli.dir, &dealt)?;
+            if again {
+                println!("The same deal as before (not on the chain yet): send it.");
+            } else {
+                println!(
+                    "Deal of trustee {} of council {council}; the polynomial is forgotten, \
+                     the shares it gave are kept until the key stands (for complaints).",
+                    me.index
+                );
+            }
             send(&call);
         }
         Step::Check { council } => {
             let me = load(&cli.dir, council)?;
-            let (checked, call) = check(&chain, &me)?;
-            if checked.share.is_some() {
-                save(&cli.dir, &checked)?;
-                println!("All shares good; the share of the election key is kept.");
+            let (checked, call, complaints) = check(&chain, &me)?;
+            save(&cli.dir, &checked)?;
+            if complaints.is_empty() {
+                println!("All shares good.");
             } else {
-                println!("A share does NOT match its dealer: sending this stops the council (it never counts).");
+                println!(
+                    "The shares of dealers {complaints:?} do NOT match: this call complains. \
+                     Each must answer with the share in public, or is left out."
+                );
             }
+            send(&call);
+        }
+        Step::Answer { council } => {
+            let me = load(&cli.dir, council)?;
+            match answer(&chain, &me)? {
+                Some(call) => {
+                    println!(
+                        "The answers to the complaints against trustee {}'s deal \
+                         (checked against the chain first).",
+                        me.index
+                    );
+                    send(&call);
+                }
+                None => println!("No complaint against this trustee's deal is open."),
+            }
+        }
+        Step::Close { council } => {
+            let call = close(&chain, council)?;
+            println!("The step's time is over: this call ends it (any account may send it).");
             send(&call);
         }
         Step::Count { council, poll } => {
             let me = load(&cli.dir, council)?;
-            let (call, counts) = count(&chain, &me, poll, &mut OsRng)?;
+            let (with_share, call, counts) = count(&chain, &me, poll, &mut OsRng)?;
+            if with_share != me {
+                save(&cli.dir, &with_share)?;
+                println!("The share of the election key matches the chain; it is kept.");
+            }
             match counts {
                 Some(c) => println!("Counts of poll {poll}: {c:?} – this call publishes them."),
                 None => println!("Too few trustees decrypted yet: this call adds the own part."),
             }
             send(&call);
+        }
+        Step::Status { council } => {
+            for line in status(&chain, council)? {
+                println!("{line}");
+            }
         }
     }
     Ok(())

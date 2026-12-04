@@ -143,6 +143,21 @@ pub fn run() -> sc_cli::Result<()> {
             let runner = cli.create_runner(cmd)?;
             runner.sync_run(|config| cmd.run::<Block>(&config))
         }
+        #[cfg(feature = "runtime-benchmarks")]
+        Some(Subcommand::Benchmark(cmd)) => {
+            use frame_benchmarking_cli::BenchmarkCmd;
+            let runner = cli.create_runner(cmd)?;
+            runner.sync_run(|config| match cmd {
+                // Only the pallet benchmarks: they give the weights of the
+                // calls (scripts/benchmark-pallet.sh). Block, storage and
+                // machine benchmarks are not wired (yet).
+                BenchmarkCmd::Pallet(cmd) => cmd
+                    .run_with_spec::<sp_runtime::traits::HashingFor<Block>, ()>(Some(
+                        config.chain_spec,
+                    )),
+                _ => Err("only `benchmark pallet` is wired in this node".into()),
+            })
+        }
         None => {
             let runner = cli.create_runner(&cli.run)?;
             runner.run_node_until_exit(|config| async move {
