@@ -219,3 +219,85 @@ fn rsa_chips_answer_by_iso_9796_2() {
     let answer = rsa_answer(&stranger, NONCE, MessageDigest::sha1(), &[0xbc]);
     assert!(active_authentication(&dg15, None, NONCE, &answer).is_err());
 }
+
+#[test]
+fn a_phone_that_keeps_the_photo_sends_its_hashes_instead() {
+    use capita_mrtd::digests::GroupDigests;
+    use capita_mrtd::{check_chip_without_photo, FilesWithoutPhoto};
+    let answer = chip_answer(NONCE);
+    let proof = ChipProof {
+        nonce: NONCE,
+        active: Some(&answer),
+        chip_authenticated: true,
+    };
+    let dg2 = GroupDigests::of(DG2);
+    let without = |dg2: &GroupDigests, trust_pem: &[u8]| {
+        check_chip_without_photo(
+            &FilesWithoutPhoto {
+                sod: SOD,
+                dg1: DG1,
+                dg2,
+                dg14: Some(DG14),
+                dg15: Some(DG15),
+            },
+            &proof,
+            &trust(trust_pem),
+        )
+    };
+    let facts = without(&dg2, CSCA).unwrap();
+    let full = check_chip(&files(), &proof, &trust(CSCA)).unwrap();
+    assert_eq!(facts.mrz, full.mrz);
+    assert_eq!(facts.authenticated, full.authenticated);
+    assert!(facts.authenticated.groups.contains(&2));
+    // the hashes of another photo, or one hash wrong where the security
+    // object looks: refused
+    let other = GroupDigests::of(b"another photo");
+    assert_eq!(
+        without(&other, CSCA).unwrap_err(),
+        MrtdError::HashMismatch(2)
+    );
+    let mut wrong = dg2;
+    match facts.authenticated.algorithm {
+        "SHA-1" => wrong.sha1[0] ^= 1,
+        "SHA-224" => wrong.sha224[0] ^= 1,
+        "SHA-256" => wrong.sha256[0] ^= 1,
+        "SHA-384" => wrong.sha384[0] ^= 1,
+        _ => wrong.sha512[0] ^= 1,
+    }
+    assert_eq!(
+        without(&wrong, CSCA).unwrap_err(),
+        MrtdError::HashMismatch(2)
+    );
+    // a wrong hash under an algorithm the security object does not use
+    // changes nothing
+    let mut unused = dg2;
+    if facts.authenticated.algorithm == "SHA-256" {
+        unused.sha512[0] ^= 1;
+    } else {
+        unused.sha256[0] ^= 1;
+    }
+    assert!(without(&unused, CSCA).is_ok());
+    // the trust list still counts
+    assert_eq!(without(&dg2, OTHER).unwrap_err(), MrtdError::Untrusted);
+    // and the chip must still prove itself
+    let no_answer = ChipProof {
+        nonce: NONCE,
+        active: None,
+        chip_authenticated: true,
+    };
+    assert_eq!(
+        check_chip_without_photo(
+            &FilesWithoutPhoto {
+                sod: SOD,
+                dg1: DG1,
+                dg2: &dg2,
+                dg14: Some(DG14),
+                dg15: Some(DG15),
+            },
+            &no_answer,
+            &trust(CSCA),
+        )
+        .unwrap_err(),
+        MrtdError::ChipNotProven
+    );
+}
