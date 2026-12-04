@@ -1360,6 +1360,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "capita-chat-mailbox"
+version = "0.1.0"
+dependencies = [
+ "capita-chat",
+ "capita-chat-net",
+ "capita-chat-relay",
+ "capita-keys",
+ "capita-rulefile",
+ "ed25519-dalek 2.2.0",
+ "getrandom 0.3.4",
+ "iroh",
+ "rcgen 0.14.10",
+ "rustls-pki-types",
+ "serde",
+ "tokio",
+ "toml 1.2.1+spec-1.1.0",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "capita-chat-net"
 version = "0.1.0"
 dependencies = [

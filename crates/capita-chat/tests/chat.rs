@@ -759,3 +759,26 @@ fn a_posting_ban_still_receives_a_social_ban_does_not() {
         Err(Denied::NotVerified)
     );
 }
+
+#[test]
+fn a_device_from_a_seed_keeps_its_chat_key_and_its_signatures_hold() {
+    use capita_chat::seal::BoxKey;
+    let one = ChatDevice::from_seed(&[9; 32]).unwrap();
+    let two = ChatDevice::from_seed(&[9; 32]).unwrap();
+    assert_eq!(one.chat_key().unwrap(), two.chat_key().unwrap());
+    assert_ne!(
+        one.chat_key().unwrap(),
+        ChatDevice::from_seed(&[8; 32]).unwrap().chat_key().unwrap()
+    );
+    let reach = Reach {
+        device: Hop::key([1; 32]),
+        box_key: BoxKey::from_seed([2; 32]).unwrap().public(),
+        mailbox: None,
+        from_day: TODAY,
+        until_day: TODAY + 1,
+    };
+    let signed = one.sign_reach(reach).unwrap();
+    signed
+        .verify(&two.chat_key().unwrap(), TODAY, DAYS)
+        .unwrap();
+}

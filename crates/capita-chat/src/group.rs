@@ -61,6 +61,31 @@ impl ChatDevice {
         })
     }
 
+    /// A device whose chat key comes from a 32-byte seed it keeps (the
+    /// Ed25519 secret key). For a device that keeps its chat key over a
+    /// restart – a mailbox test device, later the app's own store; the MLS
+    /// state of its groups is not in the seed.
+    ///
+    /// # Errors
+    /// The key could not be stored.
+    pub fn from_seed(seed: &[u8; 32]) -> Result<Self, ChatError> {
+        let public = ed25519_dalek::SigningKey::from_bytes(seed)
+            .verifying_key()
+            .to_bytes();
+        let provider = OpenMlsRustCrypto::default();
+        let signer = SignatureKeyPair::from_raw(
+            CIPHERSUITE.signature_algorithm(),
+            seed.to_vec(),
+            public.to_vec(),
+        );
+        signer.store(provider.storage()).map_err(mls)?;
+        Ok(Self {
+            provider,
+            signer,
+            identity: None,
+        })
+    }
+
     /// The chat key the Capita key is to sign.
     ///
     /// # Errors
