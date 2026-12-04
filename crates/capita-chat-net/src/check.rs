@@ -24,8 +24,10 @@ pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 #[must_use]
 pub fn system_clock() -> Clock {
     Arc::new(|| {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        // n0-future's clock: the browser's in WebAssembly, where
+        // `std::time::SystemTime::now` would panic.
+        n0_future::time::SystemTime::now()
+            .duration_since(n0_future::time::SystemTime::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0)
     })

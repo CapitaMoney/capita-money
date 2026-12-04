@@ -37,3 +37,10 @@ rustls-pki-types = { version = "1.16", optional = true }
 capita-chat-net = { path = ".", features = ["test-utils"] }
 tokio = { version = "1.44", features = ["full", "test-util"] }
 iroh = { version = "1.6.0", features = ["test-utils"] }
+
+# In the browser (wasm32-unknown-unknown) randomness comes from the
+# browser's crypto API (ADR 0039 "App side").
+[target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
+getrandom02 = { package = "getrandom", version = "0.2", features = ["js"] }
+getrandom03 = { package = "getrandom", version = "0.3", features = ["wasm_js"] }
+getrandom04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }

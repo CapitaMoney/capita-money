@@ -267,6 +267,8 @@ impl IrohTransport {
             );
         }
         builder = builder.ca_tls_config(tls);
+        // In a browser there is no UDP: the relay path is all there is.
+        #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
         if !config.direct {
             builder = builder.clear_ip_transports();
         } else if let Some(bind) = config.bind {
