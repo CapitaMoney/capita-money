@@ -1,18 +1,29 @@
 <!doctype html>
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
-<html lang="en-GB">
+<html lang="en-GB" data-grund="stahl-dunkel" data-rahmen="stahl-hell" data-paneel="papier">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#06180e">
+<meta name="theme-color" content="#29292a">
 <meta name="description" content="Capita – money everyone receives, equally. Prototype.">
 <title>Capita</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
-<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="design/css/schriften.css">
+<link rel="stylesheet" href="design/css/tokens.css">
+<link rel="stylesheet" href="design/css/app.css">
+<script src="design/js/designwahl.js"></script>
 </head>
 <body>
+<div class="grund" aria-hidden="true"></div>
+<!-- the fixed bar: the frame's material, with rivets. A screen with its own
+     .back button gets the one here (core/index.js). -->
+<header class="kopf">
+  <button class="bar-back" id="bar-back" data-back aria-label="Back" hidden>‹</button>
+  <span class="brand">Capita</span>
+  <button class="bar-settings" id="bar-settings" data-go="settings" aria-label="Settings" hidden>⚙</button>
+</header>
 <main id="app" aria-live="polite">
 
   <!-- the core's screens (core/index.js); features add theirs and fill the
@@ -21,7 +32,7 @@
   <!-- 0–10 s: one sentence, one button -->
   <section class="screen center" data-screen="welcome">
     <div class="mark" aria-hidden="true">C</div>
-    <h1 class="glow">Capita</h1>
+    <h1>Capita</h1>
     <p class="lead">Money everyone receives, equally.</p>
     <div class="grow"></div>
     <button class="btn primary" data-go="name">Start</button>
@@ -33,7 +44,7 @@
   <!-- 10–25 s: the only thing we ask -->
   <section class="screen" data-screen="name">
     <button class="back" data-back aria-label="Back">‹</button>
-    <h2 class="glow">What is your name?</h2>
+    <h2>What is your name?</h2>
     <p>People see it when you pay them.</p>
     <form id="name-form" autocomplete="off">
       <input id="name-input" class="field" name="name" maxlength="40" placeholder="Your name" autocapitalize="words" enterkeyhint="done" required>
@@ -44,10 +55,6 @@
 
   <!-- 40–60 s and every day after -->
   <section class="screen" data-screen="home">
-    <header class="top">
-      <span class="brand">Capita</span>
-      <button class="icon" data-go="settings" aria-label="Settings">⚙</button>
-    </header>
     <div data-slot="home.top"></div>
     <div class="row wrap" id="feature-entries" hidden></div>
     <div data-slot="home.bottom"></div>
@@ -55,20 +62,24 @@
 
   <section class="screen center" data-screen="scan">
     <button class="back" data-back aria-label="Back">‹</button>
-    <h2 class="glow" id="scan-title">Scan the code</h2>
+    <h2 id="scan-title">Scan the code</h2>
     <div class="cam"><video id="scan-video" playsinline muted></video></div>
     <p class="sub" id="scan-sub"></p>
   </section>
 
   <section class="screen" data-screen="settings">
     <button class="back" data-back aria-label="Back">‹</button>
-    <h2 class="glow">Settings</h2>
+    <h2>Settings</h2>
     <div class="card">
       <label class="label" for="rename">Your name</label>
       <input id="rename" class="field small" maxlength="40">
     </div>
     <div class="card" id="settings-net" hidden>
       <div class="row wrap" id="settings-entries"></div>
+    </div>
+    <div class="card">
+      <p class="label">Look</p>
+      <span id="designwahl" class="designwahl"></span>
     </div>
     <div data-slot="settings.cards"></div>
     <div class="card">
@@ -81,7 +92,7 @@
   </section>
 
 </main>
-<div class="toast" id="toast" role="status" hidden></div>
+<div class="toast fuss" id="toast" role="status" hidden></div>
 <script type="module" src="app.js"></script>
 </body>
 </html>

@@ -35,7 +35,7 @@ export const manifest = Object.freeze({
 export const html = `
   <section class="screen" data-screen="polls">
     <button class="back" data-back aria-label="Back">‹</button>
-    <h2 class="glow">Polls</h2>
+    <h2>Polls</h2>
     <p class="fine">Your vote is secret. Nobody – not Capita, not the people who count – sees what you chose, or whether you voted.</p>
     <div class="card" id="polls-join" hidden>
       <p>To vote, this phone makes a secret of its own. It never leaves the phone.</p>
@@ -45,7 +45,7 @@ export const html = `
   </section>
   <section class="screen" data-screen="poll">
     <button class="back" data-back aria-label="Back">‹</button>
-    <h2 class="glow" id="poll-question"></h2>
+    <h2 id="poll-question"></h2>
     <p class="fine" id="poll-when"></p>
     <div id="poll-choices"></div>
     <button class="btn primary" id="poll-vote" hidden>Vote</button>

@@ -23,7 +23,7 @@ import { RULES } from "./rules.js";
 export const html = `
   <section class="screen" data-screen="trustee">
     <button class="back" data-back aria-label="Back">‹</button>
-    <h2 class="glow">Trustee</h2>
+    <h2>Trustee</h2>
     <p class="fine">Trustees make the key that seals the votes, and count the closed polls together. No trustee alone can open a vote; the network checks every step, and whoever cheats or stays away is left out.</p>
     <div id="trustee-councils"></div>
     <p class="sub" id="trustee-status" role="status"></p>

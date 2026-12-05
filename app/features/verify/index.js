@@ -33,7 +33,7 @@ export const manifest = Object.freeze({
 export const html = `
   <section class="screen" data-screen="verify">
     <button class="back" data-back aria-label="Back">‹</button>
-    <h2 class="glow">Verify once</h2>
+    <h2>Verify once</h2>
     <p>We check that you are a real person with only one account. Then the check forgets you: no copy of your documents is kept.</p>
     <div class="card">
       <p class="label">You receive</p>
@@ -50,7 +50,7 @@ export const html = `
   <!-- verification: the document, then the chip, then the face (ADR 0021, 0024) -->
   <section class="screen" data-screen="doc">
     <button class="back" data-back aria-label="Back">‹</button>
-    <h2 class="glow" id="doc-title">Your document</h2>
+    <h2 id="doc-title">Your document</h2>
     <p class="sub" id="doc-for" hidden></p>
     <div class="row seg" role="group" aria-label="Document">
       <button class="btn small" type="button" data-doc="passport" aria-pressed="true">Passport</button>
@@ -80,7 +80,7 @@ export const html = `
   <section class="screen center" data-screen="check">
     <div class="cam" id="check-cam" hidden><video id="check-video" playsinline muted></video></div>
     <div class="tick" id="check-icon" aria-hidden="true">◎</div>
-    <h2 class="glow" id="check-say">One moment …</h2>
+    <h2 id="check-say">One moment …</h2>
     <p class="sub" id="check-sub"></p>
     <div class="grow"></div>
     <button class="btn primary" id="check-done" hidden>Done</button>
@@ -91,7 +91,7 @@ export const html = `
   <!-- a device that cannot check hands the check to a phone (ADR 0024, 0025) -->
   <section class="screen center" data-screen="handover">
     <button class="back" data-back aria-label="Back">‹</button>
-    <h2 class="glow">Verify with a phone</h2>
+    <h2>Verify with a phone</h2>
     <p>On a phone with Capita – your own or a helper's – open Settings, choose “Help someone verify” and scan this code.</p>
     <div class="qr" id="handover-qr" role="img" aria-label="Code for the phone"></div>
     <p class="sub" id="handover-state">Waiting for the phone …</p>

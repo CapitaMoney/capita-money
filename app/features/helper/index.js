@@ -21,7 +21,7 @@ export const manifest = Object.freeze({
 export const html = `
   <section class="screen" data-screen="helper">
     <button class="back" data-back aria-label="Back">‹</button>
-    <h2 class="glow">Help someone verify</h2>
+    <h2>Help someone verify</h2>
     <p>Your phone reads their passport and films their face. The identity service checks both and forgets them – your phone keeps nothing either.</p>
     <div class="card">
       <p class="label">They have Capita</p>

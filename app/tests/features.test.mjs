@@ -209,10 +209,13 @@ test("what ships: the offline shell caches every module of the core and the feat
   const want = [
     ...readdirSync(here("../core/")).map((f) => `core/${f}`),
     "features/list.js",
+    // the look: the layout and the shared design files, textures too
+    "design/css/app.css", "design/css/tokens.css", "design/css/schriften.css", "design/js/designwahl.js",
+    ...readdirSync(here("../design/css/kontor/")).map((f) => `design/css/kontor/${f}`),
     ...FEATURES.flatMap((id) => readdirSync(here(`../features/${id}/`)).filter((f) => /\.(js|css)$/.test(f)).map((f) => `features/${id}/${f}`)),
   ];
   for (const f of want) assert.ok(cached.has(f), `sw.js does not cache ${f}`);
   for (const f of cached) if (f !== "./") assert.ok(statSync(here(`../${f}`)).isFile(), `sw.js caches ${f}, which is no file`);
   const build = read("../scripts/build-www.mjs");
-  for (const dir of ["core", "features", "chain", "native", "vendor"]) assert.ok(build.includes(`"${dir}"`), `build-www ships ${dir}`);
+  for (const dir of ["core", "features", "chain", "native", "vendor", "design"]) assert.ok(build.includes(`"${dir}"`), `build-www ships ${dir}`);
 });
