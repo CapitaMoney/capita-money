@@ -12,6 +12,8 @@ const WORDS = {
   papier: "All light paper",
 };
 
+const SIZE_WORDS = ["Smaller letters", "Back to the usual size", "Larger letters"];
+
 export function theme(doc = document) {
   const root = doc.documentElement;
   const bar = doc.querySelector('meta[name="theme-color"]');
@@ -23,6 +25,10 @@ export function theme(doc = document) {
   paint();
   // Registered after designwahl.js's listener, so its list is there.
   doc.addEventListener("DOMContentLoaded", () => {
+    doc.querySelectorAll("#groesse button").forEach((b, i) => {
+      b.title = SIZE_WORDS[i];
+      b.setAttribute("aria-label", SIZE_WORDS[i]);
+    });
     const list = doc.querySelector("#designwahl select");
     if (!list) return;
     list.id = "theme";

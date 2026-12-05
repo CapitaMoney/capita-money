@@ -15,7 +15,8 @@ html[data-paneel="wildleder"]{ --good:#b7e39a; --warn:#ffcb85; }
 [hidden]{display:none!important}
 /* A slot a feature fills (index.html, ADR 0034): its content sits in the screen as if written there. */
 [data-slot]{display:contents}
-html{background:var(--grund-farbe);color:var(--text);font-size:clamp(100%,.9rem + .25vw,118%)}
+html{background:var(--grund-farbe);color:var(--text);/* the person's choice (A− 100 % A+) scales on top, as on the websites */
+  font-size:calc(clamp(100%,.9rem + .25vw,118%) * var(--groesse,1))}
 body{margin:0;min-height:100dvh;display:flex;flex-direction:column;gap:.6rem;
   padding:calc(.5rem + env(safe-area-inset-top)) .5rem calc(.5rem + env(safe-area-inset-bottom));
   font:400 1.0625rem/1.5 var(--schrift);-webkit-tap-highlight-color:transparent}
@@ -25,7 +26,7 @@ body{margin:0;min-height:100dvh;display:flex;flex-direction:column;gap:.6rem;
 /* the fixed bar: frame material, rivets (never on what moves) */
 .kopf,#app{width:100%;max-width:30rem;margin:0 auto}
 .kopf{position:sticky;top:calc(.5rem + env(safe-area-inset-top));z-index:10;
-  display:grid;grid-template-columns:2.75rem 1fr 2.75rem;align-items:center;min-height:3.5rem;padding:.35rem 1.1rem;
+  display:flex;align-items:center;gap:6px;min-height:56px;padding:6px 18px;
   color:var(--text);border:1px solid var(--rand);border-radius:var(--rund);
   background:radial-gradient(circle at 10px 10px,var(--niete-hell) 0 2px,var(--niete-dunkel) 2.6px,transparent 3.4px),
     radial-gradient(circle at calc(100% - 10px) 10px,var(--niete-hell) 0 2px,var(--niete-dunkel) 2.6px,transparent 3.4px),
@@ -33,13 +34,26 @@ body{margin:0;min-height:100dvh;display:flex;flex-direction:column;gap:.6rem;
     radial-gradient(circle at calc(100% - 10px) calc(100% - 10px),var(--niete-hell) 0 2px,var(--niete-dunkel) 2.6px,transparent 3.4px),
     var(--flaeche);
   box-shadow:var(--kantenglanz),var(--dicke),var(--schatten-paneel)}
-.brand{grid-column:2;grid-row:1;text-align:center;font:600 1.15rem var(--schrift-titel);text-shadow:var(--praegung)}
-.bar-back,.bar-settings{grid-row:1;background:none;border:0;color:var(--text);cursor:pointer;
-  min-height:2.75rem;padding:0;line-height:1;font-family:var(--schrift);text-shadow:var(--praegung)}
-.bar-back{grid-column:1;font-size:2rem}
-.bar-settings{grid-column:3;font-size:1.5rem}
+/* sizes in the bar are fixed: it must hold the size control on a narrow phone at 160 % */
+.brand{flex:1;min-width:0;text-align:center;font:600 18px var(--schrift-titel);text-shadow:var(--praegung)}
+.bar-back,.bar-settings{flex:none;min-width:28px;background:none;border:0;color:var(--text);cursor:pointer;
+  min-height:44px;padding:0;line-height:1;font-family:var(--schrift);text-shadow:var(--praegung)}
+/* hidden but keeping its place, so the bar does not jump between screens */
+.kopf>button[hidden]{display:block!important;visibility:hidden}
+.bar-back{font-size:32px}
+.bar-settings{font-size:24px}
+.groesse{flex:none;display:flex;gap:3px}
+.groesse button{font:400 13px/1 var(--schrift);min-width:30px;min-height:34px;padding:0 4px;cursor:pointer;
+  color:var(--text);background:var(--feld);border:1px solid var(--rand);border-radius:3px}
+.groesse button:nth-child(2){min-width:46px}
+.groesse button:disabled{opacity:.4;cursor:default}
 /* A screen's own back button only marks that it has one; the bar shows it. */
 .screen>.back{display:none}
+
+/* large letters never make the screen wider */
+.screen{min-width:0;overflow-wrap:anywhere}
+.row>*{min-width:0}
+.amount{flex-wrap:wrap}
 
 /* what scrolls: one panel of the content material per screen */
 #app{flex:1;display:flex;flex-direction:column}
@@ -72,7 +86,7 @@ em{color:var(--warn);font-style:normal}
 .amount{display:flex;align-items:baseline;justify-content:center;gap:10px;font-family:var(--schrift-titel);font-weight:600;
   font-variant-numeric:tabular-nums;text-shadow:var(--praegung)}
 .amount small{font-size:.32em;color:var(--leise);letter-spacing:.06em}
-.amount.huge{font-size:clamp(3.5rem,22vw,5.2rem);margin:10px 0 18px}
+.amount.huge{font-size:min(22vw,5.2rem);margin:10px 0 18px}
 .amount.big{font-size:3.7rem}
 .amount.mid{font-size:1.9rem;justify-content:flex-start;margin-bottom:10px}
 .amount.mid small{font-size:.5em}
@@ -95,7 +109,9 @@ em{color:var(--warn);font-style:normal}
 .btn:active:not(:disabled){transform:translateY(1px)}
 .link{background:none;border:0;color:var(--leise);font:400 .9rem var(--schrift);padding:10px;cursor:pointer;
   text-decoration:underline;text-underline-offset:3px}
-.row{display:flex;gap:12px}
+.row{display:flex;flex-wrap:wrap;gap:12px}
+.row>.btn{flex:1 1 7rem}
+.row>.btn.small{flex:0 1 auto}
 .row.wrap{flex-wrap:wrap}
 :focus-visible{outline:2px solid var(--akzent);outline-offset:3px}
 
