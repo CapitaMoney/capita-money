@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copies what the app ships into www/ – for the Android shell (Capacitor,
 // webDir) and for GitHub Pages. Tests, scripts, node_modules and the shell
-// itself stay out. Run: npm run web
+// itself stay out. design/ comes from scripts/sync-design.mjs. Run: npm run web
 import { cpSync, rmSync, mkdirSync, existsSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = join(dirname(fileURLToPath(import.meta.url)), "..");
 const out = join(here, "www");
-const SHIP = ["index.html", "app.css", "app.js", "core", "sw.js", "manifest.webmanifest", "vendor", "icons", "fonts", "chain", "native", "features"];
+const SHIP = ["index.html", "app.js", "core", "sw.js", "manifest.webmanifest", "vendor", "icons", "design", "chain", "native", "features"];
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out);
 for (const f of SHIP) {

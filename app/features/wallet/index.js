@@ -39,7 +39,7 @@ export const html = `
   <section class="screen center" data-screen="gift">
     <p class="kicker" id="gift-hello">Welcome</p>
     <!-- issuance.welcome.seed of rules/alpha.toml -->
-    <div class="amount huge glow" aria-label="1.00 Capita"><span>1.00</span><small>Capita</small></div>
+    <div class="amount huge" aria-label="1.00 Capita"><span>1.00</span><small>Capita</small></div>
     <p class="lead">Your welcome gift – everyone gets one, once verified.</p>
     <p>Verify once, free. Then every birthday brings Capita by your age – as many as sales between members cover.</p>
     <div class="grow"></div>
@@ -50,7 +50,7 @@ export const html = `
   <section class="screen center" data-screen="verified">
     <div class="tick" aria-hidden="true">✓</div>
     <p class="kicker">Verified</p>
-    <div class="amount huge glow" id="verified-amount"><span id="verified-cents">0.00</span><small>Capita</small></div>
+    <div class="amount huge" id="verified-amount"><span id="verified-cents">0.00</span><small>Capita</small></div>
     <p class="lead" id="verified-lead"></p>
     <p id="verified-next"></p>
     <div class="grow"></div>
@@ -61,7 +61,7 @@ export const html = `
 
   <section class="screen center" data-screen="receive">
     <button class="back" data-back aria-label="Back">‹</button>
-    <h2 class="glow">Receive</h2>
+    <h2>Receive</h2>
     <p>Show this to the person paying you.</p>
     <div class="qr" id="qr" role="img" aria-label="Your payment code"></div>
     <p class="who" id="receive-name"></p>
@@ -72,7 +72,7 @@ export const html = `
 
   <section class="screen" data-screen="send">
     <button class="back" data-back aria-label="Back">‹</button>
-    <h2 class="glow">Send to</h2>
+    <h2>Send to</h2>
     <button class="btn" id="scan">Scan their code</button>
     <h3 class="section">People</h3>
     <ul class="list pick" id="people"></ul>
@@ -80,7 +80,7 @@ export const html = `
 
   <section class="screen" data-screen="amount">
     <button class="back" data-back aria-label="Back">‹</button>
-    <h2 class="glow" id="amount-to">To</h2>
+    <h2 id="amount-to">To</h2>
     <div class="amount big entry"><span id="amount-show">0</span><small>Capita</small></div>
     <p class="sub" id="amount-hint"></p>
     <div class="keys" id="keys">
@@ -94,21 +94,21 @@ export const html = `
 
   <section class="screen center" data-screen="sent">
     <div class="tick" aria-hidden="true">✓</div>
-    <h2 class="glow" id="sent-text">Sent</h2>
+    <h2 id="sent-text">Sent</h2>
     <div class="grow"></div>
     <button class="btn primary" data-go="home">Done</button>
   </section>
 
   <section class="screen" data-screen="history">
     <button class="back" data-back aria-label="Back">‹</button>
-    <h2 class="glow">History</h2>
+    <h2>History</h2>
     <ul class="list" id="all"></ul>
   </section>`;
 
 export const parts = {
   "home.top": `
     <div class="balance">
-      <div class="amount big glow"><span id="balance">0.00</span><small>Capita</small></div>
+      <div class="amount big"><span id="balance">0.00</span><small>Capita</small></div>
       <p class="sub" id="balance-sub"></p>
     </div>
     <div class="card next" id="next-card"></div>

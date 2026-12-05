@@ -21,7 +21,7 @@ export const manifest = Object.freeze({
 export const html = `
   <section class="screen" data-screen="network">
     <button class="back" data-back aria-label="Back">‹</button>
-    <h2 class="glow">Test network</h2>
+    <h2>Test network</h2>
     <p>For testing with the people who build Capita: a test chain and an identity service on a computer near you. Test money only.</p>
     <form id="net-form" autocomplete="off">
       <label class="label" for="net-node">Chain address</label>

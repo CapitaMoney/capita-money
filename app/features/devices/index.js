@@ -28,7 +28,7 @@ export const html = `
   <!-- devices of one account (ADR 0020, 0024) -->
   <section class="screen" data-screen="devices">
     <button class="back" data-back aria-label="Back">‹</button>
-    <h2 class="glow">Your devices</h2>
+    <h2>Your devices</h2>
     <ul class="list" id="devices-list"><li class="empty">One moment …</li></ul>
     <div class="card" id="devices-claim" hidden></div>
     <button class="btn" id="devices-add">Use Capita on another device</button>
@@ -38,7 +38,7 @@ export const html = `
 
   <section class="screen" data-screen="adddevice">
     <button class="back" data-back aria-label="Back">‹</button>
-    <h2 class="glow">Add this device?</h2>
+    <h2>Add this device?</h2>
     <p id="add-what">It will pay from your account, like this phone.</p>
     <p class="sub" id="add-state">Waiting for the other device …</p>
     <div class="grow"></div>
@@ -48,7 +48,7 @@ export const html = `
 
   <section class="screen center" data-screen="link">
     <button class="back" data-back aria-label="Back">‹</button>
-    <h2 class="glow">Join your account</h2>
+    <h2>Join your account</h2>
     <p>On your phone: Settings → Your devices → “Use Capita on another device”. Then scan this code.</p>
     <div class="qr" id="link-qr" role="img" aria-label="Code for your phone"></div>
     <p class="sub" id="link-state">Waiting for your phone …</p>

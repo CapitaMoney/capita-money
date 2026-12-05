@@ -17,7 +17,7 @@ The lesson behind it: the first sixty seconds decide. Good per-capita currencies
 7. **Light on the phone.** No timers, no polling, no proof of work, no animation loops, no background sync. Money is collected when the app comes to the screen.
 8. **One app everywhere.** The same app on phone and desktop, one name: *Capita*.
 9. **Honest.** Capita is called an experiment, everywhere.
-10. **Calm look.** The P02 sci-fi design, reduced to its colours, type and the glow of the ink: dark green glass, light from the top right. No circuit board drawing, no blur.
+10. **One look everywhere.** The same design as the websites ("Kontor"): a fixed bar of riveted metal, content on paper (light) or suede (dark) over an engraved background; light or dark follows the phone, other themes in Settings; letter size A− 100 % A+ in the bar (80–160 %). IBM Plex type. Only small ready-made textures: no blur, no drawing on the device, no glow.
 
 ## The first sixty seconds
 | Time | Screen | The person sees | The person does | In the background |

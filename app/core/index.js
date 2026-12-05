@@ -11,6 +11,7 @@ import { bus as makeBus, scopedBus } from "./bus.js";
 import { CORE_SCREENS, assemble, scope, screensOf } from "./loader.js";
 import { plain, button, para, drawQr } from "./ui.js";
 import { scan as readQr } from "./scan.js";
+import { theme } from "./theme.js";
 import { FEATURES } from "../features/list.js";
 
 const $ = (sel) => document.querySelector(sel);
@@ -56,6 +57,9 @@ const access = new Map(CORE_SCREENS.map((s) => [s.id, s.account]));
 let startScreen = null;
 function show(name) {
   document.querySelectorAll(".screen").forEach((el) => el.classList.toggle("on", el.dataset.screen === name));
+  // The fixed bar: back where the screen has a way back, settings on home.
+  $("#bar-back").hidden = !$(".screen.on > .back");
+  $("#bar-settings").hidden = name !== "home";
   render[name]?.();
   window.scrollTo(0, 0);
   const first = document.querySelector(`.screen.on input`);
@@ -233,6 +237,7 @@ async function loadFeatures() {
 
 // ------------------------------------------------------------ start
 export function start() {
+  theme();
   loadFeatures().finally(route);
   if ("serviceWorker" in navigator && location.protocol === "https:") {
     navigator.serviceWorker.register("sw.js").catch(() => {});

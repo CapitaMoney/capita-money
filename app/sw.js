@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Offline shell: the app opens without network. Change VERSION with every release.
-const VERSION = "capita-proto-9";
-const FILES = ["./", "index.html", "app.css", "app.js",
+const VERSION = "capita-proto-11";
+const FILES = ["./", "index.html", "app.js",
   // the core (ADR 0034 point 5)
-  "core/index.js", "core/device.js", "core/store.js", "core/bus.js", "core/loader.js", "core/ui.js", "core/scan.js",
+  "core/index.js", "core/device.js", "core/store.js", "core/bus.js", "core/loader.js", "core/ui.js", "core/scan.js", "core/theme.js",
   "chain/keys.js", "chain/blake2b.js", "chain/calls.js", "chain/xxhash.js", "chain/light.js",
   "native/chip.js", "native/film.js", "native/phone.js", "native/verify.js",
   // the face check on the phone (ADR 0038); its module (11 MB) loads when a check is made
@@ -15,8 +15,26 @@ const FILES = ["./", "index.html", "app.css", "app.js",
   "features/voting/index.js", "features/voting/chain.js", "features/voting/wasm.js",
   "features/voting/rules.js", "features/voting/voting.css", "features/voting/trustee.js",
   "vendor/qrcode.mjs", "vendor/jsQR.js", "manifest.webmanifest",
-  "icons/icon.svg", "icons/icon-192.png", "fonts/chakra-petch-latin-500-normal.woff2", "fonts/chakra-petch-latin-600-normal.woff2",
-  "fonts/ibm-plex-sans-latin-400-normal.woff2", "fonts/ibm-plex-sans-latin-500-normal.woff2"];
+  "icons/icon.svg", "icons/icon-192.png",
+  // the look (design/): other scripts' letters load when a page needs them
+  "design/css/app.css", "design/css/tokens.css", "design/css/schriften.css", "design/js/designwahl.js",
+  "design/css/kontor/altpapier.webp",
+  "design/css/kontor/bank-guilloche.svg",
+  "design/css/kontor/druckplatte-dunkel.webp",
+  "design/css/kontor/papier.webp",
+  "design/css/kontor/stahl-dunkel.webp",
+  "design/css/kontor/stahl-guilloche.svg",
+  "design/css/kontor/stahl-hell.webp",
+  "design/css/kontor/wildleder.webp",
+  "design/fonts/IBMPlexSans-Regular-Latin1.woff2",
+  "design/fonts/IBMPlexSans-Regular-Latin2.woff2",
+  "design/fonts/IBMPlexSans-Regular-Pi.woff2",
+  "design/fonts/IBMPlexSans-SemiBold-Latin1.woff2",
+  "design/fonts/IBMPlexSans-SemiBold-Latin2.woff2",
+  "design/fonts/IBMPlexSans-SemiBold-Pi.woff2",
+  "design/fonts/IBMPlexSerif-SemiBold-Latin1.woff2",
+  "design/fonts/IBMPlexSerif-SemiBold-Latin2.woff2",
+  "design/fonts/IBMPlexSerif-SemiBold-Pi.woff2"];
 self.addEventListener("install", (e) => e.waitUntil(caches.open(VERSION).then((c) => c.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener("activate", (e) => e.waitUntil(
   // The face models the app fetched (native/ondevice.js) stay: they are checked by hash.

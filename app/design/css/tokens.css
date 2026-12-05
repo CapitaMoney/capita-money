@@ -1,0 +1,97 @@
+/* Design-Schale „Kontor“ (P06 Regeln 38–47): Farben, Material. Anderes Design = nur diese Datei tauschen.
+   Die App (Capacitor, Web-Technik) lädt dieselbe Datei -> App und alle Seiten gleich (Regel 39).
+   Schriften: css/schriften.css (nur Sprachen in Latein/Kyrillisch/Griechisch, Regel 48).
+
+   Nur drei Faktoren (Regel 47), gesetzt am <html> (js/designwahl.js, Themen dort):
+     data-grund   = Hintergrund                   bankpapier | stahl-dunkel
+     data-rahmen  = Menü + feste Teile (Kopf, Fuß) stahl-hell | druckplatte-dunkel | papier | altpapier | wildleder
+     data-paneel  = scrollender Inhalt (alles andere, auch Formulare + Statistik)  papier | altpapier | wildleder
+   Themen: hell (Papier · helles Metall · Stahl-Guilloche), dunkel (Wildleder · dunkle Druckplatte · Banknote),
+   alles Wildleder, alles altes Papier (beide Banknote), alles Papier (Stahl-Guilloche). Ohne JS: hell.
+   Nur feste, kleine Dateien (css/kontor/, erzeugt von cockpit/tools/kontor_erzeugen.py); der Browser lädt nur die
+   Bilder des aktiven Themas. Kein Rechnen im Browser, kein backdrop-filter (billige Handys, Regel 38). */
+
+
+/* ---------- gemeinsam ---------- */
+:root {
+  --schrift-titel: "IBM Plex Serif", Georgia, "DejaVu Serif", serif;
+  --schrift: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mass: 90%;            /* Breite der Paneele auf Bildschirmen (Regel 50); Handy: volle Breite */
+  --rund: 4px;
+}
+/* Sprachen ohne Plex (Regel 48): Systemschrift des Geräts */
+html[data-plex="aus"] { --schrift-titel: system-ui, sans-serif; --schrift: system-ui, sans-serif; }
+
+/* ---------- Hintergründe ---------- */
+html[data-grund="bankpapier"] {
+  --grund-farbe: #f1ead6;
+  --grund: url(kontor/bank-guilloche.svg) center/cover no-repeat, url(kontor/papier.webp) 0 0/256px, #f1ead6;
+  --schatten-paneel: -3px 5px 5px rgba(10, 5, 0, .35);
+}
+:root, html[data-grund="stahl-dunkel"] {
+  --grund-farbe: #29292a;
+  --grund: radial-gradient(ellipse 120% 90% at 60% 35%, transparent 50%, rgba(0, 0, 0, .45)),
+           url(kontor/stahl-guilloche.svg) center/cover no-repeat, url(kontor/stahl-dunkel.webp) 0 0/512px 288px, #29292a;
+  --schatten-paneel: -3px 5px 5px rgba(0, 0, 0, .5);
+}
+
+/* ---------- Materialien ---------- */
+:root, html[data-paneel="papier"], html[data-rahmen="papier"] :is(.kopf, .fuss) {
+  color-scheme: light;
+  --flaeche: url(kontor/papier.webp) 0 0/256px, #efe6d4; --flaeche-ruhig: #e7dcc5;
+  --text: #24211c; --leise: #6f6353;
+  --linie: rgba(60, 48, 30, .24); --linie-stark: rgba(60, 48, 30, .45);
+  --akzent: #8a4f12; --akzent-text: #fff8ec;
+  --feld: #fffdf7; --rand: rgba(90, 72, 45, .35);
+  --kantenglanz: inset 0 1px 0 rgba(255, 255, 255, .7); --dicke: -1px 1px 0 rgba(120, 100, 70, .55);
+  --praegung: 0 1px 0 rgba(255, 255, 255, .6); --naht: 0 none transparent;
+  --niete-hell: #d8d2c2; --niete-dunkel: rgba(0, 0, 0, .45);
+}
+html[data-paneel="altpapier"], html[data-rahmen="altpapier"] :is(.kopf, .fuss) {
+  color-scheme: light;
+  --flaeche: url(kontor/altpapier.webp) 0 0/256px, #c9b48a; --flaeche-ruhig: #bba578;
+  --text: #2a2116; --leise: #5e4d38;
+  --linie: rgba(60, 45, 25, .28); --linie-stark: rgba(60, 45, 25, .5);
+  --akzent: #7a3f08; --akzent-text: #fff8ec;
+  --feld: #e6d7b6; --rand: rgba(70, 50, 25, .45);
+  --kantenglanz: inset 0 1px 0 rgba(255, 245, 215, .45); --dicke: -1px 1px 0 rgba(80, 60, 30, .6);
+  --praegung: 0 1px 0 rgba(255, 240, 205, .45); --naht: 0 none transparent;
+  --niete-hell: #d8d2c2; --niete-dunkel: rgba(0, 0, 0, .45);
+}
+html[data-paneel="wildleder"], html[data-rahmen="wildleder"] :is(.kopf, .fuss) {
+  color-scheme: dark;
+  --flaeche: url(kontor/wildleder.webp) 0 0/512px, #664631; --flaeche-ruhig: #5a3c2a;
+  --text: #f4e7cf; --leise: #c2ab86;
+  --linie: rgba(240, 215, 170, .24); --linie-stark: rgba(240, 215, 170, .45);
+  --akzent: #e2b35a; --akzent-text: #2a1a05;
+  --feld: rgba(30, 16, 6, .45); --rand: rgba(20, 8, 0, .6);
+  --kantenglanz: inset -1px 1px 0 rgba(255, 215, 160, .18); --dicke: -1px 1px 0 rgba(20, 8, 0, .7);
+  --praegung: 0 -1px 0 rgba(0, 0, 0, .45); --naht: 1.5px dashed rgba(230, 205, 160, .42);
+  --niete-hell: #b9ab8e; --niete-dunkel: rgba(0, 0, 0, .6);
+}
+/* helles Metall (Regel 47: Menü im Thema „hell“) – gebürstet, dunkle Schrift, Nieten */
+html[data-paneel="stahl-hell"], html[data-rahmen="stahl-hell"] :is(.kopf, .fuss) {
+  color-scheme: light;
+  --flaeche: linear-gradient(180deg, rgba(255, 255, 255, .16), rgba(0, 0, 0, .1)), url(kontor/stahl-hell.webp) 0 0/512px 288px, #9ba1a7;
+  --flaeche-ruhig: #a9aeb3;
+  --text: #121518; --leise: #2c3236;
+  --linie: rgba(20, 24, 28, .25); --linie-stark: rgba(20, 24, 28, .45);
+  --akzent: #4a2500; --akzent-text: #fff8ec;
+  --feld: #e9ecee; --rand: rgba(30, 34, 38, .55);
+  --kantenglanz: inset 0 1px 0 rgba(255, 255, 255, .55), inset 0 -1px 0 rgba(0, 0, 0, .25); --dicke: -1px 1px 0 rgba(40, 44, 48, .7);
+  --praegung: 0 1px 0 rgba(255, 255, 255, .45); --naht: 0 none transparent;
+  --niete-hell: #eef0f2; --niete-dunkel: rgba(0, 0, 0, .5);
+}
+html[data-paneel="druckplatte-dunkel"], html[data-rahmen="druckplatte-dunkel"] :is(.kopf, .fuss) {
+  color-scheme: dark;
+  --flaeche: linear-gradient(180deg, rgba(255, 255, 255, .07), rgba(0, 0, 0, .12)), url(kontor/druckplatte-dunkel.webp) 0 0/512px 288px, #3c4045;
+  --flaeche-ruhig: #33373b;
+  --text: #eef0f2; --leise: #a9b0b7;
+  --linie: rgba(220, 228, 235, .2); --linie-stark: rgba(220, 228, 235, .4);
+  --akzent: #e2b35a; --akzent-text: #2a1a05;
+  --feld: rgba(10, 12, 14, .45); --rand: rgba(10, 12, 14, .7);
+  --kantenglanz: inset 0 1px 0 rgba(255, 255, 255, .22), inset 0 -1px 0 rgba(0, 0, 0, .35); --dicke: -1px 1px 0 rgba(10, 12, 14, .65);
+  --praegung: 0 -1px 0 rgba(0, 0, 0, .55); --naht: 0 none transparent;
+  --niete-hell: #c9ced3; --niete-dunkel: rgba(0, 0, 0, .6);
+}
+

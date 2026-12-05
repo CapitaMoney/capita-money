@@ -36,7 +36,9 @@ The app is a small core and features it loads from one list, `features/list.js`.
 | File | What |
 |---|---|
 | `index.html` | the shell and the core's screens (welcome, name, home, settings, scan) with the slots features fill |
-| `app.css` | look (P02 sci-fi colours and type, reduced) |
+| `design/css/app.css` | the app's layout; colours, materials and fonts come from the files beside it |
+| `design/` | the "Kontor" design, the same files as the websites – copied from the shared content base by `scripts/sync-design.mjs`, never edited here (except `css/app.css`) |
+| `core/theme.js` | the app's words for the themes and the system bar's colour |
 | `app.js` | starts the core |
 | `core/index.js` | navigation, the account's name, toast, settings, the code scanner, loading the features |
 | `core/loader.js`, `core/bus.js`, `core/store.js`, `core/ui.js` | the feature contract, the event bus, storage with prefixes and the move of old keys, words and small pieces of screens |
@@ -48,7 +50,7 @@ The app is a small core and features it loads from one list, `features/list.js`.
 | `sw.js`, `manifest.webmanifest`, `icons/` | install and offline |
 | `vendor/qrcode.mjs` | QR code generator, MIT, Kazuhiko Arase |
 | `vendor/jsQR.js` | QR code reader jsQR 1.4.0, Apache-2.0, Cosmo Wolfe (licence beside it) |
-| `fonts/` | Chakra Petch, IBM Plex Sans (SIL OFL 1.1, licences beside them) |
+| `design/fonts/` | IBM Plex Sans and Serif (SIL OFL 1.1, licence beside them) |
 
 Changing a rule value: change it in `rules/alpha.toml` and in `RULES` in `features/wallet/logic.js` (the demo only – on a test network the app reads the rules from the chain).
 
