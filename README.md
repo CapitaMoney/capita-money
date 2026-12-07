@@ -154,6 +154,11 @@ Root can still attest by hand (`sudo` → `capita.attest`), and keeps the list o
   - [SpruceID ssi](https://github.com/spruceid/ssi): decentralised identifiers and verifiable credentials, for the identity services that issue claims
 - **No interest, no exchange into money:** Capita is meant for people, not for speculation.
 
+## Who built this
+- **Blames Bond** – concept, rules, software design
+- **Money** – shaken, not stirred
+- **Miss Claude "Anthropic" Moneypenny** – paperwork, legal warnings. Licensed to code, not to kill.
+
 ## Contributing
 Developers are welcome. Open an issue or a discussion to get involved.
 
