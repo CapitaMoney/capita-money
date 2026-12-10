@@ -1101,3 +1101,21 @@ fn random_histories_with_demurrage_and_ripening_keep_every_invariant() {
     assert_eventful(&histories);
     assert!(histories.iter().any(|t| t.demurrage > 0));
 }
+
+/// Only the call that closes a day is weighed with closing it; the others
+/// of the day give that part back.
+#[test]
+fn only_the_first_call_of_a_day_pays_for_closing_it() {
+    use crate::WeightInfo;
+    new_test_ext(params()).execute_with(|| {
+        let first = Capita::open(signed(1)).unwrap();
+        assert_eq!(first.actual_weight, None);
+        let second = Capita::open(signed(2)).unwrap();
+        assert_eq!(second.actual_weight, Some(<() as WeightInfo>::open()));
+        set_time(DAY);
+        let next_day = Capita::claim(signed(1)).unwrap();
+        assert_eq!(next_day.actual_weight, None);
+        let same_day = Capita::claim(signed(2)).unwrap();
+        assert_eq!(same_day.actual_weight, Some(<() as WeightInfo>::claim()));
+    });
+}
