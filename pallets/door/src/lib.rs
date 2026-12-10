@@ -31,7 +31,8 @@
 //! Nothing about the payer reaches the chain but the account: no name, no
 //! bank, no amount in euro.
 //!
-//! Open: weights are placeholders (no benchmarks yet).
+//! Weights: measured by the benchmarks of every call (`benchmarking.rs`,
+//! `weights.rs`, `scripts/benchmark-pallet.sh`).
 
 #![cfg_attr(not(feature = "std"), no_std)]
 // FRAME derives `Clone` for events and calls field by field. Clippy versions
@@ -43,10 +44,14 @@ extern crate alloc;
 
 pub use pallet::*;
 
+#[cfg(feature = "runtime-benchmarks")]
+mod benchmarking;
 #[cfg(test)]
 mod mock;
 #[cfg(test)]
 mod tests;
+pub mod weights;
+pub use weights::WeightInfo;
 
 use capita_door::check::Verify;
 use frame_support::pallet_prelude::DispatchResult;
@@ -62,6 +67,14 @@ pub trait Rules<AccountId> {
 
 /// The signature check of the node the runtime runs on.
 pub struct HostVerify;
+
+/// What the benchmarks need from the runtime (`benchmarking.rs`).
+#[cfg(feature = "runtime-benchmarks")]
+pub trait BenchmarkHelper<AccountId> {
+    /// Makes `who` an account that can receive bought money: opened and
+    /// active, as [`Rules::can_buy`] asks.
+    fn open(who: &AccountId);
+}
 
 impl Verify for HostVerify {
     fn ed25519(key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bool {
@@ -84,7 +97,7 @@ pub mod pallet {
     use frame_system::pallet_prelude::*;
     use sp_runtime::traits::Zero;
 
-    use super::{HostVerify, Rules};
+    use super::{HostVerify, Rules, WeightInfo};
 
     #[pallet::pallet]
     pub struct Pallet<T>(_);
@@ -107,6 +120,11 @@ pub mod pallet {
         /// Priority of a redeeming transaction in the pool.
         #[pallet::constant]
         type UnsignedPriority: Get<TransactionPriority>;
+        /// Weights of the calls, measured by the benchmarks.
+        type WeightInfo: WeightInfo;
+        /// Readies accounts for the benchmarks.
+        #[cfg(feature = "runtime-benchmarks")]
+        type BenchmarkHelper: crate::BenchmarkHelper<Self::AccountId>;
     }
 
     /// The doors, by number.
@@ -202,18 +220,13 @@ pub mod pallet {
         }
     }
 
-    /// Placeholder weight until the pallet is benchmarked.
-    fn weight_of<T: Config>(base: u64, reads: u64, writes: u64) -> Weight {
-        Weight::from_parts(base, 0).saturating_add(T::DbWeight::get().reads_writes(reads, writes))
-    }
-
     #[pallet::call]
     impl<T: Config> Pallet<T> {
         /// Mint the Capita a payment bought, on the strength of the
         /// voucher of a door. A transaction without signer: anybody may
         /// bring it; nobody pays for it. Once per payment.
         #[pallet::call_index(0)]
-        #[pallet::weight(weight_of::<T>(100_000_000, 12, 8))]
+        #[pallet::weight(T::WeightInfo::redeem())]
         pub fn redeem(
             origin: OriginFor<T>,
             voucher: Voucher,
@@ -234,7 +247,7 @@ pub mod pallet {
 
         /// Put a door on the list. Its number is the next free one.
         #[pallet::call_index(10)]
-        #[pallet::weight(weight_of::<T>(50_000_000, 1, 2))]
+        #[pallet::weight(T::WeightInfo::register_door())]
         pub fn register_door(origin: OriginFor<T>, door: Door) -> DispatchResult {
             T::RegistryOrigin::ensure_origin(origin)?;
             let id = NextDoor::<T>::get();
@@ -248,7 +261,7 @@ pub mod pallet {
         /// Replace the entry of a door: another key, another limit,
         /// suspended or active again. What it minted stays.
         #[pallet::call_index(11)]
-        #[pallet::weight(weight_of::<T>(50_000_000, 1, 1))]
+        #[pallet::weight(T::WeightInfo::update_door())]
         pub fn update_door(origin: OriginFor<T>, id: DoorId, door: Door) -> DispatchResult {
             T::RegistryOrigin::ensure_origin(origin)?;
             ensure!(Doors::<T>::contains_key(id), Error::<T>::UnknownDoor);

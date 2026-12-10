@@ -45,6 +45,9 @@ impl pallet_capita_door::Config for Test {
     type RegistryOrigin = EnsureRoot<AccountId32>;
     type Rules = RulesStub;
     type UnsignedPriority = Priority;
+    type WeightInfo = ();
+    #[cfg(feature = "runtime-benchmarks")]
+    type BenchmarkHelper = RulesStub;
 }
 
 /// What the stand-in holds.
@@ -75,6 +78,13 @@ impl crate::Rules<AccountId32> for RulesStub {
             *w.bought.entry(who.clone()).or_default() += amount.cents();
             Ok(())
         })
+    }
+}
+
+#[cfg(feature = "runtime-benchmarks")]
+impl crate::BenchmarkHelper<AccountId32> for RulesStub {
+    fn open(who: &AccountId32) {
+        WORLD.with(|w| w.borrow_mut().open.insert(who.clone()));
     }
 }
 
@@ -130,6 +140,10 @@ pub fn new_test_ext() -> sp_io::TestExternalities {
     .build_storage()
     .unwrap();
     let mut ext = sp_io::TestExternalities::new(storage);
+    // the benchmarks sign with keys of the keystore
+    ext.register_extension(sp_keystore::KeystoreExt::new(
+        sp_keystore::testing::MemoryKeystore::new(),
+    ));
     ext.execute_with(|| System::set_block_number(1));
     ext
 }

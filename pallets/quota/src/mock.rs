@@ -84,6 +84,16 @@ impl pallet_capita_quota::Config for Test {
     type PersonPerDay = ConstU32<4>;
     type NewKeyPerDay = ConstU32<2>;
     type NewKeysPerBlock = ConstU32<3>;
+    type WeightInfo = ();
+    #[cfg(feature = "runtime-benchmarks")]
+    type BenchmarkHelper = Lists;
+}
+
+#[cfg(feature = "runtime-benchmarks")]
+impl crate::BenchmarkHelper<RuntimeCall> for Lists {
+    fn new_key_call() -> RuntimeCall {
+        opening()
+    }
 }
 
 pub fn account(n: u8) -> AccountId32 {

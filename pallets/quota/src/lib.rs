@@ -35,16 +35,24 @@
 //!   [`Config::NewKeysPerBlock`] of them. Keys cost nothing to make: the
 //!   number per block is what keeps them from filling the ledger.
 //! - A **service** key (the authority) is not counted.
+//!
+//! What asking costs is measured by the benchmarks ([`WeightInfo::check`],
+//! [`WeightInfo::spend`]), for the weight of the nonce check and of the
+//! actions of device keys.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![forbid(unsafe_code)]
 
 pub use pallet::*;
 
+#[cfg(feature = "runtime-benchmarks")]
+mod benchmarking;
 #[cfg(test)]
 mod mock;
 #[cfg(test)]
 mod tests;
+pub mod weights;
+pub use weights::WeightInfo;
 
 use capita_core::quota::Sender;
 
@@ -55,6 +63,14 @@ pub trait Senders<AccountId, Call> {
     /// Whether a key without a person may send `call`: open an account,
     /// present its claim (rules diary 32).
     fn open_to_new_keys(call: &Call) -> bool;
+}
+
+/// What the benchmarks need from the runtime (`benchmarking.rs`).
+#[cfg(feature = "runtime-benchmarks")]
+pub trait BenchmarkHelper<Call> {
+    /// A call a key without a person may send
+    /// ([`Senders::open_to_new_keys`]).
+    fn new_key_call() -> Call;
 }
 
 /// Why a transaction is not let in, as the number of
@@ -100,6 +116,12 @@ pub mod pallet {
         /// Transactions of keys without a person one block takes (rule
         /// `spam.new_keys_per_block`).
         type NewKeysPerBlock: Get<u32>;
+        /// Weights of [`Pallet::check`] and [`Pallet::spend`], measured by
+        /// the benchmarks: what the ways into the chain charge for asking.
+        type WeightInfo: crate::WeightInfo;
+        /// The call of a key without a person, for the benchmarks.
+        #[cfg(feature = "runtime-benchmarks")]
+        type BenchmarkHelper: crate::BenchmarkHelper<<Self as frame_system::Config>::RuntimeCall>;
     }
 
     /// What an account sent on the last day it sent anything.

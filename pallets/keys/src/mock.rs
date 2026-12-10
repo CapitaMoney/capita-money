@@ -111,6 +111,20 @@ impl pallet_capita_keys::Config for Test {
     type MaxKeys = ConstU32<3>;
     type HomeDelay = ConstU64<WEEK>;
     type Gate = TestGate;
+    type WeightInfo = ();
+    #[cfg(feature = "runtime-benchmarks")]
+    type BenchmarkHelper = TestGate;
+}
+
+#[cfg(feature = "runtime-benchmarks")]
+impl crate::BenchmarkHelper<RuntimeCall> for TestGate {
+    fn new_key_call() -> RuntimeCall {
+        remark(0)
+    }
+
+    fn set_time(secs: u64) {
+        NOW.with(|n| *n.borrow_mut() = secs);
+    }
 }
 
 pub fn new_test_ext() -> sp_io::TestExternalities {

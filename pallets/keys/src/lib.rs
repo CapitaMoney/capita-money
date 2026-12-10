@@ -39,8 +39,9 @@
 //! Which sites a passkey may come from – relying party ids and origins – is
 //! a list kept by [`Config::PolicyOrigin`].
 //!
-//! Open: weights are placeholders (no benchmarks yet); P-256 is checked in
-//! the runtime itself, not by a host function.
+//! Weights: measured by the benchmarks of every call (`benchmarking.rs`,
+//! `weights.rs`), passkeys being the dearest proof. P-256 is checked in the
+//! runtime itself, not by a host function.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 // FRAME derives `Clone` for events and calls field by field. Clippy versions
@@ -53,10 +54,25 @@ extern crate alloc;
 pub use pallet::*;
 use sp_runtime::transaction_validity::{InvalidTransaction, TransactionPriority};
 
+#[cfg(feature = "runtime-benchmarks")]
+mod benchmarking;
 #[cfg(test)]
 mod mock;
 #[cfg(test)]
 mod tests;
+pub mod weights;
+pub use weights::WeightInfo;
+
+/// What the benchmarks need from the runtime (`benchmarking.rs`).
+#[cfg(feature = "runtime-benchmarks")]
+pub trait BenchmarkHelper<Call> {
+    /// The call the [`Gate`] lets a key without a person send that costs
+    /// least to run: the inner call of the actions measured. Its own
+    /// weight is added to theirs when they are charged.
+    fn new_key_call() -> Call;
+    /// Sets the clock of the chain to `secs` seconds.
+    fn set_time(secs: u64);
+}
 
 /// What stands at the door of the chain instead of a fee (rules diary 32):
 /// asked for every action of a key, as the nonce check asks for signed
@@ -112,7 +128,7 @@ pub mod pallet {
     use frame_system::pallet_prelude::*;
     use sp_runtime::traits::{Dispatchable, Zero};
 
-    use super::{Gate, HostVerify};
+    use super::{Gate, HostVerify, WeightInfo};
 
     /// Most relying party ids on the list.
     pub type MaxRelyingParties = ConstU32<4>;
@@ -153,6 +169,11 @@ pub mod pallet {
         /// What stands in for the fee: whether an account may send a call
         /// now, and the place of the action in the pool.
         type Gate: Gate<Self::AccountId, <Self as Config>::RuntimeCall>;
+        /// Weights of the calls, measured by the benchmarks.
+        type WeightInfo: WeightInfo;
+        /// Readies the chain for the benchmarks.
+        #[cfg(feature = "runtime-benchmarks")]
+        type BenchmarkHelper: crate::BenchmarkHelper<<Self as Config>::RuntimeCall>;
     }
 
     /// The keys of an account; the first is the home key.
@@ -314,11 +335,6 @@ pub mod pallet {
         NotLetIn,
     }
 
-    /// Placeholder weight until the pallet is benchmarked.
-    fn weight_of<T: Config>(base: u64, reads: u64, writes: u64) -> Weight {
-        Weight::from_parts(base, 0).saturating_add(T::DbWeight::get().reads_writes(reads, writes))
-    }
-
     #[pallet::call]
     impl<T: Config> Pallet<T> {
         /// Run `call` for `account`, signed by one of its keys. Without
@@ -326,7 +342,7 @@ pub mod pallet {
         #[pallet::call_index(0)]
         #[pallet::weight({
             let inner = call.get_dispatch_info();
-            weight_of::<T>(300_000_000, 14, 6).saturating_add(inner.call_weight)
+            T::WeightInfo::act().saturating_add(inner.call_weight)
         })]
         pub fn act(
             origin: OriginFor<T>,
@@ -349,7 +365,7 @@ pub mod pallet {
         #[pallet::call_index(1)]
         #[pallet::weight({
             let inner = call.get_dispatch_info();
-            weight_of::<T>(300_000_000, 14, 8).saturating_add(inner.call_weight)
+            T::WeightInfo::open().saturating_add(inner.call_weight)
         })]
         pub fn open(
             origin: OriginFor<T>,
@@ -376,7 +392,7 @@ pub mod pallet {
         /// Link another key to the account. `possession` is the new key's
         /// signature over `capita_keys::encoding::add_challenge`.
         #[pallet::call_index(2)]
-        #[pallet::weight(weight_of::<T>(300_000_000, 3, 2))]
+        #[pallet::weight(T::WeightInfo::add_key())]
         pub fn add_key(origin: OriginFor<T>, key: DeviceKey, possession: Proof) -> DispatchResult {
             let (account, _) = Self::acting(origin)?;
             ensure!(!KeyOwner::<T>::contains_key(key), Error::<T>::KeyTaken);
@@ -394,7 +410,7 @@ pub mod pallet {
         /// removes itself; the last key stays. Removing the home key makes
         /// the next key the home key.
         #[pallet::call_index(3)]
-        #[pallet::weight(weight_of::<T>(50_000_000, 3, 3))]
+        #[pallet::weight(T::WeightInfo::remove_key())]
         pub fn remove_key(origin: OriginFor<T>, key: DeviceKey) -> DispatchResult {
             let (account, acting) = Self::acting(origin)?;
             let keys = Keys::<T>::get(&account);
@@ -417,7 +433,7 @@ pub mod pallet {
         /// home key is lost). It may take over after [`Config::HomeDelay`],
         /// unless the home key acts in between.
         #[pallet::call_index(4)]
-        #[pallet::weight(weight_of::<T>(50_000_000, 3, 1))]
+        #[pallet::weight(T::WeightInfo::claim_home())]
         pub fn claim_home(origin: OriginFor<T>) -> DispatchResult {
             let (account, acting) = Self::acting(origin)?;
             ensure!(!Self::is_home(&account, &acting), Error::<T>::AlreadyHome);
@@ -431,7 +447,7 @@ pub mod pallet {
 
         /// The key that claimed the home takes it, once the delay is over.
         #[pallet::call_index(5)]
-        #[pallet::weight(weight_of::<T>(50_000_000, 3, 2))]
+        #[pallet::weight(T::WeightInfo::take_home())]
         pub fn take_home(origin: OriginFor<T>) -> DispatchResult {
             let (account, acting) = Self::acting(origin)?;
             let (claimer, since) = HomeClaim::<T>::get(&account).ok_or(Error::<T>::NoClaim)?;
@@ -457,7 +473,7 @@ pub mod pallet {
         /// withdraws a claim; this call is the action that does nothing
         /// else.)
         #[pallet::call_index(6)]
-        #[pallet::weight(weight_of::<T>(20_000_000, 2, 0))]
+        #[pallet::weight(T::WeightInfo::refuse_home())]
         pub fn refuse_home(origin: OriginFor<T>) -> DispatchResult {
             let (account, acting) = Self::acting(origin)?;
             ensure!(Self::is_home(&account, &acting), Error::<T>::NotHome);
@@ -467,7 +483,7 @@ pub mod pallet {
         /// Replace the list of sites passkeys may come from: relying party
         /// ids (domain names) and origins.
         #[pallet::call_index(10)]
-        #[pallet::weight(weight_of::<T>(20_000_000, 0, 2))]
+        #[pallet::weight(T::WeightInfo::set_policy())]
         pub fn set_policy(
             origin: OriginFor<T>,
             relying_parties: Vec<Vec<u8>>,
@@ -673,7 +689,7 @@ pub mod pallet {
             Ok((who, key))
         }
 
-        fn store_policy(relying_parties: Vec<Vec<u8>>, origins: Vec<Vec<u8>>) -> DispatchResult {
+        pub(crate) fn store_policy(relying_parties: Vec<Vec<u8>>, origins: Vec<Vec<u8>>) -> DispatchResult {
             let hashes: Vec<[u8; 32]> = relying_parties
                 .iter()
                 .map(|id| sp_io::hashing::sha2_256(id))

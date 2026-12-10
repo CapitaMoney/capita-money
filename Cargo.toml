@@ -133,6 +133,7 @@ sp-genesis-builder = { git = "https://github.com/CapitaMoney/capita-polkadot-sdk
 sp-inherents = { git = "https://github.com/CapitaMoney/capita-polkadot-sdk", rev = "4fd8081b96595ff1341ba4e7754a21dd8a28bfb8", default-features = false }
 sp-io = { git = "https://github.com/CapitaMoney/capita-polkadot-sdk", rev = "4fd8081b96595ff1341ba4e7754a21dd8a28bfb8", default-features = false }
 sp-keyring = { git = "https://github.com/CapitaMoney/capita-polkadot-sdk", rev = "4fd8081b96595ff1341ba4e7754a21dd8a28bfb8", default-features = false }
+sp-keystore = { git = "https://github.com/CapitaMoney/capita-polkadot-sdk", rev = "4fd8081b96595ff1341ba4e7754a21dd8a28bfb8", default-features = false }
 sp-offchain = { git = "https://github.com/CapitaMoney/capita-polkadot-sdk", rev = "4fd8081b96595ff1341ba4e7754a21dd8a28bfb8", default-features = false }
 sp-runtime = { git = "https://github.com/CapitaMoney/capita-polkadot-sdk", rev = "4fd8081b96595ff1341ba4e7754a21dd8a28bfb8", default-features = false }
 sp-session = { git = "https://github.com/CapitaMoney/capita-polkadot-sdk", rev = "4fd8081b96595ff1341ba4e7754a21dd8a28bfb8", default-features = false }
