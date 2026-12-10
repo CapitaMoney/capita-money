@@ -124,6 +124,12 @@ runtime-benchmarks = [
     "frame-support/runtime-benchmarks",
     "frame-system/runtime-benchmarks",
     "pallet-capita-ballot/runtime-benchmarks",
+    "pallet-capita-credential/runtime-benchmarks",
+    "pallet-capita-door/runtime-benchmarks",
+    "pallet-capita-keys/runtime-benchmarks",
+    "pallet-capita-quota/runtime-benchmarks",
+    "pallet-capita-writers/runtime-benchmarks",
+    "pallet-timestamp/runtime-benchmarks",
     "sp-runtime/runtime-benchmarks",
 ]
 try-runtime = [

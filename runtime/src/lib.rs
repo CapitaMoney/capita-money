@@ -31,6 +31,8 @@ extern crate alloc;
 
 pub mod apis;
 pub mod ballot;
+#[cfg(feature = "runtime-benchmarks")]
+pub mod benchmarks;
 pub mod configs;
 pub mod genesis_config_presets;
 pub mod identity;
@@ -94,7 +96,14 @@ impl_opaque_keys! {
 /// (`apis.rs`, with the crate's items in scope).
 #[cfg(feature = "runtime-benchmarks")]
 mod benches {
-    frame_benchmarking::define_benchmarks!([pallet_capita_ballot, Ballot]);
+    frame_benchmarking::define_benchmarks!(
+        [pallet_capita_ballot, Ballot]
+        [pallet_capita_credential, Credential]
+        [pallet_capita_door, Door]
+        [pallet_capita_keys, Keys]
+        [pallet_capita_quota, Quota]
+        [pallet_capita_writers, Writers]
+    );
 }
 /// Name and version of this runtime. `spec_version` rises with every change
 /// of the rules of the chain, `transaction_version` with every change of the

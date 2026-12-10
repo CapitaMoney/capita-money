@@ -170,6 +170,9 @@ impl pallet_capita_writers::Config for Runtime {
     type UnsignedPriority = HeartbeatPriority;
     /// About one tenth of a shift.
     type HeartbeatLongevity = ConstU64<64>;
+    type WeightInfo = pallet_capita_writers::weights::SubstrateWeight<Runtime>;
+    #[cfg(feature = "runtime-benchmarks")]
+    type BenchmarkHelper = crate::benchmarks::Bench;
 }
 
 impl pallet_timestamp::Config for Runtime {
@@ -212,6 +215,9 @@ impl pallet_capita_credential::Config for Runtime {
     type Rules = CapitaRules;
     type MoveDelay = KeyMoveDelay;
     type BoardOrigin = EnsureRoot<AccountId>;
+    type WeightInfo = pallet_capita_credential::weights::SubstrateWeight<Runtime>;
+    #[cfg(feature = "runtime-benchmarks")]
+    type BenchmarkHelper = crate::benchmarks::Bench;
 }
 
 /// The euro door: the list of doors kept by root (who may sell Capita is not
@@ -220,6 +226,9 @@ impl pallet_capita_door::Config for Runtime {
     type RegistryOrigin = EnsureRoot<AccountId>;
     type Rules = CapitaPurchases;
     type UnsignedPriority = DoorPriority;
+    type WeightInfo = pallet_capita_door::weights::SubstrateWeight<Runtime>;
+    #[cfg(feature = "runtime-benchmarks")]
+    type BenchmarkHelper = crate::benchmarks::Bench;
 }
 
 parameter_types! {
@@ -234,6 +243,9 @@ impl pallet_capita_keys::Config for Runtime {
     type MaxKeys = ConstU32<{ capita_rules::alpha::KEYS_MAX_KEYS }>;
     type HomeDelay = HomeDelay;
     type Gate = KeysGate;
+    type WeightInfo = pallet_capita_keys::weights::SubstrateWeight<Runtime>;
+    #[cfg(feature = "runtime-benchmarks")]
+    type BenchmarkHelper = crate::benchmarks::Bench;
 }
 
 /// No fees: the free quota of transactions (rules diary 32, ADR 0029).
@@ -243,6 +255,9 @@ impl pallet_capita_quota::Config for Runtime {
     type PersonPerDay = PersonPerDay;
     type NewKeyPerDay = NewKeyPerDay;
     type NewKeysPerBlock = NewKeysPerBlock;
+    type WeightInfo = pallet_capita_quota::weights::SubstrateWeight<Runtime>;
+    #[cfg(feature = "runtime-benchmarks")]
+    type BenchmarkHelper = crate::benchmarks::Bench;
 }
 
 parameter_types! {

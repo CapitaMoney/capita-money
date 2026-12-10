@@ -112,7 +112,7 @@ fn claim<T: Config>(issuer: IssuerId, serial: u8, subject: &T::AccountId, person
     }
 }
 
-fn sign<T: Config>(signer: &Public, bytes: &[u8]) -> Result<Signature, BenchmarkError> {
+fn sign(signer: &Public, bytes: &[u8]) -> Result<Signature, BenchmarkError> {
     sp_io::crypto::sr25519_sign(ISSUER, signer, bytes)
         .map(|s| Signature::Sr25519(s.0))
         .ok_or(BenchmarkError::Stop("no key in the keystore"))
@@ -126,7 +126,7 @@ fn signed_claim<T: Config>(
     person: u8,
 ) -> Result<(Claim, Signature), BenchmarkError> {
     let claim = claim::<T>(issuer, serial, subject, person);
-    let signature = sign::<T>(signer, &claim_bytes(&Pallet::<T>::audience(), &claim))?;
+    let signature = sign(signer, &claim_bytes(&Pallet::<T>::audience(), &claim))?;
     Ok((claim, signature))
 }
 
@@ -208,7 +208,7 @@ mod benchmarks {
             issuer,
             serial: Serial([1; 16]),
         };
-        let signature = sign::<T>(
+        let signature = sign(
             &signer,
             &revocation_bytes(&Pallet::<T>::audience(), &revocation),
         )?;

@@ -59,11 +59,18 @@ fn enrol<T: Config>(
     );
 }
 
+/// A candidate: its account, person and node key.
+type Enrolled<T> = (
+    <T as frame_system::Config>::AccountId,
+    <T as Config>::PersonId,
+    <T as Config>::AuthorityId,
+);
+
 /// Candidate `i`: a person with a node with keys.
 fn candidate<T: Config>(
     i: u32,
     last_heartbeat: Option<ShiftIndex>,
-) -> Result<(T::AccountId, T::PersonId, T::AuthorityId), BenchmarkError> {
+) -> Result<Enrolled<T>, BenchmarkError> {
     let who: T::AccountId = account("candidate", i, 0);
     let person = T::BenchmarkHelper::person(&who);
     let key = keys_of::<T>(&who)?;

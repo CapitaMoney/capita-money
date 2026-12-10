@@ -83,8 +83,12 @@ where
     type Pre = ();
 
     fn weight(&self, _: &T::RuntimeCall) -> Weight {
-        // the nonce; for the quota: who sends, the numbers, the counters
-        <T::DbWeight as frame_support::traits::Get<_>>::get().reads_writes(9, 3)
+        use pallet_capita_quota::WeightInfo;
+        // the quota, asked in `validate` and counted in `prepare` (both run
+        // in a block), as measured; the nonce, read twice and raised once
+        let quota = <T as pallet_capita_quota::Config>::WeightInfo::check()
+            .saturating_add(<T as pallet_capita_quota::Config>::WeightInfo::spend());
+        quota.saturating_add(<T::DbWeight as frame_support::traits::Get<_>>::get().reads_writes(2, 1))
     }
 
     fn validate(
