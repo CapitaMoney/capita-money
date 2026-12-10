@@ -21,6 +21,12 @@
 //! live numbers ([`capita_core::issuance::schedule::live_numbers`]), pays
 //! the birthdays and welcome gifts of the day with that day's amount.
 //!
+//! Capita come only from issuance and change hands only between members
+//! (rule 3, earn only): nobody buys them. Sales are paid with Capita that
+//! exist, so [`Assumptions::velocity_percent`] can limit them to what the
+//! money in circulation can carry; the money-limit table runs the backing
+//! measures at several such limits.
+//!
 //! Everything that is not a rule is an assumption, named in [`Assumptions`]
 //! (mostly guesses). Same input, same tables: no randomness.
 //!
@@ -35,8 +41,7 @@ use std::fmt::Write as _;
 
 use capita_core::errors::CoreError;
 use capita_core::issuance::policy::{
-    BackingPolicy, DistributionPolicy, PayoutPolicy, Policies, RecruitCommissionPolicy,
-    ReleasePolicy,
+    BackingPolicy, DistributionPolicy, PayoutPolicy, Policies, ReleasePolicy,
 };
 use capita_core::issuance::schedule::{live_numbers, DayCounts, LiveNumbers};
 use capita_core::params::IssuanceParams;
@@ -54,20 +59,20 @@ pub struct Assumptions {
     pub join_days: u32,
     /// Days from opening the account to the verification.
     pub verify_after_days: u32,
-    /// Paid sales between members, cents per verified member and year.
+    /// Paid sales between members the members want, cents per verified
+    /// member and year.
     pub sales_per_member_year: u64,
+    /// How often a Capita can change hands in a year, in percent (400 = 4
+    /// times): a day's sales are at most the Capita in circulation × this
+    /// ÷ 365, because members pay with Capita they have. `None`: sales as
+    /// wanted, whatever circulates.
+    pub velocity_percent: Option<u64>,
     /// Drought: from this day on …
     pub drought_from_day: u32,
     /// … for this many days …
     pub drought_days: u32,
     /// … sales are this percentage of normal.
     pub drought_sales_percent: u64,
-    /// Percentage of new members who buy Capita at the euro door once.
-    pub door_buyer_percent: u64,
-    /// Cents bought then (1 € = 1 Capita, rule 3).
-    pub door_buy: u64,
-    /// Percentage of new members brought by a member (recruit commission).
-    pub recruited_percent: u64,
     /// Percentages of kids (0–17) and of pension age (65+); the rest is of
     /// working age. Ages spread evenly inside each group.
     pub kids_percent: u32,
@@ -77,8 +82,8 @@ pub struct Assumptions {
 
 impl Assumptions {
     /// The defaults for `members` members. Sales 30 Capita per member and
-    /// year: a guess (rule-check.md: seller share 5 %, a few sales each).
-    /// Door: 10 % buy 20 Capita once (`simulate.py`, guess). Ages: world
+    /// year: a guess (rule-check.md: seller share 5 %, a few sales each),
+    /// not limited by the money in circulation. Ages: world
     /// population ≈ 25 % under 18, ≈ 10 % 65+ (UN WPP 2024, rounded);
     /// members are adults more often: 15 % kids, 12 % pension age, guess.
     #[must_use]
@@ -88,12 +93,10 @@ impl Assumptions {
             join_days: YEAR,
             verify_after_days: 30,
             sales_per_member_year: 3_000,
+            velocity_percent: None,
             drought_from_day: 2 * YEAR + 90,
             drought_days: 120,
             drought_sales_percent: 30,
-            door_buyer_percent: 10,
-            door_buy: 2_000,
-            recruited_percent: 50,
             kids_percent: 15,
             pension_percent: 12,
         }
@@ -109,8 +112,6 @@ struct Member {
     birthday: u32,
     /// Day the account opens.
     opens: u32,
-    /// Who brought this member (index), if anyone.
-    recruiter: Option<u32>,
 }
 
 /// The members, the same for every version: deterministic.
@@ -131,17 +132,10 @@ fn members(a: &Assumptions) -> Vec<Member> {
             } else {
                 u32::try_from(u64::from(i) * u64::from(a.join_days) / u64::from(n)).unwrap_or(0)
             };
-            let recruited = i > 0 && u64::from((i * 53) % 100) < a.recruited_percent;
             Member {
                 age: u16::try_from(age).unwrap_or(0),
                 birthday: (i * 97) % YEAR,
                 opens,
-                // An earlier member, spread evenly (a multiplicative hash).
-                recruiter: recruited.then(|| {
-                    let spread =
-                        (u64::from(i).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) % u64::from(i);
-                    u32::try_from(spread).unwrap_or(0)
-                }),
             }
         })
         .collect()
@@ -154,13 +148,16 @@ pub struct YearEnd {
     pub year: u32,
     /// The live numbers of the last day.
     pub numbers: LiveNumbers,
-    /// Issued by the payout schedule up to now: birthdays, welcome gifts,
-    /// recruit commissions, digi-pots (not the bought Capita).
+    /// Issued by the payout schedule up to now: birthdays and welcome
+    /// gifts – every Capita there is (rule 3).
     pub issued: Amount,
     /// Of `issued`, by birthdays.
     pub birthdays: Amount,
-    /// Bought at the euro door up to now.
-    pub bought: Amount,
+    /// Paid sales of this year.
+    pub sales: Amount,
+    /// Sales of this year the members wanted but could not pay: the money
+    /// in circulation was too little (see `velocity_percent`).
+    pub sales_missed: Amount,
     /// The birthday payout of a 40-year-old on the last day.
     pub birthday_at_40: Amount,
     /// Days of this year on which a weighted year paid less than the day
@@ -195,8 +192,6 @@ pub fn simulate(
     }
     let mut age: Vec<u16> = people.iter().map(|m| m.age).collect();
     let mut verified = vec![false; people.len()];
-    let mut paid_recruits = vec![0u16; people.len()];
-    let mut recruit_year = vec![0u32; people.len()];
     let mut verifying: VecDeque<(u32, u32)> = VecDeque::new();
 
     let mut verified_members = 0u64;
@@ -208,7 +203,9 @@ pub fn simulate(
     let mut circulation = 0u64;
     let mut issued = 0u64;
     let mut birthdays = 0u64;
-    let mut bought = 0u64;
+    let mut year_sales = 0u64;
+    let mut year_wanted = 0u64;
+    let mut wanted_carry = 0u128;
     let mut baselines: Vec<Amount> = Vec::new();
     let mut ceiling: Option<Amount> = None;
     let mut paid_before: Option<Amount> = None;
@@ -222,11 +219,19 @@ pub fn simulate(
         } else {
             100
         };
-        let wanted = u128::from(verified_members) * u128::from(a.sales_per_member_year) * factor
-            + sales_carry;
+        // Scaled by 100 × 365: percent and days.
         let per_day = 100 * u128::from(YEAR);
-        let today_sales = u64::try_from(wanted / per_day).unwrap_or(u64::MAX);
-        sales_carry = wanted % per_day;
+        let wanted = u128::from(verified_members) * u128::from(a.sales_per_member_year) * factor;
+        let payable = a.velocity_percent.map_or(wanted, |v| {
+            wanted.min(u128::from(circulation) * u128::from(v))
+        });
+        let scaled = payable + sales_carry;
+        let today_sales = u64::try_from(scaled / per_day).unwrap_or(u64::MAX);
+        sales_carry = scaled % per_day;
+        let scaled_wanted = wanted + wanted_carry;
+        year_wanted += u64::try_from(scaled_wanted / per_day).unwrap_or(u64::MAX);
+        wanted_carry = scaled_wanted % per_day;
+        year_sales += today_sales;
         if sales.len() == YEAR as usize {
             revenue -= sales.pop_front().unwrap_or(0);
         }
@@ -285,13 +290,11 @@ pub fn simulate(
             }
         }
 
-        // Verifications of the day: the welcome gift, the recruit
-        // commission, a purchase at the euro door.
+        // Verifications of the day: the welcome gift.
         while verifying.front().is_some_and(|(due, _)| *due == day) {
             let Some((_, i)) = verifying.pop_front() else {
                 break;
             };
-            let m = people[i as usize];
             verified[i as usize] = true;
             verified_members += 1;
             expected = expected.saturating_sub(1);
@@ -299,32 +302,6 @@ pub fn simulate(
             let gift = rules.welcome_gift(paid).cents();
             circulation += gift;
             issued += gift;
-            if let Some(r) = m.recruiter.filter(|r| verified[*r as usize]) {
-                let r = r as usize;
-                // The yearly limit, counted per simulated year (the chain
-                // counts any 365 days).
-                if recruit_year[r] != day / YEAR {
-                    recruit_year[r] = day / YEAR;
-                    paid_recruits[r] = 0;
-                }
-                let c = rules.recruit_commission(paid, paid_recruits[r]).cents();
-                if c > 0 {
-                    paid_recruits[r] = paid_recruits[r].saturating_add(1);
-                }
-                circulation += c;
-                issued += c;
-            }
-            if u64::from((i * 31) % 100) < a.door_buyer_percent {
-                circulation += a.door_buy;
-                bought += a.door_buy;
-            }
-        }
-
-        // The digi-pot, once a month (all members claim: guess).
-        if day % 30 == 29 {
-            let pot = rules.digi_pot_of_month(&numbers)?.cents();
-            circulation += pot;
-            issued += pot;
         }
 
         if day % YEAR == YEAR - 1 {
@@ -333,11 +310,14 @@ pub fn simulate(
                 numbers,
                 issued: Amount::from_cents(issued),
                 birthdays: Amount::from_cents(birthdays),
-                bought: Amount::from_cents(bought),
+                sales: Amount::from_cents(year_sales),
+                sales_missed: Amount::from_cents(year_wanted.saturating_sub(year_sales)),
                 birthday_at_40: rules.birthday_payout(40, None, paid)?,
                 falling_days: falling,
             });
             falling = 0;
+            year_sales = 0;
+            year_wanted = 0;
         }
     }
     Ok(out)
@@ -403,19 +383,6 @@ pub fn variants(file: Policies) -> Vec<Variant> {
             },
         });
     }
-    for p in RecruitCommissionPolicy::ALL
-        .iter()
-        .filter(|p| **p != file.recruit_commission)
-    {
-        list.push(Variant {
-            label: "recruit_commission",
-            name: p.name(),
-            policy: Policies {
-                recruit_commission: *p,
-                ..file
-            },
-        });
-    }
     list
 }
 
@@ -435,8 +402,13 @@ pub fn capita(a: Amount) -> String {
     format!("{grouped}.{:02}", cents % 100)
 }
 
+/// How often a Capita changes hands per year in the money-limit table, in
+/// percent; `None` = not limited (the first tables).
+pub const MONEY_LIMITS: [Option<u64>; 6] =
+    [Some(50), Some(100), Some(150), Some(300), Some(1_200), None];
+
 /// The comparison as Markdown: the formulas of the file, the assumptions,
-/// one table per member count.
+/// one table per member count, then the money-limit table.
 pub fn compare(
     rules: &IssuanceParams,
     member_counts: &[u32],
@@ -444,40 +416,41 @@ pub fn compare(
 ) -> Result<String, CoreError> {
     let mut md = String::new();
     let _ = writeln!(md, "Formulas of the rules file:\n");
-    for (path, name, _) in rules.policy.lines() {
+    for (path, name) in rules.policy.lines() {
         let _ = writeln!(md, "- `{path}` = `{name}`");
     }
     let base = Assumptions::for_members(0);
     let _ = writeln!(
         md,
         "\nAssumptions (guesses): members join evenly over {} days and verify {} days after \
-         joining; paid sales {} Capita per verified member and year; drought from day {} for {} \
-         days at {} % of the sales; {} % buy {} Capita once at the euro door; {} % are brought \
-         by a member; {} % kids, {} % of pension age; residence unknown (yearly cap = \
-         `issuance.gni.default`); every member claims the digi-pot.\n",
+         joining; members want paid sales of {} Capita per verified member and year; drought \
+         from day {} for {} days at {} % of the sales; {} % kids, {} % of pension age; \
+         residence unknown (yearly cap = `issuance.gni.default`). Nobody buys Capita (rule 3, \
+         earn only).\n",
         base.join_days,
         base.verify_after_days,
         capita(Amount::from_cents(base.sales_per_member_year)),
         base.drought_from_day,
         base.drought_days,
         base.drought_sales_percent,
-        base.door_buyer_percent,
-        capita(Amount::from_cents(base.door_buy)),
-        base.recruited_percent,
         base.kids_percent,
         base.pension_percent,
     );
     let _ = writeln!(
         md,
-        "Columns: year; Capita in circulation; issued by the schedule (birthdays, welcome \
-         gifts, recruit commissions, digi-pot); of it by birthdays; backing % (revenue of the \
-         last 365 days ÷ circulation); distribution baseline, payout ceiling and paid per \
-         weighted year on the last day; a 40-year-old's birthday on the last day; days of the \
-         year on which a weighted year paid less than the day before."
+        "Columns: year; Capita in circulation; issued by the schedule (birthdays and welcome \
+         gifts); of it by birthdays; backing % (revenue of the last 365 days ÷ circulation); \
+         distribution baseline, payout ceiling and paid per weighted year on the last day; a \
+         40-year-old's birthday on the last day; days of the year on which a weighted year paid \
+         less than the day before."
     );
     for &n in member_counts {
         let a = Assumptions::for_members(n);
-        let _ = writeln!(md, "\n### {} members\n", capita_count(n));
+        let _ = writeln!(
+            md,
+            "\n### {} members, sales not limited by the money\n",
+            capita_count(n)
+        );
         let _ = writeln!(
             md,
             "| version | year | circulation | issued | birthdays | backing % | baseline | ceiling | paid | at 40 | falling days |"
@@ -488,26 +461,20 @@ pub fn compare(
                 policy: v.policy,
                 ..rules.clone()
             };
-            let label = if v.name.is_empty() {
-                v.label.to_owned()
-            } else {
-                format!("{} = `{}`", v.label, v.name)
-            };
+            let label = label(&v);
             let ends = simulate(&r, &a, years)?;
             for e in ends
                 .iter()
                 .filter(|e| e.year == 1 || e.year == 3 || e.year == years)
             {
-                let backing = e
-                    .backing_percent()
-                    .map_or_else(|| "–".to_owned(), |p| p.to_string());
                 let _ = writeln!(
                     md,
-                    "| {label} | {} | {} | {} | {} | {backing} | {} | {} | {} | {} | {} |",
+                    "| {label} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
                     e.year,
                     capita(e.numbers.capita_in_circulation),
                     capita(e.issued),
                     capita(e.birthdays),
+                    backing(e),
                     capita(e.numbers.distribution_baseline),
                     capita(e.numbers.payout_ceiling),
                     capita(e.numbers.paid_per_weighted_year()),
@@ -517,7 +484,83 @@ pub fn compare(
             }
         }
     }
+    let Some(n) = member_counts
+        .iter()
+        .copied()
+        .find(|n| *n >= 1_000)
+        .or_else(|| member_counts.last().copied())
+    else {
+        return Ok(md);
+    };
+    let _ = writeln!(
+        md,
+        "\n### Money limit: {} members, each backing measure\n\n\
+         Members pay with Capita they have (rule 3), so a year's sales are at most the Capita \
+         in circulation × how often a Capita changes hands in a year (\"turns\"); \"–\" = not \
+         limited, as above. Sales missed: wanted but not payable that year.\n",
+        capita_count(n)
+    );
+    let _ = writeln!(
+        md,
+        "| turns | backing | year | circulation | birthdays | sales | sales missed | paid | at 40 |"
+    );
+    let _ = writeln!(md, "|---|---|---|---|---|---|---|---|---|");
+    for limit in MONEY_LIMITS {
+        let a = Assumptions {
+            velocity_percent: limit,
+            ..Assumptions::for_members(n)
+        };
+        let turns = limit.map_or_else(|| "–".to_owned(), turns);
+        for b in BackingPolicy::ALL {
+            let r = IssuanceParams {
+                policy: Policies {
+                    backing: *b,
+                    ..rules.policy
+                },
+                ..rules.clone()
+            };
+            let ends = simulate(&r, &a, years)?;
+            for e in ends.iter().filter(|e| e.year == 1 || e.year == years) {
+                let _ = writeln!(
+                    md,
+                    "| {turns} | `{}` | {} | {} | {} | {} | {} | {} | {} |",
+                    b.name(),
+                    e.year,
+                    capita(e.numbers.capita_in_circulation),
+                    capita(e.birthdays),
+                    capita(e.sales),
+                    capita(e.sales_missed),
+                    capita(e.numbers.paid_per_weighted_year()),
+                    capita(e.birthday_at_40),
+                );
+            }
+        }
+    }
     Ok(md)
+}
+
+fn label(v: &Variant) -> String {
+    if v.name.is_empty() {
+        v.label.to_owned()
+    } else {
+        format!("{} = `{}`", v.label, v.name)
+    }
+}
+
+fn backing(e: &YearEnd) -> String {
+    e.backing_percent()
+        .map_or_else(|| "–".to_owned(), |p| p.to_string())
+}
+
+/// Turns a year from percent: 150 → "1.5×".
+fn turns(percent: u64) -> String {
+    let whole = percent / 100;
+    let tenth = (percent % 100) / 10;
+    if tenth == 0 {
+        format!("{whole}×")
+    } else {
+        format!("{whole}.{tenth}×")
+    }
 }
 
 /// A count with thin thousands: 100 000.
@@ -578,14 +621,42 @@ mod tests {
     }
 
     #[test]
+    fn below_one_turn_a_year_the_uncovered_room_pays_no_birthday() {
+        // Makers who keep their Capita (C120 point 1): a year's sales stay
+        // below the Capita in circulation, so the room never opens.
+        let rules = alpha();
+        let slow = Assumptions {
+            velocity_percent: Some(50),
+            ..Assumptions::for_members(1_000)
+        };
+        for e in simulate(&rules, &slow, 3).unwrap() {
+            assert_eq!(e.birthdays, Amount::ZERO, "{e:?}");
+            assert!(e.sales_missed > Amount::ZERO, "{e:?}");
+        }
+        // Three turns a year: the room opens, birthdays pay.
+        let busy = Assumptions {
+            velocity_percent: Some(300),
+            ..slow
+        };
+        let last = simulate(&rules, &busy, 3).unwrap().pop().unwrap();
+        assert!(last.birthdays > Amount::ZERO, "{last:?}");
+    }
+
+    #[test]
+    fn turns_read_like_the_table() {
+        assert_eq!(turns(50), "0.5×");
+        assert_eq!(turns(100), "1×");
+        assert_eq!(turns(1_200), "12×");
+    }
+
+    #[test]
     fn every_named_version_is_compared() {
         let v = variants(Policies::default());
         let others = PayoutPolicy::ALL.len()
             + BackingPolicy::ALL.len()
             + DistributionPolicy::ALL.len()
             + ReleasePolicy::ALL.len()
-            + RecruitCommissionPolicy::ALL.len()
-            - 5;
+            - 4;
         assert_eq!(v.len(), 1 + others);
     }
 }

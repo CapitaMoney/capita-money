@@ -40,13 +40,12 @@ use capita_core::attributes::{AttrKey, VerificationLevel};
 use std::path::Path;
 
 use capita_core::issuance::policy::{
-    BackingPolicy, DistributionPolicy, PayoutPolicy, Policies, RecruitCommissionPolicy,
-    ReleasePolicy,
+    BackingPolicy, DistributionPolicy, PayoutPolicy, Policies, ReleasePolicy,
 };
 use capita_core::params::{
     AgeGroup, AgeGroups, BackingParams, BaselineParams, CapParams, ClosedBalance, CountryCap,
     CountryGni, DemurrageParams, GniParams, IssuanceParams, LadderStep, LoanParams, Params,
-    PayoutCeilingParams, RecruitCommissionParams, WelcomeParams, YearlyCap,
+    PayoutCeilingParams, WelcomeParams, YearlyCap,
 };
 use capita_core::types::{CountryCode, ParamsVersion, Rate, TierId, Timestamp};
 use serde::Deserialize;
@@ -226,18 +225,6 @@ pub struct BackingRules {
     pub money_target_months: Rule<u8>,
 }
 
-/// The recruit commission (referral reward).
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RecruitCommissionRules {
-    /// The name of the implementation.
-    pub policy: Rule<String>,
-    /// `flat`: Capita per verified recruit.
-    pub amount: Rule<Money>,
-    /// Paid recruits per recruiter in any 365 days.
-    pub yearly_max_recruits: Rule<u16>,
-}
-
 /// The implementation `rule` names, out of `all`.
 fn pick<P: Copy>(
     path: &str,
@@ -351,8 +338,6 @@ pub struct Issuance {
     pub distribution: PolicyRules,
     /// The payout ceiling: the formula.
     pub release: PolicyRules,
-    /// Capita for a recruiter: the formula and its dials.
-    pub recruit_commission: RecruitCommissionRules,
     /// How far back a claim reaches.
     pub claim_window: Rule<Span>,
     /// Delay before issued money is usable.
@@ -911,10 +896,6 @@ impl RuleSet {
             backing: BackingParams {
                 money_target_months: i.backing.money_target_months.value,
             },
-            recruit_commission: RecruitCommissionParams {
-                amount: i.recruit_commission.amount.value.0,
-                yearly_max_recruits: i.recruit_commission.yearly_max_recruits.value,
-            },
         })
     }
 
@@ -945,12 +926,6 @@ impl RuleSet {
                 &i.release.policy,
                 ReleasePolicy::ALL,
                 ReleasePolicy::name,
-            )?,
-            recruit_commission: pick(
-                "issuance.recruit_commission.policy",
-                &i.recruit_commission.policy,
-                RecruitCommissionPolicy::ALL,
-                RecruitCommissionPolicy::name,
             )?,
         })
     }
@@ -1059,15 +1034,6 @@ impl RuleSet {
             return Err(Error::at("set.params_version", "starts at 1"));
         }
         self.params()?;
-        if let Some((path, name)) = self.policies()?.not_on_chain() {
-            return Err(Error::at(
-                path,
-                format!(
-                    "\"{name}\" is for comparison only: nothing on the chain pays it yet \
-                     (compare it with tools/rule-check, ADR 0037)"
-                ),
-            ));
-        }
         if self.issuance.ladder.first().map(|s| s.min_level) != Some(0) {
             return Err(Error::at(
                 "issuance.ladder",
@@ -1418,21 +1384,6 @@ impl RuleSet {
                 "issuance.release.policy",
                 &i.release.policy,
                 i.release.policy.value.clone(),
-            ),
-            value(
-                "issuance.recruit_commission.policy",
-                &i.recruit_commission.policy,
-                i.recruit_commission.policy.value.clone(),
-            ),
-            value(
-                "issuance.recruit_commission.amount",
-                &i.recruit_commission.amount,
-                i.recruit_commission.amount.value.to_string(),
-            ),
-            value(
-                "issuance.recruit_commission.yearly_max_recruits",
-                &i.recruit_commission.yearly_max_recruits,
-                i.recruit_commission.yearly_max_recruits.value.to_string(),
             ),
         ]);
         lines.extend([

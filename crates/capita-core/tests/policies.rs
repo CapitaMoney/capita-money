@@ -17,13 +17,12 @@
 
 use capita_core::attributes::VerificationLevel;
 use capita_core::issuance::policy::{
-    BackingPolicy, DistributionPolicy, PayoutPolicy, Policies, RecruitCommissionPolicy,
-    ReleasePolicy,
+    BackingPolicy, DistributionPolicy, PayoutPolicy, Policies, ReleasePolicy,
 };
 use capita_core::issuance::schedule::{live_numbers, DayCounts};
 use capita_core::params::{
     AgeGroup, AgeGroups, BackingParams, BaselineParams, CountryGni, GniParams, IssuanceParams,
-    PayoutCeilingParams, RecruitCommissionParams, WelcomeParams, YearlyCap,
+    PayoutCeilingParams, WelcomeParams, YearlyCap,
 };
 use capita_core::types::{Amount, CountryCode, Factor, WeightedYears};
 
@@ -76,10 +75,6 @@ fn rules(policy: Policies) -> IssuanceParams {
         policy,
         backing: BackingParams {
             money_target_months: 2,
-        },
-        recruit_commission: RecruitCommissionParams {
-            amount: capita(1),
-            yearly_max_recruits: 18,
         },
     }
 }
@@ -157,7 +152,7 @@ fn a_money_target_of_twelve_months_is_the_uncovered_room() {
 fn expected_weight(p: DistributionPolicy) -> WeightedYears {
     match p {
         // 1 800 + 20 × 18
-        DistributionPolicy::MembersAndExpected | DistributionPolicy::DigiPot => years(2_160),
+        DistributionPolicy::MembersAndExpected => years(2_160),
         DistributionPolicy::VerifiedOnly => years(1_800),
     }
 }
@@ -165,18 +160,9 @@ fn expected_weight(p: DistributionPolicy) -> WeightedYears {
 fn expected_baseline(p: DistributionPolicy) -> Amount {
     match p {
         // 9 000 ÷ 2 160 = 4.1666… → 4.16
-        DistributionPolicy::MembersAndExpected | DistributionPolicy::DigiPot => cents(416),
+        DistributionPolicy::MembersAndExpected => cents(416),
         // 9 000 ÷ 1 800
         DistributionPolicy::VerifiedOnly => capita(5),
-    }
-}
-
-fn expected_digi_pot(p: DistributionPolicy) -> Amount {
-    match p {
-        DistributionPolicy::MembersAndExpected | DistributionPolicy::VerifiedOnly => Amount::ZERO,
-        // Paid 1.00: reserve 2 160 × 2.00 = 4 320; above it 4 680; one month
-        // of payouts 2 160 ÷ 12 = 180 → 180.
-        DistributionPolicy::DigiPot => capita(180),
     }
 }
 
@@ -197,9 +183,6 @@ fn every_distribution_on_the_same_day() {
         let spent = u128::from(baseline.cents()) * u128::from(weight.millionths())
             / u128::from(WeightedYears::SCALE);
         assert!(spent <= u128::from(room.cents()), "{}", p.name());
-        let pot = imp.digi_pot_of_month(&r, room, weight, capita(1)).unwrap();
-        assert_eq!(pot, expected_digi_pot(*p), "{}", p.name());
-        assert!(pot <= room, "{}", p.name());
         // Nobody to share with: nothing.
         let empty = imp
             .distribution_baseline(&r, room, WeightedYears::ZERO)
@@ -322,37 +305,6 @@ fn every_payout_amount_on_the_same_people() {
     }
 }
 
-// ------------------------------------------------------------------ recruit
-
-fn expected_commission(p: RecruitCommissionPolicy, paid: Amount, recruits: u16) -> Amount {
-    match p {
-        RecruitCommissionPolicy::Off => Amount::ZERO,
-        RecruitCommissionPolicy::Flat if recruits < 18 => capita(1),
-        RecruitCommissionPolicy::WeightedYear if recruits < 18 => paid,
-        RecruitCommissionPolicy::Flat | RecruitCommissionPolicy::WeightedYear => Amount::ZERO,
-    }
-}
-
-#[test]
-fn every_recruit_commission_on_the_same_recruits() {
-    for p in RecruitCommissionPolicy::ALL {
-        let r = rules(Policies {
-            recruit_commission: *p,
-            ..Policies::default()
-        });
-        for paid in [Amount::ZERO, cents(37), capita(3)] {
-            for recruits in [0, 1, 17, 18, 400] {
-                assert_eq!(
-                    r.recruit_commission(paid, recruits),
-                    expected_commission(*p, paid, recruits),
-                    "{} paid {paid:?} recruits {recruits}",
-                    p.name()
-                );
-            }
-        }
-    }
-}
-
 // --------------------------------------------------------------- whole days
 
 #[test]
@@ -370,7 +322,7 @@ fn the_default_formulas_are_the_payout_schedule_of_adr_0036() {
 
 #[test]
 fn no_combination_pays_more_than_the_room_on_one_day() {
-    // Every combination of the on-chain formulas: one day's baseline over
+    // Every combination of the formulas: one day's baseline over
     // the total weight never exceeds the room of that day.
     for payout in PayoutPolicy::ALL {
         for backing in BackingPolicy::ALL {
@@ -381,7 +333,6 @@ fn no_combination_pays_more_than_the_room_on_one_day() {
                         backing: *backing,
                         distribution: *distribution,
                         release: *release,
-                        recruit_commission: RecruitCommissionPolicy::Off,
                     };
                     let r = rules(policy);
                     let n = live_numbers(&r, &day(), &[capita(3); 400], Some(capita(3))).unwrap();

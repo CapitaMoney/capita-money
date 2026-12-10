@@ -267,10 +267,8 @@ impl<T: Config> Pallet<T> {
     /// date of birth, the welcome gift): counted in `VerifiedMembers` and,
     /// by the date of birth, in the age weights.
     ///
-    /// Hook for the recruit commission (2discuss E, not decided, not
-    /// built): it would be paid here, once per new member, out of the
-    /// uncovered room – counted in circulation like every Capita, so the
-    /// backing holds.
+    /// No recruit commission (owner O93, rules v0.66): a new member
+    /// brings the recruiter nothing.
     pub(crate) fn count_member(
         list: &[Params],
         state: &AccountState,

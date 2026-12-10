@@ -22,9 +22,8 @@
 //! |---|---|---|
 //! | payout per person and age group | [`PayoutAmount`] | `issuance.payout.policy` |
 //! | backing measure (how many new Capita may come) | [`BackingMeasure`] | `issuance.backing.policy` |
-//! | distribution of the room (and the digi-pot) | [`PotDistribution`] | `issuance.distribution.policy` |
+//! | distribution of the room | [`PotDistribution`] | `issuance.distribution.policy` |
 //! | release rate (the payout ceiling) | [`ReleaseRate`] | `issuance.release.policy` |
-//! | recruit commission (referral reward) | [`RecruitReward`] | `issuance.recruit_commission.policy` |
 //!
 //! The first name of each list is what the chain did before formulas
 //! became swappable (ADR 0036): with it nothing changes. A new idea is a
@@ -32,10 +31,11 @@
 //! history needs them. The names are part of the chain parameters, stamped
 //! with `params_version`, so a running chain switches a formula only with
 //! a new parameter version – an edit of the rules file, not of code.
+//! `tools/rule-check compare` runs every version side by side.
 //!
-//! An implementation the chain cannot run yet ([`PolicyInfo::on_chain`]
-//! false: nothing on the chain pays it) is there for comparison only
-//! (`tools/rule-check compare`); the rules file refuses it.
+//! Closed by the owner, so not swappable: the recruit commission (dropped,
+//! O93) and the digi-pot (dropped, O56; room above the ceiling or the cap
+//! stays unissued).
 //!
 //! Every implementation is pure arithmetic like the rest of the core: no
 //! I/O, no state of its own. What one needs from earlier days the host
@@ -43,7 +43,7 @@
 
 use core::cmp::{max, min};
 
-use crate::errors::{ArithmeticError, CoreError};
+use crate::errors::CoreError;
 use crate::params::IssuanceParams;
 use crate::types::{mul_div, Amount, CountryCode, WeightedYears};
 
@@ -55,11 +55,6 @@ pub trait PolicyInfo {
     fn name(&self) -> &'static str;
     /// Where the formula comes from (owner answer, Claude proposal).
     fn origin(&self) -> &'static str;
-    /// Whether the chain can run it. False: for comparison only, the
-    /// rules file refuses it.
-    fn on_chain(&self) -> bool {
-        true
-    }
 }
 
 /// Payout per person and age group: how much one person weighs, what a
@@ -110,7 +105,8 @@ pub trait BackingMeasure: PolicyInfo + Sync {
 }
 
 /// Distribution of the room: over whom the room is shared (the total age
-/// weight), and what of it goes to a digi-pot.
+/// weight). What the birthdays do not take stays unissued, a reserve for
+/// drought years (owner O19, O56).
 pub trait PotDistribution: PolicyInfo + Sync {
     /// The weighted years the room is shared over.
     fn total_age_weight(&self, counts: &DayCounts) -> Result<WeightedYears, CoreError>;
@@ -124,19 +120,6 @@ pub trait PotDistribution: PolicyInfo + Sync {
         total_age_weight: WeightedYears,
     ) -> Result<Amount, CoreError> {
         schedule::distribution_baseline(&rules.baseline, uncovered_room, total_age_weight)
-    }
-
-    /// Capita of the room offered this month as a digi-pot, shared by the
-    /// members who claim it (owner O12, O13). Zero: what the birthdays do
-    /// not take stays unissued, a reserve for drought years (owner O19).
-    fn digi_pot_of_month(
-        &self,
-        _rules: &IssuanceParams,
-        _uncovered_room: Amount,
-        _total_age_weight: WeightedYears,
-        _paid_per_weighted_year: Amount,
-    ) -> Result<Amount, CoreError> {
-        Ok(Amount::ZERO)
     }
 }
 
@@ -153,21 +136,6 @@ pub trait ReleaseRate: PolicyInfo + Sync {
         rules: &IssuanceParams,
         lowest_baseline: Amount,
         ceiling_before: Option<Amount>,
-    ) -> Amount;
-}
-
-/// Recruit commission (referral reward): Capita for the recruiter when a
-/// recruit's first verification succeeds. Counted in circulation like
-/// every Capita, so sales cover it before any new Capita come.
-pub trait RecruitReward: PolicyInfo + Sync {
-    /// What the recruiter receives for one more verified recruit.
-    /// `paid_recruits_last_365_days`: recruits already paid to this
-    /// recruiter in the 365 days before.
-    fn commission(
-        &self,
-        rules: &IssuanceParams,
-        paid_per_weighted_year: Amount,
-        paid_recruits_last_365_days: u16,
     ) -> Amount;
 }
 
@@ -279,8 +247,6 @@ policies! {
         MembersAndExpected = 0, "members-and-expected" => MembersAndExpected,
         /// Verified members only (O32 as written).
         VerifiedOnly = 1, "verified-only" => VerifiedOnly,
-        /// As `members-and-expected`, plus a monthly digi-pot (O13, C26).
-        DigiPot = 2, "digi-pot" => DigiPot,
     }
 }
 
@@ -293,18 +259,6 @@ policies! {
         StraightBaseline = 1, "straight-baseline" => StraightBaseline,
         /// As `lowest-of-hold-days`, but never falling (C32).
         NeverFalling = 2, "never-falling" => NeverFalling,
-    }
-}
-
-policies! {
-    /// Names of [`RecruitReward`] (`issuance.recruit_commission.policy`).
-    RecruitCommissionPolicy: RecruitReward {
-        /// Nothing (not built on the chain yet).
-        Off = 0, "none" => NoCommission,
-        /// A flat amount per verified recruit, a yearly limit (O38).
-        Flat = 1, "flat" => FlatCommission,
-        /// One weighted year that day per recruit, same limit (O36).
-        WeightedYear = 2, "weighted-year" => WeightedYearCommission,
     }
 }
 
@@ -328,19 +282,16 @@ pub struct Policies {
     pub payout: PayoutPolicy,
     /// How many new Capita may come.
     pub backing: BackingPolicy,
-    /// Over whom the room is shared; the digi-pot.
+    /// Over whom the room is shared.
     pub distribution: DistributionPolicy,
     /// The payout ceiling.
     pub release: ReleasePolicy,
-    /// Capita for a recruiter.
-    pub recruit_commission: RecruitCommissionPolicy,
 }
 
 impl Policies {
-    /// The formulas in force, one line each: `(rules file path, name, on
-    /// chain)`.
+    /// The formulas in force, one line each: `(rules file path, name)`.
     #[must_use]
-    pub fn lines(&self) -> [(&'static str, &'static str, bool); 5] {
+    pub fn lines(&self) -> [(&'static str, &'static str); 4] {
         [
             line("issuance.payout.policy", self.payout.implementation()),
             line("issuance.backing.policy", self.backing.implementation()),
@@ -349,26 +300,12 @@ impl Policies {
                 self.distribution.implementation(),
             ),
             line("issuance.release.policy", self.release.implementation()),
-            line(
-                "issuance.recruit_commission.policy",
-                self.recruit_commission.implementation(),
-            ),
         ]
-    }
-
-    /// The first formula the chain cannot run, as its rules file path and
-    /// name; `None` if it can run all of them.
-    #[must_use]
-    pub fn not_on_chain(&self) -> Option<(&'static str, &'static str)> {
-        self.lines()
-            .into_iter()
-            .find(|(_, _, on_chain)| !on_chain)
-            .map(|(path, name, _)| (path, name))
     }
 }
 
-fn line(path: &'static str, imp: &dyn PolicyInfo) -> (&'static str, &'static str, bool) {
-    (path, imp.name(), imp.on_chain())
+fn line(path: &'static str, imp: &dyn PolicyInfo) -> (&'static str, &'static str) {
+    (path, imp.name())
 }
 
 /// The formulas in force, as the host calls them: each picks the
@@ -401,32 +338,6 @@ impl IssuanceParams {
             .payout
             .implementation()
             .welcome_gift(self, paid_per_weighted_year)
-    }
-
-    /// The recruit commission for one more verified recruit
-    /// ([`RecruitReward::commission`]).
-    #[must_use]
-    pub fn recruit_commission(
-        &self,
-        paid_per_weighted_year: Amount,
-        paid_recruits_last_365_days: u16,
-    ) -> Amount {
-        self.policy.recruit_commission.implementation().commission(
-            self,
-            paid_per_weighted_year,
-            paid_recruits_last_365_days,
-        )
-    }
-
-    /// The digi-pot of a month ([`PotDistribution::digi_pot_of_month`]),
-    /// from the live numbers of the day it is offered.
-    pub fn digi_pot_of_month(&self, numbers: &schedule::LiveNumbers) -> Result<Amount, CoreError> {
-        self.policy.distribution.implementation().digi_pot_of_month(
-            self,
-            numbers.uncovered_room,
-            numbers.total_age_weight,
-            numbers.paid_per_weighted_year(),
-        )
     }
 }
 
@@ -605,58 +516,6 @@ impl PotDistribution for VerifiedOnly {
     }
 }
 
-/// `digi-pot` (owner O12, O13; Claude C26 in the words of rule 4 v0.41):
-/// birthdays as `members-and-expected`; of the room, what stays above a
-/// reserve of one year of payouts one Capita higher than today's level
-/// goes into a monthly digi-pot, at most one month of payouts at today's
-/// level. Vermutung (Claude, ungeprüft): this is how C26 ("room above a
-/// 12-month reserve at lid + 1, capped at the month's birthday payouts")
-/// reads now that the lid is gone. The chain has no digi-pot claim yet:
-/// comparison only.
-pub struct DigiPot;
-
-impl PolicyInfo for DigiPot {
-    fn name(&self) -> &'static str {
-        "digi-pot"
-    }
-    fn origin(&self) -> &'static str {
-        "owner O12, O13; Claude C26"
-    }
-    fn on_chain(&self) -> bool {
-        false
-    }
-}
-
-impl PotDistribution for DigiPot {
-    fn total_age_weight(&self, counts: &DayCounts) -> Result<WeightedYears, CoreError> {
-        MembersAndExpected.total_age_weight(counts)
-    }
-
-    fn digi_pot_of_month(
-        &self,
-        rules: &IssuanceParams,
-        uncovered_room: Amount,
-        total_age_weight: WeightedYears,
-        paid_per_weighted_year: Amount,
-    ) -> Result<Amount, CoreError> {
-        let one_capita = Amount::CENTS_PER_CAPITA;
-        let level = min(
-            paid_per_weighted_year.cents().saturating_add(one_capita),
-            rules.payout_ceiling.max.cents(),
-        );
-        let reserve = mul_div(level, total_age_weight.millionths(), WeightedYears::SCALE)?;
-        let month = mul_div(
-            paid_per_weighted_year.cents(),
-            total_age_weight.millionths(),
-            WeightedYears::SCALE
-                .checked_mul(12)
-                .ok_or(ArithmeticError::Overflow)?,
-        )?;
-        let above = uncovered_room.cents().saturating_sub(reserve);
-        Ok(Amount::from_cents(min(above, month)))
-    }
-}
-
 // ----------------------------------------------------------------- release
 
 /// `lowest-of-hold-days` (owner O34, Claude C33): the lowest baseline of
@@ -737,81 +596,6 @@ impl ReleaseRate for NeverFalling {
     }
 }
 
-// ----------------------------------------------------------------- recruit
-
-/// `none`: no recruit commission (the chain pays none yet).
-pub struct NoCommission;
-
-impl PolicyInfo for NoCommission {
-    fn name(&self) -> &'static str {
-        "none"
-    }
-    fn origin(&self) -> &'static str {
-        "not built (ADR 0036)"
-    }
-}
-
-impl RecruitReward for NoCommission {
-    fn commission(&self, _rules: &IssuanceParams, _paid: Amount, _recruits: u16) -> Amount {
-        Amount::ZERO
-    }
-}
-
-/// `flat` (owner O38): `recruit_commission.amount` per verified recruit,
-/// for at most `yearly_max_recruits` recruits in any 365 days; the same at
-/// any payout level. Not on the chain yet (the recruiter is not recorded).
-pub struct FlatCommission;
-
-impl PolicyInfo for FlatCommission {
-    fn name(&self) -> &'static str {
-        "flat"
-    }
-    fn origin(&self) -> &'static str {
-        "owner O38"
-    }
-    fn on_chain(&self) -> bool {
-        false
-    }
-}
-
-impl RecruitReward for FlatCommission {
-    fn commission(&self, rules: &IssuanceParams, _paid: Amount, recruits: u16) -> Amount {
-        let r = &rules.recruit_commission;
-        if recruits < r.yearly_max_recruits {
-            r.amount
-        } else {
-            Amount::ZERO
-        }
-    }
-}
-
-/// `weighted-year` (owner O36, replaced by O38): what one weighted year is
-/// paid that day, per verified recruit (0 in a drought), same yearly
-/// limit. Not on the chain yet.
-pub struct WeightedYearCommission;
-
-impl PolicyInfo for WeightedYearCommission {
-    fn name(&self) -> &'static str {
-        "weighted-year"
-    }
-    fn origin(&self) -> &'static str {
-        "owner O36 (replaced by O38)"
-    }
-    fn on_chain(&self) -> bool {
-        false
-    }
-}
-
-impl RecruitReward for WeightedYearCommission {
-    fn commission(&self, rules: &IssuanceParams, paid: Amount, recruits: u16) -> Amount {
-        if recruits < rules.recruit_commission.yearly_max_recruits {
-            paid
-        } else {
-            Amount::ZERO
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -834,29 +618,24 @@ mod tests {
             assert_eq!(ReleasePolicy::from_name(p.name()), Some(*p));
             assert_eq!(p.implementation().name(), p.name());
         }
-        for p in RecruitCommissionPolicy::ALL {
-            assert_eq!(RecruitCommissionPolicy::from_name(p.name()), Some(*p));
-            assert_eq!(p.implementation().name(), p.name());
-        }
         assert_eq!(PayoutPolicy::from_name("nonsense"), None);
     }
 
     #[test]
-    fn the_default_is_what_the_chain_did_before_and_runs_on_the_chain() {
+    fn the_default_is_what_the_chain_did_before() {
         let p = Policies::default();
         assert_eq!(p.payout, PayoutPolicy::AgeWeight);
         assert_eq!(p.backing, BackingPolicy::UncoveredRoom);
         assert_eq!(p.distribution, DistributionPolicy::MembersAndExpected);
         assert_eq!(p.release, ReleasePolicy::LowestOfHoldDays);
-        assert_eq!(p.recruit_commission, RecruitCommissionPolicy::Off);
-        assert_eq!(p.not_on_chain(), None);
-        let digi = Policies {
-            distribution: DistributionPolicy::DigiPot,
-            ..p
-        };
         assert_eq!(
-            digi.not_on_chain(),
-            Some(("issuance.distribution.policy", "digi-pot"))
+            p.lines().map(|(path, _)| path),
+            [
+                "issuance.payout.policy",
+                "issuance.backing.policy",
+                "issuance.distribution.policy",
+                "issuance.release.policy",
+            ]
         );
     }
 }

@@ -21,4 +21,4 @@ The owner: every Capita must stay covered by a year of paid sales between member
 − Lazy claims: birthdays claimed later are minted later; the room of the days between does not see them yet (Vermutung (Claude, ungeprüft): small, claims come within 14 days).
 - Offene Frage: a verified person without a date of birth stays an expected new member, not a member. A lapsed verification stays counted until the account closes.
 - Offene Frage: cap counted sales per buyer–seller pair and month (C13) – number open, not built.
-- Not built: recruit commission (2discuss E) – hook where a member is counted (`count_member`), paid out of the room; the market with escrow that calls `do_record_sale`.
+- Not built: the market with escrow that calls `do_record_sale`. The recruit commission (2discuss E) was dropped (owner O93, ADR 0037).

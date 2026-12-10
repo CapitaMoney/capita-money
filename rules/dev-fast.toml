@@ -236,9 +236,10 @@ note = "One Capita at the first verification."
 # rule 4 is one trait in capita-core (capita_core::issuance::policy); each
 # version is one named implementation; `policy` picks one. The first names
 # below are what the chain did before (ADR 0036): nothing changed. Switch a
-# running chain only with params_version + 1. Names marked "comparison
-# only" are refused here (nothing on the chain pays them yet); compare all
-# of them with `cargo run -p capita-rule-check -- compare`.
+# running chain only with params_version + 1. Compare all of them with
+# `cargo run --release -p capita-rule-check -- compare`. Closed, so not
+# swappable: the recruit commission (dropped, O93) and the digi-pot
+# (dropped, O56).
 
 [issuance.payout.policy]
 value = "age-weight"
@@ -262,31 +263,13 @@ note = "Only for backing.policy = money-target: months of average monthly revenu
 value = "members-and-expected"
 status = "example"
 source = "test chain"
-note = "Over whom the room is shared. members-and-expected: the age weights of the verified members plus the expected new members (unverified accounts of the last 12 months) at the average weight. Other names: verified-only (O32 as written), digi-pot (O13, C26: comparison only, the chain has no digi-pot claim yet)."
+note = "Over whom the room is shared. members-and-expected: the age weights of the verified members plus the expected new members (unverified accounts of the last 12 months) at the average weight. Other names: verified-only (O32 as written). What the birthdays do not take stays unissued (digi-pot dropped, O56)."
 
 [issuance.release.policy]
 value = "lowest-of-hold-days"
 status = "example"
 source = "test chain"
 note = "The payout ceiling. lowest-of-hold-days: the lowest baseline of the last hold_days days, within payout_ceiling.start … max; falls after a drought. Other names: straight-baseline (O33: no ceiling below max), never-falling (C32, replaced by C33). Paid per weighted year is always min(baseline, ceiling)."
-
-[issuance.recruit_commission.policy]
-value = "none"
-status = "example"
-source = "test chain"
-note = "Capita for the recruiter when a recruit's first verification succeeds. none: nothing (the chain does not record recruiters yet). Other names, comparison only until the chain records the recruiter: flat (O38: amount per recruit, at most yearly_max_recruits in any 365 days), weighted-year (O36, replaced by O38)."
-
-[issuance.recruit_commission.amount]
-value = "1.00"
-status = "example"
-source = "test chain"
-note = "flat: Capita per verified recruit, the same at any payout level; counted in circulation like the seed."
-
-[issuance.recruit_commission.yearly_max_recruits]
-value = 18
-status = "example"
-source = "test chain"
-note = "flat and weighted-year: paid recruits per recruiter in any 365 days; further recruits only on the public recruit counter."
 
 [[issuance.ladder]]
 step = 0

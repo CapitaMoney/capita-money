@@ -300,9 +300,8 @@ function ageGroup(r) {
 export const POLICY_NAMES = {
   payout: ["age-weight", "flat-per-person"],
   backing: ["uncovered-room", "full-revenue", "money-target"],
-  distribution: ["members-and-expected", "verified-only", "digi-pot"],
+  distribution: ["members-and-expected", "verified-only"],
   release: ["lowest-of-hold-days", "straight-baseline", "never-falling"],
-  recruitCommission: ["none", "flat", "weighted-year"],
 };
 
 /** The payout schedule (rules file `issuance.*`, ADR 0036; formulas ADR 0037). */
@@ -328,12 +327,10 @@ function issuance(r) {
     policy[formula] = names[tag];
   }
   const moneyTargetMonths = r.u8();
-  const recruitCents = r.u64();
-  const recruitYearlyMax = r.u16();
   return {
     minLevel, workingFromAge, pensionFromAge, kids, working, pension, gniDefaultCents, gni,
     stepCents, backingTargetPpm, ceilingStartCents, ceilingMaxCents, holdDays, seedCents,
-    policy, moneyTargetMonths, recruitCents, recruitYearlyMax,
+    policy, moneyTargetMonths,
   };
 }
 

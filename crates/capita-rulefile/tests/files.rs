@@ -299,7 +299,7 @@ fn schedule_units_are_read_as_written() {
 
 #[test]
 fn a_formula_is_picked_by_name() {
-    use capita_core::issuance::policy::{RecruitCommissionPolicy, ReleasePolicy};
+    use capita_core::issuance::policy::ReleasePolicy;
     // The names of the file reach the chain parameters.
     let set = fixture_with(
         "[issuance.release.policy]\nvalue = \"lowest-of-hold-days\"",
@@ -308,7 +308,6 @@ fn a_formula_is_picked_by_name() {
     .unwrap();
     let p = set.params().unwrap().issuance.policy;
     assert_eq!(p.release, ReleasePolicy::StraightBaseline);
-    assert_eq!(p.recruit_commission, RecruitCommissionPolicy::Off);
     let line = set
         .lines()
         .into_iter()
@@ -323,20 +322,23 @@ fn a_formula_is_picked_by_name() {
     .unwrap_err();
     assert!(problem.contains("issuance.payout.policy"), "{problem}");
     assert!(problem.contains("\"flat-per-person\""), "{problem}");
-    // A name the chain cannot run yet is refused: comparison only.
-    for (from, to) in [
-        (
-            "[issuance.recruit_commission.policy]\nvalue = \"none\"",
-            "[issuance.recruit_commission.policy]\nvalue = \"flat\"",
-        ),
-        (
-            "[issuance.distribution.policy]\nvalue = \"members-and-expected\"",
-            "[issuance.distribution.policy]\nvalue = \"digi-pot\"",
-        ),
-    ] {
-        let problem = fixture_with(from, to).unwrap_err();
-        assert!(problem.contains("comparison only"), "{problem}");
-    }
+    // Formulas the owner dropped are no names any more: the digi-pot
+    // (O56) is an unknown distribution, the recruit commission (O93) an
+    // unknown entry.
+    let problem = fixture_with(
+        "[issuance.distribution.policy]\nvalue = \"members-and-expected\"",
+        "[issuance.distribution.policy]\nvalue = \"digi-pot\"",
+    )
+    .unwrap_err();
+    assert!(problem.contains("\"verified-only\""), "{problem}");
+    let problem = fixture_with(
+        "[issuance.release.policy]\nvalue = \"lowest-of-hold-days\"",
+        "[issuance.recruit_commission.policy]\nvalue = \"none\"\nstatus = \"example\"\n\
+         source = \"fixture\"\nnote = \"Fixture.\"\n\n\
+         [issuance.release.policy]\nvalue = \"lowest-of-hold-days\"",
+    )
+    .unwrap_err();
+    assert!(problem.contains("recruit_commission"), "{problem}");
     // money_target_months: 1 to 12.
     let problem = fixture_with(
         "[issuance.backing.money_target_months]\nvalue = 2",
@@ -382,7 +384,7 @@ fn the_register_names_files_that_exist() {
 fn the_overview_lists_every_rule_with_its_status() {
     let set = fixture();
     let lines = set.lines();
-    let values = 96 + set.issuance.ladder.len() + set.caps.country.len();
+    let values = 93 + set.issuance.ladder.len() + set.caps.country.len();
     assert_eq!(lines.len(), values + set.register.len());
     let line = |path: &str| lines.iter().find(|l| l.path == path).unwrap();
     assert_eq!(line("chat.messages_per_day").value, "500");

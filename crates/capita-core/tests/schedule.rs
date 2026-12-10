@@ -30,7 +30,7 @@ use capita_core::issuance::schedule::{
 };
 use capita_core::params::{
     AgeGroup, AgeGroups, BackingParams, BaselineParams, CountryGni, GniParams, IssuanceParams,
-    PayoutCeilingParams, RecruitCommissionParams, WelcomeParams, YearlyCap,
+    PayoutCeilingParams, WelcomeParams, YearlyCap,
 };
 use capita_core::types::{Amount, CountryCode, Factor, WeightedYears};
 use proptest::prelude::*;
@@ -91,10 +91,6 @@ fn alpha() -> IssuanceParams {
         policy: Policies::default(),
         backing: BackingParams {
             money_target_months: 2,
-        },
-        recruit_commission: RecruitCommissionParams {
-            amount: capita(1),
-            yearly_max_recruits: 18,
         },
     }
 }

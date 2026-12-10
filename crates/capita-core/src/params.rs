@@ -334,28 +334,6 @@ pub struct BackingParams {
     pub money_target_months: u8,
 }
 
-/// Dials of the recruit commission
-/// ([`crate::issuance::policy::RecruitReward`]; owner O38).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(
-    feature = "scale",
-    derive(
-        codec::Encode,
-        codec::Decode,
-        codec::DecodeWithMemTracking,
-        codec::MaxEncodedLen,
-        scale_info::TypeInfo
-    )
-)]
-pub struct RecruitCommissionParams {
-    /// `flat`: Capita per verified recruit.
-    pub amount: Amount,
-    /// Paid recruits per recruiter in any 365 days; further recruits only
-    /// on the public counter.
-    pub yearly_max_recruits: u16,
-}
-
 /// The payout schedule (rule 4 v0.41, ADR 0036; rules file `issuance.*`):
 /// how many Capita come into being, and who receives them.
 ///
@@ -394,8 +372,6 @@ pub struct IssuanceParams {
     pub policy: Policies,
     /// Dials of the backing measures.
     pub backing: BackingParams,
-    /// Dials of the recruit commission.
-    pub recruit_commission: RecruitCommissionParams,
 }
 
 impl IssuanceParams {
@@ -433,10 +409,6 @@ impl IssuanceParams {
             policy: Policies::default(),
             backing: BackingParams {
                 money_target_months: 12,
-            },
-            recruit_commission: RecruitCommissionParams {
-                amount: Amount::ZERO,
-                yearly_max_recruits: 0,
             },
         }
     }

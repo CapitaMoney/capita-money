@@ -1413,7 +1413,7 @@ fn the_apps_calls_and_storage_addresses_are_the_runtimes() {
 #[test]
 fn the_app_knows_every_formula_by_its_tag() {
     use capita_core::issuance::policy::{
-        BackingPolicy, DistributionPolicy, PayoutPolicy, RecruitCommissionPolicy, ReleasePolicy,
+        BackingPolicy, DistributionPolicy, PayoutPolicy, ReleasePolicy,
     };
     fn list(key: &str, names: impl Iterator<Item = &'static str>) -> String {
         let quoted: Vec<String> = names.map(|n| format!("\"{n}\"")).collect();
@@ -1428,10 +1428,6 @@ fn the_app_knows_every_formula_by_its_tag() {
             DistributionPolicy::ALL.iter().map(|p| p.name()),
         ),
         list("release", ReleasePolicy::ALL.iter().map(|p| p.name())),
-        list(
-            "recruitCommission",
-            RecruitCommissionPolicy::ALL.iter().map(|p| p.name()),
-        ),
     ] {
         assert!(app.contains(&line), "app/chain/calls.js lacks {line}");
     }
@@ -1527,11 +1523,8 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
                             "backing": i.policy.backing.name(),
                             "distribution": i.policy.distribution.name(),
                             "release": i.policy.release.name(),
-                            "recruitCommission": i.policy.recruit_commission.name(),
                         },
                         "moneyTargetMonths": i.backing.money_target_months,
-                        "recruitCents": i.recruit_commission.amount.cents(),
-                        "recruitYearlyMax": i.recruit_commission.yearly_max_recruits,
                     },
                     "claimWindow": p.claim_window.secs(),
                     "ripening": p.ripening.secs(),

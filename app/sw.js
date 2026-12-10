@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Offline shell: the app opens without network. Change VERSION with every release.
-const VERSION = "capita-proto-11";
+const VERSION = "capita-proto-12";
 const FILES = ["./", "index.html", "app.js",
   // the core (ADR 0034 point 5)
   "core/index.js", "core/device.js", "core/store.js", "core/bus.js", "core/loader.js", "core/ui.js", "core/scan.js", "core/theme.js",
