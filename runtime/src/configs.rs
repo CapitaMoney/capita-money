@@ -203,6 +203,9 @@ impl pallet_capita::Config for Runtime {
     /// (ADR 0036, 2discuss AF).
     type MarketOrigin = EnsureRoot<AccountId>;
     type TierGate = capita_core::ports::NoGate;
+    type WeightInfo = pallet_capita::weights::SubstrateWeight<Runtime>;
+    #[cfg(feature = "runtime-benchmarks")]
+    type BenchmarkHelper = crate::benchmarks::Bench;
 }
 
 /// Who is a person: claims of the identity services on the list, which root

@@ -88,7 +88,9 @@ where
         // in a block), as measured; the nonce, read twice and raised once
         let quota = <T as pallet_capita_quota::Config>::WeightInfo::check()
             .saturating_add(<T as pallet_capita_quota::Config>::WeightInfo::spend());
-        quota.saturating_add(<T::DbWeight as frame_support::traits::Get<_>>::get().reads_writes(2, 1))
+        quota.saturating_add(
+            <T::DbWeight as frame_support::traits::Get<_>>::get().reads_writes(2, 1),
+        )
     }
 
     fn validate(

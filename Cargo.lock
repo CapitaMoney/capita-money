@@ -9029,6 +9029,7 @@ name = "pallet-capita"
 version = "0.1.0"
 dependencies = [
  "capita-core",
+ "frame-benchmarking",
  "frame-support",
  "frame-system",
  "pallet-timestamp",

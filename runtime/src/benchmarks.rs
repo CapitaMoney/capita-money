@@ -34,9 +34,10 @@ fn open(who: &AccountId) {
     }
 }
 
-/// The clock of the chain, in seconds.
+/// The clock of the chain, in seconds. Written straight into storage:
+/// `set_timestamp` would tell Aura, whose slot check fails on a jump.
 fn set_time(secs: u64) {
-    pallet_timestamp::Pallet::<crate::Runtime>::set_timestamp(secs.saturating_mul(1_000));
+    pallet_timestamp::Now::<crate::Runtime>::put(secs.saturating_mul(1_000));
 }
 
 /// The call a key without a person may send that costs least: withdrawing
@@ -44,6 +45,12 @@ fn set_time(secs: u64) {
 /// keys (`crate::quota::WhoSends`).
 fn new_key_call() -> RuntimeCall {
     RuntimeCall::Credential(pallet_capita_credential::Call::stop_move {})
+}
+
+impl pallet_capita::BenchmarkHelper for Bench {
+    fn set_time(secs: u64) {
+        set_time(secs);
+    }
 }
 
 impl pallet_capita_door::BenchmarkHelper<AccountId> for Bench {

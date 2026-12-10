@@ -97,6 +97,7 @@ impl_opaque_keys! {
 #[cfg(feature = "runtime-benchmarks")]
 mod benches {
     frame_benchmarking::define_benchmarks!(
+        [pallet_capita, Capita]
         [pallet_capita_ballot, Ballot]
         [pallet_capita_credential, Credential]
         [pallet_capita_door, Door]
