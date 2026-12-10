@@ -242,8 +242,9 @@ jobs:
       - run: cargo check -p pallet-capita-quota --features try-runtime
       - run: cargo check -p pallet-capita-writers --features try-runtime
       - run: cargo check -p pallet-capita-ballot --features try-runtime
-      - run: cargo clippy -p pallet-capita-ballot --all-targets --features runtime-benchmarks -- -D warnings
-      - run: cargo test -p pallet-capita-ballot --features runtime-benchmarks
+      # the benchmarks of every pallet, run once each as tests in the mock
+      - run: cargo clippy -p pallet-capita -p pallet-capita-credential -p pallet-capita-door -p pallet-capita-keys -p pallet-capita-quota -p pallet-capita-writers -p pallet-capita-ballot --all-targets --features runtime-benchmarks -- -D warnings
+      - run: cargo test -p pallet-capita -p pallet-capita-credential -p pallet-capita-door -p pallet-capita-keys -p pallet-capita-quota -p pallet-capita-writers -p pallet-capita-ballot --features runtime-benchmarks
       # the form the pallets take inside a runtime: WebAssembly, no std
       - run: cargo check -p pallet-capita --no-default-features --target wasm32v1-none
       - run: cargo check -p pallet-capita-credential --no-default-features --target wasm32v1-none
