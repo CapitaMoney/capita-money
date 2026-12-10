@@ -689,7 +689,10 @@ pub mod pallet {
             Ok((who, key))
         }
 
-        pub(crate) fn store_policy(relying_parties: Vec<Vec<u8>>, origins: Vec<Vec<u8>>) -> DispatchResult {
+        pub(crate) fn store_policy(
+            relying_parties: Vec<Vec<u8>>,
+            origins: Vec<Vec<u8>>,
+        ) -> DispatchResult {
             let hashes: Vec<[u8; 32]> = relying_parties
                 .iter()
                 .map(|id| sp_io::hashing::sha2_256(id))

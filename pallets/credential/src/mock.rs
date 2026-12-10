@@ -62,6 +62,20 @@ impl pallet_capita_credential::Config for Test {
     type Rules = RulesStub;
     type MoveDelay = MoveDelay;
     type BoardOrigin = EnsureRoot<AccountId32>;
+    type WeightInfo = ();
+    #[cfg(feature = "runtime-benchmarks")]
+    type BenchmarkHelper = RulesStub;
+}
+
+#[cfg(feature = "runtime-benchmarks")]
+impl crate::BenchmarkHelper<AccountId32> for RulesStub {
+    fn open(who: &AccountId32) {
+        world(|w| w.open.insert(who.clone()));
+    }
+
+    fn set_time(secs: u64) {
+        Timestamp::set_timestamp(secs * 1_000);
+    }
 }
 
 frame_support::parameter_types! {
@@ -328,6 +342,10 @@ pub fn new_test_ext() -> sp_io::TestExternalities {
     .assimilate_storage(&mut storage)
     .unwrap();
     let mut ext = sp_io::TestExternalities::new(storage);
+    // the benchmarks sign with keys of the keystore
+    ext.register_extension(sp_keystore::KeystoreExt::new(
+        sp_keystore::testing::MemoryKeystore::new(),
+    ));
     ext.execute_with(|| {
         System::set_block_number(1);
         set_time(0);

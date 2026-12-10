@@ -101,7 +101,10 @@ mod benchmarks {
         let origin = registry::<T>()?;
         let id = NextDoor::<T>::get();
         #[extrinsic_call]
-        _(origin as T::RuntimeOrigin, entry([1; 32], DoorStatus::Active));
+        _(
+            origin as T::RuntimeOrigin,
+            entry([1; 32], DoorStatus::Active),
+        );
         assert!(Doors::<T>::contains_key(DoorId(id)));
         Ok(())
     }

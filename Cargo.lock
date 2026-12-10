@@ -9064,6 +9064,7 @@ version = "0.1.0"
 dependencies = [
  "capita-core",
  "capita-credential",
+ "frame-benchmarking",
  "frame-support",
  "frame-system",
  "pallet-timestamp",
@@ -9071,6 +9072,7 @@ dependencies = [
  "scale-info",
  "sp-core",
  "sp-io",
+ "sp-keystore",
  "sp-runtime",
 ]
 
