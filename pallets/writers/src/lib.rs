@@ -43,6 +43,11 @@
 //!
 //! What the runtime provides: who is a person ([`Persons`]) and the session
 //! keys ([`NodeKeys`]), so that the pallet stays free of `pallet-session`.
+//!
+//! Weights: measured by the benchmarks of every call and of [`Pallet::plan`]
+//! (`benchmarking.rs`, `weights.rs`). A change of shift is charged a whole
+//! block by `pallet-session`; [`WeightInfo::plan`] tells whether the most
+//! candidates fit in it.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![forbid(unsafe_code)]
@@ -51,10 +56,14 @@ extern crate alloc;
 
 pub use pallet::*;
 
+#[cfg(feature = "runtime-benchmarks")]
+mod benchmarking;
 #[cfg(test)]
 mod mock;
 #[cfg(test)]
 mod tests;
+pub mod weights;
+pub use weights::WeightInfo;
 
 use alloc::vec::Vec;
 use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
@@ -74,6 +83,17 @@ pub trait Persons<AccountId, PersonId> {
     fn person_of(who: &AccountId) -> Option<PersonId>;
     /// Whether `person` still is a verified person under the account `who`.
     fn is_person(person: &PersonId, who: &AccountId) -> bool;
+}
+
+/// What the benchmarks need from the runtime (`benchmarking.rs`).
+#[cfg(feature = "runtime-benchmarks")]
+pub trait BenchmarkHelper<AccountId, PersonId, Keys> {
+    /// Makes the holder of `who` a person, as [`Persons`] tells; answers
+    /// the number of the person.
+    fn person(who: &AccountId) -> PersonId;
+    /// New node keys, held by the node the benchmarks run on (its
+    /// keystore), and the proof that they sign for `who`.
+    fn node_keys(who: &AccountId) -> (Keys, Vec<u8>);
 }
 
 /// The session keys of the nodes, kept by the runtime (`pallet-session`).
@@ -223,6 +243,16 @@ pub mod pallet {
         /// Blocks a heartbeat may wait in the pool.
         #[pallet::constant]
         type HeartbeatLongevity: Get<u64>;
+        /// Weights of the calls and of [`Pallet::plan`], measured by the
+        /// benchmarks.
+        type WeightInfo: WeightInfo;
+        /// Makes persons and node keys for the benchmarks.
+        #[cfg(feature = "runtime-benchmarks")]
+        type BenchmarkHelper: crate::BenchmarkHelper<
+            Self::AccountId,
+            Self::PersonId,
+            <Self::NodeKeys as NodeKeys<Self::AccountId, Self::AuthorityId>>::Keys,
+        >;
     }
 
     /// The registered nodes of persons, by person.
@@ -333,10 +363,6 @@ pub mod pallet {
         BadHeartbeat,
     }
 
-    fn weight_of<T: Config>(base: u64, reads: u64, writes: u64) -> Weight {
-        Weight::from_parts(base, 0).saturating_add(T::DbWeight::get().reads_writes(reads, writes))
-    }
-
     #[pallet::call]
     impl<T: Config> Pallet<T> {
         /// Register the node whose session keys are `keys`; `proof` = each
@@ -344,7 +370,7 @@ pub mod pallet {
         /// `author_rotateKeysWithOwner` answers). A verified person becomes
         /// a candidate (again: new keys, same seat); an anchor sets its keys.
         #[pallet::call_index(0)]
-        #[pallet::weight(weight_of::<T>(60_000_000, 7, 5))]
+        #[pallet::weight(T::WeightInfo::join())]
         pub fn join(
             origin: OriginFor<T>,
             keys: <T::NodeKeys as NodeKeys<T::AccountId, T::AuthorityId>>::Keys,
@@ -399,7 +425,7 @@ pub mod pallet {
         /// Take the node back: the person is no candidate any more, the
         /// keys are removed; an anchor removes its keys.
         #[pallet::call_index(1)]
-        #[pallet::weight(weight_of::<T>(40_000_000, 4, 4))]
+        #[pallet::weight(T::WeightInfo::leave())]
         pub fn leave(origin: OriginFor<T>) -> DispatchResult {
             let who = ensure_signed(origin)?;
             if Anchors::<T>::get().contains(&who) {
@@ -418,7 +444,7 @@ pub mod pallet {
         /// signer by the node's offchain worker; `signature` by the node's
         /// block-writing key over [`heartbeat_payload`].
         #[pallet::call_index(2)]
-        #[pallet::weight(weight_of::<T>(30_000_000, 2, 1))]
+        #[pallet::weight(T::WeightInfo::heartbeat())]
         pub fn heartbeat(
             origin: OriginFor<T>,
             heartbeat: Heartbeat<T::PersonId>,
@@ -437,7 +463,7 @@ pub mod pallet {
         /// Add an anchor. It writes from the shift after next once it has
         /// set its keys with [`Pallet::join`].
         #[pallet::call_index(3)]
-        #[pallet::weight(weight_of::<T>(20_000_000, 1, 1))]
+        #[pallet::weight(T::WeightInfo::add_anchor())]
         pub fn add_anchor(origin: OriginFor<T>, anchor: T::AccountId) -> DispatchResult {
             T::AuthorityOrigin::ensure_origin(origin)?;
             Anchors::<T>::try_mutate(|anchors| {
@@ -452,7 +478,7 @@ pub mod pallet {
 
         /// Remove an anchor. It writes no more from the shift after next.
         #[pallet::call_index(4)]
-        #[pallet::weight(weight_of::<T>(20_000_000, 1, 1))]
+        #[pallet::weight(T::WeightInfo::remove_anchor())]
         pub fn remove_anchor(origin: OriginFor<T>, anchor: T::AccountId) -> DispatchResult {
             T::AuthorityOrigin::ensure_origin(origin)?;
             Anchors::<T>::try_mutate(|anchors| {
@@ -470,7 +496,7 @@ pub mod pallet {
         ///
         /// Offene Frage: for good (until lifted) or for a time.
         #[pallet::call_index(5)]
-        #[pallet::weight(weight_of::<T>(40_000_000, 3, 4))]
+        #[pallet::weight(T::WeightInfo::blacklist())]
         pub fn blacklist(origin: OriginFor<T>, person: T::PersonId) -> DispatchResult {
             T::AuthorityOrigin::ensure_origin(origin)?;
             Blacklist::<T>::insert(person, ());
@@ -483,7 +509,7 @@ pub mod pallet {
 
         /// Lift the bar.
         #[pallet::call_index(6)]
-        #[pallet::weight(weight_of::<T>(20_000_000, 1, 1))]
+        #[pallet::weight(T::WeightInfo::unblacklist())]
         pub fn unblacklist(origin: OriginFor<T>, person: T::PersonId) -> DispatchResult {
             T::AuthorityOrigin::ensure_origin(origin)?;
             ensure!(
