@@ -22,6 +22,7 @@ use alloc::vec::Vec;
 
 use crate::attributes::{AttrKey, VerificationLevel};
 use crate::errors::CoreError;
+use crate::issuance::policy::Policies;
 use crate::types::{
     Amount, CountryCode, Duration, Factor, ParamsVersion, Rate, Share, TierId, Timestamp,
 };
@@ -313,6 +314,26 @@ pub struct WelcomeParams {
     pub seed: Amount,
 }
 
+/// Dials of the backing measures that need more than `baseline`
+/// ([`crate::issuance::policy::BackingMeasure`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "scale",
+    derive(
+        codec::Encode,
+        codec::Decode,
+        codec::DecodeWithMemTracking,
+        codec::MaxEncodedLen,
+        scale_info::TypeInfo
+    )
+)]
+pub struct BackingParams {
+    /// `money-target`: months of average monthly market revenue the money
+    /// in circulation may reach (Claude C12: "e.g. 2 months"), 1 to 12.
+    pub money_target_months: u8,
+}
+
 /// The payout schedule (rule 4 v0.41, ADR 0036; rules file `issuance.*`):
 /// how many Capita come into being, and who receives them.
 ///
@@ -347,6 +368,10 @@ pub struct IssuanceParams {
     pub payout_ceiling: PayoutCeilingParams,
     /// The welcome gift.
     pub welcome: WelcomeParams,
+    /// Which version of each open formula is in force (ADR 0037).
+    pub policy: Policies,
+    /// Dials of the backing measures.
+    pub backing: BackingParams,
 }
 
 impl IssuanceParams {
@@ -381,6 +406,10 @@ impl IssuanceParams {
                 hold_days: 1,
             },
             welcome: WelcomeParams { seed: Amount::ZERO },
+            policy: Policies::default(),
+            backing: BackingParams {
+                money_target_months: 12,
+            },
         }
     }
 
@@ -416,6 +445,11 @@ impl IssuanceParams {
         if ceiling.hold_days == 0 || ceiling.hold_days > MAX_HOLD_DAYS {
             return Err(CoreError::InvalidParams(
                 "payout ceiling hold days not between 1 and 1000",
+            ));
+        }
+        if !(1..=12).contains(&self.backing.money_target_months) {
+            return Err(CoreError::InvalidParams(
+                "money target months not between 1 and 12",
             ));
         }
         Ok(())

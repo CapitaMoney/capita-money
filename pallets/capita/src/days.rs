@@ -29,7 +29,7 @@ use core::marker::PhantomData;
 use capita_core::account::AccountState;
 use capita_core::errors::CoreError;
 use capita_core::issuance::schedule::{
-    age_weight, live_numbers, DayCounts, EXPECTED_MEMBER_DAYS, REVENUE_DAYS,
+    live_numbers, DayCounts, EXPECTED_MEMBER_DAYS, REVENUE_DAYS,
 };
 use capita_core::params::{in_force_at, IssuanceParams, Params, MAX_HOLD_DAYS};
 use capita_core::ports::PayoutDays;
@@ -75,7 +75,7 @@ fn opened_day(state: &AccountState) -> Option<u32> {
 
 /// Weighted years of `count` people of `age`.
 fn weight_of(rules: &IssuanceParams, age: u16, count: u32) -> Result<WeightedYears, CoreError> {
-    Ok(age_weight(&rules.age_group, age)?.times(u64::from(count))?)
+    Ok(rules.weight_of_age(age)?.times(u64::from(count))?)
 }
 
 /// Where a date of birth is filed: month and day.
@@ -161,7 +161,8 @@ impl<T: Config> Pallet<T> {
             capita_in_circulation: Amount::from_cents(circulation),
         };
         let mut recent = RecentBaselines::<T>::get();
-        let numbers = live_numbers(rules, &counts, &recent).map_err(Self::rule)?;
+        let ceiling_before = ClosedUntil::<T>::get().map(|_| PayoutCeiling::<T>::get());
+        let numbers = live_numbers(rules, &counts, &recent, ceiling_before).map_err(Self::rule)?;
         if recent.len() >= usize::from(MAX_HOLD_DAYS) {
             recent.remove(0);
         }
@@ -266,10 +267,8 @@ impl<T: Config> Pallet<T> {
     /// date of birth, the welcome gift): counted in `VerifiedMembers` and,
     /// by the date of birth, in the age weights.
     ///
-    /// Hook for the recruit commission (2discuss E, not decided, not
-    /// built): it would be paid here, once per new member, out of the
-    /// uncovered room – counted in circulation like every Capita, so the
-    /// backing holds.
+    /// No recruit commission (owner O93, rules v0.66): a new member
+    /// brings the recruiter nothing.
     pub(crate) fn count_member(
         list: &[Params],
         state: &AccountState,

@@ -57,6 +57,7 @@ mod tests;
 
 #[frame_support::pallet]
 pub mod pallet {
+    use alloc::boxed::Box;
     use alloc::vec::Vec;
 
     use capita_core::account::{AccountState, AccountStatus};
@@ -700,9 +701,12 @@ pub mod pallet {
         /// Put a new version of the rules into force from
         /// `params.valid_from`: valid in itself, a higher version, a start
         /// that is not in the past. Rules never change retroactively.
+        /// (Boxed: the rules are by far the largest call argument; the
+        /// encoding is that of `Params`.)
         #[pallet::call_index(30)]
         #[pallet::weight(weight_of::<T>(1, 1))]
-        pub fn enact_params(origin: OriginFor<T>, params: Params) -> DispatchResult {
+        pub fn enact_params(origin: OriginFor<T>, params: Box<Params>) -> DispatchResult {
+            let params = *params;
             T::GovernanceOrigin::ensure_origin(origin)?;
             let now = Self::now();
             let mut list = ParamsHistory::<T>::get();

@@ -27,6 +27,7 @@
 //!
 //! Both obey the claim window: what fell due longer ago lapses.
 
+pub mod policy;
 pub mod schedule;
 
 use core::cmp::max;
@@ -220,7 +221,7 @@ pub fn birthdays_due(
         }
         let paid = days.paid_on(date).ok_or(CoreError::DayNotClosed)?;
         let residence = state.residence.map(|r| r.country);
-        let payout = schedule::birthday_payout(rules, age, residence, paid)?;
+        let payout = rules.birthday_payout(age, residence, paid)?;
         total = total.checked_add(payout)?;
     }
     Ok(total)
@@ -376,7 +377,7 @@ pub(crate) fn take_birth(
     let paid = days
         .paid_on(Date::of(now)?)
         .ok_or(CoreError::DayNotClosed)?;
-    let amount = schedule::welcome_gift(&rules.welcome, paid);
+    let amount = rules.welcome_gift(paid);
     state.welcome_gift_made = true;
     set_aside(state, params, amount, now)
 }

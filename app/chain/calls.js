@@ -292,7 +292,19 @@ function ageGroup(r) {
   return { weightPpm, ageLid, capCents };
 }
 
-/** The payout schedule (rules file `issuance.*`, ADR 0036). */
+/**
+ * The names of the swappable formulas (ADR 0037), by their tag on the chain:
+ * the order of `capita_core::issuance::policy` (append only). The runtime
+ * test `the_app_reads_the_ledger_as_the_runtime_wrote_it` checks them.
+ */
+export const POLICY_NAMES = {
+  payout: ["age-weight", "flat-per-person"],
+  backing: ["uncovered-room", "full-revenue", "money-target"],
+  distribution: ["members-and-expected", "verified-only"],
+  release: ["lowest-of-hold-days", "straight-baseline", "never-falling"],
+};
+
+/** The payout schedule (rules file `issuance.*`, ADR 0036; formulas ADR 0037). */
 function issuance(r) {
   const minLevel = r.u8();
   const workingFromAge = r.u16();
@@ -308,9 +320,17 @@ function issuance(r) {
   const ceilingMaxCents = r.u64();
   const holdDays = r.u16();
   const seedCents = r.u64();
+  const policy = {};
+  for (const [formula, names] of Object.entries(POLICY_NAMES)) {
+    const tag = r.u8();
+    if (tag >= names.length) throw new RangeError(`rules: unknown ${formula} policy`);
+    policy[formula] = names[tag];
+  }
+  const moneyTargetMonths = r.u8();
   return {
     minLevel, workingFromAge, pensionFromAge, kids, working, pension, gniDefaultCents, gni,
     stepCents, backingTargetPpm, ceilingStartCents, ceilingMaxCents, holdDays, seedCents,
+    policy, moneyTargetMonths,
   };
 }
 

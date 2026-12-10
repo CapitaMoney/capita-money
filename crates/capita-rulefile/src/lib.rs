@@ -39,9 +39,12 @@ use core::fmt;
 use capita_core::attributes::{AttrKey, VerificationLevel};
 use std::path::Path;
 
+use capita_core::issuance::policy::{
+    BackingPolicy, DistributionPolicy, PayoutPolicy, Policies, ReleasePolicy,
+};
 use capita_core::params::{
-    AgeGroup, AgeGroups, BaselineParams, CapParams, ClosedBalance, CountryCap, CountryGni,
-    DemurrageParams, GniParams, IssuanceParams, LadderStep, LoanParams, Params,
+    AgeGroup, AgeGroups, BackingParams, BaselineParams, CapParams, ClosedBalance, CountryCap,
+    CountryGni, DemurrageParams, GniParams, IssuanceParams, LadderStep, LoanParams, Params,
     PayoutCeilingParams, WelcomeParams, YearlyCap,
 };
 use capita_core::types::{CountryCode, ParamsVersion, Rate, TierId, Timestamp};
@@ -202,6 +205,49 @@ pub struct PayoutCeilingRules {
     pub hold_days: Rule<u16>,
 }
 
+/// Which version of an open formula is in force: `<formula>.policy`
+/// names one implementation of `capita_core::issuance::policy` (ADR 0034
+/// point 2, ADR 0037).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyRules {
+    /// The name of the implementation.
+    pub policy: Rule<String>,
+}
+
+/// The backing measure: how many new Capita may come.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackingRules {
+    /// The name of the implementation.
+    pub policy: Rule<String>,
+    /// `money-target`: months of average monthly revenue, 1 to 12.
+    pub money_target_months: Rule<u8>,
+}
+
+/// The implementation `rule` names, out of `all`.
+fn pick<P: Copy>(
+    path: &str,
+    rule: &Rule<String>,
+    all: &[P],
+    name: impl Fn(P) -> &'static str,
+) -> Result<P, Error> {
+    all.iter()
+        .copied()
+        .find(|p| name(*p) == rule.value)
+        .ok_or_else(|| {
+            let known: Vec<_> = all.iter().map(|p| format!("\"{}\"", name(*p))).collect();
+            Error::at(
+                path,
+                format!(
+                    "unknown name \"{}\"; known: {}",
+                    rule.value,
+                    known.join(", ")
+                ),
+            )
+        })
+}
+
 /// The welcome gift.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -284,6 +330,14 @@ pub struct Issuance {
     pub payout_ceiling: PayoutCeilingRules,
     /// The welcome gift.
     pub welcome: WelcomeRules,
+    /// Payout per person and age group: the formula.
+    pub payout: PolicyRules,
+    /// How many new Capita may come: the formula and its dials.
+    pub backing: BackingRules,
+    /// Over whom the room is shared: the formula.
+    pub distribution: PolicyRules,
+    /// The payout ceiling: the formula.
+    pub release: PolicyRules,
     /// How far back a claim reaches.
     pub claim_window: Rule<Span>,
     /// Delay before issued money is usable.
@@ -838,6 +892,41 @@ impl RuleSet {
             welcome: WelcomeParams {
                 seed: i.welcome.seed.value.0,
             },
+            policy: self.policies()?,
+            backing: BackingParams {
+                money_target_months: i.backing.money_target_months.value,
+            },
+        })
+    }
+
+    /// The formulas the file names (`issuance.<formula>.policy`).
+    pub fn policies(&self) -> Result<Policies, Error> {
+        let i = &self.issuance;
+        Ok(Policies {
+            payout: pick(
+                "issuance.payout.policy",
+                &i.payout.policy,
+                PayoutPolicy::ALL,
+                PayoutPolicy::name,
+            )?,
+            backing: pick(
+                "issuance.backing.policy",
+                &i.backing.policy,
+                BackingPolicy::ALL,
+                BackingPolicy::name,
+            )?,
+            distribution: pick(
+                "issuance.distribution.policy",
+                &i.distribution.policy,
+                DistributionPolicy::ALL,
+                DistributionPolicy::name,
+            )?,
+            release: pick(
+                "issuance.release.policy",
+                &i.release.policy,
+                ReleasePolicy::ALL,
+                ReleasePolicy::name,
+            )?,
         })
     }
 
@@ -1270,6 +1359,31 @@ impl RuleSet {
                 "issuance.welcome.seed",
                 &i.welcome.seed,
                 i.welcome.seed.value.to_string(),
+            ),
+            value(
+                "issuance.payout.policy",
+                &i.payout.policy,
+                i.payout.policy.value.clone(),
+            ),
+            value(
+                "issuance.backing.policy",
+                &i.backing.policy,
+                i.backing.policy.value.clone(),
+            ),
+            value(
+                "issuance.backing.money_target_months",
+                &i.backing.money_target_months,
+                i.backing.money_target_months.value.to_string(),
+            ),
+            value(
+                "issuance.distribution.policy",
+                &i.distribution.policy,
+                i.distribution.policy.value.clone(),
+            ),
+            value(
+                "issuance.release.policy",
+                &i.release.policy,
+                i.release.policy.value.clone(),
             ),
         ]);
         lines.extend([

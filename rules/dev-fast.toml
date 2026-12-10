@@ -232,6 +232,45 @@ status = "example"
 source = "test chain"
 note = "One Capita at the first verification."
 
+# Swappable formulas (ADR 0034 point 2, ADR 0037). Each open formula of
+# rule 4 is one trait in capita-core (capita_core::issuance::policy); each
+# version is one named implementation; `policy` picks one. The first names
+# below are what the chain did before (ADR 0036): nothing changed. Switch a
+# running chain only with params_version + 1. Compare all of them with
+# `cargo run --release -p capita-rule-check -- compare`. Closed, so not
+# swappable: the recruit commission (dropped, O93) and the digi-pot
+# (dropped, O56).
+
+[issuance.payout.policy]
+value = "age-weight"
+status = "example"
+source = "test chain"
+note = "Payout per person and age group. age-weight: a birthday pays min(baseline, ceiling) × age weight (kids by age, working age min(age, 18), pension age by age; × group weight), at most the yearly cap. Other names: flat-per-person (O30: one weighted year per member, whatever the age)."
+
+[issuance.backing.policy]
+value = "uncovered-room"
+status = "example"
+source = "test chain"
+note = "How many new Capita may come. uncovered-room: market revenue of the last 365 days ÷ backing target − Capita in circulation. Other names: full-revenue (O32 as written: circulation not subtracted, the same sales pay again each year), money-target (C12, O14: money_target_months of average monthly revenue − circulation)."
+
+[issuance.backing.money_target_months]
+value = 2
+status = "example"
+source = "test chain"
+note = "Only for backing.policy = money-target: months of average monthly revenue the Capita in circulation may reach, 1 to 12 (12 = uncovered-room). Not used by uncovered-room."
+
+[issuance.distribution.policy]
+value = "members-and-expected"
+status = "example"
+source = "test chain"
+note = "Over whom the room is shared. members-and-expected: the age weights of the verified members plus the expected new members (unverified accounts of the last 12 months) at the average weight. Other names: verified-only (O32 as written). What the birthdays do not take stays unissued (digi-pot dropped, O56)."
+
+[issuance.release.policy]
+value = "lowest-of-hold-days"
+status = "example"
+source = "test chain"
+note = "The payout ceiling. lowest-of-hold-days: the lowest baseline of the last hold_days days, within payout_ceiling.start … max; falls after a drought. Other names: straight-baseline (O33: no ceiling below max), never-falling (C32, replaced by C33). Paid per weighted year is always min(baseline, ceiling)."
+
 [[issuance.ladder]]
 step = 0
 name = "not verified"

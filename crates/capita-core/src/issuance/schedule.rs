@@ -37,6 +37,12 @@
 //! ([`birthday_payout`]); once, at the first verification, the
 //! [`welcome_gift`].
 //!
+//! The functions here are the formulas of the first named implementation
+//! of each open formula (ADR 0036). Which one is in force the rules name
+//! (`issuance.<formula>.policy`, [`crate::issuance::policy`], ADR 0037):
+//! the host calls [`live_numbers`] and the methods of [`IssuanceParams`]
+//! (`weight_of_age`, `birthday_payout`, `welcome_gift`), which pick it.
+//!
 //! Pure arithmetic: the host keeps the counters and the record of past
 //! days, the core says what follows from them. Anyone can recompute every
 //! number from the public chain.
@@ -321,28 +327,29 @@ pub fn baseline_change(before: Option<Amount>, now: Amount) -> BaselineChange {
     }
 }
 
-/// Closes a day: the live numbers that follow from the counts.
+/// Closes a day: the live numbers that follow from the counts, by the
+/// formulas the rules name ([`crate::issuance::policy`]).
 ///
 /// `earlier_baselines`: the baselines of the days before, oldest first
 /// (the host keeps at least `hold_days` − 1 of them; fewer = a young
-/// record, the missing days count as 0).
+/// record, the missing days count as 0). `ceiling_before`: the payout
+/// ceiling of the day before, `None` on the first day.
 pub fn live_numbers(
     rules: &IssuanceParams,
     counts: &DayCounts,
     earlier_baselines: &[Amount],
+    ceiling_before: Option<Amount>,
 ) -> Result<LiveNumbers, CoreError> {
-    let uncovered_room = uncovered_room(
-        &rules.baseline,
+    let policy = &rules.policy;
+    let uncovered_room = policy.backing.implementation().uncovered_room(
+        rules,
         counts.market_revenue_last_365_days,
         counts.capita_in_circulation,
     )?;
-    let total_age_weight = total_age_weight(
-        counts.weight_of_verified_members,
-        counts.verified_members,
-        counts.expected_new_members,
-    )?;
+    let distribution = policy.distribution.implementation();
+    let total_age_weight = distribution.total_age_weight(counts)?;
     let distribution_baseline =
-        distribution_baseline(&rules.baseline, uncovered_room, total_age_weight)?;
+        distribution.distribution_baseline(rules, uncovered_room, total_age_weight)?;
     let hold = rules.payout_ceiling.hold_days;
     let lowest_earlier = lowest_baseline(earlier_baselines, hold.saturating_sub(1));
     let lowest = if hold <= 1 {
@@ -350,6 +357,11 @@ pub fn live_numbers(
     } else {
         min(lowest_earlier, distribution_baseline)
     };
+    let payout_ceiling =
+        policy
+            .release
+            .implementation()
+            .payout_ceiling(rules, lowest, ceiling_before);
     Ok(LiveNumbers {
         verified_members: counts.verified_members,
         expected_new_members: counts.expected_new_members,
@@ -358,7 +370,7 @@ pub fn live_numbers(
         uncovered_room,
         total_age_weight,
         distribution_baseline,
-        payout_ceiling: payout_ceiling(&rules.payout_ceiling, lowest),
+        payout_ceiling,
         distribution_baseline_change: baseline_change(
             earlier_baselines.last().copied(),
             distribution_baseline,

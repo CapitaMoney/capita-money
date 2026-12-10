@@ -30,7 +30,7 @@
 [set]
 name = "alpha"
 title = "Alpha rules"
-diary = "rules diary v0.41 (2026-11-28; rule 4 payout schedule v3 and rule 5 without start grant mirrored; not yet mirrored: rule 3 change of v0.14, rule 14 without claim window of v0.19)"
+diary = "rules diary v0.44 (2026-11-29; rule 4 payout schedule v3 and rule 5 without start grant mirrored; open rule 4 formulas as named versions (ADR 0037); recruit commission dropped (O93, v0.66), digi-pot dropped (O56, v0.58); not yet mirrored: rule 3 change of v0.14, rule 14 without claim window of v0.19)"
 # Rises by one with every change of the monetary rules below that is to be
 # enacted on a running host.
 params_version = 2
@@ -155,6 +155,45 @@ value = "1.00"
 status = "decided"
 source = "owner O35 (C33), O30"
 note = "Capita per verified member, once, at the first verification (more if one weighted year pays more that day). Counted in circulation: sales cover it before any new Capita come (seed thermometer). May go to 0 once enough bought Capita circulate."
+
+# Swappable formulas (ADR 0034 point 2, ADR 0037). Each open formula of
+# rule 4 is one trait in capita-core (capita_core::issuance::policy); each
+# version is one named implementation; `policy` picks one. The first names
+# below are what the chain did before (ADR 0036): nothing changed. Switch a
+# running chain only with params_version + 1. Compare all of them with
+# `cargo run --release -p capita-rule-check -- compare`. Closed, so not
+# swappable: the recruit commission (dropped, O93) and the digi-pot
+# (dropped, O56).
+
+[issuance.payout.policy]
+value = "age-weight"
+status = "decided"
+source = "owner O32-O34 (rule 4 v0.41)"
+note = "Payout per person and age group. age-weight: a birthday pays min(baseline, ceiling) × age weight (kids by age, working age min(age, 18), pension age by age; × group weight), at most the yearly cap. Other names: flat-per-person (O30: one weighted year per member, whatever the age)."
+
+[issuance.backing.policy]
+value = "uncovered-room"
+status = "decided"
+source = "owner O33 (C31 b)"
+note = "How many new Capita may come. uncovered-room: market revenue of the last 365 days ÷ backing target − Capita in circulation. Other names: full-revenue (O32 as written: circulation not subtracted, the same sales pay again each year), money-target (C12, O14: money_target_months of average monthly revenue − circulation)."
+
+[issuance.backing.money_target_months]
+value = 2
+status = "example"
+source = "Claude C12 (\"e.g. 2 months\")"
+note = "Only for backing.policy = money-target: months of average monthly revenue the Capita in circulation may reach, 1 to 12 (12 = uncovered-room). Not used by uncovered-room."
+
+[issuance.distribution.policy]
+value = "members-and-expected"
+status = "decided"
+source = "owner O30, O32"
+note = "Over whom the room is shared. members-and-expected: the age weights of the verified members plus the expected new members (unverified accounts of the last 12 months) at the average weight. Other names: verified-only (O32 as written). What the birthdays do not take stays unissued (digi-pot dropped, O56)."
+
+[issuance.release.policy]
+value = "lowest-of-hold-days"
+status = "decided"
+source = "owner O34 (Claude C33)"
+note = "The payout ceiling. lowest-of-hold-days: the lowest baseline of the last hold_days days, within payout_ceiling.start … max; falls after a drought. Other names: straight-baseline (O33: no ceiling below max), never-falling (C32, replaced by C33). Paid per weighted year is always min(baseline, ceiling)."
 
 [issuance.claim_window]
 value = "14 days"
@@ -988,10 +1027,10 @@ code = ["crates/capita-core/src/issuance/mod.rs", "crates/capita-core/src/lifecy
 
 [[register]]
 id = "recruit-commission"
-rule = "Not built (2discuss E, owner O33, C34): a commission per verified recruit, paid out of the uncovered room and counted in circulation, so the backing holds. Size open: one weighted year that day (min(baseline, ceiling)) per recruit, or one birthday payout of the recruiter; a yearly cap per recruiter and protection against fake recruits are the next questions."
-status = "default"
-source = "owner O33, C34 (open)"
-planned = "pallets/capita/src/days.rs: where a member is counted (count_member); rule values under issuance.recruit"
+rule = "No recruit commission: recruiting a member brings the recruiter no Capita. Inviting is already a gift (the invited person gets Capita for life); recruiters are thanked by attention, never extra Capita. Replaces O36-O54 (flat 1 Capita per verified recruit)."
+status = "decided"
+source = "owner O93 (rules v0.66, 2026-12-07)"
+code = ["pallets/capita/src/days.rs", "crates/capita-core/src/issuance/policy.rs"]
 
 [[register]]
 id = "goods-sanction-ladder"

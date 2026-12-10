@@ -80,6 +80,17 @@ test("age groups, weights and caps are those of the core", () => {
   assert.equal(M.paidOf(null), null);
 });
 
+test("the payout formula of the rules decides the weight (ADR 0037)", () => {
+  const byAge = { ...issuance, policy: { payout: "age-weight" } };
+  const flat = { ...issuance, policy: { payout: "flat-per-person" } };
+  assert.equal(M.ageWeight(byAge, 40), 18000000);
+  assert.equal(M.ageWeight(flat, 40), 1000000);
+  assert.equal(M.ageWeight(flat, 90), 1000000);
+  // At 4.00 a weighted year: 4.00 for everyone, the cap still holds.
+  assert.equal(M.birthdayPayout(flat, 90, "BI", 400), 400);
+  assert.equal(M.birthdayPayout(byAge, 90, "BI", 400), 24000);
+});
+
 test("the next birthday brings, at today's numbers, the age weight", () => {
   const next = M.nextBirthday(view(), ms(T0));
   assert.deepEqual(next, { t: ms(BIRTHDAY), age: 37, cents: 1800 });
