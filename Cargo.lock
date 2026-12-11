@@ -9029,6 +9029,7 @@ name = "pallet-capita"
 version = "0.1.0"
 dependencies = [
  "capita-core",
+ "frame-benchmarking",
  "frame-support",
  "frame-system",
  "pallet-timestamp",
@@ -9064,6 +9065,7 @@ version = "0.1.0"
 dependencies = [
  "capita-core",
  "capita-credential",
+ "frame-benchmarking",
  "frame-support",
  "frame-system",
  "pallet-timestamp",
@@ -9071,6 +9073,7 @@ dependencies = [
  "scale-info",
  "sp-core",
  "sp-io",
+ "sp-keystore",
  "sp-runtime",
 ]
 
@@ -9080,12 +9083,14 @@ version = "0.1.0"
 dependencies = [
  "capita-core",
  "capita-door",
+ "frame-benchmarking",
  "frame-support",
  "frame-system",
  "parity-scale-codec",
  "scale-info",
  "sp-core",
  "sp-io",
+ "sp-keystore",
  "sp-runtime",
 ]
 
@@ -9094,6 +9099,7 @@ name = "pallet-capita-keys"
 version = "0.1.0"
 dependencies = [
  "capita-keys",
+ "frame-benchmarking",
  "frame-support",
  "frame-system",
  "p256",
@@ -9110,6 +9116,7 @@ name = "pallet-capita-quota"
 version = "0.1.0"
 dependencies = [
  "capita-core",
+ "frame-benchmarking",
  "frame-support",
  "frame-system",
  "parity-scale-codec",
@@ -9122,6 +9129,7 @@ dependencies = [
 name = "pallet-capita-writers"
 version = "0.1.0"
 dependencies = [
+ "frame-benchmarking",
  "frame-support",
  "frame-system",
  "parity-scale-codec",

@@ -58,6 +58,20 @@ impl pallet_capita::Config for Test {
     type CreditOrigin = EnsureRoot<AccountId32>;
     type MarketOrigin = EnsureRoot<AccountId32>;
     type TierGate = NoGate;
+    type WeightInfo = ();
+    #[cfg(feature = "runtime-benchmarks")]
+    type BenchmarkHelper = Clock;
+}
+
+/// The clock of the benchmarks.
+#[cfg(feature = "runtime-benchmarks")]
+pub struct Clock;
+
+#[cfg(feature = "runtime-benchmarks")]
+impl pallet_capita::BenchmarkHelper for Clock {
+    fn set_time(secs: u64) {
+        Timestamp::set_timestamp(secs * 1_000);
+    }
 }
 
 /// Start of the test clock, seconds since the Unix epoch.

@@ -31,6 +31,8 @@ extern crate alloc;
 
 pub mod apis;
 pub mod ballot;
+#[cfg(feature = "runtime-benchmarks")]
+pub mod benchmarks;
 pub mod configs;
 pub mod genesis_config_presets;
 pub mod identity;
@@ -94,7 +96,15 @@ impl_opaque_keys! {
 /// (`apis.rs`, with the crate's items in scope).
 #[cfg(feature = "runtime-benchmarks")]
 mod benches {
-    frame_benchmarking::define_benchmarks!([pallet_capita_ballot, Ballot]);
+    frame_benchmarking::define_benchmarks!(
+        [pallet_capita, Capita]
+        [pallet_capita_ballot, Ballot]
+        [pallet_capita_credential, Credential]
+        [pallet_capita_door, Door]
+        [pallet_capita_keys, Keys]
+        [pallet_capita_quota, Quota]
+        [pallet_capita_writers, Writers]
+    );
 }
 /// Name and version of this runtime. `spec_version` rises with every change
 /// of the rules of the chain, `transaction_version` with every change of the
@@ -104,7 +114,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     spec_name: alloc::borrow::Cow::Borrowed("capita-test"),
     impl_name: alloc::borrow::Cow::Borrowed("capita-test"),
     authoring_version: 1,
-    spec_version: 13,
+    spec_version: 14,
     impl_version: 1,
     apis: apis::RUNTIME_API_VERSIONS,
     transaction_version: 5,

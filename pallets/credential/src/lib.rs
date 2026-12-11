@@ -48,7 +48,9 @@
 //! hash, `docs/adr/0013-person-key.md`), a level, a country and numbered
 //! attributes.
 //!
-//! Open: weights are placeholders (no benchmarks yet).
+//! Weights: measured by the benchmarks of every call (`benchmarking.rs`,
+//! `weights.rs`), the dearest issuer and claim, the neighbours of the
+//! runtime included.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 // FRAME derives `Clone` for events and calls field by field. Clippy versions
@@ -60,10 +62,14 @@ extern crate alloc;
 
 pub use pallet::*;
 
+#[cfg(feature = "runtime-benchmarks")]
+mod benchmarking;
 #[cfg(test)]
 mod mock;
 #[cfg(test)]
 mod tests;
+pub mod weights;
+pub use weights::WeightInfo;
 
 use capita_core::account::AccountStatus;
 use capita_core::attributes::Attestation;
@@ -105,6 +111,16 @@ pub trait Rules<AccountId> {
     /// is closed. `attestation` is what an identity service now states
     /// about the holder of `to`.
     fn move_account(from: &AccountId, to: &AccountId, attestation: &Attestation) -> DispatchResult;
+}
+
+/// What the benchmarks need from the runtime (`benchmarking.rs`).
+#[cfg(feature = "runtime-benchmarks")]
+pub trait BenchmarkHelper<AccountId> {
+    /// Opens the account `who` with the monetary rules, so that
+    /// [`Rules::attest`] can record a claim on it.
+    fn open(who: &AccountId);
+    /// Sets the clock of the chain to `secs` seconds.
+    fn set_time(secs: u64);
 }
 
 /// Signature checks and hashing of the node the runtime runs on.
@@ -154,7 +170,7 @@ pub mod pallet {
     use frame_system::pallet_prelude::*;
     use sp_runtime::traits::Zero;
 
-    use super::{HostCrypto, Memberships, Rules};
+    use super::{HostCrypto, Memberships, Rules, WeightInfo};
 
     #[pallet::pallet]
     pub struct Pallet<T>(_);
@@ -189,6 +205,11 @@ pub mod pallet {
         /// Offene Frage: ADR 0028 – who that is on the chain, and by when
         /// the decision must be made.
         type BoardOrigin: EnsureOrigin<Self::RuntimeOrigin>;
+        /// Weights of the calls, measured by the benchmarks.
+        type WeightInfo: WeightInfo;
+        /// Readies accounts and the clock for the benchmarks.
+        #[cfg(feature = "runtime-benchmarks")]
+        type BenchmarkHelper: crate::BenchmarkHelper<Self::AccountId>;
     }
 
     /// A move the old key stopped: the account is locked for both sides
@@ -544,12 +565,6 @@ pub mod pallet {
         }
     }
 
-    /// Placeholder weight until the pallet is benchmarked: a fixed base –
-    /// generous where a signature is checked – plus the database accesses.
-    fn weight_of<T: Config>(base: u64, reads: u64, writes: u64) -> Weight {
-        Weight::from_parts(base, 0).saturating_add(T::DbWeight::get().reads_writes(reads, writes))
-    }
-
     #[pallet::hooks]
     impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
         #[cfg(feature = "try-runtime")]
@@ -568,7 +583,7 @@ pub mod pallet {
         ///
         /// The account must be open (`capita.open`).
         #[pallet::call_index(0)]
-        #[pallet::weight(weight_of::<T>(300_000_000, 12, 12))]
+        #[pallet::weight(T::WeightInfo::present())]
         pub fn present(
             origin: OriginFor<T>,
             claim: Claim,
@@ -623,7 +638,7 @@ pub mod pallet {
         /// holds, as long as that claim counts. Needed when a membership
         /// ran out before the claim did.
         #[pallet::call_index(1)]
-        #[pallet::weight(weight_of::<T>(100_000_000, 10, 10))]
+        #[pallet::weight(T::WeightInfo::renew())]
         pub fn renew(origin: OriginFor<T>) -> DispatchResult {
             let who = ensure_signed(origin)?;
             let claim = Credentials::<T>::get(&who).ok_or(Error::<T>::NoCredential)?;
@@ -644,7 +659,7 @@ pub mod pallet {
         /// the account loses its membership and its verification level; a
         /// claim not yet presented can no longer be.
         #[pallet::call_index(2)]
-        #[pallet::weight(weight_of::<T>(300_000_000, 10, 10))]
+        #[pallet::weight(T::WeightInfo::revoke())]
         pub fn revoke(
             origin: OriginFor<T>,
             revocation: Revocation,
@@ -684,7 +699,7 @@ pub mod pallet {
         /// expired, or its issuer was struck off the list. Anybody may call
         /// this; the account loses its membership.
         #[pallet::call_index(3)]
-        #[pallet::weight(weight_of::<T>(100_000_000, 10, 10))]
+        #[pallet::weight(T::WeightInfo::drop_invalid())]
         pub fn drop_invalid(origin: OriginFor<T>, account: T::AccountId) -> DispatchResult {
             ensure_signed(origin)?;
             let claim = Credentials::<T>::get(&account).ok_or(Error::<T>::NoCredential)?;
@@ -704,7 +719,7 @@ pub mod pallet {
         /// completed the old key can stop it (`stop_move`). With a waiting
         /// time of zero it happens at once. `name`: see `present`.
         #[pallet::call_index(4)]
-        #[pallet::weight(weight_of::<T>(300_000_000, 20, 20))]
+        #[pallet::weight(T::WeightInfo::request_move())]
         pub fn request_move(
             origin: OriginFor<T>,
             claim: Claim,
@@ -789,7 +804,7 @@ pub mod pallet {
         /// As the one who asked for the move: it is withdrawn, also out of
         /// a dispute; the account returns to the old key as it was.
         #[pallet::call_index(5)]
-        #[pallet::weight(weight_of::<T>(50_000_000, 5, 5))]
+        #[pallet::weight(T::WeightInfo::stop_move())]
         pub fn stop_move(origin: OriginFor<T>) -> DispatchResult {
             let who = ensure_signed(origin)?;
             let Some(mut pending) = Moves::<T>::get(&who) else {
@@ -820,7 +835,7 @@ pub mod pallet {
         /// Anybody may call this. If the claim behind the move counts no
         /// longer, the move is cleared away instead.
         #[pallet::call_index(6)]
-        #[pallet::weight(weight_of::<T>(200_000_000, 30, 30))]
+        #[pallet::weight(T::WeightInfo::complete_move())]
         pub fn complete_move(origin: OriginFor<T>, from: T::AccountId) -> DispatchResult {
             ensure_signed(origin)?;
             let pending = Moves::<T>::get(&from).ok_or(Error::<T>::NoMove)?;
@@ -842,7 +857,7 @@ pub mod pallet {
         /// An account the authority froze meanwhile does not move, and is
         /// not reopened by a refusal either.
         #[pallet::call_index(7)]
-        #[pallet::weight(weight_of::<T>(200_000_000, 30, 30))]
+        #[pallet::weight(T::WeightInfo::decide_move())]
         pub fn decide_move(
             origin: OriginFor<T>,
             from: T::AccountId,
@@ -870,7 +885,7 @@ pub mod pallet {
         /// Put an identity service on the list. Its number is the next
         /// free one.
         #[pallet::call_index(10)]
-        #[pallet::weight(weight_of::<T>(50_000_000, 1, 2))]
+        #[pallet::weight(T::WeightInfo::register_issuer())]
         pub fn register_issuer(origin: OriginFor<T>, issuer: Issuer) -> DispatchResult {
             T::RegistryOrigin::ensure_origin(origin)?;
             issuer.validate().map_err(Self::refused)?;
@@ -889,7 +904,7 @@ pub mod pallet {
         /// off (`Revoked`) ends what it stated: `drop_invalid` clears each
         /// claim away.
         #[pallet::call_index(11)]
-        #[pallet::weight(weight_of::<T>(50_000_000, 1, 1))]
+        #[pallet::weight(T::WeightInfo::update_issuer())]
         pub fn update_issuer(origin: OriginFor<T>, id: IssuerId, issuer: Issuer) -> DispatchResult {
             T::RegistryOrigin::ensure_origin(origin)?;
             let previous = Issuers::<T>::get(id).ok_or(Error::<T>::UnknownIssuer)?;

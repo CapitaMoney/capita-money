@@ -16,6 +16,9 @@ unsafe_code = "forbid"
 [dependencies]
 capita-keys = { workspace = true, features = ["scale"] }
 codec = { workspace = true, features = ["derive", "max-encoded-len"] }
+frame-benchmarking = { workspace = true, optional = true }
+# The benchmarks sign passkey assertions inside the runtime.
+p256 = { version = "0.13.2", default-features = false, features = ["ecdsa"], optional = true }
 scale-info = { workspace = true, features = ["derive"] }
 # Polkadot SDK: source and version are set once, in the workspace (docs/adr/0010).
 frame-support = { workspace = true }
@@ -33,12 +36,22 @@ default = ["std"]
 std = [
     "capita-keys/std",
     "codec/std",
+    "frame-benchmarking?/std",
     "frame-support/std",
     "frame-system/std",
     "scale-info/std",
     "sp-core/std",
     "sp-io/std",
     "sp-runtime/std",
+]
+# The benchmarks of the calls: for `capita-node benchmark pallet` only
+# (scripts/benchmark-pallet.sh), never for a chain.
+runtime-benchmarks = [
+    "dep:p256",
+    "frame-benchmarking/runtime-benchmarks",
+    "frame-support/runtime-benchmarks",
+    "frame-system/runtime-benchmarks",
+    "sp-runtime/runtime-benchmarks",
 ]
 try-runtime = [
     "frame-support/try-runtime",

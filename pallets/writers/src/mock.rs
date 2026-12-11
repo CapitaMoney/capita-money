@@ -139,6 +139,25 @@ impl pallet_capita_writers::Config for Test {
     type MaxCandidates = ConstU32<6>;
     type UnsignedPriority = ConstU64<100>;
     type HeartbeatLongevity = ConstU64<10>;
+    type WeightInfo = ();
+    #[cfg(feature = "runtime-benchmarks")]
+    type BenchmarkHelper = ListedPersons;
+}
+
+/// Persons and keys of the benchmarks: account `n` is person `n`, its key
+/// `n + 5000`.
+#[cfg(feature = "runtime-benchmarks")]
+impl crate::BenchmarkHelper<u64, u32, UintAuthorityId> for ListedPersons {
+    fn person(who: &u64) -> u32 {
+        // accounts of the benchmarks are random numbers
+        let person = *who as u32;
+        make_person(*who, person);
+        person
+    }
+
+    fn node_keys(who: &u64) -> (UintAuthorityId, Vec<u8>) {
+        (UintAuthorityId(who.wrapping_add(5000)), PROOF.to_vec())
+    }
 }
 
 /// The anchors of the tests: accounts 100 and 101, both with keys.
