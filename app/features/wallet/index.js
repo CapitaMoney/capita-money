@@ -13,6 +13,7 @@
 // ahead in time.
 import * as L from "./logic.js";
 import * as M from "./money.js";
+import * as R from "../../native/reminder.js";
 
 export const manifest = Object.freeze({
   id: "wallet",
@@ -181,9 +182,8 @@ export function install(core) {
         : next.cents > 0
           ? `From now on every birthday brings Capita by your age, all at once – at today's numbers ${L.formatCents(next.cents)} Capita on ${birthdayText(next.t)}.`
           : `From now on your birthdays bring Capita by your age, as soon as sales between members cover them. Next birthday: ${birthdayText(next.t)}.`;
-      const ask = canAskNotifications();
-      $("#verified-notify").hidden = !ask;
-      $("#verified-notify-note").hidden = !ask;
+      offerReminder();
+      remind(f);
     },
     receive() {
       $("#receive-name").textContent = account.name();
@@ -276,14 +276,30 @@ export function install(core) {
 
   // ------------------------------------------------------------ notifications
   // Asked once, right after a verification, and only by a tap (rules diary 4).
-  // Not built: the reminder itself – nothing is sent yet.
-  function canAskNotifications() {
-    return typeof Notification !== "undefined" && Notification.permission === "default";
+  // The reminder itself is the phone's (native/reminder.js).
+  async function offerReminder() {
+    const ask = await R.canAsk();
+    $("#verified-notify").hidden = !ask;
+    $("#verified-notify-note").hidden = !ask;
   }
   $("#verified-notify").addEventListener("click", async () => {
-    try { await Notification.requestPermission(); } catch { /* the device does not offer them */ }
+    await R.ask();
     render.verified();
   });
+  /**
+   * Sets the reminder for the next birthday, if the verification still holds
+   * then (rule 14: a birthday without one brings nothing). Without the
+   * ledger's word there is nothing to go by: what is set stays.
+   */
+  function remind(f) {
+    if (real() && !view()) return;
+    const t = f.next?.t;
+    const holds = t !== undefined && (real() ? M.isVerified(view(), t) : L.isVerified(state, t));
+    // The demo's clock may run ahead of the phone's.
+    R.setReminder(holds ? R.remindAt(t, CLOCK_SLACK) - (now() - Date.now()) : null);
+  }
+  // Started afresh: nothing of the old account is left to remind of.
+  if (!account.exists()) R.setReminder(null);
 
   // ------------------------------------------------------------ what the screens show
   // One face for both kinds of money: the ledger's on a test network, else the demo's.
@@ -307,6 +323,7 @@ export function install(core) {
 
   function paintHome() {
     const f = face();
+    remind(f);
     $("#balance").textContent = L.formatCents(f.cents);
     const card = $("#next-card");
     $("#balance-sub").textContent = f.note;
