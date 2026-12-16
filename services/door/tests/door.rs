@@ -105,6 +105,7 @@ fn settings() -> Settings {
         door: DoorId(0),
         currency: "KUDOS".into(),
         rules: Rules {
+            open: true,
             capita_per_euro: 100,
             max_payment: 10_000,
             ticket_price: 100,
@@ -732,4 +733,30 @@ fn silent_callers_and_long_polls_do_not_stop_the_door() {
         drop(silent);
         server.stop();
     });
+}
+
+#[test]
+fn a_closed_door_sells_no_capita_but_still_tickets() {
+    let mut set = settings();
+    set.rules.open = false;
+    let app = App::new(
+        Door::new(set, &SEED, MemoryStore::default()),
+        Fake::default(),
+        None,
+        true,
+    );
+    let (status, answer) = app.handle(
+        "POST",
+        "/v1/buy",
+        json!({"account": ACCOUNT, "euro": "5"})
+            .to_string()
+            .as_bytes(),
+        NOW,
+    );
+    assert_eq!(
+        (status, answer["error"].as_str()),
+        (403, Some("closed")),
+        "{answer}"
+    );
+    assert!(app.door().tickets(1, NOW).is_ok());
 }

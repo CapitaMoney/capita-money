@@ -1173,8 +1173,11 @@ fn the_key_of_the_test_door_is_the_published_one() {
     assert_eq!(door.max_amount.cents(), 10_000);
 }
 
+/// Rule 3: Capita are only earned. The door is built (`pallet-capita-door`,
+/// its own tests) but switched off by `door.open`: a good voucher of a
+/// listed door is refused and mints nothing.
 #[test]
-fn a_payment_in_euro_mints_bought_capita_once_by_a_transaction_without_signer() {
+fn the_euro_door_is_closed_a_good_voucher_mints_nothing() {
     dev().execute_with(|| {
         start_block(1, 0);
         assert_ok!(run(Bob, 0, pallet_capita::Call::open {}));
@@ -1193,43 +1196,14 @@ fn a_payment_in_euro_mints_bought_capita_once_by_a_transaction_without_signer() 
             decoded.preamble,
             sp_runtime::generic::Preamble::Bare(4)
         ));
-        // the pool takes it, the block runs it: no signer, no fee
         let source = sp_runtime::transaction_validity::TransactionSource::External;
-        assert!(
-            Executive::validate_transaction(source, decoded.clone(), System::parent_hash()).is_ok()
-        );
-        assert_ok!(Executive::apply_extrinsic(decoded.clone()).unwrap());
-        assert_eq!(balance(Bob), before + 2_500);
-        assert_eq!(
-            pallet_capita::Backed::<Runtime>::get(core_id(Bob)).cents(),
-            2_500
-        );
-        // the same payment again: refused before it reaches a block
         assert_eq!(
             Executive::validate_transaction(source, decoded, System::parent_hash()),
-            Err(TransactionValidityError::Invalid(InvalidTransaction::Stale))
-        );
-        // a voucher for an account not opened yet waits outside the pool
-        let (voucher, signature) = voucher_for(Dave, 2, 100);
-        let waiting = UncheckedExtrinsic::new_bare(
-            pallet_capita_door::Call::redeem { voucher, signature }.into(),
-        );
-        assert_eq!(
-            Executive::validate_transaction(source, waiting, System::parent_hash()),
             Err(TransactionValidityError::Invalid(
                 InvalidTransaction::Custom(1)
             ))
         );
-        // above the limit of the door
-        let (voucher, signature) = voucher_for(Bob, 3, 10_001);
-        assert_eq!(
-            Executive::apply_extrinsic(UncheckedExtrinsic::new_bare(
-                pallet_capita_door::Call::redeem { voucher, signature }.into(),
-            )),
-            Err(TransactionValidityError::Invalid(
-                InvalidTransaction::BadProof
-            ))
-        );
+        assert_eq!(balance(Bob), before);
         end_block();
     });
 }

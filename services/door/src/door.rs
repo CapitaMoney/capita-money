@@ -19,6 +19,8 @@ use crate::{cents_text, hex};
 /// The rule values the door follows, from the rules file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rules {
+    /// Whether Capita are sold at all (`door.open`).
+    pub open: bool,
     /// Capita cents one euro buys (`door.capita_per_euro`).
     pub capita_per_euro: u64,
     /// Most euro cents one payment may bring in (`door.max_payment_eur`).
@@ -32,6 +34,7 @@ impl Rules {
     #[must_use]
     pub fn from_set(set: &RuleSet) -> Self {
         Self {
+            open: set.door.open.value,
             capita_per_euro: set.door.capita_per_euro.value.0.cents(),
             max_payment: set.door.max_payment_eur.value.0.cents(),
             ticket_price: set.verification.price_eur.value.0.cents(),
@@ -59,6 +62,8 @@ pub struct Settings {
 pub enum Refusal {
     /// The request is not understood.
     Request(&'static str),
+    /// The rules do not sell Capita (`door.open`).
+    Closed,
     /// Above the most one payment may bring in.
     TooMuch,
     /// No such order.
@@ -77,6 +82,7 @@ impl Refusal {
     pub fn code(&self) -> &'static str {
         match self {
             Self::Request(_) => "request",
+            Self::Closed => "closed",
             Self::TooMuch => "too-much",
             Self::Unknown => "unknown-order",
             Self::Merchant(_) => "payment-service",
@@ -90,6 +96,7 @@ impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Request(why) => write!(f, "request: {why}"),
+            Self::Closed => f.write_str("Capita are not sold: they are only earned"),
             Self::TooMuch => f.write_str("above the most one payment may bring in"),
             Self::Unknown => f.write_str("no such order"),
             Self::Merchant(why) => write!(f, "payment service: {why}"),
@@ -213,6 +220,9 @@ impl<S: Store> Door<S> {
     /// order is remembered before it is opened at the payment service.
     pub fn buy(&mut self, account: [u8; 32], euro: u64, now: u64) -> Result<NewOrder, Refusal> {
         let rules = self.settings.rules;
+        if !rules.open {
+            return Err(Refusal::Closed);
+        }
         if euro == 0 {
             return Err(Refusal::Request("an amount above zero"));
         }

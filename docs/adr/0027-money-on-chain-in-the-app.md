@@ -16,6 +16,8 @@ On a test network the app verified a person and managed devices on the chain, bu
 - **Trying it without a chain.** `app/tests/play-network.mjs` serves the app with a stand-in for node and identity service: same layouts, no signature checked, nothing kept. The real chain is exercised in CI (`app/tests/chain-smoke.mjs`: verify, receive the age, pay, refuse a payment beyond the balance, refuse sending the welcome gift on).
 
 ## Consequences
+
+- **No buying (2026-12-16, rule 3: earn only).** The app has no buy-Capita screen and none is planned; the euro door is switched off in the rule file (`door.open = false`, [ADR 0018](0018-euro-door-chain-mints.md)). Closing an account destroys all its Capita (rule 20, `accounts.closed_balance = "burn"`).
 + The balance on the screen is the ledger's; the app cannot show money that does not exist.
 + A change of a rule value on the chain reaches the screens without a new app.
 + No new service: the app talks to a node as before.

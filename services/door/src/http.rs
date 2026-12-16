@@ -47,6 +47,7 @@ fn refuse(status: u16, code: &str, message: &str) -> Answer {
 fn refusal(refusal: &Refusal) -> Answer {
     let status = match refusal {
         Refusal::Request(_) | Refusal::TooMuch => 422,
+        Refusal::Closed => 403,
         Refusal::Unknown => 404,
         Refusal::Merchant(_) => 502,
         Refusal::Store(_) | Refusal::System(_) => 500,

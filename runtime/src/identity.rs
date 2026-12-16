@@ -159,10 +159,15 @@ pub struct CapitaPurchases;
 
 impl pallet_capita_door::Rules<AccountId> for CapitaPurchases {
     fn can_buy(who: &AccountId) -> bool {
-        Capita::can_buy(&Capita::id(who.clone()))
+        // Rule 3: Capita are only earned while `door.open` is false.
+        capita_rules::alpha::DOOR_OPEN && Capita::can_buy(&Capita::id(who.clone()))
     }
 
     fn purchase(who: &AccountId, amount: capita_core::types::Amount) -> DispatchResult {
+        frame_support::ensure!(
+            capita_rules::alpha::DOOR_OPEN,
+            sp_runtime::DispatchError::Other("the euro door is closed")
+        );
         Capita::do_purchase(Capita::id(who.clone()), amount)
     }
 }
