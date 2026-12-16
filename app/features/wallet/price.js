@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // What a price could be in Capita (rule 2): by the price level of the country
 // a person lives in (World Bank, prices.json) and today's exchange rate, so
-// that one Capita buys about what one international dollar buys, everywhere.
+// that one Capita buys everywhere about what one US dollar buys at the world's
+// average price level – no country's money is the yardstick.
 // A recommendation only: the seller sets the price, the ledger knows no rate.
 //
 // The rates are one public table (CC0) from a public server, read at most
@@ -19,7 +20,8 @@ export function level(table, rates, country) {
   const [currency, ratio, official] = table?.countries?.[country] ?? [];
   const perUsd = currency && rates?.usd?.[currency.toLowerCase()];
   if (!(perUsd > 0) || perUsd / official > DRIFT || official / perUsd > DRIFT) return null;
-  return { currency, perUsd, ratio };
+  // The country's price level against the world's average.
+  return { currency, perUsd, ratio: ratio / table.world };
 }
 
 /** Local money (in hundredths) → the recommended Capita cents. */

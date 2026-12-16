@@ -1,4 +1,4 @@
-{"source":"World Bank, World Development Indicators (PA.NUS.PPP / PA.NUS.FCRF), CC BY 4.0","fields":["currency","ratio","official rate","year"],
+{"source":"World Bank, World Development Indicators (PA.NUS.PPP / PA.NUS.FCRF / SP.POP.TOTL), CC BY 4.0","world":0.4221,"fields":["currency","ratio","official rate","year"],
 "countries":{"AD":["EUR",0.6823,0.885,2025],
 "AE":["AED",0.6336,3.672,2024],
 "AF":["AFN",0.1996,76.81,2020],

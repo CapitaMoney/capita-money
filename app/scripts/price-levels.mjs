@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Writes features/wallet/prices.json: per country the currency and the price
-// level ratio (PPP conversion factor / official exchange rate, same year).
+// level ratio (PPP conversion factor / official exchange rate, same year),
+// and the world's average price level, every person counting once.
 // Numbers: © World Bank, World Development Indicators, CC BY 4.0. Currencies:
 // Unicode CLDR. Run once a year: node scripts/price-levels.mjs
 import { writeFileSync } from "node:fs";
@@ -16,9 +17,10 @@ const get = async (url, tries = 5) => {
 const series = async (id) =>
   (await get(`https://api.worldbank.org/v2/country/all/indicator/${id}?format=json&date=2019:2025&per_page=3000`))[1]
     .filter((x) => x.value > 0);
-const [ppp, fx, cldr] = [
+const [ppp, fx, people, cldr] = [
   await series("PA.NUS.PPP"),
   await series("PA.NUS.FCRF"),
+  await series("SP.POP.TOTL"),
   await get("https://raw.githubusercontent.com/unicode-org/cldr-json/main/cldr-json/cldr-core/supplemental/currencyData.json"),
 ];
 const rate = new Map(fx.map((x) => [`${x.country.id} ${x.date}`, x.value]));
@@ -40,7 +42,12 @@ for (const x of ppp.sort((a, b) => b.date - a.date)) {
   countries[cc] = [currency, Number(ratio.toPrecision(4)), Number(official.toPrecision(4)), Number(x.date)];
 }
 const sorted = Object.fromEntries(Object.entries(countries).sort(([a], [b]) => a.localeCompare(b)));
+// The yardstick: the average price level over all people in these countries
+// (not the US's, and not weighted by money spent).
+const latest = new Map(people.sort((a, b) => a.date - b.date).map((x) => [x.country.id, x.value]));
+const weighed = Object.entries(sorted).map(([cc, [, ratio]]) => [ratio, latest.get(cc) ?? 0]);
+const world = Number((weighed.reduce((sum, [r, n]) => sum + r * n, 0) / weighed.reduce((sum, [, n]) => sum + n, 0)).toPrecision(4));
 writeFileSync(new URL("../features/wallet/prices.json", import.meta.url),
-  JSON.stringify({ source: "World Bank, World Development Indicators (PA.NUS.PPP / PA.NUS.FCRF), CC BY 4.0", fields: ["currency", "ratio", "official rate", "year"], countries: sorted })
+  JSON.stringify({ source: "World Bank, World Development Indicators (PA.NUS.PPP / PA.NUS.FCRF / SP.POP.TOTL), CC BY 4.0", world, fields: ["currency", "ratio", "official rate", "year"], countries: sorted })
     .replace(/(\],)/g, "$1\n") + "\n");
-console.log(`${Object.keys(sorted).length} countries`);
+console.log(`${Object.keys(sorted).length} countries, world price level ${world}`);
