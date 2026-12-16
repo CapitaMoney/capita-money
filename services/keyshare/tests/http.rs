@@ -13,12 +13,12 @@
 )]
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Barrier};
 use std::time::Duration;
 
 use capita_keyshare::{Ask, Gate, HolderSecret, KeyRecord, KeyShare, Session, ThresholdKey};
 use capita_keyshare_service::board::Plan;
-use capita_keyshare_service::ceremony::{run, Part, SystemClock};
+use capita_keyshare_service::ceremony::{run, Link, Part, SystemClock};
 use capita_keyshare_service::client::{HttpBoard, HttpHolders};
 use capita_keyshare_service::config::{self, Config};
 use capita_keyshare_service::http::{serve_on, Node};
@@ -212,6 +212,31 @@ fn five_holders_take_the_alpha_secret_over_and_answer_an_identity_service() {
     // the next 16 not
     assert_eq!(post(&ask_at(&client, 16, now())), 200);
     assert_eq!(post(&ask_at(&client, 16, now())), 429);
+}
+
+/// The server (`tiny_http`) can leave a new connection waiting behind ones
+/// that stay open, for good. Our clients close theirs: however many connect
+/// at once, and while they all live on, each is answered.
+#[test]
+fn parties_connecting_at_once_are_all_answered() {
+    let running = start(HolderSecret::from_seed(&holder_seed(1)), true);
+    let mut alive = Vec::new();
+    for round in 0..25 {
+        let parties: Vec<HttpBoard> = (0..8)
+            .map(|_| HttpBoard::new(&running.url, Duration::from_secs(5)))
+            .collect();
+        let together = Barrier::new(parties.len());
+        std::thread::scope(|scope| {
+            for party in &parties {
+                scope.spawn(|| {
+                    together.wait();
+                    let seen = party.view(&[0; 32]);
+                    assert!(matches!(seen, Ok(None)), "round {round}: {seen:?}");
+                });
+            }
+        });
+        alive.extend(parties);
+    }
 }
 
 #[test]
