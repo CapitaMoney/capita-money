@@ -26,9 +26,8 @@
 )]
 
 use std::collections::BTreeSet;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufReader, Write};
 use std::net::TcpStream;
-use std::sync::Arc;
 
 use blake2::digest::consts::U32;
 use blake2::{Blake2b, Digest};
@@ -38,9 +37,10 @@ use capita_credential::check::{check_claim, person_id, Crypto};
 use capita_credential::types::{
     Audience, Issuer, IssuerId, IssuerStatus, PublicKey, Realm, Signature, SubjectRef,
 };
+use capita_http::{Lane, Refused, Request as Asked, Response, Rule, Server, Service as Serves};
 use capita_issuer::checks::{full_name, Challenger, ChallengerConfig, Stated};
 use capita_issuer::config::Config;
-use capita_issuer::http::{serve_on, App};
+use capita_issuer::http::App;
 use capita_issuer::issue::{
     Action, Issued, Payment, Person, Refusal, Request, Rules, Service, Settings,
 };
@@ -698,41 +698,54 @@ fn the_interface_answers_with_the_call_for_the_chain() {
     let _ = Stated::person;
 }
 
+/// The Challenger service behind `play_challenger`.
+struct Played {
+    address: Value,
+    seen: std::sync::mpsc::Sender<String>,
+}
+
+impl Serves for Played {
+    fn rule(_method: &str, _target: &str) -> Rule {
+        Rule {
+            body_limit: 64 * 1024,
+            lane: Lane::Own,
+        }
+    }
+
+    fn refusal(why: Refused) -> Response {
+        Response::new(why.status(), "")
+    }
+
+    fn answer(&self, request: Asked) -> Response {
+        let auth = request.header("authorization").unwrap_or_default();
+        let body = String::from_utf8_lossy(&request.body);
+        let _ = self.seen.send(format!(
+            "{} {} [{auth}] {body}",
+            request.method, request.target
+        ));
+        let answer = match request.target.as_str() {
+            "/setup/7" => json!({ "nonce": "N 1" }),
+            "/token" => {
+                json!({ "access_token": "TOKEN", "token_type": "Bearer", "expires_in": 3600 })
+            }
+            "/info" => {
+                json!({ "id": 1, "address": self.address, "address_type": "postal", "expires": { "t_s": 1 } })
+            }
+            _ => json!({}),
+        };
+        Response::json(200, &answer)
+    }
+}
+
 /// A Challenger service, played by the test: one person who proves the
 /// postal address given.
 fn play_challenger(address: Value) -> (String, std::thread::JoinHandle<Vec<String>>) {
-    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", server.server_addr().to_ip().unwrap());
-    let handle = std::thread::spawn(move || {
-        let mut seen = Vec::new();
-        for _ in 0..3 {
-            let mut request = server.recv().unwrap();
-            let mut body = String::new();
-            request.as_reader().read_to_string(&mut body).unwrap();
-            let auth = request
-                .headers()
-                .iter()
-                .find(|h| h.field.equiv("Authorization"))
-                .map(|h| h.value.to_string())
-                .unwrap_or_default();
-            let path = request.url().to_owned();
-            seen.push(format!("{} {path} [{auth}] {body}", request.method()));
-            let answer = match path.as_str() {
-                "/setup/7" => json!({ "nonce": "N 1" }),
-                "/token" => {
-                    json!({ "access_token": "TOKEN", "token_type": "Bearer", "expires_in": 3600 })
-                }
-                "/info" => {
-                    json!({ "id": 1, "address": address, "address_type": "postal", "expires": { "t_s": 1 } })
-                }
-                _ => json!({}),
-            };
-            request
-                .respond(tiny_http::Response::from_string(answer.to_string()))
-                .unwrap();
-        }
-        seen
-    });
+    let server = Server::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", server.local_addr().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let played = Played { address, seen: tx };
+    std::thread::spawn(move || server.serve(&played));
+    let handle = std::thread::spawn(move || rx.iter().take(3).collect());
     (url, handle)
 }
 
@@ -893,7 +906,7 @@ fn the_person_key_shared_among_holders_is_the_same_as_the_local_one() {
     use capita_issuer::config::PersonKey;
     use capita_keyshare::dkg::Opened;
     use capita_keyshare::{open, resolve, share_of, Deal, Gate, HolderSecret, KeyRecord, Session};
-    use capita_keyshare_service::http::{serve_on, Node};
+    use capita_keyshare_service::http::Node;
     use capita_person_key::KeyService;
     use std::sync::Arc;
 
@@ -908,13 +921,13 @@ fn the_person_key_shared_among_holders_is_the_same_as_the_local_one() {
     let mut nodes = Vec::new();
     let mut holders = Vec::new();
     for (seed, i) in seeds.iter().zip(1u16..) {
-        let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
-        let url = format!("http://{}", server.server_addr().to_ip().unwrap());
+        let server = Server::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
         let me = HolderSecret::from_seed(seed);
         holders.push(me.public(i, &url));
         let node = Arc::new(Node::new(me, url, false));
-        let (n, s) = (node.clone(), server);
-        std::thread::spawn(move || serve_on(&n, &s));
+        let n = node.clone();
+        std::thread::spawn(move || server.serve(&*n));
         nodes.push(node);
     }
     // the alpha secret handed on to them, 3 of 5 (without a board: the
@@ -1021,46 +1034,51 @@ fn the_person_key_shared_among_holders_is_the_same_as_the_local_one() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The app and a proxy open several connections at once and keep them open.
-/// Every one of them must be answered: `tiny_http` as published can leave one
-/// in its queue for as long as the others stay (vendor/tiny_http/CAPITA.md).
+/// Task A.10: callers who announce a document check – up to 16 MiB – and
+/// never send it do not keep the service from answering.
 #[test]
-fn callers_who_connect_at_once_and_stay_connected_are_all_answered() {
-    let app = Arc::new(App::new(
-        service(settings(Basis::NameBirthdate)),
-        true,
-        None,
-    ));
-    // the fault needs threads of the library standing ready: a new server each round
-    for round in 0..40 {
-        let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
-        let address = server.server_addr().to_ip().unwrap();
-        let (a, s) = (app.clone(), server.clone());
-        let serving = std::thread::spawn(move || serve_on(&a, &s));
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        let mut callers: Vec<TcpStream> = (0..16)
-            .map(|_| TcpStream::connect(address).unwrap())
+fn silent_callers_do_not_stop_the_issuer() {
+    let app = App::new(service(settings(Basis::NameBirthdate)), true, None);
+    let server = Server::bind("127.0.0.1:0").unwrap();
+    let address = server.local_addr().unwrap();
+    let call = |request: &str| {
+        let mut caller = TcpStream::connect(address).unwrap();
+        caller
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        caller.write_all(request.as_bytes()).unwrap();
+        caller
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| server.serve(&app).unwrap());
+        let silent: Vec<TcpStream> = (0..32)
+            .map(|n| {
+                let path = ["/v1/document/finish", "/v1/relay/put"][n % 2];
+                call(&format!(
+                    "POST {path} HTTP/1.1\r\nHost: issuer\r\nContent-Length: 16000\r\n\r\n"
+                ))
+            })
             .collect();
-        for caller in &mut callers {
-            caller
-                .write_all(b"GET /v1/info HTTP/1.1\r\nHost: issuer\r\n\r\n")
-                .unwrap();
-        }
-        for (n, caller) in callers.iter().enumerate() {
-            caller
-                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
-                .unwrap();
-            let mut status = String::new();
-            let read = BufReader::new(caller).read_line(&mut status);
-            assert!(
-                status.starts_with("HTTP/1.1 200"),
-                "round {round}, caller {n} of 16: {status:?} {read:?}"
-            );
-        }
-        drop(callers);
-        while !serving.is_finished() {
-            server.unblock();
-            std::thread::yield_now();
-        }
-    }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let info = call("GET /v1/info HTTP/1.1\r\nHost: issuer\r\nConnection: close\r\n\r\n");
+        let mut answer = String::new();
+        std::io::Read::read_to_string(&mut BufReader::new(info), &mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        assert!(
+            answer.contains("access-control-allow-origin: *"),
+            "{answer}"
+        );
+        // a refusal of the server can be read by the app as well
+        let long =
+            call("POST /v1/relay/put HTTP/1.1\r\nHost: issuer\r\nContent-Length: 20000\r\n\r\n");
+        let mut answer = String::new();
+        let _ = std::io::Read::read_to_string(&mut BufReader::new(long), &mut answer);
+        assert!(answer.starts_with("HTTP/1.1 413"), "{answer}");
+        assert!(
+            answer.contains("access-control-allow-origin: *"),
+            "{answer}"
+        );
+        drop(silent);
+        server.stop();
+    });
 }

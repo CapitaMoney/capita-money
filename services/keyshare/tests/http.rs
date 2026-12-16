@@ -12,16 +12,19 @@
     clippy::arithmetic_side_effects
 )]
 
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpStream;
 use std::path::PathBuf;
 use std::sync::{Arc, Barrier};
 use std::time::Duration;
 
+use capita_http::Server;
 use capita_keyshare::{Ask, Gate, HolderSecret, KeyRecord, KeyShare, Session, ThresholdKey};
 use capita_keyshare_service::board::Plan;
 use capita_keyshare_service::ceremony::{run, Link, Part, SystemClock};
 use capita_keyshare_service::client::{HttpBoard, HttpHolders};
 use capita_keyshare_service::config::{self, Config};
-use capita_keyshare_service::http::{serve_on, Node};
+use capita_keyshare_service::http::Node;
 use capita_keyshare_service::{hex, now};
 use capita_person_key::{KeyService, LocalKey};
 
@@ -43,11 +46,11 @@ struct Running {
 }
 
 fn start(me: HolderSecret, board: bool) -> Running {
-    let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
-    let url = format!("http://{}", server.server_addr().to_ip().unwrap());
+    let server = Server::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", server.local_addr().unwrap());
     let node = Arc::new(Node::new(me, url.clone(), board));
-    let (n, s) = (node.clone(), server);
-    std::thread::spawn(move || serve_on(&n, &s));
+    let n = node.clone();
+    std::thread::spawn(move || server.serve(&*n));
     Running { node, url }
 }
 
@@ -214,9 +217,35 @@ fn five_holders_take_the_alpha_secret_over_and_answer_an_identity_service() {
     assert_eq!(post(&ask_at(&client, 16, now())), 429);
 }
 
-/// The server (`tiny_http`) can leave a new connection waiting behind ones
-/// that stay open, for good. Our clients close theirs: however many connect
-/// at once, and while they all live on, each is answered.
+/// Callers who announce a body and never send it hold no thread of a holder
+/// (task A.10).
+#[test]
+fn silent_callers_do_not_stop_a_holder() {
+    let running = start(HolderSecret::from_seed(&holder_seed(1)), false);
+    let address = running.url.trim_start_matches("http://");
+    let call = |request: &str| {
+        let mut caller = TcpStream::connect(address).unwrap();
+        caller
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        caller.write_all(request.as_bytes()).unwrap();
+        caller
+    };
+    let silent: Vec<TcpStream> = (0..16)
+        .map(|_| {
+            call("POST /v1/evaluate HTTP/1.1\r\nHost: holder\r\nContent-Length: 200000\r\n\r\n")
+        })
+        .collect();
+    std::thread::sleep(Duration::from_millis(100));
+    let info = call("GET /v1/info HTTP/1.1\r\nHost: holder\r\n\r\n");
+    let mut line = String::new();
+    BufReader::new(&info).read_line(&mut line).unwrap();
+    assert_eq!(line.trim_end(), "HTTP/1.1 200 OK");
+    drop(silent);
+}
+
+/// However many parties connect at once, and while they all live on, each is
+/// answered (task A.9).
 #[test]
 fn parties_connecting_at_once_are_all_answered() {
     let running = start(HolderSecret::from_seed(&holder_seed(1)), true);

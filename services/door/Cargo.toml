@@ -20,11 +20,11 @@ path = "src/main.rs"
 blake2 = "0.10.6"
 capita-core = { workspace = true, features = ["std"] }
 capita-door = { workspace = true, features = ["std"] }
+capita-http = { workspace = true }
 capita-rulefile = { workspace = true }
 ed25519-dalek = "2.2.0"
 getrandom = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tiny_http = "0.12"
 toml = { version = "1.2", default-features = false, features = ["parse", "serde"] }
 ureq = { version = "2.12", default-features = false, features = ["tls", "json"] }

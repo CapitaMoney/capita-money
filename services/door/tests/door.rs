@@ -15,6 +15,7 @@
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -24,12 +25,13 @@ use capita_door::types::{Audience, Door as DoorEntry, DoorId, DoorStatus};
 use capita_door_service::chain::{read_answer, Node, Sent};
 use capita_door_service::config::Config;
 use capita_door_service::door::{Door, Refusal, Rules, Settings, State};
-use capita_door_service::http::{serve_on, App};
+use capita_door_service::http::App;
 use capita_door_service::merchant::{
     read_status, Merchant, OrderStatus, TalerAmount, TalerMerchant,
 };
 use capita_door_service::store::{FileStore, MemoryStore, Store};
 use capita_door_service::{cents_text, hex, parse_cents, unhex_n};
+use capita_http::{Lane, Refused, Request, Response, Rule, Server, Service};
 use serde_json::{json, Value};
 
 const SEED: [u8; 32] = *b"capita-money development door!!!";
@@ -391,35 +393,49 @@ fn a_refused_entry_never_reaches_the_file() {
 /// What a mock server received: method, address, authorization, body.
 type Received = std::sync::mpsc::Receiver<(String, String, Option<String>, String)>;
 
+/// A server that answers with the next of its answers and hands what it
+/// received to the test.
+struct Mock {
+    answers: Mutex<std::vec::IntoIter<(u16, Value)>>,
+    received: std::sync::mpsc::Sender<(String, String, Option<String>, String)>,
+}
+
+impl Service for Mock {
+    fn rule(_method: &str, _target: &str) -> Rule {
+        Rule {
+            body_limit: 64 * 1024,
+            lane: Lane::Own,
+        }
+    }
+
+    fn refusal(why: Refused) -> Response {
+        Response::new(why.status(), "")
+    }
+
+    fn answer(&self, request: Request) -> Response {
+        let Some((status, answer)) = self.answers.lock().unwrap().next() else {
+            return Response::new(500, "");
+        };
+        let auth = request.header("authorization").map(str::to_owned);
+        let body = String::from_utf8(request.body).unwrap();
+        let _ = self
+            .received
+            .send((request.method, request.target, auth, body));
+        Response::json(status, &answer)
+    }
+}
+
 /// A server on a free port that answers each request with `answer` and
 /// hands what it received to the test.
 fn mock_server(answers: Vec<(u16, Value)>) -> (String, Received) {
-    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-    let address = format!("http://{}", server.server_addr().to_ip().unwrap());
+    let server = Server::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", server.local_addr().unwrap());
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        for (status, answer) in answers {
-            let Ok(mut request) = server.recv() else {
-                return;
-            };
-            let mut body = String::new();
-            let _ = request.as_reader().read_to_string(&mut body);
-            let auth = request
-                .headers()
-                .iter()
-                .find(|h| h.field.equiv("Authorization"))
-                .map(|h| h.value.to_string());
-            let _ = tx.send((
-                request.method().to_string(),
-                request.url().to_owned(),
-                auth,
-                body,
-            ));
-            let _ = request.respond(
-                tiny_http::Response::from_string(answer.to_string()).with_status_code(status),
-            );
-        }
-    });
+    let mock = Mock {
+        answers: Mutex::new(answers.into_iter()),
+        received: tx,
+    };
+    std::thread::spawn(move || server.serve(&mock));
     (address, rx)
 }
 
@@ -605,42 +621,115 @@ fn the_door_refuses_what_it_does_not_know() {
     );
 }
 
-/// Browsers and proxies open several connections at once and keep them open.
-/// Every one of them must be answered: `tiny_http` as published can leave one
-/// in its queue for as long as the others stay (vendor/tiny_http/CAPITA.md).
-#[test]
-fn callers_who_connect_at_once_and_stay_connected_are_all_answered() {
-    let app = Arc::new(app(MemoryStore::default()).0);
-    // the fault needs threads of the library standing ready: a new server each round
-    for round in 0..40 {
-        let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
-        let address = server.server_addr().to_ip().unwrap();
-        let (a, s) = (app.clone(), server.clone());
-        let serving = std::thread::spawn(move || serve_on(&a, &s));
-        std::thread::sleep(Duration::from_millis(10));
-        let mut callers: Vec<TcpStream> = (0..16)
-            .map(|_| TcpStream::connect(address).unwrap())
-            .collect();
-        for caller in &mut callers {
-            caller
-                .write_all(b"GET /v1/info HTTP/1.1\r\nHost: door\r\n\r\n")
-                .unwrap();
-        }
-        for (n, caller) in callers.iter().enumerate() {
-            caller
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            let mut status = String::new();
-            let read = BufReader::new(caller).read_line(&mut status);
-            assert!(
-                status.starts_with("HTTP/1.1 200"),
-                "round {round}, caller {n} of 16: {status:?} {read:?}"
-            );
-        }
-        drop(callers);
-        while !serving.is_finished() {
-            server.unblock();
-            std::thread::yield_now();
-        }
+/// A payment service whose long polls last until the test says so.
+struct Slow {
+    fake: Fake,
+    released: Arc<AtomicBool>,
+    polling: Arc<AtomicUsize>,
+}
+
+impl Merchant for Slow {
+    fn create(&self, id: &str, amount: &TalerAmount, summary: &str) -> Result<(), String> {
+        self.fake.create(id, amount, summary)
     }
+    fn status(&self, id: &str, wait_ms: u64) -> Result<OrderStatus, String> {
+        if wait_ms > 0 {
+            self.polling.fetch_add(1, Ordering::SeqCst);
+            while !self.released.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        self.fake.status(id, 0)
+    }
+    fn order_address(&self, id: &str) -> String {
+        self.fake.order_address(id)
+    }
+}
+
+/// Sends `request` on a connection of its own.
+fn call(address: std::net::SocketAddr, request: &str) -> TcpStream {
+    let mut caller = TcpStream::connect(address).unwrap();
+    caller
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    caller.write_all(request.as_bytes()).unwrap();
+    caller
+}
+
+fn status_line(caller: &TcpStream) -> String {
+    let mut line = String::new();
+    let read = BufReader::new(caller).read_line(&mut line);
+    assert!(read.is_ok(), "no answer: {read:?}");
+    line.trim_end().to_owned()
+}
+
+/// Task A.10: neither callers who announce a body and never send it, nor
+/// long polls, keep the door from answering.
+#[test]
+fn silent_callers_and_long_polls_do_not_stop_the_door() {
+    let released = Arc::new(AtomicBool::new(false));
+    let polling = Arc::new(AtomicUsize::new(0));
+    let merchant = Slow {
+        fake: Fake::default(),
+        released: released.clone(),
+        polling: polling.clone(),
+    };
+    let app = App::new(
+        Door::new(settings(), &SEED, MemoryStore::default()),
+        merchant,
+        None,
+        true,
+    );
+    let order = app
+        .handle(
+            "POST",
+            "/v1/tickets",
+            json!({ "count": 1 }).to_string().as_bytes(),
+            NOW,
+        )
+        .1["order"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let server = Server::bind("127.0.0.1:0").unwrap();
+    let address = server.local_addr().unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| server.serve(&app).unwrap());
+        let silent: Vec<TcpStream> = (0..32)
+            .map(|_| {
+                call(
+                    address,
+                    "POST /v1/buy HTTP/1.1\r\nHost: door\r\nContent-Length: 2000\r\n\r\n",
+                )
+            })
+            .collect();
+        let polls: Vec<TcpStream> = (0..20)
+            .map(|_| {
+                call(
+                    address,
+                    &format!("GET /v1/orders/{order}?wait=30 HTTP/1.1\r\nHost: door\r\n\r\n"),
+                )
+            })
+            .collect();
+        while polling.load(Ordering::SeqCst) < 20 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let info = call(address, "GET /v1/info HTTP/1.1\r\nHost: door\r\n\r\n");
+        assert_eq!(status_line(&info), "HTTP/1.1 200 OK");
+        let body = json!({ "count": 1 }).to_string();
+        let tickets = call(
+            address,
+            &format!(
+                "POST /v1/tickets HTTP/1.1\r\nHost: door\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            ),
+        );
+        assert_eq!(status_line(&tickets), "HTTP/1.1 200 OK");
+        released.store(true, Ordering::SeqCst);
+        for poll in &polls {
+            assert_eq!(status_line(poll), "HTTP/1.1 200 OK");
+        }
+        drop(silent);
+        server.stop();
+    });
 }

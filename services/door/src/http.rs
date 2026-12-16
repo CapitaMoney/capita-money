@@ -15,13 +15,14 @@
 //! arrived", or a link per ticket to pass on.
 //!
 //! The service is meant to stand behind a web server that speaks TLS. It
-//! writes nothing about payers to its log.
+//! writes nothing about payers to its log. Reading and writing, and the
+//! limits on slow callers, are `capita-http` (ADR 0040).
 
-use std::io::Read;
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use capita_door::types::{DoorSignature, Voucher};
+use capita_http::{Lane, Refused, Request, Response, Rule, Server, Service};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -32,7 +33,7 @@ use crate::store::Store;
 use crate::{cents_text, hex, parse_cents, unhex_n};
 
 /// Longest request body read, in bytes.
-const MAX_BODY: u64 = 4 * 1024;
+const MAX_BODY: usize = 4 * 1024;
 /// Longest wait for a change of an order, in seconds.
 const MAX_WAIT: u64 = 30;
 
@@ -197,10 +198,7 @@ impl<M: Merchant, S: Store> App<M, S> {
         }
         // The payment service is asked without holding the door: a long
         // wait for one order blocks no other.
-        let status = match self
-            .merchant
-            .status(id, wait.min(MAX_WAIT).saturating_mul(1_000))
-        {
+        let status = match self.merchant.status(id, wait.saturating_mul(1_000)) {
             Ok(status) => status,
             Err(why) => return refusal(&Refusal::Merchant(why)),
         };
@@ -245,6 +243,19 @@ impl<M: Merchant, S: Store> App<M, S> {
 
     /// Answers one request. `url` may carry a query.
     pub fn handle(&self, method: &str, url: &str, body: &[u8], now: u64) -> Answer {
+        self.handle_after(method, url, body, now, Duration::ZERO)
+    }
+
+    /// The same for a request that already waited `queued` for its turn: a
+    /// long poll waits that much less.
+    fn handle_after(
+        &self,
+        method: &str,
+        url: &str,
+        body: &[u8],
+        now: u64,
+        queued: Duration,
+    ) -> Answer {
         let (path, query) = url.split_once('?').unwrap_or((url, ""));
         match (method, path) {
             ("GET", "/v1/info") => self.info(),
@@ -252,11 +263,9 @@ impl<M: Merchant, S: Store> App<M, S> {
             ("POST", "/v1/tickets") => self.tickets(body, now),
             ("GET", _) if path.starts_with("/v1/orders/") => {
                 let id = path.trim_start_matches("/v1/orders/");
-                let wait = query
-                    .split('&')
-                    .find_map(|pair| pair.strip_prefix("wait="))
-                    .and_then(|w| w.parse::<u64>().ok())
-                    .unwrap_or(0);
+                let wait = wait_of(query)
+                    .min(MAX_WAIT)
+                    .saturating_sub(queued.as_secs());
                 self.order(id, wait, now)
             }
             _ => refuse(404, "not-found", "no such request"),
@@ -270,72 +279,73 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// The `wait=<seconds>` of a query.
+fn wait_of(query: &str) -> u64 {
+    query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("wait="))
+        .and_then(|wait| wait.parse().ok())
+        .unwrap_or(0)
+}
+
+impl<M: Merchant + Sync, S: Store + Send> Service for App<M, S> {
+    fn rule(method: &str, target: &str) -> Rule {
+        let (path, query) = target.split_once('?').unwrap_or((target, ""));
+        let lane = match (method, path) {
+            ("POST", "/v1/buy" | "/v1/tickets") => Lane::Outside,
+            ("GET", _) if path.starts_with("/v1/orders/") => {
+                if wait_of(query) > 0 {
+                    Lane::Waiting
+                } else {
+                    Lane::Outside
+                }
+            }
+            _ => Lane::Own,
+        };
+        Rule {
+            body_limit: MAX_BODY,
+            lane,
+        }
+    }
+
+    fn refusal(why: Refused) -> Response {
+        let (status, answer) = refuse(why.status(), "request", why.message());
+        Response::json(status, &answer)
+    }
+
+    fn answer(&self, request: Request) -> Response {
+        let path = request.path();
+        let response = if request.method == "GET" && path == "/" {
+            match self.page() {
+                Some(page) => {
+                    Response::new(200, page).header("content-type", "text/html; charset=utf-8")
+                }
+                None => Response::new(404, "").header("content-type", "text/plain"),
+            }
+        } else {
+            let (status, answer) = self.handle_after(
+                &request.method,
+                &request.target,
+                &request.body,
+                now(),
+                request.queued,
+            );
+            Response::json(status, &answer)
+        };
+        eprintln!("{} {path} {}", request.method, response.status());
+        response
+    }
+}
+
 /// Listens on `listen` and answers requests until the process ends.
 pub fn serve<M, S>(app: &App<M, S>, listen: &str) -> Result<(), String>
 where
     M: Merchant + Sync,
     S: Store + Send,
 {
-    let server = tiny_http::Server::http(listen).map_err(|e| format!("{listen}: {e}"))?;
+    let server = Server::bind(listen).map_err(|e| format!("{listen}: {e}"))?;
     eprintln!("capita-door: listening on {listen}");
-    serve_on(app, &server);
-    Ok(())
-}
-
-/// Answers the requests of `server` until it is unblocked, once per thread.
-pub fn serve_on<M, S>(app: &App<M, S>, server: &tiny_http::Server)
-where
-    M: Merchant + Sync,
-    S: Store + Send,
-{
-    std::thread::scope(|scope| {
-        for _ in 0..8 {
-            scope.spawn(|| {
-                while let Ok(mut request) = server.recv() {
-                    let mut body = Vec::new();
-                    let read = request
-                        .as_reader()
-                        .take(MAX_BODY.saturating_add(1))
-                        .read_to_end(&mut body);
-                    let path = request
-                        .url()
-                        .split('?')
-                        .next()
-                        .unwrap_or_default()
-                        .to_owned();
-                    let method = request.method().as_str().to_owned();
-                    let (status, content, kind) = if method == "GET" && path == "/" {
-                        match app.page() {
-                            Some(page) => (200, page.to_owned(), "text/html; charset=utf-8"),
-                            None => (404, String::new(), "text/plain"),
-                        }
-                    } else {
-                        let (status, answer) = match read {
-                            Ok(_) if body.len() as u64 > MAX_BODY => {
-                                refuse(413, "request", "request too long")
-                            }
-                            Ok(_) => app.handle(&method, request.url(), &body, now()),
-                            Err(_) => refuse(400, "request", "unreadable request"),
-                        };
-                        (
-                            status,
-                            answer.to_string(),
-                            "application/json; charset=utf-8",
-                        )
-                    };
-                    eprintln!("{method} {path} {status}");
-                    let mut response =
-                        tiny_http::Response::from_string(content).with_status_code(status);
-                    if let Ok(header) =
-                        tiny_http::Header::from_bytes(&b"Content-Type"[..], kind.as_bytes())
-                    {
-                        response.add_header(header);
-                    }
-                    let _ = request.respond(response);
-                }
-            });
-        }
-    });
+    server.serve(app).map_err(|e| format!("{listen}: {e}"))
 }
 
 /// The page to try the door out: test chains and test money only. A real

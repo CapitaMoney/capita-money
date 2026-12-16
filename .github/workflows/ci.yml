@@ -151,6 +151,9 @@ jobs:
       - uses: actions/checkout@v5
       - run: echo "::add-matcher::.github/rust-problem-matcher.json"
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
+      # the HTTP server of the services against slow and hostile callers
+      - run: cargo clippy -p capita-http --all-targets -- -D warnings
+      - run: cargo test -p capita-http
       - run: cargo clippy -p capita-door-service --all-targets -- -D warnings
       - run: cargo test -p capita-door-service
   # Personal copies of sold goods (EPUB, PDF): marks, mark reader, fingerprints.

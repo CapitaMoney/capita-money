@@ -37,8 +37,8 @@ fn error_code(response: ureq::Response) -> String {
         .unwrap_or_default()
 }
 
-/// Every request on a connection of its own: the server (`tiny_http`) can
-/// leave a new connection waiting behind ones kept open, never answering it.
+/// Every request on a connection of its own: a holder closes one left idle,
+/// and a `POST` met by that is not tried again.
 fn agent(timeout: Duration) -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout(timeout)
