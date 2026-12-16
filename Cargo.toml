@@ -222,7 +222,10 @@ panic = "unwind"
 # through our fork (docs/adr/0010, 0031): multihash without the withdrawn crate
 # core2 (RUSTSEC-2026-0105); tracing with tracing-subscriber 0.3.20
 # (RUSTSEC-2025-0055).
+# The HTTP server library of our services, one line changed: as published it can
+# leave a request unanswered for good (vendor/tiny_http/CAPITA.md).
 [patch.crates-io]
+tiny_http = { path = "vendor/tiny_http" }
 multihash = { git = "https://github.com/CapitaMoney/capita-chain-pallets", rev = "dc266ef302e17734f4efb8608b4e08d7801dd429" }
 
 [patch."https://github.com/CapitaMoney/capita-polkadot-sdk"]
