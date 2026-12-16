@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Offline shell: the app opens without network. Change VERSION with every release.
-const VERSION = "capita-proto-13";
+const VERSION = "capita-proto-14";
 const FILES = ["./", "index.html", "app.js",
   // the core (ADR 0034 point 5)
   "core/index.js", "core/device.js", "core/store.js", "core/bus.js", "core/loader.js", "core/ui.js", "core/scan.js", "core/theme.js",
@@ -19,22 +19,24 @@ const FILES = ["./", "index.html", "app.js",
   // the look (design/): other scripts' letters load when a page needs them
   "design/css/app.css", "design/css/tokens.css", "design/css/schriften.css", "design/js/designwahl.js",
   "design/css/kontor/altpapier.webp",
+  "design/css/kontor/bank-guilloche-wolken-hoch.svg",
+  "design/css/kontor/bank-guilloche-wolken.svg",
   "design/css/kontor/bank-guilloche.svg",
   "design/css/kontor/druckplatte-dunkel.webp",
   "design/css/kontor/papier.webp",
   "design/css/kontor/stahl-dunkel.webp",
+  "design/css/kontor/stahl-guilloche-wolken-hoch.svg",
+  "design/css/kontor/stahl-guilloche-wolken.svg",
   "design/css/kontor/stahl-guilloche.svg",
   "design/css/kontor/stahl-hell.webp",
   "design/css/kontor/wildleder.webp",
+  "design/fonts/Manrope-Variable.woff2",
   "design/fonts/IBMPlexSans-Regular-Latin1.woff2",
   "design/fonts/IBMPlexSans-Regular-Latin2.woff2",
   "design/fonts/IBMPlexSans-Regular-Pi.woff2",
   "design/fonts/IBMPlexSans-SemiBold-Latin1.woff2",
   "design/fonts/IBMPlexSans-SemiBold-Latin2.woff2",
-  "design/fonts/IBMPlexSans-SemiBold-Pi.woff2",
-  "design/fonts/IBMPlexSerif-SemiBold-Latin1.woff2",
-  "design/fonts/IBMPlexSerif-SemiBold-Latin2.woff2",
-  "design/fonts/IBMPlexSerif-SemiBold-Pi.woff2"];
+  "design/fonts/IBMPlexSans-SemiBold-Pi.woff2"];
 self.addEventListener("install", (e) => e.waitUntil(caches.open(VERSION).then((c) => c.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener("activate", (e) => e.waitUntil(
   // The face models the app fetched (native/ondevice.js) stay: they are checked by hash.

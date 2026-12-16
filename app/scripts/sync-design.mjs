@@ -18,7 +18,8 @@ if (!src || !existsSync(join(src, "static", "css", "tokens.css"))) {
 const from = join(src, "static");
 const out = join(dirname(fileURLToPath(import.meta.url)), "..", "design");
 const files = ["css/tokens.css", "css/schriften.css", "js/designwahl.js",
-  ...readdirSync(join(from, "css", "kontor")).map((f) => `css/kontor/${f}`),
+  // systr-*.svg is the motif of SysTr.org, not the app's
+  ...readdirSync(join(from, "css", "kontor")).filter((f) => !f.startsWith("systr-")).map((f) => `css/kontor/${f}`),
   ...readdirSync(join(from, "fonts")).map((f) => `fonts/${f}`)];
 if (check) {
   const differ = files.filter((f) => !existsSync(join(out, f)) || !readFileSync(join(from, f)).equals(readFileSync(join(out, f))));
