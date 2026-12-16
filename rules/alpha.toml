@@ -196,10 +196,10 @@ source = "owner O34 (Claude C33)"
 note = "The payout ceiling. lowest-of-hold-days: the lowest baseline of the last hold_days days, within payout_ceiling.start … max; falls after a drought. Other names: straight-baseline (O33: no ceiling below max), never-falling (C32, replaced by C33). Paid per weighted year is always min(baseline, ceiling)."
 
 [issuance.claim_window]
-value = "14 days"
+value = "off"
 status = "decided"
-source = "owner 2026-11-14, B4"
-note = "How far back a claim reaches. Money not claimed within this time lapses – a birthday amount too: it must be claimed within this time after the birthday."
+source = "owner 2026-11-16, replaces 14 days of 2026-11-14"
+note = "How far back a claim reaches. Off: no window – nothing lapses for not being claimed, birthday amounts included."
 
 [issuance.ripening]
 value = "off"
@@ -768,7 +768,7 @@ code = ["crates/capita-core/src/lifecycle.rs", "crates/capita-credential/src/che
 
 [[register]]
 id = "verification-lapses"
-rule = "When a verification runs out, the account falls back to the highest step it still reaches, and returns by a new verification."
+rule = "When a verification runs out, the account falls back to the highest step it still reaches, and returns by a new verification. Until then its balance stays and nothing can be sent from it."
 status = "decided"
 source = "diary 9"
 code = ["crates/capita-core/src/issuance/mod.rs", "pallets/credential/src/lib.rs"]
@@ -803,7 +803,7 @@ code = ["crates/capita-core/src/account.rs", "crates/capita-core/src/lifecycle.r
 
 [[register]]
 id = "payout-schedule"
-rule = "Capita come by the payout schedule only (rule 4 v0.41): every day the chain counts the live numbers – verified members, expected new members (unverified accounts of the last 12 months, at the average age weight), market revenue of the last 365 days (paid sales between verified members, each item once per buyer and seller; offers, gifts and kudos never count), Capita in circulation (everything issued incl. seeds and bought Capita), uncovered room, total age weight, distribution baseline, payout ceiling and the change of the baseline. On each birthday an account receives min(baseline, ceiling) of that day × its age weight, at most the yearly cap of its age group; if the account is verified on that day, and claimed within the claim window. A birthday begins at 00:00 UTC; born on 29 February, it is 1 March in other years. The date of birth is read from the identity document. No monthly amount."
+rule = "Capita come by the payout schedule only (rule 4 v0.41): every day the chain counts the live numbers – verified members, expected new members (unverified accounts of the last 12 months, at the average age weight), market revenue of the last 365 days (paid sales between verified members, each item once per buyer and seller; offers, gifts and kudos never count), Capita in circulation (everything issued incl. seeds and bought Capita), uncovered room, total age weight, distribution baseline, payout ceiling and the change of the baseline. On each birthday an account receives min(baseline, ceiling) of that day × its age weight, at most the yearly cap of its age group; if the account is verified on that day; they stay claimable, there is no claim window. A birthday begins at 00:00 UTC; born on 29 February, it is 1 March in other years. The date of birth is read from the identity document. No monthly amount."
 status = "decided"
 source = "owner O30–O35 (2026-11-25 to 2026-11-28), diary 4, ADR 0036 (replaces ADR 0026)"
 code = ["crates/capita-core/src/issuance/schedule.rs", "crates/capita-core/src/issuance/mod.rs", "crates/capita-core/src/types.rs", "pallets/capita/src/lib.rs", "pallets/capita/src/days.rs", "services/issuer/src/issue.rs"]

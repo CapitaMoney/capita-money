@@ -153,7 +153,7 @@ Personal data never enters the core, the events or the ledger subjects: the core
 | Replay of a request or operation | `OpId` = account + sequence number; ledger applies once | core + Ledger | same plan applied twice changes nothing |
 | Clock manipulation on device | device time never used | host | – |
 | Clock set back on host | `now` < `last_seen` → error | core | time backwards → error |
-| Clock set forward on host | claim window limits the damage; public events expose it | core + audit | claim ≤ rate × window |
+| Clock set forward on host | claim window (if set; off by the rules) limits the damage; public events expose it | core + audit | claim ≤ rate × window |
 | Overflow, rounding drift | integer cents, checked arithmetic, u128 intermediates, round down, remainder carried | core, lints | no overflow at maximum values; sums exact |
 | Duplicate accounts | `PersonId` unique; `account_of(person)` before linking; freeze on suspicion; ripening withheld. Open across realms of issuers (ADR 0011) | Identity + core | frozen/closed accounts get nothing; second account for a person refused |
 | Stale or revoked attestation | expiry checked at each claim; step falls back; issuer revokes by signature | core + credential host | expired and revoked claims stop counting |

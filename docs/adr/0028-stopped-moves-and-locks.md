@@ -25,10 +25,9 @@ A lost key is replaced by verifying again; the move to the new key waits seven d
 ## Consequences
 + The decided rule is the code: neither the thief with the old key nor a hacked identity service wins by default.
 + "Who froze" needs no second field: the state says it, and every place that asked "is it active?" keeps working unchanged – a locked account is not active.
-+ Nothing is lost by a dispute or by one's own lock, within the claim window.
++ Nothing is lost by a dispute or by one's own lock.
 − **A dispute without a decision locks the account for good.** Offene Frage: a deadline for the board, and what happens when it passes (return to the old key? to the new one?).
 − **Who is the board on the chain?** Built: the chain's root, which in the alpha is the operator's key. Offene Frage: a key of the board of its own (several board members signing together), before outside users.
-− **The claim window still applies**: a lock longer than the window (14 days) loses the birthdays older than that. Offene Frage: no window while locked?
 − Offene Frage: the entitlement continuing during the holder's own lock and during a dispute is Claude's reading of "a stop freezes the account for both sides (nobody can spend)" – confirm.
 − Offene Frage: a revoked identity now counts as the holder's own lock, as the addendum names it ("own identity revoked"). The chain does not tell a revocation by the holder from one by the authority; the authority has its own freeze (`capita.set_status`).
 − A hacked identity service can ask again after each refusal; each time the owner must stop and the board decide. The remedy is the board's: suspend that service (`credential.update_issuer`).

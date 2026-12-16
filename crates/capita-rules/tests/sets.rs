@@ -121,7 +121,11 @@ fn a_person_goes_from_opening_to_claims_under_every_set() {
             let issued = minted(&claim);
             // never more than the rate of the step over the time that
             // counts, and never more than the cap of the period
-            let counted = Duration::from_secs(period.secs().min(params.claim_window.secs()));
+            // A window of zero is none: the whole period counts.
+            let counted = match params.claim_window.secs() {
+                0 => period,
+                window => Duration::from_secs(period.secs().min(window)),
+            };
             let at_most = step.rate.accrued(counted).unwrap().cents();
             assert!(
                 issued <= at_most,

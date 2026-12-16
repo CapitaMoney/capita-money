@@ -83,6 +83,9 @@ export function isVerified(view, now) {
 /** Whether the account was verified before and the year is over. */
 export const wasVerified = (view) => !!view?.account?.person;
 
+/** Verified once, not now: the Capita stay, nothing can be sent (rules diary 20). */
+export const isLapsed = (view, now) => wasVerified(view) && levelAt(view.account, Math.floor(now / 1000)) < 1;
+
 /** What may be sent: the balance; nothing while the account is frozen or locked. */
 export const spendableCents = (view) => (view?.account?.status === "active" ? Math.max(0, view.cents) : 0);
 
@@ -117,7 +120,7 @@ function birthdaysReached(view, now) {
   const upto = secs - current.ripening;
   let from = a.paidUntil;
   if (upto <= from) return [];
-  if (upto - from > current.claimWindow) from = upto - current.claimWindow;
+  if (current.claimWindow > 0 && upto - from > current.claimWindow) from = upto - current.claimWindow;
   const out = [];
   for (let age = ageAt(a.born, from * 1000) + 1; ; age++) {
     const day = birthdayAt(a.born, age) / 1000;
@@ -132,7 +135,8 @@ export const birthdayDays = (view, now) => birthdaysReached(view, now).map((b) =
 
 /**
  * What a claim sent at `now` would bring for birthdays, in cents: every
- * birthday since the ledger last counted, at most the claim window back,
+ * birthday since the ledger last counted (at most the claim window back, if
+ * the rules have one),
  * on which the verification held, each at the numbers of its own day
  * (`capita_core::issuance::birthdays_due`).
  */

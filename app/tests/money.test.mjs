@@ -115,6 +115,8 @@ test("a birthday is due from its first second, for two weeks, once, if verified 
   assert.deepEqual(M.birthdayDays(view(), ms(BIRTHDAY + 5)), [BDAY]);
   assert.deepEqual(M.birthdayDays(view(), ms(BIRTHDAY - 1)), []);
   assert.equal(M.birthdaysDue(view(), ms(BIRTHDAY + 14 * DAY + 1)), 0, "lapsed");
+  const none = { ...view(), rules: [{ ...rules[0], claimWindow: 0 }] };
+  assert.equal(M.birthdaysDue(none, ms(BIRTHDAY + 200 * DAY)), 1800, "no claim window");
   assert.equal(M.birthdaysDue(view({ paidUntil: BIRTHDAY + 5 }), ms(BIRTHDAY + DAY)), 0, "claimed");
   assert.equal(M.birthdaysDue(view({ levelUntil: BIRTHDAY - DAY }), ms(BIRTHDAY + 5)), 0, "verification had run out");
   assert.equal(M.birthdaysDue(view({ born: null }), ms(BIRTHDAY + 5)), 0);
@@ -204,4 +206,10 @@ test("a payment code carries account, name and amount – and reads back", () =>
   assert.equal(D.readCode(`capita:pay?a=${mine.toUpperCase()}`), null);
   assert.equal(D.readCode("capita:demo/Anna?amount=5").what, "demo");
   assert.equal(D.readCode("https://example.org/?a=1"), null);
+});
+
+test("a lapsed account is one verified before and not now", () => {
+  assert.equal(M.isLapsed(view(), ms(T0)), false);
+  assert.equal(M.isLapsed(view(), ms(T0 + 301 * DAY)), true);
+  assert.equal(M.isLapsed(view({ person: false, level: 0, levelUntil: null }), ms(T0)), false);
 });

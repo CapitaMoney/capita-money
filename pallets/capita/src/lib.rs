@@ -428,6 +428,9 @@ pub mod pallet {
         UnknownSponsorKey,
         /// The claim would have to be split into too many pieces.
         TooManySegments,
+        /// The verification has run out: nothing leaves the account until
+        /// it is verified again.
+        VerificationLapsed,
     }
 
     impl<T> From<CoreError> for Error<T> {
@@ -442,6 +445,7 @@ pub mod pallet {
                 CoreError::NoParamsInForce => Self::NoParamsInForce,
                 CoreError::InvalidState(_) => Self::InvalidState,
                 CoreError::AccountNotActive(_) => Self::AccountNotActive,
+                CoreError::VerificationLapsed => Self::VerificationLapsed,
                 CoreError::ZeroAmount => Self::ZeroAmount,
                 CoreError::SameAccount => Self::SameAccount,
                 CoreError::InsufficientFunds => Self::InsufficientFunds,

@@ -825,3 +825,13 @@ proptest! {
         );
     }
 }
+
+#[test]
+fn without_a_claim_window_no_birthday_lapses() {
+    let mut p = rules();
+    p.claim_window = Duration::ZERO;
+    assert_eq!(p.validate(), Ok(()));
+    let (state, _) = verified(&p, date(1990, 5, 17), at(2026, 11, 15), 5 * YEAR);
+    let (_, paid) = claim(&state, &p, at(2028, 6, 1));
+    assert_eq!(paid, 7_400 + 7_600);
+}

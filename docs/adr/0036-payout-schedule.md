@@ -18,7 +18,7 @@ The owner: every Capita must stay covered by a year of paid sales between member
 + One big sale cannot lift the ceiling (tested: 400-day hold vs 365-day revenue window).
 − **Storage layout changed** (Params, AccountState, events, errors, calls): test chains start fresh (`spec_version` 11). No migration – only test data exists (C22).
 − A day close loops over every day missed; a long idle chain pays that weight in one call. A recount of all weights runs when rules change.
-− Lazy claims: birthdays claimed later are minted later; the room of the days between does not see them yet (Vermutung (Claude, ungeprüft): small, claims come within 14 days).
+− Lazy claims: birthdays claimed later are minted later; the room of the days between does not see them yet (Vermutung (Claude, ungeprüft): small; with no claim window a claim can come late, the closed day's numbers still decide).
 - Offene Frage: a verified person without a date of birth stays an expected new member, not a member. A lapsed verification stays counted until the account closes.
 - Offene Frage: cap counted sales per buyer–seller pair and month (C13) – number open, not built.
 - Not built: the market with escrow that calls `do_record_sale`. The recruit commission (2discuss E) was dropped (owner O93, ADR 0037).

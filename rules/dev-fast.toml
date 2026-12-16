@@ -109,7 +109,7 @@ diary = "none – examples"
 params_version = 2
 
 [issuance.claim_window]
-value = "14 days"
+value = "off"
 status = "example"
 source = "test chain"
 note = "How far back a claim reaches."

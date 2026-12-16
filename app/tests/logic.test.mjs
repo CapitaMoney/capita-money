@@ -90,15 +90,18 @@ test("each birthday brings the age weight, all at once", () => {
   assert.equal(L.collect(r.state, at(2027, 5, 18)).collected, 0);
 });
 
-test("a birthday older than the claim window lapses", () => {
+test("a birthday collected late does not lapse", () => {
   const s = L.verify(L.newAccount("Gil", T0), T0, BORN);
-  const inTime = L.collect(s, at(2027, 5, 17) + 14 * DAY - 1);
-  assert.equal(inTime.collected, 1800);
-  const late = L.collect(s, at(2027, 5, 17) + 14 * DAY);
-  assert.equal(late.collected, 0);
-  assert.equal(late.lapsed, 1800);
-  assert.equal(late.state.balanceCents, 100);
-  assert.equal(L.collect(late.state, at(2027, 6, 30)).lapsed, 0, "lapsed once");
+  const late = L.collect(s, at(2027, 9, 1));
+  assert.equal(late.collected, 1800);
+  assert.equal(late.state.balanceCents, 1900);
+});
+
+test("a lapsed account keeps its Capita and cannot send", () => {
+  const s = L.verify(L.newAccount("Gil", T0), T0, BORN);
+  assert.equal(L.send(s, "Dana", 1, T0).balanceCents, 99);
+  assert.throws(() => L.send(s, "Dana", 1, T0 + 400 * DAY), /lapsed/);
+  assert.equal(L.receive(s, "Dana", 1, T0 + 400 * DAY).balanceCents, 101);
 });
 
 test("an unverified account collects nothing", () => {

@@ -15,7 +15,6 @@ export const RULES = Object.freeze({
   pensionFromAge: 65, // issuance.age_group.pension_from_age (decided)
   workingAgeLid: 18, // issuance.age_group.working.age_lid (decided); every group weight is 1
   yearlyCapCents: 24000, // issuance.gni.default = "240.00": the demo person's residence is not known
-  claimWindowMs: 14 * 86400000, // issuance.claim_window = "14 days" (decided)
   membershipMs: 365 * 86400000, // membership 365 days: verify again once a year
 });
 
@@ -99,6 +98,11 @@ export function isVerified(s, now) {
   return s.verifiedAt !== null && now - s.verifiedAt < RULES.membershipMs;
 }
 
+/** Verified once and the year is over: the Capita stay, nothing can be sent. */
+export function isLapsed(s, now) {
+  return s.verifiedAt !== null && !isVerified(s, now);
+}
+
 /** What may be sent: the balance. */
 export function spendableCents(s) {
   return Math.max(0, s.balanceCents);
@@ -137,36 +141,30 @@ export function verified(s, now, born = null) {
 
 /**
  * Collects the birthdays since the last collection: each brings the age
- * weight times the demo amount, all at once – if the verification held on that day
- * and the birthday is at most the claim window back. Returns
- * { state, collected, lapsed } in cents. Called whenever the app comes to
+ * weight times the demo amount, all at once – if the verification held on that
+ * day. There is no claim window. Returns { state, collected } in cents. Called whenever the app comes to
  * the screen – never by a timer (battery).
  */
 export function collect(s, now) {
-  if (s.verifiedAt === null || s.lastClaimAt === null || !s.born) return { state: s, collected: 0, lapsed: 0 };
-  if (now <= s.lastClaimAt) return { state: s, collected: 0, lapsed: 0 };
-  const from = Math.max(s.lastClaimAt, now - RULES.claimWindowMs);
+  if (s.verifiedAt === null || s.lastClaimAt === null || !s.born) return { state: s, collected: 0 };
+  if (now <= s.lastClaimAt) return { state: s, collected: 0 };
   const until = s.verifiedAt + RULES.membershipMs;
   let collected = 0;
-  let lapsed = 0;
   const history = [...s.history];
   for (let age = ageAt(s.born, s.lastClaimAt) + 1; ; age++) {
     const t = birthdayAt(s.born, age);
     if (t > now) break;
     if (t <= s.lastClaimAt || t >= until) continue; // counted before, or not verified on that day
     const cents = birthdayCents(age);
-    if (t > from) {
-      collected += cents;
-      history.push({ t: now, kind: "birthday", cents });
-    } else {
-      lapsed += cents;
-    }
+    collected += cents;
+    history.push({ t: now, kind: "birthday", cents });
   }
-  return { state: { ...s, balanceCents: s.balanceCents + collected, lastClaimAt: now, history }, collected, lapsed };
+  return { state: { ...s, balanceCents: s.balanceCents + collected, lastClaimAt: now, history }, collected };
 }
 
 export function send(s, toName, cents, now) {
   if (!Number.isInteger(cents) || cents <= 0) throw new Error("amount");
+  if (isLapsed(s, now)) throw new Error("lapsed");
   if (cents > spendableCents(s)) throw new Error("funds");
   return {
     ...s,

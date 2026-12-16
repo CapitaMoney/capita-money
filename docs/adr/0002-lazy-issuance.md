@@ -12,7 +12,7 @@ Money is issued per person and time, down to one cent per minute. Writing to eve
 - Moments of change are absolute (start of a version, expiry of a verification, steps of the seniority ramp counted from its start) – never the time of a claim. Hence claiming often and claiming once pay the same.
 - A change made to the account itself (step, level, residence, freeze) first accounts everything accrued under the old conditions and sets it aside (`carried`); the next claim mints it. Verification level and its expiry are stored in the account state, so the past is never judged by a later attestation.
 - A verification that expired counts as level 0 from the moment of expiry: the rate falls back to the highest step that level still reaches.
-- Claim window (`claim_window`, reference: Circles, 14 days): entitlement older than the window lapses.
+- Claim window (`claim_window`, reference: Circles, 14 days): entitlement older than the window lapses. Since 2026-11-16 the rules set no window (`off`, rules diary 14); the dial stays.
 - Time comes from the host as an argument and may never go backwards per account.
 - Parameters never change retroactively – a technical requirement of this scheme.
 - Ripening (if ever switched on) = delayed mint, not a second balance: a claim at `now` covers the time up to `now` − ripening; money set aside at a change ripens one ripening period after the change (several amounts set aside share the latest date – simple and never early).

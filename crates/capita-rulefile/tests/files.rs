@@ -590,9 +590,8 @@ fn rules_that_do_not_fit_together_are_refused() {
     let problem = fixture_with("value = \"phone\"", "value = \"cloud\"").unwrap_err();
     assert!(problem.contains("cloud"), "{problem}");
 
-    // a claim that reaches back no time at all
-    let problem = fixture_with("value = \"14 days\"", "value = \"off\"").unwrap_err();
-    assert!(problem.contains("claim window"), "{problem}");
+    // "off" is no claim window, not a broken one
+    fixture_with("value = \"14 days\"", "value = \"off\"").unwrap();
 
     // a step issued "every no time"
     let problem = fixture_with("per = \"1 month\"", "per = \"off\"").unwrap_err();

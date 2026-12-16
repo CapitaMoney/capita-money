@@ -552,7 +552,8 @@ pub struct Params {
     pub ladder: Vec<LadderStep>,
     /// The payout schedule: birthdays and the welcome gift.
     pub issuance: IssuanceParams,
-    /// How far back a claim may reach; older entitlement lapses.
+    /// How far back a claim may reach; older entitlement lapses. Zero =
+    /// no window: nothing lapses (rules diary 14).
     pub claim_window: Duration,
     /// Issuance caps.
     pub caps: CapParams,
@@ -599,9 +600,6 @@ impl Params {
                 return Err(CoreError::InvalidParams("ladder step id used twice"));
             }
         }
-        if self.claim_window.is_zero() {
-            return Err(CoreError::InvalidParams("claim window is zero"));
-        }
         self.issuance.validate()?;
         if self.caps.period.is_zero() {
             return Err(CoreError::InvalidParams("cap period is zero"));
@@ -619,10 +617,15 @@ impl Params {
             }
         }
         if !self.caps.ramp.is_zero() {
-            // The ramp rises once per cap period; a claim reaches back one
-            // claim window (plus the ripening delay) at most.
-            let pieces = self
-                .claim_window
+            // The ramp rises once per cap period until it is complete; a
+            // claim reaches back one claim window (plus the ripening delay)
+            // at most, without a window as far as the ramp goes.
+            let reach = if self.claim_window.is_zero() {
+                self.caps.ramp
+            } else {
+                self.claim_window
+            };
+            let pieces = reach
                 .secs()
                 .checked_div(self.caps.period.secs())
                 .unwrap_or(u64::MAX);
