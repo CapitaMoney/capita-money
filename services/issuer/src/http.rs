@@ -939,6 +939,16 @@ where
 {
     let server = tiny_http::Server::http(listen).map_err(|e| format!("{listen}: {e}"))?;
     eprintln!("capita-issuer: listening on {listen}");
+    serve_on(app, &server);
+    Ok(())
+}
+
+/// Answers the requests of `server` until it is unblocked, once per thread.
+pub fn serve_on<K, S>(app: &App<K, S>, server: &tiny_http::Server)
+where
+    K: KeyService + Send,
+    S: Store + Send,
+{
     std::thread::scope(|scope| {
         for _ in 0..4 {
             scope.spawn(|| {
@@ -1032,5 +1042,4 @@ where
             });
         }
     });
-    Ok(())
 }

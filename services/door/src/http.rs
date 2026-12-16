@@ -278,6 +278,16 @@ where
 {
     let server = tiny_http::Server::http(listen).map_err(|e| format!("{listen}: {e}"))?;
     eprintln!("capita-door: listening on {listen}");
+    serve_on(app, &server);
+    Ok(())
+}
+
+/// Answers the requests of `server` until it is unblocked, once per thread.
+pub fn serve_on<M, S>(app: &App<M, S>, server: &tiny_http::Server)
+where
+    M: Merchant + Sync,
+    S: Store + Send,
+{
     std::thread::scope(|scope| {
         for _ in 0..8 {
             scope.spawn(|| {
@@ -326,7 +336,6 @@ where
             });
         }
     });
-    Ok(())
 }
 
 /// The page to try the door out: test chains and test money only. A real
