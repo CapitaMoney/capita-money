@@ -61,8 +61,8 @@ Later, not in the alpha: buy Capita with euros (GNU Taler, ADR 0004, 2discuss N)
 From [`rules/alpha.toml`](../rules/alpha.toml); the prototype mirrors them in `app/features/wallet/logic.js`.
 - Start grant 1.00, earmarked: it pays the own verification and cannot be sent.
 - Verification costs 1.00 (1 € = 1 verification); the gift pays the first one; it holds 365 days.
-- Verified: Capita by age (ADR 0026) – the age × 1.00 at the first verification, at once; the age × 2.00 on each birthday, all at once, collected on opening within the claim window.
-- Claim window 14 days: what is not collected within 14 days lapses. The app says so once, plainly.
+- Verified: Capita by age (ADR 0026) – the age × 1.00 at the first verification, at once; the age × 2.00 on each birthday, all at once, collected on opening.
+- No claim window: what is not collected stays claimable. A lapsed account keeps its Capita and cannot send until verified again.
 - After a verification the account moves to the paying step by its own call (`step-by-holder`): the app makes that call itself, unseen.
 - No balance below zero.
 
@@ -70,7 +70,7 @@ From [`rules/alpha.toml`](../rules/alpha.toml); the prototype mirrors them in `a
 One web app, installable (PWA): Android, iPhone, desktop browsers – one code, no separate desktop program. Store presence later by thin wrappers around the same code: Google Play as a Trusted Web Activity, F-Droid and the App Store as a wrapper (for example Capacitor). Reasons: ADR 0015.
 
 ## Open questions
-- **Collecting without opening:** the claim window means a birthday amount lapses if the app is not opened within 14 days of the birthday. A reminder needs either a push service (a server) or a wider window. Proposal: a window of at least 31 days, so a monthly habit never loses money (rules chat).
+- **Collecting without opening:** a birthday amount arrives only when the app is opened (nothing lapses). The phone reminds of the birthday.
 - **Verification flow:** document check not chosen (2discuss F); the Verify screen is a placeholder.
 - **Name:** shown to people who are paid. Is a name chosen freely, or the verified one? Proposal: freely chosen display name, the verified name stays with the identity service.
 - **Scan a code:** camera access in a web app works on Android and iPhone (getUserMedia); to be built with a small QR reader library.

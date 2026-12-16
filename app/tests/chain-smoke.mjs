@@ -199,7 +199,7 @@ const verify = async (label, who) => {
   await openLedgerAccount("Ben opens his account", ben);
   const fresh = await money(anna.account);
   const rules = M.rulesAt(fresh.rules, now);
-  sure("the app reads the rules of the chain", !!rules && rules.issuance.seedCents > 0 && rules.issuance.ceilingMaxCents > 0 && rules.claimWindow > 0);
+  sure("the app reads the rules of the chain", !!rules && rules.issuance.seedCents > 0 && rules.issuance.ceilingMaxCents > 0 && rules.claimWindow === 0);
   sure("a new account holds nothing yet", fresh.cents === 0 && M.spendableCents(fresh) === 0 && !M.isVerified(fresh, now * 1000));
 
   // Not verified: no payment – the node takes nothing from her but her verification.

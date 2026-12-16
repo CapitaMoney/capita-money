@@ -49,6 +49,9 @@ impl core::error::Error for ArithmeticError {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum CoreError {
+    /// The verification of the paying account has run out or was taken
+    /// back: nothing leaves it until it is verified again.
+    VerificationLapsed,
     /// See [`ArithmeticError`].
     Arithmetic(ArithmeticError),
     /// The host passed a time earlier than one the core has already seen.
@@ -130,6 +133,7 @@ impl fmt::Display for CoreError {
             Self::InvalidParams(what) => write!(f, "invalid parameters: {what}"),
             Self::NoParamsInForce => f.write_str("no parameter version in force"),
             Self::InvalidState(what) => write!(f, "invalid account state: {what}"),
+            Self::VerificationLapsed => write!(f, "the verification has run out"),
             Self::AccountNotActive(status) => write!(f, "account not active: {status:?}"),
             Self::ZeroAmount => f.write_str("amount is zero"),
             Self::SameAccount => f.write_str("both sides are the same account"),

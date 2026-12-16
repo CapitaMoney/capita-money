@@ -302,22 +302,23 @@ export function install(core) {
   if (!account.exists()) R.setReminder(null);
 
   // ------------------------------------------------------------ what the screens show
+  const LAPSED = "Your verification has run out. Your Capita stay – verify again to send them.";
   // One face for both kinds of money: the ledger's on a test network, else the demo's.
   function face() {
     const t = now();
     if (!real()) {
       return {
-        cents: state.balanceCents, spendable: L.spendableCents(state),
+        cents: state.balanceCents, spendable: L.isLapsed(state, t) ? 0 : L.spendableCents(state), lapsed: L.isLapsed(state, t),
         verified: L.isVerified(state, t), renew: state.verifiedAt !== null, next: L.nextBirthday(state, t),
-        history: state.history, due: 0, note: "",
+        history: state.history, due: 0, note: L.isLapsed(state, t) ? LAPSED : "",
       };
     }
     const v = view();
     return {
-      cents: v?.cents ?? 0, spendable: M.spendableCents(v),
+      cents: v?.cents ?? 0, spendable: M.isLapsed(v, t) ? 0 : M.spendableCents(v), lapsed: M.isLapsed(v, t),
       verified: M.isVerified(v, t), renew: M.wasVerified(v), next: M.nextBirthday(v, t),
       history: theBook().history, due: waiting ? M.claimableCents(v, t - CLOCK_SLACK) : 0,
-      note: note || M.statusNote(v) || (v && !v.account ? "Capita opens your account when you verify." : ""),
+      note: note || M.statusNote(v) || (M.isLapsed(v, t) ? LAPSED : "") || (v && !v.account ? "Capita opens your account when you verify." : ""),
     };
   }
 
@@ -355,7 +356,7 @@ export function install(core) {
       // No promise: sales between members decide what the day pays (ADR 0036).
       if (f.next.cents > 0) {
         title.textContent = `${L.formatCents(f.next.cents)} Capita on your birthday`;
-        text.textContent = `By your age, at today's numbers, all at once, on ${birthdayText(f.next.t)}. Sales between members decide the day's amount. Open Capita within two weeks of that day to receive it.`;
+        text.textContent = `By your age, at today's numbers, all at once, on ${birthdayText(f.next.t)}. Sales between members decide the day's amount. They stay yours until you receive them.`;
       } else {
         title.textContent = "Capita on your birthdays";
         text.textContent = `By your age, as soon as sales between members cover them. Next birthday: ${birthdayText(f.next.t)}.`;
@@ -450,7 +451,6 @@ export function install(core) {
     if (r.state === state) return;
     state = r.state;
     save();
-    if (r.lapsed > 0) toast(`${L.formatCents(r.lapsed)} birthday Capita lapsed – open Capita within two weeks of your birthday.`);
     if (r.collected > 0) toast(`Happy birthday! +${L.formatCents(r.collected)} Capita`);
   }
   document.addEventListener("visibilitychange", () => {
@@ -544,7 +544,7 @@ export function install(core) {
     const ok = cents > 0 && cents <= can;
     $("#send-go").disabled = !ok;
     $("#send-go").textContent = cents > 0 ? `Send ${L.formatCents(cents)} Capita` : "Send";
-    $("#amount-hint").textContent = cents > can
+    $("#amount-hint").textContent = face().lapsed ? LAPSED : cents > can
       ? `You have ${L.formatCents(can)} to send.`
       : `Available: ${L.formatCents(can)}`;
   }

@@ -838,11 +838,10 @@ fn the_sample_parameters_are_valid() {
 
 #[test]
 fn structurally_broken_parameters_are_refused() {
-    let broken: [fn(&mut Params); 9] = [
+    let broken: [fn(&mut Params); 8] = [
         |p| p.ladder.clear(),
         |p| p.ladder[1].id = TierId(0),
         |p| p.ladder.swap(0, 2),
-        |p| p.claim_window = Duration::ZERO,
         |p| p.caps.period = Duration::ZERO,
         |p| {
             let cap = CountryCap {
@@ -986,4 +985,22 @@ fn parameters_and_account_state_survive_json() {
         serde_json::from_str::<capita_core::account::AccountState>(&json).unwrap(),
         a
     );
+}
+
+#[test]
+fn a_lapsed_account_receives_but_cannot_send() {
+    let p = params();
+    let mut a = open_verified(1, 1, &p, ts(0));
+    a.level_until = Some(ts(DAY));
+    let b = open_verified(2, 1, &p, ts(0));
+    let rich = Balance::from_cents(100);
+    assert!(plan_payment(&a, rich, &b, cents(1), &p, ts(DAY - 1)).is_ok());
+    for lapsed in [
+        plan_payment(&a, rich, &b, cents(1), &p, ts(DAY)).err(),
+        plan_lend(&b, &a, rich, cents(1), &p, ts(DAY)).err(),
+    ] {
+        assert_eq!(lapsed, Some(CoreError::VerificationLapsed));
+    }
+    // Money still arrives.
+    assert!(plan_payment(&b, rich, &a, cents(1), &p, ts(DAY)).is_ok());
 }

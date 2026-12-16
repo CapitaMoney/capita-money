@@ -386,7 +386,10 @@ fn the_alpha_rules_run_on_the_chain_whatever_their_numbers() {
     let rules = capita_rules::alpha::params().expect("checked by the build");
     let (first, top) = (rules.ladder[0], rules.ladder[rules.ladder.len() - 1]);
     let elapsed = rules.caps.period.secs();
-    let counted = capita_core::types::Duration::from_secs(elapsed.min(rules.claim_window.secs()));
+    let counted = capita_core::types::Duration::from_secs(match rules.claim_window.secs() {
+        0 => elapsed,
+        window => elapsed.min(window),
+    });
     let due = |step: &capita_core::params::LadderStep| {
         let cents = step.rate.accrued(counted).unwrap().cents();
         i64::try_from(cents.min(rules.caps.global_cap.cents())).unwrap()
@@ -1561,7 +1564,9 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
         if upto <= from {
             return 0;
         }
-        if upto.duration_since(from).unwrap() > current.claim_window {
+        if !current.claim_window.is_zero()
+            && upto.duration_since(from).unwrap() > current.claim_window
+        {
             from = upto.checked_sub(current.claim_window).unwrap();
         }
         let days = pallet_capita::days::ChainDays::<Runtime>::default();

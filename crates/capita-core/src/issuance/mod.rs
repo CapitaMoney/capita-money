@@ -245,7 +245,8 @@ pub struct Accrued {
 ///
 /// `list` holds every parameter version in force between
 /// `state.issuance.paid_until` and `upto` (`ParamsStore::in_force`).
-/// Entitlement older than the claim window lapses.
+/// With a claim window, entitlement older than it lapses; a window of zero
+/// means none (rules diary 14): nothing lapses for not being claimed.
 pub fn accrue(
     state: &AccountState,
     list: &[Params],
@@ -261,7 +262,7 @@ pub fn accrue(
         });
     }
     let window = in_force_at(list, upto)?.claim_window;
-    if upto.duration_since(iss.paid_until)? > window {
+    if !window.is_zero() && upto.duration_since(iss.paid_until)? > window {
         let start = upto.checked_sub(window)?;
         iss.anchor = start;
         iss.paid_since_anchor = Amount::ZERO;

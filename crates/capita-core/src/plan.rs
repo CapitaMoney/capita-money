@@ -22,6 +22,7 @@ use alloc::vec::Vec;
 
 use crate::account::{AccountState, AccountStatus};
 use crate::errors::{ArithmeticError, CoreError};
+use crate::issuance::level_at;
 use crate::params::Params;
 use crate::ports::{Event, LedgerOp};
 use crate::types::{OpId, Timestamp};
@@ -85,6 +86,16 @@ pub(crate) const fn require_active(state: &AccountState) -> Result<(), CoreError
         AccountStatus::Active => Ok(()),
         other => Err(CoreError::AccountNotActive(other)),
     }
+}
+
+/// Refuses money moving out of an account whose verification has run out
+/// or was taken back: the balance stays, untouchable until the person is
+/// verified again (rules diary 20). An account never verified is not meant.
+pub(crate) fn require_not_lapsed(state: &AccountState, now: Timestamp) -> Result<(), CoreError> {
+    if state.person.is_some() && level_at(state, now).0 == 0 {
+        return Err(CoreError::VerificationLapsed);
+    }
+    Ok(())
 }
 
 /// With demurrage switched on, money may move only on an account settled up

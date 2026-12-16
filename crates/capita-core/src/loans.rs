@@ -32,7 +32,9 @@ use alloc::vec;
 use crate::account::{AccountState, AccountStatus};
 use crate::errors::CoreError;
 use crate::params::Params;
-use crate::plan::{begin, next_op, require_active, require_clock, require_settled, Plan};
+use crate::plan::{
+    begin, next_op, require_active, require_clock, require_not_lapsed, require_settled, Plan,
+};
 use crate::ports::{Event, LedgerOp, TransferPurpose};
 use crate::types::{Amount, Balance, OpId, Timestamp};
 
@@ -186,6 +188,7 @@ pub fn plan_repay(
     if borrower.status == AccountStatus::Closed {
         return Err(CoreError::AccountNotActive(borrower.status));
     }
+    require_not_lapsed(borrower, now)?;
     require_settled(borrower, params, now)?;
     if amount.is_zero() {
         return Err(CoreError::ZeroAmount);
@@ -236,6 +239,7 @@ fn transfer_checks(
     require_clock(to, now)?;
     require_active(from)?;
     require_active(to)?;
+    require_not_lapsed(from, now)?;
     if from.id == to.id {
         return Err(CoreError::SameAccount);
     }
