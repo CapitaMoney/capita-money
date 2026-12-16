@@ -13,7 +13,10 @@
 )]
 
 use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpStream;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use capita_door::check::{check_ticket, check_voucher, Verify};
 use capita_door::encoding::{bare_extrinsic, redeem_call};
@@ -21,7 +24,7 @@ use capita_door::types::{Audience, Door as DoorEntry, DoorId, DoorStatus};
 use capita_door_service::chain::{read_answer, Node, Sent};
 use capita_door_service::config::Config;
 use capita_door_service::door::{Door, Refusal, Rules, Settings, State};
-use capita_door_service::http::App;
+use capita_door_service::http::{serve_on, App};
 use capita_door_service::merchant::{
     read_status, Merchant, OrderStatus, TalerAmount, TalerMerchant,
 };
@@ -600,4 +603,44 @@ fn the_door_refuses_what_it_does_not_know() {
         Door::<MemoryStore>::payment_ref("a/orders/1"),
         Door::<MemoryStore>::payment_ref("a/orders/2")
     );
+}
+
+/// Browsers and proxies open several connections at once and keep them open.
+/// Every one of them must be answered: `tiny_http` as published can leave one
+/// in its queue for as long as the others stay (vendor/tiny_http/CAPITA.md).
+#[test]
+fn callers_who_connect_at_once_and_stay_connected_are_all_answered() {
+    let app = Arc::new(app(MemoryStore::default()).0);
+    // the fault needs threads of the library standing ready: a new server each round
+    for round in 0..40 {
+        let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+        let address = server.server_addr().to_ip().unwrap();
+        let (a, s) = (app.clone(), server.clone());
+        let serving = std::thread::spawn(move || serve_on(&a, &s));
+        std::thread::sleep(Duration::from_millis(10));
+        let mut callers: Vec<TcpStream> = (0..16)
+            .map(|_| TcpStream::connect(address).unwrap())
+            .collect();
+        for caller in &mut callers {
+            caller
+                .write_all(b"GET /v1/info HTTP/1.1\r\nHost: door\r\n\r\n")
+                .unwrap();
+        }
+        for (n, caller) in callers.iter().enumerate() {
+            caller
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut status = String::new();
+            let read = BufReader::new(caller).read_line(&mut status);
+            assert!(
+                status.starts_with("HTTP/1.1 200"),
+                "round {round}, caller {n} of 16: {status:?} {read:?}"
+            );
+        }
+        drop(callers);
+        while !serving.is_finished() {
+            server.unblock();
+            std::thread::yield_now();
+        }
+    }
 }
