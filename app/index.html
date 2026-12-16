@@ -1,10 +1,14 @@
 <!doctype html>
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
-<html lang="en-GB" data-grund="stahl-dunkel" data-rahmen="stahl-hell" data-paneel="papier">
+<!-- the look of given.money (P06 rules 88-95): calm panels, clouds behind, two
+     themes and one button; it starts as the phone is set -->
+<html lang="en-GB" data-grund="ruhig-note" data-rahmen="ruhig-hell" data-paneel="ruhig-hell"
+  data-motiv="wolken" data-standard="ruhig" data-themen="ruhig-note,ruhig-stahl"
+  data-t-hell="Light theme" data-t-dunkel="Dark theme">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#29292a">
+<meta name="theme-color" content="#f1ead6">
 <meta name="description" content="Capita – money everyone receives, equally. Prototype.">
 <title>Capita</title>
 <link rel="manifest" href="manifest.webmanifest">
@@ -81,7 +85,7 @@
     </div>
     <div class="card">
       <p class="label">Look</p>
-      <span id="designwahl" class="designwahl"></span>
+      <button type="button" class="btn small themenknopf" id="theme"></button>
     </div>
     <div data-slot="settings.cards"></div>
     <div class="card">

@@ -35,6 +35,15 @@ html[data-grund="bankpapier"] {
   --schatten-paneel: -3px 5px 5px rgba(0, 0, 0, .5);
 }
 
+/* Linienmotiv je Seite (Regel 57): SysTr.org = Waben, die zu Röhren werden, sonst Banknoten-Guilloche */
+html[data-motiv="waben"][data-grund="bankpapier"] {
+  --grund: url(kontor/systr-papier.svg) center/cover no-repeat, url(kontor/papier.webp) 0 0/256px, #f1ead6;
+}
+html[data-motiv="waben"]:not([data-grund="bankpapier"]) {
+  --grund: radial-gradient(ellipse 120% 90% at 60% 35%, transparent 50%, rgba(0, 0, 0, .45)),
+           url(kontor/systr-stahl.svg) center/cover no-repeat, url(kontor/stahl-dunkel.webp) 0 0/512px 288px, #29292a;
+}
+
 /* ---------- Materialien ---------- */
 :root, html[data-paneel="papier"], html[data-rahmen="papier"] :is(.kopf, .fuss) {
   color-scheme: light;
@@ -95,3 +104,50 @@ html[data-paneel="druckplatte-dunkel"], html[data-rahmen="druckplatte-dunkel"] :
   --niete-hell: #c9ced3; --niete-dunkel: rgba(0, 0, 0, .6);
 }
 
+
+/* ---------- ruhig (owner 2026-12-12, Regel 88): gleiche Paneele, aber flach, cremeweiß bzw. weiches Dunkel, große Schrift ---------- */
+html[data-grund="ruhig-hell"] { --grund-farbe: #fffdf7; --grund: #fffdf7; --schatten-paneel: 0 0 0 transparent; }
+html[data-grund="ruhig-note"] { --grund-farbe: #f1ead6; --grund: url(kontor/bank-guilloche.svg) center/cover no-repeat, #f1ead6; --schatten-paneel: 0 0 0 transparent; }
+html[data-grund="ruhig-stahl"] { --grund-farbe: #29292a; --schatten-paneel: 0 0 0 transparent;
+  --grund: radial-gradient(ellipse 120% 90% at 60% 35%, transparent 50%, rgba(0, 0, 0, .45)),
+           url(kontor/stahl-guilloche.svg) center/cover no-repeat, url(kontor/stahl-dunkel.webp) 0 0/512px 288px, #29292a; }
+/* SysTr.org (Regel 95): ruhig hell mit SysTr-Waben statt Banknoten-Guilloche; ruhig-stahl bekommt die SysTr-Gravur schon über die Waben-Regel oben */
+/* Test given.money (owner 2026-12-14): Wellenband unter der großen Sonne, kleine Erd-Guilloche darunter = Wolken zwischen Sonne und Erde */
+html[data-motiv="wolken"][data-grund="ruhig-note"] { --grund: url(kontor/bank-guilloche-wolken.svg) center/cover no-repeat, #f1ead6; }
+html[data-motiv="wolken"][data-grund="ruhig-stahl"] { --grund: radial-gradient(ellipse 120% 90% at 60% 35%, transparent 50%, rgba(0, 0, 0, .45)),
+           url(kontor/stahl-guilloche-wolken.svg) center/cover no-repeat, url(kontor/stahl-dunkel.webp) 0 0/512px 288px, #29292a; }
+/* Hochformat (Handy, Tablet hochkant; owner 2026-12-14): eigene Anordnung Sonne – Wolken – Erde, damit die Erde nicht seitlich abgeschnitten wird. Rein dekorativ (.grund ist aria-hidden, Text liegt auf eigener Fläche). */
+@media (max-aspect-ratio: 4/5) {
+  html[data-motiv="wolken"][data-grund="ruhig-note"] { --grund: url(kontor/bank-guilloche-wolken-hoch.svg) center/cover no-repeat, #f1ead6; }
+  html[data-motiv="wolken"][data-grund="ruhig-stahl"] { --grund: radial-gradient(ellipse 120% 90% at 60% 35%, transparent 50%, rgba(0, 0, 0, .45)),
+           url(kontor/stahl-guilloche-wolken-hoch.svg) center/cover no-repeat, url(kontor/stahl-dunkel.webp) 0 0/512px 288px, #29292a; }
+}
+html[data-motiv="waben"][data-grund="ruhig-note"] { --grund: url(kontor/systr-papier.svg) center/cover no-repeat, #f1ead6; }
+html[data-grund="ruhig-dunkel"] { --grund-farbe: #2a2c31; --grund: #2a2c31; --schatten-paneel: 0 0 0 transparent; }
+html[data-grund^="ruhig"] {
+  --schrift: "Manrope", "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --schrift-titel: var(--schrift);
+  font-size: calc(clamp(112%, 1rem + .3vw, 126%) * var(--groesse, 1));
+}
+html[data-paneel="ruhig-hell"], html[data-rahmen="ruhig-hell"] :is(.kopf, .fuss) {
+  color-scheme: light;
+  --flaeche: #f8f4e6; --flaeche-ruhig: #efead8;
+  --text: #111; --leise: #6b6558;
+  --linie: rgba(40, 32, 16, .14); --linie-stark: rgba(40, 32, 16, .32);
+  --akzent: #7a4a12; --akzent-text: #fffaf0;
+  --feld: #fff; --rand: rgba(40, 32, 16, .07);
+  --kantenglanz: inset 2px 2px 6px rgba(60, 48, 24, .16), inset -2px -2px 4px rgba(255, 255, 255, .9); --dicke: 0 0 0 transparent;
+  --praegung: 0 0 0 transparent; --naht: 0 none transparent;
+  --niete-hell: #e3dccb; --niete-dunkel: rgba(0, 0, 0, .18);
+}
+html[data-paneel="ruhig-dunkel"], html[data-rahmen="ruhig-dunkel"] :is(.kopf, .fuss) {
+  color-scheme: dark;
+  --flaeche: #212327; --flaeche-ruhig: #1b1d20;
+  --text: #ecebe6; --leise: #a3a198;
+  --linie: rgba(236, 235, 230, .14); --linie-stark: rgba(236, 235, 230, .32);
+  --akzent: #e2b35a; --akzent-text: #2a1a05;
+  --feld: #1d1f22; --rand: rgba(236, 235, 230, .05);
+  --kantenglanz: inset 2px 2px 6px rgba(0, 0, 0, .55), inset -2px -2px 4px rgba(255, 255, 255, .05); --dicke: 0 0 0 transparent;
+  --praegung: 0 0 0 transparent; --naht: 0 none transparent;
+  --niete-hell: #5a5d63; --niete-dunkel: rgba(0, 0, 0, .4);
+}
