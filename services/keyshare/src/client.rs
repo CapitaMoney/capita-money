@@ -37,8 +37,13 @@ fn error_code(response: ureq::Response) -> String {
         .unwrap_or_default()
 }
 
+/// Every request on a connection of its own: the server (`tiny_http`) can
+/// leave a new connection waiting behind ones kept open, never answering it.
 fn agent(timeout: Duration) -> ureq::Agent {
-    ureq::AgentBuilder::new().timeout(timeout).build()
+    ureq::AgentBuilder::new()
+        .timeout(timeout)
+        .max_idle_connections(0)
+        .build()
 }
 
 /// The share holders of a key over HTTP, asked all at once.
