@@ -10,9 +10,11 @@
 //
 // Keeps (prefixed "wallet."): "demo" – the demo's state, "book" – what this
 // device last read from the ledger (money.js), "offset" – the demo's jump
-// ahead in time.
+// ahead in time, "country" – where the person lives, "rates" – today's
+// exchange rates (price.js).
 import * as L from "./logic.js";
 import * as M from "./money.js";
+import * as P from "./price.js";
 import * as R from "../../native/reminder.js";
 
 export const manifest = Object.freeze({
@@ -67,6 +69,16 @@ export const html = `
     <div class="qr" id="qr" role="img" aria-label="Your payment code"></div>
     <p class="who" id="receive-name"></p>
     <p class="sub" id="receive-state" role="status"></p>
+    <details id="price-help">
+      <summary>What could I ask?</summary>
+      <label class="label" for="price-country">Where you live</label>
+      <select id="price-country" class="field small price-country"></select>
+      <label class="label" for="price-local" id="price-local-label">Your price</label>
+      <input id="price-local" class="field small" inputmode="decimal" placeholder="0.00">
+      <p class="sub" id="price-hint" role="status"></p>
+      <button class="btn small" id="price-use" hidden></button>
+      <p class="fine">A recommendation only – you set the price. Price levels: World Bank (CC BY 4.0).</p>
+    </details>
     <label class="label" for="receive-amount">Ask for an amount (optional)</label>
     <input id="receive-amount" class="field small" inputmode="decimal" placeholder="0.00">
   </section>
@@ -83,6 +95,7 @@ export const html = `
     <button class="back" data-back aria-label="Back">‹</button>
     <h2 id="amount-to">To</h2>
     <div class="amount big entry"><span id="amount-show">0</span><small>Capita</small></div>
+    <p class="sub" id="amount-local"></p>
     <p class="sub" id="amount-hint"></p>
     <div class="keys" id="keys">
       <button>1</button><button>2</button><button>3</button>
@@ -122,7 +135,11 @@ export const parts = {
     <ul class="list" id="recent"></ul>
     <button class="link" data-go="history">See all</button>`,
   "settings.about": `
-      <p class="fine" id="verified-until"></p>`,
+      <p class="fine" id="verified-until"></p>
+      <label class="label" for="home-country">Where you live</label>
+      <select id="home-country" class="field small price-country"></select>
+      <p class="fine">Shows prices in your own currency too. With a country chosen, the app reads
+        a public table of exchange rates from cdn.jsdelivr.net, at most once a day.</p>`,
   "settings.more": `
     <div class="card demo" id="settings-demo">
       <p class="label">Demo</p>
@@ -189,6 +206,8 @@ export function install(core) {
       $("#receive-name").textContent = account.name();
       $("#receive-state").textContent = "";
       drawQr();
+      fillCountries();
+      recommend();
       if (real()) watchReceive();
     },
     send() {
@@ -228,6 +247,7 @@ export function install(core) {
       list($("#all"), [...face().history].reverse());
     },
   };
+  bus.on("core.screen.settings", fillCountries);
   bus.on("core.screen.home", () => {
     if (!mine()) return;
     if (real()) refreshHome(); else collectNow();
@@ -503,6 +523,67 @@ export function install(core) {
     } catch { /* left the screen, or no connection: the home screen reads again */ }
   }
 
+  // ------------------------------------------------------------ prices (rule 2)
+  let table = null; // prices.json, read when first needed
+  async function levels() {
+    try {
+      table ??= await (await fetch(new URL("prices.json", import.meta.url))).json();
+    } catch { /* not there now: no recommendation */ }
+    return table;
+  }
+  /** The price level where this person lives, or null (not said, or no rates). */
+  async function here() {
+    const country = store.get("country");
+    if (!country || !(await levels())) return null;
+    return P.level(table, await P.rates(store), country);
+  }
+  async function fillCountries() {
+    if (!(await levels())) return;
+    const names = new Intl.DisplayNames(["en"], { type: "region" });
+    const list = Object.keys(table.countries).map((cc) => [cc, names.of(cc)]).sort((a, b) => a[1].localeCompare(b[1]));
+    for (const select of document.querySelectorAll(".price-country")) {
+      if (!select.options.length) {
+        select.replaceChildren(new Option("Choose a country", ""), ...list.map(([cc, name]) => new Option(name, cc)));
+      }
+      select.value = store.get("country") || "";
+    }
+  }
+  let recommended = 0;
+  async function recommend() {
+    const country = store.get("country");
+    const price = P.parsePrice($("#price-local").value);
+    const l = await here();
+    // A later keystroke or choice has its own run.
+    if (country !== store.get("country") || price !== P.parsePrice($("#price-local").value)) return;
+    const currency = table?.countries[country]?.[0];
+    $("#price-local-label").textContent = currency ? `Your price in ${currency}` : "Your price";
+    recommended = l && price ? P.toCapita(l, price) : 0;
+    // The largest amount a code can ask for.
+    if (recommended > 999999999) recommended = 0;
+    $("#price-use").hidden = !recommended;
+    $("#price-use").textContent = `Ask for ${L.formatCents(recommended)} Capita`;
+    $("#price-hint").textContent = !country || !price ? ""
+      : recommended ? `Recommended: ${L.formatCents(recommended)} Capita`
+        : "No recommendation right now.";
+  }
+  for (const select of document.querySelectorAll(".price-country")) {
+    select.addEventListener("change", () => {
+      store.set("country", select.value);
+      recommend();
+    });
+  }
+  $("#price-local").addEventListener("input", recommend);
+  $("#price-use").addEventListener("click", () => {
+    $("#receive-amount").value = L.formatCents(recommended).replace(/ /g, "");
+    drawQr();
+  });
+  /** The grey figure for the buyer: about this much in their own money. */
+  async function paintLocal(cents) {
+    const l = cents > 0 ? await here() : null;
+    if (cents !== (L.parseAmount(entry || "0") ?? 0)) return;
+    $("#amount-local").textContent = l ? `≈ ${P.money(P.toLocal(l, cents), l.currency)} where you live` : "";
+  }
+
   // ------------------------------------------------------------ send
   let sendTo = null; // { name, account } – the demo's people have no account
   let asked = null; // cents a scanned code asks for
@@ -541,6 +622,7 @@ export function install(core) {
     $("#amount-show").textContent = entry || "0";
     const cents = L.parseAmount(entry || "0") ?? 0;
     const can = face().spendable;
+    paintLocal(cents);
     const ok = cents > 0 && cents <= can;
     $("#send-go").disabled = !ok;
     $("#send-go").textContent = cents > 0 ? `Send ${L.formatCents(cents)} Capita` : "Send";

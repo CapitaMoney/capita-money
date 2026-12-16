@@ -25,7 +25,7 @@ The app is a small core and features it loads from one list, `features/list.js`.
 
 | Feature | Screens | What |
 |---|---|---|
-| `wallet` | gift, verified, receive, send, amount, sent, history (+ balance and recent on home, demo in settings) | the money – the ledger's on a test network (ADR 0027), else the demo (`logic.js`); `money.js`: the ledger's money as the screens show it |
+| `wallet` | gift, verified, receive, send, amount, sent, history (+ balance and recent on home, demo in settings) | the money – the ledger's on a test network (ADR 0027), else the demo (`logic.js`); `money.js`: the ledger's money as the screens show it; `price.js`: the price recommendation (rule 2) by the World Bank's price levels (`prices.json`, rebuilt yearly with `scripts/price-levels.mjs`) and daily exchange rates from cdn.jsdelivr.net, read only once a person has chosen a country |
 | `verify` | verify, doc, check, handover | verification on this phone (chip and face) or handed to a phone (ADR 0021, 0024, 0025) |
 | `devices` | devices, adddevice, link | the devices of one account, linking a new one, the main device (ADR 0020) |
 | `helper` | helper | help someone verify: scan their code, then the verify feature checks their document |

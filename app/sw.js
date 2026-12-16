@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Offline shell: the app opens without network. Change VERSION with every release.
-const VERSION = "capita-proto-13";
+const VERSION = "capita-proto-14";
 const FILES = ["./", "index.html", "app.js",
   // the core (ADR 0034 point 5)
   "core/index.js", "core/device.js", "core/store.js", "core/bus.js", "core/loader.js", "core/ui.js", "core/scan.js", "core/theme.js",
@@ -10,6 +10,7 @@ const FILES = ["./", "index.html", "app.js",
   "native/ondevice.js", "native/face-worker.js",
   // the features (features/list.js)
   "features/list.js", "features/wallet/index.js", "features/wallet/logic.js", "features/wallet/money.js",
+  "features/wallet/price.js", "features/wallet/prices.json",
   "features/verify/index.js", "features/devices/index.js", "features/helper/index.js", "features/network/index.js",
   // the voting feature; its module and key (1.7 MB) load when a vote is made
   "features/voting/index.js", "features/voting/chain.js", "features/voting/wasm.js",
