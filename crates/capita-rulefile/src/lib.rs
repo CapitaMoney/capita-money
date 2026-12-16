@@ -498,6 +498,8 @@ pub struct Verification {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DoorRules {
+    /// Whether Capita can be bought at all (rule 3: they cannot).
+    pub open: Rule<bool>,
     /// Capita one euro buys.
     pub capita_per_euro: Rule<Money>,
     /// Most euro one payment may bring in.
@@ -1482,6 +1484,8 @@ impl RuleSet {
             price,
             price.value.to_string(),
         ));
+        let open = &self.door.open;
+        lines.push(value("door.open", open, open.value.to_string()));
         let rate = &self.door.capita_per_euro;
         lines.push(value("door.capita_per_euro", rate, rate.value.to_string()));
         let max = &self.door.max_payment_eur;

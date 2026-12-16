@@ -4,6 +4,8 @@ Status: accepted for the alpha (2026-11-14). Built and tested: `capita-door` (vo
 
 Decided (owner 2026-11-14): this door is kept; the parallel first build (PR 4, `services/euro-door`, ticket codes in a file of the identity service) is not taken. Its decision chain = ledger stands as ADR 0016.
 
+**Switched off (2026-12-16, rule 3: Capita are only earned, never bought):** `door.open = false` in the rule file. The runtime refuses every voucher and the door service refuses orders for Capita; verification tickets are not affected. The code stays. The root call `capita.purchase` of the test chain still exists.
+
 ## Context
 The rules diary allows one way only: euros → Capita (buying), never Capita → euros (diary 3). Euros pay two things: Capita bought by anybody who wants more (diary 2, FAQ "winners") and verifications, 1 € each, often paid by sponsors (diary 6). ADR 0004 started on GNU Taler as the ledger; the chain (M2, M3) was built since, and the owner wants no central controller (2discuss H). 2discuss N named a third way: GNU Taler as the way to pay euros, the chain as the ledger that creates Capita. This ADR builds that way. ADR 0016 settled the ledger: the chain. The door would work on a Taler-first ledger too, because it only signs.
 

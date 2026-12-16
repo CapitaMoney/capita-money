@@ -339,11 +339,15 @@ jobs:
             [ -n "$genesis" ] && break
           done
           [ -n "$genesis" ] || { tail -n 30 node-door.log; exit 1; }
+          # The rules sell no Capita (door.open = false); the door's own copy
+          # does, to get a voucher for the node to judge.
+          cp -r rules door-rules
+          sed -i '/^\[door.open\]/,/^value/s/^value = false/value = true/' door-rules/dev-fast.toml
           door() {   # $1 = port, $2 = seed text
             mkdir -p "door-$1"
             printf '%s' "$2" | od -An -tx1 | tr -d ' \n' > "door-$1/seed.hex"
             echo "Bearer mock" > "door-$1/auth.txt"
-            printf 'listen = "127.0.0.1:%s"\nrules = "%s/rules/dev-fast.toml"\nstore = "orders.jsonl"\n[host]\naudience = "%s"\ndoor = 0\n[keys]\nsigning_seed_file = "seed.hex"\n[merchant]\nbase_url = "http://127.0.0.1:8791/instances/capita/"\nauthorization_file = "auth.txt"\ncurrency = "KUDOS"\n[chain]\nrpc_url = "http://127.0.0.1:9966"\n' "$1" "$PWD" "$genesis" > "door-$1/door.toml"
+            printf 'listen = "127.0.0.1:%s"\nrules = "%s/door-rules/dev-fast.toml"\nstore = "orders.jsonl"\n[host]\naudience = "%s"\ndoor = 0\n[keys]\nsigning_seed_file = "seed.hex"\n[merchant]\nbase_url = "http://127.0.0.1:8791/instances/capita/"\nauthorization_file = "auth.txt"\ncurrency = "KUDOS"\n[chain]\nrpc_url = "http://127.0.0.1:9966"\n' "$1" "$PWD" "$genesis" > "door-$1/door.toml"
             ./target/release/capita-door "door-$1/door.toml" > "door-$1/log" 2>&1 &
           }
           ask() {    # $1 = port; answers the "chain" field once the order is paid

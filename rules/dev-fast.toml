@@ -106,7 +106,7 @@ note = "Longest random wait of the app between the tap and sending a ballot, so 
 name = "dev-fast"
 title = "Fast numbers for developers"
 diary = "none – examples"
-params_version = 2
+params_version = 3
 
 [issuance.claim_window]
 value = "off"
@@ -356,10 +356,10 @@ source = "test chain"
 note = "Without effect while the rate is off."
 
 [accounts.closed_balance]
-value = "keep"
-status = "example"
-source = "test chain"
-note = "The balance of a closed account stays."
+value = "burn"
+status = "decided"
+source = "rule 20 (owner 2026-11-16, earn-only 2026-12-07)"
+note = "What happens to the balance of a closed account: \"keep\" or \"burn\". burn: all its Capita are destroyed."
 
 [sponsoring.keys]
 value = []
@@ -402,6 +402,12 @@ value = "1.00"
 status = "example"
 source = "test chain"
 note = "Euro price of one verification."
+
+[door.open]
+value = false
+status = "decided"
+source = "rule 3 (earn-only, owner 2026-12-07)"
+note = "Whether Capita can be bought with euro at the euro door. false: the chain and the door service refuse every purchase; the code stays. Verification tickets are not Capita and stay on sale."
 
 [door.capita_per_euro]
 value = "1.00"

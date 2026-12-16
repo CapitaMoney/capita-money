@@ -13,6 +13,9 @@
 #
 # Then open http://127.0.0.1:8790 in the browser.
 #
+# Capita are only earned (door.open = false in rules/alpha.toml): orders for
+# Capita are refused. To try the built door, set it to true in your copy.
+#
 # Settings (environment):
 #   TALER_BACKEND   merchant instance   (default https://backend.demo.taler.net/instances/sandbox/)
 #   TALER_AUTH      Authorization header (default "Bearer secret-token:sandbox")

@@ -313,6 +313,12 @@ note = "Euro price of one verification: 1 € = 1 verification. Read by identity
 
 # -------------------------------------------------------------------- door
 
+[door.open]
+value = true
+status = "decided"
+source = "rule 3 (earn-only, owner 2026-12-07)"
+note = "Whether Capita can be bought with euro at the euro door. false: the chain and the door service refuse every purchase; the code stays. Verification tickets are not Capita and stay on sale."
+
 [door.capita_per_euro]
 value = "1.00"
 status = "default"
