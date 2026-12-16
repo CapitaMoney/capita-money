@@ -18,6 +18,7 @@ capita-credential = { workspace = true, features = ["std"] }
 capita-attest = { workspace = true }
 capita-door = { workspace = true, features = ["std"] }
 capita-face = { path = "../face" }
+capita-http = { workspace = true }
 capita-keyshare = { workspace = true }
 capita-keyshare-service = { workspace = true }
 capita-mrtd = { workspace = true, features = ["check"] }
@@ -32,7 +33,6 @@ openssl = "0.10.73"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10.9"
-tiny_http = "0.12"
 toml = { version = "1.2", default-features = false, features = ["parse", "serde"] }
 ureq = { version = "2.12", default-features = false, features = ["tls", "json"] }
 

@@ -41,15 +41,16 @@
 //! age (ADR 0026).
 //!
 //! The service is meant to stand behind a web server that speaks TLS. It
-//! writes no personal data to its log.
+//! writes no personal data to its log. Reading and writing, and the limits
+//! on slow callers, are `capita-http` (ADR 0040).
 
 use std::collections::BTreeMap;
-use std::io::Read;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use capita_face::live::Step;
 use capita_face::outcome::Outcome;
+use capita_http::{Lane, Refused, Response, Rule, Server};
 use capita_mrtd::digests::GroupDigests;
 use capita_person_key::KeyService;
 use serde::Deserialize;
@@ -65,11 +66,11 @@ use crate::store::Store;
 use crate::{hex, unhex_n};
 
 /// Longest request body read, in bytes.
-const MAX_BODY: u64 = 16 * 1024;
+const MAX_BODY: usize = 16 * 1024;
 /// How long a person has to come back from Challenger, in seconds.
 const SESSION_SECS: u64 = 3 * 3_600;
 /// Longest request of a document check: chip data and frames, in base64.
-const DOCUMENT_MAX_BODY: u64 = 16 * 1024 * 1024;
+const DOCUMENT_MAX_BODY: usize = 16 * 1024 * 1024;
 /// How long a document check may take from start to finish, in seconds:
 /// holding a document to the phone may take a while, and a failed face
 /// check may be tried again (`ondevice.tries`); each challenge holds
@@ -918,17 +919,73 @@ pub fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// Headers that let the app call the service from its own origin.
-fn cors() -> Vec<tiny_http::Header> {
-    [
-        ("Access-Control-Allow-Origin", "*"),
-        ("Access-Control-Allow-Methods", "GET, POST, OPTIONS"),
-        ("Access-Control-Allow-Headers", "content-type"),
-        ("Access-Control-Max-Age", "600"),
-    ]
-    .iter()
-    .filter_map(|(k, v)| tiny_http::Header::from_bytes(k.as_bytes(), v.as_bytes()).ok())
-    .collect()
+/// The same with the headers that let the app call the service from its own
+/// origin (app.capitamoney.com, the Android shell): no cookies, no
+/// credentials, so any origin.
+fn with_cors(response: Response) -> Response {
+    response
+        .header("access-control-allow-origin", "*")
+        .header("access-control-allow-methods", "GET, POST, OPTIONS")
+        .header("access-control-allow-headers", "content-type")
+        .header("access-control-max-age", "600")
+}
+
+fn answered((status, answer): Answer) -> Response {
+    with_cors(Response::json(status, &answer))
+}
+
+impl<K, S> capita_http::Service for App<K, S>
+where
+    K: KeyService + Send,
+    S: Store + Send,
+{
+    fn rule(_method: &str, target: &str) -> Rule {
+        let path = target.split('?').next().unwrap_or_default();
+        let body_limit = if path == "/v1/document/finish" {
+            DOCUMENT_MAX_BODY
+        } else {
+            MAX_BODY
+        };
+        let lane = match path {
+            // these ask Challenger or the key holders, or compute for long
+            "/v1/document/finish"
+            | "/v1/challenger/start"
+            | "/v1/challenger/callback"
+            | "/v1/test-check" => Lane::Outside,
+            _ => Lane::Own,
+        };
+        Rule { body_limit, lane }
+    }
+
+    fn refusal(why: Refused) -> Response {
+        answered(refuse(why.status(), "request", why.message()))
+    }
+
+    fn answer(&self, request: capita_http::Request) -> Response {
+        if request.method == "OPTIONS" {
+            return with_cors(Response::new(204, ""));
+        }
+        // Path without query: a query may hold a code.
+        let path = request.path();
+        if let Some(file) = self.model_file(&request.method, &request.target) {
+            let response = file
+                .and_then(|file| std::fs::File::open(file).ok())
+                .and_then(|file| Response::file(file).ok())
+                .map(|response| {
+                    with_cors(
+                        response
+                            .header("content-type", "application/octet-stream")
+                            .header("cache-control", "public, max-age=31536000, immutable"),
+                    )
+                })
+                .unwrap_or_else(|| answered(refuse(404, "not-found", "no such model")));
+            eprintln!("{} {path} {}", request.method, response.status());
+            return response;
+        }
+        let (status, answer) = self.handle(&request.method, &request.target, &request.body, now());
+        eprintln!("{} {path} {status}", request.method);
+        answered((status, answer))
+    }
 }
 
 /// Listens on `listen` and answers requests until the process ends.
@@ -937,109 +994,7 @@ where
     K: KeyService + Send,
     S: Store + Send,
 {
-    let server = tiny_http::Server::http(listen).map_err(|e| format!("{listen}: {e}"))?;
+    let server = Server::bind(listen).map_err(|e| format!("{listen}: {e}"))?;
     eprintln!("capita-issuer: listening on {listen}");
-    serve_on(app, &server);
-    Ok(())
-}
-
-/// Answers the requests of `server` until it is unblocked, once per thread.
-pub fn serve_on<K, S>(app: &App<K, S>, server: &tiny_http::Server)
-where
-    K: KeyService + Send,
-    S: Store + Send,
-{
-    std::thread::scope(|scope| {
-        for _ in 0..4 {
-            scope.spawn(|| {
-                while let Ok(mut request) = server.recv() {
-                    let limit = if request.url().starts_with("/v1/document/finish") {
-                        DOCUMENT_MAX_BODY
-                    } else {
-                        MAX_BODY
-                    };
-                    let mut body = Vec::new();
-                    let read = request
-                        .as_reader()
-                        .take(limit.saturating_add(1))
-                        .read_to_end(&mut body);
-                    // The app runs on another origin (app.capitamoney.com, the
-                    // Android shell): it may call the service; no cookies,
-                    // no credentials, so any origin.
-                    if request.method() == &tiny_http::Method::Options {
-                        let mut response = tiny_http::Response::empty(204);
-                        for header in cors() {
-                            response.add_header(header);
-                        }
-                        let _ = request.respond(response);
-                        continue;
-                    }
-                    let method = request.method().as_str().to_owned();
-                    if let Some(file) = app.model_file(&method, request.url()) {
-                        let path = request.url().split('?').next().unwrap_or_default();
-                        let opened = file.and_then(|f| std::fs::File::open(f).ok());
-                        eprintln!(
-                            "{method} {path} {}",
-                            if opened.is_some() { 200 } else { 404 }
-                        );
-                        let _ = match opened {
-                            Some(opened) => {
-                                let mut response = tiny_http::Response::from_file(opened);
-                                for (k, v) in [
-                                    ("Content-Type", "application/octet-stream"),
-                                    ("Cache-Control", "public, max-age=31536000, immutable"),
-                                ] {
-                                    if let Ok(h) =
-                                        tiny_http::Header::from_bytes(k.as_bytes(), v.as_bytes())
-                                    {
-                                        response.add_header(h);
-                                    }
-                                }
-                                for header in cors() {
-                                    response.add_header(header);
-                                }
-                                request.respond(response)
-                            }
-                            None => {
-                                let mut response = tiny_http::Response::from_string(
-                                    refuse(404, "not-found", "no such model").1.to_string(),
-                                )
-                                .with_status_code(404);
-                                for header in cors() {
-                                    response.add_header(header);
-                                }
-                                request.respond(response)
-                            }
-                        };
-                        continue;
-                    }
-                    let (status, answer) = match read {
-                        Ok(_) if body.len() as u64 > limit => {
-                            refuse(413, "request", "request too long")
-                        }
-                        Ok(_) => {
-                            let method = request.method().as_str().to_owned();
-                            app.handle(&method, request.url(), &body, now())
-                        }
-                        Err(_) => refuse(400, "request", "unreadable request"),
-                    };
-                    // Path without query: a query may hold a code.
-                    let path = request.url().split('?').next().unwrap_or_default();
-                    eprintln!("{} {path} {status}", request.method());
-                    let mut response = tiny_http::Response::from_string(answer.to_string())
-                        .with_status_code(status);
-                    if let Ok(header) = tiny_http::Header::from_bytes(
-                        &b"Content-Type"[..],
-                        &b"application/json; charset=utf-8"[..],
-                    ) {
-                        response.add_header(header);
-                    }
-                    for header in cors() {
-                        response.add_header(header);
-                    }
-                    let _ = request.respond(response);
-                }
-            });
-        }
-    });
+    server.serve(app).map_err(|e| format!("{listen}: {e}"))
 }

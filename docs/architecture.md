@@ -165,8 +165,9 @@ Personal data never enters the core, the events or the ledger subjects: the core
 | Debt beyond the credit line | ledger refuses; core checks in plan | core + Ledger | balance never below −credit line |
 | Lost device | account bound to verified person, not to a key alone: after a new verification the account moves to the new key, with a waiting time in which the old key can object (ADR 0011, "A lost key") | core `recovery` + identity pallet | old account closed and empty, person on one account, supply unchanged |
 | Cheated or broken identity service moves accounts | waiting time of a move; the old key stops it (2discuss M) | identity pallet | – |
+| Slow, silent or hostile callers of a service | service threads get whole requests only; limits on time, size and number (ADR 0040) | `capita-http` | callers who never send their body: the others are answered |
 
-Out of scope for the core: denial of service, network security, operator key management (M4), legal classification (P04.3).
+Out of scope for the core (the services' server: row above): denial of service, network security, operator key management (M4), legal classification (P04.3).
 
 ## 7. Open rule questions carried as parameters or hooks
 

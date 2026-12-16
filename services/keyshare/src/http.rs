@@ -15,9 +15,9 @@
 //! The log names the client and the number of inputs, never an input (they
 //! are blinded anyway).
 
-use std::io::Read;
 use std::sync::{Mutex, RwLock};
 
+use capita_http::{Lane, Request, Response, Rule, Server, Service};
 use capita_keyshare::{answer, Gate, Holder, HolderSecret, KeyRecord, KeyShare, Refused};
 use rand_core::OsRng;
 use serde_json::{json, Value};
@@ -26,7 +26,7 @@ use crate::board::{Board, Opening, Post};
 use crate::{hex, unhex_n};
 
 /// Largest request body: 256 KiB (a deal for 64 holders is about 30 KiB).
-pub const MAX_BODY: u64 = 256 * 1024;
+pub const MAX_BODY: usize = 256 * 1024;
 
 struct Keyed {
     share: KeyShare,
@@ -249,46 +249,37 @@ impl Node {
     }
 }
 
+impl Service for Node {
+    fn rule(_method: &str, _target: &str) -> Rule {
+        Rule {
+            body_limit: MAX_BODY,
+            lane: Lane::Own,
+        }
+    }
+
+    fn refusal(why: capita_http::Refused) -> Response {
+        use capita_http::Refused as Why;
+        let code = match why {
+            Why::TooLong => "too-large",
+            Why::Late | Why::Unreadable => "malformed",
+            Why::Busy => "busy",
+            Why::Failed => "internal",
+        };
+        Response::json(why.status(), &refuse(why.status(), code).1)
+    }
+
+    fn answer(&self, request: Request) -> Response {
+        let (status, value) = self.handle(&request.method, &request.target, &request.body);
+        Response::json(status, &value)
+    }
+}
+
 /// Serves on `listen` until the process ends.
 ///
 /// # Errors
 /// If it cannot listen there.
 pub fn serve(node: &Node, listen: &str) -> Result<(), String> {
-    let server = tiny_http::Server::http(listen).map_err(|e| format!("{listen}: {e}"))?;
+    let server = Server::bind(listen).map_err(|e| format!("{listen}: {e}"))?;
     eprintln!("capita-keyshare: listening on {listen}");
-    serve_on(node, &server);
-    Ok(())
-}
-
-/// Serves on a server already listening (tests: port 0), with four
-/// threads, until the server is unblocked.
-pub fn serve_on(node: &Node, server: &tiny_http::Server) {
-    std::thread::scope(|scope| {
-        for _ in 0..4 {
-            scope.spawn(|| {
-                while let Ok(mut request) = server.recv() {
-                    let mut body = Vec::new();
-                    let read = request
-                        .as_reader()
-                        .take(MAX_BODY.saturating_add(1))
-                        .read_to_end(&mut body);
-                    let too_big = u64::try_from(body.len()).map_or(true, |n| n > MAX_BODY);
-                    let (status, value) = if read.is_err() || too_big {
-                        refuse(413, "too-large")
-                    } else {
-                        node.handle(request.method().as_str(), request.url(), &body)
-                    };
-                    let mut response = tiny_http::Response::from_string(value.to_string())
-                        .with_status_code(status);
-                    if let Ok(h) = tiny_http::Header::from_bytes(
-                        &b"Content-Type"[..],
-                        &b"application/json"[..],
-                    ) {
-                        response.add_header(h);
-                    }
-                    let _ = request.respond(response);
-                }
-            });
-        }
-    });
+    server.serve(node).map_err(|e| format!("{listen}: {e}"))
 }
