@@ -28,6 +28,8 @@
   <span class="brand">Capita</span>
   <!-- font size A− 100 % A+, filled by design/js/designwahl.js as on the websites -->
   <span class="groesse" id="groesse"></span>
+  <!-- light / dark, as on given.money: one button, filled by design/js/designwahl.js -->
+  <button type="button" class="bar-theme themenknopf" id="theme"></button>
   <button class="bar-settings" id="bar-settings" data-go="settings" aria-label="Settings" hidden>⚙</button>
 </header>
 <main id="app" aria-live="polite">
@@ -82,10 +84,6 @@
     </div>
     <div class="card" id="settings-net" hidden>
       <div class="row wrap" id="settings-entries"></div>
-    </div>
-    <div class="card">
-      <p class="label">Look</p>
-      <button type="button" class="btn small themenknopf" id="theme"></button>
     </div>
     <div data-slot="settings.cards"></div>
     <div class="card">

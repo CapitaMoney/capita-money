@@ -36,12 +36,13 @@ body{margin:0;min-height:100dvh;display:flex;flex-direction:column;gap:.6rem;
   box-shadow:var(--kantenglanz),var(--dicke),var(--schatten-paneel)}
 /* sizes in the bar are fixed: it must hold the size control on a narrow phone at 160 % */
 .brand{flex:1;min-width:0;text-align:center;font:600 18px var(--schrift-titel);text-shadow:var(--praegung)}
-.bar-back,.bar-settings{flex:none;min-width:28px;background:none;border:0;color:var(--text);cursor:pointer;
+.bar-back,.bar-theme,.bar-settings{flex:none;min-width:28px;background:none;border:0;color:var(--text);cursor:pointer;
   min-height:44px;padding:0;line-height:1;font-family:var(--schrift);text-shadow:var(--praegung)}
 /* hidden but keeping its place, so the bar does not jump between screens */
 .kopf>button[hidden]{display:block!important;visibility:hidden}
 .bar-back{font-size:32px}
 .bar-settings{font-size:24px}
+.bar-theme{font-size:20px}
 .groesse{flex:none;display:flex;gap:3px}
 .groesse button{font:400 13px/1 var(--schrift);min-width:30px;min-height:34px;padding:0 4px;cursor:pointer;
   color:var(--text);background:var(--feld);border:1px solid var(--rand);border-radius:3px}

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The look (design/, the same files as the websites): design/js/designwahl.js
-// sets the theme before the first paint and works the theme button in Settings
+// sets the theme before the first paint and works the theme button in the bar
 // (it starts light or dark as the phone). Here only what the app adds: its own
 // words for the letter sizes and the colour of the system bar.
 
