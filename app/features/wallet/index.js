@@ -27,7 +27,7 @@ export const manifest = Object.freeze({
   parts: ["home.top", "home.bottom", "settings.about", "settings.more"],
   rules: ["issuance", "verification"],
   uses: [
-    "go", "toast", "store", "bus", "scan", "task.run", "account.name", "account.exists", "account.reset", "ui.plain", "ui.drawQr",
+    "go", "toast", "words", "store", "bus", "scan", "task.run", "account.name", "account.exists", "account.reset", "ui.plain", "ui.drawQr",
     "device.on", "device.hasKey", "device.current", "device.money", "device.claimDue", "device.waitFor",
     "device.canReceive", "device.pay", "device.payCode", "device.wantDays",
   ],
@@ -42,23 +42,23 @@ export const html = `
   <section class="screen center" data-screen="gift">
     <p class="kicker" id="gift-hello">Welcome</p>
     <!-- issuance.welcome.seed of rules/alpha.toml -->
-    <div class="amount huge" aria-label="1.00 Capita"><span>1.00</span><small>Capita</small></div>
+    <div class="amount huge" aria-label="1.00 {units}"><span>1.00</span><small>{units}</small></div>
     <p class="lead">Your welcome gift – everyone gets one, once verified.</p>
-    <p>Verify once, free. Then every birthday brings Capita by your age – as many as sales between members cover.</p>
+    <p>Verify once, free. Then every birthday brings {units} by your age – as many as sales between members cover.</p>
     <div class="grow"></div>
-    <button class="btn primary" data-go="home">Open Capita</button>
+    <button class="btn primary" data-go="home">Open {app}</button>
   </section>
 
   <!-- the moment after a verification: the welcome gift, at once (ADR 0036) -->
   <section class="screen center" data-screen="verified">
     <div class="tick" aria-hidden="true">✓</div>
     <p class="kicker">Verified</p>
-    <div class="amount huge" id="verified-amount"><span id="verified-cents">0.00</span><small>Capita</small></div>
+    <div class="amount huge" id="verified-amount"><span id="verified-cents">0.00</span><small>{units}</small></div>
     <p class="lead" id="verified-lead"></p>
     <p id="verified-next"></p>
     <div class="grow"></div>
     <button class="btn" id="verified-notify" hidden>Allow notifications</button>
-    <p class="sub" id="verified-notify-note" hidden>So Capita can tell you when your birthday Capita arrive.</p>
+    <p class="sub" id="verified-notify-note" hidden>So {app} can tell you when your birthday {units} arrive.</p>
     <button class="btn primary" data-go="home">Done</button>
   </section>
 
@@ -94,7 +94,7 @@ export const html = `
   <section class="screen" data-screen="amount">
     <button class="back" data-back aria-label="Back">‹</button>
     <h2 id="amount-to">To</h2>
-    <div class="amount big entry"><span id="amount-show">0</span><small>Capita</small></div>
+    <div class="amount big entry"><span id="amount-show">0</span><small>{units}</small></div>
     <p class="sub" id="amount-local"></p>
     <p class="sub" id="amount-hint"></p>
     <div class="keys" id="keys">
@@ -122,7 +122,7 @@ export const html = `
 export const parts = {
   "home.top": `
     <div class="balance">
-      <div class="amount big"><span id="balance">0.00</span><small>Capita</small></div>
+      <div class="amount big"><span id="balance">0.00</span><small>{units}</small></div>
       <p class="sub" id="balance-sub"></p>
     </div>
     <div class="card next" id="next-card"></div>
@@ -156,7 +156,7 @@ const DEMO_PEOPLE = ["Anna", "Ben", "Chiara", "Dev", "Ewa"];
 const CLOCK_SLACK = 60000;
 
 export function install(core) {
-  const { go, toast, store, bus, account, ui, device: D } = core;
+  const { go, toast, store, bus, account, ui, words: W, device: D } = core;
   const $ = (sel) => document.querySelector(sel);
 
   // ------------------------------------------------------------ the demo's state
@@ -197,8 +197,8 @@ export function install(core) {
       const next = f.next;
       $("#verified-next").textContent = !next ? ""
         : next.cents > 0
-          ? `From now on every birthday brings Capita by your age, all at once – at today's numbers ${L.formatCents(next.cents)} Capita on ${birthdayText(next.t)}.`
-          : `From now on your birthdays bring Capita by your age, as soon as sales between members cover them. Next birthday: ${birthdayText(next.t)}.`;
+          ? `From now on every birthday brings ${W.units} by your age, all at once – at today's numbers ${L.formatCents(next.cents)} ${W.units} on ${birthdayText(next.t)}.`
+          : `From now on your birthdays bring ${W.units} by your age, as soon as sales between members cover them. Next birthday: ${birthdayText(next.t)}.`;
       offerReminder();
       remind(f);
     },
@@ -270,7 +270,7 @@ export function install(core) {
     ul.replaceChildren(...items.map((h) => {
       const li = document.createElement("li");
       const left = document.createElement("span");
-      left.textContent = L.describe(h);
+      left.textContent = W.fill(L.describe(h));
       const when = document.createElement("span");
       when.className = "when";
       when.textContent = day(h.t);
@@ -316,13 +316,13 @@ export function install(core) {
     const t = f.next?.t;
     const holds = t !== undefined && (real() ? M.isVerified(view(), t) : L.isVerified(state, t));
     // The demo's clock may run ahead of the phone's.
-    R.setReminder(holds ? R.remindAt(t, CLOCK_SLACK) - (now() - Date.now()) : null);
+    R.setReminder(holds ? R.remindAt(t, CLOCK_SLACK) - (now() - Date.now()) : null, `Open ${W.app} to see your birthday ${W.units}.`);
   }
   // Started afresh: nothing of the old account is left to remind of.
   if (!account.exists()) R.setReminder(null);
 
   // ------------------------------------------------------------ what the screens show
-  const LAPSED = "Your verification has run out. Your Capita stay – verify again to send them.";
+  const LAPSED = `Your verification has run out. Your ${W.units} stay – verify again to send them.`;
   // One face for both kinds of money: the ledger's on a test network, else the demo's.
   function face() {
     const t = now();
@@ -338,7 +338,7 @@ export function install(core) {
       cents: v?.cents ?? 0, spendable: M.isLapsed(v, t) ? 0 : M.spendableCents(v), lapsed: M.isLapsed(v, t),
       verified: M.isVerified(v, t), renew: M.wasVerified(v), next: M.nextBirthday(v, t),
       history: theBook().history, due: waiting ? M.claimableCents(v, t - CLOCK_SLACK) : 0,
-      note: note || M.statusNote(v) || (M.isLapsed(v, t) ? LAPSED : "") || (v && !v.account ? "Capita opens your account when you verify." : ""),
+      note: note || M.statusNote(v) || (M.isLapsed(v, t) ? LAPSED : "") || (v && !v.account ? `${W.app} opens your account when you verify.` : ""),
     };
   }
 
@@ -356,8 +356,8 @@ export function install(core) {
     if (!f.verified) {
       title.textContent = f.renew ? "Verify again" : "Receive your welcome gift";
       text.textContent = f.renew
-        ? "Your year is over. Verify again to receive Capita on your next birthday."
-        : "Verify once – about two minutes, free. Then every birthday brings Capita by your age.";
+        ? `Your year is over. Verify again to receive ${W.units} on your next birthday.`
+        : `Verify once – about two minutes, free. Then every birthday brings ${W.units} by your age.`;
       const b = document.createElement("button");
       b.className = "btn primary";
       b.dataset.go = "verify";
@@ -365,7 +365,7 @@ export function install(core) {
       items.push(b);
     } else if (f.due > 0) {
       // The birthday Capita wait for a confirmation with this device's key.
-      title.textContent = `${L.formatCents(f.due)} Capita for your birthday`;
+      title.textContent = `${L.formatCents(f.due)} ${W.units} for your birthday`;
       text.textContent = "Happy birthday! Confirm on this device to receive them.";
       const b = document.createElement("button");
       b.className = "btn primary";
@@ -375,15 +375,15 @@ export function install(core) {
     } else if (f.next) {
       // No promise: sales between members decide what the day pays (ADR 0036).
       if (f.next.cents > 0) {
-        title.textContent = `${L.formatCents(f.next.cents)} Capita on your birthday`;
+        title.textContent = `${L.formatCents(f.next.cents)} ${W.units} on your birthday`;
         text.textContent = `By your age, at today's numbers, all at once, on ${birthdayText(f.next.t)}. Sales between members decide the day's amount. They stay yours until you receive them.`;
       } else {
-        title.textContent = "Capita on your birthdays";
+        title.textContent = `${W.units} on your birthdays`;
         text.textContent = `By your age, as soon as sales between members cover them. Next birthday: ${birthdayText(f.next.t)}.`;
       }
     } else {
       title.textContent = "You are verified";
-      text.textContent = "Capita arrive on your birthdays once your date of birth is known: verify with your passport.";
+      text.textContent = `${W.units} arrive on your birthdays once your date of birth is known: verify with your passport.`;
     }
     card.replaceChildren(...items);
     list($("#recent"), f.history.slice(-4).reverse());
@@ -431,7 +431,7 @@ export function install(core) {
       if (onHome()) paintHome();
       await birthdays(false);
     } catch (e) {
-      note = ui.plain(e) ? "No connection – this is what Capita saw last." : "";
+      note = ui.plain(e) ? `No connection – this is what ${W.app} saw last.` : "";
     } finally {
       busy = false;
       if (onHome()) paintHome();
@@ -452,11 +452,11 @@ export function install(core) {
     if (!byTap && (waiting || Date.now() < quietUntil)) return;
     try {
       const before = theBook().cents ?? 0;
-      const after = await D.claimDue("Receive your birthday Capita");
+      const after = await D.claimDue(`Receive your birthday ${W.units}`);
       waiting = false;
       if (!after) { quietUntil = Date.now() + 3600000; return; }
       keepBook(M.settle(theBook(), after, Date.now(), { kind: "birthday" }));
-      toast(`Happy birthday! +${L.formatCents(after.cents - before)} Capita`);
+      toast(`Happy birthday! +${L.formatCents(after.cents - before)} ${W.units}`);
     } catch (e) {
       waiting = true;
       const why = ui.plain(e);
@@ -471,7 +471,7 @@ export function install(core) {
     if (r.state === state) return;
     state = r.state;
     save();
-    if (r.collected > 0) toast(`Happy birthday! +${L.formatCents(r.collected)} Capita`);
+    if (r.collected > 0) toast(`Happy birthday! +${L.formatCents(r.collected)} ${W.units}`);
   }
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible" && mine() && onHome()) {
@@ -519,7 +519,7 @@ export function install(core) {
         const seen = await sync();
         return seen.cents > before ? seen.cents - before : null;
       }, 300, signal, 3000);
-      if (got) $("#receive-state").textContent = `✓ ${L.formatCents(got)} Capita received`;
+      if (got) $("#receive-state").textContent = `✓ ${L.formatCents(got)} ${W.units} received`;
     } catch { /* left the screen, or no connection: the home screen reads again */ }
   }
 
@@ -561,9 +561,9 @@ export function install(core) {
     // The largest amount a code can ask for.
     if (recommended > 999999999) recommended = 0;
     $("#price-use").hidden = !recommended;
-    $("#price-use").textContent = `Ask for ${L.formatCents(recommended)} Capita`;
+    $("#price-use").textContent = `Ask for ${L.formatCents(recommended)} ${W.units}`;
     $("#price-hint").textContent = !country || !price ? ""
-      : recommended ? `Recommended: ${L.formatCents(recommended)} Capita`
+      : recommended ? `Recommended: ${L.formatCents(recommended)} ${W.units}`
         : "No recommendation right now.";
   }
   for (const select of document.querySelectorAll(".price-country")) {
@@ -625,7 +625,7 @@ export function install(core) {
     paintLocal(cents);
     const ok = cents > 0 && cents <= can;
     $("#send-go").disabled = !ok;
-    $("#send-go").textContent = cents > 0 ? `Send ${L.formatCents(cents)} Capita` : "Send";
+    $("#send-go").textContent = cents > 0 ? `Send ${L.formatCents(cents)} ${W.units}` : "Send";
     $("#amount-hint").textContent = face().lapsed ? LAPSED : cents > can
       ? `You have ${L.formatCents(can)} to send.`
       : `Available: ${L.formatCents(can)}`;
@@ -647,9 +647,9 @@ export function install(core) {
       $("#send-go").disabled = true;
       $("#send-go").textContent = "Sending …";
       try {
-        if (!(await D.canReceive(to.account))) throw new Error(`${to.name} has no Capita account on this network.`);
+        if (!(await D.canReceive(to.account))) throw new Error(`${to.name} has no ${W.app} account on this network.`);
         await sync();
-        const after = await D.pay(to.account, cents, `Send ${amount} Capita to ${to.name}`);
+        const after = await D.pay(to.account, cents, `Send ${amount} ${W.units} to ${to.name}`);
         keepBook(M.remember(M.settle(theBook(), after, Date.now(), { kind: "out", who: to.name }), to.name, to.account));
       } catch (e) {
         showEntry();
@@ -658,7 +658,7 @@ export function install(core) {
         return;
       }
     }
-    $("#sent-text").textContent = `${L.formatCents(cents)} Capita to ${to.name}`;
+    $("#sent-text").textContent = `${L.formatCents(cents)} ${W.units} to ${to.name}`;
     sendTo = null;
     go("sent", true);
   });
@@ -669,7 +669,7 @@ export function install(core) {
     const who = DEMO_PEOPLE[state.history.length % DEMO_PEOPLE.length];
     state = L.receive(state, who, 200, now());
     save();
-    toast(`${who} sent you 2.00 Capita`);
+    toast(`${who} sent you 2.00 ${W.units}`);
   });
   $("#demo-week").addEventListener("click", () => {
     if (real()) return;

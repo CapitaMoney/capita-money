@@ -1,6 +1,6 @@
 {
   "appId": "com.capitamoney.app",
-  "appName": "Capita",
+  "appName": "SysTr",
   "webDir": "www",
   "server": {
     "hostname": "app.capitamoney.com",

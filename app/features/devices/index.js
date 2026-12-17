@@ -15,7 +15,7 @@ export const manifest = Object.freeze({
   parts: ["welcome.join", "settings.cards"],
   rules: ["keys"],
   uses: [
-    "go", "toast", "need", "scan", "bus", "task", "account.name", "account.create", "ui",
+    "go", "toast", "words", "need", "scan", "bus", "task", "account.name", "account.create", "ui",
     "device.on", "device.hasKey", "device.current", "device.keysOf", "device.homeClaim", "device.hex", "device.keyRaw",
     "device.HOME_DELAY_SECS", "device.keepHome", "device.takeHomeNow", "device.askHome", "device.removeKey", "device.forget",
     "device.put", "device.take", "device.waitFor", "device.addKey", "device.newBox", "device.linkCode", "device.makeKey",
@@ -31,9 +31,9 @@ export const html = `
     <h2>Your devices</h2>
     <ul class="list" id="devices-list"><li class="empty">One moment …</li></ul>
     <div class="card" id="devices-claim" hidden></div>
-    <button class="btn" id="devices-add">Use Capita on another device</button>
+    <button class="btn" id="devices-add">Use {app} on another device</button>
     <div class="card" id="devices-lost"></div>
-    <p class="fine">Up to three devices. Removing Capita from a device removes its key.</p>
+    <p class="fine">Up to three devices. Removing {app} from a device removes its key.</p>
   </section>
 
   <section class="screen" data-screen="adddevice">
@@ -49,18 +49,18 @@ export const html = `
   <section class="screen center" data-screen="link">
     <button class="back" data-back aria-label="Back">‹</button>
     <h2>Join your account</h2>
-    <p>On your phone: Settings → Your devices → “Use Capita on another device”. Then scan this code.</p>
+    <p>On your phone: Settings → Your devices → “Use {app} on another device”. Then scan this code.</p>
     <div class="qr" id="link-qr" role="img" aria-label="Code for your phone"></div>
     <p class="sub" id="link-state">Waiting for your phone …</p>
   </section>`;
 
 export const parts = {
   "welcome.join": `
-    <button class="link" data-go="link" id="welcome-link" hidden>I already use Capita on another device</button>`,
+    <button class="link" data-go="link" id="welcome-link" hidden>I already use {app} on another device</button>`,
   "settings.cards": `
     <div class="card" id="settings-lost">
       <p class="label">Lost your phone?</p>
-      <p>Install Capita on the new one and verify again. Your Capita move over after a week – no passwords or secret words to keep.</p>
+      <p>Install {app} on the new one and verify again. Your {units} move over after a week – no passwords or secret words to keep.</p>
     </div>`,
 };
 
@@ -68,7 +68,7 @@ const platform = () => globalThis.Capacitor?.getPlatform?.() ?? "web";
 const day = (t) => new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 
 export function install(core) {
-  const { go, toast, bus, task, account, ui, device: D } = core;
+  const { go, toast, bus, task, account, ui, words: W, device: D } = core;
   const { plain, button, para } = ui;
   const $ = (sel) => document.querySelector(sel);
 
@@ -124,7 +124,7 @@ export function install(core) {
       if (iAmHome) {
         lost.append(para("Lost this phone?", "label"), para(keys.length > 1
           ? "Your other device can become the main one after seven days. Until then, this phone can say no."
-          : "Install Capita on the new phone and verify again. Your Capita move over after a week – nothing to write down."));
+          : `Install ${W.app} on the new phone and verify again. Your ${W.units} move over after a week – nothing to write down.`));
       } else if (!claim) {
         lost.append(
           para("Lost your main phone?", "label"),
@@ -150,7 +150,7 @@ export function install(core) {
     devices();
   }
   $("#devices-add").addEventListener("click", () => core.scan("Scan the new device",
-    "On the new device: open Capita, choose “I already use Capita on another device”.", (code) => {
+    `On the new device: open ${W.app}, choose “I already use ${W.app} on another device”.`, (code) => {
       if (code.what !== "link") { toast("That is not the code of a new device."); return go("devices", true); }
       takeLink(code);
     }));

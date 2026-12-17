@@ -1,6 +1,6 @@
 {
-  "name": "Capita",
-  "short_name": "Capita",
+  "name": "{app}",
+  "short_name": "{app}",
   "description": "Money everyone receives, equally.",
   "start_url": "./",
   "scope": "./",

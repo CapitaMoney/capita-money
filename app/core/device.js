@@ -8,6 +8,7 @@
 // balance is the ledger's, a payment is signed by this device's key
 // (ADR 0027).
 
+import { WORDS } from "./words.js";
 import * as K from "../chain/keys.js";
 import * as C from "../chain/calls.js";
 import * as L from "../chain/light.js";
@@ -157,7 +158,7 @@ export async function makeKey(name, linkTo = null) {
   if (kind === "hardware") {
     made = { key: (await K.hardwareKey()) ?? (await K.createHardwareKey()).key };
   } else if (kind === "passkey") {
-    const p = await K.createPasskey({ rpId: location.hostname, userName: name || "Capita" });
+    const p = await K.createPasskey({ rpId: location.hostname, userName: name || WORDS.app, appName: WORDS.app });
     made = { key: p.key, credentialId: K.hex(p.credentialId), rpId: location.hostname };
   } else {
     const d = await K.createDeviceKey();

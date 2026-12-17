@@ -170,6 +170,6 @@ test("history speaks plain words, never codes", () => {
   assert.equal(L.describe({ kind: "in", who: "Anna" }), "From Anna");
   assert.equal(L.describe({ kind: "welcome" }), "Welcome gift");
   assert.equal(L.describe({ kind: "gift" }), "Welcome gift");
-  assert.equal(L.describe({ kind: "age" }), "Your age in Capita");
+  assert.equal(L.describe({ kind: "age" }), "Your age in {units}");
   assert.equal(L.describe({ kind: "birthday" }), "Birthday");
 });

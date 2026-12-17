@@ -158,10 +158,10 @@ export async function passkeyPossible() {
 }
 
 /** Makes a passkey for the app's name. Answers the key and the credential id to ask for later. */
-export async function createPasskey({ rpId, userName }) {
+export async function createPasskey({ rpId, userName, appName }) {
   const cred = await navigator.credentials.create({
     publicKey: {
-      rp: { id: rpId, name: "Capita" },
+      rp: { id: rpId, name: appName },
       user: { id: crypto.getRandomValues(new Uint8Array(16)), name: userName, displayName: userName },
       challenge: crypto.getRandomValues(new Uint8Array(32)),
       pubKeyCredParams: [{ type: "public-key", alg: -7 }],

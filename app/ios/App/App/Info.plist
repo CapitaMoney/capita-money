@@ -7,7 +7,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-        <string>Capita</string>
+        <string>SysTr</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -52,9 +52,9 @@
 		<string>arm64</string>
 	</array>
 	<key>NFCReaderUsageDescription</key>
-	<string>Capita reads the chip of your passport or identity card to check that it is yours. Nothing is kept on this phone.</string>
+	<string>SysTr reads the chip of your passport or identity card to check that it is yours. Nothing is kept on this phone.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Capita films your face for a few seconds to compare it with the photo on the chip. Nothing is kept on this phone.</string>
+	<string>SysTr films your face for a few seconds to compare it with the photo on the chip. Nothing is kept on this phone.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Face ID confirms each use of your money key.</string>
 	<key>com.apple.developer.nfc.readersession.iso7816.select-identifiers</key>

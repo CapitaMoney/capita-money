@@ -4,6 +4,7 @@
 // itself stay out. design/ comes from scripts/sync-design.mjs. Run: npm run web
 import { cpSync, rmSync, mkdirSync, existsSync, writeFileSync, readFileSync, readdirSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { fill } from "../core/words.js";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -31,6 +32,12 @@ writeFileSync(join(out, "vendor", "smoldot", "LICENSE.txt"),
   "Source: https://github.com/smol-dot/smoldot (npm package smoldot@3.9.0, unchanged).\n");
 // The site's statement that the Android shell may use its passkeys (ADR 0023).
 cpSync(join(here, "well-known"), join(out, ".well-known"), { recursive: true });
+// The names (core/words.js) go into the core's page and the install manifest:
+// the browser reads both before any script runs.
+for (const f of ["index.html", "manifest.webmanifest"]) {
+  const p = join(out, f);
+  writeFileSync(p, fill(readFileSync(p, "utf8")));
+}
 // The offline shell's cache name = hash of everything shipped (sw.js): a
 // release that changes any file reaches phones; one that changes none keeps the cache.
 const all = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) =>

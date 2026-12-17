@@ -23,7 +23,7 @@ export const manifest = Object.freeze({
   parts: [],
   rules: ["identity", "verification"],
   uses: [
-    "go", "toast", "need", "bus", "task", "account.name", "ui",
+    "go", "toast", "words", "need", "bus", "task", "account.name", "ui",
     "device.on", "device.current", "device.account", "device.checkFor", "device.put", "device.take",
     "device.present", "device.newBox", "device.verifyCode", "device.waitFor",
   ],
@@ -38,7 +38,7 @@ export const html = `
     <div class="card">
       <p class="label">You receive</p>
       <p class="amount mid"><span>Your welcome gift</span><small>at once</small></p>
-      <p>Then Capita by your age on every birthday – as many as sales between members cover.</p>
+      <p>Then {units} by your age on every birthday – as many as sales between members cover.</p>
       <p class="label">It costs</p>
       <p>Nothing.</p>
     </div>
@@ -92,7 +92,7 @@ export const html = `
   <section class="screen center" data-screen="handover">
     <button class="back" data-back aria-label="Back">‹</button>
     <h2>Verify with a phone</h2>
-    <p>On a phone with Capita – your own or a helper's – open Settings, choose “Help someone verify” and scan this code.</p>
+    <p>On a phone with {app} – your own or a helper's – open Settings, choose “Help someone verify” and scan this code.</p>
     <div class="qr" id="handover-qr" role="img" aria-label="Code for the phone"></div>
     <p class="sub" id="handover-state">Waiting for the phone …</p>
   </section>`;
@@ -100,7 +100,7 @@ export const html = `
 const platform = () => globalThis.Capacitor?.getPlatform?.() ?? "web";
 
 export function install(core) {
-  const { go, toast, bus, task, account, ui, device: D } = core;
+  const { go, toast, bus, task, account, ui, words: W, device: D } = core;
   const { plain, button, para } = ui;
   const $ = (sel) => document.querySelector(sel);
   /** Tells the features that a person is verified; false if one says it could not be done. */
@@ -117,7 +117,7 @@ export function install(core) {
       box.append(
         para("With your passport: your phone reads its chip and films your face – about two minutes. This demo is not connected to a network, so it verifies at a tap."),
         button("Verify (demo)", true, async () => {
-          if (!(await verified(false))) return toast("Not enough Capita to pay the verification.");
+          if (!(await verified(false))) return toast(`Not enough ${W.units} to pay the verification.`);
           go("verified", true);
         }),
       );
@@ -134,7 +134,7 @@ export function install(core) {
       if (reader === "off") box.append(para("Switch on NFC in the phone's settings first.", "warn"));
     } else {
       box.append(
-        para("This device cannot read a passport chip. A phone with Capita – yours or a helper's – does it for this account."),
+        para(`This device cannot read a passport chip. A phone with ${W.app} – yours or a helper's – does it for this account.`),
         button("Use a phone", true, () => go("handover")),
       );
     }
@@ -203,7 +203,7 @@ export function install(core) {
         say("Handing over …", "wait");
         await D.put(target.box, "claim", answer);
         say("Done", "ok");
-        $("#check-sub").textContent = target.name ? `${target.name}'s Capita finishes by itself.` : "The other device finishes by itself.";
+        $("#check-sub").textContent = target.name ? `${target.name}'s ${W.app} finishes by itself.` : "The other device finishes by itself.";
       } else {
         say("Almost there …", "wait");
         await D.present(answer);

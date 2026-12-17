@@ -9,8 +9,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#f1ead6">
-<meta name="description" content="Capita – money everyone receives, equally. Prototype.">
-<title>Capita</title>
+<meta name="description" content="{app} – money everyone receives, equally. Prototype.">
+<title>{app}</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
@@ -25,7 +25,7 @@
      .back button gets the one here (core/index.js). -->
 <header class="kopf">
   <button class="bar-back" id="bar-back" data-back aria-label="Back" hidden>‹</button>
-  <span class="brand">Capita</span>
+  <span class="brand">{app}</span>
   <!-- font size A− 100 % A+, filled by design/js/designwahl.js as on the websites -->
   <span class="groesse" id="groesse"></span>
   <!-- light / dark, as on given.money: one button, filled by design/js/designwahl.js -->
@@ -39,8 +39,8 @@
 
   <!-- 0–10 s: one sentence, one button -->
   <section class="screen center" data-screen="welcome">
-    <div class="mark" aria-hidden="true">C</div>
-    <h1>Capita</h1>
+    <div class="mark" aria-hidden="true">{initial}</div>
+    <h1>{app}</h1>
     <p class="lead">Money everyone receives, equally.</p>
     <div class="grow"></div>
     <button class="btn primary" data-go="name">Start</button>
@@ -87,8 +87,8 @@
     </div>
     <div data-slot="settings.cards"></div>
     <div class="card">
-      <p class="label">About Capita</p>
-      <p>An experiment: what happens when every person receives the same small income? Capita cannot be bought, borrowed or sold for euros. It is spent among people.</p>
+      <p class="label">About {app}</p>
+      <p>An experiment: what happens when every person receives the same small income? {units} cannot be bought, borrowed or sold for euros. It is spent among people.</p>
       <div data-slot="settings.about"></div>
     </div>
     <div data-slot="settings.more"></div>

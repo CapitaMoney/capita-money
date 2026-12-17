@@ -189,7 +189,7 @@ export function parseAmount(text) {
   return Number(m[1]) * 100 + Number((m[2] || "").padEnd(2, "0"));
 }
 
-/** 1250 → "12.50" (no currency word: the screen adds "Capita"). */
+/** 1250 → "12.50" (no currency word: the screen adds the unit, core/words.js). */
 export function formatCents(cents) {
   const sign = cents < 0 ? "−" : "";
   const a = Math.abs(cents);
@@ -197,19 +197,19 @@ export function formatCents(cents) {
   return `${sign}${whole}.${String(a % 100).padStart(2, "0")}`;
 }
 
-/** Plain words for one line of history. Never ids, keys or codes. */
+/** Plain words for one line of history ({units}: the unit's name, filled by the screen). Never ids, keys or codes. */
 export function describe(item) {
   switch (item.kind) {
     case "welcome": return "Welcome gift";
     case "gift": return "Welcome gift"; // from before: the start grant
     case "verify": return "Verification"; // from before: paid in Capita
-    case "age": return "Your age in Capita"; // from before the payout schedule
+    case "age": return "Your age in {units}"; // from before the payout schedule
     case "birthday": return "Birthday";
-    case "monthly": return "Your Capita"; // from before Capita came by age
+    case "monthly": return "Your {units}"; // from before Capita came by age
     // On the ledger a line carries a name only if this device knew it (money.js).
     case "in": return item.who ? `From ${item.who}` : "Received";
     case "out": return item.who ? `To ${item.who}` : "Paid from another of your devices";
-    case "before": return "Your Capita so far";
+    case "before": return "Your {units} so far";
     default: return "";
   }
 }

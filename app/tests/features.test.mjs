@@ -102,6 +102,18 @@ test("a feature that does not fit is left out, the others load", () => {
   assert.throws(() => checkManifest({ ...modules.wallet.manifest, events: { on: ["core.made.up"], emit: [] } }, "wallet"), /not one the core sends/);
 });
 
+test("a feature takes from the core only what its manifest names (uses)", () => {
+  for (const id of FOLDERS) {
+    const text = read(`../features/${id}/index.js`);
+    const uses = modules[id].manifest.uses ?? [];
+    for (const list of all(/const \{([^}]+)\} = core;/g, text)) {
+      for (const key of list.split(",").map((k) => k.split(":")[0].trim()).filter(Boolean)) {
+        assert.ok(uses.some((u) => u === key || u.startsWith(`${key}.`)), `features/${id}: core.${key} is not in its manifest's uses`);
+      }
+    }
+  }
+});
+
 test("features reach each other only through the core", () => {
   const ALLOWED = /^(\.\/[\w-]+\.js|\.\.\/\.\.\/(chain|vendor|native)\/[\w./-]+)$/;
   for (const id of FOLDERS) {
