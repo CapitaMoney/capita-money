@@ -73,6 +73,8 @@ a{color:var(--akzent)}
 .lead{font-size:1.2rem}
 .kicker{font-family:var(--schrift-titel);font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--leise);margin-top:12vh}
 .fine{font-size:.82rem;color:var(--leise)}
+.consent{display:flex;gap:10px;align-items:flex-start;font-size:.9rem;cursor:pointer}
+.consent input{margin-top:.3em;flex:none;width:1.2em;height:1.2em}
 .sub{color:var(--leise);font-size:.9rem;text-align:center}
 .label{font-size:.8rem;letter-spacing:.08em;text-transform:uppercase;color:var(--leise);margin-bottom:2px}
 .section{font-size:.85rem;letter-spacing:.1em;text-transform:uppercase;color:var(--leise);margin-top:8px}

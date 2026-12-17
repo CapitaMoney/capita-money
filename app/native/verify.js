@@ -78,8 +78,13 @@ export const DIDIT = "The face check did not succeed this time. Another way to c
  * session key, the chip, the movements, the film, the signed finish.
  * `say` shows requests on the screen.
  */
-export async function verifyWithDocument({ service, account, ticket, helper, key, video, say, camera }) {
+export async function verifyWithDocument({ service, account, ticket, helper, key, video, say, camera, dedupConsent }) {
   const info = await serviceInfo(service).catch(() => ({}));
+  // The service keeps a face print only with consent (ADR 0030): asked again
+  // here, as the service says now, before the chip is read.
+  if (info.faceDedup && !dedupConsent) {
+    throw Object.assign(new Error("The identity service now looks for second accounts. Agree to it above, then continue."), { code: "consent" });
+  }
   const rules = info.faceCheck;
   if (rules?.policy === "phone") {
     const face = faceCheck();

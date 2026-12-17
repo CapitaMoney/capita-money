@@ -133,6 +133,8 @@ export async function connect(node, serviceUrl) {
     }
     saved.audience = genesis.toLowerCase();
     saved.checks = info.checks ?? [];
+    // Face dedup (ADR 0030): the document check asks for consent first.
+    saved.faceDedup = !!info.faceDedup;
     keep();
     return info;
   } catch (e) {

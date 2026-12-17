@@ -17,7 +17,7 @@ import { openCamera, close as closeCamera } from "../../native/film.js";
 export const manifest = Object.freeze({
   id: "verify",
   title: "Verification",
-  screens: ["verify", "doc", "check", "handover"],
+  screens: ["verify", "doc", "check", "handover", "held", "double"],
   entries: [],
   settings: [],
   parts: [],
@@ -71,6 +71,11 @@ export const html = `
         <button type="button" class="link" id="doc-mrz">Use the numbers on the back instead</button>
       </div>
       <p class="fine">Only to open the chip. Not kept, not sent.</p>
+      <!-- face dedup (ADR 0030): only when the identity service has it on -->
+      <label class="consent" id="doc-dedup" hidden>
+        <input type="checkbox" id="doc-dedup-yes">
+        <span>I agree: the identity service keeps a sealed print of the face on the document's chip, to find a second account of the same person. No photo, no name. It is forgotten when the account closes.</span>
+      </label>
       <p class="fine warn" id="doc-note" hidden>A German ID card does not let anyone but the authorities read its photo. Use a passport – the ID card with its PIN comes later.</p>
       <div class="grow"></div>
       <button class="btn primary" type="submit">Continue</button>
@@ -86,6 +91,26 @@ export const html = `
     <button class="btn primary" id="check-done" hidden>Done</button>
     <button class="btn" id="check-again" hidden>Try again</button>
     <button class="link" id="check-cancel">Cancel</button>
+  </section>
+
+  <!-- face dedup (ADR 0030): a person decides, never the machine -->
+  <section class="screen center" data-screen="held">
+    <div class="tick" aria-hidden="true">◷</div>
+    <h2>A person checks this first</h2>
+    <p>The face on this document looks like someone who has an account already. That can be twins, a lookalike or a mistake of the machine – so a person of the association looks at it, never the machine alone.</p>
+    <p class="sub" id="held-contact"></p>
+    <p class="fine">Nothing is lost. When the check is done, verify again.</p>
+    <div class="grow"></div>
+    <button class="btn primary" data-go="home">OK</button>
+  </section>
+
+  <section class="screen center" data-screen="double">
+    <div class="tick" aria-hidden="true">①</div>
+    <h2>One person, one account</h2>
+    <p>This person holds an account already. The account that exists stays; this one cannot be verified.</p>
+    <p class="fine">Lost the phone of the other account? Verify on a new phone with the document of that account: its {units} move over.</p>
+    <div class="grow"></div>
+    <button class="btn primary" data-go="home">OK</button>
   </section>
 
   <!-- a device that cannot check hands the check to a phone (ADR 0024, 0025) -->
@@ -142,6 +167,8 @@ export function install(core) {
 
   // ------------------------------------------------------------ the document
   let kind = "passport";
+  let consent = false; // to face dedup, for the one check the form starts
+  let dedupShown = false; // the service said so while checking
   let useCan = platform() !== "ios"; // iPhones open a chip only with the numbers
   function docFields() {
     document.querySelectorAll("[data-doc]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.doc === kind)));
@@ -151,6 +178,9 @@ export function install(core) {
     $("#doc-note").hidden = kind !== "card";
     for (const id of ["#doc-number", "#doc-born", "#doc-expiry"]) $(id).required = !can;
     $("#doc-can").required = can;
+    const dedup = !!D.current()?.faceDedup || dedupShown;
+    $("#doc-dedup").hidden = !dedup;
+    $("#doc-dedup-yes").required = dedup;
   }
   document.querySelectorAll("[data-doc]").forEach((b) => b.addEventListener("click", () => { kind = b.dataset.doc; docFields(); }));
   $("#doc-mrz").addEventListener("click", () => { useCan = false; docFields(); });
@@ -161,6 +191,7 @@ export function install(core) {
       ? { can: $("#doc-can").value.trim() }
       : { documentNumber: $("#doc-number").value, birthDate: $("#doc-born").value, expiryDate: $("#doc-expiry").value };
     if (can && !/^\d{6}$/.test(key.can)) return $("#doc-can").focus();
+    consent = $("#doc-dedup-yes").checked;
     // The numbers leave the form at once: nothing typed is kept.
     $("#doc-form").reset();
     useCan = platform() !== "ios";
@@ -193,7 +224,7 @@ export function install(core) {
     try {
       const answer = await verifyWithDocument({
         ...D.checkFor(target.account),
-        key, video, say,
+        key, video, say, dedupConsent: consent,
         camera: async () => { stream = await openCamera(video); checkView({ camera: true }); },
       });
       closeCamera(stream); stream = null;
@@ -218,6 +249,14 @@ export function install(core) {
       closeCamera(stream);
       const why = plain(e);
       if (!why || signal.aborted) return;
+      // Face dedup (ADR 0030): held for a person, or the double found.
+      if (e.code === "held" || e.code === "double-account") {
+        task.stop();
+        const contact = /please contact (.+)$/.exec(e.message)?.[1];
+        $("#held-contact").textContent = contact ? `Write to ${contact}; the person will ask to see the document.` : "";
+        return go(e.code === "held" ? "held" : "double", true);
+      }
+      if (e.code === "consent") { dedupShown = true; docFields(); }
       checkView({ again: true });
       say("Not verified", "no");
       $("#check-sub").textContent = why;
@@ -251,6 +290,8 @@ export function install(core) {
   return {
     render: {
       verify: ways,
+      held() {},
+      double() {},
       doc: core.need(() => {
         if (!target) target = { account: D.account(), name: null, box: null };
         $("#doc-title").textContent = target.box ? "Their document" : "Your document";
