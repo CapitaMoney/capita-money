@@ -241,5 +241,12 @@ export function start() {
   loadFeatures().finally(route);
   if ("serviceWorker" in navigator && location.protocol === "https:") {
     navigator.serviceWorker.register("sw.js").catch(() => {});
+    // A new release took over (sw.js): in the first seconds after opening,
+    // show it at once instead of the old copy; later it waits for the next
+    // opening, so nobody loses what they are typing.
+    const opened = Date.now(), had = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (had && Date.now() - opened < 10000) location.reload();
+    });
   }
 }

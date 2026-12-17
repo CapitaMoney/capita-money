@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Offline shell: the app opens without network. Change VERSION with every release.
-const VERSION = "capita-proto-14";
+// Offline shell: the app opens without network. VERSION is stamped by
+// scripts/build-www.mjs with the hash of every shipped file, so each change
+// that ships makes a new cache and phones get it (no hand-kept number).
+const VERSION = "capita-dev";
 const FILES = ["./", "index.html", "app.js",
   // the core (ADR 0034 point 5)
   "core/index.js", "core/device.js", "core/store.js", "core/bus.js", "core/loader.js", "core/ui.js", "core/scan.js", "core/theme.js",

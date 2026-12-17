@@ -2,7 +2,8 @@
 // Copies what the app ships into www/ – for the Android shell (Capacitor,
 // webDir) and for GitHub Pages. Tests, scripts, node_modules and the shell
 // itself stay out. design/ comes from scripts/sync-design.mjs. Run: npm run web
-import { cpSync, rmSync, mkdirSync, existsSync, writeFileSync } from "node:fs";
+import { cpSync, rmSync, mkdirSync, existsSync, writeFileSync, readFileSync, readdirSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -30,4 +31,16 @@ writeFileSync(join(out, "vendor", "smoldot", "LICENSE.txt"),
   "Source: https://github.com/smol-dot/smoldot (npm package smoldot@3.9.0, unchanged).\n");
 // The site's statement that the Android shell may use its passkeys (ADR 0023).
 cpSync(join(here, "well-known"), join(out, ".well-known"), { recursive: true });
-console.log(`www/: ${SHIP.length} entries`);
+// The offline shell's cache name = hash of everything shipped (sw.js): a
+// release that changes any file reaches phones; one that changes none keeps the cache.
+const all = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+  e.isDirectory() ? all(join(dir, e.name)) : [join(dir, e.name)]);
+const hash = createHash("sha256");
+for (const f of all(out).filter((f) => f !== join(out, "sw.js")).sort()) {
+  hash.update(f.slice(out.length)); hash.update(readFileSync(f));
+}
+const sw = join(out, "sw.js"), stamp = `capita-${hash.digest("hex").slice(0, 12)}`;
+const swText = readFileSync(sw, "utf8");
+if (!swText.includes('const VERSION = "capita-dev";')) throw new Error("sw.js: VERSION line not found");
+writeFileSync(sw, swText.replace('const VERSION = "capita-dev";', `const VERSION = "${stamp}";`));
+console.log(`www/: ${SHIP.length} entries, cache ${stamp}`);
