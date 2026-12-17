@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Writes features/wallet/prices.json: per country the currency and the price
 // level ratio (PPP conversion factor / official exchange rate, same year),
-// and the world's average price level, every person counting once.
+// and the yardstick: the price level of the median person on earth.
 // Numbers: © World Bank, World Development Indicators, CC BY 4.0. Currencies:
 // Unicode CLDR. Run once a year: node scripts/price-levels.mjs
 import { writeFileSync } from "node:fs";
+import { medianLevel } from "../features/wallet/price.js";
 
 // The World Bank's API answers 502 now and then: a few tries.
 const get = async (url, tries = 5) => {
@@ -42,12 +43,12 @@ for (const x of ppp.sort((a, b) => b.date - a.date)) {
   countries[cc] = [currency, Number(ratio.toPrecision(4)), Number(official.toPrecision(4)), Number(x.date)];
 }
 const sorted = Object.fromEntries(Object.entries(countries).sort(([a], [b]) => a.localeCompare(b)));
-// The yardstick: the average price level over all people in these countries
-// (not the US's, and not weighted by money spent).
+// The yardstick (rule 2, owner 2026-12-17): the price level of the person in
+// the middle when all people in these countries are lined up by it – not the
+// US's, not an average, not weighted by money spent, not by members.
 const latest = new Map(people.sort((a, b) => a.date - b.date).map((x) => [x.country.id, x.value]));
-const weighed = Object.entries(sorted).map(([cc, [, ratio]]) => [ratio, latest.get(cc) ?? 0]);
-const world = Number((weighed.reduce((sum, [r, n]) => sum + r * n, 0) / weighed.reduce((sum, [, n]) => sum + n, 0)).toPrecision(4));
+const world = medianLevel(Object.entries(sorted).map(([cc, [, ratio]]) => [ratio, latest.get(cc) ?? 0]));
 writeFileSync(new URL("../features/wallet/prices.json", import.meta.url),
   JSON.stringify({ source: "World Bank, World Development Indicators (PA.NUS.PPP / PA.NUS.FCRF / SP.POP.TOTL), CC BY 4.0", world, fields: ["currency", "ratio", "official rate", "year"], countries: sorted })
     .replace(/(\],)/g, "$1\n") + "\n");
-console.log(`${Object.keys(sorted).length} countries, world price level ${world}`);
+console.log(`${Object.keys(sorted).length} countries, median person's price level ${world}`);
