@@ -22,7 +22,7 @@ import { KEYS, concat, compact, bytesVec, fromHex, hex, keyBytes } from "./keys.
 /** Pallet indexes of the runtime (`runtime/src/lib.rs`) and the calls used. */
 export const PALLETS = Object.freeze({ capita: 10, credential: 22, keys: KEYS.pallet });
 export const CAPITA = Object.freeze({ open: 0, claim: 1, transfer: 2 });
-export const CREDENTIAL = Object.freeze({ present: 0, requestMove: 4 });
+export const CREDENTIAL = Object.freeze({ present: 0, requestMove: 4, stopMove: 5 });
 
 const u32le = (n) => Uint8Array.of(n & 255, (n >>> 8) & 255, (n >>> 16) & 255, (n >>> 24) & 255);
 function u64le(n) {
@@ -67,6 +67,13 @@ export function refusalWords(error) {
 
 /** `capita.open()`: the account joins the ledger (no Capita before the verification). */
 export const openAccount = () => Uint8Array.of(PALLETS.capita, CAPITA.open);
+
+/**
+ * `credential.stopMove()`: as the old key, "this was not me" – the waiting
+ * move of the account is stopped and the account stays locked until the
+ * second check decides (ADR 0028); as the new key, the move is withdrawn.
+ */
+export const stopMove = () => Uint8Array.of(PALLETS.credential, CREDENTIAL.stopMove);
 
 /** `capita.claim()`: the Capita that fell due – the birthdays – reach the account. */
 export const claim = () => Uint8Array.of(PALLETS.capita, CAPITA.claim);
@@ -147,6 +154,8 @@ export const at = Object.freeze({
   homeClaim: (account) => mapKey("Keys", "HomeClaim", account),
   keyOwner: (keyRaw) => mapKey("Keys", "KeyOwner", keyRaw),
   credential: (account) => mapKey("Credential", "Credentials", account),
+  // the account that moves to this one, while the move waits (ADR 0028)
+  moveOf: (account) => mapKey("Credential", "MoveOf", account),
   capitaAccount: (account) => mapKey("Capita", "Accounts", account),
   balance: (account) => mapKey("Capita", "Balances", account),
   movedTo: (account) => mapKey("Capita", "MovedTo", account),
@@ -245,8 +254,10 @@ export function decodeBalance(bytes) {
 
 // "frozen": by the authority. "holder-frozen": locked by its own holder.
 // "disputed": a move to a new key was stopped and waits for the second
-// check (ADR 0028). Only an active account spends or claims.
-const STATUS = ["active", "frozen", "closed", "holder-frozen", "disputed"];
+// check (ADR 0028). "moving": a new verification claimed the account for a
+// new key; locked until the move completes at `moveUntil` (owner O52).
+// Only an active account spends or claims.
+const STATUS = ["active", "frozen", "closed", "holder-frozen", "disputed", "moving"];
 
 /**
  * `Capita::Accounts`: what the ledger remembers of an account, as far as
@@ -260,6 +271,8 @@ export function decodeAccount(bytes) {
   const person = r.option(() => r.take(32)) !== null;
   const status = STATUS[r.u8()];
   if (!status) throw new RangeError("account: unknown status");
+  let moveUntil = null;
+  if (status === "moving") { moveUntil = r.u64(); r.u8(); } // and whether its holder had locked it
   const openedAt = r.u64();
   r.take(2 + 8); // step of the ladder, and since when
   const level = r.u8();
@@ -279,7 +292,7 @@ export function decodeAccount(bytes) {
   const moves = r.u64(); // ledger operations of this account so far
   r.take(8); // revision
   r.end("account");
-  return { person, status, openedAt, level, levelUntil, country, born, welcomed, paidUntil, lastClaim, carriedCents, carriedRipeAt, moves };
+  return { person, status, moveUntil, openedAt, level, levelUntil, country, born, welcomed, paidUntil, lastClaim, carriedCents, carriedRipeAt, moves };
 }
 
 /** One age group of the payout schedule: weight (ppm), lid (years or null), cap (cents, null = the GNI). */

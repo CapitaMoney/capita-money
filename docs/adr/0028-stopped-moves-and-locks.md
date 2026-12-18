@@ -8,6 +8,8 @@ A lost key is replaced by verifying again; the move to the new key waits seven d
 - An account **locked by its own holder** (a stolen key, the own identity revoked) must still be able to move after a new verification; a **freeze by the authority** must not be escaped by a new key. The state did not record who froze.
 
 ## Decision
+- **Locked at once (owner O52, 2026-11-29: „Yes, lock + 7 days“; built 2026-12-18):** the moment a new verification claims the account (`credential.request_move`), it is locked – state `Moving { until, was_locked }`: nobody spends, claims, receives or closes, the entitlement keeps accruing. It moves to the new key at `until` (seven days) unless the old key stops it. A move that ends without moving (withdrawn, lapsed, refused) leaves the account as it found it: active, or locked by its holder (`was_locked`). A revoked identity while the move waits sets `was_locked`. Only the move sets `Moving` and `Disputed`; `capita.set_status` refuses both (`StatusOfAMove`).
+- **App (texts M16, M17, owner O53):** the new phone reads `MoveOf` and the old account's `until` – „Welcome back! … your money is held for 7 days and arrives on {date, time}“; the old phone reads its own state – „Your account is moving to a new phone on {date, time} … Not you? Tap „This was not me““ (`credential.stop_move`).
 - **Two more states of an account** (`capita_core::account::AccountStatus`), next to active, frozen and closed:
   - `HolderFrozen` – locked by its own holder.
   - `Disputed` – the old key stopped a move; the account waits for the second check.
@@ -31,5 +33,5 @@ A lost key is replaced by verifying again; the move to the new key waits seven d
 − Offene Frage: the entitlement continuing during the holder's own lock and during a dispute is Claude's reading of "a stop freezes the account for both sides (nobody can spend)" – confirm.
 − Offene Frage: a revoked identity now counts as the holder's own lock, as the addendum names it ("own identity revoked"). The chain does not tell a revocation by the holder from one by the authority; the authority has its own freeze (`capita.set_status`).
 − A hacked identity service can ask again after each refusal; each time the owner must stop and the board decide. The remedy is the board's: suspend that service (`credential.update_issuer`).
-- Not built: the screens – "My phone was stolen: lock my account" and "This was not me" on the old phone (it must learn that a move waits: a notification, or a line on the home screen when the app opens); the board's side (how the case reaches it: video call and identity document, diary 15); the second independent identity service as the later second check.
+- Not built: the screen "My phone was stolen: lock my account"; a notification on the old phone that a move waits (today: a card on the home screen when the app opens); the board's side (how the case reaches it: video call and identity document, diary 15); the second independent identity service as the later second check.
 - Vermutung (Claude, ungeprüft): seven days are enough to notice a move only if the old device shows it without being opened – see "not built".

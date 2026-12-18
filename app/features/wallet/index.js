@@ -30,7 +30,7 @@ export const manifest = Object.freeze({
   uses: [
     "go", "toast", "words", "store", "bus", "scan", "task.run", "account.name", "account.exists", "account.reset", "ui.plain", "ui.drawQr",
     "device.on", "device.hasKey", "device.current", "device.money", "device.claimDue", "device.waitFor",
-    "device.canReceive", "device.pay", "device.payCode", "device.wantDays",
+    "device.canReceive", "device.pay", "device.payCode", "device.wantDays", "device.stopMove",
   ],
   events: {
     on: ["core.account.created", "core.account.renamed", "core.key.ready", "core.screen.home", "core.screen.settings", "verify.done"],
@@ -295,6 +295,10 @@ export function install(core) {
   }
 
   /** A birthday as a day: it begins at 00:00 UTC, so the day is read in UTC. */
+  /** A move's moment (seconds), as day and time where the person is. */
+  function moveText(secs) {
+    return new Date(secs * 1000).toLocaleString("en-GB", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
+  }
   function birthdayText(t) {
     return new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" });
   }
@@ -343,6 +347,8 @@ export function install(core) {
       cents: v?.cents ?? 0, spendable: M.isLapsed(v, t) ? 0 : M.spendableCents(v), lapsed: M.isLapsed(v, t),
       verified: M.isVerified(v, t), renew: M.wasVerified(v), next: M.nextBirthday(v, t),
       history: theBook().history, due: waiting ? M.claimableCents(v, t - CLOCK_SLACK) : 0,
+      // a key move (ADR 0028): this account leaves for a new key, or one comes to it
+      leaving: v?.account?.status === "moving" ? v.account.moveUntil : null, arriving: v?.incoming ?? null,
       note: note || M.statusNote(v) || (M.isLapsed(v, t) ? LAPSED : "") || (v && !v.account ? `${W.app} opens your account when you verify.` : ""),
     };
   }
@@ -358,7 +364,24 @@ export function install(core) {
     title.className = "title";
     const text = document.createElement("p");
     const items = [title, text];
-    if (!f.verified) {
+    if (f.leaving) {
+      // Old phone (text M17, owner O53): money locked, the move, "This was not me".
+      title.textContent = "Your account is moving to a new phone";
+      text.textContent = `It moves on ${moveText(f.leaving)}. Your money is locked until then. Not you? Tap “This was not me” – then a person of the association checks who it belongs to.`;
+      const b = document.createElement("button");
+      b.className = "btn";
+      b.textContent = "This was not me";
+      b.addEventListener("click", async () => {
+        b.disabled = true;
+        try { await D.stopMove(); toast("The move is stopped. A person of the association will check."); } catch (e) { toast(ui.plain(e) || "Not stopped."); }
+        refreshHome();
+      });
+      items.push(b);
+    } else if (f.arriving) {
+      // New phone (text M16, owner O53): held for a week, with the date.
+      title.textContent = "Welcome back!";
+      text.textContent = `Your account is moving to this phone. For your safety your money is held for 7 days and arrives on ${moveText(f.arriving)}. Nothing is lost: birthdays keep counting.`;
+    } else if (!f.verified) {
       title.textContent = f.renew ? "Verify again" : "Receive your welcome gift";
       text.textContent = f.renew
         ? `Your year is over. Verify again to receive ${W.units} on your next birthday.`

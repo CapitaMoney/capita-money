@@ -719,7 +719,9 @@ pub mod pallet {
         /// completed the old key can stop it (`stop_move`). With a waiting
         /// time of zero it happens at once. `name`: see `present`.
         #[pallet::call_index(4)]
-        #[pallet::weight(T::WeightInfo::request_move())]
+        // The lock at the request (owner O52) is the status change that
+        // `stop_move` measures as well; counted until benchmarked anew.
+        #[pallet::weight(T::WeightInfo::request_move().saturating_add(T::WeightInfo::stop_move()))]
         pub fn request_move(
             origin: OriginFor<T>,
             claim: Claim,
@@ -788,6 +790,17 @@ pub mod pallet {
             if delay.is_zero() {
                 return Self::execute_move(&from, pending);
             }
+            // Locked at once (owner O52): from now on nobody spends – a thief
+            // holding the old key neither; the move completes at
+            // `executable_at` unless the old key stops it.
+            let before = T::Rules::status(&from).ok_or(Error::<T>::NothingToMove)?;
+            T::Rules::set_status(
+                &from,
+                AccountStatus::Moving {
+                    until: executable_at,
+                    was_locked: before == AccountStatus::HolderFrozen,
+                },
+            )?;
             MoveOf::<T>::insert(&who, &from);
             Moves::<T>::insert(from, pending);
             Ok(())
@@ -823,7 +836,7 @@ pub mod pallet {
             T::Rules::set_status(&who, AccountStatus::Disputed)?;
             pending.disputed = Some(Dispute {
                 since: Self::now(),
-                before,
+                before: before.before_move(),
             });
             let to = pending.to.clone();
             Moves::<T>::insert(&who, pending);
@@ -956,23 +969,41 @@ pub mod pallet {
             }
             // Only out of normal operation: a freeze by the authority, a
             // dispute over a move and a closed account stay what they are.
-            if T::Rules::status(who) == Some(AccountStatus::Active) {
-                let _ =
-                    with_storage_layer(|| T::Rules::set_status(who, AccountStatus::HolderFrozen));
+            // A waiting move goes on; should it end without moving, the
+            // account is locked as by its holder.
+            let locked = match T::Rules::status(who) {
+                Some(AccountStatus::Active) => Some(AccountStatus::HolderFrozen),
+                Some(AccountStatus::Moving {
+                    until,
+                    was_locked: false,
+                }) => Some(AccountStatus::Moving {
+                    until,
+                    was_locked: true,
+                }),
+                _ => None,
+            };
+            if let Some(locked) = locked {
+                let _ = with_storage_layer(|| T::Rules::set_status(who, locked));
             }
         }
 
-        /// Clears a waiting move away. An account locked by the stop of
-        /// that move returns to the state it had before – unless something
-        /// else changed its state meanwhile (a freeze by the authority).
+        /// Clears a waiting move away. An account locked by that move (or
+        /// by its stop) returns to the state it had before – unless
+        /// something else changed its state meanwhile (a freeze by the
+        /// authority).
         fn drop_move(from: &T::AccountId, reason: StopReason) {
             if let Some(pending) = Moves::<T>::take(from) {
                 MoveOf::<T>::remove(&pending.to);
-                if let Some(dispute) = pending.disputed {
-                    if T::Rules::status(from) == Some(AccountStatus::Disputed) {
-                        // Called from hooks too, where nothing rolls back on its own.
-                        let _ = with_storage_layer(|| T::Rules::set_status(from, dispute.before));
+                let back = match (pending.disputed, T::Rules::status(from)) {
+                    (Some(dispute), Some(AccountStatus::Disputed)) => Some(dispute.before),
+                    (None, Some(moving @ AccountStatus::Moving { .. })) => {
+                        Some(moving.before_move())
                     }
+                    _ => None,
+                };
+                if let Some(back) = back {
+                    // Called from hooks too, where nothing rolls back on its own.
+                    let _ = with_storage_layer(|| T::Rules::set_status(from, back));
                 }
                 Self::deposit_event(Event::MoveStopped {
                     from: from.clone(),
@@ -1058,7 +1089,7 @@ pub mod pallet {
             }
             let mut targets: u32 = 0;
             for (from, pending) in Moves::<T>::iter() {
-                if MoveOf::<T>::get(&pending.to) != Some(from) {
+                if MoveOf::<T>::get(&pending.to) != Some(from.clone()) {
                     return Err("waiting move not indexed by its target");
                 }
                 if pending.to.clone().into() != pending.claim.subject.0 {
@@ -1068,6 +1099,15 @@ pub mod pallet {
                     != Some(SerialState::Presented(pending.to))
                 {
                     return Err("waiting move without its claim number being recorded");
+                }
+                // Locked while it waits (owner O52): moving, in dispute, or
+                // frozen by the authority meanwhile.
+                match T::Rules::status(&from) {
+                    Some(AccountStatus::Moving { until, .. })
+                        if pending.disputed.is_none() && until == pending.executable_at => {}
+                    Some(AccountStatus::Disputed) if pending.disputed.is_some() => {}
+                    Some(AccountStatus::Frozen) => {}
+                    _ => return Err("waiting move of an account that is not locked for it"),
                 }
                 targets = targets.saturating_add(1);
             }

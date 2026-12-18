@@ -864,6 +864,52 @@ fn the_asker_withdraws_a_move_also_out_of_a_dispute() {
     });
 }
 
+/// Owner O52 (rules diary 15): the moment a new verification claims the
+/// account, the old key is locked – nobody spends – until the move
+/// completes; ended without moving, the account is as it was.
+#[test]
+fn a_move_locks_the_old_key_at_once_and_unlocks_if_it_ends_without_moving() {
+    new_test_ext().execute_with(|| {
+        let moving = |was_locked| {
+            Some(AccountStatus::Moving {
+                until: ts(37 * DAY),
+                was_locked,
+            })
+        };
+        assert_ok!(present(1, &claim(1, 1, 1)));
+        set_time(30 * DAY);
+        assert_ok!(request_move(2, 1, 2));
+        assert_eq!(status(1), moving(false));
+        check();
+        // Withdrawn: active again.
+        assert_ok!(call(signed(2), Call::stop_move {}));
+        assert_eq!(status(1), Some(AccountStatus::Active));
+        // Locked by its holder before: so again after the move ends.
+        set_status(1, AccountStatus::HolderFrozen);
+        assert_ok!(request_move(2, 1, 3));
+        assert_eq!(status(1), moving(true));
+        assert_ok!(call(signed(2), Call::stop_move {}));
+        assert_eq!(status(1), Some(AccountStatus::HolderFrozen));
+        // The old identity revoked while the move waits: the move goes
+        // on; ended without moving, the account stays locked.
+        set_status(1, AccountStatus::Active);
+        assert_ok!(request_move(2, 1, 4));
+        Credential::identity_revoked(&acct(1));
+        assert_eq!(status(1), moving(true));
+        // Stopped by the old key and refused: locked as by its holder.
+        assert_ok!(call(signed(1), Call::stop_move {}));
+        assert_ok!(call(
+            root(),
+            Call::decide_move {
+                from: acct(1),
+                grant: false
+            }
+        ));
+        assert_eq!(status(1), Some(AccountStatus::HolderFrozen));
+        check();
+    });
+}
+
 #[test]
 fn a_freeze_by_the_authority_is_not_escaped_by_a_new_key() {
     new_test_ext().execute_with(|| {

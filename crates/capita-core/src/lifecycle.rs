@@ -254,7 +254,10 @@ pub fn plan_set_status(
         at: now,
     }];
     match to {
-        AccountStatus::Active | AccountStatus::HolderFrozen | AccountStatus::Disputed => {
+        AccountStatus::Active
+        | AccountStatus::HolderFrozen
+        | AccountStatus::Disputed
+        | AccountStatus::Moving { .. } => {
             if !state.status.accrues() {
                 // Nothing accrues for the time spent frozen by the authority.
                 next.issuance.anchor = now;

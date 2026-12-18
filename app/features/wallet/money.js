@@ -99,6 +99,7 @@ export function statusNote(view) {
     case "frozen": return "Your account is frozen. Nothing can be sent or received.";
     case "holder-frozen": return "Your account is locked. Verify again to use it on a new device.";
     case "disputed": return "A move of your account to another device was stopped. It is locked until the board has decided.";
+    case "moving": return "Your account is locked while it moves to a new phone.";
     case "closed": return "This account is closed.";
     default: return "";
   }

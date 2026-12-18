@@ -51,6 +51,17 @@ pub enum AccountStatus {
     /// until a second check decides (rules diary 15). What the person is
     /// entitled to keeps accruing for whoever the decision names.
     Disputed,
+    /// A new verification claimed the account for a new key (rules diary
+    /// 15, owner O52): locked at once – nobody spends or claims, what the
+    /// person is entitled to keeps accruing – and moved to the new key at
+    /// `until`, unless the old key stops the move. `was_locked`: locked by
+    /// its holder before; so it is again if the move ends without moving.
+    Moving {
+        /// From when the move can be completed.
+        until: Timestamp,
+        /// The account was locked by its holder when the move was asked for.
+        was_locked: bool,
+    },
 }
 
 impl AccountStatus {
@@ -59,7 +70,10 @@ impl AccountStatus {
     /// sanction – behind it there is still one verified person.
     #[must_use]
     pub const fn accrues(self) -> bool {
-        matches!(self, Self::Active | Self::HolderFrozen | Self::Disputed)
+        matches!(
+            self,
+            Self::Active | Self::HolderFrozen | Self::Disputed | Self::Moving { .. }
+        )
     }
 
     /// Whether the account may move to a new key of the same person: not
@@ -74,7 +88,23 @@ impl AccountStatus {
     /// or a second check settles to whom the account belongs.
     #[must_use]
     pub const fn locked(self) -> bool {
-        matches!(self, Self::HolderFrozen | Self::Disputed)
+        matches!(
+            self,
+            Self::HolderFrozen | Self::Disputed | Self::Moving { .. }
+        )
+    }
+
+    /// The state a waiting move found (and leaves again if it ends without
+    /// moving the account): active, or locked by the holder.
+    #[must_use]
+    pub const fn before_move(self) -> Self {
+        match self {
+            Self::Moving {
+                was_locked: true, ..
+            } => Self::HolderFrozen,
+            Self::Moving { .. } => Self::Active,
+            other => other,
+        }
     }
 }
 

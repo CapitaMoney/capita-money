@@ -431,6 +431,9 @@ pub mod pallet {
         /// The verification has run out: nothing leaves the account until
         /// it is verified again.
         VerificationLapsed,
+        /// A state that only the move of an account to a new key sets
+        /// (`credential.request_move`, `stop_move`; ADR 0028).
+        StatusOfAMove,
     }
 
     impl<T> From<CoreError> for Error<T> {
@@ -737,6 +740,13 @@ pub mod pallet {
         ) -> DispatchResultWithPostInfo {
             Self::charging_day(T::WeightInfo::set_status(), || {
                 T::IdentityOrigin::ensure_origin(origin)?;
+                ensure!(
+                    !matches!(
+                        status,
+                        AccountStatus::Moving { .. } | AccountStatus::Disputed
+                    ),
+                    Error::<T>::StatusOfAMove
+                );
                 Self::do_set_status(Self::id(account), status)
             })
         }
