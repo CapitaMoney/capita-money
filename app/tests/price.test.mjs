@@ -66,3 +66,20 @@ test("the shipped table: countries with currency, ratio, rate and year", () => {
   assert.equal(countries.US[1], 1);
   assert.ok(world > 0.2 && world < 1);
 });
+
+test("the yardstick is the median person's price level, not an average", () => {
+  // 3 people at 0.2, 2 at 0.5, 1 at 2.0: the 3rd of 6 lives at 0.2 (the average would be 0.6)
+  assert.equal(P.medianLevel([[2.0, 1], [0.5, 2], [0.2, 3]]), 0.2);
+  assert.equal(P.medianLevel([[0.2, 1], [0.5, 2], [2.0, 1]]), 0.5);
+  assert.equal(P.medianLevel([[0.3, 0], [0.4, 5]]), 0.4); // nobody counted: no weight
+  assert.equal(P.medianLevel([]), null);
+});
+
+test("until the person says, the phone's language tells where they live", () => {
+  const known = { countries: { DE: ["EUR"], IN: ["INR"], US: ["USD"] } };
+  assert.equal(P.guessCountry(known, ["de-DE", "en"]), "DE");
+  assert.equal(P.guessCountry(known, ["hi"]), "IN"); // a language alone: its likely region
+  assert.equal(P.guessCountry(known, ["xx-ZZ", "en-US"]), "US");
+  assert.equal(P.guessCountry(known, ["fr-FR"]), ""); // not in the table
+  assert.equal(P.guessCountry(known, ["not a tag!"]), "");
+});

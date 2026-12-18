@@ -10,7 +10,8 @@
 //
 // Keeps (prefixed "wallet."): "demo" – the demo's state, "book" – what this
 // device last read from the ledger (money.js), "offset" – the demo's jump
-// ahead in time, "country" – where the person lives, "rates" – today's
+// ahead in time, "country" – where the person lives (said in Settings; until
+// then the phone's language tells, price.js), "rates" – today's
 // exchange rates (price.js).
 import * as L from "./logic.js";
 import * as M from "./money.js";
@@ -124,6 +125,8 @@ export const parts = {
     <div class="balance">
       <div class="amount big"><span id="balance">0.00</span><small>{units}</small></div>
       <p class="sub" id="balance-sub"></p>
+      <!-- rule 2: what one unit is worth today where the person lives -->
+      <button class="link value-today" id="value-today" data-go="settings" hidden></button>
     </div>
     <div class="card next" id="next-card"></div>
     <div class="row">
@@ -138,8 +141,9 @@ export const parts = {
       <p class="fine" id="verified-until"></p>
       <label class="label" for="home-country">Where you live</label>
       <select id="home-country" class="field small price-country"></select>
-      <p class="fine">Shows prices in your own currency too. With a country chosen, the app reads
-        a public table of exchange rates from cdn.jsdelivr.net, at most once a day.</p>`,
+      <p class="fine">Shows prices in your own currency too. Until you choose, the country
+        comes from your phone's language. The app reads a public table of exchange rates from
+        cdn.jsdelivr.net, at most once a day; the request says nothing about you.</p>`,
   "settings.more": `
     <div class="card demo" id="settings-demo">
       <p class="label">Demo</p>
@@ -252,6 +256,7 @@ export function install(core) {
     if (!mine()) return;
     if (real()) refreshHome(); else collectNow();
     paintHome();
+    paintValue();
   });
   bus.on("core.screen.settings", () => {
     if (!mine()) return;
@@ -531,11 +536,19 @@ export function install(core) {
     } catch { /* not there now: no recommendation */ }
     return table;
   }
-  /** The price level where this person lives, or null (not said, or no rates). */
+  /** Where the person lives: as said, else as the phone's language tells ("" = unknown). */
+  const country = () => store.get("country") || P.guessCountry(table, navigator.languages ?? [navigator.language]);
+  /** The price level where this person lives, or null (unknown, or no rates). */
   async function here() {
-    const country = store.get("country");
-    if (!country || !(await levels())) return null;
-    return P.level(table, await P.rates(store), country);
+    if (!(await levels()) || !country()) return null;
+    return P.level(table, await P.rates(store), country());
+  }
+  /** The value window (rule 2): one unit today, in the money where the person lives. */
+  async function paintValue() {
+    const l = await here();
+    const el = $("#value-today");
+    el.hidden = !l;
+    if (l) el.textContent = `1 ${W.unit} ≈ ${P.money(P.toLocal(l, 100), l.currency)} today where you live`;
   }
   async function fillCountries() {
     if (!(await levels())) return;
@@ -545,31 +558,33 @@ export function install(core) {
       if (!select.options.length) {
         select.replaceChildren(new Option("Choose a country", ""), ...list.map(([cc, name]) => new Option(name, cc)));
       }
-      select.value = store.get("country") || "";
+      select.value = country();
     }
   }
   let recommended = 0;
   async function recommend() {
-    const country = store.get("country");
     const price = P.parsePrice($("#price-local").value);
     const l = await here();
+    const where = country();
     // A later keystroke or choice has its own run.
-    if (country !== store.get("country") || price !== P.parsePrice($("#price-local").value)) return;
-    const currency = table?.countries[country]?.[0];
+    if (price !== P.parsePrice($("#price-local").value)) return;
+    const currency = table?.countries[where]?.[0];
     $("#price-local-label").textContent = currency ? `Your price in ${currency}` : "Your price";
     recommended = l && price ? P.toCapita(l, price) : 0;
     // The largest amount a code can ask for.
     if (recommended > 999999999) recommended = 0;
     $("#price-use").hidden = !recommended;
     $("#price-use").textContent = `Ask for ${L.formatCents(recommended)} ${W.units}`;
-    $("#price-hint").textContent = !country || !price ? ""
+    $("#price-hint").textContent = !where || !price ? ""
       : recommended ? `Recommended: ${L.formatCents(recommended)} ${W.units}`
         : "No recommendation right now.";
   }
   for (const select of document.querySelectorAll(".price-country")) {
     select.addEventListener("change", () => {
       store.set("country", select.value);
+      for (const other of document.querySelectorAll(".price-country")) other.value = country();
       recommend();
+      paintValue();
     });
   }
   $("#price-local").addEventListener("input", recommend);

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// What a price could be in Capita (rule 2): by the price level of the country
+// What a price could be in Givens (rule 2): by the price level of the country
 // a person lives in (World Bank, prices.json) and today's exchange rate, so
-// that one Capita buys everywhere about what one US dollar buys at the world's
-// average price level – no country's money is the yardstick.
+// that one Given buys everywhere about what one US dollar buys at the price
+// level of the median person on earth (half of humanity lives cheaper, half
+// dearer) – no country's money is the yardstick, and members play no part.
 // A recommendation only: the seller sets the price, the ledger knows no rate.
 //
 // The rates are one public table (CC0) from a public server, read at most
@@ -15,12 +16,38 @@ const KEEP = 7 * DAY; // an older table gives no recommendation
 // currency, or a level too old to say anything.
 const DRIFT = 5;
 
+/**
+ * The yardstick: the price level of the person in the middle, when every
+ * person on earth is lined up by the price level of their country.
+ * `countries` = [[ratio, people], …].
+ */
+export function medianLevel(countries) {
+  const sorted = countries.filter(([, n]) => n > 0).sort((a, b) => a[0] - b[0]);
+  const half = sorted.reduce((sum, [, n]) => sum + n, 0) / 2;
+  let passed = 0;
+  for (const [ratio, n] of sorted) if ((passed += n) >= half) return ratio;
+  return null;
+}
+
+/**
+ * Where the person lives, until they say: the region of the phone's language
+ * ("de-DE" → DE), if the table knows it. Nothing is asked of any server.
+ */
+export function guessCountry(table, languages = []) {
+  for (const tag of languages) {
+    let region;
+    try { region = new Intl.Locale(tag).maximize().region; } catch { continue; }
+    if (region && table?.countries?.[region]) return region;
+  }
+  return "";
+}
+
 /** { currency, perUsd (local money today), ratio } for a country, or null. */
 export function level(table, rates, country) {
   const [currency, ratio, official] = table?.countries?.[country] ?? [];
   const perUsd = currency && rates?.usd?.[currency.toLowerCase()];
   if (!(perUsd > 0) || perUsd / official > DRIFT || official / perUsd > DRIFT) return null;
-  // The country's price level against the world's average.
+  // The country's price level against the median person's.
   return { currency, perUsd, ratio: ratio / table.world };
 }
 
