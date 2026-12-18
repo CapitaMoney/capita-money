@@ -7,7 +7,10 @@
 // (core/index.js). Code reads WORDS. The Android and iPhone shells keep the
 // app's name in their own files; tests/words.test.mjs checks they agree.
 const APP = "SysTr";
-export const WORDS = Object.freeze({ app: APP, unit: "Given", units: "Givens", initial: APP[0] });
+const NAMES = { app: APP, unit: "Given", units: "Givens", initial: APP[0] };
 
 /** "Open {app}" → "Open SysTr"; {initial} = the app's first letter (the round mark). */
-export const fill = (text) => String(text).replace(/\{(app|unit|units|initial)\}/g, (_, k) => WORDS[k]);
+export const fill = (text) => String(text).replace(/\{(app|unit|units|initial)\}/g, (_, k) => NAMES[k]);
+
+/** The names and fill(): what a feature gets as core.words. */
+export const WORDS = Object.freeze({ ...NAMES, fill });
