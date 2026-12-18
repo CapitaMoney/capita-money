@@ -12,7 +12,7 @@ const FILES = ["./", "index.html", "app.js",
   "native/ondevice.js", "native/face-worker.js",
   // the features (features/list.js)
   "features/list.js", "features/wallet/index.js", "features/wallet/logic.js", "features/wallet/money.js",
-  "features/wallet/price.js", "features/wallet/prices.json",
+  "features/wallet/price.js", "features/wallet/prices.json", "features/kudos/index.js",
   "features/verify/index.js", "features/devices/index.js", "features/helper/index.js", "features/network/index.js",
   // the voting feature; its module and key (1.7 MB) load when a vote is made
   "features/voting/index.js", "features/voting/chain.js", "features/voting/wasm.js",

@@ -22,6 +22,9 @@ const INDEX = read("../index.html");
 /** The screens the app had before it was split: none may go missing. */
 const BEFORE = ["welcome", "name", "gift", "home", "verify", "doc", "check", "verified", "handover", "held", "double", "helper", "scan", "devices",
   "adddevice", "link", "network", "receive", "send", "amount", "sent", "history", "settings", "polls", "poll", "trustee"];
+/** Screens of features added since: kudos (task 2.38). */
+const ADDED = ["kudos"];
+const SCREENS = [...BEFORE, ...ADDED];
 
 /** All markup of an assembled app: the core's page and every feature's screens and parts. */
 function markup(put) {
@@ -38,7 +41,7 @@ test("every feature folder has a manifest the core accepts, and the list names o
 test("the whole list makes the app as it was: same screens, no feature left out", () => {
   const put = assemble(FEATURES, modules);
   assert.deepEqual(put.skipped, []);
-  assert.deepEqual([...put.screens.keys()].sort(), [...BEFORE].sort());
+  assert.deepEqual([...put.screens.keys()].sort(), [...SCREENS].sort());
   assert.equal(put.start, "gift");
   // Before an account only the first-minute screens, the link and the test network.
   const without = [...put.screens].filter(([, s]) => s.account !== "need").map(([id]) => id).sort();
@@ -49,7 +52,7 @@ test("markup: each screen once, each id once, every slot on the page, every butt
   const put = assemble(FEATURES, modules);
   const text = markup(put);
   const screens = all(/data-screen="([^"]+)"/g, text);
-  assert.deepEqual([...screens].sort(), [...BEFORE].sort());
+  assert.deepEqual([...screens].sort(), [...SCREENS].sort());
   const ids = all(/\bid="([^"]+)"/g, text);
   assert.deepEqual(ids.filter((id, i) => ids.indexOf(id) !== i), [], "an id used twice");
   assert.deepEqual(all(/data-slot="([^"]+)"/g, INDEX), [...SLOTS]);

@@ -33,7 +33,7 @@ export const manifest = Object.freeze({
     "device.canReceive", "device.pay", "device.payCode", "device.wantDays", "device.stopMove",
   ],
   events: {
-    on: ["core.account.created", "core.account.renamed", "core.key.ready", "core.screen.home", "core.screen.settings", "verify.done"],
+    on: ["core.account.created", "core.account.renamed", "core.key.ready", "core.screen.home", "core.screen.settings", "verify.done", "wallet.give"],
     emit: [],
   },
 });
@@ -239,7 +239,7 @@ export function install(core) {
     },
     amount() {
       if (!sendTo) return go("send", true);
-      $("#amount-to").textContent = `To ${sendTo.name}`;
+      $("#amount-to").textContent = sendTo.kind === "kudos" ? `Kudos for ${sendTo.name}` : `To ${sendTo.name}`;
       entry = asked ? (asked / 100).toFixed(2) : "";
       asked = null;
       showEntry();
@@ -627,6 +627,12 @@ export function install(core) {
   let asked = null; // cents a scanned code asks for
   let entry = "";
   function pickPerson(p) { sendTo = p; asked = null; go("amount"); }
+  // Kudos (features/kudos): a followed kudos button names whom to give to;
+  // the payment is a plain one, the history says "Kudos to …" (rule 38: never a sale).
+  bus.on("wallet.give", ({ name, account: to, kind }) => {
+    if (!mine()) return;
+    pickPerson({ name: L.cleanName(name) || "Someone", account: to, kind: kind === "kudos" ? "kudos" : "out" });
+  });
   // Paying: the code on the other person's Receive screen (ADR 0027).
   $("#scan").addEventListener("click", () => {
     if (!real()) return toast("Here the camera opens. Demo: choose a person below.");
@@ -673,7 +679,7 @@ export function install(core) {
     const to = sendTo;
     if (!real()) {
       try {
-        state = L.send(mine(), to.name, cents, now());
+        state = L.send(mine(), to.name, cents, now(), to.kind);
         save();
       } catch {
         return showEntry();
@@ -688,7 +694,7 @@ export function install(core) {
         if (!(await D.canReceive(to.account))) throw new Error(`${to.name} has no ${W.app} account on this network.`);
         await sync();
         const after = await D.pay(to.account, cents, `Send ${amount} ${W.units} to ${to.name}`);
-        keepBook(M.remember(M.settle(theBook(), after, Date.now(), { kind: "out", who: to.name }), to.name, to.account));
+        keepBook(M.remember(M.settle(theBook(), after, Date.now(), { kind: to.kind ?? "out", who: to.name }), to.name, to.account));
       } catch (e) {
         showEntry();
         const why = ui.plain(e);
@@ -696,7 +702,7 @@ export function install(core) {
         return;
       }
     }
-    $("#sent-text").textContent = `${L.formatCents(cents)} ${W.units} to ${to.name}`;
+    $("#sent-text").textContent = `${L.formatCents(cents)} ${W.units} ${to.kind === "kudos" ? "as kudos " : ""}to ${to.name}`;
     sendTo = null;
     go("sent", true);
   });
