@@ -105,6 +105,9 @@ pub mod refusal {
 }
 
 #[frame_support::pallet]
+// create_poll takes eight arguments (question … basis); the lint fires on
+// the code the pallet macro writes for it, so it is allowed here.
+#[allow(clippy::too_many_arguments)]
 pub mod pallet {
     use alloc::vec::Vec;
 
@@ -1064,7 +1067,6 @@ pub mod pallet {
         // The texts' one write is not in the benchmark yet (task 2.42).
         #[pallet::weight(T::WeightInfo::create_poll(part(options.len(), T::MaxOptions::get()))
             .saturating_add(T::DbWeight::get().writes(1)))]
-        #[allow(clippy::too_many_arguments)]
         pub fn create_poll(
             origin: OriginFor<T>,
             council: u32,
