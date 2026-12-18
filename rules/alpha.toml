@@ -30,7 +30,7 @@
 [set]
 name = "alpha"
 title = "Alpha rules"
-diary = "rules diary v0.93 (2026-12-18): values and register checked against the 45 current rules; a rule not built yet stands in the register as planned, with its task"
+diary = "rules diary v0.94 (2026-12-18): values and register checked against the 45 current rules; a rule not built yet stands in the register as planned, with its task"
 # Rises by one with every change of the monetary rules below that is to be
 # enacted on a running host.
 params_version = 3
