@@ -30,7 +30,7 @@
 [set]
 name = "alpha"
 title = "Alpha rules"
-diary = "rules diary v0.44 (2026-11-29; rule 4 payout schedule v3 and rule 5 without start grant mirrored; open rule 4 formulas as named versions (ADR 0037); recruit commission dropped (O93, v0.66), digi-pot dropped (O56, v0.58); rule 3 earn-only and rule 20 closing destroys all Capita mirrored (v0.92); not yet mirrored: rule 14 without claim window of v0.19)"
+diary = "rules diary v0.93 (2026-12-18): values and register checked against the 45 current rules; a rule not built yet stands in the register as planned, with its task"
 # Rises by one with every change of the monetary rules below that is to be
 # enacted on a running host.
 params_version = 3
@@ -704,17 +704,17 @@ note = "Inputs a share holder answers one identity service per day: an identity 
 
 [[register]]
 id = "one-way"
-rule = "Capita can be bought with ordinary money. There is no way back: Capita are never traded against any currency, and no function sells them. The one exception, paying in person, is the entry `in-person`."
+rule = "Givens are only earned (rule 3, earn only): nobody buys them with euros or any other money, and nobody sells them back; no function trades them. What keeps it so: the euro door is off (`euro-door`), closing an account destroys its Givens (`closed-account-debt`, accounts.closed_balance), money-like goods are banned on the market (rule 13, `banned-goods`)."
 status = "decided"
-source = "diary 3"
+source = "rule 3 (owner O86 2026-12-07; replaces diary 3 „bought with ordinary money“)"
 code = ["crates/capita-core/src/issuance/mod.rs", "pallets/door/src/lib.rs", "services/door/src/door.rs"]
 
 [[register]]
 id = "in-person"
-rule = "A guest may pay a real purchase in person (food, dining) with Capita by phone; the merchant is credited in euros. Where the euros come from is open (2discuss Z)."
+rule = "Paying in person (food, dining) by phone works like any payment between members: the merchant receives Givens. No euros are credited (rule 3, earn only, replaces the euro credit of 2026-11-15)."
 status = "decided"
-source = "owner 2026-11-15, rules v0.14 rule 3"
-planned = "app (receiver QR) and euro source, after 2discuss Z"
+source = "owner 2026-11-15, rule 3 (owner O86 2026-12-07)"
+code = ["app/features/wallet/index.js", "app/chain/calls.js"]
 
 [[register]]
 id = "device-keys"
@@ -739,9 +739,9 @@ code = ["services/door/src/door.rs", "services/issuer/src/issue.rs"]
 
 [[register]]
 id = "backed-record"
-rule = "Bought Capita is Capita like any other. How much bought money reached an account is recorded, out of sight, for a later rule on sellers (2discuss D)."
+rule = "No Givens are bought (rule 3): the record of bought money per account stays empty while the euro door is off. Kept for a later rule on sellers (2discuss D) should the door ever open by a decision."
 status = "default"
-source = "owner 2026-11-14, 2discuss D"
+source = "owner 2026-11-14, 2discuss D, rule 3 (owner O86)"
 code = ["pallets/capita/src/lib.rs"]
 
 [[register]]
@@ -760,10 +760,17 @@ code = ["crates/capita-core/src/loans.rs"]
 
 [[register]]
 id = "no-levies"
-rule = "The system takes nothing from a payment: no tax, no fee."
+rule = "No fees: the system takes nothing from a payment (rule 12). A community levy exists only by a vote of the members (entry `community-levy`)."
 status = "decided"
-source = "diary 12"
+source = "diary 12, rule 12 (owner 2026-12-14 O135)"
 code = ["crates/capita-core/src/loans.rs", "runtime/src/nonce.rs"]
+
+[[register]]
+id = "community-levy"
+rule = "Community work approved by a secret vote of the verified members is paid by an equal levy per head; the vote stays open until a quorum is reached (at least 7 voters, later a share of the members); the levy per member is capped at 20 % of the member's yearly payout (Claude's start value, changeable by vote) – a cap on paying, never on earning. None until such a vote."
+status = "default"
+source = "rule 12 (owner O95, O96, O97, O99 2026-12-07; quorum C97 and cap C100: Claude's defaults)"
+planned = "voting on the chain (task 2.4) and the levy talk AS; vote history task 2.42"
 
 [[register]]
 id = "one-person-one-account"
@@ -806,6 +813,13 @@ rule = "While a move waits (7 days), the old key can stop it, and whoever asked 
 status = "decided"
 source = "owner 2026-11-14, diary 15, 2discuss M"
 code = ["crates/capita-core/src/account.rs", "crates/capita-core/src/lifecycle.rs", "pallets/credential/src/lib.rs", "runtime/src/configs.rs"]
+
+[[register]]
+id = "key-move-lock"
+rule = "The moment a new verification claims an account for a new key, the old key is locked at once – nobody spends; the account keeps accruing and moves after 7 days unless the old key objects. The new phone shows the money held and the release date and time (text M16); the old phone shows the move and „This was not me“ (text M17)."
+status = "decided"
+source = "rule 15 (owner O52, O53 2026-11-29), ADR 0028"
+planned = "task 2.28 (account state Moving, app texts M16/M17)"
 
 [[register]]
 id = "payout-schedule"
@@ -900,10 +914,10 @@ planned = "texts of website and app"
 
 [[register]]
 id = "guide-value"
-rule = "1 Capita is about 1 euro or dollar – an orientation for prices, no promise."
+rule = "No euro guide value: Givens are an island of their own. A price is recommended by the price level where the seller lives (World Bank price level ratio × today's exchange rate), against the price level of the median person on earth; the seller sets the price; the buyer sees the Givens and, in grey, the own currency."
 status = "decided"
-source = "diary 2"
-planned = "texts of website and app"
+source = "rule 2 (owner O88, O-V2, O-V3, 2026-12-16, 2026-12-17; replaces diary 2 „1 Capita ≈ 1 euro“)"
+code = ["app/features/wallet/price.js", "app/scripts/price-levels.mjs", "app/features/wallet/index.js"]
 
 [[register]]
 id = "person-key"
@@ -925,6 +939,27 @@ rule = "Step 1 of the market: only digital goods and services are sold for Capit
 status = "decided"
 source = "diary 7"
 planned = "market (M5)"
+
+[[register]]
+id = "promo-league"
+rule = "Promotion program: sellers of digital goods start with cheap items (1, 2, 3 … cents of a Given), price tiers, a promo league; the owner's items only kick it off."
+status = "decided"
+source = "rule 37 (owner O15 2026-11-22, O147 2026-12-16)"
+planned = "market in the app (task 2.56)"
+
+[[register]]
+id = "kudos"
+rule = "Kudos: anybody can give Givens as thanks to a site, a creator or a service – a button „Kudos given“; kudos are never counted as sales; kudos to non-members wait as pledges until they join."
+status = "decided"
+source = "rule 38 (owner O83, O106 2026-12-07), rule 45 (kudos first)"
+planned = "task 2.38 (widget, WordPress plugin)"
+
+[[register]]
+id = "escrow"
+rule = "Market payments are held until the buyer confirms the goods (escrow), then reach the seller."
+status = "decided"
+source = "rule 42"
+planned = "market in the app (task 2.56), after talk 2.6 (AR)"
 
 [[register]]
 id = "residence-proof"
@@ -969,6 +1004,13 @@ source = "diary 22, E1"
 planned = "governance origin of the chain"
 
 [[register]]
+id = "petition-door"
+rule = "Members can bring a proposal to a vote by petition; every core decision and every poll is logged in public – proposal, research basis, counts, result, never who voted."
+status = "decided"
+source = "rule 22 (owner O102 2026-12-07), O71"
+planned = "tasks 2.4 (glassroots section) and 2.42 (vote history)"
+
+[[register]]
 id = "public-ledger"
 rule = "Totals and every payment between addresses are public; no names."
 status = "decided"
@@ -988,6 +1030,20 @@ rule = "Open worldwide from the first day, except countries the legal check excl
 status = "decided"
 source = "diary 25, F1"
 planned = "identity service (country list after legal check P04.3)"
+
+[[register]]
+id = "app-languages"
+rule = "The app speaks English and German from the start; the language follows the phone."
+status = "decided"
+source = "rule 25"
+planned = "task 2.60 (text table per language)"
+
+[[register]]
+id = "names"
+rule = "The app is called SysTr (systr.app); the unit is the Given, amounts in Givens. Both are set once in the app (core/words.js), never written into a text; „Capita“ stays only as a code name."
+status = "decided"
+source = "rule 34 (owner 2026-12-13, 2026-12-17)"
+planned = "task 2.62 (core/words.js)"
 
 [[register]]
 id = "alternate-checks"
@@ -1030,6 +1086,13 @@ rule = "Right at the first verification with a date of birth an account receives
 status = "decided"
 source = "owner O20, O30, O35, ADR 0036"
 code = ["crates/capita-core/src/issuance/mod.rs", "crates/capita-core/src/lifecycle.rs", "pallets/capita/src/lib.rs", "app/features/wallet/index.js"]
+
+[[register]]
+id = "dose-ladder"
+rule = "Givens per year of age climb a ladder 1 → 2 → 3 → 4, at most one step a year, never down: a step is held while issued Givens lie unused and taken when wallets run empty."
+status = "decided"
+source = "rule 4 (owner O-V5 2026-12-15), ADR 0037"
+planned = "task 2.55 (payout formula version), amounts after task 1.12"
 
 [[register]]
 id = "goods-sanction-ladder"
