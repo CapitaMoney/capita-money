@@ -383,6 +383,8 @@ mod benchmarks {
             1,
             o as u8,
             T::MinDuration::get(),
+            vec![b'p'; T::MaxText::get() as usize],
+            vec![b'b'; T::MaxText::get() as usize],
         );
         assert_eq!(NextPoll::<T>::get(), 1);
     }

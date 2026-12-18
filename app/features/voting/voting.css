@@ -10,3 +10,6 @@
 .trustee-card .trustee-step{font-family:var(--schrift-titel);font-size:1.15rem}
 .trustee-card .trustee-out{color:var(--warn)}
 .trustee-card .btn{margin-top:8px}
+.vote-proposal{margin:10px 0 14px;padding:12px 14px;border-left:3px solid var(--akzent);background:var(--feld)}
+.vote-proposal p{margin:4px 0}
+.vote-proposal a{color:var(--akzent);word-break:break-all}
