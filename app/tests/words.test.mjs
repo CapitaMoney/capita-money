@@ -11,6 +11,7 @@ const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
 test("fill puts the names in and leaves other braces alone", () => {
   assert.equal(fill("Open {app}: 2.00 {units}, one {unit}"), `Open ${WORDS.app}: 2.00 ${WORDS.units}, one ${WORDS.unit}`);
   assert.equal(fill("{initial}"), WORDS.app[0]);
+  assert.equal(WORDS.fill("{units}"), WORDS.units, "features fill texts with core.words");
   assert.equal(fill("{x} ${y}"), "{x} ${y}");
 });
 
@@ -33,6 +34,16 @@ test("no text writes a name out: what people read says {app} or {units}", () => 
     for (const s of text.match(/"[^"\n]*"|`[^`]*`|>[^<]+</g) ?? []) {
       for (const name of ["Capita", WORDS.app, WORDS.units]) {
         assert.ok(!new RegExp(`\\b${name}\\b(?!\\w*[.(])`).test(s) || /Plugins|mapKey|prefix\(/.test(s), `${f}: ${s.slice(0, 80)} writes "${name}" out`);
+      }
+    }
+  }
+});
+
+test("what features read of core.words is there (W.app, W.units, W.fill …)", () => {
+  for (const d of readdirSync(new URL("../features/", import.meta.url)).filter((d) => !d.includes("."))) {
+    for (const f of readdirSync(new URL(`../features/${d}/`, import.meta.url)).filter((f) => f.endsWith(".js"))) {
+      for (const [, key] of read(`../features/${d}/${f}`).matchAll(/\bW\.(\w+)/g)) {
+        assert.ok(key in WORDS, `features/${d}/${f} reads W.${key}, which core.words does not have`);
       }
     }
   }
