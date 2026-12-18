@@ -957,6 +957,14 @@ fn a_stopped_move_locks_the_account_until_the_board_decides() {
         let mut again = claim(Dave, 1, 2, 365);
         again.subject_ref = SubjectRef(Charlie.public().0);
         assert_ok!(run(Dave, 1, request_move(again)));
+        // Locked at once (owner O52), until the move completes.
+        assert!(matches!(
+            status(),
+            AccountStatus::Moving {
+                was_locked: false,
+                ..
+            }
+        ));
         assert_ok!(run(
             Charlie,
             3,
@@ -1444,6 +1452,11 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
                 AccountStatus::Closed => "closed",
                 AccountStatus::HolderFrozen => "holder-frozen",
                 AccountStatus::Disputed => "disputed",
+                AccountStatus::Moving { .. } => "moving",
+            },
+            "moveUntil": match state.status {
+                AccountStatus::Moving { until, .. } => Some(until.secs()),
+                _ => None,
             },
             "openedAt": state.opened_at.secs(),
             "level": state.level.0,
@@ -1692,6 +1705,18 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
             "name": "every optional field",
             "balance": { "bytes": hex(&capita_core::types::Balance::from_cents(-250).encode()), "cents": -250 },
             "account": { "bytes": hex(&state.encode()), "view": account_view(&state) },
+            "due": [],
+        }));
+        // A new verification claimed it for a new key (ADR 0028, owner O52).
+        let mut moving = state.clone();
+        moving.status = AccountStatus::Moving {
+            until: Timestamp::from_secs(birthday + 7 * 86_400),
+            was_locked: true,
+        };
+        accounts.push(json!({
+            "name": "moving to a new key",
+            "balance": { "bytes": hex(&capita_core::types::Balance::from_cents(0).encode()), "cents": 0 },
+            "account": { "bytes": hex(&moving.encode()), "view": account_view(&moving) },
             "due": [],
         }));
         let mut second = list[list.len() - 1].clone();

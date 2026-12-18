@@ -39,7 +39,7 @@ test("what may be sent is the balance", () => {
   assert.equal(M.spendableCents(null), 0);
   // Frozen or locked: nothing can be sent, and the screen says why (ADR 0028).
   assert.equal(M.statusNote(view()), "");
-  for (const status of ["frozen", "holder-frozen", "disputed", "closed"]) {
+  for (const status of ["frozen", "holder-frozen", "disputed", "moving", "closed"]) {
     assert.equal(M.spendableCents(view({ status })), 0, status);
     assert.ok(M.statusNote(view({ status })).length > 0, status);
     assert.equal(M.claimableCents(view({ status }), ms(BIRTHDAY + 5)), 0, status);

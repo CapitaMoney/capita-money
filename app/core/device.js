@@ -286,8 +286,14 @@ export async function money() {
   const records = await Promise.all([...wanted].map(async (day) => [day, C.decodeDay(await read(C.at.dayRecord(day)))]));
   for (const [day, numbers] of records) if (numbers) view.days[day] = numbers;
   view.today = last !== null ? view.days[last] ?? null : null;
+  // An account moving to this key (ADR 0028): when it arrives.
+  const from = await read(C.at.moveOf(acc));
+  view.incoming = from ? C.decodeAccount(await read(C.at.capitaAccount(from)))?.moveUntil ?? null : null;
   return view;
 }
+
+/** "This was not me": the old key stops the move of its account (ADR 0028). */
+export const stopMove = () => act(C.stopMove(), "Stop the move of your account");
 
 /** Whether Capita can be paid to `toHex`: the ledger knows the account. */
 export const canReceive = async (toHex) => !!(await read(C.at.capitaAccount(K.fromHex(toHex))));
