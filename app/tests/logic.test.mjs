@@ -173,3 +173,38 @@ test("history speaks plain words, never codes", () => {
   assert.equal(L.describe({ kind: "age" }), "Your age in {units}");
   assert.equal(L.describe({ kind: "birthday" }), "Birthday");
 });
+
+test("the overview sums this year by kind; earlier years and the book's start stay out (task 2.41)", () => {
+  const now = Date.UTC(2026, 5, 1, 12);
+  const last = Date.UTC(2025, 11, 30, 12);
+  const h = [
+    { t: last, kind: "birthday", cents: 1800 },
+    { t: last, kind: "out", cents: -500, who: "Ann" },
+    { t: Date.UTC(2026, 0, 2, 12), kind: "before", cents: 9000 },
+    { t: Date.UTC(2026, 0, 3, 12), kind: "welcome", cents: 100 },
+    { t: Date.UTC(2026, 1, 1, 12), kind: "in", cents: 250, who: "Ben" },
+    { t: Date.UTC(2026, 1, 2, 12), kind: "kudos", cents: -200, who: "Cem" },
+    { t: Date.UTC(2026, 1, 3, 12), kind: "out", cents: -300, who: "Dana" },
+    { t: Date.UTC(2026, 1, 4, 12), kind: "kudos", cents: -100, who: "Ewa" },
+    { t: Date.UTC(2026, 1, 5, 12), kind: "levy", cents: -40, project: "App work" },
+    { t: Date.UTC(2026, 1, 6, 12), kind: "levy", cents: -60, project: "App work" },
+  ];
+  const o = L.overview(h, now);
+  assert.equal(o.year, 2026);
+  assert.deepEqual(o.lastBirthday, { t: last, cents: 1800 }, "the last birthday may be last year's");
+  assert.deepEqual(o.in.map((l) => [l.line, l.cents]), [["Welcome gift", 100], ["From people", 250]]);
+  assert.equal(o.inCents, 350);
+  assert.deepEqual(o.out.map((l) => [l.line, l.cents]), [["Payments", 300], ["Kudos", 300], ["Other", 100]]);
+  assert.deepEqual(o.out[2].projects, [{ name: "App work", cents: 100 }], "a line with a project shows as a sub-line");
+  assert.equal(o.outCents, 700);
+  const none = L.overview([], now);
+  assert.equal(none.lastBirthday, null);
+  assert.deepEqual([none.in, none.out], [[], []]);
+});
+
+test("the overview knows every kind describe() names", () => {
+  for (const kind of ["welcome", "gift", "birthday", "age", "monthly", "in", "out", "kudos", "verify"]) {
+    assert.ok(L.KINDS[kind], kind);
+    assert.ok(L.describe({ kind, cents: 1 }), kind);
+  }
+});
