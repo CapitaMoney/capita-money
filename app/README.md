@@ -39,6 +39,7 @@ The app is a small core and features it loads from one list, `features/list.js`.
 | `design/css/app.css` | the app's layout; colours, materials and fonts come from the files beside it |
 | `design/` | the "Kontor" design, the same files as the websites – copied from the shared content base by `scripts/sync-design.mjs`, never edited here (except `css/app.css`) |
 | `core/theme.js` | the words for the letter sizes, the system bar's colour, the calm bar once the page is scrolled |
+| `core/words.js` | the app's name (SysTr) and the unit's (Given/Givens), set once; texts say `{app}`, `{units}` |
 | `app.js` | starts the core |
 | `core/index.js` | navigation, the account's name, toast, settings, the code scanner, loading the features |
 | `core/loader.js`, `core/bus.js`, `core/store.js`, `core/ui.js` | the feature contract, the event bus, storage with prefixes and the move of old keys, words and small pieces of screens |

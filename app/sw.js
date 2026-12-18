@@ -5,7 +5,7 @@
 const VERSION = "capita-dev";
 const FILES = ["./", "index.html", "app.js",
   // the core (ADR 0034 point 5)
-  "core/index.js", "core/device.js", "core/store.js", "core/bus.js", "core/loader.js", "core/ui.js", "core/scan.js", "core/theme.js",
+  "core/index.js", "core/device.js", "core/store.js", "core/bus.js", "core/loader.js", "core/ui.js", "core/scan.js", "core/theme.js", "core/words.js",
   "chain/keys.js", "chain/blake2b.js", "chain/calls.js", "chain/xxhash.js", "chain/light.js",
   "native/chip.js", "native/film.js", "native/phone.js", "native/verify.js", "native/reminder.js",
   // the face check on the phone (ADR 0038); its module (11 MB) loads when a check is made

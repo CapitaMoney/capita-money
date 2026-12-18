@@ -12,6 +12,7 @@ import { CORE_SCREENS, assemble, scope, screensOf } from "./loader.js";
 import { plain, button, para, drawQr } from "./ui.js";
 import { scan as readQr } from "./scan.js";
 import { theme } from "./theme.js";
+import { WORDS, fill } from "./words.js";
 import { FEATURES } from "../features/list.js";
 
 const $ = (sel) => document.querySelector(sel);
@@ -125,7 +126,7 @@ $("#name-form").addEventListener("submit", (e) => {
   // On a test network the device makes its key now and opens the account.
   if (D.on() && !D.hasKey()) {
     D.makeKey(name).then(() => D.ensureOpen()).then(() => events.emit("core.key.ready"))
-      .catch(() => toast("Not connected yet – Capita tries again when you verify."));
+      .catch(() => toast(`Not connected yet – ${WORDS.app} tries again when you verify.`));
   }
 });
 
@@ -193,6 +194,7 @@ function services(id, m, offs) {
     "task.run": runTask, "task.stop": stopTask, "task.running": () => task.screen,
     "account.name": account.name, "account.exists": account.exists, "account.create": account.create, "account.reset": account.reset,
     "ui.plain": plain, "ui.button": button, "ui.para": para, "ui.drawQr": drawQr,
+    words: WORDS,
     "device.ready": () => D.on() && D.hasKey(),
   };
   for (const [k, v] of Object.entries(D)) all[`device.${k}`] = v;
@@ -200,7 +202,7 @@ function services(id, m, offs) {
 }
 function insert(html, into) {
   const t = document.createElement("template");
-  t.innerHTML = html;
+  t.innerHTML = fill(html); // {app}, {units}: the names (words.js)
   const nodes = [...t.content.childNodes];
   into.append(...nodes);
   return nodes;

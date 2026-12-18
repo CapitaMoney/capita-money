@@ -38,7 +38,7 @@ let queue = Promise.resolve();
  * Sets the reminder for `at` (ms), or takes it away (`at` null). Calls run one
  * after the other. Without the permission nothing is scheduled.
  */
-export function setReminder(at) {
+export function setReminder(at, body = "") {
   queue = queue.then(async () => {
     const p = plugin();
     if (!p) return;
@@ -48,7 +48,7 @@ export function setReminder(at) {
     await p.schedule({ notifications: [{
       id: REMINDER_ID,
       title: "Happy birthday!",
-      body: "Open Capita to see your birthday Capita.",
+      body,
       schedule: { at: new Date(at), allowWhileIdle: true },
       // Or Android 12+ opens its "Alarms & reminders" settings screen.
       isExactNotification: false,

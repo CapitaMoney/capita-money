@@ -14,7 +14,7 @@ export const manifest = Object.freeze({
   settings: [{ label: "Help someone verify", go: "helper" }],
   parts: [],
   rules: ["identity"],
-  uses: ["go", "toast", "scan", "bus", "device.on", "device.fromHexAccount"],
+  uses: ["go", "toast", "words", "scan", "bus", "device.on", "device.fromHexAccount"],
   events: { on: [], emit: ["verify.for", "devices.link"] },
 });
 
@@ -24,7 +24,7 @@ export const html = `
     <h2>Help someone verify</h2>
     <p>Your phone reads their passport and films their face. The identity service checks both and forgets them – your phone keeps nothing either.</p>
     <div class="card">
-      <p class="label">They have Capita</p>
+      <p class="label">They have {app}</p>
       <p>They open Verify and choose “Use a phone”. Scan the code they show – it can be your own laptop too.</p>
       <button class="btn primary" id="helper-scan">Scan their code</button>
     </div>
@@ -36,7 +36,7 @@ export const html = `
   </section>`;
 
 export function install(core) {
-  const { go, toast, bus, device: D } = core;
+  const { go, toast, bus, words: W, device: D } = core;
   const $ = (sel) => document.querySelector(sel);
   // A request nobody hears (that feature is off) is said, not swallowed.
   const ask = async (name, data, otherwise) => {
@@ -57,7 +57,7 @@ export function install(core) {
   return {
     render: {
       helper() {
-        $("#helper-note").textContent = phoneCheckPossible() ? "" : "This device cannot read passports: helpers need the Capita app on a phone with NFC.";
+        $("#helper-note").textContent = phoneCheckPossible() ? "" : `This device cannot read passports: helpers need the ${W.app} app on a phone with NFC.`;
         $("#helper-scan").disabled = !phoneCheckPossible() || !D.on();
       },
     },

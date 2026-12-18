@@ -36,7 +36,7 @@ export const html = `
   <section class="screen" data-screen="polls">
     <button class="back" data-back aria-label="Back">‹</button>
     <h2>Polls</h2>
-    <p class="fine">Your vote is secret. Nobody – not Capita, not the people who count – sees what you chose, or whether you voted.</p>
+    <p class="fine">Your vote is secret. Nobody – not {app}, not the people who count – sees what you chose, or whether you voted.</p>
     <div class="card" id="polls-join" hidden>
       <p>To vote, this phone makes a secret of its own. It never leaves the phone.</p>
       <button class="btn primary" id="polls-join-btn">Take part in polls</button>

@@ -49,6 +49,7 @@ export const SERVICES = Object.freeze([
   "task.run", "task.stop", "task.running",
   "account.name", "account.exists", "account.create", "account.reset",
   "ui.plain", "ui.button", "ui.para", "ui.drawQr",
+  "words",
   "device.ready",
 ]);
 
