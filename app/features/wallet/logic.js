@@ -162,14 +162,15 @@ export function collect(s, now) {
   return { state: { ...s, balanceCents: s.balanceCents + collected, lastClaimAt: now, history }, collected };
 }
 
-export function send(s, toName, cents, now) {
+/** `kind`: "out", or "kudos" – given for work one values, never a sale (rule 38). */
+export function send(s, toName, cents, now, kind = "out") {
   if (!Number.isInteger(cents) || cents <= 0) throw new Error("amount");
   if (isLapsed(s, now)) throw new Error("lapsed");
   if (cents > spendableCents(s)) throw new Error("funds");
   return {
     ...s,
     balanceCents: s.balanceCents - cents,
-    history: [...s.history, { t: now, kind: "out", cents: -cents, who: cleanName(toName) }],
+    history: [...s.history, { t: now, kind: kind === "kudos" ? "kudos" : "out", cents: -cents, who: cleanName(toName) }],
   };
 }
 
@@ -209,6 +210,7 @@ export function describe(item) {
     // On the ledger a line carries a name only if this device knew it (money.js).
     case "in": return item.who ? `From ${item.who}` : "Received";
     case "out": return item.who ? `To ${item.who}` : "Paid from another of your devices";
+    case "kudos": return `Kudos to ${item.who ?? "someone"}`;
     case "before": return "Your {units} so far";
     default: return "";
   }

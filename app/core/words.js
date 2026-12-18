@@ -7,7 +7,9 @@
 // (core/index.js). Code reads WORDS. The Android and iPhone shells keep the
 // app's name in their own files; tests/words.test.mjs checks they agree.
 const APP = "SysTr";
-const NAMES = { app: APP, unit: "Given", units: "Givens", initial: APP[0] };
+const NAMES = { app: APP, unit: "Given", units: "Givens", initial: APP[0],
+  // Where the web app lives: kudos links (features/kudos) lead there.
+  web: "https://systr.app/" };
 
 /** "Open {app}" → "Open SysTr"; {initial} = the app's first letter (the round mark). */
 export const fill = (text) => String(text).replace(/\{(app|unit|units|initial)\}/g, (_, k) => NAMES[k]);
