@@ -819,7 +819,7 @@ id = "key-move-lock"
 rule = "The moment a new verification claims an account for a new key, the old key is locked at once – nobody spends; the account keeps accruing and moves after 7 days unless the old key objects. The new phone shows the money held and the release date and time (text M16); the old phone shows the move and „This was not me“ (text M17)."
 status = "decided"
 source = "rule 15 (owner O52, O53 2026-11-29), ADR 0028"
-planned = "task 2.28 (account state Moving, app texts M16/M17)"
+code = ["crates/capita-core/src/lifecycle.rs", "pallets/credential/src/lib.rs", "pallets/capita/src/lib.rs", "app/features/wallet/index.js"]
 
 [[register]]
 id = "payout-schedule"
@@ -949,10 +949,24 @@ planned = "market in the app (task 2.56)"
 
 [[register]]
 id = "kudos"
-rule = "Kudos: anybody can give Givens as thanks to a site, a creator or a service – a button „Kudos given“; kudos are never counted as sales; kudos to non-members wait as pledges until they join."
+rule = "Kudos: anybody can give Givens as thanks to a site, a creator or a service – a kudos button on their own site (link from the app, WordPress plugin with button, badge „We accept kudos“ and the round mark); kudos are never counted as sales."
 status = "decided"
-source = "rule 38 (owner O83, O106 2026-12-07), rule 45 (kudos first)"
-planned = "task 2.38 (widget, WordPress plugin)"
+source = "rule 38 (owner O83, O84, O106 2026-12-07), rule 45 (kudos first)"
+code = ["app/features/kudos/index.js", "app/features/wallet/index.js", "app/features/wallet/logic.js", "integrations/wordpress/kudos-button/kudos-button.php"]
+
+[[register]]
+id = "kudos-reserved"
+rule = "Kudos for a site or person without an account are reserved for them: locked in the giver's account, moved when they join, back to the giver if unclaimed after 90 days. No mail from the project: the app finds the contact address and opens the giver's own mail program with an editable, true text."
+status = "decided"
+source = "rule 38 (owner O106, O107, O108 2026-12-07; Claude defaults C108, C109)"
+planned = "task 2.64 (reserved kudos)"
+
+[[register]]
+id = "shop-button"
+rule = "„Also buy with the app“ for shops on one's own site (WooCommerce, later Shopify), not for platforms that ban other ways to pay; a payment names its order."
+status = "decided"
+source = "rule 38 (owner O83, O84 2026-12-07)"
+planned = "task 2.63 (shop button)"
 
 [[register]]
 id = "escrow"
