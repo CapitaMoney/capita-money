@@ -606,7 +606,7 @@ note = "Stored ballots the block author re-encrypts in each block, fresh ones fi
 value = 1000
 status = "default"
 source = "ADR 0035 (Claude's default)"
-note = "Most bytes of a poll's question and options together."
+note = "Most bytes of a poll's question and options together; also of its proposal, and of its research basis, each (vote history, task 2.42)."
 
 [voting.send_delay]
 value = "10 minutes"

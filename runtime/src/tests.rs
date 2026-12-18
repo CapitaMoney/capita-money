@@ -2471,6 +2471,8 @@ fn a_secret_poll_on_the_test_chain() {
                 min: 1,
                 max: 1,
                 duration: capita_rules::alpha::VOTING_MIN_DURATION.secs(),
+                proposal: b"Open the market on Sundays too: members asked for it.".to_vec(),
+                basis: b"https://systr.app/research/sundays".to_vec(),
             },
         );
         end_block();
@@ -2543,6 +2545,12 @@ fn a_secret_poll_on_the_test_chain() {
                 "root": counted.root, "censusSize": counted.census_size, "censusVersion": counted.census_version,
                 "scope": counted.scope, "key": counted.key, "voters": counted.voters,
                 "result": [1, 0],
+            },
+            "pollText": {
+                "at": hex(&pallet_capita_ballot::PollTexts::<Runtime>::hashed_key_for(0)),
+                "value": raw(pallet_capita_ballot::PollTexts::<Runtime>::hashed_key_for(0)),
+                "proposal": "Open the market on Sundays too: members asked for it.",
+                "basis": "https://systr.app/research/sundays",
             },
             "leaves": {
                 "at": hex(&pallet_capita_ballot::Leaves::<Runtime>::hashed_key_for(0)),
