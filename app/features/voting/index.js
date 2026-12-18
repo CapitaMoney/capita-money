@@ -22,7 +22,7 @@ import { html as trusteeHtml, installTrustee } from "./trustee.js";
 export const manifest = Object.freeze({
   id: "voting",
   title: "Polls",
-  screens: ["polls", "poll", "trustee"],
+  screens: ["polls", "poll", "votes", "trustee"],
   entries: [{ place: "home", label: "Polls", go: "polls" }],
   settings: [{ label: "Trustee of polls", go: "trustee" }],
   parts: [],
@@ -42,11 +42,25 @@ export const html = `
       <button class="btn primary" id="polls-join-btn">Take part in polls</button>
     </div>
     <ul class="list" id="polls-list"></ul>
+    <button class="link" data-go="votes">Vote history</button>
+  </section>
+  <!-- task 2.42 (O102): every poll, its proposal, research basis and count; never who voted -->
+  <section class="screen" data-screen="votes">
+    <button class="back" data-back aria-label="Back">‹</button>
+    <h2>Vote history</h2>
+    <p class="fine">Every closed poll with its proposal, the research it rests on and the count – kept for good. Never who voted.</p>
+    <ul class="list pick" id="votes-list"></ul>
+    <button class="link" id="votes-more" hidden>Older polls</button>
   </section>
   <section class="screen" data-screen="poll">
     <button class="back" data-back aria-label="Back">‹</button>
     <h2 id="poll-question"></h2>
     <p class="fine" id="poll-when"></p>
+    <div class="vote-proposal" id="poll-proposal" hidden>
+      <p class="label">Proposal</p>
+      <p id="poll-proposal-text"></p>
+      <p class="fine" id="poll-basis"></p>
+    </div>
     <div id="poll-choices"></div>
     <button class="btn primary" id="poll-vote" hidden>Vote</button>
     <p class="sub" id="poll-status" role="status"></p>
@@ -86,11 +100,19 @@ export function install(core) {
     const raw = await D.read(V.at.poll(n));
     return raw ? { n, ...V.decodePoll(raw) } : null;
   }
-  async function polls() {
+  async function readText(n) {
+    const raw = await D.read(V.at.pollText(n));
+    return raw ? V.decodePollText(raw) : null;
+  }
+  async function nextPoll() {
     const raw = await D.read(V.at.nextPoll());
-    const next = raw ? new DataView(raw.buffer, raw.byteOffset).getUint32(0, true) : 0;
+    return raw ? new DataView(raw.buffer, raw.byteOffset).getUint32(0, true) : 0;
+  }
+  /** Up to `count` polls below number `below`, newest first. */
+  async function polls(below = null, count = 20) {
+    const next = below ?? (await nextPoll());
     const out = [];
-    for (let n = next - 1; n >= 0 && n >= next - 20; n--) {
+    for (let n = next - 1; n >= 0 && n >= next - count; n--) {
       const p = await readPoll(n);
       if (p) out.push(p);
     }
@@ -182,6 +204,7 @@ export function install(core) {
     if (!p) return go("polls", true);
     $("#poll-question").textContent = p.question;
     $("#poll-when").textContent = when(p);
+    paintText(await readText(p.n).catch(() => null));
     $("#poll-status").textContent = "";
     $("#poll-now").hidden = true;
     const box = $("#poll-choices");
@@ -209,6 +232,60 @@ export function install(core) {
       $("#poll-vote").textContent = "Vote";
     }
     $("#poll-vote").onclick = () => vote(p, round);
+  }
+
+  // The proposal and its research basis, if the poll has them. Text nodes
+  // only; a web address becomes a link that opens outside the app.
+  function paintText(t) {
+    $("#poll-proposal").hidden = !t;
+    if (!t) return;
+    $("#poll-proposal-text").textContent = t.proposal || "No proposal text: a plain question.";
+    const basis = $("#poll-basis");
+    basis.replaceChildren();
+    if (!t.basis) return;
+    const href = V.basisLink(t.basis);
+    basis.append("Research: ");
+    if (!href) return basis.append(t.basis);
+    const a = Object.assign(document.createElement("a"), { href, textContent: t.basis, target: "_blank", rel: "noopener noreferrer" });
+    basis.append(a);
+  }
+
+  // ------------------------------------------------------------ vote history
+  let older = null; // the number below which the next page of history starts
+  async function paintVotes(more = false) {
+    const ul = $("#votes-list");
+    const btn = $("#votes-more");
+    btn.onclick = () => paintVotes(true);
+    if (!more) { ul.replaceChildren(); older = null; }
+    btn.hidden = true;
+    const empty = (text) => ul.append(Object.assign(document.createElement("li"), { className: "empty", textContent: text }));
+    if (!D.ready()) return empty("Polls run on the test network. Connect in Settings.");
+    let list = [];
+    try {
+      const below = older ?? (await nextPoll());
+      list = await polls(below, 20);
+      older = Math.max(0, below - 20);
+    } catch { /* shown as empty */ }
+    for (const p of list.filter((x) => now() >= x.closes)) {
+      const li = document.createElement("li");
+      const left = document.createElement("span");
+      left.textContent = p.question;
+      left.append(Object.assign(document.createElement("span"), { className: "when", textContent: historyLine(p) }));
+      li.append(left);
+      li.tabIndex = 0;
+      const open = () => { chosenPoll = p.n; go("poll"); };
+      li.addEventListener("click", open);
+      li.addEventListener("keydown", (e) => { if (e.key === "Enter") open(); });
+      ul.append(li);
+    }
+    if (!ul.children.length && older === 0) empty("No closed polls yet.");
+    btn.hidden = older === 0;
+  }
+  function historyLine(p) {
+    const o = V.outcome(p);
+    if (!o) return when(p);
+    const most = o.leader === null ? "no single option ahead" : `most votes: ${p.options[o.leader]}`;
+    return `Closed ${date(p.closes)} · ${o.voters} of ${o.census} took part · ${most}`;
   }
 
   function paintResult(p, box) {
@@ -268,7 +345,7 @@ export function install(core) {
   const paintTrustee = installTrustee(core, wasm);
 
   return {
-    render: { polls: paintPolls, poll: paintPoll, trustee: paintTrustee },
+    render: { polls: paintPolls, poll: paintPoll, votes: () => paintVotes(), trustee: paintTrustee },
     entries: manifest.entries.map((e) => ({ ...e, visible: () => D.ready() })),
   };
 }

@@ -33,7 +33,9 @@
 //!    left out and why ([`Fault`]).
 //! 3. **Poll** ([`Pallet::create_poll`]): question, options, closing time,
 //!    census root and election key fixed at the opening (rules diary 22:
-//!    never retroactive).
+//!    never retroactive); with it, if given, the proposal and the research
+//!    it rests on ([`PollText`]: the public vote history shows proposal,
+//!    research basis, counts and result, never who voted – O102, O71).
 //! 4. **Ballot** ([`Pallet::cast`]): a transaction without signer. All
 //!    proofs are checked before the pool takes it. The next round of the
 //!    same nullifier replaces the voter's ballot; the last one counts.
@@ -168,7 +170,8 @@ pub mod pallet {
         /// Ballots re-encrypted per block (`voting.reencrypt_per_block`).
         #[pallet::constant]
         type ReencryptPerBlock: Get<u32>;
-        /// Most bytes of question and options (`voting.max_text`).
+        /// Most bytes of question and options together, and of a proposal
+        /// and of its research basis each (`voting.max_text`).
         #[pallet::constant]
         type MaxText: Get<u32>;
         /// Seconds each step of a council may take: joining, dealing,
@@ -354,6 +357,19 @@ pub mod pallet {
         pub result: Option<BoundedVec<u64, T::MaxOptions>>,
     }
 
+    /// What a poll puts to the vote, fixed at its opening: the proposal
+    /// (what would change, and why) and where the research lies that it
+    /// rests on (rule 22: petition → research → proposal → vote). Kept for
+    /// good: the vote history (O102) shows it beside the count.
+    #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, MaxEncodedLen, TypeInfo)]
+    #[scale_info(skip_type_params(T))]
+    pub struct PollText<T: Config> {
+        /// The proposal and its reasons.
+        pub proposal: BoundedVec<u8, T::MaxText>,
+        /// The research basis: a link, or the hash of a content package.
+        pub basis: BoundedVec<u8, T::MaxText>,
+    }
+
     /// The last ballot of one voter.
     #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, MaxEncodedLen, TypeInfo)]
     #[scale_info(skip_type_params(T))]
@@ -448,6 +464,11 @@ pub mod pallet {
     /// The polls.
     #[pallet::storage]
     pub type Polls<T: Config> = StorageMap<_, Twox64Concat, u32, Poll<T>>;
+
+    /// Proposal and research basis of a poll that has them. Apart from
+    /// [`Polls`], so polls stored before keep their form.
+    #[pallet::storage]
+    pub type PollTexts<T: Config> = StorageMap<_, Twox64Concat, u32, PollText<T>>;
 
     /// Polls not yet closed, for the re-encryption.
     #[pallet::storage]
@@ -1036,9 +1057,14 @@ pub mod pallet {
         }
 
         /// Opens a poll now, for `duration` seconds: question, options, how
-        /// many to choose; census and election key as they stand now.
+        /// many to choose; census and election key as they stand now. The
+        /// proposal and its research basis may be empty (a plain question);
+        /// each holds at most `voting.max_text` bytes.
         #[pallet::call_index(6)]
-        #[pallet::weight(T::WeightInfo::create_poll(part(options.len(), T::MaxOptions::get())))]
+        // The texts' one write is not in the benchmark yet (task 2.42).
+        #[pallet::weight(T::WeightInfo::create_poll(part(options.len(), T::MaxOptions::get()))
+            .saturating_add(T::DbWeight::get().writes(1)))]
+        #[allow(clippy::too_many_arguments)]
         pub fn create_poll(
             origin: OriginFor<T>,
             council: u32,
@@ -1047,6 +1073,8 @@ pub mod pallet {
             min: u8,
             max: u8,
             duration: u64,
+            proposal: Vec<u8>,
+            basis: Vec<u8>,
         ) -> DispatchResult {
             T::PollOrigin::ensure_origin(origin)?;
             let c = Councils::<T>::get(council).ok_or(Error::<T>::UnknownCouncil)?;
@@ -1063,6 +1091,10 @@ pub mod pallet {
                     && u32::try_from(text).is_ok_and(|t| t <= T::MaxText::get()),
                 Error::<T>::Text
             );
+            let texts = PollText::<T> {
+                proposal: BoundedVec::try_from(proposal).map_err(|_| Error::<T>::Text)?,
+                basis: BoundedVec::try_from(basis).map_err(|_| Error::<T>::Text)?,
+            };
             let count = u8::try_from(options.len()).map_err(|_| Error::<T>::Text)?;
             ensure!(u32::from(count) <= T::MaxOptions::get(), Error::<T>::Text);
             ensure!(min >= 1 && min <= max && max <= count, Error::<T>::Choices);
@@ -1095,6 +1127,9 @@ pub mod pallet {
             OpenPolls::<T>::try_mutate(|open| open.try_push(id))
                 .map_err(|_| Error::<T>::TooManyPolls)?;
             Polls::<T>::insert(id, poll);
+            if !texts.proposal.is_empty() || !texts.basis.is_empty() {
+                PollTexts::<T>::insert(id, texts);
+            }
             NextPoll::<T>::put(id.saturating_add(1));
             Self::deposit_event(Event::PollCreated { poll: id });
             Ok(())

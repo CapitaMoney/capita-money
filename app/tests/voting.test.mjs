@@ -251,3 +251,21 @@ test("the trustee's screen offers the step the council is at", () => {
   assert.equal(nextStep(c, 1, { secrets: {} }, [], 500).closable, false);
   assert.equal(faultWords({ kind: "wrongDecryption", poll: 4 }), "sent a false count (poll 4)");
 });
+
+test("a poll's proposal and research basis decode as the runtime stored them (task 2.42)", () => {
+  assert.equal(hex(V.at.pollText(0)), strip(vectors.pollText.at));
+  const t = V.decodePollText(fromHex(vectors.pollText.value));
+  assert.equal(t.proposal, vectors.pollText.proposal);
+  assert.equal(t.basis, vectors.pollText.basis);
+});
+
+test("the vote history says which option leads and how many took part, never who", () => {
+  const p = V.decodePoll(fromHex(vectors.poll.value));
+  assert.deepEqual(V.outcome(p), { leader: 0, voters: p.voters, census: p.censusSize });
+  assert.equal(V.outcome({ ...p, result: null }), null, "not counted yet");
+  assert.equal(V.outcome({ ...p, result: [2, 2] }).leader, null, "a tie has no leader");
+  assert.equal(V.outcome({ ...p, result: [0, 0] }).leader, null, "no votes, no leader");
+  assert.equal(V.basisLink("https://example.org/r"), "https://example.org/r");
+  assert.equal(V.basisLink("javascript:alert(1)"), null, "only web addresses become links");
+  assert.equal(V.basisLink("a1b2 content hash"), null);
+});
