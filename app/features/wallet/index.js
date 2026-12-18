@@ -117,6 +117,9 @@ export const html = `
   <section class="screen" data-screen="history">
     <button class="back" data-back aria-label="Back">‹</button>
     <h2>History</h2>
+    <!-- task 2.41: this year by kind (money-flows.md) -->
+    <div class="overview" id="overview"></div>
+    <h3 class="section">Every line</h3>
     <ul class="list" id="all"></ul>
   </section>`;
 
@@ -248,7 +251,9 @@ export function install(core) {
     },
     history() {
       mine();
-      list($("#all"), [...face().history].reverse());
+      const f = face();
+      paintOverview(f);
+      list($("#all"), [...f.history].reverse());
     },
   };
   bus.on("core.screen.settings", fillCountries);
@@ -286,6 +291,41 @@ export function install(core) {
       li.append(left, c);
       return li;
     }));
+  }
+  // The year by kind (task 2.41): last birthday, what came in, what went out.
+  // Built from text nodes: names of projects are never read as markup.
+  function paintOverview(f) {
+    const o = L.overview(f.history, now());
+    const el = (tag, cls, text) => {
+      const e = document.createElement(tag);
+      if (cls) e.className = cls;
+      if (text !== undefined) e.textContent = text;
+      return e;
+    };
+    const row = (label, cents, cls = "") => {
+      const li = el("li", cls);
+      li.append(el("span", "", label), el("span", "c", `${L.formatCents(cents)} ${W.units}`));
+      return li;
+    };
+    const parts = [];
+    if (o.lastBirthday) {
+      parts.push(el("p", "sub", `Last birthday: +${L.formatCents(o.lastBirthday.cents)} ${W.units} – ${day(o.lastBirthday.t)}`));
+    }
+    const side = (title, lines, total) => {
+      if (!lines.length) return;
+      parts.push(el("h3", "section", title));
+      const ul = el("ul", "list sums");
+      for (const l of lines) {
+        ul.append(row(W.fill(l.line), l.cents));
+        for (const p of l.projects) ul.append(row(p.name, p.cents, "sub"));
+      }
+      if (lines.length > 1) ul.append(row("Together", total, "total"));
+      parts.push(ul);
+    };
+    side(`Received in ${o.year}`, o.in, o.inCents);
+    side(`Spent in ${o.year}`, o.out, o.outCents);
+    if (!o.in.length && !o.out.length) parts.push(el("p", "sub", `Nothing came in or went out in ${o.year} yet.`));
+    $("#overview").replaceChildren(...parts);
   }
   function day(t) {
     const n = now();

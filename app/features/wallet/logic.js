@@ -216,6 +216,59 @@ export function describe(item) {
   }
 }
 
+// ---------------------------------------------------------------- overview (task 2.41)
+// The wallet overview (money-flows.md, owner's sketch O97): what came in and
+// what went out this year, one line per kind. Each kind of history line
+// belongs to one side and one line here. Kinds still to come (goods sold and
+// bought, work, gifts, the community levy …) get their line here; a history
+// line with a `project` shows as a sub-line of its kind (the levy: one line
+// per project). "before" – what an account held before this device kept its
+// book – is no flow of the year and stays out.
+export const KINDS = Object.freeze({
+  welcome: { side: "in", line: "Welcome gift" },
+  gift: { side: "in", line: "Welcome gift" }, // from before: the start grant
+  birthday: { side: "in", line: "Birthdays" },
+  age: { side: "in", line: "Birthdays" }, // from before the payout schedule
+  monthly: { side: "in", line: "Birthdays" }, // from before Capita came by age
+  in: { side: "in", line: "From people" },
+  out: { side: "out", line: "Payments" },
+  kudos: { side: "out", line: "Kudos" },
+  verify: { side: "out", line: "Verification" }, // from before: paid in Capita
+});
+const OTHER = "Other";
+
+/**
+ * The year of `now` (the person's own calendar): { year, lastBirthday,
+ * in, out, inCents, outCents }. `in` and `out` are lines { line, cents,
+ * projects: [{ name, cents }] }, in the order of KINDS, "Other" last; out
+ * amounts are positive. lastBirthday = { t, cents } of the latest birthday
+ * line of any year, or null.
+ */
+export function overview(history, now) {
+  const year = new Date(now).getFullYear();
+  const sides = { in: new Map(), out: new Map() };
+  const order = [...new Set(Object.values(KINDS).map((k) => k.line)), OTHER];
+  let lastBirthday = null;
+  for (const h of history) {
+    if (!Number.isInteger(h.cents) || h.cents === 0 || h.kind === "before") continue;
+    if (KINDS[h.kind]?.line === "Birthdays" && (!lastBirthday || h.t >= lastBirthday.t)) lastBirthday = { t: h.t, cents: h.cents };
+    if (new Date(h.t).getFullYear() !== year) continue;
+    const kind = KINDS[h.kind] ?? { side: h.cents > 0 ? "in" : "out", line: OTHER };
+    const lines = sides[kind.side];
+    const line = lines.get(kind.line) ?? { line: kind.line, cents: 0, projects: new Map() };
+    const cents = Math.abs(h.cents);
+    line.cents += cents;
+    if (h.project) line.projects.set(h.project, (line.projects.get(h.project) ?? 0) + cents);
+    lines.set(kind.line, line);
+  }
+  const done = (lines) => [...lines.values()]
+    .sort((a, b) => order.indexOf(a.line) - order.indexOf(b.line))
+    .map((l) => ({ line: l.line, cents: l.cents, projects: [...l.projects].map(([name, cents]) => ({ name, cents })) }));
+  const sum = (lines) => lines.reduce((a, l) => a + l.cents, 0);
+  const inLines = done(sides.in), outLines = done(sides.out);
+  return { year, lastBirthday, in: inLines, out: outLines, inCents: sum(inLines), outCents: sum(outLines) };
+}
+
 export function sameDay(a, b) {
   const x = new Date(a), y = new Date(b);
   return x.getFullYear() === y.getFullYear() && x.getMonth() === y.getMonth() && x.getDate() === y.getDate();

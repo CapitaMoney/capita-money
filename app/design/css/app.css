@@ -131,6 +131,10 @@ form{display:flex;flex-direction:column;flex:1;gap:14px}
 .list li .when{display:block;font-size:.8rem;color:var(--leise)}
 .list li .c{font-family:var(--schrift-titel);font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
 .list li .c.plus{color:var(--good)}
+.sums li{padding:8px 2px}
+.sums li.sub{padding-left:20px;font-size:.9rem;color:var(--leise)}
+.sums li.total{border-bottom:0;font-weight:600}
+.overview{margin-bottom:12px}
 .list .empty{color:var(--leise);justify-content:center;border:0}
 .pick li{cursor:pointer}
 .pick li::after{content:"›";color:var(--leise);font-size:1.35rem}
