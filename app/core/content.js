@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Texts as signed Markdown packages (rules diary 43, owner O117, ADR 0041):
+// help, rule explanations, translations. A "book" in one language is a
+// package: a manifest that names each page by its SHA-256, signed with a
+// publisher's Ed25519 key. Mirrors serve the package as <book>.<lang>.json
+// and each page under its hash; any web space, node or laptop serving the
+// same folder is a mirror. The place decides nothing: the app takes a
+// package only with a publisher's valid signature and a higher version than
+// it has, and a page only with the hash the package names. Pages are
+// fetched when someone opens them and kept on the device (by hash, so they
+// never go stale). Markdown only, shown by core/md.js – never HTML.
+
+/** The rules of namespace `content.` as in rules/alpha.toml; tests/content.test.mjs fails when they differ. */
+export const RULES = Object.freeze({
+  /** `content.publishers`: Ed25519 keys whose packages count. */
+  publishers: Object.freeze(["2c9e0709a199d579e52fbbbf26ea626df38c3da5fc571ee90080a6394fa71240"]),
+  /** `content.mirrors`: asked in this order; a path of the app's own origin or https://. */
+  mirrors: Object.freeze(["content/", "https://systr.app/content/"]),
+  /** `content.blocked`: SHA-256 of pages and packages never shown. */
+  blocked: Object.freeze([]),
+  /** `content.page_bytes`: largest page taken from a mirror. */
+  pageBytes: 65536,
+});
+
+/** What a publisher signs: this tag, then the manifest's bytes as sent. */
+export const TAG = "capita/content/v1\n";
+
+const enc = new TextEncoder();
+const HEX64 = /^[0-9a-f]{64}$/;
+const PAGE_ID = /^[a-z][a-z0-9-]*$/;
+export const LANG = /^[a-z]{2,3}$/;
+export const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+export const fromHex = (h) => Uint8Array.from(h.match(/../g) ?? [], (x) => parseInt(x, 16));
+export const sha256Hex = async (bytes) => hex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
+/** The bytes a package's signature covers. */
+export const signed = (manifest) => enc.encode(TAG + manifest);
+
+const no = (why) => { throw new Error(why); };
+
+/** Throws with a plain reason unless `m` is a manifest of `book` in `lang` within the rules. */
+export function checkManifest(m, book, lang, rules = RULES) {
+  if (!m || m.v !== 1) no("not a package of this kind");
+  if (m.book !== book || m.lang !== lang) no(`not the book ${book} in ${lang}`);
+  if (!Number.isSafeInteger(m.version) || m.version < 1) no("no version");
+  if (!Array.isArray(m.pages) || !m.pages.length) no("no pages");
+  const ids = new Set();
+  for (const p of m.pages) {
+    if (!PAGE_ID.test(p?.id ?? "") || ids.has(p.id)) no(`page "${p?.id}": no name, or named twice`);
+    ids.add(p.id);
+    if (typeof p.title !== "string" || !p.title || p.title.length > 120) no(`page ${p.id}: no title`);
+    if (!HEX64.test(p.sha256 ?? "")) no(`page ${p.id}: no hash`);
+    if (!Number.isSafeInteger(p.bytes) || p.bytes < 1 || p.bytes > rules.pageBytes) no(`page ${p.id}: too big`);
+  }
+}
+
+/**
+ * A package as a mirror sent it (text) → its manifest plus `id`, the
+ * SHA-256 of the manifest. Throws with a plain reason if it is not one the
+ * rules let through.
+ */
+export async function open(text, book, lang, rules = RULES) {
+  let env;
+  try { env = JSON.parse(text); } catch { no("not a package"); }
+  if (typeof env?.manifest !== "string" || !HEX64.test(env.key ?? "") || !/^[0-9a-f]{128}$/.test(env.sig ?? "")) no("not a package");
+  if (!rules.publishers.includes(env.key)) no("not signed by a publisher");
+  const id = await sha256Hex(enc.encode(env.manifest));
+  if (rules.blocked.includes(id)) no("blocked");
+  const key = await crypto.subtle.importKey("raw", fromHex(env.key), { name: "Ed25519" }, false, ["verify"]);
+  if (!(await crypto.subtle.verify({ name: "Ed25519" }, key, fromHex(env.sig), signed(env.manifest)))) no("the signature does not hold");
+  let m;
+  try { m = JSON.parse(env.manifest); } catch { no("not a package"); }
+  checkManifest(m, book, lang, rules);
+  return Object.freeze({ ...m, id });
+}
+
+/** Where pages are kept on the device: the browser's cache, else memory. */
+export function deviceCache(name = "capita-content") {
+  const mem = new Map();
+  const url = (sha) => new URL(`capita-content/${sha}`, globalThis.location?.href ?? "https://app.invalid/").href;
+  const box = () => globalThis.caches?.open(name);
+  return {
+    async get(sha) {
+      try { const r = await (await box())?.match(url(sha)); if (r) return new Uint8Array(await r.arrayBuffer()); } catch { /* memory */ }
+      return mem.get(sha) ?? null;
+    },
+    async put(sha, bytes) {
+      mem.set(sha, bytes);
+      try { await (await box())?.put(url(sha), new Response(bytes)); } catch { /* memory keeps it */ }
+    },
+  };
+}
+
+/**
+ * The shelf: books fetched from the mirrors, checked, kept.
+ *   store    get/set (the core's storage): the newest package per book
+ *   fetch    the browser's fetch (tests give their own)
+ *   cache    deviceCache() or one with get/put
+ */
+export function shelf({ store, fetch = (...a) => globalThis.fetch(...a), cache = deviceCache(), rules = RULES }) {
+  const keyOf = (book, lang) => `content.${book}.${lang}`;
+  const tryOpen = (text, book, lang) => (text ? open(text, book, lang, rules).then((m) => ({ m, text }), () => null) : null);
+  async function ask(url) {
+    try {
+      const r = await fetch(url, { cache: "no-cache" });
+      return r.ok ? await r.text() : null;
+    } catch { return null; }
+  }
+  return Object.freeze({
+    /**
+     * The newest package of `book` in `lang` among the one kept and what
+     * every mirror answers; null if there is none. A mirror with an older
+     * version, a bad signature or another publisher's text changes nothing.
+     */
+    async book(book, lang) {
+      if (!PAGE_ID.test(book) || !LANG.test(lang)) no("not a book");
+      const kept = await tryOpen(store.get(keyOf(book, lang)), book, lang);
+      const answers = await Promise.all(rules.mirrors.map((m) => ask(`${m}${book}.${lang}.json`).then((t) => tryOpen(t, book, lang))));
+      let best = kept;
+      for (const a of answers) if (a && (!best || a.m.version > best.m.version)) best = a;
+      if (best && best !== kept) store.set(keyOf(book, lang), best.text);
+      return best?.m ?? null;
+    },
+    /** The Markdown of a page of a manifest: from the device, else the first mirror that has the right bytes. */
+    async page(page) {
+      if (!HEX64.test(page?.sha256 ?? "") || rules.blocked.includes(page.sha256)) no("this page is not shown");
+      const right = async (b) => b && b.length === page.bytes && (await sha256Hex(b)) === page.sha256;
+      const read = (b) => new TextDecoder("utf-8", { fatal: true }).decode(b);
+      const own = await cache.get(page.sha256);
+      if (await right(own)) return read(own);
+      for (const m of rules.mirrors) {
+        try {
+          const r = await fetch(`${m}${page.sha256}`);
+          if (!r.ok || Number(r.headers?.get?.("content-length") ?? 0) > rules.pageBytes) continue;
+          const b = new Uint8Array(await r.arrayBuffer());
+          if (!(await right(b))) continue;
+          const text = read(b);
+          await cache.put(page.sha256, b);
+          return text;
+        } catch { /* the next mirror */ }
+      }
+      no("This page cannot be reached now.");
+    },
+  });
+}

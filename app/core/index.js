@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The core of the app (ADR 0034 point 5): the shell and its screens
 // (welcome, name, home, settings, scan), navigation, the account's name,
-// storage, the event bus, words and the device on the chain (device.js).
+// storage, the event bus, words, texts as signed Markdown (content.js,
+// md.js) and the device on the chain (device.js).
 // Everything else is a feature (features/list.js) that gets the core's
 // services through install() and nothing more (loader.js).
 // Battery: no timers, no polling here.
@@ -13,6 +14,8 @@ import { plain, button, para, drawQr } from "./ui.js";
 import { scan as readQr } from "./scan.js";
 import { theme } from "./theme.js";
 import { WORDS, fill } from "./words.js";
+import { shelf } from "./content.js";
+import { render as renderMd } from "./md.js";
 import { FEATURES } from "../features/list.js";
 
 const $ = (sel) => document.querySelector(sel);
@@ -22,6 +25,8 @@ migrate(raw);
 D.load();
 const events = makeBus();
 const coreStore = scoped("core");
+// Texts as signed Markdown (content.js): packages kept as "core.content.<book>.<lang>".
+const books = shelf({ store: coreStore });
 
 // ------------------------------------------------------------ the account
 // Only its name is the core's; what it holds is the features' business.
@@ -195,6 +200,8 @@ function services(id, m, offs) {
     "account.name": account.name, "account.exists": account.exists, "account.create": account.create, "account.reset": account.reset,
     "ui.plain": plain, "ui.button": button, "ui.para": para, "ui.drawQr": drawQr,
     words: WORDS,
+    "content.book": books.book, "content.page": books.page,
+    "content.render": (el, md, onPage) => renderMd(el, fill(md), onPage),
     "device.ready": () => D.on() && D.hasKey(),
   };
   for (const [k, v] of Object.entries(D)) all[`device.${k}`] = v;

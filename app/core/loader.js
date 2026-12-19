@@ -50,6 +50,7 @@ export const SERVICES = Object.freeze([
   "account.name", "account.exists", "account.create", "account.reset",
   "ui.plain", "ui.button", "ui.para", "ui.drawQr",
   "words",
+  "content.book", "content.page", "content.render",
   "device.ready",
 ]);
 

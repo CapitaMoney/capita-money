@@ -1,0 +1,4 @@
+# Signed public texts (ADR 0041): any app may read them; the app checks hash and signature itself.
+<IfModule mod_headers.c>
+  Header set Access-Control-Allow-Origin "*"
+</IfModule>
