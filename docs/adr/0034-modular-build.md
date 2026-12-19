@@ -36,3 +36,26 @@ The open make-capita-real topics (payout amount, backing measure, release rate, 
 - **Tests** (`app/tests/features.test.mjs`): every manifest; the whole list gives the same 23 screens as before; every id once, every `data-go` leads to a screen; each feature switched off in turn – its screens, buttons and parts go, nothing else; features import only their own files and core libraries; the scoped services and bus; the rule namespaces exist in `rules/alpha.toml`; the key move; `sw.js` caches every module. Checked by hand in a browser: demo and play network (`tests/play-network.mjs`), a test user's old data, a list with three features.
 - **Not yet**: loading on demand from separate packages (the plugin path) – the list already loads each feature with `import()`. Look: `app.css` stays the core's (shared classes), a feature may bring its own sheet (`voting.css`). Texts: words for errors are a core service (`ui.plain`); each screen's own words stay with its feature.
 
+## App size (task 2.43, owner O115/O119, measured 2026-12-20)
+O119: build modular, ship as one app; measure the size, then decide per module whether its code loads on demand. `npm run size` (app/scripts/size.mjs, after `npm run web`; also in CI, job app) splits every shipped file by module into the **shell** – what `sw.js` caches when the app is installed, so what every phone downloads – and **on demand** – shipped, fetched only when a screen needs it. Gzip = what a web server sends.
+
+| module | shell | shell gzip | on demand | on demand gzip |
+|---|---|---|---|---|
+| look | 307 KB | 245 KB | 164 KB | 162 KB |
+| core | 401 KB | 111 KB | 57 KB | 47 KB |
+| feature wallet | 62 KB | 21 KB | 0 KB | 0 KB |
+| feature voting | 34 KB | 12 KB | 1834 KB | 1204 KB |
+| phone (native) | 23 KB | 10 KB | 0 KB | 0 KB |
+| feature verify | 15 KB | 5 KB | 0 KB | 0 KB |
+| feature devices | 11 KB | 4 KB | 0 KB | 0 KB |
+| feature kudos | 5 KB | 2 KB | 0 KB | 0 KB |
+| feature network | 4 KB | 1 KB | 0 KB | 0 KB |
+| feature helper | 3 KB | 1 KB | 0 KB | 0 KB |
+| light client | 0 KB | 0 KB | 3290 KB | 2416 KB |
+| **all** | 864 KB | 413 KB | 5344 KB | 3829 KB |
+
+
+Not in the table: the face check's module and models (≈ 11 MB), fetched by `native/ondevice.js` only when a check is made. The Android and iPhone packages carry all of `www/` (≈ 6.2 MB raw) either way.
+
+**Decision (Claude, reversible, root CLAUDE.md Work 8):** no on-demand code per feature now. The features' start code together weighs ≈ 46 KB gzip in a 413 KB shell; splitting it would save little and add a second loading path to test. The heavy parts already come on demand: light client 2.4 MB, ballot module and key 1.2 MB, face models. The biggest shell part is the look (letters, paper and steel textures: 245 KB gzip) – the first place to cut if the shell grows. Play feature modules or separate small apps (F-Droid/APK) stay unneeded while one app is this small.
+**Guard:** CI fails when the shell passes 1 MB gzip (`SHELL_BUDGET`). Look again when a single feature's shell share passes 100 KB gzip, or when glasnost, forum or market (the sub-apps of O115) arrive; their code then goes behind `import()` like the light client, and their own votes stay separate (O115).
