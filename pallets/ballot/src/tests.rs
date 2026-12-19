@@ -141,7 +141,9 @@ fn open_poll(options: usize) -> u32 {
         names,
         1,
         1,
-        DAY
+        DAY,
+        Vec::new(),
+        Vec::new()
     ));
     poll
 }
@@ -301,7 +303,9 @@ fn council_steps_in_order() {
                 vec![b"a".to_vec(), b"b".to_vec()],
                 1,
                 1,
-                DAY
+                DAY,
+                Vec::new(),
+                Vec::new()
             ),
             Error::<Test>::WrongStep
         );
@@ -726,7 +730,9 @@ fn count_with(council: u32, by: &[(u16, Scalar)], r: &mut ChaCha20Rng, k: &Keys)
         vec![b"a".to_vec(), b"b".to_vec()],
         1,
         1,
-        DAY
+        DAY,
+        Vec::new(),
+        Vec::new()
     ));
     for (n, choice) in [(1u8, 0usize), (2, 1), (3, 1)] {
         assert_ok!(Ballot::cast(
@@ -859,7 +865,9 @@ fn a_wrong_answer_leaves_the_dealer_out() {
             vec![b"a".to_vec(), b"b".to_vec()],
             1,
             1,
-            DAY
+            DAY,
+            Vec::new(),
+            Vec::new()
         ));
         advance(DAY);
         assert_noop!(
@@ -1108,7 +1116,9 @@ fn bad_decryptions_until_the_council_fails() {
                 vec![b"a".to_vec(), b"b".to_vec()],
                 1,
                 1,
-                DAY
+                DAY,
+                Vec::new(),
+                Vec::new()
             ),
             Error::<Test>::WrongStep
         );
@@ -1193,4 +1203,68 @@ fn bench_ballots_hold() {
         b.verify::<capita_ballot::Groth16Poseidon>(&ctx, TEST_VK)
             .unwrap();
     }
+}
+
+#[test]
+fn a_poll_keeps_its_proposal_and_research_basis_for_good() {
+    let k = keys();
+    new_test_ext(k.verifying.clone()).execute_with(|| {
+        let mut r = rng(7);
+        register(1);
+        ready_council(&mut r);
+        let two = || vec![b"Yes".to_vec(), b"No".to_vec()];
+        // a plain question keeps no texts
+        let plain = open_poll(2);
+        assert!(crate::PollTexts::<Test>::get(plain).is_none());
+        // a proposal with its research basis, fixed at the opening
+        assert_ok!(Ballot::create_poll(
+            root(),
+            0,
+            b"Sundays?".to_vec(),
+            two(),
+            1,
+            1,
+            DAY,
+            b"Open the market on Sundays.".to_vec(),
+            b"https://example.org/research".to_vec(),
+        ));
+        let text = crate::PollTexts::<Test>::get(plain + 1).unwrap();
+        assert_eq!(
+            text.proposal.to_vec(),
+            b"Open the market on Sundays.".to_vec()
+        );
+        assert_eq!(
+            text.basis.to_vec(),
+            b"https://example.org/research".to_vec()
+        );
+        // each text holds at most voting.max_text bytes
+        assert_noop!(
+            Ballot::create_poll(
+                root(),
+                0,
+                b"q".to_vec(),
+                two(),
+                1,
+                1,
+                DAY,
+                vec![b'p'; 201],
+                Vec::new()
+            ),
+            Error::<Test>::Text
+        );
+        assert_noop!(
+            Ballot::create_poll(
+                root(),
+                0,
+                b"q".to_vec(),
+                two(),
+                1,
+                1,
+                DAY,
+                Vec::new(),
+                vec![b'b'; 201]
+            ),
+            Error::<Test>::Text
+        );
+    });
 }

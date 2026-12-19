@@ -25,6 +25,7 @@ const blake2_128Concat = (bytes) => concat(blake2b(bytes, 16), bytes);
 export const at = Object.freeze({
   nextPoll: () => prefix("NextPoll"),
   poll: (n) => concat(prefix("Polls"), twox64Concat(u32le(n))),
+  pollText: (n) => concat(prefix("PollTexts"), twox64Concat(u32le(n))),
   leaves: (page) => concat(prefix("Leaves"), twox64Concat(u32le(page))),
   ballot: (poll, nullifierHex) => concat(prefix("Ballots"), twox64Concat(u32le(poll)), blake2_128Concat(fromHex(nullifierHex))),
   // the trustees' side
@@ -89,6 +90,35 @@ export function decodePoll(bytes) {
   };
   if (!r.done()) throw new Error("poll: bytes left over");
   return p;
+}
+
+/** What a poll puts to the vote: the proposal and its research basis (task 2.42). */
+export function decodePollText(bytes) {
+  const r = reader(bytes);
+  const t = { proposal: r.text(), basis: r.text() };
+  if (!r.done()) throw new Error("poll text: bytes left over");
+  return t;
+}
+
+/**
+ * The count in a few words' worth of numbers: the option with most votes
+ * (null on a tie or with no votes) and the turnout. Never who voted (O71).
+ */
+export function outcome(p) {
+  if (!p.result) return null;
+  const top = Math.max(...p.result);
+  const leaders = p.result.flatMap((c, i) => (c === top ? [i] : []));
+  return { leader: top > 0 && leaders.length === 1 ? leaders[0] : null, voters: p.voters, census: p.censusSize };
+}
+
+/** A research basis that is a web address becomes a link; anything else stays text. */
+export function basisLink(text) {
+  try {
+    const u = new URL(String(text));
+    return u.protocol === "https:" || u.protocol === "http:" ? u.href : null;
+  } catch {
+    return null;
+  }
 }
 
 /** A page of the census: commitment and the version that emptied it. */
