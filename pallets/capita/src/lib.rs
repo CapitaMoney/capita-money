@@ -78,8 +78,8 @@ pub mod pallet {
     use capita_core::account::{AccountState, AccountStatus};
     use capita_core::attributes::Attestation;
     use capita_core::errors::{ArithmeticError, CoreError};
-    use capita_core::issuance::schedule::{BaselineChange, LiveNumbers};
     use capita_core::history::MAX_PENDING_VERSIONS;
+    use capita_core::issuance::schedule::{BaselineChange, LiveNumbers};
     use capita_core::params::{in_force_at, Params, MAX_HOLD_DAYS};
     use capita_core::plan::Plan;
     use capita_core::ports::{Event as RuleEvent, LedgerOp, MintKind, TierGate};
@@ -1192,8 +1192,11 @@ pub mod pallet {
                 }
             }
             let count = ParamsCount::<T>::get();
-            let list: alloc::vec::Vec<Params> = (0..count).filter_map(ParamsVersions::<T>::get).collect();
-            if u32::try_from(list.len()) != Ok(count) || ParamsVersions::<T>::iter().count() != list.len() {
+            let list: alloc::vec::Vec<Params> =
+                (0..count).filter_map(ParamsVersions::<T>::get).collect();
+            if u32::try_from(list.len()) != Ok(count)
+                || ParamsVersions::<T>::iter().count() != list.len()
+            {
                 return Err("parameter versions missing or beyond the count");
             }
             if !list.is_empty() && capita_core::params::check_sequence(&list).is_err() {

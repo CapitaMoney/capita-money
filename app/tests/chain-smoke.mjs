@@ -123,7 +123,8 @@ const money = async (account) => {
   return {
     cents: C.decodeBalance(await read(C.at.balance(account))),
     account: C.decodeAccount(await read(C.at.capitaAccount(account))),
-    rules: C.decodeRules(await read(C.at.rules())),
+    rules: await Promise.all(Array.from({ length: C.decodeRulesCount(await read(C.at.rulesCount())) },
+      async (_, i) => C.decodeVersion(await read(C.at.rulesVersion(i))))),
     days: today ? { [last]: today } : {},
     today,
   };

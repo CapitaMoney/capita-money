@@ -138,7 +138,9 @@ fn rules<T: Config>() {
 
 /// The newest version of the rules.
 fn in_force<T: Config>() -> Params {
-    let last = ParamsCount::<T>::get().checked_sub(1).expect("the chain has rules");
+    let last = ParamsCount::<T>::get()
+        .checked_sub(1)
+        .expect("the chain has rules");
     ParamsVersions::<T>::get(last).expect("the chain has rules")
 }
 

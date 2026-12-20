@@ -35,10 +35,10 @@ use core::marker::PhantomData;
 
 use capita_core::account::AccountState;
 use capita_core::errors::CoreError;
+use capita_core::history::MAX_VERSIONS_PER_CALL;
 use capita_core::issuance::schedule::{
     live_numbers, DayCounts, EXPECTED_MEMBER_DAYS, REVENUE_DAYS,
 };
-use capita_core::history::MAX_VERSIONS_PER_CALL;
 use capita_core::params::{IssuanceParams, Params, MAX_HOLD_DAYS};
 use capita_core::ports::PayoutDays;
 use capita_core::types::{AccountId as CoreId, Amount, Date, Timestamp, WeightedYears};
@@ -48,11 +48,10 @@ use frame_support::traits::OnTimestampSet;
 
 use crate::pallet::{
     AgeCounts, BirthdayCohorts, CapitaInCirculation, ClosedUntil, Config, CountedSales, DayRecords,
-    DistributionBaseline, DistributionBaselineChange, Error, Event, ExpectedNewMembers,
-    DayRules, MarketRevenueLast365Days, Members, OpenedOn, Pallet, ParamsCount, ParamsVersions,
-    PayoutCeiling,
-    RecentBaselines, SalesOn, TotalAgeWeight, TotalSupply, UncoveredRoom, VerifiedMembers,
-    WeightOfVerifiedMembers,
+    DayRules, DistributionBaseline, DistributionBaselineChange, Error, Event, ExpectedNewMembers,
+    MarketRevenueLast365Days, Members, OpenedOn, Pallet, ParamsCount, ParamsVersions,
+    PayoutCeiling, RecentBaselines, SalesOn, TotalAgeWeight, TotalSupply, UncoveredRoom,
+    VerifiedMembers, WeightOfVerifiedMembers,
 };
 use crate::WeightInfo;
 
@@ -181,7 +180,10 @@ impl<T: Config> Pallet<T> {
         let mut looked: u32 = 0;
         let mut closed = 0;
         'days: while closed < DAYS_PER_BLOCK {
-            let Some(start) = Date::from_day_number(day).ok().and_then(|date| date.start()) else {
+            let Some(start) = Date::from_day_number(day)
+                .ok()
+                .and_then(|date| date.start())
+            else {
                 frame_support::defensive!("a day without a start");
                 break;
             };

@@ -22,7 +22,7 @@ Naive second opinions (Haiku, Sonnet; root `CLAUDE.md` Work 9): both proposed a 
 4. **Weight.** `close_day` is benchmarked with two full cohorts and 131 ages. The value in `weights.rs` is an estimate on top of the last measurement until `scripts/benchmark-pallet.sh --host capita-mini` measures it again.
 
 ## Not decided here
-- **The history of the rules** stays one stored list read by every call (weights hold 16 versions). Bounding it needs a way for accounts that did not claim for many versions to catch up, since nothing lapses (claim window off): task 2.66.
+- **The history of the rules** stays one stored list read by every call (weights hold 16 versions). Bounding it needs a way for accounts that did not claim for many versions to catch up, since nothing lapses (claim window off): task 2.66, ADR 0043.
 
 ## Consequences
 - After a halt of a year the chain catches up within 46 blocks (under 5 minutes); until then calls wait.

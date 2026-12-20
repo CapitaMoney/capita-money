@@ -23,7 +23,6 @@
 //! Offene Frage: B2 – whether demurrage is used at all, its rate and its
 //! free allowance.
 
-
 use crate::account::{AccountState, AccountStatus};
 use crate::errors::{ArithmeticError, CoreError};
 use crate::params::{check_sequence, in_force_at, next_change, DemurrageParams, Params};

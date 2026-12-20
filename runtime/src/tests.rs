@@ -307,7 +307,7 @@ fn every_preset_builds_a_consistent_state() {
             );
             assert_eq!(pallet_aura::Authorities::<Runtime>::get().len(), authors);
             // the rules are in force from the first block
-            let history = pallet_capita::ParamsHistory::<Runtime>::get();
+            let history = rule_versions();
             assert_eq!(history.len(), 1);
             assert_eq!(history.first(), rules.as_ref());
             // one identity: the creator of identities, a member for good
@@ -1334,6 +1334,14 @@ fn the_apps_calls_and_storage_addresses_are_the_runtimes() {
         }
         other => panic!("{other:?}"),
     }
+    // Bringing a sleeping account forward (ADR 0043).
+    match call(&calls["catchUp"]["call"]) {
+        RuntimeCall::Capita(pallet_capita::Call::catch_up { account, from }) => {
+            assert_eq!(account.encode(), bytes(&calls["catchUp"]["account"]));
+            assert_eq!(u64::from(from), calls["catchUp"]["from"].as_u64().unwrap());
+        }
+        other => panic!("{other:?}"),
+    }
     let raw: [u8; 32] = n(&v["account"]);
     let account = AccountId::from(raw);
     let at = &v["storage"];
@@ -1355,8 +1363,12 @@ fn the_apps_calls_and_storage_addresses_are_the_runtimes() {
         bytes(&at["movedTo"])
     );
     assert_eq!(
-        pallet_capita::ParamsHistory::<Runtime>::hashed_key().to_vec(),
-        bytes(&at["rules"])
+        pallet_capita::ParamsCount::<Runtime>::hashed_key().to_vec(),
+        bytes(&at["rulesCount"])
+    );
+    assert_eq!(
+        pallet_capita::ParamsVersions::<Runtime>::hashed_key_for(3),
+        bytes(&at["rulesVersion"])
     );
     assert_eq!(
         pallet_capita_keys::Keys::<Runtime>::hashed_key_for(&account),
@@ -1471,6 +1483,7 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
             "lastClaim": state.issuance.last_claim.secs(),
             "carriedCents": state.issuance.carried.cents(),
             "carriedRipeAt": state.issuance.carried_ripe_at.secs(),
+            "demurrageSettledAt": state.demurrage_settled_at.secs(),
             "moves": state.next_op_seq,
         })
     }
@@ -1520,6 +1533,7 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
                         "moneyTargetMonths": i.backing.money_target_months,
                     },
                     "claimWindow": p.claim_window.secs(),
+                    "demurragePpm": p.demurrage.rate.ppm(),
                     "ripening": p.ripening.secs(),
                 })
             })
@@ -1601,7 +1615,7 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
     let mut days = Vec::new();
     let mut rules = Value::Null;
     new_ext(sp_genesis_builder::LOCAL_TESTNET_RUNTIME_PRESET).execute_with(|| {
-        let list = pallet_capita::ParamsHistory::<Runtime>::get();
+        let list = rule_versions();
         let window = in_force_at(&list, Timestamp::from_secs(T0))
             .unwrap()
             .claim_window
@@ -1747,13 +1761,20 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
         assert_eq!(capped, 1_000);
         accounts.push(json!({
             "name": "resident of a country with a low cap",
-            "rules": { "bytes": hex(&two.encode()), "view": rules_view(&two) },
+            "rules": {
+                "versions": two.iter().map(|p| hex(&p.encode())).collect::<Vec<_>>(),
+                "view": rules_view(&two),
+            },
             "balance": { "bytes": hex(&capita_core::types::Balance::from_cents(0).encode()), "cents": 0 },
             "account": { "bytes": hex(&state.encode()), "view": account_view(&state) },
             "due": [{ "at": birthday + 5, "cents": capped }],
         }));
+        let count = pallet_capita::ParamsCount::<Runtime>::get();
         rules = json!({
-            "bytes": hex(&raw(&pallet_capita::ParamsHistory::<Runtime>::hashed_key())),
+            "count": hex(&raw(&pallet_capita::ParamsCount::<Runtime>::hashed_key())),
+            "versions": (0..count)
+                .map(|i| hex(&raw(&pallet_capita::ParamsVersions::<Runtime>::hashed_key_for(i))))
+                .collect::<Vec<_>>(),
             "view": rules_view(&list),
         });
     });
@@ -1786,6 +1807,13 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
 // No fees (rules diary 12); in their place a free number of transactions
 // per verified person and day, and a short list for keys without a person
 // (rules diary 32, ADR 0029).
+
+/// Every version of the rules in storage, oldest first.
+fn rule_versions() -> Vec<capita_core::params::Params> {
+    (0..pallet_capita::ParamsCount::<Runtime>::get())
+        .filter_map(pallet_capita::ParamsVersions::<Runtime>::get)
+        .collect()
+}
 
 use crate::configs::{NewKeyPerDay, NewKeysPerBlock, PersonPerDay};
 use crate::{Keys, Quota};

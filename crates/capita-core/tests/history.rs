@@ -205,7 +205,8 @@ fn with_a_claim_window_the_catch_up_lets_lapse_what_any_claim_would() {
     assert_eq!(plan.state.issuance.carried, Amount::ZERO);
     // A claim now pays the last 14 days only, with or without the catch-up.
     let (_, paid, _) = settle_and_claim(&state, balance, &list, now);
-    let settled = plan_demurrage(&plan.state, less(balance, burnt(&plan)), &list[15..], now).unwrap();
+    let settled =
+        plan_demurrage(&plan.state, less(balance, burnt(&plan)), &list[15..], now).unwrap();
     let claim = plan_claim(&settled.state, &list[15..], &PAID, now).unwrap();
     assert_eq!(minted(&claim), paid);
 }

@@ -1221,8 +1221,7 @@ fn enact_versions(base: &capita_core::params::Params, n: u32, every: u64) {
             capita_core::types::Duration::MINUTE,
         )
         .unwrap();
-        next.demurrage.rate =
-            capita_core::types::Share::from_ppm((k % 4 + 1) * 5_000).unwrap();
+        next.demurrage.rate = capita_core::types::Share::from_ppm((k % 4 + 1) * 5_000).unwrap();
         assert_ok!(call(
             root(),
             Call::enact_params {

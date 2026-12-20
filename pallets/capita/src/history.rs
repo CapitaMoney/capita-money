@@ -63,14 +63,16 @@ impl<T: Config> Versions<T> {
             if self.newest_first.last().is_some_and(|p| p.valid_from <= t) {
                 return Ok(());
             }
-            let loaded = u32::try_from(self.newest_first.len()).map_err(|_| Error::<T>::Overflow)?;
-            let Some(index) = self.count.checked_sub(loaded).and_then(|n| n.checked_sub(1)) else {
+            let loaded =
+                u32::try_from(self.newest_first.len()).map_err(|_| Error::<T>::Overflow)?;
+            let Some(index) = self
+                .count
+                .checked_sub(loaded)
+                .and_then(|n| n.checked_sub(1))
+            else {
                 return Ok(());
             };
-            ensure!(
-                loaded < MAX_VERSIONS_PER_CALL,
-                Error::<T>::TooManyVersions
-            );
+            ensure!(loaded < MAX_VERSIONS_PER_CALL, Error::<T>::TooManyVersions);
             let params = ParamsVersions::<T>::get(index).ok_or(Error::<T>::NoParams)?;
             self.newest_first.push(params);
         }
