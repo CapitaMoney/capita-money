@@ -44,9 +44,9 @@ use super::{
     blocks,
     identity::{CapitaPurchases, CapitaRules, CredentialLink, DuniterIdentities},
     quota::{KeysGate, WhoSends},
-    AccountId, Aura, Block, BlockNumber, Hash, Identity, IdtyIndex, Nonce, PalletInfo, Runtime,
-    RuntimeCall, RuntimeEvent, RuntimeOrigin, RuntimeTask, SessionKeys, Signature, Timestamp, DAYS,
-    HOURS, SLOT_DURATION, VERSION,
+    AccountId, Aura, Block, BlockNumber, Capita, Hash, Identity, IdtyIndex, Nonce, PalletInfo,
+    Runtime, RuntimeCall, RuntimeEvent, RuntimeOrigin, RuntimeTask, SessionKeys, Signature,
+    Timestamp, DAYS, HOURS, SLOT_DURATION, VERSION,
 };
 
 const NORMAL_DISPATCH_RATIO: Perbill = Perbill::from_percent(75);
@@ -178,7 +178,9 @@ impl pallet_capita_writers::Config for Runtime {
 impl pallet_timestamp::Config for Runtime {
     /// Milliseconds since the Unix epoch.
     type Moment = u64;
-    type OnTimestampSet = Aura;
+    /// Aura checks the slot; Capita closes the days the clock reached
+    /// (ADR 0042), before any call of the block.
+    type OnTimestampSet = (Aura, Capita);
     type MinimumPeriod = ConstU64<{ SLOT_DURATION / 2 }>;
     type WeightInfo = ();
 }

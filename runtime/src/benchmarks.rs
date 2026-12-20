@@ -35,9 +35,11 @@ fn open(who: &AccountId) {
 }
 
 /// The clock of the chain, in seconds. Written straight into storage:
-/// `set_timestamp` would tell Aura, whose slot check fails on a jump.
+/// `set_timestamp` would tell Aura, whose slot check fails on a jump. The
+/// days it reached close as the blocks in between would close them.
 fn set_time(secs: u64) {
     pallet_timestamp::Now::<crate::Runtime>::put(secs.saturating_mul(1_000));
+    Capita::catch_up_days();
 }
 
 /// The call a key without a person may send that costs least: withdrawing

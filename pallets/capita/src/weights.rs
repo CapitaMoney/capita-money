@@ -469,8 +469,6 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Proof: `Capita::OpenedOn` (`max_values`: None, `max_size`: Some(16), added: 2491, mode: `MaxEncodedLen`)
 	/// Storage: `Capita::ExpectedNewMembers` (r:1 w:1)
 	/// Proof: `Capita::ExpectedNewMembers` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
-	/// Storage: `Capita::WeightsCountedWith` (r:1 w:0)
-	/// Proof: `Capita::WeightsCountedWith` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
 	/// Storage: `Capita::WeightOfVerifiedMembers` (r:1 w:1)
 	/// Proof: `Capita::WeightOfVerifiedMembers` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
 	/// Storage: `Capita::BirthdayCohorts` (r:163 w:0)
@@ -499,10 +497,14 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `11138`
 		//  Estimated: `408327`
-		// Minimum execution time: 1_860_641_000 picoseconds.
-		Weight::from_parts(1_912_127_000, 408327)
-			.saturating_add(T::DbWeight::get().reads(174_u64))
-			.saturating_add(T::DbWeight::get().writes(13_u64))
+		// Minimum execution time: 1_860_641_000 picoseconds (before ADR 0042).
+		// Estimated, not measured (task 2.45): the measured close plus the
+		// members by age, 131 ages read and written (`Capita::AgeCounts`).
+		// Measure again: scripts/benchmark-pallet.sh --host capita-mini
+		// pallet_capita pallets/capita/src/weights.rs
+		Weight::from_parts(2_600_000_000, 735_000)
+			.saturating_add(T::DbWeight::get().reads(306_u64))
+			.saturating_add(T::DbWeight::get().writes(144_u64))
 	}
 }
 
@@ -906,8 +908,6 @@ impl WeightInfo for () {
 	/// Proof: `Capita::OpenedOn` (`max_values`: None, `max_size`: Some(16), added: 2491, mode: `MaxEncodedLen`)
 	/// Storage: `Capita::ExpectedNewMembers` (r:1 w:1)
 	/// Proof: `Capita::ExpectedNewMembers` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
-	/// Storage: `Capita::WeightsCountedWith` (r:1 w:0)
-	/// Proof: `Capita::WeightsCountedWith` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
 	/// Storage: `Capita::WeightOfVerifiedMembers` (r:1 w:1)
 	/// Proof: `Capita::WeightOfVerifiedMembers` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
 	/// Storage: `Capita::BirthdayCohorts` (r:163 w:0)
@@ -936,9 +936,13 @@ impl WeightInfo for () {
 		// Proof Size summary in bytes:
 		//  Measured:  `11138`
 		//  Estimated: `408327`
-		// Minimum execution time: 1_860_641_000 picoseconds.
-		Weight::from_parts(1_912_127_000, 408327)
-			.saturating_add(RocksDbWeight::get().reads(174_u64))
-			.saturating_add(RocksDbWeight::get().writes(13_u64))
+		// Minimum execution time: 1_860_641_000 picoseconds (before ADR 0042).
+		// Estimated, not measured (task 2.45): the measured close plus the
+		// members by age, 131 ages read and written (`Capita::AgeCounts`).
+		// Measure again: scripts/benchmark-pallet.sh --host capita-mini
+		// pallet_capita pallets/capita/src/weights.rs
+		Weight::from_parts(2_600_000_000, 735_000)
+			.saturating_add(RocksDbWeight::get().reads(306_u64))
+			.saturating_add(RocksDbWeight::get().writes(144_u64))
 	}
 }

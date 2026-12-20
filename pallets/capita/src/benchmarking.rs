@@ -12,8 +12,8 @@
 // for more details: <https://www.gnu.org/licenses/>.
 
 //! Benchmarks of every call of the pallet (frame-benchmarking v2), each in
-//! its worst case, and of closing a day (`close_day`), which the first call
-//! of a day pays on top. `scripts/benchmark-pallet.sh` runs them in the
+//! its worst case, and of closing a day (`close_day`), which the clock of a
+//! block does before any call (ADR 0042). `scripts/benchmark-pallet.sh` runs them in the
 //! runtime and writes `weights.rs`.
 //!
 //! The rules: [`HISTORY`] versions of the chain's own rules, the last one
@@ -70,8 +70,11 @@ const AGES: u16 = 130;
 /// The loan of the benchmarks, in cents.
 const LOAN: u64 = 10_000;
 
+/// Sets the clock and closes the days it reached, as the blocks in between
+/// would.
 fn set_time<T: Config>(secs: u64) {
     T::BenchmarkHelper::set_time(secs);
+    Pallet::<T>::catch_up_days();
 }
 
 fn cents(n: u64) -> Amount {
@@ -146,9 +149,11 @@ fn top_tier<T: Config>() -> TierId {
         .expect("a step of the ladder")
 }
 
-/// The rules in place, the clock at [`START`].
+/// The rules in place, the clock at [`START`], the first day of the chain
+/// (a test chain may have closed a later one at its genesis).
 fn setup<T: Config>() {
     rules::<T>();
+    ClosedUntil::<T>::kill();
     set_time::<T>(START);
 }
 
@@ -158,7 +163,6 @@ fn later<T: Config>() {
     let today = day_of(Timestamp::from_secs(NOW)).expect("a day");
     ClosedUntil::<T>::put(today - CLOSED_DAYS);
     set_time::<T>(NOW);
-    Pallet::<T>::context().expect("the days close");
 }
 
 /// An account opened now.
@@ -487,16 +491,15 @@ mod benchmarks {
         Ok(())
     }
 
-    /// Closing one day, the first call of a day pays it: two full birthday
-    /// cohorts (1 March and 29 February) age, a day of sales and a day of
-    /// openings fall out of their windows, the held baselines are full.
+    /// Closing one day, as the clock of a block does: two full birthday
+    /// cohorts (1 March and 29 February) age, the weights of [`AGES`] ages
+    /// are summed, a day of sales and a day of openings fall out of their
+    /// windows, the held baselines are full.
     #[benchmark]
     fn close_day() {
         rules::<T>();
         set_time::<T>(NOW);
         let today = day_of(Timestamp::from_secs(NOW)).expect("a day");
-        let version = in_force::<T>().version;
-        WeightsCountedWith::<T>::put(version);
         ClosedUntil::<T>::put(today - 1);
         for year in YEAR - AGES..YEAR {
             BirthdayCohorts::<T>::insert((3, 1), year, 1);
@@ -504,17 +507,19 @@ mod benchmarks {
                 BirthdayCohorts::<T>::insert((2, 29), year, 1);
             }
         }
+        for age in 0..=AGES {
+            AgeCounts::<T>::insert(age, 2);
+        }
         SalesOn::<T>::insert(today - REVENUE_DAYS - 1, cents(100));
         OpenedOn::<T>::insert(today - EXPECTED_MEMBER_DAYS - 1, 1);
         let held = vec![cents(100); usize::from(MAX_HOLD_DAYS)];
         RecentBaselines::<T>::put(
             frame_support::BoundedVec::try_from(held).expect("within the bound"),
         );
-        let list = ParamsHistory::<T>::get();
 
         #[block]
         {
-            Pallet::<T>::close_days(&list, Timestamp::from_secs(NOW)).expect("the day closes");
+            Pallet::<T>::close_due_days();
         }
 
         assert_eq!(ClosedUntil::<T>::get(), Some(today));
