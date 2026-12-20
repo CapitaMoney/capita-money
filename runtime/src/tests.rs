@@ -102,6 +102,9 @@ fn start_block(number: BlockNumber, secs: u64) {
     Executive::initialize_block(&header);
     let set_time = RuntimeCall::Timestamp(pallet_timestamp::Call::set { now });
     assert_ok!(Executive::apply_extrinsic(UncheckedExtrinsic::new_bare(set_time)).unwrap());
+    // The blocks a jump of the clock leaves out would have closed the days
+    // it reached, DAYS_PER_BLOCK each (ADR 0042).
+    Capita::catch_up_days();
 }
 
 fn end_block() {

@@ -48,7 +48,10 @@ impl frame_system::Config for Test {
 }
 
 #[derive_impl(pallet_timestamp::config_preludes::TestDefaultConfig)]
-impl pallet_timestamp::Config for Test {}
+impl pallet_timestamp::Config for Test {
+    // Setting the clock closes the days it reached (ADR 0042).
+    type OnTimestampSet = Capita;
+}
 
 impl pallet_capita::Config for Test {
     type Time = Timestamp;
@@ -107,8 +110,16 @@ pub fn ts(offset: u64) -> Instant {
 }
 
 /// Sets the block time to `T0` plus `offset` seconds.
+/// Sets the clock as a block does, and lets the blocks after it close the
+/// days a jump left open ([`pallet_capita::DAYS_PER_BLOCK`] per block).
 pub fn set_time(offset: u64) {
     Timestamp::set_timestamp((T0 + offset) * 1_000);
+    catch_up();
+}
+
+/// Closes the days the clock has reached, block by block.
+pub fn catch_up() {
+    Capita::catch_up_days();
 }
 
 pub fn balance(n: u8) -> i64 {

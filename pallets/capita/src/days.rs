@@ -14,15 +14,22 @@
 //! The live numbers of the payout schedule (ADR 0036): what the chain
 //! counts, and how it closes a day.
 //!
-//! Counted as things happen: verified members and their age weights
-//! (by birthday, so that a day only looks at the people whose birthday it
-//! is), accounts opened per day (expected new members), paid sales per day
-//! (market revenue). Closed once per day, at the first call of the day,
-//! before anything else: the numbers of the day follow from the counts
-//! (`capita_core::issuance::schedule::live_numbers`), are stored as the
-//! live numbers and as the record of the day, which birthdays and welcome
-//! gifts are paid with. Days without any call are closed in order by the
-//! next one: nothing changed on them but time.
+//! Counted as things happen: verified members by birthday and by age (so
+//! that a day only looks at the people whose birthday it is), accounts
+//! opened per day (expected new members), paid sales per day (market
+//! revenue). A day closes when the clock of the chain reaches it (ADR
+//! 0042): the timestamp of a block is set before any call of the block, and
+//! setting it closes the days not closed yet, in order, at most
+//! [`DAYS_PER_BLOCK`] in one block – so no call closes a day, and a block
+//! after a halt of the chain is not overloaded; the blocks after it close
+//! the rest, and calls wait for that (`DayNotClosed`). The numbers of the
+//! day follow from the counts (`capita_core::issuance::schedule::
+//! live_numbers`), are stored as the live numbers and as the record of the
+//! day, which birthdays and welcome gifts are paid with.
+//!
+//! The age weights are summed anew at every close from the members by age
+//! ([`AgeCounts`](crate::pallet::AgeCounts)): new rules need no recount
+//! over all members, and the cost of a close does not grow with them.
 
 use core::marker::PhantomData;
 
@@ -35,14 +42,35 @@ use capita_core::params::{in_force_at, IssuanceParams, Params, MAX_HOLD_DAYS};
 use capita_core::ports::PayoutDays;
 use capita_core::types::{AccountId as CoreId, Amount, Date, Timestamp, WeightedYears};
 use frame_support::pallet_prelude::*;
+use frame_support::storage::{with_transaction, TransactionOutcome};
+use frame_support::traits::OnTimestampSet;
 
 use crate::pallet::{
-    BirthdayCohorts, CapitaInCirculation, ClosedUntil, Config, CountedSales, DayRecords,
+    AgeCounts, BirthdayCohorts, CapitaInCirculation, ClosedUntil, Config, CountedSales, DayRecords,
     DistributionBaseline, DistributionBaselineChange, Error, Event, ExpectedNewMembers,
-    MarketRevenueLast365Days, Members, OpenedOn, Pallet, PayoutCeiling, RecentBaselines, SalesOn,
-    TotalAgeWeight, TotalSupply, UncoveredRoom, VerifiedMembers, WeightOfVerifiedMembers,
-    WeightsCountedWith,
+    MarketRevenueLast365Days, Members, OpenedOn, Pallet, ParamsHistory, PayoutCeiling,
+    RecentBaselines, SalesOn, TotalAgeWeight, TotalSupply, UncoveredRoom, VerifiedMembers,
+    WeightOfVerifiedMembers,
 };
+use crate::WeightInfo;
+
+/// Most days one block closes. A day close costs some 25 milliseconds of a
+/// block's 2 seconds (`weights.rs`), so a block after a halt keeps most of
+/// its room for calls; after a halt of a year the chain has caught up
+/// within 46 blocks (under 5 minutes).
+pub const DAYS_PER_BLOCK: u32 = 8;
+
+/// Setting the clock of a block closes the days it reached (ADR 0042). The
+/// runtime names the pallet in `pallet_timestamp::Config::OnTimestampSet`.
+impl<T: Config, Moment> OnTimestampSet<Moment> for Pallet<T> {
+    fn on_timestamp_set(_moment: Moment) {
+        let weight = Pallet::<T>::close_due_days();
+        frame_system::Pallet::<T>::register_extra_weight_unchecked(
+            weight,
+            DispatchClass::Mandatory,
+        );
+    }
+}
 
 /// The record of closed days, as the rules ask for it: what one weighted
 /// year of age was paid on a day.
@@ -94,33 +122,77 @@ impl<T: Config> Pallet<T> {
             .ok_or_else(|| Error::<T>::NoParams.into())
     }
 
-    /// The rules of the last closed day.
-    fn rules_of_closed_day(list: &[Params]) -> Result<&IssuanceParams, DispatchError> {
-        let day = ClosedUntil::<T>::get().ok_or(Error::<T>::DayNotClosed)?;
-        let date = Date::from_day_number(day).map_err(Self::rule)?;
-        Ok(&Self::rules_of_day(list, date)?.issuance)
-    }
-
     /// The last closed day, as a date: the day members are counted on.
     fn closed_date() -> Result<Date, DispatchError> {
         let day = ClosedUntil::<T>::get().ok_or(Error::<T>::DayNotClosed)?;
         Date::from_day_number(day).map_err(Self::rule)
     }
 
-    /// Closes every day up to the day of `now` that is not closed yet.
-    /// Called first by every call that needs the rules.
-    pub(crate) fn close_days(list: &[Params], now: Timestamp) -> DispatchResult {
+    /// Whether the day of `now` is closed.
+    pub(crate) fn day_closed(now: Timestamp) -> Result<bool, DispatchError> {
         let today = day_of(now).map_err(Self::rule)?;
-        let mut day = match ClosedUntil::<T>::get() {
-            Some(last) if last >= today => return Ok(()),
-            Some(last) => last.saturating_add(1),
-            None => today,
-        };
-        while day <= today {
-            Self::close_day(list, day)?;
-            day = day.saturating_add(1);
+        Ok(ClosedUntil::<T>::get().is_some_and(|last| last >= today))
+    }
+
+    /// The day to close next, if the clock has reached one: the day after
+    /// the last closed, or today on a chain that never closed one.
+    fn due_day() -> Option<u32> {
+        let today = day_of(Self::now()).ok()?;
+        match ClosedUntil::<T>::get() {
+            Some(last) if last >= today => None,
+            Some(last) => Some(last.saturating_add(1)),
+            None => Some(today),
         }
-        Ok(())
+    }
+
+    /// Closes the days the clock has reached, in order, at most
+    /// [`DAYS_PER_BLOCK`]; answers the weight used. Each day closes as a
+    /// whole or not at all: a day that cannot close (an overflow – a bug)
+    /// stays open and is tried again with the next block, and the calls
+    /// that need it fail until then.
+    pub fn close_due_days() -> Weight {
+        Self::close_due().0
+    }
+
+    /// Closes every day the clock has reached, as the blocks after a jump
+    /// of the clock would: for tests and benchmarks, which set the clock
+    /// without making the blocks in between.
+    #[cfg(any(feature = "std", feature = "runtime-benchmarks"))]
+    pub fn catch_up_days() {
+        while Self::close_due().1 > 0 {}
+    }
+
+    /// [`Self::close_due_days`]: the weight used and the days closed.
+    fn close_due() -> (Weight, u32) {
+        let db = T::DbWeight::get();
+        // The clock and the last closed day; the rules only if a day is due.
+        let mut weight = db.reads(2);
+        let Some(mut day) = Self::due_day() else {
+            return (weight, 0);
+        };
+        let list = ParamsHistory::<T>::get();
+        weight.saturating_accrue(db.reads(1));
+        if list.is_empty() {
+            return (weight, 0);
+        }
+        let mut closed = 0;
+        while closed < DAYS_PER_BLOCK {
+            let result = with_transaction(|| match Self::close_day(&list, day) {
+                Ok(()) => TransactionOutcome::Commit(Ok(())),
+                Err(error) => TransactionOutcome::Rollback(Err(error)),
+            });
+            weight.saturating_accrue(T::WeightInfo::close_day());
+            if result.is_err() {
+                frame_support::defensive!("a day could not be closed");
+                break;
+            }
+            closed = closed.saturating_add(1);
+            match Self::due_day() {
+                Some(next) => day = next,
+                None => break,
+            }
+        }
+        (weight, closed)
     }
 
     /// Closes one day: drops what left the windows, ages the members whose
@@ -142,14 +214,11 @@ impl<T: Config> Pallet<T> {
             let out = OpenedOn::<T>::take(old);
             ExpectedNewMembers::<T>::mutate(|n| *n = n.saturating_sub(u64::from(out)));
         }
-        // Age weights: everybody anew under other rules, else only the
-        // people whose birthday it is.
-        if WeightsCountedWith::<T>::get() == Some(params.version) {
-            Self::age_birthdays(rules, date)?;
-        } else {
-            Self::recount_weights(rules, date)?;
-            WeightsCountedWith::<T>::put(params.version);
-        }
+        // Age weights: the people whose birthday it is become a year older,
+        // then the weights of all ages are summed under the rules of the
+        // day.
+        Self::age_birthdays(date);
+        WeightOfVerifiedMembers::<T>::put(Self::weight_by_age(rules)?);
 
         let circulation =
             u64::try_from(TotalSupply::<T>::get()).map_err(|_| Error::<T>::Overflow)?;
@@ -183,50 +252,43 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    /// The members whose birthday is `date` become a year older: their
-    /// weight moves from the old age to the new. Born on 29 February, the
-    /// birthday of a year without that day is 1 March.
-    fn age_birthdays(rules: &IssuanceParams, date: Date) -> DispatchResult {
+    /// The members whose birthday is `date` become a year older: they move
+    /// from the old age to the new. Born on 29 February, the birthday of a
+    /// year without that day is 1 March.
+    fn age_birthdays(date: Date) {
         let mut cohorts = alloc::vec![cohort(date)];
         if cohort(date) == (3, 1) && !date.in_leap_year() {
             cohorts.push((2, 29));
         }
-        let mut weight = WeightOfVerifiedMembers::<T>::get();
         for key in cohorts {
             for (year, count) in BirthdayCohorts::<T>::iter_prefix(key) {
                 let age = date.year().saturating_sub(year);
                 if age == 0 {
                     continue;
                 }
-                let older = weight_of(rules, age, count).map_err(Self::rule)?;
-                let before = weight_of(rules, age.saturating_sub(1), count).map_err(Self::rule)?;
-                weight = weight
-                    .checked_add(older)
-                    .map_err(|e| Self::rule(e.into()))?
-                    .checked_sub(before)
-                    .unwrap_or(WeightedYears::ZERO);
+                Self::uncount_age(age.saturating_sub(1), count);
+                AgeCounts::<T>::mutate(age, |n| *n = n.saturating_add(count));
             }
         }
-        WeightOfVerifiedMembers::<T>::put(weight);
-        Ok(())
     }
 
-    /// Counts the age weights of all members anew, at their age on `date`.
-    /// Runs when the rules change (rare); it reads every birthday cohort.
-    fn recount_weights(rules: &IssuanceParams, date: Date) -> DispatchResult {
-        WeightOfVerifiedMembers::<T>::put(Self::weights_on(rules, date)?);
-        Ok(())
+    /// `count` people fewer of `age`.
+    fn uncount_age(age: u16, count: u32) {
+        AgeCounts::<T>::mutate_exists(age, |entry| {
+            if let Some(n) = entry {
+                *n = n.saturating_sub(count);
+                if *n == 0 {
+                    *entry = None;
+                }
+            }
+        });
     }
 
-    /// Sum of the age weights of all members at their age on `date`.
-    pub(crate) fn weights_on(
-        rules: &IssuanceParams,
-        date: Date,
-    ) -> Result<WeightedYears, DispatchError> {
+    /// Sum of the age weights of all members by [`AgeCounts`].
+    fn weight_by_age(rules: &IssuanceParams) -> Result<WeightedYears, DispatchError> {
         let mut weight = WeightedYears::ZERO;
-        for ((month, day), year, count) in BirthdayCohorts::<T>::iter() {
-            let born = Date::new(year, month, day).map_err(Self::rule)?;
-            let add = weight_of(rules, born.age_on(date), count).map_err(Self::rule)?;
+        for (age, count) in AgeCounts::<T>::iter() {
+            let add = weight_of(rules, age, count).map_err(Self::rule)?;
             weight = weight.checked_add(add).map_err(|e| Self::rule(e.into()))?;
         }
         Ok(weight)
@@ -264,26 +326,18 @@ impl<T: Config> Pallet<T> {
     }
 
     /// The person of `account` becomes a member (first verification with a
-    /// date of birth, the welcome gift): counted in `VerifiedMembers` and,
-    /// by the date of birth, in the age weights.
+    /// date of birth, the welcome gift): counted in `VerifiedMembers`, by
+    /// the date of birth and by the age on the last closed day; the age
+    /// weights count it from the next close.
     ///
     /// No recruit commission (owner O93, rules v0.66): a new member
     /// brings the recruiter nothing.
-    pub(crate) fn count_member(
-        list: &[Params],
-        state: &AccountState,
-        born: Date,
-    ) -> DispatchResult {
+    pub(crate) fn count_member(state: &AccountState, born: Date) -> DispatchResult {
         if Members::<T>::contains_key(state.id) {
-            return Self::redate_member(list, state.id, born);
+            return Self::redate_member(state.id, born);
         }
-        let rules = Self::rules_of_closed_day(list)?;
-        let today = Self::closed_date()?;
-        let weight = weight_of(rules, born.age_on(today), 1).map_err(Self::rule)?;
+        Self::add_born(born)?;
         Members::<T>::insert(state.id, born);
-        BirthdayCohorts::<T>::mutate(cohort(born), born.year(), |n| *n = n.saturating_add(1));
-        WeightOfVerifiedMembers::<T>::try_mutate(|sum| sum.checked_add(weight).map(|s| *sum = s))
-            .map_err(|e| Self::rule(e.into()))?;
         VerifiedMembers::<T>::mutate(|n| *n = n.saturating_add(1));
         Self::forget_opened(state);
         Self::deposit_event(Event::MemberCounted { account: state.id });
@@ -291,37 +345,41 @@ impl<T: Config> Pallet<T> {
     }
 
     /// A member leaves (the account is closed for good).
-    pub(crate) fn uncount_member(list: &[Params], account: CoreId) -> DispatchResult {
+    pub(crate) fn uncount_member(account: CoreId) -> DispatchResult {
         let Some(born) = Members::<T>::take(account) else {
             return Ok(());
         };
-        Self::remove_cohort(list, born)?;
+        Self::remove_born(born)?;
         VerifiedMembers::<T>::mutate(|n| *n = n.saturating_sub(1));
         Ok(())
     }
 
     /// The date of birth of a member was corrected: filed anew.
-    fn redate_member(list: &[Params], account: CoreId, born: Date) -> DispatchResult {
+    fn redate_member(account: CoreId, born: Date) -> DispatchResult {
         let Some(old) = Members::<T>::get(account) else {
             return Ok(());
         };
         if old == born {
             return Ok(());
         }
-        Self::remove_cohort(list, old)?;
-        let rules = Self::rules_of_closed_day(list)?;
-        let weight = weight_of(rules, born.age_on(Self::closed_date()?), 1).map_err(Self::rule)?;
-        BirthdayCohorts::<T>::mutate(cohort(born), born.year(), |n| *n = n.saturating_add(1));
-        WeightOfVerifiedMembers::<T>::try_mutate(|sum| sum.checked_add(weight).map(|s| *sum = s))
-            .map_err(|e| Self::rule(e.into()))?;
+        Self::remove_born(old)?;
+        Self::add_born(born)?;
         Members::<T>::insert(account, born);
         Ok(())
     }
 
-    /// Takes one person born on `born` out of the cohorts and the weights.
-    fn remove_cohort(list: &[Params], born: Date) -> DispatchResult {
-        let rules = Self::rules_of_closed_day(list)?;
-        let weight = weight_of(rules, born.age_on(Self::closed_date()?), 1).map_err(Self::rule)?;
+    /// One person born on `born` more: in the cohort of the birthday and at
+    /// the age on the last closed day.
+    fn add_born(born: Date) -> DispatchResult {
+        let age = born.age_on(Self::closed_date()?);
+        BirthdayCohorts::<T>::mutate(cohort(born), born.year(), |n| *n = n.saturating_add(1));
+        AgeCounts::<T>::mutate(age, |n| *n = n.saturating_add(1));
+        Ok(())
+    }
+
+    /// One person born on `born` fewer.
+    fn remove_born(born: Date) -> DispatchResult {
+        let age = born.age_on(Self::closed_date()?);
         BirthdayCohorts::<T>::mutate_exists(cohort(born), born.year(), |entry| {
             if let Some(n) = entry {
                 *n = n.saturating_sub(1);
@@ -330,9 +388,7 @@ impl<T: Config> Pallet<T> {
                 }
             }
         });
-        WeightOfVerifiedMembers::<T>::mutate(|sum| {
-            *sum = sum.checked_sub(weight).unwrap_or(WeightedYears::ZERO);
-        });
+        Self::uncount_age(age, 1);
         Ok(())
     }
 
@@ -401,16 +457,17 @@ impl<T: Config> Pallet<T> {
         if opened != ExpectedNewMembers::<T>::get() {
             return Err("expected new members differ from the accounts opened");
         }
-        let list = crate::pallet::ParamsHistory::<T>::get();
-        if let (Some(day), false) = (ClosedUntil::<T>::get(), list.is_empty()) {
+        if let Some(day) = ClosedUntil::<T>::get() {
             let date = Date::from_day_number(day).map_err(|_| "closed day")?;
-            let rules = &Self::rules_of_day(&list, date)
-                .map_err(|_| "rules")?
-                .issuance;
-            if Self::weights_on(rules, date).map_err(|_| "weights")?
-                != WeightOfVerifiedMembers::<T>::get()
-            {
-                return Err("age weights differ from the members");
+            let mut by_age = alloc::collections::BTreeMap::<u16, u32>::new();
+            for ((month, dom), year, count) in BirthdayCohorts::<T>::iter() {
+                let born = Date::new(year, month, dom).map_err(|_| "a date of birth")?;
+                let n = by_age.entry(born.age_on(date)).or_default();
+                *n = n.saturating_add(count);
+            }
+            let stored: alloc::collections::BTreeMap<u16, u32> = AgeCounts::<T>::iter().collect();
+            if stored != by_age {
+                return Err("members by age differ from the birthday cohorts");
             }
             let first = day.saturating_sub(REVENUE_DAYS);
             let revenue = (first..=day).try_fold(Amount::ZERO, |sum, d| {

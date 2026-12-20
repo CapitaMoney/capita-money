@@ -36,14 +36,11 @@
 //! A call is applied as a whole or not at all (FRAME calls are storage
 //! transactions).
 //!
-//! Weights come from the benchmarks (`benchmarking.rs`, `weights.rs`). A
-//! call that reads the rules is weighed with closing one day on top: the
-//! first call of a day closes it (`days.rs`); the others give that part
-//! back. Open: after a gap of several days
-//! one call closes all of them, and the first day after new rules counts
-//! the age weights of all members again; neither is in the weight. There
-//! are no transaction fees – protection against spam is a matter for the
-//! runtime.
+//! Weights come from the benchmarks (`benchmarking.rs`, `weights.rs`). Days
+//! close when the clock of the chain moves, before any call of the block
+//! ([`days`], ADR 0042): at most [`DAYS_PER_BLOCK`] per block, weighed in
+//! the block, so no call ever closes a day or pays for one. There are no
+//! transaction fees – protection against spam is a matter for the runtime.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 // FRAME derives `Clone` for events and calls field by field. Clippy versions
@@ -58,6 +55,7 @@ pub use pallet::*;
 #[cfg(feature = "runtime-benchmarks")]
 mod benchmarking;
 pub mod days;
+pub use days::DAYS_PER_BLOCK;
 pub mod weights;
 pub use weights::WeightInfo;
 
@@ -86,8 +84,7 @@ pub mod pallet {
     use capita_core::ports::{Event as RuleEvent, LedgerOp, MintKind, TierGate};
     use capita_core::totals::Totals;
     use capita_core::types::{
-        AccountId as CoreId, Amount, Balance, Date, ParamsVersion, PersonId, TierId, Timestamp,
-        WeightedYears,
+        AccountId as CoreId, Amount, Balance, Date, PersonId, TierId, Timestamp, WeightedYears,
     };
 
     use crate::days::ChainDays;
@@ -261,15 +258,17 @@ pub mod pallet {
     pub type BirthdayCohorts<T: Config> =
         StorageDoubleMap<_, Twox64Concat, (u8, u8), Twox64Concat, u16, u32, ValueQuery>;
 
-    /// Sum of the age weights of the members, at their age on the last
-    /// closed day.
+    /// Members by their age on the last closed day: age → how many. A day
+    /// close moves the cohort of its date one year up and sums the weights
+    /// of these ages under its own rules – a few hundred entries at most,
+    /// however many members, whatever the rules changed.
+    #[pallet::storage]
+    pub type AgeCounts<T: Config> = StorageMap<_, Twox64Concat, u16, u32, ValueQuery>;
+
+    /// Sum of the age weights of the members, counted at the close of the
+    /// last closed day (who became a member since counts from the next).
     #[pallet::storage]
     pub type WeightOfVerifiedMembers<T: Config> = StorageValue<_, WeightedYears, ValueQuery>;
-
-    /// The version of the rules the age weights were counted with; another
-    /// version in force counts them all anew.
-    #[pallet::storage]
-    pub type WeightsCountedWith<T: Config> = StorageValue<_, ParamsVersion>;
 
     /// Capita bought with ordinary money that reached each account, in
     /// total: a record, not a second kind of money. Spent or not, bought
@@ -366,7 +365,8 @@ pub mod pallet {
         NoAccount,
         /// The account has been opened before.
         AccountExists,
-        /// A day the payout schedule needs has not been closed.
+        /// A day the payout schedule needs has not been closed: after a halt
+        /// the clock closes the days missed over the next blocks.
         DayNotClosed,
         /// Buyer and seller of a recorded sale must both be members.
         NotAMember,
@@ -477,14 +477,6 @@ pub mod pallet {
     /// oldest account stop being forwarded.
     pub(crate) const MAX_MOVES: u32 = 64;
 
-    /// Weight of a call that reads the rules (`context`): the call itself
-    /// on a closed day plus closing one day, which the first call of a day
-    /// does. A call that found the day closed gives that part back
-    /// ([`Pallet::charging_day`]).
-    fn with_day<T: Config>(call: Weight) -> Weight {
-        call.saturating_add(T::WeightInfo::close_day())
-    }
-
     #[pallet::hooks]
     impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
         #[cfg(feature = "try-runtime")]
@@ -499,25 +491,23 @@ pub mod pallet {
         /// Capita before the first verification (ADR 0036). It counts as an
         /// expected new member for 12 months.
         #[pallet::call_index(0)]
-        #[pallet::weight(with_day::<T>(T::WeightInfo::open()))]
-        pub fn open(origin: OriginFor<T>) -> DispatchResultWithPostInfo {
-            Self::charging_day(T::WeightInfo::open(), || {
-                let account = ensure_signed(origin)?;
-                let who = Self::id(account.clone());
-                ensure!(!Accounts::<T>::contains_key(who), Error::<T>::AccountExists);
-                let (now, list) = Self::context()?;
-                let params = in_force_at(&list, now).map_err(Self::rule)?;
-                let plan = lifecycle::plan_open(who, params, now).map_err(Self::rule)?;
-                Self::count_opened(&plan.state);
-                Self::apply(plan)?;
-                // For the rest of the chain a key exists once the system pallet
-                // counts a provider for it; other pallets ask there (Duniter's
-                // identity pallet before it creates an identity). The Capita
-                // account is that provider. Its record is never deleted, so
-                // the reference stays.
-                frame_system::Pallet::<T>::inc_providers(&account);
-                Ok(())
-            })
+        #[pallet::weight(T::WeightInfo::open())]
+        pub fn open(origin: OriginFor<T>) -> DispatchResult {
+            let account = ensure_signed(origin)?;
+            let who = Self::id(account.clone());
+            ensure!(!Accounts::<T>::contains_key(who), Error::<T>::AccountExists);
+            let (now, list) = Self::context()?;
+            let params = in_force_at(&list, now).map_err(Self::rule)?;
+            let plan = lifecycle::plan_open(who, params, now).map_err(Self::rule)?;
+            Self::count_opened(&plan.state);
+            Self::apply(plan)?;
+            // For the rest of the chain a key exists once the system pallet
+            // counts a provider for it; other pallets ask there (Duniter's
+            // identity pallet before it creates an identity). The Capita
+            // account is that provider. Its record is never deleted, so
+            // the reference stays.
+            frame_system::Pallet::<T>::inc_providers(&account);
+            Ok(())
         }
 
         /// Claim the per-capita money that fell due since the last claim:
@@ -525,51 +515,41 @@ pub mod pallet {
         /// (ADR 0036), and what accrued by rate. While debt is recorded, a share of it goes on to the
         /// lender.
         #[pallet::call_index(1)]
-        #[pallet::weight(with_day::<T>(T::WeightInfo::claim()))]
-        pub fn claim(origin: OriginFor<T>) -> DispatchResultWithPostInfo {
-            Self::charging_day(T::WeightInfo::claim(), || {
-                let who = Self::id(ensure_signed(origin)?);
-                let (now, list) = Self::context()?;
-                Self::do_claim(&who, &list, now)
-            })
+        #[pallet::weight(T::WeightInfo::claim())]
+        pub fn claim(origin: OriginFor<T>) -> DispatchResult {
+            let who = Self::id(ensure_signed(origin)?);
+            let (now, list) = Self::context()?;
+            Self::do_claim(&who, &list, now)
         }
 
         /// Pay `amount` to another account. If that account moved to a new
         /// key, the payment reaches the account it moved to.
         #[pallet::call_index(2)]
-        #[pallet::weight(with_day::<T>(T::WeightInfo::transfer()))]
-        pub fn transfer(
-            origin: OriginFor<T>,
-            to: T::AccountId,
-            amount: Amount,
-        ) -> DispatchResultWithPostInfo {
-            Self::charging_day(T::WeightInfo::transfer(), || {
-                let who = Self::id(ensure_signed(origin)?);
-                let to = Self::resolve(Self::id(to));
-                let (now, list) = Self::context()?;
-                let params = in_force_at(&list, now).map_err(Self::rule)?;
-                Self::settle(&who, &list, now)?;
-                Self::settle(&to, &list, now)?;
-                let (payer, payee) = (Self::account(&who)?, Self::account(&to)?);
-                let balance = Balances::<T>::get(who);
-                let plan = loans::plan_payment(&payer, balance, &payee, amount, params, now);
-                Self::apply(plan.map_err(Self::rule)?)
-            })
+        #[pallet::weight(T::WeightInfo::transfer())]
+        pub fn transfer(origin: OriginFor<T>, to: T::AccountId, amount: Amount) -> DispatchResult {
+            let who = Self::id(ensure_signed(origin)?);
+            let to = Self::resolve(Self::id(to));
+            let (now, list) = Self::context()?;
+            let params = in_force_at(&list, now).map_err(Self::rule)?;
+            Self::settle(&who, &list, now)?;
+            Self::settle(&to, &list, now)?;
+            let (payer, payee) = (Self::account(&who)?, Self::account(&to)?);
+            let balance = Balances::<T>::get(who);
+            let plan = loans::plan_payment(&payer, balance, &payee, amount, params, now);
+            Self::apply(plan.map_err(Self::rule)?)
         }
 
         /// Move the caller to another step of the incentive ladder.
         #[pallet::call_index(4)]
-        #[pallet::weight(with_day::<T>(T::WeightInfo::set_tier()))]
-        pub fn set_tier(origin: OriginFor<T>, tier: TierId) -> DispatchResultWithPostInfo {
-            Self::charging_day(T::WeightInfo::set_tier(), || {
-                let who = Self::id(ensure_signed(origin)?);
-                let (now, list) = Self::context()?;
-                let state = Self::account(&who)?;
-                let gate = T::TierGate::default();
-                let days = ChainDays::<T>::default();
-                let plan = lifecycle::plan_set_tier(&state, &list, &days, &gate, tier, now);
-                Self::apply(plan.map_err(Self::rule)?)
-            })
+        #[pallet::weight(T::WeightInfo::set_tier())]
+        pub fn set_tier(origin: OriginFor<T>, tier: TierId) -> DispatchResult {
+            let who = Self::id(ensure_signed(origin)?);
+            let (now, list) = Self::context()?;
+            let state = Self::account(&who)?;
+            let gate = T::TierGate::default();
+            let days = ChainDays::<T>::default();
+            let plan = lifecycle::plan_set_tier(&state, &list, &days, &gate, tier, now);
+            Self::apply(plan.map_err(Self::rule)?)
         }
 
         /// Offer an interest-free loan to `borrower`. Nothing moves until
@@ -608,58 +588,49 @@ pub mod pallet {
         /// Accept the loan `lender` offered to the caller. The money moves,
         /// the debt is recorded and repaid from a share of each claim.
         #[pallet::call_index(7)]
-        #[pallet::weight(with_day::<T>(T::WeightInfo::accept_loan()))]
-        pub fn accept_loan(
-            origin: OriginFor<T>,
-            lender: T::AccountId,
-        ) -> DispatchResultWithPostInfo {
-            Self::charging_day(T::WeightInfo::accept_loan(), || {
-                let (who, lender) = (Self::id(ensure_signed(origin)?), Self::id(lender));
-                let amount = LoanOffers::<T>::take(lender, who).ok_or(Error::<T>::NoLoanOffer)?;
-                let (now, list) = Self::context()?;
-                let params = in_force_at(&list, now).map_err(Self::rule)?;
-                Self::settle(&who, &list, now)?;
-                Self::settle(&lender, &list, now)?;
-                let (borrower, giver) = (Self::account(&who)?, Self::account(&lender)?);
-                let funds = Balances::<T>::get(lender);
-                let plan = loans::plan_lend(&borrower, &giver, funds, amount, params, now);
-                Self::apply(plan.map_err(Self::rule)?)
-            })
+        #[pallet::weight(T::WeightInfo::accept_loan())]
+        pub fn accept_loan(origin: OriginFor<T>, lender: T::AccountId) -> DispatchResult {
+            let (who, lender) = (Self::id(ensure_signed(origin)?), Self::id(lender));
+            let amount = LoanOffers::<T>::take(lender, who).ok_or(Error::<T>::NoLoanOffer)?;
+            let (now, list) = Self::context()?;
+            let params = in_force_at(&list, now).map_err(Self::rule)?;
+            Self::settle(&who, &list, now)?;
+            Self::settle(&lender, &list, now)?;
+            let (borrower, giver) = (Self::account(&who)?, Self::account(&lender)?);
+            let funds = Balances::<T>::get(lender);
+            let plan = loans::plan_lend(&borrower, &giver, funds, amount, params, now);
+            Self::apply(plan.map_err(Self::rule)?)
         }
 
         /// Repay recorded debt voluntarily, on top of what claims repay.
         #[pallet::call_index(8)]
-        #[pallet::weight(with_day::<T>(T::WeightInfo::repay()))]
-        pub fn repay(origin: OriginFor<T>, amount: Amount) -> DispatchResultWithPostInfo {
-            Self::charging_day(T::WeightInfo::repay(), || {
-                let who = Self::id(ensure_signed(origin)?);
-                let (now, list) = Self::context()?;
-                let params = in_force_at(&list, now).map_err(Self::rule)?;
-                Self::settle(&who, &list, now)?;
-                let state = Self::account(&who)?;
-                if let Some(lender) = state.loan.lender {
-                    Self::settle(&lender, &list, now)?;
-                }
-                let balance = Balances::<T>::get(who);
-                let plan = loans::plan_repay(&state, balance, amount, params, now);
-                Self::apply(plan.map_err(Self::rule)?)
-            })
+        #[pallet::weight(T::WeightInfo::repay())]
+        pub fn repay(origin: OriginFor<T>, amount: Amount) -> DispatchResult {
+            let who = Self::id(ensure_signed(origin)?);
+            let (now, list) = Self::context()?;
+            let params = in_force_at(&list, now).map_err(Self::rule)?;
+            Self::settle(&who, &list, now)?;
+            let state = Self::account(&who)?;
+            if let Some(lender) = state.loan.lender {
+                Self::settle(&lender, &list, now)?;
+            }
+            let balance = Balances::<T>::get(who);
+            let plan = loans::plan_repay(&state, balance, amount, params, now);
+            Self::apply(plan.map_err(Self::rule)?)
         }
 
         /// Close the account of the caller for good (exit).
         #[pallet::call_index(9)]
-        #[pallet::weight(with_day::<T>(T::WeightInfo::close()))]
-        pub fn close(origin: OriginFor<T>) -> DispatchResultWithPostInfo {
-            Self::charging_day(T::WeightInfo::close(), || {
-                let who = Self::id(ensure_signed(origin)?);
-                // A locked account is not the key's to end: whose it is, a new
-                // verification or the second check says (rules diary 15).
-                ensure!(
-                    !Self::account(&who)?.status.locked(),
-                    Error::<T>::AccountNotActive
-                );
-                Self::do_set_status(who, AccountStatus::Closed)
-            })
+        #[pallet::weight(T::WeightInfo::close())]
+        pub fn close(origin: OriginFor<T>) -> DispatchResult {
+            let who = Self::id(ensure_signed(origin)?);
+            // A locked account is not the key's to end: whose it is, a new
+            // verification or the second check says (rules diary 15).
+            ensure!(
+                !Self::account(&who)?.status.locked(),
+                Error::<T>::AccountNotActive
+            );
+            Self::do_set_status(who, AccountStatus::Closed)
         }
 
         /// Lock the account of the caller ("my key was stolen"): from now
@@ -668,105 +639,93 @@ pub mod pallet {
         /// new verification (rules diary 15), or the authority reopens it.
         /// What the person is entitled to keeps accruing meanwhile.
         #[pallet::call_index(10)]
-        #[pallet::weight(with_day::<T>(T::WeightInfo::freeze_own()))]
-        pub fn freeze_own(origin: OriginFor<T>) -> DispatchResultWithPostInfo {
-            Self::charging_day(T::WeightInfo::freeze_own(), || {
-                let who = Self::id(ensure_signed(origin)?);
-                ensure!(
-                    Self::account(&who)?.status == AccountStatus::Active,
-                    Error::<T>::AccountNotActive
-                );
-                Self::do_set_status(who, AccountStatus::HolderFrozen)
-            })
+        #[pallet::weight(T::WeightInfo::freeze_own())]
+        pub fn freeze_own(origin: OriginFor<T>) -> DispatchResult {
+            let who = Self::id(ensure_signed(origin)?);
+            ensure!(
+                Self::account(&who)?.status == AccountStatus::Active,
+                Error::<T>::AccountNotActive
+            );
+            Self::do_set_status(who, AccountStatus::HolderFrozen)
         }
 
         /// Grant or change the credit line of an account.
         #[pallet::call_index(20)]
-        #[pallet::weight(with_day::<T>(T::WeightInfo::set_credit_line()))]
+        #[pallet::weight(T::WeightInfo::set_credit_line())]
         pub fn set_credit_line(
             origin: OriginFor<T>,
             account: T::AccountId,
             limit: Amount,
-        ) -> DispatchResultWithPostInfo {
-            Self::charging_day(T::WeightInfo::set_credit_line(), || {
-                T::CreditOrigin::ensure_origin(origin)?;
-                let account = Self::id(account);
-                let (now, list) = Self::context()?;
-                let params = in_force_at(&list, now).map_err(Self::rule)?;
-                let state = Self::account(&account)?;
-                let balance = Balances::<T>::get(account);
-                let plan = loans::plan_set_credit_line(&state, balance, limit, params, now);
-                Self::apply(plan.map_err(Self::rule)?)
-            })
+        ) -> DispatchResult {
+            T::CreditOrigin::ensure_origin(origin)?;
+            let account = Self::id(account);
+            let (now, list) = Self::context()?;
+            let params = in_force_at(&list, now).map_err(Self::rule)?;
+            let state = Self::account(&account)?;
+            let balance = Balances::<T>::get(account);
+            let plan = loans::plan_set_credit_line(&state, balance, limit, params, now);
+            Self::apply(plan.map_err(Self::rule)?)
         }
 
         /// Mint money bought with ordinary money, after the payment has been
         /// confirmed outside the chain. There is no call for the way back.
         #[pallet::call_index(21)]
-        #[pallet::weight(with_day::<T>(T::WeightInfo::purchase()))]
+        #[pallet::weight(T::WeightInfo::purchase())]
         pub fn purchase(
             origin: OriginFor<T>,
             account: T::AccountId,
             amount: Amount,
-        ) -> DispatchResultWithPostInfo {
-            Self::charging_day(T::WeightInfo::purchase(), || {
-                T::PurchaseOrigin::ensure_origin(origin)?;
-                Self::do_purchase(Self::id(account), amount)
-            })
+        ) -> DispatchResult {
+            T::PurchaseOrigin::ensure_origin(origin)?;
+            Self::do_purchase(Self::id(account), amount)
         }
 
         /// Record what the identity provider states about the holder of an
         /// account. `None`: the verification was revoked.
         #[pallet::call_index(22)]
-        #[pallet::weight(with_day::<T>(T::WeightInfo::attest()))]
+        #[pallet::weight(T::WeightInfo::attest())]
         pub fn attest(
             origin: OriginFor<T>,
             account: T::AccountId,
             attestation: Option<Attestation>,
-        ) -> DispatchResultWithPostInfo {
-            Self::charging_day(T::WeightInfo::attest(), || {
-                T::IdentityOrigin::ensure_origin(origin)?;
-                Self::do_attest(Self::id(account), attestation)
-            })
+        ) -> DispatchResult {
+            T::IdentityOrigin::ensure_origin(origin)?;
+            Self::do_attest(Self::id(account), attestation)
         }
 
         /// Freeze, reopen or close an account.
         #[pallet::call_index(23)]
-        #[pallet::weight(with_day::<T>(T::WeightInfo::set_status()))]
+        #[pallet::weight(T::WeightInfo::set_status())]
         pub fn set_status(
             origin: OriginFor<T>,
             account: T::AccountId,
             status: AccountStatus,
-        ) -> DispatchResultWithPostInfo {
-            Self::charging_day(T::WeightInfo::set_status(), || {
-                T::IdentityOrigin::ensure_origin(origin)?;
-                ensure!(
-                    !matches!(
-                        status,
-                        AccountStatus::Moving { .. } | AccountStatus::Disputed
-                    ),
-                    Error::<T>::StatusOfAMove
-                );
-                Self::do_set_status(Self::id(account), status)
-            })
+        ) -> DispatchResult {
+            T::IdentityOrigin::ensure_origin(origin)?;
+            ensure!(
+                !matches!(
+                    status,
+                    AccountStatus::Moving { .. } | AccountStatus::Disputed
+                ),
+                Error::<T>::StatusOfAMove
+            );
+            Self::do_set_status(Self::id(account), status)
         }
 
         /// Record a paid sale between two members for the market revenue
         /// of the payout schedule (ADR 0036). It moves no money: the market
         /// does. Each item counts once per buyer and seller.
         #[pallet::call_index(24)]
-        #[pallet::weight(with_day::<T>(T::WeightInfo::record_sale()))]
+        #[pallet::weight(T::WeightInfo::record_sale())]
         pub fn record_sale(
             origin: OriginFor<T>,
             buyer: T::AccountId,
             seller: T::AccountId,
             item: [u8; 32],
             amount: Amount,
-        ) -> DispatchResultWithPostInfo {
-            Self::charging_day(T::WeightInfo::record_sale(), || {
-                T::MarketOrigin::ensure_origin(origin)?;
-                Self::do_record_sale(Self::id(buyer), Self::id(seller), item, amount).map(|_| ())
-            })
+        ) -> DispatchResult {
+            T::MarketOrigin::ensure_origin(origin)?;
+            Self::do_record_sale(Self::id(buyer), Self::id(seller), item, amount).map(|_| ())
         }
 
         /// Put a new version of the rules into force from
@@ -847,7 +806,7 @@ pub mod pallet {
             }
             let welcome = plan.state.welcome_gift_made && !state.welcome_gift_made;
             if let (true, Some(born)) = (plan.state.welcome_gift_made, plan.state.born) {
-                Self::count_member(&list, &plan.state, born)?;
+                Self::count_member(&plan.state, born)?;
             }
             Self::apply(plan)?;
             Self::pay_first(&account, welcome, &list, now)
@@ -899,7 +858,7 @@ pub mod pallet {
             Self::move_member(from, to);
             Self::forget_opened(&new);
             if let (true, Some(born)) = (plan.to.welcome_gift_made, plan.to.born) {
-                Self::count_member(&list, &plan.to, born)?;
+                Self::count_member(&plan.to, born)?;
             }
             ensure!(
                 old.revision.checked_add(1) == Some(plan.from.revision)
@@ -963,7 +922,7 @@ pub mod pallet {
             if plan.state.status == AccountStatus::Closed && state.status != AccountStatus::Closed {
                 // Closed for good: no member, no longer expected.
                 if Members::<T>::contains_key(account) {
-                    Self::uncount_member(&list, account)?;
+                    Self::uncount_member(account)?;
                 } else {
                     Self::forget_opened(&state);
                 }
@@ -1000,30 +959,16 @@ pub mod pallet {
             Ok(())
         }
 
-        /// Time and rules of this call. Closes the days not closed yet
-        /// first: whatever the call does happens after the live numbers of
-        /// its day are counted.
-        /// Runs `body`, a call that reads the rules: weighed as `call` plus
-        /// closing a day (`with_day`); if no day was closed, the weight
-        /// actually used is `call` alone, and the block has room for more.
-        fn charging_day(
-            call: Weight,
-            body: impl FnOnce() -> DispatchResult,
-        ) -> DispatchResultWithPostInfo {
-            let closed = ClosedUntil::<T>::get();
-            body()?;
-            if ClosedUntil::<T>::get() == closed {
-                Ok(Some(call).into())
-            } else {
-                Ok(().into())
-            }
-        }
-
+        /// Time and rules of this call. The day of the call must be closed
+        /// (whatever the call does happens after the live numbers of its day
+        /// are counted): the clock closes it, at the start of the block. Only
+        /// after a halt of the chain may a few blocks pass before it has
+        /// caught up.
         pub(crate) fn context() -> Result<(Timestamp, Vec<Params>), DispatchError> {
             let list = ParamsHistory::<T>::get();
             ensure!(!list.is_empty(), Error::<T>::NoParams);
             let now = Self::now();
-            Self::close_days(&list, now)?;
+            ensure!(Self::day_closed(now)?, Error::<T>::DayNotClosed);
             Ok((now, list))
         }
 

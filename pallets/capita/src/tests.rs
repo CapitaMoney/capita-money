@@ -139,6 +139,9 @@ fn nothing_works_before_rules_are_enacted() {
                 params: Box::new(params())
             }
         ));
+        // The clock of the next block closes the first day.
+        assert_noop!(call(signed(1), Call::open {}), Error::<Test>::DayNotClosed);
+        set_time(MINUTE);
         open(1);
         check();
     });
@@ -1102,20 +1105,101 @@ fn random_histories_with_demurrage_and_ripening_keep_every_invariant() {
     assert!(histories.iter().any(|t| t.demurrage > 0));
 }
 
-/// Only the call that closes a day is weighed with closing it; the others
-/// of the day give that part back.
+/// The clock closes the day of a block before any call: a call never
+/// closes one and is weighed alone.
 #[test]
-fn only_the_first_call_of_a_day_pays_for_closing_it() {
-    use crate::WeightInfo;
+fn setting_the_clock_closes_the_day_before_any_call() {
     new_test_ext(params()).execute_with(|| {
-        let first = Capita::open(signed(1)).unwrap();
-        assert_eq!(first.actual_weight, None);
-        let second = Capita::open(signed(2)).unwrap();
-        assert_eq!(second.actual_weight, Some(<() as WeightInfo>::open()));
+        let today = capita_day(0);
+        assert_eq!(ClosedUntil::<Test>::get(), Some(today));
+        Timestamp::set_timestamp((T0 + DAY) * 1_000);
+        assert_eq!(ClosedUntil::<Test>::get(), Some(today + 1));
+        assert_ok!(call(signed(1), crate::Call::open {}));
+        assert_eq!(ClosedUntil::<Test>::get(), Some(today + 1));
+    });
+}
+
+/// After a halt a block closes at most DAYS_PER_BLOCK days; calls wait
+/// until the blocks after it have caught up, and the weight of the closes
+/// is in the block.
+#[test]
+fn after_a_halt_the_days_close_over_several_blocks() {
+    use crate::WeightInfo;
+    use frame_support::dispatch::DispatchClass;
+    new_test_ext(params()).execute_with(|| {
+        assert_ok!(call(signed(1), crate::Call::open {}));
+        let today = capita_day(0);
+        let gap = u64::from(crate::DAYS_PER_BLOCK) * 2 + 3;
+        let before = System::block_weight()
+            .get(DispatchClass::Mandatory)
+            .ref_time();
+        Timestamp::set_timestamp((T0 + gap * DAY) * 1_000);
+        let used = System::block_weight()
+            .get(DispatchClass::Mandatory)
+            .ref_time()
+            - before;
+        assert_eq!(
+            ClosedUntil::<Test>::get(),
+            Some(today + crate::DAYS_PER_BLOCK)
+        );
+        let close = <() as WeightInfo>::close_day().ref_time();
+        assert!(used >= u64::from(crate::DAYS_PER_BLOCK) * close);
+        assert_noop!(
+            call(signed(1), crate::Call::claim {}),
+            crate::Error::<Test>::DayNotClosed
+        );
+        Capita::close_due_days();
+        assert_eq!(
+            ClosedUntil::<Test>::get(),
+            Some(today + 2 * crate::DAYS_PER_BLOCK)
+        );
+        Capita::close_due_days();
+        assert_eq!(
+            ClosedUntil::<Test>::get(),
+            Some(today + 2 * crate::DAYS_PER_BLOCK + 3)
+        );
+        assert_ok!(call(signed(1), crate::Call::claim {}));
+        // Every day in between closed, in order.
+        for day in today..=today + 2 * crate::DAYS_PER_BLOCK + 3 {
+            assert!(DayRecords::<Test>::contains_key(day));
+        }
+    });
+}
+
+/// New rules need no recount over all members: the weights are summed by
+/// age at every close, under the rules of the day.
+#[test]
+fn new_rules_weigh_the_members_by_age_at_the_next_close() {
+    new_test_ext(params_schedule()).execute_with(|| {
+        let born = capita_core::types::Date::new(1990, 6, 1).unwrap();
+        for n in 1..=3u8 {
+            assert_ok!(call(signed(n), crate::Call::open {}));
+            verify_born(n, born);
+        }
+        let age = born.age_on(capita_core::types::Date::of(ts(0)).unwrap());
+        assert_eq!(crate::AgeCounts::<Test>::get(age), 3);
         set_time(DAY);
-        let next_day = Capita::claim(signed(1)).unwrap();
-        assert_eq!(next_day.actual_weight, None);
-        let same_day = Capita::claim(signed(2)).unwrap();
-        assert_eq!(same_day.actual_weight, Some(<() as WeightInfo>::claim()));
+        let weight = crate::WeightOfVerifiedMembers::<Test>::get();
+        assert!(weight.millionths() > 0);
+        let mut next = params_schedule();
+        next.version = capita_core::types::ParamsVersion(2);
+        next.valid_from = ts(2 * DAY);
+        next.issuance.age_group.working.group_weight =
+            capita_core::types::Factor::from_ppm(2_000_000);
+        assert_ok!(call(
+            root(),
+            crate::Call::enact_params {
+                params: Box::new(next)
+            }
+        ));
+        // A day closes under the rules in force at its start.
+        set_time(2 * DAY);
+        assert_eq!(crate::WeightOfVerifiedMembers::<Test>::get(), weight);
+        set_time(3 * DAY);
+        assert_eq!(
+            crate::WeightOfVerifiedMembers::<Test>::get().millionths(),
+            2 * weight.millionths()
+        );
+        assert_eq!(Capita::do_try_state(), Ok(()));
     });
 }
