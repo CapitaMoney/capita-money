@@ -384,7 +384,7 @@ fn the_register_names_files_that_exist() {
 fn the_overview_lists_every_rule_with_its_status() {
     let set = fixture();
     let lines = set.lines();
-    let values = 94 + set.issuance.ladder.len() + set.caps.country.len();
+    let values = 98 + set.issuance.ladder.len() + set.caps.country.len();
     assert_eq!(lines.len(), values + set.register.len());
     let line = |path: &str| lines.iter().find(|l| l.path == path).unwrap();
     assert_eq!(line("chat.messages_per_day").value, "500");
@@ -424,6 +424,8 @@ fn the_overview_lists_every_rule_with_its_status() {
     assert_eq!(line("ondevice.spot_check_one_in").value, "50");
     assert_eq!(line("keyshare.threshold").value, "3");
     assert_eq!(line("keyshare.per_client_per_day").value, "2000");
+    assert_eq!(line("content.page_bytes").value, "65536");
+    assert!(line("content.mirrors").value.contains("\"content/\""));
 }
 
 #[test]
@@ -533,6 +535,36 @@ fn rules_that_do_not_fit_together_are_refused() {
         );
     RuleSet::from_toml(&both).unwrap();
     for (from, to, rule) in [
+        (
+            "[content.page_bytes]\nvalue = 65536",
+            "[content.page_bytes]\nvalue = 100",
+            "content.page_bytes",
+        ),
+        (
+            "[content.mirrors]\nvalue = [\"content/\"",
+            "[content.mirrors]\nvalue = [\"http://plain.example/\"",
+            "content.mirrors",
+        ),
+        (
+            "[content.mirrors]\nvalue = [\"content/\"",
+            "[content.mirrors]\nvalue = [\"../up/\"",
+            "content.mirrors",
+        ),
+        (
+            "[content.mirrors]\nvalue = [\"content/\"",
+            "[content.mirrors]\nvalue = [\"content\"",
+            "content.mirrors",
+        ),
+        (
+            "[content.publishers]\nvalue = [\"2c9e",
+            "[content.publishers]\nvalue = [\"2C9E",
+            "content.publishers",
+        ),
+        (
+            "[content.blocked]\nvalue = []",
+            "[content.blocked]\nvalue = [\"abc\"]",
+            "content.blocked",
+        ),
         (
             "[keyshare.threshold]\nvalue = 3",
             "[keyshare.threshold]\nvalue = 1",

@@ -21,6 +21,8 @@ Tests cover `features/wallet/logic.js` (the demo: start grant, verification, Cap
 ## Core and features (ADR 0034 point 5)
 The app is a small core and features it loads from one list, `features/list.js`. A feature is a folder `features/<id>/` whose `index.js` exports a `manifest` (id, screens, start screen, home and settings buttons, the slots of core screens it fills, the rule namespaces it follows, the core services it uses, the events it hears and sends), its screens as `html`, its `parts` for the core's slots and `install(core)`. `core/loader.js` says what each field holds and checks it; the core gives a feature only the services its manifest names. Features never import each other: they talk through the core's services and its event bus (`core/bus.js`) – for example "verify.done" (the wallet books the age in Capita) or "verify.for" (the helper asks the verify feature to check someone else's document). What a feature keeps on the device starts with its id (`wallet.book`, `voting.secret`); the core's keys start with `core.`. Old keys from before the split move once (`core/store.js`), so nobody testing loses anything.
 
+**Texts as content packages (ADR 0041):** help and later rule explanations and translations are Markdown in `texts/<book>/<lang>/`; `npm run content` packs and signs them into `content/` (`texts/README.md`). The `help` feature shows the book "help".
+
 **Switching a feature off:** take it off `features/list.js`; the folder can stay. Its screens, buttons and parts disappear, the rest works (tested for each feature). **A new feature:** a new folder with its manifest, one line in the list, its files in `sw.js`.
 
 | Feature | Screens | What |
@@ -46,6 +48,7 @@ The app is a small core and features it loads from one list, `features/list.js`.
 | `core/loader.js`, `core/bus.js`, `core/store.js`, `core/ui.js` | the feature contract, the event bus, storage with prefixes and the move of old keys, words and small pieces of screens |
 | `core/device.js` | this device on a test network: its key, its account, acting on the chain, reading and paying money, the hand-over box (ADR 0025) |
 | `core/scan.js` | reading QR codes with the camera (the browser's detector, else `vendor/jsQR.js`) |
+| `core/content.js`, `core/md.js` | texts as signed Markdown packages (ADR 0041): fetched from any mirror, checked by hash and signature, kept on the device; shown as plain elements, never HTML |
 | `chain/calls.js`, `chain/xxhash.js` | the calls these screens send and the chain state they read; vectors `tests/call-vectors.json` (checked by the runtime) and `tests/state-vectors.json` (written by the runtime) |
 | `native/` | the phone's chip reader, film and phone check (Capacitor plugins) |
 | `features/` | the features above |

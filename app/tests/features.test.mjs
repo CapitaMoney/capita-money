@@ -22,8 +22,8 @@ const INDEX = read("../index.html");
 /** The screens the app had before it was split: none may go missing. */
 const BEFORE = ["welcome", "name", "gift", "home", "verify", "doc", "check", "verified", "handover", "held", "double", "helper", "scan", "devices",
   "adddevice", "link", "network", "receive", "send", "amount", "sent", "history", "settings", "polls", "poll", "trustee"];
-/** Screens of features added since: kudos (task 2.38), vote history (task 2.42). */
-const ADDED = ["kudos", "votes"];
+/** Screens of features added since: kudos (task 2.38), vote history (task 2.42), help (task 2.44). */
+const ADDED = ["kudos", "votes", "help", "help-page"];
 const SCREENS = [...BEFORE, ...ADDED];
 
 /** All markup of an assembled app: the core's page and every feature's screens and parts. */
@@ -43,9 +43,9 @@ test("the whole list makes the app as it was: same screens, no feature left out"
   assert.deepEqual(put.skipped, []);
   assert.deepEqual([...put.screens.keys()].sort(), [...SCREENS].sort());
   assert.equal(put.start, "gift");
-  // Before an account only the first-minute screens, the link and the test network.
+  // Before an account only the first-minute screens, the link, help and the test network.
   const without = [...put.screens].filter(([, s]) => s.account !== "need").map(([id]) => id).sort();
-  assert.deepEqual(without, ["link", "name", "network", "welcome"]);
+  assert.deepEqual(without, ["help", "help-page", "link", "name", "network", "welcome"]);
 });
 
 test("markup: each screen once, each id once, every slot on the page, every button leads somewhere", () => {
@@ -232,5 +232,5 @@ test("what ships: the offline shell caches every module of the core and the feat
   for (const f of want) assert.ok(cached.has(f), `sw.js does not cache ${f}`);
   for (const f of cached) if (f !== "./") assert.ok(statSync(here(`../${f}`)).isFile(), `sw.js caches ${f}, which is no file`);
   const build = read("../scripts/build-www.mjs");
-  for (const dir of ["core", "features", "chain", "native", "vendor", "design"]) assert.ok(build.includes(`"${dir}"`), `build-www ships ${dir}`);
+  for (const dir of ["core", "features", "chain", "native", "vendor", "design", "content"]) assert.ok(build.includes(`"${dir}"`), `build-www ships ${dir}`);
 });

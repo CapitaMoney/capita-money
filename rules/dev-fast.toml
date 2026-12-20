@@ -640,3 +640,33 @@ value = 2000
 status = "example"
 source = "ADR 0038 (Claude's default)"
 note = "Inputs a share holder answers one identity service per day: an identity service that tests names is slowed down and seen at every holder."
+
+# ----------------------------------------------------------------- content
+# Texts the app shows from content packages (rules diary 43, owner O117,
+# ADR 0041): help, rule explanations, translations as signed Markdown,
+# addressed by SHA-256, fetched from any mirror. Read by the app
+# (core/content.js) and scripts/content-pack.mjs; not by the ledger.
+
+[content.publishers]
+value = ["2c9e0709a199d579e52fbbbf26ea626df38c3da5fc571ee90080a6394fa71240"]
+status = "example"
+source = "diary 43 (owner O117, Claude C118), ADR 0041 (alpha: the owner holds the key)"
+note = "Ed25519 keys whose signature makes a content package valid. The app shows a page only if a package signed by one of them names its SHA-256."
+
+[content.mirrors]
+value = ["content/", "https://systr.app/content/"]
+status = "example"
+source = "diary 43 (owner O117: the webspace only one more mirror), ADR 0041"
+note = "Places the app asks for packages (<book>.<lang>.json) and pages (by SHA-256), in this order: a path of the app's own origin (what the app ships) or an https:// address. Any node or laptop serving the same folder is one more; the hash and the signature decide, not the place."
+
+[content.blocked]
+value = []
+status = "example"
+source = "diary 43 (Claude C118: nodes drop flagged hashes; rules 27/28)"
+note = "SHA-256 of pages and packages that nobody serves and the app never shows: content flagged by law or a ban."
+
+[content.page_bytes]
+value = 65536
+status = "example"
+source = "ADR 0041 (Claude's default)"
+note = "Largest page (bytes of Markdown) the app takes from a mirror. Help pages are a few KB; a bigger answer is dropped unread."

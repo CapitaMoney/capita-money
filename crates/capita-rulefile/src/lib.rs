@@ -683,6 +683,31 @@ pub struct KeyshareRules {
     pub per_client_per_day: Rule<u32>,
 }
 
+/// Texts the app shows from content packages (rules diary 43, owner O117,
+/// ADR 0041): help, rule explanations, translations as signed Markdown,
+/// addressed by SHA-256 and fetched from any mirror. Read by the app's
+/// content library (`app/content/`) and the packing script; not by the
+/// ledger.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContentRules {
+    /// Ed25519 keys (64 hex digits) whose signature makes a package valid.
+    pub publishers: Rule<Vec<String>>,
+    /// Places that serve packages and pages by name and hash, in the order
+    /// asked: a path of the app's own origin or an `https://` address,
+    /// each ending in `/`.
+    pub mirrors: Rule<Vec<String>>,
+    /// SHA-256 (64 hex digits) of pages and packages nobody serves or shows.
+    pub blocked: Rule<Vec<String>>,
+    /// Largest page the app accepts, in bytes.
+    pub page_bytes: Rule<u32>,
+}
+
+/// 64 lower-case hex digits: a SHA-256 or an Ed25519 key.
+fn is_hex32(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// Most share holders of one key (`capita_keyshare::dkg::MAX_HOLDERS`).
 pub const MAX_KEY_HOLDERS: u16 = 64;
 
@@ -792,6 +817,8 @@ pub struct RuleSet {
     pub ondevice: OndeviceRules,
     /// The shared secret of the person key.
     pub keyshare: KeyshareRules,
+    /// Texts as signed Markdown packages.
+    pub content: ContentRules,
     /// Rules that are behaviour and live in code.
     #[serde(default)]
     pub register: Vec<RegisterEntry>,
@@ -1120,6 +1147,7 @@ impl RuleSet {
         }
         self.check_voting()?;
         self.check_ondevice()?;
+        self.check_content()?;
         self.goods.params()?;
         if self.identity.membership_period.value.0.is_zero() {
             return Err(Error::at(
@@ -1207,6 +1235,46 @@ impl RuleSet {
         }
         if !(1..=4000).contains(&v.max_text.value) {
             return Err(Error::at("voting.max_text", "between 1 and 4000"));
+        }
+        Ok(())
+    }
+
+    fn check_content(&self) -> Result<(), Error> {
+        let c = &self.content;
+        if c.publishers.value.is_empty() || !c.publishers.value.iter().all(|k| is_hex32(k)) {
+            return Err(Error::at(
+                "content.publishers",
+                "at least one key, each 64 lower-case hex digits (an Ed25519 key)",
+            ));
+        }
+        if c.mirrors.value.is_empty() {
+            return Err(Error::at(
+                "content.mirrors",
+                "at least one place: no page could be fetched",
+            ));
+        }
+        for m in &c.mirrors.value {
+            let place = m.strip_prefix("https://").unwrap_or(m);
+            if !m.ends_with('/')
+                || place.len() < 2
+                || place.starts_with('/')
+                || m.contains("..")
+                || (!m.starts_with("https://") && m.contains(':'))
+            {
+                return Err(Error::at(
+                    "content.mirrors",
+                    format!("\"{m}\": a path of the app's own origin or an https:// address, ending in /"),
+                ));
+            }
+        }
+        if !c.blocked.value.iter().all(|h| is_hex32(h)) {
+            return Err(Error::at(
+                "content.blocked",
+                "each 64 lower-case hex digits (a SHA-256)",
+            ));
+        }
+        if !(1024..=16 * 1024 * 1024).contains(&c.page_bytes.value) {
+            return Err(Error::at("content.page_bytes", "between 1 KiB and 16 MiB"));
         }
         Ok(())
     }
@@ -1711,6 +1779,29 @@ impl RuleSet {
                 "keyshare.per_client_per_day",
                 &k.per_client_per_day,
                 k.per_client_per_day.value.to_string(),
+            ),
+        ]);
+        let c = &self.content;
+        lines.extend([
+            value(
+                "content.publishers",
+                &c.publishers,
+                format!("{:?}", c.publishers.value),
+            ),
+            value(
+                "content.mirrors",
+                &c.mirrors,
+                format!("{:?}", c.mirrors.value),
+            ),
+            value(
+                "content.blocked",
+                &c.blocked,
+                format!("{:?}", c.blocked.value),
+            ),
+            value(
+                "content.page_bytes",
+                &c.page_bytes,
+                c.page_bytes.value.to_string(),
             ),
         ]);
         lines.extend(self.register.iter().map(|e| Line {
