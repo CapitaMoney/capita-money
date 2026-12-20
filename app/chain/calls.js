@@ -2,6 +2,7 @@
 // The calls the screens send, in SCALE, and the chain state they read.
 //
 // Calls: `capita.open`, `capita.claim`, `capita.transfer` (ADR 0027),
+// `capita.catchUp` (ADR 0043),
 // `credential.present` / `credential.requestMove` from the identity
 // service's answer, and the device calls of `pallet-capita-keys` (ADR 0020). The runtime decodes the same bytes in
 // its tests (`runtime/src/tests.rs`, vectors `app/tests/call-vectors.json`
@@ -21,7 +22,7 @@ import { KEYS, concat, compact, bytesVec, fromHex, hex, keyBytes } from "./keys.
 
 /** Pallet indexes of the runtime (`runtime/src/lib.rs`) and the calls used. */
 export const PALLETS = Object.freeze({ capita: 10, credential: 22, keys: KEYS.pallet });
-export const CAPITA = Object.freeze({ open: 0, claim: 1, transfer: 2 });
+export const CAPITA = Object.freeze({ open: 0, claim: 1, transfer: 2, catchUp: 11 });
 export const CREDENTIAL = Object.freeze({ present: 0, requestMove: 4, stopMove: 5 });
 
 const u32le = (n) => Uint8Array.of(n & 255, (n >>> 8) & 255, (n >>> 16) & 255, (n >>> 24) & 255);
@@ -86,6 +87,25 @@ export function transfer(to, cents) {
 }
 
 /**
+ * Most versions of the rules one call of the chain loads
+ * (`capita_core::history::MAX_VERSIONS_PER_CALL`, ADR 0043): an account
+ * whose call would reach back across more catches up first.
+ */
+export const MAX_VERSIONS = 16;
+
+/**
+ * `capita.catch_up(account, from)`: brings the account forward across the
+ * versions of the rules from position `from` – the one in force when it last
+ * settled – as far as one call loads. Changes nothing it is entitled to or
+ * owes; anyone may send it (ADR 0043).
+ */
+export function catchUp(account, from) {
+  if (!(account instanceof Uint8Array) || account.length !== 32) throw new TypeError("account: 32 bytes");
+  if (!Number.isInteger(from) || from < 0 || from > 0xffffffff) throw new TypeError("from: a position");
+  return concat(Uint8Array.of(PALLETS.capita, CAPITA.catchUp), account, u32le(from));
+}
+
+/**
  * `Claim` in SCALE, from the JSON the identity service answers
  * (`capita_issuer::http::call_json`). The service sends no residence and no
  * attributes; a claim with either is refused here rather than guessed. The
@@ -142,9 +162,9 @@ const prefix = (pallet, item) => concat(twox128(enc.encode(pallet)), twox128(enc
 /** Address of a `Blake2_128Concat` map entry. */
 export const mapKey = (pallet, item, key) => concat(prefix(pallet, item), blake2b(key, 16), key);
 
-/** A day number (days since 1970-01-01) as SCALE `u32`. */
+/** A day number (days since 1970-01-01), or a position, as SCALE `u32`. */
 const dayBytes = (day) => {
-  if (!Number.isInteger(day) || day < 0 || day > 0xffffffff) throw new TypeError("day");
+  if (!Number.isInteger(day) || day < 0 || day > 0xffffffff) throw new TypeError("day or position");
   return Uint8Array.of(day & 255, (day >>> 8) & 255, (day >>> 16) & 255, (day >>> 24) & 255);
 };
 
@@ -159,7 +179,9 @@ export const at = Object.freeze({
   capitaAccount: (account) => mapKey("Capita", "Accounts", account),
   balance: (account) => mapKey("Capita", "Balances", account),
   movedTo: (account) => mapKey("Capita", "MovedTo", account),
-  rules: () => prefix("Capita", "ParamsHistory"),
+  // the versions of the rules: how many, and each by its position (ADR 0043)
+  rulesCount: () => prefix("Capita", "ParamsCount"),
+  rulesVersion: (index) => concat(prefix("Capita", "ParamsVersions"), twox64(dayBytes(index)), dayBytes(index)),
   closedUntil: () => prefix("Capita", "ClosedUntil"),
   dayRecord: (day) => concat(prefix("Capita", "DayRecords"), twox64(dayBytes(day)), dayBytes(day)),
 });
@@ -288,11 +310,12 @@ export function decodeAccount(bytes) {
   const carriedRipeAt = r.u64(); // … from this moment on
   r.take(8 + 8); // credit line, debt
   r.option(() => r.take(32)); // lender
-  r.take(8 + 8 + 8); // demurrage settled at, its remainder; latest time seen
+  const demurrageSettledAt = r.u64();
+  r.take(8 + 8); // the remainder of demurrage; latest time seen
   const moves = r.u64(); // ledger operations of this account so far
   r.take(8); // revision
   r.end("account");
-  return { person, status, moveUntil, openedAt, level, levelUntil, country, born, welcomed, paidUntil, lastClaim, carriedCents, carriedRipeAt, moves };
+  return { person, status, moveUntil, openedAt, level, levelUntil, country, born, welcomed, paidUntil, lastClaim, carriedCents, carriedRipeAt, demurrageSettledAt, moves };
 }
 
 /** One age group of the payout schedule: weight (ppm), lid (years or null), cap (cents, null = the GNI). */
@@ -358,21 +381,25 @@ function rulesVersion(r) {
   for (let n = r.compact(); n > 0; n--) r.take(2 + 8 + 4); // caps per country
   r.take(8); // seniority ramp
   r.take(8 + 8 + 4); // lending
-  r.take(4 + 8 + 8); // demurrage
+  const demurragePpm = r.u32();
+  r.take(8 + 8); // demurrage: period, free allowance
   const ripening = r.u64();
   for (let n = r.compact(); n > 0; n--) r.take(2); // sponsor keys
   r.take(1); // balance of a closed account
-  return { version, validFrom, issuance: schedule, claimWindow, ripening };
+  return { version, validFrom, issuance: schedule, claimWindow, demurragePpm, ripening };
 }
 
-/** `Capita::ParamsHistory`: every version of the rules, oldest first. */
-export function decodeRules(bytes) {
-  if (!bytes) return [];
+/** `Capita::ParamsVersions`: one version of the rules, or null. */
+export function decodeVersion(bytes) {
+  if (!bytes) return null;
   const r = new Reader(bytes);
-  const list = Array.from({ length: r.compact() }, () => rulesVersion(r));
+  const version = rulesVersion(r);
   r.end("rules");
-  return list;
+  return version;
 }
+
+/** `Capita::ParamsCount`: how many versions of the rules there are. */
+export const decodeRulesCount = (bytes) => (bytes ? new Reader(bytes).u32() : 0);
 
 /** `Capita::ClosedUntil`: the last day the ledger closed (days since 1970-01-01), or null. */
 export const decodeClosedUntil = (bytes) => (bytes ? new Reader(bytes).u32() : null);

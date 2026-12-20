@@ -31,8 +31,9 @@ const port = Number(process.argv[2] ?? 8000);
 const root = join(fileURLToPath(new URL(".", import.meta.url)), "..");
 const origin = `http://localhost:${port}`;
 const GENESIS = "0x" + "c0".repeat(32);
-const rulesBytes = K.fromHex(JSON.parse(readFileSync(new URL("./state-vectors.json", import.meta.url), "utf8")).rules.bytes);
-const rules = C.decodeRules(rulesBytes);
+const ruleVectors = JSON.parse(readFileSync(new URL("./state-vectors.json", import.meta.url), "utf8")).rules;
+const versionBytes = ruleVectors.versions.map(K.fromHex);
+const rules = versionBytes.map(C.decodeVersion);
 const secs = () => Math.floor(Date.now() / 1000);
 const DAY = 86400;
 
@@ -114,7 +115,8 @@ function open(id, keyRaw = null) {
   }
   return a;
 }
-storage.set(K.hex(C.at.rules()), () => rulesBytes);
+storage.set(K.hex(C.at.rulesCount()), () => K.fromHex(ruleVectors.count));
+versionBytes.forEach((bytes, i) => storage.set(K.hex(C.at.rulesVersion(i)), () => bytes));
 const ben = open(Uint8Array.from({ length: 32 }, () => 0x42));
 
 /** One transaction: `keys.open` or `keys.act` around a call of the money screens. */

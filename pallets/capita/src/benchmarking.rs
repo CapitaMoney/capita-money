@@ -16,10 +16,13 @@
 //! block does before any call (ADR 0042). `scripts/benchmark-pallet.sh` runs them in the
 //! runtime and writes `weights.rs`.
 //!
-//! The rules: [`HISTORY`] versions of the chain's own rules, the last one
-//! with everything a vote may switch on that costs – demurrage, loans with
-//! a repayment share, a rate on every step of the ladder, the balance of a
-//! closed account burnt. The accounts: opened and verified (date of birth,
+//! The rules: [`HISTORY`] versions of the chain's own rules, the first in
+//! force before the accounts were opened, the others beginning one after
+//! the other until [`NOW`] – so every call loads as many as a call may
+//! (ADR 0043). Each has everything a vote may switch on that costs –
+//! demurrage, loans with a repayment share, a rate on every step of the
+//! ladder, the balance of a closed account burnt – and changes rate and
+//! demurrage a little, so that every version is a break. The accounts: opened and verified (date of birth,
 //! residence) 400 days before [`NOW`], nothing claimed or settled since,
 //! a birthday inside the claim window; a lender whose key moved
 //! [`MAX_MOVES`] times, so a payment to it follows the longest chain.
@@ -43,9 +46,10 @@ use frame_system::RawOrigin;
 use crate::days::day_of;
 use crate::*;
 
-/// Versions of the rules in the history. The history has no bound yet;
-/// the weights hold up to this many versions.
-const HISTORY: u32 = 16;
+/// Versions of the rules a call loads at most
+/// (`capita_core::history::MAX_VERSIONS_PER_CALL`): the accounts of the
+/// benchmarks reach back across this many.
+const HISTORY: u32 = capita_core::history::MAX_VERSIONS_PER_CALL;
 
 /// Noon on 2027-03-01: the first of March in a year without 29 February,
 /// so closing the day ages two birthday cohorts.
@@ -85,45 +89,59 @@ fn id<T: Config>(who: &T::AccountId) -> CoreId {
     Pallet::<T>::id(who.clone())
 }
 
-/// The rules of the chain as [`HISTORY`] versions, the last one in force
-/// and switched to its most costly settings.
-fn rules<T: Config>() {
-    let base = ParamsHistory::<T>::get()
-        .last()
-        .cloned()
-        .expect("the chain has rules");
+/// The rules of the chain as `count` versions: the first in force since
+/// the epoch, the others beginning one after the other between [`START`]
+/// and [`NOW`], each switched to its most costly settings.
+fn versions<T: Config>(count: u32) -> Vec<Params> {
+    let base = in_force::<T>();
     let mut worst = base.clone();
-    for step in worst.ladder.iter_mut() {
-        step.rate = Rate::new(cents(1), Duration::from_secs(60)).expect("a rate");
-    }
-    worst.demurrage.rate = Share::from_ppm(10_000).expect("1 %");
     worst.demurrage.free_allowance = Amount::ZERO;
     worst.loans.max_credit_line = worst.loans.max_credit_line.max(cents(LOAN));
     worst.loans.max_outstanding = worst.loans.max_outstanding.max(cents(LOAN));
     worst.loans.repayment_share = Share::from_ppm(500_000).expect("half");
     worst.ripening = Duration::ZERO;
     worst.closed_balance = ClosedBalance::Burn;
-    let list: Vec<Params> = (1..=HISTORY)
+    let span = (NOW - START - DAY) / u64::from(count);
+    (1..=count)
         .map(|n| {
-            let mut params = if n == HISTORY {
-                worst.clone()
-            } else {
-                base.clone()
-            };
+            let mut params = worst.clone();
+            for step in params.ladder.iter_mut() {
+                let per = Duration::from_secs(60 + u64::from(n % 2));
+                step.rate = Rate::new(cents(1), per).expect("a rate");
+            }
+            params.demurrage.rate = Share::from_ppm(10_000 + n).expect("1 %");
             params.version = ParamsVersion(n);
-            params.valid_from = Timestamp::from_secs(u64::from(n));
+            params.valid_from = match n {
+                1 => Timestamp::from_secs(1),
+                _ => Timestamp::from_secs(START + u64::from(n - 1) * span),
+            };
             params
         })
-        .collect();
-    ParamsHistory::<T>::put(list);
+        .collect()
 }
 
-/// The rules in force.
+/// Puts `list` in place of the versions of the rules.
+fn put_rules<T: Config>(list: Vec<Params>) {
+    let _ = ParamsVersions::<T>::clear(u32::MAX, None);
+    let count = u32::try_from(list.len()).expect("a few versions");
+    for (index, params) in (0..count).zip(list) {
+        ParamsVersions::<T>::insert(index, params);
+    }
+    ParamsCount::<T>::put(count);
+    DayRules::<T>::kill();
+}
+
+/// The rules of the chain as [`HISTORY`] versions.
+fn rules<T: Config>() {
+    put_rules::<T>(versions::<T>(HISTORY));
+}
+
+/// The newest version of the rules.
 fn in_force<T: Config>() -> Params {
-    ParamsHistory::<T>::get()
-        .last()
-        .cloned()
-        .expect("the chain has rules")
+    let last = ParamsCount::<T>::get()
+        .checked_sub(1)
+        .expect("the chain has rules");
+    ParamsVersions::<T>::get(last).expect("the chain has rules")
 }
 
 /// The highest level a step of the ladder asks for, at least the level
@@ -487,8 +505,30 @@ mod benchmarks {
         #[extrinsic_call]
         _(origin, Box::new(next));
 
-        assert_eq!(ParamsHistory::<T>::get().len(), HISTORY as usize + 1);
+        assert_eq!(ParamsCount::<T>::get(), HISTORY + 1);
         Ok(())
+    }
+
+    /// Bringing forward an account that slept across twice as many versions
+    /// as a call loads: verified at [`START`] under the first, a birthday
+    /// in the first window, demurrage charged under every version.
+    #[benchmark]
+    fn catch_up() {
+        let list = versions::<T>(2 * HISTORY);
+        put_rules::<T>(list.iter().take(1).cloned().collect());
+        ClosedUntil::<T>::kill();
+        set_time::<T>(START);
+        let sleeper = member::<T>("sleeper", 1);
+        put_rules::<T>(list);
+        later::<T>();
+        let anyone: T::AccountId = account("anyone", 0, 0);
+
+        #[extrinsic_call]
+        _(RawOrigin::Signed(anyone), sleeper.clone(), 0);
+
+        let state = Accounts::<T>::get(id::<T>(&sleeper)).expect("the account");
+        assert!(state.issuance.paid_until > Timestamp::from_secs(START));
+        assert!(state.demurrage_settled_at > Timestamp::from_secs(START));
     }
 
     /// Closing one day, as the clock of a block does: two full birthday

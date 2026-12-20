@@ -35,10 +35,11 @@ use core::marker::PhantomData;
 
 use capita_core::account::AccountState;
 use capita_core::errors::CoreError;
+use capita_core::history::MAX_VERSIONS_PER_CALL;
 use capita_core::issuance::schedule::{
     live_numbers, DayCounts, EXPECTED_MEMBER_DAYS, REVENUE_DAYS,
 };
-use capita_core::params::{in_force_at, IssuanceParams, Params, MAX_HOLD_DAYS};
+use capita_core::params::{IssuanceParams, Params, MAX_HOLD_DAYS};
 use capita_core::ports::PayoutDays;
 use capita_core::types::{AccountId as CoreId, Amount, Date, Timestamp, WeightedYears};
 use frame_support::pallet_prelude::*;
@@ -47,10 +48,10 @@ use frame_support::traits::OnTimestampSet;
 
 use crate::pallet::{
     AgeCounts, BirthdayCohorts, CapitaInCirculation, ClosedUntil, Config, CountedSales, DayRecords,
-    DistributionBaseline, DistributionBaselineChange, Error, Event, ExpectedNewMembers,
-    MarketRevenueLast365Days, Members, OpenedOn, Pallet, ParamsHistory, PayoutCeiling,
-    RecentBaselines, SalesOn, TotalAgeWeight, TotalSupply, UncoveredRoom, VerifiedMembers,
-    WeightOfVerifiedMembers,
+    DayRules, DistributionBaseline, DistributionBaselineChange, Error, Event, ExpectedNewMembers,
+    MarketRevenueLast365Days, Members, OpenedOn, Pallet, ParamsCount, ParamsVersions,
+    PayoutCeiling, RecentBaselines, SalesOn, TotalAgeWeight, TotalSupply, UncoveredRoom,
+    VerifiedMembers, WeightOfVerifiedMembers,
 };
 use crate::WeightInfo;
 
@@ -112,16 +113,6 @@ fn cohort(born: Date) -> (u8, u8) {
 }
 
 impl<T: Config> Pallet<T> {
-    /// The rules in force on a day: those at its start, or the first
-    /// version if none had started yet.
-    fn rules_of_day(list: &[Params], date: Date) -> Result<&Params, DispatchError> {
-        let start = date.start().ok_or(Error::<T>::OutOfRange)?;
-        in_force_at(list, start)
-            .ok()
-            .or_else(|| list.first())
-            .ok_or_else(|| Error::<T>::NoParams.into())
-    }
-
     /// The last closed day, as a date: the day members are counted on.
     fn closed_date() -> Result<Date, DispatchError> {
         let day = ClosedUntil::<T>::get().ok_or(Error::<T>::DayNotClosed)?;
@@ -159,7 +150,13 @@ impl<T: Config> Pallet<T> {
     /// without making the blocks in between.
     #[cfg(any(feature = "std", feature = "runtime-benchmarks"))]
     pub fn catch_up_days() {
-        while Self::close_due().1 > 0 {}
+        loop {
+            let before = (ClosedUntil::<T>::get(), DayRules::<T>::get());
+            Self::close_due();
+            if (ClosedUntil::<T>::get(), DayRules::<T>::get()) == before {
+                break;
+            }
+        }
     }
 
     /// [`Self::close_due_days`]: the weight used and the days closed.
@@ -170,14 +167,51 @@ impl<T: Config> Pallet<T> {
         let Some(mut day) = Self::due_day() else {
             return (weight, 0);
         };
-        let list = ParamsHistory::<T>::get();
-        weight.saturating_accrue(db.reads(1));
-        if list.is_empty() {
+        // The rules: the version the last close found in force, and those
+        // that began since – each read once, at most a call's worth per
+        // block (the rest waits for the next block).
+        let count = ParamsCount::<T>::get();
+        let mut index = DayRules::<T>::get();
+        weight.saturating_accrue(db.reads(3));
+        let Some(mut rules) = ParamsVersions::<T>::get(index).filter(|_| index < count) else {
             return (weight, 0);
-        }
+        };
+        let mut ahead: Option<Params> = None;
+        let mut looked: u32 = 0;
         let mut closed = 0;
-        while closed < DAYS_PER_BLOCK {
-            let result = with_transaction(|| match Self::close_day(&list, day) {
+        'days: while closed < DAYS_PER_BLOCK {
+            let Some(start) = Date::from_day_number(day)
+                .ok()
+                .and_then(|date| date.start())
+            else {
+                frame_support::defensive!("a day without a start");
+                break;
+            };
+            // The version in force at the start of the day.
+            loop {
+                if ahead.is_none() {
+                    let Some(next) = index.checked_add(1).filter(|next| *next < count) else {
+                        break;
+                    };
+                    if looked >= MAX_VERSIONS_PER_CALL {
+                        break 'days;
+                    }
+                    looked = looked.saturating_add(1);
+                    weight.saturating_accrue(db.reads(1));
+                    ahead = ParamsVersions::<T>::get(next);
+                }
+                match ahead.take() {
+                    Some(next) if next.valid_from <= start => {
+                        index = index.saturating_add(1);
+                        rules = next;
+                    }
+                    later => {
+                        ahead = later;
+                        break;
+                    }
+                }
+            }
+            let result = with_transaction(|| match Self::close_day(&rules, day) {
                 Ok(()) => TransactionOutcome::Commit(Ok(())),
                 Err(error) => TransactionOutcome::Rollback(Err(error)),
             });
@@ -192,14 +226,17 @@ impl<T: Config> Pallet<T> {
                 None => break,
             }
         }
+        if index != DayRules::<T>::get() {
+            DayRules::<T>::put(index);
+            weight.saturating_accrue(db.writes(1));
+        }
         (weight, closed)
     }
 
     /// Closes one day: drops what left the windows, ages the members whose
     /// birthday it is, counts the live numbers and keeps them.
-    fn close_day(list: &[Params], day: u32) -> DispatchResult {
+    fn close_day(params: &Params, day: u32) -> DispatchResult {
         let date = Date::from_day_number(day).map_err(Self::rule)?;
-        let params = Self::rules_of_day(list, date)?;
         let rules = &params.issuance;
 
         // Revenue: the sales of the 365 days before this one.
@@ -412,7 +449,7 @@ impl<T: Config> Pallet<T> {
         item: [u8; 32],
         amount: Amount,
     ) -> Result<bool, DispatchError> {
-        let (now, _list) = Self::context()?;
+        let (now, _list) = Self::context(&[], &[])?;
         ensure!(!amount.is_zero(), Error::<T>::ZeroAmount);
         ensure!(buyer != seller, Error::<T>::SameAccount);
         ensure!(

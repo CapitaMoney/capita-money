@@ -74,8 +74,10 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Proof: `System::BlockHash` (`max_values`: None, `max_size`: Some(44), added: 2519, mode: `MaxEncodedLen`)
 	/// Storage: `Timestamp::Now` (r:1 w:0)
 	/// Proof: `Timestamp::Now` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
-	/// Storage: `Capita::ParamsHistory` (r:1 w:0)
-	/// Proof: `Capita::ParamsHistory` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Capita::ParamsCount` (r:1 w:0)
+	/// Proof: `Capita::ParamsCount` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+	/// Storage: `Capita::ParamsVersions` (r:16 w:0)
+	/// Proof: `Capita::ParamsVersions` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Capita::ClosedUntil` (r:1 w:0)
 	/// Proof: `Capita::ClosedUntil` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
 	/// Storage: `Capita::Accounts` (r:1 w:1)
@@ -128,9 +130,11 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `4869`
 		//  Estimated: `10809`
+		// Estimated, not measured (task 2.66, ADR 0043): 16 versions of the
+		// rules read one by one; measured with one version in force.
 		// Minimum execution time: 1_926_076_000 picoseconds.
-		Weight::from_parts(1_970_928_000, 10809)
-			.saturating_add(T::DbWeight::get().reads(33_u64))
+		Weight::from_parts(1_970_928_000, 58_809)
+			.saturating_add(T::DbWeight::get().reads(49_u64))
 			.saturating_add(T::DbWeight::get().writes(25_u64))
 	}
 	/// Storage: `Credential::Credentials` (r:1 w:0)
@@ -139,8 +143,10 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Proof: `Credential::Issuers` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Timestamp::Now` (r:1 w:0)
 	/// Proof: `Timestamp::Now` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
-	/// Storage: `Capita::ParamsHistory` (r:1 w:0)
-	/// Proof: `Capita::ParamsHistory` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Capita::ParamsCount` (r:1 w:0)
+	/// Proof: `Capita::ParamsCount` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+	/// Storage: `Capita::ParamsVersions` (r:16 w:0)
+	/// Proof: `Capita::ParamsVersions` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Capita::ClosedUntil` (r:1 w:0)
 	/// Proof: `Capita::ClosedUntil` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
 	/// Storage: `Capita::Accounts` (r:1 w:1)
@@ -165,9 +171,11 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `5568`
 		//  Estimated: `11508`
+		// Estimated, not measured (task 2.66, ADR 0043): 16 versions of the
+		// rules read one by one; measured with one version in force.
 		// Minimum execution time: 368_488_000 picoseconds.
-		Weight::from_parts(387_020_000, 11508)
-			.saturating_add(T::DbWeight::get().reads(15_u64))
+		Weight::from_parts(387_020_000, 59_508)
+			.saturating_add(T::DbWeight::get().reads(31_u64))
 			.saturating_add(T::DbWeight::get().writes(6_u64))
 	}
 	/// Storage: `Credential::Issuers` (r:1 w:0)
@@ -190,8 +198,10 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Proof: `Identity::Identities` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Identity::IdentityChangeSchedule` (r:2 w:1)
 	/// Proof: `Identity::IdentityChangeSchedule` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Capita::ParamsHistory` (r:1 w:0)
-	/// Proof: `Capita::ParamsHistory` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Capita::ParamsCount` (r:1 w:0)
+	/// Proof: `Capita::ParamsCount` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+	/// Storage: `Capita::ParamsVersions` (r:16 w:0)
+	/// Proof: `Capita::ParamsVersions` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Timestamp::Now` (r:1 w:0)
 	/// Proof: `Timestamp::Now` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
 	/// Storage: `Capita::ClosedUntil` (r:1 w:0)
@@ -208,9 +218,11 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `5629`
 		//  Estimated: `11569`
+		// Estimated, not measured (task 2.66, ADR 0043): 16 versions of the
+		// rules read one by one; measured with one version in force.
 		// Minimum execution time: 1_539_284_000 picoseconds.
-		Weight::from_parts(1_590_106_000, 11569)
-			.saturating_add(T::DbWeight::get().reads(18_u64))
+		Weight::from_parts(1_590_106_000, 59_569)
+			.saturating_add(T::DbWeight::get().reads(34_u64))
 			.saturating_add(T::DbWeight::get().writes(9_u64))
 	}
 	/// Storage: `Credential::Credentials` (r:1 w:1)
@@ -231,8 +243,10 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Proof: `Identity::Identities` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Identity::IdentityChangeSchedule` (r:2 w:1)
 	/// Proof: `Identity::IdentityChangeSchedule` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Capita::ParamsHistory` (r:1 w:0)
-	/// Proof: `Capita::ParamsHistory` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Capita::ParamsCount` (r:1 w:0)
+	/// Proof: `Capita::ParamsCount` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+	/// Storage: `Capita::ParamsVersions` (r:16 w:0)
+	/// Proof: `Capita::ParamsVersions` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Capita::ClosedUntil` (r:1 w:0)
 	/// Proof: `Capita::ClosedUntil` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
 	/// Storage: `Capita::Accounts` (r:1 w:1)
@@ -245,9 +259,11 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `5507`
 		//  Estimated: `11447`
+		// Estimated, not measured (task 2.66, ADR 0043): 16 versions of the
+		// rules read one by one; measured with one version in force.
 		// Minimum execution time: 422_060_000 picoseconds.
-		Weight::from_parts(447_099_000, 11447)
-			.saturating_add(T::DbWeight::get().reads(15_u64))
+		Weight::from_parts(447_099_000, 59_447)
+			.saturating_add(T::DbWeight::get().reads(31_u64))
 			.saturating_add(T::DbWeight::get().writes(8_u64))
 	}
 	/// Storage: `Credential::Issuers` (r:1 w:0)
@@ -285,8 +301,10 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Proof: `Credential::Moves` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Capita::Accounts` (r:1 w:1)
 	/// Proof: `Capita::Accounts` (`max_values`: None, `max_size`: Some(336), added: 2811, mode: `MaxEncodedLen`)
-	/// Storage: `Capita::ParamsHistory` (r:1 w:0)
-	/// Proof: `Capita::ParamsHistory` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Capita::ParamsCount` (r:1 w:0)
+	/// Proof: `Capita::ParamsCount` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+	/// Storage: `Capita::ParamsVersions` (r:16 w:0)
+	/// Proof: `Capita::ParamsVersions` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Timestamp::Now` (r:1 w:0)
 	/// Proof: `Timestamp::Now` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
 	/// Storage: `Capita::ClosedUntil` (r:1 w:0)
@@ -299,9 +317,11 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `4589`
 		//  Estimated: `8054`
+		// Estimated, not measured (task 2.66, ADR 0043): 16 versions of the
+		// rules read one by one; measured with one version in force.
 		// Minimum execution time: 213_706_000 picoseconds.
-		Weight::from_parts(225_551_000, 8054)
-			.saturating_add(T::DbWeight::get().reads(7_u64))
+		Weight::from_parts(225_551_000, 56_054)
+			.saturating_add(T::DbWeight::get().reads(23_u64))
 			.saturating_add(T::DbWeight::get().writes(3_u64))
 	}
 	/// Storage: `Credential::Moves` (r:1 w:1)
@@ -324,8 +344,10 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Proof: `Membership::CounterForMembership` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
 	/// Storage: `Membership::MembershipsExpireOn` (r:2 w:2)
 	/// Proof: `Membership::MembershipsExpireOn` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Capita::ParamsHistory` (r:1 w:0)
-	/// Proof: `Capita::ParamsHistory` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Capita::ParamsCount` (r:1 w:0)
+	/// Proof: `Capita::ParamsCount` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+	/// Storage: `Capita::ParamsVersions` (r:16 w:0)
+	/// Proof: `Capita::ParamsVersions` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Capita::ClosedUntil` (r:1 w:1)
 	/// Proof: `Capita::ClosedUntil` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
 	/// Storage: `Capita::SalesOn` (r:7 w:0)
@@ -390,9 +412,11 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `6429`
 		//  Estimated: `20918`
+		// Estimated, not measured (task 2.66, ADR 0043): 16 versions of the
+		// rules read one by one; measured with one version in force.
 		// Minimum execution time: 1_478_381_000 picoseconds.
-		Weight::from_parts(1_513_156_000, 20918)
-			.saturating_add(T::DbWeight::get().reads(63_u64))
+		Weight::from_parts(1_513_156_000, 68_918)
+			.saturating_add(T::DbWeight::get().reads(79_u64))
 			.saturating_add(T::DbWeight::get().writes(49_u64))
 	}
 	/// Storage: `Credential::Moves` (r:1 w:1)
@@ -415,8 +439,10 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Proof: `Membership::CounterForMembership` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
 	/// Storage: `Membership::MembershipsExpireOn` (r:2 w:2)
 	/// Proof: `Membership::MembershipsExpireOn` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Capita::ParamsHistory` (r:1 w:0)
-	/// Proof: `Capita::ParamsHistory` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Capita::ParamsCount` (r:1 w:0)
+	/// Proof: `Capita::ParamsCount` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+	/// Storage: `Capita::ParamsVersions` (r:16 w:0)
+	/// Proof: `Capita::ParamsVersions` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Capita::ClosedUntil` (r:1 w:0)
 	/// Proof: `Capita::ClosedUntil` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
 	/// Storage: `Capita::Accounts` (r:2 w:2)
@@ -451,9 +477,11 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `6402`
 		//  Estimated: `14817`
+		// Estimated, not measured (task 2.66, ADR 0043): 16 versions of the
+		// rules read one by one; measured with one version in force.
 		// Minimum execution time: 947_573_000 picoseconds.
-		Weight::from_parts(972_189_000, 14817)
-			.saturating_add(T::DbWeight::get().reads(35_u64))
+		Weight::from_parts(972_189_000, 62_817)
+			.saturating_add(T::DbWeight::get().reads(51_u64))
 			.saturating_add(T::DbWeight::get().writes(32_u64))
 	}
 	/// Storage: `Credential::NextIssuer` (r:1 w:1)
@@ -494,8 +522,10 @@ impl WeightInfo for () {
 	/// Proof: `System::BlockHash` (`max_values`: None, `max_size`: Some(44), added: 2519, mode: `MaxEncodedLen`)
 	/// Storage: `Timestamp::Now` (r:1 w:0)
 	/// Proof: `Timestamp::Now` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
-	/// Storage: `Capita::ParamsHistory` (r:1 w:0)
-	/// Proof: `Capita::ParamsHistory` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Capita::ParamsCount` (r:1 w:0)
+	/// Proof: `Capita::ParamsCount` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+	/// Storage: `Capita::ParamsVersions` (r:16 w:0)
+	/// Proof: `Capita::ParamsVersions` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Capita::ClosedUntil` (r:1 w:0)
 	/// Proof: `Capita::ClosedUntil` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
 	/// Storage: `Capita::Accounts` (r:1 w:1)
@@ -548,9 +578,11 @@ impl WeightInfo for () {
 		// Proof Size summary in bytes:
 		//  Measured:  `4869`
 		//  Estimated: `10809`
+		// Estimated, not measured (task 2.66, ADR 0043): 16 versions of the
+		// rules read one by one; measured with one version in force.
 		// Minimum execution time: 1_926_076_000 picoseconds.
-		Weight::from_parts(1_970_928_000, 10809)
-			.saturating_add(RocksDbWeight::get().reads(33_u64))
+		Weight::from_parts(1_970_928_000, 58_809)
+			.saturating_add(RocksDbWeight::get().reads(49_u64))
 			.saturating_add(RocksDbWeight::get().writes(25_u64))
 	}
 	/// Storage: `Credential::Credentials` (r:1 w:0)
@@ -559,8 +591,10 @@ impl WeightInfo for () {
 	/// Proof: `Credential::Issuers` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Timestamp::Now` (r:1 w:0)
 	/// Proof: `Timestamp::Now` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
-	/// Storage: `Capita::ParamsHistory` (r:1 w:0)
-	/// Proof: `Capita::ParamsHistory` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Capita::ParamsCount` (r:1 w:0)
+	/// Proof: `Capita::ParamsCount` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+	/// Storage: `Capita::ParamsVersions` (r:16 w:0)
+	/// Proof: `Capita::ParamsVersions` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Capita::ClosedUntil` (r:1 w:0)
 	/// Proof: `Capita::ClosedUntil` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
 	/// Storage: `Capita::Accounts` (r:1 w:1)
@@ -585,9 +619,11 @@ impl WeightInfo for () {
 		// Proof Size summary in bytes:
 		//  Measured:  `5568`
 		//  Estimated: `11508`
+		// Estimated, not measured (task 2.66, ADR 0043): 16 versions of the
+		// rules read one by one; measured with one version in force.
 		// Minimum execution time: 368_488_000 picoseconds.
-		Weight::from_parts(387_020_000, 11508)
-			.saturating_add(RocksDbWeight::get().reads(15_u64))
+		Weight::from_parts(387_020_000, 59_508)
+			.saturating_add(RocksDbWeight::get().reads(31_u64))
 			.saturating_add(RocksDbWeight::get().writes(6_u64))
 	}
 	/// Storage: `Credential::Issuers` (r:1 w:0)
@@ -610,8 +646,10 @@ impl WeightInfo for () {
 	/// Proof: `Identity::Identities` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Identity::IdentityChangeSchedule` (r:2 w:1)
 	/// Proof: `Identity::IdentityChangeSchedule` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Capita::ParamsHistory` (r:1 w:0)
-	/// Proof: `Capita::ParamsHistory` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Capita::ParamsCount` (r:1 w:0)
+	/// Proof: `Capita::ParamsCount` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+	/// Storage: `Capita::ParamsVersions` (r:16 w:0)
+	/// Proof: `Capita::ParamsVersions` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Timestamp::Now` (r:1 w:0)
 	/// Proof: `Timestamp::Now` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
 	/// Storage: `Capita::ClosedUntil` (r:1 w:0)
@@ -628,9 +666,11 @@ impl WeightInfo for () {
 		// Proof Size summary in bytes:
 		//  Measured:  `5629`
 		//  Estimated: `11569`
+		// Estimated, not measured (task 2.66, ADR 0043): 16 versions of the
+		// rules read one by one; measured with one version in force.
 		// Minimum execution time: 1_539_284_000 picoseconds.
-		Weight::from_parts(1_590_106_000, 11569)
-			.saturating_add(RocksDbWeight::get().reads(18_u64))
+		Weight::from_parts(1_590_106_000, 59_569)
+			.saturating_add(RocksDbWeight::get().reads(34_u64))
 			.saturating_add(RocksDbWeight::get().writes(9_u64))
 	}
 	/// Storage: `Credential::Credentials` (r:1 w:1)
@@ -651,8 +691,10 @@ impl WeightInfo for () {
 	/// Proof: `Identity::Identities` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Identity::IdentityChangeSchedule` (r:2 w:1)
 	/// Proof: `Identity::IdentityChangeSchedule` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Capita::ParamsHistory` (r:1 w:0)
-	/// Proof: `Capita::ParamsHistory` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Capita::ParamsCount` (r:1 w:0)
+	/// Proof: `Capita::ParamsCount` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+	/// Storage: `Capita::ParamsVersions` (r:16 w:0)
+	/// Proof: `Capita::ParamsVersions` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Capita::ClosedUntil` (r:1 w:0)
 	/// Proof: `Capita::ClosedUntil` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
 	/// Storage: `Capita::Accounts` (r:1 w:1)
@@ -665,9 +707,11 @@ impl WeightInfo for () {
 		// Proof Size summary in bytes:
 		//  Measured:  `5507`
 		//  Estimated: `11447`
+		// Estimated, not measured (task 2.66, ADR 0043): 16 versions of the
+		// rules read one by one; measured with one version in force.
 		// Minimum execution time: 422_060_000 picoseconds.
-		Weight::from_parts(447_099_000, 11447)
-			.saturating_add(RocksDbWeight::get().reads(15_u64))
+		Weight::from_parts(447_099_000, 59_447)
+			.saturating_add(RocksDbWeight::get().reads(31_u64))
 			.saturating_add(RocksDbWeight::get().writes(8_u64))
 	}
 	/// Storage: `Credential::Issuers` (r:1 w:0)
@@ -705,8 +749,10 @@ impl WeightInfo for () {
 	/// Proof: `Credential::Moves` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Capita::Accounts` (r:1 w:1)
 	/// Proof: `Capita::Accounts` (`max_values`: None, `max_size`: Some(336), added: 2811, mode: `MaxEncodedLen`)
-	/// Storage: `Capita::ParamsHistory` (r:1 w:0)
-	/// Proof: `Capita::ParamsHistory` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Capita::ParamsCount` (r:1 w:0)
+	/// Proof: `Capita::ParamsCount` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+	/// Storage: `Capita::ParamsVersions` (r:16 w:0)
+	/// Proof: `Capita::ParamsVersions` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Timestamp::Now` (r:1 w:0)
 	/// Proof: `Timestamp::Now` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
 	/// Storage: `Capita::ClosedUntil` (r:1 w:0)
@@ -719,9 +765,11 @@ impl WeightInfo for () {
 		// Proof Size summary in bytes:
 		//  Measured:  `4589`
 		//  Estimated: `8054`
+		// Estimated, not measured (task 2.66, ADR 0043): 16 versions of the
+		// rules read one by one; measured with one version in force.
 		// Minimum execution time: 213_706_000 picoseconds.
-		Weight::from_parts(225_551_000, 8054)
-			.saturating_add(RocksDbWeight::get().reads(7_u64))
+		Weight::from_parts(225_551_000, 56_054)
+			.saturating_add(RocksDbWeight::get().reads(23_u64))
 			.saturating_add(RocksDbWeight::get().writes(3_u64))
 	}
 	/// Storage: `Credential::Moves` (r:1 w:1)
@@ -744,8 +792,10 @@ impl WeightInfo for () {
 	/// Proof: `Membership::CounterForMembership` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
 	/// Storage: `Membership::MembershipsExpireOn` (r:2 w:2)
 	/// Proof: `Membership::MembershipsExpireOn` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Capita::ParamsHistory` (r:1 w:0)
-	/// Proof: `Capita::ParamsHistory` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Capita::ParamsCount` (r:1 w:0)
+	/// Proof: `Capita::ParamsCount` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+	/// Storage: `Capita::ParamsVersions` (r:16 w:0)
+	/// Proof: `Capita::ParamsVersions` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Capita::ClosedUntil` (r:1 w:1)
 	/// Proof: `Capita::ClosedUntil` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
 	/// Storage: `Capita::SalesOn` (r:7 w:0)
@@ -810,9 +860,11 @@ impl WeightInfo for () {
 		// Proof Size summary in bytes:
 		//  Measured:  `6429`
 		//  Estimated: `20918`
+		// Estimated, not measured (task 2.66, ADR 0043): 16 versions of the
+		// rules read one by one; measured with one version in force.
 		// Minimum execution time: 1_478_381_000 picoseconds.
-		Weight::from_parts(1_513_156_000, 20918)
-			.saturating_add(RocksDbWeight::get().reads(63_u64))
+		Weight::from_parts(1_513_156_000, 68_918)
+			.saturating_add(RocksDbWeight::get().reads(79_u64))
 			.saturating_add(RocksDbWeight::get().writes(49_u64))
 	}
 	/// Storage: `Credential::Moves` (r:1 w:1)
@@ -835,8 +887,10 @@ impl WeightInfo for () {
 	/// Proof: `Membership::CounterForMembership` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
 	/// Storage: `Membership::MembershipsExpireOn` (r:2 w:2)
 	/// Proof: `Membership::MembershipsExpireOn` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Capita::ParamsHistory` (r:1 w:0)
-	/// Proof: `Capita::ParamsHistory` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Capita::ParamsCount` (r:1 w:0)
+	/// Proof: `Capita::ParamsCount` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+	/// Storage: `Capita::ParamsVersions` (r:16 w:0)
+	/// Proof: `Capita::ParamsVersions` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Capita::ClosedUntil` (r:1 w:0)
 	/// Proof: `Capita::ClosedUntil` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
 	/// Storage: `Capita::Accounts` (r:2 w:2)
@@ -871,9 +925,11 @@ impl WeightInfo for () {
 		// Proof Size summary in bytes:
 		//  Measured:  `6402`
 		//  Estimated: `14817`
+		// Estimated, not measured (task 2.66, ADR 0043): 16 versions of the
+		// rules read one by one; measured with one version in force.
 		// Minimum execution time: 947_573_000 picoseconds.
-		Weight::from_parts(972_189_000, 14817)
-			.saturating_add(RocksDbWeight::get().reads(35_u64))
+		Weight::from_parts(972_189_000, 62_817)
+			.saturating_add(RocksDbWeight::get().reads(51_u64))
 			.saturating_add(RocksDbWeight::get().writes(32_u64))
 	}
 	/// Storage: `Credential::NextIssuer` (r:1 w:1)

@@ -255,19 +255,48 @@ pub fn accrue(
 ) -> Result<Accrued, CoreError> {
     let mut iss = state.issuance;
     if upto <= iss.paid_until {
+        return accrue_span(state, iss, list, days, upto);
+    }
+    let window = in_force_at(list, upto)?.claim_window;
+    if !window.is_zero() && upto.duration_since(iss.paid_until)? > window {
+        lapse(state, &mut iss, list, upto.checked_sub(window)?)?;
+    }
+    accrue_span(state, iss, list, days, upto)
+}
+
+/// Lets the entitlement before `start` lapse: the bookkeeping `iss` of
+/// `state` stands at `start` afterwards, with nothing paid for the time
+/// before.
+pub(crate) fn lapse(
+    state: &AccountState,
+    iss: &mut IssuanceState,
+    list: &[Params],
+    start: Timestamp,
+) -> Result<(), CoreError> {
+    iss.anchor = start;
+    iss.paid_since_anchor = Amount::ZERO;
+    iss.paid_until = start;
+    iss.rate = effective_rate(in_force_at(list, start)?, state, start)?;
+    Ok(())
+}
+
+/// [`accrue`] without a claim window: everything from where the
+/// bookkeeping `iss` stands up to `upto`. Accruing up to a moment and on
+/// from there gives the same as accruing at once: segments break at the
+/// same moments, and the rate accrues from its anchor.
+pub(crate) fn accrue_span(
+    state: &AccountState,
+    mut iss: IssuanceState,
+    list: &[Params],
+    days: &dyn PayoutDays,
+    upto: Timestamp,
+) -> Result<Accrued, CoreError> {
+    if upto <= iss.paid_until {
         return Ok(Accrued {
             amount: Amount::ZERO,
             from: iss.paid_until,
             issuance: iss,
         });
-    }
-    let window = in_force_at(list, upto)?.claim_window;
-    if !window.is_zero() && upto.duration_since(iss.paid_until)? > window {
-        let start = upto.checked_sub(window)?;
-        iss.anchor = start;
-        iss.paid_since_anchor = Amount::ZERO;
-        iss.paid_until = start;
-        iss.rate = effective_rate(in_force_at(list, start)?, state, start)?;
     }
     let from = iss.paid_until;
     let mut total = Amount::ZERO;

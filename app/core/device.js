@@ -278,10 +278,12 @@ export function wantDays(fn) { daysWanted = fn; }
 
 export async function money() {
   const acc = account();
-  const [balance, state, rules, closed] = await Promise.all([
-    read(C.at.balance(acc)), read(C.at.capitaAccount(acc)), read(C.at.rules()), read(C.at.closedUntil()),
+  const [balance, state, closed] = await Promise.all([
+    read(C.at.balance(acc)), read(C.at.capitaAccount(acc)), read(C.at.closedUntil()),
   ]);
-  const view = { cents: C.decodeBalance(balance), account: C.decodeAccount(state), rules: C.decodeRules(rules), days: {}, today: null };
+  const mine = C.decodeAccount(state);
+  const { list } = await rulesFor([{ account: mine, accounted: true }]);
+  const view = { cents: C.decodeBalance(balance), account: mine, rules: list, days: {}, today: null };
   const last = C.decodeClosedUntil(closed);
   const wanted = new Set(daysWanted(view));
   if (last !== null) wanted.add(last);
@@ -292,6 +294,58 @@ export async function money() {
   const from = await read(C.at.moveOf(acc));
   view.incoming = from ? C.decodeAccount(await read(C.at.capitaAccount(from)))?.moveUntil ?? null : null;
   return view;
+}
+
+// ---------------------------------------------------------------- the versions of the rules (ADR 0043)
+
+// Statuses in which entitlement accrues (`AccountStatus::accrues`).
+const ACCRUES = new Set(["active", "holder-frozen", "disputed", "moving"]);
+
+/**
+ * The versions of the rules a call on `entries` needs, read as the chain
+ * reads them – from the newest back to the one in force at the earliest
+ * moment the accounts reach back to: where their entitlement was accounted
+ * (`accounted`: a claim) and, while demurrage is charged, where it was
+ * settled. Answers { list (oldest first), first (position of the oldest) }.
+ */
+export async function rulesFor(entries) {
+  const count = C.decodeRulesCount(await read(C.at.rulesCount()));
+  const now = Math.floor(Date.now() / 1000);
+  const newestFirst = [];
+  const reached = (t) => newestFirst.length > 0 && newestFirst[newestFirst.length - 1].validFrom <= t;
+  const back = async (t) => {
+    while (!reached(t) && newestFirst.length < count) {
+      const version = C.decodeVersion(await read(C.at.rulesVersion(count - 1 - newestFirst.length)));
+      if (!version) break;
+      newestFirst.push(version);
+    }
+  };
+  await back(now);
+  const charging = (newestFirst.find((v) => v.validFrom <= now)?.demurragePpm ?? 0) > 0;
+  let reach = now;
+  for (const { account: a, accounted } of entries) {
+    if (!a || a.status === "closed") continue;
+    if (accounted && ACCRUES.has(a.status)) reach = Math.min(reach, a.paidUntil);
+    if (charging) reach = Math.min(reach, a.demurrageSettledAt);
+  }
+  await back(reach);
+  return { list: newestFirst.reverse(), first: count - newestFirst.length };
+}
+
+/**
+ * Brings the account `id` forward until a call on it loads no more versions
+ * of the rules than the chain does in one call: one `catch_up` per window.
+ * Anyone may do it for any account; nothing it is entitled to or owes
+ * changes.
+ */
+async function fit(id, accounted, title) {
+  for (let step = 0; step < 64; step++) {
+    const state = C.decodeAccount(await read(C.at.capitaAccount(id)));
+    const { list, first } = await rulesFor([{ account: state, accounted }]);
+    if (list.length <= C.MAX_VERSIONS) return;
+    await act(C.catchUp(id, first), title);
+  }
+  throw new Error("The account did not catch up with the rules.");
 }
 
 /** "This was not me": the old key stops the move of its account (ADR 0028). */
@@ -312,13 +366,20 @@ async function moved(call, title) {
 
 /** Pays `cents` to the account `toHex`, signed by this device. Answers the money after. */
 export async function pay(toHex, cents, title) {
+  // A payment settles both accounts: while demurrage is charged, each must
+  // have caught up with the rules.
+  await fit(account(), false, title);
+  await fit(K.fromHex(toHex), false, title);
   const after = await moved(C.transfer(K.fromHex(toHex), cents), title);
   if (!after) throw new Error("The network did not make the payment.");
   return after;
 }
 
 /** Claims what fell due (birthdays). Answers the money after, or null if nothing came. */
-export const claimDue = (title) => moved(C.claim(), title);
+export async function claimDue(title) {
+  await fit(account(), true, title);
+  return moved(C.claim(), title);
+}
 
 // ---------------------------------------------------------------- verification
 

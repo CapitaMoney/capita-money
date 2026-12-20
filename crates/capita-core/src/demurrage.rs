@@ -23,8 +23,6 @@
 //! Offene Frage: B2 – whether demurrage is used at all, its rate and its
 //! free allowance.
 
-use alloc::vec::Vec;
-
 use crate::account::{AccountState, AccountStatus};
 use crate::errors::{ArithmeticError, CoreError};
 use crate::params::{check_sequence, in_force_at, next_change, DemurrageParams, Params};
@@ -97,41 +95,59 @@ pub fn plan_demurrage(
     if state.status == AccountStatus::Closed {
         return Err(CoreError::AccountNotActive(state.status));
     }
+    let total = settle_to(&mut next, balance, list, now)?;
+    let mut plan = Plan::of(next);
+    burn(&mut plan, total, now)?;
+    Ok(plan)
+}
+
+/// Charges demurrage on `next` from where it was settled up to `upto`,
+/// version by version of the rules, and answers the amount; `next` then
+/// counts as settled at `upto`. `list` covers that time. The remainder of
+/// the last piece is kept for the next settlement – the caller drops it if
+/// `upto` is where a version of the rules begins (`crate::history`).
+pub(crate) fn settle_to(
+    next: &mut AccountState,
+    balance: Balance,
+    list: &[Params],
+    upto: Timestamp,
+) -> Result<Amount, CoreError> {
     let mut left = balance.positive_part();
     let mut total = Amount::ZERO;
-    let mut carry = state.demurrage_carry;
-    let mut t = state.demurrage_settled_at;
-    while t < now {
+    let mut carry = next.demurrage_carry;
+    let mut t = next.demurrage_settled_at;
+    while t < upto {
         let params = in_force_at(list, t)?;
-        let end = next_change(list, t).map_or(now, |change| change.min(now));
+        let end = next_change(list, t).map_or(upto, |change| change.min(upto));
         let (cents, rest) = charge(&params.demurrage, left, end.duration_since(t)?, carry)?;
         left = left.checked_sub(cents)?;
         total = total.checked_add(cents)?;
         // A remainder is not carried from one version of the rules to the next.
-        carry = if end < now { 0 } else { rest };
+        carry = if end < upto { 0 } else { rest };
         t = end;
     }
-    next.demurrage_settled_at = now;
+    next.demurrage_settled_at = upto;
     next.demurrage_carry = carry;
-    let mut ops = Vec::new();
-    let mut events = Vec::new();
-    if !total.is_zero() {
-        ops.push(LedgerOp::Burn {
-            id: next_op(&mut next)?,
-            from: state.id,
-            amount: total,
-            reason: BurnReason::Demurrage,
-        });
-        events.push(Event::Burnt {
-            account: state.id,
-            amount: total,
-            reason: BurnReason::Demurrage,
-            at: now,
-        });
+    Ok(total)
+}
+
+/// Adds the burn of `total` demurrage to `plan`, if there is any.
+pub(crate) fn burn(plan: &mut Plan, total: Amount, now: Timestamp) -> Result<(), CoreError> {
+    if total.is_zero() {
+        return Ok(());
     }
-    Ok(Plan {
-        state: next,
-        ops,
-        events,
-    })
+    let account = plan.state.id;
+    plan.ops.push(LedgerOp::Burn {
+        id: next_op(&mut plan.state)?,
+        from: account,
+        amount: total,
+        reason: BurnReason::Demurrage,
+    });
+    plan.events.push(Event::Burnt {
+        account,
+        amount: total,
+        reason: BurnReason::Demurrage,
+        at: now,
+    });
+    Ok(())
 }

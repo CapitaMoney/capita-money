@@ -66,6 +66,9 @@ test("a payment and a claim are the calls the runtime decodes", () => {
   // capita.transfer: pallet 10, call 2, the account, the cents as 8 bytes little-endian
   assert.equal(hex(C.transfer(to, 1250)), "0a02" + hex(to) + "e204000000000000");
   for (const cents of [0, -5, 12.5, NaN, 2 ** 53]) assert.throws(() => C.transfer(to, cents), TypeError, String(cents));
+  // capita.catch_up: pallet 10, call 11, the account, the position as 4 bytes little-endian
+  assert.equal(hex(C.catchUp(to, 258)), "0a0b" + hex(to) + "02010000");
+  for (const from of [-1, 1.5, 2 ** 32]) assert.throws(() => C.catchUp(to, from), TypeError, String(from));
   assert.throws(() => C.transfer(to.slice(1), 100), TypeError);
 });
 
@@ -73,7 +76,9 @@ test("a payment and a claim are the calls the runtime decodes", () => {
 // and says what they mean (runtime/src/tests.rs writes the file).
 test("balance, account and rules read as the runtime wrote them", () => {
   const v = JSON.parse(readFileSync(new URL("./state-vectors.json", import.meta.url), "utf8"));
-  const ledgerRules = C.decodeRules(fromHex(v.rules.bytes));
+  // The versions of the rules, one storage entry each (ADR 0043).
+  assert.equal(C.decodeRulesCount(fromHex(v.rules.count)), v.rules.versions.length);
+  const ledgerRules = v.rules.versions.map((b) => C.decodeVersion(fromHex(b)));
   assert.deepEqual(ledgerRules, v.rules.view);
   // The live numbers of the days the chain closed (ADR 0036).
   const days = {};
@@ -91,7 +96,7 @@ test("balance, account and rules read as the runtime wrote them", () => {
     const account = C.decodeAccount(bytes);
     assert.deepEqual(account, a.account.view, a.name);
     assert.equal(C.decodeBalance(fromHex(a.balance.bytes)), a.balance.cents, a.name);
-    const rules = a.rules ? C.decodeRules(fromHex(a.rules.bytes)) : ledgerRules;
+    const rules = a.rules ? a.rules.versions.map((b) => C.decodeVersion(fromHex(b))) : ledgerRules;
     if (a.rules) assert.deepEqual(rules, a.rules.view, a.name);
     // What a claim would bring for birthdays: the app counts as the rules do.
     for (const d of a.due) {
@@ -104,11 +109,12 @@ test("balance, account and rules read as the runtime wrote them", () => {
   assert.ok(v.accounts.some((a) => a.due.some((d) => d.cents > 0)), "a birthday is due in the vectors");
   assert.equal(C.decodeAccount(null), null);
   assert.equal(C.decodeBalance(null), 0);
-  assert.deepEqual(C.decodeRules(null), []);
+  assert.equal(C.decodeVersion(null), null);
+  assert.equal(C.decodeRulesCount(null), 0);
   assert.equal(C.decodeDay(null), null);
   assert.equal(C.decodeClosedUntil(null), null);
   assert.equal(C.decodeClosedUntil(Uint8Array.of(0x61, 0x51, 0, 0)), 20833);
-  assert.throws(() => C.decodeRules(concat(fromHex(v.rules.bytes), Uint8Array.of(0))), RangeError);
+  assert.throws(() => C.decodeVersion(concat(fromHex(v.rules.versions[0]), Uint8Array.of(0))), RangeError);
 });
 
 test("a refusal of the free quota is said in words", () => {
