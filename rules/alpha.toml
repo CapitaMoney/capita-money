@@ -355,7 +355,13 @@ note = "A lost key: the account moves to a new key after a new verification. The
 value = false
 status = "decided"
 source = "owner 2026-11-15 + 2026-11-20, diary 33, 2discuss B, ADR 0030"
-note = "Face dedup: at every document check the face print of the chip photo is compared with the people of the same date of birth; a match holds the verification until the Verein board decides (same person: refused; different: the pair is marked). Off until the legal check (P04.3). On, the identity service keeps one sealed face print per person (exception to diary 24). Read by identity services, not by the ledger."
+note = "Face dedup: at every document check the face print of the chip photo is compared with the people of the same date of birth; a match holds the verification until the Verein board decides (same person: refused; different: the pair is marked). Off until the legal check (P04.3). On, the identity service keeps one sealed face print per person (exception to diary 24); with the face check on the phone, the phone sends only the face print of the chip photo, never the photo (A9). Read by identity services, not by the ledger."
+
+[identity.face_dedup_same_person]
+value = "50 %"
+status = "decided"
+source = "owner A9 (verification.md §9), ADR 0030"
+note = "Face dedup: two chip photos are one person from this likeness (cosine of their face prints) on; a match holds the verification for the Verein board, never a refusal by the machine. Start value: measure (capita-face measure; the board's verdicts same / different count the false holds). Read by identity services, not by the ledger."
 
 [verification.price_eur]
 value = "1.00"
@@ -629,7 +635,7 @@ note = "Longest random wait of the app between the tap and sending a ballot, so 
 value = "phone"
 status = "default"
 source = "diary 43, ADR 0038 (Claude's default, owner did not object 2026-12-04)"
-note = "Where the face check runs: \"phone\" (in the attested app; the photo never leaves the phone; the identity service checks the signed result) or \"server\" (ADR 0017: frames and chip photo go to the identity service – the fallback). \"phone\" needs identity.face_dedup off."
+note = "Where the face check runs: \"phone\" (in the attested app; the photo never leaves the phone; the identity service checks the signed result) or \"server\" (ADR 0017: frames and chip photo go to the identity service – the fallback). Face dedup works with both: on \"phone\" the phone sends the face print of the chip photo, signed with its result (A9)."
 
 [ondevice.same_person]
 value = "36.3 %"
@@ -1027,10 +1033,10 @@ planned = "identity service + app (task 1c)"
 
 [[register]]
 id = "face-dedup"
-rule = "One person with two documents whose names are spelled differently: at every document check the face print of the chip photo is compared with the accounts of the same birth date; a match holds the new account until the Verein board decides; same person: refused (double account), different persons: the pair is marked and the account opens. Built; switched by identity.face_dedup, off until the legal check (P04.3)."
+rule = "One person with two documents whose names are spelled differently: at every document check the face print of the chip photo is compared with the accounts of the same birth date; a match holds the new account until the Verein board decides; same person: refused (double account), different persons: the pair is marked and the account opens. With the face check on the phone only the face print of the chip photo leaves the phone, signed with the result (A9). Built; switched by identity.face_dedup, off until the legal check (P04.3); same person from identity.face_dedup_same_person."
 status = "decided"
 source = "owner 2026-11-15, diary 33, 2discuss B"
-code = ["services/issuer/src/dedup.rs", "services/issuer/src/issue.rs", "services/issuer/src/main.rs", "services/face/src/lib.rs"]
+code = ["services/issuer/src/dedup.rs", "services/issuer/src/issue.rs", "services/issuer/src/main.rs", "services/issuer/src/document.rs", "services/face/src/lib.rs", "services/face/src/outcome.rs", "app/native/verify.js"]
 
 [[register]]
 id = "banned-goods"

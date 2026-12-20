@@ -207,9 +207,6 @@ pub struct DedupConfig {
     /// The file with the secret of the face store: hexadecimal text, at
     /// least 32 random bytes; not the secret of the person keys.
     pub key_file: PathBuf,
-    /// Same person from this likeness (cosine) on. No default on purpose:
-    /// measure first (`capita-face <models> measure <folder>`).
-    pub same_person: f32,
     /// Where a held person turns to: the Verein board (e-mail or web
     /// address).
     pub contact: String,

@@ -332,7 +332,7 @@ impl Config {
                 Ok(service.with_dedup(Dedup::new(
                     key,
                     store,
-                    dedup.same_person,
+                    same_person(&set),
                     dedup.contact.clone(),
                 )?))
             }
@@ -343,4 +343,13 @@ impl Config {
             None => Ok(service),
         }
     }
+}
+
+/// Face dedup's likeness from which two chip photos are one person
+/// (`identity.face_dedup_same_person`), as the cosine `capita-face` gives.
+// A share becomes the floating-point threshold of `capita-face`: an image
+// measure, not money.
+#[allow(clippy::float_arithmetic, clippy::cast_precision_loss)]
+fn same_person(set: &RuleSet) -> f32 {
+    set.identity.face_dedup_same_person.value.0.ppm() as f32 / 1_000_000.0
 }

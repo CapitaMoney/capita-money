@@ -48,8 +48,9 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use capita_face::embed::Print;
 use capita_face::live::Step;
-use capita_face::outcome::Outcome;
+use capita_face::outcome::{print_from_bytes, Outcome};
 use capita_http::{Lane, Refused, Response, Rule, Server};
 use capita_mrtd::digests::GroupDigests;
 use capita_person_key::KeyService;
@@ -165,6 +166,11 @@ pub struct Finish {
     /// `capita_face::outcome`).
     #[serde(default)]
     pub outcome: Option<String>,
+    /// The face print of the chip photo (512 bytes,
+    /// `capita_face::outcome::print_to_bytes`): face check on the phone,
+    /// only when the service does face dedup (`faceDedup` of `/v1/info`).
+    #[serde(default)]
+    pub print: Option<String>,
     /// DG14, if the chip has it.
     #[serde(default)]
     pub dg14: Option<String>,
@@ -692,7 +698,11 @@ impl<K: KeyService, S: Store> App<K, S> {
             }
         };
         let answer = match &parsed.face {
-            Face::Phone(dg2, outcome) => FaceAnswer::Phone { dg2, outcome },
+            Face::Phone(dg2, outcome, print) => FaceAnswer::Phone {
+                dg2,
+                outcome,
+                print: print.as_deref(),
+            },
             Face::Frames(dg2, frames) => FaceAnswer::Frames { dg2, frames },
         };
         let nonces = Nonces {
@@ -825,7 +835,7 @@ impl<K: KeyService, S: Store> App<K, S> {
 
 /// The face part of a finish request, decoded.
 enum Face {
-    Phone(GroupDigests, Outcome),
+    Phone(GroupDigests, Outcome, Option<Box<Print>>),
     Frames(Vec<u8>, Vec<Vec<u8>>),
 }
 
@@ -859,6 +869,17 @@ fn parse_finish(finish: &Finish) -> Result<Parsed, Answer> {
         &finish.outcome,
     ) {
         (None, true, Some(digests), Some(outcome)) => {
+            let print = match &finish.print {
+                Some(text) => Some(Box::new(
+                    unbase64(text)
+                        .as_deref()
+                        .and_then(print_from_bytes)
+                        .ok_or_else(|| {
+                            bad("print: 512 bytes in base64, a face print of length 1 (capita_face::outcome)")
+                        })?,
+                )),
+                None => None,
+            };
             let digests = unbase64(digests)
                 .as_deref()
                 .and_then(GroupDigests::from_bytes)
@@ -867,9 +888,9 @@ fn parse_finish(finish: &Finish) -> Result<Parsed, Answer> {
                 .as_deref()
                 .and_then(Outcome::from_bytes)
                 .ok_or_else(|| bad("outcome: 13 bytes in base64 (capita_face::outcome)"))?;
-            Face::Phone(digests, outcome)
+            Face::Phone(digests, outcome, print)
         }
-        (Some(dg2), false, None, None) => {
+        (Some(dg2), false, None, None) if finish.print.is_none() => {
             let dg2 = unbase64(dg2).ok_or_else(|| bad("dg2: base64"))?;
             let frames = finish
                 .frames

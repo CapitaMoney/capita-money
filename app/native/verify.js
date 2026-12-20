@@ -56,11 +56,13 @@ export const documentFinish = (service, session, chip, frames, phone) =>
 
 /**
  * `POST /v1/document/finish` with the face check done on the phone (ADR 0038):
- * the photo only as its hashes, the pictures not at all – the outcome instead.
+ * the photo only as its hashes, the pictures not at all – the outcome instead;
+ * for face dedup (ADR 0030) the face print of the chip photo, never the photo.
  */
-export const documentFinishPhone = (service, session, chip, dg2Digests, outcome, phone) =>
+export const documentFinishPhone = (service, session, chip, dg2Digests, outcome, phone, print) =>
   post(new URL("/v1/document/finish", service), {
     session, sod: chip.sod, dg1: chip.dg1, dg2Digests, outcome,
+    ...(print ? { print } : {}),
     ...(chip.dg14 ? { dg14: chip.dg14 } : {}), ...(chip.dg15 ? { dg15: chip.dg15 } : {}),
     ...(chip.active ? { active: chip.active } : {}),
     chipAuthenticated: !!chip.chipAuthenticated,
@@ -89,7 +91,7 @@ export async function verifyWithDocument({ service, account, ticket, helper, key
   if (rules?.policy === "phone") {
     const face = faceCheck();
     try {
-      return await onPhone({ service, account, ticket, helper, key, video, say, camera, rules, face });
+      return await onPhone({ service, account, ticket, helper, key, video, say, camera, rules, face, dedup: !!info.faceDedup });
     } finally {
       face.close();
     }
@@ -120,7 +122,7 @@ export async function verifyWithDocument({ service, account, ticket, helper, key
  * challenges, each filmed, measured here and sent as numbers with the phone
  * key's signature. A failed try is never final (rule 35): again, or Didit.
  */
-async function onPhone({ service, account, ticket, helper, key, video, say, camera, rules, face }) {
+async function onPhone({ service, account, ticket, helper, key, video, say, camera, rules, face, dedup }) {
   say("Preparing the face check … (the first time it loads about 40 MB)", "wait");
   await face.prepare(service, rules.models);
   const { session, nonce, chipNonce } = await documentStart(service, account, ticket, helper);
@@ -133,9 +135,12 @@ async function onPhone({ service, account, ticket, helper, key, video, say, came
       const { steps } = await documentMoves(service, session);
       const frames = await filmMoves({ video, moves: steps, say });
       say("Checking on this phone …", "wait");
-      const measured = await face.measure(steps, rules, chip.dg2, frames);
-      const { digest, dg2Digests } = await face.digest(nonce, session, chip, steps, measured.outcome);
-      return await documentFinishPhone(service, session, chip, dg2Digests, measured.outcome, await phone.prove(unb64(digest)));
+      // Face dedup (ADR 0030): only the face print of the chip photo goes
+      // along, signed with the rest; without dedup nothing of the photo.
+      const measured = await face.measure(steps, rules, chip.dg2, frames, dedup);
+      const print = dedup ? measured.print : undefined;
+      const { digest, dg2Digests } = await face.digest(nonce, session, chip, steps, measured.outcome, print);
+      return await documentFinishPhone(service, session, chip, dg2Digests, measured.outcome, await phone.prove(unb64(digest)), print);
     } catch (e) {
       if (e.didit) throw Object.assign(new Error(DIDIT), { code: "didit" });
       if (!e.retry) throw e;

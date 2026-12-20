@@ -462,6 +462,10 @@ pub struct Identity {
     /// of birth, and a match waits for the Verein board. Read by identity
     /// services, not by the ledger.
     pub face_dedup: Rule<bool>,
+    /// Face dedup: two chip photos are one person from this likeness
+    /// (cosine of their face prints) on – a hold for the board, never a
+    /// refusal. A start value to measure (ADR 0030).
+    pub face_dedup_same_person: Rule<Percent>,
 }
 
 /// What the person key is made from (`docs/adr/0013-person-key.md`).
@@ -1310,10 +1314,12 @@ impl RuleSet {
         if !(1..=10).contains(&o.tries.value) {
             return Err(Error::at("ondevice.tries", "between 1 and 10"));
         }
-        if self.identity.face_dedup.value && o.policy.value == FacePolicy::Phone {
+        // Face dedup works on both paths: on the phone path the phone sends
+        // the face print of the chip photo, signed with its result.
+        if !(100_000..=990_000).contains(&self.identity.face_dedup_same_person.value.0.ppm()) {
             return Err(Error::at(
-                "ondevice.policy",
-                "face dedup (identity.face_dedup) needs the chip photo on the identity service: policy \"server\"",
+                "identity.face_dedup_same_person",
+                "between 10 % and 99 %: below, everybody is held; above, no double is found",
             ));
         }
         let k = &self.keyshare;
@@ -1555,6 +1561,12 @@ impl RuleSet {
         ));
         let dedup = &self.identity.face_dedup;
         lines.push(value("identity.face_dedup", dedup, dedup.value.to_string()));
+        let same = &self.identity.face_dedup_same_person;
+        lines.push(value(
+            "identity.face_dedup_same_person",
+            same,
+            same.value.to_string(),
+        ));
         let price = &self.verification.price_eur;
         lines.push(value(
             "verification.price_eur",

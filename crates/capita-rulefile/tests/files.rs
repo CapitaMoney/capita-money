@@ -384,7 +384,7 @@ fn the_register_names_files_that_exist() {
 fn the_overview_lists_every_rule_with_its_status() {
     let set = fixture();
     let lines = set.lines();
-    let values = 99 + set.issuance.ladder.len() + set.caps.country.len();
+    let values = 100 + set.issuance.ladder.len() + set.caps.country.len();
     assert_eq!(lines.len(), values + set.register.len());
     let line = |path: &str| lines.iter().find(|l| l.path == path).unwrap();
     assert_eq!(line("chat.messages_per_day").value, "500");
@@ -404,6 +404,7 @@ fn the_overview_lists_every_rule_with_its_status() {
     assert_eq!(line("issuance.welcome.seed").value, "2.00");
     assert_eq!(line("identity.membership_period").value, "365 days");
     assert_eq!(line("identity.face_dedup").value, "false");
+    assert_eq!(line("identity.face_dedup_same_person").value, "50 %");
     assert_eq!(line("demurrage.rate").value, "off");
     assert_eq!(line("door.max_payment_eur").value, "100.00");
     assert_eq!(line("spam.person_per_day").value, "100");
@@ -517,14 +518,25 @@ fn rules_that_do_not_fit_together_are_refused() {
     let problem = fixture_with("\"homomorphic-elgamal\"", "\"mixnet\"").unwrap_err();
     assert!(problem.contains("voting.count_method"), "{problem}");
 
-    // the on-device check: face dedup needs the photo on the service; no
-    // holder alone; numbers in their ranges; an unknown place is refused
-    let problem = fixture_with(
+    // the on-device check: face dedup works on the phone (A9) and on the
+    // server; its threshold in range; no holder alone; numbers in their
+    // ranges; an unknown place is refused
+    fixture_with(
         "[identity.face_dedup]\nvalue = false",
         "[identity.face_dedup]\nvalue = true",
     )
-    .unwrap_err();
-    assert!(problem.contains("ondevice.policy"), "{problem}");
+    .unwrap();
+    for wrong in ["5 %", "99.5 %"] {
+        let problem = fixture_with(
+            "[identity.face_dedup_same_person]\nvalue = \"50 %\"",
+            &format!("[identity.face_dedup_same_person]\nvalue = \"{wrong}\""),
+        )
+        .unwrap_err();
+        assert!(
+            problem.contains("identity.face_dedup_same_person"),
+            "{problem}"
+        );
+    }
     let both = FIXTURE
         .replace(
             "[identity.face_dedup]\nvalue = false",

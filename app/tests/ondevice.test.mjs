@@ -73,6 +73,9 @@ test("the module's request digest is the shared vector", { skip: !existsSync(bui
   const { digest, dg2Digests } = requestDigestV2(face, b64(v.nonce), v.session, chip, v.steps.split(","), b64(v.outcome));
   assert.equal(Buffer.from(digest, "base64").toString("hex"), v.digest);
   assert.equal(Buffer.from(dg2Digests, "base64").toString("hex"), v.dg2Digests);
+  // face dedup: the face print of the chip photo is signed with the rest
+  const withPrint = requestDigestV2(face, b64(v.nonce), v.session, chip, v.steps.split(","), b64(v.outcome), b64(v.print));
+  assert.equal(Buffer.from(withPrint.digest, "base64").toString("hex"), v.digestWithPrint);
   assert.throws(() => face.loadModel(enc.encode("not a model")), /pinned/);
   assert.throws(() => face.measure({ steps: "left", rules: {}, dg2: "", frames: [] }), Error);
 });
