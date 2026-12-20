@@ -28,7 +28,7 @@ use crate::mock::*;
 use crate::{
     Accounts, Backed, Call, CapitaInCirculation, ClosedUntil, DayRecords, DistributionBaseline,
     DistributionBaselineChange, Error, Event, ExpectedNewMembers, LoanOffers,
-    MarketRevenueLast365Days, Members, MovedTo, ParamsHistory, PayoutCeiling, PersonAccount,
+    MarketRevenueLast365Days, Members, MovedTo, ParamsCount, PayoutCeiling, PersonAccount,
     PublicTotals, TotalAgeWeight, TotalSupply, UncoveredRoom, VerifiedMembers,
 };
 use capita_core::issuance::schedule::BaselineChange;
@@ -349,7 +349,7 @@ fn new_rules_apply_from_their_start_and_never_before() {
                 Error::<Test>::InvalidParams
             );
         }
-        assert_eq!(ParamsHistory::<Test>::get().len(), 2);
+        assert_eq!(ParamsCount::<Test>::get(), 2);
         check();
     });
 }
@@ -1201,5 +1201,175 @@ fn new_rules_weigh_the_members_by_age_at_the_next_close() {
             2 * weight.millionths()
         );
         assert_eq!(Capita::do_try_state(), Ok(()));
+    });
+}
+
+// ------------------------------------------- the versions of the rules (ADR 0043)
+
+/// Enacts versions 2 … `n` + 1 of `base`, the k-th beginning `k` × `every`
+/// seconds after `T0`, each enacted half that time before it begins; the
+/// rate of step 1 and the demurrage change with each.
+fn enact_versions(base: &capita_core::params::Params, n: u32, every: u64) {
+    for k in 1..=n {
+        let start = u64::from(k) * every;
+        set_time(start - every / 2);
+        let mut next = base.clone();
+        next.version = ParamsVersion(base.version.0 + k);
+        next.valid_from = ts(start);
+        next.ladder[1].rate = capita_core::types::Rate::new(
+            cents(1 + u64::from(k % 3)),
+            capita_core::types::Duration::MINUTE,
+        )
+        .unwrap();
+        next.demurrage.rate =
+            capita_core::types::Share::from_ppm((k % 4 + 1) * 5_000).unwrap();
+        assert_ok!(call(
+            root(),
+            Call::enact_params {
+                params: Box::new(next)
+            }
+        ));
+    }
+}
+
+fn versions() -> Vec<capita_core::params::Params> {
+    (0..ParamsCount::<Test>::get())
+        .map(|i| crate::ParamsVersions::<Test>::get(i).unwrap())
+        .collect()
+}
+
+fn amount_of(plan: &capita_core::plan::Plan, burn: bool) -> i64 {
+    use capita_core::ports::LedgerOp;
+    plan.ops
+        .iter()
+        .map(|op| match (op, burn) {
+            (LedgerOp::Burn { amount, .. }, true) | (LedgerOp::Mint { amount, .. }, false) => {
+                i64::try_from(amount.cents()).unwrap()
+            }
+            _ => 0,
+        })
+        .sum()
+}
+
+#[test]
+fn an_account_asleep_across_many_versions_catches_up_and_loses_nothing() {
+    let mut first = params_with_demurrage();
+    first.claim_window = capita_core::types::Duration::ZERO;
+    new_test_ext(first.clone()).execute_with(|| {
+        member(1, 1);
+        purchase(1, 100_000);
+        enact_versions(&first, 40, 10 * DAY);
+        set_time(400 * DAY + 5 * HOUR);
+
+        // What one call with every version would burn and mint.
+        let list = versions();
+        let now = Capita::now();
+        let state = Accounts::<Test>::get(cid(1)).unwrap();
+        let held = crate::Balances::<Test>::get(cid(1));
+        let settled = capita_core::demurrage::plan_demurrage(&state, held, &list, now).unwrap();
+        let days = crate::days::ChainDays::<Test>::default();
+        let claim = capita_core::issuance::plan_claim(&settled.state, &list, &days, now).unwrap();
+        let expected = held.cents() - amount_of(&settled, true) + amount_of(&claim, false);
+        assert!(amount_of(&settled, true) > 0 && amount_of(&claim, false) > 0);
+
+        // Anyone may catch it up, naming the version in force back then.
+        assert_noop!(
+            call(
+                signed(9),
+                Call::catch_up {
+                    account: acct(1),
+                    from: 5
+                }
+            ),
+            Error::<Test>::NotTheVersionThen
+        );
+        let mut steps = 0;
+        while let Err(error) = call(signed(1), Call::claim {}) {
+            assert_eq!(error, Error::<Test>::TooManyVersions.into());
+            let state = Accounts::<Test>::get(cid(1)).unwrap();
+            let reach = capita_core::history::reaches_back_to(&state, true, true, now);
+            let from = list.iter().rposition(|p| p.valid_from <= reach).unwrap();
+            let from = u32::try_from(from).unwrap();
+            assert_ok!(call(
+                signed(9),
+                Call::catch_up {
+                    account: acct(1),
+                    from
+                }
+            ));
+            steps += 1;
+        }
+        assert!(steps >= 2, "{steps} catch-ups");
+        assert_eq!(balance(1), expected);
+        check();
+    });
+}
+
+#[test]
+fn only_a_few_versions_may_wait_for_their_start() {
+    new_test_ext(params()).execute_with(|| {
+        let enact = |n: u32, start: u64| {
+            let mut next = params();
+            next.version = ParamsVersion(n);
+            next.valid_from = ts(start);
+            call(
+                root(),
+                Call::enact_params {
+                    params: Box::new(next),
+                },
+            )
+        };
+        for n in 2..=5 {
+            assert_ok!(enact(n, u64::from(n) * DAY));
+        }
+        assert_noop!(enact(6, 6 * DAY), Error::<Test>::TooManyPendingVersions);
+        set_time(2 * DAY);
+        assert_ok!(enact(6, 6 * DAY));
+        assert_eq!(ParamsCount::<Test>::get(), 6);
+        check();
+    });
+}
+
+#[test]
+fn a_day_closes_under_the_version_in_force_at_its_start() {
+    new_test_ext(params_schedule()).execute_with(|| {
+        let today = ClosedUntil::<Test>::get().unwrap();
+        // Twenty versions begin within one day.
+        enact_versions(&params_schedule(), 20, 2 * MINUTE);
+        assert_eq!(crate::DayRules::<Test>::get(), 0);
+        // The next day: the block whose clock reaches it reads 16 of them,
+        // the next block the rest, and closes it.
+        Timestamp::set_timestamp((T0 + DAY) * 1_000);
+        assert_eq!(ClosedUntil::<Test>::get(), Some(today));
+        assert_eq!(crate::DayRules::<Test>::get(), 16);
+        Capita::close_due_days();
+        assert_eq!(ClosedUntil::<Test>::get(), Some(today + 1));
+        assert_eq!(crate::DayRules::<Test>::get(), 20);
+        check();
+    });
+}
+
+#[test]
+fn a_payment_reaches_an_account_asleep_across_many_versions() {
+    let mut first = params();
+    first.claim_window = capita_core::types::Duration::ZERO;
+    new_test_ext(first.clone()).execute_with(|| {
+        member(1, 1);
+        member(2, 1);
+        purchase(2, 1_000);
+        enact_versions(&first, 20, 10 * DAY);
+        for v in 1..=20 {
+            let mut p = crate::ParamsVersions::<Test>::get(v).unwrap();
+            p.demurrage.rate = capita_core::types::Share::ZERO;
+            crate::ParamsVersions::<Test>::insert(v, p);
+        }
+        set_time(201 * DAY);
+        // A payment settles no entitlement: it loads only the rules of now.
+        assert_ok!(transfer(2, 1, 500));
+        assert_noop!(
+            call(signed(1), Call::claim {}),
+            Error::<Test>::TooManyVersions
+        );
+        check();
     });
 }

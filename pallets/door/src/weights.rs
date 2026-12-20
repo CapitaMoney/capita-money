@@ -65,8 +65,10 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Proof: `Door::Redeemed` (`max_values`: None, `max_size`: Some(84), added: 2559, mode: `MaxEncodedLen`)
 	/// Storage: `Capita::Accounts` (r:1 w:1)
 	/// Proof: `Capita::Accounts` (`max_values`: None, `max_size`: Some(336), added: 2811, mode: `MaxEncodedLen`)
-	/// Storage: `Capita::ParamsHistory` (r:1 w:0)
-	/// Proof: `Capita::ParamsHistory` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Capita::ParamsCount` (r:1 w:0)
+	/// Proof: `Capita::ParamsCount` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+	/// Storage: `Capita::ParamsVersions` (r:16 w:0)
+	/// Proof: `Capita::ParamsVersions` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Timestamp::Now` (r:1 w:0)
 	/// Proof: `Timestamp::Now` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
 	/// Storage: `Capita::ClosedUntil` (r:1 w:0)
@@ -85,9 +87,11 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `3701`
 		//  Estimated: `5186`
+		// Estimated, not measured (task 2.66, ADR 0043): 16 versions of the
+		// rules read one by one; measured with one version in force.
 		// Minimum execution time: 578_063_000 picoseconds.
-		Weight::from_parts(613_543_000, 5186)
-			.saturating_add(T::DbWeight::get().reads(12_u64))
+		Weight::from_parts(613_543_000, 53_186)
+			.saturating_add(T::DbWeight::get().reads(28_u64))
 			.saturating_add(T::DbWeight::get().writes(6_u64))
 	}
 	/// Storage: `Door::NextDoor` (r:1 w:1)
@@ -126,8 +130,10 @@ impl WeightInfo for () {
 	/// Proof: `Door::Redeemed` (`max_values`: None, `max_size`: Some(84), added: 2559, mode: `MaxEncodedLen`)
 	/// Storage: `Capita::Accounts` (r:1 w:1)
 	/// Proof: `Capita::Accounts` (`max_values`: None, `max_size`: Some(336), added: 2811, mode: `MaxEncodedLen`)
-	/// Storage: `Capita::ParamsHistory` (r:1 w:0)
-	/// Proof: `Capita::ParamsHistory` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Capita::ParamsCount` (r:1 w:0)
+	/// Proof: `Capita::ParamsCount` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+	/// Storage: `Capita::ParamsVersions` (r:16 w:0)
+	/// Proof: `Capita::ParamsVersions` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Timestamp::Now` (r:1 w:0)
 	/// Proof: `Timestamp::Now` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
 	/// Storage: `Capita::ClosedUntil` (r:1 w:0)
@@ -146,9 +152,11 @@ impl WeightInfo for () {
 		// Proof Size summary in bytes:
 		//  Measured:  `3701`
 		//  Estimated: `5186`
+		// Estimated, not measured (task 2.66, ADR 0043): 16 versions of the
+		// rules read one by one; measured with one version in force.
 		// Minimum execution time: 578_063_000 picoseconds.
-		Weight::from_parts(613_543_000, 5186)
-			.saturating_add(RocksDbWeight::get().reads(12_u64))
+		Weight::from_parts(613_543_000, 53_186)
+			.saturating_add(RocksDbWeight::get().reads(28_u64))
 			.saturating_add(RocksDbWeight::get().writes(6_u64))
 	}
 	/// Storage: `Door::NextDoor` (r:1 w:1)

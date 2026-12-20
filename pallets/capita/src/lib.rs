@@ -19,8 +19,8 @@
 //! the same code as on a service host (`docs/architecture.md`).
 //!
 //! What the pallet adds is what a host has to supply:
-//! - **storage**: account states, the versions of the rules, the public
-//!   totals, and the live numbers of the payout schedule, counted every day
+//! - **storage**: account states, the versions of the rules (each call
+//!   loads only those it needs, [`history`], ADR 0043), the public totals, and the live numbers of the payout schedule, counted every day
 //!   (ADR 0036, [`days`]);
 //! - **the ledger**: a balance per account that may go below zero down to
 //!   the credit line (which is why `pallet-balances` is not used, see
@@ -56,6 +56,7 @@ pub use pallet::*;
 mod benchmarking;
 pub mod days;
 pub use days::DAYS_PER_BLOCK;
+pub mod history;
 pub mod weights;
 pub use weights::WeightInfo;
 
@@ -73,12 +74,12 @@ mod tests;
 #[frame_support::pallet]
 pub mod pallet {
     use alloc::boxed::Box;
-    use alloc::vec::Vec;
 
     use capita_core::account::{AccountState, AccountStatus};
     use capita_core::attributes::Attestation;
     use capita_core::errors::{ArithmeticError, CoreError};
     use capita_core::issuance::schedule::{BaselineChange, LiveNumbers};
+    use capita_core::history::MAX_PENDING_VERSIONS;
     use capita_core::params::{in_force_at, Params, MAX_HOLD_DAYS};
     use capita_core::plan::Plan;
     use capita_core::ports::{Event as RuleEvent, LedgerOp, MintKind, TierGate};
@@ -153,11 +154,18 @@ pub mod pallet {
     #[pallet::storage]
     pub type TotalSupply<T: Config> = StorageValue<_, u128, ValueQuery>;
 
-    /// Every version of the rules, oldest first. Kept in full: a claim or a
-    /// demurrage settlement may reach back across several versions.
+    /// How many versions of the rules have been enacted: they are kept
+    /// under the positions 0 … count − 1 of [`ParamsVersions`].
+    #[pallet::storage]
+    pub type ParamsCount<T: Config> = StorageValue<_, u32, ValueQuery>;
+
+    /// Every version of the rules by its position, the first 0. Kept for
+    /// good: a claim or a demurrage settlement may reach back across many
+    /// versions. A call loads only those its accounts reach back to
+    /// ([`crate::history`], ADR 0043).
     #[pallet::storage]
     #[pallet::unbounded]
-    pub type ParamsHistory<T: Config> = StorageValue<_, Vec<Params>, ValueQuery>;
+    pub type ParamsVersions<T: Config> = StorageMap<_, Twox64Concat, u32, Params>;
 
     /// The account each verified person holds: one person, one account.
     #[pallet::storage]
@@ -221,6 +229,11 @@ pub mod pallet {
     /// The last day closed, in days since 1970-01-01.
     #[pallet::storage]
     pub type ClosedUntil<T: Config> = StorageValue<_, u32>;
+
+    /// The position of the version of the rules in force at the start of
+    /// the last closed day: a close looks only at the versions after it.
+    #[pallet::storage]
+    pub type DayRules<T: Config> = StorageValue<_, u32, ValueQuery>;
 
     /// The live numbers of every closed day: birthdays and welcome gifts
     /// are paid with the numbers of their own day; the history behind the
@@ -300,7 +313,8 @@ pub mod pallet {
         fn build(&self) {
             if let Some(params) = &self.params {
                 assert!(params.validate().is_ok(), "invalid genesis parameters");
-                ParamsHistory::<T>::put(alloc::vec![params.clone()]);
+                ParamsVersions::<T>::insert(0, params.clone());
+                ParamsCount::<T>::put(1);
             }
         }
     }
@@ -434,6 +448,15 @@ pub mod pallet {
         /// A state that only the move of an account to a new key sets
         /// (`credential.request_move`, `stop_move`; ADR 0028).
         StatusOfAMove,
+        /// An account of the call reaches back across more versions of the
+        /// rules than one call loads: it catches up first (`catch_up`,
+        /// ADR 0043).
+        TooManyVersions,
+        /// The catch-up named another version than the one in force when
+        /// the account last settled.
+        NotTheVersionThen,
+        /// Too many versions of the rules are enacted ahead of time.
+        TooManyPendingVersions,
     }
 
     impl<T> From<CoreError> for Error<T> {
@@ -496,7 +519,7 @@ pub mod pallet {
             let account = ensure_signed(origin)?;
             let who = Self::id(account.clone());
             ensure!(!Accounts::<T>::contains_key(who), Error::<T>::AccountExists);
-            let (now, list) = Self::context()?;
+            let (now, list) = Self::context(&[], &[])?;
             let params = in_force_at(&list, now).map_err(Self::rule)?;
             let plan = lifecycle::plan_open(who, params, now).map_err(Self::rule)?;
             Self::count_opened(&plan.state);
@@ -518,7 +541,7 @@ pub mod pallet {
         #[pallet::weight(T::WeightInfo::claim())]
         pub fn claim(origin: OriginFor<T>) -> DispatchResult {
             let who = Self::id(ensure_signed(origin)?);
-            let (now, list) = Self::context()?;
+            let (now, list) = Self::context(&[who], &Self::lender_of(who))?;
             Self::do_claim(&who, &list, now)
         }
 
@@ -529,7 +552,7 @@ pub mod pallet {
         pub fn transfer(origin: OriginFor<T>, to: T::AccountId, amount: Amount) -> DispatchResult {
             let who = Self::id(ensure_signed(origin)?);
             let to = Self::resolve(Self::id(to));
-            let (now, list) = Self::context()?;
+            let (now, list) = Self::context(&[], &[who, to])?;
             let params = in_force_at(&list, now).map_err(Self::rule)?;
             Self::settle(&who, &list, now)?;
             Self::settle(&to, &list, now)?;
@@ -544,7 +567,7 @@ pub mod pallet {
         #[pallet::weight(T::WeightInfo::set_tier())]
         pub fn set_tier(origin: OriginFor<T>, tier: TierId) -> DispatchResult {
             let who = Self::id(ensure_signed(origin)?);
-            let (now, list) = Self::context()?;
+            let (now, list) = Self::context(&[who], &[])?;
             let state = Self::account(&who)?;
             let gate = T::TierGate::default();
             let days = ChainDays::<T>::default();
@@ -592,7 +615,7 @@ pub mod pallet {
         pub fn accept_loan(origin: OriginFor<T>, lender: T::AccountId) -> DispatchResult {
             let (who, lender) = (Self::id(ensure_signed(origin)?), Self::id(lender));
             let amount = LoanOffers::<T>::take(lender, who).ok_or(Error::<T>::NoLoanOffer)?;
-            let (now, list) = Self::context()?;
+            let (now, list) = Self::context(&[], &[who, lender])?;
             let params = in_force_at(&list, now).map_err(Self::rule)?;
             Self::settle(&who, &list, now)?;
             Self::settle(&lender, &list, now)?;
@@ -607,7 +630,9 @@ pub mod pallet {
         #[pallet::weight(T::WeightInfo::repay())]
         pub fn repay(origin: OriginFor<T>, amount: Amount) -> DispatchResult {
             let who = Self::id(ensure_signed(origin)?);
-            let (now, list) = Self::context()?;
+            let mut settled = Self::lender_of(who);
+            settled.push(who);
+            let (now, list) = Self::context(&[], &settled)?;
             let params = in_force_at(&list, now).map_err(Self::rule)?;
             Self::settle(&who, &list, now)?;
             let state = Self::account(&who)?;
@@ -659,7 +684,7 @@ pub mod pallet {
         ) -> DispatchResult {
             T::CreditOrigin::ensure_origin(origin)?;
             let account = Self::id(account);
-            let (now, list) = Self::context()?;
+            let (now, list) = Self::context(&[], &[])?;
             let params = in_force_at(&list, now).map_err(Self::rule)?;
             let state = Self::account(&account)?;
             let balance = Balances::<T>::get(account);
@@ -728,6 +753,20 @@ pub mod pallet {
             Self::do_record_sale(Self::id(buyer), Self::id(seller), item, amount).map(|_| ())
         }
 
+        /// Bring an account that slept across many versions of the rules
+        /// forward, so that its calls load no more versions than one call
+        /// may (ADR 0043): demurrage settled and entitlement set aside up to
+        /// the start of a later version, exactly as one call now would
+        /// account that time. It changes nothing the account is entitled to
+        /// or owes, so anyone may do it for any account. `from`: the
+        /// position of the version in force when the account last settled.
+        #[pallet::call_index(11)]
+        #[pallet::weight(T::WeightInfo::catch_up())]
+        pub fn catch_up(origin: OriginFor<T>, account: T::AccountId, from: u32) -> DispatchResult {
+            ensure_signed(origin)?;
+            Self::do_catch_up(Self::id(account), from)
+        }
+
         /// Put a new version of the rules into force from
         /// `params.valid_from`: valid in itself, a higher version, a start
         /// that is not in the past. Rules never change retroactively.
@@ -739,18 +778,26 @@ pub mod pallet {
             let params = *params;
             T::GovernanceOrigin::ensure_origin(origin)?;
             let now = Self::now();
-            let mut list = ParamsHistory::<T>::get();
-            match list.last() {
+            let count = ParamsCount::<T>::get();
+            let previous = count.checked_sub(1).and_then(ParamsVersions::<T>::get);
+            match &previous {
                 Some(previous) => params.validate_successor(previous, now),
                 None => params.validate(),
             }
             .map_err(Self::rule)?;
+            // Every call reads the versions not in force yet on its way to
+            // the one in force: only a few may wait.
+            let waiting = Self::pending(now).saturating_add(u32::from(params.valid_from > now));
+            ensure!(
+                waiting <= MAX_PENDING_VERSIONS,
+                Error::<T>::TooManyPendingVersions
+            );
             let event = RuleEvent::ParamsEnacted {
                 version: params.version,
                 valid_from: params.valid_from,
             };
-            list.push(params);
-            ParamsHistory::<T>::put(list);
+            ParamsVersions::<T>::insert(count, params);
+            ParamsCount::<T>::put(count.checked_add(1).ok_or(Error::<T>::Overflow)?);
             Self::deposit_event(Event::Rule(event));
             Ok(())
         }
@@ -772,7 +819,7 @@ pub mod pallet {
         /// checks the voucher of a door service; the call `purchase` does
         /// the same for an origin.
         pub fn do_purchase(account: CoreId, amount: Amount) -> DispatchResult {
-            let (now, list) = Self::context()?;
+            let (now, list) = Self::context(&[], &[account])?;
             let params = in_force_at(&list, now).map_err(Self::rule)?;
             Self::settle(&account, &list, now)?;
             let state = Self::account(&account)?;
@@ -794,7 +841,8 @@ pub mod pallet {
         /// A first verification with a date of birth makes the person a
         /// member and pays the welcome gift at once (ADR 0036).
         pub fn do_attest(account: CoreId, attestation: Option<Attestation>) -> DispatchResult {
-            let (now, list) = Self::context()?;
+            // The welcome gift is claimed at once: that settles the lender.
+            let (now, list) = Self::context(&[account], &Self::lender_of(account))?;
             let state = Self::account(&account)?;
             let attestation = attestation.as_ref();
             let held = attestation.and_then(|a| Self::holder_of(&a.person));
@@ -837,7 +885,7 @@ pub mod pallet {
         /// identity service (`capita_core::recovery`). For identity pallets
         /// of the same runtime: they decide whether and when.
         pub fn do_move(from: CoreId, to: CoreId, attestation: &Attestation) -> DispatchResult {
-            let (now, list) = Self::context()?;
+            let (now, list) = Self::context(&[from, to], &[])?;
             Self::settle(&from, &list, now)?;
             Self::settle(&to, &list, now)?;
             let (old, new) = (Self::account(&from)?, Self::account(&to)?);
@@ -912,7 +960,7 @@ pub mod pallet {
         /// Changes the life-cycle state of an account. For identity pallets
         /// of the same runtime.
         pub fn do_set_status(account: CoreId, status: AccountStatus) -> DispatchResult {
-            let (now, list) = Self::context()?;
+            let (now, list) = Self::context(&[account], &[])?;
             Self::settle(&account, &list, now)?;
             let state = Self::account(&account)?;
             let balance = Balances::<T>::get(account);
@@ -959,19 +1007,6 @@ pub mod pallet {
             Ok(())
         }
 
-        /// Time and rules of this call. The day of the call must be closed
-        /// (whatever the call does happens after the live numbers of its day
-        /// are counted): the clock closes it, at the start of the block. Only
-        /// after a halt of the chain may a few blocks pass before it has
-        /// caught up.
-        pub(crate) fn context() -> Result<(Timestamp, Vec<Params>), DispatchError> {
-            let list = ParamsHistory::<T>::get();
-            ensure!(!list.is_empty(), Error::<T>::NoParams);
-            let now = Self::now();
-            ensure!(Self::day_closed(now)?, Error::<T>::DayNotClosed);
-            Ok((now, list))
-        }
-
         fn account(id: &CoreId) -> Result<AccountState, DispatchError> {
             Accounts::<T>::get(id).ok_or_else(|| Error::<T>::NoAccount.into())
         }
@@ -1000,7 +1035,7 @@ pub mod pallet {
 
         /// Applies a plan: ledger operations, public totals, account state,
         /// events.
-        fn apply(plan: Plan) -> DispatchResult {
+        pub(crate) fn apply(plan: Plan) -> DispatchResult {
             let stored = Accounts::<T>::get(plan.state.id).map_or(0, |s| s.revision);
             ensure!(
                 stored.checked_add(1) == Some(plan.state.revision),
@@ -1156,9 +1191,16 @@ pub mod pallet {
                     return Err("money left behind on an account that moved");
                 }
             }
-            let list = ParamsHistory::<T>::get();
+            let count = ParamsCount::<T>::get();
+            let list: alloc::vec::Vec<Params> = (0..count).filter_map(ParamsVersions::<T>::get).collect();
+            if u32::try_from(list.len()) != Ok(count) || ParamsVersions::<T>::iter().count() != list.len() {
+                return Err("parameter versions missing or beyond the count");
+            }
             if !list.is_empty() && capita_core::params::check_sequence(&list).is_err() {
                 return Err("parameter versions out of order");
+            }
+            if count > 0 && DayRules::<T>::get() >= count {
+                return Err("the day close points beyond the versions");
             }
             Self::days_try_state()
         }
