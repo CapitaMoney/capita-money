@@ -25,8 +25,8 @@
 //!
 //! | op | request | answer |
 //! |---|---|---|
-//! | `measure` | `steps` (words), `rules` (the `faceCheck` of `/v1/info`), `dg2`, `frames` (JPEG, also as data addresses) | `outcome`, `frames`, `fault`, `likeness`, `depth`, `blinkSeen` |
-//! | `digest` | `nonce`, `session`, `sod`, `dg1`, `dg14`, `dg15`, `active`, `chipAuthenticated`, `dg2`, `steps`, `outcome` | `digest`, `dg2Digests` |
+//! | `measure` | `steps` (words), `rules` (the `faceCheck` of `/v1/info`), `dg2`, `frames` (JPEG, also as data addresses), `print` (true: face dedup) | `outcome`, `frames`, `fault`, `likeness`, `depth`, `blinkSeen`, `print` (asked for and the chip photo shows one face) |
+//! | `digest` | `nonce`, `session`, `sod`, `dg1`, `dg14`, `dg15`, `active`, `chipAuthenticated`, `dg2`, `steps`, `outcome`, `print` (only for face dedup) | `digest`, `dg2Digests` |
 //!
 //! The two models are loaded once each ([`load_model`]) and must be the
 //! pinned ones (SHA-256, [`capita_face::DETECTOR_SHA256`],
@@ -40,7 +40,7 @@ use std::sync::Mutex;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use capita_face::live::Step;
-use capita_face::outcome::{request_digest, Outcome, Request};
+use capita_face::outcome::{print_from_bytes, print_to_bytes, request_digest, Outcome, Request};
 use capita_face::{FaceCheck, Settings};
 use capita_mrtd::digests::GroupDigests;
 use serde::Deserialize;
@@ -130,6 +130,10 @@ struct MeasureReq {
     rules: Rules,
     dg2: String,
     frames: Vec<String>,
+    /// Answer the face print of the chip photo too: only when the identity
+    /// service does face dedup (ADR 0030); never the photo.
+    #[serde(default)]
+    print: bool,
 }
 
 #[derive(Deserialize)]
@@ -149,6 +153,9 @@ struct DigestReq {
     dg2: String,
     steps: String,
     outcome: String,
+    /// The face print of the chip photo, for face dedup.
+    #[serde(default)]
+    print: Option<String>,
 }
 
 fn measure(r: MeasureReq) -> Result<Value, String> {
@@ -177,20 +184,28 @@ fn measure(r: MeasureReq) -> Result<Value, String> {
         .measure(&steps, &document, &frames)
         .map_err(|e| e.to_string())?;
     let o = measured.outcome;
-    Ok(json!({
+    let mut answer = json!({
         "outcome": STANDARD.encode(o.to_bytes()),
         "frames": o.frames,
         "fault": o.fault,
         "likeness": o.likeness,
         "depth": o.depth,
         "blinkSeen": o.blink_seen,
-    }))
+    });
+    if let (true, Some(print)) = (r.print, measured.document.as_ref()) {
+        answer["print"] = json!(STANDARD.encode(print_to_bytes(print)));
+    }
+    Ok(answer)
 }
 
 fn digest(r: DigestReq) -> Result<Value, String> {
     let nonce: [u8; 32] = bytes(&r.nonce)?.try_into().map_err(|_| "nonce: 32 bytes")?;
     let steps = Step::parse(&r.steps).ok_or("steps: unknown word")?;
     let outcome = Outcome::from_bytes(&bytes(&r.outcome)?).ok_or("outcome: 13 bytes")?;
+    let print = match &r.print {
+        Some(text) => Some(print_from_bytes(&bytes(text)?).ok_or("print: 512 bytes, length 1")?),
+        None => None,
+    };
     let dg2 = GroupDigests::of(&bytes(&r.dg2)?);
     let (sod, dg1) = (bytes(&r.sod)?, bytes(&r.dg1)?);
     let (dg14, dg15, active) = (opt(&r.dg14)?, opt(&r.dg15)?, opt(&r.active)?);
@@ -212,6 +227,7 @@ fn digest(r: DigestReq) -> Result<Value, String> {
         detector: &detector,
         recogniser: &recogniser,
         outcome: &outcome,
+        print: print.as_ref(),
     });
     Ok(json!({
         "digest": STANDARD.encode(d),
@@ -327,6 +343,18 @@ mod tests {
         ));
         let a2: Value = serde_json::from_str(&run("digest", &r.to_string())).unwrap();
         assert_eq!(a2["ok"]["digest"], a["ok"]["digest"]);
+        // with the face print of the chip photo (face dedup)
+        let mut p = request.clone();
+        p["print"] = json!(b64("print"));
+        let a3: Value = serde_json::from_str(&run("digest", &p.to_string())).unwrap();
+        assert_eq!(
+            a3["ok"]["digest"].as_str(),
+            b64("digestWithPrint").as_deref(),
+            "{a3}"
+        );
+        p["print"] = json!(STANDARD.encode([0u8; 512]));
+        let a4: Value = serde_json::from_str(&run("digest", &p.to_string())).unwrap();
+        assert!(a4["error"].is_string(), "{a4}");
     }
 
     #[test]

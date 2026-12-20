@@ -56,6 +56,19 @@ test("on the phone, the finish carries the hashes of the photo and the outcome, 
   assert.equal(sent.body.frames, undefined, "the pictures too");
 });
 
+test("with face dedup, the finish on the phone adds the face print of the chip photo, still no photo", async () => {
+  let sent;
+  globalThis.fetch = async (url, init) => {
+    sent = { url: String(url), body: JSON.parse(init.body) };
+    return { ok: true, json: async () => ({ call: "0x00" }) };
+  };
+  const chip = { sod: "c29k", dg1: "ZGcx", dg2: "ZGcy", chipAuthenticated: false };
+  const phone = { kind: "apple", keyId: "a", attestation: "b", assertion: "c" };
+  await documentFinishPhone("http://127.0.0.1:8787", "s1", chip, "RElHRVNUUw==", "AQ==", phone, "UFJJTlQ=");
+  assert.equal(sent.body.print, "UFJJTlQ=");
+  assert.equal(sent.body.dg2, undefined, "the photo stays on the phone");
+});
+
 test("a refused try says whether it may be tried again or Didit is next", async () => {
   const answer = (status, body) => { globalThis.fetch = async () => ({ ok: false, status, json: async () => body }); };
   answer(422, { error: "face", message: "Not the same person.", retry: true, triesLeft: 1 });

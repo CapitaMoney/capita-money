@@ -9,8 +9,9 @@
 
 #![allow(clippy::panic, clippy::unwrap_used, clippy::expect_used)]
 
+use capita_face::embed::Print;
 use capita_face::live::Step;
-use capita_face::outcome::{request_digest, Outcome, Request};
+use capita_face::outcome::{print_to_bytes, request_digest, Outcome, Request};
 use capita_mrtd::digests::GroupDigests;
 
 const FILE: &str = concat!(
@@ -63,10 +64,21 @@ fn vector() -> String {
         detector: detector.as_slice().try_into().unwrap(),
         recogniser: recogniser.as_slice().try_into().unwrap(),
         outcome: &outcome,
+        print: None,
     };
     let digest = request_digest(&request);
+    // face dedup (ADR 0030): the phone adds the print of the chip photo
+    let print = Print(core::array::from_fn(|i| match i {
+        0 => 0.6,
+        1 => 0.8,
+        _ => 0.0,
+    }));
+    let with_print = request_digest(&Request {
+        print: Some(&print),
+        ..request
+    });
     format!(
-        "{{\n  \"about\": \"request digest v2 (ADR 0038): capita_face::outcome::request_digest, in the app (capita-face-wasm) and the identity service\",\n  \"nonce\": \"{}\",\n  \"session\": \"{session}\",\n  \"sod\": \"{}\",\n  \"dg1\": \"{}\",\n  \"dg2\": \"{}\",\n  \"dg2Digests\": \"{}\",\n  \"dg14\": null,\n  \"dg15\": \"{}\",\n  \"active\": \"{}\",\n  \"chipAuthenticated\": false,\n  \"steps\": \"{}\",\n  \"detector\": \"{}\",\n  \"recogniser\": \"{}\",\n  \"outcome\": \"{}\",\n  \"digest\": \"{}\"\n}}\n",
+        "{{\n  \"about\": \"request digest v2 (ADR 0038): capita_face::outcome::request_digest, in the app (capita-face-wasm) and the identity service\",\n  \"nonce\": \"{}\",\n  \"session\": \"{session}\",\n  \"sod\": \"{}\",\n  \"dg1\": \"{}\",\n  \"dg2\": \"{}\",\n  \"dg2Digests\": \"{}\",\n  \"dg14\": null,\n  \"dg15\": \"{}\",\n  \"active\": \"{}\",\n  \"chipAuthenticated\": false,\n  \"steps\": \"{}\",\n  \"detector\": \"{}\",\n  \"recogniser\": \"{}\",\n  \"outcome\": \"{}\",\n  \"digest\": \"{}\",\n  \"print\": \"{}\",\n  \"digestWithPrint\": \"{}\"\n}}\n",
         hex(&nonce),
         hex(&sod),
         hex(&dg1),
@@ -79,6 +91,8 @@ fn vector() -> String {
         hex(&recogniser),
         hex(&outcome.to_bytes()),
         hex(&digest),
+        hex(&print_to_bytes(&print)),
+        hex(&with_print),
     )
 }
 

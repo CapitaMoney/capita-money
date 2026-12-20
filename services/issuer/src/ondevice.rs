@@ -66,6 +66,10 @@ pub struct FaceRules {
     /// One in this many on-device verifications gets a spot check; 0 =
     /// none.
     pub spot_check_one_in: u32,
+    /// Face dedup is on (`identity.face_dedup`, ADR 0030): on the phone
+    /// path the phone sends the face print of the chip photo – never the
+    /// photo – signed with the rest; off, it sends none.
+    pub dedup: bool,
 }
 
 impl FaceRules {
@@ -97,6 +101,7 @@ impl FaceRules {
             settings,
             tries: o.tries.value,
             spot_check_one_in: o.spot_check_one_in.value,
+            dedup: set.identity.face_dedup.value,
         }
     }
 

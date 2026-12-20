@@ -19,17 +19,19 @@
 //!      digest v2 over all of it. Checked here: the phone, the chip (DG2 by
 //!      its hash, [`capita_mrtd::check_chip_without_photo`]), the expiry,
 //!      the outcome against the rules ([`capita_face::judge`]), a spot
-//!      check drawn. No photo, no face print, no model here.
+//!      check drawn. No photo and no model here; a face print only when
+//!      face dedup is on (ADR 0030): the print of the chip photo the phone
+//!      computed, covered by the same signature.
 //!    - `server` (ADR 0017, the fallback): DG2 and the frames come here;
 //!      the same `capita-face` check runs here.
 //!
 //!    Name and date of birth from the chip make the person key; the claim
 //!    is signed as by every other check.
 //!
-//! Nothing is kept: chip data, photo and frames live for one call. On the
-//! server path the face print of the chip photo goes on to face dedup,
-//! which keeps it only when the rules switch it on (rule 33,
-//! `crate::dedup`, ADR 0030); face dedup needs the server path.
+//! Nothing is kept: chip data, photo and frames live for one call. The face
+//! print of the chip photo – measured here on the server path, by the phone
+//! on the phone path – goes on to face dedup, which keeps it only when the
+//! rules switch it on (rule 33, `crate::dedup`, ADR 0030).
 
 use std::path::PathBuf;
 
@@ -131,13 +133,14 @@ impl DocumentRefusal {
     }
 }
 
-/// What a document check established: the person the chip names, and – on
-/// the server path – the face print of the chip photo for face dedup
-/// (rule 33), which keeps it only when the rules switch it on.
+/// What a document check established: the person the chip names, and the
+/// face print of the chip photo for face dedup (rule 33), which keeps it
+/// only when the rules switch it on.
 pub struct Checked {
     /// Name and date of birth from the chip.
     pub person: Person,
-    /// The face print of the chip photo; `None` on the phone path.
+    /// The face print of the chip photo; on the phone path only with face
+    /// dedup on.
     pub print: Option<Print>,
 }
 
@@ -176,6 +179,9 @@ pub enum FaceAnswer<'a> {
         dg2: &'a GroupDigests,
         /// What the check on the phone found.
         outcome: &'a Outcome,
+        /// The face print of the chip photo: sent exactly when face dedup
+        /// is on.
+        print: Option<&'a Print>,
     },
     /// The service checks (`server`): DG2 and the frames.
     Frames {
@@ -318,8 +324,16 @@ impl DocumentCheck {
         now: u64,
     ) -> Result<Checked, DocumentRefusal> {
         match (self.rules.policy, answer) {
-            (Policy::Phone, FaceAnswer::Phone { dg2, outcome }) => {
-                self.finish_phone(nonces, steps, chip, dg2, outcome, phone, now)
+            (Policy::Phone, FaceAnswer::Phone { dg2, outcome, print }) => {
+                match (self.rules.dedup, print) {
+                    (true, None) => Err(DocumentRefusal::Request(
+                        "this service looks for second accounts (identity.face_dedup): send the face print of the chip photo (print), never the photo".into(),
+                    )),
+                    (false, Some(_)) => Err(DocumentRefusal::Request(
+                        "this service keeps no face print (identity.face_dedup off): send none".into(),
+                    )),
+                    _ => self.finish_phone(nonces, steps, chip, dg2, outcome, *print, phone, now),
+                }
             }
             (Policy::Server, FaceAnswer::Frames { dg2, frames }) => {
                 self.finish_server(nonces, steps, chip, dg2, frames, phone, now)
@@ -341,6 +355,7 @@ impl DocumentCheck {
         chip: &ChipData,
         dg2: &GroupDigests,
         outcome: &Outcome,
+        print: Option<&Print>,
         phone: &PhoneProof,
         now: u64,
     ) -> Result<Checked, DocumentRefusal> {
@@ -358,6 +373,7 @@ impl DocumentCheck {
             detector: &self.models.detector,
             recogniser: &self.models.recogniser,
             outcome,
+            print,
         });
         self.phone
             .check(phone, nonces.phone, &digest, now)
@@ -385,7 +401,7 @@ impl DocumentCheck {
         match self.spot.after(drawn) {
             Spot::Go => Ok(Checked {
                 person,
-                print: None,
+                print: print.cloned(),
             }),
             Spot::Hold(words) => Err(DocumentRefusal::Spot(words)),
         }

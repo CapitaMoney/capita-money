@@ -20,7 +20,13 @@
 //!
 //! The phone reports numbers, not a verdict ([`Outcome`]); the identity
 //! service applies the thresholds of its rules file ([`crate::judge`]).
+//!
+//! When the identity service does face dedup (rule 33, ADR 0030), the phone
+//! adds the face print of the chip photo ([`print_to_bytes`]) – never the
+//! photo – and the digest covers it: `… ‖ outcome ‖ SHA-256(print)`. Without
+//! dedup the phone sends no print and the digest is unchanged.
 
+use crate::embed::{Print, DIM};
 use crate::live::{Fault, Step};
 use capita_mrtd::digests::GroupDigests;
 use sha2::{Digest, Sha256};
@@ -35,6 +41,38 @@ pub const DIGEST_TAG: &[u8] = b"capita/document/v2";
 pub const DOCUMENT_PHOTO: u8 = 7;
 /// A number not measured.
 const NOT_MEASURED: i32 = i32::MIN;
+/// Length of [`print_to_bytes`]: 128 numbers of 4 bytes.
+pub const PRINT_LEN: usize = DIM * 4;
+/// How far a print's length may lie from 1 – the recogniser's prints are
+/// scaled to length 1; anything else did not come from it.
+const PRINT_LENGTH_SLACK: f32 = 0.01;
+
+/// The face print as it travels and is signed: each number as an IEEE 754
+/// single, big-endian.
+pub fn print_to_bytes(print: &Print) -> [u8; PRINT_LEN] {
+    let mut out = [0u8; PRINT_LEN];
+    for (four, number) in out.chunks_exact_mut(4).zip(print.0.iter()) {
+        four.copy_from_slice(&number.to_be_bytes());
+    }
+    out
+}
+
+/// From [`print_to_bytes`]; `None` for another length, a number that is not
+/// finite, or a print whose length is not 1.
+pub fn print_from_bytes(bytes: &[u8]) -> Option<Print> {
+    if bytes.len() != PRINT_LEN {
+        return None;
+    }
+    let mut print = [0f32; DIM];
+    for (slot, four) in print.iter_mut().zip(bytes.chunks_exact(4)) {
+        *slot = f32::from_be_bytes(four.try_into().ok()?);
+        if !slot.is_finite() {
+            return None;
+        }
+    }
+    let length = print.iter().map(|x| x * x).sum::<f32>().sqrt();
+    ((length - 1.0).abs() <= PRINT_LENGTH_SLACK).then_some(Print(print))
+}
 
 /// What the face check on the phone found.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -147,6 +185,8 @@ pub struct Request<'a> {
     pub recogniser: &'a [u8; 32],
     /// What the check found.
     pub outcome: &'a Outcome,
+    /// The face print of the chip photo – only for face dedup.
+    pub print: Option<&'a Print>,
 }
 
 /// Request digest v2 (ADR 0038):
@@ -155,7 +195,9 @@ pub struct Request<'a> {
 /// EF.SOD, DG1, DG14, DG15, chip answer – absent = empty ‖ chip
 /// authenticated (1 byte) ‖ DG2 under SHA-1 ‖ SHA-224 ‖ SHA-256 ‖ SHA-384 ‖
 /// SHA-512 ‖ SHA-256(challenge words joined by ",") ‖ detector ‖
-/// recogniser ‖ outcome)`.
+/// recogniser ‖ outcome [‖ SHA-256(print)])` – the print only when the
+/// phone sends one (face dedup). Every part before it has a fixed length,
+/// so a digest with a print never equals one without.
 pub fn request_digest(r: &Request<'_>) -> [u8; 32] {
     let h = |b: &[u8]| Sha256::digest(b);
     let mut d = Sha256::new();
@@ -177,6 +219,9 @@ pub fn request_digest(r: &Request<'_>) -> [u8; 32] {
     d.update(r.detector);
     d.update(r.recogniser);
     d.update(r.outcome.to_bytes());
+    if let Some(print) = r.print {
+        d.update(h(&print_to_bytes(print)));
+    }
     d.finalize().into()
 }
 
@@ -251,8 +296,15 @@ mod tests {
             detector: &[2; 32],
             recogniser: &[3; 32],
             outcome: &outcome,
+            print: None,
         };
         let d = request_digest(&base);
+        let mut unit = [0f32; DIM];
+        unit[0] = 0.6;
+        unit[1] = 0.8;
+        let print = Print(unit);
+        unit.swap(0, 1);
+        let other_print = Print(unit);
         let variants = [
             Request {
                 nonce: &[9; 32],
@@ -294,6 +346,10 @@ mod tests {
                 outcome: &changed,
                 ..base
             },
+            Request {
+                print: Some(&print),
+                ..base
+            },
         ];
         for (i, v) in variants.iter().enumerate() {
             // an absent DG14 and an empty one hash alike, by the definition
@@ -303,5 +359,33 @@ mod tests {
                 assert_ne!(request_digest(v), d, "part {i}");
             }
         }
+        let with = Request {
+            print: Some(&print),
+            ..base
+        };
+        let with_other = Request {
+            print: Some(&other_print),
+            ..base
+        };
+        assert_ne!(request_digest(&with), request_digest(&with_other));
+    }
+
+    #[test]
+    fn prints_round_trip_and_odd_ones_are_refused() {
+        let mut unit = [0f32; DIM];
+        unit[3] = -0.6;
+        unit[127] = 0.8;
+        let print = Print(unit);
+        let bytes = print_to_bytes(&print);
+        assert_eq!(bytes[12..16], (-0.6f32).to_be_bytes());
+        assert_eq!(print_from_bytes(&bytes), Some(print));
+        assert_eq!(print_from_bytes(&bytes[..PRINT_LEN - 4]), None);
+        let mut long = unit;
+        long[0] = 0.5; // length ≈ 1.118
+        assert_eq!(print_from_bytes(&print_to_bytes(&Print(long))), None);
+        assert_eq!(print_from_bytes(&[0u8; PRINT_LEN]), None);
+        let mut nan = bytes;
+        nan[0..4].copy_from_slice(&f32::NAN.to_be_bytes());
+        assert_eq!(print_from_bytes(&nan), None);
     }
 }

@@ -19,8 +19,10 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use capita_credential::types::{Audience, IssuerId};
+use capita_face::embed::{Print, DIM};
 use capita_face::live::Step;
-use capita_face::outcome::{request_digest, Outcome, Request as DigestV2};
+use capita_face::outcome::{print_to_bytes, request_digest, Outcome, Request as DigestV2};
+use capita_issuer::dedup::{Dedup, DedupKey, Entry, FaceStore, MemoryFaceStore};
 use capita_issuer::document::DocumentCheck;
 use capita_issuer::http::App;
 use capita_issuer::issue::{Payment, Rules, Service, Settings};
@@ -264,6 +266,16 @@ fn rule_set(edit: &dyn Fn(String) -> String) -> RuleSet {
 }
 
 fn app(maker: &Maker, set: &RuleSet, name: &str) -> App<LocalKey, MemoryStore> {
+    app_with_faces(maker, set, name, MemoryFaceStore::default())
+}
+
+/// The app; with face dedup on in `set`, over the face store `faces`.
+fn app_with_faces(
+    maker: &Maker,
+    set: &RuleSet,
+    name: &str,
+    faces: MemoryFaceStore,
+) -> App<LocalKey, MemoryStore> {
     let d = dir(name);
     std::fs::write(d.join("root.pem"), maker.root_pem()).unwrap();
     let phone = PhoneCheck::load(&PhoneConfig {
@@ -298,19 +310,41 @@ fn app(maker: &Maker, set: &RuleSet, name: &str) -> App<LocalKey, MemoryStore> {
             minimum_age: 0,
             validity: 365 * 86_400,
             level: 1,
-            face_dedup: false,
+            face_dedup: set.identity.face_dedup.value,
         },
         payment: Payment::Off,
         allow_name_change: false,
     };
-    let service = Service::new(
+    let mut service = Service::new(
         settings,
         LocalKey::from_secret(&[1; 32]).unwrap(),
         vec![],
         &[2; 32],
         MemoryStore::default(),
     );
+    if set.identity.face_dedup.value {
+        service = service.with_dedup(
+            Dedup::new(
+                DedupKey::from_secret(&FACES).unwrap(),
+                Box::new(faces),
+                0.5,
+                "board@example.org".into(),
+            )
+            .unwrap(),
+        );
+    }
     App::new(service, false, None).with_document(check)
+}
+
+/// The face store's secret of the tests.
+const FACES: [u8; 32] = [9; 32];
+
+/// A face print of length 1 pointing between axes `a` and `b`.
+fn unit_print(a: usize, b: usize) -> Print {
+    let mut p = [0f32; DIM];
+    p[a] = 0.6;
+    p[b] = 0.8;
+    Print(p)
 }
 
 fn post(app: &App<LocalKey, MemoryStore>, path: &str, body: &Value) -> (u16, Value) {
@@ -367,6 +401,20 @@ fn passing(steps: &[Step]) -> Outcome {
 
 /// The finish request: what is signed is `signed`, what is sent `sent`.
 fn finish(phone: &Phone, steps: &[Step], signed: &Outcome, sent: &Outcome, dg2: &[u8]) -> Value {
+    finish_with_print(phone, steps, signed, sent, dg2, None, None)
+}
+
+/// The finish request with a face print (face dedup): `signed_print` is
+/// covered by the signature, `sent_print` is sent.
+fn finish_with_print(
+    phone: &Phone,
+    steps: &[Step],
+    signed: &Outcome,
+    sent: &Outcome,
+    dg2: &[u8],
+    signed_print: Option<&Print>,
+    sent_print: Option<&Print>,
+) -> Value {
     let active = chip_answer(&phone.chip_nonce);
     let digests = GroupDigests::of(dg2);
     let detector: [u8; 32] = capita_issuer::unhex_n(capita_face::DETECTOR_SHA256).unwrap();
@@ -385,8 +433,9 @@ fn finish(phone: &Phone, steps: &[Step], signed: &Outcome, sent: &Outcome, dg2: 
         detector: &detector,
         recogniser: &recogniser,
         outcome: signed,
+        print: signed_print,
     });
-    json!({
+    let mut body = json!({
         "session": phone.session,
         "sod": b64(SOD),
         "dg1": b64(DG1),
@@ -401,7 +450,11 @@ fn finish(phone: &Phone, steps: &[Step], signed: &Outcome, sent: &Outcome, dg2: 
             "chain": phone.chain.iter().map(|c| b64(c)).collect::<Vec<_>>(),
             "signature": b64(&sign(&phone.key, &digest)),
         },
-    })
+    });
+    if let Some(print) = sent_print {
+        body["print"] = json!(b64(&print_to_bytes(print)));
+    }
+    body
 }
 
 const ACCOUNT: &str = "0101010101010101010101010101010101010101010101010101010101010101";
@@ -725,4 +778,164 @@ fn challenges_follow_the_rules() {
         assert_eq!(steps.len(), 4);
         assert!(!steps.contains(&Step::Blink));
     }
+}
+
+fn dedup_on(s: String) -> String {
+    s.replacen(
+        "[identity.face_dedup]\nvalue = false",
+        "[identity.face_dedup]\nvalue = true",
+        1,
+    )
+}
+
+/// The chip fixture's person: born 1974-08-12.
+fn born() -> capita_person_key::canonical::Date {
+    capita_person_key::canonical::Date::parse("1974-08-12").unwrap()
+}
+
+#[test]
+fn with_face_dedup_on_the_phone_sends_the_signed_face_print_and_never_the_photo() {
+    let maker = Maker::new();
+    let set = rule_set(&|s| dedup_on(s));
+    assert_eq!(
+        set.ondevice.policy.value,
+        capita_rulefile::FacePolicy::Phone
+    );
+    let app = app(&maker, &set, "ondevice-dedup");
+    let (_, info) = app.handle("GET", "/v1/info", b"", NOW);
+    assert_eq!(info["faceDedup"], true);
+    assert_eq!(info["faceCheck"]["policy"], "phone");
+
+    let mine = unit_print(0, 1);
+    let other = unit_print(1, 0);
+    // a print the phone did not sign: refused like a changed outcome
+    for (signed, what) in [(Some(&mine), "print changed"), (None, "print not signed")] {
+        let phone = start(&app, &maker, ACCOUNT);
+        let (_, _, steps) = steps(&app, &phone);
+        let good = passing(&steps);
+        let (status, answer) = post(
+            &app,
+            "/v1/document/finish",
+            &finish_with_print(&phone, &steps, &good, &good, DG2, signed, Some(&other)),
+        );
+        assert_eq!(
+            (status, answer["error"].as_str()),
+            (422, Some("phone")),
+            "{what}: {answer}"
+        );
+    }
+    let phone = start(&app, &maker, ACCOUNT);
+    let (_, _, steps) = steps(&app, &phone);
+    let good = passing(&steps);
+    let not_unit = Print([0.5; DIM]);
+    for (body, what) in [
+        // no print: dedup could not compare
+        (finish(&phone, &steps, &good, &good, DG2), "no print"),
+        // not a print of the recogniser
+        (
+            finish_with_print(
+                &phone,
+                &steps,
+                &good,
+                &good,
+                DG2,
+                Some(&not_unit),
+                Some(&not_unit),
+            ),
+            "print of another length",
+        ),
+    ] {
+        let (got, answer) = post(&app, "/v1/document/finish", &body);
+        assert_eq!(got, 400, "{what}: {answer}");
+    }
+    // the photo itself is still refused
+    let mut with_photo =
+        finish_with_print(&phone, &steps, &good, &good, DG2, Some(&mine), Some(&mine));
+    with_photo["dg2"] = json!(b64(DG2));
+    assert_eq!(post(&app, "/v1/document/finish", &with_photo).0, 400);
+    // signed and sent: verified, and the print is kept sealed for dedup
+    let (status, claim) = post(
+        &app,
+        "/v1/document/finish",
+        &finish_with_print(&phone, &steps, &good, &good, DG2, Some(&mine), Some(&mine)),
+    );
+    assert_eq!(status, 200, "{claim}");
+    let key = DedupKey::from_secret(&FACES).unwrap();
+    let group = key.group(born()).unwrap();
+    let kept = app
+        .with_service(|s| s.dedup().unwrap().store().group(&group).unwrap())
+        .unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(
+        key.open(&kept[0].person, &group, &kept[0].print).unwrap(),
+        mine
+    );
+}
+
+#[test]
+fn a_face_print_from_the_phone_that_matches_another_person_holds_the_verification() {
+    let maker = Maker::new();
+    let set = rule_set(&|s| dedup_on(s));
+    // somebody else of the same birthday, with nearly the same face
+    let key = DedupKey::from_secret(&FACES).unwrap();
+    let group = key.group(born()).unwrap();
+    let someone = "ab".repeat(32);
+    let near = {
+        let mut p = [0f32; DIM];
+        p[0] = 0.64;
+        p[1] = 0.768;
+        Print(p)
+    };
+    let mut faces = MemoryFaceStore::default();
+    faces
+        .put(
+            &group,
+            Entry {
+                person: someone,
+                print: key.seal(&"ab".repeat(32), &group, &near).unwrap(),
+                at: NOW - 86_400,
+            },
+            None,
+        )
+        .unwrap();
+    let app = app_with_faces(&maker, &set, "ondevice-dedup-held", faces);
+    let phone = start(&app, &maker, ACCOUNT);
+    let (_, _, steps) = steps(&app, &phone);
+    let good = passing(&steps);
+    let mine = unit_print(0, 1);
+    let (status, answer) = post(
+        &app,
+        "/v1/document/finish",
+        &finish_with_print(&phone, &steps, &good, &good, DG2, Some(&mine), Some(&mine)),
+    );
+    assert_eq!(status, 409, "{answer}");
+    assert_eq!(answer["error"], "held", "{answer}");
+    let cases = app
+        .with_service(|s| s.dedup().unwrap().store().cases().unwrap())
+        .unwrap();
+    assert_eq!(cases.len(), 1);
+}
+
+#[test]
+fn with_face_dedup_off_the_phone_sends_no_face_print() {
+    let maker = Maker::new();
+    let app = app(&maker, &rule_set(&|s| s), "ondevice-no-print");
+    let (_, info) = app.handle("GET", "/v1/info", b"", NOW);
+    assert_eq!(info["faceDedup"], false);
+    let phone = start(&app, &maker, ACCOUNT);
+    let (_, _, steps) = steps(&app, &phone);
+    let good = passing(&steps);
+    let mine = unit_print(0, 1);
+    let (status, answer) = post(
+        &app,
+        "/v1/document/finish",
+        &finish_with_print(&phone, &steps, &good, &good, DG2, Some(&mine), Some(&mine)),
+    );
+    assert_eq!(status, 400, "{answer}");
+    let (status, claim) = post(
+        &app,
+        "/v1/document/finish",
+        &finish(&phone, &steps, &good, &good, DG2),
+    );
+    assert_eq!(status, 200, "{claim}");
 }

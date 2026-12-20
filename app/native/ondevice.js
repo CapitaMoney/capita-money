@@ -82,17 +82,20 @@ export async function loadModels(face, service, models, caches = globalThis.cach
 /**
  * Measures the answer to the challenge `steps` (words): the document photo
  * (DG2, base64) against the pictures (data addresses), with the service's
- * rule values (`faceCheck`). Answers { outcome (base64), likeness, depth, blinkSeen, fault, frames }.
+ * rule values (`faceCheck`). Answers { outcome (base64), likeness, depth, blinkSeen, fault, frames },
+ * and with `print` (face dedup, ADR 0030) the face print of the chip photo
+ * (base64) – the only part of the photo that ever leaves the phone.
  */
-export const measure = (face, steps, rules, dg2, frames) =>
-  face.measure({ steps: steps.join(","), rules, dg2, frames });
+export const measure = (face, steps, rules, dg2, frames, print = false) =>
+  face.measure({ steps: steps.join(","), rules, dg2, frames, ...(print ? { print: true } : {}) });
 
 /**
  * The request digest v2 the phone key signs, and the hashes of DG2 the
- * service gets instead of the photo. `chip`: what chip.js read (base64).
+ * service gets instead of the photo. `chip`: what chip.js read (base64);
+ * `print`: the face print of the chip photo, only for face dedup.
  * Answers { digest, dg2Digests } (base64).
  */
-export const requestDigestV2 = (face, nonce, session, chip, steps, outcome) =>
+export const requestDigestV2 = (face, nonce, session, chip, steps, outcome, print) =>
   face.digest({
     nonce, session,
     sod: chip.sod, dg1: chip.dg1, dg2: chip.dg2,
@@ -102,11 +105,12 @@ export const requestDigestV2 = (face, nonce, session, chip, steps, outcome) =>
     chipAuthenticated: !!chip.chipAuthenticated,
     steps: steps.join(","),
     outcome,
+    ...(print ? { print } : {}),
   });
 
 /**
  * The face check in a worker, where there is one (else here): answers
- * { prepare(service, models), measure(steps, rules, dg2, frames), digest(nonce, session, chip, steps, outcome), close() },
+ * { prepare(service, models), measure(steps, rules, dg2, frames, print), digest(nonce, session, chip, steps, outcome, print), close() },
  * each a promise.
  */
 export function faceCheck() {
