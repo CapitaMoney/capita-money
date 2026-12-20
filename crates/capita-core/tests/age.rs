@@ -852,9 +852,16 @@ fn verified_held(p: &Params, day: Date, when: Timestamp) -> AccountState {
         attestation(1, 1, None, when, Some(plus(when, 3 * YEAR))),
         day,
     );
-    plan_attest(&state, &[p.clone()], &PAID, Some(&att), None, when)
-        .unwrap()
-        .state
+    plan_attest(
+        &state,
+        std::slice::from_ref(p),
+        &PAID,
+        Some(&att),
+        None,
+        when,
+    )
+    .unwrap()
+    .state
 }
 
 #[test]

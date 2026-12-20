@@ -189,7 +189,15 @@ fn a_person_with_a_date_of_birth_gets_the_payout_schedule_under_every_set() {
             None,
             t0,
         );
-        let first = plan_claim(&verified.unwrap().state, &list, &DAYS, t0).unwrap();
+        // the gift comes with the first claim after the new-member hold
+        // (ADR 0044); during it nothing is created
+        let verified = verified.unwrap().state;
+        let hold = u64::from(params.issuance.new_member_hold_days) * 86_400;
+        let released = Timestamp::from_secs(T0 + hold);
+        if hold > 0 {
+            assert!(plan_claim(&verified, &list, &DAYS, t0).is_err(), "{name}");
+        }
+        let first = plan_claim(&verified, &list, &DAYS, released).unwrap();
         assert_eq!(
             minted(&first),
             welcome_gift(&params.issuance.welcome, PAID).cents(),
@@ -202,9 +210,9 @@ fn a_person_with_a_date_of_birth_gets_the_payout_schedule_under_every_set() {
             &DAYS,
             Some(&attestation(Some(born))),
             None,
-            t0,
+            released,
         );
-        let again = plan_claim(&again.unwrap().state, &list, &DAYS, t0).unwrap();
+        let again = plan_claim(&again.unwrap().state, &list, &DAYS, released).unwrap();
         assert_eq!(minted(&again), 0, "{name}");
 
         // the birthday: the amount by age, plus at most what the ladder
