@@ -98,7 +98,7 @@ Offene Frage: B4 claim or automatic. Default claim; "automatic" is the host call
 Offene Frage: A1d ripening. Hook: issued money is minted only once ripe (delayed mint: a claim at `now` covers the time up to `now` − ripening), so no ledger needs a second balance. Default zero = at once. Unripe money is not on the ledger and so cannot be lent.
 
 ### Open an account, verify
-`plan_open`: lowest step of the ladder, no Capita (rule 5 v0.33). The identity adapter then reports what it found (`plan_attest`) – with a date of birth, the first verification sets the welcome gift aside and the host claims it at once (ADR 0036) – and the holder moves up the ladder (`plan_set_tier`).
+`plan_open`: lowest step of the ladder, no Capita (rule 5 v0.33). The identity adapter then reports what it found (`plan_attest`) – with a date of birth, the first verification sets the welcome gift aside and the host claims it at once (ADR 0036), or after the new-member hold, whose release counts the person as a member (ADR 0044) – and the holder moves up the ladder (`plan_set_tier`).
 
 ```mermaid
 sequenceDiagram

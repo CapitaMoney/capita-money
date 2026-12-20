@@ -49,6 +49,7 @@ pub fn plan_open(id: AccountId, params: &Params, now: Timestamp) -> Result<Plan,
         residence: None,
         born: None,
         welcome_gift_made: false,
+        held_until: None,
         cap_ramp: CapRamp {
             from: Rate::new(params.caps.global_cap, params.caps.period)?,
             since: now,

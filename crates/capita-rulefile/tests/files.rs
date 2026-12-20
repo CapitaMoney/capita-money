@@ -384,12 +384,13 @@ fn the_register_names_files_that_exist() {
 fn the_overview_lists_every_rule_with_its_status() {
     let set = fixture();
     let lines = set.lines();
-    let values = 98 + set.issuance.ladder.len() + set.caps.country.len();
+    let values = 99 + set.issuance.ladder.len() + set.caps.country.len();
     assert_eq!(lines.len(), values + set.register.len());
     let line = |path: &str| lines.iter().find(|l| l.path == path).unwrap();
     assert_eq!(line("chat.messages_per_day").value, "500");
     assert_eq!(line("issuance.claim_window").value, "2 weeks");
     assert_eq!(line("issuance.min_level").value, "1");
+    assert_eq!(line("issuance.new_member_hold_days").value, "7");
     assert_eq!(line("issuance.age_group.kids.group_weight").value, "0.5");
     assert_eq!(line("issuance.age_group.working.age_lid").value, "15");
     assert_eq!(

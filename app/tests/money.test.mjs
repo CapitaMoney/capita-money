@@ -213,3 +213,17 @@ test("a lapsed account is one verified before and not now", () => {
   assert.equal(M.isLapsed(view(), ms(T0 + 301 * DAY)), true);
   assert.equal(M.isLapsed(view({ person: false, level: 0, levelUntil: null }), ms(T0)), false);
 });
+
+test("the new-member hold keeps the welcome gift until it ends, then a claim releases it (ADR 0044)", () => {
+  const held = view({ heldUntil: T0 + 7 * DAY, carriedCents: 100, carriedRipeAt: T0, paidUntil: T0 }, 0);
+  assert.equal(M.isHeld(held, ms(T0 + DAY)), true);
+  assert.equal(M.claimableCents(held, ms(T0 + DAY)), 0);
+  assert.equal(M.releases(held, ms(T0 + DAY)), false);
+  assert.equal(M.isHeld(held, ms(T0 + 7 * DAY)), false);
+  assert.equal(M.releases(held, ms(T0 + 7 * DAY)), true);
+  assert.equal(M.claimableCents(held, ms(T0 + 7 * DAY)), 100);
+  // Released: no hold any more.
+  const after = view({ heldUntil: null }, 100);
+  assert.equal(M.heldUntil(after), null);
+  assert.equal(M.releases(after, ms(T0 + 8 * DAY)), false);
+});

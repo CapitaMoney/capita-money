@@ -232,6 +232,12 @@ pub struct AccountState {
     /// Whether the welcome gift of the first verification was accounted
     /// (ADR 0036). Once per person: it follows the person to a new key.
     pub welcome_gift_made: bool,
+    /// New-member hold (ADR 0044): `Some(t)` from the first verification
+    /// until the first claim from `t` on releases it. Meanwhile nothing is
+    /// created for the account – the welcome gift and what falls due wait,
+    /// set aside or accruing – and the person is not counted as a member
+    /// nor in the census. Closed meanwhile: nothing is ever created.
+    pub held_until: Option<Timestamp>,
     /// Seniority ramp of the cap.
     pub cap_ramp: CapRamp,
     /// Lazy-issuance bookkeeping.

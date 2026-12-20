@@ -271,6 +271,12 @@ status = "example"
 source = "test chain"
 note = "The payout ceiling. lowest-of-hold-days: the lowest baseline of the last hold_days days, within payout_ceiling.start … max; falls after a drought. Other names: straight-baseline (O33: no ceiling below max), never-falling (C32, replaced by C33). Paid per weighted year is always min(baseline, ceiling)."
 
+[issuance.new_member_hold_days]
+value = 0
+status = "example"
+source = "test chain"
+note = "No new-member hold: a test sees the welcome gift at once. The rules hold 7 days (alpha.toml)."
+
 [[issuance.ladder]]
 step = 0
 name = "not verified"

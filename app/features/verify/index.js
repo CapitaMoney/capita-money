@@ -37,7 +37,7 @@ export const html = `
     <p>We check that you are a real person with only one account. Then the check forgets you: no copy of your documents is kept.</p>
     <div class="card">
       <p class="label">You receive</p>
-      <p class="amount mid"><span>Your welcome gift</span><small>at once</small></p>
+      <p class="amount mid"><span>Your welcome gift</span><small>after a week</small></p>
       <p>Then {units} by your age on every birthday – as many as sales between members cover.</p>
       <p class="label">It costs</p>
       <p>Nothing.</p>
@@ -239,7 +239,8 @@ export function install(core) {
         say("Almost there …", "wait");
         await D.present(answer);
         await verified(true);
-        // The ledger paid the welcome gift at once: say so, and what comes next.
+        // The ledger set the welcome gift aside (paid at once, or after the
+        // new-member hold, ADR 0044): say so, and what comes next.
         task.stop();
         return go("verified", true);
       }
