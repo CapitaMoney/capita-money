@@ -1372,3 +1372,62 @@ fn a_payment_reaches_an_account_asleep_across_many_versions() {
         check();
     });
 }
+
+#[test]
+fn a_new_member_is_held_a_week_and_counted_at_the_release() {
+    let mut rules = params_schedule();
+    rules.issuance.new_member_hold_days = 7;
+    new_test_ext(rules).execute_with(|| {
+        let born = Date::new(1990, 5, 17).unwrap();
+        open(1);
+        verify_born(1, born);
+        // Nothing created, nobody counted, not in the census.
+        assert_eq!(balance(1), 0);
+        assert_eq!(VerifiedMembers::<Test>::get(), 0);
+        assert_eq!(ExpectedNewMembers::<Test>::get(), 1);
+        assert_eq!(Members::<Test>::get(cid(1)), None);
+        assert_eq!(Capita::person_of(&cid(1)), None);
+        assert!(Capita::has_person(&cid(1)));
+        let state = Accounts::<Test>::get(cid(1)).unwrap();
+        assert_eq!(state.held_until, Some(ts(7 * DAY)));
+        assert_eq!(state.issuance.carried, cents(100));
+        set_time(6 * DAY);
+        assert_noop!(call(signed(1), Call::claim {}), Error::<Test>::OnHold);
+        // Day 7: the first claim releases the gift and counts the member.
+        set_time(7 * DAY);
+        assert_ok!(call(signed(1), Call::claim {}));
+        assert_eq!(balance(1), 100);
+        assert_eq!(VerifiedMembers::<Test>::get(), 1);
+        assert_eq!(ExpectedNewMembers::<Test>::get(), 0);
+        assert_eq!(Members::<Test>::get(cid(1)), Some(born));
+        assert!(Capita::person_of(&cid(1)).is_some());
+        assert_eq!(Accounts::<Test>::get(cid(1)).unwrap().held_until, None);
+        check();
+
+        // Caught during the hold: closed, nothing ever created.
+        open(2);
+        let stated = Attestation {
+            born: Some(born),
+            ..attestation(2, 1)
+        };
+        assert_ok!(call(
+            root(),
+            Call::attest {
+                account: acct(2),
+                attestation: Some(stated),
+            }
+        ));
+        assert_eq!(ExpectedNewMembers::<Test>::get(), 1);
+        set_time(8 * DAY);
+        assert_ok!(Capita::do_set_status(cid(2), AccountStatus::Closed));
+        assert_eq!(ExpectedNewMembers::<Test>::get(), 0);
+        assert_eq!(VerifiedMembers::<Test>::get(), 1);
+        set_time(30 * DAY);
+        assert_noop!(
+            call(signed(2), Call::claim {}),
+            Error::<Test>::AccountNotActive
+        );
+        assert_eq!(balance(2), 0);
+        check();
+    });
+}

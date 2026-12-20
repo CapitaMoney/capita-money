@@ -104,6 +104,7 @@ fn issuance_source(i: &IssuanceParams) -> String {
          \x20                   release: capita_core::issuance::policy::ReleasePolicy::{release:?},\n\
          \x20               }},\n\
          \x20               backing: capita_core::params::BackingParams {{ money_target_months: {months} }},\n\
+         \x20               new_member_hold_days: {new_member_hold_days},\n\
          \x20           }}",
         min_level = i.min_level.0,
         working_from_age = i.age_group.working_from_age,
@@ -123,6 +124,7 @@ fn issuance_source(i: &IssuanceParams) -> String {
         distribution = i.policy.distribution,
         release = i.policy.release,
         months = i.backing.money_target_months,
+        new_member_hold_days = i.new_member_hold_days,
     )
 }
 

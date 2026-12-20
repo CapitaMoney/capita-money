@@ -120,6 +120,10 @@ pub struct CapParams {
 /// baselines a host keeps (ADR 0036).
 pub const MAX_HOLD_DAYS: u16 = 1_000;
 
+/// Longest new-member hold, in days (`new_member_hold_days`): a hold is a
+/// week or so; a year would keep a person out of every payout.
+pub const MAX_NEW_MEMBER_HOLD_DAYS: u16 = 90;
+
 /// Most Capita a person may receive per year, by age group (rule 4 v0.41).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -372,6 +376,12 @@ pub struct IssuanceParams {
     pub policy: Policies,
     /// Dials of the backing measures.
     pub backing: BackingParams,
+    /// New-member hold (verification §9.4c, ADR 0044): for this many days
+    /// after the first verification of a person nothing is created for
+    /// them – neither the welcome gift nor what falls due meanwhile – and
+    /// they are not counted as a member. Released by the first claim from
+    /// then on, all at once. 0 = no hold.
+    pub new_member_hold_days: u16,
 }
 
 impl IssuanceParams {
@@ -410,6 +420,7 @@ impl IssuanceParams {
             backing: BackingParams {
                 money_target_months: 12,
             },
+            new_member_hold_days: 0,
         }
     }
 
@@ -450,6 +461,11 @@ impl IssuanceParams {
         if !(1..=12).contains(&self.backing.money_target_months) {
             return Err(CoreError::InvalidParams(
                 "money target months not between 1 and 12",
+            ));
+        }
+        if self.new_member_hold_days > MAX_NEW_MEMBER_HOLD_DAYS {
+            return Err(CoreError::InvalidParams(
+                "new-member hold longer than 90 days",
             ));
         }
         Ok(())

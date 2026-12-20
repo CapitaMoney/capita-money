@@ -197,10 +197,11 @@ export function install(core) {
       if (!mine()) return go("home", true);
       const f = face();
       if (!f.verified) return go("home", true);
-      const first = firstCents > 0;
+      const first = firstCents > 0 || (!!f.held && f.gift > 0);
       $("#verified-amount").hidden = !first;
-      $("#verified-cents").textContent = L.formatCents(firstCents);
-      $("#verified-lead").textContent = first ? "Your welcome gift. It is yours now." : "You are verified for a year.";
+      $("#verified-cents").textContent = L.formatCents(firstCents || f.gift);
+      $("#verified-lead").textContent = f.held ? heldText(f)
+        : first ? "Your welcome gift. It is yours now." : "You are verified for a year.";
       const next = f.next;
       $("#verified-next").textContent = !next ? ""
         : next.cents > 0
@@ -339,6 +340,10 @@ export function install(core) {
   function moveText(secs) {
     return new Date(secs * 1000).toLocaleString("en-GB", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
   }
+  // Text M7 (owner draft, verification §9.4c H7).
+  function heldText(f) {
+    return `Your ${L.formatCents(f.gift)} ${W.units} are created on ${moveText(f.held)} – we use the week to make sure every account is one real person.`;
+  }
   function birthdayText(t) {
     return new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" });
   }
@@ -362,6 +367,11 @@ export function install(core) {
    */
   function remind(f) {
     if (real() && !view()) return;
+    if (f.held) {
+      // The end of the new-member hold: the gift waits for the app.
+      R.setReminder(f.held * 1000, `Open ${W.app} to receive your welcome gift.`);
+      return;
+    }
     const t = f.next?.t;
     const holds = t !== undefined && (real() ? M.isVerified(view(), t) : L.isVerified(state, t));
     // The demo's clock may run ahead of the phone's.
@@ -389,6 +399,8 @@ export function install(core) {
       history: theBook().history, due: waiting ? M.claimableCents(v, t - CLOCK_SLACK) : 0,
       // a key move (ADR 0028): this account leaves for a new key, or one comes to it
       leaving: v?.account?.status === "moving" ? v.account.moveUntil : null, arriving: v?.incoming ?? null,
+      // the new-member hold (ADR 0044): the welcome gift waits until then
+      held: M.isHeld(v, t) ? M.heldUntil(v) : null, gift: v?.account?.carriedCents ?? 0, release: M.releases(v, t),
       note: note || M.statusNote(v) || (M.isLapsed(v, t) ? LAPSED : "") || (v && !v.account ? `${W.app} opens your account when you verify.` : ""),
     };
   }
@@ -421,6 +433,10 @@ export function install(core) {
       // New phone (text M16, owner O53): held for a week, with the date.
       title.textContent = "Welcome back!";
       text.textContent = `Your account is moving to this phone. For your safety your money is held for 7 days and arrives on ${moveText(f.arriving)}. Nothing is lost: birthdays keep counting.`;
+    } else if (f.held) {
+      // The new-member hold (text M7, verification §9.4c): nothing created yet.
+      title.textContent = "Your welcome gift is on its way";
+      text.textContent = heldText(f);
     } else if (!f.verified) {
       title.textContent = f.renew ? "Verify again" : "Receive your welcome gift";
       text.textContent = f.renew
@@ -433,8 +449,8 @@ export function install(core) {
       items.push(b);
     } else if (f.due > 0) {
       // The birthday Capita wait for a confirmation with this device's key.
-      title.textContent = `${L.formatCents(f.due)} ${W.units} for your birthday`;
-      text.textContent = "Happy birthday! Confirm on this device to receive them.";
+      title.textContent = f.release ? "Your welcome gift is here" : `${L.formatCents(f.due)} ${W.units} for your birthday`;
+      text.textContent = f.release ? "Confirm on this device to receive it." : "Happy birthday! Confirm on this device to receive them.";
       const b = document.createElement("button");
       b.className = "btn primary";
       b.textContent = "Receive";
@@ -515,16 +531,21 @@ export function install(core) {
    * offers it.
    */
   async function birthdays(byTap) {
-    const due = M.claimableCents(view(), Date.now() - CLOCK_SLACK);
-    if (due <= 0) { waiting = false; return; }
+    const t = Date.now() - CLOCK_SLACK;
+    // The first claim after the new-member hold releases the welcome gift
+    // and makes the person a member, even if nothing is due (ADR 0044).
+    const release = M.releases(view(), t);
+    const due = M.claimableCents(view(), t);
+    if (due <= 0 && !release) { waiting = false; return; }
     if (!byTap && (waiting || Date.now() < quietUntil)) return;
     try {
       const before = theBook().cents ?? 0;
-      const after = await D.claimDue(`Receive your birthday ${W.units}`);
+      const after = await D.claimDue(release ? "Receive your welcome gift" : `Receive your birthday ${W.units}`);
       waiting = false;
       if (!after) { quietUntil = Date.now() + 3600000; return; }
-      keepBook(M.settle(theBook(), after, Date.now(), { kind: "birthday" }));
-      toast(`Happy birthday! +${L.formatCents(after.cents - before)} ${W.units}`);
+      keepBook(M.settle(theBook(), after, Date.now(), { kind: release ? "welcome" : "birthday" }));
+      const got = `+${L.formatCents(after.cents - before)} ${W.units}`;
+      toast(release ? `Your welcome gift has arrived! ${got}` : `Happy birthday! ${got}`);
     } catch (e) {
       waiting = true;
       const why = ui.plain(e);

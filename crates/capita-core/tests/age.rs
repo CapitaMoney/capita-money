@@ -835,3 +835,171 @@ fn without_a_claim_window_no_birthday_lapses() {
     let (_, paid) = claim(&state, &p, at(2028, 6, 1));
     assert_eq!(paid, 7_400 + 7_600);
 }
+
+// ------------------------------------------------------ the new-member hold
+
+/// The rules with a new-member hold of a week (ADR 0044).
+fn held_rules() -> Params {
+    let mut p = rules();
+    p.issuance.new_member_hold_days = 7;
+    p
+}
+
+/// Verified at `when`, born on `day`: the state right after the statement.
+fn verified_held(p: &Params, day: Date, when: Timestamp) -> AccountState {
+    let state = open(1, p, when);
+    let att = born(
+        attestation(1, 1, None, when, Some(plus(when, 3 * YEAR))),
+        day,
+    );
+    plan_attest(
+        &state,
+        std::slice::from_ref(p),
+        &PAID,
+        Some(&att),
+        None,
+        when,
+    )
+    .unwrap()
+    .state
+}
+
+#[test]
+fn during_the_hold_nothing_is_created_then_everything_at_once() {
+    let p = held_rules();
+    let list = [p.clone()];
+    let when = at(2027, 5, 14);
+    // Born 17 May: a birthday falls inside the week.
+    let state = verified_held(&p, date(1990, 5, 17), when);
+    assert_eq!(state.held_until, Some(plus(when, 7 * DAY)));
+    assert!(state.welcome_gift_made);
+    // The gift waits, set aside: not created.
+    assert_eq!(state.issuance.carried, cents(200));
+    for t in [when, plus(when, 3 * DAY), plus(when, 7 * DAY - 1)] {
+        assert_eq!(
+            plan_claim(&state, &list, &PAID, t).map(|_| ()),
+            Err(CoreError::OnHold)
+        );
+    }
+    // Day 7: the first claim releases the gift and the birthday inside.
+    let plan = plan_claim(&state, &list, &PAID, plus(when, 7 * DAY)).unwrap();
+    assert_eq!(minted(&plan), 200 + 37 * 200);
+    assert_eq!(plan.state.held_until, None);
+    // Released once: the next claim is an ordinary one.
+    let (_, paid) = claim(&plan.state, &p, plus(when, 8 * DAY));
+    assert_eq!(paid, 0);
+}
+
+#[test]
+fn caught_during_the_hold_nothing_is_ever_created() {
+    let p = held_rules();
+    let list = [p.clone()];
+    let when = at(2027, 5, 14);
+    let state = verified_held(&p, date(1990, 5, 17), when);
+    let closed = plan_set_status(
+        &state,
+        Balance::ZERO,
+        &list,
+        &PAID,
+        AccountStatus::Closed,
+        plus(when, 2 * DAY),
+    )
+    .unwrap();
+    assert_eq!(minted(&closed), 0);
+    assert_eq!(closed.state.issuance.carried, Amount::ZERO);
+    assert_eq!(
+        plan_claim(&closed.state, &list, &PAID, plus(when, 30 * DAY)).map(|_| ()),
+        Err(CoreError::AccountNotActive(AccountStatus::Closed))
+    );
+}
+
+#[test]
+fn a_flag_open_at_the_end_of_the_hold_keeps_it() {
+    let p = held_rules();
+    let list = [p.clone()];
+    let when = at(2027, 5, 14);
+    let state = verified_held(&p, date(1990, 5, 17), when);
+    let frozen = plan_set_status(
+        &state,
+        Balance::ZERO,
+        &list,
+        &PAID,
+        AccountStatus::Frozen,
+        plus(when, 2 * DAY),
+    )
+    .unwrap()
+    .state;
+    assert_eq!(
+        plan_claim(&frozen, &list, &PAID, plus(when, 9 * DAY)).map(|_| ()),
+        Err(CoreError::AccountNotActive(AccountStatus::Frozen))
+    );
+    // Cleared: reopened, the claim releases what was set aside.
+    let reopened = plan_set_status(
+        &frozen,
+        Balance::ZERO,
+        &list,
+        &PAID,
+        AccountStatus::Active,
+        plus(when, 10 * DAY),
+    )
+    .unwrap()
+    .state;
+    assert_eq!(reopened.held_until, Some(plus(when, 7 * DAY)));
+    let plan = plan_claim(&reopened, &list, &PAID, plus(when, 10 * DAY)).unwrap();
+    assert_eq!(plan.state.held_until, None);
+    assert!(minted(&plan) >= 200);
+}
+
+#[test]
+fn a_renewal_starts_no_second_hold() {
+    let p = held_rules();
+    let list = [p.clone()];
+    let when = at(2027, 1, 10);
+    let state = verified_held(&p, date(1990, 5, 17), when);
+    let released = plan_claim(&state, &list, &PAID, plus(when, 7 * DAY))
+        .unwrap()
+        .state;
+    let later = at(2027, 5, 20);
+    let att = born(
+        attestation(1, 1, None, later, Some(plus(later, YEAR))),
+        date(1990, 5, 17),
+    );
+    let renewed = plan_attest(&released, &list, &PAID, Some(&att), None, later)
+        .unwrap()
+        .state;
+    assert_eq!(renewed.held_until, None);
+    // The birthday of 17 May comes with the next claim, at once.
+    assert_eq!(claim(&renewed, &p, later).1, 37 * 200);
+}
+
+#[test]
+fn a_new_key_does_not_end_the_hold() {
+    let p = held_rules();
+    let list = [p.clone()];
+    let when = at(2027, 1, 10);
+    let old = verified_held(&p, date(1990, 5, 17), when);
+    let now = plus(when, 2 * DAY);
+    let new = open(2, &p, now);
+    let att = born(
+        attestation(1, 1, None, now, Some(plus(now, YEAR))),
+        date(1990, 5, 17),
+    );
+    let plan = plan_move(&old, Balance::ZERO, &new, &list, &PAID, &att, now).unwrap();
+    assert_eq!(plan.to.held_until, old.held_until);
+    assert_eq!(plan.from.held_until, None);
+    assert_eq!(
+        plan_claim(&plan.to, &list, &PAID, plus(when, 5 * DAY)).map(|_| ()),
+        Err(CoreError::OnHold)
+    );
+    let (_, paid) = claim(&plan.to, &p, plus(when, 7 * DAY));
+    assert_eq!(paid, 200);
+}
+
+#[test]
+fn a_hold_longer_than_90_days_is_refused() {
+    let mut p = held_rules();
+    p.issuance.new_member_hold_days = 90;
+    assert_eq!(p.validate(), Ok(()));
+    p.issuance.new_member_hold_days = 91;
+    assert!(matches!(p.validate(), Err(CoreError::InvalidParams(_))));
+}

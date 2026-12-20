@@ -33,7 +33,7 @@ title = "Alpha rules"
 diary = "rules diary v0.94 (2026-12-18): values and register checked against the 45 current rules; a rule not built yet stands in the register as planned, with its task"
 # Rises by one with every change of the monetary rules below that is to be
 # enacted on a running host.
-params_version = 3
+params_version = 4
 
 # ---------------------------------------------------------------- issuance
 
@@ -194,6 +194,12 @@ value = "lowest-of-hold-days"
 status = "decided"
 source = "owner O34 (Claude C33)"
 note = "The payout ceiling. lowest-of-hold-days: the lowest baseline of the last hold_days days, within payout_ceiling.start … max; falls after a drought. Other names: straight-baseline (O33: no ceiling below max), never-falling (C32, replaced by C33). Paid per weighted year is always min(baseline, ceiling)."
+
+[issuance.new_member_hold_days]
+value = 7
+status = "default"
+source = "owner 2026-12-13 (P04.2 verification §9.4c, numbers D), ADR 0044"
+note = "New-member hold: for this many days after the first verification of a person nothing is created for them – not the welcome gift, not a birthday that falls inside – and they count neither as a member nor in the census. Then the first claim releases everything at once. Caught meanwhile: the account is closed and nothing is ever created. Not for renewals, later birthdays or a move to a new key (that has its own 7 days). 0 = no hold; at most 90."
 
 [issuance.claim_window]
 value = "off"
@@ -1126,10 +1132,10 @@ code = ["crates/capita-core/src/quota.rs", "pallets/quota/src/lib.rs", "runtime/
 
 [[register]]
 id = "welcome-gift"
-rule = "Right at the first verification with a date of birth an account receives the welcome gift at once, without a claim: issuance.welcome.seed, or what one weighted year is paid that day when more; once per person – a new key after a lost one earns no second. It makes the person a member (counted in verified_members and the total age weight). No Capita before it: a new account starts with nothing, and verification is not paid in Capita (rule 5 v0.33). The app says so on the spot and asks to allow notifications."
+rule = "The first verification with a date of birth sets the welcome gift aside: issuance.welcome.seed, or what one weighted year is paid that day when more; once per person – a new key after a lost one earns no second. Then the new-member hold (issuance.new_member_hold_days): nothing is created for the person meanwhile – not the gift, not a birthday inside – and they count neither as a member nor in the census. The first claim from its end releases everything at once and makes the person a member (counted in verified_members and the total age weight); the app claims by itself. Caught meanwhile: the account is closed and nothing is ever created. Without a hold the gift comes at once, without a claim. No Capita before it: a new account starts with nothing, and verification is not paid in Capita (rule 5 v0.33). The app says so on the spot (text M7) and asks to allow notifications."
 status = "decided"
-source = "owner O20, O30, O35, ADR 0036"
-code = ["crates/capita-core/src/issuance/mod.rs", "crates/capita-core/src/lifecycle.rs", "pallets/capita/src/lib.rs", "app/features/wallet/index.js"]
+source = "owner O20, O30, O35, ADR 0036; hold owner 2026-12-13 (verification §9.4c), ADR 0044"
+code = ["crates/capita-core/src/issuance/mod.rs", "crates/capita-core/src/lifecycle.rs", "pallets/capita/src/lib.rs", "app/features/wallet/index.js", "app/features/wallet/money.js"]
 
 [[register]]
 id = "dose-ladder"

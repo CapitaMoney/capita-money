@@ -457,6 +457,9 @@ pub mod pallet {
         NotTheVersionThen,
         /// Too many versions of the rules are enacted ahead of time.
         TooManyPendingVersions,
+        /// The account is in its new-member hold: nothing is created for
+        /// it before the hold ends (ADR 0044).
+        OnHold,
     }
 
     impl<T> From<CoreError> for Error<T> {
@@ -492,6 +495,7 @@ pub mod pallet {
                 CoreError::DayNotClosed => Self::DayNotClosed,
                 CoreError::UnknownSponsorKey => Self::UnknownSponsorKey,
                 CoreError::TooManySegments => Self::TooManySegments,
+                CoreError::OnHold => Self::OnHold,
             }
         }
     }
@@ -839,7 +843,9 @@ pub mod pallet {
         /// an origin.
         ///
         /// A first verification with a date of birth makes the person a
-        /// member and pays the welcome gift at once (ADR 0036).
+        /// member and pays the welcome gift at once (ADR 0036) – or, with a
+        /// new-member hold, starts the hold: both wait for its release
+        /// (ADR 0044).
         pub fn do_attest(account: CoreId, attestation: Option<Attestation>) -> DispatchResult {
             // The welcome gift is claimed at once: that settles the lender.
             let (now, list) = Self::context(&[account], &Self::lender_of(account))?;
@@ -853,7 +859,7 @@ pub mod pallet {
                 PersonAccount::<T>::insert(attestation.person, account);
             }
             let welcome = plan.state.welcome_gift_made && !state.welcome_gift_made;
-            if let (true, Some(born)) = (plan.state.welcome_gift_made, plan.state.born) {
+            if let Some(born) = Self::member_born(&plan.state) {
                 Self::count_member(&plan.state, born)?;
             }
             Self::apply(plan)?;
@@ -905,7 +911,7 @@ pub mod pallet {
             // expected new member.
             Self::move_member(from, to);
             Self::forget_opened(&new);
-            if let (true, Some(born)) = (plan.to.welcome_gift_made, plan.to.born) {
+            if let Some(born) = Self::member_born(&plan.to) {
                 Self::count_member(&plan.to, born)?;
             }
             ensure!(
@@ -947,8 +953,20 @@ pub mod pallet {
         /// The verified person behind the account, if one stands behind it:
         /// one person, one account (rules diary 29). For the census of the
         /// secret ballot (`pallet-capita-ballot`).
+        /// A person in the new-member hold is not in the census yet: they
+        /// count from its release (ADR 0044).
         pub fn person_of(account: &CoreId) -> Option<capita_core::types::PersonId> {
-            Accounts::<T>::get(account).and_then(|state| state.person)
+            Accounts::<T>::get(account)
+                .filter(|state| state.held_until.is_none())
+                .and_then(|state| state.person)
+        }
+
+        /// The date of birth an account counts as a member with: a person
+        /// welcomed, not in the new-member hold (ADR 0044).
+        fn member_born(state: &AccountState) -> Option<Date> {
+            state
+                .born
+                .filter(|_| state.welcome_gift_made && state.held_until.is_none())
         }
 
         /// The life-cycle state of an account, if it is open. For identity
@@ -978,7 +996,9 @@ pub mod pallet {
             Self::apply(plan)
         }
 
-        /// Mints what fell due for `account` since its last claim.
+        /// Mints what fell due for `account` since its last claim. The first
+        /// claim after a new-member hold releases it: the person becomes a
+        /// member now (ADR 0044).
         fn do_claim(account: &CoreId, list: &[Params], now: Timestamp) -> DispatchResult {
             Self::settle(account, list, now)?;
             let state = Self::account(account)?;
@@ -986,7 +1006,13 @@ pub mod pallet {
                 Self::settle(&lender, list, now)?;
             }
             let days = ChainDays::<T>::default();
-            Self::apply(issuance::plan_claim(&state, list, &days, now).map_err(Self::rule)?)
+            let plan = issuance::plan_claim(&state, list, &days, now).map_err(Self::rule)?;
+            if state.held_until.is_some() {
+                if let Some(born) = Self::member_born(&plan.state) {
+                    Self::count_member(&plan.state, born)?;
+                }
+            }
+            Self::apply(plan)
         }
 
         /// Pays the welcome gift of a first verification at once, if a
@@ -999,8 +1025,10 @@ pub mod pallet {
             list: &[Params],
             now: Timestamp,
         ) -> DispatchResult {
-            let active = Accounts::<T>::get(account)
-                .is_some_and(|state| state.status == AccountStatus::Active);
+            // Not during a new-member hold: its release pays (ADR 0044).
+            let active = Accounts::<T>::get(account).is_some_and(|state| {
+                state.status == AccountStatus::Active && state.held_until.is_none()
+            });
             if welcome && active {
                 Self::do_claim(account, list, now)?;
             }

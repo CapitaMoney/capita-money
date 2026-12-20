@@ -338,6 +338,9 @@ pub struct Issuance {
     pub distribution: PolicyRules,
     /// The payout ceiling: the formula.
     pub release: PolicyRules,
+    /// Days after the first verification before anything is created for
+    /// a new member (ADR 0044).
+    pub new_member_hold_days: Rule<u16>,
     /// How far back a claim reaches.
     pub claim_window: Rule<Span>,
     /// Delay before issued money is usable.
@@ -925,6 +928,7 @@ impl RuleSet {
             backing: BackingParams {
                 money_target_months: i.backing.money_target_months.value,
             },
+            new_member_hold_days: i.new_member_hold_days.value,
         })
     }
 
@@ -1454,6 +1458,11 @@ impl RuleSet {
                 "issuance.release.policy",
                 &i.release.policy,
                 i.release.policy.value.clone(),
+            ),
+            value(
+                "issuance.new_member_hold_days",
+                &i.new_member_hold_days,
+                i.new_member_hold_days.value.to_string(),
             ),
         ]);
         lines.extend([

@@ -92,6 +92,7 @@ fn alpha() -> IssuanceParams {
         backing: BackingParams {
             money_target_months: 2,
         },
+        new_member_hold_days: 0,
     }
 }
 

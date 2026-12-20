@@ -160,9 +160,21 @@ export function birthdaysDue(view, now) {
 export function claimableCents(view, now) {
   const a = view?.account;
   if (!a || a.status !== "active") return 0;
+  if (isHeld(view, now)) return 0; // the new-member hold: nothing is created before it ends
   const ripe = a.carriedCents > 0 && Math.floor(now / 1000) >= a.carriedRipeAt ? a.carriedCents : 0;
   return ripe + birthdaysDue(view, now);
 }
+
+/**
+ * The new-member hold (ADR 0044): after the first verification nothing is
+ * created for a week; the first claim from its end releases the welcome
+ * gift and what fell due meanwhile. `heldUntil` (seconds) or null.
+ */
+export const heldUntil = (view) => view?.account?.heldUntil ?? null;
+/** Whether the hold still keeps the account's Capita at `now` (ms). */
+export const isHeld = (view, now) => heldUntil(view) !== null && Math.floor(now / 1000) < heldUntil(view);
+/** Whether a claim at `now` (ms) would end the hold. */
+export const releases = (view, now) => heldUntil(view) !== null && !isHeld(view, now);
 
 /**
  * The next birthday after `now`: { t (ms), age, cents } – the cents at

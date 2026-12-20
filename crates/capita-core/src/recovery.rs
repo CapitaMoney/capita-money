@@ -161,12 +161,15 @@ pub fn plan_move(
     // earns no second one.
     new.born = from.born;
     new.welcome_gift_made = from.welcome_gift_made || to.welcome_gift_made;
+    // So does a new-member hold not over yet: a new key does not end it.
+    new.held_until = from.held_until.or(to.held_until);
     take_birth(&mut new, params, days, attestation.born, now)?;
 
     old.person = None;
     old.level = VerificationLevel(0);
     old.level_until = None;
     old.born = None;
+    old.held_until = None;
     old.status = AccountStatus::Closed;
 
     events.extend(vec![

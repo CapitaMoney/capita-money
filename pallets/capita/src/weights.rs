@@ -126,11 +126,13 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		//  Measured:  `50921`
 		//  Estimated: `167065`
 		// Estimated, not measured (task 2.66, ADR 0043): 16 versions of the
-		// rules read one by one instead of one list of 16.
+		// rules read one by one instead of one list of 16. Task 2.48 (ADR
+		// 0044): the claim that ends a new-member hold counts the member
+		// (+6 reads, +6 writes). Re-measure on capita-mini.
 		// Minimum execution time: 1_304_112_000 picoseconds.
-		Weight::from_parts(1_332_714_000, 176_665)
-			.saturating_add(T::DbWeight::get().reads(92_u64))
-			.saturating_add(T::DbWeight::get().writes(7_u64))
+		Weight::from_parts(1_352_714_000, 180_665)
+			.saturating_add(T::DbWeight::get().reads(98_u64))
+			.saturating_add(T::DbWeight::get().writes(13_u64))
 	}
 	/// Storage: `Capita::ClosedUntil` (r:1 w:0)
 	/// Proof: `Capita::ClosedUntil` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
@@ -640,11 +642,13 @@ impl WeightInfo for () {
 		//  Measured:  `50921`
 		//  Estimated: `167065`
 		// Estimated, not measured (task 2.66, ADR 0043): 16 versions of the
-		// rules read one by one instead of one list of 16.
+		// rules read one by one instead of one list of 16. Task 2.48 (ADR
+		// 0044): the claim that ends a new-member hold counts the member
+		// (+6 reads, +6 writes). Re-measure on capita-mini.
 		// Minimum execution time: 1_304_112_000 picoseconds.
-		Weight::from_parts(1_332_714_000, 176_665)
-			.saturating_add(RocksDbWeight::get().reads(92_u64))
-			.saturating_add(RocksDbWeight::get().writes(7_u64))
+		Weight::from_parts(1_352_714_000, 180_665)
+			.saturating_add(RocksDbWeight::get().reads(98_u64))
+			.saturating_add(RocksDbWeight::get().writes(13_u64))
 	}
 	/// Storage: `Capita::ClosedUntil` (r:1 w:0)
 	/// Proof: `Capita::ClosedUntil` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)

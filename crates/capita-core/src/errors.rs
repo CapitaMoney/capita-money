@@ -112,6 +112,9 @@ pub enum CoreError {
     /// host has not recorded yet (`ports::PayoutDays`): close that day
     /// first.
     DayNotClosed,
+    /// The account is in its new-member hold: nothing is created for it
+    /// before the hold ends (ADR 0044).
+    OnHold,
     /// A sponsor filter uses an attribute key that is not published.
     UnknownSponsorKey,
     /// A claim would have to be split into more pieces than the core
@@ -153,6 +156,7 @@ impl fmt::Display for CoreError {
             Self::OtherLenderOutstanding => f.write_str("debt to another lender outstanding"),
             Self::RepaymentExceedsDebt => f.write_str("repayment exceeds the debt"),
             Self::DayNotClosed => f.write_str("live numbers of the day not recorded yet"),
+            Self::OnHold => f.write_str("new-member hold: nothing is created before it ends"),
             Self::UnknownSponsorKey => f.write_str("attribute key not published for sponsors"),
             Self::TooManySegments => f.write_str("too many accrual segments"),
         }

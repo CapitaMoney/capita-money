@@ -301,7 +301,8 @@ export function decodeAccount(bytes) {
   const levelUntil = r.option(() => r.u64());
   const country = r.option(() => { const c = r.country(); r.take(8); return c; });
   const born = r.option(() => r.date());
-  const welcomed = r.u8() === 1; // the welcome gift was paid: a member
+  const welcomed = r.u8() === 1; // the welcome gift was accounted (paid, or waiting in the hold)
+  const heldUntil = r.option(() => r.u64()); // the new-member hold: nothing created before (ADR 0044)
   r.take(16 + 8); // seniority ramp of the cap
   r.take(8 + 16 + 8); // issuance by rate: anchor, rate, paid since the anchor
   const paidUntil = r.u64();
@@ -315,7 +316,7 @@ export function decodeAccount(bytes) {
   const moves = r.u64(); // ledger operations of this account so far
   r.take(8); // revision
   r.end("account");
-  return { person, status, moveUntil, openedAt, level, levelUntil, country, born, welcomed, paidUntil, lastClaim, carriedCents, carriedRipeAt, demurrageSettledAt, moves };
+  return { person, status, moveUntil, openedAt, level, levelUntil, country, born, welcomed, heldUntil, paidUntil, lastClaim, carriedCents, carriedRipeAt, demurrageSettledAt, moves };
 }
 
 /** One age group of the payout schedule: weight (ppm), lid (years or null), cap (cents, null = the GNI). */
@@ -363,10 +364,11 @@ function issuance(r) {
     policy[formula] = names[tag];
   }
   const moneyTargetMonths = r.u8();
+  const newMemberHoldDays = r.u16();
   return {
     minLevel, workingFromAge, pensionFromAge, kids, working, pension, gniDefaultCents, gni,
     stepCents, backingTargetPpm, ceilingStartCents, ceilingMaxCents, holdDays, seedCents,
-    policy, moneyTargetMonths,
+    policy, moneyTargetMonths, newMemberHoldDays,
   };
 }
 

@@ -409,6 +409,16 @@ pub(crate) fn take_birth(
         .ok_or(CoreError::DayNotClosed)?;
     let amount = rules.welcome_gift(paid);
     state.welcome_gift_made = true;
+    // The first verification of a person starts the new-member hold (ADR
+    // 0044): the gift waits, set aside, and nothing else is created.
+    if rules.new_member_hold_days > 0 {
+        let secs = Duration::DAY
+            .secs()
+            .checked_mul(u64::from(rules.new_member_hold_days))
+            .ok_or(ArithmeticError::Overflow)?;
+        let hold = Duration::from_secs(secs);
+        state.held_until = Some(now.checked_add(hold)?);
+    }
     set_aside(state, params, amount, now)
 }
 
@@ -429,6 +439,10 @@ pub(crate) fn take_birth(
 /// days since then (a birthday on a day not closed yet is refused:
 /// [`CoreError::DayNotClosed`]).
 ///
+/// During the new-member hold nothing is minted ([`CoreError::OnHold`]);
+/// the first claim from its end on releases it: it mints the welcome gift
+/// and everything that fell due meanwhile at once (ADR 0044).
+///
 /// Offene Frage: B4 claim or automatic – "automatic" is the host calling
 /// this function on a schedule.
 pub fn plan_claim(
@@ -442,6 +456,12 @@ pub fn plan_claim(
     require_active(state)?;
     let params = in_force_at(list, now)?;
     require_settled(state, params, now)?;
+    if let Some(until) = state.held_until {
+        if now < until {
+            return Err(CoreError::OnHold);
+        }
+        next.held_until = None;
+    }
 
     // Ripening = delayed mint: only what accrued up to the horizon is ripe.
     let mut issued = Amount::ZERO;

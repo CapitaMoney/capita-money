@@ -164,6 +164,12 @@ status = "example"
 source = "fixture"
 note = "Fixture."
 
+[issuance.new_member_hold_days]
+value = 7
+status = "default"
+source = "test"
+note = "New-member hold."
+
 # The steps an account can stand on, lowest first. A new account stands on
 # the first step. The incentive ladder with many steps was dropped for now
 # (diary 2026-11-13); what remains is: not verified, verified.

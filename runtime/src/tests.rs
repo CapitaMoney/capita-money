@@ -431,8 +431,9 @@ fn the_alpha_rules_run_on_the_chain_whatever_their_numbers() {
 }
 
 /// The payout schedule under the alpha rules, from the identity service's
-/// claim to the ledger (ADR 0036): the first verification pays the welcome
-/// gift at once; sales between members make room; a birthday pays that
+/// claim to the ledger (ADR 0036): the first verification sets the welcome
+/// gift aside, the first claim after the new-member hold brings it (ADR
+/// 0044); sales between members make room; a birthday pays that
 /// day's amount per weighted year times the age weight. The numbers come
 /// from the rules file and the chain's own live numbers.
 #[test]
@@ -458,21 +459,38 @@ fn a_verified_person_is_paid_from_the_market_under_the_alpha_rules() {
         start_block(1, 0);
         assert_ok!(run(Charlie, 0, pallet_capita::Call::open {}));
         assert_eq!(balance(Charlie), 0);
-        // Presenting the claim is all Charlie does: the gift arrives at once.
+        // Presenting the claim sets the gift aside; the new-member hold
+        // (ADR 0044) keeps it from being created for a week.
         assert_ok!(run(Charlie, 1, present(dated(Charlie, 1, born), None)));
         let gift = cents(welcome_gift(
             &rules.issuance.welcome,
             today().paid_per_weighted_year(),
         ));
         assert_eq!(gift, cents(rules.issuance.welcome.seed));
-        assert_eq!(balance(Charlie), gift);
+        assert_eq!(balance(Charlie), 0);
         let state = pallet_capita::Accounts::<Runtime>::get(core_id(Charlie)).unwrap();
         assert_eq!(state.born, Some(born));
         assert!(state.welcome_gift_made);
-        // Dave joins too; the two are members. (Verified without a date of
-        // birth one would be no member and get no gift: pallet tests.)
+        let hold = u64::from(rules.issuance.new_member_hold_days) * 86_400;
+        assert_eq!(hold, 7 * 86_400);
+        assert_eq!(state.held_until, Some(Timestamp::from_secs(T0 + hold)));
+        assert_eq!(
+            run(Charlie, 2, pallet_capita::Call::claim {}),
+            Err(pallet_capita::Error::<Runtime>::OnHold.into())
+        );
+        // Dave joins too. Neither is a member yet. (Verified without a date
+        // of birth one would be no member and get no gift: pallet tests.)
         assert_ok!(run(Dave, 0, pallet_capita::Call::open {}));
         assert_ok!(run(Dave, 1, present(dated(Dave, 4, elder), None)));
+        assert_eq!(pallet_capita::VerifiedMembers::<Runtime>::get(), 0);
+        end_block();
+
+        // The hold is over: the first claim brings the gift, and the two
+        // are members.
+        start_block(2, hold);
+        assert_ok!(run(Charlie, 3, pallet_capita::Call::claim {}));
+        assert_eq!(balance(Charlie), gift);
+        assert_ok!(run(Dave, 2, pallet_capita::Call::claim {}));
         assert_eq!(pallet_capita::VerifiedMembers::<Runtime>::get(), 2);
         // Dave sells Charlie something: the market (here root) records it.
         let total_weight = 18 + 77;
@@ -488,11 +506,11 @@ fn a_verified_person_is_paid_from_the_market_under_the_alpha_rules() {
         );
         end_block();
 
-        // A newer claim a week later: no second gift. The sale made room:
+        // A newer claim a day later: no second gift. The sale made room:
         // revenue minus the two seeds, over 18 + 77 weighted years: 1.00.
-        start_block(2, 7 * 86_400);
-        assert_ok!(run(Charlie, 2, present(dated(Charlie, 3, born), None)));
-        assert_ok!(run(Charlie, 3, pallet_capita::Call::claim {}));
+        start_block(3, hold + 86_400);
+        assert_ok!(run(Charlie, 4, present(dated(Charlie, 3, born), None)));
+        assert_ok!(run(Charlie, 5, pallet_capita::Call::claim {}));
         assert_eq!(balance(Charlie), gift);
         assert_eq!(
             pallet_capita::UncoveredRoom::<Runtime>::get().cents(),
@@ -506,20 +524,20 @@ fn a_verified_person_is_paid_from_the_market_under_the_alpha_rules() {
 
         // The second before the 37th birthday (17 May 2027, 00:00 UTC).
         let birthday = born.birthday(37).and_then(Date::start).unwrap().secs() - T0;
-        start_block(3, birthday - 1);
-        assert_ok!(run(Charlie, 4, pallet_capita::Call::claim {}));
+        start_block(4, birthday - 1);
+        assert_ok!(run(Charlie, 6, pallet_capita::Call::claim {}));
         assert_eq!(balance(Charlie), gift);
         end_block();
         // The birthday: min(37, 18) × that day's amount, at most the cap.
-        start_block(4, birthday + 5);
-        assert_ok!(run(Charlie, 5, pallet_capita::Call::claim {}));
+        start_block(5, birthday + 5);
+        assert_ok!(run(Charlie, 7, pallet_capita::Call::claim {}));
         let paid = today().paid_per_weighted_year();
         assert_eq!(paid.cents(), 100);
         let payout = cents(birthday_payout(&rules.issuance, 37, None, paid).unwrap());
         assert_eq!(payout, 1_800);
         assert_eq!(balance(Charlie), gift + payout);
         // Claimed once.
-        assert_ok!(run(Charlie, 6, pallet_capita::Call::claim {}));
+        assert_ok!(run(Charlie, 8, pallet_capita::Call::claim {}));
         assert_eq!(balance(Charlie), gift + payout);
         end_block();
     });
@@ -1479,6 +1497,7 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
             "country": state.residence.map(|r| country(r.country)),
             "born": state.born.map(date),
             "welcomed": state.welcome_gift_made,
+            "heldUntil": state.held_until.map(Timestamp::secs),
             "paidUntil": state.issuance.paid_until.secs(),
             "lastClaim": state.issuance.last_claim.secs(),
             "carriedCents": state.issuance.carried.cents(),
@@ -1531,6 +1550,7 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
                             "release": i.policy.release.name(),
                         },
                         "moneyTargetMonths": i.backing.money_target_months,
+                        "newMemberHoldDays": i.new_member_hold_days,
                     },
                     "claimWindow": p.claim_window.secs(),
                     "demurragePpm": p.demurrage.rate.ppm(),
@@ -1625,9 +1645,10 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
             ..claim(who, capita_rules::alpha::TOP_LEVEL.0, serial, 300)
         };
         // 15 January 2027: Charlie, 36, and Eve, 77, open accounts and are
-        // verified (the welcome gift); Dave opens one. Eve buys from
-        // Charlie for 97.00 (recorded by the market, here root); Charlie
-        // pays Dave 0.25.
+        // verified (the welcome gift set aside, the new-member hold
+        // begins); Dave opens one. A week later the hold is over: both
+        // claim the gift, Eve buys from Charlie for 97.00 (recorded by the
+        // market, here root); Charlie pays Dave 0.25.
         start_block(1, 0);
         assert_ok!(run(Charlie, 0, pallet_capita::Call::open {}));
         assert_ok!(run(Charlie, 1, present(dated(Charlie, 1, born), None)));
@@ -1638,6 +1659,23 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
             present(dated(Sr25519Keyring::Eve, 2, elder), None)
         ));
         assert_ok!(run(Dave, 0, pallet_capita::Call::open {}));
+        // Nothing created yet: no balance stored.
+        let held = pallet_capita::Accounts::<Runtime>::get(core_id(Charlie)).unwrap();
+        assert!(held.held_until.is_some());
+        accounts.push(json!({
+            "name": "verified, in the new-member hold",
+            "balance": { "bytes": hex(&capita_core::types::Balance::from_cents(0).encode()), "cents": 0 },
+            "account": {
+                "bytes": hex(&raw(&pallet_capita::Accounts::<Runtime>::hashed_key_for(core_id(Charlie)))),
+                "view": account_view(&held),
+            },
+            "due": [],
+        }));
+        end_block();
+        let hold = 7 * 86_400;
+        start_block(2, hold);
+        assert_ok!(run(Charlie, 2, pallet_capita::Call::claim {}));
+        assert_ok!(run(Sr25519Keyring::Eve, 2, pallet_capita::Call::claim {}));
         sudo(
             0,
             pallet_capita::Call::record_sale {
@@ -1649,7 +1687,7 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
         );
         assert_ok!(run(
             Charlie,
-            2,
+            3,
             pallet_capita::Call::transfer {
                 to: Dave.to_account_id(),
                 amount: Amount::from_cents(25),
@@ -1664,9 +1702,9 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
         // before, from the day itself, from within the claim window and
         // from after.
         let birthday = born.birthday(37).and_then(Date::start).unwrap().secs();
-        skip_to(2);
-        start_block(2, birthday + 5 - T0);
-        assert_ok!(run(Sr25519Keyring::Eve, 2, pallet_capita::Call::claim {}));
+        skip_to(3);
+        start_block(3, birthday + 5 - T0);
+        assert_ok!(run(Sr25519Keyring::Eve, 3, pallet_capita::Call::claim {}));
         let birthday_day = Date::of(Timestamp::from_secs(birthday))
             .unwrap()
             .day_number()
@@ -1693,7 +1731,7 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
             &list,
             birthday + 5,
         );
-        assert_ok!(run(Charlie, 3, pallet_capita::Call::claim {}));
+        assert_ok!(run(Charlie, 4, pallet_capita::Call::claim {}));
         assert!(expected > 0, "the alpha rules pay birthdays");
         assert!(balance(Charlie) - before >= i64::try_from(expected).unwrap());
         end_block();
