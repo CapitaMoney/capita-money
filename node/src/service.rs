@@ -243,6 +243,17 @@ pub fn new_full<
             metrics,
         })?;
 
+    // two blocks of one writer for one slot: reported by every full node
+    // that sees both (ADR 0049)
+    task_manager.spawn_handle().spawn(
+        "block-equivocations",
+        None,
+        crate::equivocation::watch_block_equivocations(
+            client.clone(),
+            OffchainTransactionPoolFactory::new(transaction_pool.clone()),
+        ),
+    );
+
     if config.offchain_worker.enabled {
         let offchain_workers =
             sc_offchain::OffchainWorkers::new(sc_offchain::OffchainWorkerOptions {
@@ -312,6 +323,7 @@ pub fn new_full<
         );
 
         let slot_duration = sc_consensus_aura::slot_duration(&*client)?;
+        let finality_client = client.clone();
 
         let aura = sc_consensus_aura::start_aura::<AuraPair, _, _, _, _, _, _, _, _, _, _>(
             StartAuraParams {
@@ -320,16 +332,23 @@ pub fn new_full<
                 select_chain,
                 block_import,
                 proposer_factory,
-                create_inherent_data_providers: move |_, ()| async move {
-                    let timestamp = sp_timestamp::InherentDataProvider::from_system_time();
+                create_inherent_data_providers: move |_, ()| {
+                    // the last block this node saw final: the chain tells a
+                    // stall of finality from these reports (ADR 0049)
+                    let finality = crate::equivocation::FinalitySeen(
+                        sc_client_api::HeaderBackend::info(&*finality_client).finalized_number,
+                    );
+                    async move {
+                        let timestamp = sp_timestamp::InherentDataProvider::from_system_time();
 
-                    let slot =
+                        let slot =
 						sp_consensus_aura::inherents::InherentDataProvider::from_timestamp_and_slot_duration(
 							*timestamp,
 							slot_duration,
 						);
 
-                    Ok((slot, timestamp, ReencryptionSeed::fresh()))
+                        Ok((slot, timestamp, ReencryptionSeed::fresh(), finality))
+                    }
                 },
                 force_authoring,
                 backoff_authoring_blocks,

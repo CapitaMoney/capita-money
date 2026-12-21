@@ -1,6 +1,6 @@
 # ADR 0033 – Layered node network: light clients, full nodes, writers in shifts, archives
 
-Status: stages 1 and 2 built (`pallets/writers`, `runtime/src/writers.rs`; `app/chain/light.js`), test data only; stage 3 open. Direction decided by the owner on 2026-11-25 (rules diary 31: "Yes, adopt it"); the design and the numbers are Claude's defaults under full automation, the owner's open choices marked `Offene Frage`. Concept with the security discussion: `P04.7_technical-building-details/node-network.md` of the project. Builds on [ADR 0010](0010-test-chain.md) and [ADR 0031](0031-own-copies-of-duniter-code.md).
+Status: stages 1 and 2 built (`pallets/writers`, `runtime/src/writers.rs`; `app/chain/light.js`), test data only; stage 3 built in part – equivocation reports, stall recovery, node profiles: [ADR 0049](0049-node-network-stage-3.md); BABE randomness and the desktop shell open. Direction decided by the owner on 2026-11-25 (rules diary 31: "Yes, adopt it"); the design and the numbers are Claude's defaults under full automation, the owner's open choices marked `Offene Frage`. Concept with the security discussion: `P04.7_technical-building-details/node-network.md` of the project. Builds on [ADR 0010](0010-test-chain.md) and [ADR 0031](0031-own-copies-of-duniter-code.md).
 
 ## Context
 Rule 31 wants a chain without central servers: (1) every app is a light client and checks the chain itself; (2) desktops and always-on devices run a lightweight full node, opt-in, pruned with warp sync, and the next present device takes over; (3) block writers rotate in shifts among verified persons whose devices are online (heartbeat; one person, one node; absent ones drop out; GRANDPA needs more than 2/3 online); (4) a few archive nodes keep the whole history. Until it is built, the alpha/beta plan stands: own servers, before public beta at least 4 nodes at 3 independent operators.
@@ -31,7 +31,7 @@ Duniter, our parent chain, chooses its writers with `pallet-authority-members` (
 - CI (`node` job): smoldot joins a `--dev` node over WebSocket, sees final blocks and reads values whose proofs it checked; they equal the node's answers.
 - Not yet: chain descriptions shipped with the app per network, a release checkpoint in them (long-range defence), the default switched to light (Offene Frage 5 of the concept).
 
-### Stage 3 (open)
+### Stage 3 (reports, stall recovery, profiles built: ADR 0049; the rest open)
 - Automatic equivocation reports (GRANDPA and Aura) → offences → blacklist, over the historical roots of stage 1.
 - Node profiles "full" (`--state-pruning 256 --blocks-pruning 256 --sync warp`), "writer" (+ `--validator`), "archive" (`--state-pruning archive --blocks-pruning archive`); a desktop shell that runs the node in the background.
 - Unbiased randomness (BABE's VRF, as Duniter) to reshuffle the ring, before the candidates grow large; automatic stall recovery before the anchors are retired.

@@ -63,6 +63,39 @@ thread_local! {
     pub static PERSONS: RefCell<BTreeMap<u64, u32>> = const { RefCell::new(BTreeMap::new()) };
     /// Account → its node key.
     pub static KEYS: RefCell<BTreeMap<u64, u64>> = const { RefCell::new(BTreeMap::new()) };
+    /// The writer of the block now.
+    pub static AUTHOR: RefCell<Option<u64>> = const { RefCell::new(None) };
+    /// The slot of the block now.
+    pub static SLOT: RefCell<u64> = const { RefCell::new(0) };
+    /// The stalls noted: (delay, from, change dropped).
+    pub static STALLS: RefCell<Vec<(u64, u64, bool)>> = const { RefCell::new(Vec::new()) };
+}
+
+pub struct ListedAuthor;
+
+impl frame_support::traits::FindAuthor<u64> for ListedAuthor {
+    fn find_author<'a, I>(_digests: I) -> Option<u64>
+    where
+        I: 'a + IntoIterator<Item = (frame_support::ConsensusEngineId, &'a [u8])>,
+    {
+        AUTHOR.with(|a| *a.borrow())
+    }
+}
+
+pub struct ListedSlot;
+
+impl frame_support::traits::Get<crate::Slot> for ListedSlot {
+    fn get() -> crate::Slot {
+        SLOT.with(|s| crate::Slot::from(*s.borrow()))
+    }
+}
+
+pub struct ListedStalls;
+
+impl crate::Stall<u64> for ListedStalls {
+    fn note(delay: u64, from: u64, change_dropped: bool) {
+        STALLS.with(|s| s.borrow_mut().push((delay, from, change_dropped)));
+    }
 }
 
 /// `who` becomes person `person`.
@@ -139,6 +172,14 @@ impl pallet_capita_writers::Config for Test {
     type MaxCandidates = ConstU32<6>;
     type UnsignedPriority = ConstU64<100>;
     type HeartbeatLongevity = ConstU64<10>;
+    type FindAuthor = ListedAuthor;
+    type SlotNow = ListedSlot;
+    type KeyOwnerProof = sp_core::Void;
+    type EquivocationReportSystem = ();
+    type Stall = ListedStalls;
+    type StallAfter = ConstU64<10>;
+    type StallDelay = ConstU64<2>;
+    type KeepShifts = ConstU32<4>;
     type WeightInfo = ();
     #[cfg(feature = "runtime-benchmarks")]
     type BenchmarkHelper = ListedPersons;
@@ -163,6 +204,9 @@ impl crate::BenchmarkHelper<u64, u32, UintAuthorityId> for ListedPersons {
 /// The anchors of the tests: accounts 100 and 101, both with keys.
 pub fn new_test_ext() -> sp_io::TestExternalities {
     PERSONS.with(|p| p.borrow_mut().clear());
+    AUTHOR.with(|a| *a.borrow_mut() = None);
+    SLOT.with(|s| *s.borrow_mut() = 0);
+    STALLS.with(|s| s.borrow_mut().clear());
     KEYS.with(|k| {
         let mut k = k.borrow_mut();
         k.clear();

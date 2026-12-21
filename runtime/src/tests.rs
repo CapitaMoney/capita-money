@@ -2513,6 +2513,281 @@ fn a_candidate_whose_claim_is_taken_back_is_taken_off_at_the_next_shift() {
     });
 }
 
+// ------------------------------------------- node network stage 3 (ADR 0049)
+
+/// The four verified register their nodes and beat in shift 0; from shift
+/// 2 on they write beside Alice. Block `2 * HOURS` is the last closed.
+fn four_write_from_shift_two() {
+    four_are_verified();
+    start_block(6, 36);
+    for who in FOUR {
+        assert_ok!(run(who, 2, join_call(who)));
+    }
+    for (index, who) in (2u32..).zip(FOUR) {
+        assert_ok!(Executive::apply_extrinsic(heartbeat_of(who, index)).unwrap());
+    }
+    end_block();
+    block(HOURS);
+    block(2 * HOURS);
+    assert_eq!(writers_now().len(), 5);
+}
+
+/// The slot of block `number` of a chain with a block every 6 seconds.
+fn slot_of(number: BlockNumber) -> Slot {
+    Slot::from((T0 + u64::from(number) * 6) * 1_000 / SLOT_DURATION)
+}
+
+/// A header of block `number` for `slot`, with `state` as its state root,
+/// sealed by the Aura key `key` as a node seals it.
+fn sealed_header(
+    number: BlockNumber,
+    slot: Slot,
+    state: u8,
+    key: &sp_core::sr25519::Pair,
+) -> Header {
+    let mut header = Header::new(
+        number,
+        Default::default(),
+        sp_core::H256::repeat_byte(state),
+        Default::default(),
+        Digest {
+            logs: vec![DigestItem::PreRuntime(AURA_ENGINE_ID, slot.encode())],
+        },
+    );
+    let signature = key.sign(header.hash().as_ref());
+    header
+        .digest_mut()
+        .push(DigestItem::Seal(AURA_ENGINE_ID, signature.encode()));
+    header
+}
+
+fn block_report(
+    proof: pallet_capita_writers::BlockEquivocationProof<Header, AuraId>,
+    key_owner_proof: sp_session::MembershipProof,
+) -> UncheckedExtrinsic {
+    UncheckedExtrinsic::new_bare(RuntimeCall::Writers(
+        pallet_capita_writers::Call::report_block_equivocation {
+            proof: Box::new(proof),
+            key_owner_proof,
+        },
+    ))
+}
+
+#[test]
+fn a_writer_that_wrote_two_blocks_for_one_slot_is_barred() {
+    use frame_support::traits::KeyOwnerProofSystem as _;
+    dev().execute_with(|| {
+        four_write_from_shift_two();
+        let number = 2 * HOURS + 3;
+        skip_to(number);
+        start_block(number, u64::from(number) * 6);
+        let (aura, _) = node_of(Charlie);
+        let key = AuraId::from(aura.public());
+        let key_owner_proof =
+            crate::Historical::prove((<AuraId as sp_runtime::RuntimeAppPublic>::ID, key.clone()))
+                .expect("Charlie writes in shift 2");
+        let proof_for = |slot: Slot| pallet_capita_writers::BlockEquivocationProof {
+            offender: key.clone(),
+            slot,
+            first_header: sealed_header(number - 1, slot, 1, &aura),
+            second_header: sealed_header(number - 1, slot, 2, &aura),
+        };
+        let bad = TransactionValidityError::Invalid(InvalidTransaction::BadProof);
+        // a slot of shift 1, where Charlie did not write: refused
+        assert_eq!(
+            Executive::apply_extrinsic(block_report(
+                proof_for(slot_of(HOURS + 5)),
+                key_owner_proof.clone()
+            )),
+            Err(bad)
+        );
+        // the same block twice proves nothing
+        let mut same = proof_for(slot_of(number - 1));
+        same.second_header = same.first_header.clone();
+        assert_eq!(
+            Executive::apply_extrinsic(block_report(same, key_owner_proof.clone())),
+            Err(bad)
+        );
+        // never taken from the network
+        assert_eq!(
+            pool(block_report(
+                proof_for(slot_of(number - 1)),
+                key_owner_proof.clone()
+            )),
+            Err(TransactionValidityError::Invalid(InvalidTransaction::Call))
+        );
+        // two blocks of Charlie for one slot of shift 2
+        let proof = proof_for(slot_of(number - 1));
+        assert_ok!(Executive::apply_extrinsic(block_report(
+            proof.clone(),
+            key_owner_proof.clone()
+        ))
+        .unwrap());
+        // barred, node taken off, keys gone
+        assert!(pallet_capita_writers::Blacklist::<Runtime>::contains_key(2));
+        assert_eq!(pallet_capita_writers::Candidates::<Runtime>::get(2), None);
+        assert!(!pallet_session::NextKeys::<Runtime>::contains_key(
+            Charlie.to_account_id()
+        ));
+        System::assert_has_event(
+            pallet_capita_writers::Event::<Runtime>::Equivocated {
+                writer: Charlie.to_account_id(),
+                person: Some(2),
+            }
+            .into(),
+        );
+        // counted once: the keys belong to nobody any more
+        assert_eq!(
+            Executive::apply_extrinsic(block_report(proof, key_owner_proof)),
+            Err(bad)
+        );
+        end_block();
+        // Charlie cannot register again until the authority lifts the bar
+        start_block(number + 1, u64::from(number + 1) * 6);
+        assert_eq!(
+            run(Charlie, 3, join_call(Charlie)),
+            Err(pallet_capita_writers::Error::<Runtime>::Blacklisted.into())
+        );
+        end_block();
+    });
+}
+
+#[test]
+fn a_writer_that_voted_twice_in_one_round_is_barred() {
+    use frame_support::traits::KeyOwnerProofSystem as _;
+    dev().execute_with(|| {
+        four_write_from_shift_two();
+        let number = 2 * HOURS + 1;
+        start_block(number, u64::from(number) * 6);
+        let (_, grandpa) = node_of(Dave);
+        let key = GrandpaId::from(grandpa.public());
+        let set_id = pallet_grandpa::CurrentSetId::<Runtime>::get();
+        let round = 7;
+        let vote = |byte: u8| {
+            let prevote = finality_grandpa::Prevote {
+                target_hash: sp_core::H256::repeat_byte(byte),
+                target_number: number - 1,
+            };
+            let payload = sp_consensus_grandpa::localized_payload(
+                round,
+                set_id,
+                &finality_grandpa::Message::Prevote(prevote.clone()),
+            );
+            (
+                prevote,
+                sp_consensus_grandpa::AuthoritySignature::from(grandpa.sign(&payload)),
+            )
+        };
+        let proof = sp_consensus_grandpa::EquivocationProof::new(
+            set_id,
+            sp_consensus_grandpa::Equivocation::Prevote(finality_grandpa::Equivocation {
+                round_number: round,
+                identity: key.clone(),
+                first: vote(1),
+                second: vote(2),
+            }),
+        );
+        let key_owner_proof = crate::Historical::prove((sp_consensus_grandpa::KEY_TYPE, key))
+            .expect("Dave votes in shift 2");
+        let report = UncheckedExtrinsic::new_bare(RuntimeCall::Grandpa(
+            pallet_grandpa::Call::report_equivocation_unsigned {
+                equivocation_proof: Box::new(proof),
+                key_owner_proof,
+            },
+        ));
+        assert_ok!(Executive::apply_extrinsic(report).unwrap());
+        assert!(pallet_capita_writers::Blacklist::<Runtime>::contains_key(3));
+        assert_eq!(pallet_capita_writers::Candidates::<Runtime>::get(3), None);
+        assert!(!pallet_session::NextKeys::<Runtime>::contains_key(
+            Dave.to_account_id()
+        ));
+        end_block();
+    });
+}
+
+/// The finality report the writer of a block puts in: the last final block
+/// its node saw.
+fn finality_seen(finalized: BlockNumber) -> UncheckedExtrinsic {
+    UncheckedExtrinsic::new_bare(RuntimeCall::Writers(
+        pallet_capita_writers::Call::note_finality { finalized },
+    ))
+}
+
+#[test]
+fn a_shift_whose_finality_stood_still_is_forced_through_without_root() {
+    use crate::MINUTES;
+    dev().execute_with(|| {
+        // shift 1 (from block HOURS, no change of writers): Alice's node
+        // saw block 2 as the last final one
+        block(HOURS);
+        let number = 2 * HOURS - 1;
+        skip_to(number);
+        start_block(number, u64::from(number) * 6);
+        assert_ok!(Executive::apply_extrinsic(finality_seen(2)).unwrap());
+        // one report per block
+        assert!(Executive::apply_extrinsic(finality_seen(2)).is_err());
+        end_block();
+        assert_eq!(
+            pallet_capita_writers::FinalityReports::<Runtime>::get().into_inner(),
+            vec![(Alice.to_account_id(), number, 2)]
+        );
+        // shift 2 starts: GRANDPA forces the change, voting on from block 2
+        block(2 * HOURS);
+        let change = pallet_grandpa::PendingChange::<Runtime>::get().expect("a change");
+        assert_eq!(change.forced, Some(2));
+        assert_eq!(change.delay, MINUTES);
+        // nothing to take back: shift 1 began without a change
+        assert_eq!(pallet_grandpa::CurrentSetId::<Runtime>::get(), 1);
+        assert!(pallet_grandpa::Stalled::<Runtime>::get().is_none());
+        System::assert_has_event(
+            pallet_capita_writers::Event::<Runtime>::StallNoted {
+                from: 2,
+                writers: 1,
+            }
+            .into(),
+        );
+        // the forced change takes effect MINUTES blocks later
+        block(2 * HOURS + MINUTES);
+        assert!(pallet_grandpa::PendingChange::<Runtime>::get().is_none());
+
+        // shift 2: finality follows the blocks – nothing forced at shift 3
+        let number = 3 * HOURS - 1;
+        skip_to(number);
+        start_block(number, u64::from(number) * 6);
+        assert_ok!(Executive::apply_extrinsic(finality_seen(number - 2)).unwrap());
+        end_block();
+        block(3 * HOURS);
+        assert!(pallet_grandpa::PendingChange::<Runtime>::get().is_none());
+        assert_eq!(pallet_grandpa::CurrentSetId::<Runtime>::get(), 1);
+    });
+}
+
+#[test]
+fn a_change_of_writers_that_never_became_final_is_not_counted_twice() {
+    dev().execute_with(|| {
+        // shift 2 begins with a change: Alice → the five (set 1)
+        four_write_from_shift_two();
+        assert_eq!(pallet_grandpa::CurrentSetId::<Runtime>::get(), 1);
+        // nothing became final since block 2: the change of block 2 * HOURS
+        // waits for ever
+        let number = 3 * HOURS - 1;
+        skip_to(number);
+        start_block(number, u64::from(number) * 6);
+        assert_ok!(Executive::apply_extrinsic(finality_seen(2)).unwrap());
+        end_block();
+        block(3 * HOURS);
+        let change = pallet_grandpa::PendingChange::<Runtime>::get().expect("a change");
+        assert_eq!(change.forced, Some(2));
+        // the nodes drop the pending change and count one on from set 0:
+        // the forced change is set 1 for them and for the runtime
+        assert_eq!(pallet_grandpa::CurrentSetId::<Runtime>::get(), 1);
+        assert_eq!(
+            pallet_grandpa::SetIdSession::<Runtime>::get(1),
+            Some(pallet_session::CurrentIndex::<Runtime>::get())
+        );
+    });
+}
+
 // ------------------------------------------------------------------ ballot
 
 /// A secret poll on the test chain, from the census to the count (ADR

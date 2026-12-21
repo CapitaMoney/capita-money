@@ -22,6 +22,8 @@
 mod chain_spec;
 mod cli;
 mod command;
+mod equivocation;
+mod profile;
 mod rpc;
 mod service;
 

@@ -116,7 +116,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     spec_name: alloc::borrow::Cow::Borrowed("capita-test"),
     impl_name: alloc::borrow::Cow::Borrowed("capita-test"),
     authoring_version: 1,
-    spec_version: 21,
+    spec_version: 22,
     impl_version: 1,
     apis: apis::RUNTIME_API_VERSIONS,
     transaction_version: 6,
@@ -263,6 +263,16 @@ mod runtime {
 
     #[runtime::pallet_index(7)]
     pub type Historical = pallet_session::historical;
+
+    /// Offences of block writers (two blocks or two votes for one place),
+    /// each counted once; the writers pallet bars the offender (ADR 0049).
+    #[runtime::pallet_index(8)]
+    pub type Offences = pallet_offences;
+
+    /// Who wrote the block now: the reporter of GRANDPA's equivocation
+    /// reports.
+    #[runtime::pallet_index(9)]
+    pub type Authorship = pallet_authorship;
 
     /// The rules of Capita Money.
     #[runtime::pallet_index(10)]

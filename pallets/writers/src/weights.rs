@@ -57,6 +57,9 @@ pub trait WeightInfo {
 	fn blacklist() -> Weight;
 	fn unblacklist() -> Weight;
 	fn plan(o: u32, g: u32, ) -> Weight;
+	fn report_block_equivocation() -> Weight;
+	fn note_finality() -> Weight;
+	fn punish() -> Weight;
 }
 
 /// Weights for `pallet_capita_writers` using the Substrate node and recommended hardware.
@@ -227,6 +230,31 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 			.saturating_add(Weight::from_parts(0, 2572).saturating_mul(g.into()))
 			.saturating_add(Weight::from_parts(0, 2572).saturating_mul(o.into()))
 	}
+
+	/// Not measured (ADR 0049): estimated by hand – two signature checks of
+	/// headers, a historical proof (trie of one shift's keys), the offence
+	/// pallet's report (r:2 w:2) and the handler ([`Self::punish`]).
+	/// Re-measure on capita-mini.
+	fn report_block_equivocation() -> Weight {
+		Weight::from_parts(150_000_000, 8_000)
+			.saturating_add(T::DbWeight::get().reads(6_u64))
+			.saturating_add(T::DbWeight::get().writes(3_u64))
+			.saturating_add(Self::punish())
+	}
+	/// Not measured: estimated by hand – digest, `Session::Validators` and
+	/// `Writers::FinalityReports` (r:2 w:1).
+	fn note_finality() -> Weight {
+		Weight::from_parts(12_000_000, 2_000)
+			.saturating_add(T::DbWeight::get().reads(2_u64))
+			.saturating_add(T::DbWeight::get().writes(1_u64))
+	}
+	/// Not measured: estimated by hand – as `blacklist` plus the person
+	/// lookup (r:5 w:6).
+	fn punish() -> Weight {
+		Weight::from_parts(40_000_000, 6_000)
+			.saturating_add(T::DbWeight::get().reads(5_u64))
+			.saturating_add(T::DbWeight::get().writes(6_u64))
+	}
 }
 
 // For backwards compatibility and tests.
@@ -395,5 +423,30 @@ impl WeightInfo for () {
 			.saturating_add(RocksDbWeight::get().writes((6_u64).saturating_mul(g.into())))
 			.saturating_add(Weight::from_parts(0, 2572).saturating_mul(g.into()))
 			.saturating_add(Weight::from_parts(0, 2572).saturating_mul(o.into()))
+	}
+
+	/// Not measured (ADR 0049): estimated by hand – two signature checks of
+	/// headers, a historical proof (trie of one shift's keys), the offence
+	/// pallet's report (r:2 w:2) and the handler ([`Self::punish`]).
+	/// Re-measure on capita-mini.
+	fn report_block_equivocation() -> Weight {
+		Weight::from_parts(150_000_000, 8_000)
+			.saturating_add(RocksDbWeight::get().reads(6_u64))
+			.saturating_add(RocksDbWeight::get().writes(3_u64))
+			.saturating_add(Self::punish())
+	}
+	/// Not measured: estimated by hand – digest, `Session::Validators` and
+	/// `Writers::FinalityReports` (r:2 w:1).
+	fn note_finality() -> Weight {
+		Weight::from_parts(12_000_000, 2_000)
+			.saturating_add(RocksDbWeight::get().reads(2_u64))
+			.saturating_add(RocksDbWeight::get().writes(1_u64))
+	}
+	/// Not measured: estimated by hand – as `blacklist` plus the person
+	/// lookup (r:5 w:6).
+	fn punish() -> Weight {
+		Weight::from_parts(40_000_000, 6_000)
+			.saturating_add(RocksDbWeight::get().reads(5_u64))
+			.saturating_add(RocksDbWeight::get().writes(6_u64))
 	}
 }
