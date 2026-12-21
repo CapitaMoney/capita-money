@@ -89,21 +89,30 @@ use sp_runtime::DispatchError;
 /// writer's node saw final.
 pub const INHERENT_IDENTIFIER: sp_inherents::InherentIdentifier = *b"capfinal";
 
-sp_api::decl_runtime_apis! {
-    /// For the node: reports of a writer that wrote two blocks for one slot
-    /// (ADR 0049).
-    pub trait BlockEquivocationApi<AuthorityId: codec::Codec> {
-        /// The proof that `authority` writes in the shift of the block this
-        /// is called at, encoded; none if it does not.
-        fn generate_block_key_ownership_proof(authority: AuthorityId) -> Option<Vec<u8>>;
-        /// Sends the report as a transaction without signer (in the node's
-        /// own pool); none if the proof does not decode or the pool refused.
-        fn submit_report_block_equivocation_unsigned_extrinsic(
-            proof: BlockEquivocationProof<Block::Header, AuthorityId>,
-            key_owner_proof: Vec<u8>,
-        ) -> Option<()>;
+/// The runtime API of the reports (in a module: the macro writes the bound
+/// of `AuthorityId` twice, which clippy flags).
+mod api {
+    #![allow(clippy::multiple_bound_locations)]
+    use super::BlockEquivocationProof;
+    use alloc::vec::Vec;
+
+    sp_api::decl_runtime_apis! {
+        /// For the node: reports of a writer that wrote two blocks for one slot
+        /// (ADR 0049).
+        pub trait BlockEquivocationApi<AuthorityId: codec::Codec> {
+            /// The proof that `authority` writes in the shift of the block this
+            /// is called at, encoded; none if it does not.
+            fn generate_block_key_ownership_proof(authority: AuthorityId) -> Option<Vec<u8>>;
+            /// Sends the report as a transaction without signer (in the node's
+            /// own pool); none if the proof does not decode or the pool refused.
+            fn submit_report_block_equivocation_unsigned_extrinsic(
+                proof: BlockEquivocationProof<Block::Header, AuthorityId>,
+                key_owner_proof: Vec<u8>,
+            ) -> Option<()>;
+        }
     }
 }
+pub use api::*;
 
 /// Number of a shift: the session index of `pallet-session`.
 pub type ShiftIndex = u32;
