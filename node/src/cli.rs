@@ -18,6 +18,12 @@ pub struct Cli {
     #[command(subcommand)]
     pub subcommand: Option<Subcommand>,
 
+    /// What the node is for: `full` (pruned, warp sync), `writer` (full and
+    /// writes blocks), `archive` (keeps the whole history). Adds the
+    /// profile's flags that are not given by hand (docs/node-profiles.md).
+    #[arg(long, value_enum)]
+    pub profile: Option<crate::profile::Profile>,
+
     #[clap(flatten)]
     pub run: sc_cli::RunCmd,
 }

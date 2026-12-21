@@ -38,15 +38,16 @@ use sp_version::RuntimeVersion;
 
 use super::ballot::VerifiedPersons;
 use super::writers::{
-    DuniterPersons, Identified, NoDeposit, NoDirectSessionCalls, SessionNodeKeys, Shifts,
+    AuraSlot, DuniterPersons, GrandpaStall, Identified, NoDeposit, NoDirectSessionCalls,
+    SessionNodeKeys, Shifts, KEEP_SHIFTS,
 };
 use super::{
     blocks,
     identity::{CapitaPurchases, CapitaRules, CredentialLink, DuniterIdentities},
     quota::{KeysGate, WhoSends},
-    AccountId, Aura, Block, BlockNumber, Capita, Hash, Identity, IdtyIndex, Nonce, PalletInfo,
-    Runtime, RuntimeCall, RuntimeEvent, RuntimeOrigin, RuntimeTask, SessionKeys, Signature,
-    Timestamp, DAYS, HOURS, SLOT_DURATION, VERSION,
+    AccountId, Aura, Block, BlockNumber, Capita, Hash, Historical, Identity, IdtyIndex, Nonce,
+    Offences, PalletInfo, Runtime, RuntimeCall, RuntimeEvent, RuntimeOrigin, RuntimeTask,
+    SessionKeys, Signature, Timestamp, Writers, DAYS, HOURS, MINUTES, SLOT_DURATION, VERSION,
 };
 
 const NORMAL_DISPATCH_RATIO: Perbill = Perbill::from_percent(75);
@@ -103,9 +104,32 @@ impl pallet_grandpa::Config for Runtime {
     type WeightInfo = ();
     type MaxAuthorities = ConstU32<32>;
     type MaxNominators = ConstU32<0>;
-    type MaxSetIdSessionEntries = ConstU64<0>;
-    type KeyOwnerProof = sp_core::Void;
-    type EquivocationReportSystem = ();
+    /// Set ids of the shifts still provable: equivocation reports of
+    /// GRANDPA votes (ADR 0049).
+    type MaxSetIdSessionEntries = ConstU64<{ KEEP_SHIFTS as u64 }>;
+    type KeyOwnerProof = sp_session::MembershipProof;
+    type EquivocationReportSystem =
+        pallet_grandpa::EquivocationReportSystem<Self, Offences, Historical, ReportLongevity>;
+}
+
+parameter_types! {
+    /// Blocks an equivocation report may wait in the pool: one shift.
+    pub const ReportLongevity: u64 = HOURS as u64;
+}
+
+/// Offences of block writers, each counted once; the writers pallet is the
+/// handler: it bars the person and removes the node's keys (ADR 0049).
+impl pallet_offences::Config for Runtime {
+    type RuntimeEvent = RuntimeEvent;
+    type IdentificationTuple = pallet_session::historical::IdentificationTuple<Self>;
+    type OnOffenceHandler = Writers;
+}
+
+/// Who wrote the block: the writer of the slot, as the session's list
+/// orders them.
+impl pallet_authorship::Config for Runtime {
+    type FindAuthor = pallet_session::FindAccountFromAuthorIndex<Self, Aura>;
+    type EventHandler = ();
 }
 
 parameter_types! {
@@ -170,6 +194,22 @@ impl pallet_capita_writers::Config for Runtime {
     type UnsignedPriority = HeartbeatPriority;
     /// About one tenth of a shift.
     type HeartbeatLongevity = ConstU64<64>;
+    type FindAuthor = pallet_session::FindAccountFromAuthorIndex<Self, Aura>;
+    type SlotNow = AuraSlot;
+    type KeyOwnerProof = sp_session::MembershipProof;
+    type EquivocationReportSystem = pallet_capita_writers::equivocation::EquivocationReportSystem<
+        Self,
+        Offences,
+        Historical,
+        ReportLongevity,
+    >;
+    type Stall = GrandpaStall;
+    /// Ten minutes without a final block, seen by most writers of the last
+    /// ten minutes of a shift: finality stands still (ADR 0049).
+    type StallAfter = ConstU32<{ 10 * MINUTES }>;
+    /// The next writers take over one minute into the next shift.
+    type StallDelay = ConstU32<{ MINUTES }>;
+    type KeepShifts = ConstU32<KEEP_SHIFTS>;
     type WeightInfo = pallet_capita_writers::weights::SubstrateWeight<Runtime>;
     #[cfg(feature = "runtime-benchmarks")]
     type BenchmarkHelper = crate::benchmarks::Bench;

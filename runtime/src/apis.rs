@@ -21,6 +21,7 @@
 // External crates imports
 use alloc::vec::Vec;
 use frame_support::genesis_builder_helper::{build_state, get_preset};
+use frame_support::traits::KeyOwnerProofSystem;
 use pallet_grandpa::AuthorityId as GrandpaId;
 use sp_api::impl_runtime_apis;
 use sp_consensus_aura::sr25519::AuthorityId as AuraId;
@@ -35,8 +36,8 @@ use sp_version::RuntimeVersion;
 
 // Local module imports
 use super::{
-    AccountId, Aura, Block, Executive, Grandpa, InherentDataExt, Nonce, Runtime,
-    RuntimeGenesisConfig, SessionKeys, System, VERSION,
+    AccountId, Aura, Block, Executive, Grandpa, Historical, InherentDataExt, Nonce, Runtime,
+    RuntimeGenesisConfig, SessionKeys, System, Writers, VERSION,
 };
 
 impl_runtime_apis! {
@@ -142,24 +143,46 @@ impl_runtime_apis! {
             Grandpa::current_set_id()
         }
 
+        /// Votes signed twice (ADR 0049): sent by the node's GRANDPA voter.
         fn submit_report_equivocation_unsigned_extrinsic(
-            _equivocation_proof: sp_consensus_grandpa::EquivocationProof<
+            equivocation_proof: sp_consensus_grandpa::EquivocationProof<
                 <Block as BlockT>::Hash,
                 NumberFor<Block>,
             >,
-            _key_owner_proof: sp_consensus_grandpa::OpaqueKeyOwnershipProof,
+            key_owner_proof: sp_consensus_grandpa::OpaqueKeyOwnershipProof,
         ) -> Option<()> {
-            None
+            let key_owner_proof = key_owner_proof.decode()?;
+            Grandpa::submit_unsigned_equivocation_report(equivocation_proof, key_owner_proof)
         }
 
+        /// The proof that the key votes in the shift now.
         fn generate_key_ownership_proof(
             _set_id: sp_consensus_grandpa::SetId,
-            _authority_id: GrandpaId,
+            authority_id: GrandpaId,
         ) -> Option<sp_consensus_grandpa::OpaqueKeyOwnershipProof> {
-            // NOTE: this is the only implementation possible since we've
-            // defined our key owner proof type as a bottom type (i.e. a type
-            // with no values).
-            None
+            use codec::Encode;
+            Historical::prove((sp_consensus_grandpa::KEY_TYPE, authority_id))
+                .map(|proof| proof.encode())
+                .map(sp_consensus_grandpa::OpaqueKeyOwnershipProof::new)
+        }
+    }
+
+    /// Blocks written twice for one slot (ADR 0049): sent by the node's
+    /// watcher (`node/src/equivocation.rs`).
+    impl pallet_capita_writers::BlockEquivocationApi<Block, AuraId> for Runtime {
+        fn generate_block_key_ownership_proof(authority: AuraId) -> Option<Vec<u8>> {
+            use codec::Encode;
+            Historical::prove((<AuraId as sp_runtime::RuntimeAppPublic>::ID, authority))
+                .map(|proof| proof.encode())
+        }
+
+        fn submit_report_block_equivocation_unsigned_extrinsic(
+            proof: pallet_capita_writers::BlockEquivocationProof<<Block as BlockT>::Header, AuraId>,
+            key_owner_proof: Vec<u8>,
+        ) -> Option<()> {
+            use codec::Decode;
+            let key_owner_proof = sp_session::MembershipProof::decode(&mut &key_owner_proof[..]).ok()?;
+            Writers::submit_unsigned_block_equivocation_report(proof, key_owner_proof)
         }
     }
 

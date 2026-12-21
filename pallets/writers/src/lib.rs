@@ -40,6 +40,18 @@
 //!   anchors and too few candidates: the writers stay – never an empty list.
 //! - The authority can **blacklist** a person (a node that signed two
 //!   blocks or votes for the same place); a blacklisted person cannot join.
+//! - **Equivocation reports** do the same without the authority (ADR 0049):
+//!   two blocks of one writer for one slot ([`equivocation`], call
+//!   [`Pallet::report_block_equivocation`]) or two GRANDPA votes (the GRANDPA
+//!   pallet's report) reach `pallet-offences`, which calls this pallet as its
+//!   handler: the person is barred, the node's keys are removed – an
+//!   anchor's too.
+//! - **Stall recovery** (ADR 0049): each block's writer notes the last final
+//!   block its node saw ([`Pallet::note_finality`], an inherent). When a
+//!   shift ends and most writers of its last [`Config::StallAfter`] blocks
+//!   saw no final block for longer than that, the chain notes a stall
+//!   ([`Stall`]): GRANDPA then forces the change to the next writers, which
+//!   no longer waits for the old writers to finalize it.
 //!
 //! What the runtime provides: who is a person ([`Persons`]) and the session
 //! keys ([`NodeKeys`]), so that the pallet stays free of `pallet-session`.
@@ -58,11 +70,13 @@ pub use pallet::*;
 
 #[cfg(feature = "runtime-benchmarks")]
 mod benchmarking;
+pub mod equivocation;
 #[cfg(test)]
 mod mock;
 #[cfg(test)]
 mod tests;
 pub mod weights;
+pub use equivocation::{BlockEquivocationProof, Slot, Stall};
 pub use weights::WeightInfo;
 
 use alloc::vec::Vec;
@@ -70,6 +84,35 @@ use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use frame_support::Parameter;
 use scale_info::TypeInfo;
 use sp_runtime::DispatchError;
+
+/// The inherent of the finality reports: the number of the last block the
+/// writer's node saw final.
+pub const INHERENT_IDENTIFIER: sp_inherents::InherentIdentifier = *b"capfinal";
+
+/// The runtime API of the reports (in a module: the macro writes the bound
+/// of `AuthorityId` twice, which clippy flags).
+mod api {
+    #![allow(clippy::multiple_bound_locations)]
+    use super::BlockEquivocationProof;
+    use alloc::vec::Vec;
+
+    sp_api::decl_runtime_apis! {
+        /// For the node: reports of a writer that wrote two blocks for one slot
+        /// (ADR 0049).
+        pub trait BlockEquivocationApi<AuthorityId: codec::Codec> {
+            /// The proof that `authority` writes in the shift of the block this
+            /// is called at, encoded; none if it does not.
+            fn generate_block_key_ownership_proof(authority: AuthorityId) -> Option<Vec<u8>>;
+            /// Sends the report as a transaction without signer (in the node's
+            /// own pool); none if the proof does not decode or the pool refused.
+            fn submit_report_block_equivocation_unsigned_extrinsic(
+                proof: BlockEquivocationProof<Block::Header, AuthorityId>,
+                key_owner_proof: Vec<u8>,
+            ) -> Option<()>;
+        }
+    }
+}
+pub use api::*;
 
 /// Number of a shift: the session index of `pallet-session`.
 pub type ShiftIndex = u32;
@@ -184,11 +227,14 @@ pub fn choose<A: Clone>(
 pub mod pallet {
     use super::*;
     use frame_support::pallet_prelude::*;
+    use frame_support::traits::FindAuthor;
     use frame_system::offchain::{CreateBare, SubmitTransaction};
     use frame_system::pallet_prelude::*;
     use sp_runtime::offchain::storage::{StorageRetrievalError, StorageValueRef};
     use sp_runtime::traits::Saturating;
     use sp_runtime::RuntimeAppPublic;
+    use sp_session::{GetSessionNumber, GetValidatorCount};
+    use sp_staking::offence::OffenceReportSystem;
 
     /// Blocks an offchain worker waits for its heartbeat to arrive before it
     /// sends it again.
@@ -243,6 +289,38 @@ pub mod pallet {
         /// Blocks a heartbeat may wait in the pool.
         #[pallet::constant]
         type HeartbeatLongevity: Get<u64>;
+        /// Who wrote the block now (from its digest): the writer whose
+        /// finality report it carries.
+        type FindAuthor: FindAuthor<Self::AccountId>;
+        /// The slot of the block now.
+        type SlotNow: Get<Slot>;
+        /// The proof that a key wrote in a shift (`pallet-session`
+        /// historical).
+        type KeyOwnerProof: Parameter + GetSessionNumber + GetValidatorCount;
+        /// Checks and hands on reports of two blocks of one writer for one
+        /// slot ([`equivocation::EquivocationReportSystem`]).
+        type EquivocationReportSystem: OffenceReportSystem<
+            Option<Self::AccountId>,
+            (
+                BlockEquivocationProof<HeaderFor<Self>, Self::AuthorityId>,
+                Self::KeyOwnerProof,
+            ),
+        >;
+        /// Where a stall of finality goes (GRANDPA).
+        type Stall: Stall<BlockNumberFor<Self>>;
+        /// Blocks without a final one after which finality counts as
+        /// standing still; only reports of the last as many blocks of a
+        /// shift count.
+        #[pallet::constant]
+        type StallAfter: Get<BlockNumberFor<Self>>;
+        /// Blocks after the start of a shift before its writers take over
+        /// when finality stood still.
+        #[pallet::constant]
+        type StallDelay: Get<BlockNumberFor<Self>>;
+        /// Shifts whose first slot stays known: as long as reports of them
+        /// can be proven (`pallet-session` historical).
+        #[pallet::constant]
+        type KeepShifts: Get<ShiftIndex>;
         /// Weights of the calls and of [`Pallet::plan`], measured by the
         /// benchmarks.
         type WeightInfo: WeightInfo;
@@ -292,6 +370,32 @@ pub mod pallet {
     pub type Planned<T: Config> =
         StorageValue<_, BoundedVec<T::AccountId, T::MaxWriters>, ValueQuery>;
 
+    /// The first slot of each shift still provable: which shift a slot of
+    /// an equivocation report belongs to – the slot after the block that
+    /// started it, whose writer was of the shift before. Shift 0 starts at
+    /// slot 0.
+    #[pallet::storage]
+    pub type ShiftStarts<T: Config> = StorageMap<_, Twox64Concat, ShiftIndex, Slot, OptionQuery>;
+
+    /// The block the shift now started in: its change of writers is the
+    /// one a stall can leave unfinished.
+    #[pallet::storage]
+    pub type ShiftBegan<T: Config> = StorageValue<_, BlockNumberFor<T>, ValueQuery>;
+
+    /// Whether this block carries its finality report already: one per
+    /// block.
+    #[pallet::storage]
+    pub type FinalityNoted<T: Config> = StorageValue<_, bool, ValueQuery>;
+
+    /// The finality reports of the shift now: per writer, the block of its
+    /// last report and the last final block its node saw then.
+    #[pallet::storage]
+    pub type FinalityReports<T: Config> = StorageValue<
+        _,
+        BoundedVec<(T::AccountId, BlockNumberFor<T>, BlockNumberFor<T>), T::MaxWriters>,
+        ValueQuery,
+    >;
+
     #[pallet::genesis_config]
     #[derive(frame_support::DefaultNoBound)]
     pub struct GenesisConfig<T: Config> {
@@ -306,6 +410,7 @@ pub mod pallet {
             let anchors = BoundedVec::<T::AccountId, T::MaxAnchors>::try_from(self.anchors.clone())
                 .unwrap_or_else(|_| panic!("more anchors than MaxAnchors"));
             Anchors::<T>::put(anchors);
+            ShiftStarts::<T>::insert(0, Slot::from(0));
         }
     }
 
@@ -339,6 +444,19 @@ pub mod pallet {
             anchors: u32,
             persons: u32,
         },
+        /// A writer signed two blocks or two votes for one place: the
+        /// person (if it is one) is barred, the node's keys are removed.
+        Equivocated {
+            writer: T::AccountId,
+            person: Option<T::PersonId>,
+        },
+        /// Finality stood still in the shift that ended: the writers of the
+        /// next shift take over without waiting for it, voting on from block
+        /// `from`.
+        StallNoted {
+            from: BlockNumberFor<T>,
+            writers: u32,
+        },
     }
 
     #[pallet::error]
@@ -361,6 +479,14 @@ pub mod pallet {
         NotBlacklisted,
         /// The heartbeat is not for now, from nobody known, or wrongly signed.
         BadHeartbeat,
+        /// The two headers are not two blocks of the offender for one slot.
+        InvalidEquivocationProof,
+        /// The key did not write in the shift of that slot.
+        InvalidKeyOwnershipProof,
+        /// The offence is known already.
+        DuplicateOffenceReport,
+        /// The block carries a finality report already.
+        FinalityNotedTwice,
     }
 
     #[pallet::call]
@@ -519,13 +645,107 @@ pub mod pallet {
             Self::deposit_event(Event::Unblacklisted { person });
             Ok(())
         }
+
+        /// Report a writer that wrote two blocks for one slot. Sent without
+        /// signer by a node that saw both; `key_owner_proof` shows that the
+        /// key wrote in the shift of the slot.
+        #[pallet::call_index(7)]
+        #[pallet::weight(T::WeightInfo::report_block_equivocation())]
+        pub fn report_block_equivocation(
+            origin: OriginFor<T>,
+            proof: alloc::boxed::Box<BlockEquivocationProof<HeaderFor<T>, T::AuthorityId>>,
+            key_owner_proof: T::KeyOwnerProof,
+        ) -> DispatchResultWithPostInfo {
+            ensure_none(origin)?;
+            T::EquivocationReportSystem::process_evidence(None, (*proof, key_owner_proof))?;
+            // a valid report is free
+            Ok(Pays::No.into())
+        }
+
+        /// The last final block the writer's node saw: an inherent of every
+        /// block, put in by its writer.
+        #[pallet::call_index(8)]
+        #[pallet::weight((T::WeightInfo::note_finality(), DispatchClass::Mandatory))]
+        pub fn note_finality(origin: OriginFor<T>, finalized: BlockNumberFor<T>) -> DispatchResult {
+            ensure_none(origin)?;
+            // a mandatory call costs its writer nothing: once per block
+            ensure!(!FinalityNoted::<T>::get(), Error::<T>::FinalityNotedTwice);
+            FinalityNoted::<T>::put(true);
+            let digest = frame_system::Pallet::<T>::digest();
+            let pre_runtime = digest
+                .logs()
+                .iter()
+                .filter_map(|item| item.as_pre_runtime());
+            let Some(writer) = T::FindAuthor::find_author(pre_runtime) else {
+                return Ok(());
+            };
+            let now = frame_system::Pallet::<T>::block_number();
+            // nobody saw a block final that is not written yet
+            let finalized = finalized.min(now.saturating_sub(1u32.into()));
+            FinalityReports::<T>::mutate(|reports| {
+                match reports.iter_mut().find(|(who, _, _)| *who == writer) {
+                    Some(report) => *report = (writer, now, finalized),
+                    // full: more writers than a shift has – a stranger
+                    None => {
+                        let _ = reports.try_push((writer, now, finalized));
+                    }
+                }
+            });
+            Ok(())
+        }
+    }
+
+    #[pallet::inherent]
+    impl<T: Config> ProvideInherent for Pallet<T> {
+        type Call = Call<T>;
+        type Error = sp_inherents::MakeFatalError<()>;
+        const INHERENT_IDENTIFIER: InherentIdentifier = INHERENT_IDENTIFIER;
+
+        /// From the writer's node: its last final block. A node that gives
+        /// none reports nothing; nobody can check another node's view, so
+        /// the check is the majority in [`equivocation::stalled`].
+        fn create_inherent(data: &InherentData) -> Option<Self::Call> {
+            let finalized: BlockNumberFor<T> =
+                data.get_data(&INHERENT_IDENTIFIER).ok().flatten()?;
+            Some(Call::note_finality { finalized })
+        }
+
+        fn is_inherent(call: &Self::Call) -> bool {
+            matches!(call, Call::note_finality { .. })
+        }
     }
 
     #[pallet::validate_unsigned]
     impl<T: Config> ValidateUnsigned for Pallet<T> {
         type Call = Call<T>;
 
-        fn validate_unsigned(_source: TransactionSource, call: &Self::Call) -> TransactionValidity {
+        fn validate_unsigned(source: TransactionSource, call: &Self::Call) -> TransactionValidity {
+            if let Call::report_block_equivocation {
+                proof,
+                key_owner_proof,
+            } = call
+            {
+                // reports come from the node that saw the blocks, never
+                // from the network (as the BABE and GRANDPA reports)
+                if !matches!(
+                    source,
+                    TransactionSource::Local | TransactionSource::InBlock
+                ) {
+                    return InvalidTransaction::Call.into();
+                }
+                T::EquivocationReportSystem::check_evidence((
+                    (**proof).clone(),
+                    key_owner_proof.clone(),
+                ))?;
+                let longevity =
+                    <T::EquivocationReportSystem as OffenceReportSystem<_, _>>::Longevity::get();
+                return ValidTransaction::with_tag_prefix("CapitaWritersBlockEquivocation")
+                    .priority(TransactionPriority::MAX)
+                    .and_provides((proof.offender.clone(), *proof.slot))
+                    .longevity(longevity)
+                    .propagate(false)
+                    .build();
+            }
             let Call::heartbeat {
                 heartbeat,
                 signature,
@@ -541,10 +761,28 @@ pub mod pallet {
                 .propagate(true)
                 .build()
         }
+
+        /// In a block: the finality report is an inherent (no check, the
+        /// writer put it in); everything else as in the pool.
+        fn pre_dispatch(call: &Self::Call) -> Result<(), TransactionValidityError> {
+            if matches!(call, Call::note_finality { .. }) {
+                return Ok(());
+            }
+            Self::validate_unsigned(TransactionSource::InBlock, call).map(|_| ())
+        }
     }
 
     #[pallet::hooks]
     impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
+        fn on_initialize(_now: BlockNumberFor<T>) -> Weight {
+            // the flag of the finality report, taken off in on_finalize
+            T::DbWeight::get().writes(1)
+        }
+
+        fn on_finalize(_now: BlockNumberFor<T>) {
+            FinalityNoted::<T>::kill();
+        }
+
         fn offchain_worker(now: BlockNumberFor<T>) {
             if sp_io::offchain::is_validator() {
                 Self::send_heartbeats(now);
@@ -718,9 +956,84 @@ pub mod pallet {
             Some(writers)
         }
 
-        /// Shift `shift` starts (`SessionManager::start_session`).
+        /// Shift `shift` starts (`SessionManager::start_session`, before
+        /// the session's handlers – GRANDPA among them – see the new
+        /// writers): notes a stall of finality in the shift that ended,
+        /// then remembers the shift's first slot.
         pub fn start(shift: ShiftIndex) {
             CurrentShift::<T>::put(shift);
+            let reports: Vec<_> = FinalityReports::<T>::take()
+                .into_iter()
+                .map(|(_, at, finalized)| (at, finalized))
+                .collect();
+            let now = frame_system::Pallet::<T>::block_number();
+            let began = ShiftBegan::<T>::get();
+            ShiftBegan::<T>::put(now);
+            if let Some(seen) = equivocation::stalled(&reports, now, T::StallAfter::get()) {
+                // below the block that changed the writers at the start of
+                // the shift that ended: a forced change from it or above
+                // would be refused by every node still waiting for that
+                // change to become final (ADR 0049)
+                let from = seen.min(began.saturating_sub(1u32.into()));
+                T::Stall::note(T::StallDelay::get(), from, seen < began);
+                let writers = reports
+                    .iter()
+                    .filter(|(at, _)| now.saturating_sub(*at) <= T::StallAfter::get())
+                    .count();
+                Self::deposit_event(Event::StallNoted {
+                    from,
+                    writers: u32::try_from(writers).unwrap_or(u32::MAX),
+                });
+            }
+            // this block's writer was chosen from the writers before (Aura
+            // takes the new list from the next block on): the shift's own
+            // slots start after it
+            let first = u64::from(T::SlotNow::get()).saturating_add(1);
+            ShiftStarts::<T>::insert(shift, Slot::from(first));
+            if let Some(old) = shift.checked_sub(T::KeepShifts::get()) {
+                ShiftStarts::<T>::remove(old);
+            }
+        }
+
+        /// Whether `slot` lies in shift `shift`: from its first slot to
+        /// before the next shift's (shift 0 from slot 0, written at
+        /// genesis); a shift no longer kept answers no.
+        pub fn slot_in_shift(slot: Slot, shift: ShiftIndex) -> bool {
+            let Some(start) = ShiftStarts::<T>::get(shift) else {
+                return false;
+            };
+            let before_next = shift
+                .checked_add(1)
+                .and_then(ShiftStarts::<T>::get)
+                .is_none_or(|next| slot < next);
+            start <= slot && before_next
+        }
+
+        /// For the node's runtime API: send a report of two blocks of one
+        /// writer for one slot.
+        pub fn submit_unsigned_block_equivocation_report(
+            proof: BlockEquivocationProof<HeaderFor<T>, T::AuthorityId>,
+            key_owner_proof: T::KeyOwnerProof,
+        ) -> Option<()> {
+            T::EquivocationReportSystem::publish_evidence((proof, key_owner_proof)).ok()
+        }
+
+        /// A writer signed two blocks or two votes for one place: a person
+        /// is barred and taken off, the keys of the node are removed (an
+        /// anchor's too: it writes again once its operator set new keys).
+        pub fn punish(writer: &T::AccountId) {
+            let person = T::Persons::person_of(writer);
+            if let Some(person) = person {
+                Blacklist::<T>::insert(person, ());
+                if let Some(candidate) = Candidates::<T>::get(person) {
+                    Self::remove_candidate(person, &candidate);
+                }
+            }
+            T::NodeKeys::unregister(writer);
+            Self::deposit_event(Event::Equivocated {
+                writer: writer.clone(),
+                person,
+            });
         }
 
         fn remove_candidate(
@@ -730,6 +1043,38 @@ pub mod pallet {
             Candidates::<T>::remove(person);
             KeyOwner::<T>::remove(&candidate.key);
             T::NodeKeys::unregister(&candidate.account);
+        }
+    }
+}
+
+/// The handler of `pallet-offences`: the new offender (signed two blocks or
+/// two votes for one place) is punished ([`Pallet::punish`]); the share of
+/// a stake is meaningless here, there is none. `pallet-offences` passes all
+/// offenders of the same kind and time, the earlier ones first; both kinds
+/// here have one offender each, so the new one is the last – the earlier
+/// ones were punished when they were reported (and may have been pardoned
+/// since).
+impl<T: Config, Identification>
+    sp_staking::offence::OnOffenceHandler<
+        T::AccountId,
+        (T::AccountId, Identification),
+        frame_support::weights::Weight,
+    > for Pallet<T>
+{
+    fn on_offence(
+        offenders: &[sp_staking::offence::OffenceDetails<
+            T::AccountId,
+            (T::AccountId, Identification),
+        >],
+        _slash_fraction: &[sp_runtime::Perbill],
+        _session: sp_staking::SessionIndex,
+    ) -> frame_support::weights::Weight {
+        match offenders.last() {
+            Some(details) => {
+                Self::punish(&details.offender.0);
+                T::WeightInfo::punish()
+            }
+            None => frame_support::weights::Weight::zero(),
         }
     }
 }

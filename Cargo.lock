@@ -1832,7 +1832,9 @@ dependencies = [
  "futures",
  "getrandom 0.2.17",
  "jsonrpsee",
+ "log",
  "pallet-capita-ballot",
+ "pallet-capita-writers",
  "sc-basic-authorship",
  "sc-cli",
  "sc-client-api",
@@ -1907,6 +1909,7 @@ dependencies = [
  "capita-rules",
  "curve25519-dalek 4.1.3",
  "duniter-primitives",
+ "finality-grandpa",
  "frame-benchmarking",
  "frame-executive",
  "frame-support",
@@ -1914,6 +1917,7 @@ dependencies = [
  "frame-system-rpc-runtime-api",
  "frame-try-runtime",
  "pallet-aura",
+ "pallet-authorship",
  "pallet-capita",
  "pallet-capita-ballot",
  "pallet-capita-credential",
@@ -1926,6 +1930,7 @@ dependencies = [
  "pallet-grandpa",
  "pallet-identity",
  "pallet-membership",
+ "pallet-offences",
  "pallet-session",
  "pallet-sudo",
  "pallet-timestamp",
@@ -1946,6 +1951,7 @@ dependencies = [
  "sp-offchain",
  "sp-runtime",
  "sp-session",
+ "sp-staking",
  "sp-transaction-pool",
  "sp-version",
  "substrate-wasm-builder",
@@ -9161,9 +9167,15 @@ dependencies = [
  "frame-system",
  "parity-scale-codec",
  "scale-info",
+ "sp-api",
+ "sp-consensus-aura",
+ "sp-consensus-slots",
  "sp-core",
+ "sp-inherents",
  "sp-io",
  "sp-runtime",
+ "sp-session",
+ "sp-staking",
 ]
 
 [[package]]
@@ -9254,6 +9266,21 @@ dependencies = [
  "polkadot-sdk-frame",
  "scale-info",
  "sp-mmr-primitives",
+]
+
+[[package]]
+name = "pallet-offences"
+version = "45.0.0"
+source = "git+https://github.com/CapitaMoney/capita-polkadot-sdk?rev=4fd8081b96595ff1341ba4e7754a21dd8a28bfb8#4fd8081b96595ff1341ba4e7754a21dd8a28bfb8"
+dependencies = [
+ "frame-support",
+ "frame-system",
+ "log",
+ "parity-scale-codec",
+ "scale-info",
+ "serde",
+ "sp-runtime",
+ "sp-staking",
 ]
 
 [[package]]

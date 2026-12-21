@@ -19,10 +19,12 @@ capita-runtime = { workspace = true, default-features = true }
 async-trait = "0.1"
 getrandom = "0.2"
 pallet-capita-ballot = { workspace = true, default-features = true }
+pallet-capita-writers = { workspace = true, default-features = true }
 clap = { workspace = true, features = ["derive"] }
 frame-benchmarking-cli = { workspace = true, optional = true }
 futures = { workspace = true, features = ["thread-pool"] }
 jsonrpsee = { workspace = true, features = ["server"] }
+log = "0.4"
 
 sc-basic-authorship = { workspace = true, default-features = true }
 # without default features: the database RocksDB (C++) is optional, see below

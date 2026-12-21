@@ -41,7 +41,9 @@ frame-system = { workspace = true }
 frame-system-rpc-runtime-api = { workspace = true }
 frame-try-runtime = { workspace = true, optional = true }
 pallet-aura = { workspace = true }
+pallet-authorship = { workspace = true }
 pallet-grandpa = { workspace = true }
+pallet-offences = { workspace = true }
 pallet-session = { workspace = true, features = ["historical"] }
 pallet-sudo = { workspace = true }
 pallet-timestamp = { workspace = true }
@@ -56,10 +58,12 @@ sp-keyring = { workspace = true }
 sp-offchain = { workspace = true }
 sp-runtime = { workspace = true, features = ["serde"] }
 sp-session = { workspace = true }
+sp-staking = { workspace = true }
 sp-transaction-pool = { workspace = true }
 sp-version = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
+finality-grandpa = { version = "0.16.3", default-features = false, features = ["derive-codec"] }
 capita-ballot = { workspace = true, features = ["scale", "trustee", "std", "serde"] }
 capita-keys = { workspace = true, features = ["scale", "std"] }
 ark-bn254 = { version = "0.5", default-features = false }
@@ -88,6 +92,7 @@ std = [
     "frame-system/std",
     "frame-try-runtime?/std",
     "pallet-aura/std",
+    "pallet-authorship/std",
     "pallet-capita-ballot/std",
     "pallet-capita-credential/std",
     "pallet-capita-door/std",
@@ -98,6 +103,7 @@ std = [
     "pallet-capita-writers/std",
     "pallet-capita/std",
     "pallet-grandpa/std",
+    "pallet-offences/std",
     "pallet-session/std",
     "pallet-identity/std",
     "pallet-membership/std",
@@ -117,6 +123,7 @@ std = [
     "sp-offchain/std",
     "sp-runtime/std",
     "sp-session/std",
+    "sp-staking/std",
     "sp-transaction-pool/std",
     "sp-version/std",
     "substrate-wasm-builder",
@@ -136,8 +143,10 @@ runtime-benchmarks = [
     "pallet-capita-kudos/runtime-benchmarks",
     "pallet-capita-quota/runtime-benchmarks",
     "pallet-capita-writers/runtime-benchmarks",
+    "pallet-offences/runtime-benchmarks",
     "pallet-timestamp/runtime-benchmarks",
     "sp-runtime/runtime-benchmarks",
+    "sp-staking/runtime-benchmarks",
 ]
 try-runtime = [
     "frame-executive/try-runtime",
@@ -145,6 +154,7 @@ try-runtime = [
     "frame-system/try-runtime",
     "frame-try-runtime/try-runtime",
     "pallet-aura/try-runtime",
+    "pallet-authorship/try-runtime",
     "pallet-capita-ballot/try-runtime",
     "pallet-capita-credential/try-runtime",
     "pallet-capita-door/try-runtime",
@@ -155,6 +165,7 @@ try-runtime = [
     "pallet-capita-writers/try-runtime",
     "pallet-capita/try-runtime",
     "pallet-grandpa/try-runtime",
+    "pallet-offences/try-runtime",
     "pallet-session/try-runtime",
     "pallet-identity/try-runtime",
     "pallet-membership/try-runtime",

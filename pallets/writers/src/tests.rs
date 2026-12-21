@@ -453,3 +453,254 @@ fn the_offchain_worker_sends_one_heartbeat_per_shift_for_the_keys_it_holds() {
         assert_eq!(pool_state.read().transactions.len(), 1);
     });
 }
+
+// ---- stage 3 (ADR 0049): equivocation, finality reports, stall --------
+
+type TestHeader = frame_system::pallet_prelude::HeaderFor<Test>;
+
+/// A block for `slot` with `state` as its state root, sealed by `key`.
+fn sealed(slot: u64, state: u8, key: u64) -> TestHeader {
+    use codec::Encode;
+    use sp_runtime::traits::Header as _;
+    use sp_runtime::{Digest, DigestItem};
+    let aura = sp_consensus_aura::AURA_ENGINE_ID;
+    let mut header = TestHeader::new(
+        7,
+        Default::default(),
+        sp_core::H256::repeat_byte(state),
+        Default::default(),
+        Digest {
+            logs: vec![DigestItem::PreRuntime(
+                aura,
+                crate::Slot::from(slot).encode(),
+            )],
+        },
+    );
+    let signature = UintAuthorityId(key)
+        .sign(&header.hash())
+        .expect("the mock signs");
+    header
+        .digest_mut()
+        .push(DigestItem::Seal(aura, signature.encode()));
+    header
+}
+
+fn proof(
+    key: u64,
+    slot: u64,
+    first: TestHeader,
+    second: TestHeader,
+) -> crate::BlockEquivocationProof<TestHeader, UintAuthorityId> {
+    crate::BlockEquivocationProof {
+        offender: UintAuthorityId(key),
+        slot: crate::Slot::from(slot),
+        first_header: first,
+        second_header: second,
+    }
+}
+
+#[test]
+fn two_blocks_of_one_writer_for_one_slot_prove_an_equivocation() {
+    use crate::equivocation::check_block_equivocation_proof as check;
+    // two different blocks, both sealed by key 1 for slot 5
+    assert!(check(&proof(1, 5, sealed(5, 1, 1), sealed(5, 2, 1))));
+    // the same block twice is no equivocation
+    assert!(!check(&proof(1, 5, sealed(5, 1, 1), sealed(5, 1, 1))));
+    // another writer's block, or a block for another slot, proves nothing
+    assert!(!check(&proof(1, 5, sealed(5, 1, 1), sealed(5, 2, 2))));
+    assert!(!check(&proof(1, 5, sealed(5, 1, 1), sealed(6, 2, 1))));
+    // a block without seal proves nothing
+    let mut unsealed = sealed(5, 2, 1);
+    let _ = sp_runtime::traits::Header::digest_mut(&mut unsealed).pop();
+    assert!(!check(&proof(1, 5, sealed(5, 1, 1), unsealed)));
+}
+
+#[test]
+fn finality_stands_still_when_most_recent_writers_saw_nothing_final() {
+    use crate::equivocation::stalled;
+    // (block of the report, last final block seen); now 100, window 10
+    // all recent writers far behind: stalled, from the lowest they saw
+    assert_eq!(stalled(&[(95, 40), (98, 50), (99, 45)], 100, 10), Some(40));
+    // most of them see final blocks: no stall
+    assert_eq!(stalled(&[(95, 40), (98, 97), (99, 98)], 100, 10), None);
+    // half is not more than half
+    assert_eq!(stalled(&[(95, 40), (99, 98)], 100, 10), None);
+    // writers that went quiet long ago do not count, either way
+    assert_eq!(stalled(&[(20, 19), (30, 29), (99, 40)], 100, 10), Some(40));
+    assert_eq!(stalled(&[(20, 1), (30, 2), (99, 98)], 100, 10), None);
+    // no reports at all: nothing to say
+    assert_eq!(stalled::<u64>(&[], 100, 10), None);
+}
+
+fn note_finality(author: u64, block: u64, finalized: u64) {
+    System::set_block_number(block);
+    AUTHOR.with(|a| *a.borrow_mut() = Some(author));
+    // a new block: on_finalize took the flag of the last one off
+    crate::FinalityNoted::<Test>::kill();
+    assert_ok!(Writers::note_finality(RuntimeOrigin::none(), finalized));
+}
+
+#[test]
+fn a_shift_after_a_stall_is_forced_through() {
+    new_test_ext().execute_with(|| {
+        // shift 1 runs from block 1; both anchors write, finality stands at 3
+        note_finality(100, 40, 3);
+        note_finality(101, 41, 3);
+        note_finality(100, 42, 3);
+        // a block cannot report a final block after its parent
+        note_finality(101, 43, 99);
+        // one report per block
+        assert_noop!(
+            Writers::note_finality(RuntimeOrigin::none(), 1),
+            Error::<Test>::FinalityNotedTwice
+        );
+        assert_eq!(
+            crate::FinalityReports::<Test>::get().into_inner(),
+            vec![(100, 42, 3), (101, 43, 42)]
+        );
+        // one of two far behind is not more than half: no stall
+        System::set_block_number(44);
+        Writers::start(2);
+        assert!(STALLS.with(|s| s.borrow().is_empty()));
+        assert!(crate::FinalityReports::<Test>::get().is_empty());
+
+        note_finality(100, 50, 3);
+        note_finality(101, 51, 3);
+        System::set_block_number(52);
+        Writers::start(3);
+        // shift 2 began in block 44, never final: its change is dropped
+        assert_eq!(STALLS.with(|s| s.borrow().clone()), vec![(2, 3, true)]);
+        System::assert_has_event(
+            Event::StallNoted {
+                from: 3,
+                writers: 2,
+            }
+            .into(),
+        );
+        // a liar cannot lift the start above the change still pending:
+        // shift 3 began in block 52
+        note_finality(100, 60, 3);
+        note_finality(101, 61, 59);
+        System::set_block_number(62);
+        Writers::start(4);
+        assert!(STALLS.with(|s| s.borrow().len()) == 1);
+        // shift 4 began in block 62; a lone writer claims block 65 final
+        // and nothing since: the start stays below 62, the change of block
+        // 62 counts as final (not dropped)
+        note_finality(100, 80, 65);
+        System::set_block_number(82);
+        Writers::start(5);
+        assert_eq!(STALLS.with(|s| s.borrow()[1]), (2, 61, false));
+    });
+}
+
+#[test]
+fn finality_reports_come_from_the_writer_only_as_an_inherent() {
+    new_test_ext().execute_with(|| {
+        assert_noop!(
+            Writers::note_finality(RuntimeOrigin::signed(100), 0),
+            DispatchError::BadOrigin
+        );
+        // without a writer in the digest the report is dropped
+        AUTHOR.with(|a| *a.borrow_mut() = None);
+        assert_ok!(Writers::note_finality(RuntimeOrigin::none(), 0));
+        assert!(crate::FinalityReports::<Test>::get().is_empty());
+        // never from the pool
+        let call = crate::Call::<Test>::note_finality { finalized: 0 };
+        assert_eq!(
+            <Writers as ValidateUnsigned>::validate_unsigned(TransactionSource::External, &call),
+            invalid(InvalidTransaction::Call)
+        );
+        // made from the node's inherent data
+        use frame_support::inherent::ProvideInherent;
+        let mut data = sp_inherents::InherentData::new();
+        data.put_data(crate::INHERENT_IDENTIFIER, &9u64).unwrap();
+        assert_eq!(
+            Writers::create_inherent(&data),
+            Some(crate::Call::note_finality { finalized: 9 })
+        );
+        assert!(Writers::create_inherent(&sp_inherents::InherentData::new()).is_none());
+    });
+}
+
+#[test]
+fn a_slot_belongs_to_the_shift_it_was_written_in() {
+    new_test_ext().execute_with(|| {
+        let slot = crate::Slot::from;
+        // shift 0 from slot 0; shift 1 starts in the block of slot 9 – whose
+        // writer is of shift 0 – and owns the slots from 10; shift 2 from 20
+        SLOT.with(|s| *s.borrow_mut() = 9);
+        Writers::start(1);
+        SLOT.with(|s| *s.borrow_mut() = 19);
+        Writers::start(2);
+        assert!(Writers::slot_in_shift(slot(9), 0));
+        assert!(!Writers::slot_in_shift(slot(10), 0));
+        assert!(Writers::slot_in_shift(slot(10), 1));
+        assert!(Writers::slot_in_shift(slot(19), 1));
+        assert!(!Writers::slot_in_shift(slot(20), 1));
+        // the shift now runs on
+        assert!(Writers::slot_in_shift(slot(500), 2));
+        // shifts are forgotten after KeepShifts (4)
+        for shift in 3..=6 {
+            SLOT.with(|s| *s.borrow_mut() = u64::from(shift) * 10 - 1);
+            Writers::start(shift);
+        }
+        assert!(!Writers::slot_in_shift(slot(25), 2));
+        assert!(Writers::slot_in_shift(slot(35), 3));
+    });
+}
+
+#[test]
+fn an_equivocating_person_is_barred_and_an_anchor_loses_its_keys() {
+    use sp_staking::offence::{OffenceDetails, OnOffenceHandler};
+    new_test_ext().execute_with(|| {
+        let alice = person(1);
+        assert_ok!(join(alice, 1));
+        let details = |who: u64| OffenceDetails {
+            offender: (who, ()),
+            reporters: vec![],
+        };
+        let report = |offenders: &[OffenceDetails<u64, (u64, ())>]| {
+            <Writers as OnOffenceHandler<u64, (u64, ()), _>>::on_offence(
+                offenders,
+                &vec![sp_runtime::Perbill::zero(); offenders.len()],
+                1,
+            )
+        };
+        // the offence pallet passes the earlier offenders of the same time
+        // first, the new one last
+        report(&[details(alice)]);
+        // the person: barred, node taken off, keys gone
+        assert!(Blacklist::<Test>::contains_key(1));
+        assert!(Candidates::<Test>::get(1).is_none());
+        assert!(KeyOwner::<Test>::get(UintAuthorityId(1)).is_none());
+        assert_eq!(keys_of(alice), None);
+        assert_noop!(join(alice, 2), Error::<Test>::Blacklisted);
+        System::assert_has_event(
+            Event::Equivocated {
+                writer: alice,
+                person: Some(1),
+            }
+            .into(),
+        );
+        // the anchor is reported in the same time slot later; Alice, whose
+        // bar the authority lifted meanwhile, is not punished again
+        assert_ok!(Writers::unblacklist(RuntimeOrigin::root(), 1));
+        assert_ok!(join(alice, 2));
+        report(&[details(alice), details(100)]);
+        assert!(!Blacklist::<Test>::contains_key(1));
+        assert_eq!(keys_of(alice), Some(2));
+        // the anchor stays an anchor but writes no more until new keys
+        assert_eq!(keys_of(100), None);
+        assert!(Anchors::<Test>::get().contains(&100));
+        System::assert_has_event(
+            Event::Equivocated {
+                writer: 100,
+                person: None,
+            }
+            .into(),
+        );
+        assert_ok!(join(100, 1100));
+        assert_eq!(keys_of(100), Some(1100));
+    });
+}

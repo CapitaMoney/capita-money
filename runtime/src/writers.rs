@@ -86,6 +86,59 @@ impl pallet_capita_writers::NodeKeys<AccountId, AuraId> for SessionNodeKeys {
 /// weeks of one-hour shifts.
 pub const KEEP_SHIFTS: SessionIndex = 28 * 24;
 
+/// The slot of the block now, from its Aura pre-digest (the block's own,
+/// whatever the order of the pallets' hooks).
+pub struct AuraSlot;
+
+impl frame_support::traits::Get<pallet_capita_writers::Slot> for AuraSlot {
+    fn get() -> pallet_capita_writers::Slot {
+        frame_system::Pallet::<Runtime>::digest()
+            .logs()
+            .iter()
+            .find_map(|item| {
+                item.pre_runtime_try_to::<pallet_capita_writers::Slot>(
+                    &sp_consensus_aura::AURA_ENGINE_ID,
+                )
+            })
+            .unwrap_or_default()
+    }
+}
+
+/// A stall of finality goes to GRANDPA: at the next shift change it forces
+/// the change to the next writers, `delay` blocks later, voting on from
+/// block `from` – what root's `grandpa.note_stalled` does, without root
+/// (ADR 0049).
+///
+/// GRANDPA's nodes drop a change that was never final when a forced one
+/// comes, and count one set on (`set_id + 1`); the runtime counted the
+/// dropped one already. So when the change at the start of the shift that
+/// ended is dropped, the runtime takes its count back: the forced change
+/// then gets the number the nodes give it, and reports of votes signed
+/// twice keep matching the nodes' set numbers. (The forced change is
+/// scheduled in the same block and cannot fail there: no change is pending
+/// at a shift start, and forced ones are hours apart.)
+pub struct GrandpaStall;
+
+impl pallet_capita_writers::Stall<super::BlockNumber> for GrandpaStall {
+    fn note(delay: super::BlockNumber, from: super::BlockNumber, change_dropped: bool) {
+        if change_dropped {
+            let set_id = pallet_grandpa::CurrentSetId::<Runtime>::get();
+            // the session pallet counts the new shift already
+            let ended = pallet_session::CurrentIndex::<Runtime>::get().saturating_sub(1);
+            // the set now began with the shift that ended: its forerunner
+            // was last responsible for the shift before
+            let began_then = set_id
+                .checked_sub(1)
+                .and_then(pallet_grandpa::SetIdSession::<Runtime>::get)
+                .is_some_and(|last| ended.checked_sub(1) == Some(last));
+            if began_then {
+                pallet_grandpa::CurrentSetId::<Runtime>::put(set_id - 1);
+            }
+        }
+        pallet_grandpa::Stalled::<Runtime>::put((delay, from));
+    }
+}
+
 /// The writers of each shift, for `pallet-session` (through its historical
 /// part, which notes a root of each shift's keys).
 pub struct Shifts;

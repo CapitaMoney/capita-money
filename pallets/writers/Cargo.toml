@@ -20,8 +20,14 @@ scale-info = { workspace = true, features = ["derive"] }
 # Polkadot SDK: source and version are set once, in the workspace (docs/adr/0010).
 frame-support = { workspace = true }
 frame-system = { workspace = true }
+sp-api = { workspace = true }
+sp-consensus-aura = { workspace = true }
+sp-consensus-slots = { workspace = true }
+sp-inherents = { workspace = true }
 sp-io = { workspace = true }
 sp-runtime = { workspace = true }
+sp-session = { workspace = true }
+sp-staking = { workspace = true }
 
 [dev-dependencies]
 sp-core = { workspace = true, default-features = true }
@@ -35,8 +41,14 @@ std = [
     "frame-support/std",
     "frame-system/std",
     "scale-info/std",
+    "sp-api/std",
+    "sp-consensus-aura/std",
+    "sp-consensus-slots/std",
+    "sp-inherents/std",
     "sp-io/std",
     "sp-runtime/std",
+    "sp-session/std",
+    "sp-staking/std",
 ]
 # The benchmarks of the calls: for `capita-node benchmark pallet` only
 # (scripts/benchmark-pallet.sh), never for a chain.
@@ -45,6 +57,7 @@ runtime-benchmarks = [
     "frame-support/runtime-benchmarks",
     "frame-system/runtime-benchmarks",
     "sp-runtime/runtime-benchmarks",
+    "sp-staking/runtime-benchmarks",
 ]
 try-runtime = [
     "frame-support/try-runtime",
