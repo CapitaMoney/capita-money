@@ -384,7 +384,7 @@ fn the_register_names_files_that_exist() {
 fn the_overview_lists_every_rule_with_its_status() {
     let set = fixture();
     let lines = set.lines();
-    let values = 103 + set.issuance.ladder.len() + set.caps.country.len();
+    let values = 105 + set.issuance.ladder.len() + set.caps.country.len();
     assert_eq!(lines.len(), values + set.register.len());
     let line = |path: &str| lines.iter().find(|l| l.path == path).unwrap();
     assert_eq!(line("chat.messages_per_day").value, "500");
@@ -430,6 +430,8 @@ fn the_overview_lists_every_rule_with_its_status() {
     assert!(line("content.mirrors").value.contains("\"content/\""));
     assert_eq!(line("funnel.pass_share").value, "90 %");
     assert_eq!(line("funnel.notice_from").value, "10");
+    assert_eq!(line("kudos.reserve_for").value, "90 days");
+    assert_eq!(line("kudos.max_open").value, "20");
 }
 
 #[test]
@@ -559,6 +561,16 @@ fn rules_that_do_not_fit_together_are_refused() {
             "[funnel.pass_within]\nvalue = \"30 days\"",
             "[funnel.pass_within]\nvalue = \"2 years\"",
             "funnel.pass_within",
+        ),
+        (
+            "[kudos.reserve_for]\nvalue = \"90 days\"",
+            "[kudos.reserve_for]\nvalue = \"2 years\"",
+            "kudos.reserve_for",
+        ),
+        (
+            "[kudos.max_open]\nvalue = 20",
+            "[kudos.max_open]\nvalue = 0",
+            "kudos.max_open",
         ),
         (
             "[funnel.notice_from]\nvalue = 10",

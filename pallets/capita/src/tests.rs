@@ -1459,3 +1459,32 @@ fn the_watchers_learn_of_payouts_payments_and_accounts_that_are_gone() {
         check();
     });
 }
+
+#[test]
+fn held_capita_stay_in_the_account_but_its_key_cannot_spend_them() {
+    new_test_ext(params()).execute_with(|| {
+        member(1, 1);
+        member(2, 1);
+        open(3);
+        set_time(HOUR);
+        assert_ok!(call(signed(1), Call::claim {}));
+        assert_eq!(balance(1), 60);
+        // 50 held (reserved kudos, ADR 0048): 10 can leave, not 11.
+        hold(cid(1), cents(50));
+        assert_eq!(Capita::spendable(&cid(1)), cents(10));
+        assert!(transfer(1, 2, 11).is_err());
+        assert_ok!(transfer(1, 2, 10));
+        assert_eq!(balance(1), 50);
+        // The holder moves them: it lifts the hold, then pays.
+        hold(cid(1), Amount::ZERO);
+        assert_ok!(Capita::do_pay(cid(1), cid(2), cents(50)));
+        assert_eq!((balance(1), balance(2)), (0, 60));
+        // A hold follows a move to a new key and ends with the account.
+        hold(cid(2), cents(60));
+        assert_ok!(Capita::do_move(cid(2), cid(3), &attestation(2, 1)));
+        assert_eq!(Capita::spendable(&cid(3)), Amount::ZERO);
+        assert_ok!(call(signed(3), Call::close {}));
+        assert!(HELD.with(|h| h.borrow().iter().all(|(a, _)| *a != cid(3))));
+        check();
+    });
+}

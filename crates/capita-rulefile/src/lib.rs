@@ -726,6 +726,18 @@ pub struct FunnelRules {
     pub notice_from: Rule<u32>,
 }
 
+/// Kudos reserved for somebody without an account (rule 38, ADR 0048):
+/// held in the giver's account under a one-time key
+/// (`pallet-capita-kudos`), free again after `reserve_for`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KudosRules {
+    /// How long kudos stay reserved for their receiver.
+    pub reserve_for: Rule<Span>,
+    /// Most open reservations of one giver.
+    pub max_open: Rule<u32>,
+}
+
 /// 64 lower-case hex digits: a SHA-256 or an Ed25519 key.
 fn is_hex32(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
@@ -844,6 +856,8 @@ pub struct RuleSet {
     pub content: ContentRules,
     /// The funnel notice.
     pub funnel: FunnelRules,
+    /// Kudos reserved for somebody without an account.
+    pub kudos: KudosRules,
     /// Rules that are behaviour and live in code.
     #[serde(default)]
     pub register: Vec<RegisterEntry>,
@@ -1175,6 +1189,7 @@ impl RuleSet {
         self.check_ondevice()?;
         self.check_content()?;
         self.check_funnel()?;
+        self.check_kudos()?;
         self.goods.params()?;
         if self.identity.membership_period.value.0.is_zero() {
             return Err(Error::at(
@@ -1285,6 +1300,24 @@ impl RuleSet {
             return Err(Error::at(
                 "funnel.notice_from",
                 "between 2 and 1 000 000: one sender alone is no funnel",
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_kudos(&self) -> Result<(), Error> {
+        let k = &self.kudos;
+        let days = k.reserve_for.value.0.secs();
+        if !(60..=365 * 86_400).contains(&days) {
+            return Err(Error::at(
+                "kudos.reserve_for",
+                "between 1 minute and 365 days",
+            ));
+        }
+        if !(1..=100).contains(&k.max_open.value) {
+            return Err(Error::at(
+                "kudos.max_open",
+                "between 1 and 100: the list of a giver is read with every payment",
             ));
         }
         Ok(())
@@ -1885,6 +1918,15 @@ impl RuleSet {
                 &f.notice_from,
                 f.notice_from.value.to_string(),
             ),
+        ]);
+        let k = &self.kudos;
+        lines.extend([
+            value(
+                "kudos.reserve_for",
+                &k.reserve_for,
+                k.reserve_for.value.to_string(),
+            ),
+            value("kudos.max_open", &k.max_open, k.max_open.value.to_string()),
         ]);
         lines.extend(self.register.iter().map(|e| Line {
             path: format!("register {}", e.id),

@@ -338,6 +338,12 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
          \x20   /// From how many senders the app shows the funnel notice\n\
          \x20   /// (`funnel.notice_from`).\n\
          \x20   pub const FUNNEL_NOTICE_FROM: u32 = {f_notice};\n\
+         \x20   /// How long kudos stay reserved for their receiver\n\
+         \x20   /// (`kudos.reserve_for`).\n\
+         \x20   pub const KUDOS_RESERVE_FOR: capita_core::types::Duration =\n\
+         \x20       capita_core::types::Duration::from_secs({k_for});\n\
+         \x20   /// Most open reservations of one giver (`kudos.max_open`).\n\
+         \x20   pub const KUDOS_MAX_OPEN: u32 = {k_open};\n\
          \n\
          \x20   /// The goods rules (`[goods]`) as parameters of `capita-goods`.\n\
          \x20   /// Checked when this crate was built: never `None`.\n\
@@ -411,6 +417,8 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
         f_share = set.funnel.pass_share.value.0.ppm(),
         f_within = set.funnel.pass_within.value.0.secs(),
         f_notice = set.funnel.notice_from.value,
+        k_for = set.kudos.reserve_for.value.0.secs(),
+        k_open = set.kudos.max_open.value,
     );
     written.map_err(|e| Error(e.to_string()))?;
     Ok(out)

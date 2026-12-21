@@ -713,6 +713,24 @@ status = "default"
 source = "owner H3 (verification.md §9.7); the number: Claude's default, ADR 0046"
 note = "From this many accounts (the person included) that passed their latest payout to the same address, each of them sees a private notice in the app: where it went, that they may stop at any time, and how to take the account back. Read by the app, not by the ledger."
 
+# ------------------------------------------------------------------- kudos
+# Kudos reserved for somebody without an account (rule 38: owner O106 –
+# O108, Claude defaults C108/C109; ADR 0048): held in the giver's own
+# account under a one-time key whose secret only the giver's mail carries;
+# claimed by the receiver once a member; free again when unclaimed.
+
+[kudos.reserve_for]
+value = "90 days"
+status = "decided"
+source = "rule 38 (owner O107 on board with Claude default C109, 2026-12-07)"
+note = "How long kudos stay reserved for their receiver. Meanwhile they stay in the giver's account and the giver cannot spend them; claimed, they move; unclaimed, the lock ends and they are the giver's again."
+
+[kudos.max_open]
+value = 20
+status = "default"
+source = "Claude's default, ADR 0048"
+note = "Most open reservations of one giver at a time. The ledger reads the giver's list with every payment the giver makes, so it stays short; ended ones make room."
+
 # ---------------------------------------------------------------- register
 #
 # Rules that are behaviour, not numbers. They live in code; this list says

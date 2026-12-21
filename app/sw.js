@@ -15,6 +15,8 @@ const FILES = ["./", "index.html", "app.js",
   // the features (features/list.js)
   "features/list.js", "features/wallet/index.js", "features/wallet/logic.js", "features/wallet/money.js",
   "features/wallet/price.js", "features/wallet/prices.json", "features/kudos/index.js",
+  // reserved kudos (ADR 0048)
+  "features/kudos/chain.js", "features/kudos/rules.js", "features/kudos/reserve.js", "features/kudos/kudos.css",
   "features/verify/index.js", "features/devices/index.js", "features/helper/index.js", "features/network/index.js",
   "features/help/index.js", "features/help/help.css",
   // the voting feature; its module and key (1.7 MB) load when a vote is made

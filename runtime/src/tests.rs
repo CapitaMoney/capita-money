@@ -560,6 +560,49 @@ fn a_verified_person_is_paid_from_the_market_under_the_alpha_rules() {
             1
         );
         end_block();
+
+        // Kudos reserved for a site without an account (ADR 0048): 1.00 of
+        // Charlie's stay in the account, locked; the site's owner joins
+        // (here: Dave) and claims with the secret from Charlie's mail.
+        start_block(7, birthday + 2 * 86_400);
+        use sp_core::Pair as _;
+        let one_time = sp_core::ed25519::Pair::from_seed(&[0x4b; 32]);
+        let key = one_time.public().0;
+        let before = balance(Charlie);
+        let reserved = capita_core::types::Amount::from_cents(100);
+        assert_ok!(run(
+            Charlie,
+            10,
+            pallet_capita_kudos::Call::reserve {
+                key,
+                amount: reserved
+            }
+        ));
+        assert_eq!(balance(Charlie), before);
+        let too_much = capita_core::types::Amount::from_cents(u64::try_from(before).unwrap() - 99);
+        let to = Dave.to_account_id();
+        assert!(run(
+            Charlie,
+            11,
+            pallet_capita::Call::transfer {
+                to,
+                amount: too_much
+            }
+        )
+        .is_err());
+        assert_eq!(balance(Charlie), before);
+        let dave_before = balance(Dave);
+        let message = capita_core::kudos::claim_message(&key, &core_id(Dave));
+        let signature = one_time.sign(&message).0;
+        assert_ok!(run(
+            Dave,
+            3,
+            pallet_capita_kudos::Call::claim { key, signature }
+        ));
+        assert_eq!(balance(Charlie), before - 100);
+        assert_eq!(balance(Dave), dave_before + 100);
+        crate::Kudos::do_try_state().unwrap();
+        end_block();
     });
 }
 
@@ -1338,6 +1381,23 @@ fn the_apps_calls_and_storage_addresses_are_the_runtimes() {
         RuntimeCall::Keys(pallet_capita_keys::Call::add_key { key, possession }) => {
             assert_eq!(key.encode(), bytes(&calls["addKey"]["key"]));
             assert_eq!(possession.encode(), bytes(&calls["addKey"]["possession"]));
+        }
+        other => panic!("{other:?}"),
+    }
+    match call(&calls["kudosReserve"]["call"]) {
+        RuntimeCall::Kudos(pallet_capita_kudos::Call::reserve { key, amount }) => {
+            assert_eq!(key.to_vec(), bytes(&calls["kudosReserve"]["key"]));
+            assert_eq!(
+                amount.cents(),
+                calls["kudosReserve"]["cents"].as_u64().unwrap()
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    match call(&calls["kudosClaim"]["call"]) {
+        RuntimeCall::Kudos(pallet_capita_kudos::Call::claim { key, signature }) => {
+            assert_eq!(key.to_vec(), bytes(&calls["kudosClaim"]["key"]));
+            assert_eq!(signature.to_vec(), bytes(&calls["kudosClaim"]["signature"]));
         }
         other => panic!("{other:?}"),
     }
@@ -2781,5 +2841,96 @@ fn the_app_reads_the_funnel_as_the_runtime_wrote_it() {
         file == made,
         "app/features/funnel/vectors.json is not what the runtime writes now: \
          CAPITA_WRITE_VECTORS=1 cargo test -p capita-runtime the_app_reads_the_funnel"
+    );
+}
+
+/// Reserved kudos (ADR 0048) as the app reads them: a giver's list and the
+/// giver under a one-time key, as raw storage values of the test chain next
+/// to what they mean. `app/tests/kudos.test.mjs` decodes the same bytes and
+/// finds them at the same addresses.
+///
+/// Written by this test: `CAPITA_WRITE_VECTORS=1 cargo test -p
+/// capita-runtime the_app_reads_reserved_kudos`. Without the variable the
+/// test fails if the file is not what the runtime writes now.
+#[test]
+fn the_app_reads_reserved_kudos_as_the_runtime_wrote_it() {
+    use capita_core::kudos::{claim_message, Reservation};
+    use capita_core::types::Amount;
+    use frame_support::storage::unhashed::get_raw;
+    use serde_json::json;
+    use sp_core::Pair as _;
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().fold("0x".to_string(), |mut out, b| {
+            out.push_str(&format!("{b:02x}"));
+            out
+        })
+    }
+    let giver = CoreId([0x61; 32]);
+    let receiver = CoreId([0x72; 32]);
+    let seeds = [[0x11u8; 32], [0x22u8; 32]];
+    let pairs = seeds.map(|seed| sp_core::ed25519::Pair::from_seed(&seed));
+    let mut made = json!({});
+    new_ext(sp_genesis_builder::LOCAL_TESTNET_RUNTIME_PRESET).execute_with(|| {
+        let open: Vec<Reservation> = pairs
+            .iter()
+            .zip([1_250u64, 99_999])
+            .zip([T0 + 90 * 86_400, T0 + 91 * 86_400])
+            .map(|((pair, cents), until)| Reservation {
+                key: pair.public().0,
+                amount: Amount::from_cents(cents),
+                until: Timestamp::from_secs(until),
+            })
+            .collect();
+        let bounded: frame_support::BoundedVec<_, _> = open.clone().try_into().unwrap();
+        pallet_capita_kudos::Open::<Runtime>::insert(giver, bounded.clone());
+        for r in &open {
+            pallet_capita_kudos::Givers::<Runtime>::insert(r.key, giver);
+        }
+        crate::Kudos::do_try_state().unwrap();
+        let list_key = pallet_capita_kudos::Open::<Runtime>::hashed_key_for(giver);
+        assert_eq!(get_raw(&list_key), Some(bounded.encode()));
+        let giver_key = pallet_capita_kudos::Givers::<Runtime>::hashed_key_for(open[0].key);
+        let message = claim_message(&open[0].key, &receiver);
+        made = json!({
+            "note": "Written by runtime/src/tests.rs (the_app_reads_reserved_kudos_as_the_runtime_wrote_it). Do not edit.",
+            "pallet": 28,
+            "reserveForSecs": capita_rules::alpha::KUDOS_RESERVE_FOR.secs(),
+            "giver": hex(&giver.0),
+            "receiver": hex(&receiver.0),
+            "open": {
+                "key": hex(&list_key),
+                "bytes": hex(&bounded.encode()),
+                "view": open.iter().zip(seeds).map(|(r, seed)| json!({
+                    "seed": hex(&seed),
+                    "key": hex(&r.key),
+                    "cents": r.amount.cents(),
+                    "until": r.until.secs(),
+                })).collect::<Vec<_>>(),
+            },
+            "giverOf": {
+                "key": hex(&giver_key),
+                "bytes": hex(&get_raw(&giver_key).unwrap()),
+            },
+            "claim": {
+                "message": hex(&message),
+                "signature": hex(&pairs[0].sign(&message).0),
+            },
+        });
+    });
+
+    let made = serde_json::to_string_pretty(&made).unwrap() + "\n";
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../app/features/kudos/vectors.json"
+    );
+    if std::env::var_os("CAPITA_WRITE_VECTORS").is_some() {
+        std::fs::write(path, &made).unwrap();
+    }
+    let file = std::fs::read_to_string(path).unwrap_or_default();
+    assert!(
+        file == made,
+        "app/features/kudos/vectors.json is not what the runtime writes now: \
+         CAPITA_WRITE_VECTORS=1 cargo test -p capita-runtime the_app_reads_reserved_kudos"
     );
 }

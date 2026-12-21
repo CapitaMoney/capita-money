@@ -69,6 +69,7 @@ pub mod errors;
 pub mod funnel;
 pub mod history;
 pub mod issuance;
+pub mod kudos;
 pub mod lifecycle;
 pub mod loans;
 pub mod params;
