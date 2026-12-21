@@ -64,7 +64,7 @@ impl Seen {
             .copied()
             .unwrap_or(slot)
             .max(slot);
-        let oldest = Slot::from(newest.saturating_sub(KEEP_SLOTS));
+        let oldest = newest.saturating_sub(KEEP_SLOTS);
         self.slots = self.slots.split_off(&oldest);
         if slot < oldest {
             return None;
