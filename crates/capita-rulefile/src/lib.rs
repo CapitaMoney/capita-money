@@ -710,6 +710,22 @@ pub struct ContentRules {
     pub page_bytes: Rule<u32>,
 }
 
+/// The funnel pattern (owner H3, `verification.md` §9.7, ADR 0046): many
+/// accounts passing almost all of each payout to one address. The ledger
+/// counts (`pallet-capita-funnel`: `pass_share`, `pass_within`); each
+/// sender's app shows a private notice (`notice_from`).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FunnelRules {
+    /// The part of a payout that, sent to one receiver, passes it on.
+    pub pass_share: Rule<Percent>,
+    /// How long after a payout the payments to that receiver count.
+    pub pass_within: Rule<Span>,
+    /// From how many such senders (the person included) the app shows the
+    /// notice.
+    pub notice_from: Rule<u32>,
+}
+
 /// 64 lower-case hex digits: a SHA-256 or an Ed25519 key.
 fn is_hex32(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
@@ -826,6 +842,8 @@ pub struct RuleSet {
     pub keyshare: KeyshareRules,
     /// Texts as signed Markdown packages.
     pub content: ContentRules,
+    /// The funnel notice.
+    pub funnel: FunnelRules,
     /// Rules that are behaviour and live in code.
     #[serde(default)]
     pub register: Vec<RegisterEntry>,
@@ -1156,6 +1174,7 @@ impl RuleSet {
         self.check_voting()?;
         self.check_ondevice()?;
         self.check_content()?;
+        self.check_funnel()?;
         self.goods.params()?;
         if self.identity.membership_period.value.0.is_zero() {
             return Err(Error::at(
@@ -1243,6 +1262,30 @@ impl RuleSet {
         }
         if !(1..=4000).contains(&v.max_text.value) {
             return Err(Error::at("voting.max_text", "between 1 and 4000"));
+        }
+        Ok(())
+    }
+
+    fn check_funnel(&self) -> Result<(), Error> {
+        let f = &self.funnel;
+        if !(500_001..=1_000_000).contains(&f.pass_share.value.0.ppm()) {
+            return Err(Error::at(
+                "funnel.pass_share",
+                "more than 50 % and at most 100 %: one receiver must get most of the payout",
+            ));
+        }
+        let within = f.pass_within.value.0.secs();
+        if !(60..=365 * 86_400).contains(&within) {
+            return Err(Error::at(
+                "funnel.pass_within",
+                "between 1 minute and 365 days",
+            ));
+        }
+        if !(2..=1_000_000).contains(&f.notice_from.value) {
+            return Err(Error::at(
+                "funnel.notice_from",
+                "between 2 and 1 000 000: one sender alone is no funnel",
+            ));
         }
         Ok(())
     }
@@ -1823,6 +1866,24 @@ impl RuleSet {
                 "content.page_bytes",
                 &c.page_bytes,
                 c.page_bytes.value.to_string(),
+            ),
+        ]);
+        let f = &self.funnel;
+        lines.extend([
+            value(
+                "funnel.pass_share",
+                &f.pass_share,
+                f.pass_share.value.to_string(),
+            ),
+            value(
+                "funnel.pass_within",
+                &f.pass_within,
+                f.pass_within.value.to_string(),
+            ),
+            value(
+                "funnel.notice_from",
+                &f.notice_from,
+                f.notice_from.value.to_string(),
             ),
         ]);
         lines.extend(self.register.iter().map(|e| Line {

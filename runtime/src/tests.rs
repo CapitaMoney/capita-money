@@ -540,6 +540,26 @@ fn a_verified_person_is_paid_from_the_market_under_the_alpha_rules() {
         assert_ok!(run(Charlie, 8, pallet_capita::Call::claim {}));
         assert_eq!(balance(Charlie), gift + payout);
         end_block();
+
+        // Charlie passes 90 % of the payout to Dave within the time: the
+        // funnel count notes it (ADR 0046) – one sender, no notice yet.
+        start_block(6, birthday + 86_400);
+        let passed = capita_core::types::Amount::from_cents(1_620);
+        let to = Dave.to_account_id();
+        assert_ok!(run(
+            Charlie,
+            9,
+            pallet_capita::Call::transfer { to, amount: passed }
+        ));
+        let pass = pallet_capita_funnel::Passes::<Runtime>::get(core_id(Charlie)).unwrap();
+        assert!(pass.passed);
+        assert_eq!(pass.payout.cents(), 1_800);
+        assert_eq!(pass.to, Some(core_id(Dave)));
+        assert_eq!(
+            pallet_capita_funnel::Senders::<Runtime>::get(core_id(Dave)),
+            1
+        );
+        end_block();
     });
 }
 
@@ -2659,4 +2679,107 @@ fn a_secret_poll_on_the_test_chain() {
              CAPITA_WRITE_VECTORS=1 cargo test -p capita-runtime a_secret_poll"
         );
     });
+}
+
+/// The funnel notice (owner H3, ADR 0046) as the app reads it: the record
+/// of a sender and the number of its receiver, as raw storage values of the
+/// test chain next to what they mean. `app/tests/funnel.test.mjs` decodes
+/// the same bytes and finds them at the same addresses.
+///
+/// Written by this test: `CAPITA_WRITE_VECTORS=1 cargo test -p
+/// capita-runtime the_app_reads_the_funnel`. Without the variable the test
+/// fails if the file is not what the runtime writes now.
+#[test]
+fn the_app_reads_the_funnel_as_the_runtime_wrote_it() {
+    use crate::Funnel;
+    use capita_core::types::Amount;
+    use frame_support::storage::unhashed::get_raw;
+    use serde_json::json;
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().fold("0x".to_string(), |mut out, b| {
+            out.push_str(&format!("{b:02x}"));
+            out
+        })
+    }
+    let receiver = CoreId([0xf0; 32]);
+    let notice_from = capita_rules::alpha::FUNNEL_NOTICE_FROM;
+    let mut cases = Vec::new();
+    new_ext(sp_genesis_builder::LOCAL_TESTNET_RUNTIME_PRESET).execute_with(|| {
+        let t0 = Timestamp::from_secs(T0);
+        let day = |n: u64| Timestamp::from_secs(T0 + n * 86_400);
+        // As many senders as the notice needs pass a payout of 18.00 on.
+        for n in 1..=u8::try_from(notice_from).unwrap() {
+            let sender = CoreId([n; 32]);
+            Funnel::paid_out(&sender, Amount::from_cents(1_800), t0);
+            Funnel::paid(&sender, &receiver, Amount::from_cents(1_000), day(1));
+            Funnel::paid(&sender, &receiver, Amount::from_cents(700), day(2));
+        }
+        // One who spent the payout elsewhere: still followed, not counted.
+        let elsewhere = CoreId([0xee; 32]);
+        Funnel::paid_out(&elsewhere, Amount::from_cents(1_000), t0);
+        Funnel::paid(&elsewhere, &receiver, Amount::from_cents(400), day(1));
+        assert_eq!(
+            pallet_capita_funnel::Senders::<Runtime>::get(receiver),
+            notice_from
+        );
+        Funnel::do_try_state().unwrap();
+
+        for (name, sender) in [("passed on", CoreId([1; 32])), ("not passed on", elsewhere)] {
+            let pass = pallet_capita_funnel::Passes::<Runtime>::get(sender).unwrap();
+            let key = pallet_capita_funnel::Passes::<Runtime>::hashed_key_for(sender);
+            assert_eq!(get_raw(&key), Some(pass.encode()));
+            cases.push(json!({
+                "name": name,
+                "account": hex(&sender.0),
+                "pass": {
+                    "key": hex(&key),
+                    "bytes": hex(&pass.encode()),
+                    "view": {
+                        "payout": pass.payout.cents(),
+                        "at": pass.at.secs(),
+                        "to": pass.to.map(|to| hex(&to.0)),
+                        "sent": pass.sent.cents(),
+                        "passed": pass.passed,
+                    },
+                },
+            }));
+        }
+        let key = pallet_capita_funnel::Senders::<Runtime>::hashed_key_for(receiver);
+        let bytes = get_raw(&key).expect("the number is stored");
+        cases.push(json!({
+            "name": "receiver",
+            "account": hex(&receiver.0),
+            "senders": { "key": hex(&key), "bytes": hex(&bytes), "count": notice_from },
+        }));
+        // A receiver nobody passes to has no value at all.
+        assert_eq!(
+            get_raw(&pallet_capita_funnel::Senders::<Runtime>::hashed_key_for(
+                elsewhere
+            )),
+            None
+        );
+    });
+
+    let made = serde_json::to_string_pretty(&json!({
+        "note": "Written by runtime/src/tests.rs (the_app_reads_the_funnel_as_the_runtime_wrote_it). Do not edit.",
+        "noticeFrom": notice_from,
+        "cases": cases,
+    }))
+    .unwrap()
+        + "\n";
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../app/features/funnel/vectors.json"
+    );
+    if std::env::var_os("CAPITA_WRITE_VECTORS").is_some() {
+        std::fs::create_dir_all(std::path::Path::new(path).parent().unwrap()).unwrap();
+        std::fs::write(path, &made).unwrap();
+    }
+    let file = std::fs::read_to_string(path).unwrap_or_default();
+    assert!(
+        file == made,
+        "app/features/funnel/vectors.json is not what the runtime writes now: \
+         CAPITA_WRITE_VECTORS=1 cargo test -p capita-runtime the_app_reads_the_funnel"
+    );
 }

@@ -682,3 +682,24 @@ value = 65536
 status = "example"
 source = "ADR 0041 (Claude's default)"
 note = "Largest page (bytes of Markdown) the app takes from a mirror. Help pages are a few KB; a bigger answer is dropped unread."
+
+# ------------------------------------------------------------------ funnel
+# The funnel notice (ADR 0046): as in alpha.toml, a short time for tests.
+
+[funnel.pass_share]
+value = "90 %"
+status = "example"
+source = "test chain"
+note = "A payout counts as passed on when at least this part of it goes to one address."
+
+[funnel.pass_within]
+value = "10 minutes"
+status = "example"
+source = "test chain"
+note = "Only payments within this time after a payout count towards passing it on."
+
+[funnel.notice_from]
+value = 10
+status = "example"
+source = "test chain"
+note = "From this many accounts that passed their latest payout to the same address, each sees a private notice in the app."

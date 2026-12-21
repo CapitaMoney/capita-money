@@ -61,6 +61,7 @@ impl pallet_capita::Config for Test {
     type CreditOrigin = EnsureRoot<AccountId32>;
     type MarketOrigin = EnsureRoot<AccountId32>;
     type TierGate = NoGate;
+    type Watch = Watched;
     type WeightInfo = ();
     #[cfg(feature = "runtime-benchmarks")]
     type BenchmarkHelper = Clock;
@@ -247,4 +248,39 @@ pub fn rule_events() -> Vec<RuleEvent> {
             _ => None,
         })
         .collect()
+}
+
+/// What the ledger told its watchers (`crate::Watch`), in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Told {
+    PaidOut(CoreId, Amount),
+    Paid(CoreId, CoreId, Amount),
+    Gone(CoreId),
+}
+
+thread_local! {
+    pub static TOLD: core::cell::RefCell<Vec<Told>> = const { core::cell::RefCell::new(Vec::new()) };
+}
+
+/// Takes what the ledger told since the last call.
+pub fn told() -> Vec<Told> {
+    TOLD.with(|t| t.take())
+}
+
+/// Writes down what the ledger tells.
+pub struct Watched;
+
+impl crate::Watch for Watched {
+    fn paid_out(account: &CoreId, amount: Amount, _: capita_core::types::Timestamp) {
+        TOLD.with(|t| t.borrow_mut().push(Told::PaidOut(*account, amount)));
+    }
+    fn paid(from: &CoreId, to: &CoreId, amount: Amount, _: capita_core::types::Timestamp) {
+        TOLD.with(|t| t.borrow_mut().push(Told::Paid(*from, *to, amount)));
+    }
+    fn gone(account: &CoreId) {
+        TOLD.with(|t| t.borrow_mut().push(Told::Gone(*account)));
+    }
+    fn weight() -> frame_support::weights::Weight {
+        frame_support::weights::Weight::zero()
+    }
 }

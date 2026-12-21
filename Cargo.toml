@@ -25,6 +25,7 @@ members = [
     "pallets/capita",
     "pallets/credential",
     "pallets/door",
+    "pallets/funnel",
     "pallets/keys",
     "pallets/quota",
     "pallets/writers",
@@ -92,6 +93,7 @@ pallet-capita-ballot = { path = "pallets/ballot", default-features = false }
 capita-ballot = { path = "crates/capita-ballot", default-features = false }
 pallet-capita-credential = { path = "pallets/credential", default-features = false }
 pallet-capita-door = { path = "pallets/door", default-features = false }
+pallet-capita-funnel = { path = "pallets/funnel", default-features = false }
 pallet-capita-keys = { path = "pallets/keys", default-features = false }
 pallet-capita-quota = { path = "pallets/quota", default-features = false }
 pallet-capita-writers = { path = "pallets/writers", default-features = false }

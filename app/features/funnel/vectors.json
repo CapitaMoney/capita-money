@@ -1,0 +1,45 @@
+{
+  "cases": [
+    {
+      "account": "0x0101010101010101010101010101010101010101010101010101010101010101",
+      "name": "passed on",
+      "pass": {
+        "bytes": "0x080700000000000000d2496b0000000001f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0a40600000000000001",
+        "key": "0x9e0330de047ef23c73ec3c453c4ec1cd45c617d30a3854b073bc380f49ae6676c035f853fcd0f0589e30c9e2dc1a0f570101010101010101010101010101010101010101010101010101010101010101",
+        "view": {
+          "at": 1800000000,
+          "passed": true,
+          "payout": 1800,
+          "sent": 1700,
+          "to": "0xf0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0"
+        }
+      }
+    },
+    {
+      "account": "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "name": "not passed on",
+      "pass": {
+        "bytes": "0xe80300000000000000d2496b0000000001f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0900100000000000000",
+        "key": "0x9e0330de047ef23c73ec3c453c4ec1cd45c617d30a3854b073bc380f49ae66763d4e68b45aa25324998daa4aebcad89beeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "view": {
+          "at": 1800000000,
+          "passed": false,
+          "payout": 1000,
+          "sent": 400,
+          "to": "0xf0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0"
+        }
+      }
+    },
+    {
+      "account": "0xf0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+      "name": "receiver",
+      "senders": {
+        "bytes": "0x0a000000",
+        "count": 10,
+        "key": "0x9e0330de047ef23c73ec3c453c4ec1cd8294496c59a430fff7962c150720fa62e548356148bdb263af715536ea90f607f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0"
+      }
+    }
+  ],
+  "note": "Written by runtime/src/tests.rs (the_app_reads_the_funnel_as_the_runtime_wrote_it). Do not edit.",
+  "noticeFrom": 10
+}

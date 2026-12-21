@@ -60,6 +60,51 @@ pub mod history;
 pub mod weights;
 pub use weights::WeightInfo;
 
+/// What other pallets of the runtime learn of the money that moves – for
+/// the funnel notice (`pallet-capita-funnel`, owner H3, ADR 0046): every
+/// payout, every payment and every account that is gone. They only count;
+/// nothing they do can stop a payment.
+pub trait Watch {
+    /// `account` received a payout of `amount` (minted by its claim).
+    fn paid_out(
+        account: &capita_core::types::AccountId,
+        amount: capita_core::types::Amount,
+        now: capita_core::types::Timestamp,
+    );
+    /// `from` paid `amount` to `to` (the account a moved one moved to).
+    fn paid(
+        from: &capita_core::types::AccountId,
+        to: &capita_core::types::AccountId,
+        amount: capita_core::types::Amount,
+        now: capita_core::types::Timestamp,
+    );
+    /// `account` is gone: moved to a new key, or closed.
+    fn gone(account: &capita_core::types::AccountId);
+    /// The most one of the three costs.
+    fn weight() -> frame_support::weights::Weight;
+}
+
+/// Nobody watches.
+impl Watch for () {
+    fn paid_out(
+        _: &capita_core::types::AccountId,
+        _: capita_core::types::Amount,
+        _: capita_core::types::Timestamp,
+    ) {
+    }
+    fn paid(
+        _: &capita_core::types::AccountId,
+        _: &capita_core::types::AccountId,
+        _: capita_core::types::Amount,
+        _: capita_core::types::Timestamp,
+    ) {
+    }
+    fn gone(_: &capita_core::types::AccountId) {}
+    fn weight() -> frame_support::weights::Weight {
+        frame_support::weights::Weight::zero()
+    }
+}
+
 /// What the benchmarks need from the runtime (`benchmarking.rs`).
 #[cfg(feature = "runtime-benchmarks")]
 pub trait BenchmarkHelper {
@@ -89,7 +134,7 @@ pub mod pallet {
     };
 
     use crate::days::ChainDays;
-    use crate::WeightInfo;
+    use crate::{Watch, WeightInfo};
     use capita_core::{demurrage, issuance, lifecycle, loans, recovery};
     use frame_support::pallet_prelude::*;
     use frame_support::traits::UnixTime;
@@ -132,6 +177,9 @@ pub mod pallet {
         ///
         /// Offene Frage: B3 – default `capita_core::ports::NoGate`.
         type TierGate: TierGate + Default;
+        /// Who learns of payouts, payments and accounts that are gone (the
+        /// funnel notice, ADR 0046); `()` for nobody.
+        type Watch: crate::Watch;
         /// Weights of the calls, measured by the benchmarks.
         type WeightInfo: crate::WeightInfo;
         /// Readies the chain for the benchmarks.
@@ -542,7 +590,7 @@ pub mod pallet {
         /// (ADR 0036), and what accrued by rate. While debt is recorded, a share of it goes on to the
         /// lender.
         #[pallet::call_index(1)]
-        #[pallet::weight(T::WeightInfo::claim())]
+        #[pallet::weight(T::WeightInfo::claim().saturating_add(T::Watch::weight()))]
         pub fn claim(origin: OriginFor<T>) -> DispatchResult {
             let who = Self::id(ensure_signed(origin)?);
             let (now, list) = Self::context(&[who], &Self::lender_of(who))?;
@@ -552,7 +600,7 @@ pub mod pallet {
         /// Pay `amount` to another account. If that account moved to a new
         /// key, the payment reaches the account it moved to.
         #[pallet::call_index(2)]
-        #[pallet::weight(T::WeightInfo::transfer())]
+        #[pallet::weight(T::WeightInfo::transfer().saturating_add(T::Watch::weight()))]
         pub fn transfer(origin: OriginFor<T>, to: T::AccountId, amount: Amount) -> DispatchResult {
             let who = Self::id(ensure_signed(origin)?);
             let to = Self::resolve(Self::id(to));
@@ -563,7 +611,9 @@ pub mod pallet {
             let (payer, payee) = (Self::account(&who)?, Self::account(&to)?);
             let balance = Balances::<T>::get(who);
             let plan = loans::plan_payment(&payer, balance, &payee, amount, params, now);
-            Self::apply(plan.map_err(Self::rule)?)
+            Self::apply(plan.map_err(Self::rule)?)?;
+            T::Watch::paid(&who, &to, amount, now);
+            Ok(())
         }
 
         /// Move the caller to another step of the incentive ladder.
@@ -911,6 +961,8 @@ pub mod pallet {
             // expected new member.
             Self::move_member(from, to);
             Self::forget_opened(&new);
+            // Taken back or moved: the old key's record ends (ADR 0046).
+            T::Watch::gone(&from);
             if let Some(born) = Self::member_born(&plan.to) {
                 Self::count_member(&plan.to, born)?;
             }
@@ -992,6 +1044,7 @@ pub mod pallet {
                 } else {
                     Self::forget_opened(&state);
                 }
+                T::Watch::gone(&account);
             }
             Self::apply(plan)
         }
@@ -1012,7 +1065,26 @@ pub mod pallet {
                     Self::count_member(&plan.state, born)?;
                 }
             }
-            Self::apply(plan)
+            // The payout: what the claim creates for the account itself.
+            let mut payout = Amount::from_cents(0);
+            for op in &plan.ops {
+                if let LedgerOp::Mint {
+                    to,
+                    amount,
+                    kind: MintKind::Issued,
+                    ..
+                } = *op
+                {
+                    if to == *account {
+                        payout = payout
+                            .checked_add(amount)
+                            .map_err(|e| Self::rule(e.into()))?;
+                    }
+                }
+            }
+            Self::apply(plan)?;
+            T::Watch::paid_out(account, payout, now);
+            Ok(())
         }
 
         /// Pays the welcome gift of a first verification at once, if a

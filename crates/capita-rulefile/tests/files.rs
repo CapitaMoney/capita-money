@@ -384,7 +384,7 @@ fn the_register_names_files_that_exist() {
 fn the_overview_lists_every_rule_with_its_status() {
     let set = fixture();
     let lines = set.lines();
-    let values = 100 + set.issuance.ladder.len() + set.caps.country.len();
+    let values = 103 + set.issuance.ladder.len() + set.caps.country.len();
     assert_eq!(lines.len(), values + set.register.len());
     let line = |path: &str| lines.iter().find(|l| l.path == path).unwrap();
     assert_eq!(line("chat.messages_per_day").value, "500");
@@ -428,6 +428,8 @@ fn the_overview_lists_every_rule_with_its_status() {
     assert_eq!(line("keyshare.per_client_per_day").value, "2000");
     assert_eq!(line("content.page_bytes").value, "65536");
     assert!(line("content.mirrors").value.contains("\"content/\""));
+    assert_eq!(line("funnel.pass_share").value, "90 %");
+    assert_eq!(line("funnel.notice_from").value, "10");
 }
 
 #[test]
@@ -548,6 +550,21 @@ fn rules_that_do_not_fit_together_are_refused() {
         );
     RuleSet::from_toml(&both).unwrap();
     for (from, to, rule) in [
+        (
+            "[funnel.pass_share]\nvalue = \"90 %\"",
+            "[funnel.pass_share]\nvalue = \"50 %\"",
+            "funnel.pass_share",
+        ),
+        (
+            "[funnel.pass_within]\nvalue = \"30 days\"",
+            "[funnel.pass_within]\nvalue = \"2 years\"",
+            "funnel.pass_within",
+        ),
+        (
+            "[funnel.notice_from]\nvalue = 10",
+            "[funnel.notice_from]\nvalue = 1",
+            "funnel.notice_from",
+        ),
         (
             "[content.page_bytes]\nvalue = 65536",
             "[content.page_bytes]\nvalue = 100",

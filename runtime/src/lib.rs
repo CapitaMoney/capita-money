@@ -34,6 +34,7 @@ pub mod ballot;
 #[cfg(feature = "runtime-benchmarks")]
 pub mod benchmarks;
 pub mod configs;
+pub mod funnel;
 pub mod genesis_config_presets;
 pub mod identity;
 pub mod nonce;
@@ -114,7 +115,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     spec_name: alloc::borrow::Cow::Borrowed("capita-test"),
     impl_name: alloc::borrow::Cow::Borrowed("capita-test"),
     authoring_version: 1,
-    spec_version: 19,
+    spec_version: 20,
     impl_version: 1,
     apis: apis::RUNTIME_API_VERSIONS,
     transaction_version: 6,
@@ -303,4 +304,10 @@ mod runtime {
     /// of the bytes the app writes (`app/features/voting/chain.js`).
     #[runtime::pallet_index(26)]
     pub type Ballot = pallet_capita_ballot;
+
+    /// The funnel notice (owner H3, ADR 0046): one record per sender, one
+    /// number per receiver; each sender's app reads them
+    /// (`app/features/funnel/`). No calls.
+    #[runtime::pallet_index(27)]
+    pub type Funnel = pallet_capita_funnel;
 }

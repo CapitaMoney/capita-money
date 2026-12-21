@@ -738,6 +738,31 @@ status = "default"
 source = "ADR 0041 (Claude's default)"
 note = "Largest page (bytes of Markdown) the app takes from a mirror. Help pages are a few KB; a bigger answer is dropped unread."
 
+# ------------------------------------------------------------------ funnel
+# The funnel notice (owner H3 2026-12-13, verification.md §9.7, ADR 0046):
+# many accounts passing almost all of each payout to one address. The chain
+# counts (pallet-capita-funnel); each sender's app shows a private notice
+# with the way to take the account back. Nobody is punished. A hold on the
+# receiver (H3a) is not decided.
+
+[funnel.pass_share]
+value = "90 %"
+status = "default"
+source = "owner H3 (verification.md §9.7); the number: Claude's default, ADR 0046"
+note = "A payout counts as passed on when at least this part of it goes to one address. More than half: one receiver must get most of it."
+
+[funnel.pass_within]
+value = "30 days"
+status = "default"
+source = "owner H3 (verification.md §9.7); the number: Claude's default, ADR 0046"
+note = "Only payments within this time after a payout count towards passing it on: who collects payouts takes them at once; spending saved Capita later in one shop does not count."
+
+[funnel.notice_from]
+value = 10
+status = "default"
+source = "owner H3 (verification.md §9.7); the number: Claude's default, ADR 0046"
+note = "From this many accounts (the person included) that passed their latest payout to the same address, each of them sees a private notice in the app: where it went, that they may stop at any time, and how to take the account back. Read by the app, not by the ledger."
+
 # ---------------------------------------------------------------- register
 #
 # Rules that are behaviour, not numbers. They live in code; this list says
@@ -1254,3 +1279,10 @@ rule = "Texts the app shows from content packages (help, rule explanations, tran
 status = "default"
 source = "diary 43 (owner O117, O119; Claude C118), ADR 0041"
 code = ["app/core/content.js", "app/core/md.js", "app/scripts/content-pack.mjs"]
+
+[[register]]
+id = "funnel-notice"
+rule = "The ledger counts, in the open, how many accounts passed almost all of their latest payout (funnel.pass_share within funnel.pass_within) to the same address. From funnel.notice_from such accounts on, each of them sees a private notice in its own app with the way to take the account back (remove unknown devices; verify again on an own phone). Nobody is punished; nothing is held (H3a open)."
+status = "decided"
+source = "owner H3 2026-12-13 (verification.md §9.7), ADR 0046"
+code = ["crates/capita-core/src/funnel.rs", "pallets/funnel/src/lib.rs", "app/features/funnel/index.js"]

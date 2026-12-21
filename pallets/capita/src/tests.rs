@@ -1431,3 +1431,31 @@ fn a_new_member_is_held_a_week_and_counted_at_the_release() {
         check();
     });
 }
+
+#[test]
+fn the_watchers_learn_of_payouts_payments_and_accounts_that_are_gone() {
+    new_test_ext(params()).execute_with(|| {
+        member(1, 1);
+        member(2, 1);
+        open(3);
+        told();
+        // A claim tells what it created for the account: the payout.
+        set_time(HOUR);
+        assert_ok!(call(signed(1), Call::claim {}));
+        assert_eq!(told(), [Told::PaidOut(cid(1), cents(60))]);
+        // A payment tells who paid whom how much; a refused one nothing.
+        assert_ok!(transfer(1, 2, 50));
+        assert_eq!(told(), [Told::Paid(cid(1), cid(2), cents(50))]);
+        assert!(transfer(1, 2, 5_000).is_err());
+        assert_eq!(told(), []);
+        // A payment to a moved account names the account it moved to.
+        assert_ok!(Capita::do_move(cid(2), cid(3), &attestation(2, 1)));
+        assert!(told().contains(&Told::Gone(cid(2))));
+        assert_ok!(transfer(1, 2, 5));
+        assert_eq!(told(), [Told::Paid(cid(1), cid(3), cents(5))]);
+        // Closing ends the account.
+        assert_ok!(call(signed(1), Call::close {}));
+        assert_eq!(told(), [Told::Gone(cid(1))]);
+        check();
+    });
+}
