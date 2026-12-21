@@ -37,6 +37,7 @@ pub mod configs;
 pub mod funnel;
 pub mod genesis_config_presets;
 pub mod identity;
+pub mod kudos;
 pub mod nonce;
 pub mod quota;
 #[cfg(test)]
@@ -115,7 +116,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     spec_name: alloc::borrow::Cow::Borrowed("capita-test"),
     impl_name: alloc::borrow::Cow::Borrowed("capita-test"),
     authoring_version: 1,
-    spec_version: 20,
+    spec_version: 21,
     impl_version: 1,
     apis: apis::RUNTIME_API_VERSIONS,
     transaction_version: 6,
@@ -310,4 +311,11 @@ mod runtime {
     /// (`app/features/funnel/`). No calls.
     #[runtime::pallet_index(27)]
     pub type Funnel = pallet_capita_funnel;
+
+    /// Kudos reserved for somebody without an account (rule 38, ADR 0048):
+    /// held in the giver's account under a one-time key, claimed with its
+    /// signature. Its index is part of the bytes the app writes
+    /// (`app/features/kudos/chain.js`).
+    #[runtime::pallet_index(28)]
+    pub type Kudos = pallet_capita_kudos;
 }

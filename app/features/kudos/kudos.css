@@ -1,0 +1,7 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Kudos (ADR 0048): the mail to change, the list of reserved kudos. */
+.kudos-text { min-height: 14em; resize: vertical; font: inherit; line-height: 1.4; white-space: pre-wrap; }
+.kudos-list { list-style: none; padding: 0; margin: 0 0 1em; }
+.kudos-list li { padding: 0.6em 0; border-bottom: 1px solid var(--line, rgba(127, 127, 127, 0.3)); }
+.kudos-list li p { margin: 0.2em 0; }
+.kudos-send { display: block; box-sizing: border-box; text-align: center; text-decoration: none; }

@@ -22,6 +22,7 @@ pallet-capita-credential = { workspace = true }
 pallet-capita-door = { workspace = true }
 pallet-capita-keys = { workspace = true }
 pallet-capita-funnel = { workspace = true }
+pallet-capita-kudos = { workspace = true }
 pallet-capita-quota = { workspace = true }
 pallet-capita-writers = { workspace = true }
 codec = { workspace = true, features = ["derive"] }
@@ -92,6 +93,7 @@ std = [
     "pallet-capita-door/std",
     "pallet-capita-keys/std",
     "pallet-capita-funnel/std",
+    "pallet-capita-kudos/std",
     "pallet-capita-quota/std",
     "pallet-capita-writers/std",
     "pallet-capita/std",
@@ -131,6 +133,7 @@ runtime-benchmarks = [
     "pallet-capita-door/runtime-benchmarks",
     "pallet-capita-keys/runtime-benchmarks",
     "pallet-capita-funnel/runtime-benchmarks",
+    "pallet-capita-kudos/runtime-benchmarks",
     "pallet-capita-quota/runtime-benchmarks",
     "pallet-capita-writers/runtime-benchmarks",
     "pallet-timestamp/runtime-benchmarks",
@@ -147,6 +150,7 @@ try-runtime = [
     "pallet-capita-door/try-runtime",
     "pallet-capita-keys/try-runtime",
     "pallet-capita-funnel/try-runtime",
+    "pallet-capita-kudos/try-runtime",
     "pallet-capita-quota/try-runtime",
     "pallet-capita-writers/try-runtime",
     "pallet-capita/try-runtime",

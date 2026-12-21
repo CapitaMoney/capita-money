@@ -62,6 +62,7 @@ impl pallet_capita::Config for Test {
     type MarketOrigin = EnsureRoot<AccountId32>;
     type TierGate = NoGate;
     type Watch = Watched;
+    type Holds = Held;
     type WeightInfo = ();
     #[cfg(feature = "runtime-benchmarks")]
     type BenchmarkHelper = Clock;
@@ -279,6 +280,49 @@ impl crate::Watch for Watched {
     }
     fn gone(account: &CoreId) {
         TOLD.with(|t| t.borrow_mut().push(Told::Gone(*account)));
+    }
+    fn weight() -> frame_support::weights::Weight {
+        frame_support::weights::Weight::zero()
+    }
+}
+
+thread_local! {
+    /// Capita held back per account (`crate::Holds`), set by the tests.
+    pub static HELD: core::cell::RefCell<Vec<(CoreId, Amount)>> = const { core::cell::RefCell::new(Vec::new()) };
+}
+
+/// Holds `amount` back in `account`.
+pub fn hold(account: CoreId, amount: Amount) {
+    HELD.with(|h| {
+        let mut h = h.borrow_mut();
+        h.retain(|(a, _)| *a != account);
+        h.push((account, amount));
+    });
+}
+
+/// A hold the tests set; it follows a move and ends with the account.
+pub struct Held;
+
+impl crate::Holds for Held {
+    fn held(account: &CoreId, _: capita_core::types::Timestamp) -> Amount {
+        HELD.with(|h| {
+            h.borrow()
+                .iter()
+                .find(|(a, _)| a == account)
+                .map_or(Amount::ZERO, |(_, x)| *x)
+        })
+    }
+    fn moved(from: &CoreId, to: &CoreId, _: capita_core::types::Timestamp) {
+        HELD.with(|h| {
+            for (a, _) in h.borrow_mut().iter_mut() {
+                if a == from {
+                    *a = *to;
+                }
+            }
+        });
+    }
+    fn closed(account: &CoreId) {
+        HELD.with(|h| h.borrow_mut().retain(|(a, _)| a != account));
     }
     fn weight() -> frame_support::weights::Weight {
         frame_support::weights::Weight::zero()

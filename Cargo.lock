@@ -1920,6 +1920,7 @@ dependencies = [
  "pallet-capita-door",
  "pallet-capita-funnel",
  "pallet-capita-keys",
+ "pallet-capita-kudos",
  "pallet-capita-quota",
  "pallet-capita-writers",
  "pallet-grandpa",
@@ -9118,6 +9119,20 @@ dependencies = [
  "parity-scale-codec",
  "scale-info",
  "serde_json",
+ "sp-core",
+ "sp-io",
+ "sp-runtime",
+]
+
+[[package]]
+name = "pallet-capita-kudos"
+version = "0.1.0"
+dependencies = [
+ "capita-core",
+ "frame-support",
+ "frame-system",
+ "parity-scale-codec",
+ "scale-info",
  "sp-core",
  "sp-io",
  "sp-runtime",

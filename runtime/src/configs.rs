@@ -207,6 +207,8 @@ impl pallet_capita::Config for Runtime {
     type TierGate = capita_core::ports::NoGate;
     /// The funnel notice counts payouts and payments (ADR 0046).
     type Watch = crate::funnel::Watchers;
+    /// Reserved kudos are held back in the giver's account (ADR 0048).
+    type Holds = crate::kudos::Holders;
     type WeightInfo = pallet_capita::weights::SubstrateWeight<Runtime>;
     #[cfg(feature = "runtime-benchmarks")]
     type BenchmarkHelper = crate::benchmarks::Bench;
@@ -424,4 +426,19 @@ parameter_types! {
 impl pallet_capita_funnel::Config for Runtime {
     type PassShare = FunnelPassShare;
     type PassWithin = FunnelPassWithin;
+}
+
+parameter_types! {
+    /// `kudos.reserve_for` of `rules/alpha.toml`, in seconds.
+    pub const KudosReserveFor: u64 = capita_rules::alpha::KUDOS_RESERVE_FOR.secs();
+    /// `kudos.max_open` of `rules/alpha.toml`.
+    pub const KudosMaxOpen: u32 = capita_rules::alpha::KUDOS_MAX_OPEN;
+}
+
+/// Kudos reserved for somebody without an account (rule 38, ADR 0048): the
+/// values of `kudos.*`.
+impl pallet_capita_kudos::Config for Runtime {
+    type Ledger = crate::kudos::Ledger;
+    type ReserveFor = KudosReserveFor;
+    type MaxOpen = KudosMaxOpen;
 }

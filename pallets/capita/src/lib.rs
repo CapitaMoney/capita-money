@@ -105,6 +105,50 @@ impl Watch for () {
     }
 }
 
+/// Capita other pallets of the runtime hold back in an account: the
+/// account keeps them, but its key cannot spend them (kudos reserved for
+/// somebody without an account, `pallet-capita-kudos`, ADR 0048). Every
+/// payment, loan and repayment the key makes counts only the rest; the
+/// holder moves held Capita through [`Pallet::do_pay`]. Demurrage, closing
+/// and a move to a new key are not stopped by a hold.
+pub trait Holds {
+    /// What is held back in `account` at `now`.
+    fn held(
+        account: &capita_core::types::AccountId,
+        now: capita_core::types::Timestamp,
+    ) -> capita_core::types::Amount;
+    /// `from` moved to a new key, `to`: the holds follow.
+    fn moved(
+        from: &capita_core::types::AccountId,
+        to: &capita_core::types::AccountId,
+        now: capita_core::types::Timestamp,
+    );
+    /// `account` was closed: its holds end.
+    fn closed(account: &capita_core::types::AccountId);
+    /// The most one of the three costs.
+    fn weight() -> frame_support::weights::Weight;
+}
+
+/// Nothing is held.
+impl Holds for () {
+    fn held(
+        _: &capita_core::types::AccountId,
+        _: capita_core::types::Timestamp,
+    ) -> capita_core::types::Amount {
+        capita_core::types::Amount::ZERO
+    }
+    fn moved(
+        _: &capita_core::types::AccountId,
+        _: &capita_core::types::AccountId,
+        _: capita_core::types::Timestamp,
+    ) {
+    }
+    fn closed(_: &capita_core::types::AccountId) {}
+    fn weight() -> frame_support::weights::Weight {
+        frame_support::weights::Weight::zero()
+    }
+}
+
 /// What the benchmarks need from the runtime (`benchmarking.rs`).
 #[cfg(feature = "runtime-benchmarks")]
 pub trait BenchmarkHelper {
@@ -134,7 +178,7 @@ pub mod pallet {
     };
 
     use crate::days::ChainDays;
-    use crate::{Watch, WeightInfo};
+    use crate::{Holds, Watch, WeightInfo};
     use capita_core::{demurrage, issuance, lifecycle, loans, recovery};
     use frame_support::pallet_prelude::*;
     use frame_support::traits::UnixTime;
@@ -180,6 +224,9 @@ pub mod pallet {
         /// Who learns of payouts, payments and accounts that are gone (the
         /// funnel notice, ADR 0046); `()` for nobody.
         type Watch: crate::Watch;
+        /// Who holds Capita back in accounts: reserved kudos (ADR 0048);
+        /// `()` for nobody.
+        type Holds: crate::Holds;
         /// Weights of the calls, measured by the benchmarks.
         type WeightInfo: crate::WeightInfo;
         /// Readies the chain for the benchmarks.
@@ -600,20 +647,11 @@ pub mod pallet {
         /// Pay `amount` to another account. If that account moved to a new
         /// key, the payment reaches the account it moved to.
         #[pallet::call_index(2)]
-        #[pallet::weight(T::WeightInfo::transfer().saturating_add(T::Watch::weight()))]
+        #[pallet::weight(T::WeightInfo::transfer()
+            .saturating_add(T::Watch::weight())
+            .saturating_add(T::Holds::weight()))]
         pub fn transfer(origin: OriginFor<T>, to: T::AccountId, amount: Amount) -> DispatchResult {
-            let who = Self::id(ensure_signed(origin)?);
-            let to = Self::resolve(Self::id(to));
-            let (now, list) = Self::context(&[], &[who, to])?;
-            let params = in_force_at(&list, now).map_err(Self::rule)?;
-            Self::settle(&who, &list, now)?;
-            Self::settle(&to, &list, now)?;
-            let (payer, payee) = (Self::account(&who)?, Self::account(&to)?);
-            let balance = Balances::<T>::get(who);
-            let plan = loans::plan_payment(&payer, balance, &payee, amount, params, now);
-            Self::apply(plan.map_err(Self::rule)?)?;
-            T::Watch::paid(&who, &to, amount, now);
-            Ok(())
+            Self::do_pay(Self::id(ensure_signed(origin)?), Self::id(to), amount)
         }
 
         /// Move the caller to another step of the incentive ladder.
@@ -665,7 +703,7 @@ pub mod pallet {
         /// Accept the loan `lender` offered to the caller. The money moves,
         /// the debt is recorded and repaid from a share of each claim.
         #[pallet::call_index(7)]
-        #[pallet::weight(T::WeightInfo::accept_loan())]
+        #[pallet::weight(T::WeightInfo::accept_loan().saturating_add(T::Holds::weight()))]
         pub fn accept_loan(origin: OriginFor<T>, lender: T::AccountId) -> DispatchResult {
             let (who, lender) = (Self::id(ensure_signed(origin)?), Self::id(lender));
             let amount = LoanOffers::<T>::take(lender, who).ok_or(Error::<T>::NoLoanOffer)?;
@@ -674,14 +712,14 @@ pub mod pallet {
             Self::settle(&who, &list, now)?;
             Self::settle(&lender, &list, now)?;
             let (borrower, giver) = (Self::account(&who)?, Self::account(&lender)?);
-            let funds = Balances::<T>::get(lender);
+            let funds = Self::free(&lender, now)?;
             let plan = loans::plan_lend(&borrower, &giver, funds, amount, params, now);
             Self::apply(plan.map_err(Self::rule)?)
         }
 
         /// Repay recorded debt voluntarily, on top of what claims repay.
         #[pallet::call_index(8)]
-        #[pallet::weight(T::WeightInfo::repay())]
+        #[pallet::weight(T::WeightInfo::repay().saturating_add(T::Holds::weight()))]
         pub fn repay(origin: OriginFor<T>, amount: Amount) -> DispatchResult {
             let who = Self::id(ensure_signed(origin)?);
             let mut settled = Self::lender_of(who);
@@ -693,7 +731,7 @@ pub mod pallet {
             if let Some(lender) = state.loan.lender {
                 Self::settle(&lender, &list, now)?;
             }
-            let balance = Balances::<T>::get(who);
+            let balance = Self::free(&who, now)?;
             let plan = loans::plan_repay(&state, balance, amount, params, now);
             Self::apply(plan.map_err(Self::rule)?)
         }
@@ -963,6 +1001,7 @@ pub mod pallet {
             Self::forget_opened(&new);
             // Taken back or moved: the old key's record ends (ADR 0046).
             T::Watch::gone(&from);
+            T::Holds::moved(&from, &to, now);
             if let Some(born) = Self::member_born(&plan.to) {
                 Self::count_member(&plan.to, born)?;
             }
@@ -994,6 +1033,44 @@ pub mod pallet {
                 Self::deposit_event(Event::Rule(event));
             }
             Self::pay_first(&to, welcome, &list, now)
+        }
+
+        /// Pays `amount` from `who` to `to` (or the account it moved to): the
+        /// payment of [`Pallet::transfer`], for the key of `who` or for a
+        /// pallet of the same runtime that moves what it held back (ADR
+        /// 0048) – such a pallet lifts its hold first. Only Capita no hold
+        /// keeps back can leave.
+        pub fn do_pay(who: CoreId, to: CoreId, amount: Amount) -> DispatchResult {
+            let to = Self::resolve(to);
+            let (now, list) = Self::context(&[], &[who, to])?;
+            let params = in_force_at(&list, now).map_err(Self::rule)?;
+            Self::settle(&who, &list, now)?;
+            Self::settle(&to, &list, now)?;
+            let (payer, payee) = (Self::account(&who)?, Self::account(&to)?);
+            let balance = Self::free(&who, now)?;
+            let plan = loans::plan_payment(&payer, balance, &payee, amount, params, now);
+            Self::apply(plan.map_err(Self::rule)?)?;
+            T::Watch::paid(&who, &to, amount, now);
+            Ok(())
+        }
+
+        /// The balance of `account` less what is held back in it at `now`:
+        /// what its key may spend (with its credit line).
+        pub fn free(account: &CoreId, now: Timestamp) -> Result<Balance, DispatchError> {
+            Balances::<T>::get(account)
+                .checked_debit(T::Holds::held(account, now))
+                .map_err(|e| Self::rule(e.into()))
+        }
+
+        /// What `account` could give away now without credit: its free
+        /// balance, if positive and the account active; else nothing.
+        pub fn spendable(account: &CoreId) -> Amount {
+            let active = Accounts::<T>::get(account)
+                .is_some_and(|s| s.status == AccountStatus::Active && s.held_until.is_none());
+            match (active, Self::free(account, Self::now())) {
+                (true, Ok(free)) => free.positive_part(),
+                _ => Amount::ZERO,
+            }
         }
 
         /// Whether a verified person stands behind the account: the basis
@@ -1045,6 +1122,7 @@ pub mod pallet {
                     Self::forget_opened(&state);
                 }
                 T::Watch::gone(&account);
+                T::Holds::closed(&account);
             }
             Self::apply(plan)
         }

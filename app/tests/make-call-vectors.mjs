@@ -5,6 +5,7 @@
 // file is what this script makes. Run: node app/tests/make-call-vectors.mjs
 import { writeFileSync } from "node:fs";
 import * as C from "../chain/calls.js";
+import * as K from "../features/kudos/chain.js";
 import { hex } from "../chain/keys.js";
 
 const h = (b) => "0x" + hex(b);
@@ -34,6 +35,8 @@ export function vectors() {
       claimHome: h(C.claimHome()),
       takeHome: h(C.takeHome()),
       refuseHome: h(C.refuseHome()),
+      kudosReserve: { key: h(account), cents: 1250, call: h(K.reserve(account, 1250)) },
+      kudosClaim: { key: h(account), signature: fill(64, "88"), call: h(K.claim(account, new Uint8Array(64).fill(0x88))) },
     },
     storage: {
       keys: h(C.at.keys(account)),

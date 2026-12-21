@@ -703,3 +703,18 @@ value = 10
 status = "example"
 source = "test chain"
 note = "From this many accounts that passed their latest payout to the same address, each sees a private notice in the app."
+
+# ------------------------------------------------------------------- kudos
+# Reserved kudos (ADR 0048): as in alpha.toml, a short time for tests.
+
+[kudos.reserve_for]
+value = "1 hour"
+status = "example"
+source = "test chain"
+note = "How long kudos stay reserved for their receiver."
+
+[kudos.max_open]
+value = 20
+status = "example"
+source = "test chain"
+note = "Most open reservations of one giver at a time."
