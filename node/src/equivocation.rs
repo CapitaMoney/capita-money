@@ -31,7 +31,7 @@ use futures::StreamExt;
 use pallet_capita_writers::{BlockEquivocationApi, BlockEquivocationProof, Slot};
 use sc_client_api::{BlockchainEvents, HeaderBackend};
 use sc_transaction_pool_api::OffchainTransactionPoolFactory;
-use sp_api::ProvideRuntimeApi;
+use sp_api::{ApiExt, ProvideRuntimeApi};
 use sp_consensus_aura::sr25519::{AuthorityId as AuraId, AuthoritySignature};
 use sp_consensus_aura::AuraApi;
 use sp_runtime::traits::{Block as BlockT, Header as _};
