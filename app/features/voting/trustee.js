@@ -30,7 +30,8 @@ export const html = `
     <p class="fine">Test network. Your trustee secrets stay on this device.</p>
   </section>`;
 
-const STEP = Object.freeze({
+/** The council's state in words (the screen puts them into the language). */
+export const STEP = Object.freeze({
   joining: "Making the key · step 1 of 4: joining",
   dealing: "Making the key · step 2 of 4: dealing",
   checking: "Making the key · step 3 of 4: checking",
@@ -39,7 +40,8 @@ const STEP = Object.freeze({
   failed: "Failed: too few trustees left",
 });
 
-const FAULT = Object.freeze({
+/** A trustee's fault in words (the screen puts them into the language). */
+export const FAULT = Object.freeze({
   noBoxKey: "did not join in time",
   noDeal: "did not deal in time",
   noAnswer: "left a complaint unanswered",
@@ -47,40 +49,47 @@ const FAULT = Object.freeze({
   wrongDecryption: "sent a false count",
 });
 
-/** Words for a trustee's fault. */
-export const faultWords = (f) => FAULT[f.kind] + (f.kind === "wrongDecryption" ? ` (poll ${f.poll})` : "");
+/** The texts as written, with `vars` put in (the screen passes core.words.t). */
+const english = (text, vars) => text.replace(/\{(\w+)\}/g, (all, k) => (vars && Object.hasOwn(vars, k) ? String(vars[k]) : all));
+
+/** Words for a trustee's fault; `t` the app's language. */
+export const faultWords = (f, t = english) => t(FAULT[f.kind]) + (f.kind === "wrongDecryption" ? " " + t("(poll {poll})", { poll: f.poll }) : "");
 
 /**
  * What a trustee can do now, in one council: the step's action (or none)
  * and whether anyone may end the step. `c` the council, `j` the trustee's
  * number, `mine` its kept secrets (or null), `against` the complaints
- * against its deal, `now` the chain's clock.
+ * against its deal, `now` the chain's clock; `t` the app's language.
  */
-export function nextStep(c, j, mine, against, now) {
+export function nextStep(c, j, mine, against, now, t = english) {
   const slot = j - 1;
   const closable = !["ready", "failed"].includes(c.state) && now >= c.stepEnds;
-  if (c.out[slot]) return { action: null, closable, why: `You were left out: you ${faultWords(c.out[slot])}.` };
+  if (c.out[slot]) return { action: null, closable, why: t("You were left out: you {fault}.", { fault: faultWords(c.out[slot], t) }) };
   const step = (action, label) => ({ action, label, closable });
   switch (c.state) {
     case "joining":
-      if (c.boxKeys[slot]) return { action: null, closable, why: "You joined. Waiting for the others." };
-      return step("join", mine?.joinCall ? "Send my joining again" : "Join");
+      if (c.boxKeys[slot]) return { action: null, closable, why: t("You joined. Waiting for the others.") };
+      return step("join", mine?.joinCall ? t("Send my joining again") : t("Join"));
     case "dealing":
-      if (!mine) return { action: null, closable, why: "This device does not hold your trustee secrets." };
-      if (c.dealt[slot]) return { action: null, closable, why: "You dealt. Waiting for the others." };
-      return step("deal", "Deal my shares");
+      if (!mine) return { action: null, closable, why: t("This device does not hold your trustee secrets.") };
+      if (c.dealt[slot]) return { action: null, closable, why: t("You dealt. Waiting for the others.") };
+      return step("deal", t("Deal my shares"));
     case "checking":
-      if (!mine) return { action: null, closable, why: "This device does not hold your trustee secrets." };
-      if (c.checked[slot]) return { action: null, closable, why: "You checked. Waiting for the others." };
-      return step("check", "Check my shares");
+      if (!mine) return { action: null, closable, why: t("This device does not hold your trustee secrets.") };
+      if (c.checked[slot]) return { action: null, closable, why: t("You checked. Waiting for the others.") };
+      return step("check", t("Check my shares"));
     case "answering": {
       const open = against.filter((k) => !k.answered).length;
-      if (!open) return { action: null, closable, why: "Nothing to answer. Waiting for the others." };
-      if (!mine) return { action: null, closable, why: `${open} complaint${open > 1 ? "s" : ""} against your deal – this device does not hold your trustee secrets.` };
-      return step("answer", `Answer ${open} complaint${open > 1 ? "s" : ""}`);
+      if (!open) return { action: null, closable, why: t("Nothing to answer. Waiting for the others.") };
+      if (!mine) {
+        return { action: null, closable, why: open > 1
+          ? t("{n} complaints against your deal – this device does not hold your trustee secrets.", { n: open })
+          : t("1 complaint against your deal – this device does not hold your trustee secrets.") };
+      }
+      return step("answer", open > 1 ? t("Answer {n} complaints", { n: open }) : t("Answer 1 complaint"));
     }
     case "ready":
-      return { action: null, closable: false, why: mine ? "" : "This device does not hold your trustee secrets." };
+      return { action: null, closable: false, why: mine ? "" : t("This device does not hold your trustee secrets.") };
     default:
       return { action: null, closable: false, why: "" };
   }
@@ -88,7 +97,8 @@ export function nextStep(c, j, mine, against, now) {
 
 /** Installs the screen; `wasm` opens the module. Answers its render function. */
 export function installTrustee(core, wasm) {
-  const { toast, store, device: D } = core;
+  const { toast, store, words: W, device: D } = core;
+  const t = W.t;
   const $ = (sel) => document.querySelector(sel);
   const net = () => (D.current()?.audience ?? "").replace(/^0x/, "").slice(0, 16);
   const keyOf = (n) => `trustee.${net()}.${n}`;
@@ -96,7 +106,7 @@ export function installTrustee(core, wasm) {
   const keep = (n, value) => store.set(keyOf(n), JSON.stringify(value));
   const bytes = (h) => Uint8Array.from(h.match(/../g), (x) => parseInt(x, 16));
   const u32 = (raw) => (raw ? new DataView(raw.buffer, raw.byteOffset).getUint32(0, true) : 0);
-  const when = (secs) => new Date(secs * 1000).toLocaleString(undefined, { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
+  const when = (secs) => new Date(secs * 1000).toLocaleString(W.locale, { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
 
   // ------------------------------------------------------------ reading
   async function now() {
@@ -172,18 +182,19 @@ export function installTrustee(core, wasm) {
 
   async function act(step, council, title, poll = null) {
     const status = $("#trustee-status");
-    status.textContent = "Working…";
+    status.textContent = t("Working…");
     try {
       const answer = await run(step, council, title, poll);
       status.textContent = {
-        join: "You joined.",
-        deal: "Your shares are dealt.",
-        check: answer.complaints?.length
-          ? `You complained about ${answer.complaints.length === 1 ? "one trustee" : `${answer.complaints.length} trustees`}: their shares did not match. They must answer in public.`
-          : "All your shares are good.",
-        answer: answer.call ? "Your answers are in. The network checked them." : "Nothing to answer.",
-        close: "The step is closed.",
-        count: answer.counts ? "The count is published." : "Your part of the count is in.",
+        join: t("You joined."),
+        deal: t("Your shares are dealt."),
+        check: !answer.complaints?.length ? t("All your shares are good.")
+          : answer.complaints.length === 1
+            ? t("You complained about one trustee: their shares did not match. They must answer in public.")
+            : t("You complained about {n} trustees: their shares did not match. They must answer in public.", { n: answer.complaints.length }),
+        answer: answer.call ? t("Your answers are in. The network checked them.") : t("Nothing to answer."),
+        close: t("The step is closed."),
+        count: answer.counts ? t("The count is published.") : t("Your part of the count is in."),
       }[step];
     } catch (e) {
       status.textContent = words(e);
@@ -193,11 +204,11 @@ export function installTrustee(core, wasm) {
 
   function words(e) {
     const m = String(e?.message ?? e);
-    if (/left out/i.test(m)) return "You are left out of this council.";
-    if (/not those of the deal|cheater/i.test(m)) return "The shares on this device are not those of your deal on the network. Nothing was sent.";
-    if (/ends at|closes at/i.test(m)) return "Not yet: the time of this step is not over.";
-    if (/public share/i.test(m)) return "Your share does not match the network's. Nothing was sent.";
-    return "That did not work. Try again.";
+    if (/left out/i.test(m)) return t("You are left out of this council.");
+    if (/not those of the deal|cheater/i.test(m)) return t("The shares on this device are not those of your deal on the network. Nothing was sent.");
+    if (/ends at|closes at/i.test(m)) return t("Not yet: the time of this step is not over.");
+    if (/public share/i.test(m)) return t("Your share does not match the network's. Nothing was sent.");
+    return t("That did not work. Try again.");
   }
 
   // ------------------------------------------------------------ painting
@@ -205,14 +216,14 @@ export function installTrustee(core, wasm) {
     const box = $("#trustee-councils");
     box.replaceChildren();
     if (!D.ready()) {
-      box.append(Object.assign(document.createElement("p"), { className: "fine", textContent: "Trustees act on the test network. Connect in Settings." }));
+      box.append(Object.assign(document.createElement("p"), { className: "fine", textContent: t("Trustees act on the test network. Connect in Settings.") }));
       return;
     }
     let list = [];
     let clock = 0;
     try { [list, clock] = await Promise.all([councils(), now()]); } catch { /* shown as empty */ }
     if (!list.length) {
-      box.append(Object.assign(document.createElement("p"), { className: "fine", textContent: "Your account is no trustee of a council." }));
+      box.append(Object.assign(document.createElement("p"), { className: "fine", textContent: t("Your account is no trustee of a council.") }));
       return;
     }
     for (const council of list) box.append(await card(council, clock));
@@ -228,16 +239,16 @@ export function installTrustee(core, wasm) {
       b.onclick = async () => { b.disabled = true; await onclick(); };
       el.append(b);
     };
-    line(`Council ${n}`, "label");
-    line(STEP[c.state], "trustee-step");
-    line(`You are trustee ${j} of ${c.trustees.length}; ${c.threshold} are needed to count.`, "fine");
-    const out = c.out.map((f, i) => (f ? `trustee ${i + 1} ${faultWords(f)}` : null)).filter(Boolean);
-    if (out.length) line(`Left out: ${out.join("; ")}.`, "fine trustee-out");
-    if (!["ready", "failed"].includes(c.state)) line(`This step ends ${when(c.stepEnds)}.`, "fine");
-    const next = nextStep(c, j, kept, await against(n, j).catch(() => []), clock);
+    line(t("Council {n}", { n }), "label");
+    line(t(STEP[c.state]), "trustee-step");
+    line(t("You are trustee {j} of {all}; {needed} are needed to count.", { j, all: c.trustees.length, needed: c.threshold }), "fine");
+    const out = c.out.map((f, i) => (f ? t("trustee {i} {fault}", { i: i + 1, fault: faultWords(f, t) }) : null)).filter(Boolean);
+    if (out.length) line(t("Left out: {who}.", { who: out.join("; ") }), "fine trustee-out");
+    if (!["ready", "failed"].includes(c.state)) line(t("This step ends {when}.", { when: when(c.stepEnds) }), "fine");
+    const next = nextStep(c, j, kept, await against(n, j).catch(() => []), clock, t);
     if (next.why) line(next.why, "sub");
     if (next.action) button(next.label, true, () => act(next.action, council, next.label));
-    if (next.closable) button("End this step", false, () => act("close", council, "End the step"));
+    if (next.closable) button(t("End this step"), false, () => act("close", council, t("End the step")));
     if (c.state === "ready" && kept?.secrets) {
       if (!kept.secrets.share) {
         // the share of the key, from the deals left in, checked against the network
@@ -251,9 +262,9 @@ export function installTrustee(core, wasm) {
           return el;
         }
       }
-      line("Your part of the key is ready.", "sub");
+      line(t("Your part of the key is ready."), "sub");
       for (const poll of await countable(n, j, clock).catch(() => [])) {
-        button(`Count “${poll.question}”`, true, () => act("count", council, "Count the poll", poll.n));
+        button(t("Count “{question}”", { question: poll.question }), true, () => act("count", council, t("Count the poll"), poll.n));
       }
     }
     return el;

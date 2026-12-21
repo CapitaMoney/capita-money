@@ -12,7 +12,7 @@ export const manifest = Object.freeze({
   parts: ["welcome.end", "settings.end"],
   rules: [],
   uses: [
-    "go", "toast", "account.name", "ui.plain",
+    "go", "toast", "words", "account.name", "ui.plain",
     "device.on", "device.current", "device.connect", "device.hasKey", "device.makeKey", "device.ensureOpen", "device.forget",
   ],
   events: {},
@@ -43,7 +43,8 @@ export const parts = {
 };
 
 export function install(core) {
-  const { go, toast, account, ui, device: D } = core;
+  const { go, toast, account, ui, words: W, device: D } = core;
+  const t = W.t;
   const $ = (sel) => document.querySelector(sel);
 
   function network() {
@@ -52,21 +53,21 @@ export function install(core) {
       $("#net-node").value = c?.node ?? "";
       $("#net-service").value = c?.service?.replace(/\/$/, "") ?? "";
     }
-    $("#net-state").textContent = D.on() ? "Connected." : "";
+    $("#net-state").textContent = D.on() ? t("Connected.") : "";
     $("#net-leave").hidden = !D.on();
   }
   $("#net-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    $("#net-state").textContent = "Connecting …";
+    $("#net-state").textContent = t("Connecting …");
     try {
       await D.connect($("#net-node").value, $("#net-service").value);
       const name = account.name();
       if (name && !D.hasKey()) {
-        $("#net-state").textContent = "Making this device's key …";
+        $("#net-state").textContent = t("Making this device's key …");
         await D.makeKey(name);
         await D.ensureOpen().catch(() => {});
       }
-      toast("Connected to the test network.");
+      toast(t("Connected to the test network."));
       history.length > 1 ? history.back() : go("home");
     } catch (err) {
       $("#net-state").textContent = ui.plain(err) ?? "";
@@ -74,7 +75,7 @@ export function install(core) {
   });
   $("#net-leave").addEventListener("click", async () => {
     await D.forget();
-    toast("Left the test network. This device's key is gone.");
+    toast(t("Left the test network. This device's key is gone."));
     network();
   });
 

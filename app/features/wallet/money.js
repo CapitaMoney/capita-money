@@ -91,16 +91,16 @@ export const spendableCents = (view) => (view?.account?.status === "active" ? Ma
 
 /**
  * What to say under the balance while the account is not in normal
- * operation ("" if it is): frozen by the authority, locked by its holder,
+ * operation ("" if it is), in the app's language (`t` = core.words.t): frozen by the authority, locked by its holder,
  * or locked because a move to another device was stopped (ADR 0028).
  */
-export function statusNote(view) {
+export function statusNote(view, t = (text) => text) {
   switch (view?.account?.status) {
-    case "frozen": return "Your account is frozen. Nothing can be sent or received.";
-    case "holder-frozen": return "Your account is locked. Verify again to use it on a new device.";
-    case "disputed": return "A move of your account to another device was stopped. It is locked until the board has decided.";
-    case "moving": return "Your account is locked while it moves to a new phone.";
-    case "closed": return "This account is closed.";
+    case "frozen": return t("Your account is frozen. Nothing can be sent or received.");
+    case "holder-frozen": return t("Your account is locked. Verify again to use it on a new device.");
+    case "disputed": return t("A move of your account to another device was stopped. It is locked until the board has decided.");
+    case "moving": return t("Your account is locked while it moves to a new phone.");
+    case "closed": return t("This account is closed.");
     default: return "";
   }
 }

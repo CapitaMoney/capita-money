@@ -53,16 +53,17 @@ export const parts = {
 export const kudosLink = (web, code) => `${web}?give=${encodeURIComponent(code)}`;
 
 /** Whom a followed link names: { name, account, sameService } or null (no kudos link, or not a payment code). */
-export function named(search, readCode) {
+export function named(search, readCode, someone = "Someone") {
   const given = new URLSearchParams(search).get("give");
   if (!given) return null;
   const code = readCode(given);
   if (code?.what !== "pay") return null;
-  return { name: code.name.trim().slice(0, 60) || "Someone", account: code.account, sameService: code.sameService };
+  return { name: code.name.trim().slice(0, 60) || someone, account: code.account, sameService: code.sameService };
 }
 
 export function install(core) {
   const { toast, store, bus, account, words: W, device: D } = core;
+  const t = W.t;
   const $ = (sel) => document.querySelector(sel);
   const real = () => D.on() && D.hasKey();
 
@@ -70,8 +71,8 @@ export function install(core) {
   // reload does not ask again.
   const q = new URLSearchParams(location.search);
   if (q.has("give")) {
-    const who = named(location.search, D.readCode);
-    if (who && !who.sameService) toast("That kudos button belongs to another network.");
+    const who = named(location.search, D.readCode, t("Someone"));
+    if (who && !who.sameService) toast(t("That kudos button belongs to another network."));
     else if (who) store.set("waiting", JSON.stringify({ name: who.name, account: who.account }));
     q.delete("give");
     const rest = q.toString();
@@ -82,14 +83,14 @@ export function install(core) {
   function paintWaiting() {
     const w = waiting();
     $("#kudos-waiting").hidden = !w;
-    if (w) $("#kudos-waiting-text").textContent = `${w.name} has a kudos button. Give them some of your ${W.units}?`;
+    if (w) $("#kudos-waiting-text").textContent = t("{name} has a kudos button. Give them some of your {units}?", { name: w.name });
   }
   bus.on("core.screen.home", paintWaiting);
   $("#kudos-give").addEventListener("click", () => {
     const w = waiting();
     store.del("waiting");
     paintWaiting();
-    if (w) bus.emit("wallet.give", { name: w.name, account: w.account, kind: "kudos" }).catch(() => toast("Sending is not possible here."));
+    if (w) bus.emit("wallet.give", { name: w.name, account: w.account, kind: "kudos" }).catch(() => toast(t("Sending is not possible here.")));
   });
   $("#kudos-later").addEventListener("click", () => { store.del("waiting"); paintWaiting(); });
 
@@ -101,10 +102,10 @@ export function install(core) {
   $("#kudos-copy").addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText($("#kudos-link").value);
-      toast("Copied.");
+      toast(t("Copied."));
     } catch {
       $("#kudos-link").select();
-      toast("Select the link and copy it.");
+      toast(t("Select the link and copy it."));
     }
   });
 

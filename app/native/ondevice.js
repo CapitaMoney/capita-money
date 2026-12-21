@@ -10,6 +10,7 @@
 // The two models come from the identity service (`faceCheck.models` of
 // /v1/info) and must have the SHA-256 the service names – which the module
 // checks again against the hashes it was built with.
+import { t } from "../core/words.js";
 const dec = new TextDecoder();
 const enc = new TextEncoder();
 
@@ -44,7 +45,7 @@ export async function openFace(wasmBytes) {
 /** The module shipped with the app (features/verify/face.wasm). */
 export async function faceModule(base = new URL("../features/verify/", import.meta.url)) {
   const r = await fetch(new URL("face.wasm", base));
-  if (!r.ok) throw new Error("This app was built without the face check.");
+  if (!r.ok) throw new Error(t("This app was built without the face check."));
   return openFace(await r.arrayBuffer());
 }
 
@@ -68,10 +69,10 @@ export async function loadModels(face, service, models, caches = globalThis.cach
     }
     if (!bytes) {
       const r = await fetch(at);
-      if (!r.ok) throw new Error(`The face check could not be prepared (${file}: ${r.status}).`);
+      if (!r.ok) throw new Error(t("The face check could not be prepared ({file}: {status}).", { file, status: r.status }));
       bytes = new Uint8Array(await r.arrayBuffer());
       if ((await sha256Hex(bytes)) !== sha256) {
-        throw new Error(`The face check could not be prepared (${file} is not the expected file).`);
+        throw new Error(t("The face check could not be prepared ({file} is not the expected file).", { file }));
       }
       await store?.put(at, new Response(bytes));
     }

@@ -43,6 +43,7 @@ The app is a small core and features it loads from one list, `features/list.js`.
 | `design/` | the "Kontor" design, the same files as the websites – copied from the shared content base by `scripts/sync-design.mjs`, never edited here (except `css/app.css`) |
 | `core/theme.js` | the words for the letter sizes, the system bar's colour, the calm bar once the page is scrolled |
 | `core/words.js` | the app's name (SysTr) and the unit's (Given/Givens), set once; texts say `{app}`, `{units}` |
+| `core/lang.js`, `lang/de.json` | the app in English and German (ADR 0047): the language follows the phone; every text is written in English and is its own key; `lang/de.json` holds the German beside it; `npm run lang -- de` lists what is missing |
 | `app.js` | starts the core |
 | `core/index.js` | navigation, the account's name, toast, settings, the code scanner, loading the features |
 | `core/loader.js`, `core/bus.js`, `core/store.js`, `core/ui.js` | the feature contract, the event bus, storage with prefixes and the move of old keys, words and small pieces of screens |
@@ -56,6 +57,8 @@ The app is a small core and features it loads from one list, `features/list.js`.
 | `vendor/qrcode.mjs` | QR code generator, MIT, Kazuhiko Arase |
 | `vendor/jsQR.js` | QR code reader jsQR 1.4.0, Apache-2.0, Cosmo Wolfe (licence beside it) |
 | `design/fonts/` | Manrope, IBM Plex Sans for other scripts, IBM Plex Serif (SIL OFL 1.1, licences beside them) |
+
+A new text: write it in English – in markup as it is, in code as `t("…")` with `{name}` for values – and add its German to `lang/de.json` in the same change (`npm test` fails otherwise). German: Sie, no gendering.
 
 Changing a rule value: change it in `rules/alpha.toml` and in `RULES` in `features/wallet/logic.js` (the demo only – on a test network the app reads the rules from the chain).
 

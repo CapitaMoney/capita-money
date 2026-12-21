@@ -1,0 +1,5 @@
+{
+ "manifest": "{\"v\":1,\"book\":\"help\",\"lang\":\"de\",\"version\":1,\"pages\":[{\"id\":\"start\",\"title\":\"Was {app} ist\",\"sha256\":\"6f56802d6c881e22418f423840f030b840f90bd41840ba045afeecd0fb06823b\",\"bytes\":561},{\"id\":\"receive\",\"title\":\"{units} empfangen\",\"sha256\":\"592518a19ca588b6f3c5ee401d1c323e21dba042ab7f9c8bc28349da07969343\",\"bytes\":328},{\"id\":\"verify\",\"title\":\"Verifizieren\",\"sha256\":\"6adbc7666aa0caa5beb124a4ee32fc4cc5e1da43791851dc72f8f3884b05ee09\",\"bytes\":790},{\"id\":\"pages\",\"title\":\"Über diese Seiten\",\"sha256\":\"407584af71fff96c3f51c4f1a25d46762775be2e6611ab3e27002d1c10da57c6\",\"bytes\":902}]}",
+ "key": "2c9e0709a199d579e52fbbbf26ea626df38c3da5fc571ee90080a6394fa71240",
+ "sig": "94e8d9f61e1a43a71d86589990d324a144549adcd9126037f2d1e67c978a2acc9ef7943537dcae68a9f35f5e257aa28096eef88c86c837fb7f7e1b325baece09"
+}

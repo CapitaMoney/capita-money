@@ -65,12 +65,13 @@ export const parts = {
 };
 
 const platform = () => globalThis.Capacitor?.getPlatform?.() ?? "web";
-const day = (t) => new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 
 export function install(core) {
   const { go, toast, bus, task, account, ui, words: W, device: D } = core;
   const { plain, button, para } = ui;
   const $ = (sel) => document.querySelector(sel);
+  const t = W.t;
+  const day = (when) => new Date(when).toLocaleDateString(W.locale, { day: "numeric", month: "short" });
 
   bus.on("core.screen.welcome", () => { $("#welcome-link").hidden = !D.on(); });
   bus.on("core.screen.settings", () => { $("#settings-lost").hidden = D.on(); });
@@ -91,16 +92,16 @@ export function install(core) {
         const id = D.hex(k.raw);
         const li = document.createElement("li");
         const left = document.createElement("span");
-        const what = id === mine ? (platformName()) : k.kind === "hardware" ? "A phone" : "A laptop or browser";
+        const what = id === mine ? (platformName()) : k.kind === "hardware" ? t("A phone") : t("A laptop or browser");
         left.textContent = what;
-        if (i === 0) { const tag = document.createElement("span"); tag.className = "tag"; tag.textContent = "main"; left.append(tag); }
+        if (i === 0) { const tag = document.createElement("span"); tag.className = "tag"; tag.textContent = t("main"); left.append(tag); }
         const when = document.createElement("span");
         when.className = "when";
-        when.textContent = added[id] ? `Added ${day(added[id])}` : "";
+        when.textContent = added[id] ? t("Added {day}", { day: day(added[id]) }) : "";
         left.append(when);
         li.append(left);
         if (keys.length > 1 && (iAmHome || id === mine)) {
-          li.append(button(id === mine ? "Leave" : "Remove", false, () => remove(k.raw, id === mine)));
+          li.append(button(id === mine ? t("Leave") : t("Remove"), false, () => remove(k.raw, id === mine)));
           li.lastChild.classList.add("small");
         }
         return li;
@@ -111,32 +112,32 @@ export function install(core) {
       lost.replaceChildren();
       if (claim && iAmHome) {
         claimCard.append(
-          para("Another of your devices asked to become the main device", "label"),
-          para(`It takes over on ${day((claim.since + D.HOME_DELAY_SECS) * 1000)}. If you did not ask for this, keep this phone as the main one.`),
-          button("Keep this phone as main", true, () => act(D.keepHome, "This phone stays the main device.")),
+          para(t("Another of your devices asked to become the main device"), "label"),
+          para(t("It takes over on {day}. If you did not ask for this, keep this phone as the main one.", { day: day((claim.since + D.HOME_DELAY_SECS) * 1000) })),
+          button(t("Keep this phone as main"), true, () => act(D.keepHome, t("This phone stays the main device."))),
         );
       } else if (claim && D.hex(claim.key.raw) === mine) {
         const due = (claim.since + D.HOME_DELAY_SECS) * 1000;
-        claimCard.append(para("This device becomes the main device", "label"));
-        if (Date.now() >= due) claimCard.append(button("Become the main device now", true, () => act(D.takeHomeNow, "This is now your main device.")));
-        else claimCard.append(para(`On ${day(due)} – unless your main phone says no before.`));
+        claimCard.append(para(t("This device becomes the main device"), "label"));
+        if (Date.now() >= due) claimCard.append(button(t("Become the main device now"), true, () => act(D.takeHomeNow, t("This is now your main device."))));
+        else claimCard.append(para(t("On {day} – unless your main phone says no before.", { day: day(due) })));
       }
       if (iAmHome) {
-        lost.append(para("Lost this phone?", "label"), para(keys.length > 1
-          ? "Your other device can become the main one after seven days. Until then, this phone can say no."
-          : `Install ${W.app} on the new phone and verify again. Your ${W.units} move over after a week – nothing to write down.`));
+        lost.append(para(t("Lost this phone?"), "label"), para(keys.length > 1
+          ? t("Your other device can become the main one after seven days. Until then, this phone can say no.")
+          : t("Install {app} on the new phone and verify again. Your {units} move over after a week – nothing to write down.")));
       } else if (!claim) {
         lost.append(
-          para("Lost your main phone?", "label"),
-          para("Make this device the main one. It takes seven days; if the phone is still in use, it can say no."),
-          button("Make this the main device", false, () => act(D.askHome, "Asked. This device becomes the main one in seven days.")),
+          para(t("Lost your main phone?"), "label"),
+          para(t("Make this device the main one. It takes seven days; if the phone is still in use, it can say no.")),
+          button(t("Make this the main device"), false, () => act(D.askHome, t("Asked. This device becomes the main one in seven days."))),
         );
       }
     } catch (e) {
       ul.replaceChildren(para(plain(e) ?? "", "empty"));
     }
   }
-  const platformName = () => (platform() === "web" ? "This device" : "This phone");
+  const platformName = () => (platform() === "web" ? t("This device") : t("This phone"));
   async function act(fn, done) {
     try { await fn(); toast(done); } catch (e) { const w = plain(e); if (w) toast(w); }
     devices();
@@ -144,14 +145,14 @@ export function install(core) {
   async function remove(raw, self) {
     try {
       const gone = await D.removeKey(raw);
-      toast(gone ? (self ? "This device left your account." : "Removed.") : "The network did not remove it.");
+      toast(gone ? (self ? t("This device left your account.") : t("Removed.")) : t("The network did not remove it."));
       if (gone && self) { await D.forget(); location.reload(); return; }
     } catch (e) { const w = plain(e); if (w) toast(w); }
     devices();
   }
-  $("#devices-add").addEventListener("click", () => core.scan("Scan the new device",
-    `On the new device: open ${W.app}, choose “I already use ${W.app} on another device”.`, (code) => {
-      if (code.what !== "link") { toast("That is not the code of a new device."); return go("devices", true); }
+  $("#devices-add").addEventListener("click", () => core.scan(t("Scan the new device"),
+    t("On the new device: open {app}, choose “I already use {app} on another device”."), (code) => {
+      if (code.what !== "link") { toast(t("That is not the code of a new device.")); return go("devices", true); }
       takeLink(code);
     }));
 
@@ -163,15 +164,15 @@ export function install(core) {
     const signal = task.run("adddevice");
     handed = null;
     $("#add-go").disabled = true;
-    $("#add-what").textContent = "It will pay from your account, like this phone.";
-    $("#add-state").textContent = "Confirm on the new device …";
+    $("#add-what").textContent = t("It will pay from your account, like this phone.");
+    $("#add-state").textContent = t("Confirm on the new device …");
     try {
       await D.put(code.box, "account", { account: D.current().account, name: account.name() ?? "" });
       handed = await D.waitFor(() => D.take(code.box, "key"), 300, signal);
-      if (!handed) { $("#add-state").textContent = "The new device did not answer. Try again."; return; }
+      if (!handed) { $("#add-state").textContent = t("The new device did not answer. Try again."); return; }
       $("#add-what").textContent = handed.key.startsWith("02")
-        ? "A phone will pay from your account, like this one."
-        : "A laptop or browser will pay from your account, like this phone.";
+        ? t("A phone will pay from your account, like this one.")
+        : t("A laptop or browser will pay from your account, like this phone.");
       $("#add-state").textContent = "";
       $("#add-go").disabled = false;
     } catch (e) {
@@ -181,10 +182,10 @@ export function install(core) {
   }
   $("#add-go").addEventListener("click", async () => {
     $("#add-go").disabled = true;
-    $("#add-state").textContent = "Adding …";
+    $("#add-state").textContent = t("Adding …");
     try {
       await D.addKey(handed);
-      toast("Added. The new device is ready.");
+      toast(t("Added. The new device is ready."));
       go("devices", true);
     } catch (e) {
       $("#add-state").textContent = plain(e) ?? "";
@@ -195,24 +196,24 @@ export function install(core) {
   // ------------------------------------------------------------ the new device's side
   // Show a code, wait for the account, sign, wait for the chain.
   async function link() {
-    if (!D.on()) { toast("Connect to the test network first."); return go("network", true); }
+    if (!D.on()) { toast(t("Connect to the test network first.")); return go("network", true); }
     const signal = task.run("link");
     const box = D.newBox();
     ui.drawQr($("#link-qr"), D.linkCode(box));
-    $("#link-state").textContent = "Waiting for your phone …";
+    $("#link-state").textContent = t("Waiting for your phone …");
     try {
       const got = await D.waitFor(() => D.take(box, "account"), 600, signal);
-      if (!got) { $("#link-state").textContent = "The code ran out. Go back and try again."; return; }
-      $("#link-state").textContent = "Confirm on this device …";
+      if (!got) { $("#link-state").textContent = t("The code ran out. Go back and try again."); return; }
+      $("#link-state").textContent = t("Confirm on this device …");
       if (!D.hasKey() || D.current().opened) await D.makeKey(got.name, D.fromHexAccount(got.account));
       await D.handKey(box, got.account);
-      $("#link-state").textContent = "Now confirm on your phone …";
+      $("#link-state").textContent = t("Now confirm on your phone …");
       const mine = D.keyRaw();
       const ok = await D.waitFor(async () => (await D.ownerOf(mine)) === got.account, 300, signal);
-      if (!ok) { $("#link-state").textContent = "Your phone did not add this device. Try again."; return; }
+      if (!ok) { $("#link-state").textContent = t("Your phone did not add this device. Try again."); return; }
       D.joined(got.account);
-      await account.create(got.name || "Me");
-      toast("This device joined your account.");
+      await account.create(got.name || t("Me"));
+      toast(t("This device joined your account."));
       go("home", true);
     } catch (e) {
       const why = plain(e);

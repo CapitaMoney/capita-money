@@ -5,6 +5,7 @@
 // key whose attestation challenge is the nonce; iPhone: an App Attest key
 // Apple certifies for SHA-256(nonce) – and at the end that key signs the
 // request digest. Browsers cannot do this: a laptop hands the check to a phone.
+import { t } from "../core/words.js";
 
 const plugin = () => globalThis.Capacitor?.Plugins?.CapitaPhone;
 const platform = () => globalThis.Capacitor?.getPlatform?.() ?? "web";
@@ -29,7 +30,7 @@ export const phoneCheckPossible = () => !!plugin() && ["android", "ios"].include
  */
 export async function preparePhone(nonce) {
   const p = plugin();
-  if (!p) throw new Error("This device cannot do the phone check.");
+  if (!p) throw new Error(t("This device cannot do the phone check."));
   if (platform() === "ios") {
     const { keyId, attestation } = await p.attest({ nonce: b64(nonce) });
     return {

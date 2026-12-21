@@ -6,6 +6,7 @@
 // phone (ADR 0038) or, where the service still checks, sent there and
 // dropped there.
 // Works in a browser (laptop camera) and in the Android shell.
+import { t } from "../core/words.js";
 
 /** What the person is asked, per movement word of the service. */
 export const ASK = Object.freeze({
@@ -75,7 +76,7 @@ export async function filmMoves({ video, moves, say, fps = 4 }) {
   const rate = rateFor(steps, fps);
   const frames = [];
   for (const [word, ms] of steps) {
-    say(ASK[word] ?? word, word);
+    say(t(ASK[word] ?? word), word);
     const n = Math.max(1, Math.round((ms / 1000) * rate));
     for (let i = 0; i < n; i++) {
       await pause(1000 / rate);
