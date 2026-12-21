@@ -8,7 +8,7 @@
 // balance is the ledger's, a payment is signed by this device's key
 // (ADR 0027).
 
-import { WORDS } from "./words.js";
+import { WORDS, t } from "./words.js";
 import * as K from "../chain/keys.js";
 import * as C from "../chain/calls.js";
 import * as L from "../chain/light.js";
@@ -88,7 +88,7 @@ async function rpc(method, params = []) {
     });
     j = await r.json();
   }
-  if (j.error) throw new Error(C.refusalWords(j.error));
+  if (j.error) throw new Error(t(C.refusalWords(j.error)));
   return j.result;
 }
 /** Whether this device checks the chain itself (light client). */
@@ -120,16 +120,16 @@ export async function connect(node, serviceUrl) {
   try {
     if (isChainSpec(saved.node)) {
       const r = await fetch(saved.node);
-      if (!r.ok) throw new Error("The chain description could not be loaded.");
+      if (!r.ok) throw new Error(t("The chain description could not be loaded."));
       saved.chainSpec = await r.text();
       await L.stop();
       lightStarting = null;
     }
     const genesis = await rpc("chain_getBlockHash", [0]);
     const info = await service("v1/info");
-    if (info.audience?.toLowerCase() !== genesis.toLowerCase()) throw new Error("The node and the identity service belong to different networks.");
+    if (info.audience?.toLowerCase() !== genesis.toLowerCase()) throw new Error(t("The node and the identity service belong to different networks."));
     if (before?.audience && before.audience !== genesis.toLowerCase()) {
-      throw new Error("This device belongs to another test network. Leave it first.");
+      throw new Error(t("This device belongs to another test network. Leave it first."));
     }
     saved.audience = genesis.toLowerCase();
     saved.checks = info.checks ?? [];
@@ -189,7 +189,7 @@ export async function prove(challenge, title = "Confirm") {
   if (kind === "hardware") return K.hardwareProof(challenge, { title });
   if (kind === "passkey") return K.passkeyProof({ rpId: saved.rpId, credentialId: K.fromHex(saved.credentialId), challenge });
   const secret = await vault("get");
-  if (!secret) throw new Error("This browser lost its key.");
+  if (!secret) throw new Error(t("This browser lost its key."));
   return K.deviceKeyProof(secret, challenge);
 }
 
@@ -235,7 +235,7 @@ export async function act(call, title) {
   const tx = opening ? K.openCall(myKey(), call, proof) : K.actCall(acc, myKey(), call, n, proof);
   await rpc("author_submitExtrinsic", ["0x" + K.hex(K.bareExtrinsic(tx))]);
   const counted = await waitFor(async () => (await nonce()) > n);
-  if (!counted) throw new Error("The network did not take it. Try again.");
+  if (!counted) throw new Error(t("The network did not take it. Try again."));
   if (opening) { saved.opened = true; keep(); }
 }
 
@@ -248,7 +248,7 @@ export async function submitBare(call) {
 export async function ensureOpen() {
   if (await read(C.at.capitaAccount(account()))) { if (!saved.opened) { saved.opened = true; keep(); } return; }
   await act(C.openAccount(), "Open your account");
-  if (!(await read(C.at.capitaAccount(account())))) throw new Error("The account was not opened.");
+  if (!(await read(C.at.capitaAccount(account())))) throw new Error(t("The account was not opened."));
 }
 
 /** Presents an identity service's claim (`credential.present` or `requestMove`). */
@@ -257,7 +257,7 @@ export async function present(answer) {
   await act(C.claimCall(answer), "Confirm your verification");
   if (answer.call === "credential.present") {
     const held = await credential();
-    if (!held || held.issuedAt !== answer.claim.issuedAt) throw new Error("The network did not accept the verification.");
+    if (!held || held.issuedAt !== answer.claim.issuedAt) throw new Error(t("The network did not accept the verification."));
   }
 }
 
@@ -345,7 +345,7 @@ async function fit(id, accounted, title) {
     if (list.length <= C.MAX_VERSIONS) return;
     await act(C.catchUp(id, first), title);
   }
-  throw new Error("The account did not catch up with the rules.");
+  throw new Error(t("The account did not catch up with the rules."));
 }
 
 /** "This was not me": the old key stops the move of its account (ADR 0028). */
@@ -371,7 +371,7 @@ export async function pay(toHex, cents, title) {
   await fit(account(), false, title);
   await fit(K.fromHex(toHex), false, title);
   const after = await moved(C.transfer(K.fromHex(toHex), cents), title);
-  if (!after) throw new Error("The network did not make the payment.");
+  if (!after) throw new Error(t("The network did not make the payment."));
   return after;
 }
 
@@ -440,7 +440,7 @@ export async function addKey(handed) {
   const raw = K.fromHex(handed.key);
   await act(C.addKeyRaw(raw, K.fromHex(handed.possession)), "Add the device");
   const added = (await keysOf()).some((k) => K.hex(k.raw) === handed.key);
-  if (!added) throw new Error("The network did not add the device.");
+  if (!added) throw new Error(t("The network did not add the device."));
   saved.added = { ...saved.added, [handed.key]: Date.now() };
   keep();
 }

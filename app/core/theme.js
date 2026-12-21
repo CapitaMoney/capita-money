@@ -3,8 +3,16 @@
 // sets the theme before the first paint and works the theme button in the bar
 // (it starts light or dark as the phone). Here only what the app adds: its own
 // words for the letter sizes and the colour of the system bar.
+import { t } from "./words.js";
 
-const SIZE_WORDS = ["Smaller letters", "Back to the usual size", "Larger letters"];
+/** The app's words on the letter-size buttons, in its language (again once core/lang.js has read it). */
+export function labelSizes(doc = document) {
+  const words = [t("Smaller letters"), t("Back to the usual size"), t("Larger letters")];
+  doc.querySelectorAll("#groesse button").forEach((b, i) => {
+    b.title = words[i];
+    b.setAttribute("aria-label", words[i]);
+  });
+}
 
 export function theme(doc = document) {
   const root = doc.documentElement;
@@ -18,10 +26,5 @@ export function theme(doc = document) {
   const win = doc.defaultView;
   win?.addEventListener("scroll", () => root.classList.toggle("rolled", win.scrollY > 0), { passive: true });
   // Registered after designwahl.js's listener, so its list is there.
-  doc.addEventListener("DOMContentLoaded", () => {
-    doc.querySelectorAll("#groesse button").forEach((b, i) => {
-      b.title = SIZE_WORDS[i];
-      b.setAttribute("aria-label", SIZE_WORDS[i]);
-    });
-  });
+  doc.addEventListener("DOMContentLoaded", () => labelSizes(doc));
 }

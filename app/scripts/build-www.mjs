@@ -12,7 +12,9 @@ const here = join(dirname(fileURLToPath(import.meta.url)), "..");
 const out = join(here, "www");
 const SHIP = ["index.html", "app.js", "core", "sw.js", "manifest.webmanifest", "vendor", "icons", "design", "chain", "native", "features",
   // the signed content packages (ADR 0041): this copy is the first mirror
-  "content"];
+  "content",
+  // the language tables (ADR 0047)
+  "lang"];
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out);
 for (const f of SHIP) {
@@ -35,11 +37,14 @@ writeFileSync(join(out, "vendor", "smoldot", "LICENSE.txt"),
 // The site's statement that the Android shell may use its passkeys (ADR 0023).
 cpSync(join(here, "well-known"), join(out, ".well-known"), { recursive: true });
 // The names (core/words.js) go into the core's page and the install manifest:
-// the browser reads both before any script runs.
-for (const f of ["index.html", "manifest.webmanifest"]) {
-  const p = join(out, f);
-  writeFileSync(p, fill(readFileSync(p, "utf8")));
-}
+// the browser reads both before any script runs. Not into the screens of the
+// page (<main>): the core puts them into the app's language first and fills
+// the names then (core/lang.js) – they show only once it has.
+const outsideMain = (text) => text.replace(/^([\s\S]*?)(<main[\s\S]*<\/main>)([\s\S]*)$/, (_, a, m, b) => fill(a) + m + fill(b));
+writeFileSync(join(out, "manifest.webmanifest"), fill(readFileSync(join(out, "manifest.webmanifest"), "utf8")));
+const page = readFileSync(join(out, "index.html"), "utf8");
+if (!/<main[\s\S]*<\/main>/.test(page)) throw new Error("index.html: <main> not found");
+writeFileSync(join(out, "index.html"), outsideMain(page));
 // The offline shell's cache name = hash of everything shipped (sw.js): a
 // release that changes any file reaches phones; one that changes none keeps the cache.
 const all = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) =>

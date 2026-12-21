@@ -43,7 +43,7 @@ export const html = `
   <section class="screen center" data-screen="gift">
     <p class="kicker" id="gift-hello">Welcome</p>
     <!-- issuance.welcome.seed of rules/alpha.toml -->
-    <div class="amount huge" aria-label="1.00 {units}"><span>1.00</span><small>{units}</small></div>
+    <div class="amount huge" id="gift-amount"><span id="gift-cents">1.00</span><small>{units}</small></div>
     <p class="lead">Your welcome gift – everyone gets one, once verified.</p>
     <p>Verify once, free. Then every birthday brings {units} by your age – as many as sales between members cover.</p>
     <div class="grow"></div>
@@ -75,13 +75,13 @@ export const html = `
       <label class="label" for="price-country">Where you live</label>
       <select id="price-country" class="field small price-country"></select>
       <label class="label" for="price-local" id="price-local-label">Your price</label>
-      <input id="price-local" class="field small" inputmode="decimal" placeholder="0.00">
+      <input id="price-local" class="field small" inputmode="decimal">
       <p class="sub" id="price-hint" role="status"></p>
       <button class="btn small" id="price-use" hidden></button>
       <p class="fine">A recommendation only – you set the price. Price levels: World Bank (CC BY 4.0).</p>
     </details>
     <label class="label" for="receive-amount">Ask for an amount (optional)</label>
-    <input id="receive-amount" class="field small" inputmode="decimal" placeholder="0.00">
+    <input id="receive-amount" class="field small" inputmode="decimal">
   </section>
 
   <section class="screen" data-screen="send">
@@ -102,7 +102,7 @@ export const html = `
       <button>1</button><button>2</button><button>3</button>
       <button>4</button><button>5</button><button>6</button>
       <button>7</button><button>8</button><button>9</button>
-      <button>.</button><button>0</button><button aria-label="Delete">⌫</button>
+      <button id="key-decimal" data-key=".">.</button><button>0</button><button aria-label="Delete">⌫</button>
     </div>
     <button class="btn primary" id="send-go" disabled>Send</button>
   </section>
@@ -151,7 +151,7 @@ export const parts = {
     <div class="card demo" id="settings-demo">
       <p class="label">Demo</p>
       <div class="row wrap">
-        <button class="btn small" id="demo-pay">A friend pays you 2.00</button>
+        <button class="btn small" id="demo-pay">A friend pays you 2 {units}</button>
         <button class="btn small" id="demo-week">One week later</button>
         <button class="btn small" id="demo-reset">Start again</button>
       </div>
@@ -165,6 +165,13 @@ const CLOCK_SLACK = 60000;
 export function install(core) {
   const { go, toast, store, bus, account, ui, words: W, device: D } = core;
   const $ = (sel) => document.querySelector(sel);
+  const t = W.t;
+  /** Cents as the language writes them: 12.50 or 12,50. */
+  const money = (cents) => L.formatCents(cents, W.decimal);
+  $("#gift-cents").textContent = money(100);
+  $("#gift-amount").setAttribute("aria-label", `${money(100)} ${W.units}`);
+  for (const id of ["#price-local", "#receive-amount"]) $(id).placeholder = money(0);
+  $("#key-decimal").textContent = W.decimal;
 
   // ------------------------------------------------------------ the demo's state
   /** Money on the ledger: this device is on a test network and has its key. */
@@ -189,7 +196,7 @@ export function install(core) {
   const render = {
     gift() {
       if (!mine()) return go("welcome", true);
-      $("#gift-hello").textContent = `Welcome, ${account.name()}`;
+      $("#gift-hello").textContent = t("Welcome, {name}", { name: account.name() });
     },
     // The moment after a verification: the welcome gift, what birthdays bring
     // at today's numbers, and the ask to allow notifications (ADR 0036).
@@ -199,14 +206,14 @@ export function install(core) {
       if (!f.verified) return go("home", true);
       const first = firstCents > 0 || (!!f.held && f.gift > 0);
       $("#verified-amount").hidden = !first;
-      $("#verified-cents").textContent = L.formatCents(firstCents || f.gift);
+      $("#verified-cents").textContent = money(firstCents || f.gift);
       $("#verified-lead").textContent = f.held ? heldText(f)
-        : first ? "Your welcome gift. It is yours now." : "You are verified for a year.";
+        : first ? t("Your welcome gift. It is yours now.") : t("You are verified for a year.");
       const next = f.next;
       $("#verified-next").textContent = !next ? ""
         : next.cents > 0
-          ? `From now on every birthday brings ${W.units} by your age, all at once – at today's numbers ${L.formatCents(next.cents)} ${W.units} on ${birthdayText(next.t)}.`
-          : `From now on your birthdays bring ${W.units} by your age, as soon as sales between members cover them. Next birthday: ${birthdayText(next.t)}.`;
+          ? t("From now on every birthday brings {units} by your age, all at once – at today's numbers {amount} {units} on {day}.", { amount: money(next.cents), day: birthdayText(next.t) })
+          : t("From now on your birthdays bring {units} by your age, as soon as sales between members cover them. Next birthday: {day}.", { day: birthdayText(next.t) });
       offerReminder();
       remind(f);
     },
@@ -229,7 +236,7 @@ export function install(core) {
       if (!people.length) {
         const li = document.createElement("li");
         li.className = "empty";
-        li.textContent = "People you pay appear here.";
+        li.textContent = t("People you pay appear here.");
         return ul.replaceChildren(li);
       }
       ul.replaceChildren(...people.map((p) => {
@@ -243,7 +250,7 @@ export function install(core) {
     },
     amount() {
       if (!sendTo) return go("send", true);
-      $("#amount-to").textContent = sendTo.kind === "kudos" ? `Kudos for ${sendTo.name}` : `To ${sendTo.name}`;
+      $("#amount-to").textContent = sendTo.kind === "kudos" ? t("Kudos for {name}", { name: sendTo.name }) : t("To {name}", { name: sendTo.name });
       entry = asked ? (asked / 100).toFixed(2) : "";
       asked = null;
       showEntry();
@@ -268,27 +275,27 @@ export function install(core) {
     if (!mine()) return;
     $("#settings-demo").hidden = real();
     const d = real() ? M.daysLeft(view(), now()) : L.daysLeft(state, now());
-    $("#verified-until").textContent = d === null ? "Not verified yet." : d > 0 ? `Verified – ${d} days left this year.` : "Verification has run out.";
+    $("#verified-until").textContent = d === null ? t("Not verified yet.") : d > 0 ? t("Verified – {days} days left this year.", { days: d }) : t("Verification has run out.");
   });
 
   function list(ul, items) {
     if (!items.length) {
       const li = document.createElement("li");
       li.className = "empty";
-      li.textContent = "Nothing yet";
+      li.textContent = t("Nothing yet");
       return ul.replaceChildren(li);
     }
     ul.replaceChildren(...items.map((h) => {
       const li = document.createElement("li");
       const left = document.createElement("span");
-      left.textContent = W.fill(L.describe(h));
+      left.textContent = L.describe(h, t);
       const when = document.createElement("span");
       when.className = "when";
       when.textContent = day(h.t);
       left.append(when);
       const c = document.createElement("span");
       c.className = "c" + (h.cents > 0 ? " plus" : "");
-      c.textContent = (h.cents > 0 ? "+" : "") + L.formatCents(h.cents);
+      c.textContent = (h.cents > 0 ? "+" : "") + money(h.cents);
       li.append(left, c);
       return li;
     }));
@@ -305,47 +312,47 @@ export function install(core) {
     };
     const row = (label, cents, cls = "") => {
       const li = el("li", cls);
-      li.append(el("span", "", label), el("span", "c", `${L.formatCents(cents)} ${W.units}`));
+      li.append(el("span", "", label), el("span", "c", `${money(cents)} ${W.units}`));
       return li;
     };
     const parts = [];
     if (o.lastBirthday) {
-      parts.push(el("p", "sub", `Last birthday: +${L.formatCents(o.lastBirthday.cents)} ${W.units} – ${day(o.lastBirthday.t)}`));
+      parts.push(el("p", "sub", t("Last birthday: +{amount} {units} – {day}", { amount: money(o.lastBirthday.cents), day: day(o.lastBirthday.t) })));
     }
     const side = (title, lines, total) => {
       if (!lines.length) return;
       parts.push(el("h3", "section", title));
       const ul = el("ul", "list sums");
       for (const l of lines) {
-        ul.append(row(W.fill(l.line), l.cents));
+        ul.append(row(t(l.line), l.cents));
         for (const p of l.projects) ul.append(row(p.name, p.cents, "sub"));
       }
-      if (lines.length > 1) ul.append(row("Together", total, "total"));
+      if (lines.length > 1) ul.append(row(t("Together"), total, "total"));
       parts.push(ul);
     };
-    side(`Received in ${o.year}`, o.in, o.inCents);
-    side(`Spent in ${o.year}`, o.out, o.outCents);
-    if (!o.in.length && !o.out.length) parts.push(el("p", "sub", `Nothing came in or went out in ${o.year} yet.`));
+    side(t("Received in {year}", { year: o.year }), o.in, o.inCents);
+    side(t("Spent in {year}", { year: o.year }), o.out, o.outCents);
+    if (!o.in.length && !o.out.length) parts.push(el("p", "sub", t("Nothing came in or went out in {year} yet.", { year: o.year })));
     $("#overview").replaceChildren(...parts);
   }
-  function day(t) {
+  function day(when) {
     const n = now();
-    if (L.sameDay(t, n)) return "Today";
-    if (L.sameDay(t, n - 86400000)) return "Yesterday";
-    return new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+    if (L.sameDay(when, n)) return t("Today");
+    if (L.sameDay(when, n - 86400000)) return t("Yesterday");
+    return new Date(when).toLocaleDateString(W.locale, { day: "numeric", month: "short" });
   }
 
   /** A birthday as a day: it begins at 00:00 UTC, so the day is read in UTC. */
   /** A move's moment (seconds), as day and time where the person is. */
   function moveText(secs) {
-    return new Date(secs * 1000).toLocaleString("en-GB", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
+    return new Date(secs * 1000).toLocaleString(W.locale, { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
   }
   // Text M7 (owner draft, verification §9.4c H7).
   function heldText(f) {
-    return `Your ${L.formatCents(f.gift)} ${W.units} are created on ${moveText(f.held)} – we use the week to make sure every account is one real person.`;
+    return t("Your {amount} {units} are created on {day} – we use the week to make sure every account is one real person.", { amount: money(f.gift), day: moveText(f.held) });
   }
-  function birthdayText(t) {
-    return new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" });
+  function birthdayText(when) {
+    return new Date(when).toLocaleDateString(W.locale, { day: "numeric", month: "long", timeZone: "UTC" });
   }
 
   // ------------------------------------------------------------ notifications
@@ -369,46 +376,46 @@ export function install(core) {
     if (real() && !view()) return;
     if (f.held) {
       // The end of the new-member hold: the gift waits for the app.
-      R.setReminder(f.held * 1000, `Open ${W.app} to receive your welcome gift.`);
+      R.setReminder(f.held * 1000, t("Open {app} to receive your welcome gift."));
       return;
     }
-    const t = f.next?.t;
-    const holds = t !== undefined && (real() ? M.isVerified(view(), t) : L.isVerified(state, t));
+    const at = f.next?.t;
+    const holds = at !== undefined && (real() ? M.isVerified(view(), at) : L.isVerified(state, at));
     // The demo's clock may run ahead of the phone's.
-    R.setReminder(holds ? R.remindAt(t, CLOCK_SLACK) - (now() - Date.now()) : null, `Open ${W.app} to see your birthday ${W.units}.`);
+    R.setReminder(holds ? R.remindAt(at, CLOCK_SLACK) - (now() - Date.now()) : null, t("Open {app} to see your birthday {units}."));
   }
   // Started afresh: nothing of the old account is left to remind of.
   if (!account.exists()) R.setReminder(null);
 
   // ------------------------------------------------------------ what the screens show
-  const LAPSED = `Your verification has run out. Your ${W.units} stay – verify again to send them.`;
+  const LAPSED = t("Your verification has run out. Your {units} stay – verify again to send them.");
   // One face for both kinds of money: the ledger's on a test network, else the demo's.
   function face() {
-    const t = now();
+    const at = now();
     if (!real()) {
       return {
-        cents: state.balanceCents, spendable: L.isLapsed(state, t) ? 0 : L.spendableCents(state), lapsed: L.isLapsed(state, t),
-        verified: L.isVerified(state, t), renew: state.verifiedAt !== null, next: L.nextBirthday(state, t),
-        history: state.history, due: 0, note: L.isLapsed(state, t) ? LAPSED : "",
+        cents: state.balanceCents, spendable: L.isLapsed(state, at) ? 0 : L.spendableCents(state), lapsed: L.isLapsed(state, at),
+        verified: L.isVerified(state, at), renew: state.verifiedAt !== null, next: L.nextBirthday(state, at),
+        history: state.history, due: 0, note: L.isLapsed(state, at) ? LAPSED : "",
       };
     }
     const v = view();
     return {
-      cents: v?.cents ?? 0, spendable: M.isLapsed(v, t) ? 0 : M.spendableCents(v), lapsed: M.isLapsed(v, t),
-      verified: M.isVerified(v, t), renew: M.wasVerified(v), next: M.nextBirthday(v, t),
-      history: theBook().history, due: waiting ? M.claimableCents(v, t - CLOCK_SLACK) : 0,
+      cents: v?.cents ?? 0, spendable: M.isLapsed(v, at) ? 0 : M.spendableCents(v), lapsed: M.isLapsed(v, at),
+      verified: M.isVerified(v, at), renew: M.wasVerified(v), next: M.nextBirthday(v, at),
+      history: theBook().history, due: waiting ? M.claimableCents(v, at - CLOCK_SLACK) : 0,
       // a key move (ADR 0028): this account leaves for a new key, or one comes to it
       leaving: v?.account?.status === "moving" ? v.account.moveUntil : null, arriving: v?.incoming ?? null,
       // the new-member hold (ADR 0044): the welcome gift waits until then
-      held: M.isHeld(v, t) ? M.heldUntil(v) : null, gift: v?.account?.carriedCents ?? 0, release: M.releases(v, t),
-      note: note || M.statusNote(v) || (M.isLapsed(v, t) ? LAPSED : "") || (v && !v.account ? `${W.app} opens your account when you verify.` : ""),
+      held: M.isHeld(v, at) ? M.heldUntil(v) : null, gift: v?.account?.carriedCents ?? 0, release: M.releases(v, at),
+      note: note || M.statusNote(v, t) || (M.isLapsed(v, at) ? LAPSED : "") || (v && !v.account ? t("{app} opens your account when you verify.") : ""),
     };
   }
 
   function paintHome() {
     const f = face();
     remind(f);
-    $("#balance").textContent = L.formatCents(f.cents);
+    $("#balance").textContent = money(f.cents);
     const card = $("#next-card");
     $("#balance-sub").textContent = f.note;
     // Built from text nodes: nothing of a person's data is ever read as markup.
@@ -418,56 +425,56 @@ export function install(core) {
     const items = [title, text];
     if (f.leaving) {
       // Old phone (text M17, owner O53): money locked, the move, "This was not me".
-      title.textContent = "Your account is moving to a new phone";
-      text.textContent = `It moves on ${moveText(f.leaving)}. Your money is locked until then. Not you? Tap “This was not me” – then a person of the association checks who it belongs to.`;
+      title.textContent = t("Your account is moving to a new phone");
+      text.textContent = t("It moves on {day}. Your money is locked until then. Not you? Tap “This was not me” – then a person of the association checks who it belongs to.", { day: moveText(f.leaving) });
       const b = document.createElement("button");
       b.className = "btn";
-      b.textContent = "This was not me";
+      b.textContent = t("This was not me");
       b.addEventListener("click", async () => {
         b.disabled = true;
-        try { await D.stopMove(); toast("The move is stopped. A person of the association will check."); } catch (e) { toast(ui.plain(e) || "Not stopped."); }
+        try { await D.stopMove(); toast(t("The move is stopped. A person of the association will check.")); } catch (e) { toast(ui.plain(e) || t("Not stopped.")); }
         refreshHome();
       });
       items.push(b);
     } else if (f.arriving) {
       // New phone (text M16, owner O53): held for a week, with the date.
-      title.textContent = "Welcome back!";
-      text.textContent = `Your account is moving to this phone. For your safety your money is held for 7 days and arrives on ${moveText(f.arriving)}. Nothing is lost: birthdays keep counting.`;
+      title.textContent = t("Welcome back!");
+      text.textContent = t("Your account is moving to this phone. For your safety your money is held for 7 days and arrives on {day}. Nothing is lost: birthdays keep counting.", { day: moveText(f.arriving) });
     } else if (f.held) {
       // The new-member hold (text M7, verification §9.4c): nothing created yet.
-      title.textContent = "Your welcome gift is on its way";
+      title.textContent = t("Your welcome gift is on its way");
       text.textContent = heldText(f);
     } else if (!f.verified) {
-      title.textContent = f.renew ? "Verify again" : "Receive your welcome gift";
+      title.textContent = f.renew ? t("Verify again") : t("Receive your welcome gift");
       text.textContent = f.renew
-        ? `Your year is over. Verify again to receive ${W.units} on your next birthday.`
-        : `Verify once – about two minutes, free. Then every birthday brings ${W.units} by your age.`;
+        ? t("Your year is over. Verify again to receive {units} on your next birthday.")
+        : t("Verify once – about two minutes, free. Then every birthday brings {units} by your age.");
       const b = document.createElement("button");
       b.className = "btn primary";
       b.dataset.go = "verify";
-      b.textContent = "Verify";
+      b.textContent = t("Verify");
       items.push(b);
     } else if (f.due > 0) {
       // The birthday Capita wait for a confirmation with this device's key.
-      title.textContent = f.release ? "Your welcome gift is here" : `${L.formatCents(f.due)} ${W.units} for your birthday`;
-      text.textContent = f.release ? "Confirm on this device to receive it." : "Happy birthday! Confirm on this device to receive them.";
+      title.textContent = f.release ? t("Your welcome gift is here") : t("{amount} {units} for your birthday", { amount: money(f.due) });
+      text.textContent = f.release ? t("Confirm on this device to receive it.") : t("Happy birthday! Confirm on this device to receive them.");
       const b = document.createElement("button");
       b.className = "btn primary";
-      b.textContent = "Receive";
+      b.textContent = t("Receive");
       b.addEventListener("click", async () => { b.disabled = true; await birthdays(true); paintHome(); });
       items.push(b);
     } else if (f.next) {
       // No promise: sales between members decide what the day pays (ADR 0036).
       if (f.next.cents > 0) {
-        title.textContent = `${L.formatCents(f.next.cents)} ${W.units} on your birthday`;
-        text.textContent = `By your age, at today's numbers, all at once, on ${birthdayText(f.next.t)}. Sales between members decide the day's amount. They stay yours until you receive them.`;
+        title.textContent = t("{amount} {units} on your birthday", { amount: money(f.next.cents) });
+        text.textContent = t("By your age, at today's numbers, all at once, on {day}. Sales between members decide the day's amount. They stay yours until you receive them.", { day: birthdayText(f.next.t) });
       } else {
-        title.textContent = `${W.units} on your birthdays`;
-        text.textContent = `By your age, as soon as sales between members cover them. Next birthday: ${birthdayText(f.next.t)}.`;
+        title.textContent = t("{units} on your birthdays");
+        text.textContent = t("By your age, as soon as sales between members cover them. Next birthday: {day}.", { day: birthdayText(f.next.t) });
       }
     } else {
-      title.textContent = "You are verified";
-      text.textContent = `${W.units} arrive on your birthdays once your date of birth is known: verify with your passport.`;
+      title.textContent = t("You are verified");
+      text.textContent = t("{units} arrive on your birthdays once your date of birth is known: verify with your passport.");
     }
     card.replaceChildren(...items);
     list($("#recent"), f.history.slice(-4).reverse());
@@ -515,7 +522,7 @@ export function install(core) {
       if (onHome()) paintHome();
       await birthdays(false);
     } catch (e) {
-      note = ui.plain(e) ? `No connection – this is what ${W.app} saw last.` : "";
+      note = ui.plain(e) ? t("No connection – this is what {app} saw last.") : "";
     } finally {
       busy = false;
       if (onHome()) paintHome();
@@ -531,21 +538,21 @@ export function install(core) {
    * offers it.
    */
   async function birthdays(byTap) {
-    const t = Date.now() - CLOCK_SLACK;
+    const at = Date.now() - CLOCK_SLACK;
     // The first claim after the new-member hold releases the welcome gift
     // and makes the person a member, even if nothing is due (ADR 0044).
-    const release = M.releases(view(), t);
-    const due = M.claimableCents(view(), t);
+    const release = M.releases(view(), at);
+    const due = M.claimableCents(view(), at);
     if (due <= 0 && !release) { waiting = false; return; }
     if (!byTap && (waiting || Date.now() < quietUntil)) return;
     try {
       const before = theBook().cents ?? 0;
-      const after = await D.claimDue(release ? "Receive your welcome gift" : `Receive your birthday ${W.units}`);
+      const after = await D.claimDue(release ? t("Receive your welcome gift") : t("Receive your birthday {units}"));
       waiting = false;
       if (!after) { quietUntil = Date.now() + 3600000; return; }
       keepBook(M.settle(theBook(), after, Date.now(), { kind: release ? "welcome" : "birthday" }));
-      const got = `+${L.formatCents(after.cents - before)} ${W.units}`;
-      toast(release ? `Your welcome gift has arrived! ${got}` : `Happy birthday! ${got}`);
+      const got = `+${money(after.cents - before)} ${W.units}`;
+      toast(release ? t("Your welcome gift has arrived! {got}", { got }) : t("Happy birthday! {got}", { got }));
     } catch (e) {
       waiting = true;
       const why = ui.plain(e);
@@ -560,7 +567,7 @@ export function install(core) {
     if (r.state === state) return;
     state = r.state;
     save();
-    if (r.collected > 0) toast(`Happy birthday! +${L.formatCents(r.collected)} ${W.units}`);
+    if (r.collected > 0) toast(t("Happy birthday! {got}", { got: `+${money(r.collected)} ${W.units}` }));
   }
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible" && mine() && onHome()) {
@@ -608,7 +615,7 @@ export function install(core) {
         const seen = await sync();
         return seen.cents > before ? seen.cents - before : null;
       }, 300, signal, 3000);
-      if (got) $("#receive-state").textContent = `✓ ${L.formatCents(got)} ${W.units} received`;
+      if (got) $("#receive-state").textContent = t("✓ {amount} {units} received", { amount: money(got) });
     } catch { /* left the screen, or no connection: the home screen reads again */ }
   }
 
@@ -632,15 +639,15 @@ export function install(core) {
     const l = await here();
     const el = $("#value-today");
     el.hidden = !l;
-    if (l) el.textContent = `1 ${W.unit} ≈ ${P.money(P.toLocal(l, 100), l.currency)} today where you live`;
+    if (l) el.textContent = t("1 {unit} ≈ {price} today where you live", { price: P.money(P.toLocal(l, 100), l.currency, W.locale) });
   }
   async function fillCountries() {
     if (!(await levels())) return;
-    const names = new Intl.DisplayNames(["en"], { type: "region" });
-    const list = Object.keys(table.countries).map((cc) => [cc, names.of(cc)]).sort((a, b) => a[1].localeCompare(b[1]));
+    const names = new Intl.DisplayNames([W.lang], { type: "region" });
+    const list = Object.keys(table.countries).map((cc) => [cc, names.of(cc)]).sort((a, b) => a[1].localeCompare(b[1], W.lang));
     for (const select of document.querySelectorAll(".price-country")) {
       if (!select.options.length) {
-        select.replaceChildren(new Option("Choose a country", ""), ...list.map(([cc, name]) => new Option(name, cc)));
+        select.replaceChildren(new Option(t("Choose a country"), ""), ...list.map(([cc, name]) => new Option(name, cc)));
       }
       select.value = country();
     }
@@ -653,15 +660,15 @@ export function install(core) {
     // A later keystroke or choice has its own run.
     if (price !== P.parsePrice($("#price-local").value)) return;
     const currency = table?.countries[where]?.[0];
-    $("#price-local-label").textContent = currency ? `Your price in ${currency}` : "Your price";
+    $("#price-local-label").textContent = currency ? t("Your price in {currency}", { currency }) : t("Your price");
     recommended = l && price ? P.toCapita(l, price) : 0;
     // The largest amount a code can ask for.
     if (recommended > 999999999) recommended = 0;
     $("#price-use").hidden = !recommended;
-    $("#price-use").textContent = `Ask for ${L.formatCents(recommended)} ${W.units}`;
+    $("#price-use").textContent = t("Ask for {amount} {units}", { amount: money(recommended) });
     $("#price-hint").textContent = !where || !price ? ""
-      : recommended ? `Recommended: ${L.formatCents(recommended)} ${W.units}`
-        : "No recommendation right now.";
+      : recommended ? t("Recommended: {amount} {units}", { amount: money(recommended) })
+        : t("No recommendation right now.");
   }
   for (const select of document.querySelectorAll(".price-country")) {
     select.addEventListener("change", () => {
@@ -673,14 +680,14 @@ export function install(core) {
   }
   $("#price-local").addEventListener("input", recommend);
   $("#price-use").addEventListener("click", () => {
-    $("#receive-amount").value = L.formatCents(recommended).replace(/ /g, "");
+    $("#receive-amount").value = money(recommended).replace(/ /g, "");
     drawQr();
   });
   /** The grey figure for the buyer: about this much in their own money. */
   async function paintLocal(cents) {
     const l = cents > 0 ? await here() : null;
     if (cents !== (L.parseAmount(entry || "0") ?? 0)) return;
-    $("#amount-local").textContent = l ? `≈ ${P.money(P.toLocal(l, cents), l.currency)} where you live` : "";
+    $("#amount-local").textContent = l ? t("≈ {price} where you live", { price: P.money(P.toLocal(l, cents), l.currency, W.locale) }) : "";
   }
 
   // ------------------------------------------------------------ send
@@ -692,18 +699,18 @@ export function install(core) {
   // the payment is a plain one, the history says "Kudos to …" (rule 38: never a sale).
   bus.on("wallet.give", ({ name, account: to, kind }) => {
     if (!mine()) return;
-    pickPerson({ name: L.cleanName(name) || "Someone", account: to, kind: kind === "kudos" ? "kudos" : "out" });
+    pickPerson({ name: L.cleanName(name) || t("Someone"), account: to, kind: kind === "kudos" ? "kudos" : "out" });
   });
   // Paying: the code on the other person's Receive screen (ADR 0027).
   $("#scan").addEventListener("click", () => {
-    if (!real()) return toast("Here the camera opens. Demo: choose a person below.");
-    core.scan("Scan their code", "The code on their Receive screen.", (code) => {
+    if (!real()) return toast(t("Here the camera opens. Demo: choose a person below."));
+    core.scan(t("Scan their code"), t("The code on their Receive screen."), (code) => {
       if (code.what !== "pay") {
-        toast(code.what === "demo" ? "That code comes from the demo. It is not on this network." : "That is not a payment code. Ask for the code on their Receive screen.");
+        toast(code.what === "demo" ? t("That code comes from the demo. It is not on this network.") : t("That is not a payment code. Ask for the code on their Receive screen."));
         return go("send", true);
       }
-      if (code.account === D.current().account) { toast("That is your own code."); return go("send", true); }
-      sendTo = { name: L.cleanName(code.name) || "Someone", account: code.account };
+      if (code.account === D.current().account) { toast(t("That is your own code.")); return go("send", true); }
+      sendTo = { name: L.cleanName(code.name) || t("Someone"), account: code.account };
       asked = code.cents;
       go("amount", true);
     }, "send");
@@ -711,7 +718,7 @@ export function install(core) {
   $("#keys").addEventListener("click", (e) => {
     const b = e.target.closest("button");
     if (!b) return;
-    const k = b.textContent;
+    const k = b.dataset.key ?? b.textContent;
     if (k === "⌫") entry = entry.slice(0, -1);
     else if (k === ".") { if (!entry.includes(".")) entry = (entry || "0") + "."; }
     else if (/^\d$/.test(k)) {
@@ -724,16 +731,16 @@ export function install(core) {
     showEntry();
   });
   function showEntry() {
-    $("#amount-show").textContent = entry || "0";
     const cents = L.parseAmount(entry || "0") ?? 0;
     const can = face().spendable;
     paintLocal(cents);
     const ok = cents > 0 && cents <= can;
     $("#send-go").disabled = !ok;
-    $("#send-go").textContent = cents > 0 ? `Send ${L.formatCents(cents)} ${W.units}` : "Send";
+    $("#amount-show").textContent = (entry || "0").replace(".", W.decimal);
+    $("#send-go").textContent = cents > 0 ? t("Send {amount} {units}", { amount: money(cents) }) : t("Send");
     $("#amount-hint").textContent = face().lapsed ? LAPSED : cents > can
-      ? `You have ${L.formatCents(can)} to send.`
-      : `Available: ${L.formatCents(can)}`;
+      ? t("You have {amount} to send.", { amount: money(can) })
+      : t("Available: {amount}", { amount: money(can) });
   }
   $("#send-go").addEventListener("click", async () => {
     const cents = L.parseAmount(entry);
@@ -748,13 +755,13 @@ export function install(core) {
     } else {
       // The ledger makes the payment; this device's key signs it (a phone
       // asks for fingerprint or face, and names amount and person).
-      const amount = L.formatCents(cents);
+      const amount = money(cents);
       $("#send-go").disabled = true;
-      $("#send-go").textContent = "Sending …";
+      $("#send-go").textContent = t("Sending …");
       try {
-        if (!(await D.canReceive(to.account))) throw new Error(`${to.name} has no ${W.app} account on this network.`);
+        if (!(await D.canReceive(to.account))) throw new Error(t("{name} has no {app} account on this network.", { name: to.name }));
         await sync();
-        const after = await D.pay(to.account, cents, `Send ${amount} ${W.units} to ${to.name}`);
+        const after = await D.pay(to.account, cents, t("Send {amount} {units} to {name}", { amount, name: to.name }));
         keepBook(M.remember(M.settle(theBook(), after, Date.now(), { kind: to.kind ?? "out", who: to.name }), to.name, to.account));
       } catch (e) {
         showEntry();
@@ -763,7 +770,9 @@ export function install(core) {
         return;
       }
     }
-    $("#sent-text").textContent = `${L.formatCents(cents)} ${W.units} ${to.kind === "kudos" ? "as kudos " : ""}to ${to.name}`;
+    $("#sent-text").textContent = to.kind === "kudos"
+      ? t("{amount} {units} as kudos to {name}", { amount: money(cents), name: to.name })
+      : t("{amount} {units} to {name}", { amount: money(cents), name: to.name });
     sendTo = null;
     go("sent", true);
   });
@@ -774,7 +783,7 @@ export function install(core) {
     const who = DEMO_PEOPLE[state.history.length % DEMO_PEOPLE.length];
     state = L.receive(state, who, 200, now());
     save();
-    toast(`${who} sent you 2.00 ${W.units}`);
+    toast(t("{name} sent you {amount} {units}", { name: who, amount: money(200) }));
   });
   $("#demo-week").addEventListener("click", () => {
     if (real()) return;

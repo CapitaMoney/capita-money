@@ -4,6 +4,7 @@
 // The answer is the claim as the call the app sends to the chain
 // (`credential.present`), or a refusal in plain words.
 
+import { t } from "../core/words.js";
 import { readChip } from "./chip.js";
 import { filmMoves } from "./film.js";
 import { faceCheck } from "./ondevice.js";
@@ -85,7 +86,7 @@ export async function verifyWithDocument({ service, account, ticket, helper, key
   // The service keeps a face print only with consent (ADR 0030): asked again
   // here, as the service says now, before the chip is read.
   if (info.faceDedup && !dedupConsent) {
-    throw Object.assign(new Error("The identity service now looks for second accounts. Agree to it above, then continue."), { code: "consent" });
+    throw Object.assign(new Error(t("The identity service now looks for second accounts. Agree to it above, then continue.")), { code: "consent" });
   }
   const rules = info.faceCheck;
   if (rules?.policy === "phone") {
@@ -99,14 +100,14 @@ export async function verifyWithDocument({ service, account, ticket, helper, key
   const { session, nonce, chipNonce } = await documentStart(service, account, ticket, helper);
   const phoneNonce = unb64(nonce);
   const phone = await preparePhone(phoneNonce);
-  say("Hold your document to the back of the phone", "chip");
+  say(t("Hold your document to the back of the phone"), "chip");
   const chip = await readChip(key, chipNonce);
   // The steps are asked for only now: they hold a few minutes, holding a
   // document may take longer.
   const { steps, moves } = await documentMoves(service, session);
   await camera?.();
   const frames = await filmMoves({ video, moves: steps ?? moves, say });
-  say("Checking …", "wait");
+  say(t("Checking …"), "wait");
   const digest = await requestDigest(phoneNonce, session, {
     sod: unb64(chip.sod), dg1: unb64(chip.dg1), dg2: unb64(chip.dg2),
     dg14: opt(chip.dg14), dg15: opt(chip.dg15), active: opt(chip.active),
@@ -123,18 +124,18 @@ export async function verifyWithDocument({ service, account, ticket, helper, key
  * key's signature. A failed try is never final (rule 35): again, or Didit.
  */
 async function onPhone({ service, account, ticket, helper, key, video, say, camera, rules, face, dedup }) {
-  say("Preparing the face check … (the first time it loads about 40 MB)", "wait");
+  say(t("Preparing the face check … (the first time it loads about 40 MB)"), "wait");
   await face.prepare(service, rules.models);
   const { session, nonce, chipNonce } = await documentStart(service, account, ticket, helper);
   const phone = await preparePhone(unb64(nonce));
-  say("Hold your document to the back of the phone", "chip");
+  say(t("Hold your document to the back of the phone"), "chip");
   const chip = await readChip(key, chipNonce);
   await camera?.();
   for (;;) {
     try {
       const { steps } = await documentMoves(service, session);
       const frames = await filmMoves({ video, moves: steps, say });
-      say("Checking on this phone …", "wait");
+      say(t("Checking on this phone …"), "wait");
       // Face dedup (ADR 0030): only the face print of the chip photo goes
       // along, signed with the rest; without dedup nothing of the photo.
       const measured = await face.measure(steps, rules, chip.dg2, frames, dedup);
@@ -142,9 +143,9 @@ async function onPhone({ service, account, ticket, helper, key, video, say, came
       const { digest, dg2Digests } = await face.digest(nonce, session, chip, steps, measured.outcome, print);
       return await documentFinishPhone(service, session, chip, dg2Digests, measured.outcome, await phone.prove(unb64(digest)), print);
     } catch (e) {
-      if (e.didit) throw Object.assign(new Error(DIDIT), { code: "didit" });
+      if (e.didit) throw Object.assign(new Error(t(DIDIT)), { code: "didit" });
       if (!e.retry) throw e;
-      say(`${e.message} Once more, please.`, "again");
+      say(t("{why} Once more, please.", { why: e.message }), "again");
       await pause(3000);
     }
   }

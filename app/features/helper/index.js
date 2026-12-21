@@ -37,19 +37,20 @@ export const html = `
 
 export function install(core) {
   const { go, toast, bus, words: W, device: D } = core;
+  const t = W.t;
   const $ = (sel) => document.querySelector(sel);
   // A request nobody hears (that feature is off) is said, not swallowed.
   const ask = async (name, data, otherwise) => {
     if (!(await bus.emit(name, data)).length) { toast(otherwise); go("helper", true); }
   };
 
-  $("#helper-scan").addEventListener("click", () => core.scan("Scan their code", "The code on their Verify screen.", (code) => {
+  $("#helper-scan").addEventListener("click", () => core.scan(t("Scan their code"), t("The code on their Verify screen."), (code) => {
     if (code.what === "verify") {
-      ask("verify.for", { account: D.fromHexAccount(code.account), name: code.name, box: code.box }, "This app cannot check documents.");
+      ask("verify.for", { account: D.fromHexAccount(code.account), name: code.name, box: code.box }, t("This app cannot check documents."));
     } else if (code.what === "link") {
-      ask("devices.link", { code }, "This app cannot add devices.");
+      ask("devices.link", { code }, t("This app cannot add devices."));
     } else {
-      toast("That is a payment code. Ask for the code on their Verify screen.");
+      toast(t("That is a payment code. Ask for the code on their Verify screen."));
       go("helper", true);
     }
   }));
@@ -57,7 +58,7 @@ export function install(core) {
   return {
     render: {
       helper() {
-        $("#helper-note").textContent = phoneCheckPossible() ? "" : `This device cannot read passports: helpers need the ${W.app} app on a phone with NFC.`;
+        $("#helper-note").textContent = phoneCheckPossible() ? "" : t("This device cannot read passports: helpers need the {app} app on a phone with NFC.");
         $("#helper-scan").disabled = !phoneCheckPossible() || !D.on();
       },
     },

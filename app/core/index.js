@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The core of the app (ADR 0034 point 5): the shell and its screens
 // (welcome, name, home, settings, scan), navigation, the account's name,
-// storage, the event bus, words, texts as signed Markdown (content.js,
+// storage, the event bus, words and the language (words.js, lang.js), texts as signed Markdown (content.js,
 // md.js) and the device on the chain (device.js).
 // Everything else is a feature (features/list.js) that gets the core's
 // services through install() and nothing more (loader.js).
@@ -12,8 +12,9 @@ import { bus as makeBus, scopedBus } from "./bus.js";
 import { CORE_SCREENS, assemble, scope, screensOf } from "./loader.js";
 import { plain, button, para, drawQr } from "./ui.js";
 import { scan as readQr } from "./scan.js";
-import { theme } from "./theme.js";
-import { WORDS, fill } from "./words.js";
+import { theme, labelSizes } from "./theme.js";
+import { WORDS, fill, t } from "./words.js";
+import { language, translate } from "./lang.js";
 import { shelf } from "./content.js";
 import { render as renderMd } from "./md.js";
 import { FEATURES } from "../features/list.js";
@@ -107,7 +108,7 @@ function runTask(screen, leave = null) {
 // Screens that act on the chain need the test network and this device's key.
 const needNet = (fn) => (...args) => {
   if (D.on() && D.hasKey()) return fn(...args);
-  toast(D.on() ? "Open your account first." : "Connect to the test network first.");
+  toast(D.on() ? t("Open your account first.") : t("Connect to the test network first."));
   go(D.on() ? "home" : "network", true);
 };
 
@@ -131,7 +132,7 @@ $("#name-form").addEventListener("submit", (e) => {
   // On a test network the device makes its key now and opens the account.
   if (D.on() && !D.hasKey()) {
     D.makeKey(name).then(() => D.ensureOpen()).then(() => events.emit("core.key.ready"))
-      .catch(() => toast(`Not connected yet – ${WORDS.app} tries again when you verify.`));
+      .catch(() => toast(t("Not connected yet – {app} tries again when you verify.")));
   }
 });
 
@@ -142,7 +143,7 @@ function paintEntries(box, list, frame = box) {
   box.replaceChildren();
   for (const e of list) {
     if (e.visible && !e.visible()) continue;
-    const b = Object.assign(document.createElement("button"), { className: "btn small", textContent: e.label });
+    const b = Object.assign(document.createElement("button"), { className: "btn small", textContent: t(e.label) });
     b.dataset.go = e.go;
     box.append(b);
   }
@@ -161,7 +162,7 @@ render.settings = () => {
 };
 $("#rename").addEventListener("change", (e) => {
   const n = account.rename(e.target.value);
-  if (n) toast("Name changed"); else e.target.value = account.name() ?? "";
+  if (n) toast(t("Name changed")); else e.target.value = account.name() ?? "";
 });
 
 // ------------------------------------------------------------ scanning a code
@@ -172,11 +173,11 @@ async function scanner() {
   try {
     const text = await readQr($("#scan-video"), (t) => !!D.readCode(t), signal);
     const code = D.readCode(text);
-    if (!code.sameService) { toast("This code belongs to another test network."); return go(scanBack, true); }
+    if (!code.sameService) { toast(t("This code belongs to another test network.")); return go(scanBack, true); }
     scanned?.(code);
   } catch (e) {
     const why = plain(e);
-    if (why && !signal.aborted) $("#scan-sub").textContent = e?.name === "NotAllowedError" ? "The camera is needed to read the code." : why;
+    if (why && !signal.aborted) $("#scan-sub").textContent = e?.name === "NotAllowedError" ? t("The camera is needed to read the code.") : why;
   }
 }
 /** Opens the camera for a Capita code; `then(code)` gets what D.readCode read. */
@@ -208,9 +209,10 @@ function services(id, m, offs) {
   return all;
 }
 function insert(html, into) {
-  const t = document.createElement("template");
-  t.innerHTML = fill(html); // {app}, {units}: the names (words.js)
-  const nodes = [...t.content.childNodes];
+  const box = document.createElement("template");
+  box.innerHTML = html;
+  translate(box.content); // the app's language, and {app}, {units}: the names (lang.js, words.js)
+  const nodes = [...box.content.childNodes];
   into.append(...nodes);
   return nodes;
 }
@@ -247,7 +249,8 @@ async function loadFeatures() {
 // ------------------------------------------------------------ start
 export function start() {
   theme();
-  loadFeatures().finally(route);
+  // The language first: no screen shows before the features are placed (route).
+  language().finally(() => { labelSizes(); loadFeatures().finally(route); });
   if ("serviceWorker" in navigator && location.protocol === "https:") {
     navigator.serviceWorker.register("sw.js").catch(() => {});
     // A new release took over (sw.js): in the first seconds after opening,

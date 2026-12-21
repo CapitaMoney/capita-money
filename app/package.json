@@ -9,7 +9,8 @@
     "size": "node scripts/size.mjs",
     "android": "node scripts/build-www.mjs && cap sync android",
     "ios": "node scripts/build-www.mjs && cap sync ios",
-    "content": "node scripts/content-pack.mjs"
+    "content": "node scripts/content-pack.mjs",
+    "lang": "node scripts/lang-keys.mjs"
   },
   "dependencies": {
     "@capacitor/android": "8.6.2",

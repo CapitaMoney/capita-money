@@ -191,27 +191,33 @@ export function parseAmount(text) {
 }
 
 /** 1250 → "12.50" (no currency word: the screen adds the unit, core/words.js). */
-export function formatCents(cents) {
+export function formatCents(cents, decimal = ".") {
   const sign = cents < 0 ? "−" : "";
   const a = Math.abs(cents);
   const whole = String(Math.floor(a / 100)).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
-  return `${sign}${whole}.${String(a % 100).padStart(2, "0")}`;
+  return `${sign}${whole}${decimal}${String(a % 100).padStart(2, "0")}`;
 }
 
-/** Plain words for one line of history ({units}: the unit's name, filled by the screen). Never ids, keys or codes. */
-export function describe(item) {
+/** The texts as written, with `vars` put in; {units} stays for the screen (the screen passes core.words.t). */
+export const english = (text, vars) => text.replace(/\{(\w+)\}/g, (all, k) => (vars && Object.hasOwn(vars, k) ? String(vars[k]) : all));
+
+/**
+ * Plain words for one line of history ({units}: the unit's name, filled by
+ * the screen). Never ids, keys or codes. `t`: the app's language (core.words.t).
+ */
+export function describe(item, t = english) {
   switch (item.kind) {
-    case "welcome": return "Welcome gift";
-    case "gift": return "Welcome gift"; // from before: the start grant
-    case "verify": return "Verification"; // from before: paid in Capita
-    case "age": return "Your age in {units}"; // from before the payout schedule
-    case "birthday": return "Birthday";
-    case "monthly": return "Your {units}"; // from before Capita came by age
+    case "welcome": return t("Welcome gift");
+    case "gift": return t("Welcome gift"); // from before: the start grant
+    case "verify": return t("Verification"); // from before: paid in Capita
+    case "age": return t("Your age in {units}"); // from before the payout schedule
+    case "birthday": return t("Birthday");
+    case "monthly": return t("Your {units}"); // from before Capita came by age
     // On the ledger a line carries a name only if this device knew it (money.js).
-    case "in": return item.who ? `From ${item.who}` : "Received";
-    case "out": return item.who ? `To ${item.who}` : "Paid from another of your devices";
-    case "kudos": return `Kudos to ${item.who ?? "someone"}`;
-    case "before": return "Your {units} so far";
+    case "in": return item.who ? t("From {who}", { who: item.who }) : t("Received");
+    case "out": return item.who ? t("To {who}", { who: item.who }) : t("Paid from another of your devices");
+    case "kudos": return item.who ? t("Kudos to {who}", { who: item.who }) : t("Kudos to someone");
+    case "before": return t("Your {units} so far");
     default: return "";
   }
 }
@@ -235,7 +241,8 @@ export const KINDS = Object.freeze({
   kudos: { side: "out", line: "Kudos" },
   verify: { side: "out", line: "Verification" }, // from before: paid in Capita
 });
-const OTHER = "Other";
+/** The line of kinds without one of their own. The screen puts every line into the language (core.words.t). */
+export const OTHER = "Other";
 
 /**
  * The year of `now` (the person's own calendar): { year, lastBirthday,

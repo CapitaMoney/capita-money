@@ -23,7 +23,7 @@ export const manifest = Object.freeze({
   settings: [],
   parts: ["home.top"],
   rules: ["funnel"],
-  uses: ["store", "bus", "device.on", "device.hasKey", "device.account", "device.read"],
+  uses: ["store", "bus", "words", "device.on", "device.hasKey", "device.account", "device.read"],
   events: { on: ["core.screen.home"], emit: [] },
 });
 
@@ -61,7 +61,8 @@ export const parts = {
 const EVERY_MS = 10 * 60 * 1000;
 
 export function install(core) {
-  const { store, bus, device: D } = core;
+  const { store, bus, words: W, device: D } = core;
+  const t = W.t;
   const $ = (sel) => document.querySelector(sel);
   let shown = null;
   let asked = 0;
@@ -71,9 +72,9 @@ export function install(core) {
     const show = shown && store.get("fine") !== shown.key;
     $("#funnel-notice").hidden = !show;
     if (show) {
-      const others = shown.others === 1 ? "1 other person passes" : `${shown.others} other people pass`;
-      $("#funnel-text").textContent =
-        `Almost all of your last payout went to one address. ${others} almost all of theirs to the same address.`;
+      $("#funnel-text").textContent = shown.others === 1
+        ? t("Almost all of your last payout went to one address. 1 other person passes almost all of theirs to the same address.")
+        : t("Almost all of your last payout went to one address. {n} other people pass almost all of theirs to the same address.", { n: shown.others });
     }
   }
 

@@ -128,6 +128,7 @@ export function install(core) {
   const { go, toast, bus, task, account, ui, words: W, device: D } = core;
   const { plain, button, para } = ui;
   const $ = (sel) => document.querySelector(sel);
+  const t = W.t;
   /** Tells the features that a person is verified; false if one says it could not be done. */
   const verified = async (onLedger) => !(await bus.emit("verify.done", { onLedger })).includes(false);
 
@@ -140,9 +141,9 @@ export function install(core) {
     box.replaceChildren();
     if (!D.on()) {
       box.append(
-        para("With your passport: your phone reads its chip and films your face – about two minutes. This demo is not connected to a network, so it verifies at a tap."),
-        button("Verify (demo)", true, async () => {
-          if (!(await verified(false))) return toast(`Not enough ${W.units} to pay the verification.`);
+        para(t("With your passport: your phone reads its chip and films your face – about two minutes. This demo is not connected to a network, so it verifies at a tap.")),
+        button(t("Verify (demo)"), true, async () => {
+          if (!(await verified(false))) return toast(t("Not enough {units} to pay the verification."));
           go("verified", true);
         }),
       );
@@ -152,15 +153,15 @@ export function install(core) {
     const canCheck = reader !== "no" && phoneCheckPossible() && (D.current().checks ?? []).includes("document");
     if (canCheck) {
       box.append(
-        para("Your passport's chip and your face, on this phone – about two minutes."),
-        button("Use my passport", true, () => { target = { account: D.account(), name: null, box: null }; go("doc"); }),
-        button("Use a phone", false, () => go("handover")),
+        para(t("Your passport's chip and your face, on this phone – about two minutes.")),
+        button(t("Use my passport"), true, () => { target = { account: D.account(), name: null, box: null }; go("doc"); }),
+        button(t("Use a phone"), false, () => go("handover")),
       );
-      if (reader === "off") box.append(para("Switch on NFC in the phone's settings first.", "warn"));
+      if (reader === "off") box.append(para(t("Switch on NFC in the phone's settings first."), "warn"));
     } else {
       box.append(
-        para(`This device cannot read a passport chip. A phone with ${W.app} – yours or a helper's – does it for this account.`),
-        button("Use a phone", true, () => go("handover")),
+        para(t("This device cannot read a passport chip. A phone with {app} – yours or a helper's – does it for this account.")),
+        button(t("Use a phone"), true, () => go("handover")),
       );
     }
   }
@@ -218,9 +219,9 @@ export function install(core) {
     const video = $("#check-video");
     let stream = null;
     const helping = !!target.box;
-    $("#check-sub").textContent = helping && target.name ? `For ${target.name}` : "";
+    $("#check-sub").textContent = helping && target.name ? t("For {name}", { name: target.name }) : "";
     checkView();
-    say("One moment …", "wait");
+    say(t("One moment …"), "wait");
     try {
       const answer = await verifyWithDocument({
         ...D.checkFor(target.account),
@@ -231,12 +232,12 @@ export function install(core) {
       if (signal.aborted) return;
       checkView({ cancel: false });
       if (helping) {
-        say("Handing over …", "wait");
+        say(t("Handing over …"), "wait");
         await D.put(target.box, "claim", answer);
-        say("Done", "ok");
-        $("#check-sub").textContent = target.name ? `${target.name}'s ${W.app} finishes by itself.` : "The other device finishes by itself.";
+        say(t("Done"), "ok");
+        $("#check-sub").textContent = target.name ? t("{name}'s {app} finishes by itself.", { name: target.name }) : t("The other device finishes by itself.");
       } else {
-        say("Almost there …", "wait");
+        say(t("Almost there …"), "wait");
         await D.present(answer);
         await verified(true);
         // The ledger set the welcome gift aside (paid at once, or after the
@@ -254,12 +255,12 @@ export function install(core) {
       if (e.code === "held" || e.code === "double-account") {
         task.stop();
         const contact = /please contact (.+)$/.exec(e.message)?.[1];
-        $("#held-contact").textContent = contact ? `Write to ${contact}; the person will ask to see the document.` : "";
+        $("#held-contact").textContent = contact ? t("Write to {contact}; the person will ask to see the document.", { contact }) : "";
         return go(e.code === "held" ? "held" : "double", true);
       }
       if (e.code === "consent") { dedupShown = true; docFields(); }
       checkView({ again: true });
-      say("Not verified", "no");
+      say(t("Not verified"), "no");
       $("#check-sub").textContent = why;
     }
   }
@@ -272,12 +273,12 @@ export function install(core) {
     const signal = task.run("handover");
     const box = D.newBox();
     ui.drawQr($("#handover-qr"), D.verifyCode(box, account.name()));
-    $("#handover-state").textContent = "Waiting for the phone …";
+    $("#handover-state").textContent = t("Waiting for the phone …");
     try {
       // The code lives ten minutes (ADR 0025).
       const answer = await D.waitFor(() => D.take(box, "claim"), 600, signal);
-      if (!answer) { $("#handover-state").textContent = "The code ran out. Go back and try again."; return; }
-      $("#handover-state").textContent = "Checked. Confirm on this device …";
+      if (!answer) { $("#handover-state").textContent = t("The code ran out. Go back and try again."); return; }
+      $("#handover-state").textContent = t("Checked. Confirm on this device …");
       await D.present(answer);
       await verified(true);
       task.stop();
@@ -295,9 +296,9 @@ export function install(core) {
       double() {},
       doc: core.need(() => {
         if (!target) target = { account: D.account(), name: null, box: null };
-        $("#doc-title").textContent = target.box ? "Their document" : "Your document";
+        $("#doc-title").textContent = target.box ? t("Their document") : t("Your document");
         $("#doc-for").hidden = !target.name;
-        $("#doc-for").textContent = target.name ? `Verifying ${target.name}` : "";
+        $("#doc-for").textContent = target.name ? t("Verifying {name}", { name: target.name }) : "";
         docFields();
       }),
       handover: core.need(handover),
