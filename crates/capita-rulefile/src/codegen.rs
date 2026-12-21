@@ -328,6 +328,16 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
          \x20   /// (`voting.send_delay`).\n\
          \x20   pub const VOTING_SEND_DELAY: capita_core::types::Duration =\n\
          \x20       capita_core::types::Duration::from_secs({v_delay});\n\
+         \x20   /// The part of a payout that, sent to one receiver, passes it\n\
+         \x20   /// on (`funnel.pass_share`), in parts per million.\n\
+         \x20   pub const FUNNEL_PASS_SHARE_PPM: u32 = {f_share};\n\
+         \x20   /// How long after a payout the payments count\n\
+         \x20   /// (`funnel.pass_within`).\n\
+         \x20   pub const FUNNEL_PASS_WITHIN: capita_core::types::Duration =\n\
+         \x20       capita_core::types::Duration::from_secs({f_within});\n\
+         \x20   /// From how many senders the app shows the funnel notice\n\
+         \x20   /// (`funnel.notice_from`).\n\
+         \x20   pub const FUNNEL_NOTICE_FROM: u32 = {f_notice};\n\
          \n\
          \x20   /// The goods rules (`[goods]`) as parameters of `capita-goods`.\n\
          \x20   /// Checked when this crate was built: never `None`.\n\
@@ -398,6 +408,9 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
         v_reencrypt = set.voting.reencrypt_per_block.value,
         v_text = set.voting.max_text.value,
         v_delay = set.voting.send_delay.value.0.secs(),
+        f_share = set.funnel.pass_share.value.0.ppm(),
+        f_within = set.funnel.pass_within.value.0.secs(),
+        f_notice = set.funnel.notice_from.value,
     );
     written.map_err(|e| Error(e.to_string()))?;
     Ok(out)

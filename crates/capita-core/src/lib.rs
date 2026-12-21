@@ -66,6 +66,7 @@ pub mod account;
 pub mod attributes;
 pub mod demurrage;
 pub mod errors;
+pub mod funnel;
 pub mod history;
 pub mod issuance;
 pub mod lifecycle;

@@ -205,6 +205,8 @@ impl pallet_capita::Config for Runtime {
     /// (ADR 0036, 2discuss AF).
     type MarketOrigin = EnsureRoot<AccountId>;
     type TierGate = capita_core::ports::NoGate;
+    /// The funnel notice counts payouts and payments (ADR 0046).
+    type Watch = crate::funnel::Watchers;
     type WeightInfo = pallet_capita::weights::SubstrateWeight<Runtime>;
     #[cfg(feature = "runtime-benchmarks")]
     type BenchmarkHelper = crate::benchmarks::Bench;
@@ -409,4 +411,17 @@ parameter_types! {
     /// (key `:CouncilStep:`), so that a test chain can try the blame step
     /// without waiting days.
     pub storage CouncilStep: u64 = capita_rules::alpha::VOTING_COUNCIL_STEP.secs();
+}
+
+parameter_types! {
+    /// `funnel.pass_share` of `rules/alpha.toml`, in parts per million.
+    pub const FunnelPassShare: u32 = capita_rules::alpha::FUNNEL_PASS_SHARE_PPM;
+    /// `funnel.pass_within` of `rules/alpha.toml`, in seconds.
+    pub const FunnelPassWithin: u64 = capita_rules::alpha::FUNNEL_PASS_WITHIN.secs();
+}
+
+/// The funnel notice (owner H3, ADR 0046): the values of `funnel.*`.
+impl pallet_capita_funnel::Config for Runtime {
+    type PassShare = FunnelPassShare;
+    type PassWithin = FunnelPassWithin;
 }

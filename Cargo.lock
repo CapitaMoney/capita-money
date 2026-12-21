@@ -1918,6 +1918,7 @@ dependencies = [
  "pallet-capita-ballot",
  "pallet-capita-credential",
  "pallet-capita-door",
+ "pallet-capita-funnel",
  "pallet-capita-keys",
  "pallet-capita-quota",
  "pallet-capita-writers",
@@ -9089,6 +9090,19 @@ dependencies = [
  "sp-core",
  "sp-io",
  "sp-keystore",
+ "sp-runtime",
+]
+
+[[package]]
+name = "pallet-capita-funnel"
+version = "0.1.0"
+dependencies = [
+ "capita-core",
+ "frame-support",
+ "frame-system",
+ "parity-scale-codec",
+ "scale-info",
+ "sp-io",
  "sp-runtime",
 ]
 

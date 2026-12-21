@@ -22,8 +22,8 @@ const INDEX = read("../index.html");
 /** The screens the app had before it was split: none may go missing. */
 const BEFORE = ["welcome", "name", "gift", "home", "verify", "doc", "check", "verified", "handover", "held", "double", "helper", "scan", "devices",
   "adddevice", "link", "network", "receive", "send", "amount", "sent", "history", "settings", "polls", "poll", "trustee"];
-/** Screens of features added since: kudos (task 2.38), vote history (task 2.42), help (task 2.44). */
-const ADDED = ["kudos", "votes", "help", "help-page"];
+/** Screens of features added since: kudos (task 2.38), vote history (task 2.42), help (task 2.44), funnel notice (task 2.54). */
+const ADDED = ["kudos", "votes", "help", "help-page", "funnel"];
 const SCREENS = [...BEFORE, ...ADDED];
 
 /** All markup of an assembled app: the core's page and every feature's screens and parts. */
