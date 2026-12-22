@@ -72,6 +72,104 @@ impl ChatMessage {
     }
 }
 
+/// Longest description of a call (SDP), in bytes.
+pub const MAX_CALL: usize = 32 * 1024;
+
+/// A step of a video call between two (ADR 0072). Only what the two phones
+/// tell each other to find the way; picture and sound go from phone to
+/// phone, sealed with keys whose fingerprints stand in these texts. So who
+/// is on the picture is who signed the step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CallStep {
+    /// Calls; the text describes the caller's side. The message's id names
+    /// the call.
+    Ring(String),
+    /// Takes the call with this id; the text describes the other side.
+    Answer([u8; 32], String),
+    /// Ends the call with this id, or does not take it.
+    End([u8; 32]),
+}
+
+/// A [`CallStep`] with the time it was written: a call that comes late is a
+/// missed one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallSignal {
+    /// Seconds since 1970-01-01 by the sender's clock.
+    pub at: u64,
+    /// The step.
+    pub step: CallStep,
+}
+
+/// What a letter of a chat of two holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Body {
+    /// Something written.
+    Text(ChatMessage),
+    /// A step of a call.
+    Call(CallSignal),
+}
+
+/// First byte of a call's step; a [`ChatMessage`] begins with 1.
+const CALL: u8 = 2;
+
+impl Body {
+    /// As bytes.
+    ///
+    /// # Errors
+    /// Text or description empty or too long.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, ChatError> {
+        let CallSignal { at, step } = match self {
+            Self::Text(m) => return m.to_bytes(),
+            Self::Call(c) => c,
+        };
+        let (kind, ring, text) = match step {
+            CallStep::Ring(text) => (0, None, text.as_str()),
+            CallStep::Answer(ring, text) => (1, Some(ring), text.as_str()),
+            CallStep::End(ring) => (2, Some(ring), ""),
+        };
+        check_call(kind, text)?;
+        let mut out = vec![CALL, kind];
+        out.extend_from_slice(&at.to_le_bytes());
+        put_option(&mut out, ring);
+        put_long(&mut out, text.as_bytes(), "call")?;
+        Ok(out)
+    }
+
+    /// Reads what [`Body::to_bytes`] wrote.
+    ///
+    /// # Errors
+    /// Bytes that are neither.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, ChatError> {
+        if bytes.first() != Some(&CALL) {
+            return ChatMessage::from_bytes(bytes).map(Self::Text);
+        }
+        let mut r = Reader::new(bytes);
+        r.u8("call version")?;
+        let kind = r.u8("call step")?;
+        let at = u64::from_le_bytes(r.array("call time")?);
+        let ring = option(&mut r, "call")?;
+        let text = String::from_utf8(r.long("call")?.to_vec())
+            .map_err(|_| ChatError::Malformed("call"))?;
+        r.end("call")?;
+        check_call(kind, &text)?;
+        let step = match (kind, ring) {
+            (0, None) => CallStep::Ring(text),
+            (1, Some(ring)) => CallStep::Answer(ring, text),
+            (2, Some(ring)) => CallStep::End(ring),
+            _ => return Err(ChatError::Malformed("call step")),
+        };
+        Ok(Self::Call(CallSignal { at, step }))
+    }
+}
+
+fn check_call(kind: u8, text: &str) -> Result<(), ChatError> {
+    if text.len() > MAX_CALL || text.is_empty() != (kind == 2) {
+        Err(ChatError::Malformed("call"))
+    } else {
+        Ok(())
+    }
+}
+
 pub(crate) fn check_text(text: &str) -> Result<(), ChatError> {
     if text.trim().is_empty() || text.len() > MAX_TEXT {
         Err(ChatError::Malformed("text"))

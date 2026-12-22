@@ -40,9 +40,10 @@ const fail = (code) => Object.assign(new Error(`chat: ${code}`), { code });
 
 /**
  * `D`: the device services of the core; `store`: the feature's small storage;
- * `heard(news)`: called with what came or changed.
+ * `heard(news)`: called with what came or changed; `talking()`: a video call
+ * runs, then the phone stays on the network also behind another app.
  */
-export function chatPhone({ D, store, heard }) {
+export function chatPhone({ D, store, heard, talking = () => false }) {
   let opening = null, phone = null, db = null, release = null, online = false, going = null, round = 0, leaving = 0, watching = false;
 
   const kept = (k) => { try { return JSON.parse(store.get(k) ?? "null"); } catch { return null; } };
@@ -113,7 +114,11 @@ export function chatPhone({ D, store, heard }) {
       clearTimeout(leaving);
       if (!phone) return;
       if (!document.hidden) return beat();
-      leaving = setTimeout(async () => { if (online) { online = false; await phone.goOffline(); } }, LINGER);
+      const leave = async () => {
+        if (talking()) leaving = setTimeout(leave, LINGER);
+        else if (online) { online = false; await phone.goOffline(); }
+      };
+      leaving = setTimeout(leave, LINGER);
     });
   }
 
@@ -160,6 +165,8 @@ export function chatPhone({ D, store, heard }) {
     accept: (chat) => phone.accept(chat),
     decline: (chat) => phone.decline(chat),
     forget: (chat) => phone.forget(chat),
+    /** A step of a video call (call.js): "ring", "answer" or "end"; answers its id. */
+    call: (chat, what, ring, text) => phone.call(chat, what, ring ?? undefined, text ?? undefined),
     write: (chat, parent, text) => phone.write(chat, parent ?? undefined, text),
   };
 }

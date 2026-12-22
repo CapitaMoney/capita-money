@@ -83,6 +83,10 @@ pub struct ChatPlace {
     pub relays: Vec<String>,
     /// The mailbox that keeps letters for phones that are off.
     pub mailbox: ChatMailbox,
+    /// Who tells a phone its public address when it makes a video call
+    /// (`stun:host:port`, ADR 0072); none: calls work within one network.
+    #[serde(default)]
+    pub stun: Vec<String>,
 }
 
 /// The mailbox of the chat (`capita-chat-mailbox … check` prints both).

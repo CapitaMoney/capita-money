@@ -26,7 +26,7 @@ const FILES = ["./", "index.html", "app.js",
   "features/funnel/index.js", "features/funnel/chain.js", "features/funnel/rules.js",
   "features/statistics/index.js", "features/statistics/chain.js", "features/statistics/logic.js", "features/statistics/rules.js",
   // the chat (ADR 0070); its module (a few MB) loads when somebody chats
-  "features/chat/index.js", "features/chat/phone.js", "features/chat/texts.js", "features/chat/store.js", "features/chat/rules.js", "features/chat/chat.css",
+  "features/chat/index.js", "features/chat/phone.js", "features/chat/texts.js", "features/chat/call.js", "features/chat/store.js", "features/chat/rules.js", "features/chat/chat.css",
   "vendor/qrcode.mjs", "vendor/jsQR.js", "manifest.webmanifest",
   "icons/icon.svg", "icons/icon-192.png",
   // the look (design/): other scripts' letters load when a page needs them

@@ -19,7 +19,7 @@ iroh-base = "1.6.0"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "logging", "tls12"] }
 rustls-pki-types = "1.16"
 serde = { version = "1", features = ["derive"] }
-tokio = { version = "1.44", features = ["rt-multi-thread", "macros", "signal", "time", "fs"] }
+tokio = { version = "1.44", features = ["rt-multi-thread", "macros", "signal", "time", "fs", "net"] }
 toml = { version = "1.2", default-features = false, features = ["parse", "serde"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3.20", features = ["env-filter", "fmt"] }

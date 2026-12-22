@@ -589,6 +589,18 @@ status = "default"
 source = "ADR 0070 (Claude's default)"
 note = "Seconds for which the chat goes on with what it read last while the chain cannot be asked. Longer: a break of the node does not stop the chat; shorter: a ban counts sooner even then."
 
+[chat.call_ring_secs]
+value = 45
+status = "default"
+source = "ADR 0072 (Claude's default)"
+note = "Seconds a video call rings before it counts as missed, and how old a call may be when it reaches the other phone. Longer: more time to pick up; shorter: nobody is called by somebody who has given up."
+
+[chat.call_quiet_secs]
+value = 300
+status = "default"
+source = "ADR 0072 (Claude's default)"
+note = "Seconds for which a chat does not ring again after its call was not wanted („Not now“), and within which it may ring at most 3 times. Its calls show as missed. Longer: more peace; shorter: somebody can be reached again sooner."
+
 # ------------------------------------------------------------------- goods
 # Sold digital goods (diary 27, 28; ADR 0019): protection by identity, not
 # by locks. Read by the market service and the chain (capita-goods).

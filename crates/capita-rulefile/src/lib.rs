@@ -644,6 +644,10 @@ pub struct ChatRules {
     pub chain_fresh_secs: Rule<u32>,
     /// Seconds what was read last counts while the chain cannot be asked.
     pub chain_stale_secs: Rule<u32>,
+    /// Seconds a video call rings.
+    pub call_ring_secs: Rule<u32>,
+    /// Seconds a chat does not ring after a call was not wanted.
+    pub call_quiet_secs: Rule<u32>,
 }
 
 /// The secret ballot (ADR 0035): census, trustees, polls, ballots and the
@@ -1386,6 +1390,12 @@ impl RuleSet {
                 "chat.mailbox_item_bytes",
                 "at least 4096: a chat message of the longest text must fit",
             ));
+        }
+        if !(10..=300).contains(&self.chat.call_ring_secs.value) {
+            return Err(Error::at("chat.call_ring_secs", "between 10 and 300"));
+        }
+        if self.chat.call_quiet_secs.value > 86_400 {
+            return Err(Error::at("chat.call_quiet_secs", "at most a day"));
         }
         if self.chat.mailbox_boxes_per_person.value == 0 {
             return Err(Error::at("chat.mailbox_boxes_per_person", "at least 1"));
@@ -2139,6 +2149,16 @@ impl RuleSet {
                 "chat.chain_stale_secs",
                 &chat.chain_stale_secs,
                 chat.chain_stale_secs.value.to_string(),
+            ),
+            value(
+                "chat.call_ring_secs",
+                &chat.call_ring_secs,
+                chat.call_ring_secs.value.to_string(),
+            ),
+            value(
+                "chat.call_quiet_secs",
+                &chat.call_quiet_secs,
+                chat.call_quiet_secs.value.to_string(),
             ),
         ]);
         let g = &self.goods;

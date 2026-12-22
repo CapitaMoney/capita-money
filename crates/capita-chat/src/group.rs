@@ -37,7 +37,7 @@ use openmls_rust_crypto::OpenMlsRustCrypto;
 
 use crate::chain::ChainView;
 use crate::check::{Checked, Context, Identity};
-use crate::message::{message_id, ChatMessage};
+use crate::message::{message_id, Body, ChatMessage};
 use crate::reach::{Reach, SignedReach};
 use crate::ChatError;
 
@@ -431,7 +431,7 @@ pub enum Received {
 
 /// A chat message as the app shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Incoming {
+pub struct Incoming<M = ChatMessage> {
     /// Its id ([`message_id`]), for comments.
     pub id: [u8; 32],
     /// The sender's account.
@@ -439,7 +439,7 @@ pub struct Incoming {
     /// The sender's name (name card).
     pub name: Option<String>,
     /// The message.
-    pub message: ChatMessage,
+    pub message: M,
 }
 
 /// What [`ChatGroup::send`] gives: the bytes to send and their id.
@@ -526,10 +526,23 @@ impl ChatGroup {
         ctx: &Context<'_, C>,
         message: &ChatMessage,
     ) -> Result<Outgoing, ChatError> {
+        self.send_body(device, ctx, &Body::Text(message.clone()))
+    }
+
+    /// Encrypts a letter of a chat of two: a message or a step of a call.
+    ///
+    /// # Errors
+    /// As [`ChatGroup::send`].
+    pub fn send_body<C: ChainView>(
+        &mut self,
+        device: &ChatDevice,
+        ctx: &Context<'_, C>,
+        body: &Body,
+    ) -> Result<Outgoing, ChatError> {
         device.own_writer(ctx)?;
         let out = self
             .group
-            .create_message(&device.provider, &device.signer, &message.to_bytes()?)
+            .create_message(&device.provider, &device.signer, &body.to_bytes()?)
             .map_err(mls)?;
         let wire = out.to_bytes().map_err(mls)?;
         Ok(Outgoing {
@@ -567,7 +580,7 @@ impl ChatGroup {
         ctx: &Context<'_, C>,
         wire: &[u8],
         newest: &Identity,
-    ) -> Result<Incoming, ChatError> {
+    ) -> Result<Incoming<Body>, ChatError> {
         let message = MlsMessageIn::tls_deserialize_exact(wire).map_err(mls)?;
         let protocol = message
             .try_into_protocol_message()
@@ -594,7 +607,7 @@ impl ChatGroup {
             id: message_id(wire),
             from: from.account,
             name: from.name,
-            message: ChatMessage::from_bytes(&app.into_bytes())?,
+            message: Body::from_bytes(&app.into_bytes())?,
         })
     }
 

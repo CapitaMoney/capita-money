@@ -6,19 +6,21 @@
 //
 // No keys, ids or addresses on any screen (rule 16).
 import { textPeers } from "./texts.js";
+import { calls } from "./call.js";
+import { RULES } from "./rules.js";
 import { chatPhone } from "./phone.js";
 
 export const manifest = Object.freeze({
   id: "chat",
   title: "Chat",
-  screens: ["chats", "chat", "chatcode"],
+  screens: ["chats", "chat", "chatcode", "call"],
   entries: [{ place: "home", label: "Chat", go: "chats" }],
   settings: [],
   parts: [],
   rules: ["chat"],
   uses: [
     "go", "toast", "scan", "store", "bus", "words", "ui", "device.ready", "device.current", "device.read",
-    "device.keyRaw", "device.prove", "device.nameCard", "device.serviceInfo", "device.onForget", "device.on", "content.offerPeers",
+    "device.keyRaw", "device.prove", "device.nameCard", "device.serviceInfo", "task.running", "device.onForget", "device.on", "content.offerPeers",
   ],
   events: { on: ["core.screen.home"], emit: [] },
   styles: ["chat.css"],
@@ -54,6 +56,8 @@ export const html = `
     <button class="back" data-back aria-label="Back">‹</button>
     <h2 id="chat-who"></h2>
     <p class="sub" id="chat-state"></p>
+    <button class="btn small" id="chat-call" hidden>Video call</button>
+    <p class="fine" id="chat-tell" hidden>Picture and sound go straight from phone to phone. Nobody in between can see or hear you. The other phone learns your internet addresses; a VPN may not hide them.</p>
     <ul class="chat-lines" id="chat-lines" aria-live="polite"></ul>
     <div class="grow"></div>
     <form id="chat-form" autocomplete="off">
@@ -62,14 +66,31 @@ export const html = `
       <button class="btn primary" type="submit" id="chat-send">Send</button>
     </form>
     <button class="link" id="chat-end">End this chat</button>
+  </section>
+
+  <section class="screen center" data-screen="call">
+    <h2 id="call-who"></h2>
+    <p class="sub" id="call-state" role="status"></p>
+    <div class="call-view" id="call-view" hidden>
+      <video id="call-theirs" autoplay playsinline></video>
+      <video id="call-mine" autoplay playsinline muted></video>
+    </div>
+    <p class="fine" id="call-fine">Picture and sound go straight from phone to phone. Nobody in between can see or hear you. The other phone learns your internet addresses; a VPN may not hide them.</p>
+    <div class="grow"></div>
+    <div class="row" id="call-switches" hidden>
+      <button class="btn" id="call-audio" aria-pressed="false">Mute</button>
+      <button class="btn" id="call-video" aria-pressed="false">Camera off</button>
+    </div>
+    <button class="btn primary" id="call-take" hidden>Take the call</button>
+    <button class="btn" id="call-end">End the call</button>
   </section>`;
 
 export function install(core) {
-  const { go, toast, scan, store, bus, ui, words: W, device: D, content } = core;
+  const { go, toast, scan, task, store, bus, ui, words: W, device: D, content } = core;
   const { button, para } = ui;
   const t = W.t;
   const $ = (sel) => document.querySelector(sel);
-  const phone = chatPhone({ D, store, heard });
+  const phone = chatPhone({ D, store, heard, talking: () => !!video.current() });
 
   // ------------------------------------------------------------ words
   const WORDS = {
@@ -109,12 +130,24 @@ export function install(core) {
   // ------------------------------------------------------------ what the module says
   const screen = () => document.querySelector(".screen.on")?.dataset.screen;
   let people = [], open = null, reply = null;
+  /** What was typed and not sent, per chat: it never goes to somebody else. */
+  const drafts = new Map();
+  function turnTo(chat) {
+    if (chat === open) return;
+    drafts.set(open, $("#chat-text").value);
+    open = chat;
+    reply = null;
+    $("#chat-text").value = drafts.get(chat) ?? "";
+    $("#chat-tell").hidden = true;
+  }
   /** Called after every step that changed something, and every round. */
   async function heard(news) {
     if (!phone.isOpen()) return;
     people = await phone.people();
+    for (const n of news) if (n.call) video.heard(n);
     const now = screen();
-    const fresh = news.filter((n) => n.message && !n.message.mine).map((n) => n.message);
+    // A call counts as unread only when it was missed.
+    const fresh = news.filter((n) => n.message && !n.message.mine && !n.message.call).map((n) => n.message);
     for (const chat of new Set(fresh.map((m) => m.chat))) {
       if (now === "chat" && open === chat) continue;
       unread(chat, (unread(chat) ?? 0) + fresh.filter((m) => m.chat === chat).length);
@@ -159,6 +192,7 @@ export function install(core) {
       await phone.open();
       people = await phone.people();
       await list();
+      if (video.current()?.state === "ringing") return go("call");
       if (store.get("on") === "1") { started = true; await phone.start(); await list(); }
     } catch (e) { $("#chats-state").textContent = why(e) ?? ""; }
   }
@@ -198,7 +232,7 @@ export function install(core) {
       left.append(more);
       li.append(left);
       li.tabIndex = 0;
-      const enter = () => { open = p.chat; reply = null; go("chat"); };
+      const enter = () => { turnTo(p.chat); go("chat"); };
       li.addEventListener("click", enter);
       li.addEventListener("keydown", (e) => { if (e.key === "Enter") enter(); });
       return li;
@@ -262,6 +296,7 @@ export function install(core) {
     const canWrite = p.stands === "open";
     $("#chat-state").textContent = !canWrite ? t("Asked. You can write once they said yes.") : p.named ? t("Verified") : t("Verified, name not confirmed");
     $("#chat-text").disabled = $("#chat-send").disabled = !canWrite;
+    $("#chat-call").hidden = !canWrite || !globalThis.RTCPeerConnection || !navigator.mediaDevices;
     $("#chat-end").textContent = canWrite ? t("End this chat") : t("Take the question back");
     delete $("#chat-end").dataset.sure;
     const all = await phone.messages(open);
@@ -274,7 +309,7 @@ export function install(core) {
       li.dataset.n = m.n;
       const first = known.get(m.parent);
       if (first) li.append(Object.assign(document.createElement("span"), { className: "chat-quote", textContent: first.text.slice(0, 80) }));
-      li.append(m.status === "unreadable" ? t("A message that could not be read.") : m.text);
+      li.append(m.status === "unreadable" ? t("A message that could not be read.") : m.call ? t("Video call") : m.text);
       li.append(Object.assign(document.createElement("span"), { className: "when", textContent: [time(m.at), m.mine ? STATUS[m.status]?.() : ""].filter(Boolean).join(" · ") }));
       if (canWrite && m.text) li.addEventListener("click", () => { reply = m; replying(); $("#chat-text").focus(); });
       return li;
@@ -300,6 +335,98 @@ export function install(core) {
     }
     if (screen() === "chat") lines();
   });
+  // ------------------------------------------------------------ a video call
+  const video = calls({
+    send: phone.call,
+    changed: callChanged,
+    ringSecs: RULES.callRingSecs,
+    quietSecs: RULES.callQuietSecs,
+    // A check or the camera runs behind the screen (core, task).
+    elsewhere: () => !!task.running(),
+    stun: async () => (await phone.place())?.stun ?? [],
+  });
+  const ENDED = {
+    over: () => t("The call has ended."),
+    "no-answer": () => t("Nobody answered."),
+    refused: () => t("They cannot take the call now."),
+    "no-way": () => t("The two phones found no way to each other. In the same Wi-Fi it mostly works."),
+    "no-camera": () => t("Without microphone and camera there is no call. Allow them for {app}."),
+    "not-sent": () => t("Not possible right now. Try again in a moment."),
+  };
+  const STATES = {
+    calling: () => t("Calling …"),
+    ringing: () => t("calls you"),
+    joining: () => t("Connecting …"),
+    talking: () => "",
+  };
+  const callee = (chat) => { const p = people.find((x) => x.chat === chat); return p ? nameOf(p) : ""; };
+  /** Screens a call may come in front of; on others a word at the bottom tells of it. */
+  const CALM = ["home", "chats", "chat", "chatcode"];
+  function callChanged(c, why) {
+    if (c.state === "ended") {
+      if (!why) return; // the next one is there already
+      if (!video.current()) for (const id of ["#call-theirs", "#call-mine"]) $(id).srcObject = null;
+      if (why === "missed") {
+        unread(c.chat, (unread(c.chat) ?? 0) + 1);
+        toast(t("Missed video call from {name}", { name: callee(c.chat) }));
+      } else toast(ENDED[why]());
+      if (!video.current() && screen() === "call") { shown = false; turnTo(c.chat); go("chat", true); }
+      else if (screen() === "chats") list();
+      return;
+    }
+    if (screen() !== "call") {
+      if (c.state === "ringing") {
+        navigator.vibrate?.([400, 200, 400]);
+        if (!CALM.includes(screen())) return toast(t("{name} calls you: open the chat", { name: callee(c.chat) }));
+      }
+      return go("call");
+    }
+    paintCall();
+  }
+  let shown = false, waking = 0;
+  function paintCall() {
+    const c = video.current();
+    if (!c) return go("chats", true);
+    shown = true;
+    const p = people.find((x) => x.chat === c.chat);
+    $("#call-who").textContent = callee(c.chat);
+    $("#call-state").textContent = [STATES[c.state](), p?.name && !p.named ? t("name not confirmed") : ""].filter(Boolean).join(" · ");
+    const b = $("#call-take");
+    if (b.hidden && c.state === "ringing") {
+      // A tap meant for the screen before is no yes.
+      b.disabled = true;
+      clearTimeout(waking);
+      waking = setTimeout(() => { b.disabled = false; }, 800);
+    }
+    b.hidden = c.state !== "ringing";
+    $("#call-end").textContent = c.state === "ringing" ? t("Not now") : t("End the call");
+    $("#call-view").hidden = $("#call-switches").hidden = !c.mine;
+    $("#call-video").hidden = !c.mine?.getVideoTracks().length;
+    $("#call-fine").hidden = c.state === "talking";
+    for (const [id, stream] of [["#call-theirs", c.theirs], ["#call-mine", c.mine]]) {
+      if ($(id).srcObject !== (stream ?? null)) $(id).srcObject = stream ?? null;
+    }
+    for (const kind of ["audio", "video"]) $(`#call-${kind}`).setAttribute("aria-pressed", String(c.off[kind]));
+  }
+  // Whatever leads away from the screen ends the call: none runs unseen.
+  window.addEventListener("hashchange", () => {
+    if (location.hash === "#call" || !shown) return;
+    shown = false;
+    $("#call-take").hidden = true;
+    video.end();
+  });
+  document.addEventListener("visibilitychange", () => video.hidden(document.hidden));
+  // What the other phone learns is said before the first call goes out.
+  $("#chat-call").addEventListener("click", () => {
+    if (store.get("calls") !== "1" && $("#chat-tell").hidden) { $("#chat-tell").hidden = false; return; }
+    store.set("calls", "1");
+    $("#chat-tell").hidden = true;
+    video.start(open);
+  });
+  $("#call-take").addEventListener("click", () => video.take());
+  $("#call-end").addEventListener("click", () => video.end());
+  for (const kind of ["audio", "video"]) $(`#call-${kind}`).addEventListener("click", () => { video.toggle(kind); paintCall(); });
+
   // Two taps, no window in between.
   $("#chat-end").addEventListener("click", async () => {
     const b = $("#chat-end");
@@ -310,7 +437,7 @@ export function install(core) {
   });
 
   return {
-    render: { chats, chatcode: code, chat: () => { $("#chat-lines").replaceChildren(); lines(); } },
+    render: { chats, chatcode: code, call: paintCall, chat: () => { $("#chat-lines").replaceChildren(); lines(); } },
     entries: [{ ...manifest.entries[0], visible: () => D.ready() }],
   };
 }

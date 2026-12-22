@@ -35,9 +35,15 @@ run("capita-chat-relay", join(dir, "relay.toml"));
 await until(() => fetch(relay).then(() => true), "the relay", 20);
 run("capita-chat-mailbox", join(dir, "mailbox.toml"));
 
+/** Camera and microphone made by the browser itself; WebKit for Linux has none. */
+const CAMERA = {
+  chromium: { channel: "chromium", args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] },
+  firefox: { firefoxUserPrefs: { "media.navigator.streams.fake": true, "media.navigator.permission.disabled": true } },
+};
+
 /** A person with a verified account and a signed name, in a browser of their own. */
 async function person(engine, name, faults) {
-  const browser = await playwright[engine].launch(engine === "chromium" ? { channel: "chromium" } : {});
+  const browser = await playwright[engine].launch(CAMERA[engine] ?? {});
   const context = await browser.newContext({ locale: "en-GB", viewport: { width: 360, height: 740 } });
   // No web space gives texts here: help comes from the mailbox host (ADR 0055).
   await context.addInitScript(() => {
@@ -138,6 +144,24 @@ async function talk([first, second]) {
       await write(ben, "about that");
       await until(() => ada.phone.js(`document.querySelector(".chat-quote")?.textContent === "Hello Ben"`), "Ada: the quote");
     });
+    if (CAMERA[first] && CAMERA[second]) await step("a video call", async () => {
+      await ada.phone.tap("#chat-call"); // the first time it says what the other phone learns
+      await ada.shows("#chat-tell", "learns your internet addresses");
+      await ada.phone.tap("#chat-call");
+      await ben.at("call");
+      await ben.shows("#call-state", "calls you");
+      await ben.phone.shot("07-called");
+      await ben.phone.tap("#call-take");
+      // Pictures of the other phone arrive, on both.
+      for (const p of people) {
+        await until(() => p.phone.js(`document.querySelector("#call-theirs").videoWidth > 0 && document.querySelector("#call-theirs").currentTime > 1`), `${p.name}: sees the other`, 40);
+      }
+      await ada.phone.shot("08-talking");
+      await ben.phone.tap("#call-end");
+      await Promise.all(people.map((p) => p.at("chat")));
+      await ada.shows(lines, "Video call");
+      for (const p of people) await until(() => p.phone.js(`!document.querySelector("#call-mine").srcObject`), `${p.name}: the camera is off`);
+    });
     await step("letters wait for a phone that is off", async () => {
       await ben.page.goto("about:blank");
       await write(ada, "while you were away");
@@ -176,7 +200,7 @@ async function talk([first, second]) {
   return { name: `chat ${first} + ${second}`, seen, faults };
 }
 
-const pairs = process.argv[2] ? [process.argv[2].split("+")] : [["webkit", "firefox"], ["chromium", "webkit"]];
+const pairs = process.argv[2] ? [process.argv[2].split("+")] : [["webkit", "chromium"], ["chromium", "firefox"]];
 const results = [];
 for (const pair of pairs) results.push(await talk(pair));
 net.stop();
