@@ -914,6 +914,10 @@ pub struct GoodsRules {
     pub earnings_hold: Rule<Span>,
     /// Similarity of the text print from which an upload is the same work.
     pub match_threshold: Rule<Percent>,
+    /// Similarity of the picture print from which it is the same picture.
+    pub image_threshold: Rule<Percent>,
+    /// Time an offered work waits for the copyright check.
+    pub check_within: Rule<Span>,
     /// A buyer may give the licence away.
     pub gift: Rule<bool>,
     /// A buyer may sell the licence on.
@@ -932,6 +936,8 @@ impl GoodsRules {
             answer_time: self.answer_time.value.0,
             earnings_hold: self.earnings_hold.value.0,
             match_threshold: self.match_threshold.value.0,
+            image_threshold: self.image_threshold.value.0,
+            check_within: self.check_within.value.0,
             gift: self.gift.value,
             resale: self.resale.value,
         };
@@ -2141,6 +2147,16 @@ impl RuleSet {
                 "goods.match_threshold",
                 &g.match_threshold,
                 g.match_threshold.value.to_string(),
+            ),
+            value(
+                "goods.image_threshold",
+                &g.image_threshold,
+                g.image_threshold.value.to_string(),
+            ),
+            value(
+                "goods.check_within",
+                &g.check_within,
+                g.check_within.value.to_string(),
             ),
             value("goods.gift", &g.gift, g.gift.value.to_string()),
             value("goods.resale", &g.resale, g.resale.value.to_string()),

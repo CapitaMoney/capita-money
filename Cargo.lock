@@ -1933,6 +1933,7 @@ dependencies = [
  "pallet-capita-kudos",
  "pallet-capita-market",
  "pallet-capita-quota",
+ "pallet-capita-works",
  "pallet-capita-writers",
  "pallet-grandpa",
  "pallet-identity",
@@ -9190,6 +9191,21 @@ dependencies = [
  "frame-system",
  "parity-scale-codec",
  "scale-info",
+ "sp-io",
+ "sp-runtime",
+]
+
+[[package]]
+name = "pallet-capita-works"
+version = "0.1.0"
+dependencies = [
+ "capita-core",
+ "capita-goods",
+ "frame-support",
+ "frame-system",
+ "parity-scale-codec",
+ "scale-info",
+ "sp-core",
  "sp-io",
  "sp-runtime",
 ]

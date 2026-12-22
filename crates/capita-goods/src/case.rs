@@ -1,0 +1,260 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! A work on its way into the registry (rules 27 and 28, ADR 0058).
+//!
+//! The seller offers it; a machine compares it; what is clear is settled
+//! without a person, everything else waits for the decider. Pure: no clock,
+//! no ledger, no file.
+//!
+//! | Stage | What it waits for | If nothing happens |
+//! |---|---|---|
+//! | [`Stage::Checking`] | the checking service has the file and compares it | the offer lapses |
+//! | [`Stage::SameFile`] | the seller objects to „somebody registered this very file" | a violation, the ladder follows |
+//! | [`Stage::Alike`] | the seller objects to „it is much like that one" | not registered, nothing more: a machine cannot be sure |
+//! | [`Stage::Objected`] | the decider | goes on waiting |
+
+use crate::fingerprint::ContentHash;
+use crate::{GoodsError, GoodsParams};
+use alloc::vec::Vec;
+use capita_core::types::{AccountId, Timestamp};
+
+/// Where an offered work stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "scale",
+    derive(
+        codec::Encode,
+        codec::Decode,
+        codec::DecodeWithMemTracking,
+        codec::MaxEncodedLen,
+        scale_info::TypeInfo
+    )
+)]
+pub enum Stage {
+    /// Not compared yet.
+    Checking,
+    /// Held: another seller registered this very file.
+    SameFile,
+    /// Held: much like a work of another seller, or this very file was taken
+    /// off the registry.
+    Alike(ContentHash),
+    /// The seller objected.
+    Objected,
+}
+
+/// One offered work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "scale",
+    derive(
+        codec::Encode,
+        codec::Decode,
+        codec::DecodeWithMemTracking,
+        codec::MaxEncodedLen,
+        scale_info::TypeInfo
+    )
+)]
+pub struct Case {
+    /// Who offers it.
+    pub seller: AccountId,
+    /// SHA-256 of the file.
+    pub item: ContentHash,
+    /// When it was offered.
+    pub offered: Timestamp,
+    /// Where it stands.
+    pub stage: Stage,
+    /// When this stage ends by itself.
+    pub due: Option<Timestamp>,
+}
+
+/// What a checking service found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "scale",
+    derive(
+        codec::Encode,
+        codec::Decode,
+        codec::DecodeWithMemTracking,
+        codec::MaxEncodedLen,
+        scale_info::TypeInfo
+    )
+)]
+pub enum Finding {
+    /// Like nothing in the registry.
+    New,
+    /// Much like this earlier work of another seller.
+    Alike(ContentHash),
+}
+
+/// What the decider says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "scale",
+    derive(
+        codec::Encode,
+        codec::Decode,
+        codec::DecodeWithMemTracking,
+        codec::MaxEncodedLen,
+        scale_info::TypeInfo
+    )
+)]
+pub enum Verdict {
+    /// The seller may sell it.
+    Sellers,
+    /// Not the seller's, but an honest mistake.
+    Mistake,
+    /// Somebody else's work, sold on purpose.
+    Stolen,
+}
+
+/// What somebody does to a case, or time does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// The service's finding.
+    Found(Finding),
+    /// The seller objects.
+    Object,
+    /// The decider's word.
+    Decide(Verdict),
+    /// The stage has run out.
+    TimeUp,
+}
+
+/// What becomes of a case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum After {
+    /// It goes on.
+    Goes(Case),
+    /// The work is registered to the seller.
+    Registered,
+    /// Closed without the work and without a sanction.
+    Dropped,
+    /// Closed with a violation of the seller (rule 28).
+    Violation,
+}
+
+impl Case {
+    /// A work just offered. `known`: the registry has this very file, of
+    /// another seller; `stolen`: and took it off as stolen – then who is
+    /// right is not clear to a machine.
+    pub fn new(
+        seller: AccountId,
+        item: ContentHash,
+        known: bool,
+        stolen: bool,
+        rules: &GoodsParams,
+        now: Timestamp,
+    ) -> Result<Self, GoodsError> {
+        let (stage, time) = match (known, stolen) {
+            (false, _) => (Stage::Checking, rules.check_within),
+            (true, false) => (Stage::SameFile, rules.answer_time),
+            (true, true) => (Stage::Alike(item), rules.answer_time),
+        };
+        Ok(Self {
+            seller,
+            item,
+            offered: now,
+            stage,
+            due: Some(now.checked_add(time)?),
+        })
+    }
+
+    /// The case after `step`.
+    ///
+    /// # Errors
+    /// [`GoodsError::WrongStage`] or [`GoodsError::TooLate`] when the step
+    /// does not fit the stage or the time.
+    pub fn after(
+        &self,
+        step: Step,
+        rules: &GoodsParams,
+        now: Timestamp,
+    ) -> Result<After, GoodsError> {
+        let over = self.due.is_some_and(|due| due <= now);
+        Ok(match (step, self.stage) {
+            (Step::Found(Finding::New), Stage::Checking) => After::Registered,
+            (Step::Found(Finding::Alike(earlier)), Stage::Checking) => After::Goes(Self {
+                stage: Stage::Alike(earlier),
+                due: Some(now.checked_add(rules.answer_time)?),
+                ..*self
+            }),
+            (Step::Object, Stage::SameFile | Stage::Alike(_)) if over => {
+                return Err(GoodsError::TooLate)
+            }
+            (Step::Object, Stage::SameFile | Stage::Alike(_)) => After::Goes(Self {
+                stage: Stage::Objected,
+                due: None,
+                ..*self
+            }),
+            (Step::Decide(verdict), Stage::SameFile | Stage::Alike(_) | Stage::Objected) => {
+                match verdict {
+                    Verdict::Sellers => After::Registered,
+                    Verdict::Mistake => After::Dropped,
+                    Verdict::Stolen => After::Violation,
+                }
+            }
+            (Step::TimeUp, Stage::SameFile) if over => After::Violation,
+            (Step::TimeUp, Stage::Checking | Stage::Alike(_)) if over => After::Dropped,
+            _ => return Err(GoodsError::WrongStage),
+        })
+    }
+}
+
+/// Tag of the bytes a checking service signs.
+pub const CHECK_TAG: &[u8] = b"capita-check-v1";
+
+/// The finding of a checking service about one case. It names the case, so
+/// it counts once, for one seller and one file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "scale",
+    derive(
+        codec::Encode,
+        codec::Decode,
+        codec::DecodeWithMemTracking,
+        codec::MaxEncodedLen,
+        scale_info::TypeInfo
+    )
+)]
+pub struct Check {
+    /// Number of the service on the ledger's list.
+    pub service: u32,
+    /// Number of the case.
+    pub case: u64,
+    /// SHA-256 of the file it compared.
+    pub item: ContentHash,
+    /// SHA-256 of all its prints: whoever has the prints can show later
+    /// that they are of this day.
+    pub prints: [u8; 32],
+    /// What it found.
+    pub finding: Finding,
+}
+
+impl Check {
+    /// The bytes signed (Ed25519), for the ledger `audience` (the hash of
+    /// its first block). Integers big-endian:
+    ///
+    /// ```text
+    /// "capita-check-v1"  audience 32  service 4  case 8  item 32  prints 32
+    /// 0  |  1 earlier 32
+    /// ```
+    #[must_use]
+    pub fn bytes(&self, audience: &[u8; 32]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(160);
+        out.extend_from_slice(CHECK_TAG);
+        out.extend_from_slice(audience);
+        out.extend_from_slice(&self.service.to_be_bytes());
+        out.extend_from_slice(&self.case.to_be_bytes());
+        out.extend_from_slice(&self.item.0);
+        out.extend_from_slice(&self.prints);
+        match self.finding {
+            Finding::New => out.push(0),
+            Finding::Alike(earlier) => {
+                out.push(1);
+                out.extend_from_slice(&earlier.0);
+            }
+        }
+        out
+    }
+}
