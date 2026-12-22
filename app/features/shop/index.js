@@ -24,7 +24,7 @@ export const manifest = Object.freeze({
   parts: ["home.top"],
   rules: ["market"],
   uses: [
-    "go", "toast", "words", "store", "bus", "ui.plain", "device.on", "device.hasKey", "device.readCode", "device.account",
+    "go", "toast", "words", "store", "bus", "ui.plain", "ui.row", "device.on", "device.hasKey", "device.readCode", "device.account",
     "device.read", "device.act", "device.waitFor",
   ],
   events: { on: ["core.screen.home", "wallet.order"], emit: [] },
@@ -236,12 +236,7 @@ export function install(core) {
         const all = json("orders", []).map((text) => [text, D.readCode(text)]).filter(([, c]) => c?.what === "order");
         $("#shop-none").hidden = all.length > 0;
         $("#shop-list").replaceChildren(...all.map(([text, code]) => {
-          const li = document.createElement("li");
-          li.textContent = t("{name}: {amount} {units}", { name: name(code), amount: amount(code.cents) });
-          li.tabIndex = 0;
-          li.addEventListener("click", () => show(text));
-          li.addEventListener("keydown", (e) => { if (e.key === "Enter") show(text); });
-          return li;
+          return ui.row(() => show(text), t("{name}: {amount} {units}", { name: name(code), amount: amount(code.cents) }));
         }));
       },
     },

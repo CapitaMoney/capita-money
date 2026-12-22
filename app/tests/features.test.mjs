@@ -145,7 +145,7 @@ test("a feature gets only the services its manifest names", () => {
   assert.equal(core.account, undefined);
   assert.throws(() => { core.device.pay = D.pay; }, TypeError);
   const verify = scope(modules.verify.manifest, services);
-  assert.deepEqual(Object.keys(verify.ui).sort(), ["button", "drawQr", "para", "plain"], '"ui" gives every ui.*');
+  assert.deepEqual(Object.keys(verify.ui).sort(), ["button", "drawQr", "para", "plain", "row"], '"ui" gives every ui.*');
   assert.throws(() => scope({ id: "x", uses: ["device.nothing"] }, services), /no core service/);
 });
 

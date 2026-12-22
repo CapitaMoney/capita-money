@@ -3,7 +3,7 @@
 // scripts/build-www.mjs with the hash of every shipped file, so each change
 // that ships makes a new cache and phones get it (no hand-kept number).
 const VERSION = "capita-dev";
-const FILES = ["./", "index.html", "app.js",
+const FILES = ["./", "index.html", "app.js", "opening.js",
   // the core (ADR 0034 point 5)
   "core/index.js", "core/device.js", "core/store.js", "core/bus.js", "core/loader.js", "core/ui.js", "core/scan.js", "core/theme.js", "core/words.js", "core/lang.js", "core/content.js", "core/md.js",
   // the language tables (ADR 0047): read at start when the phone speaks one

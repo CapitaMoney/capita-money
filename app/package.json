@@ -7,6 +7,7 @@
     "test": "node --test tests/*.test.mjs",
     "web": "node scripts/build-www.mjs",
     "size": "node scripts/size.mjs",
+    "access": "node tests/access/check.mjs",
     "android": "node scripts/build-www.mjs && cap sync android",
     "ios": "node scripts/build-www.mjs && cap sync ios",
     "content": "node scripts/content-pack.mjs",

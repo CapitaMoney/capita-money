@@ -230,12 +230,7 @@ export function install(core) {
         p.stands === "asked" ? t("Asked. Waiting for their yes.") : n === 1 ? t("1 new message") : n ? t("{n} new messages", { n }) : "",
       ].filter(Boolean).join(" · ");
       left.append(more);
-      li.append(left);
-      li.tabIndex = 0;
-      const enter = () => { turnTo(p.chat); go("chat"); };
-      li.addEventListener("click", enter);
-      li.addEventListener("keydown", (e) => { if (e.key === "Enter") enter(); });
-      return li;
+      return ui.row(() => { turnTo(p.chat); go("chat"); }, left);
     }));
   }
   async function answer(p, how) {
@@ -311,7 +306,14 @@ export function install(core) {
       if (first) li.append(Object.assign(document.createElement("span"), { className: "chat-quote", textContent: first.text.slice(0, 80) }));
       li.append(m.status === "unreadable" ? t("A message that could not be read.") : m.call ? t("Video call") : m.text);
       li.append(Object.assign(document.createElement("span"), { className: "when", textContent: [time(m.at), m.mine ? STATUS[m.status]?.() : ""].filter(Boolean).join(" · ") }));
-      if (canWrite && m.text) li.addEventListener("click", () => { reply = m; replying(); $("#chat-text").focus(); });
+      if (canWrite && m.text) {
+        const answer = () => { reply = m; replying(); $("#chat-text").focus(); };
+        li.addEventListener("click", answer);
+        // The same for the keyboard and a screen reader: a button that shows once it is reached.
+        const b = button(t("Answer this"), false, (e) => { e.stopPropagation(); answer(); });
+        b.classList.add("small", "ears");
+        li.append(b);
+      }
       return li;
     }));
     if (box.lastElementChild && box.lastElementChild.dataset.n !== last) box.lastElementChild.scrollIntoView({ block: "nearest" });

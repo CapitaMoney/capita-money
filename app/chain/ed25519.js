@@ -83,8 +83,13 @@ export async function verify(key, signature, message) {
 
 const sha512 = async (...parts) => new Uint8Array(await crypto.subtle.digest("SHA-512", await new Blob(parts).arrayBuffer()));
 const bytes = (n) => Uint8Array.from({ length: 32 }, (_, i) => Number((n >> BigInt(8 * i)) & 255n));
-/** A random number of `size` bytes, never 0. */
-const random = (size) => number(crypto.getRandomValues(new Uint8Array(size))) | 1n;
+/** A random number of `size` bytes. */
+const random = (size) => number(crypto.getRandomValues(new Uint8Array(size)));
+/**
+ * The same secret (mod L) as another number. L is 2^252 and a rest of 125
+ * bits, so fewer than 16 random bytes would leave bits of the secret as they are.
+ */
+const hide = (secret) => secret + L * random(16);
 
 /**
  * secret × base point, as the 32 bytes of the point. The base point comes
@@ -94,10 +99,10 @@ const random = (size) => number(crypto.getRandomValues(new Uint8Array(size))) | 
  * random numbers (X : Y : Z are only a ratio).
  */
 function times(secret) {
-  const hidden = secret + L * random(8);
-  const spread = ([x, y, z, t]) => { const r = random(31); return [x * r % P, y * r % P, z * r % P, t * r % P]; };
+  const hidden = hide(secret);
+  const spread = ([x, y, z, t]) => { const r = random(31) | 1n; return [x * r % P, y * r % P, z * r % P, t * r % P]; };
   const two = [spread(ZERO), spread(BASE)];
-  for (let i = 319n; i >= 0n; i--) {
+  for (let i = 383n; i >= 0n; i--) {
     const bit = Number((hidden >> i) & 1n);
     const sum = add(two[0], two[1]), twice = add(two[bit], two[bit]);
     two[1 - bit] = sum;
@@ -122,7 +127,7 @@ export async function reckonKey(seed) {
       const k = number(await sha512(start, key, message)) % L;
       const signature = new Uint8Array(64);
       signature.set(start);
-      signature.set(bytes((r + k * (a + L * random(8))) % L), 32);
+      signature.set(bytes((r + k * hide(a)) % L), 32);
       // A slip in the reckoning must not leave the phone: a wrong signature
       // can give the secret away.
       if (!(await reckon(key, signature, message))) throw new Error("ed25519: the signature is not good");

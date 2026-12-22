@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 
 const here = join(dirname(fileURLToPath(import.meta.url)), "..");
 const out = join(here, "www");
-const SHIP = ["index.html", "app.js", "core", "sw.js", "manifest.webmanifest", "vendor", "icons", "design", "chain", "native", "features",
+const SHIP = ["index.html", "app.js", "opening.js", "core", "sw.js", "manifest.webmanifest", "vendor", "icons", "design", "chain", "native", "features",
   // the signed content packages (ADR 0041): this copy is the first mirror
   "content",
   // the language tables (ADR 0047)

@@ -32,6 +32,9 @@
   <button type="button" class="bar-theme themenknopf" id="theme"></button>
   <button class="bar-settings" id="bar-settings" data-go="settings" aria-label="Settings" hidden>⚙</button>
 </header>
+<!-- until the app is there (opening.js) -->
+<div class="opening" id="opening" role="status" hidden><p></p><button class="btn small" hidden></button></div>
+<script src="opening.js"></script>
 <main id="app" aria-live="polite">
 
   <!-- the core's screens (core/index.js); features add theirs and fill the
@@ -63,6 +66,7 @@
 
   <!-- 40–60 s and every day after -->
   <section class="screen" data-screen="home">
+    <h1 class="ears">Your account</h1>
     <div data-slot="home.top"></div>
     <div class="row wrap" id="feature-entries" hidden></div>
     <div data-slot="home.bottom"></div>

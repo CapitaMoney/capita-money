@@ -10,7 +10,7 @@ import * as D from "./device.js";
 import { raw, scoped, migrate } from "./store.js";
 import { bus as makeBus, scopedBus } from "./bus.js";
 import { CORE_SCREENS, assemble, scope, screensOf } from "./loader.js";
-import { plain, button, para, drawQr } from "./ui.js";
+import { plain, button, row, para, drawQr } from "./ui.js";
 import { scan as readQr } from "./scan.js";
 import { theme, labelSizes } from "./theme.js";
 import { WORDS, fill, t } from "./words.js";
@@ -64,13 +64,29 @@ const account = {
 const render = {};
 const access = new Map(CORE_SCREENS.map((s) => [s.id, s.account]));
 let startScreen = null;
+let shown = false;
 function show(name) {
+  // A screen reader hears the new screen's heading, not every word on it;
+  // what changes there afterwards it hears as before.
+  const main = $("main");
+  main.setAttribute("aria-live", "off");
   document.querySelectorAll(".screen").forEach((el) => el.classList.toggle("on", el.dataset.screen === name));
   // The fixed bar: back where the screen has a way back, settings on home.
   $("#bar-back").hidden = !$(".screen.on > .back");
   $("#bar-settings").hidden = name !== "home";
   render[name]?.();
   window.scrollTo(0, 0);
+  // The keyboard goes on from the top of the new screen.
+  const heading = $(".screen.on :is(h1,h2)");
+  if (heading) {
+    heading.tabIndex = -1;
+    if (shown) heading.focus({ preventScroll: true });
+    const words = heading.textContent.trim();
+    document.title = !words || words === WORDS.app ? WORDS.app : `${words} – ${WORDS.app}`;
+  }
+  if (!shown) window.dispatchEvent(new Event("capita-open")); // opening.js steps aside
+  shown = true;
+  setTimeout(() => main.setAttribute("aria-live", "polite"), 1000);
   const first = document.querySelector(`.screen.on input`);
   if (first && name === "name") setTimeout(() => first.focus(), 250);
 }
@@ -201,7 +217,7 @@ function services(id, m, offs) {
     bus: Object.freeze({ on: (name, fn) => { const off = b.on(name, fn); offs.push(off); return off; }, emit: b.emit }),
     "task.run": runTask, "task.stop": stopTask, "task.running": () => task.screen,
     "account.name": account.name, "account.exists": account.exists, "account.create": account.create, "account.reset": account.reset,
-    "ui.plain": plain, "ui.button": button, "ui.para": para, "ui.drawQr": drawQr,
+    "ui.plain": plain, "ui.button": button, "ui.row": row, "ui.para": para, "ui.drawQr": drawQr,
     words: WORDS,
     "content.book": books.book, "content.page": books.page,
     "content.render": (el, md, onPage) => renderMd(el, fill(md), onPage),
@@ -224,9 +240,10 @@ function insert(html, into) {
 }
 async function loadFeatures() {
   const modules = {};
-  for (const id of FEATURES) {
+  // Side by side: one after the other, a slow network makes each wait for the one before.
+  await Promise.all(FEATURES.map(async (id) => {
     try { modules[id] = await import(`../features/${id}/index.js`); } catch (e) { console.warn(`feature ${id} not loaded`, e); }
-  }
+  }));
   const put = assemble(FEATURES, modules);
   for (const s of put.skipped) console.warn(`feature ${s.id} not loaded: ${s.why}`);
   for (const { id, manifest: m, module: mod } of put.features) {
