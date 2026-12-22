@@ -1655,6 +1655,7 @@ dependencies = [
  "capita-chat-app",
  "capita-chat-net",
  "capita-keys",
+ "getrandom 0.4.3",
  "js-sys",
  "parity-scale-codec",
  "serde",

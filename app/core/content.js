@@ -96,10 +96,21 @@ export function deviceCache(name = "capita-content") {
  *   store    get/set (the core's storage): the newest package per book
  *   fetch    the browser's fetch (tests give their own)
  *   cache    deviceCache() or one with get/put
+ *   peers()  other devices to ask when the web's mirrors do not answer
+ *            (ADR 0055), or null: { book(book, lang) → text, page(sha256,
+ *            bytes) → bytes }, both null for "has it not"
  */
-export function shelf({ store, fetch = (...a) => globalThis.fetch(...a), cache = deviceCache(), rules = RULES }) {
+export function shelf({ peers = () => null, store, fetch = (...a) => globalThis.fetch(...a), cache = deviceCache(), rules = RULES }) {
+  const askedPeers = new Set();
   const keyOf = (book, lang) => `content.${book}.${lang}`;
-  const tryOpen = (text, book, lang) => (text ? open(text, book, lang, rules).then((m) => ({ m, text }), () => null) : null);
+  /** Opened, and its text with nothing in it but what counts; null if it does not hold. */
+  async function tryOpen(text, book, lang) {
+    if (!text) return null;
+    try {
+      const m = await open(text, book, lang, rules), { manifest, key, sig } = JSON.parse(text);
+      return { m, text: JSON.stringify({ manifest, key, sig }) };
+    } catch { return null; }
+  }
   async function ask(url) {
     try {
       const r = await fetch(url, { cache: "no-cache" });
@@ -119,6 +130,21 @@ export function shelf({ store, fetch = (...a) => globalThis.fetch(...a), cache =
       let best = kept;
       for (const a of answers) if (a && (!best || a.m.version > best.m.version)) best = a;
       if (best && best !== kept) store.set(keyOf(book, lang), best.text);
+      // No web space gave this book – the app's own copy may be old: a
+      // peer's then, once per start. With a copy to read nobody waits for
+      // it; the next look has it.
+      const web = rules.mirrors.some((m, i) => /^https:/.test(m) && answers[i]);
+      if (!web && peers() && !askedPeers.has(keyOf(book, lang))) {
+        askedPeers.add(keyOf(book, lang));
+        const theirs = peers().book(book, lang).then((text) => tryOpen(text, book, lang)).catch(() => null).then(async (a) => {
+          // Meanwhile somebody may have looked again.
+          const now = (await tryOpen(store.get(keyOf(book, lang)), book, lang)) ?? best;
+          if (!a || (now && a.m.version <= now.m.version)) return now;
+          store.set(keyOf(book, lang), a.text);
+          return a;
+        });
+        if (!best) best = await theirs;
+      }
       return best?.m ?? null;
     },
     /** The Markdown of a page of a manifest: from the device, else the first mirror that has the right bytes. */
@@ -138,6 +164,12 @@ export function shelf({ store, fetch = (...a) => globalThis.fetch(...a), cache =
           await cache.put(page.sha256, b);
           return text;
         } catch { /* the next mirror */ }
+      }
+      const theirs = await peers()?.page(page.sha256, page.bytes).catch(() => null);
+      if (await right(theirs)) {
+        const text = read(theirs);
+        await cache.put(page.sha256, theirs);
+        return text;
       }
       no("This page cannot be reached now.");
     },

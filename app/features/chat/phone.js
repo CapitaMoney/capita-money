@@ -89,9 +89,9 @@ export function chatPhone({ D, store, heard }) {
     if (online || !phone) return;
     const me = JSON.parse(await phone.myself());
     if (!me.account || me.untilDay < me.today) return;
-    const place = await known("place", async () => (await D.serviceInfo()).chat ?? null);
-    if (!place) throw fail("no-place");
-    await phone.goOnline(JSON.stringify(place));
+    const at = await place();
+    if (!at) throw fail("no-place");
+    await phone.goOnline(JSON.stringify(at));
     online = true;
   }
   /** On the network, once; an error says why not. */
@@ -117,7 +117,11 @@ export function chatPhone({ D, store, heard }) {
     });
   }
 
+  /** Where the chat's hosts are; null if nobody says. */
+  const place = () => (D.on() ? known("place", async () => (await D.serviceInfo()).chat ?? null) : Promise.resolve(null)).catch(() => null);
+
   return {
+    place,
     /** Opens the chat of this phone (its keys and chats); again is free. */
     open() {
       opening ??= open().catch((e) => { shut(); throw e; });

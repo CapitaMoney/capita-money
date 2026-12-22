@@ -5,6 +5,7 @@
 // concept (task 2.1) replaces them without touching the rest.
 //
 // No keys, ids or addresses on any screen (rule 16).
+import { textPeers } from "./texts.js";
 import { chatPhone } from "./phone.js";
 
 export const manifest = Object.freeze({
@@ -17,7 +18,7 @@ export const manifest = Object.freeze({
   rules: ["chat"],
   uses: [
     "go", "toast", "scan", "store", "bus", "words", "ui", "device.ready", "device.current", "device.read",
-    "device.keyRaw", "device.prove", "device.nameCard", "device.serviceInfo", "device.onForget",
+    "device.keyRaw", "device.prove", "device.nameCard", "device.serviceInfo", "device.onForget", "device.on", "content.offerPeers",
   ],
   events: { on: ["core.screen.home"], emit: [] },
   styles: ["chat.css"],
@@ -64,7 +65,7 @@ export const html = `
   </section>`;
 
 export function install(core) {
-  const { go, toast, scan, store, bus, ui, words: W, device: D } = core;
+  const { go, toast, scan, store, bus, ui, words: W, device: D, content } = core;
   const { button, para } = ui;
   const t = W.t;
   const $ = (sel) => document.querySelector(sel);
@@ -102,6 +103,8 @@ export function install(core) {
   // A name may come from a code somebody made: no signs that turn the writing round.
   const nameOf = (p) => (p.name ?? "").replace(/[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, "") || t("Somebody without a name");
   D.onForget(() => phone.leave());
+  // Texts come over the same network when no web space answers (ADR 0055).
+  content.offerPeers((rules) => textPeers({ place: phone.place, rules }));
 
   // ------------------------------------------------------------ what the module says
   const screen = () => document.querySelector(".screen.on")?.dataset.screen;

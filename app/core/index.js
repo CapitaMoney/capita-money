@@ -15,7 +15,7 @@ import { scan as readQr } from "./scan.js";
 import { theme, labelSizes } from "./theme.js";
 import { WORDS, fill, t } from "./words.js";
 import { language, translate } from "./lang.js";
-import { shelf } from "./content.js";
+import { shelf, RULES as TEXT_RULES } from "./content.js";
 import { render as renderMd } from "./md.js";
 import { FEATURES } from "../features/list.js";
 
@@ -27,7 +27,9 @@ D.load();
 const events = makeBus();
 const coreStore = scoped("core");
 // Texts as signed Markdown (content.js): packages kept as "core.content.<book>.<lang>".
-const books = shelf({ store: coreStore });
+// A feature that is on the network of devices may offer to ask peers there.
+let textPeers = null;
+const books = shelf({ store: coreStore, peers: () => textPeers });
 
 // ------------------------------------------------------------ the account
 // Only its name is the core's; what it holds is the features' business.
@@ -203,6 +205,8 @@ function services(id, m, offs) {
     words: WORDS,
     "content.book": books.book, "content.page": books.page,
     "content.render": (el, md, onPage) => renderMd(el, fill(md), onPage),
+    /** `make(rules)` → what the shelf asks when the web's mirrors do not answer (content.js, `peers`). */
+    "content.offerPeers": (make) => { textPeers = make(TEXT_RULES); },
     "device.ready": () => D.on() && D.hasKey(),
   };
   for (const [k, v] of Object.entries(D)) all[`device.${k}`] = v;
