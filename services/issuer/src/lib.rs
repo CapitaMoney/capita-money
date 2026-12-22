@@ -39,6 +39,8 @@
 //!   every month (ADR 0051).
 //! - [`desk`]: the front desk on ordinary webspace, for the hours this
 //!   service's computer is off (ADR 0056).
+//! - [`didit`]: the backup check by a company, for people without a chip or
+//!   a checked phone (rule 26, ADR 0059).
 //! - [`http`]: the interface for apps.
 
 #![forbid(unsafe_code)]
@@ -47,6 +49,7 @@ pub mod checks;
 pub mod config;
 pub mod dedup;
 pub mod desk;
+pub mod didit;
 pub mod document;
 pub mod http;
 pub mod issue;

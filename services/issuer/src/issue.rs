@@ -52,7 +52,13 @@ use crate::store::{Done, Record, Store};
 use crate::{hex, unhex_n};
 
 /// The signature check for tickets of a euro door.
-struct Dalek;
+pub(crate) struct Dalek;
+
+impl capita_keys::check::Verify for Dalek {
+    fn ed25519(key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bool {
+        <Self as Verify>::ed25519(key, message, signature)
+    }
+}
 
 impl Verify for Dalek {
     fn ed25519(key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bool {
@@ -607,6 +613,12 @@ impl<K: KeyService, S: Store> Service<K, S> {
         self
     }
 
+    /// Where somebody turns to whom a person has to help.
+    #[must_use]
+    pub fn contact(&self) -> &str {
+        &self.contact
+    }
+
     /// The board's list of namesakes.
     #[must_use]
     pub fn namesakes(&self) -> &dyn Namesakes {
@@ -781,6 +793,7 @@ impl<K: KeyService, S: Store> Service<K, S> {
         found: &Found,
         account: &str,
         before: Option<bool>,
+        proof: &str,
         now: u64,
     ) -> Result<(), Refusal> {
         if found.decided {
@@ -788,7 +801,10 @@ impl<K: KeyService, S: Store> Service<K, S> {
         }
         match before {
             None => Err(Refusal::AskBefore),
-            Some(true) if found.accounts.len() == 1 => Ok(()),
+            // The link to a check at Didit can be sent to somebody else, who
+            // then hands a stranger their account (ADR 0059): a person of
+            // the association decides.
+            Some(true) if found.accounts.len() == 1 && proof != crate::didit::PROOF => Ok(()),
             Some(_) => {
                 self.namesakes
                     .hold(account, &found.accounts, now)
@@ -862,7 +878,7 @@ impl<K: KeyService, S: Store> Service<K, S> {
             Some(record) if record.account == account_hex => (Action::Present, None),
             Some(record) => {
                 let action = Self::move_from(record)?;
-                self.may_move(&found, &account_hex, before, now)?;
+                self.may_move(&found, &account_hex, before, &proof, now)?;
                 (action, None)
             }
             None => match self.earlier(&person, former.as_ref(), &account_hex)? {
@@ -876,7 +892,7 @@ impl<K: KeyService, S: Store> Service<K, S> {
                         (Action::Present, Some(old.key))
                     } else {
                         let action = Self::move_from(record)?;
-                        self.may_move(&old, &account_hex, before, now)?;
+                        self.may_move(&old, &account_hex, before, &proof, now)?;
                         (action, Some(old.key))
                     }
                 }
@@ -896,20 +912,7 @@ impl<K: KeyService, S: Store> Service<K, S> {
         let ticket = match &self.settings.payment {
             Payment::Off => None,
             Payment::Tickets { .. } if again.is_some() => paid,
-            Payment::Tickets { codes, doors } => {
-                let ticket = ticket.ok_or(Refusal::NotPaid)?;
-                let ticket = if codes.contains(&ticket) {
-                    ticket
-                } else {
-                    let door = DoorAudience(self.settings.audience.0);
-                    check_ticket::<Dalek>(&door, doors, &ticket).map_err(|_| Refusal::NotPaid)?;
-                    canonical_ticket(&ticket).ok_or(Refusal::NotPaid)?
-                };
-                if self.store.ticket_used(&ticket) {
-                    return Err(Refusal::NotPaid);
-                }
-                Some(ticket)
-            }
+            Payment::Tickets { .. } => self.paid(ticket)?,
         };
         // Face dedup (rule 33, ADR 0030): when the rules switch it on, for a
         // check that brings a face print. Before anything is signed: a held
@@ -1001,6 +1004,28 @@ impl<K: KeyService, S: Store> Service<K, S> {
             action,
             name_card,
         })
+    }
+
+    /// The ticket, if this service takes one and it is good and unused.
+    ///
+    /// # Errors
+    /// [`Refusal::NotPaid`].
+    pub fn paid(&self, ticket: Option<String>) -> Result<Option<String>, Refusal> {
+        let Payment::Tickets { codes, doors } = &self.settings.payment else {
+            return Ok(None);
+        };
+        let ticket = ticket.ok_or(Refusal::NotPaid)?;
+        let ticket = if codes.contains(&ticket) {
+            ticket
+        } else {
+            let door = DoorAudience(self.settings.audience.0);
+            check_ticket::<Dalek>(&door, doors, &ticket).map_err(|_| Refusal::NotPaid)?;
+            canonical_ticket(&ticket).ok_or(Refusal::NotPaid)?
+        };
+        if self.store.ticket_used(&ticket) {
+            return Err(Refusal::NotPaid);
+        }
+        Ok(Some(ticket))
     }
 
     /// The key the same person had before, with its record: the same data
