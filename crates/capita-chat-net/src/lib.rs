@@ -39,6 +39,7 @@
 #![forbid(unsafe_code)]
 
 pub mod check;
+pub mod content;
 pub mod error;
 pub mod forum;
 pub mod hello;
@@ -60,6 +61,9 @@ pub use transport::{Connection, NetKey, Transport};
 pub const CHAT_ALPN: &[u8] = b"capita/chat/1";
 /// The protocol name of forum gossip.
 pub const GOSSIP_ALPN: &[u8] = b"capita/forum-gossip/1";
+
+/// The protocol name of public texts ([`content`]).
+pub const CONTENT_ALPN: &[u8] = b"capita/content/1";
 
 /// Seconds in a day.
 pub(crate) const DAY_SECS: u64 = 86_400;

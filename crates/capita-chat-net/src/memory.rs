@@ -19,6 +19,7 @@ const PIPE: usize = 64 * 1024;
 struct State {
     online: BTreeMap<NetKey, bool>,
     incoming: BTreeMap<NetKey, mpsc::Sender<MemoryConn>>,
+    readers: BTreeMap<NetKey, mpsc::Sender<MemoryConn>>,
     topics: BTreeMap<[u8; 32], Vec<(NetKey, mpsc::Sender<Gossip>)>>,
     alive: BTreeMap<NetKey, watch::Sender<bool>>,
 }
@@ -50,15 +51,18 @@ impl MemoryNet {
     #[must_use]
     pub fn transport(&self, key: NetKey) -> MemoryTransport {
         let (tx, rx) = mpsc::channel(64);
+        let (readers_tx, readers) = mpsc::channel(64);
         let mut s = self.lock();
         s.online.insert(key, true);
         s.incoming.insert(key, tx);
+        s.readers.insert(key, readers_tx);
         let (alive, _) = watch::channel(true);
         s.alive.insert(key, alive);
         MemoryTransport {
             net: self.clone(),
             key,
             incoming: Arc::new(tokio::sync::Mutex::new(rx)),
+            readers: Arc::new(tokio::sync::Mutex::new(readers)),
         }
     }
 
@@ -91,6 +95,7 @@ pub struct MemoryTransport {
     net: MemoryNet,
     key: NetKey,
     incoming: Arc<tokio::sync::Mutex<mpsc::Receiver<MemoryConn>>>,
+    readers: Arc<tokio::sync::Mutex<mpsc::Receiver<MemoryConn>>>,
 }
 
 impl core::fmt::Debug for MemoryTransport {
@@ -169,29 +174,19 @@ impl Connection for MemoryConn {
     }
 }
 
-impl Transport for MemoryTransport {
-    type Conn = MemoryConn;
-
-    fn hop(&self) -> Hop {
-        Hop::key(self.key)
-    }
-
-    fn learn(&self, _hop: &Hop) {}
-
-    async fn dial(&self, to: &Hop) -> Result<MemoryConn, NetError> {
+impl MemoryTransport {
+    async fn connect(
+        &self,
+        to: &Hop,
+        target: Option<mpsc::Sender<MemoryConn>>,
+    ) -> Result<MemoryConn, NetError> {
         if !self.net.is_online(&self.key) {
             return Err(NetError::Unreachable("this device is offline".into()));
         }
         if !self.net.is_online(&to.key) {
             return Err(NetError::Unreachable("offline".into()));
         }
-        let target = self
-            .net
-            .lock()
-            .incoming
-            .get(&to.key)
-            .cloned()
-            .ok_or_else(|| NetError::Unreachable("unknown key".into()))?;
+        let target = target.ok_or_else(|| NetError::Unreachable("unknown key".into()))?;
         let (here, there) = match (self.net.alive(&self.key), self.net.alive(&to.key)) {
             (Some(h), Some(t)) => (h, t),
             _ => return Err(NetError::Unreachable("offline".into())),
@@ -220,9 +215,33 @@ impl Transport for MemoryTransport {
             .map_err(|_| NetError::Unreachable("gone".into()))?;
         Ok(mine)
     }
+}
+
+impl Transport for MemoryTransport {
+    type Conn = MemoryConn;
+
+    fn hop(&self) -> Hop {
+        Hop::key(self.key)
+    }
+
+    fn learn(&self, _hop: &Hop) {}
+
+    async fn dial(&self, to: &Hop) -> Result<MemoryConn, NetError> {
+        let target = self.net.lock().incoming.get(&to.key).cloned();
+        self.connect(to, target).await
+    }
 
     async fn incoming(&self) -> Option<MemoryConn> {
         self.incoming.lock().await.recv().await
+    }
+
+    async fn dial_content(&self, to: &Hop) -> Result<MemoryConn, NetError> {
+        let target = self.net.lock().readers.get(&to.key).cloned();
+        self.connect(to, target).await
+    }
+
+    async fn incoming_content(&self) -> Option<MemoryConn> {
+        self.readers.lock().await.recv().await
     }
 
     async fn join(&self, topic: [u8; 32], _peers: Vec<Hop>) -> Result<Topic, NetError> {

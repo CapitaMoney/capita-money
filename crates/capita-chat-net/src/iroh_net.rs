@@ -22,6 +22,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::str::FromStr as _;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -42,7 +43,7 @@ use tokio::sync::mpsc;
 
 use crate::node::lock;
 use crate::transport::{Admit, Connection, Gossip, NetKey, Reader, Topic, Transport, Writer};
-use crate::{NetError, CHAT_ALPN, GOSSIP_ALPN};
+use crate::{NetError, CHAT_ALPN, CONTENT_ALPN, GOSSIP_ALPN};
 
 /// Largest gossip message: a post (32 KiB) and room for the envelope.
 pub const MAX_GOSSIP: usize = 64 * 1024;
@@ -52,6 +53,8 @@ const ADMIT_TIMEOUT: Duration = Duration::from_secs(10);
 const JOIN_TIMEOUT: Duration = Duration::from_secs(10);
 /// Close code for a gossip connection of a key that has not shown itself.
 const NOT_ADMITTED: u32 = 403;
+/// Close code for a reader of texts where none are given.
+const NO_CONTENT: u32 = 404;
 
 /// How an iroh device is set up.
 #[derive(Clone, Debug, Default)]
@@ -174,6 +177,28 @@ impl ProtocolHandler for ChatAccept {
     }
 }
 
+/// Hands readers of texts to [`Transport::incoming_content`], once this
+/// device gives any.
+#[derive(Debug, Clone)]
+struct ContentAccept {
+    tx: mpsc::Sender<IrohConn>,
+    gives: Arc<AtomicBool>,
+}
+
+impl ProtocolHandler for ContentAccept {
+    async fn accept(&self, connection: IrohConnection) -> Result<(), AcceptError> {
+        if self.gives.load(Ordering::SeqCst) {
+            // Too many at once: the reader asks somebody else.
+            if let Err(e) = self.tx.try_send(IrohConn { conn: connection }) {
+                e.into_inner().close();
+            }
+        } else {
+            connection.close(VarInt::from_u32(NO_CONTENT), b"no texts here");
+        }
+        Ok(())
+    }
+}
+
 /// A device on iroh.
 #[derive(Clone)]
 pub struct IrohTransport {
@@ -182,6 +207,8 @@ pub struct IrohTransport {
     gossip: IrohGossip,
     lookup: MemoryLookup,
     incoming: Arc<tokio::sync::Mutex<mpsc::Receiver<IrohConn>>>,
+    readers: Arc<tokio::sync::Mutex<mpsc::Receiver<IrohConn>>>,
+    gives: Arc<AtomicBool>,
     gate: Arc<Gate>,
     publish_direct: bool,
 }
@@ -255,7 +282,11 @@ impl IrohTransport {
         let lookup = MemoryLookup::new();
         let mut builder = Endpoint::builder(presets::Minimal)
             .secret_key(SecretKey::from_bytes(&config.secret))
-            .alpns(vec![CHAT_ALPN.to_vec(), GOSSIP_ALPN.to_vec()])
+            .alpns(vec![
+                CHAT_ALPN.to_vec(),
+                GOSSIP_ALPN.to_vec(),
+                CONTENT_ALPN.to_vec(),
+            ])
             .address_lookup(lookup.clone())
             .relay_mode(relay_mode)
             .hooks(Hooks { gate: gate.clone() });
@@ -299,8 +330,15 @@ impl IrohTransport {
             .max_message_size(MAX_GOSSIP)
             .spawn(endpoint.clone());
         let (tx, rx) = mpsc::channel(64);
+        let (content_tx, readers) = mpsc::channel(16);
+        let gives = Arc::new(AtomicBool::new(false));
+        let content = ContentAccept {
+            tx: content_tx,
+            gives: gives.clone(),
+        };
         let router = Router::builder(endpoint.clone())
             .accept(CHAT_ALPN, ChatAccept { tx })
+            .accept(CONTENT_ALPN, content)
             .accept(GOSSIP_ALPN, gossip.clone())
             .spawn();
         Ok(Self {
@@ -309,9 +347,24 @@ impl IrohTransport {
             gossip,
             lookup,
             incoming: Arc::new(tokio::sync::Mutex::new(rx)),
+            readers: Arc::new(tokio::sync::Mutex::new(readers)),
+            gives,
             gate,
             publish_direct: config.publish_direct,
         })
+    }
+
+    async fn connect(&self, to: &Hop, alpn: &[u8]) -> Result<IrohConn, NetError> {
+        let addr = addr_of(to)?;
+        if !addr.is_empty() {
+            self.lookup.add_endpoint_info(addr.clone());
+        }
+        let conn = self
+            .endpoint
+            .connect(addr, alpn)
+            .await
+            .map_err(|e| NetError::Unreachable(e.to_string()))?;
+        Ok(IrohConn { conn })
     }
 
     /// Waits until a relay is reached (or `wait` is over); answers whether
@@ -412,16 +465,16 @@ impl Transport for IrohTransport {
     }
 
     async fn dial(&self, to: &Hop) -> Result<IrohConn, NetError> {
-        let addr = addr_of(to)?;
-        if !addr.is_empty() {
-            self.lookup.add_endpoint_info(addr.clone());
-        }
-        let conn = self
-            .endpoint
-            .connect(addr, CHAT_ALPN)
-            .await
-            .map_err(|e| NetError::Unreachable(e.to_string()))?;
-        Ok(IrohConn { conn })
+        self.connect(to, CHAT_ALPN).await
+    }
+
+    async fn dial_content(&self, to: &Hop) -> Result<IrohConn, NetError> {
+        self.connect(to, CONTENT_ALPN).await
+    }
+
+    async fn incoming_content(&self) -> Option<IrohConn> {
+        self.gives.store(true, Ordering::SeqCst);
+        self.readers.lock().await.recv().await
     }
 
     async fn incoming(&self) -> Option<IrohConn> {

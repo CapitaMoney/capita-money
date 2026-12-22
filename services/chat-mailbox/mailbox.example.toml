@@ -25,6 +25,16 @@ max_boxes = 10000
 max_forums = 1000
 sweep_minutes = 60
 
+# Texts of the app (help, rule explanations) for everybody, member or not
+# (ADR 0055). Leave the section out to keep none.
+[content]
+# The folder as every mirror has it, e.g. a copy of app/content/ of the
+# repository; empty is fine when it copies from another host.
+dir = "content"
+# Hosts to copy newer books from: their hop.toml files.
+copy_from = []
+# copy_hours = 6
+
 [chain]
 # Hash of the chain's first block (what Capita keys sign for).
 audience = "0x0000000000000000000000000000000000000000000000000000000000000000"

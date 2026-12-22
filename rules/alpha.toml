@@ -1500,8 +1500,8 @@ code = ["crates/capita-chat-net/src/forum.rs", "crates/capita-chat-net/src/host.
 id = "signed-content"
 rule = "Texts the app shows from content packages (help, rule explanations, translations) are Markdown pages named by their SHA-256 in a manifest signed by a key of content.publishers. The app takes a package from any mirror only with a valid signature and a higher version than it keeps, a page only with the hash the package names, nothing in content.blocked; it shows Markdown as plain elements and text, never HTML or scripts. Only public texts go into packages, never personal data."
 status = "default"
-source = "diary 43 (owner O117, O119; Claude C118), ADR 0041"
-code = ["app/core/content.js", "app/core/md.js", "app/scripts/content-pack.mjs"]
+source = "diary 43 (owner O117, O119; Claude C118), ADR 0041, ADR 0055"
+code = ["app/core/content.js", "app/core/md.js", "app/scripts/content-pack.mjs", "crates/capita-chat-net/src/content.rs", "services/chat-mailbox/src/lib.rs"]
 
 [[register]]
 id = "funnel-notice"

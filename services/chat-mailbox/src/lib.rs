@@ -10,6 +10,9 @@
 //! - Only sealed letters: the mailbox cannot open what it keeps. A letter
 //!   is deleted when its device fetched it, at the latest after
 //!   `chat.mailbox_keep_days`.
+//! - Texts: with a `[content]` section it also keeps the signed content
+//!   packages (help, rule explanations) and gives them to whoever asks,
+//!   members or not (ADR 0055): one more mirror, over the chat network.
 //! - The values come from the rules file (`chat.*`); what is the
 //!   operator's own (ports, store, how many boxes) from the configuration.
 //!
@@ -26,6 +29,7 @@ use capita_chat::chain::{AccountInfo, ChainView, Person};
 use capita_chat::quota::Limits;
 use capita_chat::reach::Hop;
 use capita_chat_net::check::{system_clock, Checker};
+use capita_chat_net::content::{copy_from, serve, ContentRules, FolderShelf};
 use capita_chat_net::host::{Host, HostConfig};
 use capita_chat_net::iroh_net::{IrohConfig, IrohTransport};
 use capita_chat_net::store_fs::FsStore;
@@ -37,6 +41,9 @@ use serde::{Deserialize, Serialize};
 
 /// How often the accounts file is checked for changes.
 pub const ACCOUNTS_RELOAD: Duration = Duration::from_secs(30);
+
+/// Hours between two copies of the texts, unless the operator says more.
+const COPY_HOURS: u64 = 6;
 
 /// Lower-case hex.
 #[must_use]
@@ -312,8 +319,43 @@ pub struct Settings {
     pub max_forums: Option<usize>,
     /// Minutes between sweeps of old letters and posts.
     pub sweep_minutes: Option<u64>,
+    /// Texts it keeps for everybody. Left out: none.
+    pub content: Option<ContentSettings>,
     /// Who the members are.
     pub chain: ChainSettings,
+}
+
+/// The texts of a host (ADR 0055).
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ContentSettings {
+    /// The folder: `<book>.<lang>.json` and pages by hash, as every mirror
+    /// has it (ADR 0041).
+    pub dir: PathBuf,
+    /// Hosts to copy newer books from (their `hop.toml` files).
+    #[serde(default)]
+    pub copy_from: Vec<PathBuf>,
+    /// Hours between two copies.
+    pub copy_hours: Option<u64>,
+}
+
+/// The rule values of texts (`content.*`) from a rules file.
+///
+/// # Errors
+/// Not readable, not valid.
+pub fn content_rules(path: &Path) -> Result<ContentRules, String> {
+    let rules = RuleSet::read(path).map_err(|e| e.to_string())?;
+    let c = &rules.content;
+    let keys = |list: &[String]| list.iter().map(|k| unhex::<32>(k)).collect::<Vec<_>>();
+    Ok(ContentRules {
+        publishers: keys(&c.publishers.value)
+            .into_iter()
+            .collect::<Result<_, _>>()?,
+        blocked: keys(&c.blocked.value)
+            .into_iter()
+            .collect::<Result<_, _>>()?,
+        page_bytes: usize::try_from(c.page_bytes.value).map_err(|e| e.to_string())?,
+    })
 }
 
 /// Who the members are.
@@ -349,6 +391,10 @@ impl Settings {
         fix(&mut s.key_file);
         fix(&mut s.chain.accounts_file);
         s.trust_ca_files.iter_mut().for_each(fix);
+        if let Some(c) = &mut s.content {
+            fix(&mut c.dir);
+            c.copy_from.iter_mut().for_each(fix);
+        }
         unhex::<32>(&s.chain.audience)?;
         for i in &s.chain.issuers {
             unhex::<32>(i)?;
@@ -549,6 +595,9 @@ pub async fn start(s: &Settings) -> Result<Running, String> {
     let store = FsStore::open(&s.data_dir).map_err(|e| e.0)?;
     let transport = transport(s).await?;
     let online = s.relays.is_empty() || transport.online(Duration::from_secs(10)).await;
+    if let Some(c) = &s.content {
+        start_content(&transport, c, content_rules(&s.rules)?)?;
+    }
     let host = Host::start(transport, checker, store, values.host_config(s)).await;
     let weak = Arc::downgrade(&chain);
     tokio::spawn(async move {
@@ -569,6 +618,40 @@ pub async fn start(s: &Settings) -> Result<Running, String> {
         chain,
         online,
     })
+}
+
+/// Gives the texts of the folder to whoever asks, and keeps the folder up
+/// to date with other hosts. Ends with the program.
+fn start_content(
+    transport: &IrohTransport,
+    c: &ContentSettings,
+    rules: ContentRules,
+) -> Result<(), String> {
+    let shelf = Arc::new(FolderShelf::open(c.dir.clone())?);
+    tokio::spawn(serve(transport.clone(), shelf.clone(), rules.clone()));
+    if c.copy_from.is_empty() {
+        return Ok(());
+    }
+    let peers = c
+        .copy_from
+        .iter()
+        .map(|f| HopFile::read(f))
+        .collect::<Result<Vec<_>, _>>()?;
+    let hours = c.copy_hours.unwrap_or(COPY_HOURS).max(1);
+    let transport = transport.clone();
+    tokio::spawn(async move {
+        loop {
+            for peer in &peers {
+                match copy_from(&transport, peer, &*shelf, &rules).await {
+                    Ok(0) => {}
+                    Ok(n) => tracing::info!("{n} books newer from {}", hex(&peer.key)),
+                    Err(e) => tracing::warn!("no texts from {}: {e}", hex(&peer.key)),
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(hours.saturating_mul(3600))).await;
+        }
+    });
+    Ok(())
 }
 
 /// The hop of a host before it runs (for the `key` command): its key and

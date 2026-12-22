@@ -16,7 +16,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use capita_chat_mailbox::{
-    planned_hop, start, write_private, ChatValues, FileChain, HopFile, Settings,
+    content_rules, planned_hop, start, write_private, ChatValues, FileChain, HopFile, Settings,
 };
 
 const USAGE: &str = "usage: capita-chat-mailbox <configuration file> [key | check]";
@@ -36,6 +36,9 @@ async fn run() -> Result<(), String> {
             planned_hop(&settings, false)?;
             settings.roots()?;
             println!("rules: {v:?}");
+            if settings.content.is_some() {
+                println!("texts: {:?}", content_rules(&settings.rules)?);
+            }
             println!("accounts: {}", chain.len());
             return Ok(());
         }

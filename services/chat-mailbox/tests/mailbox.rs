@@ -214,3 +214,67 @@ async fn two_test_devices_meet_through_relay_and_mailbox() {
     running.host.shutdown().await;
     relay.shutdown().await.unwrap();
 }
+
+/// Two hosts, the second with an empty folder: it copies the app's own
+/// signed books (`app/content/`) under the values of the rules file and
+/// holds the same files afterwards (ADR 0055).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_copies_the_apps_books_from_another_host() {
+    let dir = temp("content");
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let book = repo.join("app/content");
+    std::fs::write(dir.join("accounts.toml"), "").unwrap();
+    let config = |name: &str, content: &str| {
+        let file = dir.join(format!("{name}.toml"));
+        std::fs::write(
+            &file,
+            format!(
+                "data_dir = \"{name}\"\nrules = \"{}\"\nkey_file = \"{name}.key\"\nbind = [\"127.0.0.1:0\"]\n[content]\n{content}\n[chain]\naudience = \"{}\"\naccounts_file = \"accounts.toml\"\n",
+                s(&repo.join("rules/alpha.toml")),
+                "00".repeat(32),
+            ),
+        )
+        .unwrap();
+        let settings = Settings::load(&file).unwrap();
+        settings.secret(true).unwrap();
+        settings
+    };
+    let first = start(&config("first", &format!("dir = \"{}\"", s(&book))))
+        .await
+        .unwrap();
+    std::fs::write(
+        dir.join("hop.toml"),
+        HopFile::text(&first.host.hop()).unwrap(),
+    )
+    .unwrap();
+    let second = start(&config(
+        "second",
+        "dir = \"books\"\ncopy_from = [\"hop.toml\"]",
+    ))
+    .await
+    .unwrap();
+
+    let named = |d: &Path| {
+        let mut files: Vec<_> = std::fs::read_dir(d)
+            .unwrap()
+            .map(|e| e.unwrap())
+            .map(|e| (e.file_name().into_string().unwrap(), e.path()))
+            // a web server's own file (.htaccess); a page on its way
+            .filter(|(name, _)| !name.starts_with('.') && !name.ends_with(".new"))
+            .map(|(name, path)| (name, std::fs::read(path).unwrap()))
+            .collect();
+        files.sort();
+        files
+    };
+    let books = dir.join("books");
+    for _ in 0..100 {
+        if named(&books).len() >= named(&book).len() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(named(&books) == named(&book), "the same files on both");
+    first.host.shutdown().await;
+    second.host.shutdown().await;
+    std::fs::remove_dir_all(dir).unwrap();
+}
