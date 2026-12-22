@@ -9,12 +9,18 @@ package com.capitamoney.app;
 import android.os.Bundle;
 import android.webkit.WebView;
 
+import androidx.activity.OnBackPressedCallback;
 import androidx.webkit.WebSettingsCompat;
 import androidx.webkit.WebViewFeature;
 
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
+    /** Presses the arrow in the app's bar; answers whether there is one. */
+    private static final String BACK =
+        "(() => { const b = document.getElementById('bar-back');"
+        + " if (!b || b.hidden) return false; b.click(); return true; })()";
+
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(CapitaChipPlugin.class);
@@ -26,5 +32,16 @@ public class MainActivity extends BridgeActivity {
             WebSettingsCompat.setWebAuthenticationSupport(
                 view.getSettings(), WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_FOR_APP);
         }
+        // The phone's back button does what the arrow in the bar does. Where
+        // the screen has none, the app goes to the background and stays as it
+        // is. Without this Android would close the app from every screen.
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                view.evaluateJavascript(BACK, went -> {
+                    if (!"true".equals(went)) moveTaskToBack(true);
+                });
+            }
+        });
     }
 }

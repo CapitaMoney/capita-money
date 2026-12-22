@@ -104,6 +104,14 @@ if (result.seen.length) {
   shell("input", "keyevent", "4");
   await until(() => page.evaluate(`document.querySelector(".screen.on").dataset.screen === "home"`), "the phone's back button leads home", 8)
     .catch((e) => result.faults.push(e.message));
+  // At home there is no way back: the app steps aside and is there again, as it was.
+  shell("input", "keyevent", "4");
+  await pause(2000);
+  start();
+  await pause(2000);
+  // A page that was closed answers no more.
+  await page.evaluate(`document.querySelector(".screen.on").dataset.screen`)
+    .catch(() => result.faults.push("the back button at home closes the app"));
 }
 if (!running()) faults.push("the app is not running at the end");
 faults.push(...crashes());
