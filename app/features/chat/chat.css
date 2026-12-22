@@ -1,0 +1,11 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* The chat (ADR 0070): plain on purpose, the interface concept (task 2.1) replaces it. */
+.chat-lines { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.chat-lines li { max-width: 88%; align-self: flex-start; padding: 8px 12px; border: 1px solid var(--linie-stark);
+  border-radius: var(--rund); background: var(--flaeche-ruhig); white-space: pre-wrap; overflow-wrap: anywhere; cursor: pointer; }
+.chat-lines li.mine { align-self: flex-end; }
+.chat-lines li .when { display: block; font-size: .75rem; color: var(--leise); }
+.chat-quote { display: block; border-left: 3px solid var(--linie-stark); padding-left: 8px; margin-bottom: 4px;
+  font-size: .85rem; color: var(--leise); }
+#chat-form { flex: none; }
+#chat-text { font: 400 1.05rem/1.4 var(--schrift); min-height: 3.2em; margin-top: 0; resize: vertical; }

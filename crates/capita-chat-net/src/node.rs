@@ -17,6 +17,10 @@
 //! message), the device asks its mailbox for what waits, takes it and tells
 //! the mailbox which letters to delete. A letter the app did not get stays
 //! in the mailbox (at least once, never lost on the way).
+//!
+//! An app that keeps its chats over a restart takes what arrives with a
+//! [`Sink`] ([`Node::start_with`]): a letter counts as taken – the sender's
+//! device or the mailbox is told so – only once the sink has kept it.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
@@ -118,6 +122,12 @@ pub enum Incoming {
     },
 }
 
+/// Takes what arrives and answers `true` once it is kept (or needs no
+/// keeping). `false`: not now – the sender keeps the letter and tries again,
+/// a letter in the mailbox stays there. A letter may come again after
+/// `true`, too (the answer got lost): the sink must stand that.
+pub type Sink = Arc<dyn Fn(Incoming) -> crate::transport::BoxFuture<bool> + Send + Sync>;
+
 /// Where a letter went.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Delivery {
@@ -167,7 +177,7 @@ pub(crate) struct Inner<T: Transport, C> {
     box_key: BoxKey,
     pub(crate) hosts: Mutex<BTreeSet<NetKey>>,
     peers: Mutex<BTreeMap<NetKey, (T::Conn, Peer)>>,
-    pub(crate) inbox: mpsc::Sender<Incoming>,
+    pub(crate) sink: Sink,
     pub(crate) seen: Mutex<Seen>,
     pub(crate) quota: Mutex<Quota>,
     pub(crate) forums: Forums,
@@ -239,8 +249,29 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
         box_key: BoxKey,
         config: NodeConfig,
     ) -> Result<(Self, mpsc::Receiver<Incoming>), NetError> {
-        Self::fits(&transport, &checker, &identity, &reach, &box_key)?;
         let (tx, rx) = mpsc::channel(1024);
+        let sink: Sink = Arc::new(move |incoming| {
+            let tx = tx.clone();
+            Box::pin(async move { tx.send(incoming).await.is_ok() })
+        });
+        let node = Self::start_with(transport, checker, identity, reach, box_key, config, sink)?;
+        Ok((node, rx))
+    }
+
+    /// As [`Node::start`], with a [`Sink`] for what arrives.
+    ///
+    /// # Errors
+    /// As [`Node::start`].
+    pub fn start_with(
+        transport: T,
+        checker: Checker<C>,
+        identity: Identity,
+        reach: SignedReach,
+        box_key: BoxKey,
+        config: NodeConfig,
+        sink: Sink,
+    ) -> Result<Self, NetError> {
+        Self::fits(&transport, &checker, &identity, &reach, &box_key)?;
         let mut hosts = BTreeSet::new();
         if let Some(m) = &reach.reach.mailbox {
             transport.learn(m);
@@ -255,7 +286,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
                 box_key,
                 hosts: Mutex::new(hosts),
                 peers: Mutex::new(BTreeMap::new()),
-                inbox: tx,
+                sink,
                 seen: Mutex::new(Seen::default()),
                 quota: Mutex::new(Quota::new()),
                 forums: Forums::default(),
@@ -275,7 +306,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
         ));
         let accept = node.clone();
         n0_future::task::spawn(async move { accept.accept_loop().await });
-        Ok((node, rx))
+        Ok(node)
     }
 
     fn fits(
@@ -317,7 +348,15 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
     /// # Errors
     /// A card that does not fit this device.
     pub fn set_reach(&self, reach: SignedReach) -> Result<(), NetError> {
-        let identity = self.role().0;
+        self.set_role(self.role().0, reach)
+    }
+
+    /// Replaces what this device shows: a renewed certificate of the same
+    /// chat key, and the reach card.
+    ///
+    /// # Errors
+    /// A card or a certificate that does not fit this device.
+    pub fn set_role(&self, identity: Identity, reach: SignedReach) -> Result<(), NetError> {
         Self::fits(
             &self.inner.transport,
             &self.inner.checker,
@@ -425,6 +464,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
 
     async fn take_letter(&self, peer: &Peer, sealed: &[u8]) -> Result<(), Refusal> {
         let member = peer.member().ok_or(Refusal::Role)?;
+        self.inner.checker.refresh(&member.checked.account).await?;
         let person = self
             .inner
             .checker
@@ -449,18 +489,27 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
         lock(&self.inner.quota)
             .count(&self.inner.config.limits, &person, today, What::Message)
             .map_err(|_| Refusal::Quota)?;
-        if lock(&self.inner.seen).first(id) {
-            let _ = self
-                .inner
-                .inbox
-                .send(Incoming::Letter {
-                    id,
-                    letter,
-                    via: Via::Direct(member.checked.account),
-                })
-                .await;
+        if self
+            .hand_over(id, letter, Via::Direct(member.checked.account))
+            .await
+            .is_none()
+        {
+            return Err(Refusal::NotNow);
         }
         Ok(())
+    }
+
+    /// Gives a letter to the sink, once: whether it was new, or `None` when
+    /// the sink could not keep it.
+    async fn hand_over(&self, id: [u8; 32], letter: Letter, via: Via) -> Option<bool> {
+        if lock(&self.inner.seen).contains(&id) {
+            return Some(false);
+        }
+        if !(self.inner.sink)(Incoming::Letter { id, letter, via }).await {
+            return None;
+        }
+        // Remembered only now: a letter that was not kept may come again.
+        Some(lock(&self.inner.seen).first(id))
     }
 
     /// A connection to `hop` whose other side showed who it is: a member's
@@ -680,13 +729,16 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
         let (conn, _) = self.connect_host(&mailbox).await?;
         let batch = self.inner.config.fetch_batch.max(1);
         let mut new = 0usize;
+        // What has to stay does not hold up what lies behind it.
+        let mut stayed = 0u32;
         loop {
-            let (got, fresh) = timed(
+            let (got, kept, fresh) = timed(
                 self.inner.config.request_timeout,
-                self.fetch_once(&conn, batch, mailbox.key),
+                self.fetch_once(&conn, stayed, batch, mailbox.key),
             )
             .await?;
             new = new.saturating_add(fresh);
+            stayed = stayed.saturating_add(kept);
             if got < usize::try_from(batch).unwrap_or(usize::MAX) {
                 return Ok(new);
             }
@@ -696,11 +748,13 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
     async fn fetch_once(
         &self,
         conn: &T::Conn,
+        skip: u32,
         batch: u32,
         mailbox: NetKey,
-    ) -> Result<(usize, usize), NetError> {
+    ) -> Result<(usize, u32, usize), NetError> {
         let (mut w, mut r) = conn.open().await?;
-        write_frame(&mut w, &Request::Fetch { max: batch }.to_bytes()?).await?;
+        let ask = Request::Fetch { skip, max: batch };
+        write_frame(&mut w, &ask.to_bytes()?).await?;
         let max = self.inner.config.item_bytes.saturating_add(128);
         let mut items: Vec<Item> = Vec::new();
         loop {
@@ -719,26 +773,21 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
             // Unreadable letters are deleted too: nobody can ever open them.
             if let Ok(letter) = self.inner.box_key.open(&item.sealed) {
                 let id = letter.id();
-                if lock(&self.inner.seen).first(id) {
-                    fresh = fresh.saturating_add(1);
-                    self.inner
-                        .inbox
-                        .send(Incoming::Letter {
-                            id,
-                            letter,
-                            via: Via::Mailbox(mailbox),
-                        })
-                        .await
-                        .map_err(|_| NetError::Closed)?;
+                match self.hand_over(id, letter, Via::Mailbox(mailbox)).await {
+                    Some(true) => fresh = fresh.saturating_add(1),
+                    Some(false) => {}
+                    // Not kept: it stays in the mailbox.
+                    None => continue,
                 }
             }
             ack.push(item.id);
         }
-        write_frame(&mut w, &Reply::Ack(ack).to_bytes()?).await?;
+        write_frame(&mut w, &Reply::Ack(ack.clone()).to_bytes()?).await?;
         let done = Reply::from_bytes(&read_frame(&mut r, MAX_SMALL).await?)?.ok()?;
         finish(&mut w).await;
+        let stayed = u32::try_from(items.len().saturating_sub(ack.len())).unwrap_or(u32::MAX);
         match done {
-            Reply::Ok => Ok((items.len(), fresh)),
+            Reply::Ok => Ok((items.len(), stayed, fresh)),
             _ => Err(NetError::Malformed("answer to an ack")),
         }
     }

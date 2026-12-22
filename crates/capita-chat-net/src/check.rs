@@ -12,8 +12,9 @@ use capita_chat::check::{Checked, Identity};
 use capita_chat::reach::SignedReach;
 use capita_chat::rights::{may_post, may_receive};
 use capita_chat::{ChatError, Context};
-use capita_keys::types::Audience;
+use capita_keys::types::{AccountBytes, Audience};
 
+use crate::error::Refusal;
 use crate::transport::NetKey;
 use crate::DAY_SECS;
 
@@ -104,6 +105,21 @@ impl<C: ChainView> Checker<C> {
     #[must_use]
     pub fn today(&self) -> u32 {
         u32::try_from(self.now() / DAY_SECS).unwrap_or(u32::MAX)
+    }
+
+    /// Brings what the chain view knows of `account` up to date
+    /// ([`ChainView::refresh`]): before each check of somebody's rights.
+    ///
+    /// # Errors
+    /// [`Refusal::NotNow`]: the chain cannot be read, so nothing can be said
+    /// about the account – neither yes nor no.
+    pub async fn refresh(&self, account: &AccountBytes) -> Result<(), Refusal> {
+        self.chain.refresh(*account).await;
+        if self.chain.knows(account) {
+            Ok(())
+        } else {
+            Err(Refusal::NotNow)
+        }
     }
 
     /// Runs `f` with a check context for today.

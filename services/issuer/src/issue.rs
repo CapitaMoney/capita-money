@@ -410,6 +410,9 @@ pub struct Issued {
     pub signature: [u8; 64],
     /// What to do with it.
     pub action: Action,
+    /// The name card for the chat ([`crate::names`]); none for a child or a
+    /// check without a name.
+    pub name_card: Option<Vec<u8>>,
 }
 
 /// Why no claim is issued.
@@ -984,10 +987,19 @@ impl<K: KeyService, S: Store> Service<K, S> {
                 check: check.map(|check| Done::new(check, action, replaces)),
             })
             .map_err(Refusal::Store)?;
+        let name_card = match &person {
+            Person::NameBirthdate { name, .. } | Person::NameAddress { name, .. } if !child => {
+                u32::try_from(now / DAY).ok().and_then(|day| {
+                    crate::names::card(&self.signing, &account, &crate::names::shown(name), day)
+                })
+            }
+            _ => None,
+        };
         Ok(Issued {
             claim,
             signature,
             action,
+            name_card,
         })
     }
 

@@ -68,7 +68,8 @@ export function install(core) {
         await D.ensureOpen().catch(() => {});
       }
       toast(t("Connected to the test network."));
-      history.length > 1 ? history.back() : go("home");
+      // Not "back": opened from a link, the page before is not the app's.
+      go(account.name() ? "home" : "welcome", true);
     } catch (err) {
       $("#net-state").textContent = ui.plain(err) ?? "";
     }

@@ -7,8 +7,19 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        // Override point for customization after application launch.
+        keepOutOfBackups()
         return true
+    }
+
+    /// What the web view keeps (accounts, chats and their keys, ADR 0070)
+    /// stays on this phone: in a backup the chat's keys would be its twin.
+    private func keepOutOfBackups() {
+        let files = FileManager.default
+        guard var kept = files.urls(for: .libraryDirectory, in: .userDomainMask).first?.appendingPathComponent("WebKit", isDirectory: true) else { return }
+        try? files.createDirectory(at: kept, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? kept.setResourceValues(values)
     }
 
     func applicationWillResignActive(_ application: UIApplication) {

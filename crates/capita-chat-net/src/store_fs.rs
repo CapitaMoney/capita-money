@@ -18,7 +18,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+
+use capita_keys::types::AccountBytes;
 
 use crate::host::{Registration, Store, StoreError};
 use crate::node::lock;
@@ -51,9 +54,12 @@ fn err(e: &std::io::Error) -> StoreError {
     StoreError(e.to_string())
 }
 
-/// Writes a file so that it is either there whole or not at all.
+/// Writes a file so that it is either there whole or not at all. Two writers
+/// of one file at a time (a phone that registers twice at once) each have a
+/// draft of their own; the later one stays.
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension("tmp");
+    static DRAFT: AtomicU64 = AtomicU64::new(0);
+    let tmp = path.with_extension(format!("{}.tmp", DRAFT.fetch_add(1, Ordering::Relaxed)));
     {
         let mut f = fs::File::create(&tmp)?;
         f.write_all(bytes)?;
@@ -215,6 +221,19 @@ impl Store for FsStore {
         lock(&self.index).regs.len()
     }
 
+    fn boxes_of(&self, account: &AccountBytes) -> Vec<([u8; 32], u32)> {
+        let index = lock(&self.index);
+        let mine = index.regs.iter().filter(|(_, r)| &r.account == account);
+        mine.map(|(k, r)| (*k, r.until_day)).collect()
+    }
+
+    fn close(&self, box_id: &[u8; 32]) {
+        let mut index = lock(&self.index);
+        index.regs.remove(box_id);
+        index.letters.remove(box_id);
+        let _ = fs::remove_dir_all(self.box_dir(box_id));
+    }
+
     fn put(&self, box_id: &[u8; 32], item: &Item) -> Result<(), StoreError> {
         let dir = self.box_dir(box_id);
         fs::create_dir_all(&dir).map_err(|e| err(&e))?;
@@ -245,11 +264,11 @@ impl Store for FsStore {
             .map_or(0, |m| m.values().copied().fold(0u64, u64::saturating_add))
     }
 
-    fn list(&self, box_id: &[u8; 32], max: usize) -> Vec<Item> {
+    fn list(&self, box_id: &[u8; 32], skip: usize, max: usize) -> Vec<Item> {
         let keys: Vec<(u64, [u8; 32])> = lock(&self.index)
             .letters
             .get(box_id)
-            .map(|m| m.keys().take(max).copied().collect())
+            .map(|m| m.keys().skip(skip).take(max).copied().collect())
             .unwrap_or_default();
         let dir = self.box_dir(box_id);
         keys.into_iter()

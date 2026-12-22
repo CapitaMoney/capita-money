@@ -33,13 +33,15 @@
 //!   "claim": { "issuer": 0, "serial": "0x…", "subject": "0x…", "subjectRef": "0x…",
 //!              "replaces": null, "level": 1, "born": "1990-05-17",
 //!              "issuedAt": 1800000000, "expiresAt": 1831536000 },
-//!   "signature": "0x…" }
+//!   "signature": "0x…",
+//!   "nameCard": "0x…" }
 //! ```
 //!
 //! `call` is `credential.requestMove` when the person holds another
 //! account (a lost key); `from` then names it. `born` is the date of birth
 //! a document check read (`null` without one): the ledger issues money by
-//! age (ADR 0026).
+//! age (ADR 0026). `nameCard` is not for the chain: the name for the chat,
+//! signed for this account, which only the phone keeps (ADR 0032).
 //!
 //! The service is meant to stand behind a web server that speaks TLS. It
 //! writes no personal data to its log. Reading and writing, and the limits
@@ -59,6 +61,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::checks::{unescape, Challenger, Stated};
+use crate::config::ChatPlace;
 use crate::document::{Checked, ChipData, DocumentCheck, DocumentRefusal, FaceAnswer, Nonces};
 use crate::issue::{child_account, Action, Issued, Person, Refusal, Request, Service, VIA_PARENT};
 use crate::ondevice::{Policy, CHALLENGE_SECS};
@@ -159,6 +162,7 @@ pub struct App<K: KeyService, S: Store> {
     test_check: bool,
     challenger: Option<Challenger>,
     sessions: Mutex<BTreeMap<String, Session>>,
+    chat: Option<ChatPlace>,
     document: Option<DocumentCheck>,
     documents: Mutex<BTreeMap<String, DocumentSession>>,
     relay: Mutex<Relay>,
@@ -347,6 +351,7 @@ pub fn call_json(issued: &Issued) -> Value {
             "expiresAt": claim.expires_at.map(capita_core::types::Timestamp::secs),
         },
         "signature": format!("0x{}", hex(&issued.signature)),
+        "nameCard": issued.name_card.as_ref().map(|card| format!("0x{}", hex(card))),
     })
 }
 
@@ -358,6 +363,7 @@ impl<K: KeyService, S: Store> App<K, S> {
             test_check,
             challenger,
             sessions: Mutex::new(BTreeMap::new()),
+            chat: None,
             document: None,
             documents: Mutex::new(BTreeMap::new()),
             relay: Mutex::new(Relay::default()),
@@ -376,6 +382,13 @@ impl<K: KeyService, S: Store> App<K, S> {
     #[must_use]
     pub fn with_document(mut self, document: DocumentCheck) -> Self {
         self.document = Some(document);
+        self
+    }
+
+    /// The service tells the apps where the chat is.
+    #[must_use]
+    pub fn with_chat(mut self, chat: Option<ChatPlace>) -> Self {
+        self.chat = chat;
         self
     }
 
@@ -443,6 +456,9 @@ impl<K: KeyService, S: Store> App<K, S> {
                 // The face check of the document check (ADR 0038): where it
                 // runs and the rule values the app checks with first.
                 "faceCheck": face.unwrap_or(Value::Null),
+                // Where the chat's relays and mailbox are (ADR 0070); null:
+                // this service names none.
+                "chat": self.chat.clone(),
                 "handover": true,
             }),
         )

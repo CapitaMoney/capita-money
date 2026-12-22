@@ -56,7 +56,11 @@ impl Hop {
         }
     }
 
-    fn check(&self) -> Result<(), ChatError> {
+    /// Whether these are addresses at all, and not too many.
+    ///
+    /// # Errors
+    /// [`ChatError::Malformed`].
+    pub fn valid(&self) -> Result<(), ChatError> {
         if self.relays.len() > MAX_ADDRS || self.direct.len() > MAX_ADDRS {
             return Err(ChatError::Malformed("too many addresses"));
         }
@@ -77,8 +81,29 @@ impl Hop {
         Ok(())
     }
 
+    /// The hop as bytes.
+    ///
+    /// # Errors
+    /// Addresses that are no addresses.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, ChatError> {
+        let mut out = Vec::with_capacity(100);
+        self.write(&mut out)?;
+        Ok(out)
+    }
+
+    /// Reads what [`Hop::to_bytes`] wrote.
+    ///
+    /// # Errors
+    /// Bytes that are no hop.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, ChatError> {
+        let mut r = Reader::new(bytes);
+        let hop = Self::read(&mut r)?;
+        r.end("hop")?;
+        Ok(hop)
+    }
+
     fn write(&self, out: &mut Vec<u8>) -> Result<(), ChatError> {
-        self.check()?;
+        self.valid()?;
         out.extend_from_slice(&self.key);
         for list in [&self.relays, &self.direct] {
             out.push(u8::try_from(list.len()).map_err(|_| ChatError::Malformed("addresses"))?);
@@ -109,7 +134,7 @@ impl Hop {
             relays,
             direct,
         };
-        hop.check()?;
+        hop.valid()?;
         Ok(hop)
     }
 }

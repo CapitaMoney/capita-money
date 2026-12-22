@@ -68,7 +68,14 @@ fn hello_bytes(me: &Role) -> Result<Vec<u8>, NetError> {
     match me {
         Role::Member { identity, reach } => {
             out.push(1);
-            put_long(&mut out, &identity.to_bytes()?, "identity")?;
+            // Without the name: the dialing side shows itself before it
+            // knows who answers, and a mailbox needs no names. Who chats
+            // gets the name in the request, the welcome and the card.
+            let nameless = Identity {
+                cert: identity.cert.clone(),
+                name: None,
+            };
+            put_long(&mut out, &nameless.to_bytes()?, "identity")?;
             put_long(&mut out, &reach.to_bytes()?, "reach")?;
         }
         Role::Host => out.push(2),
@@ -101,6 +108,14 @@ fn parse(bytes: &[u8]) -> Result<Shown, Refusal> {
     };
     r.end("hello").map_err(bad)?;
     Ok(shown)
+}
+
+/// Before [`check`]: what the chain says about the account shown.
+async fn look_up<C: ChainView>(shown: &Shown, checker: &Checker<C>) -> Result<(), Refusal> {
+    match shown {
+        Shown::Member(identity, _) => checker.refresh(&identity.cert.cert.account).await,
+        Shown::Host => Ok(()),
+    }
 }
 
 fn check<C: ChainView>(
@@ -156,6 +171,7 @@ pub async fn dial<T: Connection, C: ChainView>(
     let answer = read_frame(&mut r, MAX_SMALL).await?;
     finish(&mut w).await;
     let shown = answer_of(&answer)?;
+    look_up(&shown, checker).await.map_err(NetError::Refused)?;
     check(
         shown,
         &conn.remote(),
@@ -179,7 +195,13 @@ pub async fn answer<T: Connection, C: ChainView>(
 ) -> Result<Peer, NetError> {
     let (mut w, mut r) = conn.accept().await?;
     let bytes = read_frame(&mut r, MAX_SMALL).await?;
-    let result = parse(&bytes).and_then(|shown| {
+    let mut shown = parse(&bytes);
+    if let Ok(s) = &shown {
+        if let Err(why) = look_up(s, checker).await {
+            shown = Err(why);
+        }
+    }
+    let result = shown.and_then(|shown| {
         check(
             shown,
             &conn.remote(),

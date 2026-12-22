@@ -43,6 +43,9 @@ pub const AUDIENCE: Audience = Audience([7; 32]);
 pub struct SharedChain(pub RwLock<MemoryChain>);
 
 impl ChainView for SharedChain {
+    fn knows(&self, account: &AccountBytes) -> bool {
+        self.0.read().unwrap().knows(account)
+    }
     fn account(&self, account: &AccountBytes) -> Option<AccountInfo> {
         self.0.read().unwrap().account(account)
     }

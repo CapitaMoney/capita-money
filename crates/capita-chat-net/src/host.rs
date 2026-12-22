@@ -81,6 +81,10 @@ pub trait Store: Send + Sync + 'static {
     fn registration(&self, box_id: &[u8; 32]) -> Option<Registration>;
     /// How many boxes there are.
     fn box_count(&self) -> usize;
+    /// The boxes of an account with their last day.
+    fn boxes_of(&self, account: &AccountBytes) -> Vec<([u8; 32], u32)>;
+    /// Closes a box; its letters go with it.
+    fn close(&self, box_id: &[u8; 32]);
     /// Keeps a letter in a box.
     ///
     /// # Errors
@@ -90,8 +94,8 @@ pub trait Store: Send + Sync + 'static {
     fn has(&self, box_id: &[u8; 32], id: &[u8; 32]) -> bool;
     /// Bytes of letters in a box.
     fn box_bytes(&self, box_id: &[u8; 32]) -> u64;
-    /// The oldest letters of a box, at most `max`.
-    fn list(&self, box_id: &[u8; 32], max: usize) -> Vec<Item>;
+    /// The oldest letters of a box after the first `skip`, at most `max`.
+    fn list(&self, box_id: &[u8; 32], skip: usize, max: usize) -> Vec<Item>;
     /// Deletes letters of a box; answers how many went.
     fn remove(&self, box_id: &[u8; 32], ids: &[[u8; 32]]) -> usize;
     /// Drops letters that arrived before `before` (seconds) and boxes whose
@@ -146,6 +150,16 @@ impl Store for MemoryStore {
     fn box_count(&self) -> usize {
         lock(&self.mem).regs.len()
     }
+    fn boxes_of(&self, account: &AccountBytes) -> Vec<([u8; 32], u32)> {
+        let m = lock(&self.mem);
+        let mine = m.regs.iter().filter(|(_, r)| &r.account == account);
+        mine.map(|(k, r)| (*k, r.until_day)).collect()
+    }
+    fn close(&self, box_id: &[u8; 32]) {
+        let mut m = lock(&self.mem);
+        m.regs.remove(box_id);
+        m.items.remove(box_id);
+    }
     fn put(&self, box_id: &[u8; 32], item: &Item) -> Result<(), StoreError> {
         lock(&self.mem)
             .items
@@ -167,11 +181,11 @@ impl Store for MemoryStore {
                 .fold(0u64, u64::saturating_add)
         })
     }
-    fn list(&self, box_id: &[u8; 32], max: usize) -> Vec<Item> {
+    fn list(&self, box_id: &[u8; 32], skip: usize, max: usize) -> Vec<Item> {
         lock(&self.mem)
             .items
             .get(box_id)
-            .map(|v| v.iter().take(max).cloned().collect())
+            .map(|v| v.iter().skip(skip).take(max).cloned().collect())
             .unwrap_or_default()
     }
     fn remove(&self, box_id: &[u8; 32], ids: &[[u8; 32]]) -> usize {
@@ -252,6 +266,8 @@ pub struct HostConfig {
     pub item_bytes: usize,
     /// `chat.mailbox_box_bytes`.
     pub box_bytes: u64,
+    /// `chat.mailbox_boxes_per_person`.
+    pub boxes_per_account: usize,
     /// `chat.forum_keep_days`.
     pub forum_keep_days: u32,
     /// `chat.messages_per_day`, `chat.posts_per_day`.
@@ -281,6 +297,7 @@ impl HostConfig {
             keep_days,
             item_bytes: usize::try_from(item_bytes).unwrap_or(usize::MAX),
             box_bytes: u64::from(box_bytes),
+            boxes_per_account: 8,
             forum_keep_days,
             limits,
             max_boxes: 10_000,
@@ -489,12 +506,15 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static, S: Store> Host<T, C, S>
         let Some(member) = peer.member() else {
             return write_frame(w, &Reply::Refused(Refusal::Role).to_bytes()?).await;
         };
+        if let Err(why) = self.inner.checker.refresh(&member.checked.account).await {
+            return write_frame(w, &Reply::Refused(why).to_bytes()?).await;
+        }
         let reply = match Request::from_bytes(&frame) {
             Err(NetError::Refused(why)) => Reply::Refused(why),
             Err(_) => Reply::Refused(Refusal::Malformed),
             Ok(Request::Register(bytes)) => self.register(member, &bytes),
             Ok(Request::Deposit { id, items }) => self.deposit(member, id, &items),
-            Ok(Request::Fetch { max }) => return self.fetch(member, max, w, r).await,
+            Ok(Request::Fetch { skip, max }) => return self.fetch(member, skip, max, w, r).await,
             Ok(Request::Keep { forum }) => self.keep(member, forum).await,
             Ok(Request::Sync { forum, since_day }) => {
                 for post in self.inner.store.posts_since(&forum, since_day) {
@@ -529,10 +549,20 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static, S: Store> Host<T, C, S>
         if let Err(e) = self.inner.checker.receiver(member) {
             return Reply::Refused(Refusal::of(&e));
         }
-        if self.inner.store.registration(&chat_key).is_none()
-            && self.inner.store.box_count() >= self.inner.config.max_boxes
-        {
-            return Reply::Refused(Refusal::Busy);
+        if self.inner.store.registration(&chat_key).is_none() {
+            // Every fresh install is a new device: beyond its share an
+            // account's own oldest box makes room – nobody can fill the host
+            // with boxes, and nobody locks themselves out.
+            let mut own = self.inner.store.boxes_of(&member.checked.account);
+            own.sort_by_key(|(_, until)| *until);
+            let share = self.inner.config.boxes_per_account.max(1);
+            let over = own.len().saturating_add(1).saturating_sub(share);
+            for (old, _) in own.iter().take(over) {
+                self.inner.store.close(old);
+            }
+            if self.inner.store.box_count() >= self.inner.config.max_boxes {
+                return Reply::Refused(Refusal::Busy);
+            }
         }
         let reg = Registration {
             account: member.checked.account,
@@ -614,6 +644,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static, S: Store> Host<T, C, S>
     async fn fetch(
         &self,
         member: &Member,
+        skip: u32,
         max: u32,
         w: &mut Writer,
         r: &mut Reader,
@@ -623,7 +654,8 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static, S: Store> Host<T, C, S>
             return write_frame(w, &Reply::Refused(Refusal::UnknownBox).to_bytes()?).await;
         }
         let n = usize::try_from(max.clamp(1, MAX_FETCH)).unwrap_or(1);
-        let items = self.inner.store.list(&box_id, n);
+        let skip = usize::try_from(skip).unwrap_or(usize::MAX);
+        let items = self.inner.store.list(&box_id, skip, n);
         let listed: BTreeSet<[u8; 32]> = items.iter().map(|i| i.id).collect();
         for item in items {
             write_frame(w, &Reply::Item(item).to_bytes()?).await?;
@@ -669,14 +701,14 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static, S: Store> Host<T, C, S>
         n0_future::task::spawn(async move {
             while let Some(g) = recv.recv().await {
                 let Some(inner) = weak.upgrade() else { break };
-                Host { inner }.keep_post(forum, &g.bytes);
+                Host { inner }.keep_post(forum, &g.bytes).await;
             }
         });
         Ok(())
     }
 
     /// Checks a post like a reader and keeps it; `true` if it was new.
-    fn keep_post(&self, forum: [u8; 32], bytes: &[u8]) -> bool {
+    async fn keep_post(&self, forum: [u8; 32], bytes: &[u8]) -> bool {
         if bytes.len() > MAX_POST {
             return false;
         }
@@ -684,6 +716,10 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static, S: Store> Host<T, C, S>
             return false;
         };
         if post.post.forum != forum {
+            return false;
+        }
+        let account = post.identity.cert.cert.account;
+        if self.inner.checker.refresh(&account).await.is_err() {
             return false;
         }
         let Ok(writer) = self.inner.checker.with(|ctx| post.verify(ctx)) else {

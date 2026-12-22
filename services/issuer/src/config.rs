@@ -30,7 +30,7 @@ use capita_keyshare::{BadAnswer, ThresholdKey};
 use capita_keyshare_service::client::HttpHolders;
 use capita_person_key::{KeyError, KeyService, LocalKey};
 use capita_rulefile::RuleSet;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::checks::ChallengerConfig;
 use crate::dedup::{Dedup, DedupKey, FileFaceStore};
@@ -68,6 +68,31 @@ pub struct Config {
     /// The front desk (ADR 0056); without it checks are taken directly only.
     #[serde(default)]
     pub desk: Option<crate::desk::DeskConfig>,
+    /// Where the chat's relays and mailbox are, for the apps.
+    #[serde(default)]
+    pub chat: Option<ChatPlace>,
+}
+
+/// Where the chat is (ADR 0070): only passed on to the apps
+/// (`GET /v1/info`). Neither relay nor mailbox can read or fake a message;
+/// a mailbox sees which account leaves letters for which phone, and when.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatPlace {
+    /// Relays the phones wait at (`https://…`).
+    pub relays: Vec<String>,
+    /// The mailbox that keeps letters for phones that are off.
+    pub mailbox: ChatMailbox,
+}
+
+/// The mailbox of the chat (`capita-chat-mailbox … check` prints both).
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatMailbox {
+    /// Its network key, 32 bytes in hexadecimal.
+    pub key: String,
+    /// Relays it waits at.
+    pub relays: Vec<String>,
 }
 
 /// The host the claims are for.

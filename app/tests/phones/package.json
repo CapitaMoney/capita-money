@@ -6,6 +6,7 @@
   "description": "Walks the built app in browser engines and simulated phones (README.md)",
   "scripts": {
     "browsers": "node browsers.mjs",
+    "chat": "node chat.mjs",
     "android": "node android.mjs",
     "iphone": "node iphone.mjs"
   },

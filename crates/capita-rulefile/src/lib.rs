@@ -636,8 +636,14 @@ pub struct ChatRules {
     pub mailbox_item_bytes: Rule<u32>,
     /// Most bytes one device's box at a mailbox holds.
     pub mailbox_box_bytes: Rule<u32>,
+    /// Most boxes one account has at a mailbox.
+    pub mailbox_boxes_per_person: Rule<u16>,
     /// Days a forum keeper keeps a post for devices that were offline.
     pub forum_keep_days: Rule<u32>,
+    /// Seconds an account read from the chain counts before it is read again (ADR 0070).
+    pub chain_fresh_secs: Rule<u32>,
+    /// Seconds what was read last counts while the chain cannot be asked.
+    pub chain_stale_secs: Rule<u32>,
 }
 
 /// The secret ballot (ADR 0035): census, trustees, polls, ballots and the
@@ -1358,11 +1364,22 @@ impl RuleSet {
         if !(1..=365).contains(&self.chat.forum_keep_days.value) {
             return Err(Error::at("chat.forum_keep_days", "between 1 and 365"));
         }
+        if self.chat.chain_stale_secs.value < self.chat.chain_fresh_secs.value
+            || self.chat.chain_stale_secs.value > 86_400
+        {
+            return Err(Error::at(
+                "chat.chain_stale_secs",
+                "not below chat.chain_fresh_secs, at most a day",
+            ));
+        }
         if self.chat.mailbox_item_bytes.value < 4096 {
             return Err(Error::at(
                 "chat.mailbox_item_bytes",
                 "at least 4096: a chat message of the longest text must fit",
             ));
+        }
+        if self.chat.mailbox_boxes_per_person.value == 0 {
+            return Err(Error::at("chat.mailbox_boxes_per_person", "at least 1"));
         }
         if self.chat.mailbox_box_bytes.value < self.chat.mailbox_item_bytes.value {
             return Err(Error::at(
@@ -2095,9 +2112,24 @@ impl RuleSet {
                 chat.mailbox_box_bytes.value.to_string(),
             ),
             value(
+                "chat.mailbox_boxes_per_person",
+                &chat.mailbox_boxes_per_person,
+                chat.mailbox_boxes_per_person.value.to_string(),
+            ),
+            value(
                 "chat.forum_keep_days",
                 &chat.forum_keep_days,
                 chat.forum_keep_days.value.to_string(),
+            ),
+            value(
+                "chat.chain_fresh_secs",
+                &chat.chain_fresh_secs,
+                chat.chain_fresh_secs.value.to_string(),
+            ),
+            value(
+                "chat.chain_stale_secs",
+                &chat.chain_stale_secs,
+                chat.chain_stale_secs.value.to_string(),
             ),
         ]);
         let g = &self.goods;

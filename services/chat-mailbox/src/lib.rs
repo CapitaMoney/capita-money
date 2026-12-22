@@ -16,8 +16,9 @@
 //! - The values come from the rules file (`chat.*`); what is the
 //!   operator's own (ports, store, how many boxes) from the configuration.
 //!
-//! **Alpha:** who is a member is read from an accounts file (test data
-//! only) until the mailbox reads the chain itself (P04 task 2.12).
+//! Who is a member it reads from the chain, through the node beside it
+//! (`chain.node`), as it meets people; a trial without a chain gives the
+//! members in a file (`chain.accounts_file`, test data only).
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -25,14 +26,16 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime};
 
-use capita_chat::chain::{AccountInfo, ChainView, Person};
+use capita_chat::chain::{AccountInfo, ChainView, Person, Refreshing};
 use capita_chat::quota::Limits;
 use capita_chat::reach::Hop;
 use capita_chat_net::check::{system_clock, Checker};
 use capita_chat_net::content::{copy_from, serve, ContentRules, FolderShelf};
 use capita_chat_net::host::{Host, HostConfig};
 use capita_chat_net::iroh_net::{IrohConfig, IrohTransport};
+use capita_chat_net::live::{LiveChain, Source, Trusted};
 use capita_chat_net::store_fs::FsStore;
+use capita_chat_net::transport::BoxFuture;
 use capita_keys::types::{AccountBytes, Audience, DeviceKey};
 use capita_rulefile::RuleSet;
 use rustls_pki_types::pem::PemObject as _;
@@ -214,8 +217,8 @@ impl AccountsFile {
     }
 }
 
-/// The chain view of the alpha: an accounts file, read again when it
-/// changes.
+/// The members of a trial without a chain: an accounts file, read again
+/// when it changes.
 #[derive(Debug)]
 pub struct FileChain {
     path: PathBuf,
@@ -281,11 +284,131 @@ impl FileChain {
 }
 
 impl ChainView for FileChain {
+    fn knows(&self, _: &AccountBytes) -> bool {
+        true
+    }
     fn account(&self, account: &AccountBytes) -> Option<AccountInfo> {
         self.read().1.accounts.get(account).cloned()
     }
     fn first_account_of(&self, person: &Person) -> Option<AccountBytes> {
         self.read().1.persons.get(person).copied()
+    }
+}
+
+/// A node, asked over JSON-RPC (HTTP): the one that runs beside the
+/// mailbox, whose answers it trusts.
+#[derive(Clone)]
+pub struct NodeSource {
+    url: String,
+    agent: ureq::Agent,
+}
+
+impl NodeSource {
+    /// The node at `url`, for example `http://127.0.0.1:9944`.
+    #[must_use]
+    pub fn new(url: &str) -> Self {
+        Self {
+            url: url.to_owned(),
+            agent: ureq::AgentBuilder::new()
+                .timeout(Duration::from_secs(10))
+                .build(),
+        }
+    }
+
+    fn ask(&self, method: &str, params: serde_json::Value) -> Result<Option<Vec<u8>>, String> {
+        let body =
+            serde_json::json!({ "id": 1, "jsonrpc": "2.0", "method": method, "params": params });
+        let answer: serde_json::Value = self
+            .agent
+            .post(&self.url)
+            .send_json(body)
+            .map_err(|e| e.to_string())?
+            .into_json()
+            .map_err(|e| e.to_string())?;
+        if let Some(e) = answer.get("error") {
+            return Err(e.to_string());
+        }
+        match answer.get("result") {
+            None | Some(serde_json::Value::Null) => Ok(None),
+            Some(v) => v
+                .as_str()
+                .and_then(from_hex)
+                .map(Some)
+                .ok_or_else(|| "the node's answer is not hex".into()),
+        }
+    }
+
+    /// The hash of the chain's first block.
+    ///
+    /// # Errors
+    /// The node does not answer.
+    pub async fn genesis(&self) -> Result<[u8; 32], String> {
+        let node = self.clone();
+        tokio::task::spawn_blocking(move || node.ask("chain_getBlockHash", serde_json::json!([0])))
+            .await
+            .map_err(|e| e.to_string())??
+            .and_then(|h| h.try_into().ok())
+            .ok_or_else(|| "the node knows no first block".into())
+    }
+}
+
+fn from_hex(text: &str) -> Option<Vec<u8>> {
+    let t = text.strip_prefix("0x")?;
+    if !t.is_ascii() || t.len() % 2 != 0 {
+        return None;
+    }
+    t.as_bytes()
+        .chunks(2)
+        .map(|p| u8::from_str_radix(core::str::from_utf8(p).ok()?, 16).ok())
+        .collect()
+}
+
+impl Source for NodeSource {
+    fn get(&self, address: Vec<u8>) -> BoxFuture<Result<Option<Vec<u8>>, String>> {
+        let node = self.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                node.ask(
+                    "state_getStorage",
+                    serde_json::json!([format!("0x{}", hex(&address))]),
+                )
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        })
+    }
+}
+
+/// Where the members come from.
+#[derive(Debug)]
+pub enum Members {
+    /// The chain, through a node.
+    Chain(LiveChain),
+    /// A file, for trials without a chain. Test data only.
+    File(Arc<FileChain>),
+}
+
+impl Members {
+    fn view(&self) -> &(dyn ChainView + Send + Sync) {
+        match self {
+            Self::Chain(c) => c,
+            Self::File(f) => f.as_ref(),
+        }
+    }
+}
+
+impl ChainView for Members {
+    fn refresh(&self, account: AccountBytes) -> Refreshing<'_> {
+        self.view().refresh(account)
+    }
+    fn knows(&self, account: &AccountBytes) -> bool {
+        self.view().knows(account)
+    }
+    fn account(&self, account: &AccountBytes) -> Option<AccountInfo> {
+        self.view().account(account)
+    }
+    fn first_account_of(&self, person: &Person) -> Option<AccountBytes> {
+        self.view().first_account_of(person)
     }
 }
 
@@ -362,13 +485,67 @@ pub fn content_rules(path: &Path) -> Result<ContentRules, String> {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ChainSettings {
+    /// The node beside the mailbox (`http://127.0.0.1:9944`): members,
+    /// passkey sites and identity services are read from its chain.
+    pub node: Option<String>,
     /// Hash of the chain's first block (hex): what Capita keys sign for.
-    pub audience: String,
-    /// Keys of the identity services whose name cards count (hex).
+    /// With a node it may be left out; named, the node must fit it.
+    pub audience: Option<String>,
+    /// Without a node: keys of the identity services whose name cards
+    /// count (hex).
     #[serde(default)]
     pub issuers: Vec<String>,
-    /// Alpha: the accounts, from a file (test data).
-    pub accounts_file: PathBuf,
+    /// Without a node: the accounts, from a file (test data).
+    pub accounts_file: Option<PathBuf>,
+}
+
+impl ChainSettings {
+    /// Who the members are and whose signatures count, as configured.
+    ///
+    /// # Errors
+    /// Neither or both of node and file; the node does not answer or
+    /// belongs to another chain; the file does not hold.
+    pub async fn open(
+        &self,
+        values: &ChatValues,
+    ) -> Result<(Arc<Members>, Audience, Trusted), String> {
+        let named = self
+            .audience
+            .as_deref()
+            .map(unhex::<32>)
+            .transpose()?
+            .map(Audience);
+        match (&self.node, &self.accounts_file) {
+            (Some(url), None) => {
+                let node = NodeSource::new(url);
+                let genesis = Audience(node.genesis().await?);
+                if named.is_some_and(|a| a != genesis) {
+                    return Err(format!("the node at {url} belongs to another chain"));
+                }
+                let trusted = Trusted::read(&node).await?;
+                let live = LiveChain::new(
+                    Arc::new(node),
+                    system_clock(),
+                    values.chain_fresh_secs,
+                    values.chain_stale_secs,
+                );
+                Ok((Arc::new(Members::Chain(live)), genesis, trusted))
+            }
+            (None, Some(file)) => {
+                let issuers = self.issuers.iter().map(|i| unhex::<32>(i));
+                let trusted = Trusted {
+                    issuers: issuers.collect::<Result<_, _>>()?,
+                    ..Trusted::default()
+                };
+                Ok((
+                    Arc::new(Members::File(FileChain::open(file.clone())?)),
+                    named.ok_or("chain.audience is missing")?,
+                    trusted,
+                ))
+            }
+            _ => Err("[chain] names either `node` or `accounts_file`".into()),
+        }
+    }
 }
 
 impl Settings {
@@ -389,13 +566,13 @@ impl Settings {
         fix(&mut s.data_dir);
         fix(&mut s.rules);
         fix(&mut s.key_file);
-        fix(&mut s.chain.accounts_file);
+        s.chain.accounts_file.iter_mut().for_each(fix);
         s.trust_ca_files.iter_mut().for_each(fix);
         if let Some(c) = &mut s.content {
             fix(&mut c.dir);
             c.copy_from.iter_mut().for_each(fix);
         }
-        unhex::<32>(&s.chain.audience)?;
+        s.chain.audience.as_deref().map(unhex::<32>).transpose()?;
         for i in &s.chain.issuers {
             unhex::<32>(i)?;
         }
@@ -483,10 +660,16 @@ pub struct ChatValues {
     pub keep_days: u32,
     /// `chat.mailbox_item_bytes`.
     pub item_bytes: u32,
+    /// `chat.mailbox_boxes_per_person`.
+    pub boxes_per_account: usize,
     /// `chat.mailbox_box_bytes`.
     pub box_bytes: u32,
     /// `chat.forum_keep_days`.
     pub forum_keep_days: u32,
+    /// `chat.chain_fresh_secs`.
+    pub chain_fresh_secs: u32,
+    /// `chat.chain_stale_secs`.
+    pub chain_stale_secs: u32,
 }
 
 impl ChatValues {
@@ -504,7 +687,10 @@ impl ChatValues {
             keep_days: c.mailbox_keep_days.value,
             item_bytes: c.mailbox_item_bytes.value,
             box_bytes: c.mailbox_box_bytes.value,
+            boxes_per_account: usize::from(c.mailbox_boxes_per_person.value),
             forum_keep_days: c.forum_keep_days.value,
+            chain_fresh_secs: c.chain_fresh_secs.value,
+            chain_stale_secs: c.chain_stale_secs.value,
         })
     }
 
@@ -521,6 +707,7 @@ impl ChatValues {
                 posts_per_day: self.posts_per_day,
             },
         );
+        c.boxes_per_account = self.boxes_per_account;
         if let Some(n) = s.max_boxes {
             c.max_boxes = n;
         }
@@ -537,9 +724,9 @@ impl ChatValues {
 /// A running mailbox.
 pub struct Running {
     /// The host.
-    pub host: Host<IrohTransport, FileChain, FsStore>,
-    /// The members, as the accounts file says.
-    pub chain: Arc<FileChain>,
+    pub host: Host<IrohTransport, Members, FsStore>,
+    /// The members.
+    pub chain: Arc<Members>,
     /// Whether a relay was reached at start.
     pub online: bool,
 }
@@ -574,21 +761,18 @@ pub async fn transport(s: &Settings) -> Result<IrohTransport, String> {
 ///
 /// # Errors
 /// The configuration, the rules file or the accounts file do not hold; the
-/// store cannot be opened; the socket cannot be bound.
+/// node does not answer; the store cannot be opened; the socket cannot be bound.
 pub async fn start(s: &Settings) -> Result<Running, String> {
     let values = ChatValues::read(&s.rules)?;
-    let chain = FileChain::open(s.chain.accounts_file.clone())?;
+    // Whose signatures count is read once: a new identity service or
+    // passkey site counts here after a restart.
+    let (chain, audience, trusted) = s.chain.open(&values).await?;
     let checker = Checker {
         chain: chain.clone(),
-        audience: Audience(unhex::<32>(&s.chain.audience)?),
-        relying_parties: Vec::new(),
-        origins: Vec::new(),
-        issuers: s
-            .chain
-            .issuers
-            .iter()
-            .map(|i| unhex::<32>(i))
-            .collect::<Result<_, _>>()?,
+        audience,
+        relying_parties: trusted.relying_parties,
+        origins: trusted.origins,
+        issuers: trusted.issuers,
         cert_days: values.cert_days,
         clock: system_clock(),
     };
@@ -599,20 +783,22 @@ pub async fn start(s: &Settings) -> Result<Running, String> {
         start_content(&transport, c, content_rules(&s.rules)?)?;
     }
     let host = Host::start(transport, checker, store, values.host_config(s)).await;
-    let weak = Arc::downgrade(&chain);
-    tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(ACCOUNTS_RELOAD).await;
-            let Some(chain) = weak.upgrade() else {
-                break;
-            };
-            match chain.reload() {
-                Ok(true) => tracing::info!("accounts file read again: {} accounts", chain.len()),
-                Ok(false) => {}
-                Err(e) => tracing::warn!("accounts file kept as it was: {e}"),
+    if let Members::File(file) = &*chain {
+        let weak = Arc::downgrade(file);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(ACCOUNTS_RELOAD).await;
+                let Some(file) = weak.upgrade() else {
+                    break;
+                };
+                match file.reload() {
+                    Ok(true) => tracing::info!("accounts file read again: {} accounts", file.len()),
+                    Ok(false) => {}
+                    Err(e) => tracing::warn!("accounts file kept as it was: {e}"),
+                }
             }
-        }
-    });
+        });
+    }
     Ok(Running {
         host,
         chain,

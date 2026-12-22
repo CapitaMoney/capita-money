@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "capita-chat-app"
+description = "The verified chat of Capita Money as one app runs it: codes, requests, chats of two, letters that wait, everything kept over a restart (ADR 0070). No screens, no storage of its own."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+capita-chat = { path = "../capita-chat" }
+capita-chat-net = { path = "../capita-chat-net", default-features = false }
+capita-keys = { workspace = true, features = ["std"] }
+n0-future = "0.3"
+tokio = { version = "1.44", default-features = false, features = ["sync"] }
+tracing = "0.1"
+
+[dev-dependencies]
+ed25519-dalek = "2.2.0"
+tokio = { version = "1.44", features = ["full", "test-util"] }

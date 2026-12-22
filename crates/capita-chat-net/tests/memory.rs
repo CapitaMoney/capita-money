@@ -80,9 +80,9 @@ async fn an_offline_device_finds_its_letters_in_the_mailbox_and_they_are_deleted
         let d = a.send(&b.reach(), &letter(t)).await.unwrap();
         assert_eq!(d, Delivery::Mailbox(key(9)));
     }
-    assert_eq!(host.store().list(&bob_box, 10).len(), 3);
+    assert_eq!(host.store().list(&bob_box, 0, 10).len(), 3);
     // What the mailbox holds is sealed: none of the text is in it.
-    for item in host.store().list(&bob_box, 10) {
+    for item in host.store().list(&bob_box, 0, 10) {
         assert!(!item.sealed.windows(3).any(|x| x == b"one" || x == b"two"));
     }
 
@@ -100,7 +100,7 @@ async fn an_offline_device_finds_its_letters_in_the_mailbox_and_they_are_deleted
     got.sort();
     assert_eq!(got, ["one", "three", "two"]);
     // Delete after fetch.
-    assert!(host.store().list(&bob_box, 10).is_empty());
+    assert!(host.store().list(&bob_box, 0, 10).is_empty());
     assert_eq!(b.fetch().await.unwrap(), 0);
 }
 
@@ -165,7 +165,7 @@ async fn a_letter_sent_twice_by_two_ways_arrives_once() {
     assert_eq!(body(&next(&mut brx, 5).await.unwrap()), "once");
     assert_eq!(b.fetch().await.unwrap(), 0, "the copy in the box is old");
     assert!(quiet(&mut brx, 200).await);
-    assert!(host.store().list(&bob.chat_key(), 10).is_empty());
+    assert!(host.store().list(&bob.chat_key(), 0, 10).is_empty());
 }
 
 #[tokio::test]
@@ -293,7 +293,7 @@ async fn letters_and_boxes_expire() {
     assert_eq!(host.sweep(), (0, 0), "kept 14 days");
     w.advance(DAY + 1);
     assert_eq!(host.sweep().0, 1);
-    assert!(host.store().list(&bob.chat_key(), 10).is_empty());
+    assert!(host.store().list(&bob.chat_key(), 0, 10).is_empty());
     assert!(host.store().registration(&bob.chat_key()).is_some());
     // The box ends with the reach card (30 days).
     w.advance(17 * DAY);
@@ -386,7 +386,7 @@ async fn devices_that_are_not_capita_accounts_get_nowhere() {
         .deposit(&host.hop(), [1; 32], vec![(bob.chat_key(), vec![0; 300])])
         .await;
     assert!(matches!(r, Err(NetError::Refused(_))), "{r:?}");
-    assert!(host.store().list(&bob.chat_key(), 10).is_empty());
+    assert!(host.store().list(&bob.chat_key(), 0, 10).is_empty());
 }
 
 #[tokio::test]
@@ -417,7 +417,7 @@ async fn a_letter_that_cannot_be_opened_is_refused_or_dropped() {
     assert_eq!(b.fetch().await.unwrap(), 0);
     assert!(quiet(&mut brx, 200).await);
     assert!(
-        host.store().list(&bob.chat_key(), 10).is_empty(),
+        host.store().list(&bob.chat_key(), 0, 10).is_empty(),
         "acknowledged and gone"
     );
 }
@@ -550,7 +550,7 @@ async fn a_mailbox_on_disk_keeps_its_letters_over_a_restart() {
     }
     let store = FsStore::open(&dir).unwrap();
     assert!(store.registration(&bob.chat_key()).is_some());
-    assert_eq!(store.list(&bob.chat_key(), 10).len(), 1);
+    assert_eq!(store.list(&bob.chat_key(), 0, 10).len(), 1);
     assert_eq!(store.forums(), vec![forum]);
     assert_eq!(store.posts_since(&forum, 0).len(), 1);
 
@@ -564,7 +564,7 @@ async fn a_mailbox_on_disk_keeps_its_letters_over_a_restart() {
     );
     assert_eq!(b.fetch().await.unwrap(), 1);
     assert_eq!(body(&next(&mut brx, 5).await.unwrap()), "on disk");
-    assert!(host.store().list(&bob.chat_key(), 10).is_empty());
+    assert!(host.store().list(&bob.chat_key(), 0, 10).is_empty());
     let left = std::fs::read_dir(
         dir.join("boxes").join(
             bob.chat_key()

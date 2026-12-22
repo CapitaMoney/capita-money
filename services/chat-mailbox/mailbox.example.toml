@@ -36,10 +36,14 @@ copy_from = []
 # copy_hours = 6
 
 [chain]
-# Hash of the chain's first block (what Capita keys sign for).
-audience = "0x0000000000000000000000000000000000000000000000000000000000000000"
-# Keys of the identity services whose name cards count (credential.issuers).
-issuers = []
-# Alpha: the members, from a file (test data) until the mailbox reads the
-# chain itself (P04 task 2.12). Read again when it changes.
-accounts_file = "accounts.toml"
+# The node beside the mailbox. Who is a member, which keys an account has,
+# which identity services sign name cards: all read from its chain as the
+# mailbox meets people (chat.chain_fresh_secs).
+node = "http://127.0.0.1:9944"
+# Hash of the chain's first block; the node must fit it. May be left out.
+# audience = "0x…"
+#
+# A trial without a chain (test data only) – instead of `node`:
+# audience = "0x…"
+# issuers = ["0x…"]
+# accounts_file = "accounts.toml"   # read again when it changes

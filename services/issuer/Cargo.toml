@@ -39,4 +39,5 @@ toml = { version = "1.2", default-features = false, features = ["parse", "serde"
 ureq = { version = "2.12", default-features = false, features = ["tls", "json"] }
 
 [dev-dependencies]
+capita-chat = { path = "../../crates/capita-chat" }
 rand_core = { version = "0.6", features = ["getrandom"] }

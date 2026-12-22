@@ -34,6 +34,8 @@
 //! - [`host`]: an always-on device that keeps mailboxes and forums for
 //!   others (alpha: the owner's mini server; later member devices, rule 31).
 //!   Sees ciphertext and who sends to whom, never content.
+//! - [`live`]: the chain read while the chat runs, by a mailbox from its
+//!   node, by the app from its light client (feature `chain`).
 //! - [`wire`]: the requests and answers as bytes.
 
 #![forbid(unsafe_code)]
@@ -46,6 +48,8 @@ pub mod hello;
 pub mod host;
 #[cfg(feature = "iroh")]
 pub mod iroh_net;
+#[cfg(feature = "chain")]
+pub mod live;
 pub mod memory;
 pub mod node;
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]

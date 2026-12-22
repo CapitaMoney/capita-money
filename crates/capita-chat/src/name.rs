@@ -91,6 +91,28 @@ impl NameCard {
             .map_err(|_| ChatError::BadNameCard)
     }
 
+    /// The card as bytes, as the identity service hands it out.
+    ///
+    /// # Errors
+    /// A name too long for the format.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, ChatError> {
+        let mut out = Vec::with_capacity(160);
+        self.write(&mut out)?;
+        Ok(out)
+    }
+
+    /// Reads what [`NameCard::to_bytes`] wrote. Says nothing about the
+    /// signature ([`NameCard::verify`]).
+    ///
+    /// # Errors
+    /// Bytes that are no name card.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, ChatError> {
+        let mut r = Reader::new(bytes);
+        let card = Self::read(&mut r)?;
+        r.end("name card")?;
+        Ok(card)
+    }
+
     pub(crate) fn write(&self, out: &mut Vec<u8>) -> Result<(), ChatError> {
         out.extend_from_slice(&self.account);
         out.extend_from_slice(&self.day.to_le_bytes());

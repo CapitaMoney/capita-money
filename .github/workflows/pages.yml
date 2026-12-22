@@ -5,7 +5,7 @@ name: pages
 on:
   push:
     branches: [main]
-    paths: ["app/**", ".github/workflows/pages.yml"]
+    paths: ["app/**", "crates/capita-chat*/**", ".github/workflows/pages.yml"]
   workflow_dispatch:
 permissions:
   contents: read
@@ -14,6 +14,8 @@ permissions:
 concurrency:
   group: pages
   cancel-in-progress: true
+env:
+  RUSTUP_TOOLCHAIN: "1.97.0"
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -25,6 +27,9 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
+      # the chat's module (ADR 0070), shipped with the page
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
+      - run: app/scripts/build-chat-wasm.sh
       - run: npm ci --no-audit --no-fund
         working-directory: app
       - run: npm run web

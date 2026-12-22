@@ -212,6 +212,12 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
             .get(&post.post.forum)
             .map(|j| j.send.clone())
             .ok_or_else(|| NetError::Unreachable("not following this forum".into()))?;
+        let account = post.identity.cert.cert.account;
+        self.inner
+            .checker
+            .refresh(&account)
+            .await
+            .map_err(NetError::Refused)?;
         let writer = self.inner.checker.with(|ctx| post.verify(ctx))?;
         let person = self.inner.checker.with(|ctx| ctx.writer(&writer))?;
         let today = self.inner.checker.today();
@@ -231,19 +237,21 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
         bytes: &[u8],
         source: Source,
     ) -> Result<bool, ChatError> {
+        if let Ok(post) = SignedPost::from_bytes(bytes) {
+            let account = post.identity.cert.cert.account;
+            // Not known now: the check below says no, a keeper has the post.
+            let _ = self.inner.checker.refresh(&account).await;
+        }
         let result = self.check_post(forum, bytes, source);
         match result {
             Ok(Some((id, post, writer))) => {
-                let _ = self
-                    .inner
-                    .inbox
-                    .send(Incoming::Post {
-                        forum,
-                        id,
-                        post,
-                        writer,
-                    })
-                    .await;
+                let _ = (self.inner.sink)(Incoming::Post {
+                    forum,
+                    id,
+                    post,
+                    writer,
+                })
+                .await;
                 Ok(true)
             }
             Ok(None) => Ok(false),
