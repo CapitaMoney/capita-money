@@ -9,6 +9,7 @@
 // What must not come from the desk is the key packets are sealed to: the
 // identity service signs its whole word (`GET /v1/info`), and
 // core/device.js checks that against the key the ledger lists.
+import { verify } from "../core/ed25519.js";
 import { b64, unb64 } from "./phone.js";
 
 const enc = new TextEncoder();
@@ -106,8 +107,7 @@ export async function openAnswer(key, session, sealed) {
 export async function readWord(info, keys) {
   const { text, signature } = info?.signed ?? {};
   for (const raw of typeof text === "string" && /^[0-9a-f]{128}$/.test(signature ?? "") ? keys : []) {
-    const key = await crypto.subtle.importKey("raw", raw, { name: "Ed25519" }, false, ["verify"]);
-    if (await crypto.subtle.verify({ name: "Ed25519" }, key, unhex(signature), enc.encode(`capita/desk/word/v1\n${text}`))) {
+    if (await verify(raw, unhex(signature), enc.encode(`capita/desk/word/v1\n${text}`))) {
       const word = JSON.parse(text);
       if (word.queue?.until * 1000 > Date.now()) return word;
     }

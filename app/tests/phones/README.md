@@ -24,5 +24,5 @@ The pictures lie in `shots/`.
 - **The camera and the face check:** the emulator films a drawn room, the iPhone simulator has no camera. The scan screen and the face check are not walked.
 - **The security chip:** the emulator keeps its keys in software, the iPhone simulator imitates the Secure Enclave. On Android the question for the PIN is seen. **On the iPhone it is not:** the simulator refuses keys that ask for Face ID, so its build – no phone can run it – makes one that signs without asking. That the key cannot leave a real chip is seen on neither.
 - **The phone check:** App Attest and Android's attested keys come from the maker's factory; a simulated phone has none, and the identity service rightly refuses it.
-- **Notifications at their hour, battery, a slow old phone, a weak network.** Android's own Chrome component is the newest of its image, old phones may have an older one.
+- **Notifications at their hour, battery, a slow old phone, a weak network.** The emulator's web view is Chrome 124 of 2024, so what needs a newer one shows here; phones that never update may have older ones still.
 - **Safari itself:** WebKit on Linux is Safari's engine, not Apple's build of it; the iPhone simulator has Apple's.

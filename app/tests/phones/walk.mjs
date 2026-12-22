@@ -113,6 +113,10 @@ export async function walk(phone, { net = null, say = () => {} } = {}) {
     if (!landed) faults.push(`${name}: no screen`);
     else if (!seen.includes(landed)) await look(landed);
   }
+  // The help ships with the app: if it does not show, this phone's browser misses something.
+  await phone.js(`(location.hash = "help", true)`);
+  await until(() => phone.js(`document.querySelector(".screen.on").dataset.screen === "help" && document.querySelectorAll("#help-pages li").length > 0`), "the list of help pages")
+    .catch((e) => faults.push(e.message));
   faults.push(...(await phone.problems()).map((p) => `error: ${p}`));
   return { seen, faults };
 }
