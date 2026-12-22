@@ -11,7 +11,6 @@
 // FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
 // for more details: <https://www.gnu.org/licenses/>.
 
-
 //! # pallet-capita-family
 //!
 //! Children (owner A′ 2026-12-13, `docs/adr/0052-children.md`).

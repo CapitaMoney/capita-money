@@ -770,6 +770,56 @@ fn a_lost_key_moves_the_account_after_the_waiting_time() {
 }
 
 #[test]
+fn a_child_with_its_own_check_takes_its_account_at_once() {
+    new_test_ext().execute_with(|| {
+        let own = |to: u8, level: u8, serial: u8| {
+            let mut claim = claim(to, level, serial);
+            claim.subject_ref = SubjectRef([1; 32]);
+            let signature = sign(1, &claim);
+            call(
+                signed(to),
+                Call::request_move {
+                    claim,
+                    signature,
+                    name: None,
+                },
+            )
+        };
+        assert_ok!(present(1, &claim(1, 1, 1)));
+        world(|w| w.children.insert(acct(1)));
+        // The other parent asks for the account, the first one objects.
+        assert_ok!(own(2, 1, 2));
+        assert_eq!(MoveOf::<Test>::get(acct(2)), Some(acct(1)));
+        assert_ok!(call(signed(1), Call::stop_move {}));
+        assert_eq!(status(1), Some(AccountStatus::Disputed));
+        // The child's own check ends that and waits for nobody.
+        assert_ok!(own(3, 2, 3));
+        assert!(!Moves::<Test>::contains_key(acct(1)));
+        assert!(!MoveOf::<Test>::contains_key(acct(2)));
+        assert_eq!(world(|w| w.left.get(&acct(1)).cloned()), Some(acct(3)));
+        assert_eq!((level(1), level(3)), (0, 2));
+        // Frozen by the authority nobody moves, a child neither.
+        assert_ok!(present(4, &claim(4, 1, 4)));
+        world(|w| w.children.insert(acct(4)));
+        set_status(4, AccountStatus::Frozen);
+        let mut frozen = claim(5, 2, 5);
+        frozen.subject_ref = SubjectRef([4; 32]);
+        let signature = sign(1, &frozen);
+        assert_noop!(
+            call(
+                signed(5),
+                Call::request_move {
+                    claim: frozen,
+                    signature,
+                    name: None
+                }
+            ),
+            Error::<Test>::AccountFrozen
+        );
+    });
+}
+
+#[test]
 fn the_old_key_stops_a_move_and_the_second_check_decides() {
     new_test_ext().execute_with(|| {
         let decide = |grant| Call::decide_move {

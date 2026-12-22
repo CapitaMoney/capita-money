@@ -1922,6 +1922,7 @@ dependencies = [
  "pallet-capita-ballot",
  "pallet-capita-credential",
  "pallet-capita-door",
+ "pallet-capita-family",
  "pallet-capita-funnel",
  "pallet-capita-keys",
  "pallet-capita-kudos",

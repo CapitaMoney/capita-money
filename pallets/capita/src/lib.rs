@@ -1130,6 +1130,15 @@ pub mod pallet {
                 .filter(|_| state.welcome_gift_made && state.held_until.is_none())
         }
 
+        /// The verification level an account has now, zero once its
+        /// verification ran out. For other pallets of the same runtime.
+        pub fn level_of(account: &CoreId) -> capita_core::attributes::VerificationLevel {
+            Accounts::<T>::get(account)
+                .map_or(capita_core::attributes::VerificationLevel(0), |state| {
+                    capita_core::issuance::level_at(&state, Self::now())
+                })
+        }
+
         /// The life-cycle state of an account, if it is open. For identity
         /// pallets of the same runtime.
         pub fn status_of(account: &CoreId) -> Option<AccountStatus> {
