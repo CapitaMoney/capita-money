@@ -28,13 +28,23 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use capita_keys::check::verify_proof;
+use capita_keys::encoding::{account_of, blake2_256, sha256};
+use capita_keys::types::{DeviceKey, PasskeyProof, Proof};
 use capita_person_key::canonical::{Date, Name};
 use capita_person_key::translit::letters;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::issue::Person;
+use crate::issue::{Dalek, Person};
+use crate::{unhex, unhex_n};
 
+/// The kind of proof a claim by way of Didit is remembered with.
+pub const PROOF: &str = "didit";
+/// Before the bytes an account signs to open a check.
+pub const START_TAG: &[u8] = b"capita/didit-start/v1";
+/// How old such a signature may be, in seconds.
+pub const START_SECS: u64 = 300;
 /// How long a person has for the check at Didit, in seconds.
 pub const OPEN_SECS: u64 = 2 * 3_600;
 /// How long a finished check stays at Didit for a phone that lost its
@@ -61,6 +71,9 @@ pub struct DiditConfig {
     pub api_key_file: PathBuf,
     /// The workflow made in Didit's console: document, liveness, face match.
     pub workflow_id: String,
+    /// The sites whose passkeys may ask (`https://…`, no slash at the end).
+    #[serde(default)]
+    pub sites: Vec<String>,
     /// Where Didit sends the person afterwards, if anywhere.
     #[serde(default)]
     pub callback: Option<String>,
@@ -123,6 +136,10 @@ pub struct Entry {
     pub since: u64,
     /// The session at Didit, until it is deleted there.
     pub session: Option<String>,
+    /// Where the person goes, while this process runs. Not kept: whoever
+    /// has it can do the check.
+    #[serde(skip)]
+    pub url: Option<String>,
 }
 
 /// The checks at Didit: one JSON object per line, the last line about a
@@ -131,6 +148,9 @@ pub struct Entry {
 pub struct Entries {
     all: BTreeMap<String, Entry>,
     file: Option<File>,
+    /// Locked as long as this lives: a second service with the same file
+    /// would renew it under the first one.
+    _lock: Option<File>,
 }
 
 impl Entries {
@@ -141,6 +161,14 @@ impl Entries {
     /// If the file cannot be used.
     pub fn open(path: &Path, now: u64) -> Result<Self, String> {
         let problem = |e: std::io::Error| format!("{}: {e}", path.display());
+        let beside = |end: &str| {
+            let mut name = path.to_owned().into_os_string();
+            name.push(end);
+            PathBuf::from(name)
+        };
+        let lock = File::create(beside(".lock")).map_err(problem)?;
+        lock.try_lock()
+            .map_err(|e| format!("{}: another service uses it: {e}", path.display()))?;
         let text = match std::fs::read_to_string(path) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -149,14 +177,16 @@ impl Entries {
         let whole = text.rfind('\n').map_or("", |end| &text[..end]);
         let mut all = BTreeMap::new();
         for line in whole.lines().filter(|line| !line.trim().is_empty()) {
-            let entry: Entry =
+            let mut entry: Entry =
                 serde_json::from_str(line).map_err(|e| format!("{}: {e}", path.display()))?;
+            // Stopped before Didit answered: nobody has its address.
+            if entry.state == State::Open && entry.session.is_none() {
+                entry.state = State::Unused;
+            }
             all.insert(entry.check.clone(), entry);
         }
         all.retain(|_, e: &mut Entry| e.session.is_some() || now.saturating_sub(e.opened) < YEAR);
-        let mut fresh = path.to_owned().into_os_string();
-        fresh.push(".new");
-        let fresh = PathBuf::from(fresh);
+        let fresh = beside(".new");
         let mut file = File::create(&fresh).map_err(problem)?;
         for entry in all.values() {
             file.write_all(&line(entry)?).map_err(problem)?;
@@ -170,14 +200,19 @@ impl Entries {
         Ok(Self {
             all,
             file: Some(file),
+            _lock: Some(lock),
         })
     }
 
     fn put(&mut self, entry: Entry) -> Result<(), String> {
         if let Some(file) = &mut self.file {
-            file.write_all(&line(&entry)?)
-                .and_then(|()| file.sync_data())
-                .map_err(|e| e.to_string())?;
+            let line = line(&entry)?;
+            let before = file.metadata().map_err(|e| e.to_string())?.len();
+            if let Err(e) = file.write_all(&line).and_then(|()| file.sync_data()) {
+                // Half a line in the middle would stop the next start.
+                let _ = file.set_len(before);
+                return Err(e.to_string());
+            }
         }
         self.all.insert(entry.check.clone(), entry);
         Ok(())
@@ -188,11 +223,20 @@ impl Entries {
         self.all.values()
     }
 
+    /// The check `account` is at now.
+    fn open_of(&self, account: &str, now: u64) -> Option<&Entry> {
+        self.iter().find(|e| {
+            e.account == account
+                && e.state == State::Open
+                && now.saturating_sub(e.opened) <= OPEN_SECS
+        })
+    }
+
     /// Checks of `account` in the last 365 days that count.
     fn of_account(&self, account: &str, now: u64) -> usize {
         self.iter()
             .filter(|e| e.account == account && now.saturating_sub(e.opened) < YEAR)
-            .filter(|e| matches!(e.state, State::Used | State::Review))
+            .filter(|e| e.state != State::Unused)
             .count()
     }
 
@@ -210,6 +254,91 @@ fn line(entry: &Entry) -> Result<Vec<u8>, String> {
     Ok(line)
 }
 
+/// The word of an account that it wants a check: nobody uses up the checks
+/// of a stranger.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Signed {
+    /// The first key of the account, the one its number is made of
+    /// ([`DeviceKey::to_bytes`], hexadecimal).
+    pub key: String,
+    /// When it was signed, seconds since 1970.
+    pub at: u64,
+    /// 64 bytes in hexadecimal.
+    pub signature: String,
+    /// For a passkey: what the authenticator said, hexadecimal.
+    #[serde(default)]
+    pub authenticator_data: Option<String>,
+    /// For a passkey: what the browser said, hexadecimal.
+    #[serde(default)]
+    pub client_data_json: Option<String>,
+}
+
+/// What the key signs: BLAKE2b-256 of [`START_TAG`], chain, account, time.
+#[must_use]
+pub fn start_challenge(audience: &[u8; 32], account: &[u8; 32], at: u64) -> [u8; 32] {
+    let mut bytes = START_TAG.to_vec();
+    bytes.extend_from_slice(audience);
+    bytes.extend_from_slice(account);
+    bytes.extend_from_slice(&at.to_le_bytes());
+    blake2_256(&bytes)
+}
+
+impl Signed {
+    /// Whether `account` itself said so just now.
+    #[must_use]
+    pub fn by(&self, account: &[u8; 32], audience: &[u8; 32], sites: &[String], now: u64) -> bool {
+        self.check(account, audience, sites, now).is_some()
+    }
+
+    fn check(
+        &self,
+        account: &[u8; 32],
+        audience: &[u8; 32],
+        sites: &[String],
+        now: u64,
+    ) -> Option<()> {
+        if now.abs_diff(self.at) > START_SECS {
+            return None;
+        }
+        let bytes = unhex(&self.key)?;
+        let (kind, public) = bytes.split_first()?;
+        let signature = unhex_n::<64>(&self.signature)?;
+        let (key, proof) = match kind {
+            0 => (
+                DeviceKey::Ed25519(public.try_into().ok()?),
+                Proof::Ed25519(signature),
+            ),
+            1 => (
+                DeviceKey::Passkey(public.try_into().ok()?),
+                Proof::Passkey(PasskeyProof {
+                    authenticator_data: unhex(self.authenticator_data.as_deref()?)?,
+                    client_data_json: unhex(self.client_data_json.as_deref()?)?,
+                    signature,
+                }),
+            ),
+            2 => (
+                DeviceKey::Hardware(public.try_into().ok()?),
+                Proof::Hardware(signature),
+            ),
+            _ => return None,
+        };
+        if account_of(&key) != *account {
+            return None;
+        }
+        let parties: Vec<[u8; 32]> = sites
+            .iter()
+            .filter_map(|site| site.strip_prefix("https://"))
+            .map(|host| sha256(host.as_bytes()))
+            .collect();
+        let challenge = start_challenge(audience, account, self.at);
+        verify_proof::<Dalek>(&key, &challenge, &proof, &parties, |origin| {
+            sites.iter().any(|site| site.as_bytes() == origin)
+        })
+        .ok()
+    }
+}
+
 /// Why there is no result.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum No {
@@ -219,6 +348,8 @@ pub enum No {
     Month,
     /// No such check, or not of this account.
     Unknown,
+    /// One check is open already, and its address is no longer known here.
+    Open,
     /// Not finished yet.
     Waiting,
     /// A person looks at it.
@@ -284,6 +415,12 @@ impl Didit {
         Ok(Self::new(config.clone(), key, per_year, entries))
     }
 
+    /// The sites whose passkeys may ask.
+    #[must_use]
+    pub fn sites(&self) -> &[String] {
+        &self.config.sites
+    }
+
     fn entries(&self) -> std::sync::MutexGuard<'_, Entries> {
         self.entries
             .lock()
@@ -330,10 +467,10 @@ impl Didit {
     }
 
     /// Opens a check for `account`. Answers its name and the address the
-    /// person goes to.
+    /// person goes to. One at a time: asked again, it answers the open one.
     ///
     /// # Errors
-    /// [`No::Year`], [`No::Month`], [`No::Later`].
+    /// [`No::Open`], [`No::Year`], [`No::Month`], [`No::Later`].
     pub fn start(&self, account: &str, why: Why, now: u64) -> Result<(String, String), No> {
         let mut random = [0_u8; 16];
         getrandom::fill(&mut random).map_err(|_| No::Later("no random numbers".into()))?;
@@ -345,11 +482,16 @@ impl Didit {
             state: State::Open,
             since: now,
             session: None,
+            url: None,
         };
         {
             // Counted before Didit is asked: two at once do not both get
             // the last place.
             let mut entries = self.entries();
+            if let Some(open) = entries.open_of(account, now) {
+                let url = open.url.clone().ok_or(No::Open)?;
+                return Ok((open.check.clone(), url));
+            }
             if entries.of_account(account, now) >= self.per_year {
                 return Err(No::Year);
             }
@@ -386,6 +528,7 @@ impl Didit {
         match opened {
             Ok((session, url)) => {
                 entry.session = Some(session);
+                entry.url = Some(url.clone());
                 self.entries().put(entry.clone()).map_err(No::Later)?;
                 Ok((entry.check, url))
             }
@@ -485,7 +628,13 @@ impl Didit {
 
     fn set(&self, check: &str, state: State, now: u64) {
         let mut entries = self.entries();
-        let Some(entry) = entries.all.get(check).filter(|e| e.state != state) else {
+        // What was used stays used: it cost money, and a session deleted
+        // since must not give it back.
+        let Some(entry) = entries
+            .all
+            .get(check)
+            .filter(|e| e.state != state && e.state != State::Used)
+        else {
             return;
         };
         let entry = Entry {
@@ -613,7 +762,7 @@ pub fn person(decision: &Value, now: u64) -> Result<Person, No> {
             .map(str::trim)
             .filter(|text| !text.is_empty())
     };
-    if text("verification_method").is_some_and(|method| method != "document") {
+    if text("verification_method") != Some("document") {
         return Err(No::Later(
             "didit: the workflow does not check a document".into(),
         ));
@@ -628,9 +777,12 @@ pub fn person(decision: &Value, now: u64) -> Result<Person, No> {
             .map(|day| Date::parse(day).map_err(|_| No::Board("a date cannot be read")))
             .transpose()
     };
-    // Some driving licences and cards of old people never expire.
-    if date("expiration_date")?.is_some_and(|end| end < today) {
-        return Err(No::Expired);
+    match date("expiration_date")? {
+        Some(end) if end < today => return Err(No::Expired),
+        Some(_) => {}
+        // Some driving licences and cards of old people never expire.
+        None if text("document_type") != Some("Passport") => {}
+        None => return Err(No::Board("a passport without an end")),
     }
     let born = date("date_of_birth")?
         .filter(|born| *born <= today)
@@ -642,7 +794,7 @@ pub fn person(decision: &Value, now: u64) -> Result<Person, No> {
         text(field)
             .filter(|name| {
                 name.chars()
-                    .all(|c| !c.is_alphabetic() || letters(c).is_some())
+                    .all(|c| letters(c).is_some() || matches!(c, ' ' | '-' | '\'' | '’' | '.'))
             })
             .map(str::to_owned)
             .ok_or(No::Board("the name is not in Latin letters"))

@@ -153,6 +153,7 @@ fn run() -> Result<(), String> {
                 ),
                 (false, false) => {}
             }
+            let service_dedup = service.settings().rules.face_dedup;
             let mut app =
                 App::new(service, config.checks.test, challenger).with_chat(config.chat.clone());
             if let Some(document) = &config.checks.document {
@@ -180,6 +181,9 @@ fn run() -> Result<(), String> {
                 app = app.with_document(check);
             }
             if let Some(settings) = &config.checks.didit {
+                if service_dedup {
+                    return Err("[checks.didit] brings no face print: not together with identity.face_dedup (ADR 0059)".into());
+                }
                 let set = config.rule_set()?;
                 let per_year = set.verification.didit_per_year.value;
                 app = app.with_didit(Didit::load(settings, per_year, now())?);
@@ -214,7 +218,11 @@ fn run() -> Result<(), String> {
             std::thread::scope(|threads| {
                 threads.spawn(|| loop {
                     if let Some(didit) = app.didit() {
-                        didit.sweep(now());
+                        // A fault in one round must not end all later ones.
+                        let round = std::panic::AssertUnwindSafe(|| didit.sweep(now()));
+                        if std::panic::catch_unwind(round).is_err() {
+                            eprintln!("capita-issuer: the hourly round at Didit failed");
+                        }
                     }
                     std::thread::sleep(std::time::Duration::from_secs(3_600));
                 });

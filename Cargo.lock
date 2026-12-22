@@ -1775,6 +1775,7 @@ dependencies = [
  "capita-door",
  "capita-face",
  "capita-http",
+ "capita-keys",
  "capita-keyshare",
  "capita-keyshare-service",
  "capita-mrtd",

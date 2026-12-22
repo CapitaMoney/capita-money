@@ -11,21 +11,33 @@ Status: built 2026-12-22 (task 2.10), engine only, tested against a made-up Didi
 6. **What Didit learns** beside document and face: a random name for the check. Never the account.
 7. **What stays:** here account, day, reason, how it ended. At Didit nothing: deleted when the phone has its claim, after a no, and at the latest a day later (two weeks while a person at Didit's console looks at it). What fails is repeated every hour. Didit's own retention is to be set to its shortest (one month) as a net.
 8. **Limits:** `verification.didit_per_year` checks per account, then a person. `monthly_checks` in the configuration caps the bill for all; an open check holds a place until it is given up.
-9. **„Did you have an account before?"** is asked before, as at the front desk: nobody pays twice for a question.
+   One check at a time per account; asked again, the service answers the open one.
+9. **Only the account itself opens a check:** its first key signs chain, account and time (five minutes). Else anybody could use up a stranger's two checks and the places of the month.
+10. **A check at Didit moves no account.** Whoever starts a check can send its link to somebody else, who shows document and face in good faith. A lost phone is therefore not replaced this way: a person of the association decides, as with namesakes (ADR 0051).
+11. **„Did you have an account before?"** is asked before, as at the front desk: nobody pays twice for a question.
 
 | value | start | status |
 |---|---|---|
 | `verification.didit_per_year` | 2 | default |
 | `monthly_checks` (configuration) | 30 (Didit's free credit, Stand 2026-11-15) | default |
 
+## Before it is switched on
+- **The sent link, first time:** the same trick gives the sender a claim with the data of somebody who has no account yet; that person is then refused until the board helps. Every check by link has this weakness. Didit can send the browser that did the check back to an address of ours; a one-time word in it would bind check and phone. Whether that word stays hidden from the sender shows only a trial with Didit's test environment, which needs an account there.
+- The privacy text and the consent screen (P04.3).
+
 ## Not built
+- Together with face dedup (ADR 0030): Didit's answer brings no face print, so the service refuses to start with both.
 - The app's screens: the consent before the hand-over that names Didit and what it sees (T6) needs the legal check (P04.3).
 - Didit through the front desk (ADR 0056): the identity service has to be on.
 - Spot checks of own checks: cut (T10).
 
 ## Limits
-- One person with a passport and a driving licence that write the name differently gets two person keys. Face dedup (ADR 0030) finds that once it is on.
-- Strangers can open checks they never do and so hold places of the month for some hours. The web server limits requests per address.
+- One person with a passport and a driving licence that write the name differently gets two person keys, and nothing here finds that.
+- Accounts cost nothing: whoever makes many can open checks never done and so hold places of the month for some hours. The web server limits requests per address.
+- Only the first key of an account can ask; a phone added later cannot (the service does not read the chain).
 
 ## Offene Frage
 - Who pays once the free credit is used up, before sponsors are there: a closed door, or a waiting line people can see?
+
+## Review
+One fresh-context review of the code (2026-12-22): eight findings, all closed with tests or named above.

@@ -16,13 +16,19 @@ use std::sync::{Arc, Mutex};
 
 use capita_credential::types::{Audience, IssuerId};
 use capita_http::{Lane, Refused, Request, Response, Rule, Server, Service as Serves};
-use capita_issuer::didit::{person, Didit, DiditConfig, Entries, No, State, KEEP_SECS, OPEN_SECS};
+use capita_issuer::didit::{
+    person, start_challenge, Didit, DiditConfig, Entries, No, State, KEEP_SECS, OPEN_SECS,
+};
+use capita_issuer::hex;
 use capita_issuer::http::App;
 use capita_issuer::issue::{Payment, Person, Rules, Service, Settings};
 use capita_issuer::store::MemoryStore;
+use capita_keys::encoding::account_of;
+use capita_keys::types::DeviceKey;
 use capita_person_key::canonical::{name_birthdate, Date, Name};
 use capita_person_key::LocalKey;
 use capita_rulefile::RuleSet;
+use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{json, Value};
 
 const NOW: u64 = 1_798_000_000; // December 2026
@@ -156,6 +162,7 @@ fn app(name: &str, monthly: usize) -> (TestApp, Fake, PathBuf) {
         api_key_file: PathBuf::new(),
         workflow_id: FLOW.into(),
         callback: None,
+        sites: vec![],
         monthly_checks: monthly,
         store: path.clone(),
     };
@@ -168,8 +175,23 @@ fn app(name: &str, monthly: usize) -> (TestApp, Fake, PathBuf) {
     (App::new(service, false, None).with_didit(didit), fake, path)
 }
 
+/// Everybody has a key of their own; the account is made of it.
+fn key(n: u8) -> SigningKey {
+    SigningKey::from_bytes(&[n; 32])
+}
+fn device(n: u8) -> DeviceKey {
+    DeviceKey::Ed25519(key(n).verifying_key().to_bytes())
+}
 fn account(n: u8) -> String {
-    capita_issuer::hex(&[n; 32])
+    hex(&account_of(&device(n)))
+}
+/// The word of `by` that `whom` wants a check.
+fn signed(by: u8, whom: u8, at: u64) -> Value {
+    let challenge = start_challenge(&[7; 32], &account_of(&device(whom)), at);
+    json!({
+        "key": hex(&device(by).to_bytes()), "at": at,
+        "signature": hex(&key(by).sign(&challenge).to_bytes()),
+    })
 }
 fn post(app: &TestApp, step: &str, body: &Value, now: u64) -> (u16, Value) {
     app.handle(
@@ -180,7 +202,8 @@ fn post(app: &TestApp, step: &str, body: &Value, now: u64) -> (u16, Value) {
     )
 }
 fn start(app: &TestApp, n: u8, now: u64) -> (u16, Value) {
-    let body = json!({ "ask": { "account": account(n) }, "why": "no-chip" });
+    let body =
+        json!({ "ask": { "account": account(n) }, "why": "no-chip", "signed": signed(n, n, now) });
     post(app, "start", &body, now)
 }
 fn result(app: &TestApp, n: u8, check: &Value, now: u64) -> (u16, Value) {
@@ -249,12 +272,18 @@ fn the_same_person_as_from_a_passport() {
         Err(No::Expired)
     );
     assert!(with(id, "expiration_date", Value::Null).is_ok());
+    let mut endless = approved();
+    endless[id][0]["document_type"] = json!("Passport");
+    assert!(person(&endless, NOW).is_ok());
+    endless[id][0]["expiration_date"] = Value::Null;
+    assert!(matches!(person(&endless, NOW), Err(No::Board(_))));
     for (part, field, value) in [
         (id, "document_type", json!("Health Insurance Card")),
         (id, "status", json!("In Review")),
         (id, "first_name", Value::Null),
         // one letter in another script would silently make another person
         (id, "last_name", json!("Гarcía")),
+        (id, "first_name", json!("Je\u{301}ro\u{302}me")),
         (id, "date_of_birth", json!("2090-01-01")),
         ("liveness_checks", "status", json!("Declined")),
         ("face_matches", "status", json!("Not Finished")),
@@ -301,14 +330,18 @@ fn twice_a_year_and_then_a_person() {
         let now = NOW + n * 100;
         let (_, opened) = start(&app, 1, now);
         fake.ends("Declined", &json!({}));
+        // one at a time: asked again, it is the same check
+        assert_eq!(start(&app, 1, now + 1).1, opened);
         assert_eq!(result(&app, 1, &opened["check"], now + 10).0, 422);
     }
     assert_eq!(fake.deleted(), 2, "nothing left to fetch");
     let (status, no) = start(&app, 1, NOW + 300);
     assert_eq!((status, no["error"].as_str()), (409, Some("board")));
     // after a restart as well; a year later again
-    let entries = Entries::open(&path, NOW + 300).unwrap();
-    assert_eq!(entries.iter().count(), 2);
+    assert!(
+        Entries::open(&path, NOW + 300).is_err(),
+        "one service at a time"
+    );
     assert_eq!(start(&app, 1, NOW + 366 * DAY).0, 200);
     // given up counts for nobody
     for n in 0..4 {
@@ -369,10 +402,14 @@ fn only_for_the_person_themselves_and_only_as_asked() {
     let ask = json!({ "account": account(1) });
     for (step, body) in [
         ("start", json!({ "ask": ask })),
-        ("start", json!({ "ask": ask, "why": "faster" })),
+        ("start", json!({ "ask": ask, "why": "no-nfc" })),
         (
             "start",
-            json!({ "ask": { "account": account(1), "helper": account(2) }, "why": "no-nfc" }),
+            json!({ "ask": ask, "why": "faster", "signed": signed(1, 1, NOW) }),
+        ),
+        (
+            "start",
+            json!({ "ask": { "account": account(1), "helper": account(2) }, "why": "no-nfc", "signed": signed(1, 1, NOW) }),
         ),
         // the question comes before, not after
         ("result", json!({ "ask": ask, "check": "aa" })),
@@ -382,5 +419,67 @@ fn only_for_the_person_themselves_and_only_as_asked() {
     }
     let (_, info) = app.info();
     assert!(info["checks"].as_array().unwrap().contains(&json!("didit")));
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn nobody_opens_checks_in_the_name_of_somebody_else() {
+    let (app, fake, path) = app("name", 30);
+    for signed in [
+        signed(2, 1, NOW),       // a stranger's key
+        signed(1, 1, NOW - 301), // an old word
+        signed(1, 2, NOW),       // for another account
+        json!({ "key": "00", "at": NOW, "signature": "" }),
+    ] {
+        let body = json!({ "ask": { "account": account(1) }, "why": "no-nfc", "signed": signed });
+        assert_eq!(post(&app, "start", &body, NOW).0, 403, "{signed}");
+    }
+    assert!(fake.0.lock().unwrap().opened.is_empty());
+    std::fs::remove_file(path).unwrap();
+}
+
+/// A link can be sent to somebody else, who does the check in good faith:
+/// it must not move their account to the sender (ADR 0059).
+#[test]
+fn a_check_at_didit_alone_moves_no_account() {
+    let (app, fake, path) = app("move", 30);
+    for (n, status) in [(1, 200), (2, 409)] {
+        let (_, opened) = start(&app, n, NOW);
+        fake.ends("Approved", &approved());
+        let body =
+            json!({ "ask": { "account": account(n) }, "check": opened["check"], "before": true });
+        let (got, answer) = post(&app, "result", &body, NOW + 10);
+        assert_eq!(got, status, "{answer}");
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_used_check_stays_used_and_a_restart_forgets_nothing() {
+    let (app, fake, path) = app("used", 30);
+    let (_, opened) = start(&app, 1, NOW);
+    fake.ends("Approved", &approved());
+    assert_eq!(result(&app, 1, &opened["check"], NOW + 10).0, 200);
+    // deleted at Didit by somebody at its console
+    fake.0.lock().unwrap().sessions.clear();
+    assert_eq!(result(&app, 1, &opened["check"], NOW + 20).0, 410);
+    let state = |entries: &Entries| entries.iter().next().unwrap().state;
+    assert_eq!(app.didit().unwrap().with_entries(state), State::Used);
+    drop(app);
+    // stopped between asking Didit and its answer
+    let text = std::fs::read_to_string(&path).unwrap();
+    let first = text.lines().next().unwrap();
+    assert!(first.contains("\"open\"") && first.contains("null"));
+    std::fs::write(
+        &path,
+        format!(
+            "{text}{}\n{{\"half",
+            first.replace("\"check\":\"", "\"check\":\"ff")
+        ),
+    )
+    .unwrap();
+    let entries = Entries::open(&path, NOW).unwrap();
+    let states: Vec<State> = entries.iter().map(|e| e.state).collect();
+    assert!(states.contains(&State::Used) && states.contains(&State::Unused));
     std::fs::remove_file(path).unwrap();
 }

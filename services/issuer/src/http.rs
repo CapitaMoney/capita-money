@@ -63,11 +63,9 @@ use serde_json::{json, Value};
 
 use crate::checks::{unescape, Challenger, Stated};
 use crate::config::ChatPlace;
-use crate::didit::{Didit, No, Why};
+use crate::didit::{Didit, No, Signed, Why};
 use crate::document::{Checked, ChipData, DocumentCheck, DocumentRefusal, FaceAnswer, Nonces};
-use crate::issue::{
-    child_account, Action, Issued, Payment, Person, Refusal, Request, Service, VIA_PARENT,
-};
+use crate::issue::{child_account, Action, Issued, Person, Refusal, Request, Service, VIA_PARENT};
 use crate::ondevice::{Policy, CHALLENGE_SECS};
 use crate::phone::PhoneProof;
 use crate::relay::Relay;
@@ -188,6 +186,9 @@ struct DiditWord {
     /// `start`: why the own check does not do.
     #[serde(default)]
     why: Option<Why>,
+    /// `start`: the word of the account.
+    #[serde(default)]
+    signed: Option<Signed>,
     /// `result`, `done`: the name `start` answered.
     #[serde(default)]
     check: Option<String>,
@@ -752,17 +753,21 @@ impl<K: KeyService, S: Store> App<K, S> {
             None => return refuse(400, "request", "account: 32 bytes in hexadecimal"),
         };
         let name = hex(&account);
-        let (contact, unpaid) = match self.service.lock() {
+        let (contact, audience, unpaid) = match self.service.lock() {
             Ok(service) => (
                 service.contact().to_owned(),
-                service.settings().payment != Payment::Off && word.ask.ticket.is_none(),
+                service.settings().audience.0,
+                service.paid(word.ask.ticket.clone()).err(),
             ),
             Err(_) => return refuse(500, "system", "service unavailable"),
         };
-        match (step, word.check, word.why, word.before) {
-            ("start", None, Some(why), None) => {
-                if unpaid {
-                    return refusal(&Refusal::NotPaid);
+        match (step, word.check, word.why.zip(word.signed), word.before) {
+            ("start", None, Some((why, signed)), None) => {
+                if !signed.by(&account, &audience, didit.sites(), now) {
+                    return refuse(403, "signature", "not signed by this account just now");
+                }
+                if let Some(why) = unpaid {
+                    return refusal(&why);
                 }
                 match didit.start(&name, why, now) {
                     Ok((check, url)) => (200, json!({ "check": check, "url": url })),
@@ -779,7 +784,7 @@ impl<K: KeyService, S: Store> App<K, S> {
                         Request {
                             account,
                             person,
-                            proof: "didit".into(),
+                            proof: crate::didit::PROOF.into(),
                             former,
                             ticket: word.ask.ticket,
                             helper: None,
@@ -800,7 +805,7 @@ impl<K: KeyService, S: Store> App<K, S> {
             _ => refuse(
                 400,
                 "request",
-                "start: ask, why; result: ask, check, before; done: ask, check",
+                "start: ask, why, signed; result: ask, check, before; done: ask, check",
             ),
         }
     }
@@ -1284,6 +1289,11 @@ fn didit_no(no: &No, contact: &str) -> Answer {
         )
     };
     match no {
+        No::Open => refuse(
+            409,
+            "didit-open",
+            "a check is open already; it ends by itself after two hours",
+        ),
         No::Waiting => (202, json!({ "state": "waiting" })),
         No::Review => (202, json!({ "state": "review" })),
         No::Year => person("this account had its backup checks for the year"),
