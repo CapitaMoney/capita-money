@@ -9,12 +9,13 @@
 // 0036): no Capita before the verification, the welcome gift with it, and
 // birthdays paid from the uncovered room – which only sales make.
 //
-//   node tests/play-network.mjs [port]      (from app/, default port 8000)
+//   node tests/play-network.mjs [port] [folder]      (from app/, default port 8000, folder: `www` = the built app)
 //
 // Then open the address it prints. Besides the app:
 //   /play/verify?born=1990-05-17&ago=3   the newest account is verified, as if `ago` days ago
 //   /play/pay?cents=250                  somebody pays the newest account (bought Capita: in circulation)
 //   /play/sell?cents=66500               members sold each other this much (market revenue, no money moves)
+//   …&who=<account>                      that account instead of the newest (tests/phones: several phones, one network)
 //   /play/code                           the payment code of "Ben", an account that can be paid
 
 import { createServer } from "node:http";
@@ -28,7 +29,7 @@ import * as M from "../features/wallet/money.js";
 import { ageAt } from "../features/wallet/logic.js";
 
 const port = Number(process.argv[2] ?? 8000);
-const root = join(fileURLToPath(new URL(".", import.meta.url)), "..");
+const root = join(fileURLToPath(new URL(".", import.meta.url)), "..", process.argv[3] ?? ".");
 const origin = `http://localhost:${port}`;
 const GENESIS = "0x" + "c0".repeat(32);
 const ruleVectors = JSON.parse(readFileSync(new URL("./state-vectors.json", import.meta.url), "utf8")).rules;
@@ -53,7 +54,8 @@ function accountBytes(a) {
   return K.concat(
     a.id, some(a.person ? zero(32) : null), Uint8Array.of(0), u64(a.openedAt), zero(2 + 8),
     Uint8Array.of(a.level), some(a.levelUntil === null ? null : u64(a.levelUntil)), Uint8Array.of(0),
-    some(a.born ? Uint8Array.of(y & 255, y >> 8, m, d) : null), Uint8Array.of(a.welcomed ? 1 : 0), zero(16 + 8),
+    some(a.born ? Uint8Array.of(y & 255, y >> 8, m, d) : null), Uint8Array.of(a.welcomed ? 1 : 0),
+    Uint8Array.of(0), zero(16 + 8), // no new-member hold (ADR 0044): the gift comes at once
     zero(8 + 16 + 8), u64(a.paidUntil), u64(a.paidUntil), zero(8 + 8), zero(8 + 8), Uint8Array.of(0),
     zero(8 + 8 + 8), u64(a.moves), zero(8),
   );
@@ -152,10 +154,11 @@ function submit(bytes) {
 // ---------------------------------------------------------------- the play buttons
 function play(path, q) {
   if (path === "code") return `capita:pay?a=${K.hex(ben.id)}&s=${encodeURIComponent(origin + "/svc/")}&n=Ben`;
-  if (!newest) return "Open the app first and give a name: there is no account yet.";
+  const who = q.get("who") ? accounts.get(q.get("who")) : newest;
+  if (!who) return q.get("who") ? null : "Open the app first and give a name: there is no account yet.";
   if (path === "pay") {
     const cents = Number(q.get("cents") ?? 250);
-    newest.cents += cents;
+    who.cents += cents;
     circulation += cents;
     return `Paid ${cents} cents to the newest account.`;
   }
@@ -169,9 +172,9 @@ function play(path, q) {
     const born = q.get("born") ?? "1990-05-17";
     const at = secs() - Number(q.get("ago") ?? 0) * 86400;
     const paid = M.paidOf(today());
-    const first = newest.welcomed ? 0 : Math.max(M.rulesAt(rules, at).issuance.seedCents, paid);
-    Object.assign(newest, { person: true, level: 1, levelUntil: at + 365 * 86400, born, welcomed: true, paidUntil: at });
-    newest.cents += first; newest.moves++;
+    const first = who.welcomed ? 0 : Math.max(M.rulesAt(rules, at).issuance.seedCents, paid);
+    Object.assign(who, { person: true, level: 1, levelUntil: at + 365 * 86400, born, welcomed: true, paidUntil: at });
+    who.cents += first; who.moves++;
     circulation += first;
     return `Verified, born ${born}, ${q.get("ago") ?? 0} days ago; welcome gift ${first} cents.`;
   }
@@ -181,12 +184,15 @@ function play(path, q) {
 // ---------------------------------------------------------------- one address for everything
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json",
   ".webmanifest": "application/manifest+json", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2" };
+// The app inside a phone shell has an address of its own (tests/phones).
+const CORS = { "access-control-allow-origin": "*", "access-control-allow-headers": "content-type" };
 const body = (req) => new Promise((done) => { let s = ""; req.on("data", (c) => (s += c)); req.on("end", () => done(s)); });
 
 createServer(async (req, res) => {
   const url = new URL(req.url, origin);
-  const send = (status, type, text) => { res.writeHead(status, { "content-type": type, "cache-control": "no-store" }); res.end(text); };
+  const send = (status, type, text) => { res.writeHead(status, { "content-type": type, "cache-control": "no-store", ...CORS }); res.end(text); };
   const json = (status, value) => send(status, "application/json", JSON.stringify(value));
+  if (req.method === "OPTIONS") return send(204, "text/plain", "");
   try {
     if (url.pathname === "/rpc" && req.method === "POST") {
       const { id, method, params } = JSON.parse(await body(req));
@@ -200,6 +206,9 @@ createServer(async (req, res) => {
       return json(200, { jsonrpc: "2.0", id, error: { code: -32601, message: "The play network does not know this." } });
     }
     if (url.pathname === "/svc/v1/info") return json(200, { audience: GENESIS, checks: [] });
+    // the hand-over box between two devices: always empty here
+    if (url.pathname === "/svc/v1/relay/take") return json(200, { data: null });
+    if (url.pathname === "/svc/v1/relay/put") return json(200, {});
     if (url.pathname.startsWith("/svc/")) return json(404, { error: "play", message: "The play network verifies nobody: use /play/verify." });
     if (url.pathname.startsWith("/play/")) {
       const said = play(url.pathname.slice(6), url.searchParams);
