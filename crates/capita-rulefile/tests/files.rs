@@ -392,7 +392,7 @@ fn the_register_names_files_that_exist() {
 fn the_overview_lists_every_rule_with_its_status() {
     let set = fixture();
     let lines = set.lines();
-    let values = 129 + set.issuance.ladder.len() + set.caps.country.len();
+    let values = 133 + set.issuance.ladder.len() + set.caps.country.len();
     assert_eq!(lines.len(), values + set.register.len());
     let line = |path: &str| lines.iter().find(|l| l.path == path).unwrap();
     assert_eq!(line("chat.messages_per_day").value, "500");
@@ -443,6 +443,10 @@ fn the_overview_lists_every_rule_with_its_status() {
     assert_eq!(line("voting.face_check").value, "true");
     assert_eq!(line("voting.face_fresh").value, "15 minutes");
     assert_eq!(line("voting.revote_hint_within").value, "50 %");
+    assert_eq!(line("voting.safe_pin").value, "true");
+    assert_eq!(line("voting.pin_digits").value, "4");
+    assert_eq!(line("voting.pin_tries").value, "5");
+    assert_eq!(line("voting.pin_wait").value, "15 minutes");
     assert_eq!(line("voting.council_step").value, "3 days");
     assert_eq!(line("ondevice.policy").value, "phone");
     assert_eq!(line("ondevice.same_person").value, "36.3 %");

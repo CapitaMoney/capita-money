@@ -10,6 +10,7 @@
 export const CORE_EVENTS = Object.freeze([
   "core.account.created", // { name } – a new account on this device (also when a device joins one)
   "core.account.renamed", // { name }
+  "core.network.left", // the network, this device's key and account were forgotten
   "core.key.ready", // this device's key was made and its account opened
   "core.screen.welcome", // a core screen is shown: features paint their parts of it
   "core.screen.home",

@@ -281,11 +281,13 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		//  Measured:  `1937 + o * (129 ±0)`
 		//  Estimated: `12692`
 		// Minimum execution time: 42_264_226_000 picoseconds.
-		Weight::from_parts(30_977_195_831, 12692)
-			// Standard Error: 1_621_430
-			.saturating_add(Weight::from_parts(5_747_378_589, 0).saturating_mul(o.into()))
-			.saturating_add(T::DbWeight::get().reads(7_u64))
-			.saturating_add(T::DbWeight::get().writes(4_u64))
+		// Raised by hand for the third way of every proof and `LastCast`
+		// (ADR 0054: 4 parts per option instead of 3), until measured again:
+		// measured were 30_977_195_831 and 5_747_378_589 per option.
+		Weight::from_parts(33_500_000_000, 12692)
+			.saturating_add(Weight::from_parts(8_200_000_000, 0).saturating_mul(o.into()))
+			.saturating_add(T::DbWeight::get().reads(8_u64))
+			.saturating_add(T::DbWeight::get().writes(5_u64))
 	}
 	/// Storage: `Ballot::LastReencryption` (r:1 w:1)
 	/// Proof: `Ballot::LastReencryption` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
@@ -306,16 +308,17 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		//  Measured:  `0 + o * (577 ±0) + r * (571 ±0)`
 		//  Estimated: `12692 + r * (3049 ±0)`
 		// Minimum execution time: 15_134_243_000 picoseconds.
+		// One more item per ballot read and written by hand (`LastCast`, ADR 0054).
 		Weight::from_parts(15_197_202_000, 12692)
 			// Standard Error: 166_803_343
 			.saturating_add(Weight::from_parts(5_264_293_493, 0).saturating_mul(r.into()))
 			// Standard Error: 164_193_282
 			.saturating_add(Weight::from_parts(3_423_555_800, 0).saturating_mul(o.into()))
 			.saturating_add(T::DbWeight::get().reads(5_u64))
-			.saturating_add(T::DbWeight::get().reads((1_u64).saturating_mul(r.into())))
+			.saturating_add(T::DbWeight::get().reads((2_u64).saturating_mul(r.into())))
 			.saturating_add(T::DbWeight::get().writes(3_u64))
-			.saturating_add(T::DbWeight::get().writes((1_u64).saturating_mul(r.into())))
-			.saturating_add(Weight::from_parts(0, 3049).saturating_mul(r.into()))
+			.saturating_add(T::DbWeight::get().writes((2_u64).saturating_mul(r.into())))
+			.saturating_add(Weight::from_parts(0, 6098).saturating_mul(r.into()))
 	}
 	/// Storage: `Ballot::Polls` (r:1 w:1)
 	/// Proof: `Ballot::Polls` (`max_values`: None, `max_size`: Some(9227), added: 11702, mode: `MaxEncodedLen`)
@@ -578,11 +581,13 @@ impl WeightInfo for () {
 		//  Measured:  `1937 + o * (129 ±0)`
 		//  Estimated: `12692`
 		// Minimum execution time: 42_264_226_000 picoseconds.
-		Weight::from_parts(30_977_195_831, 12692)
-			// Standard Error: 1_621_430
-			.saturating_add(Weight::from_parts(5_747_378_589, 0).saturating_mul(o.into()))
-			.saturating_add(RocksDbWeight::get().reads(7_u64))
-			.saturating_add(RocksDbWeight::get().writes(4_u64))
+		// Raised by hand for the third way of every proof and `LastCast`
+		// (ADR 0054: 4 parts per option instead of 3), until measured again:
+		// measured were 30_977_195_831 and 5_747_378_589 per option.
+		Weight::from_parts(33_500_000_000, 12692)
+			.saturating_add(Weight::from_parts(8_200_000_000, 0).saturating_mul(o.into()))
+			.saturating_add(RocksDbWeight::get().reads(8_u64))
+			.saturating_add(RocksDbWeight::get().writes(5_u64))
 	}
 	/// Storage: `Ballot::LastReencryption` (r:1 w:1)
 	/// Proof: `Ballot::LastReencryption` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
@@ -603,16 +608,17 @@ impl WeightInfo for () {
 		//  Measured:  `0 + o * (577 ±0) + r * (571 ±0)`
 		//  Estimated: `12692 + r * (3049 ±0)`
 		// Minimum execution time: 15_134_243_000 picoseconds.
+		// One more item per ballot read and written by hand (`LastCast`, ADR 0054).
 		Weight::from_parts(15_197_202_000, 12692)
 			// Standard Error: 166_803_343
 			.saturating_add(Weight::from_parts(5_264_293_493, 0).saturating_mul(r.into()))
 			// Standard Error: 164_193_282
 			.saturating_add(Weight::from_parts(3_423_555_800, 0).saturating_mul(o.into()))
 			.saturating_add(RocksDbWeight::get().reads(5_u64))
-			.saturating_add(RocksDbWeight::get().reads((1_u64).saturating_mul(r.into())))
+			.saturating_add(RocksDbWeight::get().reads((2_u64).saturating_mul(r.into())))
 			.saturating_add(RocksDbWeight::get().writes(3_u64))
-			.saturating_add(RocksDbWeight::get().writes((1_u64).saturating_mul(r.into())))
-			.saturating_add(Weight::from_parts(0, 3049).saturating_mul(r.into()))
+			.saturating_add(RocksDbWeight::get().writes((2_u64).saturating_mul(r.into())))
+			.saturating_add(Weight::from_parts(0, 6098).saturating_mul(r.into()))
 	}
 	/// Storage: `Ballot::Polls` (r:1 w:1)
 	/// Proof: `Ballot::Polls` (`max_values`: None, `max_size`: Some(9227), added: 11702, mode: `MaxEncodedLen`)

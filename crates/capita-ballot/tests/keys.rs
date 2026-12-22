@@ -6,7 +6,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, missing_docs)]
 
 use ark_bn254::Fr;
-use capita_ballot::ballot::make::{ballot, Voter};
+use capita_ballot::ballot::make::{ballot, Vote, Voter};
 use capita_ballot::census::{commitment, path_and_root, poseidon, scope};
 use capita_ballot::snark::prove::{proving_key, verifying_key_of};
 use capita_ballot::snark::{Groth16Poseidon, MembershipProof};
@@ -48,6 +48,14 @@ fn shipped_keys_belong_together() {
         depth: DEPTH,
         proving_key: &pk,
     };
-    let b = ballot(&ctx, &voter, &[true, false], 1, &mut rng).unwrap();
-    assert_eq!(b.verify::<Groth16Poseidon>(&ctx, VK), Ok(()));
+    let b = ballot(
+        &ctx,
+        &voter,
+        Vote::Choose(&[true, false]),
+        1,
+        None,
+        &mut rng,
+    )
+    .unwrap();
+    assert_eq!(b.verify::<Groth16Poseidon>(&ctx, None, VK), Ok(()));
 }

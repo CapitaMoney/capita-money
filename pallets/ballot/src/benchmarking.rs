@@ -407,6 +407,16 @@ mod benchmarks {
         });
         let mut r = rng();
         let old = zeros(&b.key, o, &mut r);
+        // The proofs of the benchmark's ballots refer to a first ballot
+        // whose ciphertexts are the pairs of nothing.
+        LastCast::<T>::insert(
+            id,
+            ballot.nullifier,
+            BoundedVec::<Ciphertext, T::MaxOptions>::truncate_from(vec![
+                capita_ballot::elgamal::Pair::zero().wire();
+                o as usize
+            ]),
+        );
         Ballots::<T>::insert(
             id,
             ballot.nullifier,

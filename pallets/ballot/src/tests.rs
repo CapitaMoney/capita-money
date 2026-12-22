@@ -6,7 +6,7 @@
 //! re-encryption, count by three of five trustees.
 
 use ark_bn254::{Bn254, Fr};
-use capita_ballot::ballot::make::{ballot, Voter};
+use capita_ballot::ballot::make::{ballot, Vote, Voter};
 use capita_ballot::ballot::Ballot as BallotData;
 use capita_ballot::census::{commitment, path_and_root, poseidon, secret_from};
 use capita_ballot::elgamal::{reencrypt, Pair};
@@ -156,6 +156,18 @@ fn make(
     round: u8,
     r: &mut ChaCha20Rng,
 ) -> BallotData {
+    make_vote(keys, poll, voter, Some(choice), round, r)
+}
+
+/// `choice` none: the ballot under the safe PIN.
+fn make_vote(
+    keys: &Keys,
+    poll: u32,
+    voter: u8,
+    choice: Option<usize>,
+    round: u8,
+    r: &mut ChaCha20Rng,
+) -> BallotData {
     let p = Polls::<Test>::get(poll).unwrap();
     let leaves: Vec<Fr> = Ballot::census_of(&p)
         .iter()
@@ -170,14 +182,28 @@ fn make(
         "the phone rebuilds the poll's census"
     );
     let ctx = Ballot::context(&p);
-    let chosen: Vec<bool> = (0..p.options.len()).map(|i| i == choice).collect();
+    let chosen: Vec<bool> = (0..p.options.len()).map(|i| Some(i) == choice).collect();
     let v = Voter {
         secret: secret(voter),
         path,
         depth: DEPTH,
         proving_key: &keys.proving,
     };
-    ballot(&ctx, &v, &chosen, round, r).unwrap()
+    let vote = match choice {
+        Some(_) => Vote::Choose(&chosen),
+        None => Vote::Unchanged,
+    };
+    let nullifier = capita_ballot::ballot::make::nullifier_of(&ctx, &v.secret).unwrap();
+    let before = crate::LastCast::<Test>::get(poll, nullifier).filter(|_| round > 1);
+    ballot(
+        &ctx,
+        &v,
+        vote,
+        round,
+        before.as_ref().map(|c| c.as_slice()),
+        r,
+    )
+    .unwrap()
 }
 
 /// The fingerprint of a poll's encrypted sum, as a trustee names it.
@@ -1131,6 +1157,11 @@ fn bad_decryptions_until_the_council_fails() {
 const BENCH_BALLOTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/bench-ballots.scale");
 const TEST_VK: &[u8] = include_bytes!("../../../crates/capita-ballot/keys/census-20.vk");
 
+/// The ballot before the benchmarks' ballots: the pairs of nothing.
+fn nothing(options: u8) -> Vec<capita_ballot::Ciphertext> {
+    vec![capita_ballot::elgamal::Pair::zero().wire(); usize::from(options)]
+}
+
 /// Makes `bench-ballots.scale` again: one voter in a census of one leaf of
 /// the test chains' depth 20, a re-vote (round 2) with 2 … 8 options
 /// choosing all of them (the widest range proof). Run after a change of
@@ -1173,7 +1204,15 @@ fn write_bench_ballots() {
                 proving_key: &proving,
             };
             let all = vec![true; usize::from(options)];
-            ballot(&ctx, &voter, &all, 2, &mut r).unwrap()
+            ballot(
+                &ctx,
+                &voter,
+                Vote::Choose(&all),
+                2,
+                Some(&nothing(options)),
+                &mut r,
+            )
+            .unwrap()
         })
         .collect();
     std::fs::write(BENCH_BALLOTS, (scope, key, root, ballots).encode()).unwrap();
@@ -1200,7 +1239,7 @@ fn bench_ballots_hold() {
             max: options,
         };
         assert_eq!(b.round, 2);
-        b.verify::<capita_ballot::Groth16Poseidon>(&ctx, TEST_VK)
+        b.verify::<capita_ballot::Groth16Poseidon>(&ctx, Some(&nothing(options)), TEST_VK)
             .unwrap();
     }
 }
@@ -1266,5 +1305,96 @@ fn a_poll_keeps_its_proposal_and_research_basis_for_good() {
             ),
             Error::<Test>::Text
         );
+    });
+}
+
+/// The safe PIN (ADR 0054): a ballot cast under force leaves the voter's
+/// vote as it was – before the voter's own, after it, and when the block
+/// author re-encrypted in between – and looks like any other.
+#[test]
+fn a_ballot_under_force_changes_nothing_and_shows_nothing() {
+    let k = keys();
+    new_test_ext(k.verifying.clone()).execute_with(|| {
+        let mut r = rng(54);
+        for voter in 1..=2 {
+            register(voter);
+        }
+        let shares = ready_council(&mut r);
+        let poll = open_poll(2);
+        let cast = |b: BallotData| Ballot::cast(RuntimeOrigin::none(), poll, b);
+        let reencrypted = |seed: u8| {
+            let plan = Ballot::plan_reencryption(&[seed; 32]);
+            assert!(!plan.is_empty());
+            assert_ok!(Ballot::reencrypt(RuntimeOrigin::none(), plan));
+        };
+        // voter 1 is forced first and votes freely later
+        let forced = make_vote(&k, poll, 1, None, 1, &mut r);
+        assert_ok!(cast(forced.clone()));
+        next_block();
+        reencrypted(1);
+        next_block();
+        let free = make(&k, poll, 1, 0, 2, &mut r);
+        let shape = |b: &BallotData| (b.choices.len(), codec::Encode::encoded_size(b));
+        assert_ok!(cast(free.clone()));
+        next_block();
+        reencrypted(2);
+        next_block();
+        // a ballot made after another one than the last is refused
+        let nullifier = free.nullifier;
+        let last = crate::LastCast::<Test>::get(poll, nullifier).unwrap();
+        crate::LastCast::<Test>::insert(
+            poll,
+            nullifier,
+            sp_runtime::BoundedVec::truncate_from(forced.choices),
+        );
+        let stale = make_vote(&k, poll, 1, None, 3, &mut r);
+        crate::LastCast::<Test>::insert(poll, nullifier, last);
+        assert_noop!(cast(stale), Error::<Test>::BallotProof);
+        // … and is forced again
+        let again = make_vote(&k, poll, 1, None, 3, &mut r);
+        assert_eq!(shape(&again), shape(&free));
+        assert_ok!(cast(again));
+        // voter 2 is only ever forced: the ballot is there, no option gets it
+        next_block();
+        assert_ok!(cast(make_vote(&k, poll, 2, None, 1, &mut r)));
+        assert_eq!(Polls::<Test>::get(poll).unwrap().voters, 2);
+
+        advance(DAY);
+        let sum = digest(poll);
+        for j in [1u16, 2, 3] {
+            let partials = partials_of(poll, j, &shares, &mut r);
+            let counts = (j == 3).then(|| vec![1, 0]);
+            assert_ok!(Ballot::decrypt(
+                signed(&trustee_account(j)),
+                poll,
+                sum,
+                partials,
+                counts
+            ));
+        }
+        let result = Polls::<Test>::get(poll).unwrap().result.unwrap();
+        assert_eq!(result.into_inner(), vec![1, 0]);
+    });
+}
+
+/// A ballot from before `LastCast` was kept: the voter can change it even
+/// when the block author re-encrypts it while the new one is on its way.
+#[test]
+fn a_ballot_from_before_the_upgrade_can_still_be_changed() {
+    let k = keys();
+    new_test_ext(k.verifying.clone()).execute_with(|| {
+        let mut r = rng(55);
+        register(1);
+        ready_council(&mut r);
+        let poll = open_poll(2);
+        let first = make(&k, poll, 1, 0, 1, &mut r);
+        assert_ok!(Ballot::cast(RuntimeOrigin::none(), poll, first.clone()));
+        // what the phone reads and works with
+        let second = make(&k, poll, 1, 1, 2, &mut r);
+        crate::LastCast::<Test>::remove(poll, first.nullifier);
+        next_block();
+        let plan = Ballot::plan_reencryption(&[3; 32]);
+        assert_ok!(Ballot::reencrypt(RuntimeOrigin::none(), plan));
+        assert_ok!(Ballot::cast(RuntimeOrigin::none(), poll, second));
     });
 }

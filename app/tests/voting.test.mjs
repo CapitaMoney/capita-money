@@ -34,6 +34,10 @@ test("the rules the app reads are those of rules/alpha.toml", () => {
   assert.equal(RULES.maxRevotes, Number(value("max_revotes")));
   assert.equal(String(RULES.faceCheck), value("face_check"));
   assert.equal(RULES.faceFresh, secs(value("face_fresh")));
+  assert.equal(String(RULES.safePin), value("safe_pin"));
+  assert.equal(RULES.pinDigits, Number(value("pin_digits")));
+  assert.equal(RULES.pinTries, Number(value("pin_tries")));
+  assert.equal(RULES.pinWait, secs(value("pin_wait")));
   const look = (name) => toml.match(new RegExp(`\\[ondevice\\.${name}\\]\\nvalue = "?([^"\\n]*)"?`))[1];
   const share = (name) => Number((parseFloat(look(name)) / 100).toFixed(6));
   assert.deepEqual(RULES.look, {
@@ -48,6 +52,7 @@ test("storage addresses are the runtime's", () => {
   assert.equal(hex(V.at.poll(0)), strip(vectors.poll.at));
   assert.equal(hex(V.at.leaves(0)), strip(vectors.leaves.at));
   assert.equal(hex(V.at.ballot(0, vectors.ballot.nullifier)), strip(vectors.storedBallot.at));
+  assert.equal(hex(V.at.lastCast(0, vectors.ballot.nullifier)), strip(vectors.lastCast.at));
 });
 
 test("stored values decode to what the runtime says they mean", () => {
@@ -58,6 +63,7 @@ test("stored values decode to what the runtime says they mean", () => {
   for (const k of ["root", "scope", "key"]) assert.equal(p[k], vectors.poll[k], k);
   assert.deepEqual(p.result, vectors.poll.result);
   assert.equal(V.decodeStoredBallot(fromHex(vectors.storedBallot.value)).round, vectors.storedBallot.round);
+  assert.deepEqual(V.decodeChoices(fromHex(vectors.lastCast.value)), vectors.ballot.choices);
   const leaves = V.decodeLeaves(fromHex(vectors.leaves.value));
   assert.equal(leaves[0].commitment, vectors.commitment);
   assert.deepEqual(V.censusOf(p, [leaves]), [vectors.commitment]);
@@ -78,16 +84,28 @@ test("a ballot made on the phone passes the chain's check, and only for its poll
   const { secret } = wasm.run("secret", { random: "07".repeat(64) });
   wasm.loadKey(new Uint8Array(readFileSync(here("../features/voting/keys/census-20.pk"))));
   const context = V.contextOf(p);
-  const made = wasm.run("ballot", { poll: 0, context, leaves, secret, chosen: [false, true], round: 2, random: "05".repeat(32) });
-  assert.equal(made.ballot.nullifier, vectors.ballot.nullifier, "the same voter, the same tag");
+  const previous = V.decodeChoices(fromHex(vectors.lastCast.value));
   const key = hex(readFileSync(here("../../crates/capita-ballot/keys/census-20.vk")));
-  assert.equal(wasm.run("verify", { context, ballot: made.ballot, key }), true);
-  assert.throws(() => wasm.run("verify", { context: { ...context, scope: context.root }, ballot: made.ballot, key }));
+  const ask = { poll: 0, context, leaves, secret, chosen: [false, true], keep: false, round: 2, previous, random: "05".repeat(32) };
+  const made = wasm.run("ballot", ask);
+  assert.equal(made.ballot.nullifier, vectors.ballot.nullifier, "the same voter, the same tag");
+  assert.equal(wasm.run("verify", { context, ballot: made.ballot, previous, key }), true);
+  assert.throws(() => wasm.run("verify", { context: { ...context, scope: context.root }, ballot: made.ballot, previous, key }));
+  // under the safe PIN (ADR 0054): passes as well, and is as long to the byte
+  const safe = wasm.run("ballot", { ...ask, keep: true });
+  assert.equal(wasm.run("verify", { context, ballot: safe.ballot, previous, key }), true);
+  assert.equal(safe.call.length, made.call.length);
+  // a ballot holds only after the one it was made after
+  assert.throws(() => wasm.run("verify", { context, ballot: safe.ballot, key }));
+  assert.throws(() => wasm.run("ballot", { ...ask, previous: null }));
+  // which of the two it is has to be said
+  assert.throws(() => wasm.run("ballot", { ...ask, keep: undefined }), /keep/);
   // someone outside the census
   const outsider = wasm.run("secret", { random: "09".repeat(64) }).secret;
-  assert.throws(() => wasm.run("ballot", { poll: 0, context, leaves, secret: outsider, chosen: [true, false], round: 1, random: "01".repeat(32) }), /census/);
+  const first = { ...ask, chosen: [true, false], round: 1, previous: null, random: "01".repeat(32) };
+  assert.throws(() => wasm.run("ballot", { ...first, secret: outsider }), /census/);
   // two options where one is allowed
-  assert.throws(() => wasm.run("ballot", { poll: 0, context, leaves, secret, chosen: [true, true], round: 1, random: "01".repeat(32) }));
+  assert.throws(() => wasm.run("ballot", { ...first, chosen: [true, true] }));
 });
 
 // ------------------------------------------------------------ the trustee
