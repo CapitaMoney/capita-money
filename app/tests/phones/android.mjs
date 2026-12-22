@@ -70,7 +70,9 @@ const lock = setInterval(() => {
   } catch { /* the next look */ } finally { busy = false; }
 }, 2000);
 const held = pagePhone(page, { dir: DIR, play: net.play });
-const phone = { ...held, shot: async (name) => picture(name) };
+// The picture is the phone's own, so it waits until the page is on the glass.
+const painted = `new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => ok(true), 400))))`;
+const phone = { ...held, shot: async (name) => { await page.evaluate(painted); picture(name); } };
 const result = await walk(phone, { net: net.address, say: (n) => console.log(n) }).catch(async (e) => {
   picture("stopped-here");
   return { seen: [], faults: [`stopped: ${e.message}`, ...(await held.problems())] };
