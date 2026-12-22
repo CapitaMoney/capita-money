@@ -11,7 +11,8 @@
 // FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
 // for more details: <https://www.gnu.org/licenses/>.
 
-//! The market (rules 36 and 42, `docs/adr/0057-escrow.md`).
+//! The market (rules 36 and 42, `docs/adr/0057-escrow.md`) and the registry
+//! of works (rules 27 and 28, `docs/adr/0058-registry-of-works.md`).
 //!
 //! Wiring only. `pallet-capita-market` keeps the sales and pays through the
 //! ledger; the ledger asks what is held (`crate::kudos::Holders`).
@@ -20,10 +21,13 @@ use capita_core::account::AccountStatus;
 use capita_core::types::{AccountId as CoreId, Amount, Timestamp};
 use frame_support::dispatch::DispatchResult;
 use frame_support::storage::with_storage_layer;
+
 use frame_support::weights::Weight;
 use pallet_capita::WeightInfo as _;
 
-use crate::{Capita, Runtime};
+use capita_goods::sanction::Action;
+
+use crate::{Capita, Market, Runtime, Works};
 
 /// The ledger as the market sees it.
 pub struct Ledger;
@@ -68,5 +72,51 @@ impl pallet_capita_market::Ledger for Ledger {
             .saturating_add(Weights::record_sale())
             .saturating_add(<crate::funnel::Watchers as pallet_capita::Watch>::weight())
             .saturating_add(<crate::kudos::Holders as pallet_capita::Holds>::weight())
+    }
+}
+
+/// The registry of works as the market sees it.
+pub struct Goods;
+
+impl pallet_capita_market::Goods for Goods {
+    fn for_sale(item: &[u8; 32], seller: &CoreId) -> bool {
+        Works::for_sale(item, seller)
+    }
+
+    fn free_from(item: &[u8; 32]) -> Option<Timestamp> {
+        Works::free_from(item)
+    }
+
+    fn allows(first: &CoreId, action: Action, now: Timestamp) -> bool {
+        Works::allows(first, action, now)
+    }
+
+    fn weight() -> Weight {
+        Works::weight()
+    }
+}
+
+/// The accounts as the registry of works sees them.
+pub struct Sellers;
+
+impl pallet_capita_works::Accounts for Sellers {
+    fn now() -> Timestamp {
+        Capita::now()
+    }
+
+    fn first(account: &CoreId) -> CoreId {
+        Market::first(account)
+    }
+
+    fn may_sell(account: &CoreId) -> bool {
+        Capita::status_of(account) == Some(AccountStatus::Active)
+            && Capita::person_of(account).is_some()
+            && Market::allows(&Market::first(account), Action::Sell, Capita::now())
+    }
+
+    fn weight() -> Weight {
+        <Runtime as frame_system::Config>::DbWeight::get()
+            .reads(5)
+            .saturating_add(Works::weight())
     }
 }

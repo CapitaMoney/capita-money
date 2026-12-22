@@ -19,6 +19,7 @@ members = [
     "crates/capita-marks",
     "crates/capita-mrtd",
     "crates/capita-person-key",
+    "crates/capita-prints",
     "crates/capita-rulefile",
     "crates/capita-rules",
     "pallets/ballot",
@@ -62,6 +63,7 @@ default-members = [
     "crates/capita-marks",
     "crates/capita-mrtd",
     "crates/capita-person-key",
+    "crates/capita-prints",
     "crates/capita-rulefile",
     "crates/capita-rules",
     "tools/rule-check",
@@ -90,6 +92,8 @@ capita-keyshare-service = { path = "services/keyshare" }
 # service turns `check` on.
 capita-mrtd = { path = "crates/capita-mrtd", default-features = false }
 capita-person-key = { path = "crates/capita-person-key", default-features = false }
+capita-marks = { path = "crates/capita-marks" }
+capita-prints = { path = "crates/capita-prints" }
 capita-rulefile = { path = "crates/capita-rulefile" }
 capita-rules = { path = "crates/capita-rules", default-features = false }
 pallet-capita = { path = "pallets/capita", default-features = false }

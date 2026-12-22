@@ -76,17 +76,23 @@ pub trait Ledger {
 /// What the pallet asks about the thing sold and about other bans: the
 /// registry of works (rules 27 and 28). `()`: nothing special about any.
 pub trait Goods {
+    /// Whether `seller` (first key) may sell `item`: not somebody else's
+    /// work, not one that is held.
+    fn for_sale(item: &[u8; 32], seller: &CoreId) -> bool;
     /// Until when the earnings of `item` are held, if it is a new work.
     fn free_from(item: &[u8; 32]) -> Option<Timestamp>;
     /// Whether another ladder allows `account` to do `action` at `now`.
     /// `account` is the first key it had: one person, one account, so a ban
     /// survives a new key and a new verification.
     fn allows(account: &CoreId, action: capita_goods::sanction::Action, now: Timestamp) -> bool;
-    /// The most one of the two costs.
+    /// The most one of them costs.
     fn weight() -> Weight;
 }
 
 impl Goods for () {
+    fn for_sale(_: &[u8; 32], _: &CoreId) -> bool {
+        true
+    }
     fn free_from(_: &[u8; 32]) -> Option<Timestamp> {
         None
     }
@@ -234,6 +240,8 @@ pub mod pallet {
         SellerBanned,
         /// The buyer may not buy now.
         BuyerBanned,
+        /// The work is somebody else's, or held.
+        NotForSale,
         /// That order is paid already, or was lately.
         OrderTaken,
         /// No such sale.
@@ -299,6 +307,7 @@ pub mod pallet {
                 !T::Ledger::gone(&seller) && Self::allows(&shop, Action::Sell, now),
                 Error::<T>::SellerBanned
             );
+            ensure!(T::Goods::for_sale(&item, &shop), Error::<T>::NotForSale);
             ensure!(
                 Self::allows(&Self::first(&buyer), Action::Buy, now),
                 Error::<T>::BuyerBanned
@@ -635,7 +644,7 @@ pub mod pallet {
         pub fn buy_weight() -> Weight {
             T::DbWeight::get()
                 .reads_writes(14, 8)
-                .saturating_add(T::Goods::weight().saturating_mul(2))
+                .saturating_add(T::Goods::weight().saturating_mul(3))
                 .saturating_add(Weight::from_parts(40_000_000, 2_048))
         }
 

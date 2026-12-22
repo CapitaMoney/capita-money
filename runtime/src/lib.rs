@@ -118,7 +118,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     spec_name: alloc::borrow::Cow::Borrowed("capita-test"),
     impl_name: alloc::borrow::Cow::Borrowed("capita-test"),
     authoring_version: 1,
-    spec_version: 27,
+    spec_version: 28,
     impl_version: 1,
     apis: apis::RUNTIME_API_VERSIONS,
     transaction_version: 6,
@@ -341,4 +341,11 @@ mod runtime {
     /// sellers. Closed (`market.open`) until the app has a market.
     #[runtime::pallet_index(30)]
     pub type Market = pallet_capita_market;
+
+    /// The registry of works (rules 27 and 28, ADR 0058): who registered
+    /// which file first, uploads held for a look, the copyright ladder. Its
+    /// index is part of the bytes the checking service writes
+    /// (`services/works/src/chain.rs`).
+    #[runtime::pallet_index(31)]
+    pub type Works = pallet_capita_works;
 }

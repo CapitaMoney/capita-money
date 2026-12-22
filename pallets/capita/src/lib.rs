@@ -144,7 +144,13 @@ pub trait Holds {
     fn promised(_: &capita_core::types::AccountId) -> bool {
         false
     }
-    /// The most one of the three costs.
+    /// Whether a full ban keeps `account` from sending and receiving Capita
+    /// (rule 27). What it claims by age, repays or owes for a purchase goes
+    /// on.
+    fn barred(_: &capita_core::types::AccountId, _: capita_core::types::Timestamp) -> bool {
+        false
+    }
+    /// The most one of them costs.
     fn weight() -> frame_support::weights::Weight;
 }
 
@@ -608,6 +614,9 @@ pub mod pallet {
         OnHold,
         /// Something bought is still held in the account: first the sale ends.
         OpenPurchases,
+        /// One of the two is under a full ban: no Capita sent or received
+        /// (rule 27).
+        Barred,
     }
 
     impl<T> From<CoreError> for Error<T> {
@@ -704,7 +713,10 @@ pub mod pallet {
             .saturating_add(T::Watch::weight())
             .saturating_add(T::Holds::weight()))]
         pub fn transfer(origin: OriginFor<T>, to: T::AccountId, amount: Amount) -> DispatchResult {
-            Self::do_pay(Self::id(ensure_signed(origin)?), Self::id(to), amount)
+            let (who, to) = (Self::id(ensure_signed(origin)?), Self::id(to));
+            Self::ensure_free(&who)?;
+            Self::ensure_free(&to)?;
+            Self::do_pay(who, to, amount)
         }
 
         /// Move the caller to another step of the incentive ladder.
@@ -759,6 +771,8 @@ pub mod pallet {
         #[pallet::weight(T::WeightInfo::accept_loan().saturating_add(T::Holds::weight()))]
         pub fn accept_loan(origin: OriginFor<T>, lender: T::AccountId) -> DispatchResult {
             let (who, lender) = (Self::id(ensure_signed(origin)?), Self::id(lender));
+            Self::ensure_free(&who)?;
+            Self::ensure_free(&lender)?;
             let amount = LoanOffers::<T>::take(lender, who).ok_or(Error::<T>::NoLoanOffer)?;
             let (now, list) = Self::context(&[], &[who, lender])?;
             let params = in_force_at(&list, now).map_err(Self::rule)?;
@@ -1119,6 +1133,13 @@ pub mod pallet {
             Ok(())
         }
 
+        /// Refuses who is under a full ban (rule 27), under whatever key.
+        fn ensure_free(account: &CoreId) -> DispatchResult {
+            let barred = T::Holds::barred(&Self::resolve(*account), Self::now());
+            ensure!(!barred, Error::<T>::Barred);
+            Ok(())
+        }
+
         /// The balance of `account` less what is held back in it at `now`:
         /// what its key may spend (with its credit line).
         pub fn free(account: &CoreId, now: Timestamp) -> Result<Balance, DispatchError> {
@@ -1128,15 +1149,15 @@ pub mod pallet {
         }
 
         /// What `account` could give away now without credit: its free
-        /// balance, if positive, the account active and the verification of
-        /// its person not run out; else nothing.
+        /// balance, if positive, the account active and not barred, and the
+        /// verification of its person not run out; else nothing.
         pub fn spendable(account: &CoreId) -> Amount {
             let now = Self::now();
             let may = Accounts::<T>::get(account).is_some_and(|s| {
                 s.status == AccountStatus::Active
                     && s.held_until.is_none()
                     && (s.person.is_none() || issuance::level_at(&s, now).0 > 0)
-            });
+            }) && !T::Holds::barred(account, now);
             match (may, Self::free(account, now)) {
                 (true, Ok(free)) => free.positive_part(),
                 _ => Amount::ZERO,

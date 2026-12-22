@@ -298,6 +298,17 @@ fn who_may_buy_and_sell() {
         // banned by the other ladder
         assert_noop!(buy(66, SELLER, 1), Error::<Test>::BuyerBanned);
         assert_noop!(buy(BUYER, 66, 1), Error::<Test>::SellerBanned);
+        assert_noop!(
+            Market::buy(
+                origin(BUYER),
+                account(SELLER),
+                STOLEN,
+                [1; 32],
+                Amount::from_cents(1),
+                Delivery::Digital,
+            ),
+            Error::<Test>::NotForSale
+        );
         // anyone may buy
         assert_ok!(buy(NOBODY, SELLER, 1));
         Open::set(&false);

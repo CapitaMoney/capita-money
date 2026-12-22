@@ -24,7 +24,7 @@ use frame_support::dispatch::DispatchResult;
 use frame_support::weights::Weight;
 use pallet_capita::WeightInfo as _;
 
-use crate::{Capita, Kudos, Market, Runtime};
+use crate::{Capita, Kudos, Market, Runtime, Works};
 
 /// Who holds Capita back in accounts: the reserved kudos and the running
 /// purchases (`crate::market`).
@@ -51,8 +51,18 @@ impl pallet_capita::Holds for Holders {
         !Market::held(account).is_zero()
     }
 
+    fn barred(account: &CoreId, now: Timestamp) -> bool {
+        !Works::allows(
+            &Market::first(account),
+            capita_goods::sanction::Action::Send,
+            now,
+        )
+    }
+
     fn weight() -> Weight {
-        Kudos::weight().saturating_add(Market::weight())
+        Kudos::weight()
+            .saturating_add(Market::weight())
+            .saturating_add(Works::weight().saturating_mul(2))
     }
 }
 
@@ -77,6 +87,11 @@ impl pallet_capita_kudos::Ledger for Ledger {
     }
 
     fn pay(from: CoreId, to: CoreId, amount: Amount) -> DispatchResult {
+        // What was promised before a ban is given; who is banned gets nothing.
+        frame_support::ensure!(
+            !<Holders as pallet_capita::Holds>::barred(&to, Capita::now()),
+            pallet_capita::Error::<Runtime>::Barred
+        );
         Capita::do_pay(from, to, amount)
     }
 
