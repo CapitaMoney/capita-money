@@ -10,7 +10,7 @@ Status: accepted (2026-12-21). Built: rules `kudos.reserve_for` (90 days; dev-fa
 ## Options – what a reservation is keyed by
 - **A: a hash of the site's address or mail.** Guessable (a list of domains is enough to find who got kudos), and proves nothing: whoever claims must still show they own the site – a check by a server.
 - **B: a hash of a random secret** that travels in the giver's mail; the receiver claims by sending the secret.
-- **C: a one-time key pair.** The giver's app makes a fresh Ed25519 key; the reservation is keyed by its public half; the secret half travels only in the giver's mail. To claim, the receiver signs „capita kudos claim ‖ key ‖ receiving account“ with it.
+- **C: a one-time key pair.** The giver's app makes a fresh Ed25519 key; the reservation is keyed by its public half; the secret half travels only in the giver's mail. To claim, the receiver signs „capita kudos claim ‖ key ‖ receiving account“ with it. A web view older than Chrome 137 does not know Ed25519: `app/chain/ed25519.js` then makes key and signature itself, with the secret numbers hidden behind random ones; only for this one-time secret, never for a member's key.
 
 Naive second opinions (Haiku, Sonnet; root `CLAUDE.md` Work 9): both chose B, both warned against A (guessable, publishes who gets kudos), Sonnet proposed carrying the secret after „#“ in the link so no web server sees it. Chosen: **C**, with Sonnet's „#“. C is B without its weak spot: a claim under B shows the secret in the transaction pool before it is in a block, and anybody watching could send the same secret for their own account first; under C the signature names the receiving account, so a claim seen on its way cannot be redirected. It costs one signature check (about 50 µs).
 
