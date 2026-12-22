@@ -106,8 +106,9 @@ export const html = `
     <p>You have two PINs. With your voting PIN, your vote counts. Your safe PIN is for a moment when somebody forces you to vote: everything looks the same, but your vote stays as it was.</p>
     <p>If you ever change your PINs with your safe PIN, neither of the new ones counts. When you are alone again, tap “I forgot my PINs” and choose new ones.</p>
     <p class="fine">Nobody can see which of the two you typed – not the person beside you, and not {app}. Choose them when you are alone.</p>
+    <p class="card" id="pins-later" hidden>You choose your PINs when you take part in polls.</p>
     <form id="pins-form" autocomplete="off">
-      <div class="fields" id="pins-now"><label class="label" for="pins-now-in">One of your PINs now</label>
+      <div class="fields" id="pins-now"><label class="label" for="pins-now-in">Your voting PIN now</label>
       <input id="pins-now-in" class="field small" type="password" inputmode="numeric" autocomplete="off"></div>
       <div class="fields"><label class="label" for="pins-voting">New voting PIN</label>
       <input id="pins-voting" class="field small" type="password" inputmode="numeric" autocomplete="off" required></div>
@@ -423,19 +424,13 @@ export function install(core) {
   // ------------------------------------------------------------ the two PINs
   const stored = (name) => { try { return JSON.parse(store.get(name)); } catch { return null; } };
   const pinShape = (pin) => new RegExp(`^\\d{${RULES.pinDigits}}$`).test(pin);
+  const kept = { get: stored, set: (name, value) => store.set(name, JSON.stringify(value)) };
   /** What `pin` opens, or null after saying why not. Both PINs say nothing. */
   async function tryPin(pin, say) {
-    const waits = () => {
-      const until = P.waitsUntil(stored("wrong"), now(), RULES);
-      if (until) say(t("Too many wrong PINs. Try again at {time}.", { time: new Date(until * 1000).toLocaleTimeString(W.locale, { hour: "2-digit", minute: "2-digit" }) }));
-      return !!until;
-    };
-    if (waits()) return null;
-    const opened = pinShape(pin) ? await P.openPin(stored("pins"), pin) : null;
-    if (opened) return opened;
-    store.set("wrong", JSON.stringify(P.oneMoreWrong(stored("wrong"), now(), RULES)));
-    if (!waits()) say(t("That is neither of your two PINs."));
-    return null;
+    const { opened, until } = await P.tryPin(kept, pin, now, RULES);
+    if (until) say(t("Too many wrong PINs. Try again at {time}.", { time: new Date(until * 1000).toLocaleTimeString(W.locale, { hour: "2-digit", minute: "2-digit" }) }));
+    else if (!opened) say(t("That is neither of your two PINs."));
+    return opened ?? null;
   }
   /** Asks for a PIN until one of the two is typed; ends with the screen. */
   function askPin(say) {
@@ -448,11 +443,15 @@ export function install(core) {
     return new Promise((resolve, reject) => {
       const signal = task.run("poll");
       signal.addEventListener("abort", () => reject(new Left()), { once: true });
+      let looking = false;
       form.onsubmit = async (e) => {
         e.preventDefault();
+        if (looking) return;
+        looking = true;
         const pin = input.value;
         input.value = "";
         const opened = await tryPin(pin, say).catch(reject);
+        looking = false;
         if (opened) resolve(opened);
       };
     }).finally(() => {
@@ -469,9 +468,12 @@ export function install(core) {
     $("#pins-form").reset();
     for (const id of ["#pins-now-in", "#pins-voting", "#pins-voting-2", "#pins-safe", "#pins-safe-2"]) $(id).maxLength = RULES.pinDigits;
     const first = !stored("pins");
+    // before joining there is no vote to guard, and nobody else shall choose
+    $("#pins-form").hidden = !secret();
+    $("#pins-later").hidden = !!secret();
     if (forgotten && !canReset()) forgotten = false;
     $("#pins-now").hidden = first || forgotten;
-    $("#pins-forgot").hidden = first || forgotten;
+    $("#pins-forgot").hidden = first || forgotten || !secret();
     $("#pins-status").textContent = t("Each PIN has {n} digits.", { n: RULES.pinDigits });
   }
   $("#pins-forgot").addEventListener("click", () => {
@@ -497,6 +499,10 @@ export function install(core) {
       if (stored("pins") && !forgotten) {
         opened = await tryPin(value("#pins-now-in"), say);
         if (!opened) return;
+        // The same digits again would leave old PINs open, one of them
+        // perhaps no longer counting, and nothing would tell the voter.
+        const now = stored("pins");
+        if ((await P.openPin(now, voting)) || (await P.openPin(now, safe))) return say(t("Choose PINs you do not have now."));
       }
       store.set("pins", JSON.stringify(await P.newPins(opened, voting, safe)));
       if (forgotten) { D.useCheck(); store.del("wrong"); }
@@ -568,6 +574,7 @@ export function install(core) {
       }
       if (!(await opened(say))) return;
       const pin = RULES.safePin ? await askPin(say) : { counts: true };
+      D.useCheck(); // a passport check opens this vote, not a choice of new PINs besides
       status.textContent = t("Sealing your vote…");
       const m = await withKey();
       const leaves = await census(p);
@@ -589,7 +596,6 @@ export function install(core) {
       });
       $("#poll-now").hidden = true;
       status.textContent = t("Sending…");
-      D.useCheck(); // whatever the network answers
       await D.submitBare(Uint8Array.from(made.call.match(/../g), (h) => parseInt(h, 16)));
       // Only while the vote can still be changed.
       if (round < RULES.maxRevotes) keepHints(H.planned(hints(), p.n, now(), p.closes, RULES.revoteHintWithin, Math.random()));

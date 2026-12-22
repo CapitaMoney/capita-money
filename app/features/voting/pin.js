@@ -61,3 +61,23 @@ export function waitsUntil(wrong, now, rules) {
   const times = recent(wrong, now, rules);
   return times.length >= rules.pinTries ? times.at(-rules.pinTries) + rules.pinWait : null;
 }
+
+/**
+ * One try: what `pin` opens ({ opened }), until when no PIN is taken
+ * ({ until }), or that it is neither ({}). `kept` reads and writes the
+ * device's "pins" and "wrong". The try counts as a wrong one before it is
+ * looked at and is taken back if it opens: tries typed faster than a PIN is
+ * checked, or an app closed in the middle, count like any other.
+ */
+export async function tryPin(kept, pin, now, rules) {
+  const until = () => waitsUntil(kept.get("wrong"), now(), rules);
+  if (until()) return { until: until() };
+  const at = now();
+  kept.set("wrong", oneMoreWrong(kept.get("wrong"), at, rules));
+  const opened = await openPin(kept.get("pins"), pin);
+  if (!opened) return until() ? { until: until() } : {};
+  const wrong = kept.get("wrong") ?? [];
+  const mine = wrong.indexOf(at);
+  kept.set("wrong", wrong.filter((_, i) => i !== mine));
+  return { opened };
+}

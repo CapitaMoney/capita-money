@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { newPins, oneMoreWrong, openPin, waitsUntil } from "../features/voting/pin.js";
+import { newPins, oneMoreWrong, openPin, tryPin, waitsUntil } from "../features/voting/pin.js";
 import { RULES } from "../features/voting/rules.js";
 
 /** What somebody with the phone can find out: which of these PINs open. */
@@ -66,12 +66,39 @@ test("wrong PINs make the app wait, a right one in between does not help", () =>
   assert.equal(waitsUntil(Array(9).fill(9e9), 1000, RULES), null);
 });
 
+/** What the device keeps, as the screens use it. */
+const device = (pins) => {
+  const box = { pins, wrong: null };
+  return { box, get: (k) => box[k], set: (k, v) => { box[k] = v; } };
+};
+
+test("tries typed faster than a PIN is checked count like any other", async () => {
+  const kept = device(await newPins(null, "1111", "2222"));
+  const answers = await Promise.all([...Array(20).keys()].map((i) => tryPin(kept, String(3000 + i), () => 500, RULES)));
+  assert.equal(kept.box.wrong.length, RULES.pinTries, "no more than that many were looked at");
+  assert.equal(answers.filter((a) => a.until).length >= 20 - RULES.pinTries, true);
+  assert.deepEqual(await tryPin(kept, "1111", () => 500, RULES), { until: 500 + RULES.pinWait }, "not even the right one");
+  assert.deepEqual(await tryPin(kept, "1111", () => 500 + RULES.pinWait, RULES), { opened: { counts: true } });
+});
+
+test("a right PIN takes back its own try and no other", async () => {
+  const kept = device(await newPins(null, "1111", "2222"));
+  for (let i = 1; i < RULES.pinTries; i++) assert.deepEqual(await tryPin(kept, "9999", () => 500, RULES), {});
+  for (const pin of ["2222", "1111", "2222"]) assert.ok((await tryPin(kept, pin, () => 500, RULES)).opened);
+  assert.equal(kept.box.wrong.length, RULES.pinTries - 1);
+  assert.ok((await tryPin(kept, "9999", () => 500, RULES)).until);
+});
+
 const code = readFileSync(new URL("../features/voting/index.js", import.meta.url), "utf8");
-test("the screens: whether a PIN counts is read once, for the ballot; a right PIN clears no wrong ones", () => {
+test("the screens: whether a PIN counts is read once, for the ballot", () => {
   assert.equal(code.split(".counts").length, 2);
   assert.match(code, /keep: !pin\.counts/);
-  const tryPin = code.slice(code.indexOf("async function tryPin"), code.indexOf("/** Asks for a PIN"));
-  assert.doesNotMatch(tryPin, /store\.del|"null"/);
+});
+
+test("the screens: no PIN of now becomes a new one, and a passport check opens one thing", () => {
+  assert.match(code, /openPin\(now, voting\)\) \|\| \(await P\.openPin\(now, safe\)/);
+  const vote = code.slice(code.indexOf("await askPin(say)"));
+  assert.ok(vote.indexOf("D.useCheck()") < vote.indexOf('m.run("ballot"'), "used up before the ballot waits to be sent");
 });
 
 test("who leaves the network leaves the voting secret and the PINs behind", () => {

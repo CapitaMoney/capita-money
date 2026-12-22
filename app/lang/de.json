@@ -513,7 +513,7 @@
  "Voting PINs": "PINs zum Abstimmen",
  "You have two PINs. With your voting PIN, your vote counts. Your safe PIN is for a moment when somebody forces you to vote: everything looks the same, but your vote stays as it was.": "Sie haben zwei PINs. Mit Ihrer Stimm-PIN zählt Ihre Stimme. Ihre Schutz-PIN ist für den Moment, in dem Sie jemand zum Abstimmen zwingt: Alles sieht gleich aus, aber Ihre Stimme bleibt, wie sie war.",
  "Nobody can see which of the two you typed – not the person beside you, and not {app}. Choose them when you are alone.": "Niemand kann sehen, welche der beiden Sie eingegeben haben – nicht die Person neben Ihnen und auch {app} nicht. Wählen Sie sie, wenn Sie allein sind.",
- "One of your PINs now": "Eine Ihrer jetzigen PINs",
+ "Your voting PIN now": "Ihre jetzige Stimm-PIN",
  "New voting PIN": "Neue Stimm-PIN",
  "The voting PIN again": "Die Stimm-PIN noch einmal",
  "New safe PIN": "Neue Schutz-PIN",
@@ -530,5 +530,7 @@
  "Choose your two voting PINs first: one that counts, and a safe one.": "Wählen Sie zuerst Ihre beiden PINs zum Abstimmen: eine, die zählt, und eine zum Schutz.",
  "To vote you need two PINs. Choose them now, while you are alone.": "Zum Abstimmen brauchen Sie zwei PINs. Wählen Sie sie jetzt, solange Sie allein sind.",
  "Your passport check was too long ago. Check it once more.": "Ihre Passprüfung ist zu lange her. Prüfen Sie ihn noch einmal.",
- "If you ever change your PINs with your safe PIN, neither of the new ones counts. When you are alone again, tap “I forgot my PINs” and choose new ones.": "Wenn Sie Ihre PINs einmal mit der Schutz-PIN ändern, zählt keine der beiden neuen. Sobald Sie wieder allein sind, tippen Sie auf „Ich habe meine PINs vergessen“ und wählen neue."
+ "If you ever change your PINs with your safe PIN, neither of the new ones counts. When you are alone again, tap “I forgot my PINs” and choose new ones.": "Wenn Sie Ihre PINs einmal mit der Schutz-PIN ändern, zählt keine der beiden neuen. Sobald Sie wieder allein sind, tippen Sie auf „Ich habe meine PINs vergessen“ und wählen neue.",
+ "Choose PINs you do not have now.": "Wählen Sie PINs, die Sie jetzt nicht haben.",
+ "You choose your PINs when you take part in polls.": "Ihre PINs wählen Sie, wenn Sie an Abstimmungen teilnehmen."
 }
