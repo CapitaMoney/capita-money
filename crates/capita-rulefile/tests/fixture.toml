@@ -706,6 +706,24 @@ status = "default"
 source = "voting concept (network threat), ADR 0035"
 note = "Longest random wait of the app between the tap and sending a ballot, so that the time does not point to the phone. The app shows the vote as sent at once."
 
+[voting.face_check]
+value = true
+status = "default"
+source = "owner H1 2026-12-13, P04.2 verification §9.7"
+note = "Every ballot needs a fresh look into the camera of the voter's own checked phone: three seconds for a voter, a thousand living faces for somebody who collected a thousand accounts. Checked on the phone alone; thresholds and tries as in ondevice.*."
+
+[voting.face_fresh]
+value = "15 minutes"
+status = "default"
+source = "Claude's default (task 2.52)"
+note = "After a full check of passport and face on the phone a ballot needs no further look for this long: the way for somebody whose face the short look does not recognise."
+
+[voting.revote_hint_within]
+value = "50 %"
+status = "default"
+source = "owner H2 2026-12-13, P04.2 verification §9.7; number: Claude's default"
+note = "After a vote the app reminds the voter once, at the first start after a random moment in this share of the time left, that a vote can be changed unseen. 0 %: no hint."
+
 # ---------------------------------------------------------------- ondevice
 # The face check and liveness of a document verification (rules diary 35
 # and 43, ADR 0038). Read by identity services and, through their

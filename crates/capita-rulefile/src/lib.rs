@@ -667,6 +667,14 @@ pub struct VotingRules {
     pub max_text: Rule<u32>,
     /// Longest random wait of the app before it sends a ballot.
     pub send_delay: Rule<Span>,
+    /// Every ballot needs a fresh look into the camera of the voter's own
+    /// checked phone (ADR 0053).
+    pub face_check: Rule<bool>,
+    /// How long a full document check on the phone opens a vote by itself.
+    pub face_fresh: Rule<Span>,
+    /// The hint that a vote can be changed unseen comes at a random moment
+    /// in this share of the time left; 0 % = no hint.
+    pub revote_hint_within: Rule<Percent>,
 }
 
 /// Names of the membership proofs `capita-ballot` implements.
@@ -2061,6 +2069,21 @@ impl RuleSet {
                 "voting.send_delay",
                 &v.send_delay,
                 v.send_delay.value.to_string(),
+            ),
+            value(
+                "voting.face_check",
+                &v.face_check,
+                v.face_check.value.to_string(),
+            ),
+            value(
+                "voting.face_fresh",
+                &v.face_fresh,
+                v.face_fresh.value.to_string(),
+            ),
+            value(
+                "voting.revote_hint_within",
+                &v.revote_hint_within,
+                v.revote_hint_within.value.to_string(),
             ),
         ]);
         let o = &self.ondevice;
