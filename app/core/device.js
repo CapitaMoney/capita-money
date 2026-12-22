@@ -43,6 +43,7 @@ export async function forget() {
   lightStarting = null;
   await L.stop();
   try { storage()?.removeItem(SAVED); } catch { /* nothing kept */ }
+  dropFace();
   await vault("delete").catch(() => {});
 }
 
@@ -391,6 +392,29 @@ export const checkFor = (target) => ({
   account: target,
   helper: K.hex(target) === saved.account ? null : saved.account,
 });
+
+// ---------------------------------------------------------------- the face print of this phone (ADR 0053)
+// What the last document check of this account on this phone saw: the print
+// of the chip photo, the rule values it was checked with, and when. It opens
+// votes by a look into the camera and never leaves the phone (the Android
+// app is kept out of backups for it).
+
+const FACE = "core.face";
+/** Keeps the print of a check that passed just now. */
+export function keepFace({ print, rules }) {
+  if (!print) return;
+  const { samePerson, moves, blink, blinkShare, depthMin, frames, tries, models } = rules;
+  const kept = { account: saved.account, at: Date.now(), print, rules: { samePerson, moves, blink, blinkShare, depthMin, frames, tries, models } };
+  try { storage()?.setItem(FACE, JSON.stringify(kept)); } catch { /* the next vote asks for the passport */ }
+}
+/** { at, print, rules } of this account's last check on this phone, or null. */
+export function face() {
+  try {
+    const kept = JSON.parse(storage()?.getItem(FACE) ?? "null");
+    return kept?.print && kept.account === saved?.account ? kept : null;
+  } catch { return null; }
+}
+export function dropFace() { try { storage()?.removeItem(FACE); } catch { /* nothing kept */ } }
 
 // ---------------------------------------------------------------- the hand-over box (ADR 0025)
 

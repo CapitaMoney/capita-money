@@ -31,6 +31,9 @@ test("the rules the app reads are those of rules/alpha.toml", () => {
   assert.equal(RULES.sendDelay, secs(value("send_delay")));
   assert.equal(RULES.countWindow, secs(value("count_window")));
   assert.equal(RULES.maxRevotes, Number(value("max_revotes")));
+  assert.equal(String(RULES.faceCheck), value("face_check"));
+  assert.equal(RULES.faceFresh, secs(value("face_fresh")));
+  assert.equal(RULES.revoteHintWithin, parseFloat(value("revote_hint_within")) / 100);
 });
 
 test("storage addresses are the runtime's", () => {

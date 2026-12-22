@@ -8,6 +8,11 @@
 // signer, after a random wait. The screens show no keys, ids or hashes
 // (rule 16): questions, options, dates, "your vote is in", the count.
 //
+// A ballot needs a fresh look into the camera of the phone the voter was
+// verified with (ADR 0053, native/unlock.js): it opens the voting secret and
+// tells nobody anything. Once after a vote, at a later start of the app, the
+// home screen says that it can be changed unseen (hint.js).
+//
 // Trustees have a screen of their own (trustee.js, from Settings): the
 // steps of making the election key and of counting.
 //
@@ -17,6 +22,10 @@
 import * as V from "./chain.js";
 import { RULES } from "./rules.js";
 import { open as openWasm, randomHex } from "./wasm.js";
+import * as H from "./hint.js";
+import { lookIntoCamera } from "../../native/unlock.js";
+import { phoneCheckPossible } from "../../native/phone.js";
+import { openCamera, close as closeCamera } from "../../native/film.js";
 import { html as trusteeHtml, installTrustee } from "./trustee.js";
 
 export const manifest = Object.freeze({
@@ -25,10 +34,10 @@ export const manifest = Object.freeze({
   screens: ["polls", "poll", "votes", "trustee"],
   entries: [{ place: "home", label: "Polls", go: "polls" }],
   settings: [{ label: "Trustee of polls", go: "trustee" }],
-  parts: [],
+  parts: ["home.top"],
   rules: ["voting"],
-  uses: ["go", "toast", "store", "words", "device.ready", "device.read", "device.act", "device.submitBare", "device.waitFor", "device.account", "device.current"],
-  events: {},
+  uses: ["go", "toast", "store", "words", "bus", "task", "device.face", "device.ready", "device.read", "device.act", "device.submitBare", "device.waitFor", "device.account", "device.current"],
+  events: { on: ["core.screen.home"], emit: ["verify.for"] },
   styles: ["voting.css"],
 });
 
@@ -62,16 +71,30 @@ export const html = `
       <p class="fine" id="poll-basis"></p>
     </div>
     <div id="poll-choices"></div>
+    <div class="cam" id="poll-cam" hidden><video id="poll-video" playsinline muted></video></div>
     <button class="btn primary" id="poll-vote" hidden>Vote</button>
     <p class="sub" id="poll-status" role="status"></p>
+    <button class="btn" id="poll-passport" hidden>Check my passport</button>
     <button class="link fine" id="poll-now" hidden>Send now</button>
     <div id="poll-result"></div>
     <p class="fine">Test network: polls without legal force.</p>
   </section>` + trusteeHtml;
 
+export const parts = {
+  "home.top": `
+    <div class="card" id="vote-hint" hidden>
+      <p class="label">Only you see this</p>
+      <p>If anyone watched you vote, you can vote again now – nobody can see whether you did.</p>
+      <div class="row">
+        <button class="btn small primary" id="vote-hint-go">See the poll</button>
+        <button class="btn small" id="vote-hint-ok">All is well</button>
+      </div>
+    </div>`,
+};
+
 /** Installs the feature into the core (its html is in place). Answers its screens and entries. */
 export function install(core) {
-  const { go, toast, store, words: W, device: D } = core;
+  const { go, toast, store, bus, task, words: W, device: D } = core;
   const t = W.t;
   const base = new URL(".", import.meta.url);
   const $ = (sel) => document.querySelector(sel);
@@ -213,6 +236,8 @@ export function install(core) {
     const result = $("#poll-result");
     box.replaceChildren();
     result.replaceChildren();
+    $("#poll-cam").hidden = true;
+    $("#poll-passport").hidden = true;
     const open = now() < p.closes;
     $("#poll-vote").hidden = !open || !secret();
     if (!open) return paintResult(p, result);
@@ -304,6 +329,65 @@ export function install(core) {
     box.append(Object.assign(document.createElement("p"), { className: "fine", textContent: t("{voters} of {census} took part.", { voters: p.voters, census: p.censusSize }) }));
   }
 
+  // ------------------------------------------------------------ the look into the camera
+  // Whether a full check of passport and face on this phone just now opens
+  // one vote by itself.
+  const fresh = (kept) => {
+    const age = Date.now() - kept.at;
+    return age >= 0 && age < RULES.faceFresh * 1000 && store.get("fresh") !== String(kept.at);
+  };
+  /** Whether the voter may vote now; says what to do if not. */
+  async function opened(say) {
+    // A network without document checks (test check only) has no faces.
+    if (!RULES.faceCheck || !(D.current().checks ?? []).includes("document")) return true;
+    if (!phoneCheckPossible()) {
+      say(t("Vote on the phone you were verified with: it asks for a look into its camera, so that nobody votes with accounts they collected."));
+      return false;
+    }
+    const kept = D.face();
+    if (kept && fresh(kept)) return true;
+    const passport = (text) => {
+      say(text);
+      $("#poll-passport").hidden = false;
+      return false;
+    };
+    if (!kept) return passport(t("To vote, this phone has to know your face. Check your passport once on this phone, then vote."));
+    const video = $("#poll-video");
+    let stream = null;
+    const signal = task.run("poll", () => closeCamera(stream));
+    try {
+      const passed = await lookIntoCamera({
+        kept, service: D.current().service, video, say, signal,
+        camera: async () => {
+          stream = await openCamera(video);
+          if (signal.aborted) closeCamera(stream);
+          $("#poll-cam").hidden = false;
+        },
+      });
+      return passed || passport(t("Your face was not recognised this time. Your passport opens your vote as well: check it on this phone, then vote."));
+    } finally {
+      closeCamera(stream);
+      $("#poll-cam").hidden = true;
+      if (!signal.aborted) task.stop();
+    }
+  }
+  $("#poll-passport").addEventListener("click", () => bus.emit("verify.for", { account: D.account(), name: null, box: null }));
+
+  // ------------------------------------------------------------ the hint to vote again
+  const started = now();
+  let hinted = null; // the poll whose hint this start of the app shows
+  const hints = () => { try { return JSON.parse(store.get("hints")) ?? {}; } catch { return {}; } };
+  bus.on("core.screen.home", () => {
+    if (hinted === null && D.ready()) {
+      hinted = H.due(hints(), now(), started);
+      if (hinted !== null) store.set("hints", JSON.stringify(H.without(hints(), hinted, now())));
+    }
+    $("#vote-hint").hidden = hinted === null;
+  });
+  const hintDone = () => { hinted = null; $("#vote-hint").hidden = true; };
+  $("#vote-hint-ok").addEventListener("click", hintDone);
+  $("#vote-hint-go").addEventListener("click", () => { chosenPoll = hinted; hintDone(); go("poll"); });
+
   async function vote(p, round) {
     const chosen = Array.from(document.querySelectorAll('input[name="poll-choice"]'), (i) => i.checked);
     const count = chosen.filter(Boolean).length;
@@ -311,8 +395,10 @@ export function install(core) {
     const btn = $("#poll-vote");
     const status = $("#poll-status");
     btn.disabled = true;
-    status.textContent = t("Sealing your vote…");
+    $("#poll-passport").hidden = true;
     try {
+      if (!(await opened((text) => { status.textContent = text; }))) return;
+      status.textContent = t("Sealing your vote…");
       const m = await withKey();
       const leaves = await census(p);
       const made = m.run("ballot", {
@@ -332,13 +418,17 @@ export function install(core) {
       $("#poll-now").hidden = true;
       status.textContent = t("Sending…");
       await D.submitBare(Uint8Array.from(made.call.match(/../g), (h) => parseInt(h, 16)));
+      const face = D.face();
+      if (face) store.set("fresh", String(face.at));
+      store.set("hints", JSON.stringify(H.planned(hints(), p.n, now(), p.closes, RULES.revoteHintWithin, Math.random())));
       const inBlock = await D.waitFor(async () => (await myRound(p)) > round, 60);
       status.textContent = inBlock
         ? t("Your vote is in. You can change it until {day}.", { day: date(p.closes) })
         : t("Sent. The network has not shown it yet – look again in a minute.");
       btn.textContent = t("Change my vote");
     } catch (e) {
-      status.textContent = words(e);
+      if (e?.name === "AbortError") return;
+      status.textContent = e?.name === "NotAllowedError" ? t("The camera is needed for a look at you.") : words(e);
     } finally {
       btn.disabled = false;
     }

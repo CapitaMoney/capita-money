@@ -11,7 +11,7 @@ const FILES = ["./", "index.html", "app.js",
   "chain/keys.js", "chain/blake2b.js", "chain/calls.js", "chain/xxhash.js", "chain/light.js",
   "native/chip.js", "native/film.js", "native/phone.js", "native/verify.js", "native/reminder.js",
   // the face check on the phone (ADR 0038); its module (11 MB) loads when a check is made
-  "native/ondevice.js", "native/face-worker.js",
+  "native/ondevice.js", "native/face-worker.js", "native/unlock.js",
   // the features (features/list.js)
   "features/list.js", "features/wallet/index.js", "features/wallet/logic.js", "features/wallet/money.js",
   "features/wallet/price.js", "features/wallet/prices.json", "features/kudos/index.js",
@@ -21,7 +21,7 @@ const FILES = ["./", "index.html", "app.js",
   "features/help/index.js", "features/help/help.css",
   // the voting feature; its module and key (1.7 MB) load when a vote is made
   "features/voting/index.js", "features/voting/chain.js", "features/voting/wasm.js",
-  "features/voting/rules.js", "features/voting/voting.css", "features/voting/trustee.js",
+  "features/voting/rules.js", "features/voting/voting.css", "features/voting/trustee.js", "features/voting/hint.js",
   // the funnel notice (ADR 0046)
   "features/funnel/index.js", "features/funnel/chain.js", "features/funnel/rules.js",
   "vendor/qrcode.mjs", "vendor/jsQR.js", "manifest.webmanifest",

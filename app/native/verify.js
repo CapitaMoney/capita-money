@@ -88,9 +88,12 @@ export const DIDIT = "The face check did not succeed this time. Another way to c
 /**
  * The whole check on one phone (ADR 0024): start (nonces), the phone's
  * session key, the chip, the movements, the film, the signed finish.
- * `say` shows requests on the screen.
+ * `say` shows requests on the screen. `seen({ print, rules })` hands the app
+ * the face print of the chip photo and the rule values of the check, for the
+ * looks into the camera that open votes (ADR 0053): to keep on this phone,
+ * once the check has passed, never to send.
  */
-export async function verifyWithDocument({ service, account, ticket, helper, key, video, say, camera, dedupConsent }) {
+export async function verifyWithDocument({ service, account, ticket, helper, key, video, say, camera, dedupConsent, seen }) {
   const info = await serviceInfo(service).catch(() => ({}));
   // The service keeps a face print only with consent (ADR 0030): asked again
   // here, as the service says now, before the chip is read.
@@ -101,7 +104,7 @@ export async function verifyWithDocument({ service, account, ticket, helper, key
   if (rules?.policy === "phone") {
     const face = faceCheck();
     try {
-      return await onPhone({ service, account, ticket, helper, key, video, say, camera, rules, face, dedup: !!info.faceDedup });
+      return await onPhone({ service, account, ticket, helper, key, video, say, camera, rules, face, dedup: !!info.faceDedup, seen });
     } finally {
       face.close();
     }
@@ -132,7 +135,7 @@ export async function verifyWithDocument({ service, account, ticket, helper, key
  * challenges, each filmed, measured here and sent as numbers with the phone
  * key's signature. A failed try is never final (rule 35): again, or Didit.
  */
-async function onPhone({ service, account, ticket, helper, key, video, say, camera, rules, face, dedup }) {
+async function onPhone({ service, account, ticket, helper, key, video, say, camera, rules, face, dedup, seen }) {
   say(t("Preparing the face check … (the first time it loads about 40 MB)"), "wait");
   await face.prepare(service, rules.models);
   const { session, nonce, chipNonce } = await documentStart(service, account, ticket, helper);
@@ -147,7 +150,8 @@ async function onPhone({ service, account, ticket, helper, key, video, say, came
       say(t("Checking on this phone …"), "wait");
       // Face dedup (ADR 0030): only the face print of the chip photo goes
       // along, signed with the rest; without dedup nothing of the photo.
-      const measured = await face.measure(steps, rules, chip.dg2, frames, dedup);
+      const measured = await face.measure(steps, rules, chip.dg2, frames, dedup || !!seen);
+      seen?.({ print: measured.print, rules });
       const print = dedup ? measured.print : undefined;
       const { digest, dg2Digests } = await face.digest(nonce, session, chip, steps, measured.outcome, print);
       return await documentFinishPhone(service, session, chip, dg2Digests, measured.outcome, await phone.prove(unb64(digest)), print);

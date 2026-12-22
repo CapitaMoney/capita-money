@@ -25,7 +25,7 @@ export const manifest = Object.freeze({
   uses: [
     "go", "toast", "words", "need", "bus", "task", "account.name", "ui",
     "device.on", "device.current", "device.account", "device.checkFor", "device.put", "device.take",
-    "device.present", "device.newBox", "device.verifyCode", "device.waitFor",
+    "device.present", "device.keepFace", "device.newBox", "device.verifyCode", "device.waitFor",
   ],
   events: { on: ["verify.for"], emit: ["verify.done"] },
 });
@@ -71,6 +71,8 @@ export const html = `
         <button type="button" class="link" id="doc-mrz">Use the numbers on the back instead</button>
       </div>
       <p class="fine">Only to open the chip. Not kept, not sent.</p>
+      <!-- it opens votes (ADR 0053) -->
+      <p class="fine" id="doc-print">Your phone keeps a print of your face from the chip, so that only you can vote with it. It never leaves this phone.</p>
       <!-- face dedup (ADR 0030): only when the identity service has it on -->
       <label class="consent" id="doc-dedup" hidden>
         <input type="checkbox" id="doc-dedup-yes">
@@ -238,6 +240,7 @@ export function install(core) {
     const video = $("#check-video");
     let stream = null;
     const helping = !!target.box;
+    let print = null; // of the chip photo, kept on this phone if it is the person's own
     $("#check-sub").textContent = helping && target.name ? t("For {name}", { name: target.name }) : "";
     checkView();
     say(t("One moment …"), "wait");
@@ -246,6 +249,7 @@ export function install(core) {
       const answer = await verifyWithDocument({
         ...who,
         key, video, say, dedupConsent: consent,
+        ...(helping ? {} : { seen: (what) => { print = what; } }),
         camera: async () => { stream = await openCamera(video); checkView({ camera: true }); },
       }).catch(async (e) => {
         if (e.code !== "ask-before" || !e.question) throw e;
@@ -266,6 +270,7 @@ export function install(core) {
       } else {
         say(t("Almost there …"), "wait");
         await D.present(answer);
+        if (print) D.keepFace(print);
         await verified(true);
         // The ledger set the welcome gift aside (paid at once, or after the
         // new-member hold, ADR 0044): say so, and what comes next.
@@ -327,6 +332,7 @@ export function install(core) {
         if (!target) target = { account: D.account(), name: null, box: null };
         $("#doc-title").textContent = target.box ? t("Their document") : t("Your document");
         $("#doc-for").hidden = !target.name;
+        $("#doc-print").hidden = !!target.box;
         $("#doc-for").textContent = target.name ? t("Verifying {name}", { name: target.name }) : "";
         docFields();
       }),

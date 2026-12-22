@@ -12,6 +12,7 @@ import { KINDS, OTHER } from "../features/wallet/logic.js";
 import { STEP, FAULT } from "../features/voting/trustee.js";
 import { ASK } from "../native/film.js";
 import { DIDIT } from "../native/verify.js";
+import { WHY } from "../native/unlock.js";
 import { refusalWords } from "../chain/calls.js";
 
 const here = (p) => new URL(`../${p}`, import.meta.url);
@@ -48,7 +49,7 @@ export async function allKeys() {
     ...["core", "native", "features"].flatMap(filesOf).flatMap((f) => codeKeys(read(f))),
     // Lists the screens put into the language as they show them.
     ...Object.values(KINDS).map((k) => k.line), OTHER,
-    ...Object.values(STEP), ...Object.values(FAULT), ...Object.values(ASK), DIDIT,
+    ...Object.values(STEP), ...Object.values(FAULT), ...Object.values(ASK), DIDIT, ...Object.values(WHY),
     refusalWords({ data: "Custom error: 32" }), refusalWords({ data: "Custom error: 33" }), refusalWords({}),
   ];
   return [...new Set(keys)];

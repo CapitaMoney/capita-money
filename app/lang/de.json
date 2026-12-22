@@ -489,5 +489,19 @@
  "Hello,": "Hallo,",
  "I like what you do, so I have set aside {amount} {units} for you as kudos.": "mir gefällt, was Sie tun, darum habe ich {amount} {units} als Kudos für Sie zurückgelegt.",
  "{app} is a research project on a basic income: every verified person gets {units}, no euros involved.": "{app} ist ein Forschungsprojekt zu einem Grundeinkommen: Jede geprüfte Person bekommt {units}, ganz ohne Euro.",
- "Your kudos are reserved for you until {date}. To take them, open this link and join:": "Ihre Kudos sind bis zum {date} für Sie zurückgelegt. Um sie anzunehmen, öffnen Sie diesen Link und machen Sie mit:"
+ "Your kudos are reserved for you until {date}. To take them, open this link and join:": "Ihre Kudos sind bis zum {date} für Sie zurückgelegt. Um sie anzunehmen, öffnen Sie diesen Link und machen Sie mit:",
+ "Your phone keeps a print of your face from the chip, so that only you can vote with it. It never leaves this phone.": "Ihr Telefon behält einen Abdruck Ihres Gesichts aus dem Chip, damit nur Sie damit abstimmen können. Er verlässt dieses Telefon nie.",
+ "The closed eyes were not seen. Close them for a moment when asked.": "Die geschlossenen Augen waren nicht zu sehen. Schließen Sie sie kurz, wenn Sie darum gebeten werden.",
+ "Your face was not seen well enough. Hold the phone closer, in good light.": "Ihr Gesicht war nicht gut genug zu sehen. Halten Sie das Telefon näher, bei gutem Licht.",
+ "More than one face was seen. Be alone in the picture.": "Es war mehr als ein Gesicht zu sehen. Seien Sie allein im Bild.",
+ "Turn your head a little further.": "Drehen Sie den Kopf etwas weiter.",
+ "Your face was not recognised. Try it in better light.": "Ihr Gesicht wurde nicht erkannt. Versuchen Sie es bei besserem Licht.",
+ "The movements were not seen in one take. Follow the steps slowly.": "Die Bewegungen waren nicht in einem Zug zu sehen. Folgen Sie den Schritten langsam.",
+ "Check my passport": "Meinen Reisepass prüfen",
+ "If anyone watched you vote, you can vote again now – nobody can see whether you did.": "Falls Ihnen jemand beim Abstimmen zugesehen hat: Sie können jetzt noch einmal abstimmen – niemand kann sehen, ob Sie es getan haben.",
+ "See the poll": "Zur Abstimmung",
+ "Vote on the phone you were verified with: it asks for a look into its camera, so that nobody votes with accounts they collected.": "Stimmen Sie auf dem Telefon ab, mit dem Sie geprüft wurden: Es bittet um einen Blick in die Kamera, damit niemand mit gesammelten Konten abstimmt.",
+ "To vote, this phone has to know your face. Check your passport once on this phone, then vote.": "Zum Abstimmen muss dieses Telefon Ihr Gesicht kennen. Prüfen Sie einmal Ihren Reisepass auf diesem Telefon, dann stimmen Sie ab.",
+ "Your face was not recognised this time. Your passport opens your vote as well: check it on this phone, then vote.": "Ihr Gesicht wurde diesmal nicht erkannt. Auch Ihr Reisepass öffnet Ihre Stimme: Prüfen Sie ihn auf diesem Telefon, dann stimmen Sie ab.",
+ "The camera is needed for a look at you.": "Die Kamera wird für einen Blick auf Sie gebraucht."
 }
