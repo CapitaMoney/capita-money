@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only the debug build, which nobody is given: it may talk to a play network
+     on the tester's own computer without TLS (tests/phones/README.md). The
+     release app talks TLS only. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:networkSecurityConfig="@xml/play_network" />
+</manifest>

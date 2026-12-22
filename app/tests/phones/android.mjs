@@ -86,7 +86,7 @@ const lock = setInterval(() => {
 const held = pagePhone(page, { dir: DIR, play: net.play });
 // The picture is the phone's own, so it waits until the page is on the glass.
 // A phone that shows something else paints nothing: then after 5 s the picture tells what.
-const painted = `new Promise((ok) => { setTimeout(() => ok(false), 5000); requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => ok(true), 400))); })`;
+const painted = `new Promise((ok) => { setTimeout(() => ok(false), 6000); requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => ok(true), 1200))); })`;
 const phone = { ...held, shot: async (name) => { await page.evaluate(painted); picture(name); } };
 const result = await walk(phone, { net: net.address, say: (n) => console.log(n) }).catch(async (e) => {
   picture("stopped-here");
