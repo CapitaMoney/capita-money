@@ -206,6 +206,8 @@ function services(id, m, offs) {
     "device.ready": () => D.on() && D.hasKey(),
   };
   for (const [k, v] of Object.entries(D)) all[`device.${k}`] = v;
+  // features drop what belonged to the account before it is gone
+  all["device.forget"] = async () => { await events.emit("core.network.left").catch(warn("leave")); await D.forget(); };
   return all;
 }
 function insert(html, into) {

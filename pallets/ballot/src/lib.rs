@@ -1261,6 +1261,11 @@ pub mod pallet {
                     item.poll,
                     BoundedVec::<Ciphertext, T::MaxOptions>::truncate_from(sum),
                 );
+                // A ballot cast before `LastCast` was kept (spec 26): from
+                // here on it no longer holds what was cast.
+                if !LastCast::<T>::contains_key(item.poll, item.nullifier) {
+                    LastCast::<T>::insert(item.poll, item.nullifier, &stored.choices);
+                }
                 stored.choices = BoundedVec::truncate_from(item.choices.clone());
                 Ballots::<T>::insert(item.poll, item.nullifier, stored);
             }
@@ -1694,8 +1699,8 @@ pub mod pallet {
             );
             let key = VerifyingKey::<T>::get();
             ensure!(!key.is_empty(), Error::<T>::NoKey);
-            // A ballot stored before this storage was kept: what it holds
-            // now, until it is re-encrypted the next time.
+            // A ballot from before `LastCast` was kept (spec 26) holds
+            // what was cast until its next re-encryption, which notes it.
             let previous = old.as_ref().map(|o| {
                 LastCast::<T>::get(poll, ballot.nullifier).unwrap_or_else(|| o.choices.clone())
             });

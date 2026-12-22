@@ -1,82 +1,82 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The two voting PINs (ADR 0054): which one counts shows nowhere, a change
-// under force leaves the voting PIN alone, wrong PINs make the app wait.
+// under force looks like any other afterwards too, wrong PINs make the app wait.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { SLOTS, newPins, oneMoreWrong, openPin, waitsUntil } from "../features/voting/pin.js";
+import { newPins, oneMoreWrong, openPin, waitsUntil } from "../features/voting/pin.js";
 import { RULES } from "../features/voting/rules.js";
 
-const sizes = (state) => state.slots.map((s) => s.length);
+/** What somebody with the phone can find out: which of these PINs open. */
+const seen = async (state, ...pins) => Promise.all(pins.map(async (p) => !!(await openPin(state, p))));
 
 test("the voting PIN counts, the safe one does not, any other opens nothing", async () => {
   const state = await newPins(null, "1111", "2222");
-  assert.equal((await openPin(state, "1111")).counts, true);
-  assert.equal((await openPin(state, "2222")).counts, false);
+  assert.deepEqual(await openPin(state, "1111"), { counts: true });
+  assert.deepEqual(await openPin(state, "2222"), { counts: false });
   assert.equal(await openPin(state, "3333"), null);
-  assert.equal(await newPins(null, "1111", "1111"), "same");
-  // what is stored tells nothing: slots of one size, no PIN, no word
-  assert.equal(state.slots.length, SLOTS);
-  assert.equal(new Set(sizes(state)).size, 1);
+  await assert.rejects(newPins(null, "1111", "1111"));
+  // what is stored tells nothing: two slots of one size, no word
   assert.deepEqual(Object.keys(state).sort(), ["salt", "slots"]);
+  assert.equal(state.slots.length, 2);
+  assert.equal(state.slots[0].length, state.slots[1].length);
 });
 
-test("a change with the voting PIN replaces both", async () => {
-  const state = await newPins(null, "1111", "2222");
-  const next = await newPins({ state, opened: await openPin(state, "1111") }, "3333", "4444");
-  assert.equal((await openPin(next, "3333")).counts, true);
-  assert.equal((await openPin(next, "4444")).counts, false);
-  for (const old of ["1111", "2222"]) assert.equal(await openPin(next, old), null, old);
-});
-
-test("a change under force looks the same, and the voting PIN stays the one it was", async () => {
-  const state = await newPins(null, "1111", "2222");
-  const forced = await newPins({ state, opened: await openPin(state, "2222") }, "3333", "4444");
-  assert.equal((await openPin(forced, "3333")).counts, false, "the 'voting' PIN the other person saw");
-  assert.equal((await openPin(forced, "4444")).counts, false);
-  assert.equal((await openPin(forced, "1111")).counts, true);
-  assert.equal(await openPin(forced, "2222"), null);
-  // as many slots stay as they were as in an honest change
-  const free = await newPins({ state, opened: await openPin(state, "1111") }, "3333", "4444");
-  const kept = (next) => next.slots.filter((s, i) => s === state.slots[i]).length;
-  assert.equal(kept(forced), 1);
-  assert.equal(kept(free), 1);
-  assert.deepEqual(sizes(forced), sizes(free));
-  assert.equal(forced.salt, free.salt);
-  // again under force, then freely: the voter gets everything back
-  const twice = await newPins({ state: forced, opened: await openPin(forced, "3333") }, "5555", "6666");
-  assert.equal((await openPin(twice, "1111")).counts, true);
-  const back = await newPins({ state: twice, opened: await openPin(twice, "1111") }, "7777", "8888");
-  assert.equal((await openPin(back, "7777")).counts, true);
-  assert.equal((await openPin(back, "8888")).counts, false);
-});
-
-test("a PIN of now is refused as a new one, whichever PIN opened the change", async () => {
-  const state = await newPins(null, "1111", "2222");
-  for (const by of ["1111", "2222"]) {
-    const opened = await openPin(state, by);
-    for (const taken of ["1111", "2222"]) {
-      assert.equal(await newPins({ state, opened }, taken, "9999"), "used");
-      assert.equal(await newPins({ state, opened }, "9999", taken), "used");
-    }
+test("the slots stand in random order", async () => {
+  const first = new Set();
+  for (let i = 0; i < 24 && first.size < 2; i++) {
+    const { salt, slots } = await newPins(null, "1111", "2222");
+    first.add(!!(await openPin({ salt, slots: slots.slice(0, 1) }, "1111")));
   }
+  assert.equal(first.size, 2);
 });
 
-test("wrong PINs in a row make the app wait, and never lock anybody out", () => {
+test("a change under force cannot be told from a free one, not even with the old PINs", async () => {
+  const state = await newPins(null, "1111", "2222");
+  const free = await newPins(await openPin(state, "1111"), "3333", "4444");
+  const forced = await newPins(await openPin(state, "2222"), "3333", "4444");
+  const tried = ["1111", "2222", "3333", "4444", "5555"];
+  assert.deepEqual(await seen(free, ...tried), [false, false, true, true, false]);
+  assert.deepEqual(await seen(forced, ...tried), await seen(free, ...tried));
+  assert.deepEqual(forced.slots.map((s) => s.length), free.slots.map((s) => s.length));
+  // the difference: under force neither counts
+  assert.equal((await openPin(free, "3333")).counts, true);
+  for (const p of ["3333", "4444"]) assert.equal((await openPin(forced, p)).counts, false);
+  // … whatever is changed after it, until a passport check opens the choice
+  const again = await newPins(await openPin(forced, "3333"), "5555", "6666");
+  assert.equal((await openPin(again, "5555")).counts, false);
+  assert.equal((await openPin(await newPins(null, "7777", "8888"), "7777")).counts, true);
+});
+
+test("wrong PINs make the app wait, a right one in between does not help", () => {
   let wrong = null;
   for (let i = 1; i < RULES.pinTries; i++) {
-    wrong = oneMoreWrong(wrong, 1000, RULES);
-    assert.equal(waitsUntil(wrong, 1000), null, `after ${i}`);
+    wrong = oneMoreWrong(wrong, 1000 + i, RULES);
+    assert.equal(waitsUntil(wrong, 1000 + i, RULES), null, `after ${i}`);
   }
-  wrong = oneMoreWrong(wrong, 1000, RULES);
-  assert.equal(waitsUntil(wrong, 1000), 1000 + RULES.pinWait);
-  assert.equal(waitsUntil(wrong, 1000 + RULES.pinWait), null);
-  wrong = oneMoreWrong(wrong, 1000 + RULES.pinWait, RULES);
-  assert.equal(waitsUntil(wrong, 1000 + RULES.pinWait), null, "all tries again after the wait");
+  wrong = oneMoreWrong(wrong, 1100, RULES);
+  const until = 1001 + RULES.pinWait;
+  assert.equal(waitsUntil(wrong, 1100, RULES), until, "until the first of them is over");
+  assert.equal(waitsUntil(wrong, until - 1, RULES), until);
+  assert.equal(waitsUntil(wrong, until, RULES), null);
+  // never more than that many in any stretch of the waiting time
+  wrong = oneMoreWrong(wrong, until, RULES);
+  assert.ok(waitsUntil(wrong, until, RULES) > until);
+  // a clock that was ahead locks nobody out
+  assert.equal(waitsUntil(Array(9).fill(9e9), 1000, RULES), null);
 });
 
-test("the screens know the difference only where the ballot is made", () => {
-  const code = readFileSync(new URL("../features/voting/index.js", import.meta.url), "utf8");
-  assert.equal(code.split(".counts").length, 2, "read once: for `keep`");
+const code = readFileSync(new URL("../features/voting/index.js", import.meta.url), "utf8");
+test("the screens: whether a PIN counts is read once, for the ballot; a right PIN clears no wrong ones", () => {
+  assert.equal(code.split(".counts").length, 2);
   assert.match(code, /keep: !pin\.counts/);
+  const tryPin = code.slice(code.indexOf("async function tryPin"), code.indexOf("/** Asks for a PIN"));
+  assert.doesNotMatch(tryPin, /store\.del|"null"/);
+});
+
+test("who leaves the network leaves the voting secret and the PINs behind", () => {
+  assert.match(code, /core\.network\.left[\s\S]{0,120}"secret", "pins", "wrong", "hints"/);
+  // both features that leave do it through the core, which tells the others first
+  const core = readFileSync(new URL("../core/index.js", import.meta.url), "utf8");
+  assert.match(core, /"device\.forget"\] = async \(\) => \{ await events\.emit\("core\.network\.left"\)/);
 });

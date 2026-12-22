@@ -526,7 +526,9 @@
  "Check your passport on this phone, then come back here and choose new PINs.": "Prüfen Sie Ihren Reisepass auf diesem Telefon, dann kommen Sie hierher zurück und wählen neue PINs.",
  "A PIN and its repetition differ. Type them again.": "Eine PIN und ihre Wiederholung sind verschieden. Geben Sie sie noch einmal ein.",
  "The two PINs must differ.": "Die beiden PINs müssen verschieden sein.",
- "Choose PINs you do not use now.": "Wählen Sie PINs, die Sie jetzt nicht benutzen.",
  "Your PINs are set.": "Ihre PINs sind gesetzt.",
- "Choose your two voting PINs first: one that counts, and a safe one.": "Wählen Sie zuerst Ihre beiden PINs zum Abstimmen: eine, die zählt, und eine zum Schutz."
+ "Choose your two voting PINs first: one that counts, and a safe one.": "Wählen Sie zuerst Ihre beiden PINs zum Abstimmen: eine, die zählt, und eine zum Schutz.",
+ "To vote you need two PINs. Choose them now, while you are alone.": "Zum Abstimmen brauchen Sie zwei PINs. Wählen Sie sie jetzt, solange Sie allein sind.",
+ "Your passport check was too long ago. Check it once more.": "Ihre Passprüfung ist zu lange her. Prüfen Sie ihn noch einmal.",
+ "If you ever change your PINs with your safe PIN, neither of the new ones counts. When you are alone again, tap “I forgot my PINs” and choose new ones.": "Wenn Sie Ihre PINs einmal mit der Schutz-PIN ändern, zählt keine der beiden neuen. Sobald Sie wieder allein sind, tippen Sie auf „Ich habe meine PINs vergessen“ und wählen neue."
 }

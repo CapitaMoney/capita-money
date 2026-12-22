@@ -1342,16 +1342,24 @@ fn a_ballot_under_force_changes_nothing_and_shows_nothing() {
         // … and is forced again
         let again = make_vote(&k, poll, 1, None, 3, &mut r);
         assert_eq!(shape(&again), shape(&free));
-        assert_ok!(cast(again));
+        assert_ok!(cast(again.clone()));
         // voter 2 is only ever forced: the ballot is there, no option gets it
         next_block();
         assert_ok!(cast(make_vote(&k, poll, 2, None, 1, &mut r)));
         assert_eq!(Polls::<Test>::get(poll).unwrap().voters, 2);
         // a ballot made after another one than the last is refused
         next_block();
-        let mut stale = make_vote(&k, poll, 1, None, 4, &mut r);
-        stale.option_proofs = make_vote(&k, poll, 2, None, 2, &mut r).option_proofs;
-        assert!(cast(stale).is_err());
+        let nullifier = again.nullifier;
+        let last = crate::LastCast::<Test>::get(poll, nullifier).unwrap();
+        crate::LastCast::<Test>::insert(
+            poll,
+            nullifier,
+            sp_runtime::BoundedVec::truncate_from(free.choices.clone()),
+        );
+        let stale = make_vote(&k, poll, 1, None, 4, &mut r);
+        crate::LastCast::<Test>::insert(poll, nullifier, last);
+        assert_noop!(cast(stale), Error::<Test>::BallotProof);
+        assert_ok!(cast(make_vote(&k, poll, 1, None, 4, &mut r)));
 
         advance(DAY);
         let sum = digest(poll);
@@ -1368,5 +1376,27 @@ fn a_ballot_under_force_changes_nothing_and_shows_nothing() {
         }
         let result = Polls::<Test>::get(poll).unwrap().result.unwrap();
         assert_eq!(result.into_inner(), vec![1, 0]);
+    });
+}
+
+/// A ballot from before `LastCast` was kept: the voter can change it even
+/// when the block author re-encrypts it while the new one is on its way.
+#[test]
+fn a_ballot_from_before_the_upgrade_can_still_be_changed() {
+    let k = keys();
+    new_test_ext(k.verifying.clone()).execute_with(|| {
+        let mut r = rng(55);
+        register(1);
+        ready_council(&mut r);
+        let poll = open_poll(2);
+        let first = make(&k, poll, 1, 0, 1, &mut r);
+        assert_ok!(Ballot::cast(RuntimeOrigin::none(), poll, first.clone()));
+        // what the phone reads and works with
+        let second = make(&k, poll, 1, 1, 2, &mut r);
+        crate::LastCast::<Test>::remove(poll, first.nullifier);
+        next_block();
+        let plan = Ballot::plan_reencryption(&[3; 32]);
+        assert_ok!(Ballot::reencrypt(RuntimeOrigin::none(), plan));
+        assert_ok!(Ballot::cast(RuntimeOrigin::none(), poll, second));
     });
 }

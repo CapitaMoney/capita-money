@@ -43,7 +43,7 @@ export const manifest = Object.freeze({
   parts: ["home.top"],
   rules: ["voting"],
   uses: ["go", "toast", "store", "words", "bus", "task", "device.face", "device.checkedWithin", "device.useCheck", "device.ready", "device.read", "device.act", "device.submitBare", "device.waitFor", "device.account", "device.current"],
-  events: { on: ["core.screen.home"], emit: ["verify.for"] },
+  events: { on: ["core.screen.home", "core.network.left"], emit: ["verify.for"] },
   styles: ["voting.css"],
 });
 
@@ -60,6 +60,10 @@ export const html = `
     <div class="card" id="polls-face" hidden>
       <p>To vote, this phone has to know your face. Check your passport once, now rather than on the day you vote.</p>
       <button class="btn primary" id="polls-face-btn">Check my passport</button>
+    </div>
+    <div class="card" id="polls-pins" hidden>
+      <p>To vote you need two PINs. Choose them now, while you are alone.</p>
+      <button class="btn primary" id="polls-pins-btn">Choose my PINs</button>
     </div>
     <ul class="list" id="polls-list"></ul>
     <button class="link" data-go="votes">Vote history</button>
@@ -100,6 +104,7 @@ export const html = `
     <button class="back" data-back aria-label="Back">‹</button>
     <h2>Voting PINs</h2>
     <p>You have two PINs. With your voting PIN, your vote counts. Your safe PIN is for a moment when somebody forces you to vote: everything looks the same, but your vote stays as it was.</p>
+    <p>If you ever change your PINs with your safe PIN, neither of the new ones counts. When you are alone again, tap “I forgot my PINs” and choose new ones.</p>
     <p class="fine">Nobody can see which of the two you typed – not the person beside you, and not {app}. Choose them when you are alone.</p>
     <form id="pins-form" autocomplete="off">
       <div class="fields" id="pins-now"><label class="label" for="pins-now-in">One of your PINs now</label>
@@ -222,6 +227,7 @@ export function install(core) {
     const ul = $("#polls-list");
     $("#polls-join").hidden = !!secret() || !D.ready();
     $("#polls-join-btn").onclick = join;
+    $("#polls-pins").hidden = !(D.ready() && secret() && RULES.safePin && !stored("pins"));
     $("#polls-face").hidden = !(D.ready() && secret() && lookNeeded() && phoneCheckPossible() && !D.face());
     ul.replaceChildren();
     if (!D.ready()) {
@@ -258,6 +264,8 @@ export function install(core) {
       await D.act(Uint8Array.from(call.match(/../g), (h) => parseInt(h, 16)), t("Take part in polls"));
       store.set("secret", made.secret);
       toast(t("You take part in polls from now on."));
+      // now, not at the first vote: then somebody may stand beside the voter
+      if (RULES.safePin && !stored("pins")) { backTo = "polls"; return go("pins"); }
       paintPolls();
     } catch (e) {
       toast(words(e));
@@ -418,13 +426,13 @@ export function install(core) {
   /** What `pin` opens, or null after saying why not. Both PINs say nothing. */
   async function tryPin(pin, say) {
     const waits = () => {
-      const until = P.waitsUntil(stored("wrong"), now());
+      const until = P.waitsUntil(stored("wrong"), now(), RULES);
       if (until) say(t("Too many wrong PINs. Try again at {time}.", { time: new Date(until * 1000).toLocaleTimeString(W.locale, { hour: "2-digit", minute: "2-digit" }) }));
       return !!until;
     };
     if (waits()) return null;
     const opened = pinShape(pin) ? await P.openPin(stored("pins"), pin) : null;
-    if (opened) { store.set("wrong", "null"); return opened; }
+    if (opened) return opened;
     store.set("wrong", JSON.stringify(P.oneMoreWrong(stored("wrong"), now(), RULES)));
     if (!waits()) say(t("That is neither of your two PINs."));
     return null;
@@ -456,7 +464,7 @@ export function install(core) {
 
   let forgotten = false; // both: a full check of the passport lets the person choose anew
   let backTo = null;
-  const canReset = () => !lookNeeded() || D.checkedWithin(RULES.faceFresh);
+  const canReset = () => !D.on() ? false : !lookNeeded() || D.checkedWithin(RULES.faceFresh);
   function paintPins() {
     $("#pins-form").reset();
     for (const id of ["#pins-now-in", "#pins-voting", "#pins-voting-2", "#pins-safe", "#pins-safe-2"]) $(id).maxLength = RULES.pinDigits;
@@ -479,21 +487,18 @@ export function install(core) {
     const [voting, safe] = [value("#pins-voting"), value("#pins-safe")];
     if (!pinShape(voting) || !pinShape(safe)) return say(t("Each PIN has {n} digits.", { n: RULES.pinDigits }));
     if (voting !== value("#pins-voting-2") || safe !== value("#pins-safe-2")) return say(t("A PIN and its repetition differ. Type them again."));
+    if (voting === safe) return say(t("The two PINs must differ."));
+    if (forgotten && !canReset()) { paintPins(); return say(t("Your passport check was too long ago. Check it once more.")); }
     const button = $("#pins-form button");
     button.disabled = true;
     try {
-      const state = stored("pins");
-      let at = null;
-      if (state && !(forgotten && canReset())) {
-        const opened = await tryPin(value("#pins-now-in"), say);
+      let opened = null;
+      if (stored("pins") && !forgotten) {
+        opened = await tryPin(value("#pins-now-in"), say);
         if (!opened) return;
-        at = { state, opened };
       }
-      const made = await P.newPins(at, voting, safe);
-      if (made === "same") return say(t("The two PINs must differ."));
-      if (made === "used") return say(t("Choose PINs you do not use now."));
-      store.set("pins", JSON.stringify(made));
-      if (forgotten) { D.useCheck(); store.set("wrong", "null"); }
+      store.set("pins", JSON.stringify(await P.newPins(opened, voting, safe)));
+      if (forgotten) { D.useCheck(); store.del("wrong"); }
       forgotten = false;
       toast(t("Your PINs are set."));
       const to = backTo ?? "settings";
@@ -504,6 +509,13 @@ export function install(core) {
     }
   });
   $("#poll-pins").addEventListener("click", () => { backTo = "poll"; });
+  $("#polls-pins-btn").addEventListener("click", () => { backTo = "polls"; go("pins"); });
+  // Whoever leaves the network leaves the right to vote behind: a new account
+  // on this phone must not find the voter's secret, nor choose its PINs.
+  bus.on("core.network.left", () => {
+    for (const name of ["secret", "pins", "wrong", "hints"]) store.del(name);
+    forgotten = false;
+  });
 
   // ------------------------------------------------------------ the hint to vote again
   let started = now();
