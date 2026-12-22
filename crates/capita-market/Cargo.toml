@@ -17,12 +17,15 @@ workspace = true
 default = ["fs"]
 # A shelf store in a folder (hosts; not in the browser).
 fs = []
+# Reads its values from a rules file (hosts, tests).
+rulefile = ["dep:capita-rulefile"]
 
 [dependencies]
 capita-chat = { path = "../capita-chat" }
 capita-chat-net = { path = "../capita-chat-net", default-features = false, features = ["chain"] }
 capita-core = { workspace = true, features = ["std", "scale"] }
 capita-goods = { workspace = true, features = ["std", "scale"] }
+capita-rulefile = { workspace = true, optional = true }
 capita-keys = { workspace = true, features = ["std", "scale"] }
 codec = { workspace = true, features = ["std", "derive"] }
 ed25519-dalek = { version = "2.2.0", features = ["rand_core"] }
@@ -31,5 +34,6 @@ tokio = { version = "1.44", default-features = false, features = ["sync"] }
 tracing = "0.1"
 
 [dev-dependencies]
-capita-rulefile = { workspace = true }
+capita-market = { path = ".", features = ["rulefile"] }
+serde_json = "1"
 tokio = { version = "1.44", features = ["full", "test-util"] }

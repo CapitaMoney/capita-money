@@ -61,6 +61,10 @@ pub struct Shelf {
     /// Rises with every change: the time of the change in seconds, or one
     /// more than the version before.
     pub version: u64,
+    /// The list this one changes (all zero: the first one). A host that
+    /// holds a newer one says so instead of dropping what another phone of
+    /// the same person added.
+    pub after: Head,
     /// First day it holds (days since 1970-01-01, UTC).
     pub from_day: u32,
     /// Last day it holds: whoever does not open the app for that long is
@@ -79,6 +83,8 @@ impl Shelf {
         out.extend_from_slice(&self.account);
         put_short(&mut out, &self.signer.encode(), "signer")?;
         out.extend_from_slice(&self.version.to_le_bytes());
+        out.extend_from_slice(&self.after.version.to_le_bytes());
+        out.extend_from_slice(&self.after.digest);
         out.extend_from_slice(&self.from_day.to_le_bytes());
         out.extend_from_slice(&self.until_day.to_le_bytes());
         out.push(u8::try_from(self.desks.len()).map_err(|_| Fault::Field("desks"))?);
@@ -113,14 +119,17 @@ impl Shelf {
     pub fn check(&self, rules: &MarketRules, now: u64) -> Result<(), Fault> {
         let today = now.checked_div(DAY).unwrap_or(0);
         let (from, until) = (u64::from(self.from_day), u64::from(self.until_day));
-        // One day more than the rule: „from" is yesterday, so that a phone
-        // east of here has begun too.
-        let longest = from.saturating_add(u64::from(rules.days).saturating_add(1));
+        // „From" is yesterday, so that a phone east of here has begun too;
+        // from today on it holds `days` days.
+        let longest = from.saturating_add(u64::from(rules.days));
         if today < from || today > until || until > longest {
             return Err(Fault::Expired);
         }
         if self.version > now.saturating_add(AHEAD_SECS) {
             return Err(Fault::Field("version"));
+        }
+        if self.version <= self.after.version {
+            return Err(Fault::Field("after"));
         }
         if self.offers.len() > rules.most.min(MAX_LISTED) {
             return Err(Fault::TooMuch);
@@ -189,6 +198,10 @@ impl SignedShelf {
         let account = r.array("account")?;
         let signer = whole(r.short("signer")?, "signer")?;
         let version = u64_of(&mut r, "version")?;
+        let after = Head {
+            version: u64_of(&mut r, "after")?,
+            digest: r.array("after")?,
+        };
         let from_day = r.u32("from")?;
         let until_day = r.u32("until")?;
         let mut desks = Vec::new();
@@ -213,6 +226,7 @@ impl SignedShelf {
                 account,
                 signer,
                 version,
+                after,
                 from_day,
                 until_day,
                 desks,

@@ -1851,10 +1851,12 @@ dependencies = [
  "capita-core",
  "capita-goods",
  "capita-keys",
+ "capita-market",
  "capita-rulefile",
  "ed25519-dalek 2.2.0",
  "n0-future",
  "parity-scale-codec",
+ "serde_json",
  "tokio",
  "tracing",
 ]

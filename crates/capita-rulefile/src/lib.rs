@@ -866,6 +866,45 @@ pub struct MarketRules {
     pub escrow: EscrowRules,
     /// Sellers of what is not as described.
     pub seller: SellerRules,
+    /// The offers, which are on no ledger.
+    pub offers: OfferRules,
+    /// Sending things by post.
+    pub postage: PostageRules,
+}
+
+/// The offers of the market (`[market.offers]`, rules 7 and 13, ADR 0090).
+/// Read by the hosts and the app, not by the ledger.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OfferRules {
+    /// Days a seller's signed list holds.
+    pub days: Rule<u32>,
+    /// Offers of one seller.
+    pub most: Rule<u32>,
+    /// Longest title.
+    pub title_chars: Rule<u32>,
+    /// Longest description.
+    pub text_chars: Rule<u32>,
+    /// Photos of one offer.
+    pub photos: Rule<u32>,
+    /// Largest photo in bytes.
+    pub photo_bytes: Rule<u32>,
+    /// All photos of one seller together, in bytes.
+    pub seller_bytes: Rule<u32>,
+    /// Changed lists of one seller a host takes per day.
+    pub changes_per_day: Rule<u32>,
+    /// Keys whose note takes an offer down (Ed25519, hex).
+    pub guards: Rule<Vec<String>>,
+    /// Banned goods by their words, `reason/words`.
+    pub banned_words: Rule<Vec<String>>,
+}
+
+/// The postage (`[market.postage]`, rule 7).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PostageRules {
+    /// What the seller gets for packing and posting, in Capita.
+    pub effort_fee: Rule<Money>,
 }
 
 /// The times of a sale (`[market.escrow]`).
@@ -1620,6 +1659,46 @@ impl RuleSet {
         }
         if s.reset_after.value.0.is_zero() {
             return Err(Error::at("market.seller.reset_after", "more than nothing"));
+        }
+        self.check_offers()
+    }
+
+    fn check_offers(&self) -> Result<(), Error> {
+        let o = &self.market.offers;
+        for (path, number, least, most) in [
+            ("market.offers.days", &o.days, 1, 365),
+            ("market.offers.most", &o.most, 1, 10_000),
+            ("market.offers.title_chars", &o.title_chars, 10, 200),
+            ("market.offers.text_chars", &o.text_chars, 100, 10_000),
+            ("market.offers.photos", &o.photos, 0, 50),
+            (
+                "market.offers.photo_bytes",
+                &o.photo_bytes,
+                10_000,
+                5_000_000,
+            ),
+            (
+                "market.offers.seller_bytes",
+                &o.seller_bytes,
+                10_000,
+                1_000_000_000,
+            ),
+            (
+                "market.offers.changes_per_day",
+                &o.changes_per_day,
+                1,
+                10_000,
+            ),
+        ] {
+            if !(least..=most).contains(&number.value) {
+                return Err(Error::at(path, format!("between {least} and {most}")));
+            }
+        }
+        if !o.guards.value.iter().all(|k| is_hex32(k)) {
+            return Err(Error::at(
+                "market.offers.guards",
+                "Ed25519 keys as 64 lower-case hex digits",
+            ));
         }
         Ok(())
     }
@@ -2448,6 +2527,36 @@ impl RuleSet {
             &m.seller.ban_months,
             m.seller.ban_months.value.to_string(),
         ));
+        let o = &m.offers;
+        for (path, number) in [
+            ("market.offers.days", &o.days),
+            ("market.offers.most", &o.most),
+            ("market.offers.title_chars", &o.title_chars),
+            ("market.offers.text_chars", &o.text_chars),
+            ("market.offers.photos", &o.photos),
+            ("market.offers.photo_bytes", &o.photo_bytes),
+            ("market.offers.seller_bytes", &o.seller_bytes),
+            ("market.offers.changes_per_day", &o.changes_per_day),
+        ] {
+            lines.push(value(path, number, number.value.to_string()));
+        }
+        lines.extend([
+            value(
+                "market.offers.guards",
+                &o.guards,
+                format!("{:?}", o.guards.value),
+            ),
+            value(
+                "market.offers.banned_words",
+                &o.banned_words,
+                o.banned_words.value.join(" · "),
+            ),
+            value(
+                "market.postage.effort_fee",
+                &m.postage.effort_fee,
+                m.postage.effort_fee.value.to_string(),
+            ),
+        ]);
         lines.extend(self.register.iter().map(|e| Line {
             path: format!("register {}", e.id),
             value: e.rule.clone(),

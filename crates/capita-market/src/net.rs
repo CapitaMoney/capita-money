@@ -348,7 +348,12 @@ impl<K: Keep> Host<K> {
         }
         signed.shelf.check(rules, now)?;
         match self.catalog.head(&signed.shelf.account) {
-            Some(held) if held > signed.head()? => Err(Fault::Outdated),
+            Some(held) if held == signed.head()? => Ok(()),
+            // Something newer, or something the seller's phone did not know
+            // when it wrote this.
+            Some(held) if held > signed.head()? || held > signed.shelf.after => {
+                Err(Fault::Outdated)
+            }
             None if self.catalog.sellers().len() >= self.max_sellers => Err(Fault::Full),
             _ => Ok(()),
         }

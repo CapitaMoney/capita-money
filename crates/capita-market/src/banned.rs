@@ -219,6 +219,9 @@ fn search(text: &str, list: &[Pattern]) -> Option<(Reason, String)> {
         .find_map(|p| p.found(&words).map(|w| (p.reason, w)))
 }
 
+/// Printed books, records, films: what they are about is not what they are.
+const MEDIA: u8 = 23;
+
 /// Refuses an offer whose title says it is banned; else what the seller
 /// should look at once more, if anything.
 ///
@@ -228,7 +231,7 @@ pub fn check(offer: &Offer, list: &[Pattern]) -> Result<Option<Doubt>, Fault> {
     let doubt = |(reason, words)| Doubt { reason, words };
     let title = search(&offer.title, list);
     if let Some((reason, words)) = title {
-        return if offer.kind == Kind::Work {
+        return if offer.kind == Kind::Work || offer.category == MEDIA {
             Ok(Some(Doubt { reason, words }))
         } else {
             Err(Fault::Banned(reason, words))

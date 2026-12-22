@@ -387,11 +387,12 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         desks.push(mine);
         let extra = desks.len().saturating_sub(MAX_DESKS);
         desks.drain(..extra);
-        let last = self.catalog.head(&me).map_or(0, |h| h.version);
+        let after = self.catalog.head(&me).unwrap_or_default();
         let shelf = Shelf {
             account: me,
             signer,
-            version: now.max(last.saturating_add(1)),
+            version: now.max(after.version.saturating_add(1)),
+            after,
             from_day: today.saturating_sub(1),
             until_day: today.saturating_add(rules.days.saturating_sub(1)),
             desks,
@@ -406,7 +407,9 @@ impl<T: Transport, K: Keep> Phone<T, K> {
     /// could not be reached gets it with the next [`Phone::push`].
     ///
     /// # Errors
-    /// It does not hold here; then no host has seen it.
+    /// It does not hold here; then no host has seen it. [`Fault::Outdated`]:
+    /// another phone of the same person was quicker; its changes are here
+    /// now, and the draft is to be made again.
     pub async fn publish(
         &self,
         shelf: Shelf,
@@ -416,6 +419,10 @@ impl<T: Transport, K: Keep> Phone<T, K> {
     ) -> Result<PerHost<()>, Fault> {
         let signed = SignedShelf { shelf, proof };
         let me = signed.shelf.account;
+        self.sync_own(&me).await;
+        if self.catalog.head(&me) > Some(signed.shelf.after) {
+            return Err(Fault::Outdated);
+        }
         let now = self.ledger.now();
         let first = self.ledger.shelf(&signed, self.catalog.audience()).await?;
         let missing: BTreeSet<Hash> = self.catalog.missing(&signed).into_iter().collect();
