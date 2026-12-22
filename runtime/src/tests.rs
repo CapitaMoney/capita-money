@@ -1631,6 +1631,20 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
                         },
                         "moneyTargetMonths": i.backing.money_target_months,
                         "newMemberHoldDays": i.new_member_hold_days,
+                        "dose": {
+                            "startCents": i.dose.start.cents(),
+                            "riseCents": i.dose.rise.cents(),
+                            "maxCents": i.dose.max.cents(),
+                            "stepMonth": i.dose.step_month,
+                            "stepDay": i.dose.step_day,
+                            "windowDays": i.dose.window_days,
+                            "minActiveMembers": i.dose.min_active_members,
+                            "unspentHoldAbovePpm": i.dose.unspent_hold_above.ppm(),
+                            "emptyRiseAbovePpm": i.dose.empty_rise_above.ppm(),
+                            "emptyBelowPpm": i.dose.empty_below.ppm(),
+                            "workingAgeLid": i.dose.working_age_lid,
+                            "elderlyFactorPpm": i.dose.elderly_factor.ppm(),
+                        },
                     },
                     "claimWindow": p.claim_window.secs(),
                     "demurragePpm": p.demurrage.rate.ppm(),
@@ -1656,6 +1670,7 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
             "baselineCents": n.distribution_baseline.cents(),
             "ceilingCents": n.payout_ceiling.cents(),
             "change": { "kind": kind, "cents": cents },
+            "doseStepCents": n.dose_step.map(Amount::cents),
         })
     }
     // What a claim at `secs` pays for birthdays, by the rules themselves
@@ -1790,6 +1805,15 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
             .day_number()
             .unwrap();
         days.push(day_record(birthday_day));
+        // The same numbers with the age ladder in force (ADR 0050), under a
+        // far day of its own.
+        let mut climbed = pallet_capita::DayRecords::<Runtime>::get(birthday_day).unwrap();
+        climbed.dose_step = Some(Amount::from_cents(200));
+        days.push(json!({
+            "day": birthday_day + 10_000,
+            "bytes": hex(&climbed.encode()),
+            "view": day_view(&climbed),
+        }));
         let moments = [
             birthday - 1,
             birthday,
@@ -1862,6 +1886,7 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
                 entry.gni_per_person = Amount::from_cents(1_000);
             }
         }
+        second.issuance.policy.payout = capita_core::issuance::policy::PayoutPolicy::AgeLadder;
         second.issuance.age_group.kids.yearly_cap = YearlyCap::Lowered(Amount::from_cents(500));
         second.caps.by_country.push(CountryCap {
             country: CountryCode(*b"DE"),

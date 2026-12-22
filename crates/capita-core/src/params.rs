@@ -22,9 +22,10 @@ use alloc::vec::Vec;
 
 use crate::attributes::{AttrKey, VerificationLevel};
 use crate::errors::CoreError;
+use crate::issuance::dose::MAX_WINDOW_DAYS;
 use crate::issuance::policy::Policies;
 use crate::types::{
-    Amount, CountryCode, Duration, Factor, ParamsVersion, Rate, Share, TierId, Timestamp,
+    Amount, CountryCode, Date, Duration, Factor, ParamsVersion, Rate, Share, TierId, Timestamp,
 };
 
 /// Most pieces a single claim may be split into (changes of rules, expiry
@@ -338,6 +339,49 @@ pub struct BackingParams {
     pub money_target_months: u8,
 }
 
+/// The age ladder with two use signals ([`crate::issuance::dose`], ADR
+/// 0050; rules file `issuance.dose.*`). In force only with the payout
+/// formula `age-ladder`; the use of the payouts is counted at all times.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "scale",
+    derive(
+        codec::Encode,
+        codec::Decode,
+        codec::DecodeWithMemTracking,
+        codec::MaxEncodedLen,
+        scale_info::TypeInfo
+    )
+)]
+pub struct DoseParams {
+    /// Capita per year of age the ladder starts with.
+    pub start: Amount,
+    /// By how much one decision raises the step.
+    pub rise: Amount,
+    /// The highest step.
+    pub max: Amount,
+    /// The step is decided once a year: the month …
+    pub step_month: u8,
+    /// … and the day.
+    pub step_day: u8,
+    /// Days the two signals look back, 1 to
+    /// [`MAX_WINDOW_DAYS`](crate::issuance::dose::MAX_WINDOW_DAYS).
+    pub window_days: u16,
+    /// Fewer active members than this: the step holds.
+    pub min_active_members: u32,
+    /// Too many: more than this share of what was paid lies unused.
+    pub unspent_hold_above: Share,
+    /// Too few: more than this share of the buyers has an empty wallet.
+    pub empty_rise_above: Share,
+    /// Empty = less than this share of the last payout is left.
+    pub empty_below: Share,
+    /// Working age counts at most the age lid of its group.
+    pub working_age_lid: bool,
+    /// Pension age counts its years × this.
+    pub elderly_factor: Factor,
+}
+
 /// The payout schedule (rule 4 v0.41, ADR 0036; rules file `issuance.*`):
 /// how many Capita come into being, and who receives them.
 ///
@@ -382,6 +426,8 @@ pub struct IssuanceParams {
     /// they are not counted as a member. Released by the first claim from
     /// then on, all at once. 0 = no hold.
     pub new_member_hold_days: u16,
+    /// The age ladder and its two use signals (ADR 0050).
+    pub dose: DoseParams,
 }
 
 impl IssuanceParams {
@@ -421,6 +467,20 @@ impl IssuanceParams {
                 money_target_months: 12,
             },
             new_member_hold_days: 0,
+            dose: DoseParams {
+                start: Amount::ZERO,
+                rise: Amount::ZERO,
+                max: Amount::ZERO,
+                step_month: 1,
+                step_day: 1,
+                window_days: 365,
+                min_active_members: 0,
+                unspent_hold_above: Share::ZERO,
+                empty_rise_above: Share::ONE,
+                empty_below: Share::ZERO,
+                working_age_lid: false,
+                elderly_factor: Factor::ONE,
+            },
         }
     }
 
@@ -466,6 +526,23 @@ impl IssuanceParams {
         if self.new_member_hold_days > MAX_NEW_MEMBER_HOLD_DAYS {
             return Err(CoreError::InvalidParams(
                 "new-member hold longer than 90 days",
+            ));
+        }
+        let dose = &self.dose;
+        if dose.start > dose.max {
+            return Err(CoreError::InvalidParams(
+                "the age ladder starts above its highest step",
+            ));
+        }
+        // 2001 has no 29 February: the step date must exist every year.
+        if Date::new(2001, dose.step_month, dose.step_day).is_err() {
+            return Err(CoreError::InvalidParams(
+                "the step date is no day of every year",
+            ));
+        }
+        if !(1..=MAX_WINDOW_DAYS).contains(&dose.window_days) {
+            return Err(CoreError::InvalidParams(
+                "the window of the use signals is not between 1 and 365 days",
             ));
         }
         Ok(())

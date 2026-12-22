@@ -335,7 +335,7 @@ function ageGroup(r) {
  * test `the_app_reads_the_ledger_as_the_runtime_wrote_it` checks them.
  */
 export const POLICY_NAMES = {
-  payout: ["age-weight", "flat-per-person"],
+  payout: ["age-weight", "flat-per-person", "age-ladder"],
   backing: ["uncovered-room", "full-revenue", "money-target"],
   distribution: ["members-and-expected", "verified-only"],
   release: ["lowest-of-hold-days", "straight-baseline", "never-falling"],
@@ -365,10 +365,16 @@ function issuance(r) {
   }
   const moneyTargetMonths = r.u8();
   const newMemberHoldDays = r.u16();
+  // The age ladder and its two use signals (ADR 0050).
+  const dose = {
+    startCents: r.u64(), riseCents: r.u64(), maxCents: r.u64(), stepMonth: r.u8(), stepDay: r.u8(),
+    windowDays: r.u16(), minActiveMembers: r.u32(), unspentHoldAbovePpm: r.u32(), emptyRiseAbovePpm: r.u32(),
+    emptyBelowPpm: r.u32(), workingAgeLid: r.u8() === 1, elderlyFactorPpm: r.u32(),
+  };
   return {
     minLevel, workingFromAge, pensionFromAge, kids, working, pension, gniDefaultCents, gni,
     stepCents, backingTargetPpm, ceilingStartCents, ceilingMaxCents, holdDays, seedCents,
-    policy, moneyTargetMonths, newMemberHoldDays,
+    policy, moneyTargetMonths, newMemberHoldDays, dose,
   };
 }
 
@@ -428,6 +434,7 @@ export function decodeDay(bytes) {
   const kind = CHANGE[r.u8()];
   if (!kind) throw new RangeError("day: unknown change");
   day.change = { kind, cents: kind === "same" ? 0 : r.u64() };
+  day.doseStepCents = r.u8() === 1 ? r.u64() : null; // the age ladder, while in force
   r.end("day");
   return day;
 }

@@ -29,10 +29,10 @@ use capita_core::issuance::schedule::{
     yearly_cap, BaselineChange, DayCounts, LiveNumbers, REVENUE_DAYS,
 };
 use capita_core::params::{
-    AgeGroup, AgeGroups, BackingParams, BaselineParams, CountryGni, GniParams, IssuanceParams,
-    PayoutCeilingParams, WelcomeParams, YearlyCap,
+    AgeGroup, AgeGroups, BackingParams, BaselineParams, CountryGni, DoseParams, GniParams,
+    IssuanceParams, PayoutCeilingParams, WelcomeParams, YearlyCap,
 };
-use capita_core::types::{Amount, CountryCode, Factor, WeightedYears};
+use capita_core::types::{Amount, CountryCode, Factor, Share, WeightedYears};
 use proptest::prelude::*;
 
 fn cents(n: u64) -> Amount {
@@ -93,6 +93,20 @@ fn alpha() -> IssuanceParams {
             money_target_months: 2,
         },
         new_member_hold_days: 0,
+        dose: DoseParams {
+            start: capita(1),
+            rise: capita(1),
+            max: capita(4),
+            step_month: 1,
+            step_day: 1,
+            window_days: 365,
+            min_active_members: 1_000,
+            unspent_hold_above: Share::from_ppm(500_000).unwrap(),
+            empty_rise_above: Share::from_ppm(333_333).unwrap(),
+            empty_below: Share::from_ppm(100_000).unwrap(),
+            working_age_lid: false,
+            elderly_factor: Factor::ONE,
+        },
     }
 }
 
@@ -286,6 +300,7 @@ fn members(n: u64, room: Amount) -> DayCounts {
         weight_of_verified_members: years(n * 18),
         market_revenue_last_365_days: room,
         capita_in_circulation: Amount::ZERO,
+        dose_step: None,
     }
 }
 
@@ -350,6 +365,7 @@ fn spike(hold_days: u16) -> (Amount, Amount) {
             weight_of_verified_members: years(members * 18),
             market_revenue_last_365_days: revenue,
             capita_in_circulation: circulation,
+            dose_step: None,
         });
         highest = highest.max(numbers.payout_ceiling);
         // Member m has a birthday on day m × 10 of each year.
@@ -475,6 +491,7 @@ proptest! {
             weight_of_verified_members: years(members * weight_years),
             market_revenue_last_365_days: cents(revenue),
             capita_in_circulation: cents(circulation),
+            dose_step: None,
         };
         let earlier: Vec<Amount> = earlier.into_iter().map(cents).collect();
         let n = live_numbers(&rules, &counts, &earlier, None).unwrap();

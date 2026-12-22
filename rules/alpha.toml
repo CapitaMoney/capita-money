@@ -33,7 +33,7 @@ title = "Alpha rules"
 diary = "rules diary v0.94 (2026-12-18): values and register checked against the 45 current rules; a rule not built yet stands in the register as planned, with its task"
 # Rises by one with every change of the monetary rules below that is to be
 # enacted on a running host.
-params_version = 4
+params_version = 5
 
 # ---------------------------------------------------------------- issuance
 
@@ -169,7 +169,7 @@ note = "Capita per verified member, once, at the first verification (more if one
 value = "age-weight"
 status = "decided"
 source = "owner O32-O34 (rule 4 v0.41)"
-note = "Payout per person and age group. age-weight: a birthday pays min(baseline, ceiling) × age weight (kids by age, working age min(age, 18), pension age by age; × group weight), at most the yearly cap. Other names: flat-per-person (O30: one weighted year per member, whatever the age)."
+note = "Payout per person and age group. age-weight: a birthday pays min(baseline, ceiling) × age weight (kids by age, working age min(age, 18), pension age by age; × group weight), at most the yearly cap. Other names: flat-per-person (O30: one weighted year per member, whatever the age), age-ladder (O-V5: step of the ladder × full age, see issuance.dose; the uncovered room no longer decides)."
 
 [issuance.backing.policy]
 value = "uncovered-room"
@@ -200,6 +200,77 @@ value = 7
 status = "default"
 source = "owner 2026-12-13 (P04.2 verification §9.4c, numbers D), ADR 0044"
 note = "New-member hold: for this many days after the first verification of a person nothing is created for them – not the welcome gift, not a birthday that falls inside – and they count neither as a member nor in the census. Then the first claim releases everything at once. Caught meanwhile: the account is closed and nothing is ever created. Not for renewals, later birthdays or a move to a new key (that has its own 7 days). 0 = no hold; at most 90."
+
+# The age ladder with two use signals (owner O-V5, ADR 0050): in force only
+# with payout.policy = "age-ladder". Every birthday then pays step × age,
+# whatever the market sold; once a year two signals about the use of the
+# payouts decide whether the step rises. The chain counts the signals at all
+# times, so the numbers can be watched before the ladder is switched on.
+[issuance.dose.start]
+value = "1.00"
+status = "decided"
+source = "owner O-V4, O-V5"
+note = "Capita per year of age the ladder starts with: a 40-year-old gets 40 a year."
+
+[issuance.dose.rise]
+value = "1.00"
+status = "decided"
+source = "owner O-V4, O-V5"
+note = "How much one decision raises the step: 1 → 2 → 3 → 4. At most one rise a year; the step never falls."
+
+[issuance.dose.max]
+value = "4.00"
+status = "decided"
+source = "owner O-V4, O-V5"
+note = "The highest step: at most 4 Capita per year of age."
+
+[issuance.dose.step_date]
+value = "01-01"
+status = "default"
+source = "Claude (task 1.12 open)"
+note = "The day of the year the step is decided on, month-day. 01-01 = 1 January."
+
+[issuance.dose.window_days]
+value = 365
+status = "default"
+source = "Claude default C-V5, owner O-V6 \"good, discuss further\""
+note = "Measuring window of both signals: members whose last birthday payout is at most this many days old are counted (they are the \"active\" members). The step is decided only after it has stood this long. 1 to 365."
+
+[issuance.dose.min_active_members]
+value = 1000
+status = "default"
+source = "Claude default C-V5, owner O-V6 \"good, discuss further\""
+note = "Fewer active members than this: the step stays as it is, whatever the signals say."
+
+[issuance.dose.unspent_hold_above]
+value = "50 %"
+status = "default"
+source = "Claude default C-V5, owner O-V6 \"good, discuss further\""
+note = "Signal \"too many\": if more than this share of the Capita paid by birthdays in the window still lies unused in the wallets, the step holds – also when signal \"too few\" speaks at the same time."
+
+[issuance.dose.empty_rise_above]
+value = "33.3333 %"
+status = "default"
+source = "Claude default C-V5 (a third), owner O-V6 \"good, discuss further\""
+note = "Signal \"too few\": if more than this share of the members who buy or give has a nearly empty wallet, the step rises."
+
+[issuance.dose.empty_below]
+value = "10 %"
+status = "default"
+source = "Claude default C-V5 (a tenth), owner O-V6 \"good, discuss further\""
+note = "When a wallet counts as nearly empty: less than this share of the last birthday payout is left. A new value takes effect for a member with the next payment."
+
+[issuance.dose.working_age_lid]
+value = false
+status = "default"
+source = "owner O-V4, Claude C-V4 (switch, off now)"
+note = "true: working age counts at most issuance.age_group.working.age_lid years (18), as before. false: every year of age counts. Thought for the day Capita buy food."
+
+[issuance.dose.elderly_factor]
+value = "1"
+status = "default"
+source = "owner idea O-V4, not decided"
+note = "From pension age on a payout is multiplied by this. 1 = no extra. The yearly cap (issuance.gni) still applies."
 
 [issuance.claim_window]
 value = "off"
@@ -912,6 +983,13 @@ rule = "Capita come by the payout schedule only (rule 4 v0.41): every day the ch
 status = "decided"
 source = "owner O30–O35 (2026-11-25 to 2026-11-28), diary 4, ADR 0036 (replaces ADR 0026)"
 code = ["crates/capita-core/src/issuance/schedule.rs", "crates/capita-core/src/issuance/mod.rs", "crates/capita-core/src/types.rs", "pallets/capita/src/lib.rs", "pallets/capita/src/days.rs", "services/issuer/src/issue.rs"]
+
+[[register]]
+id = "age-ladder"
+rule = "Built, not in force (issuance.payout.policy): with age-ladder every birthday pays the step of the ladder × the own years of age, whatever the market sold; the welcome gift is the seed or the step, whichever is more. Once a year, on issuance.dose.step_date, two signals decide: more than unspent_hold_above of what birthdays paid in the window still unused = hold; else more than empty_rise_above of the members who buy or give with a nearly empty wallet = one step up. Too few active members, both signals or none: hold. The step never falls. Unused = what is left in the wallet, at most the last payout; purchases and kudos both count as use."
+status = "decided"
+source = "owner O-V5 2026-12-15 (rule 4), ADR 0050; values of the signals open (task 1.12)"
+code = ["crates/capita-core/src/issuance/dose.rs", "crates/capita-core/src/issuance/policy.rs", "pallets/capita/src/days.rs", "pallets/capita/src/lib.rs"]
 
 [[register]]
 id = "move-without-debt"

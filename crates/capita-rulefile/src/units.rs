@@ -206,6 +206,37 @@ impl FromStr for Ratio {
     }
 }
 
+/// A day of the year, written `"MM-DD"`: `"01-01"` is 1 January. Whether
+/// every year has it, the core checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MonthDay {
+    /// 1 to 12.
+    pub month: u8,
+    /// 1 to 31.
+    pub day: u8,
+}
+
+impl FromStr for MonthDay {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let two = |part: &str| (part.len() == 2).then(|| part.parse::<u8>().ok()).flatten();
+        text.trim()
+            .split_once('-')
+            .and_then(|(month, day)| two(month).zip(two(day)))
+            .map(|(month, day)| Self { month, day })
+            .ok_or_else(|| {
+                format!("\"{text}\" is not a day of the year – write it like \"01-31\" (month-day)")
+            })
+    }
+}
+
+impl fmt::Display for MonthDay {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:02}-{:02}", self.month, self.day)
+    }
+}
+
 /// The yearly cap of an age group: `"gni"` (the GNI per person of the
 /// country of residence) or an amount like `"120.00"` (lower, never above
 /// the GNI).
@@ -285,7 +316,7 @@ macro_rules! read_from_text {
     )*};
 }
 
-read_from_text!(Money, Span, Percent, Multiplier, Ratio, CapValue);
+read_from_text!(Money, Span, Percent, Multiplier, Ratio, CapValue, MonthDay);
 
 impl fmt::Display for Span {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

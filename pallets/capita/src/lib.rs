@@ -168,6 +168,7 @@ pub mod pallet {
     use capita_core::attributes::Attestation;
     use capita_core::errors::{ArithmeticError, CoreError};
     use capita_core::history::MAX_PENDING_VERSIONS;
+    use capita_core::issuance::dose::{DoseStep, Signal, UseCounts, UseRecord};
     use capita_core::issuance::schedule::{BaselineChange, LiveNumbers};
     use capita_core::params::{in_force_at, Params, MAX_HOLD_DAYS};
     use capita_core::plan::Plan;
@@ -378,6 +379,22 @@ pub mod pallet {
     #[pallet::storage]
     pub type WeightOfVerifiedMembers<T: Config> = StorageValue<_, WeightedYears, ValueQuery>;
 
+    // ------------------------------------------ the age ladder (ADR 0050)
+
+    /// What each member does with the last birthday payout. Counted
+    /// whatever payout formula is in force.
+    #[pallet::storage]
+    pub type UseOf<T: Config> = StorageMap<_, Blake2_128Concat, CoreId, UseRecord>;
+
+    /// The sums of [`UseOf`] by the day of the last payout: the two use
+    /// signals add up the days of their window.
+    #[pallet::storage]
+    pub type UseOn<T: Config> = StorageMap<_, Twox64Concat, u32, UseCounts, ValueQuery>;
+
+    /// The step of the age ladder, once it has been in force.
+    #[pallet::storage]
+    pub type CurrentDoseStep<T: Config> = StorageValue<_, DoseStep>;
+
     /// Capita bought with ordinary money that reached each account, in
     /// total: a record, not a second kind of money. Spent or not, bought
     /// Capita is Capita like any other; the record keeps open a later rule
@@ -441,6 +458,17 @@ pub mod pallet {
             day: u32,
             /// The numbers of the day.
             numbers: LiveNumbers,
+        },
+        /// The step of the age ladder was decided (ADR 0050).
+        DoseDecided {
+            /// Days since 1970-01-01.
+            day: u32,
+            /// The use of the payouts of the window.
+            used: UseCounts,
+            /// What it says.
+            signal: Signal,
+            /// The step from this day on, Capita per year of age.
+            step: Amount,
         },
         /// A person became a member: counted in the verified members and
         /// the age weights.
@@ -1002,6 +1030,7 @@ pub mod pallet {
             // Taken back or moved: the old key's record ends (ADR 0046).
             T::Watch::gone(&from);
             T::Holds::moved(&from, &to, now);
+            Self::move_use(from, to)?;
             if let Some(born) = Self::member_born(&plan.to) {
                 Self::count_member(&plan.to, born)?;
             }
@@ -1044,12 +1073,15 @@ pub mod pallet {
             let to = Self::resolve(to);
             let (now, list) = Self::context(&[], &[who, to])?;
             let params = in_force_at(&list, now).map_err(Self::rule)?;
+            let dose = params.issuance.dose;
             Self::settle(&who, &list, now)?;
             Self::settle(&to, &list, now)?;
             let (payer, payee) = (Self::account(&who)?, Self::account(&to)?);
             let balance = Self::free(&who, now)?;
             let plan = loans::plan_payment(&payer, balance, &payee, amount, params, now);
             Self::apply(plan.map_err(Self::rule)?)?;
+            Self::use_moved(&dose, who, true)?;
+            Self::use_moved(&dose, to, false)?;
             T::Watch::paid(&who, &to, amount, now);
             Ok(())
         }
@@ -1121,6 +1153,7 @@ pub mod pallet {
                 } else {
                     Self::forget_opened(&state);
                 }
+                Self::end_use(account)?;
                 T::Watch::gone(&account);
                 T::Holds::closed(&account);
             }
@@ -1161,6 +1194,10 @@ pub mod pallet {
                 }
             }
             Self::apply(plan)?;
+            if !payout.is_zero() {
+                let params = in_force_at(list, now).map_err(Self::rule)?;
+                Self::use_paid(&params.issuance.dose, *account, payout, now)?;
+            }
             T::Watch::paid_out(account, payout, now);
             Ok(())
         }

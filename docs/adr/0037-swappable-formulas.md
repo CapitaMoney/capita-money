@@ -13,13 +13,13 @@ Two formulas were open when this was first built and are closed now, so they are
 
   | Formula (rules file) | Names | Origin |
   |---|---|---|
-  | `issuance.payout.policy` | `age-weight` · `flat-per-person` | O32–O34 · O30 |
+  | `issuance.payout.policy` | `age-weight` · `flat-per-person` · `age-ladder` ([ADR 0050](0050-age-ladder.md)) | O32–O34 · O30 · O-V5 |
   | `issuance.backing.policy` | `uncovered-room` · `full-revenue` · `money-target` | O33 · O32 as written (C31 a) · C12/O14 |
   | `issuance.distribution.policy` | `members-and-expected` · `verified-only` | O30/O32 · O32 as written |
   | `issuance.release.policy` | `lowest-of-hold-days` · `straight-baseline` · `never-falling` | O34/C33 · O33 · C32 |
 
   New dial, namespaced: `issuance.backing.money_target_months` (2, example, only for `money-target`).
-- **Contract kept by every release rate:** paid per weighted year = min(baseline, ceiling). No version pays more than the room of the day (test over every combination). The app relies on it.
+- **Contract kept by every release rate** (not by `age-ladder`, which pays its own step): paid per weighted year = min(baseline, ceiling). No version pays more than the room of the day (test over every combination). The app relies on it.
 - **Chain parameters:** `IssuanceParams` gains `policy: Policies` and `backing` (appended), so the formula names are stamped with `params_version`: a running chain switches a formula only by enacting a new parameter version – an edit of the rules file plus `params_version` + 1, never a code change. `params_version` of `rules/alpha.toml` stays 2: no value changes, the names are those of the chain before. Weights are recounted under a new version already (ADR 0036), so a new payout formula takes effect for everyone on its first day.
 - **Hosts call the dispatch only:** `schedule::live_numbers(rules, counts, earlier_baselines, ceiling_before)` (new argument: yesterday's ceiling, for `never-falling`), `IssuanceParams::{weight_of_age, birthday_payout, welcome_gift}`. The free functions of `schedule` stay as the formulas of the first versions.
 - **Every version runs on the chain.** A rules file naming a dropped formula is refused: `digi-pot` is an unknown distribution, `issuance.recruit_commission.*` an unknown entry.

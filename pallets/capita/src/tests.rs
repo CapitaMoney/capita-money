@@ -29,10 +29,14 @@ use crate::{
     Accounts, Backed, Call, CapitaInCirculation, ClosedUntil, DayRecords, DistributionBaseline,
     DistributionBaselineChange, Error, Event, ExpectedNewMembers, LoanOffers,
     MarketRevenueLast365Days, Members, MovedTo, ParamsCount, PayoutCeiling, PersonAccount,
-    PublicTotals, TotalAgeWeight, TotalSupply, UncoveredRoom, VerifiedMembers,
+    PublicTotals, TotalAgeWeight, TotalSupply, UncoveredRoom, UseOf, UseOn, VerifiedMembers,
 };
+use capita_core::errors::CoreError;
+use capita_core::issuance::dose::Signal;
+use capita_core::issuance::policy::PayoutPolicy;
 use capita_core::issuance::schedule::BaselineChange;
-use capita_core::types::{Amount, WeightedYears};
+use capita_core::params::DoseParams;
+use capita_core::types::{Amount, Factor, Share, WeightedYears};
 
 fn open(n: u8) {
     assert_ok!(call(signed(n), Call::open {}));
@@ -673,6 +677,116 @@ fn a_new_rules_version_switches_the_release_rate() {
         };
         assert_eq!(paid(1), cents(100));
         assert_eq!(paid(2), cents(200));
+        check();
+    });
+}
+
+/// The age ladder on chain (ADR 0050): birthdays pay without a sale; a
+/// year later the wallets of those who buy are empty and the step rises.
+#[test]
+fn the_age_ladder_pays_without_sales_and_rises_when_wallets_run_empty() {
+    let mut rules = params_schedule();
+    rules.issuance.policy.payout = PayoutPolicy::AgeLadder;
+    rules.issuance.dose = DoseParams {
+        start: cents(100),
+        rise: cents(100),
+        max: cents(400),
+        step_month: 6,
+        step_day: 1,
+        window_days: 365,
+        min_active_members: 3,
+        unspent_hold_above: Share::from_ppm(500_000).unwrap(),
+        empty_rise_above: Share::from_ppm(333_333).unwrap(),
+        empty_below: Share::from_ppm(100_000).unwrap(),
+        working_age_lid: false,
+        elderly_factor: Factor::ONE,
+    };
+    new_test_ext(rules).execute_with(|| {
+        let at = |year, month, day| {
+            Date::new(year, month, day)
+                .and_then(|d| d.start().ok_or(CoreError::InvalidState("start")))
+                .unwrap()
+                .secs()
+                - T0
+        };
+        let decided = || {
+            System::events()
+                .into_iter()
+                .filter_map(|r| match r.event {
+                    RuntimeEvent::Capita(Event::DoseDecided {
+                        signal, used, step, ..
+                    }) => Some((signal, used, step)),
+                    _ => None,
+                })
+                .next_back()
+        };
+        // Three members born 1 March 1987, and one who never comes back.
+        for n in 1..=4 {
+            open(n);
+            verify_born(n, Date::new(1987, 3, 1).unwrap());
+        }
+        // The gift opens the record and counts nothing.
+        assert_eq!(UseOf::<Test>::iter().count(), 4);
+        assert_eq!(UseOn::<Test>::iter().count(), 0);
+
+        // 1 March 2027: 40 years old, no sale ever: 40.00.
+        set_time(at(2027, 3, 1));
+        for n in 1..=3 {
+            assert_ok!(call(signed(n), Call::claim {}));
+            assert_eq!(balance(n), 100 + 4_000);
+        }
+        let day = Date::new(2027, 3, 1).unwrap().day_number().unwrap();
+        let sum = UseOn::<Test>::get(day);
+        assert_eq!((sum.members, sum.paid), (3, cents(12_000)));
+        assert_eq!((sum.unspent, sum.buyers), (cents(12_000), 0));
+        check();
+
+        // The step date of the first year: the ladder has not stood for a
+        // window yet, nothing is decided.
+        set_time(at(2027, 6, 1));
+        assert_eq!(decided(), None);
+
+        // Everything still unused a year later: hold.
+        set_time(at(2028, 3, 1));
+        for n in 1..=3 {
+            assert_ok!(call(signed(n), Call::claim {}));
+        }
+        set_time(at(2028, 6, 1));
+        let (signal, used, step) = decided().unwrap();
+        assert_eq!((signal, step), (Signal::Unused, cents(100)));
+        assert_eq!((used.members, used.unspent), (3, cents(12_300)));
+
+        // Members 1 and 2 give everything to 5, who is no member: their
+        // wallets are empty, and most of the payouts is used.
+        open(5);
+        assert_ok!(transfer(1, 5, 8_200));
+        assert_ok!(transfer(2, 5, 8_100));
+        assert_eq!(UseOf::<Test>::get(cid(5)), None);
+        check();
+        set_time(at(2029, 3, 1));
+        for n in 1..=3 {
+            assert_ok!(call(signed(n), Call::claim {}));
+        }
+        // 1 paid 42.00 and gives it away; 2 too; both bought before.
+        assert_ok!(transfer(1, 5, balance(1).unsigned_abs()));
+        assert_ok!(transfer(2, 5, balance(2).unsigned_abs()));
+        set_time(at(2029, 6, 1));
+        let (signal, used, step) = decided().unwrap();
+        assert_eq!((used.buyers, used.empty), (2, 2));
+        assert_eq!((signal, step), (Signal::Empty, cents(200)));
+
+        // From now on 2.00 per year of age, also as the gift of newcomers.
+        open(6);
+        verify_born(6, Date::new(1990, 9, 9).unwrap());
+        assert_eq!(balance(6), 200);
+        set_time(at(2030, 3, 1));
+        assert_ok!(call(signed(1), Call::claim {}));
+        assert_eq!(balance(1), 2 * 4_300);
+        check();
+
+        // A closed account is counted no more.
+        assert_ok!(Capita::do_set_status(cid(1), AccountStatus::Closed));
+        assert_eq!(UseOf::<Test>::get(cid(1)), None);
         check();
     });
 }

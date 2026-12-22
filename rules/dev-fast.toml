@@ -106,7 +106,7 @@ note = "Longest random wait of the app between the tap and sending a ballot, so 
 name = "dev-fast"
 title = "Fast numbers for developers"
 diary = "none – examples"
-params_version = 3
+params_version = 4
 
 [issuance.claim_window]
 value = "off"
@@ -245,7 +245,7 @@ note = "One Capita at the first verification."
 value = "age-weight"
 status = "example"
 source = "test chain"
-note = "Payout per person and age group. age-weight: a birthday pays min(baseline, ceiling) × age weight (kids by age, working age min(age, 18), pension age by age; × group weight), at most the yearly cap. Other names: flat-per-person (O30: one weighted year per member, whatever the age)."
+note = "Payout per person and age group. age-weight: a birthday pays min(baseline, ceiling) × age weight (kids by age, working age min(age, 18), pension age by age; × group weight), at most the yearly cap. Other names: flat-per-person (O30: one weighted year per member, whatever the age), age-ladder (O-V5: step of the ladder × full age, see issuance.dose; the uncovered room no longer decides)."
 
 [issuance.backing.policy]
 value = "uncovered-room"
@@ -276,6 +276,77 @@ value = 0
 status = "example"
 source = "test chain"
 note = "No new-member hold: a test sees the welcome gift at once. The rules hold 7 days (alpha.toml)."
+
+# The age ladder with two use signals (owner O-V5, ADR 0050): in force only
+# with payout.policy = "age-ladder". Every birthday then pays step × age,
+# whatever the market sold; once a year two signals about the use of the
+# payouts decide whether the step rises. The chain counts the signals at all
+# times, so the numbers can be watched before the ladder is switched on.
+[issuance.dose.start]
+value = "1.00"
+status = "example"
+source = "test chain"
+note = "Capita per year of age the ladder starts with: a 40-year-old gets 40 a year."
+
+[issuance.dose.rise]
+value = "1.00"
+status = "example"
+source = "test chain"
+note = "How much one decision raises the step: 1 → 2 → 3 → 4. At most one rise a year; the step never falls."
+
+[issuance.dose.max]
+value = "4.00"
+status = "example"
+source = "test chain"
+note = "The highest step: at most 4 Capita per year of age."
+
+[issuance.dose.step_date]
+value = "01-01"
+status = "example"
+source = "test chain"
+note = "The day of the year the step is decided on, month-day. 01-01 = 1 January."
+
+[issuance.dose.window_days]
+value = 365
+status = "example"
+source = "test chain"
+note = "Measuring window of both signals: members whose last birthday payout is at most this many days old are counted (they are the \"active\" members). The step is decided only after it has stood this long. 1 to 365."
+
+[issuance.dose.min_active_members]
+value = 1000
+status = "example"
+source = "test chain"
+note = "Fewer active members than this: the step stays as it is, whatever the signals say."
+
+[issuance.dose.unspent_hold_above]
+value = "50 %"
+status = "example"
+source = "test chain"
+note = "Signal \"too many\": if more than this share of the Capita paid by birthdays in the window still lies unused in the wallets, the step holds – also when signal \"too few\" speaks at the same time."
+
+[issuance.dose.empty_rise_above]
+value = "33.3333 %"
+status = "example"
+source = "test chain"
+note = "Signal \"too few\": if more than this share of the members who buy or give has a nearly empty wallet, the step rises."
+
+[issuance.dose.empty_below]
+value = "10 %"
+status = "example"
+source = "test chain"
+note = "When a wallet counts as nearly empty: less than this share of the last birthday payout is left. A new value takes effect for a member with the next payment."
+
+[issuance.dose.working_age_lid]
+value = false
+status = "example"
+source = "test chain"
+note = "true: working age counts at most issuance.age_group.working.age_lid years (18), as before. false: every year of age counts. Thought for the day Capita buy food."
+
+[issuance.dose.elderly_factor]
+value = "1"
+status = "example"
+source = "test chain"
+note = "From pension age on a payout is multiplied by this. 1 = no extra. The yearly cap (issuance.gni) still applies."
 
 [[issuance.ladder]]
 step = 0

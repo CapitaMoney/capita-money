@@ -339,6 +339,14 @@ fn a_formula_is_picked_by_name() {
     )
     .unwrap_err();
     assert!(problem.contains("recruit_commission"), "{problem}");
+    // The step date of the age ladder: a day every year has.
+    for bad in ["02-29", "13-01", "1-1", "new year"] {
+        fixture_with(
+            "[issuance.dose.step_date]\nvalue = \"01-01\"",
+            &format!("[issuance.dose.step_date]\nvalue = \"{bad}\""),
+        )
+        .unwrap_err();
+    }
     // money_target_months: 1 to 12.
     let problem = fixture_with(
         "[issuance.backing.money_target_months]\nvalue = 2",
@@ -384,13 +392,15 @@ fn the_register_names_files_that_exist() {
 fn the_overview_lists_every_rule_with_its_status() {
     let set = fixture();
     let lines = set.lines();
-    let values = 105 + set.issuance.ladder.len() + set.caps.country.len();
+    let values = 116 + set.issuance.ladder.len() + set.caps.country.len();
     assert_eq!(lines.len(), values + set.register.len());
     let line = |path: &str| lines.iter().find(|l| l.path == path).unwrap();
     assert_eq!(line("chat.messages_per_day").value, "500");
     assert_eq!(line("issuance.claim_window").value, "2 weeks");
     assert_eq!(line("issuance.min_level").value, "1");
     assert_eq!(line("issuance.new_member_hold_days").value, "7");
+    assert_eq!(line("issuance.dose.step_date").value, "01-01");
+    assert_eq!(line("issuance.dose.empty_rise_above").value, "33.3333 %");
     assert_eq!(line("issuance.age_group.kids.group_weight").value, "0.5");
     assert_eq!(line("issuance.age_group.working.age_lid").value, "15");
     assert_eq!(

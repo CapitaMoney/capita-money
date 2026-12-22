@@ -47,6 +47,7 @@ use crate::errors::CoreError;
 use crate::params::IssuanceParams;
 use crate::types::{mul_div, Amount, CountryCode, WeightedYears};
 
+use super::dose;
 use super::schedule::{self, DayCounts};
 
 /// What every named implementation tells about itself.
@@ -90,6 +91,12 @@ pub trait PayoutAmount: PolicyInfo + Sync {
     fn welcome_gift(&self, rules: &IssuanceParams, paid_per_weighted_year: Amount) -> Amount {
         schedule::welcome_gift(&rules.welcome, paid_per_weighted_year)
     }
+
+    /// Whether a weighted year pays the step of the age ladder
+    /// ([`super::dose`]) instead of what the market covers.
+    fn follows_ladder(&self) -> bool {
+        false
+    }
 }
 
 /// Backing measure: how many new Capita may come into being today.
@@ -124,9 +131,10 @@ pub trait PotDistribution: PolicyInfo + Sync {
 }
 
 /// Release rate: the payout ceiling, the most one weighted year may be
-/// paid today. Paid per weighted year is always min(baseline, ceiling)
+/// paid today. Paid per weighted year is min(baseline, ceiling)
 /// ([`schedule::paid_per_weighted_year`]): no implementation pays more
-/// than the market covers.
+/// than the market covers. Without effect under the payout formula
+/// `age-ladder`, which pays its own step.
 pub trait ReleaseRate: PolicyInfo + Sync {
     /// Today's ceiling. `lowest_baseline`: the lowest baseline of the last
     /// `hold_days` days, today included (0 while the record is younger);
@@ -225,6 +233,8 @@ policies! {
         AgeWeight = 0, "age-weight" => AgeWeight,
         /// One weighted year per member, whatever the age (O30).
         FlatPerPerson = 1, "flat-per-person" => FlatPerPerson,
+        /// The dose step × the full age; two use signals raise the step (O-V5).
+        AgeLadder = 2, "age-ladder" => AgeLadder,
     }
 }
 
@@ -339,6 +349,13 @@ impl IssuanceParams {
             .implementation()
             .welcome_gift(self, paid_per_weighted_year)
     }
+
+    /// Whether the age ladder is in force
+    /// ([`PayoutAmount::follows_ladder`]).
+    #[must_use]
+    pub fn follows_ladder(&self) -> bool {
+        self.policy.payout.implementation().follows_ladder()
+    }
 }
 
 // ------------------------------------------------------------------ payout
@@ -379,6 +396,32 @@ impl PolicyInfo for FlatPerPerson {
 impl PayoutAmount for FlatPerPerson {
     fn age_weight(&self, _rules: &IssuanceParams, _age: u16) -> Result<WeightedYears, CoreError> {
         Ok(WeightedYears::from_millionths(WeightedYears::SCALE))
+    }
+}
+
+/// `age-ladder` (owner O-V5, 2026-12-15): every birthday pays the dose
+/// step (1, 2, 3, at most 4 Capita) × the own years of age; two signals
+/// about the use of the payouts decide once a year whether the step rises
+/// ([`super::dose`]). The uncovered room is still counted, but no longer
+/// decides: a birthday always pays.
+pub struct AgeLadder;
+
+impl PolicyInfo for AgeLadder {
+    fn name(&self) -> &'static str {
+        "age-ladder"
+    }
+    fn origin(&self) -> &'static str {
+        "owner O-V5 (Claude C-V4)"
+    }
+}
+
+impl PayoutAmount for AgeLadder {
+    fn age_weight(&self, rules: &IssuanceParams, age: u16) -> Result<WeightedYears, CoreError> {
+        dose::ladder_weight(rules, age)
+    }
+
+    fn follows_ladder(&self) -> bool {
+        true
     }
 }
 

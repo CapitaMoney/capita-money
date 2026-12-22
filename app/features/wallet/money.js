@@ -40,12 +40,18 @@ export function groupOf(issuance, age) {
 /**
  * The age weight in millionths of a weighted year, by the payout formula of
  * the rules (`issuance.payout.policy`, ADR 0037): `age-weight` min(age, lid)
- * × group weight; `flat-per-person` one weighted year whatever the age.
+ * × group weight; `flat-per-person` one weighted year whatever the age;
+ * `age-ladder` the full age (the lid is a switch) × group weight, from
+ * pension age on × the elderly factor (ADR 0050).
  */
 export function ageWeight(issuance, age) {
   if (issuance.policy?.payout === "flat-per-person") return Number(PPM);
   const g = groupOf(issuance, age);
-  return (g.ageLid === null ? age : Math.min(age, g.ageLid)) * g.weightPpm;
+  const ladder = issuance.policy?.payout === "age-ladder" ? issuance.dose : null;
+  const lid = ladder && !ladder.workingAgeLid ? null : g.ageLid;
+  const weight = (lid === null ? age : Math.min(age, lid)) * g.weightPpm;
+  if (!ladder || age < issuance.pensionFromAge) return weight;
+  return Number((BigInt(weight) * BigInt(ladder.elderlyFactorPpm)) / PPM);
 }
 
 /** Most Capita per year: the GNI per person of the country (unknown: the default), or the group's lower cap. */
@@ -61,8 +67,8 @@ export function birthdayPayout(issuance, age, country, paidCents) {
   return Math.min(cents, yearlyCap(issuance, age, country));
 }
 
-/** What one weighted year is paid by the numbers of a day: min(baseline, ceiling); null without them. */
-export const paidOf = (day) => (day ? Math.min(day.baselineCents, day.ceilingCents) : null);
+/** What one weighted year is paid by the numbers of a day: the step of the age ladder while it is in force, else min(baseline, ceiling); null without them. */
+export const paidOf = (day) => (day ? day.doseStepCents ?? Math.min(day.baselineCents, day.ceilingCents) : null);
 
 /** The numbers a birthday on day `number` is paid with: that day's, else (not read or not closed yet) the latest. */
 const numbersOf = (view, number) => view.days?.[number] ?? view.today ?? null;
