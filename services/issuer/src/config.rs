@@ -218,6 +218,9 @@ pub struct Checks {
     /// The document check: chip of a passport or ID card + face (ADR 0021).
     #[serde(default)]
     pub document: Option<crate::document::DocumentConfig>,
+    /// The backup check: Didit (rule 26, ADR 0059).
+    #[serde(default)]
+    pub didit: Option<crate::didit::DiditConfig>,
 }
 
 /// How verifications are paid for.

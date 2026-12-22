@@ -558,6 +558,12 @@ status = "example"
 source = "test chain"
 note = "Most document checks of one account a day, counted when a genuine phone brings one to its end. 0: no limit. Read by identity services."
 
+[verification.didit_per_year]
+value = 2
+status = "example"
+source = "test chain"
+note = "Backup checks at Didit one account may have in 365 days; after that a person of the association looks at the document. 0: none. Read by identity services."
+
 [verification.trust_list_max_age]
 value = "35 days"
 status = "example"

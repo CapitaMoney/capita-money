@@ -470,6 +470,12 @@ status = "default"
 source = "owner O120, P04.2 verification §9.2 (Claude's default)"
 note = "Most document checks of one account a day, counted when a genuine phone brings one to its end. 0: no limit. Read by identity services."
 
+[verification.didit_per_year]
+value = 2
+status = "default"
+source = "P04.2 verification §9.3 T8 (Claude's default), ADR 0059"
+note = "Backup checks at Didit one account may have in 365 days; after that a person of the association looks at the document. 0: none. Read by identity services."
+
 [verification.trust_list_max_age]
 value = "35 days"
 status = "default"
@@ -1482,7 +1488,7 @@ id = "alternate-checks"
 rule = "Every verification tries the own phone check first; Didit is used only when the own check fails for a person."
 status = "decided"
 source = "diary 26, F3"
-planned = "identity service (Didit adapter)"
+code = ["services/issuer/src/didit.rs", "services/issuer/src/document.rs"]
 
 [[register]]
 id = "one-realm"

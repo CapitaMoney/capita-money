@@ -607,6 +607,12 @@ impl<K: KeyService, S: Store> Service<K, S> {
         self
     }
 
+    /// Where somebody turns to whom a person has to help.
+    #[must_use]
+    pub fn contact(&self) -> &str {
+        &self.contact
+    }
+
     /// The board's list of namesakes.
     #[must_use]
     pub fn namesakes(&self) -> &dyn Namesakes {

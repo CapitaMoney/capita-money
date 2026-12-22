@@ -20,6 +20,7 @@
 //! | `POST /v1/challenger/start` | opens a check by code; answers with the address to send the person to |
 //! | `GET /v1/challenger/callback` | where Challenger sends the person back; answers with a claim |
 //! | `POST /v1/document/start`, `…/moves`, `…/finish` | the document check from a checked phone (ADR 0024); `helper` names the phone's own account when it checks somebody else (ADR 0022), `child` a child checked by its parent, without a face check (ADR 0052); the face check on the phone or here by `ondevice.policy` (ADR 0038) |
+//! | `POST /v1/didit/start`, `…/result`, `…/done` | the backup check at Didit (ADR 0059): opens it and answers the address to go to; asks how it ended and answers with a claim (202 while it runs); the phone has its claim |
 //! | `POST /v1/before` | the answer to „Did you have a Capita account before?“, asked (409 `ask-before`) when a finished check fits another account already (ADR 0051); answers with a claim |
 //! | `GET /v1/face-models/<file>` | the two pinned face models, for the app's check on the phone (ADR 0038) |
 //! | `POST /v1/relay/put`, `POST /v1/relay/take` | the hand-over box between two devices (ADR 0025) |
@@ -62,8 +63,11 @@ use serde_json::{json, Value};
 
 use crate::checks::{unescape, Challenger, Stated};
 use crate::config::ChatPlace;
+use crate::didit::{Didit, No, Why};
 use crate::document::{Checked, ChipData, DocumentCheck, DocumentRefusal, FaceAnswer, Nonces};
-use crate::issue::{child_account, Action, Issued, Person, Refusal, Request, Service, VIA_PARENT};
+use crate::issue::{
+    child_account, Action, Issued, Payment, Person, Refusal, Request, Service, VIA_PARENT,
+};
 use crate::ondevice::{Policy, CHALLENGE_SECS};
 use crate::phone::PhoneProof;
 use crate::relay::Relay;
@@ -164,6 +168,7 @@ pub struct App<K: KeyService, S: Store> {
     sessions: Mutex<BTreeMap<String, Session>>,
     chat: Option<ChatPlace>,
     document: Option<DocumentCheck>,
+    didit: Option<Didit>,
     documents: Mutex<BTreeMap<String, DocumentSession>>,
     relay: Mutex<Relay>,
     /// Finished checks that wait for the person's answer
@@ -172,6 +177,23 @@ pub struct App<K: KeyService, S: Store> {
     /// The day, and how many document checks of an account came to their
     /// end on it.
     checks_today: Mutex<(u64, BTreeMap<[u8; 32], u32>)>,
+}
+
+/// What the three addresses of the backup check accept.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiditWord {
+    /// Whom it is about; the same each time.
+    ask: Ask,
+    /// `start`: why the own check does not do.
+    #[serde(default)]
+    why: Option<Why>,
+    /// `result`, `done`: the name `start` answered.
+    #[serde(default)]
+    check: Option<String>,
+    /// `result`: „Did you have a Capita account before?“, asked before.
+    #[serde(default)]
+    before: Option<bool>,
 }
 
 /// What `POST /v1/before` accepts.
@@ -365,6 +387,7 @@ impl<K: KeyService, S: Store> App<K, S> {
             sessions: Mutex::new(BTreeMap::new()),
             chat: None,
             document: None,
+            didit: None,
             documents: Mutex::new(BTreeMap::new()),
             relay: Mutex::new(Relay::default()),
             asked: Mutex::new(BTreeMap::new()),
@@ -392,6 +415,19 @@ impl<K: KeyService, S: Store> App<K, S> {
         self
     }
 
+    /// The service with the backup check at Didit as well.
+    #[must_use]
+    pub fn with_didit(mut self, didit: Didit) -> Self {
+        self.didit = Some(didit);
+        self
+    }
+
+    /// The backup check, if the service has it.
+    #[must_use]
+    pub const fn didit(&self) -> Option<&Didit> {
+        self.didit.as_ref()
+    }
+
     /// `GET /v1/info`.
     pub fn info(&self) -> Answer {
         let Ok(service) = self.service.lock() else {
@@ -408,6 +444,9 @@ impl<K: KeyService, S: Store> App<K, S> {
         let phones = self.document.as_ref().map(DocumentCheck::phones);
         if self.document.is_some() {
             checks.push("document");
+        }
+        if self.didit.is_some() {
+            checks.push("didit");
         }
         let face = self.document.as_ref().map(|d| {
             let r = d.rules();
@@ -690,6 +729,80 @@ impl<K: KeyService, S: Store> App<K, S> {
             },
             now,
         )
+    }
+
+    /// `POST /v1/didit/start`, `…/result`, `…/done` (ADR 0059).
+    fn didit_step(&self, step: &str, body: &[u8], now: u64) -> Answer {
+        let Some(didit) = &self.didit else {
+            return refuse(404, "not-found", "no such check");
+        };
+        let word: DiditWord = match serde_json::from_slice(body) {
+            Ok(word) => word,
+            Err(e) => return refuse(400, "request", &e.to_string()),
+        };
+        let account = match unhex_n::<32>(&word.ask.account) {
+            Some(account) if word.ask.child.is_none() && word.ask.helper.is_none() => account,
+            Some(_) => {
+                return refuse(
+                    400,
+                    "request",
+                    "this check is for the person themselves: no child, no helper",
+                )
+            }
+            None => return refuse(400, "request", "account: 32 bytes in hexadecimal"),
+        };
+        let name = hex(&account);
+        let (contact, unpaid) = match self.service.lock() {
+            Ok(service) => (
+                service.contact().to_owned(),
+                service.settings().payment != Payment::Off && word.ask.ticket.is_none(),
+            ),
+            Err(_) => return refuse(500, "system", "service unavailable"),
+        };
+        match (step, word.check, word.why, word.before) {
+            ("start", None, Some(why), None) => {
+                if unpaid {
+                    return refusal(&Refusal::NotPaid);
+                }
+                match didit.start(&name, why, now) {
+                    Ok((check, url)) => (200, json!({ "check": check, "url": url })),
+                    Err(no) => didit_no(&no, &contact),
+                }
+            }
+            ("result", Some(check), None, Some(before)) => {
+                let former = match self.former(&word.ask) {
+                    Ok(former) => former,
+                    Err(answer) => return answer,
+                };
+                match didit.result(&check, &name, now) {
+                    Ok(person) => self.issue(
+                        Request {
+                            account,
+                            person,
+                            proof: "didit".into(),
+                            former,
+                            ticket: word.ask.ticket,
+                            helper: None,
+                            face: None,
+                            before: Some(before),
+                            child: false,
+                            check: Some(check),
+                        },
+                        now,
+                    ),
+                    Err(no) => didit_no(&no, &contact),
+                }
+            }
+            ("done", Some(check), None, None) => match didit.done(&check, &name) {
+                Ok(()) => (200, json!({})),
+                Err(no) => didit_no(&no, &contact),
+            },
+            _ => refuse(
+                400,
+                "request",
+                "start: ask, why; result: ask, check, before; done: ask, check",
+            ),
+        }
     }
 
     fn document_start(&self, body: &[u8], now: u64) -> Answer {
@@ -1046,6 +1159,9 @@ impl<K: KeyService, S: Store> App<K, S> {
             ("POST", "/v1/document/start") => self.document_start(body, now),
             ("POST", "/v1/document/moves") => self.document_moves(body, now),
             ("POST", "/v1/document/finish") => self.document_finish(body, now),
+            ("POST", "/v1/didit/start") => self.didit_step("start", body, now),
+            ("POST", "/v1/didit/result") => self.didit_step("result", body, now),
+            ("POST", "/v1/didit/done") => self.didit_step("done", body, now),
             ("POST", "/v1/before") => self.before(body, now),
             ("POST", "/v1/relay/put") => self.relay(body, now, true),
             ("POST", "/v1/relay/take") => self.relay(body, now, false),
@@ -1155,6 +1271,40 @@ fn helper_of(ask: &Ask, account: &[u8; 32]) -> Result<Option<String>, Answer> {
         )),
         Some(Some(helper)) if helper == *account => Ok(None),
         Some(Some(helper)) => Ok(Some(hex(&helper))),
+    }
+}
+
+/// What the app is told when there is no result from Didit.
+fn didit_no(no: &No, contact: &str) -> Answer {
+    let person = |what: &str| {
+        refuse(
+            409,
+            "board",
+            &format!("{what}: a person has to look at the document; please contact {contact}"),
+        )
+    };
+    match no {
+        No::Waiting => (202, json!({ "state": "waiting" })),
+        No::Review => (202, json!({ "state": "review" })),
+        No::Year => person("this account had its backup checks for the year"),
+        No::Board(why) => person(why),
+        No::Month => refuse(
+            503,
+            "didit-full",
+            "the backup checks of this month are used up; please try again later",
+        ),
+        No::Unknown => refuse(404, "check", "no such check"),
+        No::Over => refuse(410, "expired", "this check is over; please start again"),
+        No::Declined => refuse(422, "didit", "the document or the face was not accepted"),
+        No::Expired => refuse(422, "expired", "the document has expired"),
+        No::Later(why) => {
+            eprintln!("capita-issuer: {why}");
+            refuse(
+                502,
+                "check",
+                "the backup check cannot be reached now; please try again later",
+            )
+        }
     }
 }
 
@@ -1328,6 +1478,9 @@ where
             | "/v1/challenger/start"
             | "/v1/challenger/callback"
             | "/v1/before"
+            | "/v1/didit/start"
+            | "/v1/didit/result"
+            | "/v1/didit/done"
             | "/v1/test-check" => Lane::Outside,
             _ => Lane::Own,
         };
