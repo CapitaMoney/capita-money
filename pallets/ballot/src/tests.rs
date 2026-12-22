@@ -1329,7 +1329,7 @@ fn a_ballot_under_force_changes_nothing_and_shows_nothing() {
         };
         // voter 1 is forced first and votes freely later
         let forced = make_vote(&k, poll, 1, None, 1, &mut r);
-        assert_ok!(cast(forced));
+        assert_ok!(cast(forced.clone()));
         next_block();
         reencrypted(1);
         next_block();
@@ -1339,27 +1339,25 @@ fn a_ballot_under_force_changes_nothing_and_shows_nothing() {
         next_block();
         reencrypted(2);
         next_block();
-        // … and is forced again
-        let again = make_vote(&k, poll, 1, None, 3, &mut r);
-        assert_eq!(shape(&again), shape(&free));
-        assert_ok!(cast(again.clone()));
-        // voter 2 is only ever forced: the ballot is there, no option gets it
-        next_block();
-        assert_ok!(cast(make_vote(&k, poll, 2, None, 1, &mut r)));
-        assert_eq!(Polls::<Test>::get(poll).unwrap().voters, 2);
         // a ballot made after another one than the last is refused
-        next_block();
-        let nullifier = again.nullifier;
+        let nullifier = free.nullifier;
         let last = crate::LastCast::<Test>::get(poll, nullifier).unwrap();
         crate::LastCast::<Test>::insert(
             poll,
             nullifier,
-            sp_runtime::BoundedVec::truncate_from(free.choices.clone()),
+            sp_runtime::BoundedVec::truncate_from(forced.choices),
         );
-        let stale = make_vote(&k, poll, 1, None, 4, &mut r);
+        let stale = make_vote(&k, poll, 1, None, 3, &mut r);
         crate::LastCast::<Test>::insert(poll, nullifier, last);
         assert_noop!(cast(stale), Error::<Test>::BallotProof);
-        assert_ok!(cast(make_vote(&k, poll, 1, None, 4, &mut r)));
+        // … and is forced again
+        let again = make_vote(&k, poll, 1, None, 3, &mut r);
+        assert_eq!(shape(&again), shape(&free));
+        assert_ok!(cast(again));
+        // voter 2 is only ever forced: the ballot is there, no option gets it
+        next_block();
+        assert_ok!(cast(make_vote(&k, poll, 2, None, 1, &mut r)));
+        assert_eq!(Polls::<Test>::get(poll).unwrap().voters, 2);
 
         advance(DAY);
         let sum = digest(poll);

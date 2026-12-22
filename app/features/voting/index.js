@@ -483,6 +483,7 @@ export function install(core) {
   $("#pins-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const say = (text) => { $("#pins-status").textContent = text; };
+    say("");
     const value = (id) => $(id).value;
     const [voting, safe] = [value("#pins-voting"), value("#pins-safe")];
     if (!pinShape(voting) || !pinShape(safe)) return say(t("Each PIN has {n} digits.", { n: RULES.pinDigits }));
