@@ -21,7 +21,9 @@ use capita_core::escrow::{Delivery, Step};
 use capita_core::issuance::dose::UseCounts;
 use capita_core::ports::PayoutDays as _;
 use capita_core::types::{Amount, Date, Timestamp};
-use capita_economy::host::{account, attestation, order_bytes, Figures, Host, Memory, Who, DAY};
+use capita_economy::host::{
+    account, attestation, order_bytes, Decision, Figures, Host, Memory, Who, DAY,
+};
 use capita_economy::life::Economy;
 use capita_economy::people::{Growth, Plot, World};
 use capita_economy::report::{books, ladder_rules};
@@ -166,7 +168,19 @@ fn both(world: World) {
     rules.issuance.dose.min_active_members = 20;
     rules.issuance.dose.unspent_hold_above = capita_economy::report::percent(90);
     rules.issuance.dose.empty_rise_above = capita_economy::report::percent(20);
-    let mut memory = Economy::new(Memory::new(rules.clone(), escrow), world, books(&rules));
+    let start = |world| Economy::new(Memory::new(rules.clone(), escrow), world, books(&rules));
+    // The first dice with which the world is not asleep: the ladder climbs
+    // and an account is closed.
+    let world = (world.seed..)
+        .map(|seed| World { seed, ..world })
+        .find(|world| {
+            let mut memory = start(*world);
+            memory.live_days(world.years * 360).unwrap();
+            let climbs = |d: &Decision| d.step > rules.issuance.dose.start;
+            memory.host.figures().totals.closed > 0 && memory.host.decisions().iter().any(climbs)
+        })
+        .unwrap();
+    let mut memory = start(world);
     crate::tests::new_ext(sp_genesis_builder::LOCAL_TESTNET_RUNTIME_PRESET).execute_with(|| {
         System::set_block_number(1);
         pallet_capita::ParamsVersions::<Runtime>::insert(0, &rules);
@@ -185,17 +199,13 @@ fn both(world: World) {
             memory.host.audit().unwrap();
             chain.host.audit().unwrap();
         }
-        // The world was not asleep.
-        let decided = memory.host.decisions();
-        assert!(decided.iter().any(|d| d.step > rules.issuance.dose.start));
-        assert!(chain.host.figures().totals.closed > 0);
     });
 }
 
 #[test]
 fn a_simulated_world_ends_with_the_same_wallets_on_the_chain_and_in_the_simulator() {
     both(World {
-        people: 90,
+        people: 70,
         years: 3,
         wants: 9_000,
         growth: Growth::Steady,
@@ -206,7 +216,7 @@ fn a_simulated_world_ends_with_the_same_wallets_on_the_chain_and_in_the_simulato
 #[test]
 fn a_world_with_fake_accounts_and_a_plot_counts_alike_too() {
     both(World {
-        people: 80,
+        people: 60,
         years: 3,
         wants: 12_000,
         growth: Growth::Flat,

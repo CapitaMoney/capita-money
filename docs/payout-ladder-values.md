@@ -48,7 +48,7 @@ Holding the ladder *down* is harder: 40 % of the members would have to stop spen
 ## How far to trust it
 
 - Rules, payouts, payments, purchases with money held by the market, closed accounts and the yearly decision are the functions the chain itself runs. Two small worlds were lived on the real chain code and in the simulator side by side: every wallet and every count agreed.
-- Every simulated day the total of all Capita is compared with a second, separately written reading of rule 4, every payout too, and every 30 days all wallets are added up. Not one cent appeared or vanished, in worlds of up to MILLION.
+- Every simulated day the total of all Capita is compared with a second, separately written reading of rule 4, every payout too, and every 30 days all wallets are added up. Not one cent appeared or vanished, in worlds of up to 1.1 million people over 10 years (223 million Capita).
 - Not simulated: prices, euros, credit, lost keys, people changing their habits because of the step.
 
 ## The tables
