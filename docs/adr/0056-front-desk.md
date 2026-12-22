@@ -41,3 +41,6 @@ Lose packets, refuse people, choose nonces and steps, stamp a wrong time. So it 
 - *Opening the home router:* the address of the owner's home in public, and no answer while it is off.
 - *A picture-free check without the 180 seconds:* steps known for hours can be rehearsed or faked. No.
 - *Relay through the chat network (ADR 0039):* its mailboxes stand on the same computer at home.
+
+## With the look before a vote (ADR 0053)
+The print of the chip photo that opens votes waits on the phone with the check and is kept once the chain has taken the claim. A check judged hours later opens no vote by itself: the next vote asks for a look into the camera.
