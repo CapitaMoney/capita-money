@@ -24,12 +24,17 @@ fn parent(n: u8) -> AccountId32 {
     with(|s| s.levels.insert(acct(n), 2));
     acct(n)
 }
-/// Child `number` of the family named after account `n`.
-fn child(n: u8, number: u32) -> AccountId32 {
-    AccountId32::new(child_account(&[n; 32], number))
+/// Child `m` of the family named after account `n`.
+fn child(n: u8, m: u8) -> AccountId32 {
+    AccountId32::new(child_account(&[n; 32], &[m; 16]))
 }
+fn add_with(who: &AccountId32, child: &AccountId32, m: u8, born: (u16, u8, u8)) -> DispatchResult {
+    let offer = claim(child, 1, Some(born));
+    Family::add_child(origin(who), [m; 16], offer, SIGNATURE, false)
+}
+/// Child 0 of whatever family.
 fn add(who: &AccountId32, child: &AccountId32, born: (u16, u8, u8)) -> DispatchResult {
-    Family::add_child(origin(who), claim(child, 1, Some(born)), SIGNATURE, false)
+    add_with(who, child, 0, born)
 }
 fn claiming() -> Box<RuntimeCall> {
     Box::new(frame_system::Call::remark { remark: vec![] }.into())
@@ -42,11 +47,11 @@ fn paying() -> Box<RuntimeCall> {
 fn a_child_account_is_the_one_the_other_programs_compute() {
     // The same bytes as `services/issuer/tests/children.rs` and the app.
     assert_eq!(
-        sp_core::hexdisplay::HexDisplay::from(&child_account(&[7; 32], 1)).to_string(),
+        sp_core::hexdisplay::HexDisplay::from(&child_account(&[7; 32], &[1; 16])).to_string(),
         CHILD_7_1
     );
 }
-const CHILD_7_1: &str = "e0b1075bbd04e03ec8e91c6271eb83b007dd4c1861778004eb8f2844d550cbe2";
+const CHILD_7_1: &str = "6bdfc57407e8dbd69a7ab2c6b95861a5abcc7fd1ea30873107156ae58c8c8d7d";
 
 #[test]
 fn a_verified_parent_opens_and_leads_the_account_of_a_child() {
@@ -109,7 +114,7 @@ fn only_a_verified_parent_and_only_with_a_childs_claim() {
             Error::<Test>::ParentNotVerified
         );
         let mum = parent(1);
-        // a claim for another family's child, for the wrong number, for an
+        // a claim for another family's child, for another mark, for an
         // ordinary account
         for foreign in [child(2, 0), child(1, 1), acct(5), mum.clone()] {
             assert_noop!(add(&mum, &foreign, SIX), Error::<Test>::NotThisFamily);
@@ -117,12 +122,12 @@ fn only_a_verified_parent_and_only_with_a_childs_claim() {
         let kid = child(1, 0);
         let mut offer = claim(&kid, 2, Some(SIX));
         assert_noop!(
-            Family::add_child(origin(&mum), offer, SIGNATURE, false),
+            Family::add_child(origin(&mum), [0; 16], offer, SIGNATURE, false),
             Error::<Test>::LevelTooHigh
         );
         offer = claim(&kid, 1, None);
         assert_noop!(
-            Family::add_child(origin(&mum), offer, SIGNATURE, false),
+            Family::add_child(origin(&mum), [0; 16], offer, SIGNATURE, false),
             Error::<Test>::BornUnknown
         );
         // fourteen today: the own check
@@ -156,7 +161,7 @@ fn the_check_is_renewed_until_eighteen_and_no_longer() {
         assert_noop!(add(&mum, &kid, born), Error::<Test>::OwnCheckNeeded);
         // and nobody renews somebody else's child
         with(|s| s.now = day(2028, 12, 1));
-        assert_noop!(add(&parent(2), &kid, born), Error::<Test>::NotYourChild);
+        assert_noop!(add(&parent(2), &kid, born), Error::<Test>::NotThisFamily);
     });
 }
 
@@ -165,14 +170,20 @@ fn so_many_new_children_a_year_and_renewals_do_not_count() {
     new_test_ext().execute_with(|| {
         let mum = parent(1);
         for number in 0..3 {
-            assert_ok!(add(&mum, &child(1, number), SIX));
+            assert_ok!(add_with(&mum, &child(1, number), number, SIX));
         }
         assert_ok!(add(&mum, &child(1, 0), SIX));
-        assert_noop!(add(&mum, &child(1, 3), SIX), Error::<Test>::TooManyThisYear);
+        assert_noop!(
+            add_with(&mum, &child(1, 3), 3, SIX),
+            Error::<Test>::TooManyThisYear
+        );
         with(|s| s.now += 364 * 86_400);
-        assert_noop!(add(&mum, &child(1, 3), SIX), Error::<Test>::TooManyThisYear);
+        assert_noop!(
+            add_with(&mum, &child(1, 3), 3, SIX),
+            Error::<Test>::TooManyThisYear
+        );
         with(|s| s.now += 86_400);
-        assert_ok!(add(&mum, &child(1, 3), SIX));
+        assert_ok!(add_with(&mum, &child(1, 3), 3, SIX));
     });
 }
 
@@ -192,9 +203,9 @@ fn a_family_follows_the_parent_to_a_new_key() {
             Family::act_for(origin(&old), kid.clone(), claiming()),
             Error::<Test>::NotYourChild
         );
-        // the numbers go on
+        // new children join the same family
         assert_noop!(add(&new, &child(9, 0), SIX), Error::<Test>::NotThisFamily);
-        assert_ok!(add(&new, &child(1, 1), SIX));
+        assert_ok!(add_with(&new, &child(1, 1), 1, SIX));
         assert_ok!(add(&new, &kid, SIX));
     });
 }
@@ -210,7 +221,23 @@ fn a_locked_parent_does_not_get_at_the_childs_money() {
             Family::act_for(origin(&mum), kid.clone(), paying()),
             Error::<Test>::ParentLocked
         );
-        with(|s| s.locked.clear());
+        // objecting to a move of the child stays possible, as for the
+        // parent's own account
+        let stop = || {
+            Box::new(RuntimeCall::from(frame_system::Call::remark {
+                remark: b"stop".to_vec(),
+            }))
+        };
+        assert_ok!(Family::act_for(origin(&mum), kid.clone(), stop()));
+        with(|s| s.closed.insert(mum.clone()));
+        assert_noop!(
+            Family::act_for(origin(&mum), kid.clone(), stop()),
+            Error::<Test>::ParentLocked
+        );
+        with(|s| {
+            s.locked.clear();
+            s.closed.clear();
+        });
         assert_ok!(Family::act_for(origin(&mum), kid, paying()));
     });
 }
@@ -221,12 +248,21 @@ fn a_child_with_its_own_check_leaves_home() {
         let mum = parent(1);
         let kid = child(1, 0);
         assert_ok!(add(&mum, &kid, SIX));
+        assert!(Family::leads(&mum));
         let own = acct(7);
+        // not at six, whatever a claim says
+        assert!(!Family::leaves_home(&kid, &claim(&own, 2, Some(SIX))));
+        with(|s| s.now = day(2034, 6, 1));
         assert!(Family::leaves_home(&kid, &claim(&own, 2, Some(SIX))));
+        // not somebody with another date of birth, or none
+        for born in [None, Some((2015, 1, 1))] {
+            assert!(!Family::leaves_home(&kid, &claim(&own, 2, born)));
+        }
         // a parent's claim never does that, nor is anybody else a child
         assert!(!Family::leaves_home(&kid, &claim(&own, 1, Some(SIX))));
         assert!(!Family::leaves_home(&mum, &claim(&own, 2, Some(SIX))));
         Family::moved(&kid, &own);
+        assert!(!Family::leads(&mum));
         for child in [kid, own] {
             assert_noop!(
                 Family::act_for(origin(&mum), child, claiming()),
@@ -242,9 +278,32 @@ fn the_other_parent_asks_for_the_account_and_does_not_take_it() {
         let dad = parent(2);
         let kid = child(2, 0);
         let offer = claim(&kid, 1, Some(SIX));
-        assert_ok!(Family::add_child(origin(&dad), offer, SIGNATURE, true));
+        assert_ok!(Family::add_child(
+            origin(&dad),
+            [0; 16],
+            offer,
+            SIGNATURE,
+            true
+        ));
         assert_eq!(with(|s| s.moves.clone()), vec![kid.clone()]);
         assert!(with(|s| s.presented.is_empty()));
+    });
+}
+
+#[test]
+fn a_claim_without_a_face_check_asks_only_for_the_accounts_of_children() {
+    new_test_ext().execute_with(|| {
+        let mum = parent(1);
+        let kid = child(1, 0);
+        assert_ok!(add(&mum, &kid, SIX));
+        let to = child(2, 0);
+        let (small, grown) = (Some(SIX), Some((1990, 1, 1)));
+        assert!(Family::may_ask(&kid, &claim(&to, 1, small)));
+        // one of six who was verified on a phone of their own before
+        assert!(Family::may_ask(&acct(5), &claim(&to, 1, small)));
+        assert!(!Family::may_ask(&acct(5), &claim(&to, 1, grown)));
+        assert!(!Family::may_ask(&acct(5), &claim(&to, 1, None)));
+        assert!(Family::may_ask(&acct(5), &claim(&acct(6), 2, grown)));
     });
 }
 

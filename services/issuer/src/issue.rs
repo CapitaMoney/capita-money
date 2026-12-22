@@ -68,17 +68,19 @@ const DAY: u64 = 86_400;
 /// The kind of proof of a child a parent checked ([`Request::child`]).
 pub const VIA_PARENT: &str = "via-parent";
 
-/// The account of child `number` of `family` – the first account the parent
+/// The account of the child `mark` of `family` – the first account the parent
 /// had –, as the chain computes it (`pallets/family`, ADR 0052): BLAKE2b-256
-/// of `capita/child/v1`, the family, the number (4 bytes, little-endian).
-/// No key belongs to it: only the family can use a claim made out to it.
+/// of `capita/child/v1`, the family, the mark (16 random bytes of the
+/// parent's phone). No key belongs to it: only the family can use a claim
+/// made out to it. Nobody can guess it: this service binds an account to the
+/// first person it is asked about, and must not be led to bind a child's.
 #[must_use]
-pub fn child_account(family: &[u8; 32], number: u32) -> [u8; 32] {
+pub fn child_account(family: &[u8; 32], mark: &[u8; 16]) -> [u8; 32] {
     use blake2::digest::{consts::U32, Digest};
     let mut hash = blake2::Blake2b::<U32>::new();
     hash.update(b"capita/child/v1");
     hash.update(family);
-    hash.update(number.to_le_bytes());
+    hash.update(mark);
     hash.finalize().into()
 }
 
@@ -294,7 +296,7 @@ impl Rules {
     /// Whether a person of `age` may be checked this way. By themselves from
     /// `own_check_from_age` on. By a parent before that – or, for a child
     /// this account holds already by a parent's check (`holder`), until
-    /// `parent_check_until_age`; never somebody who passed the own check.
+    /// `parent_check_until_age`.
     fn right_check(
         &self,
         child: bool,
@@ -310,8 +312,9 @@ impl Rules {
             };
         }
         let until = match holder {
-            Some(record) if record.proof != VIA_PARENT => return Err(Refusal::NeedsOwnCheck),
-            Some(record) if record.account == account => self.parent_check_until_age,
+            Some(record) if record.proof == VIA_PARENT && record.account == account => {
+                self.parent_check_until_age
+            }
             _ => self.own_check_from_age,
         };
         if age < until {
@@ -442,7 +445,11 @@ impl std::fmt::Display for Refusal {
             Self::AgeUnknown => f.write_str("date of birth needed"),
             Self::TooYoung => f.write_str("below the minimum age"),
             Self::NeedsParent => {
-                f.write_str("a child of this age is verified by a parent, on the parent's phone")
+                f.write_str(
+                    "a child of this age is verified by a parent, on the parent's phone (a passport \
+                     names the year of birth with two digits: if you are about a hundred years \
+                     old, please write to us, and a person will check it)",
+                )
             }
             Self::NeedsOwnCheck => {
                 f.write_str("old enough to be verified on their own phone, with their own passport")

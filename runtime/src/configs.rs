@@ -249,6 +249,7 @@ impl pallet_capita::Config for Runtime {
     type Watch = crate::funnel::Watchers;
     /// Reserved kudos are held back in the giver's account (ADR 0048).
     type Holds = crate::kudos::Holders;
+    type Dependants = crate::family::Dependants;
     type WeightInfo = pallet_capita::weights::SubstrateWeight<Runtime>;
     #[cfg(feature = "runtime-benchmarks")]
     type BenchmarkHelper = crate::benchmarks::Bench;
@@ -504,6 +505,7 @@ impl pallet_capita_family::Config for Runtime {
     type Ledger = crate::family::Ledger;
     type ChildCalls = crate::family::ChildCalls;
     type SpendingCalls = crate::family::SpendingCalls;
+    type ObjectingCalls = crate::family::ObjectingCalls;
     type ParentLevel = DocumentLevel;
     type OwnCheckFromAge = OwnCheckFromAge;
     type ParentCheckUntilAge = ParentCheckUntilAge;

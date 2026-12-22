@@ -242,6 +242,10 @@ impl pallet_capita_credential::Families<AccountId32> for Home {
         claim.level.0 >= 2 && world(|w| w.children.contains(from))
     }
 
+    fn may_ask(from: &AccountId32, claim: &Claim) -> bool {
+        claim.level.0 >= 1 || world(|w| w.children.contains(from))
+    }
+
     fn moved(from: &AccountId32, to: &AccountId32) {
         world(|w| {
             w.children.remove(from);

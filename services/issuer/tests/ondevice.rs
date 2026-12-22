@@ -1055,15 +1055,15 @@ fn a_parent_checks_a_childs_passport_without_a_face_check() {
         json!({ "level": 1, "ownCheckFromAge": 40, "parentCheckUntilAge": 60 })
     );
     let family = [3u8; 32];
-    let kid = capita_issuer::hex(&child_account(&family, 0));
-    let ask = |account: &str, number: u32, helper: Option<&str>| {
+    let kid = capita_issuer::hex(&child_account(&family, &[0; 16]));
+    let ask = |account: &str, mark: u8, helper: Option<&str>| {
         json!({ "account": account, "helper": helper,
-                "child": { "family": capita_issuer::hex(&family), "number": number } })
+                "child": { "family": capita_issuer::hex(&family), "mark": capita_issuer::hex(&[mark; 16]) } })
     };
     // Only for the account of that child: no key may ever get a claim
     // without a face check.
-    for (account, number) in [(ACCOUNT, 0), (kid.as_str(), 1)] {
-        let (status, _) = post(&app, "/v1/document/start", &ask(account, number, None));
+    for (account, mark) in [(ACCOUNT, 0), (kid.as_str(), 1)] {
+        let (status, _) = post(&app, "/v1/document/start", &ask(account, mark, None));
         assert_eq!(status, 400);
     }
     let (status, _) = post(&app, "/v1/document/start", &ask(&kid, 0, Some(ACCOUNT)));

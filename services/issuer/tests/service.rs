@@ -1016,10 +1016,10 @@ fn a_letter_with_a_code_through_challenger() {
     let _ = SubjectRef([0; 32]);
 }
 
-/// A child's check by a parent, for child `number` of the family of `n`.
-fn child_request(n: u8, number: u32, person: Person, before: Option<bool>) -> Request {
+/// A child's check by a parent, for child `mark` of the family of `n`.
+fn child_request(n: u8, mark: u8, person: Person, before: Option<bool>) -> Request {
     Request {
-        account: child_account(&[n; 32], number),
+        account: child_account(&[n; 32], &[mark; 16]),
         proof: VIA_PARENT.into(),
         before,
         child: true,
@@ -1031,8 +1031,8 @@ fn child_request(n: u8, number: u32, person: Person, before: Option<bool>) -> Re
 fn the_account_of_a_child_is_the_one_the_chain_computes() {
     // The same value as in `pallets/family/src/tests.rs`.
     assert_eq!(
-        hex(&child_account(&[7; 32], 1)),
-        "e0b1075bbd04e03ec8e91c6271eb83b007dd4c1861778004eb8f2844d550cbe2"
+        hex(&child_account(&[7; 32], &[1; 16])),
+        "6bdfc57407e8dbd69a7ab2c6b95861a5abcc7fd1ea30873107156ae58c8c8d7d"
     );
 }
 
@@ -1077,7 +1077,7 @@ fn a_child_is_checked_by_a_parent_until_it_is_old_enough_for_its_own_check() {
     assert_eq!(
         own.action,
         Action::Move {
-            from: child_account(&[5; 32], 0)
+            from: child_account(&[5; 32], &[0; 16])
         }
     );
     assert_eq!(
@@ -1113,7 +1113,27 @@ fn the_other_parent_asks_for_the_account_of_the_child() {
             .unwrap()
             .action,
         Action::Move {
-            from: child_account(&[5; 32], 0)
+            from: child_account(&[5; 32], &[0; 16])
+        }
+    );
+}
+
+#[test]
+fn a_child_verified_on_a_phone_of_its_own_before_comes_to_a_parent() {
+    let mut service = service(settings(Basis::NameBirthdate));
+    // Born 2013-01-16: fourteen and on their own in 2027, by a clock that
+    // then stood wrong – or, as here, by a service without the age rule.
+    let mia = || person("Kim", "Mia", "2013-01-16");
+    let at = |text: &str| day(text) + 3_600;
+    service.issue(request(1, mia()), at("2027-02-01")).unwrap();
+    let asked = service
+        .issue(child_request(5, 0, mia(), Some(true)), at("2026-06-01"))
+        .unwrap();
+    // asked for, not taken: the key it has can object
+    assert_eq!(
+        asked.action,
+        Action::Move {
+            from: request(1, mia()).account
         }
     );
 }

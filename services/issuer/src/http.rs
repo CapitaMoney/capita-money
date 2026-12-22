@@ -114,8 +114,10 @@ pub struct Child {
     /// The family: the first account the parent had, 32 bytes in
     /// hexadecimal (`family.familyOf` on the chain).
     pub family: String,
-    /// The number of the child in the family.
-    pub number: u32,
+    /// What tells the children of the family apart: 16 random bytes the
+    /// parent's phone drew, in hexadecimal; the same at every renewal
+    /// (`family.ofFamily` on the chain).
+    pub mark: String,
 }
 
 struct Session {
@@ -1129,8 +1131,10 @@ fn parse(body: &[u8]) -> Result<(Ask, [u8; 32]), Answer> {
     if let Some(child) = &ask.child {
         let family = unhex_n::<32>(&child.family)
             .ok_or_else(|| refuse(400, "request", "child.family: 32 bytes in hexadecimal"))?;
+        let mark = unhex_n::<16>(&child.mark)
+            .ok_or_else(|| refuse(400, "request", "child.mark: 16 bytes in hexadecimal"))?;
         // A claim of a child must never fit an account that has a key.
-        if account != child_account(&family, child.number) {
+        if account != child_account(&family, &mark) {
             return Err(refuse(
                 400,
                 "request",

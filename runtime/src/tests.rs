@@ -1038,7 +1038,7 @@ fn a_stopped_move_locks_the_account_until_the_board_decides() {
         start_block(3, 3_606);
         assert_ok!(run(Dave, 0, pallet_capita::Call::open {}));
         let grant = balance(Dave);
-        let mut again = claim(Dave, 1, 2, 365);
+        let mut again = claim(Dave, capita_rules::alpha::DOCUMENT_LEVEL, 2, 365);
         again.subject_ref = SubjectRef(Charlie.public().0);
         assert_ok!(run(Dave, 1, request_move(again)));
         // Locked at once (owner O52), until the move completes.
@@ -1093,7 +1093,7 @@ fn a_stopped_move_locks_the_account_until_the_board_decides() {
         assert_eq!(old.person, None);
         assert_eq!(Identity::identity_index_of(&charlie), None);
         assert!(Identity::identity_index_of(&dave).is_some());
-        assert_eq!(level(Dave), 1);
+        assert_eq!(level(Dave), capita_rules::alpha::DOCUMENT_LEVEL);
         // What accrued under the old key, the dispute included, is claimed
         // with the new one: a lock is not a sanction.
         assert_ok!(run(Dave, 2, pallet_capita::Call::claim {}));
@@ -1111,7 +1111,7 @@ fn a_refused_move_returns_the_account_to_the_old_key() {
         let charlie: AccountId = Charlie.to_account_id();
         start_block(2, 3_606);
         assert_ok!(run(Dave, 0, pallet_capita::Call::open {}));
-        let mut again = claim(Dave, 1, 2, 365);
+        let mut again = claim(Dave, capita_rules::alpha::DOCUMENT_LEVEL, 2, 365);
         again.subject_ref = SubjectRef(Charlie.public().0);
         assert_ok!(run(Dave, 1, request_move(again)));
         assert_ok!(run(
@@ -1165,7 +1165,7 @@ fn a_lost_key_is_replaced_by_verifying_again() {
         start_block(3, 3_606);
         assert_ok!(run(Dave, 0, pallet_capita::Call::open {}));
         let grant = balance(Dave);
-        let mut again = claim(Dave, 1, 2, 365);
+        let mut again = claim(Dave, capita_rules::alpha::DOCUMENT_LEVEL, 2, 365);
         again.subject_ref = SubjectRef(Charlie.public().0);
         // presenting it is refused as ever: one person, one account
         assert_eq!(
@@ -1203,7 +1203,7 @@ fn a_lost_key_is_replaced_by_verifying_again() {
         assert_eq!(Identity::identity_index_of(&charlie), None);
         let dave_index = Identity::identity_index_of(&dave).expect("identity created");
         assert_eq!(status(dave_index), IdtyStatus::Member);
-        assert_eq!(level(Dave), 1);
+        assert_eq!(level(Dave), capita_rules::alpha::DOCUMENT_LEVEL);
         assert!(pallet_capita_credential::Credentials::<Runtime>::get(&charlie).is_none());
         assert!(pallet_capita_credential::Credentials::<Runtime>::get(&dave).is_some());
         // the old account is closed and bound to nobody
@@ -2822,7 +2822,7 @@ fn a_change_of_writers_that_never_became_final_is_not_counted_twice() {
 fn a_parent_leads_the_account_of_a_child_until_its_own_check() {
     let document = capita_rules::alpha::DOCUMENT_LEVEL;
     let family: [u8; 32] = Charlie.to_account_id().into();
-    let kid = AccountId::from(pallet_capita_family::child_account(&family, 0));
+    let kid = AccountId::from(pallet_capita_family::child_account(&family, &[1; 16]));
     let signed_claim = |claim: Claim| {
         let bytes = claim_bytes(&Credential::audience(), &claim);
         let signature = capita_credential::types::Signature::Ed25519(issuer_key().sign(&bytes).0);
@@ -2845,10 +2845,12 @@ fn a_parent_leads_the_account_of_a_child_until_its_own_check() {
             assert_ok!(run(who, 1, present(claim(who, level, level, 730), None)));
         }
         let today = Date::of(Capita::now()).unwrap();
-        // Thirteen now, fourteen within the year.
-        let born = Date::new(today.year() - 14, 12, 31).unwrap();
+        // Thirteen now, fourteen tomorrow.
+        let tomorrow = Date::of(Timestamp::from_secs(T0 + 86_406)).unwrap();
+        let born = Date::new(today.year() - 14, tomorrow.month(), tomorrow.day()).unwrap();
         let (offer, signature) = signed_claim(for_kid(1, 9, born));
         let add = pallet_capita_family::Call::add_child {
+            mark: [1; 16],
             claim: offer,
             signature,
             moving: false,
@@ -2860,6 +2862,12 @@ fn a_parent_leads_the_account_of_a_child_until_its_own_check() {
         );
         assert_ok!(run(Charlie, 2, add));
         let id = Capita::id(kid.clone());
+        // A parent's account does not close under the child.
+        assert!(
+            <crate::family::Dependants as pallet_capita::Dependants>::any(&Capita::id(
+                Charlie.to_account_id()
+            ))
+        );
         assert!(Capita::has_person(&id));
         assert_eq!(Capita::level_of(&id).0, 1);
 
@@ -2900,7 +2908,7 @@ fn a_parent_leads_the_account_of_a_child_until_its_own_check() {
 
         // The child's own check, on its own phone: the account is its own in
         // the same block, and the parent leads it no longer.
-        start_block(2, 6);
+        start_block(2, 86_406);
         assert_ok!(Capita::open(RuntimeOrigin::signed(own.clone())));
         let (offer, signature) = signed_claim(Claim {
             subject: Capita::id(own.clone()),

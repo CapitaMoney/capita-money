@@ -35,6 +35,10 @@ impl pallet_capita_credential::Families<AccountId> for Families {
         Family::leaves_home(from, claim)
     }
 
+    fn may_ask(from: &AccountId, claim: &Claim) -> bool {
+        Family::may_ask(from, claim)
+    }
+
     fn moved(from: &AccountId, to: &AccountId) {
         Family::moved(from, to);
     }
@@ -75,6 +79,10 @@ impl pallet_capita_family::Ledger<AccountId> for Ledger {
         active(who)
     }
 
+    fn closed(who: &AccountId) -> bool {
+        Capita::status_of(&Capita::id(who.clone())) == Some(AccountStatus::Closed)
+    }
+
     fn open(who: &AccountId) -> DispatchResult {
         if Capita::status_of(&Capita::id(who.clone())).is_some() {
             return Ok(());
@@ -107,11 +115,29 @@ pub struct ChildCalls;
 impl Contains<RuntimeCall> for ChildCalls {
     fn contains(call: &RuntimeCall) -> bool {
         SpendingCalls::contains(call)
-            || matches!(
-                call,
-                RuntimeCall::Capita(pallet_capita::Call::claim { .. })
-                    | RuntimeCall::Credential(pallet_capita_credential::Call::stop_move { .. })
-            )
+            || ObjectingCalls::contains(call)
+            || matches!(call, RuntimeCall::Capita(pallet_capita::Call::claim { .. }))
+    }
+}
+
+/// Of these, what a parent may do while their own account is locked.
+pub struct ObjectingCalls;
+
+impl Contains<RuntimeCall> for ObjectingCalls {
+    fn contains(call: &RuntimeCall) -> bool {
+        matches!(
+            call,
+            RuntimeCall::Credential(pallet_capita_credential::Call::stop_move { .. })
+        )
+    }
+}
+
+/// Who depends on an account, for the ledger: children.
+pub struct Dependants;
+
+impl pallet_capita::Dependants for Dependants {
+    fn any(who: &capita_core::types::AccountId) -> bool {
+        Family::leads(&AccountId::from(who.0))
     }
 }
 

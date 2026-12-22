@@ -23,9 +23,11 @@
 //! once, whatever the parent says (`pallet-capita-credential`, through
 //! [`Pallet::leaves_home`]).
 //!
-//! The account number of a child follows from the family and a running number
-//! ([`child_account`]), so no key can ever belong to it and nobody but the
-//! family can use a claim made out to it. A family is named after the first
+//! The account number of a child follows from the family and 16 random bytes
+//! the parent's phone draws, the child's **mark** ([`child_account`]). So no
+//! key can ever belong to it, nobody but the family can use a claim made out
+//! to it, and nobody can guess it: an identity service binds each account it
+//! is asked about to a person, and a known number could be taken before. A family is named after the first
 //! account of the parent; when the parent moves to a new key, it follows
 //! ([`Pallet::moved`]).
 
@@ -56,6 +58,8 @@ pub trait Ledger<AccountId> {
     /// Whether the account is in normal operation: not locked by the move of
     /// a lost key, not frozen, not closed.
     fn active(who: &AccountId) -> bool;
+    /// Whether the account is closed for good.
+    fn closed(who: &AccountId) -> bool;
     /// Opens the account, if it is not open.
     fn open(who: &AccountId) -> DispatchResult;
     /// Presents `claim` for the account it is made out to.
@@ -67,19 +71,22 @@ pub trait Ledger<AccountId> {
     fn weight() -> Weight;
 }
 
+/// What tells the children of a family apart: 16 random bytes.
+pub type Mark = [u8; 16];
+
 /// The bytes a child's account number is the hash of.
-fn child_bytes(family: &[u8; 32], number: u32) -> Vec<u8> {
+fn child_bytes(family: &[u8; 32], mark: &Mark) -> Vec<u8> {
     let mut bytes = b"capita/child/v1".to_vec();
     bytes.extend_from_slice(family);
-    bytes.extend_from_slice(&number.to_le_bytes());
+    bytes.extend_from_slice(mark);
     bytes
 }
 
-/// The account of child `number` of `family` (BLAKE2b-256, as the identity
+/// The account of the child `mark` of `family` (BLAKE2b-256, as the identity
 /// service and the app compute it).
 #[must_use]
-pub fn child_account(family: &[u8; 32], number: u32) -> [u8; 32] {
-    sp_io::hashing::blake2_256(&child_bytes(family, number))
+pub fn child_account(family: &[u8; 32], mark: &Mark) -> [u8; 32] {
+    sp_io::hashing::blake2_256(&child_bytes(family, mark))
 }
 
 // A claim is large and the other call small: a call lives for one extrinsic.
@@ -96,7 +103,7 @@ pub mod pallet {
     use frame_system::pallet_prelude::*;
     use sp_runtime::traits::Dispatchable;
 
-    use super::{child_account, Ledger};
+    use super::{child_account, Ledger, Mark};
 
     /// The days a parent's new children are counted over.
     const YEAR_DAYS: u32 = 365;
@@ -124,6 +131,9 @@ pub mod pallet {
         /// Of these, what waits while the child's money is held
         /// ([`Config::HoldUntilAge`]): what spends it.
         type SpendingCalls: Contains<<Self as Config>::RuntimeCall>;
+        /// Of these, what a parent may do while their own account is locked:
+        /// object to a move.
+        type ObjectingCalls: Contains<<Self as Config>::RuntimeCall>;
         /// The level a parent needs (`verification.document_level`).
         #[pallet::constant]
         type ParentLevel: Get<u8>;
@@ -149,9 +159,11 @@ pub mod pallet {
     #[pallet::storage]
     pub type FamilyOf<T: Config> = StorageMap<_, Blake2_128Concat, T::AccountId, T::AccountId>;
 
-    /// The number the next child of a family gets.
+    /// The children of a family and their marks: what a new phone of the
+    /// parent needs to renew their checks.
     #[pallet::storage]
-    pub type NextChild<T: Config> = StorageMap<_, Blake2_128Concat, T::AccountId, u32, ValueQuery>;
+    pub type OfFamily<T: Config> =
+        StorageDoubleMap<_, Blake2_128Concat, T::AccountId, Blake2_128Concat, T::AccountId, Mark>;
 
     /// A child led by a family, and its date of birth.
     #[pallet::storage]
@@ -189,8 +201,8 @@ pub mod pallet {
     pub enum Error<T> {
         /// The caller is not verified by a document of their own.
         ParentNotVerified,
-        /// The claim is not made out to the next child of this family, nor
-        /// to one it leads.
+        /// The claim is not made out to the child of this family with this
+        /// mark.
         NotThisFamily,
         /// The claim names no date of birth.
         BornUnknown,
@@ -208,16 +220,13 @@ pub mod pallet {
         NotForChildren,
         /// The money of the child waits until it is older.
         HeldForChild,
-        /// More children than numbers.
-        TooManyChildren,
     }
 
     #[pallet::call]
     impl<T: Config> Pallet<T> {
         /// Open or renew the account of a child of the caller with a claim an
-        /// identity service made out to it: the account of the next number of
-        /// the family ([`child_account`]) for a new child, the child's own
-        /// for one the caller leads already.
+        /// identity service made out to it: the account the family and the
+        /// child's `mark` make ([`child_account`]).
         ///
         /// `moving`: the child has an account elsewhere – with the other
         /// parent. It is asked for, not taken: the other parent can object,
@@ -226,6 +235,7 @@ pub mod pallet {
         #[pallet::weight(T::Ledger::weight().saturating_add(T::DbWeight::get().reads_writes(6, 4)))]
         pub fn add_child(
             origin: OriginFor<T>,
+            mark: Mark,
             claim: Claim,
             signature: Signature,
             moving: bool,
@@ -244,8 +254,11 @@ pub mod pallet {
             let today = Self::today()?;
             let age = born.age_on(today);
             let family = FamilyOf::<T>::get(&parent).unwrap_or_else(|| parent.clone());
-            if let Some((leads, _)) = Children::<T>::get(&child) {
-                ensure!(leads == family, Error::<T>::NotYourChild);
+            ensure!(
+                child_account(&family.clone().into(), &mark) == claim.subject.0,
+                Error::<T>::NotThisFamily
+            );
+            if Children::<T>::contains_key(&child) {
                 ensure!(
                     age < T::ParentCheckUntilAge::get(),
                     Error::<T>::OwnCheckNeeded
@@ -258,16 +271,8 @@ pub mod pallet {
                 };
             }
             ensure!(age < T::OwnCheckFromAge::get(), Error::<T>::OwnCheckNeeded);
-            let number = NextChild::<T>::get(&family);
-            ensure!(
-                child_account(&family.clone().into(), number) == claim.subject.0,
-                Error::<T>::NotThisFamily
-            );
             Self::count_new(&family, today)?;
-            NextChild::<T>::insert(
-                &family,
-                number.checked_add(1).ok_or(Error::<T>::TooManyChildren)?,
-            );
+            OfFamily::<T>::insert(&family, &child, mark);
             FamilyOf::<T>::insert(&parent, &family);
             Children::<T>::insert(&child, (family, born));
             T::Ledger::open(&child)?;
@@ -303,8 +308,14 @@ pub mod pallet {
                 Error::<T>::NotYourChild
             );
             // The holder of a lost phone must not get at the child's money
-            // while the parent's own is locked.
-            ensure!(T::Ledger::active(&parent), Error::<T>::ParentLocked);
+            // while the parent's own is locked. Objecting to a move stays
+            // possible, as for the parent's own account: the most a thief
+            // reaches with it is that the board decides.
+            ensure!(
+                T::Ledger::active(&parent)
+                    || (!T::Ledger::closed(&parent) && T::ObjectingCalls::contains(&call)),
+                Error::<T>::ParentLocked
+            );
             ensure!(T::ChildCalls::contains(&call), Error::<T>::NotForChildren);
             let held = born.age_on(Self::today()?) < T::HoldUntilAge::get();
             ensure!(
@@ -343,9 +354,31 @@ pub mod pallet {
 
         /// Whether the move of `from` under `claim` is a child passing its
         /// own check: then it happens at once and nobody can stop it (owner
-        /// A6).
+        /// A6). Only from the age of the own check on and with the date of
+        /// birth the chain knows; any other move waits and can be stopped.
         pub fn leaves_home(from: &T::AccountId, claim: &Claim) -> bool {
-            claim.level.0 >= T::ParentLevel::get() && Children::<T>::contains_key(from)
+            let Some((_, born)) = Children::<T>::get(from) else {
+                return false;
+            };
+            claim.level.0 >= T::ParentLevel::get()
+                && claim.born == Some(born)
+                && Self::today().is_ok_and(|d| born.age_on(d) >= T::OwnCheckFromAge::get())
+        }
+
+        /// Whether `claim` is enough to ask for the move of `from`: a check
+        /// without a face only for the account of a child.
+        pub fn may_ask(from: &T::AccountId, claim: &Claim) -> bool {
+            claim.level.0 >= T::ParentLevel::get()
+                || Children::<T>::contains_key(from)
+                || claim.born.is_some_and(|born| {
+                    Self::today().is_ok_and(|d| born.age_on(d) < T::OwnCheckFromAge::get())
+                })
+        }
+
+        /// Whether `parent` leads a child: then the account stays open.
+        pub fn leads(parent: &T::AccountId) -> bool {
+            FamilyOf::<T>::get(parent)
+                .is_some_and(|family| OfFamily::<T>::iter_prefix(family).next().is_some())
         }
 
         /// The account `from` moved to `to`. A parent's family follows; a
@@ -354,7 +387,8 @@ pub mod pallet {
             if let Some(family) = FamilyOf::<T>::take(from) {
                 FamilyOf::<T>::insert(to, family);
             }
-            if Children::<T>::take(from).is_some() {
+            if let Some((family, _)) = Children::<T>::take(from) {
+                OfFamily::<T>::remove(family, from);
                 Self::deposit_event(Event::ChildLeft {
                     child: from.clone(),
                     to: to.clone(),
@@ -362,10 +396,11 @@ pub mod pallet {
             }
         }
 
-        /// What [`Pallet::moved`] and [`Pallet::leaves_home`] cost a move.
+        /// What [`Pallet::moved`], [`Pallet::leaves_home`] and
+        /// [`Pallet::may_ask`] cost a move.
         #[must_use]
         pub fn weight() -> Weight {
-            T::DbWeight::get().reads_writes(3, 3)
+            T::DbWeight::get().reads_writes(4, 4)
         }
     }
 }

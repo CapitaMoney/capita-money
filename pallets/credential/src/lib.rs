@@ -120,15 +120,21 @@ pub trait Families<AccountId> {
     /// itself. Such a move happens at once: the old key – the parent's –
     /// cannot stop it.
     fn leaves_home(from: &AccountId, claim: &capita_credential::types::Claim) -> bool;
+    /// Whether `claim` is enough to ask for the move of `from`: the check of
+    /// a child by a parent, made without a face, asks only for children's.
+    fn may_ask(from: &AccountId, claim: &capita_credential::types::Claim) -> bool;
     /// The account `from` moved to `to`.
     fn moved(from: &AccountId, to: &AccountId);
-    /// What the two cost a move.
+    /// What the three cost a move.
     fn weight() -> frame_support::weights::Weight;
 }
 
 impl<AccountId> Families<AccountId> for () {
     fn leaves_home(_: &AccountId, _: &capita_credential::types::Claim) -> bool {
         false
+    }
+    fn may_ask(_: &AccountId, _: &capita_credential::types::Claim) -> bool {
+        true
     }
     fn moved(_: &AccountId, _: &AccountId) {}
     fn weight() -> frame_support::weights::Weight {
@@ -511,6 +517,8 @@ pub mod pallet {
         /// The person of the claim holds this very account: present the
         /// claim instead.
         AlreadyHolder,
+        /// A check without a face does not move the account of an adult.
+        LevelTooLow,
         /// A move of this account, or to this account, waits already.
         MovePending,
         /// No move waits for this account.
@@ -784,6 +792,7 @@ pub mod pallet {
                 .or_else(|| stated.replaces.as_ref().and_then(T::Rules::holder))
                 .ok_or(Error::<T>::NothingToMove)?;
             ensure!(from != who, Error::<T>::AlreadyHolder);
+            ensure!(T::Families::may_ask(&from, &claim), Error::<T>::LevelTooLow);
             // A child that passed the check itself takes its account at once
             // (ADR 0052): a move somebody else asked for, or a dispute between
             // parents, ends with it.

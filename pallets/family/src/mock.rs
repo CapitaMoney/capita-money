@@ -60,11 +60,23 @@ impl Contains<RuntimeCall> for Paying {
     }
 }
 
+/// `remark` of the word "stop" stands for objecting to a move.
+pub struct Objecting;
+impl Contains<RuntimeCall> for Objecting {
+    fn contains(call: &RuntimeCall) -> bool {
+        matches!(
+            call,
+            RuntimeCall::System(frame_system::Call::remark { remark }) if remark == b"stop"
+        )
+    }
+}
+
 impl pallet_capita_family::Config for Test {
     type RuntimeCall = RuntimeCall;
     type Ledger = Book;
     type ChildCalls = Allowed;
     type SpendingCalls = Paying;
+    type ObjectingCalls = Objecting;
     type ParentLevel = ParentLevel;
     type OwnCheckFromAge = OwnCheckFromAge;
     type ParentCheckUntilAge = ParentCheckUntilAge;
@@ -82,6 +94,7 @@ pub struct State {
     pub moves: Vec<AccountId32>,
     pub refuse: bool,
     pub locked: BTreeSet<AccountId32>,
+    pub closed: BTreeSet<AccountId32>,
 }
 
 thread_local! {
@@ -102,7 +115,10 @@ impl crate::Ledger<AccountId32> for Book {
         with(|s| s.levels.get(who).copied().unwrap_or(0))
     }
     fn active(who: &AccountId32) -> bool {
-        with(|s| !s.locked.contains(who))
+        with(|s| !s.locked.contains(who) && !s.closed.contains(who))
+    }
+    fn closed(who: &AccountId32) -> bool {
+        with(|s| s.closed.contains(who))
     }
     fn open(who: &AccountId32) -> DispatchResult {
         with(|s| s.open.insert(who.clone()));
