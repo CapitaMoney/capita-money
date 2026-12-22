@@ -164,7 +164,7 @@ fn a_photo_tells_nothing_about_where_it_was_taken() {
     let chunk = |name: &[u8], body: &[u8]| {
         [
             name,
-            &(body.len() as u32).to_le_bytes(),
+            &u32::try_from(body.len()).unwrap().to_le_bytes(),
             body,
             &vec![0; body.len() % 2],
         ]
@@ -172,11 +172,11 @@ fn a_photo_tells_nothing_about_where_it_was_taken() {
     };
     let webp = |chunks: &[Vec<u8>]| {
         let body = chunks.concat();
-        let size = (body.len() as u32 + 4).to_le_bytes();
+        let size = (u32::try_from(body.len()).unwrap() + 4).to_le_bytes();
         [&b"RIFF"[..], &size, b"WEBP", &body].concat()
     };
     let picture = chunk(b"VP8 ", &[1, 2, 3]);
-    assert_eq!(photo::check(&webp(&[picture.clone()])), Ok(()));
+    assert_eq!(photo::check(&webp(std::slice::from_ref(&picture))), Ok(()));
     assert_eq!(
         photo::check(&webp(&[picture, chunk(b"EXIF", &[1])])),
         Err(Fault::Field("photo-notes"))

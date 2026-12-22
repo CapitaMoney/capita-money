@@ -635,6 +635,17 @@ impl<K: Keep> Catalog<K> {
         if !state.photos.contains_key(hash) {
             return Err(Fault::Gone);
         }
+        // As large as an offer says, or a seller's share of the space would
+        // count for nothing.
+        let as_said = state
+            .stands
+            .values()
+            .flat_map(|s| s.offers.values())
+            .flat_map(|o| &o.photos)
+            .any(|p| p.sha256 == *hash && usize::try_from(p.bytes) == Ok(bytes.len()));
+        if !as_said {
+            return Err(Fault::Field("photos"));
+        }
         self.keep
             .put(&photo_name(hash), bytes)
             .map_err(|_| Fault::NotNow)

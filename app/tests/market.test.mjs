@@ -214,6 +214,13 @@ test("received, complained, cancelled: true only once the ledger says so", async
   assert.equal((await p.engine.cancel(ORDER)).stage, "refunded");
 });
 
+test("what is paid otherwise than offered is not sent", async () => {
+  const p = phone({ answers: { ordered: { sale: { number: 7, delivery: "shipping" }, fits: "price" }, answer: [{ host: "a", changed: null }] } });
+  await assert.rejects(p.engine.sent(ORDER, "RR 1"), { code: "other-purchase", about: "price" });
+  assert.equal(p.acts.length, 0);
+  assert.ok(!p.asked.some(([what]) => what === "answer"));
+});
+
 test("the seller sees the sales of all own keys, sends, or gives back", async () => {
   const p = phone({ answers: { ordered: { sale: { number: 7, delivery: "shipping" }, fits: true }, answer: [{ host: "a", changed: null }] } });
   const old = "0e".repeat(32);

@@ -1529,7 +1529,7 @@ id = "guide-value"
 rule = "No euro guide value: Givens are an island of their own. A price is recommended by the price level where the seller lives (World Bank price level ratio × today's exchange rate), against the price level of the median person on earth; the seller sets the price; the buyer sees the Givens and, in grey, the own currency."
 status = "decided"
 source = "rule 2 (owner O88, O-V2, O-V3, 2026-12-16, 2026-12-17; replaces diary 2 „1 Capita ≈ 1 euro“)"
-code = ["app/features/wallet/price.js", "app/scripts/price-levels.mjs", "app/features/wallet/index.js"]
+code = ["app/chain/price.js", "app/scripts/price-levels.mjs", "app/features/wallet/index.js"]
 
 [[register]]
 id = "person-key"

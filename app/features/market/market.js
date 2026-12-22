@@ -238,7 +238,9 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
     ordered: (order) => read("ordered", me(), order),
     /** Sent, or ready for download; `text`: number of the parcel, or where the download is. */
     async sent(order, text = "") {
-      const { sale } = await this.ordered(order);
+      const { sale, fits } = await this.ordered(order);
+      // Paid otherwise than offered: nothing is sent, `giveBack` returns it.
+      if (fits !== true) throw fail("other-purchase", String(fits));
       if (text) told(await read("answer", me(), order, sale.delivery === "digital" ? "download" : "sent", text));
       return act(M.sent(sale.number), "Mark as sent", until(sale.number, ["sent", "complained", "paid"]));
     },

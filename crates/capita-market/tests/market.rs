@@ -215,7 +215,10 @@ async fn an_order_is_paid_read_and_answered() {
             .await
             .unwrap(),
     );
-    assert_eq!(buys.answers(&p.order).await.unwrap(), [reply.clone()]);
+    assert_eq!(
+        buys.answers(&p.order).await.unwrap(),
+        std::slice::from_ref(&reply)
+    );
     // A stranger answers in the seller's name: refused by the host.
     let mine = w.phone(3, &[101]);
     assert!(mine
