@@ -80,6 +80,7 @@ async fn a_node_that_is_gone_is_no_no() {
         std::sync::Arc::new(|| 1_000),
         60,
         3600,
+        2,
     );
     let members = Members::Chain(chain);
     members.refresh([1; 32]).await;

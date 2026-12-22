@@ -48,6 +48,8 @@ pub mod nonce;
 pub mod quota;
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, feature = "try-runtime"))]
+mod upgrade;
 pub mod writers;
 
 use alloc::vec::Vec;

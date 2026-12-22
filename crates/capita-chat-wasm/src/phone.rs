@@ -268,6 +268,7 @@ struct Rules {
     forum_keep_days: u32,
     chain_fresh_secs: u32,
     chain_stale_secs: u32,
+    document_level: u8,
 }
 
 /// Where the network is (`GET /v1/info` of the identity service, `chat`).
@@ -319,6 +320,7 @@ impl ChatPhone {
                 clock.clone(),
                 rules.chain_fresh_secs,
                 rules.chain_stale_secs,
+                rules.document_level,
             )),
             audience: Audience(id(audience.trim_start_matches("0x"))?),
             relying_parties: ids(&trusted.parties)?,

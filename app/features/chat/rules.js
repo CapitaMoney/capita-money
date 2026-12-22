@@ -22,3 +22,5 @@ export const RULES = Object.freeze({
   /** Seconds a chat does not ring after a call was not wanted (`chat.call_quiet_secs`). */
   callQuietSecs: 300,
 });
+/** Verification level from which one may chat (`verification.document_level`). */
+export const DOCUMENT_LEVEL = 2;

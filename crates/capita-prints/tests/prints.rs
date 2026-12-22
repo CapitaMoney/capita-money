@@ -231,7 +231,8 @@ fn broken_files_are_read_or_refused() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files");
     for name in ["tune.mp3", "piece.m4a", "video.mp4"] {
         let mut good = std::fs::read(dir.join(name)).unwrap();
-        good.truncate(capita_hostile::LONGEST);
+        // A second or two of sound: the decoder is slow without optimisation.
+        good.truncate(16 * 1024);
         feed(name, &[good], rounds(25), |bytes| {
             let _ = capita_prints::Prints::of(bytes);
         });

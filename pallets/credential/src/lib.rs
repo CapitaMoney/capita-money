@@ -1027,7 +1027,7 @@ pub mod pallet {
             // account is locked as by its holder.
             let locked = match T::Rules::status(who) {
                 Some(AccountStatus::Active) => Some(AccountStatus::HolderFrozen),
-                Some(AccountStatus::Moving { until, was_locked }) => Some(AccountStatus::Moving {
+                Some(AccountStatus::Moving { until, .. }) => Some(AccountStatus::Moving {
                     until,
                     was_locked: true,
                 }),

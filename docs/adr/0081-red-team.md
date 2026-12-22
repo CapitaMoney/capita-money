@@ -1,0 +1,25 @@
+# ADR 0081 – The borders between the pieces: storms, hostile bytes, repairs
+
+Status: built 2026-12-23 (task 2.69).
+
+## Context
+Fourteen large pieces came together in one day, each with its own tests. Nobody had looked at what happens *between* them, nor at what they do with bytes made to hurt.
+
+## Decision
+- **Storms** (`runtime/src/chaos.rs`): invented members do thousands of random but plausible things – pay, move keys, object, freeze, close, sell, dispute, adopt, vote – on the real runtime. After every block each pallet checks its own books (`try_state`). The same seed gives the same storm. `CAPITA_CHAOS_SEEDS`, `CAPITA_CHAOS_FROM` look further.
+- **Nonsense** (same file): random bytes that decode to a call are sent as such. Each is done or refused, and the books still balance.
+- **Hostile bytes** (`tools/hostile`): good examples changed blindly, given to every reader of data from strangers – chat, mailbox, packages, front desk, tickets, passports, phone certificates, books, sound, pictures. None may crash or hang. `CAPITA_HOSTILE_ROUNDS` looks longer. Our own small crate, no dependency: a learning fuzzer (`cargo fuzz`) needs a nightly compiler and libclang and runs outside CI; it can be added on top.
+
+## Found and repaired
+1. **A forged phone passed as a clean one.** The key description was taken from any certificate of the chain. With one real phone key an attacker could sign a certificate below it that says „locked, genuine app". Now a description counts only in the last certificate (ADR 0024).
+2. **Lifting a freeze gave a stolen account back to the thief.** The authority froze an account during a key move and lifted the freeze: the account was open again for its *old* key. Now it returns to the lock of the waiting move.
+3. **A closed account left its move behind**; it ended days later on an account that no longer existed. Closing ends the move.
+4. **Nobody ever left the voters' census** (ADR 0035): closed, revoked and lapsed members, and the old phone after a move, could go on voting.
+5. **A parent could be blocked for ever** by a child whose account was closed or never came to be: „leads children" counted them. Now only living accounts count.
+6. **Passport reader:** boxes in boxes used up the stack and would have taken the identity service down. At most 16 levels.
+7. **Copyright marks:** a two-megabyte text of nothing but mark tokens kept the checking service busy for most of a minute. One pass now.
+8. **Chat:** any level above 0 counted as verified; the rules ask for an own document check (`verification.document_level`). No known way to use it: a child's account has no key.
+
+## Consequences
++ Every one of these has a test that fails without the repair.
+− The storm knows only what it was taught; new calls have to be added to it.

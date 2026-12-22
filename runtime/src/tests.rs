@@ -3600,7 +3600,7 @@ fn the_authority_never_opens_a_moving_account_to_its_old_key() {
         assert!(Capita::transfer(
             RuntimeOrigin::signed(Charlie.to_account_id()),
             Bob.to_account_id(),
-            Amount::from_cents(1)
+            capita_core::types::Amount::from_cents(1)
         )
         .is_err());
         // The old key objects, then the same.

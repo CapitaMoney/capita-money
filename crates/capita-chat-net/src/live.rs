@@ -206,6 +206,7 @@ pub struct LiveChain {
     clock: Clock,
     fresh_secs: u64,
     stale_secs: u64,
+    level: u8,
     known: Mutex<Memory>,
 }
 
@@ -216,14 +217,23 @@ impl core::fmt::Debug for LiveChain {
 }
 
 impl LiveChain {
-    /// A view on `source`; the seconds are the rules' (`chat.chain_*`).
+    /// A view on `source`; the seconds are the rules' (`chat.chain_*`), the
+    /// `level` that of an own document check
+    /// (`verification.document_level`).
     #[must_use]
-    pub fn new(source: Arc<dyn Source>, clock: Clock, fresh_secs: u32, stale_secs: u32) -> Self {
+    pub fn new(
+        source: Arc<dyn Source>,
+        clock: Clock,
+        fresh_secs: u32,
+        stale_secs: u32,
+        level: u8,
+    ) -> Self {
         Self {
             source,
             clock,
             fresh_secs: u64::from(fresh_secs),
             stale_secs: u64::from(stale_secs.max(fresh_secs)),
+            level: level.max(1),
             known: Mutex::new(Memory::default()),
         }
     }
@@ -242,8 +252,9 @@ impl LiveChain {
         };
         Ok(Some(Entry {
             keys: keys.unwrap_or_default(),
-            // Level 0 is „not verified“, whoever it was before.
-            person: person.filter(|_| state.level.0 > 0),
+            // Below the level of an own document check nobody chats: not
+            // verified, or a child a parent leads (rule 30, ADR 0052).
+            person: person.filter(|_| state.level.0 >= self.level),
             account_of_person,
             open: state.status == AccountStatus::Active,
             verified_until: state.level_until.map(|t| t.secs()),

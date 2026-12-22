@@ -7,7 +7,6 @@ use capita_hostile::{feed, rounds};
 
 use capita_chat_net::content::{ContentRules, Package};
 use capita_chat_net::wire::{Item, Reply, Request};
-use capita_chat_net::Refusal;
 use ed25519_dalek::{Signer as _, SigningKey};
 
 #[test]
@@ -48,11 +47,13 @@ fn frames() {
     ]
     .map(|r| r.to_bytes().unwrap());
     feed("reply", &replies, rounds(60_000), |bytes| {
+        // Not byte for byte: a reason this version does not know reads as
+        // „unsupported".
         if let Ok(reply) = Reply::from_bytes(bytes) {
-            assert_eq!(reply.to_bytes().unwrap(), bytes);
+            let again = reply.to_bytes().unwrap();
+            assert_eq!(Reply::from_bytes(&again).unwrap(), reply);
         }
     });
-    let _: Option<Refusal> = None;
 }
 
 fn hex(bytes: &[u8]) -> String {

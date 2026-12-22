@@ -7,7 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { RULES } from "../features/chat/rules.js";
+import { DOCUMENT_LEVEL, RULES } from "../features/chat/rules.js";
 import { manifest } from "../features/chat/index.js";
 import { FEATURES } from "../features/list.js";
 import * as D from "../core/device.js";
@@ -21,6 +21,7 @@ test("the feature is on the list and follows the values of rules/alpha.toml", ()
     const name = key.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
     assert.equal(value, Number(toml.match(new RegExp(`\\[chat\\.${name}\\]\\nvalue = (\\d+)`))?.[1]), name);
   }
+  assert.equal(DOCUMENT_LEVEL, Number(toml.match(/\[verification\.document_level\]\nvalue = (\d+)/)?.[1]));
 });
 
 test("a scanned chat code goes to the chat as it is, no other code does", () => {

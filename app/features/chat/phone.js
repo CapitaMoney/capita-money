@@ -5,7 +5,7 @@
 // app is in front. Nothing runs in the background: letters wait in the
 // mailbox.
 import { proofBytes } from "../../chain/keys.js";
-import { RULES } from "./rules.js";
+import { DOCUMENT_LEVEL, RULES } from "./rules.js";
 import { dropChats, openStore } from "./store.js";
 
 /** While the app is in front: fetch and send again this often. */
@@ -75,7 +75,7 @@ export function chatPhone({ D, store, heard, talking = () => false }) {
       if (list.length) queueMicrotask(() => heard(list));
       return true;
     };
-    phone = await m.ChatPhone.open(audience, JSON.stringify(trusted), JSON.stringify(RULES), await db.entries(), read, keep);
+    phone = await m.ChatPhone.open(audience, JSON.stringify(trusted), JSON.stringify({ ...RULES, documentLevel: DOCUMENT_LEVEL }), await db.entries(), read, keep);
     return phone;
   }
 

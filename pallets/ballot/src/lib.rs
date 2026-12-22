@@ -1689,7 +1689,9 @@ pub mod pallet {
         /// Empties the leaves of at most [`LEAVING_PER_BLOCK`] persons.
         fn empty_leaves() -> Weight {
             let look = T::DbWeight::get().reads(1);
-            let gone: Vec<_> = Leaving::<T>::iter().take(LEAVING_PER_BLOCK).collect();
+            let gone: Vec<_> = Leaving::<T>::iter()
+                .take(crate::LEAVING_PER_BLOCK)
+                .collect();
             if gone.is_empty() {
                 return look;
             }

@@ -528,6 +528,7 @@ impl ChainSettings {
                     system_clock(),
                     values.chain_fresh_secs,
                     values.chain_stale_secs,
+                    values.document_level,
                 );
                 Ok((Arc::new(Members::Chain(live)), genesis, trusted))
             }
@@ -670,6 +671,8 @@ pub struct ChatValues {
     pub chain_fresh_secs: u32,
     /// `chat.chain_stale_secs`.
     pub chain_stale_secs: u32,
+    /// `verification.document_level`.
+    pub document_level: u8,
 }
 
 impl ChatValues {
@@ -691,6 +694,7 @@ impl ChatValues {
             forum_keep_days: c.forum_keep_days.value,
             chain_fresh_secs: c.chain_fresh_secs.value,
             chain_stale_secs: c.chain_stale_secs.value,
+            document_level: rules.verification.document_level.value,
         })
     }
 

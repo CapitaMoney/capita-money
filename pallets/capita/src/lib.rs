@@ -837,7 +837,7 @@ pub mod pallet {
         #[pallet::call_index(9)]
         #[pallet::weight(T::WeightInfo::close()
             .saturating_add(T::Holds::weight())
-            .saturating_add(T::Moves::weight()))]
+            .saturating_add(<T::Moves as crate::Moves>::weight()))]
         pub fn close(origin: OriginFor<T>) -> DispatchResult {
             let who = Self::id(ensure_signed(origin)?);
             // A locked account is not the key's to end: whose it is, a new
@@ -923,7 +923,7 @@ pub mod pallet {
         #[pallet::call_index(23)]
         #[pallet::weight(T::WeightInfo::set_status()
             .saturating_add(T::Holds::weight())
-            .saturating_add(T::Moves::weight()))]
+            .saturating_add(<T::Moves as crate::Moves>::weight()))]
         pub fn set_status(
             origin: OriginFor<T>,
             account: T::AccountId,
@@ -941,7 +941,7 @@ pub mod pallet {
             let status = match status {
                 AccountStatus::Active | AccountStatus::HolderFrozen => {
                     let own_lock = status == AccountStatus::HolderFrozen;
-                    T::Moves::lock(&account, own_lock).unwrap_or(status)
+                    <T::Moves as crate::Moves>::lock(&account, own_lock).unwrap_or(status)
                 }
                 kept => kept,
             };
@@ -1289,7 +1289,7 @@ pub mod pallet {
             }
             Self::apply(plan)?;
             if closed {
-                T::Moves::closed(&account);
+                <T::Moves as crate::Moves>::closed(&account);
             }
             Ok(())
         }
