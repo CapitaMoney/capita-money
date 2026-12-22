@@ -440,6 +440,7 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
          \x20           match_threshold: capita_core::types::Share::from_ppm({g_match}).ok()?,\n\
          \x20           image_threshold: capita_core::types::Share::from_ppm({g_image}).ok()?,\n\
          \x20           check_within: capita_core::types::Duration::from_secs({g_check}),\n\
+         \x20           open_offers: {g_offers},\n\
          \x20           gift: {g_gift},\n\
          \x20           resale: {g_resale},\n\
          \x20       }})\n\
@@ -488,6 +489,7 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
         g_match = goods.match_threshold.ppm(),
         g_image = goods.image_threshold.ppm(),
         g_check = goods.check_within.secs(),
+        g_offers = goods.open_offers,
         g_gift = goods.gift,
         g_resale = goods.resale,
         v_proof = set.voting.proof_system.value,

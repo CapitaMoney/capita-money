@@ -41,6 +41,8 @@ pub struct GoodsParams {
     pub image_threshold: Share,
     /// Time an offered work waits for the copyright check.
     pub check_within: Duration,
+    /// Works of one seller waiting for the check or a decision, at most.
+    pub open_offers: u32,
     /// A buyer may give the licence away.
     pub gift: bool,
     /// A buyer may sell the licence on.
@@ -85,6 +87,9 @@ impl GoodsParams {
             return Err(GoodsError::InvalidParams(
                 "check_within, answer_time: some time, not \"off\"",
             ));
+        }
+        if self.open_offers == 0 {
+            return Err(GoodsError::InvalidParams("open_offers: at least one"));
         }
         if self.resale && !self.gift {
             return Err(GoodsError::InvalidParams(

@@ -126,6 +126,12 @@ pub mod pallet {
     pub type CaseOf<T: Config> =
         StorageDoubleMap<_, Blake2_128Concat, CoreId, Blake2_128Concat, ContentHash, u64>;
 
+    /// Works the decider took from a seller (first key): what was sold of
+    /// them and is not paid yet goes back to the buyers.
+    #[pallet::storage]
+    pub type Taken<T: Config> =
+        StorageDoubleMap<_, Blake2_128Concat, ContentHash, Blake2_128Concat, CoreId, ()>;
+
     /// Cases by the first day whose beginning is not before their due time.
     #[pallet::storage]
     pub type DueOn<T: Config> = StorageDoubleMap<_, Twox64Concat, u32, Twox64Concat, u64, ()>;
@@ -178,6 +184,8 @@ pub mod pallet {
         FoundStolen,
         /// It is offered already.
         AlreadyOffered,
+        /// Too many works of this seller wait already.
+        TooMany,
         /// No such case.
         UnknownCase,
         /// Not the caller's case.
@@ -213,7 +221,8 @@ pub mod pallet {
         /// The seller offers a work: „I created this work or hold the right
         /// to sell it."
         #[pallet::call_index(0)]
-        #[pallet::weight(Pallet::<T>::step_weight())]
+        #[pallet::weight(Pallet::<T>::step_weight()
+            .saturating_add(T::DbWeight::get().reads(T::Rules::get().open_offers.into())))]
         pub fn offer(origin: OriginFor<T>, item: ContentHash) -> DispatchResult {
             let who = CoreId(ensure_signed(origin)?.into());
             let seller = T::Accounts::first(&who);
@@ -226,6 +235,12 @@ pub mod pallet {
                 !CaseOf::<T>::contains_key(seller, item),
                 Error::<T>::AlreadyOffered
             );
+            let rules = T::Rules::get();
+            let most = usize::try_from(rules.open_offers).unwrap_or(usize::MAX);
+            ensure!(
+                CaseOf::<T>::iter_key_prefix(seller).take(most).count() < most,
+                Error::<T>::TooMany
+            );
             let known = Works::<T>::get(item);
             if let Some(work) = known.as_ref().filter(|w| w.seller == seller) {
                 return Err(if work.stolen {
@@ -236,7 +251,7 @@ pub mod pallet {
                 .into());
             }
             let stolen = known.as_ref().is_some_and(|w| w.stolen);
-            let case = Case::new(seller, item, known.is_some(), stolen, &T::Rules::get(), now)
+            let case = Case::new(seller, item, known.is_some(), stolen, &rules, now)
                 .map_err(Error::<T>::from)?;
             let number = NextCase::<T>::get();
             NextCase::<T>::put(number.checked_add(1).ok_or(Error::<T>::Overflow)?);
@@ -252,9 +267,10 @@ pub mod pallet {
             ensure_none(origin)?;
             let case = Self::checked(&check, &signature)?;
             // The same file came into the registry in the meantime. Offered
-            // earlier than this one, it wins; else a person looks at it.
+            // earlier than this one, it wins; else – also in the same block –
+            // a person looks at it.
             let step = match Works::<T>::get(check.item) {
-                Some(work) if work.registered <= case.offered && !work.stolen => {
+                Some(work) if work.registered < case.offered && !work.stolen => {
                     let held = Case::new(
                         case.seller,
                         case.item,
@@ -324,6 +340,7 @@ pub mod pallet {
             work.stolen = true;
             let seller = work.seller;
             Works::<T>::insert(item, work);
+            Taken::<T>::insert(item, seller, ());
             Self::deposit_event(Event::TakenDown { item });
             if on_purpose {
                 Self::punish(seller, Offence::StolenWork, reason)?;
@@ -458,6 +475,10 @@ pub mod pallet {
             match after {
                 After::Goes(next) => return Self::write(number, Some(case), next),
                 After::Registered => {
+                    if let Some(before) = Works::<T>::get(case.item) {
+                        Taken::<T>::insert(case.item, before.seller, ());
+                    }
+                    Taken::<T>::remove(case.item, case.seller);
                     Works::<T>::insert(
                         case.item,
                         Work {
@@ -517,6 +538,18 @@ pub mod pallet {
                 case.due.is_some_and(|due| due <= T::Accounts::now()),
                 Error::<T>::TooEarly
             );
+            // No sanction by time alone if the work is no longer somebody
+            // else's: taken down as stolen meanwhile, perhaps from this very
+            // seller.
+            let theirs = Works::<T>::get(case.item)
+                .is_some_and(|work| !work.stolen && work.seller != case.seller);
+            let case = match case.stage {
+                Stage::SameFile if !theirs => Case {
+                    stage: Stage::Alike(case.item),
+                    ..case
+                },
+                _ => case,
+            };
             Self::step(number, case, Step::TimeUp, [0; 32], [0; 32])
         }
 
@@ -555,6 +588,11 @@ pub mod pallet {
                 && Works::<T>::get(item).is_none_or(|w| w.seller == *seller && !w.stolen)
         }
 
+        /// Whether the decider took `item` from `seller` (first key).
+        pub fn taken(item: &[u8; 32], seller: &CoreId) -> bool {
+            Taken::<T>::contains_key(ContentHash(*item), seller)
+        }
+
         /// Until when the earnings of `item` are held (rule 28).
         pub fn free_from(item: &[u8; 32]) -> Option<Timestamp> {
             let work = Works::<T>::get(ContentHash(*item))?;
@@ -574,7 +612,7 @@ pub mod pallet {
         /// to six entries written.
         pub fn step_weight() -> Weight {
             T::DbWeight::get()
-                .reads_writes(6, 7)
+                .reads_writes(8, 9)
                 .saturating_add(T::Accounts::weight().saturating_mul(2))
                 .saturating_add(Weight::from_parts(40_000_000, 2_048))
         }

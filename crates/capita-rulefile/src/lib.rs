@@ -918,6 +918,8 @@ pub struct GoodsRules {
     pub image_threshold: Rule<Percent>,
     /// Time an offered work waits for the copyright check.
     pub check_within: Rule<Span>,
+    /// Works of one seller waiting for the check or a decision, at most.
+    pub open_offers: Rule<u32>,
     /// A buyer may give the licence away.
     pub gift: Rule<bool>,
     /// A buyer may sell the licence on.
@@ -938,6 +940,7 @@ impl GoodsRules {
             match_threshold: self.match_threshold.value.0,
             image_threshold: self.image_threshold.value.0,
             check_within: self.check_within.value.0,
+            open_offers: self.open_offers.value,
             gift: self.gift.value,
             resale: self.resale.value,
         };
@@ -2157,6 +2160,11 @@ impl RuleSet {
                 "goods.check_within",
                 &g.check_within,
                 g.check_within.value.to_string(),
+            ),
+            value(
+                "goods.open_offers",
+                &g.open_offers,
+                g.open_offers.value.to_string(),
             ),
             value("goods.gift", &g.gift, g.gift.value.to_string()),
             value("goods.resale", &g.resale, g.resale.value.to_string()),

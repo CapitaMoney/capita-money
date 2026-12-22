@@ -43,6 +43,7 @@ parameter_types! {
         match_threshold: Share::from_ppm(500_000).unwrap(),
         image_threshold: Share::from_ppm(900_000).unwrap(),
         check_within: Duration::from_secs(7 * DAY),
+        open_offers: 20,
         gift: false,
         resale: false,
     };

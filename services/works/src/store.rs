@@ -5,6 +5,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
 use std::path::Path;
+use std::sync::Arc;
 
 use capita_core::types::{AccountId, Timestamp};
 use capita_goods::fingerprint::ContentHash;
@@ -28,8 +29,10 @@ pub struct Line {
 /// The prints, in memory and in a file.
 #[derive(Debug)]
 pub struct Store {
-    lines: Vec<Line>,
+    lines: Vec<Arc<Line>>,
     file: Option<File>,
+    /// Bytes of the file that are whole lines.
+    whole: u64,
 }
 
 impl Store {
@@ -39,6 +42,7 @@ impl Store {
         Self {
             lines: Vec::new(),
             file: None,
+            whole: 0,
         }
     }
 
@@ -66,10 +70,10 @@ impl Store {
             if read == 0 || line.last() != Some(&b'\n') {
                 break;
             }
-            lines.push(
-                serde_json::from_slice(&line)
-                    .map_err(|e| format!("{}, byte {whole}: {e}", path.display()))?,
-            );
+            lines
+                .push(Arc::new(serde_json::from_slice(&line).map_err(|e| {
+                    format!("{}, byte {whole}: {e}", path.display())
+                })?));
             whole = whole.saturating_add(u64::try_from(read).unwrap_or(0));
         }
         file.set_len(whole)
@@ -78,12 +82,13 @@ impl Store {
         Ok(Self {
             lines,
             file: Some(file),
+            whole,
         })
     }
 
     /// Every work compared.
     #[must_use]
-    pub fn lines(&self) -> &[Line] {
+    pub fn lines(&self) -> &[Arc<Line>] {
         &self.lines
     }
 
@@ -92,18 +97,23 @@ impl Store {
     /// # Errors
     /// If it cannot be written.
     pub fn remember(&mut self, line: Line) -> Result<(), String> {
-        let known = |l: &Line| l.prints.hash == line.prints.hash && l.seller == line.seller;
+        let known = |l: &Arc<Line>| l.prints.hash == line.prints.hash && l.seller == line.seller;
         if self.lines.iter().any(known) {
             return Ok(());
         }
         if let Some(file) = &mut self.file {
             let mut text = serde_json::to_vec(&line).map_err(|e| e.to_string())?;
             text.push(b'\n');
-            file.write_all(&text)
-                .and_then(|()| file.sync_data())
-                .map_err(|e| e.to_string())?;
+            if let Err(e) = file.write_all(&text).and_then(|()| file.sync_data()) {
+                // A full disk: no half line may stand before the next one.
+                let _ = file.set_len(self.whole);
+                return Err(e.to_string());
+            }
+            self.whole = self
+                .whole
+                .saturating_add(u64::try_from(text.len()).unwrap_or(0));
         }
-        self.lines.push(line);
+        self.lines.push(Arc::new(line));
         Ok(())
     }
 }
@@ -111,11 +121,12 @@ impl Store {
 impl Line {
     /// The work as somebody's, since a day.
     #[must_use]
-    pub fn work(&self, seller: AccountId, registered: Timestamp) -> Work<Prints> {
+    pub fn work(&self, seller: AccountId, registered: Timestamp, stolen: bool) -> Work<Prints> {
         Work {
             print: self.prints.clone(),
             seller,
             registered,
+            stolen,
         }
     }
 

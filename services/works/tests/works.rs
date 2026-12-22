@@ -168,8 +168,12 @@ fn whose_a_work_is_the_ledger_says() {
     );
     // decided meanwhile that it is the second seller's: their next edition
     assert_eq!(look(|b| b.register(2, BOOK, false)), Finding::New);
-    // taken off as stolen, or never came into the registry
-    assert_eq!(look(|b| b.register(1, BOOK, true)), Finding::New);
+    // found stolen: a person looks at whoever brings it again
+    assert_eq!(
+        look(|b| b.register(1, BOOK, true)),
+        Finding::Alike(original)
+    );
+    // never came into the registry
     assert_eq!(look(|_| ()), Finding::New);
 }
 
@@ -191,6 +195,43 @@ fn only_the_offered_file_of_an_open_case() {
     *book.down.lock().unwrap() = true;
     let (status, answer) = service.handle("POST", &format!("/v1/check/{n}"), BOOK.into());
     assert_eq!((status, answer["error"].as_str()), (503, Some("later")));
+}
+
+#[test]
+fn files_that_cannot_be_read_are_not_tried_for_ever() {
+    let book = Book::default();
+    let service = checker(&book, now, Store::in_memory());
+    let broken = "%PDF-1.7 and nothing more";
+    let n = book.offer(1, broken);
+    let tried = |n| match service.check(n, broken.into()) {
+        Err(Refusal::Unreadable(why)) => why,
+        other => panic!("{other:?}"),
+    };
+    for _ in 0..5 {
+        assert!(!tried(n).contains("tomorrow"));
+    }
+    assert!(tried(n).contains("tomorrow"));
+    // nobody else pays for it
+    assert!(!tried(book.offer(2, broken)).contains("tomorrow"));
+}
+
+#[test]
+fn two_alike_at_once_are_not_both_new() {
+    for _ in 0..20 {
+        let book = Book::default();
+        let service = checker(&book, now, Store::in_memory());
+        let (a, b) = (book.offer(1, BOOK), book.offer(2, &copy()));
+        let new = std::thread::scope(|s| {
+            let service = &service;
+            [(a, BOOK.to_owned()), (b, copy())]
+                .map(|(n, file)| s.spawn(move || service.check(n, file.into()).unwrap()))
+                .map(|t| t.join().unwrap().check.finding)
+                .into_iter()
+                .filter(|f| *f == Finding::New)
+                .count()
+        });
+        assert_eq!(new, 1);
+    }
 }
 
 #[test]

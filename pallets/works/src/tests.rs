@@ -294,6 +294,41 @@ fn taken_down_after_a_report() {
 }
 
 #[test]
+fn the_one_it_was_stolen_from_is_not_sanctioned_by_time() {
+    run(|| {
+        // the thief came first; the author offers it, is held, and reports
+        found(offer(OTHER, BOOK), BOOK, Finding::New);
+        let n = offer(AUTHOR, BOOK);
+        assert_eq!(stage(n), Some(Stage::SameFile));
+        assert_ok!(Works::take_down(root(), BOOK, true, [2; 32]));
+        until(20);
+        assert_eq!((stage(n), step_of(AUTHOR)), (None, None));
+        // what the thief sold is given back, what the author sells is not
+        assert!(Works::taken(&BOOK.0, &cid(OTHER)));
+        let n = offer(AUTHOR, BOOK);
+        assert_ok!(Works::decide(root(), n, Verdict::Sellers, [2; 32]));
+        assert!(!Works::taken(&BOOK.0, &cid(AUTHOR)) && Works::taken(&BOOK.0, &cid(OTHER)));
+    });
+}
+
+#[test]
+fn offers_in_one_block_and_too_many_offers() {
+    run(|| {
+        let first = offer(AUTHOR, BOOK);
+        let second = offer(OTHER, BOOK);
+        found(second, BOOK, Finding::New);
+        found(first, BOOK, Finding::New);
+        // nobody was earlier: a person decides, no sanction by time
+        assert_eq!(stage(first), Some(Stage::Alike(BOOK)));
+        for n in 0..19 {
+            offer(AUTHOR, ContentHash([100 + n; 32]));
+        }
+        assert_noop!(Works::offer(origin(AUTHOR), COPY), Error::<Test>::TooMany);
+        assert_ok!(Works::offer(origin(OTHER), COPY));
+    });
+}
+
+#[test]
 fn a_record_follows_the_member_to_a_new_key() {
     run(|| {
         let member = AccountId32::new([OTHER; 32]);

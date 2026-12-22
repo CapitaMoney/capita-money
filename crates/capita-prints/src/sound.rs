@@ -8,7 +8,7 @@
 
 use crate::Unreadable;
 use capita_core::types::Share;
-use rusty_chromaprint::{match_fingerprints, Configuration, Fingerprinter};
+use rusty_chromaprint::{Configuration, Fingerprinter};
 use serde::{Deserialize, Serialize};
 use std::io::Cursor;
 use symphonia::core::audio::SampleBuffer;
@@ -21,22 +21,28 @@ use symphonia::core::probe::Hint;
 
 /// Longest sound that is read: 24 hours at 48,000 samples a second.
 const MOST_SAMPLES: u64 = 24 * 3_600 * 48_000;
-/// Longest piece compared at once (the comparison's own limit is 2¹⁶
-/// numbers, about two hours): longer sounds are compared in pieces.
-const PIECE: usize = 32_000;
 /// Shorter agreements than this many numbers (about five seconds) are
 /// chance.
 const SHORTEST: usize = 40;
-/// Mean number of different bits (of 32) up to which a stretch agrees; the
-/// comparison itself reports stretches up to 10.
-const DIFFERENT: f64 = 6.0;
+/// Mean number of different bits (of 32) up to which a stretch agrees;
+/// unlike sounds differ in about 16.
+const DIFFERENT: u32 = 6;
+/// Places at which one number is looked up in the other sound: a steady
+/// tone repeats the same one a million times.
+const PLACES: usize = 16;
+/// Ways to lay one sound over the other that are looked at: enough for the
+/// songs of an album in another order.
+const SHIFTS: usize = 32;
 
 /// The print. Empty for silence or a sound too short.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SoundPrint(pub Vec<u32>);
 
 impl SoundPrint {
-    /// The share of the shorter sound found again in the longer one.
+    /// The share of the shorter sound found again in the longer one: equal
+    /// numbers say how the two may lie over each other, then all numbers of
+    /// a stretch are compared. The work grows with the length only, whatever
+    /// the sounds are.
     #[must_use]
     pub fn similarity(&self, other: &Self) -> Share {
         let (short, long) = if self.0.len() <= other.0.len() {
@@ -47,34 +53,74 @@ impl SoundPrint {
         if short.len() < SHORTEST {
             return Share::ZERO;
         }
-        let rules = Configuration::preset_test1();
-        let mut found = 0_usize;
-        for part in short.chunks(PIECE) {
-            // The best piece of the longer one; pieces overlap by half, so
-            // a part is not cut in two everywhere.
-            let step = PIECE / 2;
-            let best = (0..long.len())
-                .step_by(step)
-                .filter_map(|at| {
-                    let piece = long.get(at..at.saturating_add(PIECE).min(long.len()))?;
-                    let stretches = match_fingerprints(part, piece, &rules).ok()?;
-                    Some(
-                        stretches
-                            .iter()
-                            .filter(|s| s.score <= DIFFERENT && s.items_count >= SHORTEST)
-                            .fold(0_usize, |sum, s| sum.saturating_add(s.items_count)),
-                    )
-                })
-                .max()
-                .unwrap_or(0);
-            found = found.saturating_add(best.min(part.len()));
+        let mut found = vec![false; short.len()];
+        for shift in shifts(short, long) {
+            mark(short, long, shift, &mut found);
         }
+        let found = found.iter().filter(|f| **f).count();
         let ppm = u64::try_from(found)
             .unwrap_or(0)
             .saturating_mul(u64::from(Share::SCALE))
             .checked_div(u64::try_from(short.len()).unwrap_or(1))
             .and_then(|ppm| u32::try_from(ppm).ok());
         Share::from_ppm(ppm.unwrap_or(0)).unwrap_or(Share::ZERO)
+    }
+}
+
+/// The likeliest ways to lay `short` over `long`: how many numbers `long`
+/// is moved to the left, plus the length of `short`.
+fn shifts(short: &[u32], long: &[u32]) -> Vec<usize> {
+    let mut places: Vec<(u32, usize)> = long.iter().copied().zip(0..).collect();
+    places.sort_unstable();
+    let mut votes = vec![0_u32; short.len().saturating_add(long.len())];
+    for (at, number) in short.iter().enumerate() {
+        let from = places.partition_point(|(n, _)| n < number);
+        for (_, place) in places
+            .iter()
+            .skip(from)
+            .take(PLACES)
+            .take_while(|(n, _)| n == number)
+        {
+            let shift = place.saturating_add(short.len()).saturating_sub(at);
+            if let Some(vote) = votes.get_mut(shift) {
+                *vote = vote.saturating_add(1);
+            }
+        }
+    }
+    let mut best: Vec<(u32, usize)> = votes.into_iter().zip(0..).filter(|v| v.0 > 0).collect();
+    best.sort_unstable_by(|a, b| b.cmp(a));
+    best.into_iter().take(SHIFTS).map(|(_, at)| at).collect()
+}
+
+/// Marks every number of `short` in a stretch that agrees with `long` moved
+/// by `shift`.
+fn mark(short: &[u32], long: &[u32], shift: usize, found: &mut [bool]) {
+    let bits: Vec<u32> = short
+        .iter()
+        .zip(shift..)
+        .map(|(number, at)| {
+            at.checked_sub(short.len())
+                .and_then(|at| long.get(at))
+                .map_or(32, |other| (number ^ other).count_ones())
+        })
+        .collect();
+    let most = u32::try_from(SHORTEST)
+        .unwrap_or(0)
+        .saturating_mul(DIFFERENT);
+    let mut sum: u32 = bits.iter().take(SHORTEST).sum();
+    // the first number not marked yet by this shift
+    let mut next = 0_usize;
+    for from in 0..=bits.len().saturating_sub(SHORTEST) {
+        let to = from.saturating_add(SHORTEST);
+        if sum <= most {
+            if let Some(stretch) = found.get_mut(from.max(next)..to) {
+                stretch.fill(true);
+            }
+            next = to;
+        }
+        let gone = bits.get(from).copied().unwrap_or(0);
+        let come = bits.get(to).copied().unwrap_or(0);
+        sum = sum.saturating_sub(gone).saturating_add(come);
     }
 }
 

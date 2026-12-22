@@ -34,6 +34,8 @@
 
 #![no_std]
 #![forbid(unsafe_code)]
+// `Encode` writes the number of an enum variant as one byte.
+#![cfg_attr(feature = "scale", allow(clippy::cast_possible_truncation))]
 
 extern crate alloc;
 

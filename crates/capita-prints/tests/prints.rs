@@ -201,3 +201,25 @@ fn speech_is_cut_so_that_no_word_is_lost() {
     assert!(agree("", " … ", most));
     assert!(print([said, heard]).is_some());
 }
+
+#[test]
+fn comparing_sounds_never_takes_long() {
+    use capita_prints::sound::SoundPrint;
+    // hours of one tone, of another, of a loop, of something else
+    let long = 150_000_u32;
+    let sound = |f: fn(u32) -> u32| SoundPrint((0..long).map(f).collect());
+    let tones = [
+        sound(|_| 7),
+        sound(|n| 7 + u32::from(n % 90 == 0)),
+        sound(|n| (n % 97).wrapping_mul(0x9e37_79b9)),
+        sound(|n| (n + 1_000).wrapping_mul(0x9e37_79b9)),
+    ];
+    let begun = std::time::Instant::now();
+    let close = [
+        tones[0].similarity(&tones[1]),
+        tones[2].similarity(&tones[2]),
+        tones[2].similarity(&tones[3]),
+    ];
+    assert_eq!(close, [Share::ONE, Share::ONE, Share::ZERO]);
+    assert!(begun.elapsed().as_secs() < 30, "{:?}", begun.elapsed());
+}

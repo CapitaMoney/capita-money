@@ -58,6 +58,12 @@ impl pallet_capita_market::Ledger for Ledger {
     }
 
     fn pay(from: CoreId, to: CoreId, amount: Amount) -> DispatchResult {
+        // A banned seller receives nothing: the price stays held and is
+        // paid when the ban is over (`Purchase::unpaid`).
+        frame_support::ensure!(
+            !<crate::kudos::Holders as pallet_capita::Holds>::barred(&to, Capita::now()),
+            pallet_capita::Error::<Runtime>::Barred
+        );
         Capita::do_pay(from, to, amount)
     }
 
@@ -81,6 +87,10 @@ pub struct Goods;
 impl pallet_capita_market::Goods for Goods {
     fn for_sale(item: &[u8; 32], seller: &CoreId) -> bool {
         Works::for_sale(item, seller)
+    }
+
+    fn taken(item: &[u8; 32], seller: &CoreId) -> bool {
+        Works::taken(item, seller)
     }
 
     fn free_from(item: &[u8; 32]) -> Option<Timestamp> {

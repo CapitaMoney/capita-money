@@ -275,6 +275,30 @@ fn the_earnings_of_a_new_work_are_paid_when_its_hold_ends() {
 }
 
 #[test]
+fn nobody_is_paid_for_a_work_taken_from_them() {
+    run(|| {
+        let before = balance(BUYER);
+        let a = buy(1, 100, Delivery::Digital);
+        let b = buy(2, 50, Delivery::Digital);
+        assert_ok!(Market::sent(origin(SELLER), a));
+        assert_ok!(Market::sent(origin(SELLER), b));
+        let item = crate::Purchases::<Test>::get(a).unwrap().item;
+        with(|s| s.taken.push(item));
+        // neither when the buyer confirms nor when time is up
+        assert_ok!(Market::confirm(origin(BUYER), a));
+        for d in 0..9 {
+            day(d);
+            block();
+        }
+        assert_eq!(
+            (stage(a), stage(b)),
+            (Some(Stage::Refunded), Some(Stage::Refunded))
+        );
+        assert_eq!((balance(BUYER), held(BUYER)), (before, 0));
+    });
+}
+
+#[test]
 fn who_may_buy_and_sell() {
     run(|| {
         let buy = |who: u8, from: u8, cents: u64| {

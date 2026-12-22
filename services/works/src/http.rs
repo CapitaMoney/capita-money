@@ -112,10 +112,12 @@ where
     L: Ledger + Sync,
     R: Reader + Sync,
 {
-    let mut limits = capita_http::Limits::default();
-    // Reading takes memory and a processor each: two files at a time.
-    limits.threads = [2, 2, 1];
-    limits.bodies = MAX_FILE.saturating_mul(3);
+    let limits = capita_http::Limits {
+        // Reading takes memory and a processor each: two files at a time.
+        threads: [2, 2, 1],
+        bodies: MAX_FILE.saturating_mul(3),
+        ..Default::default()
+    };
     let server = Server::bind(listen)
         .map_err(|e| format!("{listen}: {e}"))?
         .with_limits(limits);

@@ -11,6 +11,7 @@
 
 use crate::fingerprint::Fingerprint;
 use crate::GoodsParams;
+use alloc::vec::Vec;
 use capita_core::types::{AccountId, Share, Timestamp};
 
 /// Why an upload counts as a registered work.
@@ -49,6 +50,9 @@ pub struct Work<P = Fingerprint> {
     pub seller: AccountId,
     /// When it was registered.
     pub registered: Timestamp,
+    /// Found to be somebody else's: whoever comes with it again, a person
+    /// looks at it.
+    pub stolen: bool,
 }
 
 /// What happens to an upload.
@@ -69,35 +73,35 @@ pub enum Decision<'a, P = Fingerprint> {
 
 /// The decision for an upload by `seller` with the print `print`.
 ///
-/// A seller whose own work matches and is older than every other match goes
-/// on with it: somebody who copied it later does not stop its next edition.
+/// A seller goes on with their own work although somebody copied it later:
+/// an own work in good standing answers for a match – if the two are alike
+/// themselves. (A jingle of one's own at the beginning of somebody else's
+/// song answers for nothing.) It answers for a work found stolen as well:
+/// the next edition of the author who got it back.
 pub fn judge<'a, P: Print>(
     params: &GoodsParams,
     print: &P,
     seller: &AccountId,
     works: impl IntoIterator<Item = &'a Work<P>>,
 ) -> Decision<'a, P> {
-    let mut held: Option<(&'a Work<P>, Match)> = None;
-    let mut same: Option<&'a Work<P>> = None;
-    let mut mine: Option<Timestamp> = None;
-    for work in works {
-        let Some(why) = print.matches(&work.print, params) else {
-            continue;
-        };
-        if work.seller == *seller {
-            if why == Match::SameFile {
-                same = Some(work);
-            }
-            mine = Some(mine.map_or(work.registered, |m| m.min(work.registered)));
-        } else if held.is_none_or(|(w, _)| work.registered < w.registered) {
-            held = Some((work, why));
-        }
+    let (own, others): (Vec<_>, Vec<_>) = works
+        .into_iter()
+        .filter_map(|work| Some((work, print.matches(&work.print, params)?)))
+        .partition(|(work, _)| work.seller == *seller && !work.stolen);
+    let answered = |other: &Work<P>| {
+        own.iter().any(|(mine, _)| {
+            (other.stolen || mine.registered <= other.registered)
+                && mine.print.matches(&other.print, params).is_some()
+        })
+    };
+    let held = others
+        .into_iter()
+        .filter(|(other, _)| !answered(other))
+        .min_by_key(|(other, _)| other.registered);
+    if let Some((earlier, why)) = held {
+        return Decision::Hold { earlier, why };
     }
-    match (held, same) {
-        (Some((earlier, why)), _) if mine.is_none_or(|m| earlier.registered < m) => {
-            Decision::Hold { earlier, why }
-        }
-        (_, Some(work)) => Decision::AlreadyYours(work),
-        _ => Decision::Register,
-    }
+    own.iter()
+        .find(|(_, why)| *why == Match::SameFile)
+        .map_or(Decision::Register, |(work, _)| Decision::AlreadyYours(work))
 }

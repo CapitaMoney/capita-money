@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The check itself: which case, which file, what it is like.
 
-use std::sync::{Mutex, PoisonError};
+use std::collections::BTreeMap;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use capita_core::types::{Duration, Share, Timestamp};
+use capita_core::types::{AccountId, Duration, Share, Timestamp};
 use capita_goods::case::{Case, Check, Finding, Stage};
 use capita_goods::fingerprint::ContentHash;
 use capita_goods::registry::{judge, Decision, Match, Print, Work};
@@ -18,6 +19,10 @@ use crate::store::{Line, Store};
 /// So long a finding may be on its way to the ledger: until then a work the
 /// ledger does not have yet counts as its seller's.
 const ON_ITS_WAY: Duration = Duration::from_secs(3_600);
+
+const DAY: u64 = 86_400;
+/// Files of one seller a day that may turn out unreadable.
+pub const FAILURES_PER_DAY: u8 = 5;
 
 /// Why there is no finding.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,6 +69,8 @@ pub struct Checker<L, R> {
     ledger: L,
     reader: R,
     store: Mutex<Store>,
+    /// Per seller: the day and the files that could not be read on it.
+    failures: Mutex<BTreeMap<AccountId, (u64, u8)>>,
     clock: fn() -> Timestamp,
 }
 
@@ -83,6 +90,7 @@ impl<L: Ledger, R: Reader> Checker<L, R> {
             ledger,
             reader,
             store: Mutex::new(store),
+            failures: Mutex::default(),
             clock,
         }
     }
@@ -117,10 +125,7 @@ impl<L: Ledger, R: Reader> Checker<L, R> {
         if capita_prints::hash(&file) != case.item {
             return Err(Refusal::OtherFile);
         }
-        let prints = self
-            .reader
-            .prints(file)
-            .map_err(|e| Refusal::Unreadable(e.0))?;
+        let prints = self.read(&case, file)?;
         if prints.hash != case.item {
             return Err(Refusal::OtherFile);
         }
@@ -155,51 +160,103 @@ impl<L: Ledger, R: Reader> Checker<L, R> {
     }
 
     /// Compares, and remembers the prints before anything signed leaves the
-    /// house. One work after the other, so that two alike sent at once do
-    /// not both count as new.
+    /// house. Comparing goes on beside other checks; it counts only if no
+    /// work was remembered meanwhile, so that two alike sent at once do not
+    /// both count as new.
     fn compare(&self, case: &Case, prints: Prints) -> Result<(Finding, Option<Share>), Refusal> {
         let now = (self.clock)();
-        let mut store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+        let rules = &self.settings.rules;
         let mut works = Vec::new();
-        for line in store.lines() {
-            if prints.matches(&line.prints, &self.settings.rules).is_some() {
-                works.extend(self.whose(line, now)?);
+        let mut seen = 0;
+        loop {
+            let new: Vec<_> = self
+                .store()
+                .lines()
+                .get(seen..)
+                .unwrap_or_default()
+                .to_vec();
+            for line in &new {
+                if prints.matches(&line.prints, rules).is_some() {
+                    works.extend(self.whose(line, now)?);
+                }
             }
+            seen = seen.saturating_add(new.len());
+            let (finding, alike) = match judge(rules, &prints, &case.seller, &works) {
+                Decision::Register | Decision::AlreadyYours(_) => (Finding::New, None),
+                Decision::Hold { earlier, why } => (
+                    Finding::Alike(earlier.print.hash),
+                    match why {
+                        Match::SameFile => Some(Share::ONE),
+                        Match::Similar(share) => Some(share),
+                    },
+                ),
+            };
+            let mut store = self.store();
+            if store.lines().len() != seen {
+                continue;
+            }
+            store
+                .remember(Line {
+                    seller: case.seller,
+                    offered: case.offered,
+                    compared: now,
+                    prints,
+                })
+                .map_err(Refusal::Later)?;
+            return Ok((finding, alike));
         }
-        let (finding, alike) = match judge(&self.settings.rules, &prints, &case.seller, &works) {
-            Decision::Register | Decision::AlreadyYours(_) => (Finding::New, None),
-            Decision::Hold { earlier, why } => (
-                Finding::Alike(earlier.print.hash),
-                match why {
-                    Match::SameFile => Some(Share::ONE),
-                    Match::Similar(share) => Some(share),
-                },
-            ),
-        };
-        store
-            .remember(Line {
-                seller: case.seller,
-                offered: case.offered,
-                compared: now,
-                prints,
-            })
-            .map_err(Refusal::Later)?;
-        Ok((finding, alike))
     }
 
-    /// Whose a remembered work is now, says the ledger. `None`: it never
-    /// came into the registry, or was taken off.
+    fn store(&self) -> MutexGuard<'_, Store> {
+        self.store.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The prints of a file, read once. A file that cannot be read may cost
+    /// minutes: each seller has [`FAILURES_PER_DAY`].
+    fn read(&self, case: &Case, file: Vec<u8>) -> Result<Prints, Refusal> {
+        let known = self
+            .store()
+            .lines()
+            .iter()
+            .find(|line| line.item() == case.item)
+            .map(|line| line.prints.clone());
+        if let Some(prints) = known {
+            return Ok(prints);
+        }
+        let today = (self.clock)().secs() / DAY;
+        let failures = || self.failures.lock().unwrap_or_else(PoisonError::into_inner);
+        {
+            let mut failures = failures();
+            failures.retain(|_, (day, _)| *day == today);
+            if failures
+                .get(&case.seller)
+                .is_some_and(|(_, n)| *n >= FAILURES_PER_DAY)
+            {
+                return Err(Refusal::Unreadable(
+                    "too many files that could not be read; try again tomorrow".into(),
+                ));
+            }
+        }
+        self.reader.prints(file).map_err(|e| {
+            let mut failures = failures();
+            let count = failures.entry(case.seller).or_insert((today, 0));
+            count.1 = count.1.saturating_add(1);
+            Refusal::Unreadable(e.0)
+        })
+    }
+
+    /// Whose a remembered work is now, says the ledger, and whether it was
+    /// found stolen. `None`: it never came into the registry.
     fn whose(&self, line: &Line, now: Timestamp) -> Result<Option<Work<Prints>>, Refusal> {
         let item: ContentHash = line.item();
         Ok(match self.ledger.work(&item).map_err(Refusal::Later)? {
-            Some(entry) if entry.stolen => None,
-            Some(entry) => Some(line.work(entry.seller, entry.registered)),
+            Some(entry) => Some(line.work(entry.seller, entry.registered, entry.stolen)),
             None if line
                 .compared
                 .checked_add(ON_ITS_WAY)
                 .is_ok_and(|until| now < until) =>
             {
-                Some(line.work(line.seller, line.offered))
+                Some(line.work(line.seller, line.offered, false))
             }
             None => None,
         })

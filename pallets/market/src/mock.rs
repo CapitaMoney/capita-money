@@ -70,6 +70,9 @@ impl crate::Goods for Registry {
     fn for_sale(item: &[u8; 32], _: &CoreId) -> bool {
         *item != STOLEN
     }
+    fn taken(item: &[u8; 32], _: &CoreId) -> bool {
+        with(|s| s.taken.contains(item))
+    }
     fn free_from(item: &[u8; 32]) -> Option<Timestamp> {
         (*item == NEW_WORK).then(|| Timestamp::from_secs(FREE_FROM))
     }
@@ -91,6 +94,7 @@ pub struct State {
     pub sold: Vec<(CoreId, CoreId, [u8; 32], u64)>,
     pub frozen: Vec<CoreId>,
     pub moved: BTreeMap<CoreId, CoreId>,
+    pub taken: Vec<[u8; 32]>,
 }
 
 thread_local! {

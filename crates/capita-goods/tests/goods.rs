@@ -295,6 +295,7 @@ fn first_registration_wins() {
         print: print(BOOK, 1),
         seller: account(1),
         registered: at(2026, 1, 1),
+        stolen: false,
     };
     let late = Work {
         registered: at(2026, 6, 1),
@@ -323,6 +324,7 @@ fn first_registration_wins() {
     ));
     // the first seller's own file again, and a new edition of their own
     // work: no conflict with themselves (the later seller still conflicts)
+    let early_again = early.clone();
     let solo = [early];
     assert!(matches!(
         judge(&p, &same, &account(1), &solo),
@@ -341,6 +343,39 @@ fn first_registration_wins() {
         judge(&p, &print(OTHER, 7), &account(2), &works),
         Decision::Register
     );
+    // an own work answers only for what is like it: not for a book of
+    // somebody else under one cover with it
+    let (mine, theirs) = (print(OTHER, 7), print(BOOK, 1));
+    let both = [
+        Work {
+            print: mine,
+            seller: account(2),
+            registered: at(2026, 1, 1),
+            stolen: false,
+        },
+        Work {
+            print: theirs,
+            seller: account(1),
+            registered: at(2026, 2, 1),
+            stolen: false,
+        },
+    ];
+    let bound = print(&format!("{OTHER} {BOOK}"), 5);
+    assert!(matches!(
+        judge(&p, &bound, &account(2), &both),
+        Decision::Hold { earlier, .. } if earlier.seller == account(1)
+    ));
+    // found stolen: held whoever brings it, also who brought it before
+    let stolen = [Work {
+        stolen: true,
+        ..early_again
+    }];
+    for who in [1, 2] {
+        assert!(matches!(
+            judge(&p, &copy, &account(who), &stolen),
+            Decision::Hold { .. }
+        ));
+    }
 }
 
 #[test]

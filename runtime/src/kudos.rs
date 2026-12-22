@@ -87,7 +87,8 @@ impl pallet_capita_kudos::Ledger for Ledger {
     }
 
     fn pay(from: CoreId, to: CoreId, amount: Amount) -> DispatchResult {
-        // What was promised before a ban is given; who is banned gets nothing.
+        // Who is banned gets nothing. A banned giver has nothing spendable,
+        // so a promise of theirs is not paid during the ban either.
         frame_support::ensure!(
             !<Holders as pallet_capita::Holds>::barred(&to, Capita::now()),
             pallet_capita::Error::<Runtime>::Barred

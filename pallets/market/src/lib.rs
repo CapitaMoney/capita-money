@@ -79,6 +79,9 @@ pub trait Goods {
     /// Whether `seller` (first key) may sell `item`: not somebody else's
     /// work, not one that is held.
     fn for_sale(item: &[u8; 32], seller: &CoreId) -> bool;
+    /// Whether `item` was found not to be `seller`'s (first key): what is
+    /// not paid yet goes back to the buyers.
+    fn taken(item: &[u8; 32], seller: &CoreId) -> bool;
     /// Until when the earnings of `item` are held, if it is a new work.
     fn free_from(item: &[u8; 32]) -> Option<Timestamp>;
     /// Whether another ladder allows `account` to do `action` at `now`.
@@ -92,6 +95,9 @@ pub trait Goods {
 impl Goods for () {
     fn for_sale(_: &[u8; 32], _: &CoreId) -> bool {
         true
+    }
+    fn taken(_: &[u8; 32], _: &CoreId) -> bool {
+        false
     }
     fn free_from(_: &[u8; 32]) -> Option<Timestamp> {
         None
@@ -513,6 +519,13 @@ pub mod pallet {
             let mut next = sale
                 .after(step, &T::Escrow::get(), free, now)
                 .map_err(Error::<T>::from)?;
+            // Nobody is paid for somebody else's work.
+            if next.stage == Stage::Paid && T::Goods::taken(&sale.item, &Self::first(&sale.seller))
+            {
+                next = sale
+                    .after(Step::GiveBack, &T::Escrow::get(), None, now)
+                    .map_err(Error::<T>::from)?;
+            }
             // Refused: an account is locked, or its verification ran out.
             // The hold stays, and so does the word that the seller is paid.
             if next.stage == Stage::Paid && with_storage_layer(|| Self::pay(&sale)).is_err() {
