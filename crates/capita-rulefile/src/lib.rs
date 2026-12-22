@@ -823,6 +823,14 @@ pub struct FunnelRules {
     pub notice_from: Rule<u32>,
 }
 
+/// The statistics page (task 2.16): read by the app, not by the ledger.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatisticsRules {
+    /// Groups of fewer people are not shown.
+    pub smallest_group: Rule<u32>,
+}
+
 /// Kudos reserved for somebody without an account (rule 38, ADR 0048):
 /// held in the giver's account under a one-time key
 /// (`pallet-capita-kudos`), free again after `reserve_for`.
@@ -996,6 +1004,8 @@ pub struct RuleSet {
     pub content: ContentRules,
     /// The funnel notice.
     pub funnel: FunnelRules,
+    /// The statistics page.
+    pub statistics: StatisticsRules,
     /// Kudos reserved for somebody without an account.
     pub kudos: KudosRules,
     /// The market: the hold on every sale, the ladder of sellers.
@@ -1520,6 +1530,12 @@ impl RuleSet {
             return Err(Error::at(
                 "funnel.notice_from",
                 "between 2 and 1 000 000: one sender alone is no funnel",
+            ));
+        }
+        if !(2..=1_000_000).contains(&self.statistics.smallest_group.value) {
+            return Err(Error::at(
+                "statistics.smallest_group",
+                "between 2 and 1 000 000: a group of one is a person",
             ));
         }
         Ok(())
@@ -2315,6 +2331,11 @@ impl RuleSet {
                 "funnel.notice_from",
                 &f.notice_from,
                 f.notice_from.value.to_string(),
+            ),
+            value(
+                "statistics.smallest_group",
+                &self.statistics.smallest_group,
+                self.statistics.smallest_group.value.to_string(),
             ),
         ]);
         let k = &self.kudos;

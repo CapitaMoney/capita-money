@@ -196,6 +196,41 @@ export function nextBirthday(view, now) {
   return { t, age, cents: birthdayPayout(rulesAt(view.rules, t / 1000).issuance, age, a.country, paid) };
 }
 
+/** The birthdays since the verification ran out (or, before the first, since the account opened): [{ age, day (seconds) }]. */
+function birthdaysMissed(view, now) {
+  const a = view?.account;
+  if (!a?.born || !view.rules.length || isVerified(view, now)) return [];
+  const upto = Math.floor(now / 1000);
+  const from = wasVerified(view) ? a.levelUntil ?? upto : a.openedAt;
+  const out = [];
+  for (let age = ageAt(a.born, from * 1000) + 1; ; age++) {
+    const day = birthdayAt(a.born, age) / 1000;
+    if (day > upto) return out;
+    if (day >= from) out.push({ age, day });
+  }
+}
+
+/** The day numbers whose live numbers `missed` counts with (for the device to read). */
+export const missedDays = (view, now) => birthdaysMissed(view, now).map((b) => dayOf(b.day));
+
+/**
+ * The missed-Capita counter (rule 5, task 2.14): what a person who is not
+ * verified could have been given by now – { gift, birthdays, cents }: the
+ * welcome gift that still waits, and the birthdays that went by with what
+ * they would have paid, each at the numbers of its own day. Those are not
+ * paid later (owner O18); the screen says so calmly and never pushes (O142).
+ */
+export function missed(view, now) {
+  const a = view?.account;
+  if (!a || !view.rules.length || a.status !== "active" || isVerified(view, now)) return { gift: 0, birthdays: 0, cents: 0 };
+  let cents = 0;
+  const days = birthdaysMissed(view, now);
+  for (const { age, day } of days) {
+    cents += birthdayPayout(rulesAt(view.rules, day).issuance, age, a.country, paidOf(numbersOf(view, dayOf(day))) ?? 0);
+  }
+  return { gift: a.welcomed ? 0 : rulesAt(view.rules, Math.floor(now / 1000)).issuance.seedCents, birthdays: days.length, cents };
+}
+
 // ---------------------------------------------------------------- the book of this device
 // The ledger keeps balances, not a history a phone could read cheaply. The
 // device writes down what it did itself, with the name it knew; whatever

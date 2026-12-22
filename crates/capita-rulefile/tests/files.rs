@@ -392,7 +392,7 @@ fn the_register_names_files_that_exist() {
 fn the_overview_lists_every_rule_with_its_status() {
     let set = fixture();
     let lines = set.lines();
-    let values = 146 + set.issuance.ladder.len() + set.caps.country.len();
+    let values = 147 + set.issuance.ladder.len() + set.caps.country.len();
     assert_eq!(lines.len(), values + set.register.len());
     let line = |path: &str| lines.iter().find(|l| l.path == path).unwrap();
     assert_eq!(line("chat.messages_per_day").value, "500");
@@ -615,6 +615,11 @@ fn rules_that_do_not_fit_together_are_refused() {
             "[funnel.notice_from]\nvalue = 10",
             "[funnel.notice_from]\nvalue = 1",
             "funnel.notice_from",
+        ),
+        (
+            "[statistics.smallest_group]\nvalue = 10",
+            "[statistics.smallest_group]\nvalue = 1",
+            "statistics.smallest_group",
         ),
         (
             "[content.page_bytes]\nvalue = 65536",

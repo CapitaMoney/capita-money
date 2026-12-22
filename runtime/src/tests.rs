@@ -3307,6 +3307,72 @@ fn the_app_reads_the_funnel_as_the_runtime_wrote_it() {
     );
 }
 
+/// The public sums and the members by age as the app's statistics page reads
+/// them (task 2.16): raw storage values of the test chain next to what they
+/// mean. `app/tests/statistics.test.mjs` decodes the same bytes and finds
+/// them at the same addresses.
+///
+/// Written by this test: `CAPITA_WRITE_VECTORS=1 cargo test -p
+/// capita-runtime the_app_reads_the_statistics`. Without the variable the
+/// test fails if the file is not what the runtime writes now.
+#[test]
+fn the_app_reads_the_statistics_as_the_runtime_wrote_it() {
+    use capita_core::totals::Totals;
+    use frame_support::storage::unhashed::get_raw;
+    use serde_json::json;
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().fold("0x".to_string(), |mut out, b| {
+            out.push_str(&format!("{b:02x}"));
+            out
+        })
+    }
+    let mut made = json!({});
+    new_ext(sp_genesis_builder::LOCAL_TESTNET_RUNTIME_PRESET).execute_with(|| {
+        // Every sum its own number: a mix-up shows.
+        let sums = Totals {
+            accounts_opened: 1_234,
+            issued: 5_000_000_019,
+            purchased: 2,
+            demurrage: 3,
+            closed: 4,
+            paid: 70_000,
+            lent: 6,
+            repaid: 7,
+        };
+        pallet_capita::PublicTotals::<Runtime>::put(sums);
+        pallet_capita::AgeCounts::<Runtime>::insert(300u16, 70_001u32);
+        let totals = pallet_capita::PublicTotals::<Runtime>::hashed_key();
+        let of_age = pallet_capita::AgeCounts::<Runtime>::hashed_key_for(300u16);
+        made = json!({
+            "note": "Written by runtime/src/tests.rs (the_app_reads_the_statistics_as_the_runtime_wrote_it). Do not edit.",
+            "totals": {
+                "key": hex(&totals),
+                "bytes": hex(&get_raw(&totals).expect("stored")),
+                "view": {
+                    "accountsOpened": 1_234, "issuedCents": 5_000_000_019u64, "purchasedCents": 2,
+                    "demurrageCents": 3, "closedCents": 4, "paidCents": 70_000, "lentCents": 6, "repaidCents": 7,
+                },
+            },
+            "ofAge": { "age": 300, "key": hex(&of_age), "bytes": hex(&get_raw(&of_age).expect("stored")), "count": 70_001 },
+        });
+    });
+    let made = serde_json::to_string_pretty(&made).unwrap() + "\n";
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../app/features/statistics/vectors.json"
+    );
+    if std::env::var_os("CAPITA_WRITE_VECTORS").is_some() {
+        std::fs::write(path, &made).unwrap();
+    }
+    let file = std::fs::read_to_string(path).unwrap_or_default();
+    assert!(
+        file == made,
+        "app/features/statistics/vectors.json is not what the runtime writes now: \
+         CAPITA_WRITE_VECTORS=1 cargo test -p capita-runtime the_app_reads_the_statistics"
+    );
+}
+
 /// Reserved kudos (ADR 0048) as the app reads them: a giver's list and the
 /// giver under a one-time key, as raw storage values of the test chain next
 /// to what they mean. `app/tests/kudos.test.mjs` decodes the same bytes and

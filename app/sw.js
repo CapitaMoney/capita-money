@@ -24,6 +24,7 @@ const FILES = ["./", "index.html", "app.js",
   "features/voting/rules.js", "features/voting/voting.css", "features/voting/trustee.js", "features/voting/hint.js", "features/voting/gate.js", "features/voting/pin.js",
   // the funnel notice (ADR 0046)
   "features/funnel/index.js", "features/funnel/chain.js", "features/funnel/rules.js",
+  "features/statistics/index.js", "features/statistics/chain.js", "features/statistics/logic.js", "features/statistics/rules.js",
   "vendor/qrcode.mjs", "vendor/jsQR.js", "manifest.webmanifest",
   "icons/icon.svg", "icons/icon-192.png",
   // the look (design/): other scripts' letters load when a page needs them

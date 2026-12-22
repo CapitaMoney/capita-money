@@ -62,6 +62,15 @@ export function nextBirthday(s, now) {
   return { t: birthdayAt(s.born, age), age, cents: birthdayCents(age) };
 }
 
+/** What birthdays since the verification ran out could have brought, in cents (as money.js `missed`). */
+export function missedCents(s, now) {
+  if (!s.born || !isLapsed(s, now)) return 0;
+  const from = s.verifiedAt + RULES.membershipMs;
+  let cents = 0;
+  for (let age = ageAt(s.born, from) + 1; birthdayAt(s.born, age) <= now; age++) cents += birthdayCents(age);
+  return cents;
+}
+
 /** The demo is not connected: its person turns 30 on the day of the tap. */
 export function demoBorn(now) {
   const day = new Date(now);

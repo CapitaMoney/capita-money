@@ -3,4 +3,4 @@
 // folder features/<id>/ whose index.js exports `manifest`, `html`, `parts`
 // and `install(core)` (core/loader.js says what each holds). Taking a
 // feature off this list turns it off; the folder can stay.
-export const FEATURES = ["wallet", "kudos", "verify", "devices", "helper", "help", "network", "voting", "funnel"];
+export const FEATURES = ["wallet", "kudos", "verify", "devices", "helper", "help", "network", "voting", "funnel", "statistics"];
