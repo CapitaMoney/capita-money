@@ -60,6 +60,7 @@ impl pallet_capita_credential::Config for Test {
     type RegistryOrigin = EnsureRoot<AccountId32>;
     type Memberships = Identities;
     type Rules = RulesStub;
+    type Families = Home;
     type MoveDelay = MoveDelay;
     type BoardOrigin = EnsureRoot<AccountId32>;
     type WeightInfo = ();
@@ -104,6 +105,10 @@ pub struct World {
     pub retired: BTreeSet<AccountId32>,
     /// Accounts that moved, with where to.
     pub moved: BTreeMap<AccountId32, AccountId32>,
+    /// Accounts of children.
+    pub children: BTreeSet<AccountId32>,
+    /// The same moves, as the children's pallet hears of them.
+    pub left: BTreeMap<AccountId32, AccountId32>,
 }
 
 thread_local! {
@@ -226,6 +231,26 @@ impl pallet_capita_credential::Rules<AccountId32> for RulesStub {
             w.moved.insert(from.clone(), to.clone());
             Ok(())
         })
+    }
+}
+
+/// Stand-in for the accounts of children: those a test marks.
+pub struct Home;
+
+impl pallet_capita_credential::Families<AccountId32> for Home {
+    fn leaves_home(from: &AccountId32, claim: &Claim) -> bool {
+        claim.level.0 >= 2 && world(|w| w.children.contains(from))
+    }
+
+    fn moved(from: &AccountId32, to: &AccountId32) {
+        world(|w| {
+            w.children.remove(from);
+            w.left.insert(from.clone(), to.clone());
+        });
+    }
+
+    fn weight() -> frame_support::weights::Weight {
+        frame_support::weights::Weight::zero()
     }
 }
 

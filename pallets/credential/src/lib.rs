@@ -113,6 +113,29 @@ pub trait Rules<AccountId> {
     fn move_account(from: &AccountId, to: &AccountId, attestation: &Attestation) -> DispatchResult;
 }
 
+/// Accounts of children, led by a parent (ADR 0052): `pallet-capita-family`.
+/// `()`: there are none.
+pub trait Families<AccountId> {
+    /// Whether the move of `from` under `claim` is a child passing the check
+    /// itself. Such a move happens at once: the old key – the parent's –
+    /// cannot stop it.
+    fn leaves_home(from: &AccountId, claim: &capita_credential::types::Claim) -> bool;
+    /// The account `from` moved to `to`.
+    fn moved(from: &AccountId, to: &AccountId);
+    /// What the two cost a move.
+    fn weight() -> frame_support::weights::Weight;
+}
+
+impl<AccountId> Families<AccountId> for () {
+    fn leaves_home(_: &AccountId, _: &capita_credential::types::Claim) -> bool {
+        false
+    }
+    fn moved(_: &AccountId, _: &AccountId) {}
+    fn weight() -> frame_support::weights::Weight {
+        frame_support::weights::Weight::zero()
+    }
+}
+
 /// What the benchmarks need from the runtime (`benchmarking.rs`).
 #[cfg(feature = "runtime-benchmarks")]
 pub trait BenchmarkHelper<AccountId> {
@@ -170,7 +193,7 @@ pub mod pallet {
     use frame_system::pallet_prelude::*;
     use sp_runtime::traits::Zero;
 
-    use super::{HostCrypto, Memberships, Rules, WeightInfo};
+    use super::{Families, HostCrypto, Memberships, Rules, WeightInfo};
 
     #[pallet::pallet]
     pub struct Pallet<T>(_);
@@ -191,6 +214,8 @@ pub mod pallet {
         type Memberships: Memberships<Self::AccountId>;
         /// The monetary rules.
         type Rules: Rules<Self::AccountId>;
+        /// The accounts of children.
+        type Families: Families<Self::AccountId>;
         /// How long the move of an account to a new key waits, in seconds,
         /// so that the old key can stop it (`identity.key_move_delay` of
         /// the rules file). Zero: a move happens at once.
@@ -721,7 +746,13 @@ pub mod pallet {
         #[pallet::call_index(4)]
         // The lock at the request (owner O52) is the status change that
         // `stop_move` measures as well; counted until benchmarked anew.
-        #[pallet::weight(T::WeightInfo::request_move().saturating_add(T::WeightInfo::stop_move()))]
+        // A child leaving home moves at once (ADR 0052): the move too.
+        #[pallet::weight(
+            T::WeightInfo::request_move()
+                .saturating_add(T::WeightInfo::stop_move())
+                .saturating_add(T::WeightInfo::complete_move())
+                .saturating_add(T::Families::weight())
+        )]
         pub fn request_move(
             origin: OriginFor<T>,
             claim: Claim,
@@ -753,6 +784,13 @@ pub mod pallet {
                 .or_else(|| stated.replaces.as_ref().and_then(T::Rules::holder))
                 .ok_or(Error::<T>::NothingToMove)?;
             ensure!(from != who, Error::<T>::AlreadyHolder);
+            // A child that passed the check itself takes its account at once
+            // (ADR 0052): a move somebody else asked for, or a dispute between
+            // parents, ends with it.
+            let leaves_home = T::Families::leaves_home(&from, &claim);
+            if leaves_home {
+                Self::drop_move(&from, StopReason::Withdrawn);
+            }
             // Locked by its own holder it moves; frozen by the authority
             // it does not – a freeze is not escaped by a new key.
             ensure!(
@@ -772,7 +810,11 @@ pub mod pallet {
                 claim.serial,
                 SerialState::Presented(who.clone()),
             );
-            let delay = capita_core::types::Duration::from_secs(T::MoveDelay::get());
+            let delay = capita_core::types::Duration::from_secs(if leaves_home {
+                0
+            } else {
+                T::MoveDelay::get()
+            });
             let executable_at = now.checked_add(delay).map_err(|_| Error::<T>::MoveNotDue)?;
             let pending = PendingMove {
                 to: who.clone(),
@@ -848,7 +890,7 @@ pub mod pallet {
         /// Anybody may call this. If the claim behind the move counts no
         /// longer, the move is cleared away instead.
         #[pallet::call_index(6)]
-        #[pallet::weight(T::WeightInfo::complete_move())]
+        #[pallet::weight(T::WeightInfo::complete_move().saturating_add(T::Families::weight()))]
         pub fn complete_move(origin: OriginFor<T>, from: T::AccountId) -> DispatchResult {
             ensure_signed(origin)?;
             let pending = Moves::<T>::get(&from).ok_or(Error::<T>::NoMove)?;
@@ -870,7 +912,7 @@ pub mod pallet {
         /// An account the authority froze meanwhile does not move, and is
         /// not reopened by a refusal either.
         #[pallet::call_index(7)]
-        #[pallet::weight(T::WeightInfo::decide_move())]
+        #[pallet::weight(T::WeightInfo::decide_move().saturating_add(T::Families::weight()))]
         pub fn decide_move(
             origin: OriginFor<T>,
             from: T::AccountId,
@@ -1028,6 +1070,7 @@ pub mod pallet {
             T::Memberships::retire(from);
             T::Rules::move_account(from, &to, &stated)?;
             T::Memberships::grant(&to, name.as_deref())?;
+            T::Families::moved(from, &to);
             Self::deposit_event(Event::Presented {
                 account: to.clone(),
                 issuer: claim.issuer,
