@@ -1,0 +1,10 @@
+# Copyright check (ADR 0058). Written once by capita-host; yours to change.
+# After a change: sudo systemctl restart capita-works
+listen = "127.0.0.1:8795"
+rules = "@RULES@"
+store = "/var/lib/capita/works/works-prints.jsonl"
+audience = "@AUDIENCE@"
+# Number of this service on the list of the chain.
+service = @NUMBER@
+signing_seed_file = "/etc/capita/works/secrets/works-seed.hex"
+rpc_url = "http://127.0.0.1:9944"

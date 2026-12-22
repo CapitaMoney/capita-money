@@ -1,0 +1,67 @@
+# Host a part of Capita Money at home
+
+The network needs no company and no rented servers: it runs on computers its members leave switched on. An old laptop, a mini PC, a Raspberry Pi (64 bit) or a RISC-V board is enough. Needed: Linux with systemd (Debian 12, Ubuntu 24.04, Raspberry Pi OS 12 or newer), 2 GB of memory for a node, 20 GB of disk.
+
+## What can run
+`./capita-host services` lists it. For everybody: **node** (keeps and checks the chain) and **mailbox** (keeps sealed letters for devices that are off, and the app's texts). With a domain and open ports: **relay**. The rest – identity service, euro door, share holder, copyright check – are roles the community gives; the chain lists who has one.
+
+There is no public chain yet. `--trial-chain` makes a chain of your own, on your computer only, with play money.
+
+## Install
+1. Fetch the package for your processor (x86-64, arm64, riscv64) and `SHA256SUMS`. Compare: `sha256sum -c --ignore-missing SHA256SUMS`. Compare the hashes with a second place too; anybody can build the same package from the code (below).
+2. Unpack and install:
+
+```sh
+tar xzf capita-host-*.tar.gz && cd capita-host-*/
+sudo ./capita-host install node --chain capita.json      # or: node --trial-chain
+sudo ./capita-host install mailbox --relay https://relay.example.org
+capita-host check
+```
+
+`install` changes nothing before it has checked every file. It never overwrites your settings.
+
+## Every day
+| You want to | Command |
+|---|---|
+| know whether all is well | `sudo capita-host check` (runs once a day by itself; `systemctl --failed` shows trouble) |
+| update | `sudo capita-host update capita-host-….tar.gz --sha256 <hash>` – if the new version does not run, the old one returns by itself |
+| return to the version before | `sudo capita-host back` |
+| back up | `sudo capita-host backup /media/stick/capita.age` – shows a passphrase once; write it down |
+| bring it back, also on another computer | install the same services there, then `sudo capita-host restore capita.age` |
+| stop hosting | `sudo capita-host remove node` – data stays; with `--with-data` it goes too |
+
+A backup is an [age](https://age-encryption.org) file: the program `age` opens it without us. It leaves out the chain (every node has it), a node's writing keys and a share of the person key (these two must never exist twice).
+
+## What it does to your computer
+- Programs in `/opt/capita`, settings in `/etc/capita/<service>`, data in `/var/lib/capita/<service>`, system units `capita-<service>`. `remove` takes them away again.
+- **No service runs as root.** Each has a user of its own without password or shell, sees the system read-only, neither your home folder nor the other services, and has no way to more rights (`systemd-analyze security capita-node`).
+- **Nothing listens to the outside unless you ask for it.** The node finds others by itself; the mailbox is reached through a relay. With `node --public` other nodes can connect to yours: then open 30333 and 30334 (TCP) in the router. A relay needs 443 → 3443 (TCP), 7842 and 3478 (UDP).
+- The node answers programs on this computer on 127.0.0.1:9944 (harmless questions only) and, for a writer, 127.0.0.1:9945 (its keys). A web server may stand in front of 9944, **never of 9945**.
+- The kit does not touch the firewall and sends nothing to anybody.
+
+## Services behind a web server
+Identity service, euro door, share holder and copyright check speak plain HTTP to this computer only. For the outside put a web server with a certificate in front, for example [Caddy](https://caddyserver.com), which fetches one by itself:
+
+```
+id.example.org {
+    reverse_proxy 127.0.0.1:8787
+}
+```
+
+The front desk (folder `desk`) goes on ordinary web space: `desk/README.md`.
+
+## A writer
+`install node --profile writer --chain …`, then make the node's keys on this computer and register them in the app ([docs/node-profiles.md](../docs/node-profiles.md)):
+
+```sh
+curl -s -H 'Content-Type: application/json' http://127.0.0.1:9945 \
+  -d '{"id":1,"jsonrpc":"2.0","method":"author_rotateKeysWithOwner","params":["0x<your account>"]}'
+```
+
+## Build it yourself
+```sh
+git clone https://github.com/CapitaMoney/capita-money && cd capita-money
+hosting/build.sh            # needs git and docker; --arch arm64 for one processor
+```
+
+The same commit gives the same bytes on every computer: compare `SHA256SUMS` with the published one. This is how nobody has to trust whoever built the package. `capita-runtime-….wasm` is the chain's own program: who votes on or signs an upgrade builds it again and compares.

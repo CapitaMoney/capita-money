@@ -48,6 +48,7 @@ members = [
     "services/works",
     "tools/ballot-trustee",
     "tools/economy",
+    "tools/host",
     "tools/rule-check",
 ]
 # Plain `cargo test` covers the crates without the Polkadot SDK only; the
