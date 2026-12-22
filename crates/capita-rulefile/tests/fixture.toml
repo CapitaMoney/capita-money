@@ -1119,10 +1119,10 @@ source = "owner 2026-11-13"
 code = ["runtime/src/identity.rs"]
 
 [[register]]
-id = "step-by-holder"
-rule = "After a verification the holder moves to the step by a call of their own; it does not happen by itself."
+id = "step-by-verification"
+rule = "A verification moves the account to the highest step it reaches, by itself. The holder may choose another step they reach; the next verification moves them up again."
 status = "default"
-source = "ADR 0008"
+source = "ADR 0012 open question, ADR 0060"
 code = ["crates/capita-core/src/lifecycle.rs", "pallets/capita/src/lib.rs"]
 
 [[register]]

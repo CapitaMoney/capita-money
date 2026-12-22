@@ -1,6 +1,6 @@
 # ADR 0022 – Helpers, stations and assisted accounts
 
-Status: proposed for the alpha (owner 2026-11-14, idea; design by Claude). Concept: [app-full.md](../app-full.md).
+Status: helper mode built; assisted accounts not built and overtaken by the helper path of 2026-11-29 (rule 41, ADR 0060). Proposed for the alpha (owner 2026-11-14, idea; design by Claude). Concept: [app-full.md](../app-full.md).
 
 ## Context
 Owner: in poorer countries one helper verifies many people; women come to a station to get verified and take out their money by identifying each time – where states hold letters to women back. Many such people have no phone of their own, or share one with a man who controls it.

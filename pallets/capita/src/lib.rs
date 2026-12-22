@@ -875,7 +875,7 @@ pub mod pallet {
         /// Record what the identity provider states about the holder of an
         /// account. `None`: the verification was revoked.
         #[pallet::call_index(22)]
-        #[pallet::weight(T::WeightInfo::attest())]
+        #[pallet::weight(T::WeightInfo::attest().saturating_add(T::WeightInfo::set_tier()))]
         pub fn attest(
             origin: OriginFor<T>,
             account: T::AccountId,
@@ -1026,7 +1026,23 @@ pub mod pallet {
                 Self::count_member(&plan.state, born)?;
             }
             Self::apply(plan)?;
+            Self::step_up(&account, &list, now)?;
             Self::pay_first(&account, welcome, &list, now)
+        }
+
+        /// A verified account goes to the highest step it reaches by itself
+        /// (register `step-by-verification`, ADR 0060): nobody has to send
+        /// a second call to be paid what the first one earned.
+        fn step_up(account: &CoreId, list: &[Params], now: Timestamp) -> DispatchResult {
+            let state = Self::account(account)?;
+            let gate = T::TierGate::default();
+            let params = in_force_at(list, now).map_err(Self::rule)?;
+            let Some(to) = lifecycle::step_reached(&state, params, &gate, now) else {
+                return Ok(());
+            };
+            let days = ChainDays::<T>::default();
+            let plan = lifecycle::plan_set_tier(&state, list, &days, &gate, to, now);
+            Self::apply(plan.map_err(Self::rule)?)
         }
 
         /// The account a person holds, if any: one person, one account. An
