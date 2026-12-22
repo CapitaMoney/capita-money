@@ -12,6 +12,7 @@ import { WORDS, t } from "./words.js";
 import * as K from "../chain/keys.js";
 import * as C from "../chain/calls.js";
 import * as L from "../chain/light.js";
+import { readWord } from "../native/desk.js";
 
 /** Kept under the core's own prefix (ADR 0034 point 5; core/store.js moves the old key). */
 const SAVED = "core.device";
@@ -108,6 +109,25 @@ async function service(path, body) {
   return j;
 }
 
+/**
+ * What stands behind the service's address: the identity service itself,
+ * or its front desk (ADR 0056), which only hands on what the service signed.
+ * The desk's word counts only with the signature of the service the ledger
+ * lists; and where a desk stood once, nobody can pass for the service itself.
+ */
+export async function trusted(info) {
+  if (!info?.queue && !info?.signed) {
+    if (saved.desk == null) return info;
+    throw new Error(t("The identity service does not answer as it did before. For your safety nothing was sent."));
+  }
+  const id = saved.desk ?? info.issuer;
+  const word = await readWord(info, C.decodeIssuerKeys(await read(C.at.issuer(id))));
+  if (!word || word.issuer !== id || (saved.audience && word.audience?.toLowerCase() !== saved.audience)) {
+    throw new Error(t("The identity service could not prove who it is. For your safety nothing was sent."));
+  }
+  return word;
+}
+
 const clean = (url) => String(url).trim().replace(/\/+$/, "");
 
 /**
@@ -127,7 +147,7 @@ export async function connect(node, serviceUrl) {
       lightStarting = null;
     }
     const genesis = await rpc("chain_getBlockHash", [0]);
-    const info = await service("v1/info");
+    const info = await trusted(await service("v1/info"));
     if (info.audience?.toLowerCase() !== genesis.toLowerCase()) throw new Error(t("The node and the identity service belong to different networks."));
     if (before?.audience && before.audience !== genesis.toLowerCase()) {
       throw new Error(t("This device belongs to another test network. Leave it first."));
@@ -137,6 +157,8 @@ export async function connect(node, serviceUrl) {
     // Once a network has checked documents, this phone keeps asking for a
     // look before a vote, whatever another service says later (ADR 0053).
     saved.documents = saved.documents || saved.checks.includes("document");
+    // Behind this address stands a front desk (ADR 0056), and whose.
+    saved.desk = info.queue ? info.issuer : null;
     // Face dedup (ADR 0030): the document check asks for consent first.
     saved.faceDedup = !!info.faceDedup;
     // How long before its end the next verification is due (ADR 0051).
@@ -262,7 +284,7 @@ export async function ensureOpen() {
  * `face`: what the check saw of the person, for the looks that open votes;
  * kept only when the chain took the claim for this account.
  */
-export async function present(answer, face = null) {
+export async function present(answer, face = null, late = false) {
   await ensureOpen();
   await act(C.claimCall(answer), "Confirm your verification");
   if (answer.call === "credential.present") {
@@ -270,7 +292,7 @@ export async function present(answer, face = null) {
     if (!held || held.issuedAt !== answer.claim.issuedAt) throw new Error(t("The network did not accept the verification."));
     saved.documents = saved.documents || (saved.checks ?? []).includes("document");
     keep();
-    keepFace(face);
+    keepFace(face, late);
   }
 }
 
@@ -401,6 +423,7 @@ export const checkFor = (target) => ({
   service: saved.service,
   account: target,
   helper: K.hex(target) === saved.account ? null : saved.account,
+  trusted,
 });
 
 // ---------------------------------------------------------------- the face print of this phone (ADR 0053)
@@ -412,8 +435,9 @@ export const checkFor = (target) => ({
 
 const FACE = "core.face";
 let checked = null; // when such a check passed, in this run of the app only
-function keepFace(face) {
-  checked = { ticks: performance.now(), clock: Date.now() };
+function keepFace(face, late) {
+  // A check judged later (ADR 0056) says nothing about who holds the phone now.
+  checked = late ? null : { ticks: performance.now(), clock: Date.now() };
   if (!face?.print) return;
   const kept = { account: saved.account, print: face.print, models: face.models };
   try { storage()?.setItem(FACE, JSON.stringify(kept)); } catch { /* the next vote asks for the passport */ }

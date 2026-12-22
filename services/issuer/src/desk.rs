@@ -446,21 +446,24 @@ impl Desk {
     /// (`info`, as `GET /v1/info` answers them), and the queue. Unsigned.
     #[must_use]
     pub fn word(&self, info: &Value, now: u64) -> Value {
-        let mut word = info.clone();
+        let mut word = info.as_object().cloned().unwrap_or_default();
         // The desk hands on document checks only.
-        word["checks"] = json!(["document"]);
-        word["queue"] = json!({
-            "key": hex(&self.seal_public),
-            "wait": self.rules.wait,
-            "answerKept": self.rules.answer_kept,
-            "most": self.rules.most,
-            "perAddress": self.rules.per_address,
-            "sessionSeconds": DOCUMENT_SECS,
-            "stepsSeconds": CHALLENGE_SECS,
-            // What nobody will fetch any more must not be sent.
-            "until": now.saturating_add(self.rules.wait),
-        });
-        word
+        word.insert("checks".into(), json!(["document"]));
+        word.insert(
+            "queue".into(),
+            json!({
+                "key": hex(&self.seal_public),
+                "wait": self.rules.wait,
+                "answerKept": self.rules.answer_kept,
+                "most": self.rules.most,
+                "perAddress": self.rules.per_address,
+                "sessionSeconds": DOCUMENT_SECS,
+                "stepsSeconds": CHALLENGE_SECS,
+                // What nobody will fetch any more must not be sent.
+                "until": now.saturating_add(self.rules.wait),
+            }),
+        );
+        Value::Object(word)
     }
 
     /// Checks and opens a packet.
@@ -596,7 +599,8 @@ impl Desk {
                     now,
                 );
                 if judged.0 >= 500 {
-                    return Err(judged.1["message"].as_str().unwrap_or("system").to_owned());
+                    let why = judged.1.get("message").and_then(Value::as_str);
+                    return Err(why.unwrap_or("system").to_owned());
                 }
                 Some(seal_answer(&key, &envelope.session, &judged)?)
             }

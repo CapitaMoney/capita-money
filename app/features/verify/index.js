@@ -9,26 +9,42 @@
 // books the welcome gift it brought (an answer false: the demo could not verify) –
 // then shows the "verified" screen. Hears "verify.for" { account, name, box }:
 // check someone else's document on this phone (features/helper).
+//
+// Behind a front desk (ADR 0056) the answer comes later: keeps (prefixed
+// "verify.") "waiting" – the session, the key that opens the answer, when it
+// was sent – until the person is verified or told why not. The home screen
+// looks for the answer when it is opened; no timer, no push server.
 import { chipReader, cancelChip } from "../../native/chip.js";
 import { phoneCheckPossible } from "../../native/phone.js";
-import { answerBefore, verifyWithDocument } from "../../native/verify.js";
+import { answerBefore, deskAnswer, verifyWithDocument } from "../../native/verify.js";
+import { openAnswer } from "../../native/desk.js";
+import { VERIFIED_ID, ask as askNotify, canAsk, schedule } from "../../native/reminder.js";
 import { openCamera, close as closeCamera } from "../../native/film.js";
 
 export const manifest = Object.freeze({
   id: "verify",
   title: "Verification",
-  screens: ["verify", "doc", "check", "handover", "held", "double"],
+  screens: ["verify", "doc", "check", "handover", "held", "double", "queued"],
   entries: [],
   settings: [],
-  parts: [],
+  parts: ["home.top"],
   rules: ["identity", "verification"],
   uses: [
-    "go", "toast", "words", "need", "bus", "task", "account.name", "ui",
+    "go", "toast", "words", "store", "need", "bus", "task", "account.name", "ui",
     "device.on", "device.current", "device.account", "device.checkFor", "device.put", "device.take",
     "device.present", "device.putFace", "device.takeFace", "device.newBox", "device.verifyCode", "device.waitFor",
   ],
-  events: { on: ["verify.for"], emit: ["verify.done"] },
+  events: { on: ["verify.for", "core.screen.home"], emit: ["verify.done"] },
 });
+
+export const parts = {
+  "home.top": `
+    <div class="card" id="queue-card" hidden>
+      <p class="label" id="queue-title"></p>
+      <p id="queue-text"></p>
+      <button class="btn small primary" id="queue-do" hidden></button>
+    </div>`,
+};
 
 export const html = `
   <section class="screen" data-screen="verify">
@@ -92,7 +108,7 @@ export const html = `
     <p class="sub" id="check-sub"></p>
     <!-- same name and birthday as an account that exists (ADR 0051) -->
     <div id="check-ask" hidden>
-      <p>Someone with the same name and birthday has an account already.</p>
+      <p id="ask-why">Someone with the same name and birthday has an account already.</p>
       <p class="sub">If it was yours, its {units} move to this phone after 7 days. If not, a person of the association checks this first.</p>
     </div>
     <div class="grow"></div>
@@ -101,6 +117,17 @@ export const html = `
     <button class="btn primary" id="check-done" hidden>Done</button>
     <button class="btn" id="check-again" hidden>Try again</button>
     <button class="link" id="check-cancel">Cancel</button>
+  </section>
+
+  <!-- left at the front desk (ADR 0056) -->
+  <section class="screen center" data-screen="queued">
+    <div class="tick" aria-hidden="true">✉</div>
+    <h2>Your check is on its way</h2>
+    <p>We'll notify you when you're verified – usually within a few hours.</p>
+    <p class="fine">Your document's data are sealed: only the computer that checks them can open them, and it forgets them afterwards. No picture was sent.</p>
+    <div class="grow"></div>
+    <button class="btn" id="queued-notify" hidden>Allow notifications</button>
+    <button class="btn primary" data-go="home">OK</button>
   </section>
 
   <!-- face dedup (ADR 0030): a person decides, never the machine -->
@@ -136,7 +163,7 @@ export const html = `
 const platform = () => globalThis.Capacitor?.getPlatform?.() ?? "web";
 
 export function install(core) {
-  const { go, toast, bus, task, account, ui, words: W, device: D } = core;
+  const { go, toast, bus, task, account, ui, store, words: W, device: D } = core;
   const { plain, button, para } = ui;
   const $ = (sel) => document.querySelector(sel);
   const t = W.t;
@@ -162,6 +189,13 @@ export function install(core) {
           if (!(await verified(false))) return toast(t("Not enough {units} to pay the verification."));
           go("verified", true);
         }),
+      );
+      return;
+    }
+    if (waiting()) {
+      box.append(
+        para(t("Your check is on its way. We'll notify you when you're verified – usually within a few hours.")),
+        button(t("OK"), true, () => go("home")),
       );
       return;
     }
@@ -232,14 +266,26 @@ export function install(core) {
   }
   /** Asks whether the person had an account before (ADR 0051); stops with the check. */
   let answered = null;
-  const askBefore = (signal) => new Promise((resolve, reject) => {
+  const askBefore = (signal, found = true) => new Promise((resolve, reject) => {
     answered = resolve;
     signal.addEventListener("abort", () => reject(new DOMException("stopped", "AbortError")), { once: true });
     checkView({ ask: true });
+    $("#ask-why").hidden = !found;
     say(t("Did you have an account before?"), "ask");
   });
   $("#before-yes").addEventListener("click", () => answered?.(true));
   $("#before-no").addEventListener("click", () => answered?.(false));
+  /** Held for a person (face dedup, ADR 0030; namesakes, ADR 0051), or the double found: its own screen. */
+  function heldScreen(code, message) {
+    if (!["held", "held-namesake", "double-account"].includes(code)) return false;
+    task.stop();
+    const contact = /please contact (.+)$/.exec(message)?.[1];
+    $("#held-contact").textContent = contact ? t("Write to {contact}; the person will ask to see the document.", { contact }) : "";
+    $("#held-face").hidden = code !== "held";
+    $("#held-namesake").hidden = code !== "held-namesake";
+    go(code === "double-account" ? "double" : "held", true);
+    return true;
+  }
   async function check(key) {
     // Leaving the screen while the chip is read stops the reader too.
     const signal = task.run("check", () => cancelChip().catch(() => {}));
@@ -256,6 +302,13 @@ export function install(core) {
         ...who,
         key, video, say, dedupConsent: consent,
         seen: (what) => { face = what; },
+        // Only at a front desk: asked first, because its answer comes later.
+        before: async () => {
+          if (helping) throw new Error(t("This identity service answers after some hours. Please verify on the phone of the person."));
+          const before = await askBefore(signal, false);
+          checkView();
+          return before;
+        },
         camera: async () => { stream = await openCamera(video); checkView({ camera: true }); },
       }).catch(async (e) => {
         if (e.code !== "ask-before" || !e.question) throw e;
@@ -266,6 +319,14 @@ export function install(core) {
         return answerBefore(who.service, e.question, before);
       });
       closeCamera(stream); stream = null;
+      if (answer.waiting) {
+        // Sent is sent, also if the person left the screen meanwhile.
+        store.set("waiting", JSON.stringify({ ...answer.waiting, service: who.service, face }));
+        remind();
+        if (signal.aborted) return;
+        task.stop();
+        return go("queued", true);
+      }
       if (signal.aborted) return;
       checkView({ cancel: false });
       if (helping) {
@@ -289,15 +350,7 @@ export function install(core) {
       closeCamera(stream);
       const why = plain(e);
       if (!why || signal.aborted) return;
-      // Face dedup (ADR 0030): held for a person, or the double found.
-      if (["held", "held-namesake", "double-account"].includes(e.code)) {
-        task.stop();
-        const contact = /please contact (.+)$/.exec(e.message)?.[1];
-        $("#held-contact").textContent = contact ? t("Write to {contact}; the person will ask to see the document.", { contact }) : "";
-        $("#held-face").hidden = e.code !== "held";
-        $("#held-namesake").hidden = e.code !== "held-namesake";
-        return go(e.code === "double-account" ? "double" : "held", true);
-      }
+      if (heldScreen(e.code, e.message)) return;
       if (e.code === "consent") { dedupShown = true; docFields(); }
       checkView({ again: true });
       say(t("Not verified"), "no");
@@ -307,6 +360,79 @@ export function install(core) {
   $("#check-cancel").addEventListener("click", () => { cancelChip().catch(() => {}); task.stop(); go(target?.box ? "helper" : "home", true); });
   $("#check-again").addEventListener("click", () => go("doc", true));
   $("#check-done").addEventListener("click", () => go("home", true));
+
+  // ------------------------------------------------------------ left at the front desk (ADR 0056)
+  /** How often the home screen asks the desk at most. */
+  const LOOK_MS = 60 * 1000;
+  /** When the phone reminds to look: "usually within a few hours". */
+  const REMIND_MS = 4 * 3600 * 1000;
+  let looked = 0;
+  let result = null; // the opened answer, in memory only: it holds the birthday
+  function waiting() { try { return JSON.parse(store.get("waiting")); } catch { return null; } }
+  function remind() {
+    const w = waiting();
+    schedule(VERIFIED_ID, t("Your verification"), w ? w.at + REMIND_MS : null, t("It may be done by now: open {app} and have a look."));
+  }
+  $("#queued-notify").addEventListener("click", async () => {
+    await askNotify();
+    $("#queued-notify").hidden = true;
+    remind();
+  });
+  function paintQueue() {
+    const w = waiting();
+    $("#queue-card").hidden = !w;
+    if (!w) return;
+    const verifiedNow = result?.status === 200;
+    $("#queue-title").textContent = t("Your verification");
+    $("#queue-text").textContent = !result ? t("We'll notify you when you're verified – usually within a few hours.")
+      : verifiedNow ? t("Checked. One more tap and you are verified.") : result.body.message;
+    $("#queue-do").hidden = !result;
+    $("#queue-do").textContent = verifiedNow ? t("Finish") : t("Continue");
+  }
+  async function lookAtDesk() {
+    paintQueue();
+    const w = waiting();
+    if (!w || result || !(D.on() && D.hasKey()) || Date.now() - looked < LOOK_MS) return;
+    looked = Date.now();
+    try {
+      const a = await deskAnswer(w.service, w.session);
+      if (a.state === "waiting") return;
+      result = a.state === "done" && a.sealed ? await openAnswer(w.key, w.session, a.sealed)
+        : { status: 410, body: { error: "gone", message: t("This check could not be used. Please verify again.") } };
+      schedule(VERIFIED_ID, "", null);
+    } catch { /* no network now: the next look will tell */ }
+    paintQueue();
+  }
+  function forgetWaiting() {
+    const w = waiting();
+    store.del("waiting");
+    result = null;
+    if (w) deskAnswer(w.service, w.session, true).catch(() => { /* it deletes the answer by itself later */ });
+    paintQueue();
+  }
+  $("#queue-do").addEventListener("click", async () => {
+    if (!result) return;
+    const { status, body } = result;
+    if (status !== 200) {
+      forgetWaiting();
+      if (!heldScreen(body.error, body.message)) go("verify");
+      return;
+    }
+    $("#queue-do").disabled = true;
+    try {
+      // The look into the camera was hours ago: it opens no vote now.
+      await D.present(body, waiting()?.face, true);
+      forgetWaiting();
+      await verified(true);
+      go("verified");
+    } catch (e) {
+      const why = plain(e);
+      if (why) toast(why);
+    } finally {
+      $("#queue-do").disabled = false;
+    }
+  });
+  bus.on("core.screen.home", lookAtDesk);
 
   // ------------------------------------------------------------ hand-over: this device waits for a phone
   async function handover() {
@@ -334,6 +460,7 @@ export function install(core) {
       verify: ways,
       held() {},
       double() {},
+      async queued() { $("#queued-notify").hidden = !(await canAsk()); },
       doc: core.need(() => {
         if (!target) target = { account: D.account(), name: null, box: null };
         $("#doc-title").textContent = target.box ? t("Their document") : t("Your document");

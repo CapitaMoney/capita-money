@@ -946,11 +946,11 @@ impl<K: KeyService, S: Store> App<K, S> {
                 if counts(&Err(why.clone())) {
                     self.count_check(account, now);
                 }
-                let mut answer = json!({ "error": why.code(), "message": why.message() });
-                if matches!(why, DocumentRefusal::Face(_)) {
-                    answer["retry"] = json!(true);
-                }
-                return (422, answer);
+                let retry = matches!(why, DocumentRefusal::Face(_));
+                return (
+                    422,
+                    json!({ "error": why.code(), "message": why.message(), "retry": retry }),
+                );
             }
         };
         let answer = self.issue(

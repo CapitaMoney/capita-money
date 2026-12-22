@@ -83,6 +83,18 @@ test = false
 # key_file = "secrets/face-store-secret"  # 32 random bytes, hexadecimal – NOT the person-key secret
 # contact = "board@example.org"           # where a held person turns to
 
+# The front desk (ADR 0056): checks made while this computer is off, or
+# stands at home where nobody can reach it, wait sealed on ordinary webspace
+# (services/desk) and are fetched from here. Remove the comment signs to
+# switch it on. The queue's limits are rules (verification.queue_*).
+# [desk]
+# url = "https://id.example.org/"
+# key = ""                                 # https://id.example.org/v1/desk/key shows it
+# seal_seed_file = "secrets/desk-seal.hex" # openssl rand -hex 32; never leaves this computer
+# call_seed_file = "secrets/desk-call.hex" # openssl rand -hex 32
+# journal = "issuer-desk.jsonl"            # what was judged; keep it: it is what "once" rests on
+# every_secs = 60
+
 [payment]
 # One ticket code per line; each pays one verification. Without this line
 # the service does not check payment.

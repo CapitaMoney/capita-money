@@ -532,5 +532,19 @@
  "Your passport check was too long ago. Check it once more.": "Ihre Passprüfung ist zu lange her. Prüfen Sie ihn noch einmal.",
  "If you ever change your PINs with your safe PIN, neither of the new ones counts. When you are alone again, tap “I forgot my PINs” and choose new ones.": "Wenn Sie Ihre PINs einmal mit der Schutz-PIN ändern, zählt keine der beiden neuen. Sobald Sie wieder allein sind, tippen Sie auf „Ich habe meine PINs vergessen“ und wählen neue.",
  "Choose PINs you do not have now.": "Wählen Sie PINs, die Sie jetzt nicht haben.",
- "You choose your PINs when you take part in polls.": "Ihre PINs wählen Sie, wenn Sie an Abstimmungen teilnehmen."
+ "You choose your PINs when you take part in polls.": "Ihre PINs wählen Sie, wenn Sie an Abstimmungen teilnehmen.",
+ "The identity service does not answer as it did before. For your safety nothing was sent.": "Der Prüfdienst antwortet anders als bisher. Zu Ihrer Sicherheit wurde nichts gesendet.",
+ "The identity service could not prove who it is. For your safety nothing was sent.": "Der Prüfdienst konnte nicht nachweisen, dass er echt ist. Zu Ihrer Sicherheit wurde nichts gesendet.",
+ "This identity service cannot take the check now. Please try again later.": "Dieser Prüfdienst kann die Prüfung gerade nicht annehmen. Bitte versuchen Sie es später noch einmal.",
+ "The face check did not succeed this time.": "Die Gesichtsprüfung hat diesmal nicht geklappt.",
+ "Your check is on its way": "Ihre Prüfung ist unterwegs",
+ "We'll notify you when you're verified – usually within a few hours.": "Wir sagen Ihnen Bescheid, wenn Sie geprüft sind – meist innerhalb weniger Stunden.",
+ "Your document's data are sealed: only the computer that checks them can open them, and it forgets them afterwards. No picture was sent.": "Die Daten Ihres Ausweises sind versiegelt: Nur der Rechner, der sie prüft, kann sie öffnen, und er vergisst sie danach. Es wurde kein Bild gesendet.",
+ "Your check is on its way. We'll notify you when you're verified – usually within a few hours.": "Ihre Prüfung ist unterwegs. Wir sagen Ihnen Bescheid, wenn Sie geprüft sind – meist innerhalb weniger Stunden.",
+ "This identity service answers after some hours. Please verify on the phone of the person.": "Dieser Prüfdienst antwortet erst nach einigen Stunden. Bitte prüfen Sie auf dem Telefon der Person selbst.",
+ "Your verification": "Ihre Prüfung",
+ "It may be done by now: open {app} and have a look.": "Sie ist vielleicht schon fertig: Öffnen Sie {app} und schauen Sie nach.",
+ "Checked. One more tap and you are verified.": "Geprüft. Noch ein Tippen, und Sie sind bestätigt.",
+ "Finish": "Abschließen",
+ "This check could not be used. Please verify again.": "Diese Prüfung konnte nicht verwendet werden. Bitte prüfen Sie sich noch einmal."
 }

@@ -174,6 +174,7 @@ export const at = Object.freeze({
   homeClaim: (account) => mapKey("Keys", "HomeClaim", account),
   keyOwner: (keyRaw) => mapKey("Keys", "KeyOwner", keyRaw),
   credential: (account) => mapKey("Credential", "Credentials", account),
+  issuer: (id) => concat(prefix("Credential", "Issuers"), twox64(dayBytes(id)), dayBytes(id)),
   // the account that moves to this one, while the move waits (ADR 0028)
   moveOf: (account) => mapKey("Credential", "MoveOf", account),
   capitaAccount: (account) => mapKey("Capita", "Accounts", account),
@@ -238,6 +239,15 @@ export function decodeKeys(bytes) {
 
 /** `Keys::Nonce` (missing = 0). */
 export const decodeNonce = (bytes) => (bytes ? new Reader(bytes).u32() : 0);
+
+/** `Credential::Issuers`: the Ed25519 keys of an identity service the ledger trusts now; none if it does not. */
+export function decodeIssuerKeys(bytes) {
+  // The state is the last byte: 0 = active.
+  if (!bytes?.length || bytes[bytes.length - 1] !== 0) return [];
+  const r = new Reader(bytes);
+  r.take(r.compact()); // its did
+  return Array.from({ length: r.compact() }, () => ({ kind: r.u8(), key: r.take(32) })).filter((k) => k.kind === 0).map((k) => k.key);
+}
 
 /** `Keys::HomeClaim`: { key, since } (seconds), or null. */
 export function decodeHomeClaim(bytes) {
