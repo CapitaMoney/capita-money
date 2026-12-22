@@ -34,7 +34,7 @@ app/www/
 app/features/verify/face.wasm
 
 # pictures of the simulated phones (app/tests/phones)
-app/tests/phones/node_modules/
+app/tests/phones/node_modules
 app/tests/phones/shots/
 app/tests/phones/*.log
 app/features/chat/module/
