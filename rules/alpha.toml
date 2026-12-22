@@ -973,6 +973,20 @@ source = "diary 9"
 code = ["crates/capita-core/src/issuance/mod.rs", "pallets/credential/src/lib.rs"]
 
 [[register]]
+id = "verification-to-birthday"
+rule = "A verification with a date of birth holds until the day after the next birthday at least 90 days away (identity.claim_min), so no birthday is lost to a check that ran out shortly before it. The app asks for the next one from 30 days before the end (identity.renew_window)."
+status = "decided"
+source = "owner O120, P04.2 verification §9.4 Y2, Y3; ADR 0051"
+code = ["services/issuer/src/issue.rs", "app/features/wallet/index.js"]
+
+[[register]]
+id = "namesake-question"
+rule = "Name and birthday belong to an account already, and no place of birth tells the two apart: the person is asked whether they had a Capita account before. Yes: the lost-key move with its 7 days. No, or several accounts fit: held until a person of the association decided in a video call."
+status = "decided"
+source = "owner O120, P04.2 verification §9.4 A4; ADR 0051"
+code = ["services/issuer/src/issue.rs", "services/issuer/src/namesake.rs", "app/features/verify/index.js"]
+
+[[register]]
 id = "renewal-by-holder"
 rule = "The holder renews a membership with the claim held, or presents a new claim."
 status = "decided"

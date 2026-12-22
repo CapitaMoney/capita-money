@@ -336,7 +336,7 @@ fn a_free_verification_needs_no_ticket() {
     let door = Door::new(free, &SEED, MemoryStore::default());
     let app = App::new(door, Fake::default(), None, true);
     let (status, no) = app.handle("POST", "/v1/tickets", br#"{"count":1}"#, NOW);
-    assert_eq!(status, 400, "{no}");
+    assert_eq!(status, 422, "{no}");
 }
 
 fn temp(name: &str) -> std::path::PathBuf {
