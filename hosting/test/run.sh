@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # The hosting kit on a real systemd, in a container that is thrown away:
 #   hosting/test/run.sh <package.tar.gz>        a package for this processor
+# A systemd in a container needs rights that come close to those of root on
+# this computer: only for packages built here, or on a computer that is
+# thrown away afterwards too (CI).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 package=$(realpath "$1")

@@ -36,7 +36,10 @@ rpc() { curl -s -H 'Content-Type: application/json' -d "{\"id\":1,\"jsonrpc\":\"
 for _ in $(seq 20); do n=$(rpc chain_getHeader '[]' | jq -r .result.number); [ "$n" != 0x0 ] && break; sleep 3; done
 [ "$n" != 0x0 ] || no "no blocks"
 rpc author_rotateKeysWithOwner '["0x90b5ab205c6974c9ea841be688864633dc9ca8a357843eeacf2314649965fe22"]' | jq -e .error >/dev/null || no "9944 gives keys"
-rpc author_rotateKeysWithOwner '["0x90b5ab205c6974c9ea841be688864633dc9ca8a357843eeacf2314649965fe22"]' 9945 | jq -e .result.keys >/dev/null || no "9945 gives no keys"
+capita-host writer-keys 0x90b5ab205c6974c9ea841be688864633dc9ca8a357843eeacf2314649965fe22 | grep -q '"keys": "0x' || no "no keys for a writer"
+[ -z "$(ls /run/systemd/system/capita-node.service.d 2>/dev/null)" ] || no "the door for keys stayed open"
+capita-host writer-keys 0x12 && no "took an odd account"
+well || no "not well after making keys"
 
 say "installing again changes nothing"
 sum() { find /etc/capita -type f -exec sha256sum {} + | sort | sha256sum; }
@@ -61,11 +64,27 @@ capita-host update /tmp/t1.tar.gz --sha256 "$(sha256sum /tmp/t1.tar.gz | cut -c1
 [ "$(readlink /opt/capita/now)" = "versions/$version" ] || no "not back"
 well || no "not well after going back"
 
+say "a mailbox gone bad lays a link: root does not follow it"
+mkdir /tmp/target; chmod 755 /tmp/target; content=/var/lib/capita/mailbox/content
+mv $content $content.real; ln -s /tmp/target $content
+make 3 no; cd /tmp
+capita-host update /tmp/t3.tar.gz --sha256 "$(sha256sum /tmp/t3.tar.gz | cut -c1-64)" || no "a planted link holds up updates"
+[ "$(stat -c '%a %U' /tmp/target)" = "755 root" ] && [ -z "$(ls /tmp/target)" ] || no "root followed the link"
+rm $content; mv $content.real $content; well || no "not well after that"
+
+say "an update that breaks off is told, and undone"
+make 4 no; cd /tmp
+capita-host update /tmp/t4.tar.gz --sha256 "$(sha256sum /tmp/t4.tar.gz | cut -c1-64)"
+jq --arg v "$version" '.pending={from:$v,running:["capita-door","capita-node"]}' /var/lib/capita/host.json > /tmp/h && cat /tmp/h > /var/lib/capita/host.json
+capita-host check >/tmp/check && no "half an update passes as well"; grep -q "halfway" /tmp/check
+capita-host back; [ "$(readlink /opt/capita/now)" = "versions/$version" ] || no "not undone"
+systemctl start $(for s in $all; do echo capita-$s; done); well || no "not well after undoing"
+
 say "an update that runs, and back"
-make 2 no; cd /tmp
-capita-host update /tmp/t2.tar.gz --sha256 0000 && no "wrong hash taken"
-capita-host update /tmp/t2.tar.gz --sha256 "$(sha256sum /tmp/t2.tar.gz | cut -c1-64)"
-[ "$(readlink /opt/capita/now)" = versions/t2 ] || no "not updated"
+make 5 no; cd /tmp
+capita-host update /tmp/t5.tar.gz --sha256 0000 && no "wrong hash taken"
+capita-host update /tmp/t5.tar.gz --sha256 "$(sha256sum /tmp/t5.tar.gz | cut -c1-64)"
+[ "$(readlink /opt/capita/now)" = versions/t5 ] || no "not updated"
 capita-host back; well || no "not well after back"
 [ "$(readlink /opt/capita/now)" = "versions/$version" ] || no "back did not turn"
 

@@ -48,8 +48,9 @@ done
 # The chain's own program: what an upgrade puts on the chain. Anybody can
 # build it again and compare before a vote or a signature.
 if [ "$NODE" = 1 ]; then
-  wasm=$(find /target -path '*wbuild/capita-runtime/capita_runtime.compact.compressed.wasm' | head -1)
-  [ -z "$wasm" ] || install -m 644 "$wasm" "/dist/capita-runtime-$VERSION.wasm"
+  wasm=() ; for a in $ARCHS; do wasm+=("/target/${triple[$a]}/release/wbuild/capita-runtime/capita_runtime.compact.compressed.wasm"); done
+  [ "$(sha256sum "${wasm[@]}" | cut -c1-64 | sort -u | wc -l)" = 1 ] || { echo "the chain's program differs between processors" >&2; exit 1; }
+  install -m 644 "${wasm[0]}" "/dist/capita-runtime-$VERSION.wasm"
 fi
 cd /dist && rm -f SHA256SUMS && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
 chown -R "$OWNER" /dist

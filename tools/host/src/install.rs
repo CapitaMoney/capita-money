@@ -56,6 +56,22 @@ pub struct Memory {
     /// When the last backup was made (seconds since 1970).
     #[serde(default)]
     pub backup: Option<u64>,
+    /// An update that has begun and not ended; still here afterwards if the
+    /// power failed on the way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<Pending>,
+}
+
+/// What it takes to undo an update that broke off.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Pending {
+    /// The version in use when it began.
+    pub from: String,
+    /// The version before that one.
+    #[serde(default)]
+    pub before: Option<String>,
+    /// The units that ran.
+    pub running: Vec<String>,
 }
 
 impl Memory {
@@ -108,6 +124,7 @@ pub fn install(
 ) -> Result<Notes, String> {
     machine.may_change()?;
     let mut memory = Memory::read(machine)?;
+    not_halfway(&memory)?;
     let chosen = chosen(names)?;
     sound(machine, &memory, &chosen, wishes)?;
     let list = List::checked(from)?;
@@ -311,24 +328,52 @@ fn put_chain(machine: &Machine, wishes: &Wishes, to: &Path) -> Result<(), String
     machine.write(to, &bytes, 0o644, None)
 }
 
-/// The app's texts: what the package brings, unless something newer lies
-/// there already (the mailbox copies newer ones from other hosts).
+/// The app's texts, for the mailbox. They go into the mailbox's own folder,
+/// so its own user puts them there: whatever a mailbox gone bad has laid
+/// into that folder, root does not walk into it.
 fn put_texts(machine: &Machine) -> Result<(), String> {
     let Some(mailbox) = named("mailbox") else {
         return Ok(());
     };
-    let user = mailbox.unit();
     let from = machine.at(format!("{PROGRAMS}/now/content"));
     let to = machine.at(format!("{}/content", mailbox.data()));
-    machine.folder(&to, 0o700, Some(&user))?;
+    if !from.is_dir() {
+        return Err("the package brings no texts".into());
+    }
+    let done = if machine.live() {
+        let program = machine.at(format!("{PROGRAMS}/now/capita-host"));
+        let (from, to) = (from.to_string_lossy(), to.to_string_lossy());
+        machine
+            .run_as(&mailbox.unit(), &program, &["texts", &from, &to])
+            .map(|_| ())
+    } else {
+        copy_texts(&from, &to)
+    };
+    // Something odd in the mailbox's folder must not hold up an update, nor
+    // the way back; the mailbox also gets texts from other hosts.
+    if let Err(why) = done {
+        eprintln!("the app's texts were not renewed: {why}");
+    }
+    Ok(())
+}
+
+/// Copies the texts of a package to `to`, unless something newer lies there
+/// already (the mailbox copies newer ones from other hosts).
+///
+/// # Errors
+/// Not readable or not writable.
+pub fn copy_texts(from: &Path, to: &Path) -> Result<(), String> {
+    // Only its own files, whoever calls this.
+    let machine = Machine::in_folder(PathBuf::from("/"));
+    machine.folder(to, 0o700, None)?;
     let number = |file: &Path| -> Option<u64> {
         let outer: serde_json::Value = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
         let inner: serde_json::Value =
             serde_json::from_str(outer.get("manifest")?.as_str()?).ok()?;
         inner.get("version")?.as_u64()
     };
-    let mut names: Vec<PathBuf> = fs::read_dir(&from)
-        .map_err(|e| said(&from, &e))?
+    let mut names: Vec<PathBuf> = fs::read_dir(from)
+        .map_err(|e| said(from, &e))?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .collect();
     // Pages before the lists that name them.
@@ -342,7 +387,7 @@ fn put_texts(machine: &Machine) -> Result<(), String> {
         };
         if newer {
             let bytes = fs::read(&file).map_err(|e| said(&file, &e))?;
-            machine.write(&there, &bytes, 0o600, Some(&user))?;
+            machine.write(&there, &bytes, 0o600, None)?;
         }
     }
     Ok(())
@@ -384,17 +429,13 @@ fn node_flags(wishes: &Wishes, trial: bool) -> String {
     ];
     let profile = wishes.profile.as_deref().unwrap_or("full");
     if trial {
-        flags.push("--alice --force-authoring --no-mdns".into());
+        flags.push("--alice --force-authoring".into());
     } else {
         flags.push(format!("--profile {profile}"));
     }
-    if trial || profile == "writer" {
-        // For making the keys of a writer; answers this computer only.
-        flags.push("--experimental-rpc-endpoint listen-addr=127.0.0.1:9945,methods=unsafe".into());
-    }
     if trial || !wishes.public {
         // It finds others by itself and nobody has to reach it.
-        flags.push("--listen-addr /ip4/127.0.0.1/tcp/30333".into());
+        flags.push("--listen-addr /ip4/127.0.0.1/tcp/30333 --no-mdns".into());
     }
     flags.join(" ")
 }
@@ -407,9 +448,7 @@ fn first_block(machine: &Machine) -> Option<String> {
     }
     let until = Instant::now().checked_add(Duration::from_secs(90))?;
     loop {
-        if let Some(hash) = crate::check::ask_node("chain_getBlockHash", &serde_json::json!([0]))
-            .and_then(|v| v.as_str().map(str::to_owned))
-        {
+        if let Some(hash) = crate::check::ask_first_block(machine) {
             return Some(hash);
         }
         if Instant::now() >= until || !machine.active("capita-node") {
@@ -551,6 +590,7 @@ pub fn update(machine: &Machine, archive: &Path, expected: &str) -> Result<Notes
     let Some(old) = current(machine) else {
         return Err("nothing is installed yet: capita-host install".into());
     };
+    not_halfway(&Memory::read(machine)?)?;
     // A copy nobody else can change is what is looked at and unpacked.
     let work = machine.at(format!("{PROGRAMS}/versions/.work"));
     let _ = fs::remove_dir_all(&work);
@@ -591,14 +631,33 @@ fn update_from(
         ));
     }
     put_version(machine, &folder, &list)?;
-    let was_well = well(machine)?;
-    switch(machine, &list.version)?;
-    if was_well && !well_soon(machine)? {
-        switch(machine, old)?;
-        return Err(format!("the services did not run with {}; {old} is back in use. What happened: journalctl -u 'capita-*' -n 100", list.version));
-    }
     let mut memory = Memory::read(machine)?;
+    let were_well = well(machine)?;
+    // Written down before anything stops: whatever happens now, the way
+    // back is known.
+    memory.pending = Some(Pending {
+        from: old.to_owned(),
+        before: memory.before.take(),
+        running: wanted(machine, &memory),
+    });
     memory.before = Some(old.to_owned());
+    memory.write(machine)?;
+    let running = memory.pending.as_ref().map_or(&[][..], |p| &p.running);
+    let went = switch(machine, &list.version, running).and_then(|()| {
+        if well_soon(machine, &were_well)? {
+            Ok(())
+        } else {
+            Err("the services did not run".to_owned())
+        }
+    });
+    if let Err(why) = went {
+        undo(machine, &mut memory)?;
+        return Err(format!(
+            "{why} with {}; {old} is back in use. What happened: journalctl -u 'capita-*' -n 100",
+            list.version
+        ));
+    }
+    memory.pending = None;
     memory.write(machine)?;
     forget_others(machine, &[&list.version, old])?;
     Ok(vec![format!(
@@ -607,40 +666,67 @@ fn update_from(
     )])
 }
 
-/// Returns to the version before.
+/// The units somebody wants to run.
+fn wanted(machine: &Machine, memory: &Memory) -> Vec<String> {
+    memory
+        .installed()
+        .map(Service::unit)
+        .filter(|u| machine.wanted(u))
+        .collect()
+}
+
+fn not_halfway(memory: &Memory) -> Result<(), String> {
+    match memory.pending {
+        None => Ok(()),
+        Some(_) => Err("an update broke off halfway; first: capita-host back".into()),
+    }
+}
+
+/// Returns to where an update began.
+fn undo(machine: &Machine, memory: &mut Memory) -> Result<(), String> {
+    let Some(pending) = memory.pending.clone() else {
+        return Ok(());
+    };
+    switch(machine, &pending.from, &pending.running)
+        .map_err(|e| format!("{e}; going back failed too: capita-host back tries it again"))?;
+    memory.before = pending.before;
+    memory.pending = None;
+    memory.write(machine)
+}
+
+/// Returns to the version before; after an update that broke off, to the
+/// one it began with.
 ///
 /// # Errors
 /// There is none.
 pub fn back(machine: &Machine) -> Result<Notes, String> {
     machine.may_change()?;
     let mut memory = Memory::read(machine)?;
+    if let Some(from) = memory.pending.as_ref().map(|p| p.from.clone()) {
+        List::checked(&version_folder(machine, &from))?;
+        undo(machine, &mut memory)?;
+        return Ok(vec![format!("the update is undone: now {from}")]);
+    }
     let old = current(machine).ok_or("nothing is installed")?;
     let before = memory
         .before
         .clone()
         .ok_or("there is no version before this one")?;
     List::checked(&version_folder(machine, &before))?;
-    switch(machine, &before)?;
+    switch(machine, &before, &wanted(machine, &memory))?;
     memory.before = Some(old);
     memory.write(machine)?;
     Ok(vec![format!("now {before}")])
 }
 
 /// Stops the services, turns the link, lets the version now in use write its
-/// own units, starts them.
-fn switch(machine: &Machine, version: &str) -> Result<(), String> {
+/// own units, starts those of `running`.
+fn switch(machine: &Machine, version: &str, running: &[String]) -> Result<(), String> {
     let memory = Memory::read(machine)?;
     let units: Vec<String> = memory.installed().map(Service::unit).collect();
-    let running: Vec<&str> = units
-        .iter()
-        .map(String::as_str)
-        .filter(|u| machine.active(u))
-        .collect();
-    if !running.is_empty() {
-        let mut stop = vec!["stop"];
-        stop.extend(&running);
-        machine.systemctl(&stop)?;
-    }
+    let mut stop = vec!["stop"];
+    stop.extend(units.iter().map(String::as_str));
+    machine.systemctl(&stop)?;
     turn(machine, version)?;
     if machine.live() {
         machine.run_own(
@@ -652,7 +738,7 @@ fn switch(machine: &Machine, version: &str) -> Result<(), String> {
     }
     if !running.is_empty() {
         let mut start = vec!["start"];
-        start.extend(&running);
+        start.extend(running.iter().map(String::as_str));
         machine.systemctl(&start)?;
     }
     Ok(())
@@ -675,29 +761,26 @@ pub fn units_again(machine: &Machine) -> Result<(), String> {
     machine.systemctl(&["daemon-reload"])
 }
 
-fn well(machine: &Machine) -> Result<bool, String> {
-    if !machine.live() {
-        return Ok(true);
-    }
+/// The services that run and answer.
+fn well(machine: &Machine) -> Result<Vec<&'static Service>, String> {
     let memory = Memory::read(machine)?;
-    for service in memory.installed() {
-        if !unfinished(machine, service)? && !crate::check::runs(machine, service) {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    Ok(memory
+        .installed()
+        .filter(|s| crate::check::runs(machine, s))
+        .collect())
 }
 
-/// Well, and still well a little later.
-fn well_soon(machine: &Machine) -> Result<bool, String> {
-    if !machine.live() {
+/// Whether those that were well are so again, and still a little later. One
+/// that was unwell before does not keep the others from going back.
+fn well_soon(machine: &Machine, before: &[&Service]) -> Result<bool, String> {
+    if !machine.live() || before.is_empty() {
         return Ok(true);
     }
     let start = Instant::now();
     let mut good = 0u32;
     while start.elapsed() < WELL_WITHIN {
         std::thread::sleep(Duration::from_secs(4));
-        good = if well(machine)? {
+        good = if before.iter().all(|s| crate::check::runs(machine, s)) {
             good.saturating_add(1)
         } else {
             0
@@ -746,6 +829,9 @@ pub fn remove(machine: &Machine, names: &[String], with_data: bool) -> Result<No
             } else {
                 notes.push(format!("kept: {}", folder.display()));
             }
+        }
+        if with_data {
+            crate::backup::forget_kept(machine, service)?;
         }
     }
     if memory.services.is_empty() {

@@ -48,6 +48,14 @@ fn finding(state: State, what: impl Into<String>, advice: impl Into<String>) -> 
     }
 }
 
+/// Whether a node's answer is the hash of a block. Whatever else is said on
+/// that port gets neither into settings nor onto the screen.
+#[must_use]
+pub fn is_hash(text: &str) -> bool {
+    text.strip_prefix("0x")
+        .is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 /// A question to the node on this computer.
 #[must_use]
 pub fn ask_node(method: &str, params: &Value) -> Option<Value> {
@@ -106,6 +114,13 @@ pub fn all(machine: &Machine) -> Result<Vec<Finding>, String> {
             format!("programs: {e}"),
             "somebody or a failing disk changed them; install the package again on a clean system",
         )),
+    }
+    if memory.pending.is_some() {
+        found.push(finding(
+            State::Broken,
+            "an update broke off halfway",
+            "sudo capita-host back returns to the version before; then update again",
+        ));
     }
     for service in memory.installed() {
         one(machine, service, &mut found)?;
@@ -261,12 +276,15 @@ fn audience(machine: &Machine, service: &Service, found: &mut Vec<Finding>) {
     }
 }
 
-fn ask_first_block(machine: &Machine) -> Option<String> {
+/// Hash of the chain's first block, as the node here says it.
+#[must_use]
+pub fn ask_first_block(machine: &Machine) -> Option<String> {
     if !machine.active("capita-node") {
         return None;
     }
     ask_node("chain_getBlockHash", &json!([0]))?
         .as_str()
+        .filter(|h| is_hash(h))
         .map(str::to_owned)
 }
 

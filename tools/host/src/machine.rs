@@ -110,6 +110,14 @@ impl Machine {
                 .is_ok_and(|s| s.success())
     }
 
+    /// Whether a unit is meant to run now: it runs, starts, waits to be
+    /// started again or has given up. Not: somebody switched it off.
+    #[must_use]
+    pub fn wanted(&self, unit: &str) -> bool {
+        self.property(unit, "ActiveState")
+            .is_some_and(|s| !s.is_empty() && s != "inactive")
+    }
+
     /// One property of a unit, as systemd says it.
     #[must_use]
     pub fn property(&self, unit: &str, name: &str) -> Option<String> {
@@ -249,6 +257,10 @@ impl Machine {
         if self.live {
             let (uid, gid) = self.ids(user).ok_or_else(|| format!("no user {user}"))?;
             command.gid(gid).uid(uid);
+        } else if fs::metadata("/proc/self").is_ok_and(|me| me.uid() == 0) {
+            // A folder that stands for a computer has no such user; a
+            // program of a package never runs as root all the same.
+            command.gid(65_534).uid(65_534);
         }
         let out = command
             .stdin(Stdio::null())

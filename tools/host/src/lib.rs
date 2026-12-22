@@ -24,3 +24,4 @@ pub mod install;
 pub mod machine;
 pub mod package;
 pub mod services;
+pub mod writer;

@@ -12,6 +12,7 @@ use capita_host::check::{self, State};
 use capita_host::install::{self, Wishes};
 use capita_host::machine::{said, Machine};
 use capita_host::services::SERVICES;
+use capita_host::writer;
 
 const USAGE: &str = "capita-host – run services of Capita Money at home
 
@@ -31,6 +32,7 @@ const USAGE: &str = "capita-host – run services of Capita Money at home
   sudo capita-host backup <file> [--passphrase-file <file>]
   sudo capita-host restore <file> [--passphrase-file <file>]
   sudo capita-host remove <service>... [--with-data]
+  sudo capita-host writer-keys <0x account>   keys for a node that writes blocks, bound to your account
 
   --root <folder>   work in a folder instead of this computer (tests, images)";
 
@@ -134,6 +136,17 @@ fn run() -> Result<ExitCode, String> {
         "back" => install::back(&machine)?,
         // Called by `update` in the version it turned to.
         "units" => install::units_again(&machine).map(|()| Vec::new())?,
+        // Called as the mailbox's user, for its own folder.
+        "texts" => match rest {
+            [from, to] => {
+                install::copy_texts(Path::new(from), Path::new(to)).map(|()| Vec::new())?
+            }
+            _ => return Err(USAGE.into()),
+        },
+        "writer-keys" => match rest {
+            [account] => writer::keys(&machine, account)?,
+            _ => return Err(format!("your account, please\n\n{USAGE}")),
+        },
         "check" => {
             let found = check::all(&machine)?;
             if w.json {
@@ -165,11 +178,11 @@ fn run() -> Result<ExitCode, String> {
             let file = one_file(rest)?;
             let given = passphrase(&w)?;
             let key = given.clone().map_or_else(backup::new_passphrase, Ok)?;
-            let notes = backup::backup(&machine, file, &key)?;
+            // Before the work: whatever happens to it, no backup without its key.
             if given.is_none() {
                 println!("Passphrase – write it down now, it is shown only once:\n\n    {key}\n");
             }
-            notes
+            backup::backup(&machine, file, &key)?
         }
         "restore" => {
             let key = match passphrase(&w)? {

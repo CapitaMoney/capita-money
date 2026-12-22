@@ -42,7 +42,7 @@ pub const SERVICES: &[Service] = &[
         name: "node",
         about: "keeps and checks the chain; every node makes the network harder to stop",
         binary: "capita-node",
-        arguments: "$CAPITA_NODE_FLAGS",
+        arguments: "$CAPITA_NODE_FLAGS $CAPITA_NODE_KEYS",
         settings: ("node.env", include_str!("../../../hosting/config/node.env")),
         seeds: &[],
         answers: Some("http://127.0.0.1:9944"),

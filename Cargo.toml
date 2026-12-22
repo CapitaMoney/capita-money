@@ -234,6 +234,13 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.capita-ballot]
 opt-level = 3
+# A backup's passphrase (hosting kit): slow on purpose, minutes unoptimised.
+[profile.dev.package.scrypt]
+opt-level = 3
+[profile.dev.package.salsa20]
+opt-level = 3
+[profile.dev.package.pbkdf2]
+opt-level = 3
 
 # The app's WebAssembly module of the secret ballot (app/scripts/build-ballot-wasm.sh).
 [profile.wasm]

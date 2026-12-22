@@ -30,13 +30,15 @@ capita-host check
 | bring it back, also on another computer | install the same services there, then `sudo capita-host restore capita.age` |
 | stop hosting | `sudo capita-host remove node` – data stays; with `--with-data` it goes too |
 
+Moving a service to a new computer: switch it off on the old one first. Two that sign with one key get in each other's way.
+
 A backup is an [age](https://age-encryption.org) file: the program `age` opens it without us. It leaves out the chain (every node has it), a node's writing keys and a share of the person key (these two must never exist twice).
 
 ## What it does to your computer
-- Programs in `/opt/capita`, settings in `/etc/capita/<service>`, data in `/var/lib/capita/<service>`, system units `capita-<service>`. `remove` takes them away again.
+- Programs in `/opt/capita`, settings in `/etc/capita/<service>`, data in `/var/lib/capita/<service>`, system units `capita-<service>`. `remove` takes them away again (the empty users `capita-<service>` stay; `sudo userdel capita-node`).
 - **No service runs as root.** Each has a user of its own without password or shell, sees the system read-only, neither your home folder nor the other services, and has no way to more rights (`systemd-analyze security capita-node`).
-- **Nothing listens to the outside unless you ask for it.** The node finds others by itself; the mailbox is reached through a relay. With `node --public` other nodes can connect to yours: then open 30333 and 30334 (TCP) in the router. A relay needs 443 → 3443 (TCP), 7842 and 3478 (UDP).
-- The node answers programs on this computer on 127.0.0.1:9944 (harmless questions only) and, for a writer, 127.0.0.1:9945 (its keys). A web server may stand in front of 9944, **never of 9945**.
+- **Nobody can connect to it from outside unless you ask for it.** The node finds others by itself; the mailbox is reached through a relay and uses UDP the way a video call does: it asks out, and answers come back. With `node --public` other nodes can connect to yours: then open 30333 and 30334 (TCP) in the router. A relay needs 443 → 3443 (TCP), 7842 and 3478 (UDP).
+- The node answers programs on this computer on 127.0.0.1:9944, harmless questions only. A web server may stand in front of it.
 - The kit does not touch the firewall and sends nothing to anybody.
 
 ## Services behind a web server
@@ -51,17 +53,17 @@ id.example.org {
 The front desk (folder `desk`) goes on ordinary web space: `desk/README.md`.
 
 ## A writer
-`install node --profile writer --chain …`, then make the node's keys on this computer and register them in the app ([docs/node-profiles.md](../docs/node-profiles.md)):
-
 ```sh
-curl -s -H 'Content-Type: application/json' http://127.0.0.1:9945 \
-  -d '{"id":1,"jsonrpc":"2.0","method":"author_rotateKeysWithOwner","params":["0x<your account>"]}'
+sudo ./capita-host install node --profile writer --chain capita.json
+sudo capita-host writer-keys 0x<your account>      # then register them in the app
 ```
+
+The node restarts twice for it: the door through which keys are made is open for these seconds only. More: [docs/node-profiles.md](../docs/node-profiles.md).
 
 ## Build it yourself
 ```sh
 git clone https://github.com/CapitaMoney/capita-money && cd capita-money
-hosting/build.sh            # needs git and docker; --arch arm64 for one processor
+hosting/build.sh --fresh    # needs git and docker; --arch arm64 for one processor
 ```
 
 The same commit gives the same bytes on every computer: compare `SHA256SUMS` with the published one. This is how nobody has to trust whoever built the package. `capita-runtime-….wasm` is the chain's own program: who votes on or signs an upgrade builds it again and compares.

@@ -15,7 +15,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use capita_host::backup::{backup, restore};
-use capita_host::install::{back, current, install, remove, update, Memory, Wishes};
+use capita_host::install::{back, current, install, remove, update, Memory, Pending, Wishes};
 use capita_host::machine::Machine;
 use capita_host::package::{hash_file, processor, List};
 use capita_host::services::SERVICES;
@@ -234,6 +234,71 @@ fn update_keeps_settings_and_back_returns() {
 }
 
 #[test]
+fn an_update_that_breaks_off_is_undone() {
+    let t = tempfile::tempdir().unwrap();
+    let m = Machine::in_folder(t.path().join("pc"));
+    install(
+        &m,
+        &package(t.path(), 1),
+        &words(&["node", "mailbox"]),
+        &trial(),
+    )
+    .unwrap();
+    // The new version turns out not to fit only after the link has turned.
+    let two = package(t.path(), 2);
+    for file in ["help.en.json", "aa"] {
+        fs::remove_file(two.join("content").join(file)).unwrap();
+    }
+    fs::remove_dir(two.join("content")).unwrap();
+    let list = two.join("package.json");
+    let mut json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&list).unwrap()).unwrap();
+    json["files"]
+        .as_object_mut()
+        .unwrap()
+        .retain(|name, _| !name.starts_with("content/"));
+    fs::write(&list, json.to_string()).unwrap();
+    let (file, hash) = packed(&two);
+    assert!(update(&m, &file, &hash)
+        .unwrap_err()
+        .contains("0.1.0-1 is back in use"));
+    assert_eq!(current(&m).as_deref(), Some("0.1.0-1"));
+    assert_eq!(Memory::read(&m).unwrap().pending, None);
+
+    // The power fails after the link has turned: `back` finds the way.
+    let (file, hash) = packed(&package(t.path(), 3));
+    update(&m, &file, &hash).unwrap();
+    let mut memory = Memory::read(&m).unwrap();
+    memory.pending = Some(Pending {
+        from: "0.1.0-1".into(),
+        before: None,
+        running: vec!["capita-node".into()],
+    });
+    memory.write(&m).unwrap();
+    assert!(update(&m, &file, &hash).unwrap_err().contains("halfway"));
+    back(&m).unwrap();
+    assert_eq!(current(&m).as_deref(), Some("0.1.0-1"));
+    let memory = Memory::read(&m).unwrap();
+    assert_eq!((memory.pending, memory.before), (None, None));
+    assert_eq!(m.asked().last().unwrap(), "start capita-node");
+}
+
+#[test]
+fn a_backup_takes_nothing_through_a_link() {
+    let t = tempfile::tempdir().unwrap();
+    let m = Machine::in_folder(t.path().join("pc"));
+    install(&m, &package(t.path(), 1), &words(&["door"]), &trial()).unwrap();
+    std::os::unix::fs::symlink(
+        m.at("/etc/capita/door/secrets"),
+        m.at("/var/lib/capita/door/x"),
+    )
+    .unwrap();
+    let file = t.path().join("b.age");
+    assert!(backup(&m, &file, "a long passphrase").is_err());
+    assert!(!file.exists());
+}
+
+#[test]
 fn an_archive_with_a_way_out_is_refused() {
     let t = tempfile::tempdir().unwrap();
     let m = Machine::in_folder(t.path().join("pc"));
@@ -303,6 +368,17 @@ fn backup_and_restore_on_another_computer() {
         fs::read_to_string(other.at("/var/lib/capita/door/door-orders.jsonl")).unwrap(),
         "paid\n"
     );
+    // what was there before is kept, until the service goes with its data
+    let kept = |top: &str| {
+        fs::read_dir(other.at(top))
+            .unwrap()
+            .filter(|e| {
+                let name = e.as_ref().unwrap().file_name();
+                name.to_string_lossy().starts_with("before-restore-")
+            })
+            .count()
+    };
+    assert_eq!((kept("/etc/capita"), kept("/var/lib/capita")), (1, 1));
     // what is never copied stays as it was
     assert!(!other.at("/var/lib/capita/node/key").exists());
     assert!(!other.at("/var/lib/capita/keyshare/holder.share").exists());
@@ -310,6 +386,8 @@ fn backup_and_restore_on_another_computer() {
         fs::read_to_string(other.at("/etc/capita/keyshare/secrets/holder.seed")).unwrap(),
         holder
     );
+    remove(&other, &words(&["door"]), true).unwrap();
+    assert_eq!((kept("/etc/capita"), kept("/var/lib/capita")), (0, 0));
 }
 
 #[test]
