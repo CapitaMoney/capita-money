@@ -65,6 +65,9 @@ pub struct Config {
     /// How verifications are paid for.
     #[serde(default)]
     pub payment: PaymentConfig,
+    /// The front desk (ADR 0056); without it checks are taken directly only.
+    #[serde(default)]
+    pub desk: Option<crate::desk::DeskConfig>,
 }
 
 /// The host the claims are for.

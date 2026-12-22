@@ -19,6 +19,7 @@
 //! capita-issuer <configuration file> revoke 0x<serial>
 //!                                                    sign the revocation of a claim
 //!
+//! capita-issuer <configuration file> desk            print the two public keys of the front desk's configuration (ADR 0056)
 //! capita-issuer <configuration file> trust-list <file.ml>
 //!                                                    put a newly fetched master list in place (monthly job, ADR 0051)
 //!
@@ -50,6 +51,7 @@ use capita_credential::types::PublicKey;
 use capita_issuer::checks::Challenger;
 use capita_issuer::config::Config;
 use capita_issuer::dedup::Verdict;
+use capita_issuer::desk::{Desk, QueueRules};
 use capita_issuer::http::{serve, App};
 use capita_issuer::issue::Person;
 use capita_issuer::namesake::Case;
@@ -57,7 +59,7 @@ use capita_issuer::store::Store;
 use capita_issuer::{hex, unhex_n};
 use capita_person_key::canonical::{Date, Name};
 
-const USAGE: &str = "usage: capita-issuer <configuration file> [key | revoke 0x<serial> | trust-list <file.ml> | namesakes | namesake-of <family name> <given names> <YYYY-MM-DD> | namesake 0x<account> different|same [0x<other account>] | cases | case-of <family name> <given names> <YYYY-MM-DD> | decide <case> same|different | forget 0x<account>]";
+const USAGE: &str = "usage: capita-issuer <configuration file> [key | desk | revoke 0x<serial> | trust-list <file.ml> | namesakes | namesake-of <family name> <given names> <YYYY-MM-DD> | namesake 0x<account> different|same [0x<other account>] | cases | case-of <family name> <given names> <YYYY-MM-DD> | decide <case> same|different | forget 0x<account>]";
 
 /// A day as `YYYY-MM-DD`.
 fn day(secs: u64) -> String {
@@ -95,6 +97,21 @@ fn print_namesake(case: &Case) {
     for other in &case.others {
         println!("  same name and birthday: account 0x{other}");
     }
+}
+
+/// The front desk of the configuration, if there is one.
+fn desk(config: &Config) -> Result<Option<Desk>, String> {
+    let Some(settings) = &config.desk else {
+        return Ok(None);
+    };
+    let set = config.rule_set()?;
+    if set.ondevice.policy.value != capita_rulefile::FacePolicy::Phone {
+        return Err(
+            "[desk] takes checks without pictures: ondevice.policy = phone is needed".into(),
+        );
+    }
+    let rules = QueueRules::from_set(&set);
+    Desk::open_desk(settings, rules, capita_issuer::http::now()).map(Some)
 }
 
 const NO_DEDUP: &str =
@@ -160,13 +177,38 @@ fn run() -> Result<(), String> {
                 );
                 app = app.with_document(check);
             }
-            serve(&app, &config.listen)
+            match desk(&config)? {
+                None => serve(&app, &config.listen),
+                Some(_) if config.checks.document.is_none() => {
+                    Err("[desk] takes document checks: [checks.document] is needed".into())
+                }
+                Some(desk) => {
+                    eprintln!("capita-issuer: front desk on");
+                    std::thread::scope(|threads| {
+                        threads.spawn(|| {
+                            // Ends only with an error: the process ends too,
+                            // not only this half of it.
+                            if let Err(why) = serve(&app, &config.listen) {
+                                eprintln!("capita-issuer: {why}");
+                                std::process::exit(1);
+                            }
+                        });
+                        desk.run(&app)
+                    })
+                }
+            }
         }
         (Some("key"), _) => {
             let key = service.public_key();
             let did = did_key(&PublicKey::Ed25519(key));
             println!("public key (Ed25519)  0x{}", hex(&key));
             println!("did                   {}", String::from_utf8_lossy(&did));
+            Ok(())
+        }
+        (Some("desk"), _) => {
+            let desk = desk(&config)?.ok_or("[desk] is not configured")?;
+            println!("caller  {}", hex(&desk.caller_key()));
+            println!("seal    {}", hex(desk.seal_key()));
             Ok(())
         }
         (Some("revoke"), Some(serial)) => {

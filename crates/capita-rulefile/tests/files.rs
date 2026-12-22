@@ -424,6 +424,8 @@ fn the_overview_lists_every_rule_with_its_status() {
     assert_eq!(line("issuance.kids.hold_until_age").value, "0");
     assert_eq!(line("verification.sessions_per_day").value, "5");
     assert_eq!(line("verification.trust_list_max_age").value, "5 weeks");
+    assert_eq!(line("verification.queue_wait").value, "1 week");
+    assert_eq!(line("verification.queue_most").value, "500");
     assert_eq!(set.longest_claim().secs(), (90 + 368) * 86_400);
     assert_eq!(line("identity.face_dedup").value, "false");
     assert_eq!(line("identity.face_dedup_same_person").value, "50 %");

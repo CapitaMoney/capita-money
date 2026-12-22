@@ -640,6 +640,13 @@ impl<K: KeyService, S: Store> Service<K, S> {
         &self.key
     }
 
+    /// Signs what the front desk tells the app in this service's name
+    /// (ADR 0056), with the key the ledger lists for this service.
+    #[must_use]
+    pub fn sign_word(&self, word: &serde_json::Value) -> crate::desk::Signed {
+        crate::desk::Signed::new(crate::desk::WORD_TAG, word, &self.signing)
+    }
+
     /// The public key the host lists for this service.
     #[must_use]
     pub fn public_key(&self) -> [u8; 32] {
