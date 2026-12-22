@@ -52,7 +52,8 @@ use capita_issuer::checks::Challenger;
 use capita_issuer::config::Config;
 use capita_issuer::dedup::Verdict;
 use capita_issuer::desk::{Desk, QueueRules};
-use capita_issuer::http::{serve, App};
+use capita_issuer::didit::Didit;
+use capita_issuer::http::{now, serve, App};
 use capita_issuer::issue::Person;
 use capita_issuer::namesake::Case;
 use capita_issuer::store::Store;
@@ -152,6 +153,7 @@ fn run() -> Result<(), String> {
                 ),
                 (false, false) => {}
             }
+            let service_dedup = service.settings().rules.face_dedup;
             let mut app =
                 App::new(service, config.checks.test, challenger).with_chat(config.chat.clone());
             if let Some(document) = &config.checks.document {
@@ -178,7 +180,19 @@ fn run() -> Result<(), String> {
                 );
                 app = app.with_document(check);
             }
-            match desk(&config)? {
+            if let Some(settings) = &config.checks.didit {
+                if service_dedup {
+                    return Err("[checks.didit] brings no face print: not together with identity.face_dedup (ADR 0059)".into());
+                }
+                let set = config.rule_set()?;
+                let per_year = set.verification.didit_per_year.value;
+                app = app.with_didit(Didit::load(settings, per_year, now())?);
+                eprintln!(
+                    "capita-issuer: backup check at Didit on – at most {} checks in 30 days",
+                    settings.monthly_checks
+                );
+            }
+            let run = || match desk(&config)? {
                 None => serve(&app, &config.listen),
                 Some(_) if config.checks.document.is_none() => {
                     Err("[desk] takes document checks: [checks.document] is needed".into())
@@ -197,7 +211,29 @@ fn run() -> Result<(), String> {
                         desk.run(&app)
                     })
                 }
+            };
+            if app.didit().is_none() {
+                return run();
             }
+            std::thread::scope(|threads| {
+                threads.spawn(|| loop {
+                    if let Some(didit) = app.didit() {
+                        // A fault in one round must not end all later ones.
+                        let round = std::panic::AssertUnwindSafe(|| didit.sweep(now()));
+                        if std::panic::catch_unwind(round).is_err() {
+                            eprintln!("capita-issuer: the hourly round at Didit failed");
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(3_600));
+                });
+                // The hourly round never ends: the process does.
+                let ended = run();
+                if let Err(why) = &ended {
+                    eprintln!("capita-issuer: {why}");
+                    std::process::exit(1);
+                }
+                std::process::exit(0)
+            })
         }
         (Some("key"), _) => {
             let key = service.public_key();
