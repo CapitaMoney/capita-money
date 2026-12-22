@@ -39,6 +39,7 @@ pub mod funnel;
 pub mod genesis_config_presets;
 pub mod identity;
 pub mod kudos;
+pub mod market;
 pub mod nonce;
 pub mod quota;
 #[cfg(test)]
@@ -117,7 +118,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     spec_name: alloc::borrow::Cow::Borrowed("capita-test"),
     impl_name: alloc::borrow::Cow::Borrowed("capita-test"),
     authoring_version: 1,
-    spec_version: 26,
+    spec_version: 27,
     impl_version: 1,
     apis: apis::RUNTIME_API_VERSIONS,
     transaction_version: 6,
@@ -334,4 +335,10 @@ mod runtime {
     /// 0052). Its index will be part of the bytes the app writes.
     #[runtime::pallet_index(29)]
     pub type Family = pallet_capita_family;
+
+    /// The market (rules 36 and 42, ADR 0057): every sale held in the
+    /// buyer's account until the goods are there, complaints, the ladder of
+    /// sellers. Closed (`market.open`) until the app has a market.
+    #[runtime::pallet_index(30)]
+    pub type Market = pallet_capita_market;
 }

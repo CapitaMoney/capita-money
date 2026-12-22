@@ -138,6 +138,12 @@ pub trait Holds {
     );
     /// `account` was closed: its holds end.
     fn closed(account: &capita_core::types::AccountId);
+    /// Whether a hold in `account` is promised to somebody who may have
+    /// delivered already (a purchase): its key cannot close the account
+    /// under them.
+    fn promised(_: &capita_core::types::AccountId) -> bool {
+        false
+    }
     /// The most one of the three costs.
     fn weight() -> frame_support::weights::Weight;
 }
@@ -600,6 +606,8 @@ pub mod pallet {
         /// The account is in its new-member hold: nothing is created for
         /// it before the hold ends (ADR 0044).
         OnHold,
+        /// Something bought is still held in the account: first the sale ends.
+        OpenPurchases,
     }
 
     impl<T> From<CoreError> for Error<T> {
@@ -795,6 +803,10 @@ pub mod pallet {
             ensure!(
                 !<T::Dependants as crate::Dependants>::any(&who),
                 Error::<T>::LeadsChildren
+            );
+            ensure!(
+                !<T::Holds as crate::Holds>::promised(&who),
+                Error::<T>::OpenPurchases
             );
             Self::do_set_status(who, AccountStatus::Closed)
         }

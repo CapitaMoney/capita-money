@@ -1,0 +1,691 @@
+// Capita Money – pallet-capita-market
+// Copyright (C) 2026 Capita Money contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+//
+// This program is free software: you can redistribute it and/or modify it
+// under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, version 3.
+//
+// This program is distributed in the hope that it will be useful, but WITHOUT
+// ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+// FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
+// for more details: <https://www.gnu.org/licenses/>.
+
+//! # pallet-capita-market
+//!
+//! Every sale is held until the goods are there (rule 42), and sellers of
+//! what is not as described go up a ladder (rule 36); ADR 0057. The rules
+//! are `capita_core::escrow` and `capita_goods::sanction`; this pallet
+//! keeps the sales and lets time pass.
+//!
+//! - The price stays in the buyer's own account, locked: the ledger
+//!   (`pallet-capita`) asks [`Pallet::held`] before a key spends. There is
+//!   no account in the middle.
+//! - A purchase names its order: 32 bytes the shop made for it. The shop
+//!   finds it under [`Orders`] and sees price and stage.
+//! - What is due is settled by the block hook, a few per block, so nobody
+//!   has to send anything for "no complaint in time" to count.
+//! - Complaints are decided by [`Config::DeciderOrigin`]. What a complaint
+//!   says stays off the ledger; only its hash is recorded.
+//!
+//! The runtime wires the ledger in through [`Ledger`]; neither pallet knows
+//! the other.
+
+#![cfg_attr(not(feature = "std"), no_std)]
+#![forbid(unsafe_code)]
+// See `pallet-capita`: clippy looks into the code FRAME derives.
+#![allow(clippy::clone_on_copy)]
+
+extern crate alloc;
+
+pub use pallet::*;
+
+#[cfg(test)]
+mod mock;
+#[cfg(test)]
+mod tests;
+
+use capita_core::types::{AccountId as CoreId, Amount, PersonId, Timestamp};
+use frame_support::dispatch::DispatchResult;
+use frame_support::weights::Weight;
+
+/// What the pallet needs of the ledger.
+pub trait Ledger {
+    /// The time of the chain.
+    fn now() -> Timestamp;
+    /// What `account` could give away now: its balance less every hold
+    /// (this pallet's included), never credit; nothing unless active.
+    fn spendable(account: &CoreId) -> Amount;
+    /// The account `account` moved to, or itself.
+    fn resolve(account: &CoreId) -> CoreId;
+    /// Whether `account` is closed for good (or was never opened).
+    fn gone(account: &CoreId) -> bool;
+    /// The verified person behind `account`.
+    fn person(account: &CoreId) -> Option<PersonId>;
+    /// Pays `amount` from `from` to `to`, with the checks of a payment.
+    fn pay(from: CoreId, to: CoreId, amount: Amount) -> DispatchResult;
+    /// A paid sale, for the market revenue of the payout schedule.
+    fn sold(buyer: CoreId, seller: CoreId, item: [u8; 32], amount: Amount);
+    /// The most [`Ledger::pay`] and [`Ledger::sold`] cost together.
+    fn pay_weight() -> Weight;
+}
+
+/// What the pallet asks about the thing sold and about other bans: the
+/// registry of works (rules 27 and 28). `()`: nothing special about any.
+pub trait Goods {
+    /// Until when the earnings of `item` are held, if it is a new work.
+    fn free_from(item: &[u8; 32]) -> Option<Timestamp>;
+    /// Whether another ladder allows `person` to do `action` at `now`.
+    fn allows(person: &PersonId, action: capita_goods::sanction::Action, now: Timestamp) -> bool;
+    /// The most one of the two costs.
+    fn weight() -> Weight;
+}
+
+impl Goods for () {
+    fn free_from(_: &[u8; 32]) -> Option<Timestamp> {
+        None
+    }
+    fn allows(_: &PersonId, _: capita_goods::sanction::Action, _: Timestamp) -> bool {
+        true
+    }
+    fn weight() -> Weight {
+        Weight::zero()
+    }
+}
+
+/// Seconds of a day: what is due is sorted by day.
+const DAY: u64 = 86_400;
+/// Sales one block settles by itself.
+pub const SETTLED_PER_BLOCK: u32 = 5;
+/// Empty days one block looks through at most (after a standstill).
+const DAYS_PER_BLOCK: u32 = 10;
+
+#[frame_support::pallet]
+pub mod pallet {
+    use super::{Goods, Ledger, DAY, DAYS_PER_BLOCK, SETTLED_PER_BLOCK};
+    use capita_core::escrow::{Delivery, EscrowError, EscrowRules, Purchase, Stage, Step, Verdict};
+    use capita_core::types::{AccountId as CoreId, Amount, Duration, PersonId, Timestamp};
+    use capita_goods::sanction::{Action, Ladder, Offence, Record, Sanction};
+    use frame_support::pallet_prelude::*;
+    use frame_support::storage::with_storage_layer;
+    use frame_system::pallet_prelude::*;
+
+    #[pallet::pallet]
+    pub struct Pallet<T>(_);
+
+    /// The values of rule namespace `market` (`rules/alpha.toml`), the
+    /// ledger and the registry of works.
+    #[pallet::config]
+    pub trait Config:
+        frame_system::Config<RuntimeEvent: From<Event<Self>>, AccountId: Into<[u8; 32]>>
+    {
+        /// The ledger: balances, payments, persons.
+        type Ledger: Ledger;
+        /// The registry of works; `()` for none.
+        type Goods: Goods;
+        /// Who decides complaints and takes back a wrong sanction.
+        type DeciderOrigin: EnsureOrigin<Self::RuntimeOrigin>;
+        /// Whether anything can be bought (`market.open`).
+        type Open: Get<bool>;
+        /// Whether paid sales count as market revenue
+        /// (`market.count_sales`).
+        type CountSales: Get<bool>;
+        /// The times of a sale (`market.escrow.*`).
+        type Escrow: Get<EscrowRules>;
+        /// The ladder of sellers (`market.seller.*`).
+        type Seller: Get<Ladder>;
+    }
+
+    /// Every sale on the ledger, by its number: running, or ended less than
+    /// `market.escrow.keep_ended` ago.
+    #[pallet::storage]
+    pub type Purchases<T: Config> = StorageMap<_, Twox64Concat, u64, Purchase>;
+
+    /// The number of the next sale.
+    #[pallet::storage]
+    pub type NextNumber<T: Config> = StorageValue<_, u64, ValueQuery>;
+
+    /// Per seller and order: the sale that pays it. The seller's account is
+    /// the one named in the purchase.
+    #[pallet::storage]
+    pub type Orders<T: Config> =
+        StorageDoubleMap<_, Blake2_128Concat, CoreId, Blake2_128Concat, [u8; 32], u64>;
+
+    /// The sales of an account, bought and sold, under the key it had then.
+    #[pallet::storage]
+    pub type SalesOf<T: Config> =
+        StorageDoubleMap<_, Blake2_128Concat, CoreId, Twox64Concat, u64, ()>;
+
+    /// Per account that moved to a new key: the key before, so that its app
+    /// finds the older entries of [`SalesOf`].
+    #[pallet::storage]
+    pub type Before<T: Config> = StorageMap<_, Blake2_128Concat, CoreId, CoreId>;
+
+    /// What is held in each buyer's account.
+    #[pallet::storage]
+    pub type Held<T: Config> = StorageMap<_, Blake2_128Concat, CoreId, Amount, ValueQuery>;
+
+    /// Sales by the first day whose beginning is not before their due time.
+    #[pallet::storage]
+    pub type DueOn<T: Config> = StorageDoubleMap<_, Twox64Concat, u32, Twox64Concat, u64, ()>;
+
+    /// The day the block hook works on.
+    #[pallet::storage]
+    pub type DueFrom<T: Config> = StorageValue<_, u32>;
+
+    /// Per person: the record on the ladder of sellers.
+    #[pallet::storage]
+    pub type Sellers<T: Config> = StorageMap<_, Blake2_128Concat, PersonId, Record>;
+
+    #[pallet::event]
+    #[pallet::generate_deposit(pub(super) fn deposit_event)]
+    pub enum Event<T: Config> {
+        /// Bought, and held in the buyer's account.
+        Bought {
+            number: u64,
+            buyer: CoreId,
+            seller: CoreId,
+            order: [u8; 32],
+            amount: Amount,
+        },
+        /// A sale entered a new stage, which ends by itself at `due`.
+        Changed {
+            number: u64,
+            stage: Stage,
+            due: Timestamp,
+        },
+        /// The hash of what the buyer wrote to the decider.
+        Complaint { number: u64, reason: [u8; 32] },
+        /// The seller cannot be paid now (an account is locked): tried again
+        /// at `due`.
+        Postponed { number: u64, due: Timestamp },
+        /// The buyer's account was closed under the sale: it ends unpaid.
+        BuyerGone { number: u64 },
+        /// The decider put a violation on the record of a seller.
+        Sanctioned {
+            person: PersonId,
+            sanction: Sanction,
+        },
+        /// The decider took the last violation back.
+        Forgiven { person: PersonId },
+    }
+
+    #[pallet::error]
+    pub enum Error<T> {
+        /// The market is not open (`market.open`).
+        Closed,
+        /// The price is zero.
+        NothingToPay,
+        /// The buyer's free Capita do not cover the price.
+        NotEnough,
+        /// Buyer and seller are the same.
+        OwnGoods,
+        /// Only a verified person sells.
+        SellerNotVerified,
+        /// The seller may not sell now.
+        SellerBanned,
+        /// The buyer may not buy now.
+        BuyerBanned,
+        /// That order is paid already, or was lately.
+        OrderTaken,
+        /// No such sale.
+        UnknownSale,
+        /// Not the caller's to do in this sale.
+        NotYours,
+        /// The sale has ended.
+        Ended,
+        /// Not possible at this stage.
+        WrongStage,
+        /// The time for it has not come.
+        TooEarly,
+        /// The time to complain is over.
+        TooLate,
+        /// No violation on record.
+        NoRecord,
+        /// A number or time beyond all bounds.
+        Overflow,
+    }
+
+    impl<T> From<EscrowError> for Error<T> {
+        fn from(e: EscrowError) -> Self {
+            match e {
+                EscrowError::Ended => Self::Ended,
+                EscrowError::WrongStage => Self::WrongStage,
+                EscrowError::TooEarly => Self::TooEarly,
+                EscrowError::TooLate => Self::TooLate,
+                EscrowError::Arithmetic(_) => Self::Overflow,
+            }
+        }
+    }
+
+    #[pallet::call]
+    impl<T: Config> Pallet<T> {
+        /// Buy: `amount` for `item` of `seller` is held in the caller's
+        /// account. `order`: the 32 bytes the seller's shop made for this
+        /// one order (random, or a hash nobody can guess: the ledger is
+        /// public).
+        #[pallet::call_index(0)]
+        #[pallet::weight(Pallet::<T>::buy_weight())]
+        pub fn buy(
+            origin: OriginFor<T>,
+            seller: T::AccountId,
+            item: [u8; 32],
+            order: [u8; 32],
+            amount: Amount,
+            delivery: Delivery,
+        ) -> DispatchResult {
+            let buyer = CoreId(ensure_signed(origin)?.into());
+            ensure!(T::Open::get(), Error::<T>::Closed);
+            ensure!(!amount.is_zero(), Error::<T>::NothingToPay);
+            let seller = T::Ledger::resolve(&CoreId(seller.into()));
+            ensure!(buyer != seller, Error::<T>::OwnGoods);
+            let now = T::Ledger::now();
+            let person = T::Ledger::person(&seller).ok_or(Error::<T>::SellerNotVerified)?;
+            ensure!(
+                !T::Ledger::gone(&seller) && Self::allows(&person, Action::Sell, now),
+                Error::<T>::SellerBanned
+            );
+            if let Some(person) = T::Ledger::person(&buyer) {
+                ensure!(
+                    Self::allows(&person, Action::Buy, now),
+                    Error::<T>::BuyerBanned
+                );
+            }
+            ensure!(
+                T::Ledger::spendable(&buyer) >= amount,
+                Error::<T>::NotEnough
+            );
+            ensure!(
+                !Orders::<T>::contains_key(seller, order),
+                Error::<T>::OrderTaken
+            );
+            let sale = Purchase::new(
+                buyer,
+                seller,
+                item,
+                order,
+                amount,
+                delivery,
+                &T::Escrow::get(),
+                now,
+            )
+            .map_err(Error::<T>::from)?;
+            let number = NextNumber::<T>::get();
+            NextNumber::<T>::put(number.checked_add(1).ok_or(Error::<T>::Overflow)?);
+            let held = Held::<T>::get(buyer)
+                .checked_add(amount)
+                .map_err(|_| Error::<T>::Overflow)?;
+            Held::<T>::insert(buyer, held);
+            Orders::<T>::insert(seller, order, number);
+            SalesOf::<T>::insert(buyer, number, ());
+            SalesOf::<T>::insert(seller, number, ());
+            DueOn::<T>::insert(Self::day_after(sale.due)?, number, ());
+            Purchases::<T>::insert(number, sale);
+            Self::deposit_event(Event::Bought {
+                number,
+                buyer,
+                seller,
+                order,
+                amount,
+            });
+            Ok(())
+        }
+
+        /// The seller: "sent", or "the download is ready".
+        #[pallet::call_index(1)]
+        #[pallet::weight(Pallet::<T>::step_weight())]
+        pub fn sent(origin: OriginFor<T>, number: u64) -> DispatchResult {
+            Self::by_seller(origin, number, Step::Send)
+        }
+
+        /// The buyer: "received, all fine". The seller is paid at once; a
+        /// complaint of the buyer ends with it.
+        #[pallet::call_index(2)]
+        #[pallet::weight(Pallet::<T>::step_weight())]
+        pub fn confirm(origin: OriginFor<T>, number: u64) -> DispatchResult {
+            Self::by_buyer(origin, number, Step::Confirm)
+        }
+
+        /// The buyer: "something is wrong", before the time is over. What
+        /// is wrong goes to the decider outside the ledger; `reason` is its
+        /// hash.
+        #[pallet::call_index(3)]
+        #[pallet::weight(Pallet::<T>::step_weight())]
+        pub fn complain(origin: OriginFor<T>, number: u64, reason: [u8; 32]) -> DispatchResult {
+            Self::by_buyer(origin, number, Step::Complain)?;
+            Self::deposit_event(Event::Complaint { number, reason });
+            Ok(())
+        }
+
+        /// The buyer: "it was not sent in time".
+        #[pallet::call_index(4)]
+        #[pallet::weight(Pallet::<T>::step_weight())]
+        pub fn cancel(origin: OriginFor<T>, number: u64) -> DispatchResult {
+            Self::by_buyer(origin, number, Step::Cancel)
+        }
+
+        /// The seller gives the Capita back, at any time before being paid.
+        #[pallet::call_index(5)]
+        #[pallet::weight(Pallet::<T>::step_weight())]
+        pub fn give_back(origin: OriginFor<T>, number: u64) -> DispatchResult {
+            Self::by_seller(origin, number, Step::GiveBack)
+        }
+
+        /// The decider ends a complaint. `violation`: the goods were not as
+        /// described, or junk, and it goes on the seller's record.
+        #[pallet::call_index(6)]
+        #[pallet::weight(Pallet::<T>::step_weight())]
+        pub fn decide(
+            origin: OriginFor<T>,
+            number: u64,
+            verdict: Verdict,
+            violation: bool,
+        ) -> DispatchResult {
+            T::DeciderOrigin::ensure_origin(origin)?;
+            // Who is paid did nothing wrong.
+            ensure!(
+                !violation || verdict == Verdict::Refund,
+                Error::<T>::WrongStage
+            );
+            let sale = Purchases::<T>::get(number).ok_or(Error::<T>::UnknownSale)?;
+            Self::step(number, sale, Step::Decide(verdict))?;
+            if violation {
+                let person = T::Ledger::person(&T::Ledger::resolve(&sale.seller))
+                    .ok_or(Error::<T>::SellerNotVerified)?;
+                let mut record = Sellers::<T>::get(person).unwrap_or(Record::CLEAN);
+                let sanction = record
+                    .apply(T::Seller::get(), Offence::NotAsDescribed, T::Ledger::now())
+                    .map_err(|_| Error::<T>::Overflow)?;
+                Sellers::<T>::insert(person, record);
+                Self::deposit_event(Event::Sanctioned { person, sanction });
+            }
+            Ok(())
+        }
+
+        /// The decider takes a seller's last violation back: an objection
+        /// was right.
+        #[pallet::call_index(7)]
+        #[pallet::weight(Pallet::<T>::step_weight())]
+        pub fn forgive(origin: OriginFor<T>, person: PersonId) -> DispatchResult {
+            T::DeciderOrigin::ensure_origin(origin)?;
+            let record = Sellers::<T>::get(person).ok_or(Error::<T>::NoRecord)?;
+            let record = record.forgiven();
+            if record == Record::CLEAN {
+                Sellers::<T>::remove(person);
+            } else {
+                Sellers::<T>::insert(person, record);
+            }
+            Self::deposit_event(Event::Forgiven { person });
+            Ok(())
+        }
+
+        /// Settle a sale whose time is over now, instead of waiting for the
+        /// block hook of the next day. Anybody may.
+        #[pallet::call_index(8)]
+        #[pallet::weight(Pallet::<T>::step_weight())]
+        pub fn settle(origin: OriginFor<T>, number: u64) -> DispatchResult {
+            ensure_signed(origin)?;
+            Self::time_up(number)
+        }
+    }
+
+    impl<T: Config> Pallet<T> {
+        fn by_buyer(origin: OriginFor<T>, number: u64, step: Step) -> DispatchResult {
+            let who = CoreId(ensure_signed(origin)?.into());
+            let sale = Purchases::<T>::get(number).ok_or(Error::<T>::UnknownSale)?;
+            ensure!(T::Ledger::resolve(&sale.buyer) == who, Error::<T>::NotYours);
+            Self::step(number, sale, step)
+        }
+
+        fn by_seller(origin: OriginFor<T>, number: u64, step: Step) -> DispatchResult {
+            let who = CoreId(ensure_signed(origin)?.into());
+            let sale = Purchases::<T>::get(number).ok_or(Error::<T>::UnknownSale)?;
+            ensure!(
+                T::Ledger::resolve(&sale.seller) == who,
+                Error::<T>::NotYours
+            );
+            Self::step(number, sale, step)
+        }
+
+        /// Whether a person may do `action` now: neither the ladder of
+        /// sellers nor another one forbids it.
+        pub fn allows(person: &PersonId, action: Action, now: Timestamp) -> bool {
+            Sellers::<T>::get(person).is_none_or(|record| record.allows(action, now))
+                && T::Goods::allows(person, action, now)
+        }
+
+        /// One step of a sale, with the money that moves in it.
+        fn step(number: u64, sale: Purchase, step: Step) -> DispatchResult {
+            let free = T::Goods::free_from(&sale.item);
+            let next = sale
+                .after(step, &T::Escrow::get(), free, T::Ledger::now())
+                .map_err(Error::<T>::from)?;
+            if !next.stage.open() {
+                let buyer = T::Ledger::resolve(&sale.buyer);
+                Self::release(&buyer, sale.amount);
+                if next.stage == Stage::Paid {
+                    let seller = T::Ledger::resolve(&sale.seller);
+                    T::Ledger::pay(buyer, seller, sale.amount)?;
+                    if T::CountSales::get() {
+                        T::Ledger::sold(buyer, seller, sale.item, sale.amount);
+                    }
+                }
+            }
+            Self::write(number, &sale, next)?;
+            Self::deposit_event(Event::Changed {
+                number,
+                stage: next.stage,
+                due: next.due,
+            });
+            Ok(())
+        }
+
+        /// The time of a sale is over.
+        fn time_up(number: u64) -> DispatchResult {
+            let sale = Purchases::<T>::get(number).ok_or(Error::<T>::UnknownSale)?;
+            ensure!(sale.due <= T::Ledger::now(), Error::<T>::TooEarly);
+            if !sale.stage.open() {
+                Self::forget(number, &sale);
+                return Ok(());
+            }
+            if T::Ledger::gone(&T::Ledger::resolve(&sale.buyer)) {
+                // Closed by the authority: nothing is left that was held.
+                Self::forget(number, &sale);
+                Self::deposit_event(Event::BuyerGone { number });
+                return Ok(());
+            }
+            if T::Ledger::gone(&T::Ledger::resolve(&sale.seller)) {
+                return Self::step_back(number, sale);
+            }
+            Self::step(number, sale, Step::TimeUp)
+        }
+
+        /// Nobody is left to be paid: the buyer has the Capita back.
+        fn step_back(number: u64, sale: Purchase) -> DispatchResult {
+            Self::step(number, sale, Step::GiveBack)
+        }
+
+        /// Stores a sale and sorts it under its new due day.
+        fn write(number: u64, old: &Purchase, new: Purchase) -> DispatchResult {
+            DueOn::<T>::remove(Self::day_after(old.due)?, number);
+            DueOn::<T>::insert(Self::day_after(new.due)?, number, ());
+            Purchases::<T>::insert(number, new);
+            Ok(())
+        }
+
+        fn forget(number: u64, sale: &Purchase) {
+            Purchases::<T>::remove(number);
+            Orders::<T>::remove(sale.seller, sale.order);
+            SalesOf::<T>::remove(sale.buyer, number);
+            SalesOf::<T>::remove(sale.seller, number);
+            if let Ok(day) = Self::day_after(sale.due) {
+                DueOn::<T>::remove(day, number);
+            }
+        }
+
+        /// `amount` is no longer held in `buyer`.
+        fn release(buyer: &CoreId, amount: Amount) {
+            let left = Held::<T>::get(buyer)
+                .checked_sub(amount)
+                .unwrap_or(Amount::ZERO);
+            if left.is_zero() {
+                Held::<T>::remove(buyer);
+            } else {
+                Held::<T>::insert(buyer, left);
+            }
+        }
+
+        /// The first day that begins at `due` or later.
+        fn day_after(due: Timestamp) -> Result<u32, Error<T>> {
+            u32::try_from(due.secs().div_ceil(DAY)).map_err(|_| Error::<T>::Overflow)
+        }
+
+        /// What `account` holds back for its purchases.
+        pub fn held(account: &CoreId) -> Amount {
+            Held::<T>::get(account)
+        }
+
+        /// `from` moved to the new key `to`: the holds follow.
+        pub fn moved(from: &CoreId, to: &CoreId) {
+            let held = Held::<T>::take(from);
+            if !held.is_zero() {
+                let sum = Held::<T>::get(to).checked_add(held);
+                // Beyond all money: cannot be, each hold was covered.
+                Held::<T>::insert(to, sum.unwrap_or(Amount::from_cents(u64::MAX)));
+            }
+            Before::<T>::insert(to, from);
+        }
+
+        /// `account` was closed: nothing is held in it any more. Its sales
+        /// end when their time is up.
+        pub fn closed(account: &CoreId) {
+            Held::<T>::remove(account);
+        }
+
+        /// The most [`Pallet::held`], [`Pallet::moved`] or
+        /// [`Pallet::closed`] costs.
+        pub fn weight() -> Weight {
+            T::DbWeight::get().reads_writes(2, 3)
+        }
+
+        /// Hand-estimated (ADR 0057; measure on capita-mini once a node
+        /// builds): the ledger's view of both accounts, the two records, the
+        /// order, the number and the hold read; eight entries written.
+        pub fn buy_weight() -> Weight {
+            T::DbWeight::get()
+                .reads_writes(12, 8)
+                .saturating_add(T::Goods::weight().saturating_mul(2))
+                .saturating_add(Weight::from_parts(40_000_000, 2_048))
+        }
+
+        /// Hand-estimated like [`Pallet::buy_weight`]: the sale, both
+        /// accounts, the hold and the record read, up to six entries
+        /// written, and the payment.
+        pub fn step_weight() -> Weight {
+            T::DbWeight::get()
+                .reads_writes(10, 7)
+                .saturating_add(T::Goods::weight())
+                .saturating_add(Weight::from_parts(40_000_000, 2_048))
+                .saturating_add(T::Ledger::pay_weight())
+        }
+    }
+
+    #[pallet::hooks]
+    impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
+        /// Settles what is due: at most [`SETTLED_PER_BLOCK`] sales.
+        fn on_initialize(_: BlockNumberFor<T>) -> Weight {
+            let look = T::DbWeight::get().reads(2);
+            let now = T::Ledger::now();
+            let Ok(today) = u32::try_from(now.secs() / DAY) else {
+                return look;
+            };
+            if today == 0 {
+                return look; // no clock yet
+            }
+            let mut spent = look;
+            let start = DueFrom::<T>::get();
+            let mut day = start.unwrap_or(today);
+            let (mut left, mut days) = (SETTLED_PER_BLOCK, DAYS_PER_BLOCK);
+            while day <= today && left > 0 && days > 0 {
+                spent = spent.saturating_add(T::DbWeight::get().reads(1));
+                let Some(number) = DueOn::<T>::iter_key_prefix(day).next() else {
+                    day = day.saturating_add(1);
+                    days = days.saturating_sub(1);
+                    continue;
+                };
+                left = left.saturating_sub(1);
+                spent = spent.saturating_add(Self::step_weight());
+                if with_storage_layer(|| Self::time_up(number)).is_err() {
+                    Self::postpone(day, number, now);
+                }
+            }
+            if start != Some(day) {
+                DueFrom::<T>::put(day);
+                spent = spent.saturating_add(T::DbWeight::get().writes(1));
+            }
+            spent
+        }
+
+        #[cfg(feature = "try-runtime")]
+        fn try_state(_: BlockNumberFor<T>) -> Result<(), sp_runtime::TryRuntimeError> {
+            Self::do_try_state().map_err(Into::into)
+        }
+    }
+
+    impl<T: Config> Pallet<T> {
+        /// A sale could not be settled today: an account is locked, or not
+        /// free to pay. Again tomorrow; the Capita stay held.
+        fn postpone(day: u32, number: u64, now: Timestamp) {
+            DueOn::<T>::remove(day, number);
+            let Some(sale) = Purchases::<T>::get(number) else {
+                return;
+            };
+            let Ok(due) = now.checked_add(Duration::from_secs(DAY)) else {
+                return;
+            };
+            if Self::write(number, &sale, Purchase { due, ..sale }).is_ok() {
+                Self::deposit_event(Event::Postponed { number, due });
+            }
+        }
+
+        /// The holds are the sums of the running sales, and every sale is
+        /// sorted under its order, its two accounts and its due day.
+        pub fn do_try_state() -> Result<(), &'static str> {
+            let mut held = alloc::collections::BTreeMap::<CoreId, u128>::new();
+            let mut sales: usize = 0;
+            for (number, sale) in Purchases::<T>::iter() {
+                sales = sales.saturating_add(1);
+                if number >= NextNumber::<T>::get() {
+                    return Err("a sale with a number still to come");
+                }
+                if Orders::<T>::get(sale.seller, sale.order) != Some(number) {
+                    return Err("a sale not found under its order");
+                }
+                if !SalesOf::<T>::contains_key(sale.buyer, number)
+                    || !SalesOf::<T>::contains_key(sale.seller, number)
+                {
+                    return Err("a sale not found under its accounts");
+                }
+                let day = Self::day_after(sale.due).map_err(|_| "a due time beyond bounds")?;
+                if !DueOn::<T>::contains_key(day, number) {
+                    return Err("a sale not found under its due day");
+                }
+                let buyer = T::Ledger::resolve(&sale.buyer);
+                if sale.stage.open() && !T::Ledger::gone(&buyer) {
+                    let sum = held.entry(buyer).or_default();
+                    *sum = sum.saturating_add(u128::from(sale.amount.cents()));
+                }
+            }
+            if Orders::<T>::iter().count() != sales || DueOn::<T>::iter().count() != sales {
+                return Err("an order or a due day without its sale");
+            }
+            let kept: alloc::collections::BTreeMap<CoreId, u128> = Held::<T>::iter()
+                .map(|(account, amount)| (account, u128::from(amount.cents())))
+                .collect();
+            if kept != held {
+                return Err("what is held differs from the running sales");
+            }
+            Ok(())
+        }
+    }
+}

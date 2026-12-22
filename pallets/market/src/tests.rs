@@ -1,0 +1,395 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Buying, delivering, complaining, moving, closing and the passing of time
+//! (ADR 0057).
+
+use capita_core::escrow::{Delivery, Stage, Verdict};
+use capita_core::types::{AccountId as CoreId, Amount, PersonId};
+use capita_goods::sanction::Step;
+use frame_support::traits::Hooks;
+use frame_support::{assert_noop, assert_ok};
+use sp_runtime::AccountId32;
+
+use crate::mock::*;
+use crate::{Before, DueOn, Error, Event, Orders, Purchases, SalesOf, Sellers, SETTLED_PER_BLOCK};
+
+const BUYER: u8 = 1;
+const SELLER: u8 = 2;
+const STRANGER: u8 = 3;
+const NOBODY: u8 = 4;
+const ITEM: [u8; 32] = [7; 32];
+
+fn account(n: u8) -> AccountId32 {
+    AccountId32::new([n; 32])
+}
+fn origin(n: u8) -> RuntimeOrigin {
+    RuntimeOrigin::signed(account(n))
+}
+fn root() -> RuntimeOrigin {
+    RuntimeOrigin::root()
+}
+fn cid(n: u8) -> CoreId {
+    CoreId([n; 32])
+}
+fn balance(n: u8) -> u64 {
+    with(|l| l.balances.get(&cid(n)).copied().unwrap_or(0))
+}
+fn held(n: u8) -> u64 {
+    Market::held(&cid(n)).cents()
+}
+fn day(n: u64) {
+    with(|l| l.now = T0 + n * DAY);
+}
+fn block() {
+    Market::on_initialize(1);
+    Market::do_try_state().unwrap();
+}
+fn stage(number: u64) -> Option<Stage> {
+    Purchases::<Test>::get(number).map(|p| p.stage)
+}
+fn buy(order: u8, cents: u64, delivery: Delivery) -> u64 {
+    let number = crate::NextNumber::<Test>::get();
+    assert_ok!(Market::buy(
+        origin(BUYER),
+        account(SELLER),
+        ITEM,
+        [order; 32],
+        Amount::from_cents(cents),
+        delivery
+    ));
+    Market::do_try_state().unwrap();
+    number
+}
+fn run(test: impl FnOnce()) {
+    new_test_ext().execute_with(|| {
+        with(|l| {
+            l.balances.insert(cid(BUYER), 1_000);
+            l.members.extend([cid(BUYER), cid(SELLER), cid(STRANGER)]);
+        });
+        test();
+        Market::do_try_state().unwrap();
+    });
+}
+
+#[test]
+fn the_price_is_locked_with_the_buyer_until_confirmed() {
+    run(|| {
+        let n = buy(1, 600, Delivery::Shipping);
+        assert_eq!((balance(BUYER), held(BUYER)), (1_000, 600));
+        assert_eq!(Orders::<Test>::get(cid(SELLER), [1; 32]), Some(n));
+        // held Capita buy nothing else
+        assert_noop!(
+            Market::buy(
+                origin(BUYER),
+                account(SELLER),
+                ITEM,
+                [2; 32],
+                Amount::from_cents(401),
+                Delivery::Digital
+            ),
+            Error::<Test>::NotEnough
+        );
+        assert_noop!(Market::sent(origin(BUYER), n), Error::<Test>::NotYours);
+        assert_ok!(Market::sent(origin(SELLER), n));
+        assert_noop!(Market::confirm(origin(SELLER), n), Error::<Test>::NotYours);
+        assert_noop!(
+            Market::confirm(origin(STRANGER), n),
+            Error::<Test>::NotYours
+        );
+        assert_ok!(Market::confirm(origin(BUYER), n));
+        assert_eq!((balance(BUYER), held(BUYER)), (400, 0));
+        assert_eq!(balance(SELLER), 600);
+        assert_eq!(
+            with(|l| l.sold.clone()),
+            vec![(cid(BUYER), cid(SELLER), ITEM, 600)]
+        );
+        // paid once
+        assert_noop!(Market::confirm(origin(BUYER), n), Error::<Test>::Ended);
+        assert_noop!(Market::give_back(origin(SELLER), n), Error::<Test>::Ended);
+        // the shop still finds its order, and nobody pays it twice
+        assert_eq!(stage(n), Some(Stage::Paid));
+        assert_noop!(
+            Market::buy(
+                origin(BUYER),
+                account(SELLER),
+                ITEM,
+                [1; 32],
+                Amount::from_cents(1),
+                Delivery::Digital
+            ),
+            Error::<Test>::OrderTaken
+        );
+        day(31);
+        block();
+        assert_eq!(stage(n), None);
+        assert_eq!(Orders::<Test>::iter().count(), 0);
+        assert_eq!(SalesOf::<Test>::iter().count(), 0);
+        assert_eq!(DueOn::<Test>::iter().count(), 0);
+    });
+}
+
+#[test]
+fn time_pays_the_seller_or_the_buyer_without_anybody() {
+    run(|| {
+        block();
+        let digital = buy(1, 100, Delivery::Digital);
+        let shipped = buy(2, 200, Delivery::Shipping);
+        let never = buy(3, 300, Delivery::Shipping);
+        assert_ok!(Market::sent(origin(SELLER), digital));
+        assert_ok!(Market::sent(origin(SELLER), shipped));
+        assert_noop!(
+            Market::settle(origin(STRANGER), digital),
+            Error::<Test>::TooEarly
+        );
+        day(6);
+        block();
+        assert_eq!(balance(SELLER), 0);
+        day(8);
+        block();
+        assert_eq!(balance(SELLER), 100);
+        day(30);
+        // at the very moment, if somebody asks
+        assert_ok!(Market::settle(origin(STRANGER), shipped));
+        assert_eq!(balance(SELLER), 300);
+        assert_eq!(held(BUYER), 300);
+        for d in 31..=61 {
+            day(d);
+            block();
+        }
+        assert_eq!(stage(never), Some(Stage::Refunded));
+        assert_eq!((balance(BUYER), held(BUYER)), (700, 0));
+        assert_eq!(balance(SELLER), 300);
+    });
+}
+
+#[test]
+fn a_block_settles_a_few_and_the_next_ones_the_rest() {
+    run(|| {
+        block();
+        for n in 0..12 {
+            let number = buy(n, 10, Delivery::Digital);
+            assert_ok!(Market::sent(origin(SELLER), number));
+        }
+        // the chain stood still for weeks
+        day(29);
+        let mut blocks = 0;
+        while balance(SELLER) < 120 {
+            block();
+            blocks += 1;
+            assert!(blocks < 10, "{} paid", balance(SELLER));
+            assert!(balance(SELLER) <= u64::from(SETTLED_PER_BLOCK) * 10 * blocks);
+        }
+        assert_eq!(held(BUYER), 0);
+    });
+}
+
+#[test]
+fn a_complaint_waits_for_the_decider_and_goes_on_the_record() {
+    run(|| {
+        for (n, step) in [(0_u8, Step::Warning), (1, Step::SellingBan)] {
+            let number = buy(n, 100, Delivery::Shipping);
+            assert_noop!(
+                Market::complain(origin(BUYER), number, [9; 32]),
+                Error::<Test>::WrongStage
+            );
+            assert_ok!(Market::sent(origin(SELLER), number));
+            assert_ok!(Market::complain(origin(BUYER), number, [9; 32]));
+            day(u64::from(n) + 40);
+            block();
+            assert_eq!(held(BUYER), 100, "held until decided");
+            assert_noop!(
+                Market::decide(origin(BUYER), number, Verdict::Refund, true),
+                sp_runtime::DispatchError::BadOrigin
+            );
+            assert_noop!(
+                Market::decide(root(), number, Verdict::Release, true),
+                Error::<Test>::WrongStage
+            );
+            assert_ok!(Market::decide(root(), number, Verdict::Refund, true));
+            assert_eq!((balance(BUYER), held(BUYER)), (1_000, 0));
+            let record = Sellers::<Test>::get(PersonId([SELLER; 32])).unwrap();
+            assert_eq!(Step::at(record.position), step);
+            day(u64::from(n) + 1);
+        }
+        let again = |who: u8| {
+            Market::buy(
+                origin(who),
+                account(SELLER),
+                ITEM,
+                [9; 32],
+                Amount::from_cents(1),
+                Delivery::Digital,
+            )
+        };
+        day(50);
+        assert_noop!(again(BUYER), Error::<Test>::SellerBanned);
+        // the objection was right
+        assert_noop!(
+            Market::forgive(origin(SELLER), PersonId([SELLER; 32])),
+            sp_runtime::DispatchError::BadOrigin
+        );
+        assert_ok!(Market::forgive(root(), PersonId([SELLER; 32])));
+        assert_ok!(again(BUYER));
+    });
+}
+
+#[test]
+fn an_undecided_complaint_ends_with_the_buyer() {
+    run(|| {
+        let n = buy(1, 100, Delivery::Digital);
+        assert_ok!(Market::sent(origin(SELLER), n));
+        day(8);
+        assert_noop!(
+            Market::complain(origin(BUYER), n, [9; 32]),
+            Error::<Test>::TooLate
+        );
+        day(1);
+        assert_ok!(Market::complain(origin(BUYER), n, [9; 32]));
+        for d in 2..=62 {
+            day(d);
+            block();
+        }
+        assert_eq!((balance(BUYER), held(BUYER)), (1_000, 0));
+        assert_eq!(stage(n), Some(Stage::Refunded));
+    });
+}
+
+#[test]
+fn the_earnings_of_a_new_work_are_paid_when_its_hold_ends() {
+    run(|| {
+        assert_ok!(Market::buy(
+            origin(BUYER),
+            account(SELLER),
+            NEW_WORK,
+            [1; 32],
+            Amount::from_cents(100),
+            Delivery::Digital
+        ));
+        assert_ok!(Market::confirm(origin(BUYER), 0));
+        assert_eq!((balance(SELLER), held(BUYER)), (0, 100));
+        for d in 1..=15 {
+            day(d);
+            block();
+        }
+        assert_eq!((balance(SELLER), held(BUYER)), (100, 0));
+    });
+}
+
+#[test]
+fn who_may_buy_and_sell() {
+    run(|| {
+        let buy = |who: u8, from: u8, cents: u64| {
+            Market::buy(
+                origin(who),
+                account(from),
+                ITEM,
+                [1; 32],
+                Amount::from_cents(cents),
+                Delivery::PickUp,
+            )
+        };
+        assert_noop!(buy(BUYER, SELLER, 0), Error::<Test>::NothingToPay);
+        assert_noop!(buy(BUYER, BUYER, 1), Error::<Test>::OwnGoods);
+        assert_noop!(buy(BUYER, NOBODY, 1), Error::<Test>::SellerNotVerified);
+        with(|l| {
+            l.members.push(cid(66));
+            l.balances.insert(cid(66), 10);
+            l.balances.insert(cid(NOBODY), 10);
+        });
+        // banned by the other ladder
+        assert_noop!(buy(66, SELLER, 1), Error::<Test>::BuyerBanned);
+        assert_noop!(buy(BUYER, 66, 1), Error::<Test>::SellerBanned);
+        // anyone may buy
+        assert_ok!(buy(NOBODY, SELLER, 1));
+        Open::set(&false);
+        assert_noop!(buy(BUYER, SELLER, 1), Error::<Test>::Closed);
+        // what was bought goes on when the market closes
+        assert_ok!(Market::confirm(origin(NOBODY), 0));
+        assert_eq!(balance(SELLER), 1);
+    });
+}
+
+#[test]
+fn cancelled_and_given_back() {
+    run(|| {
+        let a = buy(1, 100, Delivery::PickUp);
+        assert_noop!(Market::cancel(origin(BUYER), a), Error::<Test>::TooEarly);
+        assert_noop!(Market::sent(origin(SELLER), a), Error::<Test>::WrongStage);
+        day(7);
+        assert_ok!(Market::cancel(origin(BUYER), a));
+        let b = buy(2, 100, Delivery::Shipping);
+        assert_ok!(Market::sent(origin(SELLER), b));
+        assert_noop!(Market::give_back(origin(BUYER), b), Error::<Test>::NotYours);
+        assert_ok!(Market::give_back(origin(SELLER), b));
+        assert_eq!((balance(BUYER), held(BUYER)), (1_000, 0));
+        assert_eq!(with(|l| l.sold.len()), 0);
+    });
+}
+
+#[test]
+fn a_new_key_takes_the_sales_along() {
+    run(|| {
+        let n = buy(1, 100, Delivery::Shipping);
+        let (new_buyer, new_seller) = (11, 12);
+        with(|l| {
+            for (from, to) in [(BUYER, new_buyer), (SELLER, new_seller)] {
+                l.moved.insert(cid(from), cid(to));
+                l.members.push(cid(to));
+                let all = l.balances.remove(&cid(from)).unwrap_or(0);
+                l.balances.insert(cid(to), all);
+            }
+        });
+        Market::moved(&cid(BUYER), &cid(new_buyer));
+        Market::moved(&cid(SELLER), &cid(new_seller));
+        assert_eq!((held(BUYER), held(new_buyer)), (0, 100));
+        assert_eq!(Before::<Test>::get(cid(new_buyer)), Some(cid(BUYER)));
+        Market::do_try_state().unwrap();
+        assert_noop!(Market::sent(origin(SELLER), n), Error::<Test>::NotYours);
+        assert_ok!(Market::sent(origin(new_seller), n));
+        assert_ok!(Market::confirm(origin(new_buyer), n));
+        assert_eq!((balance(new_buyer), balance(new_seller)), (900, 100));
+    });
+}
+
+#[test]
+fn a_locked_account_is_tried_again_and_a_closed_one_ends_the_sale() {
+    run(|| {
+        block();
+        let n = buy(1, 100, Delivery::Digital);
+        assert_ok!(Market::sent(origin(SELLER), n));
+        with(|l| l.frozen.push(cid(BUYER)));
+        day(8);
+        block();
+        assert_eq!((stage(n), held(BUYER)), (Some(Stage::Sent), 100));
+        System::assert_last_event(
+            Event::Postponed {
+                number: n,
+                due: capita_core::types::Timestamp::from_secs(T0 + 9 * DAY),
+            }
+            .into(),
+        );
+        with(|l| l.frozen.clear());
+        day(10);
+        block();
+        assert_eq!(balance(SELLER), 100);
+        // the seller's account is closed: the buyer has the Capita back
+        let n = buy(2, 100, Delivery::Digital);
+        assert_ok!(Market::sent(origin(SELLER), n));
+        with(|l| l.closed.push(cid(SELLER)));
+        day(19);
+        block();
+        assert_eq!((stage(n), held(BUYER)), (Some(Stage::Refunded), 0));
+        with(|l| l.closed.clear());
+        // the buyer's, by the authority: nothing is left to pay with
+        let n = buy(3, 100, Delivery::Digital);
+        assert_ok!(Market::sent(origin(SELLER), n));
+        with(|l| {
+            l.closed.push(cid(BUYER));
+            l.balances.remove(&cid(BUYER));
+        });
+        Market::closed(&cid(BUYER));
+        Market::do_try_state().unwrap();
+        day(28);
+        block();
+        assert_eq!((stage(n), balance(SELLER)), (None, 100));
+    });
+}

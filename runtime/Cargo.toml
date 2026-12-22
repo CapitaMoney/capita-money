@@ -11,6 +11,7 @@ authors.workspace = true
 publish = false
 
 [dependencies]
+capita-goods = { workspace = true, features = ["scale"] }
 capita-core = { workspace = true }
 capita-credential = { workspace = true }
 capita-door = { workspace = true, features = ["scale", "serde"] }
@@ -24,6 +25,7 @@ pallet-capita-keys = { workspace = true }
 pallet-capita-funnel = { workspace = true }
 pallet-capita-family = { workspace = true }
 pallet-capita-kudos = { workspace = true }
+pallet-capita-market = { workspace = true }
 pallet-capita-quota = { workspace = true }
 pallet-capita-writers = { workspace = true }
 codec = { workspace = true, features = ["derive"] }
@@ -81,6 +83,7 @@ default = ["std"]
 std = [
     "capita-ballot/std",
     "capita-core/std",
+    "capita-goods/std",
     "capita-credential/std",
     "capita-door/std",
     "capita-rules/std",
@@ -101,6 +104,7 @@ std = [
     "pallet-capita-funnel/std",
     "pallet-capita-family/std",
     "pallet-capita-kudos/std",
+    "pallet-capita-market/std",
     "pallet-capita-quota/std",
     "pallet-capita-writers/std",
     "pallet-capita/std",
@@ -144,6 +148,7 @@ runtime-benchmarks = [
     "pallet-capita-funnel/runtime-benchmarks",
     "pallet-capita-family/runtime-benchmarks",
     "pallet-capita-kudos/runtime-benchmarks",
+    "pallet-capita-market/runtime-benchmarks",
     "pallet-capita-quota/runtime-benchmarks",
     "pallet-capita-writers/runtime-benchmarks",
     "pallet-offences/runtime-benchmarks",
@@ -165,6 +170,7 @@ try-runtime = [
     "pallet-capita-funnel/try-runtime",
     "pallet-capita-family/try-runtime",
     "pallet-capita-kudos/try-runtime",
+    "pallet-capita-market/try-runtime",
     "pallet-capita-quota/try-runtime",
     "pallet-capita-writers/try-runtime",
     "pallet-capita/try-runtime",

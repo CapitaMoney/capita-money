@@ -241,13 +241,14 @@ impl pallet_capita::Config for Runtime {
     type IdentityOrigin = EnsureRoot<AccountId>;
     type PurchaseOrigin = EnsureRoot<AccountId>;
     type CreditOrigin = EnsureRoot<AccountId>;
-    /// Paid sales between members, until the market with escrow exists
-    /// (ADR 0036, 2discuss AF).
+    /// Paid sales between members by hand (ADR 0036); the market counts its
+    /// own once `market.count_sales` is on (ADR 0057).
     type MarketOrigin = EnsureRoot<AccountId>;
     type TierGate = capita_core::ports::NoGate;
     /// The funnel notice counts payouts and payments (ADR 0046).
     type Watch = crate::funnel::Watchers;
-    /// Reserved kudos are held back in the giver's account (ADR 0048).
+    /// Reserved kudos (ADR 0048) and the price of running purchases (ADR
+    /// 0057) are held back in the account of who promised them.
     type Holds = crate::kudos::Holders;
     type Dependants = crate::family::Dependants;
     type WeightInfo = pallet_capita::weights::SubstrateWeight<Runtime>;
@@ -484,6 +485,33 @@ impl pallet_capita_kudos::Config for Runtime {
     type Ledger = crate::kudos::Ledger;
     type ReserveFor = KudosReserveFor;
     type MaxOpen = KudosMaxOpen;
+}
+
+parameter_types! {
+    /// `market.open` of `rules/alpha.toml`. Kept in storage like
+    /// `KeyMoveDelay`, so that root can open the market of a test chain
+    /// (`system.setStorage`, key `:MarketOpen:` hashed with twox_128).
+    pub storage MarketOpen: bool = capita_rules::alpha::MARKET_OPEN;
+    /// `market.count_sales` of `rules/alpha.toml`, in storage likewise.
+    pub storage MarketCountSales: bool = capita_rules::alpha::MARKET_COUNT_SALES;
+    /// `market.escrow.*` of `rules/alpha.toml`.
+    pub const MarketEscrow: capita_core::escrow::EscrowRules =
+        capita_rules::alpha::MARKET_ESCROW;
+    /// `market.seller.*` of `rules/alpha.toml`.
+    pub const MarketSeller: capita_goods::sanction::Ladder = capita_rules::alpha::MARKET_SELLER;
+}
+
+/// Every sale held until the goods are there (rules 36 and 42, ADR 0057).
+/// Root stands for the decider: the board of the Verein, later a jury of
+/// members (rule 27, Q4).
+impl pallet_capita_market::Config for Runtime {
+    type Ledger = crate::market::Ledger;
+    type Goods = ();
+    type DeciderOrigin = EnsureRoot<AccountId>;
+    type Open = MarketOpen;
+    type CountSales = MarketCountSales;
+    type Escrow = MarketEscrow;
+    type Seller = MarketSeller;
 }
 
 parameter_types! {

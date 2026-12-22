@@ -982,6 +982,65 @@ status = "default"
 source = "Claude's default, ADR 0048"
 note = "Most open reservations of one giver at a time. The ledger reads the giver's list with every payment the giver makes, so it stays short; ended ones make room."
 
+# ------------------------------------------------------------------ market
+# Every sale is held until the goods are there (rule 42), and what happens
+# to sellers of what is not as described (rule 36). ADR 0057. Read by the
+# ledger (`pallet-capita-market`).
+
+[market.open]
+value = false
+status = "default"
+source = "Claude's default, ADR 0057"
+note = "Whether anything can be bought on the ledger. false: every purchase is refused; the code stays. On once the market is in the app (task 2.56)."
+
+[market.count_sales]
+value = false
+status = "default"
+source = "Claude's default, ADR 0057 (counting limits C13)"
+note = "Whether a paid sale counts as market revenue, which decides how many new Capita may come. false: two friends could sell each other things that do not exist and raise everybody's payout; what stops that is not decided."
+
+[market.escrow.send_within]
+value = "7 days"
+status = "default"
+source = "rule 42 (Claude default C54, 2026-11-29)"
+note = "From then on the buyer may cancel what was not sent or handed over, and has the Capita back at once."
+
+[market.escrow.release_digital]
+value = "7 days"
+status = "default"
+source = "rule 42 (Claude default C54, 2026-11-29)"
+note = "Digital goods: without a complaint the seller is paid this long after the download was ready."
+
+[market.escrow.release_shipping]
+value = "30 days"
+status = "default"
+source = "rule 42 (Claude default C54, 2026-11-29)"
+note = "Shipped goods: without a complaint the seller is paid this long after \"sent\"."
+
+[market.escrow.max_hold]
+value = "60 days"
+status = "default"
+source = "Claude default C135 (2026-12-14)"
+note = "Nothing is held without end: a complaint nobody decided, and goods nobody sent, go back to the buyer after this time."
+
+[market.escrow.keep_ended]
+value = "30 days"
+status = "default"
+source = "Claude's default, ADR 0057"
+note = "How long an ended sale stays on the ledger, so that a shop can still look up whether its order was paid."
+
+[market.seller.ban_months]
+value = 3
+status = "decided"
+source = "rule 36 (owner O17 2026-11-22)"
+note = "Sellers of goods not as described: first a warning, then no selling for this many calendar months, then neither selling nor buying for as long."
+
+[market.seller.reset_after]
+value = "2 years"
+status = "default"
+source = "Claude's default, as goods.reset_after (rule 27)"
+note = "This long without a violation and the ladder of sellers starts again at the warning."
+
 # ---------------------------------------------------------------- register
 #
 # Rules that are behaviour, not numbers. They live in code; this list says
@@ -1286,8 +1345,8 @@ planned = "task 2.63 (shop button)"
 id = "escrow"
 rule = "Market payments are held until the buyer confirms the goods (escrow), then reach the seller."
 status = "decided"
-source = "rule 42"
-planned = "market in the app (task 2.56), after talk 2.6 (AR)"
+source = "rule 42 (owner O17, O55), rule 36; ADR 0057"
+code = ["crates/capita-core/src/escrow.rs", "pallets/market/src/lib.rs"]
 
 [[register]]
 id = "residence-proof"

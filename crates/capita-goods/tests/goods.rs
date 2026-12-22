@@ -56,13 +56,20 @@ fn a_month_is_the_17th_to_the_17th() {
 fn the_ladder_warns_then_bans_selling_then_everything() {
     let p = alpha();
     let mut r = Record::CLEAN;
-    let first = r.apply(&p, Offence::LeakedCopy, at(2026, 11, 17)).unwrap();
+    let first = r
+        .apply(p.ladder(), Offence::LeakedCopy, at(2026, 11, 17))
+        .unwrap();
     assert_eq!(first.step, Step::Warning);
     assert_eq!(first.selling_until, None);
     assert!(r.allows(Action::Sell, at(2026, 11, 18)));
-    assert_eq!(r.trust(&p, at(2026, 11, 18)).unwrap(), Trust::Reduced);
+    assert_eq!(
+        r.trust(p.ladder(), at(2026, 11, 18)).unwrap(),
+        Trust::Reduced
+    );
 
-    let second = r.apply(&p, Offence::LeakedCopy, at(2027, 1, 5)).unwrap();
+    let second = r
+        .apply(p.ladder(), Offence::LeakedCopy, at(2027, 1, 5))
+        .unwrap();
     assert_eq!(second.step, Step::SellingBan);
     assert_eq!(second.selling_until, Some(at(2027, 2, 5)));
     assert!(!r.allows(Action::Sell, at(2027, 1, 20)));
@@ -71,7 +78,9 @@ fn the_ladder_warns_then_bans_selling_then_everything() {
     assert!(r.allows(Action::Chat, at(2027, 1, 20)));
     assert!(r.allows(Action::Sell, at(2027, 2, 5)));
 
-    let third = r.apply(&p, Offence::LeakedCopy, at(2027, 3, 1)).unwrap();
+    let third = r
+        .apply(p.ladder(), Offence::LeakedCopy, at(2027, 3, 1))
+        .unwrap();
     assert_eq!(third.step, Step::FullBan);
     assert_eq!(third.full_until, Some(at(2027, 4, 1)));
     let during = at(2027, 3, 15);
@@ -100,7 +109,9 @@ fn the_ladder_warns_then_bans_selling_then_everything() {
     assert!(r.allows(Action::Send, at(2027, 4, 1)));
 
     // every further violation: the same full ban again
-    let fourth = r.apply(&p, Offence::LeakedCopy, at(2027, 6, 1)).unwrap();
+    let fourth = r
+        .apply(p.ladder(), Offence::LeakedCopy, at(2027, 6, 1))
+        .unwrap();
     assert_eq!((fourth.position, fourth.step), (4, Step::FullBan));
 }
 
@@ -109,10 +120,10 @@ fn bans_add_up() {
     let p = alpha();
     let mut r = Record::CLEAN;
     let day = at(2026, 11, 17);
-    r.apply(&p, Offence::LeakedCopy, day).unwrap();
-    r.apply(&p, Offence::LeakedCopy, day).unwrap();
-    let third = r.apply(&p, Offence::LeakedCopy, day).unwrap();
-    let fourth = r.apply(&p, Offence::LeakedCopy, day).unwrap();
+    r.apply(p.ladder(), Offence::LeakedCopy, day).unwrap();
+    r.apply(p.ladder(), Offence::LeakedCopy, day).unwrap();
+    let third = r.apply(p.ladder(), Offence::LeakedCopy, day).unwrap();
+    let fourth = r.apply(p.ladder(), Offence::LeakedCopy, day).unwrap();
     assert_eq!(third.full_until, Some(at(2026, 12, 17)));
     // the 4th ban starts when the 3rd ends
     assert_eq!(fourth.full_until, Some(at(2027, 1, 17)));
@@ -125,13 +136,18 @@ fn bans_add_up() {
 fn two_clean_years_start_the_ladder_again() {
     let p = alpha();
     let mut r = Record::CLEAN;
-    r.apply(&p, Offence::LeakedCopy, at(2026, 1, 1)).unwrap();
-    r.apply(&p, Offence::LeakedCopy, at(2026, 2, 1)).unwrap();
-    assert_eq!(r.trust(&p, at(2027, 12, 1)).unwrap(), Trust::Reduced);
+    r.apply(p.ladder(), Offence::LeakedCopy, at(2026, 1, 1))
+        .unwrap();
+    r.apply(p.ladder(), Offence::LeakedCopy, at(2026, 2, 1))
+        .unwrap();
+    assert_eq!(
+        r.trust(p.ladder(), at(2027, 12, 1)).unwrap(),
+        Trust::Reduced
+    );
     let later = at(2028, 3, 1);
-    assert_eq!(r.position_at(&p, later).unwrap(), 0);
-    assert_eq!(r.trust(&p, later).unwrap(), Trust::Ok);
-    let again = r.apply(&p, Offence::LeakedCopy, later).unwrap();
+    assert_eq!(r.position_at(p.ladder(), later).unwrap(), 0);
+    assert_eq!(r.trust(p.ladder(), later).unwrap(), Trust::Ok);
+    let again = r.apply(p.ladder(), Offence::LeakedCopy, later).unwrap();
     assert_eq!(again.step, Step::Warning);
 }
 
@@ -139,15 +155,22 @@ fn two_clean_years_start_the_ladder_again() {
 fn a_seller_of_a_stolen_work_skips_the_warning() {
     let p = alpha();
     let mut r = Record::CLEAN;
-    let first = r.apply(&p, Offence::StolenWork, at(2026, 11, 17)).unwrap();
+    let first = r
+        .apply(p.ladder(), Offence::StolenWork, at(2026, 11, 17))
+        .unwrap();
     assert_eq!(first.step, Step::SellingBan);
-    let second = r.apply(&p, Offence::StolenWork, at(2027, 1, 1)).unwrap();
+    let second = r
+        .apply(p.ladder(), Offence::StolenWork, at(2027, 1, 1))
+        .unwrap();
     assert_eq!(second.step, Step::FullBan);
 
     // a warned buyer who then sells a stolen work: the next step
     let mut r = Record::CLEAN;
-    r.apply(&p, Offence::LeakedCopy, at(2026, 11, 17)).unwrap();
-    let next = r.apply(&p, Offence::StolenWork, at(2026, 12, 1)).unwrap();
+    r.apply(p.ladder(), Offence::LeakedCopy, at(2026, 11, 17))
+        .unwrap();
+    let next = r
+        .apply(p.ladder(), Offence::StolenWork, at(2026, 12, 1))
+        .unwrap();
     assert_eq!(next.step, Step::SellingBan);
 }
 
@@ -155,9 +178,10 @@ fn a_seller_of_a_stolen_work_skips_the_warning() {
 fn a_clock_running_backwards_is_refused() {
     let p = alpha();
     let mut r = Record::CLEAN;
-    r.apply(&p, Offence::LeakedCopy, at(2026, 11, 17)).unwrap();
+    r.apply(p.ladder(), Offence::LeakedCopy, at(2026, 11, 17))
+        .unwrap();
     let e = r
-        .apply(&p, Offence::LeakedCopy, at(2026, 11, 1))
+        .apply(p.ladder(), Offence::LeakedCopy, at(2026, 11, 1))
         .unwrap_err();
     assert_eq!(e, GoodsError::Clock);
 }
@@ -311,4 +335,21 @@ fn first_registration_wins() {
         judge(&p, &print(OTHER, 7), &account(2), &works),
         Decision::Register
     );
+}
+
+#[test]
+fn a_violation_taken_back_opens_everything_again() {
+    let p = alpha();
+    let mut r = Record::CLEAN;
+    r.apply(p.ladder(), Offence::NotAsDescribed, at(2026, 1, 1))
+        .unwrap();
+    let ban = r
+        .apply(p.ladder(), Offence::NotAsDescribed, at(2026, 2, 1))
+        .unwrap();
+    assert_eq!(ban.step, Step::SellingBan);
+    let r = r.forgiven();
+    assert!(r.allows(Action::Sell, at(2026, 2, 2)));
+    assert_eq!(r.position, 1);
+    assert_eq!(r.forgiven(), Record::CLEAN);
+    assert_eq!(Record::CLEAN.forgiven(), Record::CLEAN);
 }

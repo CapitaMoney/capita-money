@@ -20,8 +20,8 @@
 //! starts again. Sellers see only the [`Trust`] of a member, never the
 //! record itself.
 
-use crate::{calendar::add_months, GoodsError, GoodsParams};
-use capita_core::types::Timestamp;
+use crate::{calendar::add_months, GoodsError};
+use capita_core::types::{Duration, Timestamp};
 
 /// What a member did, proven by the decider.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
