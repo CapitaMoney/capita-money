@@ -729,13 +729,16 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
         let (conn, _) = self.connect_host(&mailbox).await?;
         let batch = self.inner.config.fetch_batch.max(1);
         let mut new = 0usize;
+        // What has to stay does not hold up what lies behind it.
+        let mut stayed = 0u32;
         loop {
-            let (got, fresh) = timed(
+            let (got, kept, fresh) = timed(
                 self.inner.config.request_timeout,
-                self.fetch_once(&conn, batch, mailbox.key),
+                self.fetch_once(&conn, stayed, batch, mailbox.key),
             )
             .await?;
             new = new.saturating_add(fresh);
+            stayed = stayed.saturating_add(kept);
             if got < usize::try_from(batch).unwrap_or(usize::MAX) {
                 return Ok(new);
             }
@@ -745,11 +748,13 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
     async fn fetch_once(
         &self,
         conn: &T::Conn,
+        skip: u32,
         batch: u32,
         mailbox: NetKey,
-    ) -> Result<(usize, usize), NetError> {
+    ) -> Result<(usize, u32, usize), NetError> {
         let (mut w, mut r) = conn.open().await?;
-        write_frame(&mut w, &Request::Fetch { max: batch }.to_bytes()?).await?;
+        let ask = Request::Fetch { skip, max: batch };
+        write_frame(&mut w, &ask.to_bytes()?).await?;
         let max = self.inner.config.item_bytes.saturating_add(128);
         let mut items: Vec<Item> = Vec::new();
         loop {
@@ -780,14 +785,9 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
         write_frame(&mut w, &Reply::Ack(ack.clone()).to_bytes()?).await?;
         let done = Reply::from_bytes(&read_frame(&mut r, MAX_SMALL).await?)?.ok()?;
         finish(&mut w).await;
-        // Letters that stay are not asked for again in this round.
-        let got = if ack.len() == items.len() {
-            ack.len()
-        } else {
-            0
-        };
+        let stayed = u32::try_from(items.len().saturating_sub(ack.len())).unwrap_or(u32::MAX);
         match done {
-            Reply::Ok => Ok((got, fresh)),
+            Reply::Ok => Ok((items.len(), stayed, fresh)),
             _ => Err(NetError::Malformed("answer to an ack")),
         }
     }

@@ -17,7 +17,7 @@ export const manifest = Object.freeze({
   rules: ["chat"],
   uses: [
     "go", "toast", "scan", "store", "bus", "words", "ui", "device.ready", "device.current", "device.read",
-    "device.keyRaw", "device.prove", "device.nameCard", "device.serviceInfo",
+    "device.keyRaw", "device.prove", "device.nameCard", "device.serviceInfo", "device.onForget",
   ],
   events: { on: ["core.screen.home"], emit: [] },
   styles: ["chat.css"],
@@ -99,7 +99,9 @@ export function install(core) {
   /** Words for what went wrong; null when nothing needs saying. */
   const why = (e) => (Object.hasOwn(WORDS, e?.code ?? "") ? WORDS[e.code]() : e?.code === "other" ? t("Something went wrong.") : ui.plain(e));
   const say = (e) => { const w = why(e); if (w) toast(w); };
-  const nameOf = (p) => p.name || t("Somebody without a name");
+  // A name may come from a code somebody made: no signs that turn the writing round.
+  const nameOf = (p) => (p.name ?? "").replace(/[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, "") || t("Somebody without a name");
+  D.onForget(() => phone.leave());
 
   // ------------------------------------------------------------ what the module says
   const screen = () => document.querySelector(".screen.on")?.dataset.screen;
@@ -186,7 +188,10 @@ export function install(core) {
       const more = document.createElement("span");
       more.className = "when";
       const n = unread(p.chat);
-      more.textContent = p.stands === "asked" ? t("Asked. Waiting for their yes.") : n === 1 ? t("1 new message") : n ? t("{n} new messages", { n }) : "";
+      more.textContent = [
+        p.name && !p.named ? t("name not confirmed") : "",
+        p.stands === "asked" ? t("Asked. Waiting for their yes.") : n === 1 ? t("1 new message") : n ? t("{n} new messages", { n }) : "",
+      ].filter(Boolean).join(" · ");
       left.append(more);
       li.append(left);
       li.tabIndex = 0;

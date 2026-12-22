@@ -39,7 +39,12 @@ export const fromHexAccount = (text) => K.fromHex(text);
 export const keyRaw = () => K.fromHex(saved.key.raw);
 
 /** Forgets the network, this device's key and account (the demo stays). */
+let forgetting = [];
+/** `fn()` runs when this device leaves its account: a feature deletes what it kept of its own. */
+export function onForget(fn) { forgetting.push(fn); }
+
 export async function forget() {
+  for (const fn of forgetting) await fn().catch((e) => console.warn("not all forgotten", e));
   saved = null;
   lightStarting = null;
   await L.stop();

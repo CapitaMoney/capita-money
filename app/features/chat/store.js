@@ -19,16 +19,16 @@ const done = (tx) => new Promise((ok, no) => {
   tx.onabort = tx.onerror = () => no(tx.error ?? new Error("not kept"));
 });
 
-/** Forgets the chats of accounts this phone no longer has. */
-async function dropOthers(account) {
-  const mine = PREFIX + account.slice(0, 32);
+/** Forgets the chats of accounts this phone no longer has; without `account` all of them. */
+export async function dropChats(account = null) {
+  const mine = account && PREFIX + account.slice(0, 32);
   for (const { name } of (await indexedDB.databases?.().catch(() => [])) ?? []) {
-    if (name?.startsWith(PREFIX) && !name.startsWith(mine)) indexedDB.deleteDatabase(name);
+    if (name?.startsWith(PREFIX) && !(mine && name.startsWith(mine))) indexedDB.deleteDatabase(name);
   }
 }
 
 export async function openStore(account, audience) {
-  await dropOthers(account);
+  await dropChats(account);
   const open = indexedDB.open(`${PREFIX}${account.slice(0, 32)}-${audience.replace(/^0x/, "").slice(0, 16)}`, 1);
   open.onupgradeneeded = () => {
     const db = open.result;
@@ -63,6 +63,7 @@ export async function openStore(account, audience) {
   const ofChat = (chat) => IDBKeyRange.bound([chat, 0], [chat, Infinity]);
 
   return {
+    close: () => db.close(),
     /** What the Rust side had kept: [[key hex, bytes], …]. */
     async entries() {
       const s = at("entries").objectStore("entries");

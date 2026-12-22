@@ -68,7 +68,14 @@ fn hello_bytes(me: &Role) -> Result<Vec<u8>, NetError> {
     match me {
         Role::Member { identity, reach } => {
             out.push(1);
-            put_long(&mut out, &identity.to_bytes()?, "identity")?;
+            // Without the name: the dialing side shows itself before it
+            // knows who answers, and a mailbox needs no names. Who chats
+            // gets the name in the request, the welcome and the card.
+            let nameless = Identity {
+                cert: identity.cert.clone(),
+                name: None,
+            };
+            put_long(&mut out, &nameless.to_bytes()?, "identity")?;
             put_long(&mut out, &reach.to_bytes()?, "reach")?;
         }
         Role::Host => out.push(2),

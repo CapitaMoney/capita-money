@@ -636,6 +636,8 @@ pub struct ChatRules {
     pub mailbox_item_bytes: Rule<u32>,
     /// Most bytes one device's box at a mailbox holds.
     pub mailbox_box_bytes: Rule<u32>,
+    /// Most boxes one account has at a mailbox.
+    pub mailbox_boxes_per_person: Rule<u16>,
     /// Days a forum keeper keeps a post for devices that were offline.
     pub forum_keep_days: Rule<u32>,
     /// Seconds an account read from the chain counts before it is read again (ADR 0070).
@@ -1376,6 +1378,9 @@ impl RuleSet {
                 "at least 4096: a chat message of the longest text must fit",
             ));
         }
+        if self.chat.mailbox_boxes_per_person.value == 0 {
+            return Err(Error::at("chat.mailbox_boxes_per_person", "at least 1"));
+        }
         if self.chat.mailbox_box_bytes.value < self.chat.mailbox_item_bytes.value {
             return Err(Error::at(
                 "chat.mailbox_box_bytes",
@@ -2105,6 +2110,11 @@ impl RuleSet {
                 "chat.mailbox_box_bytes",
                 &chat.mailbox_box_bytes,
                 chat.mailbox_box_bytes.value.to_string(),
+            ),
+            value(
+                "chat.mailbox_boxes_per_person",
+                &chat.mailbox_boxes_per_person,
+                chat.mailbox_boxes_per_person.value.to_string(),
             ),
             value(
                 "chat.forum_keep_days",

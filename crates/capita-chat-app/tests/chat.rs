@@ -20,13 +20,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use capita_chat::name::NameCard;
+use capita_chat::reach::SignedReach;
+use capita_chat::seal::{BoxKey, Letter, LetterKind};
 use capita_chat::Denied;
-use capita_chat_app::book::Entries;
+use capita_chat_app::book::{Book, Entries};
 use capita_chat_app::chat::{Keep, Message, News, Refused, Save, Stands, Status};
 use capita_chat_app::{Chat, Code};
 use capita_chat_net::host::{Host, MemoryStore, Store as _};
 use capita_chat_net::memory::{MemoryNet, MemoryTransport};
 use capita_chat_net::transport::BoxFuture;
+use capita_chat_net::wire::Item;
 use capita_chat_net::Transport as _;
 use capita_keys::encoding::account_of;
 use capita_keys::types::{AccountBytes, DeviceKey, Proof};
@@ -283,7 +286,7 @@ async fn a_phone_that_is_off_finds_everything_in_its_mailbox() {
     let code = bob.code().await;
     n.off(&bob, true).await;
     alice.app.ask(&code).await.unwrap();
-    until(|| async { !n.host.store().list(&code.chat_key, 9).is_empty() }).await;
+    until(|| async { !n.host.store().list(&code.chat_key, 0, 9).is_empty() }).await;
     assert_eq!(bob.stands(&alice).await, None);
     n.off(&bob, false).await;
     bob.app.tick().await.unwrap();
@@ -306,7 +309,7 @@ async fn a_phone_that_is_off_finds_everything_in_its_mailbox() {
     let mut texts = alice.texts();
     texts.sort();
     assert_eq!(texts, ["one", "three", "two"]);
-    assert!(n.host.store().list(&alice.chat().await, 9).is_empty());
+    assert!(n.host.store().list(&alice.chat().await, 0, 9).is_empty());
 }
 
 #[tokio::test]
@@ -332,8 +335,16 @@ async fn chats_go_on_after_a_restart_and_written_letters_are_not_lost() {
 
 #[tokio::test]
 async fn no_is_not_told_and_not_asked_again() {
+    // Which of two that both asked opens the chat depends on their keys.
+    tokio::join!(no_and_then_yes(true), no_and_then_yes(false));
+}
+
+async fn no_and_then_yes(alice_first: bool) {
     let n = Net::new().await;
-    let (alice, bob) = (n.phone(1).await, n.phone(2).await);
+    let (mut alice, mut bob) = (n.phone(1).await, n.phone(2).await);
+    if (alice.chat().await < bob.chat().await) != alice_first {
+        std::mem::swap(&mut alice, &mut bob);
+    }
     alice.app.ask(&bob.code().await).await.unwrap();
     until(|| async { bob.stands(&alice).await.is_some() }).await;
     bob.app.decline(&alice.chat().await).await.unwrap();
@@ -359,11 +370,11 @@ async fn two_that_ask_each_other_at_once_get_one_chat() {
     n.off(&bob, true).await;
     n.off(&alice, false).await;
     alice.app.ask(&b).await.unwrap();
-    until(|| async { !n.host.store().list(&b.chat_key, 9).is_empty() }).await;
+    until(|| async { !n.host.store().list(&b.chat_key, 0, 9).is_empty() }).await;
     n.off(&alice, true).await;
     n.off(&bob, false).await;
     bob.app.ask(&a).await.unwrap();
-    until(|| async { !n.host.store().list(&a.chat_key, 9).is_empty() }).await;
+    until(|| async { !n.host.store().list(&a.chat_key, 0, 9).is_empty() }).await;
     n.off(&alice, false).await;
     until(|| async {
         let _ = alice.app.tick().await;
@@ -510,4 +521,116 @@ async fn the_quota_lets_messages_wait() {
     n.w.advance(DAY);
     alice.app.tick().await.unwrap();
     until(|| async { bob.texts().len() == limit }).await;
+}
+
+impl Phone {
+    /// What `other` was sent in a request, as its phone opened it.
+    async fn request_from(&self, n: &Net, other: &Phone) -> Letter {
+        let seeds = Book::read(&self.disk.entries.lock().unwrap().clone())
+            .unwrap()
+            .unwrap()
+            .seeds;
+        let open = BoxKey::from_seed(seeds.letters).unwrap();
+        let to = self.chat().await;
+        n.off(self, true).await;
+        other.app.ask(&self.code().await).await.unwrap();
+        until(|| async { !n.host.store().list(&to, 0, 9).is_empty() }).await;
+        let kept = n.host.store().list(&to, 0, 9);
+        n.off(self, false).await;
+        open.open(&kept[0].sealed).unwrap()
+    }
+}
+
+/// Puts a letter into somebody's box, as any member can.
+async fn drop_in(n: &Net, to: &Phone, seed: u8, letter: &Letter) {
+    let code = to.code().await;
+    let box_key = {
+        let kept = n.host.store().registration(&code.chat_key).unwrap();
+        SignedReach::from_bytes(&kept.reach).unwrap().reach.box_key
+    };
+    let item = Item {
+        id: letter.id(),
+        at: n.w.now.load(Ordering::SeqCst) + u64::from(seed),
+        sealed: letter.seal(&box_key).unwrap(),
+    };
+    n.host.store().put(&code.chat_key, &item).unwrap();
+}
+
+#[tokio::test]
+async fn a_request_counts_only_for_the_phone_it_asked() {
+    let n = Net::new().await;
+    let (alice, carol) = n.friends(1, 3).await;
+    let bob = n.phone(2).await;
+    let dave = n.phone(4).await;
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    // Alice asks Bob; Bob hands the request on to Carol and to Dave.
+    let request = bob.request_from(&n, &alice).await;
+    drop_in(&n, &carol, 0, &request).await;
+    drop_in(&n, &dave, 0, &request).await;
+    for p in [&carol, &dave] {
+        p.app.tick().await.unwrap();
+        assert!(n.host.store().list(&p.chat().await, 0, 9).is_empty());
+    }
+    // Carol is not told that Alice has a new phone, Dave not that she asks.
+    assert!(!carol.app.people().await[0].again);
+    assert_eq!(dave.stands(&alice).await, None);
+    // Bob, who was asked, sees it.
+    bob.app.tick().await.unwrap();
+    assert_eq!(bob.stands(&alice).await, Some(Stands::Asking));
+}
+
+#[tokio::test]
+async fn letters_of_no_known_chat_do_not_block_the_mailbox() {
+    let n = Net::new().await;
+    let (alice, bob) = n.friends(1, 2).await;
+    let carol = n.phone(3).await;
+    // Bob waits for Carol, so a letter of an unknown chat could be hers.
+    n.off(&carol, true).await;
+    bob.app.ask(&carol.code().await).await.unwrap();
+    n.off(&bob, true).await;
+    // Messages of a chat Bob is not in: well-formed, many, the oldest.
+    let (dave, erin) = n.friends(4, 5).await;
+    n.off(&erin, true).await;
+    dave.say(&erin, "not for Bob").await;
+    let erins = erin.chat().await;
+    until(|| async { !n.host.store().list(&erins, 0, 9).is_empty() }).await;
+    let sealed = n.host.store().list(&erins, 0, 9).pop().unwrap().sealed;
+    let kept = erin.disk.entries.lock().unwrap().clone();
+    let seeds = Book::read(&kept).unwrap().unwrap().seeds;
+    let real = BoxKey::from_seed(seeds.letters)
+        .unwrap()
+        .open(&sealed)
+        .unwrap();
+    for i in 0..150u8 {
+        // Another letter each time: the bytes after the group id differ.
+        let mut body = real.body.clone();
+        let last = body.len() - 1;
+        body[last] = i;
+        drop_in(&n, &bob, 0, &Letter::new(LetterKind::Mls, body)).await;
+    }
+    // A friend's message lies behind them.
+    n.w.now.fetch_add(1000, Ordering::SeqCst);
+    let bobs = bob.chat().await;
+    alice.say(&bob, "hello").await;
+    until(|| async { n.host.store().list(&bobs, 0, 500).len() >= 151 }).await;
+    n.off(&bob, false).await;
+    bob.app.tick().await.unwrap();
+    assert_eq!(bob.texts(), ["hello"]);
+    // They stay for one more round, then they are gone.
+    bob.app.tick().await.unwrap();
+    assert!(n.host.store().list(&bobs, 0, 500).is_empty());
+}
+
+#[tokio::test]
+async fn one_account_has_one_request_at_a_time() {
+    let n = Net::new().await;
+    let bob = n.phone(2).await;
+    // The same person on two phones, one after the other.
+    let first = n.phone(1).await;
+    first.app.ask(&bob.code().await).await.unwrap();
+    until(|| async { bob.stands(&first).await == Some(Stands::Asking) }).await;
+    let second = n.phone(1).await;
+    second.app.ask(&bob.code().await).await.unwrap();
+    until(|| async { bob.stands(&second).await == Some(Stands::Asking) }).await;
+    assert_eq!(bob.app.people().await.len(), 1);
 }

@@ -6,7 +6,7 @@
 // mailbox.
 import { proofBytes } from "../../chain/keys.js";
 import { RULES } from "./rules.js";
-import { openStore } from "./store.js";
+import { dropChats, openStore } from "./store.js";
 
 /** While the app is in front: fetch and send again this often. */
 const ROUND = 30_000;
@@ -22,12 +22,16 @@ export function module() {
   return loading;
 }
 
-/** One window only: two would use the same keys twice. Held until the page closes. */
+/**
+ * One window only: two would use the same keys twice. Answers what lets go
+ * again, or null if another window holds it; held until then or until the
+ * page closes.
+ */
 function alone(name) {
   return new Promise((ok, no) => {
     navigator.locks.request(name, { ifAvailable: true }, (lock) => {
-      ok(!!lock);
-      return lock ? new Promise(() => {}) : undefined;
+      if (!lock) return void ok(null);
+      return new Promise((release) => ok(release));
     }).catch(no);
   });
 }
@@ -39,7 +43,7 @@ const fail = (code) => Object.assign(new Error(`chat: ${code}`), { code });
  * `heard(news)`: called with what came or changed.
  */
 export function chatPhone({ D, store, heard }) {
-  let opening = null, phone = null, db = null, online = false, going = null, round = 0, leaving = 0;
+  let opening = null, phone = null, db = null, release = null, online = false, going = null, round = 0, leaving = 0, watching = false;
 
   const kept = (k) => { try { return JSON.parse(store.get(k) ?? "null"); } catch { return null; } };
   /** From the network if it answers, else what it said last. */
@@ -59,7 +63,8 @@ export function chatPhone({ D, store, heard }) {
     if (!globalThis.isSecureContext || !globalThis.indexedDB || !navigator.locks) throw fail("no-browser");
     const { account, audience } = D.current();
     const m = await module();
-    if (!(await alone(`capita-chat-${account}`))) throw fail("elsewhere");
+    release = await alone(`capita-chat-${account}`);
+    if (!release) throw fail("elsewhere");
     const read = (address) => D.read(address);
     const trusted = await known("trusted", async () => JSON.parse(await m.trusted(read)));
     db = await openStore(account, audience);
@@ -71,6 +76,13 @@ export function chatPhone({ D, store, heard }) {
     };
     phone = await m.ChatPhone.open(audience, JSON.stringify(trusted), JSON.stringify(RULES), await db.entries(), read, keep);
     return phone;
+  }
+
+  /** Lets go of store and lock; the next look opens afresh. */
+  function shut() {
+    db?.close();
+    release?.();
+    opening = phone = db = release = null;
   }
 
   async function goOnline() {
@@ -95,8 +107,11 @@ export function chatPhone({ D, store, heard }) {
   function watch() {
     if (round) return;
     round = setInterval(beat, ROUND);
+    if (watching) return;
+    watching = true;
     document.addEventListener("visibilitychange", () => {
       clearTimeout(leaving);
+      if (!phone) return;
       if (!document.hidden) return beat();
       leaving = setTimeout(async () => { if (online) { online = false; await phone.goOffline(); } }, LINGER);
     });
@@ -105,8 +120,18 @@ export function chatPhone({ D, store, heard }) {
   return {
     /** Opens the chat of this phone (its keys and chats); again is free. */
     open() {
-      opening ??= open().catch((e) => { opening = null; throw e; });
+      opening ??= open().catch((e) => { shut(); throw e; });
       return opening;
+    },
+    /** This device leaves its account: off the network, and all chats deleted. */
+    async leave() {
+      clearInterval(round);
+      round = 0;
+      const p = phone;
+      if (online) await p.goOffline().catch(() => {});
+      online = false;
+      shut();
+      await dropChats();
     },
     /** Goes on the network and stays there while the app is in front. */
     async start() {

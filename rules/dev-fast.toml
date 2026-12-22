@@ -702,6 +702,12 @@ status = "default"
 source = "ADR 0039 (Claude's default)"
 note = "Most bytes (16 MiB) one device's box at a mailbox holds. Beyond it the mailbox refuses new letters for that device until it fetches; the senders keep them and try again."
 
+[chat.mailbox_boxes_per_person]
+value = 8
+status = "default"
+source = "ADR 0070 (Claude's default)"
+note = "Most boxes one account has at a mailbox: one for each of its devices, and every fresh install is a new device. Beyond it the account's own oldest box makes room, so nobody fills a mailbox with boxes."
+
 [chat.forum_keep_days]
 value = 30
 status = "default"

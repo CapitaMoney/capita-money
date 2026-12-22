@@ -46,10 +46,9 @@ pub trait ChainView {
     /// Whether the answers about `account` count: a view that could not
     /// read the chain (and holds nothing fresh enough) says `false`, and
     /// whoever asks tries again later instead of refusing for good.
-    fn knows(&self, account: &AccountBytes) -> bool {
-        let _ = account;
-        true
-    }
+    /// No default on purpose: a view that wraps another one has to pass the
+    /// question on.
+    fn knows(&self, account: &AccountBytes) -> bool;
     /// The account, if it exists.
     fn account(&self, account: &AccountBytes) -> Option<AccountInfo>;
     /// The first (oldest) account of a person. A younger one is a double
@@ -104,6 +103,10 @@ impl MemoryChain {
 }
 
 impl ChainView for MemoryChain {
+    fn knows(&self, _: &AccountBytes) -> bool {
+        true
+    }
+
     fn account(&self, account: &AccountBytes) -> Option<AccountInfo> {
         self.accounts.get(account).cloned()
     }

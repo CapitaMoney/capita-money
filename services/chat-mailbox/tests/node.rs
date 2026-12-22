@@ -7,8 +7,9 @@
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::TcpListener;
 
-use capita_chat_mailbox::NodeSource;
-use capita_chat_net::live::{Source as _, Trusted};
+use capita_chat::chain::ChainView as _;
+use capita_chat_mailbox::{Members, NodeSource};
+use capita_chat_net::live::{LiveChain, Source as _, Trusted};
 
 /// A node that knows one value and refuses one address; answers `n` times.
 fn node(n: usize) -> String {
@@ -69,4 +70,19 @@ async fn values_and_errors_of_the_node_are_told_apart() {
 async fn a_chain_that_trusts_nobody_yet() {
     let trusted = Trusted::read(&NodeSource::new(&node(3))).await.unwrap();
     assert_eq!(trusted, Trusted::default());
+}
+
+#[tokio::test]
+async fn a_node_that_is_gone_is_no_no() {
+    // The first question is answered, then nobody is there.
+    let chain = LiveChain::new(
+        std::sync::Arc::new(NodeSource::new(&node(0))),
+        std::sync::Arc::new(|| 1_000),
+        60,
+        3600,
+    );
+    let members = Members::Chain(chain);
+    members.refresh([1; 32]).await;
+    // Not „no such account": whoever asks is told to come again.
+    assert!(!members.knows(&[1; 32]));
 }

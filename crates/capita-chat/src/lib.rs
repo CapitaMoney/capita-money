@@ -39,6 +39,7 @@
 //! - [`reach`]: the **reach card** – where a device waits on the network
 //!   (its network key, relays, mailbox) and the key letters are sealed
 //!   to, signed by its chat key (ADR 0039).
+//! - [`request`]: asking somebody for a chat, signed for that one phone.
 //! - [`seal`]: **sealed letters** – what travels to a device directly or
 //!   through a mailbox, encrypted to its box key (HPKE, RFC 9180): a
 //!   mailbox sees no content, not even the MLS header.
@@ -60,6 +61,7 @@ pub mod name;
 pub mod post;
 pub mod quota;
 pub mod reach;
+pub mod request;
 pub mod rights;
 pub mod seal;
 

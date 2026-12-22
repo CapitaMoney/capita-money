@@ -19,7 +19,7 @@
 //! a phone that is not there does not hold up the others.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, PoisonError, RwLock, Weak};
+use std::sync::{Arc, Mutex as Lock, PoisonError, RwLock, Weak};
 
 use capita_chat::cert::{ChatCert, Kind, SignedCert};
 use capita_chat::chain::ChainView;
@@ -29,11 +29,12 @@ use capita_chat::group::{chat_of, ChatDevice};
 use capita_chat::message::ChatMessage;
 use capita_chat::name::NameCard;
 use capita_chat::reach::{Hop, SignedReach};
+use capita_chat::request::SignedRequest;
 use capita_chat::rights::may_post;
 use capita_chat::seal::{BoxKey, Letter, LetterKind};
 use capita_chat::{ChatError, Context, Denied};
 use capita_chat_net::check::Checker;
-use capita_chat_net::node::{draft_reach, Delivery, Incoming, Node, NodeConfig, Sink};
+use capita_chat_net::node::{draft_reach, Delivery, Incoming, Node, NodeConfig, Sink, Via};
 use capita_chat_net::transport::BoxFuture;
 use capita_chat_net::{NetError, Refusal, Transport};
 use capita_keys::types::{AccountBytes, DeviceKey, Proof};
@@ -42,7 +43,8 @@ use tokio::sync::{oneshot, Mutex, MutexGuard};
 use crate::book::{Book, Contact, Entries, State};
 use crate::code::Code;
 
-/// Most requests of strangers kept at a time; more are left in the mailbox.
+/// Most people whose requests wait at a time (one each); further ones are
+/// dropped – they can ask again.
 const MAX_ASKING: usize = 50;
 /// Most fetches in one [`Chat::tick`].
 const ROUNDS: usize = 5;
@@ -247,6 +249,39 @@ struct Inner<T: Transport, C> {
     node: RwLock<Option<Node<T, C>>>,
     /// One round of sending at a time.
     sending: Mutex<()>,
+    /// One [`Chat::tick`] at a time.
+    ticking: Mutex<()>,
+    waits: Lock<Waits>,
+}
+
+/// Letters in the mailbox that belong to no chat known here. The welcome that
+/// opens their chat may lie behind them, so they stay for one more round –
+/// and no longer: anybody can send such letters.
+#[derive(Default)]
+struct Waits {
+    round: u64,
+    /// The round a letter was first seen in.
+    seen: BTreeMap<[u8; 32], u64>,
+    /// A welcome could not be dealt with in this round, or the one before.
+    welcome: (bool, bool),
+}
+
+impl Waits {
+    fn next_round(&mut self) {
+        let last = self.round;
+        self.round = last.saturating_add(1);
+        self.welcome = (false, self.welcome.0);
+        if !self.welcome.1 {
+            self.seen.retain(|_, r| *r >= last);
+        }
+    }
+
+    /// Whether the letter `id` may stay in the mailbox.
+    fn may_wait(&mut self, id: [u8; 32]) -> bool {
+        let round = self.round;
+        let first = *self.seen.entry(id).or_insert(round);
+        first == round || self.welcome.0 || self.welcome.1
+    }
 }
 
 /// One phone's chat. Cloning gives another handle.
@@ -276,20 +311,16 @@ fn all(book: &Book, device: &ChatDevice) -> Result<Entries, ChatError> {
     Ok(all)
 }
 
-/// A request: reach card, key package.
-fn request(reach: &SignedReach, key_package: &[u8]) -> Result<Letter, ChatError> {
-    let mut body = Vec::new();
-    put_long(&mut body, &reach.to_bytes()?, "reach")?;
-    put_long(&mut body, key_package, "key package")?;
-    Ok(Letter::new(LetterKind::Request, body))
-}
-
-fn read_request(body: &[u8]) -> Result<(SignedReach, Vec<u8>), ChatError> {
-    let mut r = Reader::new(body);
-    let reach = SignedReach::from_bytes(r.long("reach")?)?;
-    let key_package = r.long("key package")?.to_vec();
-    r.end("request")?;
-    Ok((reach, key_package))
+/// This phone's request to the phone `to`.
+fn request(
+    live: &Live,
+    to: &[u8; 32],
+    mine: SignedReach,
+    answer: bool,
+) -> Result<Letter, ChatError> {
+    let key_package = live.device.key_package()?;
+    let request = SignedRequest::new(&live.device, to, mine, key_package, answer)?;
+    Ok(Letter::new(LetterKind::Request, request.to_bytes()?))
 }
 
 /// A card: identity, reach card.
@@ -358,6 +389,8 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
                 }),
                 node: RwLock::new(None),
                 sending: Mutex::new(()),
+                ticking: Mutex::new(()),
+                waits: Lock::new(Waits::default()),
             }),
         };
         // A new phone's keys are kept before anybody hears of them.
@@ -445,6 +478,13 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
             .ok_or(Refused::SignIn)?;
         self.refresh(&me).await?;
         Ok(me)
+    }
+
+    fn waits(&self) -> std::sync::MutexGuard<'_, Waits> {
+        self.inner
+            .waits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn node(&self) -> Option<Node<T, C>> {
@@ -594,8 +634,8 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
                 let (tx, rx) = oneshot::channel();
                 n0_future::task::spawn(async move {
                     let kept = match (weak.upgrade(), incoming) {
-                        (Some(inner), Incoming::Letter { id, letter, .. }) => {
-                            Self { inner }.take(id, letter).await
+                        (Some(inner), Incoming::Letter { id, letter, via }) => {
+                            Self { inner }.take(id, letter, &via).await
                         }
                         // Forums have no screens yet.
                         (Some(_), Incoming::Post { .. }) => true,
@@ -618,6 +658,8 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
         let Some(node) = self.node() else {
             return Err(Refused::Offline);
         };
+        let _one = self.inner.ticking.lock().await;
+        self.waits().next_round();
         self.me().await?;
         let today = self.inner.checker.today();
         let days = self.inner.checker.cert_days;
@@ -749,8 +791,17 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
             .map_err(|_| Refused::NotFound)?;
         let mine = node.reach();
         let mut live = self.inner.live.lock().await;
+        // Their request or welcome may have come while this phone looked.
+        match live.book.contacts.get(&code.chat_key).map(|c| &c.state) {
+            Some(State::Open(_)) => return Err(Refused::Known),
+            Some(State::Asking(_)) => {
+                drop(live);
+                return self.accept(&code.chat_key).await;
+            }
+            _ => {}
+        }
         self.step(&mut live, |live, _, _| {
-            let key_package = live.device.key_package()?;
+            let request = request(live, &code.chat_key, mine, false)?;
             live.book.declined.remove(&code.account);
             live.book.contacts.insert(
                 code.chat_key,
@@ -768,8 +819,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
                 },
             );
             live.book.out.retain(|_, o| o.to != code.chat_key);
-            live.book
-                .post(code.chat_key, request(&mine, &key_package)?, false);
+            live.book.post(code.chat_key, request, false);
             Ok(())
         })
         .await?;
@@ -1087,7 +1137,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
     // ---------------------------------------------------- receiving
 
     /// Deals with a letter that came; `true` once nobody needs to keep it.
-    async fn take(&self, id: [u8; 32], letter: Letter) -> bool {
+    async fn take(&self, id: [u8; 32], letter: Letter, via: &Via) -> bool {
         let accounts = {
             let live = self.inner.live.lock().await;
             if live.book.has_taken(&id) {
@@ -1109,10 +1159,11 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
             return true;
         }
         let at = self.inner.checker.now();
+        let mine = self.node().map(|n| n.reach());
         let result = self
             .step(&mut live, |live, ctx, news| {
                 let fate = match letter.kind {
-                    LetterKind::Request => Self::take_request(live, ctx, &letter.body, at),
+                    LetterKind::Request => Self::take_request(live, ctx, &letter.body, at, mine),
                     LetterKind::Welcome => Self::take_welcome(live, ctx, &letter.body, at),
                     LetterKind::Card => Self::take_card(live, ctx, &letter.body),
                     LetterKind::Mls => Self::take_message(live, ctx, &letter.body, id, at, news),
@@ -1134,12 +1185,25 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
                 self.flush_later();
                 true
             }
-            Err(Refused::Later | Refused::NotKept) => false,
+            Err(Refused::Later) if letter.kind == LetterKind::Mls && !unsure => {
+                // No chat known here. A phone that sends directly keeps the
+                // letter itself.
+                matches!(via, Via::Mailbox(_)) && !self.waits().may_wait(id)
+            }
+            Err(Refused::Later | Refused::NotKept) => self.stays(&letter),
             Err(why) => {
                 tracing::debug!("a letter does not count: {why}");
-                !unsure
+                !unsure || self.stays(&letter)
             }
         }
+    }
+
+    /// The letter comes again; `false`, as [`Chat::take`] says it.
+    fn stays(&self, letter: &Letter) -> bool {
+        if letter.kind == LetterKind::Welcome {
+            self.waits().welcome.0 = true;
+        }
+        false
     }
 
     /// Whose accounts have to be known to deal with the letter; `None`: it
@@ -1148,8 +1212,8 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
         let contacts = &live.book.contacts;
         match letter.kind {
             LetterKind::Request => {
-                let (_, key_package) = read_request(&letter.body).ok()?;
-                let account = live.device.account_in(&key_package).ok()?;
+                let request = SignedRequest::from_bytes(&letter.body).ok()?;
+                let account = live.device.account_in(&request.key_package).ok()?;
                 (!live.book.declined.contains(&account)).then(|| vec![account])
             }
             LetterKind::Welcome => Some(
@@ -1184,9 +1248,21 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
         ctx: &Context<'_, C>,
         body: &[u8],
         now: u64,
+        mine: Option<SignedReach>,
     ) -> Result<Fate, Refused> {
-        let (reach, key_package) = read_request(body)?;
-        let asks = live.device.owner_of(ctx, &key_package).map_err(theirs)?;
+        let request = SignedRequest::from_bytes(body)?;
+        let asks = live
+            .device
+            .owner_of(ctx, &request.key_package)
+            .map_err(theirs)?;
+        // Meant for this phone, not handed on by one that got it.
+        request.verify(&asks.chat_key, &live.device.chat_key()?)?;
+        let SignedRequest {
+            reach,
+            key_package,
+            answer,
+            ..
+        } = request;
         ctx.writer(&asks.checked).map_err(theirs)?;
         reach
             .verify(&asks.chat_key, ctx.today, ctx.cert_days)
@@ -1208,7 +1284,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
             // old request comes late. The chat stays either way: only a yes
             // here starts it afresh.
             Some(c) if matches!(c.state, State::Open(_)) => {
-                if live.device.made_at(&key_package)? > c.since {
+                if !answer && live.device.made_at(&key_package)? > c.since {
                     c.again = Some(key_package);
                     c.identity = Some(asks.identity);
                     c.reach = Some(reach);
@@ -1218,15 +1294,23 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
             }
             Some(c) => asked_too = c.state == State::Asked,
             None => {
+                // One request each: with a new phone the newer one counts.
+                live.book
+                    .contacts
+                    .retain(|_, c| c.account != account || !matches!(c.state, State::Asking(_)));
                 let asking = |c: &&Contact| matches!(c.state, State::Asking(_));
                 if live.book.contacts.values().filter(asking).count() >= MAX_ASKING {
-                    return Ok(Fate::Later);
+                    return Ok(Fate::Done);
                 }
             }
         }
-        // Both asked: both said yes. One of them opens the chat, the other
-        // waits for the welcome.
+        // Both asked: both said yes. The one with the smaller key opens the
+        // chat, the other waits for the welcome – and asks once more, for
+        // theirs may have dropped the first request (they said no then).
         if asked_too && live.device.chat_key()? > asks.chat_key {
+            let mine = mine.ok_or(Refused::Later)?;
+            let again = self::request(live, &asks.chat_key, mine, true)?;
+            live.book.post(asks.chat_key, again, false);
             return Ok(Fate::Done);
         }
         live.book.contacts.insert(

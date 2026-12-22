@@ -74,8 +74,8 @@ pub struct Config {
 }
 
 /// Where the chat is (ADR 0070): only passed on to the apps
-/// (`GET /v1/info`). Neither relay nor mailbox can read or fake a message,
-/// so a wrong entry here costs reachability, never privacy.
+/// (`GET /v1/info`). Neither relay nor mailbox can read or fake a message;
+/// a mailbox sees which account leaves letters for which phone, and when.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChatPlace {

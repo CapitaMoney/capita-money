@@ -40,6 +40,8 @@ pub enum Request {
     },
     /// Give me what my box holds, at most `max` letters (device to host).
     Fetch {
+        /// The oldest letters to pass over: they came before and stay.
+        skip: u32,
         /// Most letters in this answer.
         max: u32,
     },
@@ -92,8 +94,9 @@ impl Request {
                     put_long(&mut out, sealed, "letter").map_err(malformed)?;
                 }
             }
-            Self::Fetch { max } => {
+            Self::Fetch { skip, max } => {
                 out.push(4);
+                out.extend_from_slice(&skip.to_le_bytes());
                 out.extend_from_slice(&max.to_le_bytes());
             }
             Self::Keep { forum } => {
@@ -137,6 +140,7 @@ impl Request {
                 Self::Deposit { id, items }
             }
             4 => Self::Fetch {
+                skip: r.u32("skip").map_err(malformed)?,
                 max: r.u32("max").map_err(malformed)?,
             },
             5 => Self::Keep {

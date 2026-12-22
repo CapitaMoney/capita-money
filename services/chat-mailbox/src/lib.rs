@@ -284,6 +284,9 @@ impl FileChain {
 }
 
 impl ChainView for FileChain {
+    fn knows(&self, _: &AccountBytes) -> bool {
+        true
+    }
     fn account(&self, account: &AccountBytes) -> Option<AccountInfo> {
         self.read().1.accounts.get(account).cloned()
     }
@@ -397,6 +400,9 @@ impl Members {
 impl ChainView for Members {
     fn refresh(&self, account: AccountBytes) -> Refreshing<'_> {
         self.view().refresh(account)
+    }
+    fn knows(&self, account: &AccountBytes) -> bool {
+        self.view().knows(account)
     }
     fn account(&self, account: &AccountBytes) -> Option<AccountInfo> {
         self.view().account(account)
@@ -654,6 +660,8 @@ pub struct ChatValues {
     pub keep_days: u32,
     /// `chat.mailbox_item_bytes`.
     pub item_bytes: u32,
+    /// `chat.mailbox_boxes_per_person`.
+    pub boxes_per_account: usize,
     /// `chat.mailbox_box_bytes`.
     pub box_bytes: u32,
     /// `chat.forum_keep_days`.
@@ -679,6 +687,7 @@ impl ChatValues {
             keep_days: c.mailbox_keep_days.value,
             item_bytes: c.mailbox_item_bytes.value,
             box_bytes: c.mailbox_box_bytes.value,
+            boxes_per_account: usize::from(c.mailbox_boxes_per_person.value),
             forum_keep_days: c.forum_keep_days.value,
             chain_fresh_secs: c.chain_fresh_secs.value,
             chain_stale_secs: c.chain_stale_secs.value,
@@ -698,6 +707,7 @@ impl ChatValues {
                 posts_per_day: self.posts_per_day,
             },
         );
+        c.boxes_per_account = self.boxes_per_account;
         if let Some(n) = s.max_boxes {
             c.max_boxes = n;
         }
