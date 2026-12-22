@@ -111,6 +111,35 @@ test("a page comes from the first mirror with the right bytes and is kept on the
   await assert.rejects(shelf({ store: memStore(), rules: { ...R, blocked: [P1.sha256] }, cache, fetch: net({}) }).page(P1), /not shown/);
 });
 
+test("a peer is asked only when no web space answers, and checked like any mirror", async () => {
+  const asked = [];
+  const peers = (books, pages = {}) => () => ({
+    book: async (b, l) => { asked.push(`${b}.${l}`); return books; },
+    page: async (sha, bytes) => { asked.push(sha + bytes); return pages[sha] ?? null; },
+  });
+  const web = (files) => ({ store: memStore(), rules: R, cache: memCache(), fetch: net(files) });
+  // The web answers: no peer.
+  await shelf({ ...web({ "https://b.example/help.en.json": pack(2) }), peers: peers(pack(9)) }).book("help", "en");
+  assert.deepEqual(asked, []);
+  // Nothing at all: the peer's, once per start.
+  const s = shelf({ ...web({}), peers: peers(pack(4), { [P1.sha256]: new TextEncoder().encode(P1.text), [P2.sha256]: new TextEncoder().encode("forged") }) });
+  assert.equal((await s.book("help", "en")).version, 4);
+  await s.book("help", "en");
+  assert.deepEqual(asked, ["help.en"]);
+  assert.equal(await s.page(P1), P1.text);
+  await assert.rejects(s.page(P2), /cannot be reached/);
+  // The app's own copy is there: it is read at once, the peer's newer one next time.
+  const own = shelf({ ...web({ "a/help.en.json": pack(3) }), peers: peers(pack(5)) });
+  assert.equal((await own.book("help", "en")).version, 3);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal((await own.book("help", "en")).version, 5);
+  // Forged, or a peer that is gone: as if nobody had answered.
+  assert.equal(await shelf({ ...web({}), peers: peers(pack(9, undefined, { key: other.privateKey, pub: OTHER })) }).book("help", "en"), null);
+  const gone = { book: async () => { throw new Error("gone"); }, page: async () => { throw new Error("gone"); } };
+  assert.equal(await shelf({ ...web({}), peers: () => gone }).book("help", "en"), null);
+  await assert.rejects(shelf({ ...web({}), peers: () => gone }).page(P1), /cannot be reached/);
+});
+
 test("markdown: blocks and marks as a tree; HTML and scripts stay letters", () => {
   const tree = parse("# Title\n\nOne\nline.\n\n- a **b**\n- *c* and `d`\n\n1. one\n2. two\n\n> said\n\n```\n<b>x</b>\n```\n<script>alert(1)</script>");
   assert.deepEqual(tree.map((b) => b.t), ["h", "p", "ul", "ol", "quote", "pre", "p"]);

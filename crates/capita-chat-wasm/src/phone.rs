@@ -42,7 +42,7 @@ fn error(code: &str, more: &str) -> JsValue {
     e.into()
 }
 
-fn refused(why: Refused) -> JsValue {
+pub(crate) fn refused(why: Refused) -> JsValue {
     let denied = |d: &Denied| match d {
         Denied::UnknownAccount | Denied::NotVerified => "not-verified",
         Denied::Inactive => "inactive",
@@ -67,11 +67,11 @@ fn refused(why: Refused) -> JsValue {
     error(code, "")
 }
 
-fn bad(what: &str) -> JsValue {
+pub(crate) fn bad(what: &str) -> JsValue {
     error("other", what)
 }
 
-fn id(text: &str) -> Result<[u8; 32], JsValue> {
+pub(crate) fn id(text: &str) -> Result<[u8; 32], JsValue> {
     key(text).ok_or_else(|| bad("not a key"))
 }
 

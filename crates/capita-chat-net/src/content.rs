@@ -92,7 +92,9 @@ pub struct Package {
     pub text: String,
 }
 
+/// Nothing else may stand in it: what no signature covers is not passed on.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Envelope {
     manifest: String,
     key: String,

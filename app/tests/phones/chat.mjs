@@ -28,7 +28,7 @@ process.once("exit", () => { for (const c of children) c.kill(); rmSync(dir, { r
 
 const relay = `http://localhost:${RELAY}`;
 writeFileSync(join(dir, "relay.toml"), `http = "127.0.0.1:${RELAY}"\npublic_urls = ["${relay}"]\n`);
-writeFileSync(join(dir, "mailbox.toml"), `data_dir = "${dir}/data"\nrules = "${REPO}/rules/alpha.toml"\nkey_file = "${dir}/key.hex"\nrelays = ["${relay}"]\npublish_direct = false\n[chain]\nnode = "http://localhost:${PORT}/rpc"\n`);
+writeFileSync(join(dir, "mailbox.toml"), `data_dir = "${dir}/data"\nrules = "${REPO}/rules/alpha.toml"\nkey_file = "${dir}/key.hex"\nrelays = ["${relay}"]\npublish_direct = false\n[content]\ndir = "${REPO}/app/content"\ncopy_from = []\n[chain]\nnode = "http://localhost:${PORT}/rpc"\n`);
 const key = /key = "([0-9a-f]{64})"/.exec(execFileSync(join(BIN, "capita-chat-mailbox"), [join(dir, "mailbox.toml"), "key"], { encoding: "utf8" }))[1];
 const net = await playNetwork(PORT, { CHAT: JSON.stringify({ relays: [relay], mailbox: { key, relays: [relay] } }) });
 run("capita-chat-relay", join(dir, "relay.toml"));
@@ -39,6 +39,11 @@ run("capita-chat-mailbox", join(dir, "mailbox.toml"));
 async function person(engine, name, faults) {
   const browser = await playwright[engine].launch(engine === "chromium" ? { channel: "chromium" } : {});
   const context = await browser.newContext({ locale: "en-GB", viewport: { width: 360, height: 740 } });
+  // No web space gives texts here: help comes from the mailbox host (ADR 0055).
+  await context.addInitScript(() => {
+    const web = globalThis.fetch;
+    globalThis.fetch = (url, ...rest) => (/\/content\/|^content\//.test(String(url?.url ?? url)) ? Promise.reject(new TypeError("no web space")) : web(url, ...rest));
+  });
   const page = await context.newPage();
   const shots = `shots/chat-${engine}`;
   mkdirSync(shots, { recursive: true });
@@ -150,6 +155,13 @@ async function talk([first, second]) {
       await other.goto(`${net.address}/#chats`);
       await until(() => other.evaluate(`document.querySelector("#chats-state")?.textContent.includes("another window")`), "the second window");
       await other.close();
+    });
+    await step("help came from another device", async () => {
+      await ada.go("help");
+      await until(() => ada.phone.js(`document.querySelectorAll("#help-pages li").length > 1`), "Ada: the pages of the book", 40);
+      await ada.phone.tap("#help-pages button");
+      await until(async () => (await ada.text("#help-text")).length > 100, "Ada: a page", 40);
+      await ada.phone.shot("06-help");
     });
     await step("ended", async () => {
       await ben.phone.tap("#chat-end");
