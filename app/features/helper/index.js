@@ -46,7 +46,7 @@ export function install(core) {
 
   $("#helper-scan").addEventListener("click", () => core.scan(t("Scan their code"), t("The code on their Verify screen."), (code) => {
     if (code.what === "verify") {
-      ask("verify.for", { account: D.fromHexAccount(code.account), name: code.name, box: code.box }, t("This app cannot check documents."));
+      ask("verify.for", { account: D.fromHexAccount(code.account), name: code.name, box: code.box, key: code.key }, t("This app cannot check documents."));
     } else if (code.what === "link") {
       ask("devices.link", { code }, t("This app cannot add devices."));
     } else {

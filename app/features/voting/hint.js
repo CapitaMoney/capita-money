@@ -4,6 +4,15 @@
 // random moment – so nobody who stood beside the voter can wait for it.
 // A list { poll: { made, at, closes } }, times in seconds.
 
+/** The app left alone for so long comes back like a new start, seconds. */
+export const AWAY = 300;
+
+/** The list kept for `network` from its stored text; another network's polls have other numbers. */
+export function listOf(text, network) {
+  try { const kept = JSON.parse(text); return kept.network === network ? kept.list : {}; } catch { return {}; }
+}
+export const textOf = (list, network) => JSON.stringify({ network, list });
+
 /** The list with a new hint for a vote cast at `now`. `share`: of the time left, 0 to 1; `random`: 0 to 1. */
 export function planned(list, poll, now, closes, share, random) {
   if (!(share > 0) || closes <= now) return list;

@@ -13,6 +13,8 @@ export const RULES = Object.freeze({
   faceCheck: true,
   /** So long a full document check opens a vote by itself (`voting.face_fresh`), seconds. */
   faceFresh: 900,
+  /** The look itself: the thresholds of the document check (`ondevice.*`), and the pictures the check takes. */
+  look: Object.freeze({ samePerson: 0.363, moves: 2, blink: true, blinkShare: 0.6, depthMin: 0.04, frames: [4, 60], tries: 3 }),
   /** The re-vote hint comes within this share of the time left (`voting.revote_hint_within`). */
   revoteHintWithin: 0.5,
 });

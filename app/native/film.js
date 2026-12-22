@@ -48,7 +48,8 @@ export async function openCamera(video) {
   video.srcObject = stream;
   video.muted = true;
   video.playsInline = true;
-  await video.play();
+  // A camera that does not start showing is not left on.
+  try { await video.play(); } catch (e) { close(stream); throw e; }
   return stream;
 }
 

@@ -134,6 +134,9 @@ export async function connect(node, serviceUrl) {
     }
     saved.audience = genesis.toLowerCase();
     saved.checks = info.checks ?? [];
+    // Once a network has checked documents, this phone keeps asking for a
+    // look before a vote, whatever another service says later (ADR 0053).
+    saved.documents = saved.documents || saved.checks.includes("document");
     // Face dedup (ADR 0030): the document check asks for consent first.
     saved.faceDedup = !!info.faceDedup;
     // How long before its end the next verification is due (ADR 0051).
@@ -254,13 +257,20 @@ export async function ensureOpen() {
   if (!(await read(C.at.capitaAccount(account())))) throw new Error(t("The account was not opened."));
 }
 
-/** Presents an identity service's claim (`credential.present` or `requestMove`). */
-export async function present(answer) {
+/**
+ * Presents an identity service's claim (`credential.present` or `requestMove`).
+ * `face`: what the check saw of the person, for the looks that open votes;
+ * kept only when the chain took the claim for this account.
+ */
+export async function present(answer, face = null) {
   await ensureOpen();
   await act(C.claimCall(answer), "Confirm your verification");
   if (answer.call === "credential.present") {
     const held = await credential();
     if (!held || held.issuedAt !== answer.claim.issuedAt) throw new Error(t("The network did not accept the verification."));
+    saved.documents = saved.documents || (saved.checks ?? []).includes("document");
+    keep();
+    keepFace(face);
   }
 }
 
@@ -394,27 +404,59 @@ export const checkFor = (target) => ({
 });
 
 // ---------------------------------------------------------------- the face print of this phone (ADR 0053)
-// What the last document check of this account on this phone saw: the print
-// of the chip photo, the rule values it was checked with, and when. It opens
-// votes by a look into the camera and never leaves the phone (the Android
-// app is kept out of backups for it).
+// What the last document check of this account saw: the print of the chip
+// photo, and which models made it. It opens votes by a look into the camera
+// and stays on the phone (the Android app is kept out of backups for it).
+// Kept only for a check the chain took for this very account (`present`): a
+// check of somebody else on this phone must never open its votes.
 
 const FACE = "core.face";
-/** Keeps the print of a check that passed just now. */
-export function keepFace({ print, rules }) {
-  if (!print) return;
-  const { samePerson, moves, blink, blinkShare, depthMin, frames, tries, models } = rules;
-  const kept = { account: saved.account, at: Date.now(), print, rules: { samePerson, moves, blink, blinkShare, depthMin, frames, tries, models } };
+let checked = null; // when such a check passed, in this run of the app only
+function keepFace(face) {
+  checked = { ticks: performance.now(), clock: Date.now() };
+  if (!face?.print) return;
+  const kept = { account: saved.account, print: face.print, models: face.models };
   try { storage()?.setItem(FACE, JSON.stringify(kept)); } catch { /* the next vote asks for the passport */ }
 }
-/** { at, print, rules } of this account's last check on this phone, or null. */
+/** { print, models } of this account's last check, or null. */
 export function face() {
   try {
     const kept = JSON.parse(storage()?.getItem(FACE) ?? "null");
     return kept?.print && kept.account === saved?.account ? kept : null;
   } catch { return null; }
 }
-export function dropFace() { try { storage()?.removeItem(FACE); } catch { /* nothing kept */ } }
+/**
+ * Whether a full check passed within the last `secs` of this run of the app
+ * and has opened nothing yet. Never read from storage: a clock set back must
+ * not bring an old check to life.
+ */
+export function checkedWithin(secs) {
+  if (!checked) return false;
+  const clock = Date.now() - checked.clock;
+  return clock >= 0 && Math.max(clock, performance.now() - checked.ticks) < secs * 1000;
+}
+/** That check has opened something: it opens nothing more. */
+export function useCheck() { checked = null; }
+export function dropFace() {
+  checked = null;
+  try { storage()?.removeItem(FACE); } catch { /* nothing kept */ }
+}
+
+/** Hands a face print over: sealed with the key of the QR code, which the service never sees. */
+export async function putFace(box, key, face) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const sealed = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await boxKey(key, "encrypt"), new TextEncoder().encode(JSON.stringify(face)));
+  await put(box, "face", { iv: K.hex(iv), sealed: K.hex(new Uint8Array(sealed)) });
+}
+/** The handed-over face print, or null. */
+export async function takeFace(box, key) {
+  try {
+    const { iv, sealed } = await take(box, "face");
+    const open = await crypto.subtle.decrypt({ name: "AES-GCM", iv: K.fromHex(iv) }, await boxKey(key, "decrypt"), K.fromHex(sealed));
+    return JSON.parse(new TextDecoder().decode(open));
+  } catch { return null; }
+}
+const boxKey = (key, use) => crypto.subtle.importKey("raw", K.fromHex(key), "AES-GCM", false, [use]);
 
 // ---------------------------------------------------------------- the hand-over box (ADR 0025)
 
@@ -425,9 +467,9 @@ export async function take(box, slot) {
   return data ? JSON.parse(data) : null;
 }
 
-/** QR words. The service is named only to compare: each device uses its own. */
-export const verifyCode = (box, name) =>
-  `capita:verify?b=${box}&a=${saved.account}&s=${encodeURIComponent(saved.service)}&n=${encodeURIComponent(name ?? "")}`;
+/** QR words. The service is named only to compare: each device uses its own. `key` seals what the service must not see. */
+export const verifyCode = (box, name, key) =>
+  `capita:verify?b=${box}&a=${saved.account}&s=${encodeURIComponent(saved.service)}&n=${encodeURIComponent(name ?? "")}&k=${key}`;
 export const linkCode = (box) => `capita:link?b=${box}&s=${encodeURIComponent(saved.service)}`;
 /** The code a payer scans: this account, the name to show, and the amount asked for, if any. */
 export const payCode = (name, cents = null) =>
@@ -443,7 +485,7 @@ export function readCode(text) {
   const box = q.get("b");
   const sameService = !q.get("s") || !saved?.service || clean(q.get("s")) === clean(saved.service);
   if (what === "verify" && /^[0-9a-f]{32}$/.test(box) && /^[0-9a-f]{64}$/.test(q.get("a") ?? "")) {
-    return { what, box, account: q.get("a"), name: q.get("n") ?? "", sameService };
+    return { what, box, account: q.get("a"), name: q.get("n") ?? "", key: /^[0-9a-f]{32}$/.test(q.get("k") ?? "") ? q.get("k") : null, sameService };
   }
   if (what === "link" && /^[0-9a-f]{32}$/.test(box)) return { what, box, sameService };
   if (what === "pay" && /^[0-9a-f]{64}$/.test(q.get("a") ?? "")) {

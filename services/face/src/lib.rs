@@ -402,12 +402,9 @@ impl FaceCheck {
         let [doc_face] = doc_faces.as_slice() else {
             return Ok(fault(outcome::DOCUMENT_PHOTO));
         };
-        let doc = self.print(document, doc_face)?;
-        let outcome = self.measure_against(steps, &doc, frames)?;
-        Ok(Measured {
-            document: (outcome.fault == 0).then_some(doc),
-            outcome,
-        })
+        let (outcome, document) =
+            self.measure_take(steps, || self.print(document, doc_face), frames)?;
+        Ok(Measured { outcome, document })
     }
 
     /// The same against a face print kept from an earlier check, in place of
@@ -419,8 +416,20 @@ impl FaceCheck {
         person: &embed::Print,
         frames: &[RgbImage],
     ) -> Result<Outcome, Error> {
+        self.measure_take(steps, || Ok(*person), frames)
+            .map(|(outcome, _)| outcome)
+    }
+
+    /// The take, and the print of the person it was compared with – made
+    /// only once the take shows somebody who followed the steps.
+    fn measure_take(
+        &self,
+        steps: &[Step],
+        person: impl FnOnce() -> Result<embed::Print, Error>,
+        frames: &[RgbImage],
+    ) -> Result<(Outcome, Option<embed::Print>), Error> {
         let n = frames.len();
-        let fault = |code: u8| Outcome::fault(n, code);
+        let fault = |code: u8| (Outcome::fault(n, code), None);
         let (lo, hi) = self.settings.frames;
         if n < lo || n > hi {
             return Ok(fault(0));
@@ -455,14 +464,16 @@ impl FaceCheck {
                 .ok_or_else(|| Error::Picture("frame".into()))?;
             self.print(img, f)
         };
-        let likeness = live::likeness(person, &pick(take.first)?, &pick(take.last)?);
-        Ok(Outcome {
+        let person = person()?;
+        let likeness = live::likeness(&person, &pick(take.first)?, &pick(take.last)?);
+        let outcome = Outcome {
             frames: u16::try_from(n).unwrap_or(u16::MAX),
             fault: 0,
             likeness: Some(likeness),
             depth,
             blink_seen: take.blink.is_some(),
-        })
+        };
+        Ok((outcome, Some(person)))
     }
 }
 

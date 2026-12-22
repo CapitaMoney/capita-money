@@ -21,7 +21,7 @@ const FILES = ["./", "index.html", "app.js",
   "features/help/index.js", "features/help/help.css",
   // the voting feature; its module and key (1.7 MB) load when a vote is made
   "features/voting/index.js", "features/voting/chain.js", "features/voting/wasm.js",
-  "features/voting/rules.js", "features/voting/voting.css", "features/voting/trustee.js", "features/voting/hint.js",
+  "features/voting/rules.js", "features/voting/voting.css", "features/voting/trustee.js", "features/voting/hint.js", "features/voting/gate.js",
   // the funnel notice (ADR 0046)
   "features/funnel/index.js", "features/funnel/chain.js", "features/funnel/rules.js",
   "vendor/qrcode.mjs", "vendor/jsQR.js", "manifest.webmanifest",

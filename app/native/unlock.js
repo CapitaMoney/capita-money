@@ -20,30 +20,33 @@ export const WHY = Object.freeze({
   steps: "The movements were not seen in one take. Follow the steps slowly.",
 });
 
+/** The screen was left: nothing to say, nothing opened. */
+export class Left extends Error {}
+
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
- * Up to `kept.rules.tries` looks. `kept`: what device.face() answers;
- * `camera()` opens the camera into `video`. Answers whether the voter was
- * recognised; throws if the screen was left (`signal`) or the check could
- * not run.
+ * Up to `rules.tries` looks. `kept`: what device.face() answers; `rules`: the
+ * app's own thresholds (never those of a service); `camera()` opens the
+ * camera into `video`. Answers whether the voter was recognised; throws
+ * `Left` if the screen was left (`signal`), or why the check could not run.
  */
-export async function lookIntoCamera({ kept, service, video, say, camera, signal, check = faceCheck, film = filmMoves, pause = wait }) {
-  const left = () => { if (signal?.aborted) throw new DOMException("stopped", "AbortError"); };
-  const { rules, print } = kept;
+export async function lookIntoCamera({ kept, rules, service, video, say, camera, signal, check = faceCheck, film = filmMoves, pause = wait }) {
+  const left = () => { if (signal?.aborted) throw new Left(); };
+  const { tries, ...limits } = rules;
   const face = check();
   try {
     say(t("One moment …"));
-    await face.prepare(service, rules.models);
+    await face.prepare(service, kept.models);
     left();
     await camera();
     left();
-    for (let more = rules.tries; more > 0; more--) {
-      const { steps } = await face.steps(b64(crypto.getRandomValues(new Uint8Array(16))), rules);
+    for (let more = tries; more > 0; more--) {
+      const { steps } = await face.steps(b64(crypto.getRandomValues(new Uint8Array(16))), limits);
       const frames = await film({ video, moves: steps, say });
       left();
       say(t("Checking on this phone …"));
-      const { passed, why } = await face.unlock(steps, rules, print, frames);
+      const { passed, why } = await face.unlock(steps, limits, kept.print, frames);
       left();
       if (passed) return true;
       if (more > 1) {

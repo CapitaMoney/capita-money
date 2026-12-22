@@ -25,7 +25,7 @@ export const manifest = Object.freeze({
   uses: [
     "go", "toast", "words", "need", "bus", "task", "account.name", "ui",
     "device.on", "device.current", "device.account", "device.checkFor", "device.put", "device.take",
-    "device.present", "device.keepFace", "device.newBox", "device.verifyCode", "device.waitFor",
+    "device.present", "device.putFace", "device.takeFace", "device.newBox", "device.verifyCode", "device.waitFor",
   ],
   events: { on: ["verify.for"], emit: ["verify.done"] },
 });
@@ -73,6 +73,7 @@ export const html = `
       <p class="fine">Only to open the chip. Not kept, not sent.</p>
       <!-- it opens votes (ADR 0053) -->
       <p class="fine" id="doc-print">Your phone keeps a print of your face from the chip, so that only you can vote with it. It never leaves this phone.</p>
+      <p class="fine" id="doc-print-theirs" hidden>Their phone gets a print of their face from the chip, so that only they can vote with it. It travels sealed; this phone keeps nothing.</p>
       <!-- face dedup (ADR 0030): only when the identity service has it on -->
       <label class="consent" id="doc-dedup" hidden>
         <input type="checkbox" id="doc-dedup-yes">
@@ -144,7 +145,12 @@ export function install(core) {
 
   // ------------------------------------------------------------ which ways this device has
   let target = null; // whom the next document check is for
-  bus.on("verify.for", (who) => { target = who; go("doc", true); });
+  bus.on("verify.for", async (who) => {
+    target = who;
+    // A phone that reads no chip shows its code to one that does.
+    const reads = who.box || (phoneCheckPossible() && (await chipReader().catch(() => "no")) !== "no");
+    go(reads ? "doc" : "handover", true);
+  });
 
   async function ways() {
     const box = $("#verify-ways");
@@ -240,7 +246,7 @@ export function install(core) {
     const video = $("#check-video");
     let stream = null;
     const helping = !!target.box;
-    let print = null; // of the chip photo, kept on this phone if it is the person's own
+    let face = null; // the print of the chip photo, for the person's own phone
     $("#check-sub").textContent = helping && target.name ? t("For {name}", { name: target.name }) : "";
     checkView();
     say(t("One moment …"), "wait");
@@ -249,7 +255,7 @@ export function install(core) {
       const answer = await verifyWithDocument({
         ...who,
         key, video, say, dedupConsent: consent,
-        ...(helping ? {} : { seen: (what) => { print = what; } }),
+        seen: (what) => { face = what; },
         camera: async () => { stream = await openCamera(video); checkView({ camera: true }); },
       }).catch(async (e) => {
         if (e.code !== "ask-before" || !e.question) throw e;
@@ -264,13 +270,13 @@ export function install(core) {
       checkView({ cancel: false });
       if (helping) {
         say(t("Handing over …"), "wait");
+        if (face && target.key) await D.putFace(target.box, target.key, face);
         await D.put(target.box, "claim", answer);
         say(t("Done"), "ok");
         $("#check-sub").textContent = target.name ? t("{name}'s {app} finishes by itself.", { name: target.name }) : t("The other device finishes by itself.");
       } else {
         say(t("Almost there …"), "wait");
-        await D.present(answer);
-        if (print) D.keepFace(print);
+        await D.present(answer, face);
         await verified(true);
         // The ledger set the welcome gift aside (paid at once, or after the
         // new-member hold, ADR 0044): say so, and what comes next.
@@ -305,15 +311,15 @@ export function install(core) {
   // ------------------------------------------------------------ hand-over: this device waits for a phone
   async function handover() {
     const signal = task.run("handover");
-    const box = D.newBox();
-    ui.drawQr($("#handover-qr"), D.verifyCode(box, account.name()));
+    const box = D.newBox(), key = D.newBox();
+    ui.drawQr($("#handover-qr"), D.verifyCode(box, account.name(), key));
     $("#handover-state").textContent = t("Waiting for the phone …");
     try {
       // The code lives ten minutes (ADR 0025).
       const answer = await D.waitFor(() => D.take(box, "claim"), 600, signal);
       if (!answer) { $("#handover-state").textContent = t("The code ran out. Go back and try again."); return; }
       $("#handover-state").textContent = t("Checked. Confirm on this device …");
-      await D.present(answer);
+      await D.present(answer, await D.takeFace(box, key));
       await verified(true);
       task.stop();
       go("verified", true);
@@ -333,6 +339,7 @@ export function install(core) {
         $("#doc-title").textContent = target.box ? t("Their document") : t("Your document");
         $("#doc-for").hidden = !target.name;
         $("#doc-print").hidden = !!target.box;
+        $("#doc-print-theirs").hidden = !target.box;
         $("#doc-for").textContent = target.name ? t("Verifying {name}", { name: target.name }) : "";
         docFields();
       }),

@@ -500,8 +500,11 @@
  "Check my passport": "Meinen Reisepass prüfen",
  "If anyone watched you vote, you can vote again now – nobody can see whether you did.": "Falls Ihnen jemand beim Abstimmen zugesehen hat: Sie können jetzt noch einmal abstimmen – niemand kann sehen, ob Sie es getan haben.",
  "See the poll": "Zur Abstimmung",
- "Vote on the phone you were verified with: it asks for a look into its camera, so that nobody votes with accounts they collected.": "Stimmen Sie auf dem Telefon ab, mit dem Sie geprüft wurden: Es bittet um einen Blick in die Kamera, damit niemand mit gesammelten Konten abstimmt.",
- "To vote, this phone has to know your face. Check your passport once on this phone, then vote.": "Zum Abstimmen muss dieses Telefon Ihr Gesicht kennen. Prüfen Sie einmal Ihren Reisepass auf diesem Telefon, dann stimmen Sie ab.",
- "Your face was not recognised this time. Your passport opens your vote as well: check it on this phone, then vote.": "Ihr Gesicht wurde diesmal nicht erkannt. Auch Ihr Reisepass öffnet Ihre Stimme: Prüfen Sie ihn auf diesem Telefon, dann stimmen Sie ab.",
- "The camera is needed for a look at you.": "Die Kamera wird für einen Blick auf Sie gebraucht."
+ "Their phone gets a print of their face from the chip, so that only they can vote with it. It travels sealed; this phone keeps nothing.": "Das Telefon der Person bekommt einen Abdruck ihres Gesichts aus dem Chip, damit nur sie damit abstimmen kann. Er reist versiegelt; dieses Telefon behält nichts.",
+ "Vote in the {app} app on your phone: it asks for a look into the camera, so that nobody votes with accounts they collected.": "Stimmen Sie in der App {app} auf Ihrem Telefon ab: Sie bittet um einen Blick in die Kamera, damit niemand mit gesammelten Konten abstimmt.",
+ "To vote, this phone has to know your face. Check your passport once, then vote.": "Zum Abstimmen muss dieses Telefon Ihr Gesicht kennen. Prüfen Sie einmal Ihren Reisepass, dann stimmen Sie ab.",
+ "To vote, this phone has to know your face. Check your passport once, now rather than on the day you vote.": "Zum Abstimmen muss dieses Telefon Ihr Gesicht kennen. Prüfen Sie einmal Ihren Reisepass, lieber jetzt als am Tag der Abstimmung.",
+ "Your face was not recognised this time. Try again in better light, or check your passport: it opens your vote as well.": "Ihr Gesicht wurde diesmal nicht erkannt. Versuchen Sie es bei besserem Licht noch einmal, oder prüfen Sie Ihren Reisepass: Auch er öffnet Ihre Stimme.",
+ "The camera is needed for a look at you. Allow it in the phone's settings, or check your passport.": "Die Kamera wird für einen Blick auf Sie gebraucht. Erlauben Sie sie in den Einstellungen des Telefons, oder prüfen Sie Ihren Reisepass.",
+ "The look into the camera did not work. Try again, or check your passport: it opens your vote as well.": "Der Blick in die Kamera hat nicht geklappt. Versuchen Sie es noch einmal, oder prüfen Sie Ihren Reisepass: Auch er öffnet Ihre Stimme."
 }

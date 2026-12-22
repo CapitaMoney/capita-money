@@ -204,7 +204,7 @@ jobs:
       - run: cargo clippy -p capita-face-wasm --all-targets -- -D warnings
       - run: cargo test -p capita-face-wasm
       - run: app/scripts/build-face-wasm.sh
-      - run: node --test app/tests/ondevice.test.mjs
+      - run: node --test app/tests/ondevice.test.mjs app/tests/votelook.test.mjs
   # The secret ballot (ADR 0035): its cryptography in each feature set, the
   # app's WebAssembly module (the shipped bytes are the built bytes), the
   # trustee tool against what the runtime writes.
