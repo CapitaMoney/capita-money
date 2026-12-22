@@ -150,13 +150,6 @@ impl Seen {
         self.set.contains(id)
     }
 
-    /// Takes an id out again: it was not kept after all.
-    pub(crate) fn forget(&mut self, id: &[u8; 32]) {
-        if self.set.remove(id) {
-            self.order.retain(|x| x != id);
-        }
-    }
-
     /// Notes an id; `false` when it was seen before.
     pub(crate) fn first(&mut self, id: [u8; 32]) -> bool {
         if !self.set.insert(id) {
@@ -509,15 +502,14 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
     /// Gives a letter to the sink, once: whether it was new, or `None` when
     /// the sink could not keep it.
     async fn hand_over(&self, id: [u8; 32], letter: Letter, via: Via) -> Option<bool> {
-        if !lock(&self.inner.seen).first(id) {
+        if lock(&self.inner.seen).contains(&id) {
             return Some(false);
         }
-        if (self.inner.sink)(Incoming::Letter { id, letter, via }).await {
-            Some(true)
-        } else {
-            lock(&self.inner.seen).forget(&id);
-            None
+        if !(self.inner.sink)(Incoming::Letter { id, letter, via }).await {
+            return None;
         }
+        // Remembered only now: a letter that was not kept may come again.
+        Some(lock(&self.inner.seen).first(id))
     }
 
     /// A connection to `hop` whose other side showed who it is: a member's

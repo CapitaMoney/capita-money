@@ -53,6 +53,14 @@ fn crypto<E: core::fmt::Debug>(e: E) -> ChatError {
     ChatError::Mls(format!("{e:?}"))
 }
 
+/// 32 fresh random bytes: the seed of a key a device keeps.
+///
+/// # Errors
+/// The random source failed.
+pub fn seed() -> Result<[u8; 32], ChatError> {
+    RustCrypto::default().random_array().map_err(crypto)
+}
+
 /// What a letter carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LetterKind {
@@ -74,7 +82,9 @@ pub enum LetterKind {
 }
 
 impl LetterKind {
-    fn byte(self) -> u8 {
+    /// The kind as a byte.
+    #[must_use]
+    pub fn byte(self) -> u8 {
         match self {
             Self::Mls => 1,
             Self::Welcome => 2,
@@ -86,7 +96,9 @@ impl LetterKind {
         }
     }
 
-    fn from_byte(b: u8) -> Self {
+    /// The kind of a byte.
+    #[must_use]
+    pub fn from_byte(b: u8) -> Self {
         match b {
             1 => Self::Mls,
             2 => Self::Welcome,
@@ -210,8 +222,7 @@ impl BoxKey {
     /// # Errors
     /// The random source failed.
     pub fn generate() -> Result<Self, ChatError> {
-        let seed: [u8; 32] = RustCrypto::default().random_array().map_err(crypto)?;
-        Self::from_seed(seed)
+        Self::from_seed(seed()?)
     }
 
     /// The box key of a seed (the device stores the seed).

@@ -167,6 +167,15 @@ impl ChatDevice {
         Ok(me)
     }
 
+    /// Whether this device may write today: its identity holds and the
+    /// account has the right to.
+    ///
+    /// # Errors
+    /// Why not.
+    pub fn own_right<C: ChainView>(&self, ctx: &Context<'_, C>) -> Result<(), ChatError> {
+        self.own_writer(ctx).map(|_| ())
+    }
+
     /// A key package: what others need to add this device to a chat.
     ///
     /// # Errors
@@ -313,6 +322,20 @@ impl ChatDevice {
         Ok(identity.cert.cert.account)
     }
 
+    /// When a key package was made (seconds since 1970-01-01), by the clock
+    /// of its owner and signed by them.
+    ///
+    /// # Errors
+    /// No valid key package.
+    pub fn made_at(&self, key_package: &[u8]) -> Result<u64, ChatError> {
+        // MLS dates it back by an hour, for clocks that are behind.
+        Ok(self
+            .package(key_package)?
+            .life_time()
+            .not_before()
+            .saturating_add(3600))
+    }
+
     fn package(&self, key_package: &[u8]) -> Result<KeyPackage, ChatError> {
         KeyPackageIn::tls_deserialize_exact(key_package)
             .map_err(mls)?
@@ -357,6 +380,18 @@ impl ChatDevice {
             MlsGroup::load(self.provider.storage(), &GroupId::from_slice(id)).map_err(mls)?;
         Ok(group.map(|group| ChatGroup { group }))
     }
+}
+
+/// The chat a message from the network belongs to ([`ChatGroup::id`]).
+///
+/// # Errors
+/// Bytes that are no message of a chat.
+pub fn chat_of(wire: &[u8]) -> Result<Vec<u8>, ChatError> {
+    let message = MlsMessageIn::tls_deserialize_exact(wire).map_err(mls)?;
+    let protocol = message
+        .try_into_protocol_message()
+        .map_err(|_| ChatError::Malformed("not a group message"))?;
+    Ok(protocol.group_id().as_slice().to_vec())
 }
 
 /// The other one of a chat of two, checked.
