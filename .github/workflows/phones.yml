@@ -7,7 +7,7 @@
 name: phones
 on:
   push:
-    branches: [main, simulated-phones] # TEMPORARY
+    branches: [main]
     paths: ["app/**", ".github/workflows/phones.yml"]
   pull_request:
     paths: ["app/**", ".github/workflows/phones.yml"]
