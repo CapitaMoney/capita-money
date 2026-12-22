@@ -835,6 +835,47 @@ pub struct KudosRules {
     pub max_open: Rule<u32>,
 }
 
+/// The market (rules 36 and 42, ADR 0057): the hold on every sale and the
+/// ladder of sellers. Read by the ledger (`pallet-capita-market`).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MarketRules {
+    /// Whether anything can be bought.
+    pub open: Rule<bool>,
+    /// Whether a paid sale counts for the payout schedule.
+    pub count_sales: Rule<bool>,
+    /// How long a sale is held.
+    pub escrow: EscrowRules,
+    /// Sellers of what is not as described.
+    pub seller: SellerRules,
+}
+
+/// The times of a sale (`[market.escrow]`).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EscrowRules {
+    /// From then on the buyer may cancel what was not sent.
+    pub send_within: Rule<Span>,
+    /// Digital goods: paid this long after the delivery without complaint.
+    pub release_digital: Rule<Span>,
+    /// Shipped goods: paid this long after "sent" without complaint.
+    pub release_shipping: Rule<Span>,
+    /// The longest an undecided complaint, or goods nobody sent, are held.
+    pub max_hold: Rule<Span>,
+    /// How long an ended sale stays readable.
+    pub keep_ended: Rule<Span>,
+}
+
+/// The ladder of sellers (`[market.seller]`).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SellerRules {
+    /// Length of one ban, in calendar months.
+    pub ban_months: Rule<u8>,
+    /// Time without a violation after which the ladder starts again.
+    pub reset_after: Rule<Span>,
+}
+
 /// 64 lower-case hex digits: a SHA-256 or an Ed25519 key.
 fn is_hex32(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
@@ -957,6 +998,8 @@ pub struct RuleSet {
     pub funnel: FunnelRules,
     /// Kudos reserved for somebody without an account.
     pub kudos: KudosRules,
+    /// The market: the hold on every sale, the ladder of sellers.
+    pub market: MarketRules,
     /// Rules that are behaviour and live in code.
     #[serde(default)]
     pub register: Vec<RegisterEntry>,
@@ -1322,6 +1365,7 @@ impl RuleSet {
         self.check_content()?;
         self.check_funnel()?;
         self.check_kudos()?;
+        self.check_market()?;
         self.goods.params()?;
         if self.identity.membership_period.value.0.is_zero() {
             return Err(Error::at(
@@ -1495,6 +1539,35 @@ impl RuleSet {
                 "kudos.max_open",
                 "between 1 and 100: the list of a giver is read with every payment",
             ));
+        }
+        Ok(())
+    }
+
+    fn check_market(&self) -> Result<(), Error> {
+        let e = &self.market.escrow;
+        for (path, time) in [
+            ("market.escrow.send_within", &e.send_within),
+            ("market.escrow.release_digital", &e.release_digital),
+            ("market.escrow.release_shipping", &e.release_shipping),
+            ("market.escrow.max_hold", &e.max_hold),
+            ("market.escrow.keep_ended", &e.keep_ended),
+        ] {
+            if !(60..=365 * 86_400).contains(&time.value.0.secs()) {
+                return Err(Error::at(path, "between 1 minute and 365 days"));
+            }
+        }
+        if e.max_hold.value.0.secs() <= e.send_within.value.0.secs() {
+            return Err(Error::at(
+                "market.escrow.max_hold",
+                "longer than market.escrow.send_within: first the buyer may cancel, then it ends by itself",
+            ));
+        }
+        let s = &self.market.seller;
+        if !(1..=12).contains(&s.ban_months.value) {
+            return Err(Error::at("market.seller.ban_months", "between 1 and 12"));
+        }
+        if s.reset_after.value.0.is_zero() {
+            return Err(Error::at("market.seller.reset_after", "more than nothing"));
         }
         Ok(())
     }
@@ -2253,6 +2326,31 @@ impl RuleSet {
             ),
             value("kudos.max_open", &k.max_open, k.max_open.value.to_string()),
         ]);
+        let m = &self.market;
+        lines.extend([
+            value("market.open", &m.open, m.open.value.to_string()),
+            value(
+                "market.count_sales",
+                &m.count_sales,
+                m.count_sales.value.to_string(),
+            ),
+        ]);
+        let e = &m.escrow;
+        for (path, time) in [
+            ("market.escrow.send_within", &e.send_within),
+            ("market.escrow.release_digital", &e.release_digital),
+            ("market.escrow.release_shipping", &e.release_shipping),
+            ("market.escrow.max_hold", &e.max_hold),
+            ("market.escrow.keep_ended", &e.keep_ended),
+            ("market.seller.reset_after", &m.seller.reset_after),
+        ] {
+            lines.push(value(path, time, time.value.to_string()));
+        }
+        lines.push(value(
+            "market.seller.ban_months",
+            &m.seller.ban_months,
+            m.seller.ban_months.value.to_string(),
+        ));
         lines.extend(self.register.iter().map(|e| Line {
             path: format!("register {}", e.id),
             value: e.rule.clone(),

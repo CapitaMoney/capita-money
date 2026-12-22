@@ -44,7 +44,8 @@ impl pallet_capita_credential::Families<AccountId> for Families {
     }
 
     fn weight() -> Weight {
-        Family::weight()
+        // With what a move costs the holds (reserved kudos, purchases).
+        Family::weight().saturating_add(<crate::kudos::Holders as pallet_capita::Holds>::weight())
     }
 }
 

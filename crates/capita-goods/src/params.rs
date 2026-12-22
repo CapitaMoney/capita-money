@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The values of the goods rules (`[goods]` of a rules file).
 
-use crate::GoodsError;
+use crate::{sanction::Ladder, GoodsError};
 use capita_core::types::{Duration, Share};
 
 /// The values of the goods rules, as the rules file states them.
@@ -43,6 +43,15 @@ pub struct GoodsParams {
 }
 
 impl GoodsParams {
+    /// The ladder of copyright violations (rules 27 and 28).
+    #[must_use]
+    pub const fn ladder(&self) -> Ladder {
+        Ladder {
+            ban_months: self.ban_months,
+            reset_after: self.reset_after,
+        }
+    }
+
     /// Checks that the values fit together.
     pub fn validate(&self) -> Result<(), GoodsError> {
         if !(1..=12).contains(&self.ban_months) {

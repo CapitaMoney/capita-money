@@ -16,12 +16,12 @@
 //!
 //! A leaked copy enters the ladder at the next position; the seller of a
 //! stolen work skips the warning and enters at position 2 at least. Two
-//! years without a violation ([`GoodsParams::reset_after`]) and the ladder
+//! years without a violation ([`Ladder::reset_after`]) and the ladder
 //! starts again. Sellers see only the [`Trust`] of a member, never the
 //! record itself.
 
-use crate::{calendar::add_months, GoodsError, GoodsParams};
-use capita_core::types::Timestamp;
+use crate::{calendar::add_months, GoodsError};
+use capita_core::types::{Duration, Timestamp};
 
 /// What a member did, proven by the decider.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +41,19 @@ pub enum Offence {
     LeakedCopy,
     /// A work of somebody else was sold on purpose (rule 28).
     StolenWork,
+    /// Goods not as described, or junk, confirmed by the decider (rule 36).
+    NotAsDescribed,
+}
+
+/// How long a ban of a ladder lasts and when the ladder starts again. The
+/// steps are the same for all; copyright (rules 27, 28) and bad sellers
+/// (rule 36) keep a record each, with their own numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ladder {
+    /// Length of one ban, in calendar months.
+    pub ban_months: u8,
+    /// Time without a violation after which it starts again.
+    pub reset_after: Duration,
 }
 
 /// The step of the ladder a violation lands on.
@@ -228,12 +241,12 @@ impl Record {
 
     /// The position that counts at `now`: 0 once the reset time has passed
     /// since the last violation.
-    pub fn position_at(&self, params: &GoodsParams, now: Timestamp) -> Result<u8, GoodsError> {
+    pub fn position_at(&self, ladder: Ladder, now: Timestamp) -> Result<u8, GoodsError> {
         let Some(last) = self.last else {
             return Ok(0);
         };
         let since = now.duration_since(last).map_err(|_| GoodsError::Clock)?;
-        Ok(if since >= params.reset_after {
+        Ok(if since >= ladder.reset_after {
             0
         } else {
             self.position
@@ -246,14 +259,14 @@ impl Record {
     /// add up; a full ban also covers selling until it ends.
     pub fn apply(
         &mut self,
-        params: &GoodsParams,
+        ladder: Ladder,
         offence: Offence,
         now: Timestamp,
     ) -> Result<Sanction, GoodsError> {
-        let current = self.position_at(params, now)?;
+        let current = self.position_at(ladder, now)?;
         let next = current.saturating_add(1);
         let position = match offence {
-            Offence::LeakedCopy => next,
+            Offence::LeakedCopy | Offence::NotAsDescribed => next,
             Offence::StolenWork => next.max(2),
         };
         let step = Step::at(position);
@@ -263,11 +276,11 @@ impl Record {
             Step::Warning => {}
             Step::SellingBan => {
                 let start = later(selling_until, now);
-                selling_until = Some(add_months(start, params.ban_months)?);
+                selling_until = Some(add_months(start, ladder.ban_months)?);
             }
             Step::FullBan => {
                 let start = later(full_until, now);
-                let end = add_months(start, params.ban_months)?;
+                let end = add_months(start, ladder.ban_months)?;
                 full_until = Some(end);
                 selling_until = Some(later(selling_until, end));
             }
@@ -296,9 +309,23 @@ impl Record {
         }
     }
 
+    /// The record once the decider takes back the last violation (an
+    /// objection was right): one position down, no ban running. Bans of
+    /// earlier violations that were still running end with it.
+    #[must_use]
+    pub fn forgiven(&self) -> Self {
+        let position = self.position.saturating_sub(1);
+        Self {
+            position,
+            last: self.last.filter(|_| position > 0),
+            selling_until: None,
+            full_until: None,
+        }
+    }
+
     /// What sellers see.
-    pub fn trust(&self, params: &GoodsParams, now: Timestamp) -> Result<Trust, GoodsError> {
-        Ok(if self.position_at(params, now)? == 0 {
+    pub fn trust(&self, ladder: Ladder, now: Timestamp) -> Result<Trust, GoodsError> {
+        Ok(if self.position_at(ladder, now)? == 0 {
             Trust::Ok
         } else {
             Trust::Reduced

@@ -919,3 +919,62 @@ value = 20
 status = "example"
 source = "test chain"
 note = "Most open reservations of one giver at a time."
+
+# ------------------------------------------------------------------ market
+# Every sale is held until the goods are there (rule 42), and what happens
+# to sellers of what is not as described (rule 36). ADR 0057. Read by the
+# ledger (`pallet-capita-market`).
+
+[market.open]
+value = true
+status = "example"
+source = "test chain"
+note = "Whether anything can be bought on the ledger. false: every purchase is refused; the code stays. On once the market is in the app (task 2.56)."
+
+[market.count_sales]
+value = true
+status = "example"
+source = "test chain"
+note = "Whether a paid sale counts as market revenue, which decides how many new Capita may come. false: two friends could sell each other things that do not exist and raise everybody's payout; what stops that is not decided."
+
+[market.escrow.send_within]
+value = "2 minutes"
+status = "example"
+source = "test chain"
+note = "From then on the buyer may cancel what was not sent or handed over, and has the Capita back at once."
+
+[market.escrow.release_digital]
+value = "5 minutes"
+status = "example"
+source = "test chain"
+note = "Digital goods: without a complaint the seller is paid this long after the download was ready."
+
+[market.escrow.release_shipping]
+value = "10 minutes"
+status = "example"
+source = "test chain"
+note = "Shipped goods: without a complaint the seller is paid this long after \"sent\"."
+
+[market.escrow.max_hold]
+value = "15 minutes"
+status = "example"
+source = "test chain"
+note = "Nothing is held without end: a complaint nobody decided, and goods nobody sent, go back to the buyer after this time."
+
+[market.escrow.keep_ended]
+value = "1 hour"
+status = "example"
+source = "test chain"
+note = "How long an ended sale stays on the ledger, so that a shop can still look up whether its order was paid."
+
+[market.seller.ban_months]
+value = 1
+status = "example"
+source = "test chain"
+note = "Sellers of goods not as described: first a warning, then no selling for this many calendar months, then neither selling nor buying for as long."
+
+[market.seller.reset_after]
+value = "2 years"
+status = "example"
+source = "test chain"
+note = "This long without a violation and the ladder of sellers starts again at the warning."

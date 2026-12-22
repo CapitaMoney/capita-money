@@ -392,7 +392,7 @@ fn the_register_names_files_that_exist() {
 fn the_overview_lists_every_rule_with_its_status() {
     let set = fixture();
     let lines = set.lines();
-    let values = 137 + set.issuance.ladder.len() + set.caps.country.len();
+    let values = 146 + set.issuance.ladder.len() + set.caps.country.len();
     assert_eq!(lines.len(), values + set.register.len());
     let line = |path: &str| lines.iter().find(|l| l.path == path).unwrap();
     assert_eq!(line("chat.messages_per_day").value, "500");
@@ -463,6 +463,9 @@ fn the_overview_lists_every_rule_with_its_status() {
     assert_eq!(line("funnel.notice_from").value, "10");
     assert_eq!(line("kudos.reserve_for").value, "90 days");
     assert_eq!(line("kudos.max_open").value, "20");
+    assert_eq!(line("market.open").value, "false");
+    assert_eq!(line("market.escrow.max_hold").value, "60 days");
+    assert_eq!(line("market.seller.ban_months").value, "3");
 }
 
 #[test]
@@ -597,6 +600,11 @@ fn rules_that_do_not_fit_together_are_refused() {
             "[kudos.reserve_for]\nvalue = \"90 days\"",
             "[kudos.reserve_for]\nvalue = \"2 years\"",
             "kudos.reserve_for",
+        ),
+        (
+            "[market.escrow.max_hold]\nvalue = \"60 days\"",
+            "[market.escrow.max_hold]\nvalue = \"7 days\"",
+            "market.escrow.max_hold",
         ),
         (
             "[kudos.max_open]\nvalue = 20",

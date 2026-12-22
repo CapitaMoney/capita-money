@@ -404,6 +404,26 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
          \x20       capita_core::types::Duration::from_secs({k_for});\n\
          \x20   /// Most open reservations of one giver (`kudos.max_open`).\n\
          \x20   pub const KUDOS_MAX_OPEN: u32 = {k_open};\n\
+         \x20   /// Whether anything can be bought (`market.open`).\n\
+         \x20   pub const MARKET_OPEN: bool = {m_open};\n\
+         \x20   /// Whether a paid sale counts for the payout schedule\n\
+         \x20   /// (`market.count_sales`).\n\
+         \x20   pub const MARKET_COUNT_SALES: bool = {m_count};\n\
+         \x20   /// How long a sale is held (`market.escrow.*`).\n\
+         \x20   pub const MARKET_ESCROW: capita_core::escrow::EscrowRules =\n\
+         \x20       capita_core::escrow::EscrowRules {{\n\
+         \x20           send_within: capita_core::types::Duration::from_secs({m_send}),\n\
+         \x20           release_digital: capita_core::types::Duration::from_secs({m_digital}),\n\
+         \x20           release_shipping: capita_core::types::Duration::from_secs({m_shipping}),\n\
+         \x20           max_hold: capita_core::types::Duration::from_secs({m_hold}),\n\
+         \x20           keep_ended: capita_core::types::Duration::from_secs({m_keep}),\n\
+         \x20       }};\n\
+         \x20   /// The ladder of sellers (`market.seller.*`).\n\
+         \x20   pub const MARKET_SELLER: capita_goods::sanction::Ladder =\n\
+         \x20       capita_goods::sanction::Ladder {{\n\
+         \x20           ban_months: {m_months},\n\
+         \x20           reset_after: capita_core::types::Duration::from_secs({m_reset}),\n\
+         \x20       }};\n\
          \n\
          \x20   /// The goods rules (`[goods]`) as parameters of `capita-goods`.\n\
          \x20   /// Checked when this crate was built: never `None`.\n\
@@ -486,6 +506,15 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
         f_notice = set.funnel.notice_from.value,
         k_for = set.kudos.reserve_for.value.0.secs(),
         k_open = set.kudos.max_open.value,
+        m_open = set.market.open.value,
+        m_count = set.market.count_sales.value,
+        m_send = set.market.escrow.send_within.value.0.secs(),
+        m_digital = set.market.escrow.release_digital.value.0.secs(),
+        m_shipping = set.market.escrow.release_shipping.value.0.secs(),
+        m_hold = set.market.escrow.max_hold.value.0.secs(),
+        m_keep = set.market.escrow.keep_ended.value.0.secs(),
+        m_months = set.market.seller.ban_months.value,
+        m_reset = set.market.seller.reset_after.value.0.secs(),
     );
     written.map_err(|e| Error(e.to_string()))?;
     Ok(out)

@@ -24,26 +24,35 @@ use frame_support::dispatch::DispatchResult;
 use frame_support::weights::Weight;
 use pallet_capita::WeightInfo as _;
 
-use crate::{Capita, Kudos, Runtime};
+use crate::{Capita, Kudos, Market, Runtime};
 
-/// Who holds Capita back in accounts: the reserved kudos.
+/// Who holds Capita back in accounts: the reserved kudos and the running
+/// purchases (`crate::market`).
 pub struct Holders;
 
 impl pallet_capita::Holds for Holders {
     fn held(account: &CoreId, now: Timestamp) -> Amount {
         Kudos::held(account, now)
+            .checked_add(Market::held(account))
+            .unwrap_or(Amount::from_cents(u64::MAX))
     }
 
     fn moved(from: &CoreId, to: &CoreId, now: Timestamp) {
         Kudos::moved(from, to, now);
+        Market::moved(from, to);
     }
 
     fn closed(account: &CoreId) {
         Kudos::closed(account);
+        Market::closed(account);
+    }
+
+    fn promised(account: &CoreId) -> bool {
+        !Market::held(account).is_zero()
     }
 
     fn weight() -> Weight {
-        Kudos::weight()
+        Kudos::weight().saturating_add(Market::weight())
     }
 }
 
@@ -74,6 +83,6 @@ impl pallet_capita_kudos::Ledger for Ledger {
     fn pay_weight() -> Weight {
         pallet_capita::weights::SubstrateWeight::<Runtime>::transfer()
             .saturating_add(<crate::funnel::Watchers as pallet_capita::Watch>::weight())
-            .saturating_add(Kudos::weight())
+            .saturating_add(<Holders as pallet_capita::Holds>::weight())
     }
 }
