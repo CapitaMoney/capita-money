@@ -42,7 +42,8 @@ use capita_issuer::checks::{full_name, Challenger, ChallengerConfig, Stated};
 use capita_issuer::config::Config;
 use capita_issuer::http::App;
 use capita_issuer::issue::{
-    Action, Issued, Payment, Person, Refusal, Request, Rules, Service, Settings,
+    child_account, Action, Issued, Payment, Person, Refusal, Request, Rules, Service, Settings,
+    VIA_PARENT,
 };
 use capita_issuer::namesake::{FileNamesakes, Namesakes, Verdict};
 use capita_issuer::store::{FileStore, MemoryStore, Store};
@@ -94,6 +95,9 @@ fn rules(basis: Basis) -> Rules {
         sessions_per_day: 0,
         level: 1,
         face_dedup: false,
+        child_level: 1,
+        own_check_from_age: 14,
+        parent_check_until_age: 18,
     }
 }
 
@@ -144,6 +148,7 @@ fn request(account: u8, person: Person) -> Request {
         helper: None,
         face: None,
         before: None,
+        child: false,
     }
 }
 
@@ -1008,6 +1013,108 @@ fn a_letter_with_a_code_through_challenger() {
     }
     assert_eq!(seen[2], "GET /info [Bearer TOKEN] ");
     let _ = SubjectRef([0; 32]);
+}
+
+/// A child's check by a parent, for child `number` of the family of `n`.
+fn child_request(n: u8, number: u32, person: Person, before: Option<bool>) -> Request {
+    Request {
+        account: child_account(&[n; 32], number),
+        proof: VIA_PARENT.into(),
+        before,
+        child: true,
+        ..request(0, person)
+    }
+}
+
+#[test]
+fn the_account_of_a_child_is_the_one_the_chain_computes() {
+    // The same value as in `pallets/family/src/tests.rs`.
+    assert_eq!(
+        hex(&child_account(&[7; 32], 1)),
+        "e0b1075bbd04e03ec8e91c6271eb83b007dd4c1861778004eb8f2844d550cbe2"
+    );
+}
+
+#[test]
+fn a_child_is_checked_by_a_parent_until_it_is_old_enough_for_its_own_check() {
+    let mut settings = settings(Basis::NameBirthdate);
+    settings.rules.level = 2;
+    let mut service = service(settings);
+    let at = |text: &str| day(text) + 3_600;
+    let mia = || person("Kim", "Mia", "2013-01-16");
+    // Younger than fourteen: not by herself.
+    assert_eq!(
+        service.issue(request(1, mia()), at("2027-01-15")),
+        Err(Refusal::NeedsParent)
+    );
+    let claim = service
+        .issue(child_request(5, 0, mia(), None), at("2026-06-01"))
+        .unwrap()
+        .claim;
+    assert_eq!(claim.level, VerificationLevel(1));
+    // The parent renews it past fourteen, never past eighteen.
+    let claim = service
+        .issue(child_request(5, 0, mia(), None), at("2030-12-01"))
+        .unwrap()
+        .claim;
+    assert_eq!(
+        claim.expires_at,
+        Some(Timestamp::from_secs(day("2031-01-16")))
+    );
+    assert_eq!(
+        service.issue(child_request(5, 0, mia(), None), at("2031-01-16")),
+        Err(Refusal::NeedsOwnCheck)
+    );
+    // A second parent cannot start with somebody old enough.
+    assert_eq!(
+        service.issue(child_request(6, 0, mia(), Some(true)), at("2028-01-16")),
+        Err(Refusal::NeedsOwnCheck)
+    );
+    // Her own check takes the account along; the parent has no part in it.
+    let own = service.issue(had_one(1, mia()), at("2028-01-16")).unwrap();
+    assert_eq!(own.claim.level, VerificationLevel(2));
+    assert_eq!(
+        own.action,
+        Action::Move {
+            from: child_account(&[5; 32], 0)
+        }
+    );
+    assert_eq!(
+        service.issue(child_request(5, 0, mia(), Some(true)), at("2028-02-01")),
+        Err(Refusal::NeedsOwnCheck)
+    );
+    // An adult is nobody's child, not even with a document a parent holds.
+    assert_eq!(
+        service.issue(
+            child_request(5, 1, person("Kim", "Jo", "1990-01-01"), None),
+            NOW
+        ),
+        Err(Refusal::NeedsOwnCheck)
+    );
+}
+
+#[test]
+fn the_other_parent_asks_for_the_account_of_the_child() {
+    let mut service = service(settings(Basis::NameBirthdate));
+    let mia = || person("Kim", "Mia", "2020-01-16");
+    service
+        .issue(child_request(5, 0, mia(), None), NOW)
+        .unwrap();
+    assert_eq!(
+        service.issue(child_request(6, 0, mia(), None), NOW),
+        Err(Refusal::AskBefore)
+    );
+    // The chain gives the first parent time to object, then the board
+    // decides.
+    assert_eq!(
+        service
+            .issue(child_request(6, 0, mia(), Some(true)), NOW)
+            .unwrap()
+            .action,
+        Action::Move {
+            from: child_account(&[5; 32], 0)
+        }
+    );
 }
 
 #[test]

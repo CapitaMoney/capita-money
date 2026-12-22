@@ -22,6 +22,7 @@
 //! | belongs to this account              | `credential.present` (verified again) |
 //! | belongs to another account, and the person says they had one before | `credential.requestMove` (a lost key) |
 //! | belongs to another account, and the person says they never had one  | held for the board: a namesake (ADR 0051) |
+//! | – a child under `children.own_check_from_age`                         | only by a parent's check ([`Request::child`], ADR 0052) |
 //! | is new, but the same data under an earlier secret, or the former name the person states, belongs to this account | `credential.present`, the claim names the key it replaces |
 //!
 //! Whether a second account is refused is not decided here: the host
@@ -63,6 +64,23 @@ impl Verify for Dalek {
 }
 
 const DAY: u64 = 86_400;
+
+/// The kind of proof of a child a parent checked ([`Request::child`]).
+pub const VIA_PARENT: &str = "via-parent";
+
+/// The account of child `number` of `family` – the first account the parent
+/// had –, as the chain computes it (`pallets/family`, ADR 0052): BLAKE2b-256
+/// of `capita/child/v1`, the family, the number (4 bytes, little-endian).
+/// No key belongs to it: only the family can use a claim made out to it.
+#[must_use]
+pub fn child_account(family: &[u8; 32], number: u32) -> [u8; 32] {
+    use blake2::digest::{consts::U32, Digest};
+    let mut hash = blake2::Blake2b::<U32>::new();
+    hash.update(b"capita/child/v1");
+    hash.update(family);
+    hash.update(number.to_le_bytes());
+    hash.finalize().into()
+}
 
 /// Most people with the same canonical data the service tells apart.
 pub const MAX_NAMESAKES: u8 = 4;
@@ -176,6 +194,11 @@ pub struct Request {
     /// asked only when the same data belong to another account already
     /// ([`Refusal::AskBefore`]); `None`: not asked yet.
     pub before: Option<bool>,
+    /// A parent checked the passport chip of their child, without a face
+    /// check; `account` is a child's ([`child_account`]). The claim states
+    /// `children.level` and ends on the birthday the parent's check stops
+    /// counting on.
+    pub child: bool,
 }
 
 /// The rule values the service follows, from the rules file.
@@ -201,6 +224,14 @@ pub struct Rules {
     pub level: u8,
     /// Face dedup at every document check (`identity.face_dedup`, rule 33).
     pub face_dedup: bool,
+    /// The level of a child a parent checked (`children.level`).
+    pub child_level: u8,
+    /// From this age on a child passes the check itself
+    /// (`children.own_check_from_age`).
+    pub own_check_from_age: u16,
+    /// Until this age a parent may renew the check of a child already
+    /// theirs (`children.parent_check_until_age`).
+    pub parent_check_until_age: u16,
 }
 
 impl Rules {
@@ -227,6 +258,9 @@ impl Rules {
             sessions_per_day: set.verification.sessions_per_day.value,
             level,
             face_dedup: set.identity.face_dedup.value,
+            child_level: set.children.level.value,
+            own_check_from_age: set.children.own_check_from_age.value,
+            parent_check_until_age: set.children.parent_check_until_age.value,
         })
     }
 
@@ -248,6 +282,43 @@ impl Rules {
         u64::from(birthday.day_number()?)
             .checked_add(2)?
             .checked_mul(DAY)
+    }
+
+    /// The last second a parent's check of a child counts: it stops on the
+    /// birthday from which on the person needs the own check.
+    fn child_end(&self, born: Born) -> Option<u64> {
+        let birthday = born.birthday(self.parent_check_until_age)?;
+        u64::from(birthday.day_number()?).checked_mul(DAY)
+    }
+
+    /// Whether a person of `age` may be checked this way. By themselves from
+    /// `own_check_from_age` on. By a parent before that – or, for a child
+    /// this account holds already by a parent's check (`holder`), until
+    /// `parent_check_until_age`; never somebody who passed the own check.
+    fn right_check(
+        &self,
+        child: bool,
+        age: u16,
+        account: &str,
+        holder: Option<&Record>,
+    ) -> Result<(), Refusal> {
+        if !child {
+            return if age < self.own_check_from_age {
+                Err(Refusal::NeedsParent)
+            } else {
+                Ok(())
+            };
+        }
+        let until = match holder {
+            Some(record) if record.proof != VIA_PARENT => return Err(Refusal::NeedsOwnCheck),
+            Some(record) if record.account == account => self.parent_check_until_age,
+            _ => self.own_check_from_age,
+        };
+        if age < until {
+            Ok(())
+        } else {
+            Err(Refusal::NeedsOwnCheck)
+        }
     }
 }
 
@@ -319,6 +390,10 @@ pub enum Refusal {
     AgeUnknown,
     /// Younger than the rules allow.
     TooYoung,
+    /// A child too young for the own check: a parent does it (ADR 0052).
+    NeedsParent,
+    /// Too old to be checked by a parent, or checked by themselves already.
+    NeedsOwnCheck,
     /// The former data stated is not what this account is bound to, or
     /// stating one is not allowed.
     FormerDataUnknown,
@@ -366,6 +441,12 @@ impl std::fmt::Display for Refusal {
             Self::Data(e) => write!(f, "{e}"),
             Self::AgeUnknown => f.write_str("date of birth needed"),
             Self::TooYoung => f.write_str("below the minimum age"),
+            Self::NeedsParent => {
+                f.write_str("a child of this age is verified by a parent, on the parent's phone")
+            }
+            Self::NeedsOwnCheck => {
+                f.write_str("old enough to be verified on their own phone, with their own passport")
+            }
             Self::FormerDataUnknown => f.write_str("former data does not match this account"),
             Self::AccountOfAnotherPerson => f.write_str("account belongs to another person"),
             Self::NotPaid => f.write_str("no valid ticket"),
@@ -399,6 +480,8 @@ impl Refusal {
             Self::Data(_) => "data",
             Self::AgeUnknown => "age-unknown",
             Self::TooYoung => "too-young",
+            Self::NeedsParent => "needs-parent",
+            Self::NeedsOwnCheck => "needs-own-check",
             Self::FormerDataUnknown => "former-data-unknown",
             Self::AccountOfAnotherPerson => "account-of-another-person",
             Self::NotPaid => "not-paid",
@@ -682,6 +765,7 @@ impl<K: KeyService, S: Store> Service<K, S> {
             helper,
             face,
             before,
+            child,
         } = request;
         if person.basis() != rules.basis {
             return Err(Refusal::WrongBasis);
@@ -703,7 +787,19 @@ impl<K: KeyService, S: Store> Service<K, S> {
             .transpose()
             .map_err(|_| Refusal::System("date of birth outside the calendar"))?;
         let account_hex = hex(&account);
+        let today = u32::try_from(now / DAY)
+            .ok()
+            .and_then(|day| Born::from_day_number(day).ok())
+            .ok_or(Refusal::System("clock outside the calendar"))?;
+        let right_check = |holder: Option<&Record>| match born {
+            Some(born) => rules.right_check(child, born.age_on(today), &account_hex, holder),
+            None if child => Err(Refusal::AgeUnknown),
+            None => Ok(()),
+        };
         let found = self.find(&self.key, &person, Some(&account_hex))?;
+        if found.record.is_some() {
+            right_check(found.record.as_ref())?;
+        }
         let (action, replaces) = match &found.record {
             Some(record) if record.account == account_hex => (Action::Present, None),
             Some(record) => {
@@ -717,6 +813,7 @@ impl<K: KeyService, S: Store> Service<K, S> {
                         .record
                         .as_ref()
                         .ok_or(Refusal::System("an earlier key without a record"))?;
+                    right_check(Some(record))?;
                     if record.account == account_hex {
                         (Action::Present, Some(old.key))
                     } else {
@@ -728,7 +825,10 @@ impl<K: KeyService, S: Store> Service<K, S> {
                 None if self.store.by_account(&account_hex).is_some() => {
                     return Err(Refusal::AccountOfAnotherPerson)
                 }
-                None => (Action::Present, None),
+                None => {
+                    right_check(None)?;
+                    (Action::Present, None)
+                }
             },
         };
         let Found { key, tag, .. } = found;
@@ -776,16 +876,24 @@ impl<K: KeyService, S: Store> Service<K, S> {
         };
         let mut serial = [0u8; 16];
         getrandom::fill(&mut serial).map_err(|_| Refusal::System("no random numbers"))?;
-        let expires = rules
+        let mut expires = rules
             .claim_end(born, now)
             .ok_or(Refusal::System("clock outside the calendar"))?;
+        if child {
+            let end = born.and_then(|born| rules.child_end(born));
+            expires = expires.min(end.ok_or(Refusal::AgeUnknown)?);
+        }
         let claim = Claim {
             issuer: self.settings.issuer,
             serial: Serial(serial),
             subject: AccountId(account),
             subject_ref: SubjectRef(key),
             replaces: replaces.map(SubjectRef),
-            level: VerificationLevel(rules.level),
+            level: VerificationLevel(if child {
+                rules.child_level
+            } else {
+                rules.level
+            }),
             residence: None,
             born,
             attributes: Vec::new(),

@@ -144,6 +144,16 @@ pub struct Checked {
     pub print: Option<Print>,
 }
 
+/// What the phone signs as the outcome of a check without a face check: a
+/// child's passport on a parent's phone.
+pub const NO_FACE_CHECK: Outcome = Outcome {
+    frames: 0,
+    fault: 0,
+    likeness: None,
+    depth: None,
+    blink_seen: false,
+};
+
 /// The chip check and the face check, loaded once.
 pub struct DocumentCheck {
     trust: TrustList,
@@ -347,6 +357,25 @@ impl DocumentCheck {
         }
     }
 
+    /// Checks phone and chip of a child's passport, read on the phone of a
+    /// parent (ADR 0052): no face check, no print, no spot check, wherever
+    /// the face check runs. The phone signs the same digest as after a face
+    /// check, with no steps and [`NO_FACE_CHECK`] as the outcome. Only for a
+    /// session opened for a child: its claim states `children.level`.
+    ///
+    /// # Errors
+    /// Why the check fails ([`DocumentRefusal`]).
+    pub fn finish_child(
+        &self,
+        nonces: &Nonces<'_>,
+        chip: &ChipData,
+        dg2: &GroupDigests,
+        phone: &PhoneProof,
+        now: u64,
+    ) -> Result<Person, DocumentRefusal> {
+        self.check_phone_and_chip(nonces, &[], chip, dg2, &NO_FACE_CHECK, None, phone, now)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn finish_phone(
         &self,
@@ -359,6 +388,34 @@ impl DocumentCheck {
         phone: &PhoneProof,
         now: u64,
     ) -> Result<Checked, DocumentRefusal> {
+        let person =
+            self.check_phone_and_chip(nonces, steps, chip, dg2, outcome, print, phone, now)?;
+        capita_face::judge(outcome, &self.rules.settings, steps)
+            .map_err(|refusal| DocumentRefusal::Face(face_words(&refusal)))?;
+        let drawn = self.rules.draw().map_err(DocumentRefusal::System)?;
+        match self.spot.after(drawn) {
+            Spot::Go => Ok(Checked {
+                person,
+                print: print.cloned(),
+            }),
+            Spot::Hold(words) => Err(DocumentRefusal::Spot(words)),
+        }
+    }
+
+    /// The phone check and the chip check without the photo: who the
+    /// document names.
+    #[allow(clippy::too_many_arguments)]
+    fn check_phone_and_chip(
+        &self,
+        nonces: &Nonces<'_>,
+        steps: &[Step],
+        chip: &ChipData,
+        dg2: &GroupDigests,
+        outcome: &Outcome,
+        print: Option<&Print>,
+        phone: &PhoneProof,
+        now: u64,
+    ) -> Result<Person, DocumentRefusal> {
         let digest = digest_v2(&DigestV2 {
             nonce: nonces.phone,
             session: nonces.session,
@@ -394,17 +451,7 @@ impl DocumentCheck {
             &self.trust,
         )
         .map_err(DocumentRefusal::Chip)?;
-        let person = person_of_mrz(&facts.mrz, now)?;
-        capita_face::judge(outcome, &self.rules.settings, steps)
-            .map_err(|refusal| DocumentRefusal::Face(face_words(&refusal)))?;
-        let drawn = self.rules.draw().map_err(DocumentRefusal::System)?;
-        match self.spot.after(drawn) {
-            Spot::Go => Ok(Checked {
-                person,
-                print: print.cloned(),
-            }),
-            Spot::Hold(words) => Err(DocumentRefusal::Spot(words)),
-        }
+        person_of_mrz(&facts.mrz, now)
     }
 
     #[allow(clippy::too_many_arguments)]

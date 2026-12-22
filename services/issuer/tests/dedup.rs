@@ -114,6 +114,9 @@ fn settings(face_dedup: bool, payment: Payment) -> Settings {
             sessions_per_day: 0,
             level: 1,
             face_dedup,
+            child_level: 1,
+            own_check_from_age: 14,
+            parent_check_until_age: 18,
         },
         payment,
         allow_name_change: true,
@@ -155,6 +158,7 @@ fn document(account: u8, person: Person, print: Print) -> Request {
         helper: None,
         face: Some(print),
         before: None,
+        child: false,
     }
 }
 

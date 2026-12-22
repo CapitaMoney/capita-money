@@ -19,7 +19,7 @@
 //! | `POST /v1/test-check` | test chains only: believes the data sent, answers with a claim |
 //! | `POST /v1/challenger/start` | opens a check by code; answers with the address to send the person to |
 //! | `GET /v1/challenger/callback` | where Challenger sends the person back; answers with a claim |
-//! | `POST /v1/document/start`, `…/moves`, `…/finish` | the document check from a checked phone (ADR 0024); `helper` names the phone's own account when it checks somebody else (ADR 0022); the face check on the phone or here by `ondevice.policy` (ADR 0038) |
+//! | `POST /v1/document/start`, `…/moves`, `…/finish` | the document check from a checked phone (ADR 0024); `helper` names the phone's own account when it checks somebody else (ADR 0022), `child` a child checked by its parent, without a face check (ADR 0052); the face check on the phone or here by `ondevice.policy` (ADR 0038) |
 //! | `POST /v1/before` | the answer to „Did you have a Capita account before?“, asked (409 `ask-before`) when a finished check fits another account already (ADR 0051); answers with a claim |
 //! | `GET /v1/face-models/<file>` | the two pinned face models, for the app's check on the phone (ADR 0038) |
 //! | `POST /v1/relay/put`, `POST /v1/relay/take` | the hand-over box between two devices (ADR 0025) |
@@ -59,8 +59,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::checks::{unescape, Challenger, Stated};
-use crate::document::{ChipData, DocumentCheck, DocumentRefusal, FaceAnswer, Nonces};
-use crate::issue::{Action, Issued, Person, Refusal, Request, Service};
+use crate::document::{Checked, ChipData, DocumentCheck, DocumentRefusal, FaceAnswer, Nonces};
+use crate::issue::{child_account, Action, Issued, Person, Refusal, Request, Service, VIA_PARENT};
 use crate::ondevice::{Policy, CHALLENGE_SECS};
 use crate::phone::PhoneProof;
 use crate::relay::Relay;
@@ -101,10 +101,27 @@ pub struct Ask {
     /// phone.
     #[serde(default)]
     pub helper: Option<String>,
+    /// A parent checks their child (ADR 0052): whose child, and which.
+    #[serde(default)]
+    pub child: Option<Child>,
+}
+
+/// Which child: `account` must be the one these two make
+/// ([`crate::issue::child_account`]).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Child {
+    /// The family: the first account the parent had, 32 bytes in
+    /// hexadecimal (`family.familyOf` on the chain).
+    pub family: String,
+    /// The number of the child in the family.
+    pub number: u32,
 }
 
 struct Session {
     account: [u8; 32],
+    /// A parent checks their child.
+    child: bool,
     former: Option<Person>,
     ticket: Option<String>,
     helper: Option<String>,
@@ -412,6 +429,12 @@ impl<K: KeyService, S: Store> App<K, S> {
                 // Face dedup (rule 33): the app asks for consent to keeping
                 // the face print before the document check (GDPR Art. 9).
                 "faceDedup": settings.rules.face_dedup,
+                // Children (ADR 0052): who is checked by a parent.
+                "children": {
+                    "level": settings.rules.child_level,
+                    "ownCheckFromAge": settings.rules.own_check_from_age,
+                    "parentCheckUntilAge": settings.rules.parent_check_until_age,
+                },
                 "checks": checks,
                 "phones": phones.unwrap_or_default(),
                 // The face check of the document check (ADR 0038): where it
@@ -549,12 +572,18 @@ impl<K: KeyService, S: Store> App<K, S> {
             Request {
                 account,
                 person,
-                proof: "test".into(),
+                proof: if ask.child.is_some() {
+                    VIA_PARENT
+                } else {
+                    "test"
+                }
+                .into(),
                 former,
                 ticket: ask.ticket,
                 helper: None,
                 face: None,
                 before: None,
+                child: ask.child.is_some(),
             },
             now,
         )
@@ -572,6 +601,9 @@ impl<K: KeyService, S: Store> App<K, S> {
             Ok(former) => former,
             Err(answer) => return answer,
         };
+        if ask.child.is_some() {
+            return refuse(400, "request", "child: this check reads no document");
+        }
         let mut random = [0u8; 16];
         if getrandom::fill(&mut random).is_err() {
             return refuse(500, "system", "no random numbers");
@@ -592,6 +624,7 @@ impl<K: KeyService, S: Store> App<K, S> {
             state,
             Session {
                 account,
+                child: false,
                 former,
                 ticket: ask.ticket,
                 helper: None,
@@ -636,6 +669,7 @@ impl<K: KeyService, S: Store> App<K, S> {
                 helper: None,
                 face: None,
                 before: None,
+                child: false,
             },
             now,
         )
@@ -656,6 +690,13 @@ impl<K: KeyService, S: Store> App<K, S> {
         let helper = match ask.helper.as_deref().map(unhex_n::<32>) {
             None => None,
             Some(None) => return refuse(400, "request", "helper: 32 bytes in hexadecimal"),
+            Some(_) if ask.child.is_some() => {
+                return refuse(
+                    400,
+                    "request",
+                    "a child is checked by its parent, not by a helper",
+                )
+            }
             Some(Some(helper)) if helper == account => None,
             Some(Some(helper)) => Some(hex(&helper)),
         };
@@ -690,6 +731,7 @@ impl<K: KeyService, S: Store> App<K, S> {
             DocumentSession {
                 base: Session {
                     account,
+                    child: ask.child.is_some(),
                     former,
                     ticket: ask.ticket,
                     helper,
@@ -730,6 +772,9 @@ impl<K: KeyService, S: Store> App<K, S> {
         else {
             return refuse(404, "session", "unknown or used session; start again");
         };
+        if session.base.child {
+            return refuse(409, "session", "no face check for a child: finish at once");
+        }
         let tries = document.rules().tries;
         if session.tries >= tries {
             return (
@@ -792,6 +837,8 @@ impl<K: KeyService, S: Store> App<K, S> {
             return refuse(404, "session", "unknown or used session; start again");
         };
         let steps = match &session.challenge {
+            // A child's passport is read without a face check.
+            _ if session.base.child => Vec::new(),
             Some((steps, issued)) if now.saturating_sub(*issued) <= CHALLENGE_SECS => steps.clone(),
             Some(_) => {
                 self.put_back(finish.session.clone(), session);
@@ -813,20 +860,40 @@ impl<K: KeyService, S: Store> App<K, S> {
                 return answer;
             }
         };
-        let answer = match &parsed.face {
-            Face::Phone(dg2, outcome, print) => FaceAnswer::Phone {
-                dg2,
-                outcome,
-                print: print.as_deref(),
-            },
-            Face::Frames(dg2, frames) => FaceAnswer::Frames { dg2, frames },
-        };
         let nonces = Nonces {
             session: &finish.session,
             phone: &session.phone_nonce,
             chip: &session.chip_nonce,
         };
-        let finished = document.finish(&nonces, &steps, &parsed.chip, &answer, &parsed.phone, now);
+        let (chip, phone) = (&parsed.chip, &parsed.phone);
+        // Without a face check only for a child, and for a child only
+        // without: the kind of session decides, not what was sent.
+        let finished =
+            match (&parsed.face, session.base.child) {
+                (Face::None(dg2), true) => document
+                    .finish_child(&nonces, chip, dg2, phone, now)
+                    .map(|person| Checked {
+                        person,
+                        print: None,
+                    }),
+                (Face::Phone(dg2, outcome, print), false) => {
+                    let print = print.as_deref();
+                    let answer = FaceAnswer::Phone {
+                        dg2,
+                        outcome,
+                        print,
+                    };
+                    document.finish(&nonces, &steps, chip, &answer, phone, now)
+                }
+                (Face::Frames(dg2, frames), false) => {
+                    let answer = FaceAnswer::Frames { dg2, frames };
+                    document.finish(&nonces, &steps, chip, &answer, phone, now)
+                }
+                (Face::None(_), false) => Err(DocumentRefusal::Request(FACE_NEEDED.into())),
+                (_, true) => Err(DocumentRefusal::Request(
+                    "a child's passport is read without a face check: send dg2Digests alone".into(),
+                )),
+            };
         if !matches!(
             finished,
             Err(DocumentRefusal::Request(_)
@@ -869,6 +936,7 @@ impl<K: KeyService, S: Store> App<K, S> {
             Err(why) => return refuse(422, why.code(), &why.message()),
         };
         let proof = match (&session.base.helper, document.rules().policy) {
+            _ if session.base.child => VIA_PARENT,
             (Some(_), _) => "via-helper",
             (None, Policy::Phone) => "document-phone",
             (None, Policy::Server) => "document-chip",
@@ -883,6 +951,7 @@ impl<K: KeyService, S: Store> App<K, S> {
                 helper: session.base.helper,
                 face: checked.print,
                 before: None,
+                child: session.base.child,
             },
             now,
         )
@@ -953,8 +1022,14 @@ impl<K: KeyService, S: Store> App<K, S> {
     }
 }
 
+/// What a finish request without the right face part is told.
+const FACE_NEEDED: &str =
+    "either dg2Digests and outcome (face check on the phone) or dg2 and frames (face check here)";
+
 /// The face part of a finish request, decoded.
 enum Face {
+    /// No face check: DG2's hashes alone (a child's passport).
+    None(GroupDigests),
     Phone(GroupDigests, Outcome, Option<Box<Print>>),
     Frames(Vec<u8>, Vec<Vec<u8>>),
 }
@@ -1020,11 +1095,13 @@ fn parse_finish(finish: &Finish) -> Result<Parsed, Answer> {
                 .ok_or_else(|| bad("frames: base64 pictures"))?;
             Face::Frames(dg2, frames)
         }
-        _ => {
-            return Err(bad(
-                "either dg2Digests and outcome (face check on the phone) or dg2 and frames (face check here)",
-            ))
-        }
+        (None, true, Some(digests), None) if finish.print.is_none() => Face::None(
+            unbase64(digests)
+                .as_deref()
+                .and_then(GroupDigests::from_bytes)
+                .ok_or_else(|| bad("dg2Digests: 192 bytes in base64"))?,
+        ),
+        _ => return Err(bad(FACE_NEEDED)),
     };
     let phone = finish
         .phone
@@ -1049,6 +1126,18 @@ fn parse(body: &[u8]) -> Result<(Ask, [u8; 32]), Answer> {
         serde_json::from_slice(body).map_err(|e| refuse(400, "request", &e.to_string()))?;
     let account = unhex_n::<32>(&ask.account)
         .ok_or_else(|| refuse(400, "request", "account: 32 bytes in hexadecimal"))?;
+    if let Some(child) = &ask.child {
+        let family = unhex_n::<32>(&child.family)
+            .ok_or_else(|| refuse(400, "request", "child.family: 32 bytes in hexadecimal"))?;
+        // A claim of a child must never fit an account that has a key.
+        if account != child_account(&family, child.number) {
+            return Err(refuse(
+                400,
+                "request",
+                "account: not the account of this child of this family",
+            ));
+        }
+    }
     Ok((ask, account))
 }
 
