@@ -91,6 +91,18 @@ test("the payout formula of the rules decides the weight (ADR 0037)", () => {
   assert.equal(M.birthdayPayout(byAge, 90, "BI", 400), 24000);
 });
 
+test("the age ladder pays its step for every year of age (ADR 0050)", () => {
+  const dose = { workingAgeLid: false, elderlyFactorPpm: 1000000 };
+  const ladder = (change) => ({ ...issuance, policy: { payout: "age-ladder" }, dose: { ...dose, ...change } });
+  assert.equal(M.ageWeight(ladder({}), 40), 40000000);
+  assert.equal(M.ageWeight(ladder({ workingAgeLid: true }), 40), 18000000);
+  assert.equal(M.ageWeight(ladder({ elderlyFactorPpm: 1500000 }), 80), 120000000);
+  assert.equal(M.ageWeight(ladder({ elderlyFactorPpm: 1500000 }), 64), 64000000);
+  assert.equal(M.paidOf({ ...numbers(0), doseStepCents: 200 }), 200, "no sale needed");
+  assert.equal(M.paidOf({ ...numbers(40), doseStepCents: null }), 40);
+  assert.equal(M.birthdayPayout(ladder({}), 40, "BI", 200), 8000);
+});
+
 test("the next birthday brings, at today's numbers, the age weight", () => {
   const next = M.nextBirthday(view(), ms(T0));
   assert.deepEqual(next, { t: ms(BIRTHDAY), age: 37, cents: 1800 });

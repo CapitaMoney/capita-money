@@ -133,9 +133,10 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Estimated, not measured (task 2.66, ADR 0043): 16 versions of the
 		// rules read one by one; measured with one version in force.
 		// Minimum execution time: 1_926_076_000 picoseconds.
+		// Task 2.55 (ADR 0050): the use of the payouts, +3 reads, +3 writes.
 		Weight::from_parts(1_970_928_000, 58_809)
-			.saturating_add(T::DbWeight::get().reads(49_u64))
-			.saturating_add(T::DbWeight::get().writes(25_u64))
+			.saturating_add(T::DbWeight::get().reads(52_u64))
+			.saturating_add(T::DbWeight::get().writes(28_u64))
 	}
 	/// Storage: `Credential::Credentials` (r:1 w:0)
 	/// Proof: `Credential::Credentials` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -174,9 +175,10 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Estimated, not measured (task 2.66, ADR 0043): 16 versions of the
 		// rules read one by one; measured with one version in force.
 		// Minimum execution time: 368_488_000 picoseconds.
+		// Task 2.55 (ADR 0050): the use of the payouts, +3 reads, +3 writes.
 		Weight::from_parts(387_020_000, 59_508)
-			.saturating_add(T::DbWeight::get().reads(31_u64))
-			.saturating_add(T::DbWeight::get().writes(6_u64))
+			.saturating_add(T::DbWeight::get().reads(34_u64))
+			.saturating_add(T::DbWeight::get().writes(9_u64))
 	}
 	/// Storage: `Credential::Issuers` (r:1 w:0)
 	/// Proof: `Credential::Issuers` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -415,9 +417,10 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Estimated, not measured (task 2.66, ADR 0043): 16 versions of the
 		// rules read one by one; measured with one version in force.
 		// Minimum execution time: 1_478_381_000 picoseconds.
+		// Task 2.55 (ADR 0050): the use of the payouts, +5 reads, +5 writes.
 		Weight::from_parts(1_513_156_000, 68_918)
-			.saturating_add(T::DbWeight::get().reads(79_u64))
-			.saturating_add(T::DbWeight::get().writes(49_u64))
+			.saturating_add(T::DbWeight::get().reads(84_u64))
+			.saturating_add(T::DbWeight::get().writes(54_u64))
 	}
 	/// Storage: `Credential::Moves` (r:1 w:1)
 	/// Proof: `Credential::Moves` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -480,9 +483,10 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Estimated, not measured (task 2.66, ADR 0043): 16 versions of the
 		// rules read one by one; measured with one version in force.
 		// Minimum execution time: 947_573_000 picoseconds.
+		// Task 2.55 (ADR 0050): the use of the payouts, +5 reads, +5 writes.
 		Weight::from_parts(972_189_000, 62_817)
-			.saturating_add(T::DbWeight::get().reads(51_u64))
-			.saturating_add(T::DbWeight::get().writes(32_u64))
+			.saturating_add(T::DbWeight::get().reads(56_u64))
+			.saturating_add(T::DbWeight::get().writes(37_u64))
 	}
 	/// Storage: `Credential::NextIssuer` (r:1 w:1)
 	/// Proof: `Credential::NextIssuer` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
@@ -581,9 +585,10 @@ impl WeightInfo for () {
 		// Estimated, not measured (task 2.66, ADR 0043): 16 versions of the
 		// rules read one by one; measured with one version in force.
 		// Minimum execution time: 1_926_076_000 picoseconds.
+		// Task 2.55 (ADR 0050): the use of the payouts, +3 reads, +3 writes.
 		Weight::from_parts(1_970_928_000, 58_809)
-			.saturating_add(RocksDbWeight::get().reads(49_u64))
-			.saturating_add(RocksDbWeight::get().writes(25_u64))
+			.saturating_add(RocksDbWeight::get().reads(52_u64))
+			.saturating_add(RocksDbWeight::get().writes(28_u64))
 	}
 	/// Storage: `Credential::Credentials` (r:1 w:0)
 	/// Proof: `Credential::Credentials` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -622,9 +627,10 @@ impl WeightInfo for () {
 		// Estimated, not measured (task 2.66, ADR 0043): 16 versions of the
 		// rules read one by one; measured with one version in force.
 		// Minimum execution time: 368_488_000 picoseconds.
+		// Task 2.55 (ADR 0050): the use of the payouts, +3 reads, +3 writes.
 		Weight::from_parts(387_020_000, 59_508)
-			.saturating_add(RocksDbWeight::get().reads(31_u64))
-			.saturating_add(RocksDbWeight::get().writes(6_u64))
+			.saturating_add(RocksDbWeight::get().reads(34_u64))
+			.saturating_add(RocksDbWeight::get().writes(9_u64))
 	}
 	/// Storage: `Credential::Issuers` (r:1 w:0)
 	/// Proof: `Credential::Issuers` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -863,9 +869,10 @@ impl WeightInfo for () {
 		// Estimated, not measured (task 2.66, ADR 0043): 16 versions of the
 		// rules read one by one; measured with one version in force.
 		// Minimum execution time: 1_478_381_000 picoseconds.
+		// Task 2.55 (ADR 0050): the use of the payouts, +5 reads, +5 writes.
 		Weight::from_parts(1_513_156_000, 68_918)
-			.saturating_add(RocksDbWeight::get().reads(79_u64))
-			.saturating_add(RocksDbWeight::get().writes(49_u64))
+			.saturating_add(RocksDbWeight::get().reads(84_u64))
+			.saturating_add(RocksDbWeight::get().writes(54_u64))
 	}
 	/// Storage: `Credential::Moves` (r:1 w:1)
 	/// Proof: `Credential::Moves` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -928,9 +935,10 @@ impl WeightInfo for () {
 		// Estimated, not measured (task 2.66, ADR 0043): 16 versions of the
 		// rules read one by one; measured with one version in force.
 		// Minimum execution time: 947_573_000 picoseconds.
+		// Task 2.55 (ADR 0050): the use of the payouts, +5 reads, +5 writes.
 		Weight::from_parts(972_189_000, 62_817)
-			.saturating_add(RocksDbWeight::get().reads(51_u64))
-			.saturating_add(RocksDbWeight::get().writes(32_u64))
+			.saturating_add(RocksDbWeight::get().reads(56_u64))
+			.saturating_add(RocksDbWeight::get().writes(37_u64))
 	}
 	/// Storage: `Credential::NextIssuer` (r:1 w:1)
 	/// Proof: `Credential::NextIssuer` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)

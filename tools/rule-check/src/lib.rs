@@ -266,6 +266,9 @@ pub fn simulate(
             weight_of_verified_members: weight,
             market_revenue_last_365_days: Amount::from_cents(revenue),
             capita_in_circulation: Amount::from_cents(circulation),
+            // No wallets here, so the two use signals have nothing to say:
+            // the age ladder stays on its first step.
+            dose_step: None,
         };
         let numbers = live_numbers(rules, &counts, &baselines, ceiling)?;
         if baselines.len() >= 1_000 {

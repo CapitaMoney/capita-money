@@ -130,9 +130,10 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// 0044): the claim that ends a new-member hold counts the member
 		// (+6 reads, +6 writes). Re-measure on capita-mini.
 		// Minimum execution time: 1_304_112_000 picoseconds.
+		// Task 2.55 (ADR 0050): the use of the payouts, +3 reads, +3 writes.
 		Weight::from_parts(1_352_714_000, 180_665)
-			.saturating_add(T::DbWeight::get().reads(98_u64))
-			.saturating_add(T::DbWeight::get().writes(13_u64))
+			.saturating_add(T::DbWeight::get().reads(101_u64))
+			.saturating_add(T::DbWeight::get().writes(16_u64))
 	}
 	/// Storage: `Capita::ClosedUntil` (r:1 w:0)
 	/// Proof: `Capita::ClosedUntil` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
@@ -159,9 +160,10 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Estimated, not measured (task 2.66, ADR 0043): 16 versions of the
 		// rules read one by one instead of one list of 16.
 		// Minimum execution time: 1_234_614_000 picoseconds.
+		// Task 2.55 (ADR 0050): the use of the payouts, +4 reads, +4 writes.
 		Weight::from_parts(1_266_240_000, 176_665)
-			.saturating_add(T::DbWeight::get().reads(90_u64))
-			.saturating_add(T::DbWeight::get().writes(6_u64))
+			.saturating_add(T::DbWeight::get().reads(94_u64))
+			.saturating_add(T::DbWeight::get().writes(10_u64))
 	}
 	/// Storage: `Capita::ClosedUntil` (r:1 w:0)
 	/// Proof: `Capita::ClosedUntil` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
@@ -305,9 +307,10 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Estimated, not measured (task 2.66, ADR 0043): 16 versions of the
 		// rules read one by one instead of one list of 16.
 		// Minimum execution time: 427_672_000 picoseconds.
+		// Task 2.55 (ADR 0050): the use of the payouts, +2 reads, +2 writes.
 		Weight::from_parts(446_510_000, 56_141)
-			.saturating_add(T::DbWeight::get().reads(28_u64))
-			.saturating_add(T::DbWeight::get().writes(8_u64))
+			.saturating_add(T::DbWeight::get().reads(30_u64))
+			.saturating_add(T::DbWeight::get().writes(10_u64))
 	}
 	/// Storage: `Capita::ClosedUntil` (r:1 w:0)
 	/// Proof: `Capita::ClosedUntil` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
@@ -433,9 +436,10 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Estimated, not measured (task 2.66, ADR 0043): 16 versions of the
 		// rules read one by one instead of one list of 16.
 		// Minimum execution time: 430_345_000 picoseconds.
+		// Task 2.55 (ADR 0050): the use of the payouts, +3 reads, +3 writes.
 		Weight::from_parts(455_687_000, 55_856)
-			.saturating_add(T::DbWeight::get().reads(32_u64))
-			.saturating_add(T::DbWeight::get().writes(11_u64))
+			.saturating_add(T::DbWeight::get().reads(35_u64))
+			.saturating_add(T::DbWeight::get().writes(14_u64))
 	}
 	/// Storage: `Capita::ClosedUntil` (r:1 w:0)
 	/// Proof: `Capita::ClosedUntil` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
@@ -470,9 +474,10 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Estimated, not measured (task 2.66, ADR 0043): 16 versions of the
 		// rules read one by one instead of one list of 16.
 		// Minimum execution time: 416_326_000 picoseconds.
+		// Task 2.55 (ADR 0050): the use of the payouts, +2 reads, +2 writes.
 		Weight::from_parts(440_712_000, 56_141)
-			.saturating_add(T::DbWeight::get().reads(28_u64))
-			.saturating_add(T::DbWeight::get().writes(8_u64))
+			.saturating_add(T::DbWeight::get().reads(30_u64))
+			.saturating_add(T::DbWeight::get().writes(10_u64))
 	}
 	/// Storage: `Capita::ClosedUntil` (r:1 w:0)
 	/// Proof: `Capita::ClosedUntil` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
@@ -561,9 +566,10 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// members by age, 131 ages read and written (`Capita::AgeCounts`).
 		// Measure again: scripts/benchmark-pallet.sh --host capita-mini
 		// pallet_capita pallets/capita/src/weights.rs
+		// Task 2.55 (ADR 0050): the use of the payouts, +2 reads, +1 writes.
 		Weight::from_parts(2_600_000_000, 735_000)
-			.saturating_add(T::DbWeight::get().reads(306_u64))
-			.saturating_add(T::DbWeight::get().writes(144_u64))
+			.saturating_add(T::DbWeight::get().reads(308_u64))
+			.saturating_add(T::DbWeight::get().writes(145_u64))
 	}
 	/// Storage: `Timestamp::Now` (r:1 w:0)
 	/// Storage: `Capita::ClosedUntil` (r:1 w:0)
@@ -646,9 +652,10 @@ impl WeightInfo for () {
 		// 0044): the claim that ends a new-member hold counts the member
 		// (+6 reads, +6 writes). Re-measure on capita-mini.
 		// Minimum execution time: 1_304_112_000 picoseconds.
+		// Task 2.55 (ADR 0050): the use of the payouts, +3 reads, +3 writes.
 		Weight::from_parts(1_352_714_000, 180_665)
-			.saturating_add(RocksDbWeight::get().reads(98_u64))
-			.saturating_add(RocksDbWeight::get().writes(13_u64))
+			.saturating_add(RocksDbWeight::get().reads(101_u64))
+			.saturating_add(RocksDbWeight::get().writes(16_u64))
 	}
 	/// Storage: `Capita::ClosedUntil` (r:1 w:0)
 	/// Proof: `Capita::ClosedUntil` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
@@ -675,9 +682,10 @@ impl WeightInfo for () {
 		// Estimated, not measured (task 2.66, ADR 0043): 16 versions of the
 		// rules read one by one instead of one list of 16.
 		// Minimum execution time: 1_234_614_000 picoseconds.
+		// Task 2.55 (ADR 0050): the use of the payouts, +4 reads, +4 writes.
 		Weight::from_parts(1_266_240_000, 176_665)
-			.saturating_add(RocksDbWeight::get().reads(90_u64))
-			.saturating_add(RocksDbWeight::get().writes(6_u64))
+			.saturating_add(RocksDbWeight::get().reads(94_u64))
+			.saturating_add(RocksDbWeight::get().writes(10_u64))
 	}
 	/// Storage: `Capita::ClosedUntil` (r:1 w:0)
 	/// Proof: `Capita::ClosedUntil` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
@@ -821,9 +829,10 @@ impl WeightInfo for () {
 		// Estimated, not measured (task 2.66, ADR 0043): 16 versions of the
 		// rules read one by one instead of one list of 16.
 		// Minimum execution time: 427_672_000 picoseconds.
+		// Task 2.55 (ADR 0050): the use of the payouts, +2 reads, +2 writes.
 		Weight::from_parts(446_510_000, 56_141)
-			.saturating_add(RocksDbWeight::get().reads(28_u64))
-			.saturating_add(RocksDbWeight::get().writes(8_u64))
+			.saturating_add(RocksDbWeight::get().reads(30_u64))
+			.saturating_add(RocksDbWeight::get().writes(10_u64))
 	}
 	/// Storage: `Capita::ClosedUntil` (r:1 w:0)
 	/// Proof: `Capita::ClosedUntil` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
@@ -949,9 +958,10 @@ impl WeightInfo for () {
 		// Estimated, not measured (task 2.66, ADR 0043): 16 versions of the
 		// rules read one by one instead of one list of 16.
 		// Minimum execution time: 430_345_000 picoseconds.
+		// Task 2.55 (ADR 0050): the use of the payouts, +3 reads, +3 writes.
 		Weight::from_parts(455_687_000, 55_856)
-			.saturating_add(RocksDbWeight::get().reads(32_u64))
-			.saturating_add(RocksDbWeight::get().writes(11_u64))
+			.saturating_add(RocksDbWeight::get().reads(35_u64))
+			.saturating_add(RocksDbWeight::get().writes(14_u64))
 	}
 	/// Storage: `Capita::ClosedUntil` (r:1 w:0)
 	/// Proof: `Capita::ClosedUntil` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
@@ -986,9 +996,10 @@ impl WeightInfo for () {
 		// Estimated, not measured (task 2.66, ADR 0043): 16 versions of the
 		// rules read one by one instead of one list of 16.
 		// Minimum execution time: 416_326_000 picoseconds.
+		// Task 2.55 (ADR 0050): the use of the payouts, +2 reads, +2 writes.
 		Weight::from_parts(440_712_000, 56_141)
-			.saturating_add(RocksDbWeight::get().reads(28_u64))
-			.saturating_add(RocksDbWeight::get().writes(8_u64))
+			.saturating_add(RocksDbWeight::get().reads(30_u64))
+			.saturating_add(RocksDbWeight::get().writes(10_u64))
 	}
 	/// Storage: `Capita::ClosedUntil` (r:1 w:0)
 	/// Proof: `Capita::ClosedUntil` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
@@ -1077,9 +1088,10 @@ impl WeightInfo for () {
 		// members by age, 131 ages read and written (`Capita::AgeCounts`).
 		// Measure again: scripts/benchmark-pallet.sh --host capita-mini
 		// pallet_capita pallets/capita/src/weights.rs
+		// Task 2.55 (ADR 0050): the use of the payouts, +2 reads, +1 writes.
 		Weight::from_parts(2_600_000_000, 735_000)
-			.saturating_add(RocksDbWeight::get().reads(306_u64))
-			.saturating_add(RocksDbWeight::get().writes(144_u64))
+			.saturating_add(RocksDbWeight::get().reads(308_u64))
+			.saturating_add(RocksDbWeight::get().writes(145_u64))
 	}
 	/// Storage: `Timestamp::Now` (r:1 w:0)
 	/// Storage: `Capita::ClosedUntil` (r:1 w:0)

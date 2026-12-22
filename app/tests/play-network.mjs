@@ -81,12 +81,14 @@ function today() {
     ? Math.min(Math.max(baseline, issuance.ceilingStartCents), issuance.ceilingMaxCents)
     : issuance.ceilingStartCents;
   return { verifiedMembers: members.length, expectedNewMembers: expected, revenueCents: revenue, circulationCents: circulation,
-    roomCents: room, totalAgeWeight: total, baselineCents: baseline, ceilingCents: ceiling, change: { kind: "same", cents: 0 } };
+    roomCents: room, totalAgeWeight: total, baselineCents: baseline, ceilingCents: ceiling, change: { kind: "same", cents: 0 },
+    doseStepCents: issuance.policy.payout === "age-ladder" ? issuance.dose.startCents : null };
 }
 
 /** `LiveNumbers` as the runtime stores it (read by `decodeDay`). */
 const dayBytes = (n) => K.concat(u64(n.verifiedMembers), u64(n.expectedNewMembers), u64(n.revenueCents), u64(n.circulationCents),
-  u64(n.roomCents), u64(n.totalAgeWeight), u64(n.baselineCents), u64(n.ceilingCents), Uint8Array.of(0));
+  u64(n.roomCents), u64(n.totalAgeWeight), u64(n.baselineCents), u64(n.ceilingCents), Uint8Array.of(0),
+  ...(n.doseStepCents === null ? [Uint8Array.of(0)] : [Uint8Array.of(1), u64(n.doseStepCents)]));
 
 // Every day of the last year shows today's numbers: the play network keeps no history.
 storage.set(K.hex(C.at.closedUntil()), () => u32(M.dayOf(secs())));
