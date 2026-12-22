@@ -388,12 +388,26 @@ fn the_register_names_files_that_exist() {
     }
 }
 
+/// The rules of a file: every table with a `status`.
+fn rules_in(value: &toml::Value) -> usize {
+    match value {
+        toml::Value::Table(table) => {
+            let own = usize::from(table.contains_key("status"));
+            table.values().map(rules_in).chain([own]).sum()
+        }
+        toml::Value::Array(list) => list.iter().map(rules_in).sum(),
+        _ => 0,
+    }
+}
+
 #[test]
 fn the_overview_lists_every_rule_with_its_status() {
     let set = fixture();
     let lines = set.lines();
-    let values = 152 + set.issuance.ladder.len() + set.caps.country.len();
-    assert_eq!(lines.len(), values + set.register.len());
+    // Counted in the file, not by hand: two changes that each raised a
+    // number written here fitted together and were wrong.
+    let file: toml::Table = FIXTURE.parse().unwrap();
+    assert_eq!(lines.len(), rules_in(&toml::Value::Table(file)));
     let line = |path: &str| lines.iter().find(|l| l.path == path).unwrap();
     assert_eq!(line("chat.messages_per_day").value, "500");
     assert_eq!(line("issuance.claim_window").value, "2 weeks");
