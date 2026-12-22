@@ -392,7 +392,7 @@ fn the_register_names_files_that_exist() {
 fn the_overview_lists_every_rule_with_its_status() {
     let set = fixture();
     let lines = set.lines();
-    let values = 121 + set.issuance.ladder.len() + set.caps.country.len();
+    let values = 126 + set.issuance.ladder.len() + set.caps.country.len();
     assert_eq!(lines.len(), values + set.register.len());
     let line = |path: &str| lines.iter().find(|l| l.path == path).unwrap();
     assert_eq!(line("chat.messages_per_day").value, "500");
@@ -417,6 +417,11 @@ fn the_overview_lists_every_rule_with_its_status() {
     assert_eq!(line("identity.renew_window").value, "30 days");
     assert_eq!(line("verification.price_eur").value, "1.00");
     assert_eq!(line("verification.document_level").value, "2");
+    assert_eq!(line("children.level").value, "1");
+    assert_eq!(line("children.own_check_from_age").value, "14");
+    assert_eq!(line("children.parent_check_until_age").value, "18");
+    assert_eq!(line("children.max_per_year").value, "10");
+    assert_eq!(line("issuance.kids.hold_until_age").value, "0");
     assert_eq!(line("verification.sessions_per_day").value, "5");
     assert_eq!(line("verification.trust_list_max_age").value, "5 weeks");
     assert_eq!(set.longest_claim().secs(), (90 + 368) * 86_400);
@@ -695,6 +700,11 @@ fn rules_that_do_not_fit_together_are_refused() {
     // a verification that holds for no time
     let problem = fixture_with("value = \"365 days\"", "value = \"off\"").unwrap_err();
     assert!(problem.contains("identity.membership_period"), "{problem}");
+
+    // a child as well proven as somebody with a document of their own
+    let problem =
+        fixture_with("[children.level]\nvalue = 1", "[children.level]\nvalue = 2").unwrap_err();
+    assert!(problem.contains("children.level"), "{problem}");
 
     // a document check that is not enough for a birthday
     let problem = fixture_with(

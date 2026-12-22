@@ -105,6 +105,19 @@ impl Watch for () {
     }
 }
 
+/// The accounts that depend on another one: the children a parent leads
+/// (ADR 0052). `()`: nobody.
+pub trait Dependants {
+    /// Whether anybody depends on `who`.
+    fn any(who: &capita_core::types::AccountId) -> bool;
+}
+
+impl Dependants for () {
+    fn any(_: &capita_core::types::AccountId) -> bool {
+        false
+    }
+}
+
 /// Capita other pallets of the runtime hold back in an account: the
 /// account keeps them, but its key cannot spend them (kudos reserved for
 /// somebody without an account, `pallet-capita-kudos`, ADR 0048). Every
@@ -228,6 +241,8 @@ pub mod pallet {
         /// Who holds Capita back in accounts: reserved kudos (ADR 0048);
         /// `()` for nobody.
         type Holds: crate::Holds;
+        /// Who depends on an account: it does not close under them.
+        type Dependants: crate::Dependants;
         /// Weights of the calls, measured by the benchmarks.
         type WeightInfo: crate::WeightInfo;
         /// Readies the chain for the benchmarks.
@@ -527,6 +542,8 @@ pub mod pallet {
         InvalidState,
         /// The account is frozen or closed.
         AccountNotActive,
+        /// Children depend on the account: hand them over first.
+        LeadsChildren,
         /// An amount of zero where money has to move.
         ZeroAmount,
         /// Both sides are the same account.
@@ -774,6 +791,10 @@ pub mod pallet {
             ensure!(
                 !Self::account(&who)?.status.locked(),
                 Error::<T>::AccountNotActive
+            );
+            ensure!(
+                !<T::Dependants as crate::Dependants>::any(&who),
+                Error::<T>::LeadsChildren
             );
             Self::do_set_status(who, AccountStatus::Closed)
         }
@@ -1128,6 +1149,15 @@ pub mod pallet {
             state
                 .born
                 .filter(|_| state.welcome_gift_made && state.held_until.is_none())
+        }
+
+        /// The verification level an account has now, zero once its
+        /// verification ran out. For other pallets of the same runtime.
+        pub fn level_of(account: &CoreId) -> capita_core::attributes::VerificationLevel {
+            Accounts::<T>::get(account)
+                .map_or(capita_core::attributes::VerificationLevel(0), |state| {
+                    capita_core::issuance::level_at(&state, Self::now())
+                })
         }
 
         /// The life-cycle state of an account, if it is open. For identity

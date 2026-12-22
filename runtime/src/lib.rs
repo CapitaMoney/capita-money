@@ -34,6 +34,7 @@ pub mod ballot;
 #[cfg(feature = "runtime-benchmarks")]
 pub mod benchmarks;
 pub mod configs;
+pub mod family;
 pub mod funnel;
 pub mod genesis_config_presets;
 pub mod identity;
@@ -116,7 +117,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     spec_name: alloc::borrow::Cow::Borrowed("capita-test"),
     impl_name: alloc::borrow::Cow::Borrowed("capita-test"),
     authoring_version: 1,
-    spec_version: 24,
+    spec_version: 25,
     impl_version: 1,
     apis: apis::RUNTIME_API_VERSIONS,
     transaction_version: 6,
@@ -328,4 +329,9 @@ mod runtime {
     /// (`app/features/kudos/chain.js`).
     #[runtime::pallet_index(28)]
     pub type Kudos = pallet_capita_kudos;
+
+    /// Children: accounts without a key, led by a verified parent (ADR
+    /// 0052). Its index will be part of the bytes the app writes.
+    #[runtime::pallet_index(29)]
+    pub type Family = pallet_capita_family;
 }

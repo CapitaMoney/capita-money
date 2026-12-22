@@ -249,6 +249,7 @@ impl pallet_capita::Config for Runtime {
     type Watch = crate::funnel::Watchers;
     /// Reserved kudos are held back in the giver's account (ADR 0048).
     type Holds = crate::kudos::Holders;
+    type Dependants = crate::family::Dependants;
     type WeightInfo = pallet_capita::weights::SubstrateWeight<Runtime>;
     #[cfg(feature = "runtime-benchmarks")]
     type BenchmarkHelper = crate::benchmarks::Bench;
@@ -262,6 +263,7 @@ impl pallet_capita_credential::Config for Runtime {
     type RegistryOrigin = EnsureRoot<AccountId>;
     type Memberships = DuniterIdentities;
     type Rules = CapitaRules;
+    type Families = crate::family::Families;
     type MoveDelay = KeyMoveDelay;
     type BoardOrigin = EnsureRoot<AccountId>;
     type WeightInfo = pallet_capita_credential::weights::SubstrateWeight<Runtime>;
@@ -482,4 +484,31 @@ impl pallet_capita_kudos::Config for Runtime {
     type Ledger = crate::kudos::Ledger;
     type ReserveFor = KudosReserveFor;
     type MaxOpen = KudosMaxOpen;
+}
+
+parameter_types! {
+    /// `verification.document_level` of `rules/alpha.toml`.
+    pub const DocumentLevel: u8 = capita_rules::alpha::DOCUMENT_LEVEL;
+    /// `children.own_check_from_age`.
+    pub const OwnCheckFromAge: u16 = capita_rules::alpha::OWN_CHECK_FROM_AGE;
+    /// `children.parent_check_until_age`.
+    pub const ParentCheckUntilAge: u16 = capita_rules::alpha::PARENT_CHECK_UNTIL_AGE;
+    /// `children.max_per_year`.
+    pub const ChildrenPerYear: u32 = capita_rules::alpha::CHILDREN_PER_YEAR;
+    /// `issuance.kids.hold_until_age`.
+    pub const KidsHoldUntilAge: u16 = capita_rules::alpha::KIDS_HOLD_UNTIL_AGE;
+}
+
+/// Children, led by a verified parent (ADR 0052): the values of `children.*`.
+impl pallet_capita_family::Config for Runtime {
+    type RuntimeCall = RuntimeCall;
+    type Ledger = crate::family::Ledger;
+    type ChildCalls = crate::family::ChildCalls;
+    type SpendingCalls = crate::family::SpendingCalls;
+    type ObjectingCalls = crate::family::ObjectingCalls;
+    type ParentLevel = DocumentLevel;
+    type OwnCheckFromAge = OwnCheckFromAge;
+    type ParentCheckUntilAge = ParentCheckUntilAge;
+    type MaxPerYear = ChildrenPerYear;
+    type HoldUntilAge = KidsHoldUntilAge;
 }

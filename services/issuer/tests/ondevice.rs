@@ -23,9 +23,9 @@ use capita_face::embed::{Print, DIM};
 use capita_face::live::Step;
 use capita_face::outcome::{print_to_bytes, request_digest, Outcome, Request as DigestV2};
 use capita_issuer::dedup::{Dedup, DedupKey, Entry, FaceStore, MemoryFaceStore};
-use capita_issuer::document::DocumentCheck;
+use capita_issuer::document::{DocumentCheck, NO_FACE_CHECK};
 use capita_issuer::http::App;
-use capita_issuer::issue::{Payment, Rules, Service, Settings};
+use capita_issuer::issue::{child_account, Payment, Rules, Service, Settings};
 use capita_issuer::ondevice::{FaceRules, Models};
 use capita_issuer::phone::{PhoneCheck, PhoneConfig};
 use capita_issuer::store::{MemoryStore, Store};
@@ -312,8 +312,11 @@ fn app_with_faces(
             claim_min: 0,
             renew_window: 0,
             sessions_per_day: set.verification.sessions_per_day.value,
-            level: 1,
+            level: 2,
             face_dedup: set.identity.face_dedup.value,
+            child_level: set.children.level.value,
+            own_check_from_age: set.children.own_check_from_age.value,
+            parent_check_until_age: set.children.parent_check_until_age.value,
         },
         payment: Payment::Off,
         allow_name_change: false,
@@ -1026,4 +1029,109 @@ fn with_face_dedup_off_the_phone_sends_no_face_print() {
         &finish(&phone, &steps, &good, &good, DG2),
     );
     assert_eq!(status, 200, "{claim}");
+}
+
+/// A child's passport on the phone of a parent (ADR 0052). The test document
+/// names somebody of 36: the rules of this test call that a child.
+#[test]
+fn a_parent_checks_a_childs_passport_without_a_face_check() {
+    let grown = |value: &'static str| {
+        move |s: String| {
+            s.replace(
+                "[children.own_check_from_age]\nvalue = 14",
+                &format!("[children.own_check_from_age]\nvalue = {value}"),
+            )
+            .replace(
+                "[children.parent_check_until_age]\nvalue = 18",
+                "[children.parent_check_until_age]\nvalue = 60",
+            )
+        }
+    };
+    let maker = Maker::new();
+    let app = app(&maker, &rule_set(&grown("40")), "ondevice-child");
+    let (_, info) = app.handle("GET", "/v1/info", b"", NOW);
+    assert_eq!(
+        info["children"],
+        json!({ "level": 1, "ownCheckFromAge": 40, "parentCheckUntilAge": 60 })
+    );
+    let family = [3u8; 32];
+    let kid = capita_issuer::hex(&child_account(&family, &[0; 16]));
+    let ask = |account: &str, mark: u8, helper: Option<&str>| {
+        json!({ "account": account, "helper": helper,
+                "child": { "family": capita_issuer::hex(&family), "mark": capita_issuer::hex(&[mark; 16]) } })
+    };
+    // Only for the account of that child: no key may ever get a claim
+    // without a face check.
+    for (account, mark) in [(ACCOUNT, 0), (kid.as_str(), 1)] {
+        let (status, _) = post(&app, "/v1/document/start", &ask(account, mark, None));
+        assert_eq!(status, 400);
+    }
+    let (status, _) = post(&app, "/v1/document/start", &ask(&kid, 0, Some(ACCOUNT)));
+    assert_eq!(status, 400);
+    let open = |body: &Value| {
+        let (status, s) = post(&app, "/v1/document/start", body);
+        assert_eq!(status, 200, "{s}");
+        let nonce: [u8; 32] = unb64(s["nonce"].as_str().unwrap()).try_into().unwrap();
+        let (key, chain) = maker.phone(&nonce);
+        Phone {
+            session: s["session"].as_str().unwrap().to_owned(),
+            nonce,
+            chip_nonce: unb64(s["chipNonce"].as_str().unwrap()),
+            key,
+            chain,
+        }
+    };
+    let without_face = |phone: &Phone| {
+        let mut body = finish(phone, &[], &NO_FACE_CHECK, &NO_FACE_CHECK, DG2);
+        body.as_object_mut().unwrap().remove("outcome");
+        body
+    };
+    let phone = open(&ask(&kid, 0, None));
+    // there are no steps to film
+    let (status, m, _) = steps(&app, &phone);
+    assert_eq!(status, 409, "{m}");
+    // a face check in the session of a child is refused, and costs nothing
+    let good = passing(&[]);
+    let (status, a) = post(
+        &app,
+        "/v1/document/finish",
+        &finish(&phone, &[], &good, &good, DG2),
+    );
+    assert_eq!(status, 400, "{a}");
+    let (status, claim) = post(&app, "/v1/document/finish", &without_face(&phone));
+    assert_eq!(status, 200, "{claim}");
+    assert_eq!(claim["claim"]["level"], 1);
+    assert_eq!(claim["claim"]["subject"], format!("0x{kid}"));
+    let entry = app
+        .with_service(|s| s.store().by_account(&kid))
+        .flatten()
+        .unwrap();
+    assert_eq!(entry.proof, "via-parent");
+
+    // The way around it: an ordinary session never ends without the face
+    // check, with or without the steps asked for.
+    let phone = open(&json!({ "account": ACCOUNT }));
+    let (status, _) = post(&app, "/v1/document/finish", &without_face(&phone));
+    assert_eq!(status, 409);
+    let _ = steps(&app, &phone);
+    let (status, a) = post(&app, "/v1/document/finish", &without_face(&phone));
+    assert_eq!((status, a["error"].as_str()), (400, Some("request")), "{a}");
+
+    // Somebody old enough is not checked by a parent.
+    let app = self::app(&maker, &rule_set(&grown("30")), "ondevice-no-child");
+    let (_, s) = post(&app, "/v1/document/start", &ask(&kid, 0, None));
+    let nonce: [u8; 32] = unb64(s["nonce"].as_str().unwrap()).try_into().unwrap();
+    let (key, chain) = maker.phone(&nonce);
+    let phone = Phone {
+        session: s["session"].as_str().unwrap().to_owned(),
+        nonce,
+        chip_nonce: unb64(s["chipNonce"].as_str().unwrap()),
+        key,
+        chain,
+    };
+    let (status, a) = post(&app, "/v1/document/finish", &without_face(&phone));
+    assert_eq!(
+        (status, a["error"].as_str()),
+        (422, Some("needs-own-check"))
+    );
 }

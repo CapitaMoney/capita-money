@@ -348,6 +348,12 @@ status = "example"
 source = "test chain"
 note = "From pension age on a payout is multiplied by this. 1 = no extra. The yearly cap (issuance.gni) still applies."
 
+[issuance.kids.hold_until_age]
+value = 0
+status = "example"
+source = "test chain"
+note = "The money of children: 0 = the parent leads it, Capita of children are for raising them (rule 4). 15 would keep it until the child is 15 (or has its own key before)."
+
 [[issuance.ladder]]
 step = 0
 name = "not verified"
@@ -515,6 +521,34 @@ value = "35 days"
 status = "example"
 source = "test chain"
 note = "The list of the countries' passport signing certificates is fetched anew every month; older than this, the identity service warns its operator."
+
+# --------------------------------------------------------------- children
+# A child has an account without a key: a verified parent opens and leads it
+# (pallets/family, ADR 0052). Read by identity services and the chain.
+
+[children.level]
+value = 1
+status = "example"
+source = "test chain"
+note = "Verification level of a child whose passport chip a verified parent read: proven by someone present. Below the level of an own document check, so no vote, sale, chat or vouching."
+
+[children.own_check_from_age]
+value = 14
+status = "example"
+source = "test chain"
+note = "From this age a child passes the full check itself: its account moves to its own key at once, the parent cannot stop it."
+
+[children.parent_check_until_age]
+value = 18
+status = "example"
+source = "test chain"
+note = "Until this age a parent may renew the check of a child already theirs. From then on nothing is paid without the own check."
+
+[children.max_per_year]
+value = 10
+status = "example"
+source = "test chain"
+note = "Most children one parent may add in 365 days: a brake on borrowed passports. 0: no limit."
 
 [door.open]
 value = false

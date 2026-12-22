@@ -21,12 +21,15 @@ use capita_ballot::snark::MembershipProof;
 use crate::{AccountId, Capita};
 
 /// The census asks `pallet-capita`: one person, one account (rules diary
-/// 29), and so one leaf.
+/// 29), and so one leaf. Only who was verified by a document of their own
+/// votes: not a child, nor somebody only vouched for (ADR 0052).
 pub struct VerifiedPersons;
 
 impl pallet_capita_ballot::Persons<AccountId> for VerifiedPersons {
     fn person(who: &AccountId) -> Option<[u8; 32]> {
-        let person = Capita::person_of(&Capita::id(who.clone())).map(|person| person.0);
+        let person = Capita::person_of(&Capita::id(who.clone()))
+            .filter(|_| crate::family::level(who) >= capita_rules::alpha::DOCUMENT_LEVEL)
+            .map(|person| person.0);
         #[cfg(feature = "runtime-benchmarks")]
         let person = person.or_else(|| benchmark_person(who));
         person

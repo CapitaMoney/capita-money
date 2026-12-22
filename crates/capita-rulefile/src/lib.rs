@@ -371,6 +371,8 @@ pub struct Issuance {
     pub new_member_hold_days: Rule<u16>,
     /// The age ladder and its two use signals.
     pub dose: DoseRules,
+    /// The money of children.
+    pub kids: Kids,
     /// How far back a claim reaches.
     pub claim_window: Rule<Span>,
     /// Delay before issued money is usable.
@@ -542,6 +544,30 @@ pub struct Verification {
     /// How old the list of the countries' signing certificates may get
     /// before an identity service warns its operator.
     pub trust_list_max_age: Rule<Span>,
+}
+
+/// Children (owner A′ 2026-12-13, ADR 0052): checked by a parent, then by
+/// themselves.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Children {
+    /// The verification level of a child a parent checked.
+    pub level: Rule<u8>,
+    /// From this age on a child passes the check itself.
+    pub own_check_from_age: Rule<u16>,
+    /// Until this age a parent may renew the check of a child already
+    /// theirs; from then on nothing is paid without the own check.
+    pub parent_check_until_age: Rule<u16>,
+    /// Most children one parent may add in 365 days; 0 = no limit.
+    pub max_per_year: Rule<u32>,
+}
+
+/// `[issuance.kids]`: the money of children.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Kids {
+    /// The money of a child waits until this age; 0: the parent leads it.
+    pub hold_until_age: Rule<u16>,
 }
 
 /// The euro door: buying Capita with euro (diary 3), read by door services
@@ -880,6 +906,8 @@ pub struct RuleSet {
     pub identity: Identity,
     /// The verification of a person.
     pub verification: Verification,
+    /// Children.
+    pub children: Children,
     /// Buying Capita with euro.
     pub door: DoorRules,
     /// The keys of an account's devices.
@@ -1276,6 +1304,23 @@ impl RuleSet {
         }
         if self.identity.claim_min.value.0.secs() > capita_core::types::Duration::YEAR.secs() {
             return Err(Error::at("identity.claim_min", "at most a year"));
+        }
+        let children = &self.children;
+        if children.level.value == 0
+            || children.level.value >= self.verification.document_level.value
+        {
+            return Err(Error::at(
+                "children.level",
+                "above zero and below \"verification.document_level\"",
+            ));
+        }
+        if children.own_check_from_age.value == 0
+            || children.parent_check_until_age.value < children.own_check_from_age.value
+        {
+            return Err(Error::at(
+                "children.parent_check_until_age",
+                "not before \"children.own_check_from_age\"",
+            ));
         }
         if self.verification.document_level.value == 0 {
             return Err(Error::at(
@@ -1815,6 +1860,29 @@ impl RuleSet {
             "verification.trust_list_max_age",
             age,
             age.value.to_string(),
+        ));
+        let children = &self.children;
+        let level = &children.level;
+        lines.push(value("children.level", level, level.value.to_string()));
+        let own = &children.own_check_from_age;
+        lines.push(value(
+            "children.own_check_from_age",
+            own,
+            own.value.to_string(),
+        ));
+        let until = &children.parent_check_until_age;
+        lines.push(value(
+            "children.parent_check_until_age",
+            until,
+            until.value.to_string(),
+        ));
+        let most = &children.max_per_year;
+        lines.push(value("children.max_per_year", most, most.value.to_string()));
+        let hold = &self.issuance.kids.hold_until_age;
+        lines.push(value(
+            "issuance.kids.hold_until_age",
+            hold,
+            hold.value.to_string(),
         ));
         let open = &self.door.open;
         lines.push(value("door.open", open, open.value.to_string()));

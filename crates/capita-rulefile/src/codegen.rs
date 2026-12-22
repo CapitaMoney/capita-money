@@ -314,6 +314,21 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
          \x20       capita_core::attributes::VerificationLevel({top_level});\n\
          \x20   /// Price of one verification in euro cents (`verification.price_eur`).\n\
          \x20   pub const VERIFICATION_PRICE_EUR_CENTS: u64 = {price};\n\
+         \x20   /// The level a document check states\n\
+         \x20   /// (`verification.document_level`).\n\
+         \x20   pub const DOCUMENT_LEVEL: u8 = {document_level};\n\
+         \x20   /// From this age on a child passes the check itself\n\
+         \x20   /// (`children.own_check_from_age`).\n\
+         \x20   pub const OWN_CHECK_FROM_AGE: u16 = {own_check};\n\
+         \x20   /// Until this age a parent may renew the check of a child\n\
+         \x20   /// (`children.parent_check_until_age`).\n\
+         \x20   pub const PARENT_CHECK_UNTIL_AGE: u16 = {parent_check};\n\
+         \x20   /// Most children one parent may add in 365 days\n\
+         \x20   /// (`children.max_per_year`).\n\
+         \x20   pub const CHILDREN_PER_YEAR: u32 = {children};\n\
+         \x20   /// The money of a child waits until this age\n\
+         \x20   /// (`issuance.kids.hold_until_age`).\n\
+         \x20   pub const KIDS_HOLD_UNTIL_AGE: u16 = {kids_hold};\n\
          \x20   /// Whether Capita can be bought at the euro door (`door.open`).\n\
          \x20   pub const DOOR_OPEN: bool = {door_open};\n\
          \x20   /// Capita cents one euro buys at the door (`door.capita_per_euro`).\n\
@@ -427,6 +442,11 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
         delay = set.identity.key_move_delay.value.0.secs(),
         top_level = set.top_level(),
         price = set.verification.price_eur.value.0.cents(),
+        document_level = set.verification.document_level.value,
+        own_check = set.children.own_check_from_age.value,
+        parent_check = set.children.parent_check_until_age.value,
+        children = set.children.max_per_year.value,
+        kids_hold = set.issuance.kids.hold_until_age.value,
         door_open = set.door.open.value,
         rate = set.door.capita_per_euro.value.0.cents(),
         max_payment = set.door.max_payment_eur.value.0.cents(),

@@ -272,6 +272,12 @@ status = "default"
 source = "owner idea O-V4, not decided"
 note = "From pension age on a payout is multiplied by this. 1 = no extra. The yearly cap (issuance.gni) still applies."
 
+[issuance.kids.hold_until_age]
+value = 0
+status = "default"
+source = "owner idea 2026-12-13, P04.2 verification §9.4b C9"
+note = "The money of children: 0 = the parent leads it, Capita of children are for raising them (rule 4). 15 would keep it until the child is 15 (or has its own key before)."
+
 [issuance.claim_window]
 value = "off"
 status = "decided"
@@ -469,6 +475,34 @@ value = "35 days"
 status = "default"
 source = "owner O120, P04.2 verification §9.2 (Claude's default)"
 note = "The list of the countries' passport signing certificates is fetched anew every month; older than this, the identity service warns its operator."
+
+# --------------------------------------------------------------- children
+# A child has an account without a key: a verified parent opens and leads it
+# (pallets/family, ADR 0052). Read by identity services and the chain.
+
+[children.level]
+value = 1
+status = "decided"
+source = "owner A′ 2026-12-13, P04.2 verification §9.4b"
+note = "Verification level of a child whose passport chip a verified parent read: proven by someone present. Below the level of an own document check, so no vote, sale, chat or vouching."
+
+[children.own_check_from_age]
+value = 14
+status = "decided"
+source = "owner A′ 2026-12-13, P04.2 verification §9.4b"
+note = "From this age a child passes the full check itself: its account moves to its own key at once, the parent cannot stop it."
+
+[children.parent_check_until_age]
+value = 18
+status = "default"
+source = "owner A′ 2026-12-13, P04.2 verification §9.4b"
+note = "Until this age a parent may renew the check of a child already theirs. From then on nothing is paid without the own check."
+
+[children.max_per_year]
+value = 10
+status = "default"
+source = "owner A′ 2026-12-13, P04.2 verification §9.4b"
+note = "Most children one parent may add in 365 days: a brake on borrowed passports. 0: no limit."
 
 # -------------------------------------------------------------------- door
 
@@ -985,6 +1019,13 @@ rule = "Name and birthday belong to an account already, and no place of birth te
 status = "decided"
 source = "owner O120, P04.2 verification §9.4 A4; ADR 0051"
 code = ["services/issuer/src/issue.rs", "services/issuer/src/namesake.rs", "app/features/verify/index.js"]
+
+[[register]]
+id = "children-led-by-a-parent"
+rule = "A child under 14 has an account without a key: a verified parent reads the child's passport chip, opens the account and leads it – claims and pays, never votes, sells, chats or vouches. From 14 on the child passes the check itself and takes the account at once; from 18 on nothing is paid without that."
+status = "decided"
+source = "owner A′ 2026-12-13, P04.2 verification §9.4b; ADR 0052"
+code = ["pallets/family/src/lib.rs", "runtime/src/family.rs", "services/issuer/src/issue.rs"]
 
 [[register]]
 id = "renewal-by-holder"
