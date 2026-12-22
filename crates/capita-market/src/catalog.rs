@@ -117,6 +117,7 @@ impl FolderKeep {
 
 /// `kind-hex`: a small letter, a dash, hex digits. No other file is ever
 /// touched.
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
 fn is_name(name: &str) -> bool {
     name.split_once('-').is_some_and(|(kind, hex)| {
         kind.len() == 1

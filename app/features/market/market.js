@@ -12,7 +12,7 @@
 import { fromHex, hex, proofBytes } from "../../chain/keys.js";
 import * as P from "../../chain/price.js";
 import { alone, module as load } from "../../chain/peers.js";
-import * as M from "./chain.js";
+import * as M from "../../chain/market.js";
 import { RULES } from "./rules.js";
 import { dropMarkets, openStore } from "./store.js";
 import { small } from "./photo.js";

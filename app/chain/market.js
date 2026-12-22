@@ -3,10 +3,11 @@
 // (pallet-capita-market, index 30; ADR 0057) and the registry of works
 // (pallet-capita-works, index 31; ADR 0058). The runtime decodes the calls
 // (app/tests/call-vectors.json) and writes the values the tests read
-// (vectors.json, runtime/src/tests.rs, the_app_reads_purchases…).
-import { twox64, twox128 } from "../../chain/xxhash.js";
-import { blake2b } from "../../chain/blake2b.js";
-import { concat, hex } from "../../chain/keys.js";
+// (app/tests/market-vectors.json, runtime/src/tests/market.rs). Shared: the
+// market and the payment of a shop's order use it.
+import { twox64, twox128 } from "./xxhash.js";
+import { blake2b } from "./blake2b.js";
+import { concat, hex } from "./keys.js";
 
 const enc = new TextEncoder();
 export const MARKET = 30, WORKS = 31;

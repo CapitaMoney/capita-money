@@ -10,14 +10,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { RULES } from "../features/market/rules.js";
 import { FEATURES } from "../features/list.js";
-import * as M from "../features/market/chain.js";
+import * as M from "../chain/market.js";
 import { small, withoutNotes } from "../features/market/photo.js";
 import { market } from "../features/market/market.js";
 import { concat, fromHex, hex } from "../chain/keys.js";
 
 const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
 const toml = read("../../rules/alpha.toml");
-const vectors = JSON.parse(read("../features/market/vectors.json"));
+const vectors = JSON.parse(read("./market-vectors.json"));
 const bytes = (text) => fromHex(text.replace(/^0x/, ""));
 const h = (b) => "0x" + hex(b);
 

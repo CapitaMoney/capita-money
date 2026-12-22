@@ -397,7 +397,7 @@ fn hex(bytes: &[u8]) -> String {
     })
 }
 
-/// What the app's market reads (`app/features/market/chain.js`), written by
+/// What the app's market reads (`app/chain/market.js`), written by
 /// the runtime. Written anew with `CAPITA_WRITE_VECTORS=1 cargo test -p
 /// capita-runtime the_app_reads_purchases`.
 #[test]
@@ -456,14 +456,14 @@ fn the_app_reads_purchases_and_works_as_the_runtime_wrote_them() {
     let made = serde_json::to_string_pretty(&made).unwrap() + "\n";
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../app/features/market/vectors.json"
+        "/../app/tests/market-vectors.json"
     );
     if std::env::var_os("CAPITA_WRITE_VECTORS").is_some() {
         std::fs::write(path, &made).unwrap();
     }
     assert!(
         std::fs::read_to_string(path).unwrap_or_default() == made,
-        "app/features/market/vectors.json is not what the runtime writes now: \
+        "app/tests/market-vectors.json is not what the runtime writes now: \
          CAPITA_WRITE_VECTORS=1 cargo test -p capita-runtime the_app_reads_purchases"
     );
 }

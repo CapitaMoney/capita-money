@@ -6,7 +6,7 @@
 import { writeFileSync } from "node:fs";
 import * as C from "../chain/calls.js";
 import * as K from "../features/kudos/chain.js";
-import * as M from "../features/market/chain.js";
+import * as M from "../chain/market.js";
 import { hex } from "../chain/keys.js";
 
 const h = (b) => "0x" + hex(b);
