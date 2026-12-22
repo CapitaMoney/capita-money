@@ -602,6 +602,37 @@ fn a_verified_person_is_paid_from_the_market_under_the_alpha_rules() {
         assert_eq!(balance(Charlie), before - 100);
         assert_eq!(balance(Dave), dave_before + 100);
         crate::Kudos::do_try_state().unwrap();
+
+        // Charlie buys from Dave (escrow, ADR 0057): refused while
+        // `market.open` is off, held once root opened the market.
+        let buy = |order: u8| pallet_capita_market::Call::<Runtime>::buy {
+            seller: Dave.to_account_id(),
+            item: [1; 32],
+            order: [order; 32],
+            amount: reserved,
+            delivery: capita_core::escrow::Delivery::Shipping,
+        };
+        assert!(run(Charlie, 12, buy(1)).is_err());
+        crate::configs::MarketOpen::set(&true);
+        assert_ok!(run(Charlie, 13, buy(1)));
+        assert_eq!(balance(Charlie), before - 100);
+        assert_eq!(
+            crate::Capita::spendable(&core_id(Charlie)).cents(),
+            u64::try_from(before - 200).unwrap()
+        );
+        // the account cannot be closed under the seller
+        assert!(run(Charlie, 14, pallet_capita::Call::close {}).is_err());
+        assert_ok!(run(Dave, 4, pallet_capita_market::Call::sent { number: 0 }));
+        assert_ok!(run(
+            Charlie,
+            15,
+            pallet_capita_market::Call::confirm { number: 0 }
+        ));
+        assert_eq!(balance(Charlie), before - 200);
+        assert_eq!(balance(Dave), dave_before + 200);
+        // not counted as market revenue: `market.count_sales` is off
+        assert!(pallet_capita::MarketRevenueLast365Days::<Runtime>::get().is_zero());
+        crate::Market::do_try_state().unwrap();
         end_block();
     });
 }
