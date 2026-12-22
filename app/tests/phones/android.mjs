@@ -20,31 +20,30 @@ const running = () => { try { return shell("pidof", APP).trim(); } catch { retur
 const start = () => shell("am", "start", "-n", `${APP}/.MainActivity`);
 const step = (what) => console.log(`${new Date().toISOString().slice(11, 19)} ${what}`);
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
-/** Nothing starts in front of a locked phone, and one with a PIN locks when its screen goes off. */
+const locked = () => /KeyguardServiceDelegate[\s\S]{0,60}showing=true/.test(shell("dumpsys", "window", "policy")) || /mDreamingLockscreen=true/.test(shell("dumpsys", "window"));
+/**
+ * Nothing starts in front of a locked phone. The PIN is taken away for it, not
+ * typed: a slow emulator loses digits on its lock screen. Without a PIN and
+ * with the lock screen switched off the phone is open; three looks in a row
+ * must say so, right after the start it does not know yet.
+ */
 async function unlock() {
-  const locked = () => /KeyguardServiceDelegate[\s\S]{0,60}showing=true/.test(shell("dumpsys", "window", "policy")) || /mDreamingLockscreen=true/.test(shell("dumpsys", "window"));
+  try { shell("locksettings", "clear", "--old", PIN); } catch { /* it has none */ }
+  shell("locksettings", "set-disabled", "true");
   shell("svc", "power", "stayon", "true");
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0, open = 0; i < 40 && open < 3; i++) {
     shell("input", "keyevent", "KEYCODE_WAKEUP");
-    if (!locked()) return;
-    shell("wm", "dismiss-keyguard");
-    await pause(1500);
-    if (!locked()) return;
-    shell("input", "text", PIN);
-    shell("input", "keyevent", "66");
+    if (locked()) { open = 0; shell("wm", "dismiss-keyguard"); } else open++;
+    if (i === 39) { picture("locked"); faults.push("the phone stays locked"); }
     await pause(1500);
   }
-  picture("locked");
-  step("the phone looks locked still"); // the walk shows whether it is
 }
 /** The crashes Android wrote down for the app since the log was emptied. */
 const crashes = () => adb("logcat", "-d", "-b", "crash", "-v", "brief").split("\n").filter((l) => /FATAL|Caused by|Fatal signal/.test(l));
 
 mkdirSync(DIR, { recursive: true });
 const faults = [];
-step("unlock, then set a PIN");
-await unlock();
-try { shell("locksettings", "set-pin", PIN); } catch { /* it has one from the last run */ }
+step("unlock");
 await unlock();
 adb("logcat", "-b", "all", "-c");
 
@@ -66,7 +65,10 @@ adb("install", "-r", `${APK}/debug/app-debug.apk`);
 shell("pm", "clear", APP);
 adb("logcat", "-b", "all", "-c");
 start();
-await unlock();
+// The money key wants a phone with a lock. An open phone stays open when it gets its PIN.
+shell("locksettings", "set-pin", PIN);
+await pause(3000);
+if (locked()) { picture("locked"); faults.push("the phone locked itself when it got its PIN"); }
 step("hold its web view");
 const [device] = await _android.devices();
 const page = await (await device.webView({ pkg: APP }, { timeout: 60000 })).page();
