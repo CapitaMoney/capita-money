@@ -159,6 +159,9 @@ jobs:
       # the HTTP server of the services against slow and hostile callers
       - run: cargo clippy -p capita-http --all-targets -- -D warnings
       - run: cargo test -p capita-http
+      # the copyright check: prints of works and the service around them
+      - run: cargo clippy -p capita-prints -p capita-works-service --all-targets -- -D warnings
+      - run: cargo test -p capita-prints -p capita-works-service
       - run: cargo clippy -p capita-door-service --all-targets -- -D warnings
       - run: cargo test -p capita-door-service
   # Personal copies of sold goods (EPUB, PDF): marks, mark reader, fingerprints.

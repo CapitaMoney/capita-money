@@ -42,6 +42,7 @@ members = [
     "services/issuer",
     "services/face",
     "services/keyshare",
+    "services/works",
     "tools/ballot-trustee",
     "tools/rule-check",
 ]

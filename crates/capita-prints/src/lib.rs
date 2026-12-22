@@ -70,6 +70,12 @@ fn sha256(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
 
+/// The exact print of a file alone.
+#[must_use]
+pub fn hash(bytes: &[u8]) -> ContentHash {
+    ContentHash(sha256(bytes))
+}
+
 impl Prints {
     /// The prints of a file.
     ///
@@ -84,7 +90,7 @@ impl Prints {
 
     fn read(bytes: &[u8]) -> Result<Self, Unreadable> {
         let mut prints = Self {
-            hash: ContentHash(sha256(bytes)),
+            hash: hash(bytes),
             text: None,
             image: None,
             sound: None,
