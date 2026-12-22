@@ -265,9 +265,15 @@ export async function ensureOpen() {
 export async function present(answer, face = null) {
   await ensureOpen();
   await act(C.claimCall(answer), "Confirm your verification");
-  if (answer.call === "credential.present") {
-    const held = await credential();
-    if (!held || held.issuedAt !== answer.claim.issuedAt) throw new Error(t("The network did not accept the verification."));
+  // `act` only knows that the chain counted the action. What the chain made
+  // of it shows in its state: the claim lies with this account, or the
+  // account it asked for is on its way here (ADR 0028).
+  const held = await credential();
+  const here = held?.issuedAt === answer.claim.issuedAt;
+  if (!here && !(answer.call === "credential.requestMove" && (await read(C.at.moveOf(account()))))) {
+    throw new Error(t("The network did not accept the verification."));
+  }
+  if (here) {
     saved.documents = saved.documents || (saved.checks ?? []).includes("document");
     keep();
     keepFace(face);
