@@ -1718,6 +1718,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "capita-economy"
+version = "0.1.0"
+dependencies = [
+ "capita-core",
+ "capita-rulefile",
+]
+
+[[package]]
 name = "capita-face"
 version = "0.1.0"
 dependencies = [
@@ -1964,8 +1972,10 @@ dependencies = [
  "capita-core",
  "capita-credential",
  "capita-door",
+ "capita-economy",
  "capita-goods",
  "capita-keys",
+ "capita-rulefile",
  "capita-rules",
  "curve25519-dalek 4.1.3",
  "duniter-primitives",
