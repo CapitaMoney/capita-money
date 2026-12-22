@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "capita-market"
+description = "The market of Capita Money without a central server: each seller signs one shelf of offers, any host keeps and copies shelves, every phone checks and searches them itself, orders travel sealed (ADR 0090)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+default = ["fs"]
+# A shelf store in a folder (hosts; not in the browser).
+fs = []
+
+[dependencies]
+capita-chat = { path = "../capita-chat" }
+capita-chat-net = { path = "../capita-chat-net", default-features = false, features = ["chain"] }
+capita-core = { workspace = true, features = ["std", "scale"] }
+capita-goods = { workspace = true, features = ["std", "scale"] }
+capita-keys = { workspace = true, features = ["std", "scale"] }
+codec = { workspace = true, features = ["std", "derive"] }
+ed25519-dalek = { version = "2.2.0", features = ["rand_core"] }
+n0-future = "0.3"
+tokio = { version = "1.44", default-features = false, features = ["sync"] }
+tracing = "0.1"
+
+[dev-dependencies]
+capita-rulefile = { workspace = true }
+tokio = { version = "1.44", features = ["full", "test-util"] }

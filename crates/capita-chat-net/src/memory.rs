@@ -9,7 +9,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use capita_chat::reach::Hop;
 use tokio::sync::{mpsc, watch};
 
-use crate::transport::{Admit, Connection, Gossip, NetKey, Reader, Topic, Transport, Writer};
+use crate::transport::{
+    Admit, Connection, Gossip, NetKey, Public, Reader, Topic, Transport, Writer,
+};
 use crate::NetError;
 
 /// Size of the in-memory pipes.
@@ -19,7 +21,7 @@ const PIPE: usize = 64 * 1024;
 struct State {
     online: BTreeMap<NetKey, bool>,
     incoming: BTreeMap<NetKey, mpsc::Sender<MemoryConn>>,
-    readers: BTreeMap<NetKey, mpsc::Sender<MemoryConn>>,
+    readers: BTreeMap<(NetKey, Public), mpsc::Sender<MemoryConn>>,
     topics: BTreeMap<[u8; 32], Vec<(NetKey, mpsc::Sender<Gossip>)>>,
     alive: BTreeMap<NetKey, watch::Sender<bool>>,
 }
@@ -51,18 +53,22 @@ impl MemoryNet {
     #[must_use]
     pub fn transport(&self, key: NetKey) -> MemoryTransport {
         let (tx, rx) = mpsc::channel(64);
-        let (readers_tx, readers) = mpsc::channel(64);
         let mut s = self.lock();
+        let mut readers = BTreeMap::new();
+        for what in Public::ALL {
+            let (tx, rx) = mpsc::channel(64);
+            s.readers.insert((key, what), tx);
+            readers.insert(what, tokio::sync::Mutex::new(rx));
+        }
         s.online.insert(key, true);
         s.incoming.insert(key, tx);
-        s.readers.insert(key, readers_tx);
         let (alive, _) = watch::channel(true);
         s.alive.insert(key, alive);
         MemoryTransport {
             net: self.clone(),
             key,
             incoming: Arc::new(tokio::sync::Mutex::new(rx)),
-            readers: Arc::new(tokio::sync::Mutex::new(readers)),
+            readers: Arc::new(readers),
         }
     }
 
@@ -95,7 +101,7 @@ pub struct MemoryTransport {
     net: MemoryNet,
     key: NetKey,
     incoming: Arc<tokio::sync::Mutex<mpsc::Receiver<MemoryConn>>>,
-    readers: Arc<tokio::sync::Mutex<mpsc::Receiver<MemoryConn>>>,
+    readers: Arc<BTreeMap<Public, tokio::sync::Mutex<mpsc::Receiver<MemoryConn>>>>,
 }
 
 impl core::fmt::Debug for MemoryTransport {
@@ -235,13 +241,13 @@ impl Transport for MemoryTransport {
         self.incoming.lock().await.recv().await
     }
 
-    async fn dial_content(&self, to: &Hop) -> Result<MemoryConn, NetError> {
-        let target = self.net.lock().readers.get(&to.key).cloned();
+    async fn dial_public(&self, to: &Hop, what: Public) -> Result<MemoryConn, NetError> {
+        let target = self.net.lock().readers.get(&(to.key, what)).cloned();
         self.connect(to, target).await
     }
 
-    async fn incoming_content(&self) -> Option<MemoryConn> {
-        self.readers.lock().await.recv().await
+    async fn incoming_public(&self, what: Public) -> Option<MemoryConn> {
+        self.readers.get(&what)?.lock().await.recv().await
     }
 
     async fn join(&self, topic: [u8; 32], _peers: Vec<Hop>) -> Result<Topic, NetError> {

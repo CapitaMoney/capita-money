@@ -1,0 +1,766 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! One phone's market: what the screens call. Looking, selling, ordering,
+//! and answering orders; everything a person sees has been checked here.
+//!
+//! Paying is not here: [`Phone::order`] gives the words of the ledger's
+//! call (`Market::buy`) and has already kept the secret of the purchase.
+//! The app writes [`crate::catalog::MemoryKeep::changes`] to its database
+//! **before** it signs, or a purchase could lose its letter.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use capita_chat::reach::Hop;
+use capita_chat::seal::BoxKey;
+use capita_chat_net::content::hex;
+use capita_chat_net::Transport;
+use capita_core::escrow::{Delivery, Purchase};
+use capita_keys::encoding::blake2_256;
+use capita_keys::types::{Audience, DeviceKey, Proof};
+use ed25519_dalek::SigningKey;
+
+use crate::banned::{self, Doubt};
+use crate::bytes::{put_long, u64_of, Reader};
+use crate::catalog::{Catalog, Found, Keep};
+use crate::chain::Ledger;
+use crate::net::{copy_all, copy_shelf, Asking, MarketError};
+use crate::offer::Offer;
+use crate::order::{amount, Answer, OrderLetter, Reply, Secret, Slip};
+use crate::rules::MarketRules;
+use crate::search::Query;
+use crate::shelf::{Desk, Listed, Shelf, SignedShelf, MAX_DESKS};
+use crate::{Account, Fault, Hash};
+
+/// Days an old version of an own offer is remembered beyond its shelf, to
+/// compare late orders with.
+const REMEMBER_DAYS: u32 = 31;
+
+/// See the module.
+pub struct Phone<T, K> {
+    transport: T,
+    hosts: Vec<Hop>,
+    keep: Arc<K>,
+    catalog: Catalog<K>,
+    ledger: Arc<Ledger>,
+}
+
+impl<T, K> core::fmt::Debug for Phone<T, K> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Phone").finish_non_exhaustive()
+    }
+}
+
+/// How it went with each host, by its key.
+pub type PerHost<R> = Vec<([u8; 32], Result<R, MarketError>)>;
+
+/// The words of the ledger's `Market::buy`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Payment {
+    /// Whom.
+    pub seller: Account,
+    /// What ([`Offer::id`]).
+    pub item: [u8; 32],
+    /// The 32 bytes of the order.
+    pub order: [u8; 32],
+    /// How much, in cents.
+    pub amount: u64,
+    /// How it is delivered.
+    pub delivery: Delivery,
+}
+
+/// What a buyer chose.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Choice {
+    /// How it is delivered.
+    pub delivery: Delivery,
+    /// The country it goes to, if it is sent.
+    pub country: Option<[u8; 2]>,
+    /// Where to, if it is sent.
+    pub address: String,
+    /// A word to the seller.
+    pub note: String,
+}
+
+/// A purchase as the buyer's phone keeps it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bought {
+    /// The secret everything is made of.
+    pub secret: Secret,
+    /// What is paid.
+    pub payment: Payment,
+    /// When it was ordered (seconds since 1970-01-01).
+    pub at: u64,
+    /// The offer as it was then.
+    pub offer: Offer,
+    /// The seller's desks then.
+    pub desks: Vec<Desk>,
+    /// The letter for the hosts.
+    pub letter: Vec<u8>,
+}
+
+/// An order as the seller's phone shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ordered {
+    /// The number of the sale on the ledger.
+    pub number: u64,
+    /// The sale.
+    pub sale: Purchase,
+    /// What the buyer wrote.
+    pub slip: Slip,
+    /// The offer it is about, if this phone knows it.
+    pub offer: Option<Offer>,
+    /// Whether it is paid as offered. If not: send nothing, give it back.
+    pub fits: Result<(), Fault>,
+}
+
+fn bought_name(order: &[u8; 32]) -> String {
+    format!("b-{}", hex(order))
+}
+fn version_name(offer: &Hash) -> String {
+    format!("v-{}", hex(offer))
+}
+fn desk_name(account: &Account) -> String {
+    format!("d-{}", hex(account))
+}
+
+fn delivery_byte(d: Delivery) -> u8 {
+    match d {
+        Delivery::Digital => 0,
+        Delivery::PickUp => 1,
+        Delivery::Shipping => 2,
+    }
+}
+
+impl Bought {
+    fn to_bytes(&self) -> Result<Vec<u8>, Fault> {
+        let p = &self.payment;
+        let mut out = vec![1];
+        out.extend_from_slice(&self.secret.0);
+        for part in [&p.seller, &p.item, &p.order] {
+            out.extend_from_slice(part);
+        }
+        out.extend_from_slice(&p.amount.to_le_bytes());
+        out.push(delivery_byte(p.delivery));
+        out.extend_from_slice(&self.at.to_le_bytes());
+        put_long(&mut out, &self.offer.to_bytes()?, "offer")?;
+        put_long(&mut out, &self.letter, "letter")?;
+        for d in &self.desks {
+            out.extend_from_slice(&d.box_key);
+            out.extend_from_slice(&d.answer_key);
+        }
+        Ok(out)
+    }
+
+    fn from_bytes(bytes: &[u8]) -> Result<Self, Fault> {
+        let mut r = Reader::new(bytes);
+        if r.u8("version")? != 1 {
+            return Err(Fault::Malformed("version"));
+        }
+        let secret = Secret(r.array("secret")?);
+        let (seller, item, order) = (r.array("seller")?, r.array("item")?, r.array("order")?);
+        let amount = u64_of(&mut r, "amount")?;
+        let delivery = match r.u8("delivery")? {
+            0 => Delivery::Digital,
+            1 => Delivery::PickUp,
+            2 => Delivery::Shipping,
+            _ => return Err(Fault::Malformed("delivery")),
+        };
+        let at = u64_of(&mut r, "at")?;
+        let offer = Offer::from_bytes(r.long("offer")?)?;
+        let letter = r.long("letter")?.to_vec();
+        let mut desks = Vec::new();
+        while r.remaining() > 0 {
+            desks.push(Desk {
+                box_key: r.array("desk")?,
+                answer_key: r.array("desk")?,
+            });
+        }
+        Ok(Self {
+            secret,
+            payment: Payment {
+                seller,
+                item,
+                order,
+                amount,
+                delivery,
+            },
+            at,
+            offer,
+            desks,
+            letter,
+        })
+    }
+}
+
+/// The keys of one desk, from the 32 bytes the phone keeps.
+struct DeskKeys {
+    open: BoxKey,
+    answer: SigningKey,
+}
+
+impl DeskKeys {
+    fn of(seed: &[u8; 32]) -> Result<Self, Fault> {
+        let part = |tag: &[u8]| blake2_256(&[tag, seed].concat());
+        Ok(Self {
+            open: BoxKey::from_seed(part(b"capita/market-desk/box/v1"))?,
+            answer: SigningKey::from_bytes(&part(b"capita/market-desk/answer/v1")),
+        })
+    }
+
+    fn public(&self) -> Desk {
+        Desk {
+            box_key: self.open.public(),
+            answer_key: self.answer.verifying_key().to_bytes(),
+        }
+    }
+}
+
+impl<T: Transport, K: Keep> Phone<T, K> {
+    /// A phone's market with what `keep` holds. It opens its own view of the
+    /// ledger and asks these hosts.
+    #[must_use]
+    pub fn new(
+        transport: T,
+        hosts: Vec<Hop>,
+        keep: Arc<K>,
+        rules: MarketRules,
+        audience: Audience,
+        ledger: Arc<Ledger>,
+    ) -> Self {
+        Self {
+            transport,
+            hosts,
+            catalog: Catalog::open(keep.clone(), rules, audience),
+            keep,
+            ledger,
+        }
+    }
+
+    /// The offers this phone holds.
+    #[must_use]
+    pub fn catalog(&self) -> &Catalog<K> {
+        &self.catalog
+    }
+
+    // -------------------------------------------------------- looking
+
+    /// Takes what is new from every host. Answers how many shelves changed.
+    pub async fn sync(&self) -> PerHost<usize> {
+        let mine = |a: &Account| self.keep.has(&desk_name(a));
+        self.catalog.expire(self.ledger.now(), 0, mine);
+        let mut out = Vec::new();
+        for host in &self.hosts {
+            let done = async {
+                let from = Asking::from(&self.transport, host).await?;
+                let done = copy_all(&from, &self.catalog, &self.ledger, false, None).await;
+                from.close();
+                done
+            };
+            out.push((host.key, done.await));
+        }
+        out
+    }
+
+    /// The offers that fit, in order. Nothing leaves the phone.
+    #[must_use]
+    pub fn find(&self, query: &Query) -> Vec<Found> {
+        query.run(self.catalog.all(self.ledger.now()))
+    }
+
+    /// A photo: this phone's own, or from the first host that has it.
+    ///
+    /// # Errors
+    /// No host has it, or none answers.
+    pub async fn photo(&self, hash: &Hash) -> Result<Vec<u8>, MarketError> {
+        if let Some(bytes) = self.catalog.photo(hash) {
+            return Ok(bytes);
+        }
+        let mut last = Fault::Gone.into();
+        for host in &self.hosts {
+            let got = async {
+                let from = Asking::from(&self.transport, host).await?;
+                let got = from.photo(hash, self.catalog.rules()).await;
+                from.close();
+                got
+            };
+            match got.await {
+                Ok(Some(bytes)) => return Ok(bytes),
+                Ok(None) => {}
+                Err(e) => last = e,
+            }
+        }
+        Err(last)
+    }
+
+    // -------------------------------------------------------- selling
+
+    fn desk(&self, account: &Account) -> Result<DeskKeys, Fault> {
+        let name = desk_name(account);
+        let kept = self.keep.get(&name).and_then(|b| b.try_into().ok());
+        let seed: [u8; 32] = match kept {
+            Some(seed) => seed,
+            None => {
+                let seed = capita_chat::seal::seed()?;
+                self.keep.put(&name, &seed).map_err(|_| Fault::NotNow)?;
+                seed
+            }
+        };
+        DeskKeys::of(&seed)
+    }
+
+    /// Whether an offer could stand like this, and what the seller should
+    /// look at once more ([`banned::check`]).
+    ///
+    /// # Errors
+    /// What is wrong with it.
+    pub fn look_over(&self, offer: &Offer) -> Result<Option<Doubt>, Fault> {
+        offer.check(self.catalog.rules())?;
+        banned::check(offer, &self.catalog.rules().banned)
+    }
+
+    /// Fetches the own shelf from the hosts, in case another phone of the
+    /// same person changed it. To be done before [`Phone::draft`].
+    pub async fn sync_own(&self, me: &Account) -> PerHost<()> {
+        let mut out = Vec::new();
+        for host in &self.hosts {
+            let done = async {
+                let from = Asking::from(&self.transport, host).await?;
+                let done = copy_shelf(&from, &self.catalog, &self.ledger, me).await;
+                from.close();
+                match done {
+                    // Nothing newer there.
+                    Err(MarketError::Fault(Fault::Gone | Fault::Outdated)) => Ok(()),
+                    other => other,
+                }
+            };
+            out.push((host.key, done.await));
+        }
+        out
+    }
+
+    /// The next version of the own shelf: the offers there are, without the
+    /// ones to end, with the new and the changed ones (same id). To be
+    /// signed with `signer`, a key of the account: the 32 bytes are
+    /// [`Shelf::challenge`]. No change at all renews it.
+    ///
+    /// # Errors
+    /// An offer that does not hold, or more than the rules allow.
+    pub fn draft(
+        &self,
+        me: Account,
+        signer: DeviceKey,
+        put: Vec<Offer>,
+        end: &[[u8; 32]],
+    ) -> Result<(Shelf, Vec<Offer>), Fault> {
+        let rules = self.catalog.rules();
+        if !rules.open {
+            return Err(Fault::Closed);
+        }
+        let now = self.ledger.now();
+        let today = u32::try_from(now.checked_div(86_400).unwrap_or(0)).unwrap_or(u32::MAX);
+        let mut offers: BTreeMap<[u8; 32], Offer> = self
+            .catalog
+            .own(&me)
+            .into_iter()
+            .map(|o| (o.id, (*o).clone()))
+            .collect();
+        for mut offer in put {
+            offer.since = offers.get(&offer.id).map_or(today, |old| old.since);
+            offer.check(rules)?;
+            offers.insert(offer.id, offer);
+        }
+        offers.retain(|id, _| !end.contains(id));
+        let offers: Vec<Offer> = offers.into_values().collect();
+        let listed = offers
+            .iter()
+            .map(|o| {
+                Ok(Listed {
+                    category: o.category,
+                    offer: o.hash()?,
+                })
+            })
+            .collect::<Result<Vec<_>, Fault>>()?;
+        // This phone's desk last: with too many, the one unused longest goes.
+        let mine = self.desk(&me)?.public();
+        let mut desks = self.catalog.desks(&me);
+        desks.retain(|d| *d != mine);
+        desks.push(mine);
+        let extra = desks.len().saturating_sub(MAX_DESKS);
+        desks.drain(..extra);
+        let last = self.catalog.head(&me).map_or(0, |h| h.version);
+        let shelf = Shelf {
+            account: me,
+            signer,
+            version: now.max(last.saturating_add(1)),
+            from_day: today.saturating_sub(1),
+            until_day: today.saturating_add(rules.days.saturating_sub(1)),
+            desks,
+            offers: listed,
+        };
+        shelf.check(rules, now)?;
+        Ok((shelf, offers))
+    }
+
+    /// Publishes a drafted shelf with its signature: checked here as every
+    /// buyer will check it, kept, then given to every host. A host that
+    /// could not be reached gets it with the next [`Phone::push`].
+    ///
+    /// # Errors
+    /// It does not hold here; then no host has seen it.
+    pub async fn publish(
+        &self,
+        shelf: Shelf,
+        offers: &[Offer],
+        photos: &[Vec<u8>],
+        proof: Proof,
+    ) -> Result<PerHost<()>, Fault> {
+        let signed = SignedShelf { shelf, proof };
+        let me = signed.shelf.account;
+        let now = self.ledger.now();
+        let first = self.ledger.shelf(&signed, self.catalog.audience()).await?;
+        let missing: BTreeSet<Hash> = self.catalog.missing(&signed).into_iter().collect();
+        let mut bytes = BTreeMap::new();
+        for offer in offers {
+            let hash = offer.hash()?;
+            if missing.contains(&hash) {
+                self.ledger.work(offer, &first).await?;
+            }
+            bytes.insert(hash, offer.to_bytes()?);
+        }
+        for photo in photos {
+            crate::photo::check(photo)?;
+        }
+        self.catalog.put(signed, &bytes, true, now)?;
+        for photo in photos {
+            match self
+                .catalog
+                .put_photo(&capita_keys::encoding::sha256(photo), photo)
+            {
+                // A photo no offer names any more.
+                Ok(()) | Err(Fault::Gone) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        self.remember(&bytes, now)?;
+        Ok(self.push(&me).await)
+    }
+
+    /// Old versions of the own offers: an order names the one the buyer saw.
+    fn remember(&self, offers: &BTreeMap<Hash, Vec<u8>>, now: u64) -> Result<(), Fault> {
+        let today = u32::try_from(now.checked_div(86_400).unwrap_or(0)).unwrap_or(u32::MAX);
+        let last = self.catalog.rules().days.saturating_add(REMEMBER_DAYS);
+        for name in self.keep.names() {
+            let old = name.starts_with("v-")
+                && self
+                    .keep
+                    .get(&name)
+                    .and_then(|b| b.first_chunk::<4>().copied())
+                    .is_none_or(|day| u32::from_le_bytes(day).saturating_add(last) < today);
+            if old {
+                self.keep.remove(&name);
+            }
+        }
+        for (hash, bytes) in offers {
+            let kept = [&today.to_le_bytes(), bytes.as_slice()].concat();
+            self.keep
+                .put(&version_name(hash), &kept)
+                .map_err(|_| Fault::NotNow)?;
+        }
+        Ok(())
+    }
+
+    fn own_version(&self, hash: &Hash) -> Option<Offer> {
+        let kept = self.keep.get(&version_name(hash))?;
+        Offer::from_bytes(kept.get(4..)?).ok()
+    }
+
+    /// Gives every host the own shelf as it stands, with what is missing
+    /// there.
+    pub async fn push(&self, me: &Account) -> PerHost<()> {
+        let now = self.ledger.now();
+        let Some(signed) = self.catalog.shelf(me, now) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for host in &self.hosts {
+            let done = async {
+                let to = Asking::from(&self.transport, host).await?;
+                let done = to.publish(&signed, &self.catalog, now).await;
+                to.close();
+                done
+            };
+            out.push((host.key, done.await));
+        }
+        out
+    }
+
+    // -------------------------------------------------------- buying
+
+    /// Prepares a purchase: asks the hosts for the seller's newest shelf,
+    /// checks shelf, seller, offer and registry on the ledger, writes the
+    /// sealed letter and keeps everything. Then the app pays with these
+    /// words, and calls [`Phone::deliver`] once the ledger has the purchase.
+    ///
+    /// # Errors
+    /// What is in the way: the offer was changed or ended
+    /// ([`Fault::Gone`]), the seller may not sell …
+    pub async fn order(
+        &self,
+        seller: &Account,
+        offer: &Hash,
+        choice: Choice,
+    ) -> Result<Payment, Fault> {
+        let _ = self.sync_own(seller).await;
+        let now = self.ledger.now();
+        let rules = self.catalog.rules();
+        let signed = self.catalog.shelf(seller, now).ok_or(Fault::Gone)?;
+        let found = self
+            .catalog
+            .offer(seller, offer, now)
+            .ok_or(Fault::Gone)?
+            .offer;
+        self.ledger
+            .ready(&signed, &found, rules, self.catalog.audience())
+            .await?;
+        if choice.delivery == Delivery::Shipping
+            && choice.country.and_then(|c| found.postage_to(c)).is_none()
+        {
+            return Err(Fault::Field("country"));
+        }
+        let secret = Secret::new()?;
+        let slip = Slip {
+            offer: *offer,
+            item: found.id,
+            amount: amount(&found, choice.delivery, rules)?,
+            delivery: choice.delivery,
+            address: choice.address,
+            note: choice.note,
+            answer_box: secret.answers()?.public(),
+        };
+        let audience = self.catalog.audience();
+        let desks = signed.shelf.desks;
+        let letter = OrderLetter::write(&secret, audience, *seller, &desks, &slip)?;
+        let payment = Payment {
+            seller: *seller,
+            item: slip.item,
+            order: letter.order(audience),
+            amount: slip.amount,
+            delivery: slip.delivery,
+        };
+        let bought = Bought {
+            secret,
+            payment,
+            at: now,
+            offer: (*found).clone(),
+            desks,
+            letter: letter.to_bytes()?,
+        };
+        self.keep
+            .put(&bought_name(&payment.order), &bought.to_bytes()?)
+            .map_err(|_| Fault::NotNow)?;
+        Ok(payment)
+    }
+
+    /// The purchases this phone prepared, the newest first.
+    #[must_use]
+    pub fn bought(&self) -> Vec<Bought> {
+        let mut all: Vec<Bought> = self
+            .keep
+            .names()
+            .iter()
+            .filter(|n| n.starts_with("b-"))
+            .filter_map(|n| Bought::from_bytes(&self.keep.get(n)?).ok())
+            .collect();
+        all.sort_by_key(|b| core::cmp::Reverse(b.at));
+        all
+    }
+
+    fn one_bought(&self, order: &[u8; 32]) -> Result<Bought, Fault> {
+        Bought::from_bytes(&self.keep.get(&bought_name(order)).ok_or(Fault::Gone)?)
+    }
+
+    /// Forgets a purchase that was never paid, or is long over.
+    pub fn forget(&self, order: &[u8; 32]) {
+        self.keep.remove(&bought_name(order));
+    }
+
+    /// Gives the letter of a paid purchase to the hosts. May be repeated.
+    ///
+    /// # Errors
+    /// Not ordered on this phone, or not on the ledger (yet).
+    pub async fn deliver(&self, order: &[u8; 32]) -> Result<PerHost<()>, Fault> {
+        let bought = self.one_bought(order)?;
+        self.paid(&bought).await?;
+        let mut out = Vec::new();
+        for host in &self.hosts {
+            let done = async {
+                let to = Asking::from(&self.transport, host).await?;
+                let done = to.put_letter(&bought.letter).await;
+                to.close();
+                done
+            };
+            out.push((host.key, done.await));
+        }
+        Ok(out)
+    }
+
+    /// The purchase on the ledger, if it is this one: whoever saw the order
+    /// before it was in a block could have taken it with a payment of their
+    /// own. Then nothing was paid here, and the letter is not given away.
+    async fn paid(&self, b: &Bought) -> Result<(u64, Purchase), Fault> {
+        let p = &b.payment;
+        let (number, sale) = self
+            .ledger
+            .purchase(&p.seller, &p.order)
+            .await?
+            .ok_or(Fault::NotBought)?;
+        let same =
+            sale.item == p.item && sale.amount.cents() == p.amount && sale.delivery == p.delivery;
+        if same {
+            Ok((number, sale))
+        } else {
+            Err(Fault::OtherPurchase("order"))
+        }
+    }
+
+    /// Where a purchase stands on the ledger: its number (for „received",
+    /// „complain", „cancel") and its state.
+    ///
+    /// # Errors
+    /// Not ordered on this phone, not on the ledger.
+    pub async fn stands(&self, order: &[u8; 32]) -> Result<(u64, Purchase), Fault> {
+        self.paid(&self.one_bought(order)?).await
+    }
+
+    /// What the seller answered, the oldest first, from all hosts.
+    ///
+    /// # Errors
+    /// Not ordered on this phone.
+    pub async fn answers(&self, order: &[u8; 32]) -> Result<Vec<Reply>, Fault> {
+        let bought = self.one_bought(order)?;
+        let mut desks = bought.desks.clone();
+        desks.extend(self.catalog.desks(&bought.payment.seller));
+        let mut out: Vec<Reply> = Vec::new();
+        for bytes in self
+            .ask_all(|from| async move { from.answers(order).await })
+            .await
+        {
+            let reply = Answer::from_bytes(&bytes, self.catalog.audience())
+                .ok()
+                .filter(|a| {
+                    a.seller == bought.payment.seller && a.order == *order && a.is_from(&desks)
+                })
+                .and_then(|a| a.open(&bought.secret).ok());
+            out.extend(reply.filter(|r| !out.contains(r)));
+        }
+        out.sort_by_key(|r| r.at);
+        Ok(out)
+    }
+
+    /// Asks every host; those that do not answer are left out.
+    async fn ask_all<F, R>(&self, ask: F) -> Vec<Vec<u8>>
+    where
+        F: Fn(Arc<Asking<T::Conn>>) -> R,
+        R: core::future::Future<Output = Result<Vec<Vec<u8>>, MarketError>>,
+    {
+        let mut out = Vec::new();
+        for host in &self.hosts {
+            let Ok(from) = Asking::from(&self.transport, host).await else {
+                continue;
+            };
+            let from = Arc::new(from);
+            out.extend(ask(from.clone()).await.unwrap_or_default());
+            from.close();
+        }
+        out
+    }
+
+    // -------------------------------------------------------- orders to me
+
+    /// An order somebody paid at this seller: the sale on the ledger, the
+    /// buyer's letter from a host, and whether they fit each other.
+    ///
+    /// # Errors
+    /// Not on the ledger; no letter yet ([`Fault::Gone`]); not for this
+    /// phone.
+    pub async fn ordered(&self, me: &Account, order: &[u8; 32]) -> Result<Ordered, Fault> {
+        let (number, sale) = self
+            .ledger
+            .purchase(me, order)
+            .await?
+            .ok_or(Fault::NotBought)?;
+        let slip = self.slip(me, order).await?;
+        let offer = self.own_version(&slip.offer);
+        let fits = slip.check(&sale, offer.as_ref(), self.catalog.rules());
+        Ok(Ordered {
+            number,
+            sale,
+            slip,
+            offer,
+            fits,
+        })
+    }
+
+    async fn slip(&self, me: &Account, order: &[u8; 32]) -> Result<Slip, Fault> {
+        let audience = self.catalog.audience();
+        let desk = self.desk(me)?;
+        let ask = |from: Arc<Asking<T::Conn>>| async move {
+            Ok(from.letter(order).await?.into_iter().collect())
+        };
+        let mut last = Fault::Gone;
+        for bytes in self.ask_all(ask).await {
+            let slip = OrderLetter::from_bytes(&bytes, audience).and_then(|l| {
+                if l.seller == *me && l.order(audience) == *order {
+                    l.open(&desk.open)
+                } else {
+                    Err(Fault::OtherPurchase("order"))
+                }
+            });
+            match slip {
+                Ok(slip) => return Ok(slip),
+                Err(e) => last = e,
+            }
+        }
+        Err(last)
+    }
+
+    /// Answers an order: the number of the parcel, where the download is, a
+    /// word.
+    ///
+    /// # Errors
+    /// No letter to answer, or the words are too long.
+    pub async fn answer(
+        &self,
+        me: &Account,
+        order: &[u8; 32],
+        reply: &Reply,
+    ) -> Result<PerHost<()>, Fault> {
+        let slip = self.slip(me, order).await?;
+        let answer = Answer::write(
+            &self.desk(me)?.answer,
+            self.catalog.audience(),
+            *me,
+            *order,
+            &slip.answer_box,
+            reply,
+        )?
+        .to_bytes()?;
+        let mut out = Vec::new();
+        for host in &self.hosts {
+            let done = async {
+                let to = Asking::from(&self.transport, host).await?;
+                let done = to.put_answer(&answer).await;
+                to.close();
+                done
+            };
+            out.push((host.key, done.await));
+        }
+        Ok(out)
+    }
+
+    /// The rules the market follows.
+    #[must_use]
+    pub fn rules(&self) -> &MarketRules {
+        self.catalog.rules()
+    }
+}

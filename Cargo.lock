@@ -1843,6 +1843,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "capita-market"
+version = "0.1.0"
+dependencies = [
+ "capita-chat",
+ "capita-chat-net",
+ "capita-core",
+ "capita-goods",
+ "capita-keys",
+ "capita-rulefile",
+ "ed25519-dalek 2.2.0",
+ "n0-future",
+ "parity-scale-codec",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "capita-marks"
 version = "0.1.0"
 dependencies = [
