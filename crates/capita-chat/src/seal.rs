@@ -64,6 +64,11 @@ pub enum LetterKind {
     Reach,
     /// An MLS key package, so that the receiver can add this device.
     KeyPackage,
+    /// „May we write to each other?": the sender's reach card and key
+    /// package (`capita-chat-app`, ADR 0070).
+    Request,
+    /// The sender's renewed identity and reach card.
+    Card,
     /// A kind this version does not know. Kept, not read.
     Other(u8),
 }
@@ -75,6 +80,8 @@ impl LetterKind {
             Self::Welcome => 2,
             Self::Reach => 3,
             Self::KeyPackage => 4,
+            Self::Request => 5,
+            Self::Card => 6,
             Self::Other(b) => b,
         }
     }
@@ -85,6 +92,8 @@ impl LetterKind {
             2 => Self::Welcome,
             3 => Self::Reach,
             4 => Self::KeyPackage,
+            5 => Self::Request,
+            6 => Self::Card,
             b => Self::Other(b),
         }
     }

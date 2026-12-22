@@ -43,6 +43,13 @@ pub trait ChainView {
         let _ = account;
         Box::pin(core::future::ready(()))
     }
+    /// Whether the answers about `account` count: a view that could not
+    /// read the chain (and holds nothing fresh enough) says `false`, and
+    /// whoever asks tries again later instead of refusing for good.
+    fn knows(&self, account: &AccountBytes) -> bool {
+        let _ = account;
+        true
+    }
     /// The account, if it exists.
     fn account(&self, account: &AccountBytes) -> Option<AccountInfo>;
     /// The first (oldest) account of a person. A younger one is a double

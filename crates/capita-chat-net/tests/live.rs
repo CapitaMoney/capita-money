@@ -107,12 +107,12 @@ async fn a_member_as_the_runtime_wrote_it_may_write_until_the_verification_ends(
     }
     let day = |s: u64| u32::try_from(s / 86_400).unwrap();
 
-    // Not read yet: unknown, and noted as asked for.
+    // Not read yet: not known, which is not „no such account".
     assert!(live.account(&id).is_none());
-    assert_eq!(live.take_missed(), [id]);
-    assert!(live.take_missed().is_empty());
+    assert!(!live.knows(&id));
 
     live.refresh(id).await;
+    assert!(live.knows(&id));
     let info = live.account(&id).unwrap();
     assert_eq!(info.keys, [key]);
     assert_eq!(info.person, Some(person));
@@ -176,6 +176,7 @@ async fn a_break_of_the_node_is_bridged_but_not_for_long() {
     now.store(T0 + 3600, Ordering::SeqCst);
     live.refresh(id).await;
     assert!(live.account(&id).is_none());
+    assert!(!live.knows(&id));
 }
 
 #[tokio::test]

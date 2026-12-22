@@ -35,6 +35,9 @@ pub enum Refusal {
     Busy,
     /// Something only the box's own device may do.
     NotYours,
+    /// Not now: this side cannot read the chain at the moment, or could not
+    /// keep the letter. The sender tries the mailbox, or again later.
+    NotNow,
 }
 
 impl Refusal {
@@ -54,6 +57,7 @@ impl Refusal {
             Self::Unsupported => 10,
             Self::Busy => 11,
             Self::NotYours => 12,
+            Self::NotNow => 13,
         }
     }
 
@@ -72,6 +76,7 @@ impl Refusal {
             9 => Self::TooLarge,
             11 => Self::Busy,
             12 => Self::NotYours,
+            13 => Self::NotNow,
             _ => Self::Unsupported,
         }
     }
@@ -111,12 +116,16 @@ pub enum NetError {
 
 impl NetError {
     /// Whether trying again later or elsewhere (the mailbox) may help: the
-    /// other side was not there, not that it said no.
+    /// other side was not there or could not just now, not that it said no.
     #[must_use]
     pub fn is_unreachable(&self) -> bool {
         matches!(
             self,
-            Self::Unreachable(_) | Self::Closed | Self::Timeout | Self::Transport(_)
+            Self::Unreachable(_)
+                | Self::Closed
+                | Self::Timeout
+                | Self::Transport(_)
+                | Self::Refused(Refusal::NotNow)
         )
     }
 }

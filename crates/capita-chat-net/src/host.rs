@@ -489,7 +489,9 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static, S: Store> Host<T, C, S>
         let Some(member) = peer.member() else {
             return write_frame(w, &Reply::Refused(Refusal::Role).to_bytes()?).await;
         };
-        self.inner.checker.refresh(&member.checked.account).await;
+        if let Err(why) = self.inner.checker.refresh(&member.checked.account).await {
+            return write_frame(w, &Reply::Refused(why).to_bytes()?).await;
+        }
         let reply = match Request::from_bytes(&frame) {
             Err(NetError::Refused(why)) => Reply::Refused(why),
             Err(_) => Reply::Refused(Refusal::Malformed),
@@ -687,10 +689,10 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static, S: Store> Host<T, C, S>
         if post.post.forum != forum {
             return false;
         }
-        self.inner
-            .checker
-            .refresh(&post.identity.cert.cert.account)
-            .await;
+        let account = post.identity.cert.cert.account;
+        if self.inner.checker.refresh(&account).await.is_err() {
+            return false;
+        }
         let Ok(writer) = self.inner.checker.with(|ctx| post.verify(ctx)) else {
             return false;
         };

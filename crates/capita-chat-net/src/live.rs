@@ -12,7 +12,7 @@
 //! chat, a long one does not let a banned person write on. An account never
 //! read is unknown and may do nothing.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use blake2::digest::consts::U16;
@@ -207,7 +207,6 @@ pub struct LiveChain {
     fresh_secs: u64,
     stale_secs: u64,
     known: Mutex<Memory>,
-    missed: Mutex<BTreeSet<AccountBytes>>,
 }
 
 impl core::fmt::Debug for LiveChain {
@@ -226,7 +225,6 @@ impl LiveChain {
             fresh_secs: u64::from(fresh_secs),
             stale_secs: u64::from(stale_secs.max(fresh_secs)),
             known: Mutex::new(Memory::default()),
-            missed: Mutex::new(BTreeSet::new()),
         }
     }
 
@@ -252,25 +250,14 @@ impl LiveChain {
         }))
     }
 
-    /// Accounts that were asked for and not known, since the last call:
-    /// whoever met them in the middle of a check reads them and checks
-    /// again.
-    pub fn take_missed(&self) -> Vec<AccountBytes> {
-        core::mem::take(&mut *lock(&self.missed))
-            .into_iter()
-            .collect()
-    }
-
-    fn entry(&self, account: &AccountBytes) -> Option<Entry> {
+    /// What was read of the account, if it is not too old.
+    fn read_lately(&self, account: &AccountBytes) -> Option<Known> {
         let now = (self.clock)();
-        let known = lock(&self.known).accounts.get(account).cloned();
-        match known {
-            Some(k) if now.saturating_sub(k.read_at) < self.stale_secs => k.account,
-            _ => {
-                lock(&self.missed).insert(*account);
-                None
-            }
-        }
+        lock(&self.known)
+            .accounts
+            .get(account)
+            .filter(|k| now.saturating_sub(k.read_at) < self.stale_secs)
+            .cloned()
     }
 }
 
@@ -292,8 +279,13 @@ impl ChainView for LiveChain {
         })
     }
 
+    fn knows(&self, account: &AccountBytes) -> bool {
+        self.read_lately(account).is_some()
+    }
+
     fn account(&self, account: &AccountBytes) -> Option<AccountInfo> {
-        self.entry(account).map(|e| e.info((self.clock)()))
+        let entry = self.read_lately(account)?.account?;
+        Some(entry.info((self.clock)()))
     }
 
     fn first_account_of(&self, person: &Person) -> Option<AccountBytes> {

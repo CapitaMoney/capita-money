@@ -12,13 +12,25 @@
 //! - a message: the sender's identity holds and the sender may write
 //!   *today* – a ban or a closed account takes effect at once, without any
 //!   server.
+//!
+//! A chat of **two** ([`ChatDevice::create_pair`], [`ChatDevice::join_pair`],
+//! [`ChatGroup::take`]) never changes: there is no server that puts commits
+//! in order, and two commits at once would tear a chat apart for good. So
+//! neither side commits and neither takes a commit – which also means that
+//! nobody can slip a third reader into it. The certificates and name cards
+//! of the two are renewed beside the group: the leaf pins the chat key, and
+//! whoever checks a message brings the newest identity of that key (ADR
+//! 0070).
+
+use std::collections::BTreeMap;
 
 use capita_keys::types::AccountBytes;
 use openmls::prelude::tls_codec::{Deserialize as _, Serialize as _};
 use openmls::prelude::{
-    BasicCredential, Ciphersuite, CredentialWithKey, KeyPackage, KeyPackageIn, LeafNode, MlsGroup,
-    MlsGroupCreateConfig, MlsGroupJoinConfig, MlsMessageBodyIn, MlsMessageIn, OpenMlsProvider as _,
-    ProcessedMessageContent, ProtocolVersion, Sender, StagedWelcome,
+    BasicCredential, Ciphersuite, CredentialWithKey, GroupId, KeyPackage, KeyPackageIn, LeafNode,
+    MlsGroup, MlsGroupCreateConfig, MlsGroupJoinConfig, MlsMessageBodyIn, MlsMessageIn,
+    OpenMlsProvider as _, ProcessedMessageContent, ProtocolVersion, Sender,
+    SenderRatchetConfiguration, StagedWelcome,
 };
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_rust_crypto::OpenMlsRustCrypto;
@@ -33,6 +45,16 @@ use crate::ChatError;
 /// mandatory suite of RFC 9420). Vermutung (Claude, ungeprüft): a
 /// post-quantum suite later, once OpenMLS ships one as stable.
 pub const CIPHERSUITE: Ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519;
+
+/// Messages of one sender that may overtake each other (one came directly,
+/// the one before it through a mailbox) and still be read.
+const OUT_OF_ORDER: u32 = 64;
+/// Messages of one sender that may be missing before the next one.
+const SKIPPED: u32 = 4096;
+
+fn ratchet() -> SenderRatchetConfiguration {
+    SenderRatchetConfiguration::new(OUT_OF_ORDER, SKIPPED)
+}
 
 fn mls<E: core::fmt::Debug>(e: E) -> ChatError {
     ChatError::Mls(format!("{e:?}"))
@@ -170,6 +192,7 @@ impl ChatDevice {
         let config = MlsGroupCreateConfig::builder()
             .ciphersuite(CIPHERSUITE)
             .use_ratchet_tree_extension(true)
+            .sender_ratchet_configuration(ratchet())
             .build();
         let group = MlsGroup::new(&self.provider, &self.signer, &config, self.credential()?)
             .map_err(mls)?;
@@ -188,15 +211,7 @@ impl ChatDevice {
         welcome: &[u8],
     ) -> Result<ChatGroup, ChatError> {
         self.own_writer(ctx)?;
-        let message = MlsMessageIn::tls_deserialize_exact(welcome).map_err(mls)?;
-        let MlsMessageBodyIn::Welcome(welcome) = message.extract() else {
-            return Err(ChatError::Malformed("not a welcome"));
-        };
-        let config = MlsGroupJoinConfig::builder()
-            .use_ratchet_tree_extension(true)
-            .build();
-        let staged =
-            StagedWelcome::new_from_welcome(&self.provider, &config, welcome, None).map_err(mls)?;
+        let staged = self.stage(welcome)?;
         for member in staged.members() {
             ctx.identity_bytes(
                 member.credential.serialized_content(),
@@ -206,6 +221,166 @@ impl ChatDevice {
         let group = staged.into_group(&self.provider).map_err(mls)?;
         Ok(ChatGroup { group })
     }
+
+    fn stage(&self, welcome: &[u8]) -> Result<StagedWelcome, ChatError> {
+        let message = MlsMessageIn::tls_deserialize_exact(welcome).map_err(mls)?;
+        let MlsMessageBodyIn::Welcome(welcome) = message.extract() else {
+            return Err(ChatError::Malformed("not a welcome"));
+        };
+        let config = MlsGroupJoinConfig::builder()
+            .use_ratchet_tree_extension(true)
+            .sender_ratchet_configuration(ratchet())
+            .build();
+        StagedWelcome::new_from_welcome(&self.provider, &config, welcome, None).map_err(mls)
+    }
+
+    /// Starts a chat of two with the member whose key package this is, and
+    /// makes the welcome for them.
+    ///
+    /// # Errors
+    /// As [`ChatDevice::create_group`] and [`ChatGroup::add`].
+    pub fn create_pair<C: ChainView>(
+        &self,
+        ctx: &Context<'_, C>,
+        key_package: &[u8],
+    ) -> Result<(ChatGroup, Vec<u8>), ChatError> {
+        let mut chat = self.create_group(ctx)?;
+        let added = chat.add(self, ctx, key_package)?;
+        Ok((chat, added.welcome))
+    }
+
+    /// Joins a chat of two from a welcome – only one that this device and
+    /// exactly one other are in, and only when `expected` says yes to the
+    /// other's account and chat key (this device asked them). Answers the
+    /// chat and the other.
+    ///
+    /// # Errors
+    /// [`ChatError::Malformed`] for a welcome into anything else; as
+    /// [`ChatDevice::join`].
+    pub fn join_pair<C: ChainView>(
+        &self,
+        ctx: &Context<'_, C>,
+        welcome: &[u8],
+        expected: impl Fn(&AccountBytes, &[u8; 32]) -> bool,
+    ) -> Result<(ChatGroup, Partner), ChatError> {
+        self.own_writer(ctx)?;
+        let staged = self.stage(welcome)?;
+        let mut others = staged
+            .members()
+            .filter(|m| m.signature_key != self.signer.public())
+            .collect::<Vec<_>>();
+        let (Some(other), 0, 2) = (others.pop(), others.len(), staged.members().count()) else {
+            return Err(ChatError::Malformed("not a chat of two"));
+        };
+        let partner = partner(
+            ctx,
+            other.credential.serialized_content(),
+            &other.signature_key,
+        )?;
+        if !expected(&partner.checked.account, &partner.chat_key) {
+            return Err(ChatError::Malformed("a welcome nobody asked for"));
+        }
+        let group = staged.into_group(&self.provider).map_err(mls)?;
+        Ok((ChatGroup { group }, partner))
+    }
+
+    /// Who a key package belongs to: its identity must hold.
+    ///
+    /// # Errors
+    /// No valid key package; an identity that does not hold.
+    pub fn owner_of<C: ChainView>(
+        &self,
+        ctx: &Context<'_, C>,
+        key_package: &[u8],
+    ) -> Result<Partner, ChatError> {
+        let package = self.package(key_package)?;
+        let leaf = package.leaf_node();
+        partner(
+            ctx,
+            leaf.credential().serialized_content(),
+            leaf.signature_key().as_slice(),
+        )
+    }
+
+    /// The account a key package says it belongs to – not checked, only to
+    /// look it up before [`ChatDevice::owner_of`].
+    ///
+    /// # Errors
+    /// No valid key package.
+    pub fn account_in(&self, key_package: &[u8]) -> Result<AccountBytes, ChatError> {
+        let package = self.package(key_package)?;
+        let identity = Identity::from_bytes(package.leaf_node().credential().serialized_content())?;
+        Ok(identity.cert.cert.account)
+    }
+
+    fn package(&self, key_package: &[u8]) -> Result<KeyPackage, ChatError> {
+        KeyPackageIn::tls_deserialize_exact(key_package)
+            .map_err(mls)?
+            .validate(self.provider.crypto(), ProtocolVersion::Mls10)
+            .map_err(mls)
+    }
+
+    // ---------------------------------------------------- over a restart
+
+    /// Everything MLS keeps on this device – keys and the state of every
+    /// chat – as pairs of key and value, for the app's own encrypted store.
+    #[must_use]
+    pub fn kept(&self) -> BTreeMap<Vec<u8>, Vec<u8>> {
+        self.provider
+            .storage()
+            .values
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    }
+
+    /// Puts back what [`ChatDevice::kept`] gave: after a restart, or to undo
+    /// a step that did not count. Chats already loaded are stale after it:
+    /// load them again ([`ChatDevice::chat`]).
+    pub fn put_back(&self, kept: BTreeMap<Vec<u8>, Vec<u8>>) {
+        *self
+            .provider
+            .storage()
+            .values
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = kept.into_iter().collect();
+    }
+
+    /// The chat with this id ([`ChatGroup::id`]), if this device is in it.
+    ///
+    /// # Errors
+    /// What was kept cannot be read.
+    pub fn chat(&self, id: &[u8]) -> Result<Option<ChatGroup>, ChatError> {
+        let group =
+            MlsGroup::load(self.provider.storage(), &GroupId::from_slice(id)).map_err(mls)?;
+        Ok(group.map(|group| ChatGroup { group }))
+    }
+}
+
+/// The other one of a chat of two, checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Partner {
+    /// The account and the shown name.
+    pub checked: Checked,
+    /// The device's chat key.
+    pub chat_key: [u8; 32],
+    /// The identity as it was shown.
+    pub identity: Identity,
+}
+
+fn partner<C: ChainView>(
+    ctx: &Context<'_, C>,
+    credential: &[u8],
+    key: &[u8],
+) -> Result<Partner, ChatError> {
+    let identity = Identity::from_bytes(credential)?;
+    Ok(Partner {
+        checked: ctx.identity(&identity, key)?,
+        chat_key: <[u8; 32]>::try_from(key).map_err(|_| ChatError::Malformed("chat key"))?,
+        identity,
+    })
 }
 
 /// What a received message turned out to be.
@@ -285,10 +460,7 @@ impl ChatGroup {
         key_package: &[u8],
     ) -> Result<Added, ChatError> {
         device.own_writer(ctx)?;
-        let package = KeyPackageIn::tls_deserialize_exact(key_package)
-            .map_err(mls)?
-            .validate(device.provider.crypto(), ProtocolVersion::Mls10)
-            .map_err(mls)?;
+        let package = device.package(key_package)?;
         let member = check_leaf(ctx, package.leaf_node())?;
         ctx.writer(&member)?;
         let (commit, welcome, _info) = self
@@ -328,6 +500,66 @@ impl ChatGroup {
         Ok(Outgoing {
             id: message_id(&wire),
             wire,
+        })
+    }
+
+    /// The chat's id, to find it again ([`ChatDevice::chat`]).
+    #[must_use]
+    pub fn id(&self) -> Vec<u8> {
+        self.group.group_id().as_slice().to_vec()
+    }
+
+    /// Forgets the chat: its keys are deleted, nothing in it can be read
+    /// any more.
+    ///
+    /// # Errors
+    /// An MLS error.
+    pub fn forget(mut self, device: &ChatDevice) -> Result<(), ChatError> {
+        self.group.delete(device.provider.storage()).map_err(mls)
+    }
+
+    /// Takes a message of a chat of two: decrypts it and checks the sender
+    /// by `newest`, the newest identity known of them. Nothing else is
+    /// taken: a chat of two never changes.
+    ///
+    /// # Errors
+    /// [`ChatError::Denied`] for a sender who may not write; an identity
+    /// that does not hold or is another member's; a change of the group; an
+    /// MLS error.
+    pub fn take<C: ChainView>(
+        &mut self,
+        device: &ChatDevice,
+        ctx: &Context<'_, C>,
+        wire: &[u8],
+        newest: &Identity,
+    ) -> Result<Incoming, ChatError> {
+        let message = MlsMessageIn::tls_deserialize_exact(wire).map_err(mls)?;
+        let protocol = message
+            .try_into_protocol_message()
+            .map_err(|_| ChatError::Malformed("not a group message"))?;
+        let processed = self
+            .group
+            .process_message(&device.provider, protocol)
+            .map_err(mls)?;
+        let sender = match processed.sender() {
+            Sender::Member(index) => self.group.member_at(*index),
+            _ => None,
+        }
+        .ok_or(ChatError::Malformed("sender"))?;
+        let ProcessedMessageContent::ApplicationMessage(app) = processed.into_content() else {
+            return Err(ChatError::Malformed("a chat of two does not change"));
+        };
+        let pinned = Identity::from_bytes(sender.credential.serialized_content())?;
+        if pinned.cert.cert.account != newest.cert.cert.account {
+            return Err(ChatError::KeyMismatch);
+        }
+        let from = ctx.identity(newest, &sender.signature_key)?;
+        ctx.writer(&from)?;
+        Ok(Incoming {
+            id: message_id(wire),
+            from: from.account,
+            name: from.name,
+            message: ChatMessage::from_bytes(&app.into_bytes())?,
         })
     }
 
