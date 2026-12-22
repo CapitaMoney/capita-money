@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Paying the order of a shop on its own site (task 2.63, rules 38, 42;
+// ADR 0091). The shop's page shows a code or a link that names shop, order
+// and amount; here it is shown and paid. The {units} are held in the buyer's
+// account until the goods are there (ADR 0057). The shop learns from the
+// ledger that its order is paid; the app tells it nothing.
+//
+// The same code opens the same order again: for the buyer ("Received"), and
+// for the shop's owner ("Sent"). Plain screens: the interface concept
+// (task 2.1) replaces them without touching order.js.
+//
+// Keeps (prefixed "shop."): "waiting" – the code of a followed link;
+// "orders" – the codes of orders paid here, the newest first; "words" – what
+// a complaint said, by order: the ledger has only its hash.
+import { ACTS, choices, look, payment, reason } from "./order.js";
+import * as M from "../../chain/market.js";
+
+export const manifest = Object.freeze({
+  id: "shop",
+  title: "Orders in shops",
+  screens: ["shop-order", "shop-orders"],
+  entries: [],
+  settings: [{ label: "Orders in shops", go: "shop-orders" }],
+  parts: ["home.top"],
+  rules: ["market"],
+  uses: [
+    "go", "toast", "words", "store", "bus", "ui.plain", "device.on", "device.hasKey", "device.readCode", "device.account",
+    "device.read", "device.act", "device.waitFor",
+  ],
+  events: { on: ["core.screen.home", "wallet.order"], emit: [] },
+  styles: [],
+});
+
+export const html = `
+  <section class="screen" data-screen="shop-order">
+    <button class="back" data-back aria-label="Back">‹</button>
+    <h2 id="shop-name"></h2>
+    <p class="sub" id="shop-ref"></p>
+    <div class="amount big"><span id="shop-amount"></span><small>{units}</small></div>
+    <p id="shop-state" role="status"></p>
+    <p class="fine" id="shop-more"></p>
+    <div id="shop-words-box" hidden>
+      <label class="label" for="shop-words">What is wrong?</label>
+      <textarea class="field small" id="shop-words" rows="4" maxlength="2000"></textarea>
+      <p class="fine">Tell the shop the same. If you do not agree with each other, the team decides.</p>
+    </div>
+    <div class="grow"></div>
+    <button class="btn primary" id="shop-main" hidden></button>
+    <button class="btn" id="shop-other" hidden></button>
+  </section>
+  <section class="screen" data-screen="shop-orders">
+    <button class="back" data-back aria-label="Back">‹</button>
+    <h2>Orders in shops</h2>
+    <p class="sub" id="shop-none">Nothing ordered yet. Shops that take {units} show a code: scan it under “Send”.</p>
+    <ul class="list pick" id="shop-list"></ul>
+  </section>`;
+
+export const parts = {
+  "home.top": `
+    <div class="card" id="shop-waiting" hidden>
+      <p class="label">Your order</p>
+      <p id="shop-waiting-text"></p>
+      <div class="row">
+        <button class="btn small primary" id="shop-look">Look at it</button>
+        <button class="btn small" id="shop-later">Not now</button>
+      </div>
+    </div>`,
+};
+
+export function install(core) {
+  const { go, toast, store, bus, ui, words: W, device: D } = core;
+  const t = W.t;
+  const $ = (sel) => document.querySelector(sel);
+  const real = () => D.on() && D.hasKey();
+  const json = (name, empty) => { try { return JSON.parse(store.get(name) ?? "null") ?? empty; } catch { return empty; } };
+  const amount = (cents) => (cents / 100).toFixed(2).replace(".", W.decimal);
+  const day = (secs) => new Date(secs * 1000).toLocaleDateString(W.locale, { day: "numeric", month: "long", year: "numeric" });
+
+  // A followed link (?order=…): kept, and taken off the address, so that a
+  // reload does not ask again.
+  const q = new URLSearchParams(location.search);
+  if (q.has("order")) {
+    const code = D.readCode(q.get("order"));
+    if (code?.what === "order") store.set("waiting", q.get("order"));
+    else toast(t("That is not the code of an order."));
+    q.delete("order");
+    const rest = q.toString();
+    history.replaceState(null, "", location.pathname + (rest ? `?${rest}` : "") + location.hash);
+  }
+  function paintWaiting() {
+    const code = D.readCode(store.get("waiting") ?? "");
+    $("#shop-waiting").hidden = !code || !real();
+    if (code) $("#shop-waiting-text").textContent = t("{name} asks for {amount} {units}.", { name: name(code), amount: amount(code.cents) });
+  }
+  $("#shop-look").addEventListener("click", () => {
+    const text = store.get("waiting");
+    store.del("waiting");
+    show(text);
+  });
+  $("#shop-later").addEventListener("click", () => { store.del("waiting"); paintWaiting(); });
+  bus.on("core.screen.home", paintWaiting);
+  // The wallet's scanner read the code of an order.
+  bus.on("wallet.order", ({ text }) => show(text));
+
+  const name = (code) => code.name.trim() || t("A shop");
+  let open = null; // { text, code } of the order on the screen
+  let seen = null; // { role, sale } as last read
+  function show(text) {
+    const code = D.readCode(text);
+    if (code?.what !== "order") return toast(t("That is not the code of an order."));
+    if (!code.sameService) return toast(t("This order belongs to another network."));
+    open = { text, code };
+    go("shop-order");
+  }
+
+  const LABEL = {
+    sent: () => (seen.sale.delivery === "digital" ? t("The download is ready") : t("It is on its way")),
+    giveBack: () => t("Give the {units} back"),
+    received: () => t("Received, all fine"),
+    cancel: () => t("Not sent – take my {units} back"),
+    complain: () => t("Something is wrong"),
+  };
+  function words({ role, sale }, code) {
+    const who = { name: name(code) };
+    if (role === "pay") return [t("You pay {name}. The {units} stay in your account, held, until you have your goods.", who), t("Every shop here belongs to a verified person. The name is what the shop calls itself.")];
+    if (role === "closed") return [t("Paying in shops has not started yet.")];
+    if (role === "unknown") return [t("This shop cannot take {units}: its owner is not a verified member."), ""];
+    if (role === "taken") return [t("This order is already paid.")];
+    if (!sale) return [t("This is an order in your own shop. Nobody has paid it yet.")];
+    const until = { day: day(sale.due) };
+    if (role === "seller") {
+      switch (sale.stage) {
+        case "waiting": return [sale.delivery === "pick-up" ? t("Paid and held for you. The buyer confirms when the goods are handed over.") : t("Paid and held for you. Send the goods, then say so here.")];
+        case "sent": return [t("Sent. You get the {units} when the buyer says all is fine, on {day} at the latest.", until)];
+        case "complained": return [t("The buyer says something is wrong. Talk to each other; else the team decides.")];
+        case "accepted": return [t("Accepted. The {units} come to you on {day}.", until)];
+        case "paid": return [t("Done: the {units} are yours.")];
+        default: return [t("The buyer has the {units} back.")];
+      }
+    }
+    switch (sale.stage) {
+      case "waiting": return [t("Paid. The {units} are held for {name} until you have your goods.", who), sale.delivery === "pick-up" ? t("Confirm when the goods are in your hands.") : ""];
+      case "sent": return [t("{name} says it is on its way or ready.", who), t("If you say nothing, the shop is paid on {day}.", until)];
+      case "complained": return [t("You said something is wrong. If nothing is decided by {day}, you have your {units} back.", until)];
+      case "accepted": case "paid": return [t("Done. Thank you!")];
+      default: return [t("You have your {units} back.")];
+    }
+  }
+
+  function paint() {
+    const { code } = open;
+    const cents = seen?.sale?.amount ?? code.cents;
+    $("#shop-name").textContent = name(code);
+    $("#shop-ref").textContent = code.ref ? t("Order {number}", { number: code.ref }) : "";
+    $("#shop-amount").textContent = amount(cents);
+    const [state, more] = seen ? words(seen, code) : [t("One moment …")];
+    $("#shop-state").textContent = state;
+    $("#shop-more").textContent = more ?? "";
+    const can = seen?.role === "pay" ? ["pay"] : choices(seen?.role, seen?.sale, Date.now() / 1000);
+    for (const [el, what] of [[$("#shop-main"), can[0]], [$("#shop-other"), can[1]]]) {
+      el.hidden = !what;
+      el.disabled = false;
+      el.dataset.does = what ?? "";
+      if (what) el.textContent = what === "pay" ? t("Pay {amount} {units}", { amount: amount(cents) }) : LABEL[what]();
+    }
+    $("#shop-words-box").hidden = true;
+  }
+  /** Reads the ledger; an answer that comes after another order was opened is dropped. */
+  async function read() {
+    const of = open;
+    const now = await look(D, of.code);
+    if (open === of) { seen = now; paint(); }
+    return now;
+  }
+  const told = (e) => { const why = ui.plain(e); if (why) $("#shop-more").textContent = why; };
+
+  async function pay() {
+    const { text, code } = open;
+    // Kept before the ledger is asked: an answer that gets lost is found again.
+    const others = json("orders", []).filter((o) => o !== text);
+    store.set("orders", JSON.stringify([text, ...others].slice(0, 200)));
+    await D.act(payment(code), t("Pay {amount} {units} to {name}", { amount: amount(code.cents), name: name(code) }));
+    const now = await D.waitFor(async () => { const l = await look(D, code); return l.sale ? l : null; }, 30);
+    if (!now) throw new Error(t("The network did not take the payment. Do you have enough {units}?"));
+  }
+  async function act(what) {
+    const { code } = open, { number } = seen.sale;
+    let call = ACTS[what].call(number);
+    if (what === "complain") {
+      const said = $("#shop-words").value.trim();
+      if (!said) return void $("#shop-words").focus();
+      store.set("words", JSON.stringify({ ...json("words", {}), [code.order]: said }));
+      call = ACTS.complain.call(number, await reason(said));
+    }
+    await D.act(call, LABEL[what]());
+    const done = await D.waitFor(async () => {
+      const sale = M.decodePurchase(await D.read(M.at.purchase(number)));
+      return ACTS[what].done.includes(sale?.stage);
+    }, 30);
+    if (!done) throw new Error(t("The network did not take it. Try again."));
+  }
+  for (const el of [$("#shop-main"), $("#shop-other")]) {
+    el.addEventListener("click", async () => {
+      const what = el.dataset.does;
+      if (what === "complain" && $("#shop-words-box").hidden) {
+        $("#shop-words-box").hidden = false;
+        return $("#shop-words").focus();
+      }
+      const buttons = [$("#shop-main"), $("#shop-other")], of = open;
+      for (const b of buttons) b.disabled = true;
+      $("#shop-more").textContent = t("One moment …");
+      try {
+        await (what === "pay" ? pay() : act(what));
+        await read();
+      } catch (e) {
+        if (open !== of) return;
+        await read().catch(() => {});
+        told(e);
+      } finally {
+        for (const b of buttons) b.disabled = false;
+      }
+    });
+  }
+
+  return {
+    settings: manifest.settings.map((e) => ({ ...e, visible: real })),
+    render: {
+      "shop-order": () => {
+        if (!open) return go("shop-orders", true);
+        if (!real()) { toast(t("Paying needs an account on a network.")); return go("home", true); }
+        seen = null;
+        paint();
+        read().catch(told);
+      },
+      "shop-orders": () => {
+        const all = json("orders", []).map((text) => [text, D.readCode(text)]).filter(([, c]) => c?.what === "order");
+        $("#shop-none").hidden = all.length > 0;
+        $("#shop-list").replaceChildren(...all.map(([text, code]) => {
+          const li = document.createElement("li");
+          li.textContent = t("{name}: {amount} {units}", { name: name(code), amount: amount(code.cents) });
+          li.tabIndex = 0;
+          li.addEventListener("click", () => show(text));
+          li.addEventListener("keydown", (e) => { if (e.key === "Enter") show(text); });
+          return li;
+        }));
+      },
+    },
+  };
+}
