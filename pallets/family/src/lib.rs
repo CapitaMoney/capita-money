@@ -373,7 +373,7 @@ pub mod pallet {
         /// Whether `who` is an accredited helper now: named by the
         /// accreditor, and verified by a document of their own.
         pub fn is_helper(who: &T::AccountId) -> bool {
-            FamilyOf::<T>::get(who).is_some_and(|family| Helpers::<T>::contains_key(family))
+            FamilyOf::<T>::get(who).is_some_and(Helpers::<T>::contains_key)
                 && T::Ledger::level(who) >= T::ParentLevel::get()
         }
 
