@@ -8,8 +8,8 @@ import { appendFileSync } from "node:fs";
 const APP = fileURLToPath(new URL("../..", import.meta.url));
 
 /** Starts the play network (tests/play-network.mjs) on the built app, `www/`. */
-export async function playNetwork(port = 8000) {
-  const child = spawn(process.execPath, ["tests/play-network.mjs", String(port), "www"], { cwd: APP, stdio: ["ignore", "pipe", "inherit"] });
+export async function playNetwork(port = 8000, env = {}) {
+  const child = spawn(process.execPath, ["tests/play-network.mjs", String(port), "www"], { cwd: APP, stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, ...env } });
   process.once("exit", () => child.kill()); // also after a crash of the walk
   await new Promise((ready, broke) => {
     child.stdout.once("data", ready);
@@ -34,7 +34,7 @@ export const WHO = `JSON.parse(localStorage.getItem("core.device")).account`;
 export function pagePhone(page, { dir, play }) {
   const problems = [];
   page.on("pageerror", (e) => problems.push(e.message));
-  page.on("console", (m) => { if (m.type() === "error") problems.push(`${m.text()} ${m.location()?.url ?? ""}`.trim()); });
+  page.on("console", (m) => { if (process.env.SAY) console.log(m.text()); if (m.type() === "error") problems.push(`${m.text()} ${m.location()?.url ?? ""}`.trim()); });
   page.setDefaultTimeout(20000);
   return {
     js: (source) => page.evaluate(source),

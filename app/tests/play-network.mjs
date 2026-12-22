@@ -16,15 +16,18 @@
 //   /play/pay?cents=250                  somebody pays the newest account (bought Capita: in circulation)
 //   /play/sell?cents=66500               members sold each other this much (market revenue, no money moves)
 //   …&who=<account>                      that account instead of the newest (tests/phones: several phones, one network)
+//   /play/name?name=Ada+Example&who=…    a signed name card for the chat (hex; tests/phones/chat.mjs)
 //   /play/code                           the payment code of "Ben", an account that can be paid
 
 import { createServer } from "node:http";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as K from "../chain/keys.js";
 import * as C from "../chain/calls.js";
+import { twox64, twox128 } from "../chain/xxhash.js";
 import * as M from "../features/wallet/money.js";
 import { ageAt } from "../features/wallet/logic.js";
 
@@ -52,7 +55,7 @@ const some = (bytes) => (bytes ? K.concat(Uint8Array.of(1), bytes) : Uint8Array.
 function accountBytes(a) {
   const [y, m, d] = a.born ? a.born.split("-").map(Number) : [];
   return K.concat(
-    a.id, some(a.person ? zero(32) : null), Uint8Array.of(0), u64(a.openedAt), zero(2 + 8),
+    a.id, some(a.person ? a.id : null), Uint8Array.of(0), u64(a.openedAt), zero(2 + 8),
     Uint8Array.of(a.level), some(a.levelUntil === null ? null : u64(a.levelUntil)), Uint8Array.of(0),
     some(a.born ? Uint8Array.of(y & 255, y >> 8, m, d) : null), Uint8Array.of(a.welcomed ? 1 : 0),
     Uint8Array.of(0), zero(16 + 8), // no new-member hold (ADR 0044): the gift comes at once
@@ -110,6 +113,7 @@ function open(id, keyRaw = null) {
     openedAt: secs(), paidUntil: secs(), moves: 1, nonce: 0 };
   accounts.set(hex, a);
   storage.set(K.hex(C.at.capitaAccount(id)), () => accountBytes(a));
+  storage.set(K.hex(C.mapKey("Capita", "PersonAccount", id)), () => (a.person ? id : null)); // a person is numbered as their account
   storage.set(K.hex(C.at.balance(id)), () => u64(a.cents));
   storage.set(K.hex(C.at.nonce(id)), () => u32(a.nonce));
   if (keyRaw) {
@@ -122,6 +126,27 @@ function open(id, keyRaw = null) {
 storage.set(K.hex(C.at.rulesCount()), () => K.fromHex(ruleVectors.count));
 versionBytes.forEach((bytes, i) => storage.set(K.hex(C.at.rulesVersion(i)), () => bytes));
 const ben = open(Uint8Array.from({ length: 32 }, () => 0x42));
+
+// ---------------------------------------------------------------- the chat (ADR 0070)
+// Whose signatures count, as the runtime keeps it, and an identity service
+// that signs names. Where relay and mailbox are says CHAT (JSON), if they run.
+const utf8 = (text) => new TextEncoder().encode(text);
+const vec = (items) => K.concat(K.compact(items.length), ...items);
+const place = (pallet, item) => K.concat(twox128(utf8(pallet)), twox128(utf8(item)));
+const service = generateKeyPairSync("ed25519");
+const serviceKey = Uint8Array.from(service.publicKey.export({ format: "der", type: "spki" }).subarray(-32));
+storage.set(K.hex(place("Keys", "RelyingParties")), () => vec([Uint8Array.from(createHash("sha256").update("localhost").digest())]));
+storage.set(K.hex(place("Keys", "Origins")), () => vec([origin, "https://localhost", "capacitor://localhost"].map((o) => K.concat(K.compact(o.length), utf8(o)))));
+storage.set(K.hex(place("Credential", "NextIssuer")), () => u32(1));
+storage.set(K.hex(K.concat(place("Credential", "Issuers"), twox64(u32(0)), u32(0))),
+  // did, keys, realm, highest level, residence, attributes, longest claim, status
+  () => K.concat(vec([]), vec([K.concat(Uint8Array.of(0), serviceKey)]), u32(0), Uint8Array.of(2, 0, 0, 0, 0)));
+/** `NameCard` (crates/capita-chat/src/name.rs), signed. */
+function nameCard(account, name) {
+  const text = utf8(name);
+  const card = K.concat(account, u32(Math.floor(secs() / DAY)), serviceKey, Uint8Array.of(text.length, 0), text);
+  return K.hex(K.concat(card, Uint8Array.from(sign(null, K.concat(utf8("capita/name-card/v1"), card), service.privateKey))));
+}
 
 /** One transaction: `keys.open` or `keys.act` around a call of the money screens. */
 function submit(bytes) {
@@ -156,6 +181,7 @@ function play(path, q) {
   if (path === "code") return `capita:pay?a=${K.hex(ben.id)}&s=${encodeURIComponent(origin + "/svc/")}&n=Ben`;
   const who = q.get("who") ? accounts.get(q.get("who")) : newest;
   if (!who) return q.get("who") ? null : "Open the app first and give a name: there is no account yet.";
+  if (path === "name") return nameCard(who.id, q.get("name") ?? "Ada Example");
   if (path === "pay") {
     const cents = Number(q.get("cents") ?? 250);
     who.cents += cents;
@@ -183,7 +209,7 @@ function play(path, q) {
 
 // ---------------------------------------------------------------- one address for everything
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json",
-  ".webmanifest": "application/manifest+json", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2" };
+  ".webmanifest": "application/manifest+json", ".svg": "image/svg+xml", ".png": "image/png", ".wasm": "application/wasm", ".woff2": "font/woff2" };
 // The app inside a phone shell has an address of its own (tests/phones).
 const CORS = { "access-control-allow-origin": "*", "access-control-allow-headers": "content-type" };
 const body = (req) => new Promise((done) => { let s = ""; req.on("data", (c) => (s += c)); req.on("end", () => done(s)); });
@@ -205,7 +231,7 @@ createServer(async (req, res) => {
       if (method === "author_submitExtrinsic") { submit(K.fromHex(params[0])); return answer("0x" + "00".repeat(32)); }
       return json(200, { jsonrpc: "2.0", id, error: { code: -32601, message: "The play network does not know this." } });
     }
-    if (url.pathname === "/svc/v1/info") return json(200, { audience: GENESIS, checks: [] });
+    if (url.pathname === "/svc/v1/info") return json(200, { audience: GENESIS, checks: [], chat: JSON.parse(process.env.CHAT ?? "null") });
     // the hand-over box between two devices: always empty here
     if (url.pathname === "/svc/v1/relay/take") return json(200, { data: null });
     if (url.pathname === "/svc/v1/relay/put") return json(200, {});
