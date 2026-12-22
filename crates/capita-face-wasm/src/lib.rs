@@ -26,6 +26,8 @@
 //! | op | request | answer |
 //! |---|---|---|
 //! | `measure` | `steps` (words), `rules` (the `faceCheck` of `/v1/info`), `dg2`, `frames` (JPEG, also as data addresses), `print` (true: face dedup) | `outcome`, `frames`, `fault`, `likeness`, `depth`, `blinkSeen`, `print` (asked for and the chip photo shows one face) |
+//! | `steps` | `random` (16 bytes), `rules` | `steps`: a challenge made on the phone, for a vote (ADR 0053) |
+//! | `unlock` | `steps`, `rules`, `print` (kept on this phone from its last document check), `frames` | `passed`, `why` (a word, when not) – nothing of it leaves the phone |
 //! | `digest` | `nonce`, `session`, `sod`, `dg1`, `dg14`, `dg15`, `active`, `chipAuthenticated`, `dg2`, `steps`, `outcome`, `print` (only for face dedup) | `digest`, `dg2Digests` |
 //!
 //! The two models are loaded once each ([`load_model`]) and must be the
@@ -39,9 +41,9 @@ use std::sync::Mutex;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use capita_face::live::Step;
+use capita_face::live::{Fault, Step};
 use capita_face::outcome::{print_from_bytes, print_to_bytes, request_digest, Outcome, Request};
-use capita_face::{FaceCheck, Settings};
+use capita_face::{FaceCheck, Refusal, Settings};
 use capita_mrtd::digests::GroupDigests;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -123,6 +125,36 @@ struct Rules {
     frames: (usize, usize),
 }
 
+impl Rules {
+    fn settings(&self) -> Settings {
+        Settings {
+            same_person: self.same_person,
+            moves: self.moves,
+            blink: self.blink,
+            blink_share: self.blink_share,
+            depth_min: self.depth_min,
+            frames: self.frames,
+            ..Settings::default()
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StepsReq {
+    random: String,
+    rules: Rules,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UnlockReq {
+    steps: String,
+    rules: Rules,
+    print: String,
+    frames: Vec<String>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MeasureReq {
@@ -158,28 +190,62 @@ struct DigestReq {
     print: Option<String>,
 }
 
-fn measure(r: MeasureReq) -> Result<Value, String> {
-    let steps = Step::parse(&r.steps).ok_or("steps: unknown word")?;
-    let dg2 = bytes(&r.dg2)?;
-    let document = capita_face::document_photo(&dg2).map_err(|e| e.to_string())?;
-    let frames = r
-        .frames
+fn pictures(frames: &[String]) -> Result<Vec<capita_face::RgbImage>, String> {
+    frames
         .iter()
         .map(|f| {
             bytes(f).and_then(|b| capita_face::picture_from_bytes(&b).map_err(|e| e.to_string()))
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect()
+}
+
+fn steps(r: StepsReq) -> Result<Value, String> {
+    let random = bytes(&r.random)?;
+    if random.len() < 16 {
+        return Err("random: 16 bytes".into());
+    }
+    let steps = capita_face::steps_from(&random, r.rules.moves.min(8), r.rules.blink);
+    Ok(json!({ "steps": steps.iter().map(|s| s.word()).collect::<Vec<_>>() }))
+}
+
+/// What was wrong, as a word the app has a sentence for.
+const fn why(refusal: &Refusal) -> &'static str {
+    match refusal {
+        Refusal::NotLive(Fault::NoBlink) => "blink",
+        Refusal::NotLive(Fault::NoFace(_) | Fault::TooSmall(_)) => "unseen",
+        Refusal::NotLive(Fault::SeveralFaces(_)) => "several",
+        Refusal::Flat { .. } => "flat",
+        Refusal::NotSamePerson { .. } => "other",
+        _ => "steps",
+    }
+}
+
+fn unlock(r: UnlockReq) -> Result<Value, String> {
+    let steps = Step::parse(&r.steps).ok_or("steps: unknown word")?;
+    let print = print_from_bytes(&bytes(&r.print)?).ok_or("print: 512 bytes, length 1")?;
+    let frames = pictures(&r.frames)?;
     let mut m = MODELS.lock().map_err(|_| "models lock")?;
     let check = m.check.as_mut().ok_or("the models are not loaded")?;
-    check.settings = Settings {
-        same_person: r.rules.same_person,
-        moves: r.rules.moves,
-        blink: r.rules.blink,
-        blink_share: r.rules.blink_share,
-        depth_min: r.rules.depth_min,
-        frames: r.rules.frames,
-        ..Settings::default()
-    };
+    check.settings = r.rules.settings();
+    let outcome = check
+        .measure_against(&steps, &print, &frames)
+        .map_err(|e| e.to_string())?;
+    Ok(
+        match capita_face::judge(&outcome, &check.settings, &steps) {
+            Ok(_) => json!({ "passed": true }),
+            Err(refusal) => json!({ "passed": false, "why": why(&refusal) }),
+        },
+    )
+}
+
+fn measure(r: MeasureReq) -> Result<Value, String> {
+    let steps = Step::parse(&r.steps).ok_or("steps: unknown word")?;
+    let dg2 = bytes(&r.dg2)?;
+    let document = capita_face::document_photo(&dg2).map_err(|e| e.to_string())?;
+    let frames = pictures(&r.frames)?;
+    let mut m = MODELS.lock().map_err(|_| "models lock")?;
+    let check = m.check.as_mut().ok_or("the models are not loaded")?;
+    check.settings = r.rules.settings();
     let measured = check
         .measure(&steps, &document, &frames)
         .map_err(|e| e.to_string())?;
@@ -242,6 +308,12 @@ pub fn run(name: &str, request: &str) -> String {
         "measure" => serde_json::from_str(request)
             .map_err(|e| e.to_string())
             .and_then(measure),
+        "steps" => serde_json::from_str(request)
+            .map_err(|e| e.to_string())
+            .and_then(steps),
+        "unlock" => serde_json::from_str(request)
+            .map_err(|e| e.to_string())
+            .and_then(unlock),
         "digest" => serde_json::from_str(request)
             .map_err(|e| e.to_string())
             .and_then(digest),
@@ -355,6 +427,36 @@ mod tests {
         p["print"] = json!(STANDARD.encode([0u8; 512]));
         let a4: Value = serde_json::from_str(&run("digest", &p.to_string())).unwrap();
         assert!(a4["error"].is_string(), "{a4}");
+    }
+
+    #[test]
+    fn a_challenge_for_a_vote_is_made_here_and_follows_the_rules() {
+        let rules = json!({ "samePerson": 0.363, "moves": 2, "blink": true, "blinkShare": 0.6, "depthMin": 0.04, "frames": [4, 60] });
+        let ask = |random: &[u8]| -> Value {
+            let r = json!({ "random": STANDARD.encode(random), "rules": rules });
+            serde_json::from_str(&run("steps", &r.to_string())).unwrap()
+        };
+        let a = ask(&[1; 16]);
+        let words = a["ok"]["steps"].as_array().unwrap();
+        assert_eq!(words.len(), 3, "{a}");
+        assert!(words.contains(&json!("blink")));
+        assert_ne!(ask(&[2; 16]), a);
+        assert!(ask(&[1; 4])["error"].is_string());
+        // No unlocking without the models, nor with a print that is none.
+        for print in [&[0u8; 512][..], &[1u8; 8][..]] {
+            let r = json!({ "steps": "left", "rules": rules, "print": STANDARD.encode(print), "frames": [] });
+            let a: Value = serde_json::from_str(&run("unlock", &r.to_string())).unwrap();
+            assert!(a["error"].is_string(), "{a}");
+        }
+    }
+
+    #[test]
+    fn every_refusal_has_a_word() {
+        assert_eq!(why(&Refusal::NotLive(Fault::NoBlink)), "blink");
+        assert_eq!(why(&Refusal::NotLive(Fault::NoFace(3))), "unseen");
+        assert_eq!(why(&Refusal::NotSamePerson { likeness: 0.1 }), "other");
+        assert_eq!(why(&Refusal::Flat { depth: None }), "flat");
+        assert_eq!(why(&Refusal::NotLive(Fault::WrongMoves)), "steps");
     }
 
     #[test]

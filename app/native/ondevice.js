@@ -39,6 +39,8 @@ export async function openFace(wasmBytes) {
     loadModel: (bytes) => call(0, bytes),
     measure: (request) => call(1, enc.encode(`measure\n${JSON.stringify(request)}`)),
     digest: (request) => call(1, enc.encode(`digest\n${JSON.stringify(request)}`)),
+    steps: (request) => call(1, enc.encode(`steps\n${JSON.stringify(request)}`)),
+    unlock: (request) => call(1, enc.encode(`unlock\n${JSON.stringify(request)}`)),
   };
 }
 
@@ -91,6 +93,15 @@ export const measure = (face, steps, rules, dg2, frames, print = false) =>
   face.measure({ steps: steps.join(","), rules, dg2, frames, ...(print ? { print: true } : {}) });
 
 /**
+ * A look into the camera that opens a vote (ADR 0053): `newSteps` makes a
+ * challenge from `random` (16 bytes, base64), `unlock` compares the pictures
+ * with the face print this phone kept from its last document check. Answers
+ * { passed, why }; nothing of it leaves the phone.
+ */
+export const newSteps = (face, random, rules) => face.steps({ random, rules });
+export const unlock = (face, steps, rules, print, frames) => face.unlock({ steps: steps.join(","), rules, print, frames });
+
+/**
  * The request digest v2 the phone key signs, and the hashes of DG2 the
  * service gets instead of the photo. `chip`: what chip.js read (base64);
  * `print`: the face print of the chip photo, only for face dedup.
@@ -111,7 +122,8 @@ export const requestDigestV2 = (face, nonce, session, chip, steps, outcome, prin
 
 /**
  * The face check in a worker, where there is one (else here): answers
- * { prepare(service, models), measure(steps, rules, dg2, frames, print), digest(nonce, session, chip, steps, outcome, print), close() },
+ * { prepare(service, models), measure(steps, rules, dg2, frames, print), digest(nonce, session, chip, steps, outcome, print),
+ *   steps(random, rules), unlock(steps, rules, print, frames), close() },
  * each a promise.
  */
 export function faceCheck() {
@@ -121,6 +133,8 @@ export function faceCheck() {
       prepare: async (service, models) => { face ??= await faceModule(); await loadModels(face, service, models); },
       measure: async (...a) => measure(face, ...a),
       digest: async (...a) => requestDigestV2(face, ...a),
+      steps: async (...a) => newSteps(face, ...a),
+      unlock: async (...a) => unlock(face, ...a),
       close: () => {},
     };
   }
@@ -142,6 +156,8 @@ export function faceCheck() {
     prepare: (service, models) => ask("prepare", [String(service), models]),
     measure: (...a) => ask("measure", a),
     digest: (...a) => ask("digest", a),
+    steps: (...a) => ask("steps", a),
+    unlock: (...a) => ask("unlock", a),
     close: () => worker.terminate(),
   };
 }

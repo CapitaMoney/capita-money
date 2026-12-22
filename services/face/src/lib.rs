@@ -47,7 +47,7 @@ pub mod outcome;
 
 use detect::{Detector, Face};
 use embed::Recogniser;
-use image::RgbImage;
+pub use image::RgbImage;
 use live::{Fault, Limits, Pose, Step};
 use outcome::Outcome;
 use std::collections::HashMap;
@@ -402,6 +402,38 @@ impl FaceCheck {
         let [doc_face] = doc_faces.as_slice() else {
             return Ok(fault(outcome::DOCUMENT_PHOTO));
         };
+        let (outcome, document) =
+            self.measure_take(steps, || self.print(document, doc_face), frames)?;
+        Ok(Measured { outcome, document })
+    }
+
+    /// The same against a face print kept from an earlier check, in place of
+    /// a document photo: the look into the camera that opens a vote (ADR
+    /// 0053).
+    pub fn measure_against(
+        &self,
+        steps: &[Step],
+        person: &embed::Print,
+        frames: &[RgbImage],
+    ) -> Result<Outcome, Error> {
+        self.measure_take(steps, || Ok(person.clone()), frames)
+            .map(|(outcome, _)| outcome)
+    }
+
+    /// The take, and the print of the person it was compared with – made
+    /// only once the take shows somebody who followed the steps.
+    fn measure_take(
+        &self,
+        steps: &[Step],
+        person: impl FnOnce() -> Result<embed::Print, Error>,
+        frames: &[RgbImage],
+    ) -> Result<(Outcome, Option<embed::Print>), Error> {
+        let n = frames.len();
+        let fault = |code: u8| (Outcome::fault(n, code), None);
+        let (lo, hi) = self.settings.frames;
+        if n < lo || n > hi {
+            return Ok(fault(0));
+        }
         let faces = frames
             .iter()
             .map(|f| self.detector.detect(f))
@@ -432,18 +464,16 @@ impl FaceCheck {
                 .ok_or_else(|| Error::Picture("frame".into()))?;
             self.print(img, f)
         };
-        let doc = self.print(document, doc_face)?;
-        let likeness = live::likeness(&doc, &pick(take.first)?, &pick(take.last)?);
-        Ok(Measured {
-            outcome: Outcome {
-                frames: u16::try_from(n).unwrap_or(u16::MAX),
-                fault: 0,
-                likeness: Some(likeness),
-                depth,
-                blink_seen: take.blink.is_some(),
-            },
-            document: Some(doc),
-        })
+        let person = person()?;
+        let likeness = live::likeness(&person, &pick(take.first)?, &pick(take.last)?);
+        let outcome = Outcome {
+            frames: u16::try_from(n).unwrap_or(u16::MAX),
+            fault: 0,
+            likeness: Some(likeness),
+            depth,
+            blink_seen: take.blink.is_some(),
+        };
+        Ok((outcome, Some(person)))
     }
 }
 

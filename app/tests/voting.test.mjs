@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 import * as V from "../features/voting/chain.js";
 import { open } from "../features/voting/wasm.js";
 import { RULES } from "../features/voting/rules.js";
+import { FRAMES } from "../native/film.js";
 import { FEATURES } from "../features/list.js";
 import { manifest } from "../features/voting/index.js";
 import { hex, fromHex } from "../chain/keys.js";
@@ -31,6 +32,15 @@ test("the rules the app reads are those of rules/alpha.toml", () => {
   assert.equal(RULES.sendDelay, secs(value("send_delay")));
   assert.equal(RULES.countWindow, secs(value("count_window")));
   assert.equal(RULES.maxRevotes, Number(value("max_revotes")));
+  assert.equal(String(RULES.faceCheck), value("face_check"));
+  assert.equal(RULES.faceFresh, secs(value("face_fresh")));
+  const look = (name) => toml.match(new RegExp(`\\[ondevice\\.${name}\\]\\nvalue = "?([^"\\n]*)"?`))[1];
+  const share = (name) => Number((parseFloat(look(name)) / 100).toFixed(6));
+  assert.deepEqual(RULES.look, {
+    samePerson: share("same_person"), moves: Number(look("moves")), blink: look("blink") === "true",
+    blinkShare: share("blink_share"), depthMin: share("depth_min"), frames: [FRAMES.min, FRAMES.max], tries: Number(look("tries")),
+  });
+  assert.equal(RULES.revoteHintWithin, parseFloat(value("revote_hint_within")) / 100);
 });
 
 test("storage addresses are the runtime's", () => {
