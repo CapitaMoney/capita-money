@@ -54,6 +54,7 @@ use sha2::{Digest, Sha256};
 
 use crate::document::Nonces;
 use crate::http::{Answer, App, Finish, Queued, DOCUMENT_SECS};
+use crate::issue::CLOCKS;
 use crate::ondevice::CHALLENGE_SECS;
 use crate::store::Store;
 use crate::{hex, unhex, unhex_n};
@@ -83,8 +84,6 @@ const MAX_ANSWER: usize = 8 * 1024;
 /// Most sessions the journal remembers. More can only come from a desk that
 /// is no longer itself: nothing is judged then, and the disk stays free.
 const JOURNAL_MOST: usize = 20_000;
-/// How far the clocks of desk and service may differ, in seconds.
-const CLOCKS: u64 = 300;
 /// How long past `verification.queue_wait` a packet is still judged: the
 /// desk deletes on its next call, not on the second. The journal remembers
 /// sessions for longer than that.

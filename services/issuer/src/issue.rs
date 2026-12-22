@@ -70,6 +70,9 @@ impl Verify for Dalek {
 }
 
 const DAY: u64 = 86_400;
+/// How far the clocks of this service, a front desk and the chain may
+/// differ, in seconds.
+pub(crate) const CLOCKS: u64 = 300;
 
 /// The kind of proof of a child a parent checked ([`Request::child`]).
 pub const VIA_PARENT: &str = "via-parent";
@@ -941,8 +944,11 @@ impl<K: KeyService, S: Store> Service<K, S> {
         };
         let mut serial = [0u8; 16];
         getrandom::fill(&mut serial).map_err(|_| Refusal::System("no random numbers"))?;
+        // The chain refuses a claim from the future, and its time is that of
+        // the last block: a claim dates back by what clocks may differ.
+        let stated = now.saturating_sub(CLOCKS);
         let mut expires = rules
-            .claim_end(born, now)
+            .claim_end(born, stated)
             .ok_or(Refusal::System("clock outside the calendar"))?;
         if child {
             let end = born.and_then(|born| rules.child_end(born));
@@ -962,7 +968,7 @@ impl<K: KeyService, S: Store> Service<K, S> {
             residence: None,
             born,
             attributes: Vec::new(),
-            issued_at: Timestamp::from_secs(now),
+            issued_at: Timestamp::from_secs(stated),
             expires_at: Some(Timestamp::from_secs(expires)),
         };
         let signature = self

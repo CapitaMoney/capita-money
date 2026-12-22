@@ -101,6 +101,9 @@ pub trait Rules<AccountId> {
     fn attest(who: &AccountId, attestation: Option<Attestation>) -> DispatchResult;
     /// The life-cycle state of the account `who`, if it is open.
     fn status(who: &AccountId) -> Option<AccountStatus>;
+    /// Whether an account can move to `who`: open, in normal operation, and
+    /// nobody's yet.
+    fn can_take(who: &AccountId) -> bool;
     /// Changes the life-cycle state of the account: locked when its
     /// identity was revoked or its move was stopped, and back.
     fn set_status(who: &AccountId, status: AccountStatus) -> DispatchResult;
@@ -575,6 +578,8 @@ pub mod pallet {
         InvalidKeys,
         /// More attribute keys than an issuer entry may hold.
         TooManyAttributeKeys,
+        /// The account to move to is not open, locked, or somebody's already.
+        TargetNotReady,
     }
 
     impl<T> From<CredentialError> for Error<T> {
@@ -813,6 +818,9 @@ pub mod pallet {
                 !Credentials::<T>::contains_key(&who),
                 Error::<T>::TargetHoldsClaim
             );
+            // Else the old account would be locked for a move that cannot
+            // happen.
+            ensure!(T::Rules::can_take(&who), Error::<T>::TargetNotReady);
             ensure!(
                 !Moves::<T>::contains_key(&from) && !MoveOf::<T>::contains_key(&who),
                 Error::<T>::MovePending

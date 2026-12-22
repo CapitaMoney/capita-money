@@ -277,7 +277,8 @@ fn who_votes_no_longer_leaves_the_census() {
             register(n);
         }
         let of = |who: &AccountId32| {
-            <Test as crate::Config>::Persons::person(who).expect("a verified person")
+            <<Test as crate::Config>::Persons as crate::Persons<_>>::person(who)
+                .expect("a verified person")
         };
         for n in 1..=4 {
             Ballot::leaves(of(&person(n)));

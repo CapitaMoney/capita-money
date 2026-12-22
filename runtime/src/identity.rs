@@ -139,6 +139,11 @@ impl pallet_capita_credential::Rules<AccountId> for CapitaRules {
         Capita::status_of(&Capita::id(who.clone()))
     }
 
+    fn can_take(who: &AccountId) -> bool {
+        let id = Capita::id(who.clone());
+        Capita::status_of(&id) == Some(AccountStatus::Active) && !Capita::has_person(&id)
+    }
+
     fn set_status(who: &AccountId, status: AccountStatus) -> DispatchResult {
         Capita::do_set_status(Capita::id(who.clone()), status)
     }

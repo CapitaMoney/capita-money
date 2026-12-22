@@ -19,6 +19,8 @@ Fourteen large pieces came together in one day, each with its own tests. Nobody 
 6. **Passport reader:** boxes in boxes used up the stack and would have taken the identity service down. At most 16 levels.
 7. **Copyright marks:** a two-megabyte text of nothing but mark tokens kept the checking service busy for most of a minute. One pass now.
 8. **Chat:** any level above 0 counted as verified; the rules ask for an own document check (`verification.document_level`). No known way to use it: a child's account has no key.
+9. **A move to an account that is not there.** Anybody whose check named the person could ask for a move to a key without an open account: the old account was locked for a move that could not happen. Refused now (`TargetNotReady`). Found by the storm.
+10. **Clocks.** The chain refuses a claim from the future, so an identity service whose clock ran a few seconds early was refused every time. A claim now dates back five minutes.
 
 ## Consequences
 + Every one of these has a test that fails without the repair.

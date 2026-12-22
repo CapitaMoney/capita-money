@@ -1084,6 +1084,11 @@ fn without_a_waiting_time_a_move_happens_at_once() {
         // An account that holds a claim of its own is no target.
         assert_ok!(present(3, &claim(3, 1, 3)));
         assert_noop!(request_move(3, 1, 4), Error::<Test>::TargetHoldsClaim);
+        // Nor is one nobody opened, or one that is locked: the old account
+        // would wait, locked, for a move that cannot happen (task 2.69).
+        assert_noop!(request_move(50, 1, 6), Error::<Test>::TargetNotReady);
+        world(|w| w.status.insert(acct(5), AccountStatus::Frozen));
+        assert_noop!(request_move(5, 1, 7), Error::<Test>::TargetNotReady);
         assert_ok!(request_move(2, 1, 2));
         assert!(!is_member(1) && is_member(2));
         assert_eq!(level(2), 1);
