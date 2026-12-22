@@ -50,6 +50,7 @@ pub mod desk;
 pub mod document;
 pub mod http;
 pub mod issue;
+pub mod names;
 pub mod namesake;
 pub mod ondevice;
 pub mod phone;

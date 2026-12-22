@@ -9,6 +9,7 @@ members = [
     "crates/capita-chat",
     "crates/capita-chat-app",
     "crates/capita-chat-net",
+    "crates/capita-chat-wasm",
     "crates/capita-core",
     "crates/capita-credential",
     "crates/capita-door",

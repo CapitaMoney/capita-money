@@ -37,3 +37,4 @@ app/features/verify/face.wasm
 app/tests/phones/node_modules/
 app/tests/phones/shots/
 app/tests/phones/*.log
+app/features/chat/module/

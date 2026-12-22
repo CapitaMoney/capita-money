@@ -1648,6 +1648,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "capita-chat-wasm"
+version = "0.1.0"
+dependencies = [
+ "capita-chat",
+ "capita-chat-app",
+ "capita-chat-net",
+ "capita-keys",
+ "js-sys",
+ "parity-scale-codec",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+]
+
+[[package]]
 name = "capita-core"
 version = "0.1.0"
 dependencies = [
@@ -1751,6 +1769,7 @@ dependencies = [
  "base64 0.22.1",
  "blake2 0.10.6",
  "capita-attest",
+ "capita-chat",
  "capita-core",
  "capita-credential",
  "capita-door",

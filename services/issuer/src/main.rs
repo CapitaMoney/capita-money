@@ -152,7 +152,8 @@ fn run() -> Result<(), String> {
                 ),
                 (false, false) => {}
             }
-            let mut app = App::new(service, config.checks.test, challenger);
+            let mut app =
+                App::new(service, config.checks.test, challenger).with_chat(config.chat.clone());
             if let Some(document) = &config.checks.document {
                 let set = config.rule_set()?;
                 let rules = capita_issuer::ondevice::FaceRules::from_set(&set);

@@ -95,6 +95,13 @@ test = false
 # journal = "issuer-desk.jsonl"            # what was judged; keep it: it is what "once" rests on
 # every_secs = 60
 
+# Where the chat is, told to the apps (ADR 0070): `capita-chat-mailbox
+# <configuration> check` prints the mailbox's key. Without it the apps have no
+# chat.
+# [chat]
+# relays = ["https://relay.example.org"]
+# mailbox = { key = "<64 hexadecimal digits>", relays = ["https://relay.example.org"] }
+
 [payment]
 # One ticket code per line; each pays one verification. Without this line
 # the service does not check payment.
