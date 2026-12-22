@@ -324,7 +324,7 @@ fn first_registration_wins() {
     ));
     // the first seller's own file again, and a new edition of their own
     // work: no conflict with themselves (the later seller still conflicts)
-    let early_again = early.clone();
+    let early_again = early;
     let solo = [early];
     assert!(matches!(
         judge(&p, &same, &account(1), &solo),
