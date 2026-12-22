@@ -46,19 +46,6 @@ step("unlock, then set a PIN");
 await unlock();
 try { shell("locksettings", "set-pin", PIN); } catch { /* it has one from the last run */ }
 await unlock();
-// A phone with a lock starts locked: wake it, keep it awake, give the PIN.
-shell("svc", "power", "stayon", "true");
-const locked = () => /mDreamingLockscreen=true|isKeyguardShowing=true|mKeyguardShowing=true/.test(shell("dumpsys", "window"));
-await until(async () => {
-  shell("input", "keyevent", "KEYCODE_WAKEUP");
-  if (!locked()) return true;
-  shell("wm", "dismiss-keyguard");
-  await new Promise((r) => setTimeout(r, 1500));
-  shell("input", "text", PIN);
-  shell("input", "keyevent", "66");
-  await new Promise((r) => setTimeout(r, 1500));
-  return !locked();
-}, "the phone's lock opens", 60);
 adb("logcat", "-b", "all", "-c");
 
 // ---------------------------------------------------------------- as people get it
@@ -98,7 +85,8 @@ const lock = setInterval(() => {
 }, 2000);
 const held = pagePhone(page, { dir: DIR, play: net.play });
 // The picture is the phone's own, so it waits until the page is on the glass.
-const painted = `new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => ok(true), 400))))`;
+// A phone that shows something else paints nothing: then after 5 s the picture tells what.
+const painted = `new Promise((ok) => { setTimeout(() => ok(false), 5000); requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => ok(true), 400))); })`;
 const phone = { ...held, shot: async (name) => { await page.evaluate(painted); picture(name); } };
 const result = await walk(phone, { net: net.address, say: (n) => console.log(n) }).catch(async (e) => {
   picture("stopped-here");
