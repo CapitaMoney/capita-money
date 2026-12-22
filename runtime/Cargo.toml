@@ -69,7 +69,9 @@ sp-version = { workspace = true, features = ["serde"] }
 [dev-dependencies]
 finality-grandpa = { version = "0.16.3", default-features = false, features = ["derive-codec"] }
 capita-ballot = { workspace = true, features = ["scale", "trustee", "std", "serde"] }
+capita-economy = { path = "../tools/economy" }
 capita-keys = { workspace = true, features = ["scale", "std"] }
+capita-rulefile = { workspace = true }
 ark-bn254 = { version = "0.5", default-features = false }
 curve25519-dalek = { version = "4.1.3", default-features = false }
 rand_chacha = "0.3"
