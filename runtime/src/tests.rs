@@ -410,11 +410,10 @@ fn the_alpha_rules_run_on_the_chain_whatever_their_numbers() {
             1,
             present(claim(Charlie, level, 1, 730), None)
         ));
-        assert_ok!(run(
-            Charlie,
-            2,
-            pallet_capita::Call::set_tier { tier: top.id }
-        ));
+        // by itself: no second call (ADR 0060)
+        let id = Capita::id(Charlie.to_account_id());
+        let state = pallet_capita::Accounts::<Runtime>::get(id).unwrap();
+        assert_eq!(state.tier, top.id);
         // Dave: an account and nothing else
         assert_ok!(run(Dave, 0, pallet_capita::Call::open {}));
         assert_eq!((balance(Charlie), balance(Dave)), (0, 0));
@@ -422,7 +421,7 @@ fn the_alpha_rules_run_on_the_chain_whatever_their_numbers() {
 
         // one cap period later
         start_block(2, elapsed);
-        assert_ok!(run(Charlie, 3, pallet_capita::Call::claim {}));
+        assert_ok!(run(Charlie, 2, pallet_capita::Call::claim {}));
         assert_ok!(past_the_door(Dave, 1, pallet_capita::Call::claim {}));
         assert_eq!(balance(Charlie), due(&top));
         assert_eq!(balance(Dave), due(&first));

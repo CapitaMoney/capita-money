@@ -187,6 +187,44 @@ fn so_many_new_children_a_year_and_renewals_do_not_count() {
     });
 }
 
+/// The accreditor names helpers (rule 41, ADR 0060); the brake on children
+/// is not for them (verification table C6).
+#[test]
+fn an_accredited_helper_is_not_braked_and_keeps_the_role_on_a_new_phone() {
+    new_test_ext().execute_with(|| {
+        let mum = parent(1);
+        let root = RuntimeOrigin::root;
+        assert_noop!(
+            Family::accredit(origin(&mum), mum.clone(), true),
+            frame_support::sp_runtime::DispatchError::BadOrigin
+        );
+        // only somebody verified by a document of their own
+        assert_noop!(
+            Family::accredit(root(), child(1, 7), true),
+            Error::<Test>::ParentNotVerified
+        );
+        assert_ok!(Family::accredit(root(), mum.clone(), true));
+        assert!(Family::is_helper(&mum) && !Family::is_helper(&parent(2)));
+        assert!(!Family::leads(&mum), "the role is no child");
+        for number in 0..5 {
+            assert_ok!(add_with(&mum, &child(1, number), number, SIX));
+        }
+        let new = parent(9);
+        Family::moved(&mum, &new);
+        assert!(Family::is_helper(&new) && !Family::is_helper(&mum));
+        // over, under the key of today: the brake counts from now on
+        assert_ok!(Family::accredit(root(), new.clone(), false));
+        assert!(!Family::is_helper(&new));
+        for number in 5..8 {
+            assert_ok!(add_with(&new, &child(1, number), number, SIX));
+        }
+        assert_noop!(
+            add_with(&new, &child(1, 8), 8, SIX),
+            Error::<Test>::TooManyThisYear
+        );
+    });
+}
+
 #[test]
 fn a_family_follows_the_parent_to_a_new_key() {
     new_test_ext().execute_with(|| {
