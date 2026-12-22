@@ -6,7 +6,7 @@ What the named versions of the open payout formulas ([ADR 0037](adr/0037-swappab
 cargo run --release -p capita-rule-check -- compare > out.md
 ```
 
-Each version changes one formula against the rules file, everything else stays. The members, sales and the drought are the same for all versions and named assumptions (guesses, listed in the output below; `tools/rule-check/src/lib.rs`, `Assumptions`). Expected values, no randomness. Nobody buys Capita (rule 3, earn only, owner O86): the euro door of the first comparison (2026-11-29) is gone, and so are the recruit commission (dropped, O93) and the digi-pot (dropped, O56). Change the rules file or an assumption and run again; the tables below are the unedited output of 2026-12-10.
+Each version changes one formula against the rules file, everything else stays. The members, sales and the drought are the same for all versions and named assumptions (guesses, listed in the output below; `tools/rule-check/src/lib.rs`, `Assumptions`). Expected values, no randomness. Nobody buys Capita (rule 3, earn only, owner O86): the euro door of the first comparison (2026-11-29) is gone, and so are the recruit commission (dropped, O93) and the digi-pot (dropped, O56). Change the rules file or an assumption and run again; the tables below are the unedited output of 2026-12-22.
 
 ## What the tables show (Claude, with these assumptions)
 
@@ -14,6 +14,7 @@ Each version changes one formula against the rules file, everything else stays. 
 
 - **The rules file (O33 uncovered room, O34 ceiling):** in year 1 a weighted year pays about 0.38–0.40 (a 40-year-old 6.84–7.20 on the birthday); once the members stop joining (assumption: all join in year 1, sales per member stay flat) the payouts and welcome gifts have used the room, and a weighted year pays 0.03–0.05. Backing stays at or above 100 % all the time.
 - **payout = `flat-per-person` (O30):** everyone weighs one year, so the same room gives each person far more per weighted year; the ceiling rises to its maximum 4.00 by year 3, and the rest stays unissued. Everybody gets the same 4.00 a year, a 90-year-old as a baby. Vermutung (Claude, ungeprüft): this is the version that reads „Jeder bekommt das Gleiche“ (O85) and „so oder gar nicht“ (O91) literally; nothing decided.
+- **payout = `age-ladder` (O-V5, [ADR 0050](adr/0050-age-ladder.md), built, not in force):** every birthday pays 1.00 per year of age from the first day, a 40-year-old 40, without falling days. The simulation has no wallets, so the two use signals say nothing and the ladder stays on its first step; circulation outgrows sales, which is the point of the formula: use decides, not backing.
 - **backing = `full-revenue` (O32 as written):** the same sales pay again every year; Capita in circulation grow to ≈ 3.6 × a year's sales by year 5, backing falls to 28 %.
 - **backing = `money-target` (C12, 2 months):** Capita may reach only 2 months of sales; the seeds alone fill that, so nearly nothing is paid.
 - **distribution = `verified-only`:** a little more in year 1 (nothing kept for those about to join), the same later.
@@ -30,7 +31,7 @@ For the value session (owner O120, nothing decided): under earn only the open qu
 
 ## Output
 
-Rules file `alpha.toml` (set `alpha`, params_version 2).
+Rules file `alpha.toml` (set `alpha`, params_version 5).
 
 Formulas of the rules file:
 
@@ -53,6 +54,9 @@ Columns: year; Capita in circulation; issued by the schedule (birthdays and welc
 | payout = `flat-per-person` | 1 | 134.00 | 134.00 | 42.00 | 950 | 11.39 | 1.00 | 1.00 | 1.00 | 4 |
 | payout = `flat-per-person` | 3 | 800.62 | 800.62 | 700.62 | 288 | 15.08 | 4.00 | 4.00 | 4.00 | 0 |
 | payout = `flat-per-person` | 5 | 1 600.62 | 1 600.62 | 1 500.62 | 187 | 13.99 | 4.00 | 4.00 | 4.00 | 0 |
+| payout = `age-ladder` | 1 | 1 725.00 | 1 725.00 | 1 633.00 | 73 | 0.00 | 1.00 | 1.00 | 40.00 | 0 |
+| payout = `age-ladder` | 3 | 10 069.00 | 10 069.00 | 9 969.00 | 22 | 0.00 | 1.00 | 1.00 | 40.00 | 0 |
+| payout = `age-ladder` | 5 | 18 869.00 | 18 869.00 | 18 769.00 | 15 | 0.00 | 1.00 | 1.00 | 40.00 | 0 |
 | backing = `full-revenue` | 1 | 349.70 | 349.70 | 257.70 | 364 | 0.52 | 1.00 | 0.52 | 9.36 | 29 |
 | backing = `full-revenue` | 3 | 5 061.15 | 5 061.15 | 4 961.15 | 45 | 0.86 | 1.00 | 0.86 | 15.48 | 13 |
 | backing = `full-revenue` | 5 | 10 593.24 | 10 593.24 | 10 493.24 | 28 | 1.04 | 1.04 | 1.04 | 18.72 | 0 |
@@ -79,6 +83,9 @@ Columns: year; Capita in circulation; issued by the schedule (birthdays and welc
 | payout = `flat-per-person` | 1 | 1 326.10 | 1 330.10 | 412.10 | 951 | 11.28 | 1.00 | 1.00 | 1.00 | 0 |
 | payout = `flat-per-person` | 3 | 8 008.76 | 8 020.76 | 7 020.76 | 288 | 15.08 | 4.00 | 4.00 | 4.00 | 0 |
 | payout = `flat-per-person` | 5 | 16 008.76 | 16 020.76 | 15 020.76 | 187 | 13.99 | 4.00 | 4.00 | 4.00 | 0 |
+| payout = `age-ladder` | 1 | 17 904.00 | 17 952.00 | 17 034.00 | 70 | 0.00 | 1.00 | 1.00 | 40.00 | 0 |
+| payout = `age-ladder` | 3 | 102 531.00 | 102 640.00 | 101 640.00 | 22 | 0.00 | 1.00 | 1.00 | 40.00 | 0 |
+| payout = `age-ladder` | 5 | 191 253.00 | 191 368.00 | 190 368.00 | 15 | 0.00 | 1.00 | 1.00 | 40.00 | 0 |
 | backing = `full-revenue` | 1 | 4 330.92 | 4 346.96 | 3 428.96 | 291 | 0.52 | 1.00 | 0.52 | 9.36 | 0 |
 | backing = `full-revenue` | 3 | 51 570.96 | 51 612.32 | 50 612.32 | 44 | 0.88 | 1.00 | 0.88 | 15.84 | 12 |
 | backing = `full-revenue` | 5 | 106 662.33 | 106 714.27 | 105 714.27 | 28 | 1.06 | 1.06 | 1.06 | 19.08 | 1 |
@@ -105,6 +112,9 @@ Columns: year; Capita in circulation; issued by the schedule (birthdays and welc
 | payout = `flat-per-person` | 1 | 132 486.89 | 133 011.89 | 41 230.89 | 950 | 11.27 | 1.00 | 1.00 | 1.00 | 0 |
 | payout = `flat-per-person` | 3 | 800 808.32 | 801 904.32 | 701 904.32 | 288 | 15.08 | 4.00 | 4.00 | 4.00 | 0 |
 | payout = `flat-per-person` | 5 | 1 600 808.32 | 1 601 904.32 | 1 501 904.32 | 187 | 13.99 | 4.00 | 4.00 | 4.00 | 0 |
+| payout = `age-ladder` | 1 | 1 795 965.00 | 1 806 815.00 | 1 715 034.00 | 70 | 0.00 | 1.00 | 1.00 | 40.00 | 0 |
+| payout = `age-ladder` | 3 | 10 260 424.00 | 10 272 464.00 | 10 172 464.00 | 22 | 0.00 | 1.00 | 1.00 | 40.00 | 0 |
+| payout = `age-ladder` | 5 | 19 131 860.00 | 19 144 448.00 | 19 044 448.00 | 15 | 0.00 | 1.00 | 1.00 | 40.00 | 0 |
 | backing = `full-revenue` | 1 | 427 621.08 | 431 246.48 | 339 465.48 | 294 | 0.52 | 1.00 | 0.52 | 9.36 | 0 |
 | backing = `full-revenue` | 3 | 5 136 044.77 | 5 142 730.13 | 5 042 730.13 | 44 | 0.88 | 1.00 | 0.88 | 15.84 | 12 |
 | backing = `full-revenue` | 5 | 10 633 291.64 | 10 641 976.22 | 10 541 976.22 | 28 | 1.06 | 1.06 | 1.06 | 19.08 | 2 |

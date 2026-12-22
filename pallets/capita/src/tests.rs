@@ -718,7 +718,7 @@ fn the_age_ladder_pays_without_sales_and_rises_when_wallets_run_empty() {
                     }) => Some((signal, used, step)),
                     _ => None,
                 })
-                .last()
+                .next_back()
         };
         // Three members born 1 March 1987, and one who never comes back.
         for n in 1..=4 {
