@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Nothing the app keeps leaves the phone, neither into a cloud backup nor to
-     a new phone (ADR 0053): the face print and the voting secret stay here. A
+     a new phone (ADR 0053): the face print, the voting secret and the chat's
+     keys (ADR 0070: a copy would be this phone's twin) stay here. A
      new phone gets the account by verifying again (rule 15). -->
 <data-extraction-rules>
     <cloud-backup>

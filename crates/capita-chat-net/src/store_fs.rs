@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use crate::host::{Registration, Store, StoreError};
@@ -51,9 +52,12 @@ fn err(e: &std::io::Error) -> StoreError {
     StoreError(e.to_string())
 }
 
-/// Writes a file so that it is either there whole or not at all.
+/// Writes a file so that it is either there whole or not at all. Two writers
+/// of one file at a time (a phone that registers twice at once) each have a
+/// draft of their own; the later one stays.
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension("tmp");
+    static DRAFT: AtomicU64 = AtomicU64::new(0);
+    let tmp = path.with_extension(format!("{}.tmp", DRAFT.fetch_add(1, Ordering::Relaxed)));
     {
         let mut f = fs::File::create(&tmp)?;
         f.write_all(bytes)?;

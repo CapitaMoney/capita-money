@@ -5,14 +5,14 @@
 # chat_bg.wasm, a few MB: not in the repository; the app builds make it).
 #   app/scripts/build-chat-wasm.sh
 # Needs clang for ring's C code (a Mac's own clang knows no WebAssembly:
-# brew install llvm; the script finds it). The bindings are written by
+# the llvm of Homebrew does; the script finds it). The bindings are written by
 # wasm-bindgen in exactly the version of Cargo.lock.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-$(sed -n 's/^  RUSTUP_TOOLCHAIN: "\(.*\)"$/\1/p' .github/workflows/ci.yml)}"
 rustup target add wasm32-unknown-unknown >/dev/null
 if [ -z "${CC_wasm32_unknown_unknown:-}" ] && ! clang --target=wasm32-unknown-unknown -c -x c /dev/null -o /dev/null 2>/dev/null; then
-  for llvm in /opt/homebrew/opt/llvm /usr/local/opt/llvm; do
+  for llvm in /opt/homebrew/opt/llvm /opt/homebrew/opt/llvm@* /usr/local/opt/llvm /usr/local/opt/llvm@*; do
     if [ -x "$llvm/bin/clang" ]; then
       export CC_wasm32_unknown_unknown="$llvm/bin/clang" AR_wasm32_unknown_unknown="$llvm/bin/llvm-ar"
     fi

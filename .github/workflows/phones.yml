@@ -26,16 +26,22 @@ jobs:
   # The web version: WebKit (Safari), Gecko (Firefox), Blink (Chrome).
   browsers:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
           node-version: 22
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
+      - run: scripts/build-chat-wasm.sh
       - run: npm ci && npm run web
       - run: npm ci && npx playwright install --with-deps --no-shell webkit firefox chromium
         working-directory: app/tests/phones
       - run: npm run browsers
+        working-directory: app/tests/phones
+      # two people chat, through a real relay and mailbox (ADR 0070)
+      - run: cargo build -p capita-chat-relay -p capita-chat-mailbox
+      - run: npm run chat
         working-directory: app/tests/phones
       - uses: actions/upload-artifact@v4
         if: always()
@@ -56,6 +62,7 @@ jobs:
           java-version: 21
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
       - run: scripts/build-face-wasm.sh
+      - run: scripts/build-chat-wasm.sh
       - run: npm ci && npm run android
       - run: ./gradlew --no-daemon assembleRelease assembleDebug
         working-directory: app/android
@@ -97,6 +104,7 @@ jobs:
           node-version: 22
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
       - run: scripts/build-face-wasm.sh
+      - run: scripts/build-chat-wasm.sh
       - run: npm ci && npm run ios
       # Signed for this Mac only ("-"): without any signature the simulator's
       # keychain refuses the money key.
