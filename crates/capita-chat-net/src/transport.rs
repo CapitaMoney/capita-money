@@ -90,6 +90,14 @@ pub trait Transport: Clone + Send + Sync + 'static {
     /// The next incoming connection; `None` once the network is shut down.
     fn incoming(&self) -> impl Future<Output = Option<Self::Conn>> + Send;
 
+    /// Opens a connection to `to` for its public texts
+    /// ([`crate::content`]): a protocol of its own, without a hello.
+    fn dial_content(&self, to: &Hop) -> impl Future<Output = Result<Self::Conn, NetError>> + Send;
+
+    /// The next incoming connection of a reader of texts. A device that
+    /// never asks for one gives none and lets no reader in.
+    fn incoming_content(&self) -> impl Future<Output = Option<Self::Conn>> + Send;
+
     /// Joins a gossip topic; `peers` are the first neighbours to try.
     fn join(
         &self,

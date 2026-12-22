@@ -27,7 +27,7 @@ Naive second opinions (Haiku, Sonnet; root `CLAUDE.md` Work 9) both proposed the
 
 ## Peer to peer: what is built, what comes next
 - **Built:** the format makes every place equal. A node operator or a member serves the folder `content/` (from `www/content/` or the repository) with any web server and is a mirror; the device trusts none of them. The web space is one mirror among others, as the owner asked.
-- **Next (task 2.65, after the chat in the app, task 2.12):** fetching pages from other devices over the chat network (iroh, ADR 0039): a peer asks its neighbours for a hash, the same check decides. Mailbox and relay hosts keep the folder too. Listing further mirrors in `content.mirrors` needs no code.
+- **Built (task 2.65, [ADR 0055](0055-content-peer-to-peer.md)):** hosts and devices give packages and pages over the chat network (iroh, ADR 0039), the same check decides. The app itself asks peers once the chat runs in it (task 2.12). Listing further mirrors in `content.mirrors` needs no code.
 - **Later:** the newest package per book named on the chain (a hash per book, set by vote), so that the publisher key matters less; rule explanations as their own book; translations as more `<lang>` folders.
 
 ## Consequences
