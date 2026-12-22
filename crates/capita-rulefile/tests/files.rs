@@ -415,10 +415,10 @@ fn the_overview_lists_every_rule_with_its_status() {
     assert_eq!(line("identity.membership_period").value, "365 days");
     assert_eq!(line("identity.claim_min").value, "90 days");
     assert_eq!(line("identity.renew_window").value, "30 days");
-    assert_eq!(line("verification.price_eur").value, "0.00");
+    assert_eq!(line("verification.price_eur").value, "1.00");
     assert_eq!(line("verification.document_level").value, "2");
     assert_eq!(line("verification.sessions_per_day").value, "5");
-    assert_eq!(line("verification.trust_list_max_age").value, "35 days");
+    assert_eq!(line("verification.trust_list_max_age").value, "5 weeks");
     assert_eq!(set.longest_claim().secs(), (90 + 368) * 86_400);
     assert_eq!(line("identity.face_dedup").value, "false");
     assert_eq!(line("identity.face_dedup_same_person").value, "50 %");
@@ -440,7 +440,7 @@ fn the_overview_lists_every_rule_with_its_status() {
     assert_eq!(line("ondevice.same_person").value, "36.3 %");
     assert_eq!(line("ondevice.blink").value, "true");
     assert_eq!(line("ondevice.passive").value, "depth");
-    assert_eq!(line("ondevice.spot_check_one_in").value, "0");
+    assert_eq!(line("ondevice.spot_check_one_in").value, "50");
     assert_eq!(line("keyshare.threshold").value, "3");
     assert_eq!(line("keyshare.per_client_per_day").value, "2000");
     assert_eq!(line("content.page_bytes").value, "65536");

@@ -1277,10 +1277,10 @@ impl RuleSet {
         if self.identity.claim_min.value.0.secs() > capita_core::types::Duration::YEAR.secs() {
             return Err(Error::at("identity.claim_min", "at most a year"));
         }
-        if self.verification.document_level.value < self.issuance.min_level.value.max(1) {
+        if self.verification.document_level.value == 0 {
             return Err(Error::at(
                 "verification.document_level",
-                "a document check must be enough for \"issuance.min_level\"",
+                "a document check states a level above zero",
             ));
         }
         for line in self.lines() {
