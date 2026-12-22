@@ -308,7 +308,7 @@ foreach (array('7,5' => '7.50', 'x' => '') as $typed => $kept) {
     same($plain->meta['_capita_price'], $kept, 'the price is kept');
 }
 $words = file_get_contents(__DIR__ . '/../../../app/core/words.js');
-foreach (CAPITA_SHOP_WORDS as $k => $word) { same((bool) preg_match('/\b' . $k . ': "' . preg_quote($word, '/') . '"/', $words), true, "the name $k is the app's"); }
+foreach (CAPITA_SHOP_WORDS as $k => $word) { same((bool) preg_match('/\b' . ($k === 'app' ? 'APP = "' : $k . ': "') . preg_quote($word, '/') . '"/', $words), true, "the name $k is the app's"); }
 same(file_get_contents(__DIR__ . '/../shop-button/assets/qrcode.mjs') === file_get_contents(__DIR__ . '/../../../app/vendor/qrcode.mjs'), true, 'the QR code maker is the app\'s');
 same(str_contains(file_get_contents(__DIR__ . '/../../../rules/alpha.toml'), "[market.postage.effort_fee]\nvalue = \"3.00\""), true, 'the effort fee is the rule\'s');
 echo "✔ shop button: $count checks\n";

@@ -58,6 +58,7 @@ test("purchases, works and their places are read as the runtime wrote them", () 
   assert.equal(M.saleNumber(bytes(at.salesOf300)), 300);
   assert.equal(h(M.at.before(account)), at.before);
   assert.equal(h(M.at.first(account)), at.first);
+  assert.equal(h(M.at.open()), at.open);
   assert.equal(h(M.at.order(first, new Uint8Array(32).fill(4))), at.order);
   assert.equal(M.decodeNumber(bytes("0x2c01000000000000")), 300);
   assert.throws(() => M.decodeNumber(bytes("0x2c01")), /not the bytes/);
