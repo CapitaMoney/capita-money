@@ -9,7 +9,7 @@ const FILES = ["./", "index.html", "app.js",
   // the language tables (ADR 0047): read at start when the phone speaks one
   "lang/de.json",
   "chain/keys.js", "chain/blake2b.js", "chain/calls.js", "chain/xxhash.js", "chain/light.js",
-  "native/chip.js", "native/film.js", "native/phone.js", "native/verify.js", "native/reminder.js",
+  "native/chip.js", "native/film.js", "native/phone.js", "native/verify.js", "native/desk.js", "native/reminder.js",
   // the face check on the phone (ADR 0038); its module (11 MB) loads when a check is made
   "native/ondevice.js", "native/face-worker.js", "native/unlock.js",
   // the features (features/list.js)

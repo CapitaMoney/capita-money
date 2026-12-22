@@ -150,6 +150,7 @@ fn service(face_dedup: bool) -> Service<LocalKey, MemoryStore> {
 
 fn document(account: u8, person: Person, print: Print) -> Request {
     Request {
+        check: None,
         account: [account; 32],
         person,
         proof: "document-chip".into(),

@@ -6,8 +6,10 @@
 
 const plugin = () => globalThis.Capacitor?.Plugins?.LocalNotifications;
 
-/** The one reminder there is: scheduling it again replaces it. */
+/** The birthday reminder: scheduling it again replaces it. */
 export const REMINDER_ID = 1;
+/** "Your verification may be done": one look at the front desk (ADR 0056). */
+export const VERIFIED_ID = 2;
 
 /**
  * When to remind for the birthday that begins at `birthday` (ms, 00:00 UTC):
@@ -38,16 +40,19 @@ let queue = Promise.resolve();
  * Sets the reminder for `at` (ms), or takes it away (`at` null). Calls run one
  * after the other. Without the permission nothing is scheduled.
  */
-export function setReminder(at, body = "") {
+export const setReminder = (at, body = "") => schedule(REMINDER_ID, "Happy birthday!", at, body);
+
+/** The same for any of the app's few notifications, each with a number of its own. */
+export function schedule(id, title, at, body = "") {
   queue = queue.then(async () => {
     const p = plugin();
     if (!p) return;
-    await p.cancel({ notifications: [{ id: REMINDER_ID }] });
+    await p.cancel({ notifications: [{ id }] });
     if (at === null || at <= Date.now()) return;
     if ((await p.checkPermissions()).display !== "granted") return;
     await p.schedule({ notifications: [{
-      id: REMINDER_ID,
-      title: "Happy birthday!",
+      id,
+      title,
       body,
       schedule: { at: new Date(at), allowWhileIdle: true },
       // Or Android 12+ opens its "Alarms & reminders" settings screen.

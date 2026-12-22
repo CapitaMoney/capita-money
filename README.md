@@ -18,6 +18,7 @@ Rules as code with tests (M1): `capita-core`. The same rules inside a Substrate 
 - [`crates/capita-credential`](crates/capita-credential) – claims of identity services: format, signed bytes, check (Rust, `no_std`)
 - [`crates/capita-person-key`](crates/capita-person-key) – the person key: canonical form of checked data, keyed function (Rust, `no_std`)
 - [`services/issuer`](services/issuer) – the identity service: checks a person, signs the claim, forgets the data
+- [`services/desk`](services/desk) – its front desk on ordinary webspace (PHP): checks wait there, sealed, while the identity service is off ([ADR 0056](docs/adr/0056-front-desk.md))
 - [`crates/capita-http`](crates/capita-http) – the HTTP server of the door, the identity service and the share holders: a slow or silent caller holds no thread of theirs ([ADR 0040](docs/adr/0040-http-server.md))
 - [`crates/capita-door`](crates/capita-door) – the euro door: vouchers and tickets, signed bytes, check (Rust, `no_std`)
 - [`crates/capita-goods`](crates/capita-goods) – sold digital goods: sanction ladder, compensation, work registry, text print (Rust, `no_std`)

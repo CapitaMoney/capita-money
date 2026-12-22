@@ -140,6 +140,7 @@ fn born_in(family: &str, given: &str, born: &str, place: &str) -> Person {
 
 fn request(account: u8, person: Person) -> Request {
     Request {
+        check: None,
         account: [account; 32],
         person,
         proof: "test".into(),
@@ -688,6 +689,27 @@ fn a_ticket_of_a_euro_door_pays_one_verification() {
     assert!(service
         .issue(with(1, &ticket(4, &door, AUDIENCE.0)), NOW + YEAR)
         .is_ok());
+    // one check at the front desk (ADR 0056) judged twice, because the power
+    // failed in between: paid once, and told the same thing
+    let checked = |account, serial, check: &str, before| Request {
+        check: Some(check.into()),
+        before: Some(before),
+        ..with(account, &ticket(serial, &door, AUDIENCE.0))
+    };
+    let first = service
+        .issue(checked(2, 5, "aa", true), NOW + YEAR)
+        .unwrap();
+    assert!(matches!(first.action, Action::Move { from } if from == [1; 32]));
+    let again = service
+        .issue(checked(2, 5, "aa", true), NOW + YEAR)
+        .unwrap();
+    assert_eq!(again.action, first.action);
+    assert_eq!(again.claim.subject_ref, first.claim.subject_ref);
+    // another check does not come free
+    assert_eq!(
+        service.issue(checked(2, 5, "bb", true), NOW + YEAR),
+        Err(Refusal::NotPaid)
+    );
 }
 
 #[test]

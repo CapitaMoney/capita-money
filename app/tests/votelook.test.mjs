@@ -105,10 +105,11 @@ test("a print is kept for its own account only, and a check opens one vote while
 test("present keeps the print when the chain took the claim, and not for a move", () => {
   const code = readFileSync(new URL("../core/device.js", import.meta.url), "utf8");
   const body = code.slice(code.indexOf("export async function present("), code.indexOf("// ---------------------------------------------------------------- money"));
-  const [accepted, keeps] = [body.indexOf("did not accept the verification"), body.indexOf("keepFace(face)")];
+  const [accepted, keeps] = [body.indexOf("did not accept the verification"), body.indexOf("keepFace(face, late)")];
   assert.ok(accepted > 0 && keeps > accepted, "after the chain was asked");
   assert.ok(body.indexOf('answer.call === "credential.present"') < accepted);
   assert.equal(code.split("keepFace(").length, 3, "defined once, called once");
+  assert.match(code, /checked = late \? null :/, "a check judged later (ADR 0056) opens no vote by itself");
 });
 
 test("a face print is handed over sealed: the service in between cannot read it", async (ctx) => {

@@ -425,6 +425,30 @@ status = "default"
 source = "P04.2 verification 9"
 note = "The list of the countries' passport signing certificates is fetched anew every month; older than this, the identity service warns its operator."
 
+[verification.queue_wait]
+value = "7 days"
+status = "default"
+source = "P04.2 verification §9.6 (Claude's default), ADR 0056"
+note = "A check sent to the front desk while the identity service's own computer is off waits there, sealed, at most this long; then it is deleted and the person checks again. Read by identity services and front desks (ADR 0056)."
+
+[verification.queue_answer_kept]
+value = "30 days"
+status = "default"
+source = "P04.2 verification §9.6 (Claude's default), ADR 0056"
+note = "The sealed answer to such a check waits at the front desk at most this long for the person's phone. Read by identity services and front desks (ADR 0056)."
+
+[verification.queue_most]
+value = 500
+status = "default"
+source = "P04.2 verification §9.6 (Claude's default), ADR 0056"
+note = "Most checks waiting at one front desk. When it is full, people are asked to come back later. Read by identity services and front desks (ADR 0056)."
+
+[verification.queue_per_address]
+value = 20
+status = "default"
+source = "P04.2 verification §9.6 (Claude's default), ADR 0056"
+note = "Most checks one internet address may leave at a front desk a day: nobody can fill it alone. A household or a school shares one address. 0: no limit. Read by identity services and front desks (ADR 0056)."
+
 # --------------------------------------------------------------- children
 # A child has an account without a key: a verified parent opens and leads it
 # (pallets/family, ADR 0052). Read by identity services and the chain.

@@ -37,6 +37,8 @@
 //!   board's list.
 //! - [`trust`]: the list of the countries' signing certificates, renewed
 //!   every month (ADR 0051).
+//! - [`desk`]: the front desk on ordinary webspace, for the hours this
+//!   service's computer is off (ADR 0056).
 //! - [`http`]: the interface for apps.
 
 #![forbid(unsafe_code)]
@@ -44,6 +46,7 @@
 pub mod checks;
 pub mod config;
 pub mod dedup;
+pub mod desk;
 pub mod document;
 pub mod http;
 pub mod issue;

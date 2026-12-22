@@ -77,7 +77,7 @@ const DOCUMENT_MAX_BODY: usize = 16 * 1024 * 1024;
 /// holding a document to the phone may take a while, and a failed face
 /// check may be tried again (`ondevice.tries`); each challenge holds
 /// [`CHALLENGE_SECS`].
-const DOCUMENT_SECS: u64 = 15 * 60;
+pub const DOCUMENT_SECS: u64 = 15 * 60;
 /// Most checks by code open at a time.
 const MAX_SESSIONS: usize = 10_000;
 
@@ -379,7 +379,8 @@ impl<K: KeyService, S: Store> App<K, S> {
         self
     }
 
-    fn info(&self) -> Answer {
+    /// `GET /v1/info`.
+    pub fn info(&self) -> Answer {
         let Ok(service) = self.service.lock() else {
             return refuse(500, "system", "service unavailable");
         };
@@ -535,16 +536,12 @@ impl<K: KeyService, S: Store> App<K, S> {
     /// Counts a check a genuine phone brought to its end. Not at the start:
     /// anybody may start one in the name of any account, and would else use
     /// up a stranger's checks.
-    fn count_check(&self, session: &mut DocumentSession, now: u64) {
-        if session.counted {
-            return;
-        }
-        session.counted = true;
+    fn count_check(&self, account: [u8; 32], now: u64) {
         if let Ok(mut today) = self.checks_today.lock() {
             if today.0 != now / 86_400 {
                 *today = (now / 86_400, BTreeMap::new());
             }
-            let count = today.1.entry(session.base.account).or_default();
+            let count = today.1.entry(account).or_default();
             *count = count.saturating_add(1);
         }
     }
@@ -572,6 +569,7 @@ impl<K: KeyService, S: Store> App<K, S> {
         };
         self.issue(
             Request {
+                check: None,
                 account,
                 person,
                 proof: if ask.child.is_some() {
@@ -663,6 +661,7 @@ impl<K: KeyService, S: Store> App<K, S> {
         };
         self.issue(
             Request {
+                check: None,
                 account: session.account,
                 person,
                 proof: "challenger".into(),
@@ -689,25 +688,12 @@ impl<K: KeyService, S: Store> App<K, S> {
             Ok(former) => former,
             Err(answer) => return answer,
         };
-        let helper = match ask.helper.as_deref().map(unhex_n::<32>) {
-            None => None,
-            Some(None) => return refuse(400, "request", "helper: 32 bytes in hexadecimal"),
-            Some(_) if ask.child.is_some() => {
-                return refuse(
-                    400,
-                    "request",
-                    "a child is checked by its parent, not by a helper",
-                )
-            }
-            Some(Some(helper)) if helper == account => None,
-            Some(Some(helper)) => Some(hex(&helper)),
+        let helper = match helper_of(&ask, &account) {
+            Ok(helper) => helper,
+            Err(answer) => return answer,
         };
         if self.no_check_left(&account, now) {
-            return refuse(
-                429,
-                "checks-today",
-                "this account had its document checks for today; try again tomorrow",
-            );
+            return checks_today();
         }
         let mut random = [0u8; 56];
         if getrandom::fill(&mut random).is_err() {
@@ -867,42 +853,10 @@ impl<K: KeyService, S: Store> App<K, S> {
             phone: &session.phone_nonce,
             chip: &session.chip_nonce,
         };
-        let (chip, phone) = (&parsed.chip, &parsed.phone);
-        // Without a face check only for a child, and for a child only
-        // without: the kind of session decides, not what was sent.
-        let finished =
-            match (&parsed.face, session.base.child) {
-                (Face::None(dg2), true) => document
-                    .finish_child(&nonces, chip, dg2, phone, now)
-                    .map(|person| Checked {
-                        person,
-                        print: None,
-                    }),
-                (Face::Phone(dg2, outcome, print), false) => {
-                    let print = print.as_deref();
-                    let answer = FaceAnswer::Phone {
-                        dg2,
-                        outcome,
-                        print,
-                    };
-                    document.finish(&nonces, &steps, chip, &answer, phone, now)
-                }
-                (Face::Frames(dg2, frames), false) => {
-                    let answer = FaceAnswer::Frames { dg2, frames };
-                    document.finish(&nonces, &steps, chip, &answer, phone, now)
-                }
-                (Face::None(_), false) => Err(DocumentRefusal::Request(FACE_NEEDED.into())),
-                (_, true) => Err(DocumentRefusal::Request(
-                    "a child's passport is read without a face check: send dg2Digests alone".into(),
-                )),
-            };
-        if !matches!(
-            finished,
-            Err(DocumentRefusal::Request(_)
-                | DocumentRefusal::Phone(_)
-                | DocumentRefusal::System(_))
-        ) {
-            self.count_check(&mut session, now);
+        let finished = run(document, &nonces, session.base.child, &steps, &parsed, now);
+        if counts(&finished) && !session.counted {
+            session.counted = true;
+            self.count_check(session.base.account, now);
         }
         let checked = match finished {
             Ok(checked) => checked,
@@ -937,26 +891,86 @@ impl<K: KeyService, S: Store> App<K, S> {
             Err(why @ DocumentRefusal::Spot(_)) => return refuse(409, why.code(), &why.message()),
             Err(why) => return refuse(422, why.code(), &why.message()),
         };
-        let proof = match (&session.base.helper, document.rules().policy) {
-            _ if session.base.child => VIA_PARENT,
-            (Some(_), _) => "via-helper",
-            (None, Policy::Phone) => "document-phone",
-            (None, Policy::Server) => "document-chip",
-        };
         self.issue(
-            Request {
-                account: session.base.account,
-                person: checked.person,
-                proof: proof.into(),
-                former: session.base.former,
-                ticket: session.base.ticket,
-                helper: session.base.helper,
-                face: checked.print,
-                before: None,
-                child: session.base.child,
-            },
+            request(session.base, checked, document.rules().policy, None),
             now,
         )
+    }
+
+    /// Judges a check that came through the front desk (ADR 0056): the same
+    /// checks in the same order as [`App::document_finish`], as of the
+    /// moment `arrived` the desk stamped. Answers what the phone would have
+    /// been answered; 5xx: not judged, try again later.
+    #[must_use]
+    pub fn queued(&self, check: &Queued<'_>, now: u64) -> Answer {
+        let Some(document) = &self.document else {
+            return refuse(503, "system", "no document check");
+        };
+        let (ask, account) = match parse(check.ask.as_bytes()) {
+            Ok(parsed) => parsed,
+            Err(answer) => return answer,
+        };
+        let former = match self.former(&ask) {
+            Ok(former) => former,
+            Err(answer) => return answer,
+        };
+        let helper = match helper_of(&ask, &account) {
+            Ok(helper) => helper,
+            Err(answer) => return answer,
+        };
+        if self.no_check_left(&account, now) {
+            return checks_today();
+        }
+        let parsed = match parse_finish(check.finish) {
+            Ok(parsed) => parsed,
+            Err(answer) => return answer,
+        };
+        let base = Session {
+            account,
+            child: ask.child.is_some(),
+            former,
+            ticket: ask.ticket,
+            helper,
+            opened: check.arrived,
+        };
+        // The desk chose the steps: as many as the rules ask for, or none count.
+        if !base.child && !document.rules().asks(check.steps) {
+            return refuse(409, "session", "the steps of the face check are missing");
+        }
+        let finished = run(
+            document,
+            &check.nonces,
+            base.child,
+            check.steps,
+            &parsed,
+            check.arrived,
+        );
+        let checked = match finished {
+            Ok(checked) => checked,
+            Err(DocumentRefusal::System(e)) => return refuse(503, "system", &e),
+            Err(why) => {
+                if counts(&Err(why.clone())) {
+                    self.count_check(account, now);
+                }
+                let retry = matches!(why, DocumentRefusal::Face(_));
+                return (
+                    422,
+                    json!({ "error": why.code(), "message": why.message(), "retry": retry }),
+                );
+            }
+        };
+        let answer = self.issue(
+            Request {
+                check: Some(check.nonces.session.to_owned()),
+                ..request(base, checked, document.rules().policy, Some(check.before))
+            },
+            now,
+        );
+        // A judgement that has to be made again does not use up a check.
+        if answer.0 < 500 {
+            self.count_check(account, now);
+        }
+        answer
     }
 
     /// The file of a face model a request names (`GET
@@ -1022,6 +1036,118 @@ impl<K: KeyService, S: Store> App<K, S> {
             _ => refuse(404, "not-found", "no such address"),
         }
     }
+}
+
+/// A check that came through the front desk, unsealed (ADR 0056).
+pub struct Queued<'a> {
+    /// The session and its nonces, as the desk signed them.
+    pub nonces: Nonces<'a>,
+    /// The steps the desk asked for; none for a child's passport.
+    pub steps: &'a [Step],
+    /// What would have been sent to `POST /v1/document/start`, word for word.
+    pub ask: &'a str,
+    /// What would have been sent to `POST /v1/document/finish`.
+    pub finish: &'a Finish,
+    /// The person's answer to „Did you have a Capita account before?“,
+    /// asked before sending: nobody waits for a question here.
+    pub before: bool,
+    /// When the desk took it in.
+    pub arrived: u64,
+}
+
+/// Runs the check itself: phone, chip, face. Without a face check only for a
+/// child, and for a child only without: the kind of session decides, not
+/// what was sent.
+fn run(
+    document: &DocumentCheck,
+    nonces: &Nonces<'_>,
+    child: bool,
+    steps: &[Step],
+    parsed: &Parsed,
+    now: u64,
+) -> Result<Checked, DocumentRefusal> {
+    let (chip, phone) = (&parsed.chip, &parsed.phone);
+    match (&parsed.face, child) {
+        (Face::None(dg2), true) => {
+            document
+                .finish_child(nonces, chip, dg2, phone, now)
+                .map(|person| Checked {
+                    person,
+                    print: None,
+                })
+        }
+        (Face::Phone(dg2, outcome, print), false) => {
+            let print = print.as_deref();
+            let answer = FaceAnswer::Phone {
+                dg2,
+                outcome,
+                print,
+            };
+            document.finish(nonces, steps, chip, &answer, phone, now)
+        }
+        (Face::Frames(dg2, frames), false) => {
+            let answer = FaceAnswer::Frames { dg2, frames };
+            document.finish(nonces, steps, chip, &answer, phone, now)
+        }
+        (Face::None(_), false) => Err(DocumentRefusal::Request(FACE_NEEDED.into())),
+        (_, true) => Err(DocumentRefusal::Request(
+            "a child's passport is read without a face check: send dg2Digests alone".into(),
+        )),
+    }
+}
+
+/// Whether a genuine phone brought the check to its end, so that it counts
+/// as one of the account's checks of the day.
+const fn counts(finished: &Result<Checked, DocumentRefusal>) -> bool {
+    !matches!(
+        finished,
+        Err(DocumentRefusal::Request(_) | DocumentRefusal::Phone(_) | DocumentRefusal::System(_))
+    )
+}
+
+/// The request for a claim after a passed check.
+fn request(base: Session, checked: Checked, policy: Policy, before: Option<bool>) -> Request {
+    let proof = match (&base.helper, policy) {
+        _ if base.child => VIA_PARENT,
+        (Some(_), _) => "via-helper",
+        (None, Policy::Phone) => "document-phone",
+        (None, Policy::Server) => "document-chip",
+    };
+    Request {
+        account: base.account,
+        person: checked.person,
+        proof: proof.into(),
+        former: base.former,
+        ticket: base.ticket,
+        helper: base.helper,
+        face: checked.print,
+        before,
+        child: base.child,
+        check: None,
+    }
+}
+
+/// The helper whose phone runs the check for somebody else (ADR 0022).
+fn helper_of(ask: &Ask, account: &[u8; 32]) -> Result<Option<String>, Answer> {
+    match ask.helper.as_deref().map(unhex_n::<32>) {
+        None => Ok(None),
+        Some(None) => Err(refuse(400, "request", "helper: 32 bytes in hexadecimal")),
+        Some(_) if ask.child.is_some() => Err(refuse(
+            400,
+            "request",
+            "a child is checked by its parent, not by a helper",
+        )),
+        Some(Some(helper)) if helper == *account => Ok(None),
+        Some(Some(helper)) => Ok(Some(hex(&helper))),
+    }
+}
+
+fn checks_today() -> Answer {
+    refuse(
+        429,
+        "checks-today",
+        "this account had its document checks for today; try again tomorrow",
+    )
 }
 
 /// What a finish request without the right face part is told.

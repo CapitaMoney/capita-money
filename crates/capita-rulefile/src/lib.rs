@@ -544,6 +544,16 @@ pub struct Verification {
     /// How old the list of the countries' signing certificates may get
     /// before an identity service warns its operator.
     pub trust_list_max_age: Rule<Span>,
+    /// How long a sealed check waits at the front desk while the identity
+    /// service's own computer is off (ADR 0056).
+    pub queue_wait: Rule<Span>,
+    /// How long the sealed answer waits there for the person's phone.
+    pub queue_answer_kept: Rule<Span>,
+    /// Most checks waiting at one front desk.
+    pub queue_most: Rule<u32>,
+    /// Most checks one internet address leaves at a front desk a day; 0 =
+    /// no limit.
+    pub queue_per_address: Rule<u32>,
 }
 
 /// Children (owner A′ 2026-12-13, ADR 0052): checked by a parent, then by
@@ -1345,6 +1355,24 @@ impl RuleSet {
                 "a document check states a level above zero",
             ));
         }
+        for (path, zero) in [
+            (
+                "verification.queue_wait",
+                self.verification.queue_wait.value.0.secs() == 0,
+            ),
+            (
+                "verification.queue_answer_kept",
+                self.verification.queue_answer_kept.value.0.secs() == 0,
+            ),
+            (
+                "verification.queue_most",
+                self.verification.queue_most.value == 0,
+            ),
+        ] {
+            if zero {
+                return Err(Error::at(path, "above zero"));
+            }
+        }
         for line in self.lines() {
             if line.source.trim().is_empty() {
                 return Err(Error::at(&line.path, "\"source\" is empty"));
@@ -1878,6 +1906,24 @@ impl RuleSet {
             age,
             age.value.to_string(),
         ));
+        for (path, span) in [
+            ("verification.queue_wait", &self.verification.queue_wait),
+            (
+                "verification.queue_answer_kept",
+                &self.verification.queue_answer_kept,
+            ),
+        ] {
+            lines.push(value(path, span, span.value.to_string()));
+        }
+        for (path, count) in [
+            ("verification.queue_most", &self.verification.queue_most),
+            (
+                "verification.queue_per_address",
+                &self.verification.queue_per_address,
+            ),
+        ] {
+            lines.push(value(path, count, count.value.to_string()));
+        }
         let children = &self.children;
         let level = &children.level;
         lines.push(value("children.level", level, level.value.to_string()));

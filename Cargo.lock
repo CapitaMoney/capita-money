@@ -1743,6 +1743,7 @@ dependencies = [
  "capita-rulefile",
  "ed25519-dalek 2.2.0",
  "getrandom 0.3.4",
+ "hpke-rs",
  "image",
  "jpeg2k",
  "openssl",

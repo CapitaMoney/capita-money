@@ -28,6 +28,7 @@ ed25519-dalek = "2.2.0"
 base64 = "0.22"
 blake2 = "0.10.6"
 getrandom = "0.3"
+hpke-rs = { version = "0.7", features = ["rustcrypto", "std"] }
 image = { version = "0.25", default-features = false }
 jpeg2k = { version = "0.11", features = ["image"] }
 openssl = "0.10.73"

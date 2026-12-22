@@ -1,0 +1,7 @@
+# Capita Money - front desk: every address goes through index.php.
+# SPDX-License-Identifier: AGPL-3.0-only
+RewriteEngine On
+RewriteRule ^(desk|config|config\.example)\.php$ - [F]
+RewriteRule ^(README\.md|tests/) - [F]
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteRule ^ index.php [L]
