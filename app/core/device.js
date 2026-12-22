@@ -128,6 +128,9 @@ export async function trusted(info) {
   return word;
 }
 
+/** What the identity service says of itself (`GET v1/info`); behind a front desk only with its signature. */
+export const serviceInfo = async () => trusted(await service("v1/info"));
+
 const clean = (url) => String(url).trim().replace(/\/+$/, "");
 
 /**
@@ -285,6 +288,8 @@ export async function ensureOpen() {
  * kept only when the chain took the claim for this account.
  */
 export async function present(answer, face = null, late = false) {
+  // The signed name for the chat comes with the claim and stays here: no chain sees it (ADR 0032).
+  if (answer.nameCard && answer.claim.subject.replace(/^0x/, "") === saved.account) { saved.nameCard = answer.nameCard.replace(/^0x/, ""); keep(); }
   await ensureOpen();
   await act(C.claimCall(answer), "Confirm your verification");
   // `act` only knows that the chain counted the action. What the chain made
@@ -301,6 +306,9 @@ export async function present(answer, face = null, late = false) {
     keepFace(face, late);
   }
 }
+
+/** The own name, signed by the identity service (hex), or null before a verification that brought one. */
+export const nameCard = () => saved?.nameCard ?? null;
 
 // ---------------------------------------------------------------- money (ADR 0027)
 
@@ -522,6 +530,8 @@ export function readCode(text) {
     const cents = /^[1-9]\d{0,8}$/.test(q.get("c") ?? "") ? Number(q.get("c")) : null;
     return { what, account: q.get("a"), name: q.get("n") ?? "", cents, sameService };
   }
+  // Somebody's chat code (features/chat): the feature reads it.
+  if (what === "chat") return { what, text, sameService: true };
   if (what.startsWith("demo")) return { what: "demo", sameService: true }; // the unconnected demo's code
   return null;
 }
