@@ -12,17 +12,40 @@ import { pagePhone, playNetwork, report } from "./phone.mjs";
 
 const APP = "com.capitamoney.app", PIN = "1234", DIR = "shots/android";
 const APK = "../../android/app/build/outputs/apk";
-const adb = (...args) => execFileSync("adb", args, { encoding: "utf8", maxBuffer: 1 << 28 });
+// Nothing may wait for ever: a phone that does not answer is a fault with a name.
+const adb = (...args) => execFileSync("adb", args, { encoding: "utf8", maxBuffer: 1 << 28, timeout: args[0] === "install" ? 180_000 : 40_000 });
 const shell = (...args) => adb("shell", ...args);
-const picture = (name) => writeFileSync(`${DIR}/${name}.png`, execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 1 << 26 }));
+const picture = (name) => writeFileSync(`${DIR}/${name}.png`, execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 1 << 26, timeout: 40_000 }));
 const running = () => { try { return shell("pidof", APP).trim(); } catch { return ""; } };
-const start = () => shell("am", "start", "-W", "-n", `${APP}/.MainActivity`);
+const start = () => shell("am", "start", "-n", `${APP}/.MainActivity`);
+const step = (what) => console.log(`${new Date().toISOString().slice(11, 19)} ${what}`);
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Nothing starts in front of a locked phone, and one with a PIN locks when its screen goes off. */
+async function unlock() {
+  const locked = () => /KeyguardServiceDelegate[\s\S]{0,60}showing=true/.test(shell("dumpsys", "window", "policy")) || /mDreamingLockscreen=true/.test(shell("dumpsys", "window"));
+  shell("svc", "power", "stayon", "true");
+  for (let i = 0; i < 5; i++) {
+    shell("input", "keyevent", "KEYCODE_WAKEUP");
+    if (!locked()) return;
+    shell("wm", "dismiss-keyguard");
+    await pause(1500);
+    if (!locked()) return;
+    shell("input", "text", PIN);
+    shell("input", "keyevent", "66");
+    await pause(1500);
+  }
+  picture("locked");
+  step("the phone looks locked still"); // the walk shows whether it is
+}
 /** The crashes Android wrote down for the app since the log was emptied. */
 const crashes = () => adb("logcat", "-d", "-b", "crash", "-v", "brief").split("\n").filter((l) => /FATAL|Caused by|Fatal signal/.test(l));
 
 mkdirSync(DIR, { recursive: true });
 const faults = [];
+step("unlock, then set a PIN");
+await unlock();
 try { shell("locksettings", "set-pin", PIN); } catch { /* it has one from the last run */ }
+await unlock();
 // A phone with a lock starts locked: wake it, keep it awake, give the PIN.
 shell("svc", "power", "stayon", "true");
 const locked = () => /mDreamingLockscreen=true|isKeyguardShowing=true|mKeyguardShowing=true/.test(shell("dumpsys", "window"));
@@ -39,21 +62,25 @@ await until(async () => {
 adb("logcat", "-b", "all", "-c");
 
 // ---------------------------------------------------------------- as people get it
+step("the release app");
 adb("install", "-r", `${APK}/release/app-release.apk`);
 start();
-await new Promise((r) => setTimeout(r, 15000));
+await pause(15000);
 picture("00-release-app");
 if (!running()) faults.push("the release app does not stay up");
 faults.push(...crashes().map((l) => `release app: ${l}`));
 shell("am", "force-stop", APP);
 
 // ---------------------------------------------------------------- the walk
+step("the debug app");
 const net = await playNetwork();
 adb("reverse", "tcp:8000", "tcp:8000"); // the phone's localhost:8000 is this computer's
 adb("install", "-r", `${APK}/debug/app-debug.apk`);
 shell("pm", "clear", APP);
 adb("logcat", "-b", "all", "-c");
 start();
+await unlock();
+step("hold its web view");
 const [device] = await _android.devices();
 const page = await (await device.webView({ pkg: APP }, { timeout: 60000 })).page();
 // Each use of the money key asks for the phone's lock: its PIN is given.
