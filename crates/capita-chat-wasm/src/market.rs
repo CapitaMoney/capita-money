@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The market (ADR 0090): [`capita_market::door`] over iroh, apart from the
+//! chat. Its network key is made anew each time and shown to nobody else, so
+//! a host cannot tell which member, or which phone of the chat, is looking.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use capita_chat_net::check::system_clock;
+use capita_chat_net::iroh_net::{IrohConfig, IrohTransport};
+use capita_chat_net::transport::Transport as _;
+use capita_keys::types::Audience;
+use capita_market::catalog::MemoryKeep;
+use capita_market::chain::Ledger;
+use capita_market::door::{self, Door, Problem};
+use js_sys::{Array, Function, Object, Reflect, Uint8Array};
+use wasm_bindgen::prelude::*;
+
+use crate::phone::{bad, call, id, JsChain};
+
+/// How long to wait for a relay.
+const RELAY: Duration = Duration::from_secs(8);
+
+fn problem(p: Problem) -> JsValue {
+    let e = js_sys::Error::new(&format!("market: {}: {}", p.code, p.about));
+    let _ = Reflect::set(&e, &"code".into(), &p.code.into());
+    let _ = Reflect::set(&e, &"about".into(), &p.about.into());
+    e.into()
+}
+
+/// The categories of offers, as JSON.
+#[wasm_bindgen(js_name = marketCategories)]
+#[must_use]
+pub fn categories() -> String {
+    door::categories()
+}
+
+/// One phone's market.
+#[wasm_bindgen]
+pub struct MarketPhone {
+    door: Door<IrohTransport, MemoryKeep>,
+    transport: IrohTransport,
+    kept: Arc<MemoryKeep>,
+    keep: Function,
+}
+
+impl MarketPhone {
+    /// Hands what changed to the app's store; nothing counts before it is
+    /// kept.
+    async fn save(&self) -> Result<(), JsValue> {
+        let (put, drop) = (Array::new(), Array::new());
+        for (name, bytes) in self.kept.changes() {
+            match bytes {
+                Some(b) => put.push(&Array::of2(
+                    &name.into(),
+                    &Uint8Array::from(b.as_slice()).into(),
+                )),
+                None => drop.push(&name.into()),
+            };
+        }
+        if put.length() == 0 && drop.length() == 0 {
+            return Ok(());
+        }
+        let step = Object::new();
+        Reflect::set(&step, &"put".into(), &put)?;
+        Reflect::set(&step, &"drop".into(), &drop)?;
+        if call(&self.keep, &step).await? == JsValue::TRUE {
+            Ok(())
+        } else {
+            Err(problem(Problem {
+                code: "not-kept".into(),
+                about: String::new(),
+            }))
+        }
+    }
+
+    async fn done<R>(&self, r: Result<R, Problem>) -> Result<R, JsValue> {
+        self.save().await?;
+        r.map_err(problem)
+    }
+}
+
+#[wasm_bindgen]
+impl MarketPhone {
+    /// Opens the market: `audience` (hex) of the chain, `rules` and `hosts`
+    /// as JSON, `entries` as `[[name, bytes], …]` from the phone's store,
+    /// `read(address)` for the ledger, `keep({ put, drop })` for the store.
+    ///
+    /// # Errors
+    /// Settings that are none; no network.
+    pub async fn open(
+        audience: String,
+        rules: String,
+        hosts: String,
+        entries: Array,
+        read: Function,
+        keep: Function,
+    ) -> Result<MarketPhone, JsValue> {
+        let (rules, fresh, stale) = door::rules(&rules).map_err(problem)?;
+        let hosts = door::hosts(&hosts).map_err(problem)?;
+        let audience = Audience(id(audience.trim_start_matches("0x"))?);
+        let held = entries
+            .iter()
+            .filter_map(|e| {
+                let pair = Array::from(&e);
+                Some((
+                    pair.get(0).as_string()?,
+                    Uint8Array::new(&pair.get(1)).to_vec(),
+                ))
+            })
+            .collect();
+        let kept = Arc::new(MemoryKeep::with(held));
+        let mut secret = [0u8; 32];
+        getrandom::fill(&mut secret).map_err(|e| bad(&e.to_string()))?;
+        let transport = IrohTransport::bind(IrohConfig {
+            secret,
+            relays: hosts.iter().flat_map(|h| h.relays.clone()).collect(),
+            direct: false,
+            publish_direct: false,
+            ..IrohConfig::default()
+        })
+        .await
+        .map_err(|e| {
+            problem(Problem {
+                code: "net".into(),
+                about: e.to_string(),
+            })
+        })?;
+        transport.online(RELAY).await;
+        let ledger = Ledger::new(Arc::new(JsChain::new(read)), system_clock(), fresh, stale);
+        let ledger = Arc::new(ledger);
+        Ok(Self {
+            door: Door::new(
+                transport.clone(),
+                hosts,
+                kept.clone(),
+                rules,
+                audience,
+                ledger,
+            ),
+            transport,
+            kept,
+            keep,
+        })
+    }
+
+    /// Leaves the network; its key is gone with it.
+    pub async fn close(self) {
+        self.transport.shutdown().await;
+    }
+
+    /// [`Door::sync`]
+    pub async fn sync(&self) -> Result<String, JsValue> {
+        let done = self.door.sync().await;
+        self.done(Ok(done)).await
+    }
+
+    /// [`Door::find`]
+    pub fn find(&self, query: &str) -> Result<String, JsValue> {
+        self.door.find(query).map_err(problem)
+    }
+
+    /// [`Door::photo`]
+    pub async fn photo(&self, hash: String) -> Result<Vec<u8>, JsValue> {
+        self.door.photo(&hash).await.map_err(problem)
+    }
+
+    /// [`Door::look_over`]
+    #[wasm_bindgen(js_name = lookOver)]
+    pub fn look_over(&self, offer: &str) -> Result<Option<String>, JsValue> {
+        self.door.look_over(offer).map_err(problem)
+    }
+
+    /// [`Door::own`]
+    pub fn own(&self, me: &str) -> Result<String, JsValue> {
+        self.door.own(me).map_err(problem)
+    }
+
+    /// [`Door::until`]
+    pub fn until(&self, me: &str) -> Result<Option<u32>, JsValue> {
+        self.door.until(me).map_err(problem)
+    }
+
+    /// [`Door::draft`]
+    pub async fn draft(
+        &self,
+        me: String,
+        signer: Vec<u8>,
+        change: String,
+    ) -> Result<Vec<u8>, JsValue> {
+        let challenge = self.door.draft(&me, &signer, &change).await;
+        Ok(self.done(challenge).await?.to_vec())
+    }
+
+    /// [`Door::publish`]; `photos`: an array of bytes.
+    pub async fn publish(&self, proof: Vec<u8>, photos: Array) -> Result<String, JsValue> {
+        let photos: Vec<Vec<u8>> = photos
+            .iter()
+            .map(|p| Uint8Array::new(&p).to_vec())
+            .collect();
+        let done = self.door.publish(&proof, &photos).await;
+        self.done(done).await
+    }
+
+    /// [`Door::push`]
+    pub async fn push(&self, me: String) -> Result<String, JsValue> {
+        self.door.push(&me).await.map_err(problem)
+    }
+
+    /// [`Door::cost`]
+    pub fn cost(&self, seller: &str, hash: &str, way: &str) -> Result<f64, JsValue> {
+        // Below 2^53: `offer::MAX_PRICE`.
+        #[allow(clippy::cast_precision_loss)]
+        let cents = self.door.cost(seller, hash, way).map_err(problem)? as f64;
+        Ok(cents)
+    }
+
+    /// [`Door::order`]. Kept in the phone's store when it answers.
+    pub async fn order(&self, order: String) -> Result<String, JsValue> {
+        let done = self.door.order(&order).await;
+        self.done(done).await
+    }
+
+    /// [`Door::bought`]
+    #[must_use]
+    pub fn bought(&self) -> String {
+        self.door.bought()
+    }
+
+    /// [`Door::stands`]
+    pub async fn stands(&self, order: String) -> Result<String, JsValue> {
+        self.door.stands(&order).await.map_err(problem)
+    }
+
+    /// [`Door::deliver`]
+    pub async fn deliver(&self, order: String) -> Result<String, JsValue> {
+        self.door.deliver(&order).await.map_err(problem)
+    }
+
+    /// [`Door::forget`]
+    pub async fn forget(&self, order: String) -> Result<(), JsValue> {
+        let done = self.door.forget(&order);
+        self.done(done).await
+    }
+
+    /// [`Door::answers`]
+    pub async fn answers(&self, order: String) -> Result<String, JsValue> {
+        self.door.answers(&order).await.map_err(problem)
+    }
+
+    /// [`Door::ordered`]
+    pub async fn ordered(&self, me: String, order: String) -> Result<String, JsValue> {
+        let done = self.door.ordered(&me, &order).await;
+        self.done(done).await
+    }
+
+    /// [`Door::answer`]
+    pub async fn answer(
+        &self,
+        me: String,
+        order: String,
+        kind: String,
+        text: String,
+    ) -> Result<String, JsValue> {
+        let done = self.door.answer(&me, &order, &kind, &text).await;
+        self.done(done).await
+    }
+}

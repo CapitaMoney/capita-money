@@ -17,6 +17,7 @@ workspace = true
 capita-chat = { path = "../../crates/capita-chat" }
 capita-chat-net = { path = "../../crates/capita-chat-net", features = ["chain"] }
 capita-keys = { workspace = true, features = ["std"] }
+capita-market = { path = "../../crates/capita-market", features = ["rulefile"] }
 capita-rulefile = { workspace = true }
 ed25519-dalek = { version = "2.2.0", features = ["rand_core"] }
 getrandom = "0.3"

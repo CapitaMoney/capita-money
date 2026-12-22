@@ -34,6 +34,7 @@
 //!   sealed, bound to the 32 bytes the purchase carries on the ledger.
 //! - [`net`]: hosts and phones exchanging all this.
 //! - [`phone`]: one phone's market, for the screens.
+//! - `door`: the same with text in and out, for the app.
 //!
 //! The money is not here: buying, holding and releasing is the ledger's
 //! (`pallet-capita-market`, ADR 0057).
@@ -44,6 +45,8 @@ pub mod banned;
 mod bytes;
 pub mod catalog;
 pub mod chain;
+#[cfg(feature = "door")]
+pub mod door;
 pub mod net;
 pub mod notice;
 pub mod offer;

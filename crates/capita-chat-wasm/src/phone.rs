@@ -94,7 +94,7 @@ fn unhex(text: &str) -> Result<Vec<u8>, JsValue> {
 // the chat's tasks may be sent. So each question goes over a channel to a
 // task that holds the JavaScript function.
 
-async fn call(f: &Function, arg: &JsValue) -> Result<JsValue, JsValue> {
+pub(crate) async fn call(f: &Function, arg: &JsValue) -> Result<JsValue, JsValue> {
     let answer = f.call1(&JsValue::NULL, arg)?;
     JsFuture::from(Promise::resolve(&answer)).await
 }
@@ -102,10 +102,10 @@ async fn call(f: &Function, arg: &JsValue) -> Result<JsValue, JsValue> {
 type Answer = Result<Option<Vec<u8>>, String>;
 
 /// The chain, read through `read(address) -> Promise<Uint8Array | null>`.
-struct JsChain(mpsc::UnboundedSender<(Vec<u8>, oneshot::Sender<Answer>)>);
+pub(crate) struct JsChain(mpsc::UnboundedSender<(Vec<u8>, oneshot::Sender<Answer>)>);
 
 impl JsChain {
-    fn new(read: Function) -> Self {
+    pub(crate) fn new(read: Function) -> Self {
         let (tx, mut rx) = mpsc::unbounded_channel::<(Vec<u8>, oneshot::Sender<Answer>)>();
         spawn_local(async move {
             while let Some((address, answer)) = rx.recv().await {
