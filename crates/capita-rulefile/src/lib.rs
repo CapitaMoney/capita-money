@@ -477,8 +477,14 @@ pub struct Sponsoring {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Identity {
-    /// How long a verification holds.
+    /// How long a verification holds that names no date of birth.
     pub membership_period: Rule<Span>,
+    /// A verification with a date of birth holds until the day after the
+    /// next birthday that is at least this far away (ADR 0051).
+    pub claim_min: Rule<Span>,
+    /// How long before the end of a verification the app asks for the next
+    /// one.
+    pub renew_window: Rule<Span>,
     /// What the person key – the one identifier a person has – is made
     /// from.
     pub person_key_basis: Rule<PersonKeyBasis>,
@@ -526,8 +532,16 @@ impl PersonKeyBasis {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Verification {
-    /// Price of one verification in euro.
+    /// Price of one verification in euro; zero: free for the person.
     pub price_eur: Rule<Money>,
+    /// The verification level a document check states (ADR 0051).
+    pub document_level: Rule<u8>,
+    /// Most document checks of one account a day, counted when a genuine
+    /// phone brings one to its end; 0 = no limit.
+    pub sessions_per_day: Rule<u32>,
+    /// How old the list of the countries' signing certificates may get
+    /// before an identity service warns its operator.
+    pub trust_list_max_age: Rule<Span>,
 }
 
 /// The euro door: buying Capita with euro (diary 3), read by door services
@@ -1125,9 +1139,28 @@ impl RuleSet {
             .ladder
             .iter()
             .map(|s| s.min_level)
-            .chain([self.issuance.min_level.value])
+            .chain([
+                self.issuance.min_level.value,
+                self.verification.document_level.value,
+            ])
             .max()
             .unwrap_or(0)
+    }
+
+    /// The longest a verification can hold: a birthday just closer than
+    /// `identity.claim_min` lets the one a year later count, plus the day
+    /// after it; or `identity.membership_period`, if that is longer.
+    #[must_use]
+    pub fn longest_claim(&self) -> capita_core::types::Duration {
+        use capita_core::types::Duration;
+        let birthday = self
+            .identity
+            .claim_min
+            .value
+            .0
+            .secs()
+            .saturating_add(Duration::DAY.secs().saturating_mul(368));
+        Duration::from_secs(birthday.max(self.identity.membership_period.value.0.secs()))
     }
 
     /// Checks everything a rules file must obey beyond its form: the
@@ -1239,6 +1272,15 @@ impl RuleSet {
             return Err(Error::at(
                 "identity.membership_period",
                 "a verification must hold for some time, not \"off\"",
+            ));
+        }
+        if self.identity.claim_min.value.0.secs() > capita_core::types::Duration::YEAR.secs() {
+            return Err(Error::at("identity.claim_min", "at most a year"));
+        }
+        if self.verification.document_level.value < self.issuance.min_level.value.max(1) {
+            return Err(Error::at(
+                "verification.document_level",
+                "a document check must be enough for \"issuance.min_level\"",
             ));
         }
         for line in self.lines() {
@@ -1720,6 +1762,14 @@ impl RuleSet {
             period,
             period.value.to_string(),
         ));
+        let least = &self.identity.claim_min;
+        lines.push(value("identity.claim_min", least, least.value.to_string()));
+        let window = &self.identity.renew_window;
+        lines.push(value(
+            "identity.renew_window",
+            window,
+            window.value.to_string(),
+        ));
         let basis = &self.identity.person_key_basis;
         lines.push(value(
             "identity.person_key_basis",
@@ -1747,6 +1797,24 @@ impl RuleSet {
             "verification.price_eur",
             price,
             price.value.to_string(),
+        ));
+        let level = &self.verification.document_level;
+        lines.push(value(
+            "verification.document_level",
+            level,
+            level.value.to_string(),
+        ));
+        let sessions = &self.verification.sessions_per_day;
+        lines.push(value(
+            "verification.sessions_per_day",
+            sessions,
+            sessions.value.to_string(),
+        ));
+        let age = &self.verification.trust_list_max_age;
+        lines.push(value(
+            "verification.trust_list_max_age",
+            age,
+            age.value.to_string(),
         ));
         let open = &self.door.open;
         lines.push(value("door.open", open, open.value.to_string()));

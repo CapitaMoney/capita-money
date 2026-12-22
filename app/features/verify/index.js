@@ -11,7 +11,7 @@
 // check someone else's document on this phone (features/helper).
 import { chipReader, cancelChip } from "../../native/chip.js";
 import { phoneCheckPossible } from "../../native/phone.js";
-import { verifyWithDocument } from "../../native/verify.js";
+import { answerBefore, verifyWithDocument } from "../../native/verify.js";
 import { openCamera, close as closeCamera } from "../../native/film.js";
 
 export const manifest = Object.freeze({
@@ -87,7 +87,14 @@ export const html = `
     <div class="tick" id="check-icon" aria-hidden="true">◎</div>
     <h2 id="check-say">One moment …</h2>
     <p class="sub" id="check-sub"></p>
+    <!-- same name and birthday as an account that exists (ADR 0051) -->
+    <div id="check-ask" hidden>
+      <p>Someone with the same name and birthday has an account already.</p>
+      <p class="sub">If it was yours, its {units} move to this phone after 7 days. If not, a person of the association checks this first.</p>
+    </div>
     <div class="grow"></div>
+    <button class="btn primary" id="before-yes" hidden>Yes, I had one</button>
+    <button class="btn" id="before-no" hidden>No, never</button>
     <button class="btn primary" id="check-done" hidden>Done</button>
     <button class="btn" id="check-again" hidden>Try again</button>
     <button class="link" id="check-cancel">Cancel</button>
@@ -97,7 +104,8 @@ export const html = `
   <section class="screen center" data-screen="held">
     <div class="tick" aria-hidden="true">◷</div>
     <h2>A person checks this first</h2>
-    <p>The face on this document looks like someone who has an account already. That can be twins, a lookalike or a mistake of the machine – so a person of the association looks at it, never the machine alone.</p>
+    <p id="held-face">The face on this document looks like someone who has an account already. That can be twins, a lookalike or a mistake of the machine – so a person of the association looks at it, never the machine alone.</p>
+    <p id="held-namesake" hidden>Someone with the same name and birthday has an account already. So that nobody loses theirs, a person of the association looks at your document in a short video call.</p>
     <p class="sub" id="held-contact"></p>
     <p class="fine">Nothing is lost. When the check is done, verify again.</p>
     <div class="grow"></div>
@@ -204,15 +212,26 @@ export function install(core) {
   // ------------------------------------------------------------ the check: chip, film, claim
   const say = (text, word) => {
     $("#check-say").textContent = text;
-    $("#check-icon").textContent = { chip: "▭", wait: "◎" }[word] ?? "◉";
+    $("#check-icon").textContent = { chip: "▭", wait: "◎", ask: "?" }[word] ?? "◉";
   };
-  function checkView({ camera = false, done = false, again = false, cancel = true } = {}) {
+  function checkView({ camera = false, done = false, again = false, cancel = true, ask = false } = {}) {
+    for (const id of ["#check-ask", "#before-yes", "#before-no"]) $(id).hidden = !ask;
     $("#check-cam").hidden = !camera;
     $("#check-icon").hidden = camera;
     $("#check-done").hidden = !done;
     $("#check-again").hidden = !again;
     $("#check-cancel").hidden = !cancel;
   }
+  /** Asks whether the person had an account before (ADR 0051); stops with the check. */
+  let answered = null;
+  const askBefore = (signal) => new Promise((resolve, reject) => {
+    answered = resolve;
+    signal.addEventListener("abort", () => reject(new DOMException("stopped", "AbortError")), { once: true });
+    checkView({ ask: true });
+    say(t("Did you have an account before?"), "ask");
+  });
+  $("#before-yes").addEventListener("click", () => answered?.(true));
+  $("#before-no").addEventListener("click", () => answered?.(false));
   async function check(key) {
     // Leaving the screen while the chip is read stops the reader too.
     const signal = task.run("check", () => cancelChip().catch(() => {}));
@@ -223,10 +242,18 @@ export function install(core) {
     checkView();
     say(t("One moment …"), "wait");
     try {
+      const who = D.checkFor(target.account);
       const answer = await verifyWithDocument({
-        ...D.checkFor(target.account),
+        ...who,
         key, video, say, dedupConsent: consent,
         camera: async () => { stream = await openCamera(video); checkView({ camera: true }); },
+      }).catch(async (e) => {
+        if (e.code !== "ask-before" || !e.question) throw e;
+        closeCamera(stream); stream = null;
+        const before = await askBefore(signal);
+        checkView();
+        say(t("One moment …"), "wait");
+        return answerBefore(who.service, e.question, before);
       });
       closeCamera(stream); stream = null;
       if (signal.aborted) return;
@@ -252,11 +279,13 @@ export function install(core) {
       const why = plain(e);
       if (!why || signal.aborted) return;
       // Face dedup (ADR 0030): held for a person, or the double found.
-      if (e.code === "held" || e.code === "double-account") {
+      if (["held", "held-namesake", "double-account"].includes(e.code)) {
         task.stop();
         const contact = /please contact (.+)$/.exec(e.message)?.[1];
         $("#held-contact").textContent = contact ? t("Write to {contact}; the person will ask to see the document.", { contact }) : "";
-        return go(e.code === "held" ? "held" : "double", true);
+        $("#held-face").hidden = e.code !== "held";
+        $("#held-namesake").hidden = e.code !== "held-namesake";
+        return go(e.code === "double-account" ? "double" : "held", true);
       }
       if (e.code === "consent") { dedupShown = true; docFields(); }
       checkView({ again: true });

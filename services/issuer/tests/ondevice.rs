@@ -309,6 +309,9 @@ fn app_with_faces(
             basis: Basis::NameBirthdate,
             minimum_age: 0,
             validity: 365 * 86_400,
+            claim_min: 0,
+            renew_window: 0,
+            sessions_per_day: set.verification.sessions_per_day.value,
             level: 1,
             face_dedup: set.identity.face_dedup.value,
         },
@@ -566,6 +569,89 @@ fn a_failed_try_may_be_repeated_then_didit_is_offered() {
 }
 
 #[test]
+fn an_account_has_five_checks_a_day_counted_by_genuine_phones_only() {
+    let maker = Maker::new();
+    let app = app(&maker, &rule_set(&|s| s), "ondevice-limit");
+    let ask = json!({ "account": ACCOUNT });
+    // sessions anybody opens in the name of the account cost it nothing
+    for _ in 0..20 {
+        assert_eq!(post(&app, "/v1/document/start", &ask).0, 200);
+    }
+    let failing = |steps: &[Step]| {
+        let mut weak = passing(steps);
+        weak.likeness = Some(0.2);
+        weak
+    };
+    for check in 0..5 {
+        let phone = start(&app, &maker, ACCOUNT);
+        // two tries of one session count once
+        for _ in 0..2 {
+            let (_, _, steps) = steps(&app, &phone);
+            let weak = failing(&steps);
+            let body = finish(&phone, &steps, &weak, &weak, DG2);
+            assert_eq!(post(&app, "/v1/document/finish", &body).0, 422, "{check}");
+        }
+    }
+    let (status, no) = post(&app, "/v1/document/start", &ask);
+    assert_eq!((status, no["error"].as_str()), (429, Some("checks-today")));
+    // another account, and the same one tomorrow
+    let other = json!({ "account": "02".repeat(32) });
+    assert_eq!(post(&app, "/v1/document/start", &other).0, 200);
+    let body = ask.to_string();
+    let tomorrow = app.handle("POST", "/v1/document/start", body.as_bytes(), NOW + 86_400);
+    assert_eq!(tomorrow.0, 200);
+}
+
+/// An ICAO master list with `certificates`, as CMS signed data.
+fn master_list(certificates: &[X509]) -> Vec<u8> {
+    let oid = |last: u8| tlv(&[0x06], &[0x2a, last]);
+    let certificates: Vec<Vec<u8>> = certificates.iter().map(|c| c.to_der().unwrap()).collect();
+    let content = seq(&[int(0), set(&certificates)]);
+    let signed = seq(&[int(3), set(&[]), seq(&[oid(1), ctx(0, octets(&content))])]);
+    seq(&[oid(2), ctx(0, signed)])
+}
+
+#[test]
+fn a_new_list_of_countries_replaces_the_old_one_only_if_it_is_whole() {
+    use capita_issuer::trust::{age, replace, Replaced};
+    let d = dir("trust-list");
+    let countries: Vec<X509> = (0..6)
+        .map(|i| {
+            let (name, key) = (format!("C{i}"), ec_key(Nid::X9_62_PRIME256V1));
+            cert(&name, &key, &name, &key, None)
+        })
+        .collect();
+    let file = |name: &str, bytes: &[u8]| {
+        std::fs::write(d.join(name), bytes).unwrap();
+        d.join(name)
+    };
+    let current = d.join("csca.ml");
+    let four = file("four.ml", &master_list(&countries[..4]));
+    // the first list, then a longer one
+    assert_eq!(replace(&current, &four), Ok(Replaced { before: 0, now: 4 }));
+    let six = file("six.ml", &master_list(&countries));
+    assert_eq!(replace(&current, &six), Ok(Replaced { before: 4, now: 6 }));
+    // a list that lost most countries, an empty one, no list at all, a
+    // page of the web server, a file of another kind: the old one stays
+    let two = file("two.ml", &master_list(&countries[..2]));
+    let none = file("none.ml", &master_list(&[]));
+    let page = file("page.ml", b"<html>404</html>");
+    let pem = file("one.pem", &countries[0].to_pem().unwrap());
+    for bad in [&two, &none, &page, &pem, &d.join("missing.ml")] {
+        assert!(replace(&current, bad).is_err(), "{}", bad.display());
+    }
+    assert_eq!(
+        std::fs::read(&current).unwrap(),
+        std::fs::read(&six).unwrap()
+    );
+    // a folder of certificates is not renewed by the job
+    assert!(replace(&d, &six).is_err());
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(40 * 86_400);
+    assert_eq!(age(&current, later).unwrap().as_secs() / 86_400, 40);
+    assert_eq!(age(&d, later).unwrap().as_secs() / 86_400, 40);
+}
+
+#[test]
 fn a_retry_after_a_failure_can_still_pass() {
     let maker = Maker::new();
     let app = app(&maker, &rule_set(&|s| s), "ondevice-second");
@@ -745,7 +831,9 @@ fn the_server_policy_refuses_the_phone_shape() {
 fn spot_checks_are_drawn_one_in_the_rules_number_and_only_counted_for_now() {
     use capita_issuer::ondevice::{NoAdapter, Spot, SpotCheck};
     let mut rules = FaceRules::from_set(&rule_set(&|s| s));
-    assert_eq!(rules.spot_check_one_in, 50);
+    // switched off by the owner; the hook stays
+    assert_eq!(rules.spot_check_one_in, 0);
+    rules.spot_check_one_in = 50;
     let drawn = (0..20_000).filter(|_| rules.draw().unwrap()).count();
     // 400 expected; far outside 250 … 560 would be a broken draw
     assert!((250..560).contains(&drawn), "{drawn}");

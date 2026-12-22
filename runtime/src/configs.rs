@@ -362,10 +362,11 @@ parameter_types! {
     /// as many as claims are accepted.
     pub const IdtyCreationPeriod: BlockNumber = 0;
     /// How long a membership lasts before the holder renews it with the
-    /// claim held (`credential.renew`) or presents a new one. A rule
-    /// (`identity.membership_period` of `rules/alpha.toml`), in blocks.
+    /// claim held (`credential.renew`) or presents a new one, in blocks. As
+    /// long as the longest claim the rules allow (ADR 0051), so that the end
+    /// of the claim decides, not this.
     pub const MembershipPeriod: BlockNumber =
-        blocks(capita_rules::alpha::MEMBERSHIP_PERIOD.secs());
+        blocks(capita_rules::alpha::LONGEST_CLAIM.secs());
     /// Not used: Duniter's web of trust reads it, the pallets here do not.
     pub const MembershipRenewalPeriod: BlockNumber = 60 * DAYS;
 }

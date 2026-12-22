@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { requestDigest, b64, unb64 } from "../native/phone.js";
-import { documentFinish, documentFinishPhone, documentMoves, DIDIT } from "../native/verify.js";
+import { answerBefore, documentFinish, documentFinishPhone, documentMoves, DIDIT } from "../native/verify.js";
 
 const enc = new TextEncoder();
 const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
@@ -76,4 +76,20 @@ test("a refused try says whether it may be tried again or Didit is next", async 
   answer(429, { error: "tries", didit: true });
   await assert.rejects(documentMoves("http://s", "s1"), (e) => e.didit && !e.retry);
   assert.match(DIDIT, /Didit/);
+});
+
+test("a namesake question reaches the app with what answers it", async () => {
+  let sent;
+  globalThis.fetch = async (url, init) => {
+    sent = { url: String(url), body: JSON.parse(init.body) };
+    return { ok: false, status: 409, json: async () => ({ error: "ask-before", message: "…", question: "q1" }) };
+  };
+  const e = await documentFinish("http://127.0.0.1:8787", "s1", {}, [], {}).catch((x) => x);
+  assert.deepEqual([e.code, e.question], ["ask-before", "q1"]);
+  globalThis.fetch = async (url, init) => {
+    sent = { url: String(url), body: JSON.parse(init.body) };
+    return { ok: true, json: async () => ({ call: "credential.requestMove" }) };
+  };
+  assert.equal((await answerBefore("http://127.0.0.1:8787", e.question, true)).call, "credential.requestMove");
+  assert.deepEqual(sent, { url: "http://127.0.0.1:8787/v1/before", body: { question: "q1", before: true } });
 });

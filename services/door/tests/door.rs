@@ -329,6 +329,16 @@ fn paid_tickets_are_signed_once_and_accepted_by_identity_services() {
     assert_eq!(again["tickets"], paid["tickets"]);
 }
 
+#[test]
+fn a_free_verification_needs_no_ticket() {
+    let mut free = settings();
+    free.rules.ticket_price = 0;
+    let door = Door::new(free, &SEED, MemoryStore::default());
+    let app = App::new(door, Fake::default(), None, true);
+    let (status, no) = app.handle("POST", "/v1/tickets", br#"{"count":1}"#, NOW);
+    assert_eq!(status, 400, "{no}");
+}
+
 fn temp(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("capita-door-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -339,7 +349,13 @@ fn temp(name: &str) -> std::path::PathBuf {
 #[test]
 fn the_configured_door_remembers_across_restarts() {
     let dir = temp("config");
-    let rules = concat!(env!("CARGO_MANIFEST_DIR"), "/../../rules/alpha.toml");
+    // the alpha rules, had a verification a price
+    let priced = include_str!("../../../rules/alpha.toml").replace(
+        "[verification.price_eur]\nvalue = \"0.00\"",
+        "[verification.price_eur]\nvalue = \"1.00\"",
+    );
+    let rules = dir.join("rules.toml");
+    std::fs::write(&rules, priced).unwrap();
     std::fs::write(dir.join("seed.hex"), hex(&SEED)).unwrap();
     std::fs::write(dir.join("auth.txt"), "Bearer secret-token:sandbox\n").unwrap();
     std::fs::write(

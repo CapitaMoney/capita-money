@@ -20,6 +20,7 @@
 //! | `POST /v1/challenger/start` | opens a check by code; answers with the address to send the person to |
 //! | `GET /v1/challenger/callback` | where Challenger sends the person back; answers with a claim |
 //! | `POST /v1/document/start`, `…/moves`, `…/finish` | the document check from a checked phone (ADR 0024); `helper` names the phone's own account when it checks somebody else (ADR 0022); the face check on the phone or here by `ondevice.policy` (ADR 0038) |
+//! | `POST /v1/before` | the answer to „Did you have a Capita account before?“, asked (409 `ask-before`) when a finished check fits another account already (ADR 0051); answers with a claim |
 //! | `GET /v1/face-models/<file>` | the two pinned face models, for the app's check on the phone (ADR 0038) |
 //! | `POST /v1/relay/put`, `POST /v1/relay/take` | the hand-over box between two devices (ADR 0025) |
 //!
@@ -125,6 +126,8 @@ struct RelayWord {
 /// challenges it had.
 struct DocumentSession {
     base: Session,
+    /// Whether it counts already as one of the account's checks of the day.
+    counted: bool,
     phone_nonce: [u8; 32],
     chip_nonce: [u8; 8],
     challenge: Option<(Vec<Step>, u64)>,
@@ -140,6 +143,22 @@ pub struct App<K: KeyService, S: Store> {
     document: Option<DocumentCheck>,
     documents: Mutex<BTreeMap<String, DocumentSession>>,
     relay: Mutex<Relay>,
+    /// Finished checks that wait for the person's answer
+    /// ([`Refusal::AskBefore`]), by a random name, with the time.
+    asked: Mutex<BTreeMap<String, (Request, u64)>>,
+    /// The day, and how many document checks of an account came to their
+    /// end on it.
+    checks_today: Mutex<(u64, BTreeMap<[u8; 32], u32>)>,
+}
+
+/// What `POST /v1/before` accepts.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Before {
+    /// The name the question came with.
+    question: String,
+    /// „Did you have a Capita account before?“
+    before: bool,
 }
 
 /// What `POST /v1/document/finish` accepts, in base64: the chip data and
@@ -273,7 +292,10 @@ fn refusal(refusal: &Refusal) -> Answer {
     let status = match refusal {
         Refusal::Store(_) | Refusal::System(_) | Refusal::Key(_) => 500,
         Refusal::NotPaid => 402,
-        Refusal::Held { .. } | Refusal::DoubleAccount => 409,
+        Refusal::Held { .. }
+        | Refusal::HeldNamesake { .. }
+        | Refusal::AskBefore
+        | Refusal::DoubleAccount => 409,
         _ => 422,
     };
     refuse(status, refusal.code(), &refusal.to_string())
@@ -320,6 +342,8 @@ impl<K: KeyService, S: Store> App<K, S> {
             document: None,
             documents: Mutex::new(BTreeMap::new()),
             relay: Mutex::new(Relay::default()),
+            asked: Mutex::new(BTreeMap::new()),
+            checks_today: Mutex::new((0, BTreeMap::new())),
         }
     }
 
@@ -384,6 +408,7 @@ impl<K: KeyService, S: Store> App<K, S> {
                 "minimumAge": settings.rules.minimum_age,
                 "level": settings.rules.level,
                 "validitySeconds": settings.rules.validity,
+                "renewSeconds": settings.rules.renew_window,
                 // Face dedup (rule 33): the app asks for consent to keeping
                 // the face print before the document check (GDPR Art. 9).
                 "faceDedup": settings.rules.face_dedup,
@@ -413,9 +438,89 @@ impl<K: KeyService, S: Store> App<K, S> {
         let Ok(mut service) = self.service.lock() else {
             return refuse(500, "system", "service unavailable");
         };
-        match service.issue(request, now) {
-            Ok(issued) => (200, call_json(&issued)),
-            Err(why) => refusal(&why),
+        // Kept only for the one question the service may have to ask.
+        let again = request.before.is_none().then(|| request.clone());
+        let why = match service.issue(request, now) {
+            Ok(issued) => return (200, call_json(&issued)),
+            Err(why) => why,
+        };
+        drop(service);
+        match (why, again) {
+            (Refusal::AskBefore, Some(request)) => self.ask_before(request, now),
+            (why, _) => refusal(&why),
+        }
+    }
+
+    /// Keeps a finished check until the person answered whether they had an
+    /// account before (ADR 0051).
+    fn ask_before(&self, request: Request, now: u64) -> Answer {
+        let mut random = [0u8; 16];
+        if getrandom::fill(&mut random).is_err() {
+            return refuse(500, "system", "no random numbers");
+        }
+        let question = hex(&random);
+        let Ok(mut asked) = self.asked.lock() else {
+            return refuse(500, "system", "service unavailable");
+        };
+        asked.retain(|_, (_, at)| now.saturating_sub(*at) < DOCUMENT_SECS);
+        if asked.len() >= MAX_SESSIONS {
+            return refuse(503, "busy", "too many open checks, try later");
+        }
+        asked.insert(question.clone(), (request, now));
+        let (status, mut answer) = refusal(&Refusal::AskBefore);
+        if let Some(fields) = answer.as_object_mut() {
+            fields.insert("question".into(), json!(question));
+            fields.insert("validSeconds".into(), json!(DOCUMENT_SECS));
+        }
+        (status, answer)
+    }
+
+    fn before(&self, body: &[u8], now: u64) -> Answer {
+        let word: Before = match serde_json::from_slice(body) {
+            Ok(word) => word,
+            Err(e) => return refuse(400, "request", &e.to_string()),
+        };
+        let kept = match self.asked.lock() {
+            Ok(mut asked) => asked.remove(&word.question),
+            Err(_) => return refuse(500, "system", "service unavailable"),
+        };
+        let Some((mut request, _)) = kept.filter(|(_, at)| now.saturating_sub(*at) < DOCUMENT_SECS)
+        else {
+            return refuse(410, "expired", "this check is not open (any more)");
+        };
+        request.before = Some(word.before);
+        self.issue(request, now)
+    }
+
+    /// Whether `account` has no document check left today
+    /// (`verification.sessions_per_day`).
+    fn no_check_left(&self, account: &[u8; 32], now: u64) -> bool {
+        let limit = match self.service.lock() {
+            Ok(service) => service.settings().rules.sessions_per_day,
+            Err(_) => return true,
+        };
+        let Ok(today) = self.checks_today.lock() else {
+            return true;
+        };
+        limit > 0
+            && today.0 == now / 86_400
+            && today.1.get(account).is_some_and(|count| *count >= limit)
+    }
+
+    /// Counts a check a genuine phone brought to its end. Not at the start:
+    /// anybody may start one in the name of any account, and would else use
+    /// up a stranger's checks.
+    fn count_check(&self, session: &mut DocumentSession, now: u64) {
+        if session.counted {
+            return;
+        }
+        session.counted = true;
+        if let Ok(mut today) = self.checks_today.lock() {
+            if today.0 != now / 86_400 {
+                *today = (now / 86_400, BTreeMap::new());
+            }
+            let count = today.1.entry(session.base.account).or_default();
+            *count = count.saturating_add(1);
         }
     }
 
@@ -449,6 +554,7 @@ impl<K: KeyService, S: Store> App<K, S> {
                 ticket: ask.ticket,
                 helper: None,
                 face: None,
+                before: None,
             },
             now,
         )
@@ -529,6 +635,7 @@ impl<K: KeyService, S: Store> App<K, S> {
                 ticket: session.ticket,
                 helper: None,
                 face: None,
+                before: None,
             },
             now,
         )
@@ -552,6 +659,13 @@ impl<K: KeyService, S: Store> App<K, S> {
             Some(Some(helper)) if helper == account => None,
             Some(Some(helper)) => Some(hex(&helper)),
         };
+        if self.no_check_left(&account, now) {
+            return refuse(
+                429,
+                "checks-today",
+                "this account had its document checks for today; try again tomorrow",
+            );
+        }
         let mut random = [0u8; 56];
         if getrandom::fill(&mut random).is_err() {
             return refuse(500, "system", "no random numbers");
@@ -585,6 +699,7 @@ impl<K: KeyService, S: Store> App<K, S> {
                 chip_nonce,
                 challenge: None,
                 tries: 0,
+                counted: false,
             },
         );
         (
@@ -671,7 +786,8 @@ impl<K: KeyService, S: Store> App<K, S> {
             Ok(mut sessions) => sessions.remove(&finish.session),
             Err(_) => return refuse(500, "system", "service unavailable"),
         };
-        let Some(session) = session.filter(|s| now.saturating_sub(s.base.opened) < DOCUMENT_SECS)
+        let Some(mut session) =
+            session.filter(|s| now.saturating_sub(s.base.opened) < DOCUMENT_SECS)
         else {
             return refuse(404, "session", "unknown or used session; start again");
         };
@@ -710,14 +826,16 @@ impl<K: KeyService, S: Store> App<K, S> {
             phone: &session.phone_nonce,
             chip: &session.chip_nonce,
         };
-        let checked = match document.finish(
-            &nonces,
-            &steps,
-            &parsed.chip,
-            &answer,
-            &parsed.phone,
-            now,
+        let finished = document.finish(&nonces, &steps, &parsed.chip, &answer, &parsed.phone, now);
+        if !matches!(
+            finished,
+            Err(DocumentRefusal::Request(_)
+                | DocumentRefusal::Phone(_)
+                | DocumentRefusal::System(_))
         ) {
+            self.count_check(&mut session, now);
+        }
+        let checked = match finished {
             Ok(checked) => checked,
             Err(DocumentRefusal::Face(words)) => {
                 let left = document.rules().tries.saturating_sub(session.tries);
@@ -764,6 +882,7 @@ impl<K: KeyService, S: Store> App<K, S> {
                 ticket: session.base.ticket,
                 helper: session.base.helper,
                 face: checked.print,
+                before: None,
             },
             now,
         )
@@ -826,6 +945,7 @@ impl<K: KeyService, S: Store> App<K, S> {
             ("POST", "/v1/document/start") => self.document_start(body, now),
             ("POST", "/v1/document/moves") => self.document_moves(body, now),
             ("POST", "/v1/document/finish") => self.document_finish(body, now),
+            ("POST", "/v1/before") => self.before(body, now),
             ("POST", "/v1/relay/put") => self.relay(body, now, true),
             ("POST", "/v1/relay/take") => self.relay(body, now, false),
             _ => refuse(404, "not-found", "no such address"),
@@ -972,6 +1092,7 @@ where
             "/v1/document/finish"
             | "/v1/challenger/start"
             | "/v1/challenger/callback"
+            | "/v1/before"
             | "/v1/test-check" => Lane::Outside,
             _ => Lane::Own,
         };

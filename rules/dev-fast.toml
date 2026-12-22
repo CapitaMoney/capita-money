@@ -450,6 +450,18 @@ status = "example"
 source = "test chain"
 note = "How long a verification holds."
 
+[identity.claim_min]
+value = "90 days"
+status = "example"
+source = "test chain"
+note = "A verification with a date of birth holds until the day after the next birthday that is at least this far away: 3 to 15 months the first time, then from birthday to birthday."
+
+[identity.renew_window]
+value = "30 days"
+status = "example"
+source = "test chain"
+note = "From this long before its end on, the app asks for the next verification."
+
 [identity.person_key_basis]
 value = "name-birthdate"
 status = "example"
@@ -485,6 +497,24 @@ value = "1.00"
 status = "example"
 source = "test chain"
 note = "Euro price of one verification."
+
+[verification.document_level]
+value = 2
+status = "example"
+source = "test chain"
+note = "Verification level a document check states. A child checked by a parent, and later a vouched person, gets level 1."
+
+[verification.sessions_per_day]
+value = 5
+status = "example"
+source = "test chain"
+note = "Most document checks of one account a day, counted when a genuine phone brings one to its end. 0: no limit. Read by identity services."
+
+[verification.trust_list_max_age]
+value = "35 days"
+status = "example"
+source = "test chain"
+note = "The list of the countries' passport signing certificates is fetched anew every month; older than this, the identity service warns its operator."
 
 [door.open]
 value = false
