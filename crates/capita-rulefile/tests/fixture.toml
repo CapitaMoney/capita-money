@@ -419,6 +419,12 @@ status = "default"
 source = "P04.2 verification 9"
 note = "Most document checks of one account a day, counted when a genuine phone brings one to its end. 0: no limit. Read by identity services."
 
+[verification.didit_per_year]
+value = 2
+status = "default"
+source = "P04.2 verification §9.3 T8 (Claude's default), ADR 0059"
+note = "Backup checks at Didit one account may have in 365 days; after that a person of the association looks at the document. 0: none. Read by identity services."
+
 [verification.trust_list_max_age]
 value = "35 days"
 status = "default"
@@ -1282,10 +1288,10 @@ source = "owner 2026-11-13"
 code = ["runtime/src/identity.rs"]
 
 [[register]]
-id = "step-by-holder"
-rule = "After a verification the holder moves to the step by a call of their own; it does not happen by itself."
+id = "step-by-verification"
+rule = "A verification moves the account to the highest step it reaches, by itself. The holder may choose another step they reach; the next verification moves them up again."
 status = "default"
-source = "ADR 0008"
+source = "ADR 0012 open question, ADR 0060"
 code = ["crates/capita-core/src/lifecycle.rs", "pallets/capita/src/lib.rs"]
 
 [[register]]

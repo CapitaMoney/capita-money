@@ -19,6 +19,7 @@ capita-attest = { workspace = true }
 capita-door = { workspace = true, features = ["std"] }
 capita-face = { path = "../face" }
 capita-http = { workspace = true }
+capita-keys = { workspace = true, features = ["std"] }
 capita-keyshare = { workspace = true }
 capita-keyshare-service = { workspace = true }
 capita-mrtd = { workspace = true, features = ["check"] }

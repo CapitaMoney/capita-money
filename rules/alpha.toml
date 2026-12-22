@@ -470,6 +470,12 @@ status = "default"
 source = "owner O120, P04.2 verification §9.2 (Claude's default)"
 note = "Most document checks of one account a day, counted when a genuine phone brings one to its end. 0: no limit. Read by identity services."
 
+[verification.didit_per_year]
+value = 2
+status = "default"
+source = "P04.2 verification §9.3 T8 (Claude's default), ADR 0059"
+note = "Backup checks at Didit one account may have in 365 days; after that a person of the association looks at the document. 0: none. Read by identity services."
+
 [verification.trust_list_max_age]
 value = "35 days"
 status = "default"
@@ -1274,6 +1280,13 @@ note = "What a buyer pays the seller on top of the price for packing and posting
 # `planned` says which part will hold a rule that is not built yet.
 
 [[register]]
+id = "accredited-helpers"
+rule = "Helpers are named one by one by the accreditor, in the alpha the owner; they are verified by a document of their own and lose the role when named no longer. The brake on new children does not hold for them. Signing people up without a document is not built."
+status = "decided"
+source = "diary 41 (O48, O49), P04.2 verification C6, ADR 0060"
+code = ["pallets/family/src/lib.rs", "runtime/src/configs.rs"]
+
+[[register]]
 id = "one-way"
 rule = "Givens are only earned (rule 3, earn only): nobody buys them with euros or any other money, and nobody sells them back; no function trades them. What keeps it so: the euro door is off (`euro-door`), closing an account destroys its Givens (`closed-account-debt`, accounts.closed_balance), money-like goods are banned on the market (rule 13, `banned-goods`)."
 status = "decided"
@@ -1456,10 +1469,10 @@ source = "owner 2026-11-13"
 code = ["runtime/src/identity.rs"]
 
 [[register]]
-id = "step-by-holder"
-rule = "After a verification the holder moves to the step by a call of their own; it does not happen by itself."
+id = "step-by-verification"
+rule = "A verification moves the account to the highest step it reaches, by itself. The holder may choose another step they reach; the next verification moves them up again."
 status = "default"
-source = "ADR 0008"
+source = "ADR 0012 open question, ADR 0060"
 code = ["crates/capita-core/src/lifecycle.rs", "pallets/capita/src/lib.rs"]
 
 [[register]]
@@ -1677,7 +1690,7 @@ id = "alternate-checks"
 rule = "Every verification tries the own phone check first; Didit is used only when the own check fails for a person."
 status = "decided"
 source = "diary 26, F3"
-planned = "identity service (Didit adapter)"
+code = ["services/issuer/src/didit.rs", "services/issuer/src/document.rs"]
 
 [[register]]
 id = "one-realm"
