@@ -16,7 +16,7 @@ const running = () => simctl("spawn", "booted", "launchctl", "list").includes(AP
 
 mkdirSync(DIR, { recursive: true });
 const { udid, name: model } = Object.values(JSON.parse(simctl("list", "devices", "booted", "--json")).devices).flat()[0];
-// Face ID is set up on the simulated phone: the money key asks for it.
+// Face ID is set up on the simulated phone: without a lock the app makes no money key.
 note("-s", "com.apple.BiometricKit.enrollmentChanged", "1");
 note("-p", "com.apple.BiometricKit.enrollmentChanged");
 simctl("install", "booted", process.argv[2]);
@@ -53,9 +53,6 @@ const find = async (selector) => {
   await until(() => js(`!!document.querySelector(${JSON.stringify(selector)})?.getClientRects().length`), selector);
   return Object.values(await ask("POST", "/element", { using: "css selector", value: selector }))[0];
 };
-// A face that fits, whenever Face ID may be waiting for one.
-let faces = 0;
-const face = setInterval(() => { try { note("-p", "com.apple.BiometricKit_Sim.pearl.match"); faces++; } catch { /* the next one */ } }, 3000);
 const problems = async () => readFileSync(LOG, "utf8").split("\n").filter((l) => /\[error\]|JS Eval error|Fatal error/i.test(l)).map((l) => l.trim());
 const phone = {
   js, problems,
@@ -72,7 +69,6 @@ const result = await walk(phone, { net: net.address, say: (n) => console.log(n) 
   picture("stopped-here");
   return { seen: [], faults: [`stopped: ${e.message}`, ...(await problems())] };
 });
-clearInterval(face);
 if (!running()) faults.push("the app is not running at the end");
 writeFileSync(`${DIR}/state.txt`, await js(`localStorage.getItem("core.device") ?? "no network"`).catch(String));
 await ask("DELETE", "").catch(() => {});

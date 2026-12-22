@@ -53,6 +53,21 @@ public class CapitaKeyPlugin: CAPPlugin, CAPBridgedPlugin {
         return Data([0x02 | (last & 1)]) + raw.subdata(in: 1..<33)
     }
 
+    /// What a use of the key asks for. The simulator knows no Face ID for
+    /// keys and refuses to make such a one; there – and only there, no phone
+    /// can run that build – the key signs without asking.
+    #if targetEnvironment(simulator)
+    static let guarded: SecAccessControlCreateFlags = [.privateKeyUsage]
+    #else
+    static let guarded: SecAccessControlCreateFlags = [.privateKeyUsage, .userPresence]
+    #endif
+
+    /// Plain words for the person; the system's own go to the phone's log.
+    static func failed(_ call: CAPPluginCall, _ words: String, _ code: String, _ error: CFError?) {
+        CAPLog.print("CapitaKey \(code): \(String(describing: error))")
+        call.reject(words, code)
+    }
+
     static func lockSet() -> Bool {
         LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: nil)
     }
@@ -85,9 +100,8 @@ public class CapitaKeyPlugin: CAPPlugin, CAPBridgedPlugin {
         // does not lose the key (else adding a finger would lose the account).
         guard let access = SecAccessControlCreateWithFlags(
             kCFAllocatorDefault, kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-            [.privateKeyUsage, .userPresence], &error) else {
-            call.reject("The key could not be made: \(String(describing: error?.takeRetainedValue()))", "create-failed")
-            return
+            Self.guarded, &error) else {
+            return Self.failed(call, "The key could not be made.", "create-failed", error?.takeRetainedValue())
         }
         let attributes: [String: Any] = [
             kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
@@ -101,8 +115,7 @@ public class CapitaKeyPlugin: CAPPlugin, CAPBridgedPlugin {
         ]
         guard let key = SecKeyCreateRandomKey(attributes as CFDictionary, &error),
               let pub = Self.compressed(key) else {
-            call.reject("The key could not be made: \(String(describing: error?.takeRetainedValue()))", "create-failed")
-            return
+            return Self.failed(call, "The key could not be made.", "create-failed", error?.takeRetainedValue())
         }
         call.resolve(["public": pub.base64EncodedString(), "strongBox": true])
     }
@@ -127,7 +140,7 @@ public class CapitaKeyPlugin: CAPPlugin, CAPBridgedPlugin {
                     || code == LAError.systemCancel.rawValue || code == Int(errSecUserCanceled) {
                     call.reject("Cancelled.", "cancelled")
                 } else {
-                    call.reject("Signing failed: \(String(describing: e))", "sign-failed")
+                    Self.failed(call, "Signing failed.", "sign-failed", e)
                 }
                 return
             }
