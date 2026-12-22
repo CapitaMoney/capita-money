@@ -17,10 +17,11 @@
 //!   logarithm, `X = x·G` and `Y = x·H`. Proves a partial decryption of a
 //!   trustee and a re-encryption of a block author; with one pair it is a
 //!   Schnorr proof of knowledge ([`SchnorrProof`]).
-//! - [`RangeProof`] (Cramer–Damgård–Schoenmakers 1994): a ciphertext
-//!   encrypts one of the numbers `lo..=hi`, without saying which. Proves
-//!   each option is 0 or 1, and that the number of chosen options is
-//!   allowed.
+//! - [`OneOfProof`] (Cramer–Damgård–Schoenmakers 1994): one of several
+//!   pairs encrypts 0, without saying which. With the pairs of
+//!   [`candidates`] it says: a ciphertext holds one of the numbers
+//!   `lo..=hi`, or what an earlier ciphertext held (ADR 0054). Proves each
+//!   option of a ballot and the number of options chosen.
 //!
 //! Each proof is `(challenge, response)` pairs; the verifier recomputes the
 //! commitments and checks the challenge against the transcript.
@@ -32,6 +33,7 @@ use curve25519_dalek::ristretto::RistrettoPoint;
 use curve25519_dalek::scalar::Scalar;
 use merlin::Transcript;
 
+use crate::elgamal::Pair;
 use crate::transcript::{challenge, point};
 use crate::wire::Scalar32;
 use crate::Error;
@@ -59,8 +61,8 @@ pub struct DleqProof {
 /// Proof of knowledge of `x` with `X = x·G`.
 pub type SchnorrProof = DleqProof;
 
-/// Proof that a ciphertext encrypts one of `lo..=hi`: one
-/// `(challenge, response)` pair per candidate number.
+/// Proof that one of several pairs encrypts 0: one `(challenge, response)`
+/// per pair.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(
     feature = "scale",
@@ -72,8 +74,8 @@ pub type SchnorrProof = DleqProof;
     )
 )]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct RangeProof {
-    /// For each candidate `lo, lo + 1, …, hi`: challenge and response.
+pub struct OneOfProof {
+    /// For each pair: challenge and response.
     pub parts: Vec<DleqProof>,
 }
 
@@ -168,52 +170,46 @@ pub fn prove_schnorr(
     prove_dleq_random(t, &G, &G, secret, rng)
 }
 
-/// The statement of candidate `m`: `(a, b − m·G)` is `(r·G, r·K)`.
-fn shifted(b: &RistrettoPoint, m: u64) -> RistrettoPoint {
-    b - Scalar::from(m) * G
+/// The pairs of which one encrypts 0 if `c` holds one of `lo..=hi` or the
+/// same as `previous`: `c − m` for each number `m`, then `c − previous`.
+#[must_use]
+pub fn candidates(c: &Pair, lo: u64, hi: u64, previous: &Pair) -> Vec<Pair> {
+    let mut out: Vec<Pair> = (lo..=hi)
+        .map(|m| Pair {
+            a: c.a,
+            b: c.b - Scalar::from(m) * G,
+        })
+        .collect();
+    out.push(c.sub(previous));
+    out
 }
 
-fn range_statement(
-    t: &mut Transcript,
-    key: &RistrettoPoint,
-    a: &RistrettoPoint,
-    b: &RistrettoPoint,
-    lo: u64,
-    hi: u64,
-) {
+fn one_of_statement(t: &mut Transcript, key: &RistrettoPoint, pairs: &[Pair]) {
     point(t, b"key", key);
-    point(t, b"a", a);
-    point(t, b"b", b);
-    t.append_u64(b"lo", lo);
-    t.append_u64(b"hi", hi);
+    t.append_u64(b"pairs", pairs.len() as u64);
+    for pair in pairs {
+        point(t, b"a", &pair.a);
+        point(t, b"b", &pair.b);
+    }
 }
 
-/// Checks that `(a, b)` under `key` encrypts one of `lo..=hi`.
-pub fn verify_range(
+/// Checks that one of `pairs` encrypts 0 under `key`.
+pub fn verify_one_of(
     mut t: Transcript,
     key: &RistrettoPoint,
-    a: &RistrettoPoint,
-    b: &RistrettoPoint,
-    lo: u64,
-    hi: u64,
-    proof: &RangeProof,
+    pairs: &[Pair],
+    proof: &OneOfProof,
 ) -> Result<(), Error> {
-    let count = hi
-        .checked_sub(lo)
-        .and_then(|d| d.checked_add(1))
-        .ok_or(Error::Shape)?;
-    if u64::try_from(proof.parts.len()).ok() != Some(count) {
+    if pairs.is_empty() || proof.parts.len() != pairs.len() {
         return Err(Error::Shape);
     }
-    range_statement(&mut t, key, a, b, lo, hi);
+    one_of_statement(&mut t, key, pairs);
     let mut sum = Scalar::ZERO;
-    for (m, part) in (lo..=hi).zip(&proof.parts) {
+    for (pair, part) in pairs.iter().zip(&proof.parts) {
         let c = part.c.decode()?;
         let z = part.z.decode()?;
-        let t1 = z * G - c * a;
-        let t2 = z * key - c * shifted(b, m);
-        point(&mut t, b"t1", &t1);
-        point(&mut t, b"t2", &t2);
+        point(&mut t, b"t1", &(z * G - c * pair.a));
+        point(&mut t, b"t2", &(z * key - c * pair.b));
         sum += c;
     }
     if challenge(&mut t) == sum {
@@ -223,49 +219,44 @@ pub fn verify_range(
     }
 }
 
-/// Proves that `(r·G, m·G + r·key)` encrypts one of `lo..=hi`; `m` must be
-/// one of them.
+/// Proves that one of `pairs` encrypts 0: the pair at `index`, which is
+/// `(r·G, r·key)`. The proof does not tell which.
 #[cfg(feature = "prove")]
-pub fn prove_range(
+pub fn prove_one_of(
     mut t: Transcript,
     key: &RistrettoPoint,
+    pairs: &[Pair],
+    index: usize,
     r: &Scalar,
-    m: u64,
-    lo: u64,
-    hi: u64,
     rng: &mut impl rand_core::CryptoRngCore,
-) -> Result<RangeProof, Error> {
-    if !(lo..=hi).contains(&m) {
+) -> Result<OneOfProof, Error> {
+    let own = pairs.get(index).ok_or(Error::Shape)?;
+    if *own != Pair::encrypt(key, 0, r) {
         return Err(Error::Shape);
     }
-    let a = r * G;
-    let b = Scalar::from(m) * G + r * key;
-    range_statement(&mut t, key, &a, &b, lo, hi);
+    one_of_statement(&mut t, key, pairs);
     let w = Scalar::random(rng);
-    // Simulated parts for every candidate but the true one.
-    let mut parts: Vec<(Scalar, Scalar)> = Vec::new();
+    // Simulated parts for every pair but the true one.
+    let mut parts: Vec<(Scalar, Scalar)> = Vec::with_capacity(pairs.len());
     let mut others = Scalar::ZERO;
-    for j in lo..=hi {
-        if j == m {
+    for (j, pair) in pairs.iter().enumerate() {
+        if j == index {
             parts.push((Scalar::ZERO, Scalar::ZERO));
             point(&mut t, b"t1", &(w * G));
             point(&mut t, b"t2", &(w * key));
         } else {
             let c = Scalar::random(rng);
             let z = Scalar::random(rng);
-            point(&mut t, b"t1", &(z * G - c * a));
-            point(&mut t, b"t2", &(z * key - c * shifted(&b, j)));
+            point(&mut t, b"t1", &(z * G - c * pair.a));
+            point(&mut t, b"t2", &(z * key - c * pair.b));
             others += c;
             parts.push((c, z));
         }
     }
-    let total = challenge(&mut t);
-    let c_true = total - others;
-    let index =
-        usize::try_from(m.checked_sub(lo).ok_or(Error::Shape)?).map_err(|_| Error::Shape)?;
+    let c_true = challenge(&mut t) - others;
     let slot = parts.get_mut(index).ok_or(Error::Shape)?;
     *slot = (c_true, w + c_true * r);
-    Ok(RangeProof {
+    Ok(OneOfProof {
         parts: parts
             .into_iter()
             .map(|(c, z)| DleqProof {
@@ -302,39 +293,66 @@ mod tests {
     }
 
     #[test]
-    fn range_holds_for_every_member_and_fails_outside() {
+    fn a_number_in_the_range_or_the_earlier_one_holds_and_nothing_else() {
         let mut rng = rng();
         let key = Scalar::random(&mut rng) * G;
+        // the earlier ciphertext holds 7: outside every range here
+        let previous = Pair::encrypt(&key, 7, &Scalar::random(&mut rng));
         for (lo, hi) in [(0u64, 1u64), (1, 1), (0, 3), (2, 5)] {
             for m in lo..=hi {
                 let r = Scalar::random(&mut rng);
-                let proof = prove_range(start(b"r"), &key, &r, m, lo, hi, &mut rng).unwrap();
-                let a = r * G;
-                let b = Scalar::from(m) * G + r * key;
-                assert_eq!(
-                    verify_range(start(b"r"), &key, &a, &b, lo, hi, &proof),
-                    Ok(())
-                );
-                // the same proof for another plaintext fails
-                assert!(verify_range(start(b"r"), &key, &a, &(b + G), lo, hi, &proof).is_err());
+                let c = Pair::encrypt(&key, m, &r);
+                let pairs = candidates(&c, lo, hi, &previous);
+                let index = usize::try_from(m - lo).unwrap();
+                let proof = prove_one_of(start(b"r"), &key, &pairs, index, &r, &mut rng).unwrap();
+                assert_eq!(verify_one_of(start(b"r"), &key, &pairs, &proof), Ok(()));
+                // the same proof for another number, context or earlier ciphertext fails
+                let more = Pair { a: c.a, b: c.b + G };
+                for (t, wrong) in [
+                    (b"r", candidates(&more, lo, hi, &previous)),
+                    (b"s", pairs.clone()),
+                    (b"r", candidates(&c, lo, hi, &Pair::zero())),
+                ] {
+                    assert!(verify_one_of(start(t), &key, &wrong, &proof).is_err());
+                }
             }
+            // what the earlier one held, encrypted anew
+            let s = Scalar::random(&mut rng);
+            let c = previous.add(&Pair::encrypt(&key, 0, &s));
+            let pairs = candidates(&c, lo, hi, &previous);
+            let last = pairs.len() - 1;
+            let proof = prove_one_of(start(b"r"), &key, &pairs, last, &s, &mut rng).unwrap();
+            assert_eq!(verify_one_of(start(b"r"), &key, &pairs, &proof), Ok(()));
         }
-        let r = Scalar::random(&mut rng);
-        assert_eq!(
-            prove_range(start(b"r"), &key, &r, 2, 0, 1, &mut rng),
-            Err(Error::Shape)
-        );
     }
 
     #[test]
-    fn forged_range_proof_for_two_fails() {
-        // A ciphertext of 2 with a "proof" made as if it were 1.
+    fn nothing_is_proven_of_a_pair_that_does_not_hold_zero() {
         let mut rng = rng();
         let key = Scalar::random(&mut rng) * G;
         let r = Scalar::random(&mut rng);
-        let proof = prove_range(start(b"r"), &key, &r, 1, 0, 1, &mut rng).unwrap();
-        let a = r * G;
-        let b2 = Scalar::from(2u64) * G + r * key;
-        assert!(verify_range(start(b"r"), &key, &a, &b2, 0, 1, &proof).is_err());
+        // 2 where 0, 1 or the earlier 0 are allowed
+        let two = candidates(&Pair::encrypt(&key, 2, &r), 0, 1, &Pair::zero());
+        for index in 0..4 {
+            assert_eq!(
+                prove_one_of(start(b"r"), &key, &two, index, &r, &mut rng),
+                Err(Error::Shape)
+            );
+        }
+        // the proof of a 1 under the ciphertext of a 2
+        let one = candidates(&Pair::encrypt(&key, 1, &r), 0, 1, &Pair::zero());
+        let proof = prove_one_of(start(b"r"), &key, &one, 1, &r, &mut rng).unwrap();
+        assert!(verify_one_of(start(b"r"), &key, &two, &proof).is_err());
+        // a part too few or none at all
+        let mut short = proof.clone();
+        short.parts.pop();
+        assert_eq!(
+            verify_one_of(start(b"r"), &key, &one, &short),
+            Err(Error::Shape)
+        );
+        assert_eq!(
+            verify_one_of(start(b"r"), &key, &[], &OneOfProof::default()),
+            Err(Error::Shape)
+        );
     }
 }
