@@ -27,14 +27,14 @@ export async function until(check, what, seconds = 20) {
 
 const s = JSON.stringify;
 const screenNow = `document.querySelector(".screen.on")?.dataset.screen ?? null`;
-/** What the screen shows and whether anything sticks out at the side. */
+/** What the screen shows and whether anything sticks out at the side; fields and buttons stay on the sheet. */
 const LOOK = `(() => {
-  const on = document.querySelector(".screen.on"), wide = document.documentElement.clientWidth;
+  const on = document.querySelector(".screen.on"), wide = document.documentElement.clientWidth, sheet = on.getBoundingClientRect().right;
   const shown = [...on.querySelectorAll("*")].filter((e) => e.getClientRects().length && !e.closest("svg,[hidden]"));
   const clipped = (e) => { for (let p = e.parentElement; p && p !== document.body; p = p.parentElement) if (getComputedStyle(p).overflowX !== "visible") return true; return false; };
   return {
     text: on.innerText,
-    out: shown.filter((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && (r.right > wide + 1 || r.left < -1) && !clipped(e); })
+    out: shown.filter((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && (r.right > wide + 1 || r.left < -1 || (e.matches("input,select,textarea,button") && r.right > sheet + 1)) && !clipped(e); })
       .slice(0, 3).map((e) => e.tagName.toLowerCase() + (e.id ? "#" + e.id : "") + " " + (e.textContent ?? "").trim().slice(0, 30)),
   };
 })()`;
