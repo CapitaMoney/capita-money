@@ -1,0 +1,12 @@
+# Capita Money - monthly job of the identity service (ADR 0051).
+# SPDX-License-Identifier: AGPL-3.0-only
+[Unit]
+Description=Capita Money: renew the passport signing certificates every month
+
+[Timer]
+OnCalendar=monthly
+RandomizedDelaySec=1d
+Persistent=true
+
+[Install]
+WantedBy=timers.target

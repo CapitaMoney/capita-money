@@ -78,7 +78,7 @@ Who is a person is not decided by the chain and not by a web of trust: identity 
 - **A lost key:** the person verifies again with a new account and asks for the move (`credential.requestMove`). The move waits – seven days by default – and the old key can stop it; then the old account is closed and everything is on the new one.
 
 ### The identity service
-[`services/issuer`](services/issuer) is the service that issues claims ([ADR 0014](docs/adr/0014-identity-service.md)). It takes its rules from the rules file and its checks are exchangeable: a test check for test chains, a code by letter through GNU Taler Challenger; a check of identity documents is not built yet. After signing it keeps the person key, the account, the day and the kind of proof – nothing else.
+[`services/issuer`](services/issuer) is the service that issues claims ([ADR 0014](docs/adr/0014-identity-service.md)). It takes its rules from the rules file and its checks are exchangeable: a test check for test chains, a code by letter through GNU Taler Challenger; a check of identity documents is not built yet. After signing it keeps the person key, the account, the day and the kind of proof – nothing else. A claim holds to the day after a birthday; two people with the same name and birthday are told apart by a question and, if need be, a person of the association ([ADR 0051](docs/adr/0051-verification-table.md)). [`services/issuer/deploy`](services/issuer/deploy) renews the list of the countries' signing certificates every month.
 ```
 cargo test -p capita-issuer
 cargo run -p capita-issuer -- services/issuer/issuer.example.toml        # after filling in host and secrets

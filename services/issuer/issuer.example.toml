@@ -8,6 +8,9 @@ listen = "127.0.0.1:8787"
 rules = "rules/alpha.toml"
 # One line per claim issued: person key, account, day, kind of proof.
 store = "issuer-store.jsonl"
+# The board's list of people with the same name and birthday (ADR 0051);
+# without this line: the store's name with ".namesakes".
+# namesakes = "issuer-namesakes.jsonl"
 
 [host]
 # Hash of the first block of the chain the claims are for.
@@ -34,8 +37,11 @@ previous_person_key_secret_files = []
 # timeout_ms = 3000
 
 [policy]
-# The verification level the claims state.
-level = 1
+# The verification level the claims state; without this line that of a
+# document check (verification.document_level of the rules file: 2).
+# level = 2
+# Where a held person turns to: the Verein board.
+# contact = "board@example.org"
 # Whether a person may state a former name to keep the account.
 allow_name_change = true
 
@@ -54,7 +60,7 @@ test = false
 # (ADR 0021), only from a checked phone (ADR 0024). Remove the comment signs
 # to switch it on.
 # [checks.document]
-# trust = "trust/csca"                 # country signing certificates or an ICAO master list (.ml)
+# trust = "trust/csca.ml"              # ICAO master list, renewed every month by services/issuer/deploy; or a folder of certificates
 # face_models = "models"               # services/face/fetch-models.sh models
 #
 # [checks.document.phone]

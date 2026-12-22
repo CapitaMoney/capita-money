@@ -44,15 +44,24 @@ use capita_issuer::http::App;
 use capita_issuer::issue::{
     Action, Issued, Payment, Person, Refusal, Request, Rules, Service, Settings,
 };
+use capita_issuer::namesake::{FileNamesakes, Namesakes, Verdict};
 use capita_issuer::store::{FileStore, MemoryStore, Store};
 use capita_issuer::{hex, unhex_n};
 use capita_person_key::canonical::{Basis, Date, Name};
 use capita_person_key::LocalKey;
+use capita_rulefile::RuleSet;
 use serde_json::{json, Value};
 
 const NOW: u64 = 1_794_614_400; // 2026-11-14
 const YEAR: u64 = 365 * 86_400;
 const AUDIENCE: Audience = Audience([7; 32]);
+
+/// The first second of a day.
+fn day(text: &str) -> u64 {
+    let date = Date::parse(text).unwrap();
+    let date = capita_core::types::Date::new(date.year(), date.month(), date.day()).unwrap();
+    u64::from(date.day_number().unwrap()) * 86_400
+}
 
 /// The host side: what a chain does with a signature and a hash.
 struct Host;
@@ -80,6 +89,9 @@ fn rules(basis: Basis) -> Rules {
         basis,
         minimum_age: 0,
         validity: YEAR,
+        claim_min: 0,
+        renew_window: 0,
+        sessions_per_day: 0,
         level: 1,
         face_dedup: false,
     }
@@ -131,6 +143,23 @@ fn request(account: u8, person: Person) -> Request {
         ticket: None,
         helper: None,
         face: None,
+        before: None,
+    }
+}
+
+/// The same from somebody who says they had an account before.
+fn had_one(account: u8, person: Person) -> Request {
+    Request {
+        before: Some(true),
+        ..request(account, person)
+    }
+}
+
+/// The same from somebody who says they never had one.
+fn had_none(account: u8, person: Person) -> Request {
+    Request {
+        before: Some(false),
+        ..request(account, person)
     }
 }
 
@@ -168,7 +197,7 @@ fn a_checked_person_gets_a_claim_the_chain_accepts_and_the_service_forgets() {
     assert_eq!(issued.claim.replaces, None);
     assert_eq!(
         issued.claim.expires_at,
-        Some(Timestamp::from_secs(NOW + YEAR))
+        Some(Timestamp::from_secs(day("2027-07-06")))
     );
     // the date of birth is stated: the ledger issues money by age
     assert_eq!(
@@ -215,7 +244,12 @@ fn a_person_with_a_new_key_is_told_to_move_the_account() {
     let zoe = || person("Müller", "Zoë", "1990-07-04");
     let first = service.issue(request(1, zoe()), NOW).unwrap();
     // the key of account 1 is lost; verified again for account 2
-    let second = service.issue(request(2, zoe()), NOW + 86_400).unwrap();
+    // the service asks first: it may be a namesake
+    assert_eq!(
+        service.issue(request(2, zoe()), NOW + 86_400),
+        Err(Refusal::AskBefore)
+    );
+    let second = service.issue(had_one(2, zoe()), NOW + 86_400).unwrap();
     assert_eq!(second.action, Action::Move { from: [1; 32] });
     assert_eq!(second.claim.subject.0, [2; 32]);
     assert_eq!(second.claim.subject_ref, first.claim.subject_ref);
@@ -278,7 +312,7 @@ fn a_new_secret_or_a_new_name_keeps_the_account() {
         &[2; 32],
         store,
     );
-    let moved = service.issue(request(4, kim()), NOW + YEAR).unwrap();
+    let moved = service.issue(had_one(4, kim()), NOW + YEAR).unwrap();
     assert_eq!(moved.action, Action::Move { from: [3; 32] });
     assert_eq!(moved.claim.replaces, Some(kim_before.claim.subject_ref));
 
@@ -343,11 +377,11 @@ fn namesakes_born_the_same_day_are_two_people_if_a_further_fact_differs() {
         (again.action, again.claim.subject_ref),
         (Action::Present, first.claim.subject_ref)
     );
-    // without the further fact a namesake is the same person: a move
-    let unknown = service
-        .issue(request(3, person("Kim", "Min", "1990-07-04")), NOW)
-        .unwrap();
-    assert_eq!(unknown.action, Action::Move { from: [1; 32] });
+    // without the further fact the data fit both: a person decides
+    assert!(matches!(
+        service.issue(had_one(3, person("Kim", "Min", "1990-07-04")), NOW),
+        Err(Refusal::HeldNamesake { .. })
+    ));
     // the service tells four apart, not more
     for (account, place) in [(4, "Daegu"), (5, "Incheon")] {
         service
@@ -367,16 +401,141 @@ fn namesakes_born_the_same_day_are_two_people_if_a_further_fact_differs() {
 }
 
 #[test]
+fn a_namesake_never_takes_a_strangers_account() {
+    let mut service = service(settings(Basis::NameBirthdate));
+    let kim = || person("Kim", "Min", "1990-07-04");
+    let (one, two, three) = (hex(&[1; 32]), hex(&[2; 32]), hex(&[3; 32]));
+    let first = service.issue(request(1, kim()), NOW).unwrap();
+    // another Min Kim, born the same day: held, nothing issued
+    let held = Err(Refusal::HeldNamesake {
+        contact: "the association".into(),
+    });
+    assert_eq!(service.issue(had_none(2, kim()), NOW), held);
+    assert_eq!(service.issue(had_none(2, kim()), NOW + 9), held);
+    assert_eq!(service.store().count, 1);
+    let cases = service.namesakes().open_cases().unwrap();
+    assert_eq!(cases.len(), 1);
+    assert_eq!(
+        (&cases[0].account, &cases[0].others),
+        (&two, &vec![one.clone()])
+    );
+    assert_eq!(service.namesake_cases_of(&kim()).unwrap(), cases);
+    let other = person("Lee", "Min", "1990-07-04");
+    assert!(service.namesake_cases_of(&other).unwrap().is_empty());
+    // the board: two people – an account of their own, and their own key
+    assert!(service.namesakes_mut().decide(&two, None, NOW).unwrap());
+    assert!(!service.namesakes_mut().decide(&two, None, NOW).unwrap());
+    let second = service.issue(request(2, kim()), NOW).unwrap();
+    assert_eq!(second.action, Action::Present);
+    assert_ne!(second.claim.subject_ref, first.claim.subject_ref);
+    // each is found again by the account, without a question
+    for (account, key) in [(1, first.claim.subject_ref), (2, second.claim.subject_ref)] {
+        let again = service.issue(request(account, kim()), NOW + YEAR).unwrap();
+        assert_eq!(
+            (again.action, again.claim.subject_ref),
+            (Action::Present, key)
+        );
+    }
+    // one of the two loses the phone: "yes" is not enough, it could be
+    // either account; the board says which
+    assert!(matches!(
+        service.issue(had_one(3, kim()), NOW + YEAR),
+        Err(Refusal::HeldNamesake { .. })
+    ));
+    let stranger = hex(&[9; 32]);
+    assert!(!service
+        .namesakes_mut()
+        .decide(&three, Some(&stranger), NOW)
+        .unwrap());
+    assert!(service
+        .namesakes_mut()
+        .decide(&three, Some(&two), NOW)
+        .unwrap());
+    let moved = service.issue(request(3, kim()), NOW + YEAR).unwrap();
+    assert_eq!(moved.action, Action::Move { from: [2; 32] });
+    assert_eq!(moved.claim.subject_ref, second.claim.subject_ref);
+}
+
+#[test]
+fn the_list_of_namesakes_is_shared_by_service_and_board() {
+    let dir = std::env::temp_dir().join(format!("capita-namesakes-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("namesakes.jsonl");
+    let (mut service, mut board) = (FileNamesakes::new(&path), FileNamesakes::new(&path));
+    assert!(board.open_cases().unwrap().is_empty());
+    let others = ["b".to_owned(), "c".to_owned()];
+    service.hold("a", &others, 5).unwrap();
+    service.hold("a", &others, 6).unwrap();
+    assert_eq!(board.open_cases().unwrap().len(), 1);
+    assert_eq!(board.open_cases().unwrap()[0].opened, 5);
+    assert_eq!(service.verdict("a", "b").unwrap(), None);
+    assert!(board.decide("a", Some("b"), 7).unwrap());
+    assert_eq!(service.verdict("a", "b").unwrap(), Some(Verdict::Same));
+    assert_eq!(service.verdict("a", "c").unwrap(), Some(Verdict::Different));
+    assert_eq!(service.verdict("b", "a").unwrap(), None);
+    assert!(service.open_cases().unwrap().is_empty());
+    // a line nobody wrote is an error, never "no verdict"
+    std::fs::write(&path, "nonsense\n").unwrap();
+    assert!(service.verdict("a", "b").is_err() && service.hold("a", &others, 8).is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_claim_runs_to_the_day_after_a_birthday_three_months_away() {
+    const DAY: u64 = 86_400;
+    let end = |born: &str, on: &str| {
+        let mut rules = rules(Basis::NameBirthdate);
+        rules.claim_min = 90 * DAY;
+        let mut service = service(Settings {
+            rules,
+            ..settings(Basis::NameBirthdate)
+        });
+        let now = day(on) + 5 * 3_600;
+        let issued = service.issue(request(1, person("A", "B", born)), now);
+        issued.unwrap().claim.expires_at.unwrap().secs()
+    };
+    // to the end of the day after the birthday
+    assert_eq!(end("1990-07-04", "2027-01-15"), day("2027-07-06"));
+    // exactly 90 days away counts, 89 do not
+    assert_eq!(end("1990-07-04", "2027-04-05"), day("2027-07-06"));
+    assert_eq!(end("1990-07-04", "2027-04-06"), day("2028-07-06"));
+    // over the turn of the year, on the day itself, and a newborn
+    assert_eq!(end("1990-02-01", "2027-12-01"), day("2029-02-03"));
+    assert_eq!(end("1990-07-04", "2027-07-04"), day("2028-07-06"));
+    assert_eq!(end("2027-07-01", "2027-07-04"), day("2028-07-03"));
+    // 29 February is 1 March in other years
+    assert_eq!(end("2000-02-29", "2027-06-01"), day("2028-03-02"));
+    assert_eq!(end("2000-02-29", "2026-06-01"), day("2027-03-03"));
+    // never longer than the chain allows
+    let set = RuleSet::from_toml(include_str!("../../../rules/alpha.toml")).unwrap();
+    let longest = set.longest_claim().secs();
+    for start in (0..800).step_by(7) {
+        let mut rules = rules(Basis::NameBirthdate);
+        rules.claim_min = set.identity.claim_min.value.0.secs();
+        let mut service = service(Settings {
+            rules,
+            ..settings(Basis::NameBirthdate)
+        });
+        let now = day("2027-01-01") + start * DAY;
+        let issued = service
+            .issue(request(1, person("A", "B", "2000-02-29")), now)
+            .unwrap();
+        let holds = issued.claim.expires_at.unwrap().secs() - now;
+        assert!(holds >= 90 * DAY && holds <= longest, "{start}: {holds}");
+    }
+}
+
+#[test]
 fn rules_from_the_rules_file_decide_basis_and_age() {
     // the rules file of this repository
     let set =
         capita_rulefile::RuleSet::from_toml(include_str!("../../../rules/alpha.toml")).unwrap();
-    let from_file = Rules::from_set(&set, 1).unwrap();
+    let from_file = Rules::from_set(&set, None).unwrap();
     assert_eq!(
         from_file.validity,
         set.identity.membership_period.value.0.secs()
     );
-    assert!(Rules::from_set(&set, 0).is_err() && Rules::from_set(&set, 200).is_err());
+    assert!(Rules::from_set(&set, Some(0)).is_err() && Rules::from_set(&set, Some(200)).is_err());
 
     // another basis than the check established
     let mut by_address = service(settings(Basis::NameAddress));
@@ -598,8 +757,18 @@ fn the_configured_service_remembers_across_restarts() {
     drop(service);
     // restarted: the person and the used ticket are known
     let mut service = config.service().unwrap();
-    assert_eq!(service.issue(ask(2, "T-1"), NOW), Err(Refusal::NotPaid));
-    let second = service.issue(ask(2, "T-2"), NOW).unwrap();
+    let used = Request {
+        before: Some(true),
+        ..ask(2, "T-1")
+    };
+    assert_eq!(service.issue(used, NOW), Err(Refusal::NotPaid));
+    // the question costs no ticket
+    assert_eq!(service.issue(ask(2, "T-2"), NOW), Err(Refusal::AskBefore));
+    let yes = Request {
+        before: Some(true),
+        ..ask(2, "T-2")
+    };
+    let second = service.issue(yes, NOW).unwrap();
     assert_eq!(second.action, Action::Move { from: [1; 32] });
     assert_eq!(second.claim.subject_ref, first.claim.subject_ref);
     let lines = std::fs::read_to_string(dir.join("store.jsonl")).unwrap();
@@ -645,7 +814,7 @@ fn the_interface_answers_with_the_call_for_the_chain() {
     assert_eq!(call["from"], Value::Null);
     assert_eq!(call["claim"]["subject"], account);
     assert_eq!(call["claim"]["level"], 1);
-    assert_eq!(call["claim"]["expiresAt"], NOW + YEAR);
+    assert_eq!(call["claim"]["expiresAt"], day("2027-07-06"));
     assert_eq!(
         unhex_n::<64>(call["signature"].as_str().unwrap()).map(|_| ()),
         Some(())
@@ -653,10 +822,30 @@ fn the_interface_answers_with_the_call_for_the_chain() {
     // of the person the answer holds the date of birth, and no name
     assert_eq!(call["claim"]["born"], "1990-07-04");
     assert!(!call.to_string().to_lowercase().contains("ller"));
-    // a lost key
+    // a lost key: asked first, then a move
     let new_account = format!("0x{}", hex(&[2; 32]));
-    let (_, moved) =
-        post(json!({ "account": new_account, "person": stated("MUELLER", "ZOE", "1990-07-04") }));
+    let ask = || {
+        post(json!({ "account": new_account, "person": stated("MUELLER", "ZOE", "1990-07-04") }))
+    };
+    let answer = |question: &Value, before: bool, now: u64| {
+        let body = json!({ "question": question, "before": before }).to_string();
+        app.handle("POST", "/v1/before", body.as_bytes(), now)
+    };
+    let (status, asked) = ask();
+    assert_eq!((status, asked["error"].as_str()), (409, Some("ask-before")));
+    assert!(!asked.to_string().contains(&hex(&[1; 32])), "{asked}");
+    // "no": a person looks first; the question is answered once
+    let (status, held) = answer(&asked["question"], false, NOW);
+    assert_eq!(
+        (status, held["error"].as_str()),
+        (409, Some("held-namesake"))
+    );
+    assert_eq!(answer(&asked["question"], true, NOW).0, 410);
+    // too late: checked again
+    let (_, asked) = ask();
+    assert_eq!(answer(&asked["question"], true, NOW + 15 * 60).0, 410);
+    let (_, asked) = ask();
+    let (_, moved) = answer(&asked["question"], true, NOW + 60);
     assert_eq!(moved["call"], "credential.requestMove");
     assert_eq!(moved["from"], account);
     assert_eq!(moved["claim"]["subjectRef"], call["claim"]["subjectRef"]);

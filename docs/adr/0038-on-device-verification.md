@@ -70,7 +70,7 @@ ADR 0013 way c. `n` share holders (`keyshare.holders`, 5), any `t` (`keyshare.th
 | `ondevice.passive` | `depth` | passive check: `depth` (nose parallax) or `off` |
 | `ondevice.depth_min` | 4 % | least nose parallax, in eye distances |
 | `ondevice.tries` | 3 | challenges per session before the app offers Didit |
-| `ondevice.spot_check_one_in` | 50 | one in this many on-device verifications gets a Didit spot check; 0 = off |
+| `ondevice.spot_check_one_in` | 50, since [ADR 0051](0051-verification-table.md) 0 | one in this many on-device verifications gets a Didit spot check; 0 = off |
 | `keyshare.holders` | 5 | share holders of the person key's secret |
 | `keyshare.threshold` | 3 | holders needed |
 | `keyshare.per_client_per_day` | 2 000 | inputs a holder answers one identity service per day |

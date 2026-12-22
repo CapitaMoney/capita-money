@@ -182,7 +182,7 @@ fn a_file_becomes_the_parameters_of_the_core() {
     assert_eq!(p.loans.repayment_share.ppm(), 500_000);
     assert!(p.demurrage.rate.is_zero() && p.ripening.is_zero() && p.caps.ramp.is_zero());
     assert!(p.caps.by_country.is_empty() && p.sponsor_keys.is_empty());
-    assert_eq!(set.top_level(), 1);
+    assert_eq!(set.top_level(), 2);
     assert_eq!(set.identity.membership_period.value.0.secs(), 365 * 86_400);
     assert_eq!(set.verification.price_eur.value.0.cents(), 100);
     assert_eq!(
@@ -392,7 +392,7 @@ fn the_register_names_files_that_exist() {
 fn the_overview_lists_every_rule_with_its_status() {
     let set = fixture();
     let lines = set.lines();
-    let values = 116 + set.issuance.ladder.len() + set.caps.country.len();
+    let values = 121 + set.issuance.ladder.len() + set.caps.country.len();
     assert_eq!(lines.len(), values + set.register.len());
     let line = |path: &str| lines.iter().find(|l| l.path == path).unwrap();
     assert_eq!(line("chat.messages_per_day").value, "500");
@@ -413,6 +413,13 @@ fn the_overview_lists_every_rule_with_its_status() {
     assert_eq!(line("issuance.payout_ceiling.hold_days").value, "365");
     assert_eq!(line("issuance.welcome.seed").value, "2.00");
     assert_eq!(line("identity.membership_period").value, "365 days");
+    assert_eq!(line("identity.claim_min").value, "90 days");
+    assert_eq!(line("identity.renew_window").value, "30 days");
+    assert_eq!(line("verification.price_eur").value, "1.00");
+    assert_eq!(line("verification.document_level").value, "2");
+    assert_eq!(line("verification.sessions_per_day").value, "5");
+    assert_eq!(line("verification.trust_list_max_age").value, "5 weeks");
+    assert_eq!(set.longest_claim().secs(), (90 + 368) * 86_400);
     assert_eq!(line("identity.face_dedup").value, "false");
     assert_eq!(line("identity.face_dedup_same_person").value, "50 %");
     assert_eq!(line("demurrage.rate").value, "off");
@@ -456,7 +463,7 @@ fn the_on_device_check_and_the_shared_key_are_read() {
     assert_eq!(o.passive.value, capita_rulefile::PassiveCheck::Depth);
     assert_eq!(o.depth_min.value.0.ppm(), 40_000);
     assert_eq!(o.tries.value, 3);
-    assert_eq!(o.spot_check_one_in.value, 50);
+    assert_eq!(o.spot_check_one_in.value, 0);
     assert_eq!(set.keyshare.holders.value, 5);
     assert_eq!(set.keyshare.threshold.value, 3);
     assert_eq!(set.keyshare.per_client_per_day.value, 2000);
@@ -688,6 +695,14 @@ fn rules_that_do_not_fit_together_are_refused() {
     // a verification that holds for no time
     let problem = fixture_with("value = \"365 days\"", "value = \"off\"").unwrap_err();
     assert!(problem.contains("identity.membership_period"), "{problem}");
+
+    // a document check that is not enough for a birthday
+    let problem = fixture_with(
+        "[verification.document_level]\nvalue = 2",
+        "[verification.document_level]\nvalue = 0",
+    )
+    .unwrap_err();
+    assert!(problem.contains("verification.document_level"), "{problem}");
 
     // a rule of the register without a place
     let problem = fixture_with("planned = \"market (M5)\"", "").unwrap_err();

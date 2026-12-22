@@ -1,0 +1,14 @@
+# Capita Money - monthly job of the identity service (ADR 0051): a new list of
+# the countries' passport signing certificates. SPDX-License-Identifier: AGPL-3.0-only
+# Paths are examples: set them to where the service lives.
+[Unit]
+Description=Capita Money: renew the passport signing certificates
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/capita-issuer
+ExecStart=/srv/capita-issuer/deploy/trust-list.sh /usr/local/bin/capita-issuer issuer.toml
+# The list is read at the start of the service.
+ExecStartPost=+/usr/bin/systemctl try-restart capita-issuer.service

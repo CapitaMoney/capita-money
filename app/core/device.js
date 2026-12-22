@@ -135,6 +135,8 @@ export async function connect(node, serviceUrl) {
     saved.checks = info.checks ?? [];
     // Face dedup (ADR 0030): the document check asks for consent first.
     saved.faceDedup = !!info.faceDedup;
+    // How long before its end the next verification is due (ADR 0051).
+    saved.renewSeconds = info.renewSeconds ?? 30 * 86400;
     keep();
     return info;
   } catch (e) {

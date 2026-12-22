@@ -35,6 +35,7 @@ use serde::Deserialize;
 use crate::checks::ChallengerConfig;
 use crate::dedup::{Dedup, DedupKey, FileFaceStore};
 use crate::issue::{Payment, Rules, Service, Settings};
+use crate::namesake::FileNamesakes;
 use crate::store::FileStore;
 use crate::unhex;
 
@@ -48,6 +49,10 @@ pub struct Config {
     pub rules: PathBuf,
     /// The file the service remembers issued claims in.
     pub store: PathBuf,
+    /// The board's list of namesakes (ADR 0051); without it a file beside
+    /// the store.
+    #[serde(default)]
+    pub namesakes: Option<PathBuf>,
     /// The host the claims are for.
     pub host: Host,
     /// Where the secrets are.
@@ -159,8 +164,14 @@ fn holder_left_out(bad: &BadAnswer) {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
-    /// The verification level.
-    pub level: u8,
+    /// The verification level; without it that of a document check
+    /// (`verification.document_level` of the rules file).
+    #[serde(default)]
+    pub level: Option<u8>,
+    /// Where a held person turns to: the Verein board (e-mail or web
+    /// address).
+    #[serde(default)]
+    pub contact: Option<String>,
     /// Whether a person may state a former name to keep the account.
     #[serde(default)]
     pub allow_name_change: bool,
@@ -252,6 +263,17 @@ impl Config {
         }
     }
 
+    /// The board's list of namesakes (ADR 0051): beside the store, unless
+    /// named.
+    #[must_use]
+    pub fn namesakes_file(&self) -> PathBuf {
+        self.namesakes.clone().unwrap_or_else(|| {
+            let mut name = self.store.clone().into_os_string();
+            name.push(".namesakes");
+            name.into()
+        })
+    }
+
     /// The service this configuration describes: rules read, secrets read,
     /// store opened.
     pub fn service(&self) -> Result<Service<PersonKey, FileStore>, String> {
@@ -311,6 +333,10 @@ impl Config {
             previous,
             &seed,
             FileStore::open(&self.store)?,
+        )
+        .with_namesakes(
+            Box::new(FileNamesakes::new(&self.namesakes_file())),
+            self.policy.contact.clone(),
         );
         let dedup = self.checks.document.as_ref().and_then(|d| d.dedup.as_ref());
         match dedup {

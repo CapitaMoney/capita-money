@@ -402,7 +402,19 @@ note = "Numbers of the attributes sponsors may target. None defined yet."
 value = "365 days"
 status = "decided"
 source = "diary 9"
-note = "How long a verification holds. After it the account receives nothing until verified again."
+note = "How long a verification without a date of birth holds. After it the account receives nothing until verified again. With a date of birth: identity.claim_min."
+
+[identity.claim_min]
+value = "90 days"
+status = "default"
+source = "owner O120, P04.2 verification §9.4, §9.5 (Claude's default)"
+note = "A verification with a date of birth holds until the day after the next birthday that is at least this far away: 3 to 15 months the first time, then from birthday to birthday."
+
+[identity.renew_window]
+value = "30 days"
+status = "default"
+source = "owner O120, P04.2 verification §9.4, §9.5 (Claude's default)"
+note = "From this long before its end on, the app asks for the next verification."
 
 [identity.person_key_basis]
 value = "name-birthdate"
@@ -435,10 +447,28 @@ source = "owner A9 (verification.md §9), ADR 0030"
 note = "Face dedup: two chip photos are one person from this likeness (cosine of their face prints) on; a match holds the verification for the Verein board, never a refusal by the machine. Start value: measure (capita-face measure; the board's verdicts same / different count the false holds). Read by identity services, not by the ledger."
 
 [verification.price_eur]
-value = "1.00"
+value = "0.00"
 status = "decided"
-source = "diary 6"
-note = "Euro price of one verification: 1 € = 1 verification. Read by identity services, not by the ledger."
+source = "owner O120, P04.2 verification §9 (was 1.00, diary 6)"
+note = "Euro price of one verification. 0.00: free for the person; sponsors carry the cost. Read by identity services, not by the ledger."
+
+[verification.document_level]
+value = 2
+status = "decided"
+source = "owner O120, P04.2 verification §9.1"
+note = "Verification level a document check states. A child checked by a parent, and later a vouched person, gets level 1."
+
+[verification.sessions_per_day]
+value = 5
+status = "default"
+source = "owner O120, P04.2 verification §9.2 (Claude's default)"
+note = "Most document checks of one account a day, counted when a genuine phone brings one to its end. 0: no limit. Read by identity services."
+
+[verification.trust_list_max_age]
+value = "35 days"
+status = "default"
+source = "owner O120, P04.2 verification §9.2 (Claude's default)"
+note = "The list of the countries' passport signing certificates is fetched anew every month; older than this, the identity service warns its operator."
 
 # -------------------------------------------------------------------- door
 
@@ -751,10 +781,10 @@ source = "diary 35, ADR 0038 (Claude's default, owner did not object 2026-12-04)
 note = "Challenges per document session. A failed try is never final: after the last one the app offers Didit (diary 26)."
 
 [ondevice.spot_check_one_in]
-value = 50
-status = "default"
-source = "diary 43, ADR 0038 (Claude's default, owner did not object 2026-12-04)"
-note = "One in this many on-device verifications also gets a Didit check, drawn after the phone's result. 0 = none. Active once the Didit adapter (task 2.10) exists; until then counted only."
+value = 0
+status = "decided"
+source = "owner O120, P04.2 verification §9 (was 50, ADR 0038)"
+note = "One in this many on-device verifications also gets a Didit check, drawn after the phone's result. 0 = none: the new-member hold is the lever instead (ADR 0044). The hook stays."
 
 # ---------------------------------------------------------------- keyshare
 # The person key's secret, shared (ADR 0013 way c, ADR 0038): share holders
@@ -941,6 +971,20 @@ rule = "When a verification runs out, the account falls back to the highest step
 status = "decided"
 source = "diary 9"
 code = ["crates/capita-core/src/issuance/mod.rs", "pallets/credential/src/lib.rs"]
+
+[[register]]
+id = "verification-to-birthday"
+rule = "A verification with a date of birth holds until the day after the next birthday at least 90 days away (identity.claim_min), so no birthday is lost to a check that ran out shortly before it. The app asks for the next one from 30 days before the end (identity.renew_window)."
+status = "decided"
+source = "owner O120, P04.2 verification §9.4 Y2, Y3; ADR 0051"
+code = ["services/issuer/src/issue.rs", "app/features/wallet/index.js"]
+
+[[register]]
+id = "namesake-question"
+rule = "Name and birthday belong to an account already, and no place of birth tells the two apart: the person is asked whether they had a Capita account before. Yes: the lost-key move with its 7 days. No, or several accounts fit: held until a person of the association decided in a video call."
+status = "decided"
+source = "owner O120, P04.2 verification §9.4 A4; ADR 0051"
+code = ["services/issuer/src/issue.rs", "services/issuer/src/namesake.rs", "app/features/verify/index.js"]
 
 [[register]]
 id = "renewal-by-holder"

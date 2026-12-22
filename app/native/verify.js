@@ -19,6 +19,8 @@ async function post(url, body) {
     // the face check (ADR 0038): may it be tried again, or is Didit next?
     e.retry = !!j.retry;
     e.didit = !!j.didit;
+    // "Did you have a Capita account before?" (ADR 0051): answered with this
+    e.question = j.question ?? null;
     throw e;
   }
   return j;
@@ -41,6 +43,13 @@ export const documentStart = (service, account, ticket, helper) =>
   post(new URL("/v1/document/start", service), {
     account: hex(account), ...(ticket ? { ticket } : {}), ...(helper ? { helper } : {}),
   });
+
+/**
+ * `POST /v1/before`: the answer to "Did you have a Capita account before?",
+ * asked when a finished check fits another account already (ADR 0051).
+ * Answers the claim, as the check itself would have.
+ */
+export const answerBefore = (service, question, before) => post(new URL("/v1/before", service), { question, before });
 
 /** `POST /v1/document/moves`: the steps of the challenge (movements, one blink), each try a new one. */
 export const documentMoves = (service, session) => post(new URL("/v1/document/moves", service), { session });

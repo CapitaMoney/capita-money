@@ -19,6 +19,16 @@
 //! capita-issuer <configuration file> revoke 0x<serial>
 //!                                                    sign the revocation of a claim
 //!
+//! capita-issuer <configuration file> trust-list <file.ml>
+//!                                                    put a newly fetched master list in place (monthly job, ADR 0051)
+//!
+//! Namesakes (ADR 0051), for the Verein board:
+//! capita-issuer <configuration file> namesakes       the verifications held because name and birthday fit another account
+//! capita-issuer <configuration file> namesake-of <family name> <given names> <YYYY-MM-DD>
+//!                                                    the held verifications of the person a document names
+//! capita-issuer <configuration file> namesake 0x<account> different | same 0x<other account>
+//!                                                    the board's verdict after the video call
+//!
 //! Face dedup (rule 33, ADR 0030), for the Verein board:
 //! capita-issuer <configuration file> cases           the verifications held, oldest first
 //! capita-issuer <configuration file> case-of <family name> <given names> <YYYY-MM-DD>
@@ -42,11 +52,12 @@ use capita_issuer::config::Config;
 use capita_issuer::dedup::Verdict;
 use capita_issuer::http::{serve, App};
 use capita_issuer::issue::Person;
+use capita_issuer::namesake::Case;
 use capita_issuer::store::Store;
 use capita_issuer::{hex, unhex_n};
 use capita_person_key::canonical::{Date, Name};
 
-const USAGE: &str = "usage: capita-issuer <configuration file> [key | revoke 0x<serial> | cases | case-of <family name> <given names> <YYYY-MM-DD> | decide <case> same|different | forget 0x<account>]";
+const USAGE: &str = "usage: capita-issuer <configuration file> [key | revoke 0x<serial> | trust-list <file.ml> | namesakes | namesake-of <family name> <given names> <YYYY-MM-DD> | namesake 0x<account> different|same [0x<other account>] | cases | case-of <family name> <given names> <YYYY-MM-DD> | decide <case> same|different | forget 0x<account>]";
 
 /// A day as `YYYY-MM-DD`.
 fn day(secs: u64) -> String {
@@ -54,6 +65,36 @@ fn day(secs: u64) -> String {
         || "?".into(),
         |d| format!("{:04}-{:02}-{:02}", d.year(), d.month(), d.day()),
     )
+}
+
+/// The person a document names, from the words of a command.
+fn person(family: String, given: Option<String>, born: Option<String>) -> Result<Person, String> {
+    let (Some(given), Some(born)) = (given, born) else {
+        return Err(USAGE.into());
+    };
+    Ok(Person::NameBirthdate {
+        name: Name { family, given },
+        born: Date::parse(&born).map_err(|e| format!("date of birth: {e}"))?,
+        place_of_birth: None,
+    })
+}
+
+/// An account from the words of a command, as the lists keep it.
+fn account(text: Option<&str>) -> Result<String, String> {
+    text.and_then(unhex_n::<32>)
+        .map(|account| hex(&account))
+        .ok_or_else(|| "account: 32 bytes in hexadecimal".into())
+}
+
+fn print_namesake(case: &Case) {
+    println!(
+        "account 0x{}  held since {}",
+        case.account,
+        day(case.opened)
+    );
+    for other in &case.others {
+        println!("  same name and birthday: account 0x{other}");
+    }
 }
 
 const NO_DEDUP: &str =
@@ -96,7 +137,17 @@ fn run() -> Result<(), String> {
             }
             let mut app = App::new(service, config.checks.test, challenger);
             if let Some(document) = &config.checks.document {
-                let rules = capita_issuer::ondevice::FaceRules::from_set(&config.rule_set()?);
+                let set = config.rule_set()?;
+                let rules = capita_issuer::ondevice::FaceRules::from_set(&set);
+                let most = set.verification.trust_list_max_age.value.0.secs();
+                let age = capita_issuer::trust::age(&document.trust, std::time::SystemTime::now())?
+                    .as_secs();
+                if most > 0 && age > most {
+                    eprintln!(
+                        "capita-issuer: WARNING: the list of country signing certificates is {} days old; is the monthly job running (services/issuer/deploy)?",
+                        age / 86_400
+                    );
+                }
                 let check = capita_issuer::document::DocumentCheck::load(document, rules)?;
                 eprintln!(
                     "capita-issuer: document check on – {} country signing certificates; face check {} (ondevice.policy); spot checks: {}",
@@ -127,6 +178,64 @@ fn run() -> Result<(), String> {
             println!("  signature           Ed25519 0x{}", hex(&signature));
             Ok(())
         }
+        (Some("trust-list"), Some(new)) => {
+            let document = config
+                .checks
+                .document
+                .as_ref()
+                .ok_or("[checks.document] is not configured")?;
+            let done = capita_issuer::trust::replace(&document.trust, Path::new(&new))?;
+            println!(
+                "{}: {} country signing certificates (before: {}); in use from the next start of the service",
+                document.trust.display(),
+                done.now,
+                done.before
+            );
+            Ok(())
+        }
+        (Some("namesakes"), _) => {
+            let cases = service.namesakes().open_cases()?;
+            if cases.is_empty() {
+                println!("no namesake is held");
+            }
+            cases.iter().for_each(print_namesake);
+            Ok(())
+        }
+        (Some("namesake-of"), Some(family)) => {
+            let person = person(family, args.next(), args.next())?;
+            let cases = service
+                .namesake_cases_of(&person)
+                .map_err(|e| e.to_string())?;
+            if cases.is_empty() {
+                println!("no verification of this person is held as a namesake");
+            }
+            cases.iter().for_each(print_namesake);
+            Ok(())
+        }
+        (Some("namesake"), Some(held)) => {
+            let held = account(Some(&held))?;
+            let same_as = match (args.next().as_deref(), args.next()) {
+                (Some("different"), None) => None,
+                (Some("same"), Some(other)) => Some(account(Some(&other))?),
+                _ => return Err(USAGE.into()),
+            };
+            let found = service.namesakes_mut().decide(
+                &held,
+                same_as.as_deref(),
+                capita_issuer::http::now(),
+            )?;
+            println!(
+                "{}",
+                match (found, same_as.is_some()) {
+                    (false, _) => "no such case is open",
+                    (true, true) =>
+                        "one person: verified again, the account moves to the new key (7 days, ADR 0028)",
+                    (true, false) =>
+                        "two people: verified again, this person gets an account of their own",
+                }
+            );
+            Ok(())
+        }
         (Some("cases"), _) => {
             let dedup = service.dedup().ok_or(NO_DEDUP)?;
             let cases = dedup.store().cases()?;
@@ -149,15 +258,7 @@ fn run() -> Result<(), String> {
             Ok(())
         }
         (Some("case-of"), Some(family)) => {
-            let (Some(given), Some(born), None) = (args.next(), args.next(), args.next()) else {
-                return Err(USAGE.into());
-            };
-            let born = Date::parse(&born).map_err(|e| format!("date of birth: {e}"))?;
-            let person = Person::NameBirthdate {
-                name: Name { family, given },
-                born,
-                place_of_birth: None,
-            };
+            let person = person(family, args.next(), args.next())?;
             let key = hex(&service.person_key_of(&person).map_err(|e| e.to_string())?);
             let dedup = service.dedup().ok_or(NO_DEDUP)?;
             match dedup.store().cases()?.into_iter().find(|c| c.person == key) {

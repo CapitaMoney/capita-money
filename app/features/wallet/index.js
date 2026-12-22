@@ -275,7 +275,7 @@ export function install(core) {
     if (!mine()) return;
     $("#settings-demo").hidden = real();
     const d = real() ? M.daysLeft(view(), now()) : L.daysLeft(state, now());
-    $("#verified-until").textContent = d === null ? t("Not verified yet.") : d > 0 ? t("Verified – {days} days left this year.", { days: d }) : t("Verification has run out.");
+    $("#verified-until").textContent = d === null ? t("Not verified yet.") : d > 0 ? t("Verified – {days} days left.", { days: d }) : t("Verification has run out.");
   });
 
   function list(ul, items) {
@@ -475,6 +475,17 @@ export function install(core) {
     } else {
       title.textContent = t("You are verified");
       text.textContent = t("{units} arrive on your birthdays once your date of birth is known: verify with your passport.");
+    }
+    // The month before its end: the next verification (ADR 0051).
+    const left = f.verified && real() ? M.daysLeft(view(), now()) : null;
+    if (left !== null && !f.leaving && left * 86400 <= (D.current().renewSeconds ?? 0)) {
+      const p = document.createElement("p");
+      p.textContent = t("Your verification ends in {days} days. Verify again so that your birthdays keep counting.", { days: left });
+      const b = document.createElement("button");
+      b.className = "btn";
+      b.dataset.go = "verify";
+      b.textContent = t("Verify again");
+      items.push(p, b);
     }
     card.replaceChildren(...items);
     list($("#recent"), f.history.slice(-4).reverse());

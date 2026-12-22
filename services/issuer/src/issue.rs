@@ -20,7 +20,8 @@
 //! |--------------------------------------|-------------------------|
 //! | is new                               | `credential.present`    |
 //! | belongs to this account              | `credential.present` (verified again) |
-//! | belongs to another account           | `credential.requestMove` (a lost key) |
+//! | belongs to another account, and the person says they had one before | `credential.requestMove` (a lost key) |
+//! | belongs to another account, and the person says they never had one  | held for the board: a namesake (ADR 0051) |
 //! | is new, but the same data under an earlier secret, or the former name the person states, belongs to this account | `credential.present`, the claim names the key it replaces |
 //!
 //! Whether a second account is refused is not decided here: the host
@@ -33,7 +34,7 @@
 use std::collections::BTreeSet;
 
 use capita_core::attributes::VerificationLevel;
-use capita_core::types::{AccountId, Timestamp};
+use capita_core::types::{AccountId, Date as Born, Timestamp};
 use capita_credential::encoding::{claim_bytes, revocation_bytes};
 use capita_credential::types::{Audience, Claim, IssuerId, Revocation, Serial, SubjectRef};
 use capita_door::check::{check_ticket, Verify};
@@ -45,6 +46,7 @@ use capita_rulefile::RuleSet;
 use ed25519_dalek::{Signer, SigningKey};
 
 use crate::dedup::{Dedup, Outcome};
+use crate::namesake::{Case, MemoryNamesakes, Namesakes, Verdict};
 use crate::store::{Record, Store};
 use crate::{hex, unhex_n};
 
@@ -59,6 +61,8 @@ impl Verify for Dalek {
         })
     }
 }
+
+const DAY: u64 = 86_400;
 
 /// Most people with the same canonical data the service tells apart.
 pub const MAX_NAMESAKES: u8 = 4;
@@ -168,6 +172,10 @@ pub struct Request {
     /// The face print of the chip photo, from a document check: compared
     /// and kept by face dedup when the rules switch it on, else dropped.
     pub face: Option<capita_face::embed::Print>,
+    /// The person's answer to „Did you have a Capita account before?“,
+    /// asked only when the same data belong to another account already
+    /// ([`Refusal::AskBefore`]); `None`: not asked yet.
+    pub before: Option<bool>,
 }
 
 /// The rule values the service follows, from the rules file.
@@ -177,8 +185,18 @@ pub struct Rules {
     pub basis: Basis,
     /// Youngest age verified, in years; 0 = none (`identity.minimum_age`).
     pub minimum_age: u8,
-    /// How long a claim holds, in seconds (`identity.membership_period`).
+    /// How long a claim without a date of birth holds, in seconds
+    /// (`identity.membership_period`).
     pub validity: u64,
+    /// A claim with a date of birth holds until the day after the next
+    /// birthday at least this many seconds away (`identity.claim_min`).
+    pub claim_min: u64,
+    /// Most document checks of one account a day; 0 = no limit
+    /// (`verification.sessions_per_day`).
+    pub sessions_per_day: u32,
+    /// How long before the end of a claim the app asks for the next check,
+    /// in seconds (`identity.renew_window`).
+    pub renew_window: u64,
     /// The verification level the claims state.
     pub level: u8,
     /// Face dedup at every document check (`identity.face_dedup`, rule 33).
@@ -187,8 +205,11 @@ pub struct Rules {
 
 impl Rules {
     /// The values of a rules file. `level` is what this service is trusted
-    /// to state; it cannot be above the highest level the rules know.
-    pub fn from_set(set: &RuleSet, level: u8) -> Result<Self, String> {
+    /// to state – without a number the level of a document check
+    /// (`verification.document_level`); it cannot be above the highest level
+    /// the rules know.
+    pub fn from_set(set: &RuleSet, level: Option<u8>) -> Result<Self, String> {
+        let level = level.unwrap_or(set.verification.document_level.value);
         let basis = Basis::from_word(set.identity.person_key_basis.value.as_str())
             .ok_or("identity.person_key_basis: unknown basis")?;
         if level == 0 || level > set.top_level() {
@@ -201,9 +222,32 @@ impl Rules {
             basis,
             minimum_age: set.identity.minimum_age.value,
             validity: set.identity.membership_period.value.0.secs(),
+            claim_min: set.identity.claim_min.value.0.secs(),
+            renew_window: set.identity.renew_window.value.0.secs(),
+            sessions_per_day: set.verification.sessions_per_day.value,
             level,
             face_dedup: set.identity.face_dedup.value,
         })
+    }
+
+    /// Until when a claim issued at `now` holds. With a date of birth: to
+    /// the end of the day after the next birthday that is at least
+    /// `claim_min` away, so that birthdays – the days money is created on –
+    /// are always covered and the next check falls before one.
+    fn claim_end(&self, born: Option<Born>, now: u64) -> Option<u64> {
+        let Some(born) = born else {
+            return now.checked_add(self.validity);
+        };
+        let day = |secs: u64| u32::try_from(secs / DAY).ok();
+        let earliest = Born::from_day_number(day(now)?.checked_add(day(self.claim_min)?)?).ok()?;
+        let age = born.age_on(earliest);
+        let birthday = born
+            .birthday(age)
+            .filter(|b| *b >= earliest)
+            .or_else(|| born.birthday(age.checked_add(1)?))?;
+        u64::from(birthday.day_number()?)
+            .checked_add(2)?
+            .checked_mul(DAY)
     }
 }
 
@@ -297,6 +341,16 @@ pub enum Refusal {
     /// Face dedup: the board found that this person holds an account
     /// already (rule 21).
     DoubleAccount,
+    /// The same name and birthday belong to another account already, and
+    /// nothing on the document tells the two apart: the person is asked
+    /// whether they had an account before ([`Request::before`]).
+    AskBefore,
+    /// They said they had none: a namesake. A person of the association
+    /// looks at the document in a video call first (ADR 0051).
+    HeldNamesake {
+        /// Where the person turns to.
+        contact: String,
+    },
     /// The store failed; nothing was issued.
     Store(String),
     /// No random numbers, or a clock outside the calendar.
@@ -316,7 +370,10 @@ impl std::fmt::Display for Refusal {
             Self::AccountOfAnotherPerson => f.write_str("account belongs to another person"),
             Self::NotPaid => f.write_str("no valid ticket"),
             Self::TooManyNamesakes => f.write_str("too many people with the same data"),
-            Self::Held { contact } => write!(
+            Self::AskBefore => f.write_str(
+                "somebody with the same name and birthday has an account; did you have a Capita account before?",
+            ),
+            Self::Held { contact } | Self::HeldNamesake { contact } => write!(
                 f,
                 "your verification needs a short check by a person before it counts; please contact {contact}"
             ),
@@ -348,6 +405,8 @@ impl Refusal {
             Self::TooManyNamesakes => "too-many-namesakes",
             Self::Held { .. } => "held",
             Self::DoubleAccount => "double-account",
+            Self::AskBefore => "ask-before",
+            Self::HeldNamesake { .. } => "held-namesake",
             Self::Key(_) => "key",
             Self::Store(_) => "store",
             Self::System(_) => "system",
@@ -363,10 +422,27 @@ pub struct Service<K: KeyService, S: Store> {
     signing: SigningKey,
     store: S,
     dedup: Option<Dedup>,
+    namesakes: Box<dyn Namesakes>,
+    contact: String,
 }
 
-/// A person key and the claim last issued for it, if any.
-type Found = ([u8; 32], Option<String>, Option<Record>);
+/// Whose the data of a person are, as far as the service can tell.
+struct Found {
+    /// The person key.
+    key: [u8; 32],
+    /// The tag that tells namesakes apart, if the document states a place
+    /// of birth.
+    tag: Option<String>,
+    /// The claim last issued for the key, if any.
+    record: Option<Record>,
+    /// Whether the board said the record is this person's.
+    decided: bool,
+    /// The other accounts these data may belong to.
+    accounts: Vec<String>,
+}
+
+/// Where a held person turns to when the configuration names nobody.
+const CONTACT: &str = "the association";
 
 impl<K: KeyService, S: Store> Service<K, S> {
     /// `key`: the secret of the person keys. `previous`: secrets used
@@ -387,7 +463,56 @@ impl<K: KeyService, S: Store> Service<K, S> {
             signing: SigningKey::from_bytes(signing_seed),
             store,
             dedup: None,
+            namesakes: Box::new(MemoryNamesakes::default()),
+            contact: CONTACT.into(),
         }
+    }
+
+    /// The service with the board's list of namesakes (ADR 0051) and the
+    /// address a held person turns to.
+    #[must_use]
+    pub fn with_namesakes(
+        mut self,
+        namesakes: Box<dyn Namesakes>,
+        contact: Option<String>,
+    ) -> Self {
+        self.namesakes = namesakes;
+        if let Some(contact) = contact {
+            self.contact = contact;
+        }
+        self
+    }
+
+    /// The board's list of namesakes.
+    #[must_use]
+    pub fn namesakes(&self) -> &dyn Namesakes {
+        self.namesakes.as_ref()
+    }
+
+    /// The board's list of namesakes.
+    pub fn namesakes_mut(&mut self) -> &mut dyn Namesakes {
+        self.namesakes.as_mut()
+    }
+
+    /// The open namesake cases of the person a document names: the board
+    /// finds the case in the video call.
+    ///
+    /// # Errors
+    /// Data without canonical form, or the list cannot be read.
+    pub fn namesake_cases_of(&self, person: &Person) -> Result<Vec<Case>, Refusal> {
+        let mut accounts = Vec::new();
+        for key in std::iter::once(&self.key).chain(&self.previous) {
+            match self.find(key, person, None) {
+                Ok(found) => accounts.extend(found.accounts),
+                Err(Refusal::TooManyNamesakes) => {}
+                Err(why) => return Err(why),
+            }
+        }
+        let cases = self.namesakes.open_cases().map_err(Refusal::Store)?;
+        Ok(cases
+            .into_iter()
+            .filter(|case| case.others.iter().any(|other| accounts.contains(other)))
+            .collect())
     }
 
     /// The service with face dedup (rule 33): used when the rules switch it
@@ -416,7 +541,7 @@ impl<K: KeyService, S: Store> Service<K, S> {
     /// Data without canonical form, too many namesakes, the key service
     /// failed.
     pub fn person_key_of(&self, person: &Person) -> Result<[u8; 32], Refusal> {
-        self.find(&self.key, person).map(|(key, _, _)| key)
+        self.find(&self.key, person, None).map(|found| found.key)
     }
 
     /// The keyed function of the person keys (for the log).
@@ -444,33 +569,104 @@ impl<K: KeyService, S: Store> Service<K, S> {
     }
 
     /// The key of a person under one secret, and the claim last issued for
-    /// it. Namesakes: the first key whose record carries the same tag – or
-    /// no tag on either side – is this person; otherwise the first free
-    /// one.
-    fn find(&self, key: &K, person: &Person) -> Result<Found, Refusal> {
+    /// it. Of the keys whose record carries the same tag – or no tag on
+    /// either side – this person's is the one the board said it is, else the
+    /// one bound to this very account, else the first; one the board said is
+    /// somebody else's never is. Without any: the first free one.
+    fn find(&self, key: &K, person: &Person, account: Option<&str>) -> Result<Found, Refusal> {
         let data = person.canonical().map_err(Refusal::Data)?;
         let tag = person
             .discriminator()
             .map(|d| namesake_tag(key, &data, &d).map(|tag| hex(&tag)))
             .transpose()
             .map_err(Refusal::Key)?;
+        let mut free = None;
+        let mut best: Option<(u8, [u8; 32], Record)> = None;
+        let mut accounts = Vec::new();
         for counter in 0..MAX_NAMESAKES {
             let candidate = person_key(key, &data, counter).map_err(Refusal::Key)?;
             let Some(record) = self.store.by_person(&hex(&candidate)) else {
-                return Ok((candidate, tag, None));
+                free = Some(candidate);
+                break;
             };
             let same = match (&tag, &record.namesake_tag) {
                 (Some(mine), Some(theirs)) => mine == theirs,
                 _ => true,
             };
-            if same {
-                // A tag once known stays known: a later check without the
-                // further fact must not make this person match everybody.
-                let tag = tag.or_else(|| record.namesake_tag.clone());
-                return Ok((candidate, tag, Some(record)));
+            if !same {
+                continue;
+            }
+            let own = account == Some(record.account.as_str());
+            let verdict = match account {
+                Some(account) if !own => self
+                    .namesakes
+                    .verdict(account, &record.account)
+                    .map_err(Refusal::Store)?,
+                _ => None,
+            };
+            let rank = match (own, verdict) {
+                (true, _) => 3,
+                (_, Some(Verdict::Same)) => 2,
+                (_, None) => 1,
+                (_, Some(Verdict::Different)) => continue,
+            };
+            if !own {
+                accounts.push(record.account.clone());
+            }
+            if best
+                .as_ref()
+                .is_none_or(|(rank_so_far, ..)| rank > *rank_so_far)
+            {
+                best = Some((rank, candidate, record));
             }
         }
-        Err(Refusal::TooManyNamesakes)
+        if let Some((rank, key, record)) = best {
+            // A tag once known stays known: a later check without the
+            // further fact must not make this person match everybody.
+            return Ok(Found {
+                key,
+                tag: tag.or_else(|| record.namesake_tag.clone()),
+                record: Some(record),
+                decided: rank == 2,
+                accounts,
+            });
+        }
+        Ok(Found {
+            key: free.ok_or(Refusal::TooManyNamesakes)?,
+            tag,
+            record: None,
+            decided: false,
+            accounts,
+        })
+    }
+
+    /// Whether these data may move the account they already belong to
+    /// (ADR 0051): only after the person said they had one before – a
+    /// namesake would else lock a stranger's account – and only if there is
+    /// one such account; everything else a person of the association
+    /// decides.
+    fn may_move(
+        &mut self,
+        found: &Found,
+        account: &str,
+        before: Option<bool>,
+        now: u64,
+    ) -> Result<(), Refusal> {
+        if found.decided {
+            return Ok(());
+        }
+        match before {
+            None => Err(Refusal::AskBefore),
+            Some(true) if found.accounts.len() == 1 => Ok(()),
+            Some(_) => {
+                self.namesakes
+                    .hold(account, &found.accounts, now)
+                    .map_err(Refusal::Store)?;
+                Err(Refusal::HeldNamesake {
+                    contact: self.contact.clone(),
+                })
+            }
+        }
     }
 
     /// Issues a claim for `request` at `now` (seconds since the Unix
@@ -485,6 +681,7 @@ impl<K: KeyService, S: Store> Service<K, S> {
             ticket,
             helper,
             face,
+            before,
         } = request;
         if person.basis() != rules.basis {
             return Err(Refusal::WrongBasis);
@@ -502,28 +699,39 @@ impl<K: KeyService, S: Store> Service<K, S> {
         // this service besides the person key.
         let born = person
             .born()
-            .map(|born| capita_core::types::Date::new(born.year(), born.month(), born.day()))
+            .map(|born| Born::new(born.year(), born.month(), born.day()))
             .transpose()
             .map_err(|_| Refusal::System("date of birth outside the calendar"))?;
         let account_hex = hex(&account);
-        let (key, tag, found) = self.find(&self.key, &person)?;
-        let (action, replaces) = match found {
+        let found = self.find(&self.key, &person, Some(&account_hex))?;
+        let (action, replaces) = match &found.record {
             Some(record) if record.account == account_hex => (Action::Present, None),
-            Some(record) => (Self::move_from(&record)?, None),
-            None => {
-                let earlier = self.earlier(&person, former.as_ref(), &account_hex)?;
-                match earlier {
-                    Some((old, record)) if record.account == account_hex => {
-                        (Action::Present, Some(old))
-                    }
-                    Some((old, record)) => (Self::move_from(&record)?, Some(old)),
-                    None if self.store.by_account(&account_hex).is_some() => {
-                        return Err(Refusal::AccountOfAnotherPerson)
-                    }
-                    None => (Action::Present, None),
-                }
+            Some(record) => {
+                let action = Self::move_from(record)?;
+                self.may_move(&found, &account_hex, before, now)?;
+                (action, None)
             }
+            None => match self.earlier(&person, former.as_ref(), &account_hex)? {
+                Some(old) => {
+                    let record = old
+                        .record
+                        .as_ref()
+                        .ok_or(Refusal::System("an earlier key without a record"))?;
+                    if record.account == account_hex {
+                        (Action::Present, Some(old.key))
+                    } else {
+                        let action = Self::move_from(record)?;
+                        self.may_move(&old, &account_hex, before, now)?;
+                        (action, Some(old.key))
+                    }
+                }
+                None if self.store.by_account(&account_hex).is_some() => {
+                    return Err(Refusal::AccountOfAnotherPerson)
+                }
+                None => (Action::Present, None),
+            },
         };
+        let Found { key, tag, .. } = found;
         let ticket = match &self.settings.payment {
             Payment::Off => None,
             Payment::Tickets { codes, doors } => {
@@ -568,8 +776,8 @@ impl<K: KeyService, S: Store> Service<K, S> {
         };
         let mut serial = [0u8; 16];
         getrandom::fill(&mut serial).map_err(|_| Refusal::System("no random numbers"))?;
-        let expires = now
-            .checked_add(rules.validity)
+        let expires = rules
+            .claim_end(born, now)
             .ok_or(Refusal::System("clock outside the calendar"))?;
         let claim = Claim {
             issuer: self.settings.issuer,
@@ -623,10 +831,11 @@ impl<K: KeyService, S: Store> Service<K, S> {
         person: &Person,
         former: Option<&Person>,
         account_hex: &str,
-    ) -> Result<Option<([u8; 32], Record)>, Refusal> {
+    ) -> Result<Option<Found>, Refusal> {
         for old in &self.previous {
-            if let (key, _, Some(record)) = self.find(old, person)? {
-                return Ok(Some((key, record)));
+            let found = self.find(old, person, Some(account_hex))?;
+            if found.record.is_some() {
+                return Ok(Some(found));
             }
         }
         let Some(former) = former else {
@@ -640,10 +849,10 @@ impl<K: KeyService, S: Store> Service<K, S> {
         }
         let keys = std::iter::once(&self.key).chain(&self.previous);
         for key in keys {
-            if let (old, _, Some(record)) = self.find(key, former)? {
-                if record.account == account_hex {
-                    return Ok(Some((old, record)));
-                }
+            let found = self.find(key, former, Some(account_hex))?;
+            let own = |record: &Record| record.account == account_hex;
+            if found.record.as_ref().is_some_and(own) {
+                return Ok(Some(found));
             }
         }
         Err(Refusal::FormerDataUnknown)

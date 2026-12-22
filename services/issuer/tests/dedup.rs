@@ -109,6 +109,9 @@ fn settings(face_dedup: bool, payment: Payment) -> Settings {
             basis: Basis::NameBirthdate,
             minimum_age: 0,
             validity: YEAR,
+            claim_min: 0,
+            renew_window: 0,
+            sessions_per_day: 0,
             level: 1,
             face_dedup,
         },
@@ -151,6 +154,7 @@ fn document(account: u8, person: Person, print: Print) -> Request {
         ticket: None,
         helper: None,
         face: Some(print),
+        before: None,
     }
 }
 

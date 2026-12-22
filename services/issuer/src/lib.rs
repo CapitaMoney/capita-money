@@ -33,6 +33,10 @@
 //! - [`dedup`]: face dedup (rule 33, `docs/adr/0030-face-dedup.md`): one
 //!   person with two documents is held for the Verein board. Switched by
 //!   the rules file, off until the legal check.
+//! - [`namesake`]: two people with one name and birthday (ADR 0051): the
+//!   board's list.
+//! - [`trust`]: the list of the countries' signing certificates, renewed
+//!   every month (ADR 0051).
 //! - [`http`]: the interface for apps.
 
 #![forbid(unsafe_code)]
@@ -43,10 +47,12 @@ pub mod dedup;
 pub mod document;
 pub mod http;
 pub mod issue;
+pub mod namesake;
 pub mod ondevice;
 pub mod phone;
 pub mod relay;
 pub mod store;
+pub mod trust;
 
 /// Bytes as lower-case hexadecimal text.
 #[must_use]

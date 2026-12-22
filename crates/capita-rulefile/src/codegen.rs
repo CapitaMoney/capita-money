@@ -288,9 +288,18 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
          \x20   pub const TITLE: &str = {title:?};\n\
          \x20   /// The version of the owner's rules diary the set mirrors.\n\
          \x20   pub const DIARY: &str = {diary:?};\n\
-         \x20   /// How long a verification holds (`identity.membership_period`).\n\
+         \x20   /// How long a verification without a date of birth holds\n\
+         \x20   /// (`identity.membership_period`).\n\
          \x20   pub const MEMBERSHIP_PERIOD: capita_core::types::Duration =\n\
          \x20       capita_core::types::Duration::from_secs({membership});\n\
+         \x20   /// The longest a verification can hold (`identity.claim_min`,\n\
+         \x20   /// ADR 0051).\n\
+         \x20   pub const LONGEST_CLAIM: capita_core::types::Duration =\n\
+         \x20       capita_core::types::Duration::from_secs({longest});\n\
+         \x20   /// How long before its end the app asks for the next\n\
+         \x20   /// verification (`identity.renew_window`).\n\
+         \x20   pub const RENEW_WINDOW: capita_core::types::Duration =\n\
+         \x20       capita_core::types::Duration::from_secs({renew});\n\
          \x20   /// What the person key is made from (`identity.person_key_basis`).\n\
          \x20   pub const PERSON_KEY_BASIS: &str = {basis:?};\n\
          \x20   /// Youngest age at which a person is verified, in years; 0 = none\n\
@@ -411,6 +420,8 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
         diary = set.set.diary,
         module = module_name(&set.set.name),
         membership = set.identity.membership_period.value.0.secs(),
+        longest = set.longest_claim().secs(),
+        renew = set.identity.renew_window.value.0.secs(),
         basis = set.identity.person_key_basis.value.as_str(),
         age = set.identity.minimum_age.value,
         delay = set.identity.key_move_delay.value.0.secs(),

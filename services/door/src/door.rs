@@ -250,6 +250,11 @@ impl<S: Store> Door<S> {
         if count == 0 {
             return Err(Refusal::Request("at least one ticket"));
         }
+        if rules.ticket_price == 0 {
+            return Err(Refusal::Request(
+                "a verification is free (verification.price_eur): no ticket is needed",
+            ));
+        }
         let price = rules
             .ticket_price
             .checked_mul(u64::from(count))
