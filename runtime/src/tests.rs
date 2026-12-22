@@ -1805,11 +1805,12 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
             .day_number()
             .unwrap();
         days.push(day_record(birthday_day));
-        // The same day with the age ladder in force (ADR 0050).
+        // The same numbers with the age ladder in force (ADR 0050), under a
+        // far day of its own.
         let mut climbed = pallet_capita::DayRecords::<Runtime>::get(birthday_day).unwrap();
         climbed.dose_step = Some(Amount::from_cents(200));
         days.push(json!({
-            "day": birthday_day,
+            "day": birthday_day + 10_000,
             "bytes": hex(&climbed.encode()),
             "view": day_view(&climbed),
         }));
