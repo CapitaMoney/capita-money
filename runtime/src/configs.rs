@@ -553,6 +553,7 @@ impl pallet_capita_family::Config for Runtime {
     type ChildCalls = crate::family::ChildCalls;
     type SpendingCalls = crate::family::SpendingCalls;
     type ObjectingCalls = crate::family::ObjectingCalls;
+    type AccreditorOrigin = EnsureRoot<AccountId>;
     type ParentLevel = DocumentLevel;
     type OwnCheckFromAge = OwnCheckFromAge;
     type ParentCheckUntilAge = ParentCheckUntilAge;
