@@ -268,8 +268,9 @@ fn runs<T: Sync>(
 type Part = fn(&Params, EscrowRules, &mut String) -> Result<(), Broken>;
 
 /// The parts of the page, by name.
-const PARTS: [(&str, Part); 7] = [
+const PARTS: [(&str, Part); 8] = [
     ("worlds", worlds),
+    ("leftover", leftover),
     ("groups", groups),
     ("sizes", sizes),
     ("dates", seasons),
@@ -382,6 +383,47 @@ fn worlds(params: &Params, escrow: EscrowRules, out: &mut String) -> Result<(), 
             run.years.iter().skip(1).map(|y| y.after_a_year).collect()
         });
         let _ = writeln!(out, "| {} | {low} | {fit} | {high} |", dials.name());
+    }
+    Ok(())
+}
+
+fn leftover(params: &Params, escrow: EscrowRules, out: &mut String) -> Result<(), Broken> {
+    const BELOW: [u32; 4] = [5, 10, 20, 30];
+    let mut items = Vec::new();
+    for below in BELOW {
+        for wants in WANTS {
+            for step in 1..=4 {
+                items.push((below, wants, step));
+            }
+        }
+    }
+    let best = SETS[3];
+    let done = runs(&items, escrow, |&(below, wants, step)| {
+        let mut params = frozen(params, step);
+        params.issuance.dose.empty_below = percent(below);
+        (params, World { wants, ..calm() })
+    })?;
+    let _ = writeln!(
+        out,
+        "\n### What counts as empty\n\nThe ten needs with a quarter savers, hold above {} %, rise above {} %. Too low / fits / too high out of ten.\n\n| Empty = less left than | wallets empty, need about 100 % | too low / fits / too high |\n|---|---|---|",
+        best.hold, best.rise
+    );
+    for (below, runs) in BELOW.iter().zip(done.chunks(WANTS.len() * 4)) {
+        let rules = Dials {
+            below: *below,
+            ..best
+        }
+        .on(params.issuance.dose, 100);
+        let (low, fit, high) = score(&rules, runs, |run| {
+            run.decisions.iter().skip(1).map(|d| d.used).collect()
+        });
+        // The third of the needs is the world content with step 1.
+        let calm = runs[2 * 4].decisions.last().map(|d| d.used);
+        let _ = writeln!(
+            out,
+            "| {below} % of the last payout | {} % | {low} / {fit} / {high} |",
+            in_percent(calm.unwrap_or_default().empty_share())
+        );
     }
     Ok(())
 }

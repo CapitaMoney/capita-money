@@ -23,7 +23,7 @@ With earn only (rule 3) the uncovered room is a trap: at one turn a year no birt
 + The owner can set every open number of task 1.12 without a code change.
 + With one step per window the ladder reaches 4 after three rises at the earliest: at least four years from the day it comes into force.
 − `Params` and `LiveNumbers` grew: test chains start fresh (`spec_version` 23). Weights are estimates until the next measurement on capita-mini.
-− Members can still park Capita with somebody else to look empty; it takes more than a third of all buyers to move the step, and `min_active_members` keeps small groups from deciding.
+− Members can still park Capita with somebody else to look empty; it takes about a fifth of all members to move the step (simulated, [ADR 0080](0080-economy-simulator.md): one collector can empty many wallets), and `min_active_members` keeps small groups from deciding.
 − A changed `empty_below` reaches a member with the next payment, not at once.
 − The rule check has no wallets, so it shows the ladder on its first step only.
 - Offene Frage (task 1.12): the values above; the lid per country instead of one switch for all; whether the yearly cap stays once the ladder is in force (C-V6 proposes one "food switch" per country for lid and cap).

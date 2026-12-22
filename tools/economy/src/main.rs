@@ -30,7 +30,7 @@ use capita_rulefile::RuleSet;
 const USAGE: &str = "usage: economy ladder [--part NAME] [--rules FILE]
        economy run [--people N] [--years N] [--wants CAPITA] [--seed N] [--rules FILE]
   ladder  the tables of docs/payout-ladder-values.md, as Markdown; --part: one of
-          worlds groups sizes dates shocks guesses switches
+          worlds leftover groups sizes dates shocks guesses switches
   run     one world, year by year; stops at the first cent too many or too few";
 
 fn main() -> ExitCode {
