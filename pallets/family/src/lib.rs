@@ -82,6 +82,8 @@ pub fn child_account(family: &[u8; 32], number: u32) -> [u8; 32] {
     sp_io::hashing::blake2_256(&child_bytes(family, number))
 }
 
+// A claim is large and the other call small: a call lives for one extrinsic.
+#[allow(clippy::large_enum_variant)]
 #[frame_support::pallet]
 pub mod pallet {
     use alloc::boxed::Box;

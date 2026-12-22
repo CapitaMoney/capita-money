@@ -243,7 +243,7 @@ fn the_other_parent_asks_for_the_account_and_does_not_take_it() {
         let kid = child(2, 0);
         let offer = claim(&kid, 1, Some(SIX));
         assert_ok!(Family::add_child(origin(&dad), offer, SIGNATURE, true));
-        assert_eq!(with(|s| s.moves.clone()), [kid.clone()]);
+        assert_eq!(with(|s| s.moves.clone()), vec![kid.clone()]);
         assert!(with(|s| s.presented.is_empty()));
     });
 }
