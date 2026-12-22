@@ -416,7 +416,7 @@ impl FaceCheck {
         person: &embed::Print,
         frames: &[RgbImage],
     ) -> Result<Outcome, Error> {
-        self.measure_take(steps, || Ok(*person), frames)
+        self.measure_take(steps, || Ok(person.clone()), frames)
             .map(|(outcome, _)| outcome)
     }
 
