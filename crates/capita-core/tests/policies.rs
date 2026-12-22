@@ -16,15 +16,16 @@
 )]
 
 use capita_core::attributes::VerificationLevel;
+use capita_core::issuance::dose::{signal, DoseStep, Signal, UseCounts, UseRecord};
 use capita_core::issuance::policy::{
     BackingPolicy, DistributionPolicy, PayoutPolicy, Policies, ReleasePolicy,
 };
 use capita_core::issuance::schedule::{live_numbers, DayCounts};
 use capita_core::params::{
-    AgeGroup, AgeGroups, BackingParams, BaselineParams, CountryGni, GniParams, IssuanceParams,
-    PayoutCeilingParams, WelcomeParams, YearlyCap,
+    AgeGroup, AgeGroups, BackingParams, BaselineParams, CountryGni, DoseParams, GniParams,
+    IssuanceParams, PayoutCeilingParams, WelcomeParams, YearlyCap,
 };
-use capita_core::types::{Amount, CountryCode, Factor, WeightedYears};
+use capita_core::types::{Amount, Balance, CountryCode, Date, Factor, Share, WeightedYears};
 
 fn cents(n: u64) -> Amount {
     Amount::from_cents(n)
@@ -77,6 +78,20 @@ fn rules(policy: Policies) -> IssuanceParams {
             money_target_months: 2,
         },
         new_member_hold_days: 0,
+        dose: DoseParams {
+            start: capita(1),
+            rise: capita(1),
+            max: capita(4),
+            step_month: 1,
+            step_day: 1,
+            window_days: 365,
+            min_active_members: 1_000,
+            unspent_hold_above: Share::from_ppm(500_000).unwrap(),
+            empty_rise_above: Share::from_ppm(333_333).unwrap(),
+            empty_below: Share::from_ppm(100_000).unwrap(),
+            working_age_lid: false,
+            elderly_factor: Factor::ONE,
+        },
     }
 }
 
@@ -90,6 +105,7 @@ fn day() -> DayCounts {
         weight_of_verified_members: years(1_800),
         market_revenue_last_365_days: capita(12_000),
         capita_in_circulation: capita(3_000),
+        dose_step: None,
     }
 }
 
@@ -247,6 +263,7 @@ fn a_drought_pays_the_baseline_whatever_the_release_rate() {
             weight_of_verified_members: years(1_800),
             market_revenue_last_365_days: capita(3_720),
             capita_in_circulation: capita(3_000),
+            dose_step: None,
         };
         let earlier = vec![capita(2); 500];
         let n = live_numbers(&r, &d, &earlier, Some(capita(2))).unwrap();
@@ -265,6 +282,8 @@ fn expected_birthday(p: PayoutPolicy, age: u16, de: bool, paid: Amount) -> Amoun
             _ => u64::from(age),
         },
         PayoutPolicy::FlatPerPerson => 1,
+        // The full age: the working-age lid is off.
+        PayoutPolicy::AgeLadder => u64::from(age),
     };
     let cap = if de { capita(54_000) } else { capita(240) };
     cents(paid.cents() * weight).min(cap)
@@ -337,6 +356,11 @@ fn no_combination_pays_more_than_the_room_on_one_day() {
                     };
                     let r = rules(policy);
                     let n = live_numbers(&r, &day(), &[capita(3); 400], Some(capita(3))).unwrap();
+                    if r.follows_ladder() {
+                        // The ladder pays its step whatever the room is.
+                        assert_eq!(n.paid_per_weighted_year(), capita(1));
+                        continue;
+                    }
                     let spent = u128::from(n.paid_per_weighted_year().cents())
                         * u128::from(n.total_age_weight.millionths())
                         / u128::from(WeightedYears::SCALE);
@@ -346,4 +370,171 @@ fn no_combination_pays_more_than_the_room_on_one_day() {
             }
         }
     }
+}
+
+// ----------------------------------------------------------- the age ladder
+
+fn ladder() -> IssuanceParams {
+    rules(Policies {
+        payout: PayoutPolicy::AgeLadder,
+        ..Policies::default()
+    })
+}
+
+fn balance(cents: i64) -> Balance {
+    Balance::from_cents(cents)
+}
+
+/// 1 200 members who got 100 each.
+fn used(unspent_percent: u64, buyers: u32, empty: u32) -> UseCounts {
+    UseCounts {
+        members: 1_200,
+        paid: capita(120_000),
+        unspent: capita(1_200 * unspent_percent),
+        buyers,
+        empty,
+    }
+}
+
+#[test]
+fn the_ladder_pays_its_step_without_any_sale() {
+    let r = ladder();
+    let mut d = day();
+    d.market_revenue_last_365_days = Amount::ZERO;
+    // The first day: the start.
+    let n = live_numbers(&r, &d, &[], None).unwrap();
+    assert_eq!(n.uncovered_room, Amount::ZERO);
+    assert_eq!(n.paid_per_weighted_year(), capita(1));
+    assert_eq!(
+        r.birthday_payout(40, None, n.paid_per_weighted_year())
+            .unwrap(),
+        capita(40)
+    );
+    d.dose_step = Some(capita(3));
+    let n = live_numbers(&r, &d, &[], None).unwrap();
+    assert_eq!(n.paid_per_weighted_year(), capita(3));
+    // Another formula does not see the step.
+    let old = rules(Policies::default());
+    let n = live_numbers(&old, &d, &[], None).unwrap();
+    assert_eq!(n.dose_step, None);
+    assert_eq!(n.paid_per_weighted_year(), Amount::ZERO);
+}
+
+#[test]
+fn lid_and_elderly_factor_are_switches_of_the_ladder() {
+    let mut r = ladder();
+    let weight = |r: &IssuanceParams, age| r.weight_of_age(age).unwrap();
+    for age in [0, 17, 40, 64, 65, 90] {
+        assert_eq!(weight(&r, age), years(u64::from(age)));
+    }
+    r.dose.working_age_lid = true;
+    assert_eq!(weight(&r, 40), years(18));
+    assert_eq!(weight(&r, 65), years(65));
+    r.dose.elderly_factor = Factor::from_ppm(1_500_000);
+    assert_eq!(weight(&r, 64), years(18));
+    assert_eq!(weight(&r, 80), years(120));
+}
+
+#[test]
+fn the_two_signals() {
+    let r = ladder().dose;
+    // Too many: more than half unused. Exactly half is not more.
+    assert_eq!(signal(&r, &used(51, 900, 0)), Signal::Unused);
+    assert_eq!(signal(&r, &used(50, 900, 0)), Signal::Quiet);
+    // Too few: more than a third of the buyers ran empty.
+    assert_eq!(signal(&r, &used(20, 900, 301)), Signal::Empty);
+    assert_eq!(signal(&r, &used(20, 900, 299)), Signal::Quiet);
+    // Both: hold.
+    assert_eq!(signal(&r, &used(51, 900, 900)), Signal::Unused);
+    // Too few people say nothing.
+    let few = UseCounts {
+        members: 999,
+        ..used(20, 900, 900)
+    };
+    assert_eq!(signal(&r, &few), Signal::TooFewMembers);
+    // Nobody at all, and no such limit: quiet, no division by zero.
+    let mut open = r;
+    open.min_active_members = 0;
+    assert_eq!(signal(&open, &UseCounts::default()), Signal::Quiet);
+}
+
+#[test]
+fn the_step_rises_once_a_year_up_to_the_highest_and_never_falls() {
+    let mut r = ladder().dose;
+    let new_year = |year| {
+        let date = Date::new(year, 1, 1).unwrap();
+        (date, date.day_number().unwrap())
+    };
+    // In force since 2 July 2027: on 1 January 2028 half a window only.
+    let first = Date::new(2027, 7, 2).unwrap().day_number().unwrap();
+    let mut step = DoseStep::first(&r, first);
+    let (date, day) = new_year(2028);
+    assert!(!step.is_due(&r, date, day));
+    // Then every 1 January, and on no other day.
+    let mut amounts = Vec::new();
+    for year in 2029..=2033 {
+        let (date, day) = new_year(year);
+        assert!(step.is_due(&r, date, day), "{year}");
+        assert!(!step.is_due(&r, date.next().unwrap(), day + 1));
+        step = step.after(&r, Signal::Empty, day).unwrap();
+        amounts.push(step.amount.cents());
+    }
+    assert_eq!(amounts, [200, 300, 400, 400, 400]);
+    let (_, day) = new_year(2034);
+    for s in [Signal::Unused, Signal::Quiet, Signal::TooFewMembers] {
+        assert_eq!(step.after(&r, s, day).unwrap(), step);
+    }
+    // A lower maximum in later rules takes nothing away.
+    r.max = capita(2);
+    assert_eq!(step.after(&r, Signal::Empty, day).unwrap(), step);
+}
+
+#[test]
+fn a_member_is_counted_by_what_is_left_of_the_last_payout() {
+    let r = ladder().dose;
+    // The welcome gift opens the record and counts nothing.
+    let record = UseRecord::first(10);
+    assert_eq!(record.counted, UseCounts::default());
+    let record = record.moved(&r, balance(0), true).unwrap();
+    assert_eq!(record.counted, UseCounts::default());
+    // 40 paid, 41 in the wallet: at most the payout is unspent. Who paid
+    // somebody before is a buyer.
+    let record = record.paid(&r, 400, capita(40), balance(4_100)).unwrap();
+    assert_eq!(record.day, 400);
+    let full = UseCounts {
+        members: 1,
+        paid: capita(40),
+        unspent: capita(40),
+        buyers: 1,
+        empty: 0,
+    };
+    assert_eq!(record.counted, full);
+    // Exactly a tenth left is not empty, a cent less is.
+    let at = |left| record.moved(&r, balance(left), true).unwrap().counted;
+    assert_eq!((at(400).empty, at(400).unspent), (0, capita(4)));
+    assert_eq!((at(399).empty, at(399).unspent), (1, cents(399)));
+    // Below zero is empty too.
+    assert_eq!((at(-5).empty, at(-5).unspent), (1, Amount::ZERO));
+    // Two payouts without paying anybody: no buyer, however little is left.
+    let quiet = record.paid(&r, 765, capita(41), balance(0)).unwrap();
+    assert_eq!((quiet.counted.buyers, quiet.counted.empty), (0, 0));
+    // Counts add up and come apart again.
+    let sum = full.plus(at(399)).unwrap();
+    assert_eq!(sum.minus(full).unwrap(), at(399));
+    assert!(full.minus(sum).is_err());
+}
+
+#[test]
+fn the_dials_of_the_ladder_are_checked() {
+    let good = ladder();
+    good.validate().unwrap();
+    let bad = |change: &dyn Fn(&mut IssuanceParams)| {
+        let mut r = good.clone();
+        change(&mut r);
+        assert!(r.validate().is_err());
+    };
+    bad(&|r| r.dose.start = capita(5));
+    bad(&|r| (r.dose.step_month, r.dose.step_day) = (2, 29));
+    bad(&|r| r.dose.window_days = 0);
+    bad(&|r| r.dose.window_days = 366);
 }

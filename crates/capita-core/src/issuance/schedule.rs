@@ -37,6 +37,9 @@
 //! ([`birthday_payout`]); once, at the first verification, the
 //! [`welcome_gift`].
 //!
+//! With the payout formula `age-ladder` a weighted year pays the step of
+//! the ladder instead ([`super::dose`], ADR 0050).
+//!
 //! The functions here are the formulas of the first named implementation
 //! of each open formula (ADR 0036). Which one is in force the rules name
 //! (`issuance.<formula>.policy`, [`crate::issuance::policy`], ADR 0037):
@@ -103,6 +106,9 @@ pub struct DayCounts {
     /// All issued Capita: payouts, seeds, bought Capita, minus what was
     /// burnt.
     pub capita_in_circulation: Amount,
+    /// The step of the age ladder today ([`super::dose`]), if the host
+    /// keeps one; `None`: the ladder is at its start.
+    pub dose_step: Option<Amount>,
 }
 
 /// The live numbers of one day (ADR 0036; spec `payout-variables.md`).
@@ -138,13 +144,19 @@ pub struct LiveNumbers {
     pub payout_ceiling: Amount,
     /// Rise or fall of the baseline since the day before.
     pub distribution_baseline_change: BaselineChange,
+    /// The step of the age ladder, while the payout formula `age-ladder`
+    /// is in force: then a weighted year pays this, whatever the market
+    /// covers.
+    pub dose_step: Option<Amount>,
 }
 
 impl LiveNumbers {
     /// What one weighted year of age is paid today.
     #[must_use]
     pub fn paid_per_weighted_year(&self) -> Amount {
-        paid_per_weighted_year(self.distribution_baseline, self.payout_ceiling)
+        self.dose_step.unwrap_or_else(|| {
+            paid_per_weighted_year(self.distribution_baseline, self.payout_ceiling)
+        })
     }
 }
 
@@ -375,5 +387,8 @@ pub fn live_numbers(
             earlier_baselines.last().copied(),
             distribution_baseline,
         ),
+        dose_step: rules
+            .follows_ladder()
+            .then(|| counts.dose_step.unwrap_or(rules.dose.start)),
     })
 }

@@ -27,6 +27,7 @@
 //!
 //! Both obey the claim window: what fell due longer ago lapses.
 
+pub mod dose;
 pub mod policy;
 pub mod schedule;
 

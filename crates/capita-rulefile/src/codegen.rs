@@ -20,7 +20,8 @@
 
 use core::fmt::Write as _;
 
-use capita_core::params::{AgeGroup, ClosedBalance, IssuanceParams, Params, YearlyCap};
+use capita_core::params::{AgeGroup, ClosedBalance, DoseParams, IssuanceParams, Params, YearlyCap};
+use capita_core::types::{Amount, Share};
 
 use crate::{Error, RuleSet};
 
@@ -105,6 +106,7 @@ fn issuance_source(i: &IssuanceParams) -> String {
          \x20               }},\n\
          \x20               backing: capita_core::params::BackingParams {{ money_target_months: {months} }},\n\
          \x20               new_member_hold_days: {new_member_hold_days},\n\
+         \x20               dose: {dose},\n\
          \x20           }}",
         min_level = i.min_level.0,
         working_from_age = i.age_group.working_from_age,
@@ -125,6 +127,40 @@ fn issuance_source(i: &IssuanceParams) -> String {
         release = i.policy.release,
         months = i.backing.money_target_months,
         new_member_hold_days = i.new_member_hold_days,
+        dose = dose_source(&i.dose),
+    )
+}
+
+fn dose_source(d: &DoseParams) -> String {
+    let amount = |a: Amount| format!("capita_core::types::Amount::from_cents({})", a.cents());
+    let share = |s: Share| format!("capita_core::types::Share::from_ppm({}).ok()?", s.ppm());
+    format!(
+        "capita_core::params::DoseParams {{\n\
+         \x20                   start: {start},\n\
+         \x20                   rise: {rise},\n\
+         \x20                   max: {max},\n\
+         \x20                   step_month: {month},\n\
+         \x20                   step_day: {day},\n\
+         \x20                   window_days: {window},\n\
+         \x20                   min_active_members: {members},\n\
+         \x20                   unspent_hold_above: {unspent},\n\
+         \x20                   empty_rise_above: {empty},\n\
+         \x20                   empty_below: {below},\n\
+         \x20                   working_age_lid: {lid},\n\
+         \x20                   elderly_factor: capita_core::types::Factor::from_ppm({elderly}),\n\
+         \x20               }}",
+        start = amount(d.start),
+        rise = amount(d.rise),
+        max = amount(d.max),
+        month = d.step_month,
+        day = d.step_day,
+        window = d.window_days,
+        members = d.min_active_members,
+        unspent = share(d.unspent_hold_above),
+        empty = share(d.empty_rise_above),
+        below = share(d.empty_below),
+        lid = d.working_age_lid,
+        elderly = d.elderly_factor.ppm(),
     )
 }
 

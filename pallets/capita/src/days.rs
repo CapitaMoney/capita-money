@@ -36,10 +36,11 @@ use core::marker::PhantomData;
 use capita_core::account::AccountState;
 use capita_core::errors::CoreError;
 use capita_core::history::MAX_VERSIONS_PER_CALL;
+use capita_core::issuance::dose::{self, DoseStep, UseCounts, UseRecord};
 use capita_core::issuance::schedule::{
     live_numbers, DayCounts, EXPECTED_MEMBER_DAYS, REVENUE_DAYS,
 };
-use capita_core::params::{IssuanceParams, Params, MAX_HOLD_DAYS};
+use capita_core::params::{DoseParams, IssuanceParams, Params, MAX_HOLD_DAYS};
 use capita_core::ports::PayoutDays;
 use capita_core::types::{AccountId as CoreId, Amount, Date, Timestamp, WeightedYears};
 use frame_support::pallet_prelude::*;
@@ -47,11 +48,11 @@ use frame_support::storage::{with_transaction, TransactionOutcome};
 use frame_support::traits::OnTimestampSet;
 
 use crate::pallet::{
-    AgeCounts, BirthdayCohorts, CapitaInCirculation, ClosedUntil, Config, CountedSales, DayRecords,
-    DayRules, DistributionBaseline, DistributionBaselineChange, Error, Event, ExpectedNewMembers,
-    MarketRevenueLast365Days, Members, OpenedOn, Pallet, ParamsCount, ParamsVersions,
-    PayoutCeiling, RecentBaselines, SalesOn, TotalAgeWeight, TotalSupply, UncoveredRoom,
-    VerifiedMembers, WeightOfVerifiedMembers,
+    AgeCounts, Balances, BirthdayCohorts, CapitaInCirculation, ClosedUntil, Config, CountedSales,
+    CurrentDoseStep, DayRecords, DayRules, DistributionBaseline, DistributionBaselineChange, Error,
+    Event, ExpectedNewMembers, MarketRevenueLast365Days, Members, OpenedOn, Pallet, ParamsCount,
+    ParamsVersions, PayoutCeiling, RecentBaselines, SalesOn, TotalAgeWeight, TotalSupply,
+    UncoveredRoom, UseOf, UseOn, VerifiedMembers, WeightOfVerifiedMembers,
 };
 use crate::WeightInfo;
 
@@ -212,14 +213,15 @@ impl<T: Config> Pallet<T> {
                 }
             }
             let result = with_transaction(|| match Self::close_day(&rules, day) {
-                Ok(()) => TransactionOutcome::Commit(Ok(())),
+                Ok(looked_back) => TransactionOutcome::Commit(Ok(looked_back)),
                 Err(error) => TransactionOutcome::Rollback(Err(error)),
             });
             weight.saturating_accrue(T::WeightInfo::close_day());
-            if result.is_err() {
+            let Ok(looked_back) = result else {
                 frame_support::defensive!("a day could not be closed");
                 break;
-            }
+            };
+            weight.saturating_accrue(db.reads(u64::from(looked_back)));
             closed = closed.saturating_add(1);
             match Self::due_day() {
                 Some(next) => day = next,
@@ -234,8 +236,9 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Closes one day: drops what left the windows, ages the members whose
-    /// birthday it is, counts the live numbers and keeps them.
-    fn close_day(params: &Params, day: u32) -> DispatchResult {
+    /// birthday it is, counts the live numbers and keeps them. Answers how
+    /// many days of use the age ladder looked back on (once a year).
+    fn close_day(params: &Params, day: u32) -> Result<u32, DispatchError> {
         let date = Date::from_day_number(day).map_err(Self::rule)?;
         let rules = &params.issuance;
 
@@ -257,6 +260,13 @@ impl<T: Config> Pallet<T> {
         Self::age_birthdays(date);
         WeightOfVerifiedMembers::<T>::put(Self::weight_by_age(rules)?);
 
+        let (dose_step, looked_back) = if rules.follows_ladder() {
+            let (step, looked_back) = Self::dose_step(&rules.dose, date, day)?;
+            (Some(step), looked_back)
+        } else {
+            (None, 0)
+        };
+
         let circulation =
             u64::try_from(TotalSupply::<T>::get()).map_err(|_| Error::<T>::Overflow)?;
         let counts = DayCounts {
@@ -265,6 +275,7 @@ impl<T: Config> Pallet<T> {
             weight_of_verified_members: WeightOfVerifiedMembers::<T>::get(),
             market_revenue_last_365_days: MarketRevenueLast365Days::<T>::get(),
             capita_in_circulation: Amount::from_cents(circulation),
+            dose_step,
         };
         let mut recent = RecentBaselines::<T>::get();
         let ceiling_before = ClosedUntil::<T>::get().map(|_| PayoutCeiling::<T>::get());
@@ -286,7 +297,132 @@ impl<T: Config> Pallet<T> {
         DayRecords::<T>::insert(day, numbers);
         ClosedUntil::<T>::put(day);
         Self::deposit_event(Event::DayClosed { day, numbers });
+        Ok(looked_back)
+    }
+
+    /// The step of the age ladder on `day`, decided anew if it is due, and
+    /// how many days of use that looked back on.
+    fn dose_step(rules: &DoseParams, date: Date, day: u32) -> Result<(Amount, u32), DispatchError> {
+        let before = CurrentDoseStep::<T>::get();
+        let mut step = before.unwrap_or_else(|| DoseStep::first(rules, day));
+        let mut looked_back = 0;
+        if step.is_due(rules, date, day) {
+            looked_back = u32::from(rules.window_days);
+            let used = Self::use_of_window(day.saturating_sub(looked_back), day)?;
+            let signal = dose::signal(rules, &used);
+            step = step.after(rules, signal, day).map_err(Self::rule)?;
+            Self::deposit_event(Event::DoseDecided {
+                day,
+                used,
+                signal,
+                step: step.amount,
+            });
+        }
+        if before != Some(step) {
+            CurrentDoseStep::<T>::put(step);
+        }
+        Ok((step.amount, looked_back))
+    }
+
+    /// What the members whose last birthday payout fell on the days
+    /// `first` … before `end` do with it.
+    fn use_of_window(first: u32, end: u32) -> Result<UseCounts, DispatchError> {
+        (first..end)
+            .try_fold(UseCounts::default(), |sum, day| {
+                sum.plus(UseOn::<T>::get(day))
+            })
+            .map_err(Self::rule)
+    }
+
+    /// Replaces what a member is counted with: `old` out, `new` in.
+    fn recount_use(
+        account: CoreId,
+        old: Option<UseRecord>,
+        new: Option<UseRecord>,
+    ) -> DispatchResult {
+        if old == new {
+            return Ok(());
+        }
+        // Most payments move only the unspent part: one day, one write.
+        if let (Some(a), Some(b)) = (old, new) {
+            if a.day == b.day {
+                if a.counted != b.counted {
+                    let sum = UseOn::<T>::get(a.day)
+                        .minus(a.counted)
+                        .and_then(|sum| sum.plus(b.counted))
+                        .map_err(Self::rule)?;
+                    UseOn::<T>::insert(a.day, sum);
+                }
+                UseOf::<T>::insert(account, b);
+                return Ok(());
+            }
+        }
+        if let Some(a) = old {
+            let sum = UseOn::<T>::get(a.day)
+                .minus(a.counted)
+                .map_err(Self::rule)?;
+            if sum == UseCounts::default() {
+                UseOn::<T>::remove(a.day);
+            } else {
+                UseOn::<T>::insert(a.day, sum);
+            }
+        }
+        match new {
+            Some(b) => {
+                if b.counted != UseCounts::default() {
+                    let sum = UseOn::<T>::get(b.day).plus(b.counted).map_err(Self::rule)?;
+                    UseOn::<T>::insert(b.day, sum);
+                }
+                UseOf::<T>::insert(account, b);
+            }
+            None => UseOf::<T>::remove(account),
+        }
         Ok(())
+    }
+
+    /// `account` fetched a payout. The first one carries the welcome gift
+    /// and only opens the record; each later one is a year's payout.
+    pub(crate) fn use_paid(
+        rules: &DoseParams,
+        account: CoreId,
+        paid: Amount,
+        now: Timestamp,
+    ) -> DispatchResult {
+        let day = day_of(now).map_err(Self::rule)?;
+        let old = UseOf::<T>::get(account);
+        let new = match old {
+            None => UseRecord::first(day),
+            Some(record) => record
+                .paid(rules, day, paid, Balances::<T>::get(account))
+                .map_err(Self::rule)?,
+        };
+        Self::recount_use(account, old, Some(new))
+    }
+
+    /// Capita left (`spent`) or reached `account`.
+    pub(crate) fn use_moved(rules: &DoseParams, account: CoreId, spent: bool) -> DispatchResult {
+        let Some(old) = UseOf::<T>::get(account) else {
+            return Ok(());
+        };
+        let new = old
+            .moved(rules, Balances::<T>::get(account), spent)
+            .map_err(Self::rule)?;
+        Self::recount_use(account, Some(old), Some(new))
+    }
+
+    /// The member moved to a new key: the record follows the person.
+    pub(crate) fn move_use(from: CoreId, to: CoreId) -> DispatchResult {
+        let Some(record) = UseOf::<T>::take(from) else {
+            return Ok(());
+        };
+        Self::end_use(to)?;
+        UseOf::<T>::insert(to, record);
+        Ok(())
+    }
+
+    /// The account is closed for good: its record ends.
+    pub(crate) fn end_use(account: CoreId) -> DispatchResult {
+        Self::recount_use(account, UseOf::<T>::get(account), None)
     }
 
     /// The members whose birthday is `date` become a year older: they move
@@ -493,6 +629,16 @@ impl<T: Config> Pallet<T> {
         let opened: u64 = OpenedOn::<T>::iter().map(|(_, n)| u64::from(n)).sum();
         if opened != ExpectedNewMembers::<T>::get() {
             return Err("expected new members differ from the accounts opened");
+        }
+        let mut used = alloc::collections::BTreeMap::<u32, UseCounts>::new();
+        for record in UseOf::<T>::iter_values() {
+            if record.counted != UseCounts::default() {
+                let sum = used.entry(record.day).or_default();
+                *sum = sum.plus(record.counted).map_err(|_| "overflow")?;
+            }
+        }
+        if used != UseOn::<T>::iter().collect() {
+            return Err("the use of the payouts by day differs from the members' records");
         }
         if let Some(day) = ClosedUntil::<T>::get() {
             let date = Date::from_day_number(day).map_err(|_| "closed day")?;

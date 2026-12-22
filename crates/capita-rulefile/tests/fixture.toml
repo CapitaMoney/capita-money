@@ -170,6 +170,72 @@ status = "default"
 source = "test"
 note = "New-member hold."
 
+[issuance.dose.start]
+value = "1.00"
+status = "example"
+source = "fixture"
+note = "Fixture."
+
+[issuance.dose.rise]
+value = "1.00"
+status = "example"
+source = "fixture"
+note = "Fixture."
+
+[issuance.dose.max]
+value = "4.00"
+status = "example"
+source = "fixture"
+note = "Fixture."
+
+[issuance.dose.step_date]
+value = "01-01"
+status = "example"
+source = "fixture"
+note = "Fixture."
+
+[issuance.dose.window_days]
+value = 365
+status = "example"
+source = "fixture"
+note = "Fixture."
+
+[issuance.dose.min_active_members]
+value = 1000
+status = "example"
+source = "fixture"
+note = "Fixture."
+
+[issuance.dose.unspent_hold_above]
+value = "50 %"
+status = "example"
+source = "fixture"
+note = "Fixture."
+
+[issuance.dose.empty_rise_above]
+value = "33.3333 %"
+status = "example"
+source = "fixture"
+note = "Fixture."
+
+[issuance.dose.empty_below]
+value = "10 %"
+status = "example"
+source = "fixture"
+note = "Fixture."
+
+[issuance.dose.working_age_lid]
+value = false
+status = "example"
+source = "fixture"
+note = "Fixture."
+
+[issuance.dose.elderly_factor]
+value = "1"
+status = "example"
+source = "fixture"
+note = "Fixture."
+
 # The steps an account can stand on, lowest first. A new account stands on
 # the first step. The incentive ladder with many steps was dropped for now
 # (diary 2026-11-13); what remains is: not verified, verified.

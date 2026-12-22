@@ -44,13 +44,13 @@ use capita_core::issuance::policy::{
 };
 use capita_core::params::{
     AgeGroup, AgeGroups, BackingParams, BaselineParams, CapParams, ClosedBalance, CountryCap,
-    CountryGni, DemurrageParams, GniParams, IssuanceParams, LadderStep, LoanParams, Params,
-    PayoutCeilingParams, WelcomeParams, YearlyCap,
+    CountryGni, DemurrageParams, DoseParams, GniParams, IssuanceParams, LadderStep, LoanParams,
+    Params, PayoutCeilingParams, WelcomeParams, YearlyCap,
 };
 use capita_core::types::{CountryCode, ParamsVersion, Rate, TierId, Timestamp};
 use serde::Deserialize;
 
-use crate::units::{CapValue, Money, Multiplier, Percent, Ratio, Span};
+use crate::units::{CapValue, Money, MonthDay, Multiplier, Percent, Ratio, Span};
 
 /// What is wrong with a rules file, in words for the person who edits it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -314,6 +314,34 @@ pub fn parse_gni_table(file: &str, text: &str) -> Result<Vec<GniRow>, Error> {
         .collect()
 }
 
+/// The age ladder with two use signals (rule 4 O-V5, ADR 0050).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DoseRules {
+    /// Capita per year of age at the start.
+    pub start: Rule<Money>,
+    /// By how much one decision raises the step.
+    pub rise: Rule<Money>,
+    /// The highest step.
+    pub max: Rule<Money>,
+    /// The day of the year the step is decided on: `"MM-DD"`.
+    pub step_date: Rule<MonthDay>,
+    /// Days the signals look back.
+    pub window_days: Rule<u16>,
+    /// Active members the signals need.
+    pub min_active_members: Rule<u32>,
+    /// Too many: more than this share lies unused.
+    pub unspent_hold_above: Rule<Percent>,
+    /// Too few: more than this share of the buyers ran empty.
+    pub empty_rise_above: Rule<Percent>,
+    /// Empty: less than this share of the last payout left.
+    pub empty_below: Rule<Percent>,
+    /// The working-age lid.
+    pub working_age_lid: Rule<bool>,
+    /// Pension age × this.
+    pub elderly_factor: Rule<Multiplier>,
+}
+
 /// The payout schedule (rule 4 v0.41, ADR 0036).
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -341,6 +369,8 @@ pub struct Issuance {
     /// Days after the first verification before anything is created for
     /// a new member (ADR 0044).
     pub new_member_hold_days: Rule<u16>,
+    /// The age ladder and its two use signals.
+    pub dose: DoseRules,
     /// How far back a claim reaches.
     pub claim_window: Rule<Span>,
     /// Delay before issued money is usable.
@@ -965,6 +995,20 @@ impl RuleSet {
                 money_target_months: i.backing.money_target_months.value,
             },
             new_member_hold_days: i.new_member_hold_days.value,
+            dose: DoseParams {
+                start: i.dose.start.value.0,
+                rise: i.dose.rise.value.0,
+                max: i.dose.max.value.0,
+                step_month: i.dose.step_date.value.month,
+                step_day: i.dose.step_date.value.day,
+                window_days: i.dose.window_days.value,
+                min_active_members: i.dose.min_active_members.value,
+                unspent_hold_above: i.dose.unspent_hold_above.value.0,
+                empty_rise_above: i.dose.empty_rise_above.value.0,
+                empty_below: i.dose.empty_below.value.0,
+                working_age_lid: i.dose.working_age_lid.value,
+                elderly_factor: i.dose.elderly_factor.value.0,
+            },
         })
     }
 
@@ -1545,6 +1589,61 @@ impl RuleSet {
                 "issuance.new_member_hold_days",
                 &i.new_member_hold_days,
                 i.new_member_hold_days.value.to_string(),
+            ),
+            value(
+                "issuance.dose.start",
+                &i.dose.start,
+                i.dose.start.value.to_string(),
+            ),
+            value(
+                "issuance.dose.rise",
+                &i.dose.rise,
+                i.dose.rise.value.to_string(),
+            ),
+            value(
+                "issuance.dose.max",
+                &i.dose.max,
+                i.dose.max.value.to_string(),
+            ),
+            value(
+                "issuance.dose.step_date",
+                &i.dose.step_date,
+                i.dose.step_date.value.to_string(),
+            ),
+            value(
+                "issuance.dose.window_days",
+                &i.dose.window_days,
+                i.dose.window_days.value.to_string(),
+            ),
+            value(
+                "issuance.dose.min_active_members",
+                &i.dose.min_active_members,
+                i.dose.min_active_members.value.to_string(),
+            ),
+            value(
+                "issuance.dose.unspent_hold_above",
+                &i.dose.unspent_hold_above,
+                i.dose.unspent_hold_above.value.to_string(),
+            ),
+            value(
+                "issuance.dose.empty_rise_above",
+                &i.dose.empty_rise_above,
+                i.dose.empty_rise_above.value.to_string(),
+            ),
+            value(
+                "issuance.dose.empty_below",
+                &i.dose.empty_below,
+                i.dose.empty_below.value.to_string(),
+            ),
+            value(
+                "issuance.dose.working_age_lid",
+                &i.dose.working_age_lid,
+                i.dose.working_age_lid.value.to_string(),
+            ),
+            value(
+                "issuance.dose.elderly_factor",
+                &i.dose.elderly_factor,
+                i.dose.elderly_factor.value.to_string(),
             ),
         ]);
         lines.extend([
