@@ -1,0 +1,15 @@
+{
+  "name": "capita-simulated-phones",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "description": "Walks the built app in browser engines and simulated phones (README.md)",
+  "scripts": {
+    "browsers": "node browsers.mjs",
+    "android": "node android.mjs",
+    "iphone": "node iphone.mjs"
+  },
+  "dependencies": {
+    "playwright": "1.66.1"
+  }
+}

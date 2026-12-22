@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The walk through the app, the same on every simulated phone and in every
+// browser engine (README.md). It holds a phone only by what `phone` offers:
+//   js(source)          the value of a JavaScript expression in the app
+//   tap(selector)       a tap on what the person sees
+//   type(selector, s)   writes into a field
+//   shot(name)          keeps a picture
+//   problems()          errors the app has written so far (texts)
+//   play(what)          presses a button of the play network for this phone's account
+// Three parts: the first minute as a person takes it, the money screens on a
+// play network, then every screen the app has, opened once.
+
+/** Words no screen may show: a name not filled in, a value that was not there. */
+const BROKEN = /\{\w+\}|\bundefined\b|\bNaN\b|\[object /;
+
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+
+export async function until(check, what, seconds = 20) {
+  const end = Date.now() + seconds * 1000;
+  for (;;) {
+    const v = await check().catch((e) => { if (Date.now() > end) throw e; return null; });
+    if (v) return v;
+    if (Date.now() > end) throw new Error(`${what}: not within ${seconds} s`);
+    await pause(200);
+  }
+}
+
+const s = JSON.stringify;
+const screenNow = `document.querySelector(".screen.on")?.dataset.screen ?? null`;
+/** What the screen shows and whether anything sticks out at the side; fields and buttons stay on the sheet. */
+const LOOK = `(() => {
+  const on = document.querySelector(".screen.on"), wide = document.documentElement.clientWidth, sheet = on.getBoundingClientRect().right;
+  const shown = [...on.querySelectorAll("*")].filter((e) => e.getClientRects().length && !e.closest("svg,[hidden]"));
+  const clipped = (e) => { for (let p = e.parentElement; p && p !== document.body; p = p.parentElement) if (getComputedStyle(p).overflowX !== "visible") return true; return false; };
+  return {
+    text: on.innerText,
+    out: shown.filter((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && (r.right > wide + 1 || r.left < -1 || (e.matches("input,select,textarea,button") && r.right > sheet + 1)) && !clipped(e); })
+      .slice(0, 3).map((e) => e.tagName.toLowerCase() + (e.id ? "#" + e.id : "") + " " + (e.textContent ?? "").trim().slice(0, 30)),
+  };
+})()`;
+
+/**
+ * Walks the app. `net`: the address of the play network (tests/play-network.mjs)
+ * as the phone reaches it, or null. Answers { seen: screens, faults: texts }.
+ */
+export async function walk(phone, { net = null, say = () => {} } = {}) {
+  const faults = [], seen = [];
+  let count = 0;
+  const look = async (name) => {
+    await pause(250); // the screen has painted what it read
+    const { text, out } = await phone.js(LOOK);
+    if (!text.trim()) faults.push(`${name}: empty`);
+    const broken = text.match(BROKEN);
+    if (broken) faults.push(`${name}: shows "${broken[0]}"`);
+    for (const e of out) faults.push(`${name}: sticks out at the side: ${e}`);
+    await phone.shot(`${String(++count).padStart(2, "0")}-${name}`);
+    seen.push(name);
+    say(name);
+  };
+  const at = (name) => until(async () => (await phone.js(screenNow)) === name, `screen "${name}"`);
+  const step = async (selector, name) => { await phone.tap(selector); await at(name); await look(name); };
+  const on = (selector) => `.screen.on ${selector}`;
+  const has = (selector) => phone.js(`!!document.querySelector(${s(selector)})?.getClientRects().length`);
+  const text = (selector) => phone.js(`document.querySelector(${s(selector)})?.textContent ?? ""`);
+
+  // ---------------------------------------------------- the first minute (the demo)
+  await at("welcome");
+  await look("welcome");
+  await step(on(`[data-go="name"]`), "name");
+  await phone.type("#name-input", "Ada");
+  await step(on(`button[type="submit"]`), "gift");
+  await step(on(`[data-go="home"]`), "home");
+  await step(on(`[data-go="verify"]`), "verify");
+  await step(on("#verify-ways button"), "verified");
+  await step(on(`[data-go="home"]`), "home");
+  await step(on(`[data-go="receive"]`), "receive");
+  if (!(await has("#qr svg, #qr canvas, #qr img"))) faults.push("receive: no code to scan");
+  await step("#bar-back", "home");
+  await step(on(`[data-go="send"]`), "send");
+  await step("#people li", "amount");
+  await phone.tap("#keys button"); // "1"
+  await step("#send-go", "sent");
+  await step(on(`[data-go="home"]`), "home");
+  await step(on(`[data-go="history"]`), "history");
+  await step("#bar-back", "home");
+
+  // ---------------------------------------------------- real screens on the play network
+  if (net) {
+    const go = async (name) => { await phone.js(`(location.hash = ${s(name)}, true)`); await at(name); };
+    await go("network");
+    await phone.type("#net-node", `${net}/rpc`);
+    await phone.type("#net-service", `${net}/svc`);
+    await phone.tap(`#net-form button[type="submit"]`);
+    await until(async () => {
+      const said = await text("#net-state");
+      return (await phone.js(screenNow)) !== "network" || (said && !said.includes("…") && Promise.reject(new Error(said)));
+    }, "joining the play network", 60);
+    await until(() => phone.js(`!!JSON.parse(localStorage.getItem("core.device") ?? "{}").opened`), "the account on the play network", 60);
+    await phone.play("verify?born=1990-05-17&ago=3");
+    await phone.play("pay?cents=250");
+    await go("receive"); // reads the ledger
+    await go("home");
+    await until(async () => /3[.,]50/.test(await text("#balance")), "the balance of the play network");
+    await look("home");
+  }
+
+  // ---------------------------------------------------- every screen, once
+  for (const name of await phone.js(`[...document.querySelectorAll(".screen")].map((e) => e.dataset.screen)`)) {
+    if (["welcome", "name", "scan"].includes(name)) continue; // only without an account; the camera
+    await phone.js(`(location.hash = ${s(name)}, true)`);
+    await pause(400);
+    const landed = await phone.js(screenNow); // some lead elsewhere without what they need
+    if (!landed) faults.push(`${name}: no screen`);
+    else if (!seen.includes(landed)) await look(landed);
+  }
+  // The help ships with the app: if it does not show, this phone's browser misses something.
+  await phone.js(`(location.hash = "help", true)`);
+  await until(() => phone.js(`document.querySelector(".screen.on").dataset.screen === "help" && document.querySelectorAll("#help-pages li").length > 0`), "the list of help pages")
+    .catch((e) => faults.push(e.message));
+  faults.push(...(await phone.problems()).map((p) => `error: ${p}`));
+  return { seen, faults };
+}

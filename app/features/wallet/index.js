@@ -524,8 +524,9 @@ export function install(core) {
   }
 
   const onHome = () => location.hash === "#home";
+  let again = false; // asked for while a look was still running
   async function refreshHome() {
-    if (busy) return;
+    if (busy) { again = true; return; }
     busy = true;
     try {
       await sync();
@@ -537,6 +538,8 @@ export function install(core) {
     } finally {
       busy = false;
       if (onHome()) paintHome();
+      // What that look read may be older than what the last one asked for.
+      if (again) { again = false; if (onHome()) refreshHome(); }
     }
   }
   // The core made this device's key after a new account (first minute).

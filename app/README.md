@@ -18,6 +18,8 @@ npm test
 ```
 Tests cover `features/wallet/logic.js` (the demo: start grant, verification, Capita by age, claim window, no debt, amounts), `features/wallet/money.js` (the ledger's money as the screens show it), `chain/` (the calls sent and the values read; the same bytes are checked by the runtime), the voting feature, and the app as core plus features (`tests/features.test.mjs`: every manifest, each feature switched off in turn, imports only through the core, the move of old storage keys, what the offline shell caches).
 
+The built app on simulated phones and in the engines of Safari, Firefox and Chrome: [`tests/phones/`](tests/phones/README.md).
+
 ## Core and features (ADR 0034 point 5)
 The app is a small core and features it loads from one list, `features/list.js`. A feature is a folder `features/<id>/` whose `index.js` exports a `manifest` (id, screens, start screen, home and settings buttons, the slots of core screens it fills, the rule namespaces it follows, the core services it uses, the events it hears and sends), its screens as `html`, its `parts` for the core's slots and `install(core)`. `core/loader.js` says what each field holds and checks it; the core gives a feature only the services its manifest names. Features never import each other: they talk through the core's services and its event bus (`core/bus.js`) – for example "verify.done" (the wallet books the age in Capita) or "verify.for" (the helper asks the verify feature to check someone else's document). What a feature keeps on the device starts with its id (`wallet.book`, `voting.secret`); the core's keys start with `core.`. Old keys from before the split move once (`core/store.js`), so nobody testing loses anything.
 

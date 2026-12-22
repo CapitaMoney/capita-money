@@ -922,7 +922,7 @@ source = "diary 43 (owner O117, Claude C118), ADR 0041 (alpha: the owner holds t
 note = "Ed25519 keys whose signature makes a content package valid. The app shows a page only if a package signed by one of them names its SHA-256."
 
 [content.mirrors]
-value = ["content/", "https://systr.app/content/"]
+value = ["content/", "https://capitamoney.github.io/capita-money/content/"]
 status = "default"
 source = "diary 43 (owner O117: the webspace only one more mirror), ADR 0041"
 note = "Places the app asks for packages (<book>.<lang>.json) and pages (by SHA-256), in this order: a path of the app's own origin (what the app ships) or an https:// address. Any node or laptop serving the same folder is one more; the hash and the signature decide, not the place."

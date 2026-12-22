@@ -5,7 +5,7 @@
 const VERSION = "capita-dev";
 const FILES = ["./", "index.html", "app.js",
   // the core (ADR 0034 point 5)
-  "core/index.js", "core/device.js", "core/store.js", "core/bus.js", "core/loader.js", "core/ui.js", "core/scan.js", "core/theme.js", "core/words.js", "core/lang.js", "core/content.js", "core/md.js",
+  "core/index.js", "core/device.js", "core/store.js", "core/bus.js", "core/loader.js", "core/ui.js", "core/scan.js", "core/theme.js", "core/words.js", "core/lang.js", "core/content.js", "core/ed25519.js", "core/md.js",
   // the language tables (ADR 0047): read at start when the phone speaks one
   "lang/de.json",
   "chain/keys.js", "chain/blake2b.js", "chain/calls.js", "chain/xxhash.js", "chain/light.js",

@@ -1,0 +1,128 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# The built app walks on simulated phones and in the browser engines (task
+# 2.67, app/tests/phones/README.md). Not a required check: it tells, it does
+# not hold a merge up. The iPhone part needs a Mac, which the required `ios`
+# job waits for as well: so only on main, one at a time, or by hand
+# (Actions → phones → Run workflow).
+name: phones
+on:
+  push:
+    branches: [main]
+    paths: ["app/**", ".github/workflows/phones.yml"]
+  pull_request:
+    paths: ["app/**", ".github/workflows/phones.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: phones-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  RUSTUP_TOOLCHAIN: "1.97.0"
+defaults:
+  run:
+    working-directory: app
+jobs:
+  # The web version: WebKit (Safari), Gecko (Firefox), Blink (Chrome).
+  browsers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm ci && npm run web
+      - run: npm ci && npx playwright install --with-deps --no-shell webkit firefox chromium
+        working-directory: app/tests/phones
+      - run: npm run browsers
+        working-directory: app/tests/phones
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures-browsers
+          path: app/tests/phones/shots
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
+      - run: scripts/build-face-wasm.sh
+      - run: npm ci && npm run android
+      - run: ./gradlew --no-daemon assembleRelease assembleDebug
+        working-directory: app/android
+      # the runner's own hardware support for virtual machines, else the emulator crawls
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: an emulated phone (Android 15)
+        timeout-minutes: 18
+        run: |
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin" image="system-images;android-35;google_apis;x86_64"
+          # avdmanager and emulator look in different folders by themselves
+          export ANDROID_AVD_HOME="$HOME/.android/avd" && mkdir -p "$ANDROID_AVD_HOME"
+          (yes || true) | timeout 120 "$tools/sdkmanager" --licenses > /dev/null || true
+          timeout 600 "$tools/sdkmanager" --install emulator platform-tools "$image" | tail -n 1
+          echo no | "$tools/avdmanager" create avd --name phone --package "$image" --device pixel_6 --force
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          nohup "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 > emulator.log 2>&1 &
+          timeout 420 sh -c 'until [ "$('"$ANDROID_HOME"'/platform-tools/adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = 1 ]; do sleep 3; done' || { tail -n 40 emulator.log; exit 1; }
+      - run: PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci && npm run android
+        timeout-minutes: 12
+        working-directory: app/tests/phones
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures-android
+          path: app/tests/phones/shots
+  iphone:
+    if: github.event_name != 'pull_request'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    # one Mac at a time, whatever the branch
+    concurrency:
+      group: phones-iphone
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
+      - run: scripts/build-face-wasm.sh
+      - run: npm ci && npm run ios
+      # Signed for this Mac only ("-"): without any signature the simulator's
+      # keychain refuses the money key.
+      - run: >-
+          xcodebuild -quiet -project App.xcodeproj -scheme App -configuration Debug
+          -sdk iphonesimulator -destination 'generic/platform=iOS Simulator'
+          -derivedDataPath build ARCHS=arm64 CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO build
+        working-directory: app/ios/App
+      - name: a simulated iPhone
+        run: |
+          id=$(xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print([p["udid"] for k in sorted(d) for p in d[k] if p["name"].startswith("iPhone")][-1])')
+          xcrun simctl boot "$id" && xcrun simctl bootstatus "$id" -b
+      - name: Appium holds the app's web view
+        run: |
+          export APPIUM_HOME="$RUNNER_TEMP/appium" && mkdir -p "$APPIUM_HOME" "$RUNNER_TEMP/tool" && cd "$RUNNER_TEMP/tool"
+          npm init -y > /dev/null && npm install --no-audit --no-fund appium@4.1.0
+          npx appium driver install xcuitest@13.11.2
+          nohup npx appium --port 4723 --log-level info > "$RUNNER_TEMP/appium.log" 2>&1 &
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:4723/status > /dev/null && exit 0; sleep 1; done
+          cat "$RUNNER_TEMP/appium.log"; exit 1
+      - run: npm run iphone -- ../../ios/App/build/Build/Products/Debug-iphonesimulator/App.app
+        working-directory: app/tests/phones
+      - run: mkdir -p tests/phones/shots && cp "$RUNNER_TEMP/appium.log" tests/phones/shots/
+        if: always()
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures-iphone
+          path: app/tests/phones/shots

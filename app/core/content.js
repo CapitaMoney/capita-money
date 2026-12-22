@@ -10,12 +10,14 @@
 // fetched when someone opens them and kept on the device (by hash, so they
 // never go stale). Markdown only, shown by core/md.js – never HTML.
 
+import { verify } from "./ed25519.js";
+
 /** The rules of namespace `content.` as in rules/alpha.toml; tests/content.test.mjs fails when they differ. */
 export const RULES = Object.freeze({
   /** `content.publishers`: Ed25519 keys whose packages count. */
   publishers: Object.freeze(["2c9e0709a199d579e52fbbbf26ea626df38c3da5fc571ee90080a6394fa71240"]),
   /** `content.mirrors`: asked in this order; a path of the app's own origin or https://. */
-  mirrors: Object.freeze(["content/", "https://systr.app/content/"]),
+  mirrors: Object.freeze(["content/", "https://capitamoney.github.io/capita-money/content/"]),
   /** `content.blocked`: SHA-256 of pages and packages never shown. */
   blocked: Object.freeze([]),
   /** `content.page_bytes`: largest page taken from a mirror. */
@@ -65,8 +67,7 @@ export async function open(text, book, lang, rules = RULES) {
   if (!rules.publishers.includes(env.key)) no("not signed by a publisher");
   const id = await sha256Hex(enc.encode(env.manifest));
   if (rules.blocked.includes(id)) no("blocked");
-  const key = await crypto.subtle.importKey("raw", fromHex(env.key), { name: "Ed25519" }, false, ["verify"]);
-  if (!(await crypto.subtle.verify({ name: "Ed25519" }, key, fromHex(env.sig), signed(env.manifest)))) no("the signature does not hold");
+  if (!(await verify(fromHex(env.key), fromHex(env.sig), signed(env.manifest)))) no("the signature does not hold");
   let m;
   try { m = JSON.parse(env.manifest); } catch { no("not a package"); }
   checkManifest(m, book, lang, rules);
