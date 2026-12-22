@@ -514,9 +514,19 @@ fn pass(secs: u64) {
 fn holds() -> Result<(), String> {
     #[cfg(feature = "try-runtime")]
     {
-        use frame_support::traits::{TryState as _, TryStateSelect};
-        crate::AllPalletsWithSystem::try_state(System::block_number(), TryStateSelect::All)
-            .map_err(|e| format!("{e:?}"))?;
+        let block = System::block_number();
+        for (pallet, result) in [
+            ("capita", Capita::try_state(block)),
+            ("credential", Credential::try_state(block)),
+            ("identity", Identity::try_state(block)),
+            ("membership", Membership::try_state(block)),
+            ("funnel", crate::Funnel::try_state(block)),
+            ("kudos", crate::Kudos::try_state(block)),
+            ("market", Market::try_state(block)),
+            ("works", Works::try_state(block)),
+        ] {
+            result.map_err(|e| format!("{pallet}: {e:?}"))?;
+        }
     }
     let now = Capita::now();
     for (id, state) in pallet_capita::Accounts::<Runtime>::iter() {
