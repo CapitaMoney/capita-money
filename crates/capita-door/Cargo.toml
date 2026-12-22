@@ -31,4 +31,5 @@ scale-info = { version = "2.11", default-features = false, features = ["derive"]
 serde = { version = "1", default-features = false, features = ["derive", "alloc"], optional = true }
 
 [dev-dependencies]
+capita-hostile = { workspace = true }
 ed25519-dalek = "2.2.0"

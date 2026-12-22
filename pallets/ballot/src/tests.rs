@@ -266,6 +266,47 @@ fn census_one_leaf_per_person() {
     });
 }
 
+/// Who is a voter no longer leaves the census with the next blocks, two in
+/// each; who joined anew meanwhile stays.
+#[test]
+fn who_votes_no_longer_leaves_the_census() {
+    use frame_support::traits::Hooks as _;
+    let k = keys();
+    new_test_ext(k.verifying).execute_with(|| {
+        for n in 1..=5 {
+            register(n);
+        }
+        let of = |who: &AccountId32| {
+            <Test as crate::Config>::Persons::person(who).expect("a verified person")
+        };
+        for n in 1..=4 {
+            Ballot::leaves(of(&person(n)));
+        }
+        Ballot::leaves([99; 32]); // nobody
+        let fresh = commitment(&poseidon(), &secret(33));
+        assert_ok!(Ballot::register(signed(&person(3)), Field32::of(&fresh)));
+        let version = crate::CensusVersion::<Test>::get();
+        for block in 2..=4 {
+            Ballot::on_initialize(block);
+        }
+        assert_eq!(crate::Leaving::<Test>::iter().count(), 0);
+        assert_eq!(crate::CensusVersion::<Test>::get(), version + 2);
+        let none = Fr::from(0u64);
+        let mut leaves = vec![none; 6];
+        leaves[4] = commitment(&poseidon(), &secret(5));
+        leaves[5] = fresh;
+        let (_, rebuilt) = path_and_root(&poseidon(), DEPTH, &leaves, 5).unwrap();
+        assert_eq!(Root::<Test>::get(), Field32::of(&rebuilt));
+        for (n, joined) in [(1, false), (2, false), (3, true), (4, false), (5, true)] {
+            let leaf = crate::LeafOf::<Test>::get(of(&person(n)));
+            assert_eq!(leaf.is_some(), joined, "{n}");
+        }
+        // verified again, joined again
+        register(1);
+        assert_eq!(crate::LeafOf::<Test>::get(of(&person(1))), Some(6));
+    });
+}
+
 #[test]
 fn council_steps_in_order() {
     let k = keys();

@@ -297,6 +297,9 @@ pub mod pallet {
         Lapsed,
         /// The old key objected, and the second check refused the move.
         Refused,
+        /// The account it was to leave, or the one it was to go to, was
+        /// closed.
+        Closed,
     }
 
     /// What became of a claim number.
@@ -1024,10 +1027,7 @@ pub mod pallet {
             // account is locked as by its holder.
             let locked = match T::Rules::status(who) {
                 Some(AccountStatus::Active) => Some(AccountStatus::HolderFrozen),
-                Some(AccountStatus::Moving {
-                    until,
-                    was_locked: false,
-                }) => Some(AccountStatus::Moving {
+                Some(AccountStatus::Moving { until, was_locked }) => Some(AccountStatus::Moving {
                     until,
                     was_locked: true,
                 }),
@@ -1035,6 +1035,26 @@ pub mod pallet {
             };
             if let Some(locked) = locked {
                 let _ = with_storage_layer(|| T::Rules::set_status(who, locked));
+            }
+        }
+
+        /// The state a waiting move from `who` keeps the account in, whose
+        /// holder had locked it before the move or not (`was_locked`).
+        pub fn lock_of(who: &T::AccountId, was_locked: bool) -> Option<AccountStatus> {
+            Moves::<T>::get(who).map(|pending| match pending.disputed {
+                Some(_) => AccountStatus::Disputed,
+                None => AccountStatus::Moving {
+                    until: pending.executable_at,
+                    was_locked,
+                },
+            })
+        }
+
+        /// `who` was closed: nothing moves from it or to it any more.
+        pub fn account_closed(who: &T::AccountId) {
+            Self::drop_move(who, StopReason::Closed);
+            if let Some(from) = MoveOf::<T>::get(who) {
+                Self::drop_move(&from, StopReason::Closed);
             }
         }
 

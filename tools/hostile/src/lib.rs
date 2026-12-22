@@ -23,17 +23,38 @@
 
 use std::time::{Duration, Instant};
 
-use capita_economy::people::Dice;
+/// Even, repeatable dice (SplitMix64).
+#[derive(Clone, Debug)]
+pub struct Dice(u64);
+
+impl Dice {
+    /// Dice that fall the same way for the same `seed`.
+    #[must_use]
+    pub fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    /// The next 64 bits.
+    pub fn throw(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    /// A number below `end`; 0 for `end` 0.
+    pub fn below(&mut self, end: usize) -> usize {
+        let end = u64::try_from(end).unwrap_or(u64::MAX).max(1);
+        usize::try_from(self.throw() % end).unwrap_or(0)
+    }
+}
 
 /// Longest one input of at most [`LONGEST`] bytes may take, in a build
 /// without optimisation on a busy computer.
 pub const PATIENCE: Duration = Duration::from_secs(5);
 /// Changed inputs grow to at most this many bytes.
 pub const LONGEST: usize = 64 * 1024;
-
-fn at(dice: &mut Dice, end: usize) -> usize {
-    dice.below(u32::try_from(end).unwrap_or(u32::MAX)) as usize
-}
 
 /// One to four changes of `good`: bits, bytes, lengths, pieces cut out,
 /// doubled, or taken from another example.
@@ -44,14 +65,14 @@ pub fn spoil(dice: &mut Dice, good: &[u8], other: &[u8]) -> Vec<u8> {
     for _ in 0..=dice.below(4) {
         let len = out.len();
         if len == 0 {
-            out.push(TELLING[at(dice, 8)]);
+            out.push(TELLING[dice.below(8)]);
             continue;
         }
-        let from = at(dice, len);
-        let piece = from..(from + 1 + at(dice, 64)).min(len);
+        let from = dice.below(len);
+        let piece = from..(from + 1 + dice.below(64)).min(len);
         match dice.below(9) {
             0 | 1 => out[from] ^= 1 << dice.below(8),
-            2 | 3 => out[from] = TELLING[at(dice, 8)],
+            2 | 3 => out[from] = TELLING[dice.below(8)],
             4 => out.truncate(from),
             5 => drop(out.drain(piece)),
             6 => {
@@ -62,8 +83,8 @@ pub fn spoil(dice: &mut Dice, good: &[u8], other: &[u8]) -> Vec<u8> {
             }
             7 => out.extend((0..=dice.below(40)).map(|_| TELLING[from % 8])),
             _ if !other.is_empty() => {
-                let start = at(dice, other.len());
-                let end = (start + 1 + at(dice, 200)).min(other.len());
+                let start = dice.below(other.len());
+                let end = (start + 1 + dice.below(200)).min(other.len());
                 out.splice(piece, other[start..end].iter().copied());
             }
             _ => {}
@@ -91,12 +112,8 @@ pub fn feed(name: &str, good: &[Vec<u8>], rounds: u32, mut reader: impl FnMut(&[
     };
     good.iter().cloned().for_each(&mut try_one);
     for _ in 0..rounds {
-        let bytes = spoil(
-            &mut dice,
-            &good[at(&mut Dice::new(dice.throw()), good.len())],
-            &good[at(&mut Dice::new(dice.throw()), good.len())],
-        );
-        try_one(bytes);
+        let (one, other) = (dice.below(good.len()), dice.below(good.len()));
+        try_one(spoil(&mut dice, &good[one], &good[other]));
     }
     let (took, bytes) = slowest;
     println!("{name}: slowest {took:?} ({} bytes)", bytes.len());

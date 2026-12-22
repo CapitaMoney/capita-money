@@ -1508,6 +1508,7 @@ dependencies = [
 name = "capita-attest"
 version = "0.1.0"
 dependencies = [
+ "capita-hostile",
  "ciborium",
  "openssl",
 ]
@@ -1555,6 +1556,7 @@ dependencies = [
 name = "capita-chat"
 version = "0.1.0"
 dependencies = [
+ "capita-hostile",
  "capita-keys",
  "capita-rulefile",
  "ed25519-dalek 2.2.0",
@@ -1570,6 +1572,7 @@ version = "0.1.0"
 dependencies = [
  "capita-chat",
  "capita-chat-net",
+ "capita-hostile",
  "capita-keys",
  "ed25519-dalek 2.2.0",
  "n0-future",
@@ -1610,6 +1613,7 @@ dependencies = [
  "capita-chat-net",
  "capita-core",
  "capita-credential",
+ "capita-hostile",
  "capita-keys",
  "ed25519-dalek 2.2.0",
  "getrandom 0.2.17",
@@ -1694,6 +1698,7 @@ name = "capita-door"
 version = "0.1.0"
 dependencies = [
  "capita-core",
+ "capita-hostile",
  "ed25519-dalek 2.2.0",
  "parity-scale-codec",
  "scale-info",
@@ -1760,6 +1765,10 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "capita-hostile"
+version = "0.1.0"
 
 [[package]]
 name = "capita-http"
@@ -1856,6 +1865,7 @@ name = "capita-marks"
 version = "0.1.0"
 dependencies = [
  "capita-goods",
+ "capita-hostile",
  "clap",
  "hmac 0.12.1",
  "lopdf",
@@ -1869,6 +1879,7 @@ dependencies = [
 name = "capita-mrtd"
 version = "0.1.0"
 dependencies = [
+ "capita-hostile",
  "openssl",
  "sha1 0.10.7",
  "sha2 0.10.9",
@@ -1928,6 +1939,7 @@ version = "0.1.0"
 dependencies = [
  "capita-core",
  "capita-goods",
+ "capita-hostile",
  "capita-marks",
  "capita-rules",
  "image",

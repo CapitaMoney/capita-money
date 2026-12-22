@@ -340,3 +340,31 @@ fn plain_text_gets_a_copy_too_and_other_files_do_not() {
     assert_eq!(read(&copy).unwrap().payload, Some(p));
     assert!(personalise(&[0xff, 0, 1], &p).is_err());
 }
+
+/// Books broken in every way (task 2.69): read or refused, never a crash.
+#[test]
+fn broken_books_are_read_or_refused() {
+    use capita_hostile::{feed, rounds};
+    let sale = payload("sale");
+    let books = [
+        personalise(&book(), &sale).unwrap(),
+        personalise(&document(), &sale).unwrap(),
+        b"plain text, CPM:ABCDEFGHIJKLMNOP and more".to_vec(),
+    ];
+    for (name, book) in ["epub", "pdf", "text"].into_iter().zip(books) {
+        feed(name, &[book], rounds(300), |bytes| {
+            let _ = capita_marks::fingerprint(bytes);
+            let _ = capita_marks::read(bytes);
+            let _ = personalise(bytes, &sale);
+        });
+    }
+    // A text full of the token that ends a mark.
+    let tokens = "CPM:".repeat(500_000);
+    let start = std::time::Instant::now();
+    let _ = capita_marks::strip_marks(&tokens);
+    assert!(
+        start.elapsed() < capita_hostile::PATIENCE,
+        "{:?}",
+        start.elapsed()
+    );
+}

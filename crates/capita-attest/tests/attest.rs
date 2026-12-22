@@ -644,3 +644,63 @@ fn a_description_the_phone_key_itself_signed_does_not_count() {
         AttestError::Chain
     );
 }
+
+/// Chains of certificates and descriptions broken in every way (task 2.69).
+#[test]
+fn broken_chains_and_objects_are_refused_quietly() {
+    use capita_attest::der;
+    use capita_hostile::{feed, rounds};
+    let maker = Maker::new();
+    let desc = Desc::good();
+    let policy = maker.policy();
+    let (_, chain) = maker.chain(&desc);
+    feed("certificate", &chain, rounds(6_000), |bytes| {
+        let _ = der::extension(bytes, &[1]);
+        for at in 0..chain.len() {
+            let mut broken = chain.clone();
+            broken[at] = bytes.to_vec();
+            let passed = android::check(&broken, &desc.challenge, &policy).is_ok();
+            assert!(!passed || broken == chain, "a broken certificate passes");
+        }
+    });
+    // The description itself, certified as it is.
+    feed("description", &[desc.der()], rounds(400), |bytes| {
+        let key = ec_key(Nid::X9_62_PRIME256V1);
+        let leaf = make(&Cert {
+            cn: "Android Keystore Key",
+            key: &key,
+            issuer: "phone chip",
+            issuer_key: &maker.intermediate,
+            serial: 1,
+            extension: Some(("1.3.6.1.4.1.11129.2.1.17", bytes.to_vec())),
+            from: 0,
+            until: 2_000_000_000,
+        });
+        let mut broken = chain.clone();
+        broken[0] = leaf.to_der().unwrap();
+        let _ = android::check(&broken, &desc.challenge, &policy);
+    });
+    let policy = apple::Policy {
+        root: make(&Cert {
+            cn: "root",
+            key: &maker.root,
+            issuer: "root",
+            issuer_key: &maker.root,
+            serial: 9,
+            extension: None,
+            from: NOW - YEAR,
+            until: NOW + YEAR,
+        }),
+        app_ids: vec!["T.app".into()],
+        development: false,
+    };
+    let deep = vec![0x81; 60_000];
+    feed(
+        "cbor",
+        &[deep, vec![0xa3; 50], vec![0xbf; 4_000]],
+        rounds(5_000),
+        |bytes| {
+            assert!(apple::attestation(bytes, &[1; 32], b"x", NOW, &policy).is_err());
+        },
+    );
+}

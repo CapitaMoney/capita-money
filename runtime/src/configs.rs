@@ -251,6 +251,7 @@ impl pallet_capita::Config for Runtime {
     /// 0057) are held back in the account of who promised them.
     type Holds = crate::kudos::Holders;
     type Dependants = crate::family::Dependants;
+    type Moves = crate::identity::WaitingMoves;
     type WeightInfo = pallet_capita::weights::SubstrateWeight<Runtime>;
     #[cfg(feature = "runtime-benchmarks")]
     type BenchmarkHelper = crate::benchmarks::Bench;

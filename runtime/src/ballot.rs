@@ -44,6 +44,19 @@ impl pallet_capita_ballot::Persons<AccountId> for VerifiedPersons {
     }
 }
 
+/// The state of `who` changed: a voter whose account is closed, or whose
+/// verification ended or fell below a document of their own, leaves the
+/// census.
+pub fn no_voter_any_more(who: &AccountId) {
+    let id = Capita::id(who.clone());
+    let closed = Capita::status_of(&id) == Some(capita_core::account::AccountStatus::Closed);
+    if closed || crate::family::level(who) < capita_rules::alpha::DOCUMENT_LEVEL {
+        if let Some(person) = Capita::person_of(&id) {
+            crate::Ballot::leaves(person.0);
+        }
+    }
+}
+
 #[cfg(feature = "runtime-benchmarks")]
 fn benchmark_key(who: &AccountId) -> alloc::vec::Vec<u8> {
     let mut key = b":bench:person:".to_vec();

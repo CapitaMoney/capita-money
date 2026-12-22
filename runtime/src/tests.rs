@@ -3559,3 +3559,127 @@ fn the_checking_service_speaks_the_language_of_the_chain() {
     let fields = (work.seller, work.registered, work.prints, work.stolen);
     assert_eq!(work.encode(), fields.encode());
 }
+
+// ---------------------------------------------------- borders (task 2.69)
+
+/// The authority reopens or closes an account whose move to a new key
+/// waits. A freeze that ends must not open it to the old key – the thief's,
+/// perhaps – and a closed account, on either side, ends the move.
+#[test]
+fn the_authority_never_opens_a_moving_account_to_its_old_key() {
+    let status = |who: Sr25519Keyring| Capita::status_of(&core_id(who));
+    let moving = |who| matches!(status(who), Some(AccountStatus::Moving { .. }));
+    let set = |who: Sr25519Keyring, status| {
+        assert_ok!(Capita::set_status(
+            RuntimeOrigin::root(),
+            who.to_account_id(),
+            status
+        ));
+        assert_ok!(Credential::do_try_state());
+    };
+    let world = |test: &dyn Fn()| {
+        dev().execute_with(|| {
+            charlie_is_verified();
+            assert_ok!(run(Dave, 0, pallet_capita::Call::open {}));
+            let again = Claim {
+                subject_ref: SubjectRef(Charlie.public().0),
+                ..claim(Dave, 2, 9, 730)
+            };
+            assert_ok!(run(Dave, 1, request_move(again)));
+            assert!(moving(Charlie));
+            test();
+        });
+    };
+    world(&|| {
+        set(Charlie, AccountStatus::Active);
+        assert!(moving(Charlie));
+        set(Charlie, AccountStatus::Frozen);
+        assert_eq!(status(Charlie), Some(AccountStatus::Frozen));
+        set(Charlie, AccountStatus::Active);
+        assert!(moving(Charlie));
+        assert!(Capita::transfer(
+            RuntimeOrigin::signed(Charlie.to_account_id()),
+            Bob.to_account_id(),
+            Amount::from_cents(1)
+        )
+        .is_err());
+        // The old key objects, then the same.
+        assert_ok!(Credential::stop_move(RuntimeOrigin::signed(
+            Charlie.to_account_id()
+        )));
+        set(Charlie, AccountStatus::Frozen);
+        set(Charlie, AccountStatus::HolderFrozen);
+        assert_eq!(status(Charlie), Some(AccountStatus::Disputed));
+    });
+    world(&|| {
+        set(Charlie, AccountStatus::Closed);
+        assert_eq!(status(Charlie), Some(AccountStatus::Closed));
+        assert_eq!(
+            pallet_capita_credential::Moves::<Runtime>::iter().count(),
+            0
+        );
+    });
+    world(&|| {
+        assert_ok!(Capita::close(RuntimeOrigin::signed(Dave.to_account_id())));
+        assert_ok!(Credential::do_try_state());
+        assert_eq!(status(Charlie), Some(AccountStatus::Active));
+        assert_eq!(
+            pallet_capita_credential::Moves::<Runtime>::iter().count(),
+            0
+        );
+    });
+}
+
+/// A vote belongs to a verified person, now: a closed account, one whose
+/// verification ended and the old phone of a moved one leave the census.
+#[test]
+fn who_is_verified_no_longer_votes_no_longer() {
+    use frame_support::traits::Hooks as _;
+    use pallet_capita_ballot::LeafOf;
+    let world = |end: &dyn Fn()| {
+        dev().execute_with(|| {
+            start_block(1, 0);
+            let document = capita_rules::alpha::DOCUMENT_LEVEL;
+            assert_ok!(run(Charlie, 0, pallet_capita::Call::open {}));
+            assert_ok!(run(
+                Charlie,
+                1,
+                present(claim(Charlie, document, 1, 730), None)
+            ));
+            let join = pallet_capita_ballot::Call::register {
+                commitment: capita_ballot::wire::Field32([1; 32]),
+            };
+            assert_ok!(run(Charlie, 2, join));
+            assert_eq!(LeafOf::<Runtime>::iter().count(), 1);
+            crate::Ballot::on_initialize(2);
+            assert_eq!(LeafOf::<Runtime>::iter().count(), 1);
+            end();
+            crate::Ballot::on_initialize(3);
+            assert_eq!(LeafOf::<Runtime>::iter().count(), 0);
+        });
+    };
+    world(&|| {
+        assert_ok!(Capita::set_status(
+            RuntimeOrigin::root(),
+            Charlie.to_account_id(),
+            AccountStatus::Closed
+        ));
+    });
+    world(&|| Credential::membership_ended(&Charlie.to_account_id()));
+    world(&|| {
+        assert_ok!(run(Dave, 0, pallet_capita::Call::open {}));
+        let again = Claim {
+            subject_ref: SubjectRef(Charlie.public().0),
+            ..claim(Dave, capita_rules::alpha::DOCUMENT_LEVEL, 9, 730)
+        };
+        assert_ok!(run(Dave, 1, request_move(again)));
+        assert_ok!(Credential::stop_move(RuntimeOrigin::signed(
+            Charlie.to_account_id()
+        )));
+        assert_ok!(Credential::decide_move(
+            RuntimeOrigin::root(),
+            Charlie.to_account_id(),
+            true
+        ));
+    });
+}

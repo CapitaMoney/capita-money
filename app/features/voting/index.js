@@ -195,6 +195,21 @@ export function install(core) {
     return V.censusOf(p, pages);
   }
   const secret = () => store.get("secret");
+  /**
+   * Whether the chain took this phone out of the census: the verification
+   * ended, or the account moved. Then only joining again helps.
+   */
+  async function left() {
+    const mine = store.get("commitment");
+    if (!mine) return false;
+    for (let page = 0; ; page++) {
+      const raw = await D.read(V.at.leaves(page));
+      const leaves = raw ? V.decodeLeaves(raw) : [];
+      const leaf = leaves.find((l) => l.commitment === mine);
+      if (leaf) return leaf.removed !== null;
+      if (leaves.length < V.PAGE) return true;
+    }
+  }
   /** This voter's last ballot in the poll: { round, previous } – `previous` its choices as cast. */
   async function myLast(p) {
     if (!secret()) return { round: 0, previous: null };
@@ -264,6 +279,7 @@ export function install(core) {
       const { call } = m.run("register", { commitment: made.commitment });
       await D.act(Uint8Array.from(call.match(/../g), (h) => parseInt(h, 16)), t("Take part in polls"));
       store.set("secret", made.secret);
+      store.set("commitment", made.commitment);
       toast(t("You take part in polls from now on."));
       // now, not at the first vote: then somebody may stand beside the voter
       if (RULES.safePin && !stored("pins")) { backTo = "polls"; return go("pins"); }
@@ -520,7 +536,7 @@ export function install(core) {
   // Whoever leaves the network leaves the right to vote behind: a new account
   // on this phone must not find the voter's secret, nor choose its PINs.
   bus.on("core.network.left", () => {
-    for (const name of ["secret", "pins", "wrong", "hints"]) store.del(name);
+    for (const name of ["secret", "pins", "wrong", "hints", "commitment"]) store.del(name);
     forgotten = false;
   });
 
@@ -606,6 +622,11 @@ export function install(core) {
       btn.textContent = t("Change my vote");
     } catch (e) {
       if (e instanceof Left) return;
+      if (/not in the census/i.test(String(e?.message ?? e)) && await left().catch(() => false)) {
+        store.del("secret"); // the list of polls offers to join again
+        store.del("commitment");
+        return say(t("Your place in the polls ended when your verification did, or with a new phone. Take part again on the list of polls: you can vote in the next one."));
+      }
       status.textContent = words(e);
     } finally {
       frozen(false);

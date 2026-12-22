@@ -118,6 +118,34 @@ impl Dependants for () {
     }
 }
 
+/// The moves of accounts to a new key that wait (`pallet-capita-credential`,
+/// owner O52). `()`: none.
+pub trait Moves {
+    /// The state a waiting move, or a dispute about it, keeps `who` in;
+    /// `was_locked`: without it the holder's own lock would stay.
+    fn lock(
+        who: &capita_core::types::AccountId,
+        was_locked: bool,
+    ) -> Option<capita_core::account::AccountStatus>;
+    /// `who` was closed: a move from it or to it ends.
+    fn closed(who: &capita_core::types::AccountId);
+    /// The most one of them costs.
+    fn weight() -> frame_support::weights::Weight;
+}
+
+impl Moves for () {
+    fn lock(
+        _: &capita_core::types::AccountId,
+        _: bool,
+    ) -> Option<capita_core::account::AccountStatus> {
+        None
+    }
+    fn closed(_: &capita_core::types::AccountId) {}
+    fn weight() -> frame_support::weights::Weight {
+        frame_support::weights::Weight::zero()
+    }
+}
+
 /// Capita other pallets of the runtime hold back in an account: the
 /// account keeps them, but its key cannot spend them (kudos reserved for
 /// somebody without an account, `pallet-capita-kudos`, ADR 0048). Every
@@ -255,6 +283,8 @@ pub mod pallet {
         type Holds: crate::Holds;
         /// Who depends on an account: it does not close under them.
         type Dependants: crate::Dependants;
+        /// The moves to a new key that wait.
+        type Moves: crate::Moves;
         /// Weights of the calls, measured by the benchmarks.
         type WeightInfo: crate::WeightInfo;
         /// Readies the chain for the benchmarks.
@@ -805,7 +835,9 @@ pub mod pallet {
 
         /// Close the account of the caller for good (exit).
         #[pallet::call_index(9)]
-        #[pallet::weight(T::WeightInfo::close().saturating_add(T::Holds::weight()))]
+        #[pallet::weight(T::WeightInfo::close()
+            .saturating_add(T::Holds::weight())
+            .saturating_add(T::Moves::weight()))]
         pub fn close(origin: OriginFor<T>) -> DispatchResult {
             let who = Self::id(ensure_signed(origin)?);
             // A locked account is not the key's to end: whose it is, a new
@@ -885,9 +917,13 @@ pub mod pallet {
             Self::do_attest(Self::id(account), attestation)
         }
 
-        /// Freeze, reopen or close an account.
+        /// Freeze, reopen or close an account. While a move to a new key
+        /// waits, an account reopened goes back to the lock of that move: a
+        /// freeze that ends must not open it to the old key.
         #[pallet::call_index(23)]
-        #[pallet::weight(T::WeightInfo::set_status().saturating_add(T::Holds::weight()))]
+        #[pallet::weight(T::WeightInfo::set_status()
+            .saturating_add(T::Holds::weight())
+            .saturating_add(T::Moves::weight()))]
         pub fn set_status(
             origin: OriginFor<T>,
             account: T::AccountId,
@@ -901,7 +937,15 @@ pub mod pallet {
                 ),
                 Error::<T>::StatusOfAMove
             );
-            Self::do_set_status(Self::id(account), status)
+            let account = Self::id(account);
+            let status = match status {
+                AccountStatus::Active | AccountStatus::HolderFrozen => {
+                    let own_lock = status == AccountStatus::HolderFrozen;
+                    T::Moves::lock(&account, own_lock).unwrap_or(status)
+                }
+                kept => kept,
+            };
+            Self::do_set_status(account, status)
         }
 
         /// Record a paid sale between two members for the market revenue
@@ -1230,7 +1274,9 @@ pub mod pallet {
             let days = ChainDays::<T>::default();
             let plan = lifecycle::plan_set_status(&state, balance, &list, &days, status, now);
             let plan = plan.map_err(Self::rule)?;
-            if plan.state.status == AccountStatus::Closed && state.status != AccountStatus::Closed {
+            let closed =
+                plan.state.status == AccountStatus::Closed && state.status != AccountStatus::Closed;
+            if closed {
                 // Closed for good: no member, no longer expected.
                 if Members::<T>::contains_key(account) {
                     Self::uncount_member(account)?;
@@ -1241,7 +1287,11 @@ pub mod pallet {
                 T::Watch::gone(&account);
                 T::Holds::closed(&account);
             }
-            Self::apply(plan)
+            Self::apply(plan)?;
+            if closed {
+                T::Moves::closed(&account);
+            }
+            Ok(())
         }
 
         /// Mints what fell due for `account` since its last claim. The first

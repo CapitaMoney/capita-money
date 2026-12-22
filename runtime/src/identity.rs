@@ -130,7 +130,9 @@ pub struct CapitaRules;
 
 impl pallet_capita_credential::Rules<AccountId> for CapitaRules {
     fn attest(who: &AccountId, attestation: Option<Attestation>) -> DispatchResult {
-        Capita::do_attest(Capita::id(who.clone()), attestation)
+        Capita::do_attest(Capita::id(who.clone()), attestation)?;
+        crate::ballot::no_voter_any_more(who);
+        Ok(())
     }
 
     fn status(who: &AccountId) -> Option<AccountStatus> {
@@ -150,7 +152,33 @@ impl pallet_capita_credential::Rules<AccountId> for CapitaRules {
             Capita::id(from.clone()),
             Capita::id(to.clone()),
             attestation,
-        )
+        )?;
+        // The voting secret lies on the old phone: who found it must not
+        // vote with it. The new phone joins anew.
+        crate::Ballot::leaves(attestation.person.0);
+        Ok(())
+    }
+}
+
+/// The moves to a new key that wait, for the ledger.
+pub struct WaitingMoves;
+
+impl pallet_capita::Moves for WaitingMoves {
+    fn lock(who: &capita_core::types::AccountId, was_locked: bool) -> Option<AccountStatus> {
+        crate::Credential::lock_of(&AccountId::from(who.0), was_locked)
+    }
+
+    fn closed(who: &capita_core::types::AccountId) {
+        let who = AccountId::from(who.0);
+        crate::Credential::account_closed(&who);
+        crate::ballot::no_voter_any_more(&who);
+    }
+
+    fn weight() -> frame_support::weights::Weight {
+        // Two moves at most: the one from the account and the one to it.
+        <pallet_capita_credential::weights::SubstrateWeight<Runtime> as pallet_capita_credential::WeightInfo>::stop_move()
+            .saturating_mul(2)
+            .saturating_add(crate::Ballot::leaving_weight())
     }
 }
 

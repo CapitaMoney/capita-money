@@ -32,14 +32,17 @@ use capita_economy::people::Dice;
 use capita_goods::case::{Check, Finding, Verdict as Work};
 use capita_goods::fingerprint::ContentHash;
 use capita_goods::sanction::Offence;
+use codec::{Decode as _, Encode as _};
+use frame_support::dispatch::GetDispatchInfo as _;
 use frame_support::traits::Hooks as _;
 use sp_core::{ed25519, Pair as _};
 use sp_runtime::traits::Dispatchable as _;
+use sp_runtime::transaction_validity::TransactionSource;
 
 use crate::genesis_config_presets::DEV_ISSUER_SEED;
 use crate::{
-    AccountId, Capita, Credential, Identity, Market, Membership, Runtime, RuntimeCall,
-    RuntimeOrigin, System, Works,
+    AccountId, Capita, Credential, Executive, Identity, Market, Membership, Runtime, RuntimeCall,
+    RuntimeOrigin, System, UncheckedExtrinsic, Works,
 };
 
 const DAY: u64 = 86_400;
@@ -89,6 +92,27 @@ fn status(who: &AccountId) -> Option<AccountStatus> {
 }
 
 impl Chaos {
+    /// The first day of a test chain, with the market open.
+    fn begin(seed: u64) -> Self {
+        System::set_block_number(1);
+        pallet_timestamp::Now::<Runtime>::put(T0 * 1_000);
+        crate::configs::MarketOpen::set(&true);
+        crate::configs::MarketCountSales::set(&true);
+        Capita::catch_up_days();
+        assert!(root(pallet_capita_works::Call::set_checker {
+            service: 0,
+            key: Some(checker().public().0),
+        }));
+        Self {
+            dice: Dice::new(seed),
+            serial: 0,
+            issued: Vec::new(),
+            kudos: 0,
+            known: (0..KEYS).map(key).collect(),
+            log: Vec::new(),
+        }
+    }
+
     fn below(&mut self, end: u32) -> u32 {
         self.dice.below(end)
     }
@@ -637,7 +661,9 @@ fn nothing_is_stuck(chaos: &mut Chaos) -> Result<(), String> {
     }
     // Children first: whoever leads one stays.
     for account in chaos.known.clone() {
-        if pallet_capita_family::Children::<Runtime>::contains_key(&account) {
+        if pallet_capita_family::Children::<Runtime>::contains_key(&account)
+            && Capita::has_person(&Capita::id(account.clone()))
+        {
             root(pallet_capita::Call::set_status {
                 account,
                 status: AccountStatus::Closed,
@@ -664,23 +690,7 @@ fn nothing_is_stuck(chaos: &mut Chaos) -> Result<(), String> {
 fn storm(seed: u64, steps: u32) -> std::collections::BTreeMap<String, u32> {
     let mut done = std::collections::BTreeMap::<String, u32>::new();
     crate::tests::new_ext(sp_genesis_builder::LOCAL_TESTNET_RUNTIME_PRESET).execute_with(|| {
-        System::set_block_number(1);
-        pallet_timestamp::Now::<Runtime>::put(T0 * 1_000);
-        crate::configs::MarketOpen::set(&true);
-        crate::configs::MarketCountSales::set(&true);
-        Capita::catch_up_days();
-        assert!(root(pallet_capita_works::Call::set_checker {
-            service: 0,
-            key: Some(checker().public().0),
-        }));
-        let mut chaos = Chaos {
-            dice: Dice::new(seed),
-            serial: 0,
-            issued: Vec::new(),
-            kudos: 0,
-            known: (0..KEYS).map(key).collect(),
-            log: Vec::new(),
-        };
+        let mut chaos = Chaos::begin(seed);
         for step in 0..steps {
             if chaos.below(7) == 0 {
                 chaos.wait();
@@ -733,4 +743,72 @@ fn whatever_everybody_does_the_books_hold_and_nothing_is_stuck() {
         }
     }
     println!("{done:#?}");
+}
+
+/// Any call at all, from bytes that mean nothing: pieces that decode often –
+/// small numbers, the largest ones, accounts that exist – in any order.
+fn nonsense(chaos: &mut Chaos) -> Option<RuntimeCall> {
+    let mut bytes = vec![
+        u8::try_from(chaos.below(100)).unwrap(),
+        u8::try_from(chaos.below(32)).unwrap(),
+    ];
+    while bytes.len() < 300 {
+        match chaos.below(8) {
+            0 => bytes.extend_from_slice(chaos.anybody().as_ref()),
+            1 => bytes.extend([0xff; 8]),
+            2 => bytes.extend(chaos.dice.throw().to_le_bytes()),
+            3 => bytes.push(4 * u8::try_from(chaos.below(5)).unwrap()),
+            4 => bytes.push(u8::try_from(chaos.below(256)).unwrap()),
+            5 => bytes.extend([0; 32]),
+            _ => bytes.push(u8::try_from(chaos.below(4)).unwrap()),
+        }
+    }
+    RuntimeCall::decode(&mut &bytes[..]).ok()
+}
+
+/// Whoever writes to the chain writes bytes. Whatever they decode to is
+/// refused or done, signed by a member or by nobody: no call may crash, and
+/// the books hold.
+#[test]
+fn nonsense_from_strangers_is_refused_or_done() {
+    let rounds: u32 = std::env::var("CAPITA_CHAOS_CALLS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(60_000);
+    let (mut read, mut done) = (0_u32, std::collections::BTreeMap::<String, u32>::new());
+    crate::tests::new_ext(sp_genesis_builder::LOCAL_TESTNET_RUNTIME_PRESET).execute_with(|| {
+        let mut chaos = Chaos::begin(7);
+        // Members and money first.
+        for _ in 0..400 {
+            let (Some(who), call) = chaos.call() else {
+                continue;
+            };
+            let _ = call.dispatch(RuntimeOrigin::signed(who));
+        }
+        holds().unwrap();
+        for _ in 0..rounds {
+            let Some(call) = nonsense(&mut chaos) else {
+                continue;
+            };
+            read += 1;
+            let bare = UncheckedExtrinsic::new_bare(call.clone());
+            let bytes = bare.encode();
+            assert_eq!(UncheckedExtrinsic::decode(&mut &bytes[..]).unwrap(), bare);
+            let _ = Executive::validate_transaction(
+                TransactionSource::External,
+                bare,
+                System::block_hash(0),
+            );
+            let _ = call.get_dispatch_info();
+            let name: String = format!("{call:?}").chars().take(60).collect();
+            let who = chaos.anybody();
+            if call.dispatch(RuntimeOrigin::signed(who)).is_ok() {
+                holds().unwrap_or_else(|broken| panic!("{name}: {broken}"));
+                let name = name.chars().take_while(|c| !"{( ".contains(*c)).collect();
+                *done.entry(name).or_default() += 1;
+            }
+        }
+    });
+    println!("{read} calls, done: {done:?}");
+    assert!(read > rounds / 50, "the bytes hardly ever mean a call");
 }

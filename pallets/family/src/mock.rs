@@ -121,6 +121,9 @@ impl crate::Ledger<AccountId32> for Book {
     fn closed(who: &AccountId32) -> bool {
         with(|s| s.closed.contains(who))
     }
+    fn lives(who: &AccountId32) -> bool {
+        !Self::closed(who) && Self::level(who) > 0
+    }
     fn open(who: &AccountId32) -> DispatchResult {
         with(|s| s.open.insert(who.clone()));
         Ok(())

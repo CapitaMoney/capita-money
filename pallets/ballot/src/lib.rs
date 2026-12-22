@@ -82,6 +82,10 @@ pub const PAGE: u32 = 256;
 /// rules.
 pub const MAX_KEY_LEN: u32 = 1024;
 
+/// Most leaves of the census a block empties on its own (each costs about
+/// half of a `register`).
+const LEAVING_PER_BLOCK: usize = 2;
+
 /// Who stands behind an account: the runtime asks the identity pallets.
 pub trait Persons<AccountId> {
     /// The verified person behind `who`, as 32 bytes; `None`: nobody.
@@ -120,6 +124,7 @@ pub mod pallet {
     use capita_ballot::trustee::{self, Deal, Partial, ShareBox};
     use capita_ballot::wire::{Ciphertext, Field32, Point, Scalar32};
     use frame_support::pallet_prelude::*;
+    use frame_support::storage::with_storage_layer;
     use frame_support::traits::UnixTime;
     use frame_system::pallet_prelude::*;
     use sp_runtime::traits::Zero;
@@ -412,6 +417,11 @@ pub mod pallet {
     /// The leaf of a person.
     #[pallet::storage]
     pub type LeafOf<T: Config> = StorageMap<_, Blake2_128Concat, [u8; 32], u32>;
+
+    /// Persons who stopped being voters, and their leaf then: emptied by the
+    /// next blocks, a few in each.
+    #[pallet::storage]
+    pub type Leaving<T: Config> = StorageMap<_, Blake2_128Concat, [u8; 32], u32>;
 
     /// The nodes of the census tree; missing = empty subtree.
     #[pallet::storage]
@@ -716,7 +726,8 @@ pub mod pallet {
 
     #[pallet::hooks]
     impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
-        /// Closed polls leave the list of the re-encryption.
+        /// Closed polls leave the list of the re-encryption, and who votes no
+        /// longer the census.
         fn on_initialize(_n: BlockNumberFor<T>) -> Weight {
             let now = Self::now();
             let mut open = OpenPolls::<T>::get();
@@ -725,7 +736,7 @@ pub mod pallet {
             if open.len() != before {
                 OpenPolls::<T>::put(open);
             }
-            T::WeightInfo::on_initialize(part(before, 64))
+            T::WeightInfo::on_initialize(part(before, 64)).saturating_add(Self::empty_leaves())
         }
     }
 
@@ -749,14 +760,12 @@ pub mod pallet {
             );
             let version = CensusVersion::<T>::get().saturating_add(1);
             let p = census::poseidon();
-            let zeros: Vec<_> = Zeros::<T>::get()
-                .iter()
-                .filter_map(|z| z.decode().ok())
-                .collect();
+            let zeros = Self::zeros();
             if let Some(old) = LeafOf::<T>::get(person) {
                 Self::set_leaf(old, None, Some(version))?;
                 Self::set_node_path(&p, &zeros, old, census::empty())?;
             }
+            Leaving::<T>::remove(person);
             Self::set_leaf(index, Some(commitment), None)?;
             let root = Self::set_node_path(&p, &zeros, index, value)?;
             Root::<T>::put(Field32::of(&root));
@@ -1651,6 +1660,60 @@ pub mod pallet {
                 }
                 Ok(())
             })
+        }
+
+        fn zeros() -> Vec<census::Fr> {
+            Zeros::<T>::get()
+                .iter()
+                .filter_map(|z| z.decode().ok())
+                .collect()
+        }
+
+        /// `person` votes no longer – the account was closed or moved to
+        /// another key, its verification ended or fell below what voters
+        /// need – and leaves the census with one of the next blocks. Who is
+        /// verified again joins again. Polls already open keep the census of
+        /// their opening.
+        pub fn leaves(person: [u8; 32]) {
+            if let Some(leaf) = LeafOf::<T>::get(person) {
+                Leaving::<T>::insert(person, leaf);
+            }
+        }
+
+        /// What [`Pallet::leaves`] costs.
+        #[must_use]
+        pub fn leaving_weight() -> Weight {
+            T::DbWeight::get().reads_writes(1, 1)
+        }
+
+        /// Empties the leaves of at most [`LEAVING_PER_BLOCK`] persons.
+        fn empty_leaves() -> Weight {
+            let look = T::DbWeight::get().reads(1);
+            let gone: Vec<_> = Leaving::<T>::iter().take(LEAVING_PER_BLOCK).collect();
+            if gone.is_empty() {
+                return look;
+            }
+            let (p, zeros) = (census::poseidon(), Self::zeros());
+            let version = CensusVersion::<T>::get().saturating_add(1);
+            let mut spent = look;
+            for (person, leaf) in gone {
+                Leaving::<T>::remove(person);
+                // As much as joining anew costs, which empties one and fills one.
+                spent = spent.saturating_add(T::WeightInfo::register());
+                let emptied = with_storage_layer(|| {
+                    Self::set_leaf(leaf, None, Some(version))?;
+                    Self::set_node_path(&p, &zeros, leaf, census::empty())
+                });
+                if let Ok(root) = emptied {
+                    LeafOf::<T>::remove(person);
+                    Root::<T>::put(Field32::of(&root));
+                }
+            }
+            CensusVersion::<T>::put(version);
+            Self::deposit_event(Event::CensusChanged {
+                leaves: LeafCount::<T>::get(),
+            });
+            spent
         }
 
         fn set_node_path(

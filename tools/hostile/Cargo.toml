@@ -10,22 +10,3 @@ publish = false
 
 [lints]
 workspace = true
-
-[dependencies]
-capita-economy = { path = "../economy" }
-
-[dev-dependencies]
-capita-attest = { path = "../../crates/capita-attest" }
-capita-chat = { path = "../../crates/capita-chat" }
-capita-chat-app = { path = "../../crates/capita-chat-app" }
-capita-chat-net = { path = "../../crates/capita-chat-net", default-features = false }
-capita-core = { workspace = true }
-capita-door = { workspace = true }
-capita-goods = { workspace = true }
-capita-keys = { workspace = true, features = ["std"] }
-capita-marks = { path = "../../crates/capita-marks" }
-capita-mrtd = { path = "../../crates/capita-mrtd" }
-capita-person-key = { path = "../../crates/capita-person-key" }
-capita-prints = { path = "../../crates/capita-prints" }
-ed25519-dalek = "2.2.0"
-openssl = "0.10.73"

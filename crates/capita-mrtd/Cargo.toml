@@ -28,3 +28,6 @@ openssl = { version = "0.10.73", optional = true }
 # name (pure Rust: also in WebAssembly).
 sha1 = "0.10"
 sha2 = "0.10"
+
+[dev-dependencies]
+capita-hostile = { workspace = true }

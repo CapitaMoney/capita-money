@@ -22,5 +22,6 @@ tokio = { version = "1.44", default-features = false, features = ["sync"] }
 tracing = "0.1"
 
 [dev-dependencies]
+capita-hostile = { workspace = true }
 ed25519-dalek = "2.2.0"
 tokio = { version = "1.44", features = ["full", "test-util"] }
