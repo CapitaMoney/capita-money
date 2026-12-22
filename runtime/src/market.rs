@@ -17,7 +17,7 @@
 //! ledger; the ledger asks what is held (`crate::kudos::Holders`).
 
 use capita_core::account::AccountStatus;
-use capita_core::types::{AccountId as CoreId, Amount, PersonId, Timestamp};
+use capita_core::types::{AccountId as CoreId, Amount, Timestamp};
 use frame_support::dispatch::DispatchResult;
 use frame_support::storage::with_storage_layer;
 use frame_support::weights::Weight;
@@ -45,8 +45,12 @@ impl pallet_capita_market::Ledger for Ledger {
         Capita::status_of(account).is_none_or(|status| status == AccountStatus::Closed)
     }
 
-    fn person(account: &CoreId) -> Option<PersonId> {
-        Capita::person_of(account)
+    fn active(account: &CoreId) -> bool {
+        Capita::status_of(account) == Some(AccountStatus::Active)
+    }
+
+    fn verified(account: &CoreId) -> bool {
+        Capita::person_of(account).is_some()
     }
 
     fn pay(from: CoreId, to: CoreId, amount: Amount) -> DispatchResult {

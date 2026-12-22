@@ -24,7 +24,7 @@
 //! | [`Stage::Waiting`] | the seller sends or hands over; after `send_within` the buyer may cancel | refund after `max_hold` |
 //! | [`Stage::Sent`] | the buyer confirms or complains | paid after `release_digital` or `release_shipping` |
 //! | [`Stage::Complained`] | the decider | refund after `max_hold` |
-//! | [`Stage::Accepted`] | the end of the hold on a new work's earnings (rule 28) | paid then |
+//! | [`Stage::Accepted`] | the end of the hold on a new work's earnings (rule 28), or a payment that could not be made (an account is locked) | paid then, or tried again |
 //! | [`Stage::Paid`], [`Stage::Refunded`] | – | forgotten after `keep_ended` |
 //!
 //! One flow for all goods. Pick-up knows no "sent": the buyer confirms at
@@ -89,7 +89,8 @@ pub enum Stage {
     Sent,
     /// The buyer complained in time.
     Complained,
-    /// Due to the seller; the earnings of a new work are still held.
+    /// Due to the seller, and nobody can complain any more: the earnings
+    /// of a new work are still held, or an account is locked.
     Accepted,
     /// The seller has the Capita.
     Paid,
@@ -103,6 +104,28 @@ impl Stage {
     pub const fn open(self) -> bool {
         !matches!(self, Self::Paid | Self::Refunded)
     }
+}
+
+/// What is known against the seller of a purchase.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "scale",
+    derive(
+        codec::Encode,
+        codec::Decode,
+        codec::DecodeWithMemTracking,
+        codec::MaxEncodedLen,
+        scale_info::TypeInfo
+    )
+)]
+pub enum Blame {
+    /// Nothing.
+    None,
+    /// The buyer complained. Stays, also when the seller gives the Capita
+    /// back before the decider spoke.
+    Complaint,
+    /// The decider found a violation; once per purchase.
+    Violation,
 }
 
 /// One purchase.
@@ -132,6 +155,8 @@ pub struct Purchase {
     pub delivery: Delivery,
     /// Where it stands.
     pub stage: Stage,
+    /// What is known against the seller.
+    pub blame: Blame,
     /// When it was bought.
     pub bought: Timestamp,
     /// When this stage ends by itself.
@@ -221,6 +246,7 @@ impl Purchase {
             amount,
             delivery,
             stage: Stage::Waiting,
+            blame: Blame::None,
             bought: now,
             due: now.checked_add(rules.max_hold)?,
         })
@@ -258,7 +284,10 @@ impl Purchase {
                 Delivery::PickUp => Err(EscrowError::WrongStage),
             },
             (Step::Confirm, Waiting | Sent | Complained) => pay(),
-            (Step::Complain, Sent) if now < self.due => self.at(Complained, now, rules.max_hold),
+            (Step::Complain, Sent) if now < self.due => Ok(Self {
+                blame: Blame::Complaint,
+                ..self.at(Complained, now, rules.max_hold)?
+            }),
             (Step::Complain, Sent) => Err(EscrowError::TooLate),
             (Step::Cancel, Waiting) if now < self.bought.checked_add(rules.send_within)? => {
                 Err(EscrowError::TooEarly)
@@ -273,6 +302,31 @@ impl Purchase {
             (Step::TimeUp, Accepted) => pay(),
             _ => Err(EscrowError::WrongStage),
         }
+    }
+
+    /// The purchase when it should be paid now and the ledger refuses (the
+    /// buyer or the seller is locked): the seller's word stands, and it is
+    /// tried again after `wait`. Whoever locks an account wins nothing.
+    ///
+    /// # Errors
+    /// Only on times beyond the calendar.
+    pub fn unpaid(&self, wait: Duration, now: Timestamp) -> Result<Self, EscrowError> {
+        self.at(Stage::Accepted, now, wait)
+    }
+
+    /// The decider finds a violation of the seller: only where the buyer
+    /// complained and has the Capita back, and once.
+    ///
+    /// # Errors
+    /// [`EscrowError::WrongStage`] otherwise.
+    pub fn violated(&self) -> Result<Self, EscrowError> {
+        if self.stage != Stage::Refunded || self.blame != Blame::Complaint {
+            return Err(EscrowError::WrongStage);
+        }
+        Ok(Self {
+            blame: Blame::Violation,
+            ..*self
+        })
     }
 
     /// The same purchase in `stage` for `lasts` from `now`.

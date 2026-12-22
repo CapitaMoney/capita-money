@@ -3,7 +3,7 @@
 //! (ADR 0057).
 
 use capita_core::escrow::{Delivery, Stage, Verdict};
-use capita_core::types::{AccountId as CoreId, Amount, PersonId};
+use capita_core::types::{AccountId as CoreId, Amount};
 use capita_goods::sanction::Step;
 use frame_support::traits::Hooks;
 use frame_support::{assert_noop, assert_ok};
@@ -206,7 +206,7 @@ fn a_complaint_waits_for_the_decider_and_goes_on_the_record() {
             );
             assert_ok!(Market::decide(root(), number, Verdict::Refund, true));
             assert_eq!((balance(BUYER), held(BUYER)), (1_000, 0));
-            let record = Sellers::<Test>::get(PersonId([SELLER; 32])).unwrap();
+            let record = Sellers::<Test>::get(cid(SELLER)).unwrap();
             assert_eq!(Step::at(record.position), step);
             day(u64::from(n) + 1);
         }
@@ -224,10 +224,10 @@ fn a_complaint_waits_for_the_decider_and_goes_on_the_record() {
         assert_noop!(again(BUYER), Error::<Test>::SellerBanned);
         // the objection was right
         assert_noop!(
-            Market::forgive(origin(SELLER), PersonId([SELLER; 32])),
+            Market::forgive(origin(SELLER), account(SELLER)),
             sp_runtime::DispatchError::BadOrigin
         );
-        assert_ok!(Market::forgive(root(), PersonId([SELLER; 32])));
+        assert_ok!(Market::forgive(root(), account(SELLER)));
         assert_ok!(again(BUYER));
     });
 }
@@ -359,10 +359,16 @@ fn a_locked_account_is_tried_again_and_a_closed_one_ends_the_sale() {
         with(|l| l.frozen.push(cid(BUYER)));
         day(8);
         block();
-        assert_eq!((stage(n), held(BUYER)), (Some(Stage::Sent), 100));
+        // the seller's word stands: locking an account opens no complaint
+        assert_eq!((stage(n), held(BUYER)), (Some(Stage::Accepted), 100));
+        assert_noop!(
+            Market::complain(origin(BUYER), n, [9; 32]),
+            Error::<Test>::WrongStage
+        );
         System::assert_last_event(
-            Event::Postponed {
+            Event::Changed {
                 number: n,
+                stage: Stage::Accepted,
                 due: capita_core::types::Timestamp::from_secs(T0 + 9 * DAY),
             }
             .into(),
@@ -391,5 +397,104 @@ fn a_locked_account_is_tried_again_and_a_closed_one_ends_the_sale() {
         day(28);
         block();
         assert_eq!((stage(n), balance(SELLER)), (None, 100));
+    });
+}
+
+#[test]
+fn a_buyer_who_locks_the_account_pays_all_the_same() {
+    run(|| {
+        block();
+        let n = buy(1, 100, Delivery::Digital);
+        assert_ok!(Market::sent(origin(SELLER), n));
+        assert_ok!(Market::complain(origin(BUYER), n, [9; 32]));
+        with(|l| l.frozen.push(cid(BUYER)));
+        assert_ok!(Market::decide(root(), n, Verdict::Release, false));
+        assert_eq!((stage(n), held(BUYER)), (Some(Stage::Accepted), 100));
+        assert_noop!(Market::sanction(root(), n), Error::<Test>::WrongStage);
+        for d in 1..=70 {
+            day(d);
+            block();
+        }
+        assert_eq!((stage(n), held(BUYER)), (Some(Stage::Accepted), 100));
+        with(|l| l.frozen.clear());
+        day(72);
+        block();
+        assert_eq!((stage(n), balance(SELLER)), (Some(Stage::Paid), 100));
+    });
+}
+
+#[test]
+fn a_stolen_key_of_a_locked_account_moves_nothing() {
+    run(|| {
+        let n = buy(1, 100, Delivery::Shipping);
+        with(|l| l.frozen.extend([cid(BUYER), cid(SELLER)]));
+        assert_noop!(Market::sent(origin(SELLER), n), Error::<Test>::Locked);
+        assert_noop!(Market::give_back(origin(SELLER), n), Error::<Test>::Locked);
+        assert_noop!(Market::confirm(origin(BUYER), n), Error::<Test>::Locked);
+    });
+}
+
+#[test]
+fn paying_off_whoever_complains_keeps_no_record_clean() {
+    run(|| {
+        let n = buy(1, 100, Delivery::Shipping);
+        assert_ok!(Market::sent(origin(SELLER), n));
+        assert_ok!(Market::complain(origin(BUYER), n, [9; 32]));
+        assert_ok!(Market::give_back(origin(SELLER), n));
+        assert_noop!(
+            Market::sanction(origin(BUYER), n),
+            sp_runtime::DispatchError::BadOrigin
+        );
+        assert_ok!(Market::sanction(root(), n));
+        assert_eq!(
+            Sellers::<Test>::get(cid(SELLER)).unwrap().position,
+            1,
+            "a warning"
+        );
+        // once per sale
+        assert_noop!(Market::sanction(root(), n), Error::<Test>::WrongStage);
+        // given back without a complaint: nothing to find
+        let n = buy(2, 100, Delivery::Shipping);
+        assert_ok!(Market::give_back(origin(SELLER), n));
+        assert_noop!(Market::sanction(root(), n), Error::<Test>::WrongStage);
+    });
+}
+
+#[test]
+fn an_order_is_paid_once_also_after_a_new_key_and_free_after_a_refund() {
+    run(|| {
+        let n = buy(1, 100, Delivery::Shipping);
+        assert_ok!(Market::sent(origin(SELLER), n));
+        assert_ok!(Market::complain(origin(BUYER), n, [9; 32]));
+        let new = 12;
+        with(|l| {
+            l.moved.insert(cid(SELLER), cid(new));
+            l.members.push(cid(new));
+        });
+        Market::moved(&cid(SELLER), &cid(new));
+        let again = || {
+            Market::buy(
+                origin(BUYER),
+                account(new),
+                ITEM,
+                [1; 32],
+                Amount::from_cents(50),
+                Delivery::Digital,
+            )
+        };
+        assert_noop!(again(), Error::<Test>::OrderTaken);
+        assert_ok!(Market::decide(root(), n, Verdict::Refund, true));
+        assert_ok!(again());
+        assert_eq!(Orders::<Test>::get(cid(SELLER), [1; 32]), Some(1));
+        Market::do_try_state().unwrap();
+        // forgetting the refunded sale leaves the order of the new one
+        for d in 1..=31 {
+            day(d);
+            block();
+        }
+        assert_eq!(stage(n), None);
+        assert_eq!(Orders::<Test>::get(cid(SELLER), [1; 32]), Some(1));
+        // the violation follows the account, whatever its key
+        assert!(Sellers::<Test>::contains_key(Market::first(&cid(new))));
     });
 }

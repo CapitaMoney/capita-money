@@ -45,7 +45,7 @@ mod mock;
 #[cfg(test)]
 mod tests;
 
-use capita_core::types::{AccountId as CoreId, Amount, PersonId, Timestamp};
+use capita_core::types::{AccountId as CoreId, Amount, Timestamp};
 use frame_support::dispatch::DispatchResult;
 use frame_support::weights::Weight;
 
@@ -54,14 +54,17 @@ pub trait Ledger {
     /// The time of the chain.
     fn now() -> Timestamp;
     /// What `account` could give away now: its balance less every hold
-    /// (this pallet's included), never credit; nothing unless active.
+    /// (this pallet's included), never credit; nothing unless active and
+    /// not lapsed.
     fn spendable(account: &CoreId) -> Amount;
     /// The account `account` moved to, or itself.
     fn resolve(account: &CoreId) -> CoreId;
     /// Whether `account` is closed for good (or was never opened).
     fn gone(account: &CoreId) -> bool;
-    /// The verified person behind `account`.
-    fn person(account: &CoreId) -> Option<PersonId>;
+    /// Whether `account` is in normal operation: not locked, not closed.
+    fn active(account: &CoreId) -> bool;
+    /// Whether a verified person stands behind `account`.
+    fn verified(account: &CoreId) -> bool;
     /// Pays `amount` from `from` to `to`, with the checks of a payment.
     fn pay(from: CoreId, to: CoreId, amount: Amount) -> DispatchResult;
     /// A paid sale, for the market revenue of the payout schedule.
@@ -75,8 +78,10 @@ pub trait Ledger {
 pub trait Goods {
     /// Until when the earnings of `item` are held, if it is a new work.
     fn free_from(item: &[u8; 32]) -> Option<Timestamp>;
-    /// Whether another ladder allows `person` to do `action` at `now`.
-    fn allows(person: &PersonId, action: capita_goods::sanction::Action, now: Timestamp) -> bool;
+    /// Whether another ladder allows `account` to do `action` at `now`.
+    /// `account` is the first key it had: one person, one account, so a ban
+    /// survives a new key and a new verification.
+    fn allows(account: &CoreId, action: capita_goods::sanction::Action, now: Timestamp) -> bool;
     /// The most one of the two costs.
     fn weight() -> Weight;
 }
@@ -85,7 +90,7 @@ impl Goods for () {
     fn free_from(_: &[u8; 32]) -> Option<Timestamp> {
         None
     }
-    fn allows(_: &PersonId, _: capita_goods::sanction::Action, _: Timestamp) -> bool {
+    fn allows(_: &CoreId, _: capita_goods::sanction::Action, _: Timestamp) -> bool {
         true
     }
     fn weight() -> Weight {
@@ -104,7 +109,7 @@ const DAYS_PER_BLOCK: u32 = 10;
 pub mod pallet {
     use super::{Goods, Ledger, DAY, DAYS_PER_BLOCK, SETTLED_PER_BLOCK};
     use capita_core::escrow::{Delivery, EscrowError, EscrowRules, Purchase, Stage, Step, Verdict};
-    use capita_core::types::{AccountId as CoreId, Amount, Duration, PersonId, Timestamp};
+    use capita_core::types::{AccountId as CoreId, Amount, Duration, Timestamp};
     use capita_goods::sanction::{Action, Ladder, Offence, Record, Sanction};
     use frame_support::pallet_prelude::*;
     use frame_support::storage::with_storage_layer;
@@ -145,8 +150,8 @@ pub mod pallet {
     #[pallet::storage]
     pub type NextNumber<T: Config> = StorageValue<_, u64, ValueQuery>;
 
-    /// Per seller and order: the sale that pays it. The seller's account is
-    /// the one named in the purchase.
+    /// Per seller (the first key of the account, see [`First`]) and order:
+    /// the sale that pays it. Free again once refunded.
     #[pallet::storage]
     pub type Orders<T: Config> =
         StorageDoubleMap<_, Blake2_128Concat, CoreId, Blake2_128Concat, [u8; 32], u64>;
@@ -161,6 +166,12 @@ pub mod pallet {
     #[pallet::storage]
     pub type Before<T: Config> = StorageMap<_, Blake2_128Concat, CoreId, CoreId>;
 
+    /// Per account that moved to a new key: the first key it ever had. What
+    /// must outlast every new key (paid orders, violations) is kept under
+    /// it.
+    #[pallet::storage]
+    pub type First<T: Config> = StorageMap<_, Blake2_128Concat, CoreId, CoreId>;
+
     /// What is held in each buyer's account.
     #[pallet::storage]
     pub type Held<T: Config> = StorageMap<_, Blake2_128Concat, CoreId, Amount, ValueQuery>;
@@ -173,9 +184,10 @@ pub mod pallet {
     #[pallet::storage]
     pub type DueFrom<T: Config> = StorageValue<_, u32>;
 
-    /// Per person: the record on the ladder of sellers.
+    /// Per seller (the first key of the account, see [`First`]): the record
+    /// on the ladder of sellers.
     #[pallet::storage]
-    pub type Sellers<T: Config> = StorageMap<_, Blake2_128Concat, PersonId, Record>;
+    pub type Sellers<T: Config> = StorageMap<_, Blake2_128Concat, CoreId, Record>;
 
     #[pallet::event]
     #[pallet::generate_deposit(pub(super) fn deposit_event)]
@@ -196,18 +208,14 @@ pub mod pallet {
         },
         /// The hash of what the buyer wrote to the decider.
         Complaint { number: u64, reason: [u8; 32] },
-        /// The seller cannot be paid now (an account is locked): tried again
-        /// at `due`.
+        /// The sale could not be settled now: tried again at `due`.
         Postponed { number: u64, due: Timestamp },
         /// The buyer's account was closed under the sale: it ends unpaid.
         BuyerGone { number: u64 },
         /// The decider put a violation on the record of a seller.
-        Sanctioned {
-            person: PersonId,
-            sanction: Sanction,
-        },
+        Sanctioned { seller: CoreId, sanction: Sanction },
         /// The decider took the last violation back.
-        Forgiven { person: PersonId },
+        Forgiven { seller: CoreId },
     }
 
     #[pallet::error]
@@ -236,6 +244,8 @@ pub mod pallet {
         Ended,
         /// Not possible at this stage.
         WrongStage,
+        /// The caller's account is locked.
+        Locked,
         /// The time for it has not come.
         TooEarly,
         /// The time to complain is over.
@@ -264,6 +274,9 @@ pub mod pallet {
         /// account. `order`: the 32 bytes the seller's shop made for this
         /// one order (random, or a hash nobody can guess: the ledger is
         /// public).
+        ///
+        /// The buyer alone writes all of this. Before it delivers, a shop
+        /// compares item, price and way of delivery with its order.
         #[pallet::call_index(0)]
         #[pallet::weight(Pallet::<T>::buy_weight())]
         pub fn buy(
@@ -280,23 +293,22 @@ pub mod pallet {
             let seller = T::Ledger::resolve(&CoreId(seller.into()));
             ensure!(buyer != seller, Error::<T>::OwnGoods);
             let now = T::Ledger::now();
-            let person = T::Ledger::person(&seller).ok_or(Error::<T>::SellerNotVerified)?;
+            let shop = Self::first(&seller);
+            ensure!(T::Ledger::verified(&seller), Error::<T>::SellerNotVerified);
             ensure!(
-                !T::Ledger::gone(&seller) && Self::allows(&person, Action::Sell, now),
+                !T::Ledger::gone(&seller) && Self::allows(&shop, Action::Sell, now),
                 Error::<T>::SellerBanned
             );
-            if let Some(person) = T::Ledger::person(&buyer) {
-                ensure!(
-                    Self::allows(&person, Action::Buy, now),
-                    Error::<T>::BuyerBanned
-                );
-            }
+            ensure!(
+                Self::allows(&Self::first(&buyer), Action::Buy, now),
+                Error::<T>::BuyerBanned
+            );
             ensure!(
                 T::Ledger::spendable(&buyer) >= amount,
                 Error::<T>::NotEnough
             );
             ensure!(
-                !Orders::<T>::contains_key(seller, order),
+                !Orders::<T>::contains_key(shop, order),
                 Error::<T>::OrderTaken
             );
             let sale = Purchase::new(
@@ -316,7 +328,7 @@ pub mod pallet {
                 .checked_add(amount)
                 .map_err(|_| Error::<T>::Overflow)?;
             Held::<T>::insert(buyer, held);
-            Orders::<T>::insert(seller, order, number);
+            Orders::<T>::insert(shop, order, number);
             SalesOf::<T>::insert(buyer, number, ());
             SalesOf::<T>::insert(seller, number, ());
             DueOn::<T>::insert(Self::day_after(sale.due)?, number, ());
@@ -343,6 +355,9 @@ pub mod pallet {
         #[pallet::call_index(2)]
         #[pallet::weight(Pallet::<T>::step_weight())]
         pub fn confirm(origin: OriginFor<T>, number: u64) -> DispatchResult {
+            // A thief with the key of a locked account gives nothing away.
+            let who = CoreId(ensure_signed(origin.clone())?.into());
+            ensure!(T::Ledger::active(&who), Error::<T>::Locked);
             Self::by_buyer(origin, number, Step::Confirm)
         }
 
@@ -390,14 +405,7 @@ pub mod pallet {
             let sale = Purchases::<T>::get(number).ok_or(Error::<T>::UnknownSale)?;
             Self::step(number, sale, Step::Decide(verdict))?;
             if violation {
-                let person = T::Ledger::person(&T::Ledger::resolve(&sale.seller))
-                    .ok_or(Error::<T>::SellerNotVerified)?;
-                let mut record = Sellers::<T>::get(person).unwrap_or(Record::CLEAN);
-                let sanction = record
-                    .apply(T::Seller::get(), Offence::NotAsDescribed, T::Ledger::now())
-                    .map_err(|_| Error::<T>::Overflow)?;
-                Sellers::<T>::insert(person, record);
-                Self::deposit_event(Event::Sanctioned { person, sanction });
+                Self::violation(number)?;
             }
             Ok(())
         }
@@ -406,16 +414,17 @@ pub mod pallet {
         /// was right.
         #[pallet::call_index(7)]
         #[pallet::weight(Pallet::<T>::step_weight())]
-        pub fn forgive(origin: OriginFor<T>, person: PersonId) -> DispatchResult {
+        pub fn forgive(origin: OriginFor<T>, seller: T::AccountId) -> DispatchResult {
             T::DeciderOrigin::ensure_origin(origin)?;
-            let record = Sellers::<T>::get(person).ok_or(Error::<T>::NoRecord)?;
+            let seller = Self::first(&CoreId(seller.into()));
+            let record = Sellers::<T>::get(seller).ok_or(Error::<T>::NoRecord)?;
             let record = record.forgiven();
             if record == Record::CLEAN {
-                Sellers::<T>::remove(person);
+                Sellers::<T>::remove(seller);
             } else {
-                Sellers::<T>::insert(person, record);
+                Sellers::<T>::insert(seller, record);
             }
-            Self::deposit_event(Event::Forgiven { person });
+            Self::deposit_event(Event::Forgiven { seller });
             Ok(())
         }
 
@@ -426,6 +435,16 @@ pub mod pallet {
         pub fn settle(origin: OriginFor<T>, number: u64) -> DispatchResult {
             ensure_signed(origin)?;
             Self::time_up(number)
+        }
+
+        /// The decider finds a violation in a complaint the seller ended by
+        /// giving the Capita back: paying off whoever complains does not
+        /// keep the record clean. While the sale is readable, once.
+        #[pallet::call_index(9)]
+        #[pallet::weight(Pallet::<T>::step_weight())]
+        pub fn sanction(origin: OriginFor<T>, number: u64) -> DispatchResult {
+            T::DeciderOrigin::ensure_origin(origin)?;
+            Self::violation(number)
         }
     }
 
@@ -444,32 +463,58 @@ pub mod pallet {
                 T::Ledger::resolve(&sale.seller) == who,
                 Error::<T>::NotYours
             );
+            // A thief with the key of a locked account gives nothing away.
+            ensure!(T::Ledger::active(&who), Error::<T>::Locked);
             Self::step(number, sale, step)
         }
 
-        /// Whether a person may do `action` now: neither the ladder of
-        /// sellers nor another one forbids it.
-        pub fn allows(person: &PersonId, action: Action, now: Timestamp) -> bool {
-            Sellers::<T>::get(person).is_none_or(|record| record.allows(action, now))
-                && T::Goods::allows(person, action, now)
+        /// The first key `account` ever had: its name for what outlasts
+        /// every new key. One person has one account for good, so nobody
+        /// gets another.
+        pub fn first(account: &CoreId) -> CoreId {
+            First::<T>::get(account).unwrap_or(*account)
+        }
+
+        /// Whether an account, named by its [`Pallet::first`] key, may do
+        /// `action` now: neither the ladder of sellers nor another one
+        /// forbids it.
+        pub fn allows(first: &CoreId, action: Action, now: Timestamp) -> bool {
+            Sellers::<T>::get(first).is_none_or(|record| record.allows(action, now))
+                && T::Goods::allows(first, action, now)
+        }
+
+        /// Puts the violation found in a sale on the seller's record.
+        fn violation(number: u64) -> DispatchResult {
+            let sale = Purchases::<T>::get(number).ok_or(Error::<T>::UnknownSale)?;
+            Purchases::<T>::insert(number, sale.violated().map_err(Error::<T>::from)?);
+            let seller = Self::first(&sale.seller);
+            let mut record = Sellers::<T>::get(seller).unwrap_or(Record::CLEAN);
+            let sanction = record
+                .apply(T::Seller::get(), Offence::NotAsDescribed, T::Ledger::now())
+                .map_err(|_| Error::<T>::Overflow)?;
+            Sellers::<T>::insert(seller, record);
+            Self::deposit_event(Event::Sanctioned { seller, sanction });
+            Ok(())
         }
 
         /// One step of a sale, with the money that moves in it.
         fn step(number: u64, sale: Purchase, step: Step) -> DispatchResult {
             let free = T::Goods::free_from(&sale.item);
-            let next = sale
-                .after(step, &T::Escrow::get(), free, T::Ledger::now())
+            let now = T::Ledger::now();
+            let mut next = sale
+                .after(step, &T::Escrow::get(), free, now)
                 .map_err(Error::<T>::from)?;
-            if !next.stage.open() {
-                let buyer = T::Ledger::resolve(&sale.buyer);
-                Self::release(&buyer, sale.amount);
-                if next.stage == Stage::Paid {
-                    let seller = T::Ledger::resolve(&sale.seller);
-                    T::Ledger::pay(buyer, seller, sale.amount)?;
-                    if T::CountSales::get() {
-                        T::Ledger::sold(buyer, seller, sale.item, sale.amount);
-                    }
-                }
+            // Refused: an account is locked, or its verification ran out.
+            // The hold stays, and so does the word that the seller is paid.
+            if next.stage == Stage::Paid && with_storage_layer(|| Self::pay(&sale)).is_err() {
+                next = sale
+                    .unpaid(Duration::from_secs(DAY), now)
+                    .map_err(Error::<T>::from)?;
+            }
+            if next.stage == Stage::Refunded {
+                Self::release(&T::Ledger::resolve(&sale.buyer), sale.amount);
+                // Nobody paid this order: somebody else may.
+                Orders::<T>::remove(Self::first(&sale.seller), sale.order);
             }
             Self::write(number, &sale, next)?;
             Self::deposit_event(Event::Changed {
@@ -477,6 +522,18 @@ pub mod pallet {
                 stage: next.stage,
                 due: next.due,
             });
+            Ok(())
+        }
+
+        /// Pays a sale out of its hold.
+        fn pay(sale: &Purchase) -> DispatchResult {
+            let buyer = T::Ledger::resolve(&sale.buyer);
+            let seller = T::Ledger::resolve(&sale.seller);
+            Self::release(&buyer, sale.amount);
+            T::Ledger::pay(buyer, seller, sale.amount)?;
+            if T::CountSales::get() {
+                T::Ledger::sold(buyer, seller, sale.item, sale.amount);
+            }
             Ok(())
         }
 
@@ -515,7 +572,10 @@ pub mod pallet {
 
         fn forget(number: u64, sale: &Purchase) {
             Purchases::<T>::remove(number);
-            Orders::<T>::remove(sale.seller, sale.order);
+            // A refunded sale gave its order free; another may have it now.
+            if sale.stage != Stage::Refunded {
+                Orders::<T>::remove(Self::first(&sale.seller), sale.order);
+            }
             SalesOf::<T>::remove(sale.buyer, number);
             SalesOf::<T>::remove(sale.seller, number);
             if let Ok(day) = Self::day_after(sale.due) {
@@ -554,6 +614,7 @@ pub mod pallet {
                 Held::<T>::insert(to, sum.unwrap_or(Amount::from_cents(u64::MAX)));
             }
             Before::<T>::insert(to, from);
+            First::<T>::insert(to, Self::first(from));
         }
 
         /// `account` was closed: nothing is held in it any more. Its sales
@@ -565,7 +626,7 @@ pub mod pallet {
         /// The most [`Pallet::held`], [`Pallet::moved`] or
         /// [`Pallet::closed`] costs.
         pub fn weight() -> Weight {
-            T::DbWeight::get().reads_writes(2, 3)
+            T::DbWeight::get().reads_writes(3, 4)
         }
 
         /// Hand-estimated (ADR 0057; measure on capita-mini once a node
@@ -573,7 +634,7 @@ pub mod pallet {
         /// order, the number and the hold read; eight entries written.
         pub fn buy_weight() -> Weight {
             T::DbWeight::get()
-                .reads_writes(12, 8)
+                .reads_writes(14, 8)
                 .saturating_add(T::Goods::weight().saturating_mul(2))
                 .saturating_add(Weight::from_parts(40_000_000, 2_048))
         }
@@ -583,7 +644,7 @@ pub mod pallet {
         /// written, and the payment.
         pub fn step_weight() -> Weight {
             T::DbWeight::get()
-                .reads_writes(10, 7)
+                .reads_writes(12, 9)
                 .saturating_add(T::Goods::weight())
                 .saturating_add(Weight::from_parts(40_000_000, 2_048))
                 .saturating_add(T::Ledger::pay_weight())
@@ -633,8 +694,8 @@ pub mod pallet {
     }
 
     impl<T: Config> Pallet<T> {
-        /// A sale could not be settled today: an account is locked, or not
-        /// free to pay. Again tomorrow; the Capita stay held.
+        /// A sale could not be settled today, for a reason nobody foresaw.
+        /// Again tomorrow; the Capita stay held.
         fn postpone(day: u32, number: u64, now: Timestamp) {
             DueOn::<T>::remove(day, number);
             let Some(sale) = Purchases::<T>::get(number) else {
@@ -652,14 +713,17 @@ pub mod pallet {
         /// sorted under its order, its two accounts and its due day.
         pub fn do_try_state() -> Result<(), &'static str> {
             let mut held = alloc::collections::BTreeMap::<CoreId, u128>::new();
-            let mut sales: usize = 0;
+            let (mut sales, mut orders) = (0_usize, 0_usize);
             for (number, sale) in Purchases::<T>::iter() {
                 sales = sales.saturating_add(1);
                 if number >= NextNumber::<T>::get() {
                     return Err("a sale with a number still to come");
                 }
-                if Orders::<T>::get(sale.seller, sale.order) != Some(number) {
-                    return Err("a sale not found under its order");
+                if sale.stage != Stage::Refunded {
+                    orders = orders.saturating_add(1);
+                    if Orders::<T>::get(Self::first(&sale.seller), sale.order) != Some(number) {
+                        return Err("a sale not found under its order");
+                    }
                 }
                 if !SalesOf::<T>::contains_key(sale.buyer, number)
                     || !SalesOf::<T>::contains_key(sale.seller, number)
@@ -676,7 +740,7 @@ pub mod pallet {
                     *sum = sum.saturating_add(u128::from(sale.amount.cents()));
                 }
             }
-            if Orders::<T>::iter().count() != sales || DueOn::<T>::iter().count() != sales {
+            if Orders::<T>::iter().count() != orders || DueOn::<T>::iter().count() != sales {
                 return Err("an order or a due day without its sale");
             }
             let kept: alloc::collections::BTreeMap<CoreId, u128> = Held::<T>::iter()

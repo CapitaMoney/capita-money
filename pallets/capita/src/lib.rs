@@ -791,7 +791,7 @@ pub mod pallet {
 
         /// Close the account of the caller for good (exit).
         #[pallet::call_index(9)]
-        #[pallet::weight(T::WeightInfo::close())]
+        #[pallet::weight(T::WeightInfo::close().saturating_add(T::Holds::weight()))]
         pub fn close(origin: OriginFor<T>) -> DispatchResult {
             let who = Self::id(ensure_signed(origin)?);
             // A locked account is not the key's to end: whose it is, a new
@@ -873,7 +873,7 @@ pub mod pallet {
 
         /// Freeze, reopen or close an account.
         #[pallet::call_index(23)]
-        #[pallet::weight(T::WeightInfo::set_status())]
+        #[pallet::weight(T::WeightInfo::set_status().saturating_add(T::Holds::weight()))]
         pub fn set_status(
             origin: OriginFor<T>,
             account: T::AccountId,
@@ -1128,11 +1128,16 @@ pub mod pallet {
         }
 
         /// What `account` could give away now without credit: its free
-        /// balance, if positive and the account active; else nothing.
+        /// balance, if positive, the account active and the verification of
+        /// its person not run out; else nothing.
         pub fn spendable(account: &CoreId) -> Amount {
-            let active = Accounts::<T>::get(account)
-                .is_some_and(|s| s.status == AccountStatus::Active && s.held_until.is_none());
-            match (active, Self::free(account, Self::now())) {
+            let now = Self::now();
+            let may = Accounts::<T>::get(account).is_some_and(|s| {
+                s.status == AccountStatus::Active
+                    && s.held_until.is_none()
+                    && (s.person.is_none() || issuance::level_at(&s, now).0 > 0)
+            });
+            match (may, Self::free(account, now)) {
                 (true, Ok(free)) => free.positive_part(),
                 _ => Amount::ZERO,
             }

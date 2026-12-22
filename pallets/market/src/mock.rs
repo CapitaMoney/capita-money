@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use capita_core::escrow::EscrowRules;
-use capita_core::types::{AccountId as CoreId, Amount, Duration, PersonId, Timestamp};
+use capita_core::types::{AccountId as CoreId, Amount, Duration, Timestamp};
 use capita_goods::sanction::{Action, Ladder};
 use frame_support::dispatch::DispatchResult;
 use frame_support::weights::Weight;
@@ -69,8 +69,8 @@ impl crate::Goods for Registry {
     fn free_from(item: &[u8; 32]) -> Option<Timestamp> {
         (*item == NEW_WORK).then(|| Timestamp::from_secs(FREE_FROM))
     }
-    fn allows(person: &PersonId, action: Action, _: Timestamp) -> bool {
-        *person != PersonId([66; 32]) || action.banned_from().is_none()
+    fn allows(account: &CoreId, action: Action, _: Timestamp) -> bool {
+        *account != CoreId([66; 32]) || action.banned_from().is_none()
     }
     fn weight() -> Weight {
         Weight::zero()
@@ -117,8 +117,11 @@ impl crate::Ledger for Book {
     fn gone(account: &CoreId) -> bool {
         with(|l| l.closed.contains(account))
     }
-    fn person(account: &CoreId) -> Option<PersonId> {
-        with(|l| l.members.contains(account)).then_some(PersonId(account.0))
+    fn active(account: &CoreId) -> bool {
+        with(|l| !l.frozen.contains(account) && !l.closed.contains(account))
+    }
+    fn verified(account: &CoreId) -> bool {
+        with(|l| l.members.contains(account))
     }
     fn pay(from: CoreId, to: CoreId, amount: Amount) -> DispatchResult {
         if Self::spendable(&from) < amount || with(|l| l.frozen.contains(&to)) {
