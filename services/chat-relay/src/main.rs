@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use capita_chat_relay::{spawn, Settings};
+use capita_chat_relay::{spawn, stun, Settings};
 
 const USAGE: &str = "usage: capita-chat-relay <configuration file>";
 
@@ -21,6 +21,13 @@ async fn run() -> Result<(), String> {
         server.https_addr(),
         server.quic_addr()
     );
+    if let Some(at) = settings.stun {
+        let socket = tokio::net::UdpSocket::bind(at)
+            .await
+            .map_err(|e| format!("stun {at}: {e}"))?;
+        eprintln!("capita-chat-relay: stun {at}");
+        tokio::spawn(stun::serve(socket));
+    }
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .map_err(|e| e.to_string())?;
     tokio::select! {

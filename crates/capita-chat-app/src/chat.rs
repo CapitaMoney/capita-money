@@ -26,7 +26,7 @@ use capita_chat::chain::ChainView;
 use capita_chat::check::Identity;
 use capita_chat::codec::{put_long, Reader};
 use capita_chat::group::{chat_of, ChatDevice};
-use capita_chat::message::ChatMessage;
+use capita_chat::message::{Body, CallSignal, CallStep, ChatMessage};
 use capita_chat::name::NameCard;
 use capita_chat::reach::{Hop, SignedReach};
 use capita_chat::request::SignedRequest;
@@ -82,6 +82,20 @@ pub enum News {
     },
     /// A chat is gone: its messages go too.
     Gone([u8; 32]),
+    /// A step of a video call came; nothing of it is kept. A
+    /// [`CallStep::Ring`] is also a [`News::Message`].
+    Call {
+        /// The chat.
+        chat: [u8; 32],
+        /// The call: its ring's id.
+        ring: [u8; 32],
+        /// When it was sent, by the sender's clock.
+        at: u64,
+        /// How long ago that is by this phone's, in seconds.
+        age: u64,
+        /// The step.
+        step: CallStep,
+    },
 }
 
 /// A message as it is shown.
@@ -97,8 +111,10 @@ pub struct Message {
     pub at: u64,
     /// The message it comments on.
     pub parent: Option<[u8; 32]>,
-    /// The text; empty for [`Status::Unreadable`].
+    /// The text; empty for [`Status::Unreadable`] and for a call.
     pub text: String,
+    /// A video call, not a text.
+    pub call: bool,
     /// How far it got.
     pub status: Status,
 }
@@ -949,7 +965,27 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
             parent,
             text: text.to_owned(),
         };
-        message.to_bytes().map_err(|_| Refused::Text)?;
+        self.post(chat, Body::Text(message)).await
+    }
+
+    /// Sends a step of a video call, as [`Chat::write`] sends a message;
+    /// answers its id – a ring's names the call. The text of a step is what
+    /// the phone's WebRTC says (SDP).
+    ///
+    /// # Errors
+    /// As [`Chat::write`].
+    pub async fn call(&self, chat: &[u8; 32], step: CallStep) -> Result<[u8; 32], Refused> {
+        let at = self.inner.checker.now();
+        self.post(chat, Body::Call(CallSignal { at, step })).await
+    }
+
+    async fn post(&self, chat: &[u8; 32], body: Body) -> Result<[u8; 32], Refused> {
+        body.to_bytes().map_err(|_| Refused::Text)?;
+        // A ring is a line in the chat, the other steps are not.
+        let (shown, call) = match &body {
+            Body::Text(_) => (true, false),
+            Body::Call(c) => (matches!(c.step, CallStep::Ring(_)), true),
+        };
         self.me().await?;
         let at = self.inner.checker.now();
         let mine = self.node().map(|n| n.reach());
@@ -962,7 +998,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
                     return Err(Refused::Unknown);
                 };
                 let mut group = live.device.chat(group)?.ok_or(Refused::Unknown)?;
-                let out = group.send(&live.device, ctx, &message)?;
+                let out = group.send_body(&live.device, ctx, &body)?;
                 let show = match mine {
                     Some(reach) if contact.card_day != ctx.today => {
                         contact.card_day = ctx.today;
@@ -974,14 +1010,22 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
                     live.book.post(*chat, card, false);
                 }
                 live.book
-                    .post(*chat, Letter::new(LetterKind::Mls, out.wire), true);
+                    .post(*chat, Letter::new(LetterKind::Mls, out.wire), shown);
+                if !shown {
+                    return Ok(out.id);
+                }
+                let (parent, text) = match body {
+                    Body::Text(m) => (m.parent, m.text),
+                    Body::Call(_) => (None, String::new()),
+                };
                 news.push(News::Message(Message {
                     chat: *chat,
                     id: out.id,
                     mine: true,
                     at,
-                    parent: message.parent,
-                    text: message.text,
+                    parent,
+                    text,
+                    call,
                     status: Status::Waiting,
                 }));
                 Ok(out.id)
@@ -1427,13 +1471,35 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
             at,
             parent: None,
             text: String::new(),
+            call: false,
             status: Status::Unreadable,
         };
         match group.take(&live.device, ctx, body, identity) {
             Ok(got) => {
-                message.parent = got.message.parent;
-                message.text = got.message.text;
                 message.status = Status::Received;
+                match got.message {
+                    Body::Text(m) => {
+                        message.parent = m.parent;
+                        message.text = m.text;
+                    }
+                    Body::Call(c) => {
+                        let ring = match &c.step {
+                            CallStep::Ring(_) => None,
+                            CallStep::Answer(ring, _) | CallStep::End(ring) => Some(*ring),
+                        };
+                        news.push(News::Call {
+                            chat,
+                            ring: ring.unwrap_or(id),
+                            at: c.at,
+                            age: at.saturating_sub(c.at),
+                            step: c.step,
+                        });
+                        if ring.is_some() {
+                            return Ok(Fate::Done);
+                        }
+                        message.call = true;
+                    }
+                }
             }
             // Their new card comes with the next letters.
             Err(ChatError::Expired) => return Ok(Fate::Later),

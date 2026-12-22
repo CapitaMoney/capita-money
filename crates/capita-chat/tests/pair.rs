@@ -14,7 +14,7 @@ use capita_chat::cert::{ChatCert, Kind, SignedCert};
 use capita_chat::chain::MemoryChain;
 use capita_chat::check::Identity;
 use capita_chat::group::{ChatDevice, ChatGroup};
-use capita_chat::message::ChatMessage;
+use capita_chat::message::{Body, CallSignal, CallStep, ChatMessage};
 use capita_chat::name::NameCard;
 use capita_chat::{ChatError, Context, Denied};
 use capita_keys::encoding::account_of;
@@ -147,7 +147,7 @@ fn a_chat_of_two_goes_on_after_both_phones_restarted() {
     let mut b = bob.device.chat(&id).unwrap().unwrap();
     let from_alice = identity(&alice, TODAY);
     let got = b.take(&bob.device, &c, &first.wire, &from_alice).unwrap();
-    assert_eq!(got.message.text, "one");
+    assert_eq!(text(&got.message), "one");
     assert_eq!(got.name.as_deref(), Some("Member 1"));
     // The sender's keys went on too: a new message is a new key.
     let mut a = alice.device.chat(&id).unwrap().unwrap();
@@ -159,10 +159,11 @@ fn a_chat_of_two_goes_on_after_both_phones_restarted() {
     let mut b = bob.device.chat(&id).unwrap().unwrap();
     assert!(b.take(&bob.device, &c, &first.wire, &from_alice).is_err());
     assert_eq!(
-        b.take(&bob.device, &c, &second.wire, &from_alice)
-            .unwrap()
-            .message
-            .text,
+        text(
+            &b.take(&bob.device, &c, &second.wire, &from_alice)
+                .unwrap()
+                .message
+        ),
         "two"
     );
     // Forgotten: nothing is left to read with.
@@ -186,7 +187,7 @@ fn letters_that_overtake_each_other_or_are_lost_do_not_break_a_chat() {
         .collect();
     let mut text = |i: usize| {
         b.take(&bob.device, &c, &sent[i], &from)
-            .map(|m| m.message.text)
+            .map(|m| text(&m.message).to_owned())
     };
     assert_eq!(text(5).unwrap(), "5");
     assert_eq!(text(3).unwrap(), "3");
@@ -302,4 +303,47 @@ fn a_chat_of_two_stays_one_of_two() {
             .err(),
         Some(ChatError::Malformed("a welcome nobody asked for"))
     );
+}
+
+/// What stands in a letter.
+fn text(body: &Body) -> &str {
+    match body {
+        Body::Text(m) => &m.text,
+        Body::Call(_) => panic!("a call"),
+    }
+}
+
+#[test]
+fn a_step_of_a_call_goes_through_the_chat_and_nothing_else_reads_as_one() {
+    let mut w = World::new();
+    let (alice, bob) = (w.member(1), w.member(2));
+    let (mut a, mut b) = pair(&w, &alice, &bob);
+    let c = w.ctx(TODAY);
+    for step in [
+        CallStep::Ring("v=0".into()),
+        CallStep::Answer([7; 32], "v=0".into()),
+        CallStep::End([7; 32]),
+    ] {
+        let body = Body::Call(CallSignal { at: 5, step });
+        let sent = a.send_body(&alice.device, &c, &body).unwrap();
+        let got = b
+            .take(&bob.device, &c, &sent.wire, &identity(&alice, TODAY))
+            .unwrap();
+        assert_eq!(got.message, body);
+        // Every byte string is one thing or none.
+        let bytes = body.to_bytes().unwrap();
+        for n in 0..bytes.len() {
+            assert!(Body::from_bytes(&bytes[..n]).is_err());
+        }
+        assert!(Body::from_bytes(&[&bytes[..], &[0]].concat()).is_err());
+        // A forum, or a chat of an older app, takes no call for a text.
+        assert!(ChatMessage::from_bytes(&bytes).is_err());
+    }
+    for step in [
+        CallStep::Ring(String::new()),
+        CallStep::Answer([7; 32], "x".repeat(33 * 1024)),
+    ] {
+        let body = Body::Call(CallSignal { at: 5, step });
+        assert!(a.send_body(&alice.device, &c, &body).is_err());
+    }
 }

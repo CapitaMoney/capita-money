@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use capita_chat::message::CallStep;
 use capita_chat::name::NameCard;
 use capita_chat::reach::SignedReach;
 use capita_chat::seal::{BoxKey, Letter, LetterKind};
@@ -42,6 +43,8 @@ struct Disk {
     entries: Mutex<Entries>,
     messages: Mutex<Vec<Message>>,
     broken: AtomicBool,
+    /// Steps of calls that came: the call, its age, the step.
+    calls: Mutex<Vec<([u8; 32], u64, CallStep)>>,
 }
 
 struct OnDisk(Arc<Disk>);
@@ -72,6 +75,9 @@ impl Keep for OnDisk {
                         }
                     }
                     News::Gone(chat) => messages.retain(|m| m.chat != chat),
+                    News::Call {
+                        ring, age, step, ..
+                    } => disk.calls.lock().unwrap().push((ring, age, step)),
                 }
             }
             true
@@ -633,4 +639,56 @@ async fn one_account_has_one_request_at_a_time() {
     second.app.ask(&bob.code().await).await.unwrap();
     until(|| async { bob.stands(&second).await == Some(Stands::Asking) }).await;
     assert_eq!(bob.app.people().await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_call_is_one_line_in_the_chat_and_a_late_one_says_so() {
+    let n = Net::new().await;
+    let (alice, bob) = n.friends(1, 2).await;
+    let (to_bob, to_alice) = (bob.chat().await, alice.chat().await);
+    let calls = |p: &Phone| p.disk.calls.lock().unwrap().clone();
+
+    let ring = CallStep::Ring("the way to Alice".into());
+    let id = alice.app.call(&to_bob, ring.clone()).await.unwrap();
+    until(|| async { calls(&bob) == [(id, 0, ring.clone())] }).await;
+    let answer = CallStep::Answer(id, "the way to Bob".into());
+    bob.app.call(&to_alice, answer.clone()).await.unwrap();
+    until(|| async { calls(&alice) == [(id, 0, answer.clone())] }).await;
+    alice.app.call(&to_bob, CallStep::End(id)).await.unwrap();
+    until(|| async { calls(&bob).len() == 2 }).await;
+    // Only the ring stands in the chat, and what it says does not.
+    for (p, mine) in [(&alice, true), (&bob, false)] {
+        let lines = p.disk.messages.lock().unwrap().clone();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(
+            (lines[0].id, lines[0].call, lines[0].mine),
+            (id, true, mine)
+        );
+        assert_eq!(lines[0].text, "");
+        let entries = p.disk.entries.lock().unwrap();
+        assert!(!entries
+            .values()
+            .any(|v| v.windows(10).any(|w| w == b"the way to")));
+    }
+
+    // Bob's phone is off and comes back two minutes later.
+    n.off(&bob, true).await;
+    alice.app.call(&to_bob, ring).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    n.w.now.fetch_add(120, Ordering::SeqCst);
+    n.off(&bob, false).await;
+    until(|| async {
+        let _ = bob.app.tick().await;
+        calls(&bob).len() == 3
+    })
+    .await;
+    assert!(calls(&bob)[2].1 >= 120);
+
+    // Who may not write may not call.
+    n.w.update(&alice.account, |i| i.active = false);
+    assert!(alice
+        .app
+        .call(&to_bob, CallStep::Ring("x".into()))
+        .await
+        .is_err());
 }

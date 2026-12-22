@@ -630,5 +630,20 @@
  "Take the question back": "Anfrage zurücknehmen",
  "A message that could not be read.": "Eine Nachricht, die nicht gelesen werden konnte.",
  "Answer to: {text}": "Antwort auf: {text}",
- "Tap again: the messages on this phone go too.": "Noch einmal tippen: Die Nachrichten auf diesem Telefon gehen mit."
+ "Tap again: the messages on this phone go too.": "Noch einmal tippen: Die Nachrichten auf diesem Telefon gehen mit.",
+ "Video call": "Videoanruf",
+ "Mute": "Ton aus",
+ "Camera off": "Kamera aus",
+ "Take the call": "Annehmen",
+ "End the call": "Auflegen",
+ "The call has ended.": "Der Anruf ist beendet.",
+ "Nobody answered.": "Niemand hat abgenommen.",
+ "They cannot take the call now.": "Der Anruf kann gerade nicht angenommen werden.",
+ "Without microphone and camera there is no call. Allow them for {app}.": "Ohne Mikrofon und Kamera gibt es keinen Anruf. Erlauben Sie beides für {app}.",
+ "Calling …": "Ruft an …",
+ "calls you": "ruft Sie an",
+ "Missed video call from {name}": "Verpasster Videoanruf von {name}",
+ "Picture and sound go straight from phone to phone. Nobody in between can see or hear you. The other phone learns your internet addresses; a VPN may not hide them.": "Bild und Ton gehen direkt von Telefon zu Telefon. Niemand dazwischen kann Sie sehen oder hören. Das andere Telefon erfährt Ihre Internetadressen; ein VPN verbirgt sie nicht immer.",
+ "The two phones found no way to each other. In the same Wi-Fi it mostly works.": "Die beiden Telefone fanden keinen Weg zueinander. Im selben WLAN geht es meistens.",
+ "{name} calls you: open the chat": "{name} ruft Sie an: Öffnen Sie den Chat"
 }

@@ -25,6 +25,8 @@
 //! key_file = "secrets/relay.key"
 //! ```
 
+pub mod stun;
+
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
@@ -56,6 +58,9 @@ pub struct Settings {
     pub public_urls: Vec<String>,
     /// QUIC address discovery (UDP); needs `[tls]`.
     pub quic: Option<SocketAddr>,
+    /// Where phones ask for their public address before a video call (STUN
+    /// over UDP, [`stun`]). None: calls find no way through home routers.
+    pub stun: Option<SocketAddr>,
     /// HTTPS.
     pub tls: Option<Tls>,
     /// Rate limits.

@@ -17,4 +17,8 @@ export const RULES = Object.freeze({
   chainFreshSecs: 60,
   /** Seconds the chat goes on while the chain cannot be asked (`chat.chain_stale_secs`). */
   chainStaleSecs: 3600,
+  /** Seconds a video call rings (`chat.call_ring_secs`). */
+  callRingSecs: 45,
+  /** Seconds a chat does not ring after a call was not wanted (`chat.call_quiet_secs`). */
+  callQuietSecs: 300,
 });

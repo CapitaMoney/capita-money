@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use capita_chat::cert::ChatCert;
+use capita_chat::message::CallStep;
 use capita_chat::name::NameCard;
 use capita_chat::reach::Hop;
 use capita_chat::Denied;
@@ -186,11 +187,26 @@ fn news(n: &News) -> Value {
                 "at": m.at,
                 "parent": m.parent.map(|p| hex(&p)),
                 "text": m.text,
+                "call": m.call,
                 "status": status(m.status),
             }
         }),
         News::Mark { id, status: s } => json!({ "mark": hex(id), "status": status(*s) }),
         News::Gone(chat) => json!({ "gone": hex(chat) }),
+        News::Call {
+            chat,
+            ring,
+            at,
+            age,
+            step,
+        } => {
+            let (what, text) = match step {
+                CallStep::Ring(text) => ("ring", text.as_str()),
+                CallStep::Answer(_, text) => ("answer", text.as_str()),
+                CallStep::End(_) => ("end", ""),
+            };
+            json!({ "call": hex(ring), "chat": hex(chat), "what": what, "text": text, "at": at, "age": age })
+        }
     }
 }
 
@@ -513,6 +529,30 @@ impl ChatPhone {
             .await
             .map(|m| hex(&m))
             .map_err(refused)
+    }
+
+    /// Sends a step of a video call (ADR 0072): `what` is `ring`, `answer`
+    /// or `end`, `ring` the call's id (not for `ring`), `text` the SDP (not
+    /// for `end`). Answers the step's id; a ring's names the call.
+    ///
+    /// # Errors
+    /// As [`ChatPhone::write`].
+    pub async fn call(
+        &self,
+        chat: String,
+        what: String,
+        ring: Option<String>,
+        text: Option<String>,
+    ) -> Result<String, JsValue> {
+        let ring = ring.map(|r| id(&r)).transpose()?;
+        let step = match (what.as_str(), ring, text) {
+            ("ring", None, Some(text)) => CallStep::Ring(text),
+            ("answer", Some(ring), Some(text)) => CallStep::Answer(ring, text),
+            ("end", Some(ring), None) => CallStep::End(ring),
+            _ => return Err(bad("not a step of a call")),
+        };
+        let sent = self.chat.call(&id(&chat)?, step).await;
+        sent.map(|m| hex(&m)).map_err(refused)
     }
 }
 

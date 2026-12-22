@@ -100,6 +100,7 @@ test = false
 # chat.
 # [chat]
 # relays = ["https://relay.example.org"]
+# stun = ["stun:relay.example.org:3478"]   # for video calls: the relay's `stun`
 # mailbox = { key = "<64 hexadecimal digits>", relays = ["https://relay.example.org"] }
 
 [payment]

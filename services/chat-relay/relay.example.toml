@@ -10,6 +10,9 @@ http = "0.0.0.0:3340"
 public_urls = ["https://relay.example.org:3443"]
 # QUIC address discovery: tells devices their public address (UDP).
 quic = "0.0.0.0:7842"
+# Tells phones their public address before a video call (STUN, UDP). The call
+# itself never passes here.
+stun = "0.0.0.0:3478"
 # Only these network keys may use the relay (hex, one per line). Leave out:
 # everybody.
 # allow_file = "relay-allow.txt"
