@@ -106,6 +106,12 @@ impl<C: ChainView> Checker<C> {
         u32::try_from(self.now() / DAY_SECS).unwrap_or(u32::MAX)
     }
 
+    /// Brings what the chain view knows of `account` up to date
+    /// ([`ChainView::refresh`]): before each check of somebody's rights.
+    pub async fn refresh(&self, account: &capita_keys::types::AccountBytes) {
+        self.chain.refresh(*account).await;
+    }
+
     /// Runs `f` with a check context for today.
     pub fn with<R>(&self, f: impl FnOnce(&Context<'_, C>) -> R) -> R {
         let origins: Vec<&[u8]> = self.origins.iter().map(Vec::as_slice).collect();

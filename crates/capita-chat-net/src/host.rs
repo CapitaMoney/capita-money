@@ -489,6 +489,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static, S: Store> Host<T, C, S>
         let Some(member) = peer.member() else {
             return write_frame(w, &Reply::Refused(Refusal::Role).to_bytes()?).await;
         };
+        self.inner.checker.refresh(&member.checked.account).await;
         let reply = match Request::from_bytes(&frame) {
             Err(NetError::Refused(why)) => Reply::Refused(why),
             Err(_) => Reply::Refused(Refusal::Malformed),
@@ -669,14 +670,14 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static, S: Store> Host<T, C, S>
         n0_future::task::spawn(async move {
             while let Some(g) = recv.recv().await {
                 let Some(inner) = weak.upgrade() else { break };
-                Host { inner }.keep_post(forum, &g.bytes);
+                Host { inner }.keep_post(forum, &g.bytes).await;
             }
         });
         Ok(())
     }
 
     /// Checks a post like a reader and keeps it; `true` if it was new.
-    fn keep_post(&self, forum: [u8; 32], bytes: &[u8]) -> bool {
+    async fn keep_post(&self, forum: [u8; 32], bytes: &[u8]) -> bool {
         if bytes.len() > MAX_POST {
             return false;
         }
@@ -686,6 +687,10 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static, S: Store> Host<T, C, S>
         if post.post.forum != forum {
             return false;
         }
+        self.inner
+            .checker
+            .refresh(&post.identity.cert.cert.account)
+            .await;
         let Ok(writer) = self.inner.checker.with(|ctx| post.verify(ctx)) else {
             return false;
         };

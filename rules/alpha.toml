@@ -626,6 +626,18 @@ status = "default"
 source = "ADR 0039 (Claude's default)"
 note = "Days a forum keeper (an always-on device, alpha: the owner's mini server) keeps a public post, so that a phone that was offline catches up. The devices that follow a forum keep their own copies as long as they like."
 
+[chat.chain_fresh_secs]
+value = 60
+status = "default"
+source = "ADR 0070 (Claude's default)"
+note = "Seconds for which the chat uses what it read of an account from the chain (its keys, verified or not, active or not) before it reads it again. Shorter: a closed or frozen account stops writing sooner; longer: fewer questions to the node."
+
+[chat.chain_stale_secs]
+value = 3600
+status = "default"
+source = "ADR 0070 (Claude's default)"
+note = "Seconds for which the chat goes on with what it read last while the chain cannot be asked. Longer: a break of the node does not stop the chat; shorter: a ban counts sooner even then."
+
 # ------------------------------------------------------------------- goods
 # Sold digital goods (diary 27, 28; ADR 0019): protection by identity, not
 # by locks. Read by the market service and the chain (capita-goods).

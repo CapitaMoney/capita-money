@@ -4,6 +4,8 @@
 //! examples use [`MemoryChain`] with test data.
 
 use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
 
 use capita_keys::types::{AccountBytes, DeviceKey};
 
@@ -28,8 +30,19 @@ pub struct AccountInfo {
     pub social_ban_until: Option<u32>,
 }
 
+/// What [`ChainView::refresh`] answers.
+pub type Refreshing<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
+
 /// The chain as the chat needs it.
 pub trait ChainView {
+    /// Asked before `account` is checked: a view that reads the chain over
+    /// a network brings what it knows of the account up to date here, so
+    /// that the checks themselves need not wait. A view that always knows
+    /// (tests) does nothing.
+    fn refresh(&self, account: AccountBytes) -> Refreshing<'_> {
+        let _ = account;
+        Box::pin(core::future::ready(()))
+    }
     /// The account, if it exists.
     fn account(&self, account: &AccountBytes) -> Option<AccountInfo>;
     /// The first (oldest) account of a person. A younger one is a double

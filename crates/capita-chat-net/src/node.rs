@@ -425,6 +425,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
 
     async fn take_letter(&self, peer: &Peer, sealed: &[u8]) -> Result<(), Refusal> {
         let member = peer.member().ok_or(Refusal::Role)?;
+        self.inner.checker.refresh(&member.checked.account).await;
         let person = self
             .inner
             .checker

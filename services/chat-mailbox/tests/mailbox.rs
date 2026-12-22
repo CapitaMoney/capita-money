@@ -133,7 +133,6 @@ async fn two_test_devices_meet_through_relay_and_mailbox() {
     let settings = Settings::load(&dir.join("mailbox.toml")).unwrap();
     let running = start(&settings).await.unwrap();
     assert!(running.online, "the mailbox reaches the relay");
-    assert_eq!(running.chain.len(), 2);
     let hop = dir.join("hop.toml");
     std::fs::write(&hop, HopFile::text(&running.host.hop()).unwrap()).unwrap();
 

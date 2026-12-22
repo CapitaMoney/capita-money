@@ -103,6 +103,13 @@ fn parse(bytes: &[u8]) -> Result<Shown, Refusal> {
     Ok(shown)
 }
 
+/// Before [`check`]: what the chain says about the account shown.
+async fn look_up<C: ChainView>(shown: &Shown, checker: &Checker<C>) {
+    if let Shown::Member(identity, _) = shown {
+        checker.refresh(&identity.cert.cert.account).await;
+    }
+}
+
 fn check<C: ChainView>(
     shown: Shown,
     remote: &NetKey,
@@ -156,6 +163,7 @@ pub async fn dial<T: Connection, C: ChainView>(
     let answer = read_frame(&mut r, MAX_SMALL).await?;
     finish(&mut w).await;
     let shown = answer_of(&answer)?;
+    look_up(&shown, checker).await;
     check(
         shown,
         &conn.remote(),
@@ -179,7 +187,11 @@ pub async fn answer<T: Connection, C: ChainView>(
 ) -> Result<Peer, NetError> {
     let (mut w, mut r) = conn.accept().await?;
     let bytes = read_frame(&mut r, MAX_SMALL).await?;
-    let result = parse(&bytes).and_then(|shown| {
+    let shown = parse(&bytes);
+    if let Ok(shown) = &shown {
+        look_up(shown, checker).await;
+    }
+    let result = shown.and_then(|shown| {
         check(
             shown,
             &conn.remote(),

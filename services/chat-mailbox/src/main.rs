@@ -5,7 +5,7 @@
 //! capita-chat-mailbox <configuration file>         run until SIGINT/SIGTERM
 //! capita-chat-mailbox <configuration file> key     make the network key if missing,
 //!                                                  print the hop (hop.toml) devices need
-//! capita-chat-mailbox <configuration file> check   read configuration, rules and accounts
+//! capita-chat-mailbox <configuration file> check   read configuration, rules and members
 //! ```
 //!
 //! While it runs, `<data_dir>/hop.toml` holds where it can be reached now
@@ -16,7 +16,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use capita_chat_mailbox::{
-    content_rules, planned_hop, start, write_private, ChatValues, FileChain, HopFile, Settings,
+    content_rules, hex, planned_hop, start, write_private, ChatValues, HopFile, Members, Settings,
 };
 
 const USAGE: &str = "usage: capita-chat-mailbox <configuration file> [key | check]";
@@ -32,14 +32,18 @@ async fn run() -> Result<(), String> {
         }
         Some("check") => {
             let v = ChatValues::read(&settings.rules)?;
-            let chain = FileChain::open(settings.chain.accounts_file.clone())?;
+            let (members, audience, trusted) = settings.chain.open(&v).await?;
             planned_hop(&settings, false)?;
             settings.roots()?;
             println!("rules: {v:?}");
             if settings.content.is_some() {
                 println!("texts: {:?}", content_rules(&settings.rules)?);
             }
-            println!("accounts: {}", chain.len());
+            println!("chain: 0x{}", hex(&audience.0));
+            println!("identity services: {}", trusted.issuers.len());
+            if let Members::File(file) = &*members {
+                println!("accounts: {}", file.len());
+            }
             return Ok(());
         }
         Some(other) => return Err(format!("unknown command {other}; {USAGE}")),
