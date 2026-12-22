@@ -33,6 +33,8 @@ pub mod apis;
 pub mod ballot;
 #[cfg(feature = "runtime-benchmarks")]
 pub mod benchmarks;
+#[cfg(test)]
+mod chaos;
 pub mod configs;
 #[cfg(test)]
 mod economy;
