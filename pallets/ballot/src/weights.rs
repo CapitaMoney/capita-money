@@ -281,11 +281,13 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		//  Measured:  `1937 + o * (129 ±0)`
 		//  Estimated: `12692`
 		// Minimum execution time: 42_264_226_000 picoseconds.
-		Weight::from_parts(30_977_195_831, 12692)
-			// Standard Error: 1_621_430
-			.saturating_add(Weight::from_parts(5_747_378_589, 0).saturating_mul(o.into()))
-			.saturating_add(T::DbWeight::get().reads(7_u64))
-			.saturating_add(T::DbWeight::get().writes(4_u64))
+		// Raised by hand for the third way of every proof and `LastCast`
+		// (ADR 0054: 4 parts per option instead of 3), until measured again:
+		// measured were 30_977_195_831 and 5_747_378_589 per option.
+		Weight::from_parts(33_500_000_000, 12692)
+			.saturating_add(Weight::from_parts(8_200_000_000, 0).saturating_mul(o.into()))
+			.saturating_add(T::DbWeight::get().reads(8_u64))
+			.saturating_add(T::DbWeight::get().writes(5_u64))
 	}
 	/// Storage: `Ballot::LastReencryption` (r:1 w:1)
 	/// Proof: `Ballot::LastReencryption` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
@@ -578,11 +580,13 @@ impl WeightInfo for () {
 		//  Measured:  `1937 + o * (129 ±0)`
 		//  Estimated: `12692`
 		// Minimum execution time: 42_264_226_000 picoseconds.
-		Weight::from_parts(30_977_195_831, 12692)
-			// Standard Error: 1_621_430
-			.saturating_add(Weight::from_parts(5_747_378_589, 0).saturating_mul(o.into()))
-			.saturating_add(RocksDbWeight::get().reads(7_u64))
-			.saturating_add(RocksDbWeight::get().writes(4_u64))
+		// Raised by hand for the third way of every proof and `LastCast`
+		// (ADR 0054: 4 parts per option instead of 3), until measured again:
+		// measured were 30_977_195_831 and 5_747_378_589 per option.
+		Weight::from_parts(33_500_000_000, 12692)
+			.saturating_add(Weight::from_parts(8_200_000_000, 0).saturating_mul(o.into()))
+			.saturating_add(RocksDbWeight::get().reads(8_u64))
+			.saturating_add(RocksDbWeight::get().writes(5_u64))
 	}
 	/// Storage: `Ballot::LastReencryption` (r:1 w:1)
 	/// Proof: `Ballot::LastReencryption` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)

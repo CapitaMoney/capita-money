@@ -482,6 +482,19 @@ pub mod pallet {
     pub type Ballots<T: Config> =
         StorageDoubleMap<_, Twox64Concat, u32, Blake2_128Concat, Field32, StoredBallot<T>>;
 
+    /// The choices of each voter's last ballot as it was cast, before any
+    /// re-encryption: what the proofs of the voter's next ballot refer to
+    /// ("or the same as before", ADR 0054). The block keeps them anyway.
+    #[pallet::storage]
+    pub type LastCast<T: Config> = StorageDoubleMap<
+        _,
+        Twox64Concat,
+        u32,
+        Blake2_128Concat,
+        Field32,
+        BoundedVec<Ciphertext, T::MaxOptions>,
+    >;
+
     /// The voters of a poll in the order of their first ballot: for the
     /// random choice of the re-encryption.
     #[pallet::storage]
@@ -1162,6 +1175,7 @@ pub mod pallet {
                 p.voters = p.voters.saturating_add(1);
                 Polls::<T>::insert(poll, p);
             }
+            LastCast::<T>::insert(poll, ballot.nullifier, &choices);
             Ballots::<T>::insert(
                 poll,
                 ballot.nullifier,
@@ -1680,8 +1694,17 @@ pub mod pallet {
             );
             let key = VerifyingKey::<T>::get();
             ensure!(!key.is_empty(), Error::<T>::NoKey);
+            // A ballot stored before this storage was kept: what it holds
+            // now, until it is re-encrypted the next time.
+            let previous = old.as_ref().map(|o| {
+                LastCast::<T>::get(poll, ballot.nullifier).unwrap_or_else(|| o.choices.clone())
+            });
             ballot
-                .verify::<T::Membership>(&Self::context(&p), &key)
+                .verify::<T::Membership>(
+                    &Self::context(&p),
+                    previous.as_ref().map(|c| c.as_slice()),
+                    &key,
+                )
                 .map_err(|_| Error::<T>::BallotProof)?;
             Ok((p, old))
         }

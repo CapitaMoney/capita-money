@@ -26,9 +26,9 @@
 //! | `secret` | `random` (64 bytes) | `secret`, `commitment` |
 //! | `register` | `commitment` | `call` (bytes of `ballot.register`) |
 //! | `nullifier` | `scope`, `secret` | `nullifier` |
-//! | `ballot` | `poll`, `context`, `leaves`, `secret`, `chosen`, `round`, `random` (32 bytes) | `ballot`, `call` (bytes of `ballot.cast`) |
+//! | `ballot` | `poll`, `context`, `leaves`, `secret`, `chosen`, `keep`, `round`, `previous`, `random` (32 bytes) | `ballot`, `call` (bytes of `ballot.cast`); `keep`: leave the vote as it was (the safe PIN, ADR 0054); `previous`: the choices of the ballot before, as cast |
 //! | `cast` | `poll`, `ballot` | `call` |
-//! | `verify` | `context`, `ballot`, `key` | `true` |
+//! | `verify` | `context`, `ballot`, `previous`, `key` | `true` |
 //! | `trustee` | `step`, `genesis`, `store`, `secrets`, `council`, `index`, `poll`, `random` (32 bytes) | `secrets`, `call`, `complaints`, `counts` |
 //!
 //! `trustee` runs one step of a trustee of a council (`capita-trustee`, the
@@ -48,10 +48,10 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use capita_ballot::ballot::make::{ballot, nullifier_of, Voter};
+use capita_ballot::ballot::make::{ballot, nullifier_of, Vote, Voter};
 use capita_ballot::census::{commitment, path_and_root, poseidon, secret_from};
 use capita_ballot::snark::prove::proving_key;
-use capita_ballot::{Ballot, Field32, Groth16Poseidon, PollContext};
+use capita_ballot::{Ballot, Ciphertext, Field32, Groth16Poseidon, PollContext};
 use codec::Encode;
 use rand_chacha::rand_core::SeedableRng;
 use serde::Deserialize;
@@ -115,7 +115,10 @@ struct BallotReq {
     leaves: Vec<Field32>,
     secret: Field32,
     chosen: Vec<bool>,
+    keep: bool,
     round: u8,
+    #[serde(default)]
+    previous: Option<Vec<Ciphertext>>,
     random: String,
 }
 
@@ -192,6 +195,8 @@ fn trustee(r: TrusteeReq) -> Result<Value, String> {
 struct VerifyReq {
     context: PollContext,
     ballot: Ballot,
+    #[serde(default)]
+    previous: Option<Vec<Ciphertext>>,
     key: String,
 }
 
@@ -262,8 +267,20 @@ fn op(name: &str, request: &str) -> Result<Value, String> {
                 proving_key: key,
             };
             let mut rng = rand_chacha::ChaCha20Rng::from_seed(unhex::<32>(&r.random)?);
-            let b = ballot(&r.context, &voter, &r.chosen, r.round, &mut rng)
-                .map_err(|e| format!("{e:?}"))?;
+            let vote = if r.keep {
+                Vote::Unchanged
+            } else {
+                Vote::Choose(&r.chosen)
+            };
+            let b = ballot(
+                &r.context,
+                &voter,
+                vote,
+                r.round,
+                r.previous.as_deref(),
+                &mut rng,
+            )
+            .map_err(|e| format!("{e:?}"))?;
             Ok(json!({ "call": hex(&cast_call(r.poll, &b)), "ballot": b }))
         }
         "cast" => {
@@ -278,7 +295,7 @@ fn op(name: &str, request: &str) -> Result<Value, String> {
                 .collect::<Result<_, _>>()
                 .map_err(|e| e.to_string())?;
             r.ballot
-                .verify::<Groth16Poseidon>(&r.context, &key)
+                .verify::<Groth16Poseidon>(&r.context, r.previous.as_deref(), &key)
                 .map_err(|e| format!("{e:?}"))?;
             Ok(json!(true))
         }

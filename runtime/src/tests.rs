@@ -2944,7 +2944,7 @@ fn a_parent_leads_the_account_of_a_child_until_its_own_check() {
 /// writes now.
 #[test]
 fn a_secret_poll_on_the_test_chain() {
-    use capita_ballot::ballot::make::{ballot, Voter};
+    use capita_ballot::ballot::make::{ballot, Vote, Voter};
     use capita_ballot::census::{commitment, path_and_root, poseidon, secret_from};
     use capita_ballot::snark::prove::proving_key;
     use capita_ballot::trustee::side;
@@ -3061,7 +3061,7 @@ fn a_secret_poll_on_the_test_chain() {
         let pk = proving_key(&pk_bytes).unwrap();
         let voter = Voter { secret, path, depth: 20, proving_key: &pk };
         let context = crate::Ballot::context(&poll);
-        let b = ballot(&context, &voter, &[true, false], 1, &mut rng).unwrap();
+        let b = ballot(&context, &voter, Vote::Choose(&[true, false]), 1, None, &mut rng).unwrap();
         let cast = RuntimeCall::Ballot(pallet_capita_ballot::Call::cast { poll: 0, ballot: b.clone() });
         let bare = UncheckedExtrinsic::new_bare(cast.clone());
         assert_ok!(Executive::apply_extrinsic(bare.clone()).unwrap());
@@ -3143,6 +3143,10 @@ fn a_secret_poll_on_the_test_chain() {
                 "close": { "call": hex(&close_call.encode()) },
                 "decrypt": { "tally": hex(&digest), "partials": partials, "counts": [1, 0], "call": hex(&decrypt_call.encode()) },
                 "trustees": trustees.iter().map(|t| hex(t.as_ref())).collect::<Vec<_>>(),
+            },
+            "lastCast": {
+                "at": hex(&pallet_capita_ballot::LastCast::<Runtime>::hashed_key_for(0, b.nullifier)),
+                "value": raw(pallet_capita_ballot::LastCast::<Runtime>::hashed_key_for(0, b.nullifier)),
             },
             "storedBallot": {
                 "at": hex(&pallet_capita_ballot::Ballots::<Runtime>::hashed_key_for(0, b.nullifier)),
