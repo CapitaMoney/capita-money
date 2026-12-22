@@ -48,7 +48,7 @@ use ed25519_dalek::{Signer, SigningKey};
 
 use crate::dedup::{Dedup, Outcome};
 use crate::namesake::{Case, MemoryNamesakes, Namesakes, Verdict};
-use crate::store::{Record, Store};
+use crate::store::{Done, Record, Store};
 use crate::{hex, unhex_n};
 
 /// The signature check for tickets of a euro door.
@@ -201,6 +201,10 @@ pub struct Request {
     /// `children.level` and ends on the birthday the parent's check stops
     /// counting on.
     pub child: bool,
+    /// The check at the front desk this request comes from (ADR 0056): the
+    /// same check asked for again – the power failed before its answer was
+    /// kept – gets the same answer and costs nothing twice.
+    pub check: Option<String>,
 }
 
 /// The rule values the service follows, from the rules file.
@@ -368,6 +372,33 @@ pub enum Action {
         /// The account the person holds so far.
         from: [u8; 32],
     },
+}
+
+impl Done {
+    fn new(check: String, action: Action, replaces: Option<[u8; 32]>) -> Self {
+        Self {
+            check,
+            moved_from: match action {
+                Action::Present => None,
+                Action::Move { from } => Some(hex(&from)),
+            },
+            replaces: replaces.map(|key| hex(&key)),
+        }
+    }
+
+    fn read(&self) -> Option<(Action, Option<[u8; 32]>)> {
+        let action = match &self.moved_from {
+            None => Action::Present,
+            Some(from) => Action::Move {
+                from: unhex_n::<32>(from)?,
+            },
+        };
+        let replaces = match &self.replaces {
+            None => None,
+            Some(key) => Some(unhex_n::<32>(key)?),
+        };
+        Some((action, replaces))
+    }
 }
 
 /// A signed claim.
@@ -780,6 +811,7 @@ impl<K: KeyService, S: Store> Service<K, S> {
             face,
             before,
             child,
+            check,
         } = request;
         if person.basis() != rules.basis {
             return Err(Refusal::WrongBasis);
@@ -814,7 +846,16 @@ impl<K: KeyService, S: Store> Service<K, S> {
         if found.record.is_some() {
             right_check(found.record.as_ref())?;
         }
+        let again = found.record.as_ref().and_then(|record| {
+            let done = record.check.as_ref()?;
+            (record.account == account_hex && Some(&done.check) == check.as_ref())
+                .then(|| done.clone())
+        });
         let (action, replaces) = match &found.record {
+            _ if again.is_some() => again
+                .as_ref()
+                .and_then(Done::read)
+                .ok_or(Refusal::System("the record of this check cannot be read"))?,
             Some(record) if record.account == account_hex => (Action::Present, None),
             Some(record) => {
                 let action = Self::move_from(record)?;
@@ -845,9 +886,13 @@ impl<K: KeyService, S: Store> Service<K, S> {
                 }
             },
         };
-        let Found { key, tag, .. } = found;
+        let Found {
+            key, tag, record, ..
+        } = found;
+        let paid = record.and_then(|record| record.ticket);
         let ticket = match &self.settings.payment {
             Payment::Off => None,
+            Payment::Tickets { .. } if again.is_some() => paid,
             Payment::Tickets { codes, doors } => {
                 let ticket = ticket.ok_or(Refusal::NotPaid)?;
                 let ticket = if codes.contains(&ticket) {
@@ -866,7 +911,7 @@ impl<K: KeyService, S: Store> Service<K, S> {
         // Face dedup (rule 33, ADR 0030): when the rules switch it on, for a
         // check that brings a face print. Before anything is signed: a held
         // verification leaves no claim behind and uses no ticket.
-        let keep = match (rules.face_dedup, face) {
+        let keep = match (rules.face_dedup && again.is_none(), face) {
             (true, Some(print)) => {
                 let birth = person.born().ok_or(Refusal::AgeUnknown)?;
                 let dedup = self.dedup.as_mut().ok_or(Refusal::System(
@@ -936,6 +981,7 @@ impl<K: KeyService, S: Store> Service<K, S> {
                 namesake_tag: tag,
                 ticket,
                 helper,
+                check: check.map(|check| Done::new(check, action, replaces)),
             })
             .map_err(Refusal::Store)?;
         Ok(Issued {

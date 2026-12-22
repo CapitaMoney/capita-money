@@ -38,10 +38,10 @@ if (process.env.CAPITA_WRITE_VECTORS) {
   const { d, x, y } = await crypto.subtle.exportKey("jwk", pair.privateKey);
   const v = {
     note: "public test values", sealKey, once: { d, x, y }, session: "00112233445566778899aabbccddeeff",
-    blind: "33".repeat(32), ask: '{"account":"' + "01".repeat(32) + '"}',
+    ticket: '{"session":"00112233445566778899aabbccddeeff"}', blind: "33".repeat(32), ask: '{"account":"' + "01".repeat(32) + '"}',
     plain: JSON.stringify({ hello: "Grüße" }),
   };
-  const p = await packet(sealKey, v.session, JSON.parse(v.plain), pair);
+  const p = await packet(sealKey, v.ticket, JSON.parse(v.plain), pair);
   Object.assign(v, { sealed: p.sealed, answerKey: p.key, askHash: await askHash(v.blind, v.ask) });
   v.answer = await sealAnswer(p.key, v.session, { status: 200, body: { call: "credential.present" } }, new Uint8Array(12).fill(5));
   writeFileSync(FILE, JSON.stringify(v, null, 1) + "\n");
@@ -49,13 +49,13 @@ if (process.env.CAPITA_WRITE_VECTORS) {
 const V = JSON.parse(readFileSync(FILE, "utf8"));
 
 test("a packet is sealed as the identity service opens it, its answer opens here", async () => {
-  const p = await packet(V.sealKey, V.session, JSON.parse(V.plain), await fixedPair(V.once));
+  const p = await packet(V.sealKey, V.ticket, JSON.parse(V.plain), await fixedPair(V.once));
   assert.equal(p.sealed, V.sealed);
   assert.equal(p.key, V.answerKey);
   assert.equal(await askHash(V.blind, V.ask), V.askHash);
   assert.deepEqual(await openAnswer(V.answerKey, V.session, V.answer), { status: 200, body: { call: "credential.present" } });
   await assert.rejects(openAnswer(V.answerKey, "ff".repeat(16), V.answer), "an answer to another check does not open");
-  const again = await packet(V.sealKey, V.session, JSON.parse(V.plain));
+  const again = await packet(V.sealKey, V.ticket, JSON.parse(V.plain));
   assert.notEqual(again.sealed, V.sealed, "a fresh key each time");
   assert.equal(again.sealed.length, V.sealed.length);
 });
@@ -118,7 +118,8 @@ test("a check at the desk: asked first, weak tries stay here, the packet names n
     return { ok: true, json: async () => answer };
   };
   const account = new Uint8Array(32).fill(0xab);
-  const way = () => atDesk({ service: "https://desk.example", account, rules: FACE, queue: { key: V.sealKey }, before: async () => { sent.push("asked"); return true; } });
+  const kept = [];
+  const way = () => atDesk({ keep: (w) => kept.push(w), service: "https://desk.example", account, rules: FACE, queue: { key: V.sealKey }, before: async () => { sent.push("asked"); return true; } });
   const desk = way();
   await desk.start();
   assert.equal(sent[0], "asked");
@@ -134,6 +135,7 @@ test("a check at the desk: asked first, weak tries stay here, the packet names n
   assert.equal(put.path, "/v1/desk/put");
   assert.deepEqual(Object.keys(put.body).sort(), ["sealed", "steps", "ticket"]);
   assert.ok(!JSON.stringify(sent).includes("ab".repeat(32)), "no account number leaves unsealed");
+  assert.deepEqual(kept, [waiting]);
   // three weak tries, then another way is offered
   const weak = way();
   await weak.start();
@@ -150,4 +152,24 @@ test("a desk that takes no signed word gets nothing", async () => {
   const no = verifyWithDocument({ service: "https://desk.example", account: new Uint8Array(32), key: {}, say() {}, trusted: async () => { throw new Error("not proven"); } });
   await assert.rejects(no, /not proven/);
   assert.deepEqual(asked, ["/v1/info"]);
+});
+
+test("a lost reply loses no check: the key is kept before the packet leaves", async () => {
+  const good = { fault: 0, likeness: 0.5, depth: 0.1, blinkSeen: true, outcome: "AQ==" };
+  const chip = { sod: "c29k", dg1: "ZGcx", dg2: "UEhPVE8=", chipAuthenticated: true };
+  for (const [state, lost] of [["waiting", false], ["done", false], ["gone", true], [null, true]]) {
+    const kept = [];
+    globalThis.fetch = async (url) => {
+      const path = new URL(url).pathname;
+      if (path === "/v1/desk/put" || (path === "/v1/desk/answer" && !state)) throw new TypeError("network");
+      return { ok: true, json: async () => ({ session: V.session, ticket: { text: "ticket", signature: "00" }, state }) };
+    };
+    const desk = atDesk({ keep: (w) => kept.push(w), service: "https://desk.example", account: new Uint8Array(32), rules: FACE, queue: { key: V.sealKey }, before: async () => false });
+    await desk.start();
+    await desk.moves();
+    const sent = desk.finish(V.session, chip, "aGFzaA==", good, { kind: "android" });
+    if (lost) await assert.rejects(sent, /network/); else assert.equal((await sent).waiting.session, V.session);
+    assert.equal(kept[0].session, V.session);
+    assert.equal(kept.length, state === "gone" ? 2 : 1, "forgotten only if it surely never arrived");
+  }
 });

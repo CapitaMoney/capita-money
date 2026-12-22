@@ -309,6 +309,11 @@ export function install(core) {
           checkView();
           return before;
         },
+        // Sent is sent, also if the person leaves the screen meanwhile.
+        keep: (w) => {
+          if (w) store.set("waiting", JSON.stringify({ ...w, service: who.service, face })); else store.del("waiting");
+          result = null;
+        },
         camera: async () => { stream = await openCamera(video); checkView({ camera: true }); },
       }).catch(async (e) => {
         if (e.code !== "ask-before" || !e.question) throw e;
@@ -320,8 +325,6 @@ export function install(core) {
       });
       closeCamera(stream); stream = null;
       if (answer.waiting) {
-        // Sent is sent, also if the person left the screen meanwhile.
-        store.set("waiting", JSON.stringify({ ...answer.waiting, service: who.service, face }));
         remind();
         if (signal.aborted) return;
         task.stop();

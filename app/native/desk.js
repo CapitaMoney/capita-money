@@ -79,12 +79,15 @@ const BLOCK = 4096;
 export const askHash = async (blind, ask) =>
   hex(new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(`capita/desk/ask/v1\n${blind}\n${ask}`))));
 
-/** The sealed packet: { sealed (base64), key (hex, opens the answer) }. */
-export async function packet(to, session, inside, pair) {
+/**
+ * The sealed packet: { sealed (base64), key (hex, opens the answer) }. The
+ * text of the ticket is bound in: under another ticket it does not open.
+ */
+export async function packet(to, ticket, inside, pair) {
   const text = enc.encode(JSON.stringify(inside));
   const full = new Uint8Array(Math.ceil(text.length / BLOCK) * BLOCK).fill(32);
   full.set(text);
-  const { packet: sealed, key } = await seal(unhex(to), PACKET, enc.encode(session), full, ANSWER, pair);
+  const { packet: sealed, key } = await seal(unhex(to), PACKET, enc.encode(ticket), full, ANSWER, pair);
   return { sealed: b64(sealed), key: hex(key) };
 }
 

@@ -27,6 +27,9 @@ const BODY = ['/v1/desk/put' => 262144, '/v1/desk/call' => 1048576];
 function door(string $method, string $path): array|string
 {
     $config = require (getenv('CAPITA_DESK_CONFIG') ?: __DIR__ . '/config.php');
+    $most = BODY[$path] ?? 16384;
+    $body = $method === 'GET' ? '' : (string) file_get_contents('php://input', false, null, 0, $most + 1);
+    // The clock is read once everything is here: a slow upload arrives late.
     $desk = new Desk($config, time());
     if ($method === 'GET') {
         if (str_starts_with($path, '/v1/face-models/')) {
@@ -38,8 +41,6 @@ function door(string $method, string $path): array|string
             default => throw new Refused(404, 'not-found', 'no such address'),
         };
     }
-    $most = BODY[$path] ?? 16384;
-    $body = (string) file_get_contents('php://input', false, null, 0, $most + 1);
     if (strlen($body) > $most) {
         throw new Refused(413, 'request', 'the request is too large');
     }

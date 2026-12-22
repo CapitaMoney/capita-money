@@ -105,7 +105,7 @@ const direct = ({ service, account, ticket, helper }) => ({
     documentFinishPhone(service, session, chip, dg2Digests, measured.outcome, phone, print),
 });
 
-export function atDesk({ service, account, ticket, helper, rules, queue, before }) {
+export function atDesk({ service, account, ticket, helper, rules, queue, before, keep }) {
   const ask = JSON.stringify({ account: hex(account), ...(ticket ? { ticket } : {}), ...(helper ? { helper } : {}) });
   const blind = hexOf(crypto.getRandomValues(new Uint8Array(32)));
   let signed = null, steps = null, had = false, tries = rules.tries ?? 3;
@@ -128,9 +128,19 @@ export function atDesk({ service, account, ticket, helper, rules, queue, before 
         throw Object.assign(new Error(t("The face check did not succeed this time.")), { retry: tries > 0, didit: tries <= 0 });
       }
       const inside = { ask, blind, before: had, finish: finishBody(session, chip, dg2Digests, measured.outcome, phone, print) };
-      const { sealed, key } = await packet(queue.key, session, inside);
-      await post(new URL("/v1/desk/put", service), { ticket: signed, steps, sealed });
-      return { waiting: { session, key, at: Date.now() } };
+      const { sealed, key } = await packet(queue.key, signed.text, inside);
+      const waiting = { session, key, at: Date.now() };
+      // Kept first: if the reply gets lost on the way, the answer can still
+      // be fetched and opened.
+      keep(waiting);
+      try {
+        await post(new URL("/v1/desk/put", service), { ticket: signed, steps, sealed });
+      } catch (e) {
+        const there = await deskAnswer(service, session).catch(() => null);
+        if (there?.state === "gone") keep(null); // it never arrived
+        if (!there || there.state === "gone") throw e;
+      }
+      return { waiting };
     },
   };
 }
@@ -143,7 +153,7 @@ export function atDesk({ service, account, ticket, helper, rules, queue, before 
  * into the camera that open votes (ADR 0053): to keep on the person's own
  * phone once the check has passed; the service never gets it from here.
  */
-export async function verifyWithDocument({ service, account, ticket, helper, key, video, say, camera, dedupConsent, trusted, before, seen }) {
+export async function verifyWithDocument({ service, account, ticket, helper, key, video, say, camera, dedupConsent, trusted, before, keep, seen }) {
   const said = await serviceInfo(service);
   const info = trusted ? await trusted(said) : said;
   // The service keeps a face print only with consent (ADR 0030): asked again
@@ -158,7 +168,7 @@ export async function verifyWithDocument({ service, account, ticket, helper, key
     const face = faceCheck();
     try {
       const who = { service, account, ticket, helper, rules };
-      const way = info.queue ? atDesk({ ...who, queue: info.queue, before }) : direct(who);
+      const way = info.queue ? atDesk({ ...who, queue: info.queue, before, keep }) : direct(who);
       return await onPhone({ service, way, key, video, say, camera, rules, face, dedup: !!info.faceDedup, seen });
     } finally {
       face.close();

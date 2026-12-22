@@ -79,7 +79,7 @@ fn fresh(name: &str, url: &str, desk: &str) -> Desk {
 }
 
 /// Seals as the phone does; answers the packet and the key of the answer.
-fn seal(to: &[u8], session: &str, inside: &Value) -> (Vec<u8>, [u8; 32]) {
+fn seal(to: &[u8], ticket: &str, inside: &Value) -> (Vec<u8>, [u8; 32]) {
     let mut hpke = Hpke::<HpkeRustCrypto>::new(
         HpkeMode::Base,
         KemAlgorithm::DhKemP256,
@@ -102,7 +102,7 @@ fn seal(to: &[u8], session: &str, inside: &Value) -> (Vec<u8>, [u8; 32]) {
         .unwrap();
     packet.extend(
         context
-            .seal(session.as_bytes(), inside.to_string().as_bytes())
+            .seal(ticket.as_bytes(), inside.to_string().as_bytes())
             .unwrap(),
     );
     (packet, key)
@@ -139,6 +139,8 @@ struct Play {
     /// Another packet's bytes under this packet's stamp.
     stamp_other: bool,
     likeness: f32,
+    /// The steps the desk signs; the phone does the usual three.
+    steps: Option<&'static str>,
 }
 
 impl Default for Play {
@@ -151,6 +153,7 @@ impl Default for Play {
             session: SESSION,
             stamp_other: false,
             likeness: 0.71,
+            steps: Some("left,blink,up"),
         }
     }
 }
@@ -181,18 +184,20 @@ impl Play {
             &self.key,
         );
         let steps = Step::parse("left,blink,up").unwrap();
-        let asked = Signed::new(
-            STEPS_TAG,
-            &json!({ "session": self.session, "steps": "left,blink,up", "at": at + self.steps_after }),
-            &self.key,
-        );
+        let asked = self.steps.map(|steps| {
+            Signed::new(
+                STEPS_TAG,
+                &json!({ "session": self.session, "steps": steps, "at": at + self.steps_after }),
+                &self.key,
+            )
+        });
         let mut outcome = passing(&steps);
         outcome.likeness = Some(self.likeness);
         let inside = json!({
             "ask": ask(ACCOUNT), "blind": BLIND, "before": false,
             "finish": finish(&phone, &steps, &outcome, &outcome, DG2),
         });
-        let (sealed, answer) = seal(to, self.session, &inside);
+        let (sealed, answer) = seal(to, &ticket.text, &inside);
         let stamped: &[u8] = if self.stamp_other { b"other" } else { &sealed };
         let stamp = Signed::new(
             STAMP_TAG,
@@ -205,7 +210,7 @@ impl Play {
         let envelope = Envelope {
             session: self.session.into(),
             ticket,
-            steps: Some(asked),
+            steps: asked,
             sealed: b64(&sealed),
             stamp,
         };
@@ -361,6 +366,134 @@ fn the_same_checks_decide_and_a_failed_face_may_try_again() {
     let (envelope, key) = play.check(&stranger, desk.seal_key(), NOW - 1000);
     let sealed = desk.judge(&app, &envelope, NOW).unwrap().unwrap();
     assert_eq!(unseal(&key, play.session, &sealed).1["error"], "phone");
+}
+
+#[test]
+fn a_check_without_the_steps_the_rules_ask_for_is_refused() {
+    let maker = Maker::new();
+    let app = app(&maker, &rule_set(&|s| s), "desk-steps");
+    for steps in [
+        None,
+        Some("left"),
+        Some("left,up"),
+        Some("left,blink,up,down"),
+    ] {
+        let play = Play {
+            steps,
+            ..Play::default()
+        };
+        let desk = fresh("steps", NOWHERE, &play.public());
+        let (envelope, key) = play.check(&maker, desk.seal_key(), NOW - 1000);
+        let sealed = desk.judge(&app, &envelope, NOW).unwrap().unwrap();
+        let (status, body) = unseal(&key, SESSION, &sealed);
+        assert_eq!(
+            (status, &body["error"]),
+            (409, &json!("session")),
+            "{steps:?}"
+        );
+    }
+}
+
+/// The desk gives an old packet a new ticket, long after the journal forgot
+/// the session: it does not open, the ticket is bound into it.
+#[test]
+fn an_old_packet_does_not_open_under_a_new_ticket() {
+    let maker = Maker::new();
+    let app = app(&maker, &rule_set(&|s| s), "desk-ticket");
+    let play = Play::default();
+    let desk = fresh("ticket", NOWHERE, &play.public());
+    let (old, _) = play.check(&maker, desk.seal_key(), NOW - 20 * DAY);
+    let (new, _) = play.check(&maker, desk.seal_key(), NOW - 1000);
+    let stamp = Signed::new(
+        STAMP_TAG,
+        &json!({
+            "session": SESSION, "packet": hex(&Sha256::digest(unb64(&old.sealed))),
+            "at": NOW - 910,
+        }),
+        &play.key,
+    );
+    let again = Envelope {
+        sealed: old.sealed,
+        stamp,
+        ..new
+    };
+    assert_eq!(desk.judge(&app, &again, NOW).unwrap(), None);
+}
+
+/// A packet that makes the service repeat a long text gets a short answer:
+/// ten of them must fit into one call to the desk.
+#[test]
+fn no_packet_gets_a_long_answer() {
+    let maker = Maker::new();
+    let app = app(&maker, &rule_set(&|s| s), "desk-long");
+    let play = Play::default();
+    let long = "x".repeat(100_000);
+    let asks = json!({ long.clone(): 1 }).to_string();
+    for (name, ask, inside) in [
+        ("field", String::new(), json!({ long.clone(): 1 })),
+        (
+            "ask",
+            asks.clone(),
+            json!({ "ask": asks, "blind": BLIND, "before": false, "finish": {} }),
+        ),
+    ] {
+        let desk = fresh(&format!("long-{name}"), NOWHERE, &play.public());
+        let (mut envelope, _) = play.check(&maker, desk.seal_key(), NOW - 1000);
+        let mut inside = inside;
+        if name == "ask" {
+            let mut ticket: Value = serde_json::from_str(&envelope.ticket.text).unwrap();
+            ticket["ask"] = json!(ask_hash(BLIND, &ask));
+            envelope.ticket = Signed::new(TICKET_TAG, &ticket, &play.key);
+            let b64 = "AQ==";
+            inside["finish"] = json!({
+                "session": SESSION, "sod": b64, "dg1": b64, "phone": { "kind": "x" },
+            });
+        }
+        let (sealed, key) = seal(desk.seal_key(), &envelope.ticket.text, &inside);
+        envelope.stamp = Signed::new(
+            STAMP_TAG,
+            &json!({ "session": SESSION, "packet": hex(&Sha256::digest(&sealed)), "at": NOW - 910 }),
+            &play.key,
+        );
+        envelope.sealed = b64(&sealed);
+        let answer = desk.judge(&app, &envelope, NOW).unwrap().unwrap();
+        assert!(answer.len() < 12_000, "{name}: {}", answer.len());
+        let (status, body) = unseal(&key, SESSION, &answer);
+        assert!((400..500).contains(&status), "{name}: {body}");
+    }
+}
+
+/// The power fails after the claim was written down and before the journal
+/// was: judged again, the same check gets its answer, a paid one too.
+#[test]
+fn a_power_cut_costs_nobody_the_answer() {
+    let maker = Maker::new();
+    let app = app(&maker, &rule_set(&|s| s), "desk-power");
+    let play = Play::default();
+    let desk = fresh("power", NOWHERE, &play.public());
+    let (envelope, key) = play.check(&maker, desk.seal_key(), NOW - 1000);
+    let first = desk.judge(&app, &envelope, NOW).unwrap().unwrap();
+    drop(desk);
+    // half a line is all that reached the disk
+    let journal = Path::new(env!("CARGO_TARGET_TMPDIR")).join("power-desk/journal");
+    let text = std::fs::read_to_string(&journal).unwrap();
+    std::fs::write(&journal, &text[..text.len() / 2]).unwrap();
+    let desk = open("power", NOWHERE, &play.public(), NOW + 60);
+    let second = desk.judge(&app, &envelope, NOW + 60).unwrap().unwrap();
+    let (a, b) = (
+        unseal(&key, SESSION, &first),
+        unseal(&key, SESSION, &second),
+    );
+    assert_eq!((a.0, b.0), (200, 200), "{b:?}");
+    assert_eq!(a.1["call"], b.1["call"]);
+    assert_eq!(a.1["claim"]["subjectRef"], b.1["claim"]["subjectRef"]);
+    // and what it wrote then is whole again
+    drop(desk);
+    let desk = open("power", NOWHERE, &play.public(), NOW + 120);
+    assert_eq!(
+        desk.judge(&app, &envelope, NOW + 120).unwrap(),
+        Some(second)
+    );
 }
 
 #[test]
@@ -572,7 +705,7 @@ fn a_check_goes_through_the_real_desk_and_its_answer_comes_back() {
         "ask": request, "blind": BLIND, "before": false,
         "finish": finish(&phone, &steps, &good, &good, DG2),
     });
-    let (sealed, answer_key) = seal(&to, &session, &inside);
+    let (sealed, answer_key) = seal(&to, ticket["text"].as_str().unwrap(), &inside);
     let put = json!({ "ticket": ticket, "steps": asked["signed"], "sealed": b64(&sealed) });
     // a changed ticket is no ticket
     let mut forged = put.clone();
@@ -622,6 +755,8 @@ fn a_check_goes_through_the_real_desk_and_its_answer_comes_back() {
     let take = json!({ "box": SESSION, "slot": "claim" });
     assert_eq!(ask(url, "/v1/relay/take", &take).1["data"], "{}");
     assert_eq!(ask(url, "/v1/relay/take", &take).1["data"], Value::Null);
+    let line = json!({ "box": format!("{SESSION}\n"), "slot": "claim", "data": "{}" });
+    assert_eq!(ask(url, "/v1/relay/put", &line).0, 400);
     let long = json!({ "box": SESSION, "slot": "claim", "data": "x".repeat(5000) });
     assert_eq!(ask(url, "/v1/relay/put", &long).0, 400);
 
@@ -664,7 +799,7 @@ fn the_apps_packets_are_opened() {
         hex(&context.export(ANSWER_LABEL, 32).unwrap()),
         text("answerKey")
     );
-    let plain = context.open(text("session").as_bytes(), body).unwrap();
+    let plain = context.open(text("ticket").as_bytes(), body).unwrap();
     assert_eq!(String::from_utf8(plain).unwrap().trim_end(), text("plain"));
     assert_eq!(ask_hash(text("blind"), text("ask")), text("askHash"));
     let key: [u8; 32] = unhex(text("answerKey")).unwrap().try_into().unwrap();

@@ -33,7 +33,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -77,6 +77,12 @@ pub const ANSWER_LABEL: &[u8] = b"capita/desk/answer/v1";
 /// An answer is filled up to a multiple of this many bytes, so that its
 /// length does not tell a yes from a no.
 const ANSWER_BLOCK: usize = 2048;
+/// Longest answer, in bytes. A claim is far shorter; ten of these fit into
+/// one call to the desk, so no packet can stop the queue with its answer.
+const MAX_ANSWER: usize = 8 * 1024;
+/// Most sessions the journal remembers. More can only come from a desk that
+/// is no longer itself: nothing is judged then, and the disk stays free.
+const JOURNAL_MOST: usize = 20_000;
 /// How far the clocks of desk and service may differ, in seconds.
 const CLOCKS: u64 = 300;
 /// How long past `verification.queue_wait` a packet is still judged: the
@@ -104,7 +110,7 @@ fn hpke() -> Hpke<HpkeRustCrypto> {
 pub struct DeskConfig {
     /// The desk's address, for example `https://id.example.org/`.
     pub url: String,
-    /// The desk's public key (`php desk.php key` on the webspace prints it),
+    /// The desk's public key (`GET /v1/desk/key` shows it),
     /// 32 bytes in hexadecimal.
     pub key: String,
     /// 32 random bytes in hexadecimal: the key packets are sealed to comes
@@ -297,6 +303,8 @@ struct Judged {
 /// What was judged: a file, one line per session, synced before an answer
 /// leaves.
 struct Journal {
+    path: PathBuf,
+    keep: u64,
     file: File,
     judged: BTreeMap<String, Judged>,
 }
@@ -306,14 +314,18 @@ impl Journal {
     fn open(path: &Path, keep: u64, now: u64) -> Result<Self, String> {
         let problem = |e: std::io::Error| format!("{}: {e}", path.display());
         let mut judged = BTreeMap::new();
-        match File::open(path) {
-            Ok(file) => {
-                for (number, line) in BufReader::new(file).lines().enumerate() {
-                    let line = line.map_err(problem)?;
-                    if line.trim().is_empty() {
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                // A last line without its end was cut off by a power failure
+                // before any answer left: that session is judged again.
+                let whole = bytes.iter().rposition(|b| *b == b'\n');
+                let whole = whole.map_or(0, |at| at.saturating_add(1));
+                let bytes = bytes.get(..whole).unwrap_or_default();
+                for (number, line) in bytes.split(|b| *b == b'\n').enumerate() {
+                    if line.trim_ascii().is_empty() {
                         continue;
                     }
-                    let entry: Judged = serde_json::from_str(&line).map_err(|e| {
+                    let entry: Judged = serde_json::from_slice(line).map_err(|e| {
                         format!("{}, line {}: {e}", path.display(), number.saturating_add(1))
                     })?;
                     if now.saturating_sub(entry.at) <= keep {
@@ -342,16 +354,39 @@ impl Journal {
             .append(true)
             .open(path)
             .map_err(problem)?;
-        Ok(Self { file, judged })
+        Ok(Self {
+            path: path.to_owned(),
+            keep,
+            file,
+            judged,
+        })
+    }
+
+    /// Makes room, or says that there is none.
+    fn tidy(&mut self, now: u64) -> Result<(), String> {
+        if self.judged.len() < JOURNAL_MOST {
+            return Ok(());
+        }
+        *self = Self::open(&self.path, self.keep, now)?;
+        if self.judged.len() < JOURNAL_MOST {
+            return Ok(());
+        }
+        Err("journal: too many sessions for one desk – is it still ours?".into())
     }
 
     fn write(&mut self, entry: Judged) -> Result<(), String> {
         let mut line = serde_json::to_string(&entry).map_err(|e| e.to_string())?;
         line.push('\n');
-        self.file
+        let before = self.file.metadata().map_err(|e| format!("journal: {e}"))?;
+        if let Err(e) = self
+            .file
             .write_all(line.as_bytes())
             .and_then(|()| self.file.sync_data())
-            .map_err(|e| format!("journal: {e}"))?;
+        {
+            // No half line in front of the next one.
+            let _ = self.file.set_len(before.len());
+            return Err(format!("journal: {e}"));
+        }
         self.judged.insert(entry.session.clone(), entry);
         Ok(())
     }
@@ -496,12 +531,12 @@ impl Desk {
             .and_then(|key| <[u8; 32]>::try_from(key).ok())
             .ok_or_else(|| bad("no key for the answer"))?;
         let plain = context
-            .open(envelope.session.as_bytes(), text)
+            .open(envelope.ticket.text.as_bytes(), text)
             .map_err(|e| bad(&format!("not sealed to this service: {e}")))?;
         // From here on there is somebody to answer.
         let no = |why: String| Closed::Answer(answer, why);
         let inside: Inside =
-            serde_json::from_slice(&plain).map_err(|e| no(format!("packet: {e}")))?;
+            serde_json::from_slice(&plain).map_err(|_| no("the packet cannot be read".into()))?;
         if ticket.ask != ask_hash(&inside.blind, &inside.ask) {
             return Err(no("the ticket is for another request".into()));
         }
@@ -569,6 +604,7 @@ impl Desk {
             // desk is broken or not itself: nothing is judged, nobody told.
             return Ok(known.answer.clone().filter(|_| known.packet == packet));
         }
+        journal.tidy(now)?;
         let answer = match self.open(envelope, now) {
             Err(Closed::Sealed(why)) => {
                 eprintln!("capita-issuer: desk: packet dropped: {why}");
@@ -720,9 +756,13 @@ impl Desk {
 /// key both sides exported from the packet's own encryption (RFC 9180 §9.8),
 /// a fresh nonce in front, the tag at the end, the session bound in.
 fn seal_answer(key: &[u8; 32], session: &str, answer: &Answer) -> Result<String, String> {
-    let mut plain = json!({ "status": answer.0, "body": answer.1 })
-        .to_string()
-        .into_bytes();
+    let text = |status: u16, body: &Value| json!({ "status": status, "body": body }).to_string();
+    let mut plain = text(answer.0, &answer.1).into_bytes();
+    if plain.len() > MAX_ANSWER {
+        // Only a refusal that repeats what was sent gets this long.
+        let short = json!({ "error": "request", "message": "the check cannot be read" });
+        plain = text(422, &short).into_bytes();
+    }
     let full = plain.len().div_ceil(ANSWER_BLOCK).max(1);
     plain.resize(full.saturating_mul(ANSWER_BLOCK), b' ');
     let mut nonce = [0u8; 12];

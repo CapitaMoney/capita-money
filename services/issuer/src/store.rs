@@ -52,6 +52,23 @@ pub struct Record {
     /// count of checks per helper.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub helper: Option<String>,
+    /// The check at the front desk it was for (ADR 0056), and what the
+    /// holder was told to do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<Done>,
+}
+
+/// A check at the front desk that led to a claim: enough to answer it again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Done {
+    /// The session of the check.
+    pub check: String,
+    /// The account the person was told to move from, hexadecimal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_from: Option<String>,
+    /// The person key the claim replaced, hexadecimal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<String>,
 }
 
 /// The memory of the service.

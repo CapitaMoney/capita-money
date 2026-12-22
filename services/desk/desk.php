@@ -33,6 +33,8 @@ final class Desk
     private const MAX_PACKET = 131072;
     /** Packets handed over per call. */
     private const BATCH = 10;
+    /** Answers kept, as a multiple of the packets that may wait: the oldest go first. */
+    private const ANSWERS = 20;
     /** How far the clocks of desk and identity service may differ, in seconds. */
     private const CLOCKS = 300;
     /** The hand-over box (ADR 0025), as in services/issuer/src/relay.rs. */
@@ -75,7 +77,7 @@ final class Desk
             @unlink($new);
         }
         $seed = (string) (include $file);
-        if (!preg_match('/^[0-9a-f]{64}$/', $seed)) {
+        if (!preg_match('/^[0-9a-f]{64}$/D', $seed)) {
             throw new Refused(500, 'system', 'the secret of the desk is broken');
         }
         return hex2bin($seed);
@@ -111,8 +113,19 @@ final class Desk
     {
         return array_values(array_filter(
             scandir("{$this->data}/$folder") ?: [],
-            fn($name) => preg_match('/^[0-9a-f]{32}\.json$/', $name) === 1,
+            fn($name) => preg_match('/^[0-9a-f]{32}\.json$/D', $name) === 1,
         ));
+    }
+
+    /** `$names` of a folder, the oldest first. */
+    private function oldest(string $folder, array $names): array
+    {
+        $time = [];
+        foreach ($names as $name) {
+            $time[$name] = (int) @filemtime("{$this->data}/$folder/$name");
+        }
+        asort($time);
+        return array_keys($time);
     }
 
     private function sweep(string $folder, int $secs): void
@@ -138,7 +151,7 @@ final class Desk
     {
         $text = is_array($signed) ? ($signed['text'] ?? null) : null;
         $signature = is_array($signed) ? ($signed['signature'] ?? null) : null;
-        if (!is_string($text) || !is_string($signature) || !preg_match('/^[0-9a-f]{128}$/', $signature)
+        if (!is_string($text) || !is_string($signature) || !preg_match('/^[0-9a-f]{128}$/D', $signature)
             || !sodium_crypto_sign_verify_detached(hex2bin($signature), $tag . $text, $key)) {
             throw new Refused(403, 'signature', 'the signature does not hold');
         }
@@ -194,7 +207,7 @@ final class Desk
     {
         $word = $this->word();
         $hash = $ask['ask'] ?? null;
-        if (!is_string($hash) || !preg_match('/^[0-9a-f]{64}$/', $hash)) {
+        if (!is_string($hash) || !preg_match('/^[0-9a-f]{64}$/D', $hash)) {
             throw new Refused(400, 'request', 'ask: 32 bytes in hexadecimal');
         }
         $this->sweep('waiting', (int) $word['queue']['wait']);
@@ -312,20 +325,28 @@ final class Desk
             return;
         }
         $raw = (string) @inet_pton($address);
-        // One household has a whole /64 of IPv6 addresses.
-        $who = strlen($raw) === 16 ? substr($raw, 0, 8) : $raw;
+        if (str_starts_with($raw, str_repeat("\0", 10) . "\xff\xff")) {
+            $raw = substr($raw, 12); // an IPv4 address in IPv6 clothes
+        }
+        // One household has a whole /64 of IPv6 addresses, and one customer
+        // often a /48: that has room for sixteen households.
+        $limits = strlen($raw) === 16
+            ? [substr($raw, 0, 8) => $limit, substr($raw, 0, 6) => 16 * $limit]
+            : [$raw => $limit];
         $day = intdiv($this->now, 86400);
         $file = $this->data . '/count.json';
         $kept = json_decode((string) @file_get_contents($file), true);
         if (!is_array($kept) || ($kept['day'] ?? null) !== $day) {
             $kept = ['day' => $day, 'key' => bin2hex(random_bytes(32)), 'count' => []];
         }
-        $name = hash_hmac('sha256', $who, $kept['key']);
-        $count = (int) ($kept['count'][$name] ?? 0);
-        if ($count >= $limit) {
-            throw new Refused(429, 'address', 'too many verifications from this connection today; please try again tomorrow');
+        foreach ($limits as $who => $most) {
+            $name = hash_hmac('sha256', (string) $who, $kept['key']);
+            $count = (int) ($kept['count'][$name] ?? 0);
+            if ($count >= $most) {
+                throw new Refused(429, 'address', 'too many verifications from this connection today; please try again tomorrow');
+            }
+            $kept['count'][$name] = $count + 1;
         }
-        $kept['count'][$name] = $count + 1;
         $this->write($file, json_encode($kept, JSON_THROW_ON_ERROR));
     }
 
@@ -333,7 +354,7 @@ final class Desk
     public function answer(array $body): array
     {
         $session = $body['session'] ?? null;
-        if (!is_string($session) || !preg_match('/^[0-9a-f]{32}$/', $session)) {
+        if (!is_string($session) || !preg_match('/^[0-9a-f]{32}$/D', $session)) {
             throw new Refused(400, 'request', 'session: 16 bytes in hexadecimal');
         }
         $file = "{$this->data}/answers/$session.json";
@@ -356,7 +377,7 @@ final class Desk
     public function call(array $body): array
     {
         $caller = strtolower($this->config['caller']);
-        if (!preg_match('/^[0-9a-f]{64}$/', $caller)) {
+        if (!preg_match('/^[0-9a-f]{64}$/D', $caller)) {
             throw new Refused(500, 'system', 'caller is not set');
         }
         $call = $this->read(self::CALL, $body, hex2bin($caller));
@@ -370,25 +391,24 @@ final class Desk
             foreach ($call['answers'] ?? [] as $answer) {
                 $session = (string) ($answer['session'] ?? '');
                 $file = "{$this->data}/waiting/$session.json";
-                if (!preg_match('/^[0-9a-f]{32}$/', $session) || !is_file($file)) {
+                if (!preg_match('/^[0-9a-f]{32}$/D', $session) || !is_file($file)) {
                     continue;
                 }
                 $this->write("{$this->data}/answers/$session.json", json_encode(['sealed' => $answer['sealed'] ?? null], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
                 unlink($file);
             }
             $queue = $this->word()['queue'];
+            $answers = $this->oldest('answers', $this->files('answers'));
+            foreach (array_slice($answers, 0, max(0, count($answers) - self::ANSWERS * (int) $queue['most'])) as $name) {
+                @unlink("{$this->data}/answers/$name");
+            }
             $this->sweep('waiting', (int) $queue['wait']);
             $this->sweep('answers', (int) $queue['answerKept']);
             $this->sweep('boxes', self::BOX_SECS);
             $skip = array_flip(array_filter($call['skip'] ?? [], 'is_string'));
             $packets = [];
             $files = array_filter($this->files('waiting'), fn($name) => !isset($skip[substr($name, 0, 32)]));
-            $time = [];
-            foreach ($files as $name) {
-                $time[$name] = (int) @filemtime("{$this->data}/waiting/$name");
-            }
-            asort($time);
-            foreach (array_slice(array_keys($time), 0, self::BATCH) as $name) {
+            foreach (array_slice($this->oldest('waiting', $files), 0, self::BATCH) as $name) {
                 $packet = json_decode((string) file_get_contents("{$this->data}/waiting/$name"), true);
                 if (is_array($packet)) {
                     $packets[] = $packet;
@@ -404,7 +424,7 @@ final class Desk
     {
         $box = strtolower((string) preg_replace('/^0x/', '', (string) ($body['box'] ?? '')));
         $slot = (string) ($body['slot'] ?? '');
-        if (!preg_match('/^[0-9a-f]{32}$/', $box) || !preg_match('/^[a-z]{1,16}$/', $slot)) {
+        if (!preg_match('/^[0-9a-f]{32}$/D', $box) || !preg_match('/^[a-z]{1,16}$/D', $slot)) {
             throw new Refused(400, 'request', 'box: 16 bytes in hexadecimal; slot: 1 to 16 small letters');
         }
         $data = $body['data'] ?? null;

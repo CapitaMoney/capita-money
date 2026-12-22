@@ -569,6 +569,7 @@ impl<K: KeyService, S: Store> App<K, S> {
         };
         self.issue(
             Request {
+                check: None,
                 account,
                 person,
                 proof: if ask.child.is_some() {
@@ -660,6 +661,7 @@ impl<K: KeyService, S: Store> App<K, S> {
         };
         self.issue(
             Request {
+                check: None,
                 account: session.account,
                 person,
                 proof: "challenger".into(),
@@ -931,6 +933,10 @@ impl<K: KeyService, S: Store> App<K, S> {
             helper,
             opened: check.arrived,
         };
+        // The desk chose the steps: as many as the rules ask for, or none count.
+        if !base.child && !document.rules().asks(check.steps) {
+            return refuse(409, "session", "the steps of the face check are missing");
+        }
         let finished = run(
             document,
             &check.nonces,
@@ -954,7 +960,10 @@ impl<K: KeyService, S: Store> App<K, S> {
             }
         };
         let answer = self.issue(
-            request(base, checked, document.rules().policy, Some(check.before)),
+            Request {
+                check: Some(check.nonces.session.to_owned()),
+                ..request(base, checked, document.rules().policy, Some(check.before))
+            },
             now,
         );
         // A judgement that has to be made again does not use up a check.
@@ -1114,6 +1123,7 @@ fn request(base: Session, checked: Checked, policy: Policy, before: Option<bool>
         face: checked.print,
         before,
         child: base.child,
+        check: None,
     }
 }
 

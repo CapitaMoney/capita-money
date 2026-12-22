@@ -73,6 +73,14 @@ pub struct FaceRules {
 }
 
 impl FaceRules {
+    /// Whether `steps` are a challenge of these rules.
+    #[must_use]
+    pub fn asks(&self, steps: &[Step]) -> bool {
+        let blinks = steps.iter().filter(|s| matches!(s, Step::Blink)).count();
+        blinks == usize::from(self.settings.blink)
+            && steps.len().saturating_sub(blinks) == self.settings.moves.min(8)
+    }
+
     /// The values of a (checked) rules file.
     // Shares become the floating-point thresholds of `capita-face`: image
     // measures, not money.
