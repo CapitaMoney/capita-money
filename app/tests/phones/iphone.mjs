@@ -39,6 +39,8 @@ async function ask(method, path, body) {
 }
 const opened = await ask("POST", "/session", { capabilities: { alwaysMatch: {
   platformName: "iOS", "appium:automationName": "XCUITest", "appium:udid": udid, "appium:bundleId": APP,
+  // Without a window: Appium would restart the running simulator to show one.
+  "appium:isHeadless": true, "appium:simulatorStartupTimeout": 480000,
   "appium:noReset": true, "appium:forceAppLaunch": false, "appium:shouldTerminateApp": false,
   "appium:wdaLaunchTimeout": 480000, "appium:newCommandTimeout": 600, "appium:webviewConnectTimeout": 60000,
 } } });
