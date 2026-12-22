@@ -53,6 +53,9 @@ pub trait Ledger<AccountId> {
     fn now() -> u64;
     /// The verification level the account has now.
     fn level(who: &AccountId) -> u8;
+    /// Whether the account is in normal operation: not locked by the move of
+    /// a lost key, not frozen, not closed.
+    fn active(who: &AccountId) -> bool;
     /// Opens the account, if it is not open.
     fn open(who: &AccountId) -> DispatchResult;
     /// Presents `claim` for the account it is made out to.
@@ -195,6 +198,8 @@ pub mod pallet {
         LevelTooHigh,
         /// As many new children this year as the rules allow.
         TooManyThisYear,
+        /// The account of the caller is locked, frozen or closed.
+        ParentLocked,
         /// The caller does not lead this child.
         NotYourChild,
         /// A parent cannot do this for a child.
@@ -280,7 +285,7 @@ pub mod pallet {
         #[pallet::weight({
             let inner = call.get_dispatch_info();
             (
-                T::DbWeight::get().reads(2).saturating_add(inner.call_weight),
+                T::DbWeight::get().reads(3).saturating_add(inner.call_weight),
                 inner.class,
             )
         })]
@@ -295,6 +300,9 @@ pub mod pallet {
                 FamilyOf::<T>::get(&parent) == Some(family),
                 Error::<T>::NotYourChild
             );
+            // The holder of a lost phone must not get at the child's money
+            // while the parent's own is locked.
+            ensure!(T::Ledger::active(&parent), Error::<T>::ParentLocked);
             ensure!(T::ChildCalls::contains(&call), Error::<T>::NotForChildren);
             let held = born.age_on(Self::today()?) < T::HoldUntilAge::get();
             ensure!(

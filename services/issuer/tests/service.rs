@@ -491,6 +491,7 @@ fn a_claim_runs_to_the_day_after_a_birthday_three_months_away() {
     let end = |born: &str, on: &str| {
         let mut rules = rules(Basis::NameBirthdate);
         rules.claim_min = 90 * DAY;
+        rules.own_check_from_age = 0;
         let mut service = service(Settings {
             rules,
             ..settings(Basis::NameBirthdate)

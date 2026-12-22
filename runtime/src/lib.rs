@@ -331,8 +331,7 @@ mod runtime {
     pub type Kudos = pallet_capita_kudos;
 
     /// Children: accounts without a key, led by a verified parent (ADR
-    /// 0052). Its index is part of the bytes the app writes
-    /// (`app/chain/family.js`).
+    /// 0052). Its index will be part of the bytes the app writes.
     #[runtime::pallet_index(29)]
     pub type Family = pallet_capita_family;
 }

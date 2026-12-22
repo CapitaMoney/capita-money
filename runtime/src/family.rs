@@ -44,11 +44,16 @@ impl pallet_capita_credential::Families<AccountId> for Families {
     }
 }
 
+/// Whether the account of `who` is in normal operation.
+fn active(who: &AccountId) -> bool {
+    Capita::status_of(&Capita::id(who.clone())) == Some(AccountStatus::Active)
+}
+
 /// The verification level `who` has now: the claim that counts, zero if it
 /// ran out or the account is not in normal operation.
 pub fn level(who: &AccountId) -> u8 {
     let id = Capita::id(who.clone());
-    if Capita::status_of(&id) != Some(AccountStatus::Active) {
+    if !active(who) {
         return 0;
     }
     Capita::level_of(&id).0
@@ -64,6 +69,10 @@ impl pallet_capita_family::Ledger<AccountId> for Ledger {
 
     fn level(who: &AccountId) -> u8 {
         level(who)
+    }
+
+    fn active(who: &AccountId) -> bool {
+        active(who)
     }
 
     fn open(who: &AccountId) -> DispatchResult {

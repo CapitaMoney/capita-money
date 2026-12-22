@@ -200,6 +200,22 @@ fn a_family_follows_the_parent_to_a_new_key() {
 }
 
 #[test]
+fn a_locked_parent_does_not_get_at_the_childs_money() {
+    new_test_ext().execute_with(|| {
+        let mum = parent(1);
+        let kid = child(1, 0);
+        assert_ok!(add(&mum, &kid, SIX));
+        with(|s| s.locked.insert(mum.clone()));
+        assert_noop!(
+            Family::act_for(origin(&mum), kid.clone(), paying()),
+            Error::<Test>::ParentLocked
+        );
+        with(|s| s.locked.clear());
+        assert_ok!(Family::act_for(origin(&mum), kid, paying()));
+    });
+}
+
+#[test]
 fn a_child_with_its_own_check_leaves_home() {
     new_test_ext().execute_with(|| {
         let mum = parent(1);

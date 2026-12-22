@@ -81,6 +81,7 @@ pub struct State {
     pub presented: Vec<AccountId32>,
     pub moves: Vec<AccountId32>,
     pub refuse: bool,
+    pub locked: BTreeSet<AccountId32>,
 }
 
 thread_local! {
@@ -99,6 +100,9 @@ impl crate::Ledger<AccountId32> for Book {
     }
     fn level(who: &AccountId32) -> u8 {
         with(|s| s.levels.get(who).copied().unwrap_or(0))
+    }
+    fn active(who: &AccountId32) -> bool {
+        with(|s| !s.locked.contains(who))
     }
     fn open(who: &AccountId32) -> DispatchResult {
         with(|s| s.open.insert(who.clone()));
