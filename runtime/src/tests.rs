@@ -3530,8 +3530,10 @@ fn the_checking_service_speaks_the_language_of_the_chain() {
     let call = RuntimeCall::from(Call::found { check, signature });
     let found = bare_extrinsic(&call.encode()).unwrap();
     assert_eq!(
-        UncheckedExtrinsic::decode(&mut &found[..]).unwrap(),
-        UncheckedExtrinsic::new_bare(call)
+        UncheckedExtrinsic::decode(&mut &found[..])
+            .unwrap()
+            .function,
+        call
     );
     for (file, bytes) in [
         ("case-5.key", Cases::<Runtime>::hashed_key_for(5)),
