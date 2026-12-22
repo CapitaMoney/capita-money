@@ -15,6 +15,8 @@
 //! transactions through every check, and identity by credentials on the two
 //! Duniter pallets.
 
+mod market;
+
 use crate::{
     configs::MembershipPeriod,
     genesis_config_presets::{

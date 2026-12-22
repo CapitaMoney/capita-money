@@ -105,6 +105,20 @@ export async function read(address) {
   const v = await rpc("state_getStorage", ["0x" + K.hex(address)]);
   return v ? K.fromHex(v) : null;
 }
+/**
+ * The addresses on the ledger that begin with `prefix`, up to `most`, in the
+ * ledger's order: what an account's list of entries holds.
+ */
+export async function under(prefix, most = 1000) {
+  const all = [];
+  while (all.length < most) {
+    const ask = Math.min(100, most - all.length);
+    const page = await rpc("state_getKeysPaged", ["0x" + K.hex(prefix), ask, all.at(-1) ?? null]);
+    all.push(...page);
+    if (page.length < ask) break;
+  }
+  return all.map(K.fromHex);
+}
 async function service(path, body) {
   const r = await fetch(new URL(path, saved.service), body === undefined ? {} : {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),

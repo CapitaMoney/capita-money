@@ -1,0 +1,516 @@
+// Capita Money – runtime of the test chain
+// Copyright (C) 2026 Capita Money contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The market from offer to payment (ADR 0090): the sellers', hosts' and
+//! buyers' side (`crates/capita-market`) against this very chain. Members
+//! act with their device keys, as the app does; what the phones read of the
+//! ledger is the runtime's own storage.
+
+use std::sync::Arc;
+
+use super::*;
+use capita_chat::reach::Hop;
+use capita_chat_net::live::Source;
+use capita_chat_net::memory::{MemoryNet, MemoryTransport};
+use capita_chat_net::transport::BoxFuture;
+use capita_core::escrow::{Delivery, Purchase, Stage, Verdict};
+use capita_core::types::Amount;
+use capita_goods::case::{Check, Finding};
+use capita_goods::fingerprint::ContentHash;
+use capita_goods::sanction::Offence;
+use capita_market::catalog::MemoryKeep;
+use capita_market::chain::Ledger;
+use capita_market::net::{serve, Host};
+use capita_market::offer::{Kind, Offer, Postage, Ways, Zone};
+use capita_market::order::{About, Reply};
+use capita_market::phone::{Choice, Payment, Phone};
+use capita_market::search::Query;
+use capita_market::{Fault, MarketRules};
+use frame_support::storage::unhashed::get_raw;
+
+/// The state of the block being built, as a node hands it out.
+struct State;
+
+impl Source for State {
+    fn get(&self, address: Vec<u8>) -> BoxFuture<Result<Option<Vec<u8>>, String>> {
+        Box::pin(async move { Ok(get_raw(&address)) })
+    }
+}
+
+/// Read anew every time; the clock is the chain's.
+fn ledger() -> Arc<Ledger> {
+    let clock = Arc::new(|| Capita::now().secs());
+    Arc::new(Ledger::new(Arc::new(State), clock, 0, 600))
+}
+
+fn rules(open: bool) -> MarketRules {
+    let alpha = concat!(env!("CARGO_MANIFEST_DIR"), "/../rules/alpha.toml");
+    let set = capita_rulefile::RuleSet::read(std::path::Path::new(alpha)).unwrap();
+    let mut rules = MarketRules::read(&set).unwrap();
+    assert!(!rules.open, "the market of the alpha is closed");
+    rules.open = open;
+    rules
+}
+
+const HOST: [u8; 32] = [101; 32];
+const SELLER: u8 = 21;
+const BUYER: u8 = 22;
+
+type P = Phone<MemoryTransport, MemoryKeep>;
+
+fn phone(net: &MemoryNet, n: u8, open: bool) -> P {
+    let keep = Arc::new(MemoryKeep::default());
+    let audience = Keys::audience();
+    let t = net.transport([n; 32]);
+    Phone::new(
+        t,
+        vec![Hop::key(HOST)],
+        keep,
+        rules(open),
+        audience,
+        ledger(),
+    )
+}
+
+fn raw(n: u8) -> [u8; 32] {
+    device(n).2.into()
+}
+
+fn cents_of(n: u8) -> i64 {
+    pallet_capita::Balances::<Runtime>::get(CoreId(raw(n))).cents()
+}
+
+fn spendable(n: u8) -> i64 {
+    i64::try_from(Capita::spendable(&CoreId(raw(n))).cents()).unwrap()
+}
+
+fn act(n: u8, call: impl Into<RuntimeCall>) -> sp_runtime::DispatchResult {
+    Executive::apply_extrinsic(device_acts(n, call.into())).expect("the chain takes it")
+}
+
+/// The call the app sends for a payment the phone prepared.
+fn buy(p: &Payment) -> pallet_capita_market::Call<Runtime> {
+    pallet_capita_market::Call::buy {
+        seller: p.seller.into(),
+        item: p.item,
+        order: p.order,
+        amount: Amount::from_cents(p.amount),
+        delivery: p.delivery,
+    }
+}
+
+/// A verified member with their own device key.
+fn joins(n: u8) {
+    let open = device_opens(n, pallet_capita::Call::open {}.into());
+    assert_ok!(Executive::apply_extrinsic(open).unwrap());
+    let now = Credential::now();
+    let claim = Claim {
+        issuer: IssuerId(0),
+        serial: Serial([n; 16]),
+        subject: CoreId(raw(n)),
+        subject_ref: SubjectRef([n; 32]),
+        replaces: None,
+        level: VerificationLevel(1),
+        residence: None,
+        born: None,
+        attributes: vec![],
+        issued_at: now,
+        expires_at: Some(Timestamp::from_secs(now.secs() + 300 * DAY)),
+    };
+    assert_ok!(act(n, present(claim, None)));
+    assert_ok!(act(n, pallet_capita::Call::set_tier { tier: TierId(1) }));
+}
+
+fn bike() -> Offer {
+    Offer {
+        id: [1; 32],
+        kind: Kind::Thing,
+        category: 26,
+        title: "Fahrrad".into(),
+        text: String::new(),
+        lang: "de".into(),
+        price: 700,
+        photos: vec![],
+        country: Some(*b"DE"),
+        place: "Freiburg".into(),
+        ways: Ways {
+            online: false,
+            pick_up: true,
+            post: vec![Postage {
+                zone: Zone::Country(*b"DE"),
+                cash: 500,
+                currency: *b"EUR",
+            }],
+        },
+        since: 0,
+        declared: true,
+    }
+}
+
+fn song() -> Offer {
+    Offer {
+        id: [7; 32],
+        kind: Kind::Work,
+        category: 1,
+        title: "Bitcoin Blues".into(),
+        price: 500,
+        country: None,
+        place: String::new(),
+        ways: Ways {
+            online: true,
+            ..Ways::default()
+        },
+        ..bike()
+    }
+}
+
+/// The seller's app: draft, sign with the money key, publish.
+async fn publish(phone: &P, put: Vec<Offer>, end: &[[u8; 32]]) -> Result<(), Fault> {
+    let (pair, key, _) = device(SELLER);
+    let (shelf, offers) = phone.draft(raw(SELLER), key, put, end)?;
+    let challenge = shelf.challenge(&Keys::audience())?;
+    let proof = Proof::Ed25519(pair.sign(&challenge).0);
+    let done = phone.publish(shelf, &offers, &[], proof).await?;
+    assert!(done.iter().all(|(_, r)| r.is_ok()), "{done:?}");
+    Ok(())
+}
+
+/// The buyer's app finds the offer of this title and prepares to pay.
+async fn choose(phone: &P, title: &str, delivery: Delivery) -> Result<Payment, Fault> {
+    phone.sync().await;
+    let words = title.to_owned();
+    let found = phone.find(&Query {
+        words,
+        ..Query::default()
+    });
+    let one = found.first().ok_or(Fault::Gone)?;
+    let choice = Choice {
+        delivery,
+        country: (delivery == Delivery::Shipping).then_some(*b"DE"),
+        address: "Erika Muster, Weg 1".into(),
+        note: String::new(),
+    };
+    phone.order(&one.seller, &one.hash, choice).await
+}
+
+fn sale(number: u64) -> Purchase {
+    pallet_capita_market::Purchases::<Runtime>::get(number).unwrap()
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn a_purchase_goes_from_the_offer_to_the_payment_on_the_real_chain() {
+    let tokio = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    dev().execute_with(|| {
+        crate::configs::MarketOpen::set(&true);
+        PersonPerDay::set(&1_000);
+        start_block(1, 0);
+        joins(SELLER);
+        joins(BUYER);
+        end_block();
+        // Three days at a cent a minute.
+        start_block(2, 3 * DAY);
+        assert_ok!(act(BUYER, pallet_capita::Call::claim {}));
+        let start = cents_of(BUYER);
+        assert_eq!(start, 3 * 1_440);
+        let seller_start = cents_of(SELLER);
+
+        let net = MemoryNet::new();
+        let keep = Arc::new(MemoryKeep::default());
+        let audience = Keys::audience();
+        let host = Arc::new(Host::new(keep, rules(true), audience, ledger(), 10));
+        let (sells, buys) = (phone(&net, SELLER, true), phone(&net, BUYER, true));
+        tokio.block_on(async {
+            tokio::spawn(serve(net.transport(HOST), host.clone()));
+        });
+
+        // ---------------------------------------------- goods, all is fine
+        tokio.block_on(publish(&sells, vec![bike()], &[])).unwrap();
+        // A song nobody registered is not taken (rules 27, 28).
+        let song_first = tokio.block_on(publish(&sells, vec![song()], &[]));
+        assert_eq!(song_first, Err(Fault::NotRegistered));
+        let pay = tokio
+            .block_on(choose(&buys, "Fahrrad", Delivery::Shipping))
+            .unwrap();
+        // 7.00 and the 3.00 for packing and posting (rule 7).
+        assert_eq!(pay.amount, 1_000);
+        // Nothing paid yet: the letter with the address stays on the phone.
+        let early = tokio.block_on(buys.deliver(&pay.order));
+        assert_eq!(early.unwrap_err(), Fault::NotBought);
+        assert_ok!(act(BUYER, buy(&pay)));
+        // Held in the buyer's account; the same order is not paid twice.
+        assert_eq!((cents_of(BUYER), spendable(BUYER)), (start, start - 1_000));
+        assert_eq!(cents_of(SELLER), seller_start);
+        assert!(act(BUYER, buy(&pay)).is_err());
+        let (number, held) = tokio.block_on(buys.stands(&pay.order)).unwrap();
+        assert_eq!((number, held.stage), (0, Stage::Waiting));
+        assert!(tokio.block_on(buys.deliver(&pay.order)).unwrap()[0]
+            .1
+            .is_ok());
+
+        let got = tokio
+            .block_on(sells.ordered(&raw(SELLER), &pay.order))
+            .unwrap();
+        assert_eq!(got.fits, Ok(()));
+        assert_eq!(got.slip.address, "Erika Muster, Weg 1");
+        let parcel = Reply {
+            about: About::Sent,
+            at: Capita::now().secs(),
+            text: "RR 123".into(),
+        };
+        tokio
+            .block_on(sells.answer(&raw(SELLER), &pay.order, &parcel))
+            .unwrap();
+        assert_ok!(act(SELLER, pallet_capita_market::Call::sent { number }));
+        let answers = tokio.block_on(buys.answers(&pay.order)).unwrap();
+        assert_eq!(answers, vec![parcel]);
+        assert_ok!(act(BUYER, pallet_capita_market::Call::confirm { number }));
+        assert_eq!(cents_of(BUYER), start - 1_000);
+        assert_eq!(cents_of(SELLER), seller_start + 1_000);
+        let (_, paid) = tokio.block_on(buys.stands(&pay.order)).unwrap();
+        assert_eq!(paid.stage, Stage::Paid);
+
+        // ---------------------- a digital work: registry, complaint, refund
+        let service = sp_core::ed25519::Pair::from_seed(&[9; 32]);
+        let item = ContentHash(song().id);
+        assert_ok!(crate::Works::set_checker(
+            RuntimeOrigin::root(),
+            0,
+            Some(service.public().0)
+        ));
+        assert_ok!(act(SELLER, pallet_capita_works::Call::offer { item }));
+        // Being looked at: not yet.
+        let early = tokio.block_on(publish(&sells, vec![song()], &[]));
+        assert_eq!(early, Err(Fault::NotRegistered));
+        let check = Check {
+            service: 0,
+            case: 0,
+            item,
+            prints: [0; 32],
+            finding: Finding::New,
+        };
+        let signature = service.sign(&check.bytes(&crate::Works::audience())).0;
+        let found = RuntimeCall::from(pallet_capita_works::Call::found { check, signature });
+        assert_ok!(Executive::apply_extrinsic(UncheckedExtrinsic::new_bare(found)).unwrap());
+        tokio.block_on(publish(&sells, vec![song()], &[])).unwrap();
+        let pay = tokio
+            .block_on(choose(&buys, "Blues", Delivery::Digital))
+            .unwrap();
+        assert_eq!(pay.amount, 500);
+        assert_ok!(act(BUYER, buy(&pay)));
+        let (number, _) = tokio.block_on(buys.stands(&pay.order)).unwrap();
+        assert_ok!(act(SELLER, pallet_capita_market::Call::sent { number }));
+        let reason = [3; 32];
+        assert_ok!(act(
+            BUYER,
+            pallet_capita_market::Call::complain { number, reason }
+        ));
+        assert_eq!(spendable(BUYER), start - 1_500);
+        assert_ok!(crate::Market::decide(
+            RuntimeOrigin::root(),
+            number,
+            Verdict::Refund,
+            true
+        ));
+        assert_eq!(sale(number).stage, Stage::Refunded);
+        assert_eq!(spendable(BUYER), start - 1_000);
+        assert_eq!(cents_of(SELLER), seller_start + 1_000);
+
+        // -------------- nobody says anything: paid when the time is over
+        let pay = tokio
+            .block_on(choose(&buys, "Fahrrad", Delivery::Shipping))
+            .unwrap();
+        assert_ok!(act(BUYER, buy(&pay)));
+        let (number, _) = tokio.block_on(buys.stands(&pay.order)).unwrap();
+        assert_ok!(act(SELLER, pallet_capita_market::Call::sent { number }));
+        assert!(act(BUYER, pallet_capita_market::Call::settle { number }).is_err());
+        // Never sent: the buyer cancels when the time for it is over.
+        let late = tokio
+            .block_on(choose(&buys, "Fahrrad", Delivery::PickUp))
+            .unwrap();
+        assert_eq!(late.amount, 700);
+        assert_ok!(act(BUYER, buy(&late)));
+        let (never, _) = tokio.block_on(buys.stands(&late.order)).unwrap();
+        assert!(act(BUYER, pallet_capita_market::Call::cancel { number: never }).is_err());
+        let due = sale(number).due.secs() - T0;
+        end_block();
+        start_block(3, due + 6);
+        assert_ok!(act(BUYER, pallet_capita_market::Call::settle { number }));
+        assert_eq!(cents_of(SELLER), seller_start + 2_000);
+        assert_ok!(act(
+            BUYER,
+            pallet_capita_market::Call::cancel { number: never }
+        ));
+        assert_eq!(sale(never).stage, Stage::Refunded);
+        assert_eq!(cents_of(BUYER), start - 2_000);
+        assert_eq!(spendable(BUYER), start - 2_000);
+
+        // --------- a price the seller did not ask is seen before delivery
+        let mut wrong = tokio
+            .block_on(choose(&buys, "Fahrrad", Delivery::PickUp))
+            .unwrap();
+        wrong.amount = 1;
+        assert_ok!(act(BUYER, buy(&wrong)));
+        let stands = tokio.block_on(buys.stands(&wrong.order));
+        assert!(matches!(stands, Err(Fault::OtherPurchase(_))));
+
+        // --------------- a banned seller: out of the market everywhere
+        for _ in 0..3 {
+            assert_ok!(crate::Works::sanction(
+                RuntimeOrigin::root(),
+                device(SELLER).2,
+                Offence::LeakedCopy,
+                [0; 32]
+            ));
+        }
+        let banned = tokio.block_on(choose(&buys, "Fahrrad", Delivery::PickUp));
+        assert_eq!(banned.unwrap_err(), Fault::MayNotSell);
+        tokio.block_on(host.tend());
+        assert_eq!(host.catalog().sellers().len(), 0);
+        let again = tokio.block_on(publish(&sells, vec![bike()], &[]));
+        assert_eq!(again, Err(Fault::MayNotSell));
+
+        // ------------------- closed, as the alpha is: nothing goes at all
+        let shut = phone(&net, 23, false);
+        assert_eq!(
+            tokio.block_on(publish(&shut, vec![bike()], &[])),
+            Err(Fault::Closed)
+        );
+        crate::configs::MarketOpen::set(&false);
+        assert_eq!(
+            act(BUYER, buy(&pay)),
+            Err(pallet_capita_market::Error::<Runtime>::Closed.into())
+        );
+        crate::Market::do_try_state().unwrap();
+        end_block();
+    });
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold("0x".to_string(), |mut out, b| {
+        out.push_str(&format!("{b:02x}"));
+        out
+    })
+}
+
+/// What the app's market reads (`app/features/market/chain.js`), written by
+/// the runtime. Written anew with `CAPITA_WRITE_VECTORS=1 cargo test -p
+/// capita-runtime the_app_reads_purchases`.
+#[test]
+fn the_app_reads_purchases_and_works_as_the_runtime_wrote_them() {
+    use capita_core::escrow::Blame;
+    use pallet_capita_market::{Before, First, Purchases, SalesOf};
+    use pallet_capita_works::{CaseOf, Work, Works};
+    use serde_json::json;
+    let (buyer, seller, first) = (CoreId([1; 32]), CoreId([2; 32]), CoreId([5; 32]));
+    let item = ContentHash([3; 32]);
+    let purchase = |delivery, stage, blame| Purchase {
+        buyer,
+        seller,
+        item: item.0,
+        order: [4; 32],
+        amount: Amount::from_cents(123_456),
+        delivery,
+        stage,
+        blame,
+        bought: Timestamp::from_secs(T0),
+        due: Timestamp::from_secs(T0 + 7 * DAY),
+    };
+    let purchases: Vec<_> = [
+        purchase(Delivery::Digital, Stage::Waiting, Blame::None),
+        purchase(Delivery::PickUp, Stage::Sent, Blame::None),
+        purchase(Delivery::Shipping, Stage::Complained, Blame::Complaint),
+        purchase(Delivery::Digital, Stage::Accepted, Blame::None),
+        purchase(Delivery::Digital, Stage::Paid, Blame::None),
+        purchase(Delivery::Digital, Stage::Refunded, Blame::Violation),
+    ]
+    .iter()
+    .map(|p| hex(&p.encode()))
+    .collect();
+    let work = Work {
+        seller: first,
+        registered: Timestamp::from_secs(T0),
+        prints: [6; 32],
+        stolen: false,
+    };
+    let made = json!({
+        "note": "Written by runtime/src/tests/market.rs. Do not edit.",
+        "account": hex(&seller.0),
+        "first": hex(&first.0),
+        "item": hex(&item.0),
+        "purchases": purchases,
+        "work": hex(&work.encode()),
+        "at": {
+            "purchase300": hex(&Purchases::<Runtime>::hashed_key_for(300)),
+            "salesOf300": hex(&SalesOf::<Runtime>::hashed_key_for(seller, 300)),
+            "before": hex(&Before::<Runtime>::hashed_key_for(seller)),
+            "first": hex(&First::<Runtime>::hashed_key_for(seller)),
+            "work": hex(&Works::<Runtime>::hashed_key_for(item)),
+            "caseOf": hex(&CaseOf::<Runtime>::hashed_key_for(first, item)),
+        },
+    });
+    let made = serde_json::to_string_pretty(&made).unwrap() + "\n";
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../app/features/market/vectors.json"
+    );
+    if std::env::var_os("CAPITA_WRITE_VECTORS").is_some() {
+        std::fs::write(path, &made).unwrap();
+    }
+    assert!(
+        std::fs::read_to_string(path).unwrap_or_default() == made,
+        "app/features/market/vectors.json is not what the runtime writes now: \
+         CAPITA_WRITE_VECTORS=1 cargo test -p capita-runtime the_app_reads_purchases"
+    );
+}
+
+/// The app's calls of the market (`app/tests/call-vectors.json`).
+#[test]
+fn the_apps_calls_of_the_market_are_the_runtimes() {
+    use pallet_capita_market::Call;
+    let v: Value =
+        serde_json::from_str(include_str!("../../../app/tests/call-vectors.json")).unwrap();
+    let v = &v["calls"];
+    let account: [u8; 32] = core::array::from_fn(|i| u8::try_from(i).unwrap());
+    let number = 300;
+    let calls: [(&Value, RuntimeCall); 8] = [
+        (
+            &v["marketBuy"]["call"],
+            Call::buy {
+                seller: account.into(),
+                item: [0xaa; 32],
+                order: [0xbb; 32],
+                amount: Amount::from_cents(1_250),
+                delivery: Delivery::Shipping,
+            }
+            .into(),
+        ),
+        (&v["marketSent"], Call::sent { number }.into()),
+        (&v["marketConfirm"], Call::confirm { number }.into()),
+        (
+            &v["marketComplain"]["call"],
+            Call::complain {
+                number,
+                reason: [0xcc; 32],
+            }
+            .into(),
+        ),
+        (&v["marketCancel"], Call::cancel { number }.into()),
+        (&v["marketGiveBack"], Call::give_back { number }.into()),
+        (&v["marketSettle"], Call::settle { number }.into()),
+        (
+            &v["worksOffer"]["call"],
+            pallet_capita_works::Call::offer {
+                item: ContentHash([0xaa; 32]),
+            }
+            .into(),
+        ),
+    ];
+    for (app, call) in calls {
+        assert_eq!(app.as_str().unwrap(), hex(&call.encode()), "{call:?}");
+    }
+}

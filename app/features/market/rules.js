@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The rules of the market the app follows, as in rules/alpha.toml (ADR 0034:
+// values in the rules file, never chosen here). The module of the market
+// reads this very object (crates/capita-market/src/door.rs).
+// tests/market.test.mjs fails when it differs from the file.
+export const RULES = Object.freeze({
+  /** Whether anything can be bought (`market.open`). */
+  open: false,
+  /** Days a seller's list holds after it was signed (`market.offers.days`). */
+  days: 60,
+  /** Offers of one seller (`market.offers.most`). */
+  most: 500,
+  /** Longest title and description (`market.offers.title_chars`, `text_chars`). */
+  titleChars: 80,
+  textChars: 4000,
+  /** Photos of one offer, bytes of one photo, bytes of all photos of a seller. */
+  photos: 8,
+  photoBytes: 200000,
+  sellerBytes: 40000000,
+  /** Changed lists a host takes from one seller a day. */
+  changesPerDay: 50,
+  /** Whose signed note takes an offer down (`market.offers.guards`). */
+  guards: Object.freeze([]),
+  /** Paid on top of the price for packing and posting, in cents (`market.postage.effort_fee`). */
+  effortFee: 300,
+  /** Seconds an account read from the ledger counts (`chat.chain_fresh_secs`, `chat.chain_stale_secs`). */
+  chainFreshSecs: 60,
+  chainStaleSecs: 3600,
+  /** What may not be offered: "reason/words", * = any letters (`market.offers.banned_words`). */
+  bannedWords: Object.freeze([
+    "money/*gutschein*", "money/*voucher*", "money/gift card*", "money/giftcard*", "money/*geschenkkarte*", "money/*guthabenkarte*",
+    "money/prepaid card*", "money/prepaidkarte*", "money/paysafe*", "money/store credit", "money/bitcoin*", "money/*coin wallet*", "money/ethereum*",
+    "money/crypto", "money/cryptocurrenc*", "money/krypto", "money/kryptowaehrung*", "money/usdt", "money/stablecoin*", "money/paypal*",
+    "money/euro gegen", "money/euros for", "money/cash for", "money/bargeld", "money/gold bar", "money/gold bars", "money/goldbarren",
+    "gambling/casino*", "gambling/lottery*", "gambling/lotto*", "gambling/*sportwette*", "gambling/betting*", "gambling/*gluecksspiel*",
+    "gambling/raffle ticket*", "adult/porn*", "adult/xxx", "adult/erotic*", "adult/erotik*", "adult/nudes", "adult/onlyfans*",
+    "adult/escort service*", "adult/escortservice*", "adult/sex", "weapons/firearm*", "weapons/handgun*", "weapons/pistol*", "weapons/revolver*",
+    "weapons/rifle", "weapons/rifles", "weapons/ammunition*", "weapons/munition", "weapons/*schusswaffe*", "weapons/*sprengstoff*",
+    "weapons/explosive*", "weapons/switchblade*", "weapons/springmesser", "drugs/cocaine", "drugs/kokain", "drugs/heroin", "drugs/cannabis*",
+    "drugs/marijuana", "drugs/ecstasy", "drugs/mdma", "drugs/ketamin*", "drugs/*rezeptpflichtig*", "drugs/prescription drug*", "drugs/viagra",
+    "drugs/ozempic", "drugs/zigaretten", "drugs/cigarettes", "drugs/tabak", "drugs/tobacco", "malware/malware*", "malware/ransomware*",
+    "malware/keylogger*", "malware/spyware*", "malware/botnet*", "malware/exploit kit*", "malware/*passwort hack*", "copies/bootleg*",
+    "copies/pirated", "copies/cracked", "copies/raubkopie*", "copies/warez", "copies/keygen*", "copies/counterfeit*", "copies/fake rolex",
+    "copies/leaked", "law/stolen", "law/gestohlen*", "law/fake id*", "law/fake passport*", "law/forged passport*", "law/gefaelscht*",
+    "law/ivory carving*", "law/elfenbeinschnitzerei*", "law/human kidney*", "law/human organ*", "law/account password*",
+  ]),
+});

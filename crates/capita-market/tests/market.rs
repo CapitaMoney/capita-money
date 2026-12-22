@@ -754,3 +754,55 @@ async fn garbage_ends_nothing() {
     }
     assert!(ask.answers(&[0; 32]).await.unwrap().is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn over_real_connections() {
+    use capita_chat_net::iroh_net::{IrohConfig, IrohTransport};
+    let bind = |secret: u8| {
+        IrohTransport::bind(IrohConfig {
+            secret: [secret; 32],
+            direct: true,
+            publish_direct: true,
+            bind: vec!["127.0.0.1:0".parse().unwrap()],
+            ..IrohConfig::default()
+        })
+    };
+    let w = World::new();
+    let (at, mine) = (bind(41).await.unwrap(), bind(42).await.unwrap());
+    let keep = Arc::new(MemoryKeep::default());
+    let host = Host::new(keep, w.rules.clone(), AUDIENCE, w.chain.ledger(), 10);
+    tokio::spawn(serve(at.clone(), Arc::new(host)));
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let seller = w.chain.member(1, true);
+    let phone = Phone::new(
+        mine.clone(),
+        vec![at.hop()],
+        Arc::new(MemoryKeep::default()),
+        w.rules.clone(),
+        AUDIENCE,
+        w.chain.ledger(),
+    );
+    let mut offer = bike(1);
+    // Larger than one packet.
+    let picture = [photo(1), vec![7; 150_000]].concat();
+    offer.photos = vec![photo_of(&picture)];
+    let (shelf, offers) = phone
+        .draft(seller.account, seller.device(), vec![offer], &[])
+        .unwrap();
+    let proof = seller.sign(&shelf.challenge(&AUDIENCE).unwrap());
+    let photos = [picture.clone()];
+    fine(&phone.publish(shelf, &offers, &photos, proof).await.unwrap());
+    let buyer = Phone::new(
+        mine.clone(),
+        vec![at.hop()],
+        Arc::new(MemoryKeep::default()),
+        w.rules.clone(),
+        AUDIENCE,
+        w.chain.ledger(),
+    );
+    assert!(matches!(buyer.sync().await[0].1, Ok(1)));
+    let hash = photo_of(&picture).sha256;
+    assert_eq!(buyer.photo(&hash).await.unwrap(), picture);
+    at.shutdown().await;
+    mine.shutdown().await;
+}

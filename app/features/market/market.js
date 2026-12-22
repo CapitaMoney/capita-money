@@ -1,0 +1,313 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The market of this phone (task 2.56, ADR 0090): everything a screen has to
+// call. The work is done by the Rust module (crates/capita-market behind
+// chain/peers.js): what an offer must look like, what is banned, who may
+// sell, what a purchase must say. Here it meets the ledger, the money key,
+// the camera's pictures and the phone's store.
+//
+// An error carries `code` (and `about`): the codes of crates/capita-market
+// (lib.rs `Fault`), "net", "not-kept", and here "no-module", "no-browser",
+// "elsewhere" (another window has the market open), "no-place" (nobody says
+// where the offers are) and "refused" (the ledger did not do it).
+import { fromHex, hex, proofBytes } from "../../chain/keys.js";
+import * as P from "../../chain/price.js";
+import { alone, module as load } from "../../chain/peers.js";
+import * as M from "./chain.js";
+import { RULES } from "./rules.js";
+import { dropMarkets, openStore } from "./store.js";
+import { small } from "./photo.js";
+
+const enc = new TextEncoder();
+const fail = (code, about = "") => Object.assign(new Error(`market: ${code}`), { code, about });
+const sha256 = async (bytes) => new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+
+/**
+ * `D`: the device services of the core; `store`: the feature's small storage.
+ * The rest is for tests.
+ */
+export function market({ D, store, module = load, db: openDb = openStore, lock = alone, rules = RULES, draw, wait = D.waitFor }) {
+  let opening = null, phone = null, db = null, release = null;
+
+  const kept = (k, other) => { try { return JSON.parse(store.get(k) ?? "null") ?? other; } catch { return other; } };
+  const keep = (k, v) => store.set(k, JSON.stringify(v));
+  const me = () => D.current().account;
+
+  /** The hosts of offers, [{ key, relays }]: those the identity service names, else the chat's mailbox, which can be one; without a connection as last time. */
+  async function hosts() {
+    try {
+      const info = await D.serviceInfo();
+      const said = info.market ?? (info.chat?.mailbox ? [info.chat.mailbox] : []);
+      keep("hosts", said);
+      return said;
+    } catch { return kept("hosts", []); }
+  }
+
+  async function open() {
+    if (!globalThis.isSecureContext || !globalThis.indexedDB || !globalThis.navigator?.locks) throw fail("no-browser");
+    const { account, audience } = D.current();
+    const [m, at] = [await module(), await hosts()];
+    if (!at.length) throw fail("no-place");
+    release = await lock(`capita-market-${account}`);
+    if (!release) throw fail("elsewhere");
+    db = await openDb(account, audience);
+    const save = async (step) => {
+      try { await db.step(step); return true; } catch (e) { console.warn("market: not kept", e); return false; }
+    };
+    phone = await m.MarketPhone.open(audience, JSON.stringify(rules), JSON.stringify(at), await db.entries(), (address) => D.read(address), save);
+    return phone;
+  }
+  function shut() {
+    db?.close();
+    release?.();
+    opening = phone = db = release = null;
+  }
+  function ready() {
+    opening ??= open().catch((e) => { shut(); throw e; });
+    return opening;
+  }
+  const ask = async (what, ...args) => (await ready())[what](...args);
+  const read = async (what, ...args) => JSON.parse(await ask(what, ...args));
+
+  /**
+   * Sends a call and waits until the ledger shows what it was to do.
+   * `shown()` answers something once it does. The ledger counts an action
+   * also when it refuses what was asked, so only its state tells.
+   */
+  async function act(call, title, shown) {
+    await D.act(call, title);
+    const v = await wait(shown, 30);
+    if (!v) throw fail("refused");
+    return v;
+  }
+  const purchase = async (number) => M.decodePurchase(await D.read(M.at.purchase(number)));
+  const until = (number, stages) => async () => {
+    const p = await purchase(number);
+    return p && stages.includes(p.stage) ? { number, ...p } : null;
+  };
+
+  // ---------------------------------------------------------------- selling
+
+  /** Publishes a change of the own offers: one confirmation with the money key. */
+  async function change({ put = [], end = [] }, photos = []) {
+    const challenge = await ask("draft", me(), D.keyRaw(), JSON.stringify({ put, end }));
+    const proof = await D.prove(challenge, "Change your offers");
+    return told(await read("publish", proofBytes(proof), photos));
+  }
+  /** One host is enough: they hand offers on to each other, and `renew` repeats it. */
+  function told(hosts) {
+    if (hosts.some((h) => !h.code)) return hosts;
+    throw fail(hosts[0]?.code ?? "net", hosts[0]?.about);
+  }
+
+  // ---------------------------------------------------------------- buying
+
+  /** Orders whose letter reached no host yet. */
+  const untold = () => kept("untold", []);
+  const mark = (order, open) => keep("untold", [...untold().filter((o) => o !== order), ...(open ? [order] : [])]);
+  async function letter(order) {
+    told(await read("deliver", order));
+    mark(order, false);
+  }
+
+  /** The account and the keys it had before: older sales are under them. */
+  async function mine() {
+    const all = [me()];
+    while (all.length < 16) {
+      const before = await D.read(M.at.before(fromHex(all.at(-1))));
+      if (!before || all.includes(hex(before))) break;
+      all.push(hex(before));
+    }
+    return all;
+  }
+
+  return Object.freeze({
+    /** Whether the rules let anybody buy and sell (`market.open`). */
+    isOpen: () => rules.open,
+    rules,
+    /** Opens the market of this phone; every call below does it when needed. */
+    open: async () => { await ready(); },
+    /** Off the network; the offers stay on the phone. */
+    async close() {
+      const p = phone;
+      shut();
+      await p?.close();
+    },
+    /** This device leaves its account: the market of this phone is deleted. */
+    async leave() {
+      await this.close().catch(() => {});
+      await dropMarkets();
+    },
+
+    // ------------------------------------------------------------ looking
+
+    /** [{ code, name, kind }] */
+    categories: async () => JSON.parse((await module()).marketCategories()),
+    /** Takes what is new from the hosts: [{ host, changed } | { host, code }]. */
+    sync: () => read("sync"),
+    /**
+     * Offers on this phone: { total, found: [{ seller, hash, offer, way }],
+     * tiers }. `query`: words, kind, categories, lang, country, near, min,
+     * max, seller, sort (best, newest, cheapest, dearest), shuffle, count,
+     * from, tiers. Sellers hidden here do not show.
+     */
+    find: (query = {}) => read("find", JSON.stringify({ ...query, hidden: kept("hidden", []) })),
+    /** A photo of an offer, checked against its hash. */
+    photo: async (sha256) => new Blob([await ask("photo", sha256)]),
+    /** Rule 13: the member does not want to see a seller (any more, or again). */
+    hide(seller, yes = true) {
+      keep("hidden", [...kept("hidden", []).filter((s) => s !== seller), ...(yes ? [seller] : [])]);
+    },
+    hidden: () => kept("hidden", []),
+
+    // ------------------------------------------------------------ prices
+
+    /**
+     * Rule 2: what a price in the seller's money would be in cents of a
+     * Capita, or null. Only a recommendation; any price above zero may be
+     * asked. `text`: "12,50".
+     */
+    async recommend(country, text) {
+      const price = P.parsePrice(text);
+      const level = price ? await this.level(country) : null;
+      return level && (P.toCapita(level, price) || null);
+    },
+    /** The price level of a country (chain/price.js), or null. */
+    async level(country) {
+      try { return P.level(await P.levels(), await P.rates(store), country); } catch { return null; }
+    },
+
+    // ------------------------------------------------------------ selling
+
+    /** An id for a new offer; a digital work has the hash of its file. */
+    newId: async (file) => hex(file ? await sha256(await file.arrayBuffer()) : crypto.getRandomValues(new Uint8Array(32))),
+    /** Makes a picture small: { photo: { sha256, bytes }, data } – `photo` for the offer, `data` for `publish`. */
+    async addPhoto(file) {
+      const data = await small(file, rules.photoBytes, draw);
+      return { photo: { sha256: hex(await sha256(data)), bytes: data.length }, data };
+    },
+    /** null, or { reason, words } to look at once more; throws what does not hold. */
+    async lookOver(offer) {
+      const doubt = await ask("lookOver", JSON.stringify(offer));
+      return doubt ? JSON.parse(doubt) : null;
+    },
+    /** [{ hash, offer, removed }] */
+    own: () => read("own", me()),
+    /** The last day (since 1970-01-01) the own offers are shown, or undefined. */
+    until: () => ask("until", me()),
+    /** Creates or changes offers; `photos`: the `data` of new ones. */
+    publish: (offers, photos = []) => change({ put: [].concat(offers) }, photos),
+    end: (ids) => change({ end: [].concat(ids) }),
+    /** Shows the own offers for `rules.days` more. */
+    renew: () => change({}),
+
+    /** Hands a work in for the registry; `item`: hash of its file (`newId`). */
+    async register(item) {
+      const known = await this.registered(item);
+      if (known !== "no") return known;
+      return act(M.register(fromHex(item)), "Offer your work", async () => {
+        const now = await this.registered(item);
+        return now === "no" ? null : now;
+      });
+    },
+    /** "yours", "checking", "taken" (somebody else's) or "no". */
+    async registered(item) {
+      const id = fromHex(item);
+      const first = await D.read(M.at.first(fromHex(me()))) ?? fromHex(me());
+      if (await D.read(M.at.caseOf(first, id))) return "checking";
+      const work = M.decodeWork(await D.read(M.at.work(id)));
+      if (!work) return "no";
+      return work.seller === hex(first) && !work.stolen ? "yours" : "taken";
+    },
+
+    /** Purchases and sales of this account on the ledger, the newest first: { number, …, mine: "bought" | "sold" }. */
+    async sales() {
+      const accounts = await mine();
+      const numbers = new Set();
+      for (const a of accounts) for (const k of await D.under(M.at.salesOf(fromHex(a)))) numbers.add(M.saleNumber(k));
+      const all = await Promise.all([...numbers].sort((a, b) => b - a).map(async (number) => {
+        const p = await purchase(number);
+        return p && { number, ...p, mine: accounts.includes(p.buyer) ? "bought" : "sold" };
+      }));
+      return all.filter(Boolean);
+    },
+    /**
+     * A sale with what the buyer wrote: { sale, address, note, delivery,
+     * offer, fits }. Unless `fits` is true, nothing is to be sent: the
+     * payment is not what the offer asks; `giveBack` returns it.
+     */
+    ordered: (order) => read("ordered", me(), order),
+    /** Sent, or ready for download; `text`: number of the parcel, or where the download is. */
+    async sent(order, text = "") {
+      const { sale } = await this.ordered(order);
+      if (text) told(await read("answer", me(), order, sale.delivery === "digital" ? "download" : "sent", text));
+      return act(M.sent(sale.number), "Mark as sent", until(sale.number, ["sent", "complained", "paid"]));
+    },
+    /** A word to the buyer about an order. */
+    reply: async (order, text) => told(await read("answer", me(), order, "note", text)),
+    giveBack: (number) => act(M.giveBack(number), "Give back", until(number, ["refunded"])),
+
+    // ------------------------------------------------------------ buying
+
+    /** Cents of a Capita an offer costs delivered this way ("digital", "pick-up", "shipping"). */
+    cost: ({ seller, hash }, way) => ask("cost", seller, hash, way),
+    /**
+     * Buys: `choice` = { delivery, country, address, note, cost } – `cost` is
+     * what the screen showed; another price is refused. The Capita are held
+     * in the buyer's account until `received`, or until the time is over.
+     * Answers the purchase with `told`: whether a host has the letter to the
+     * seller already (else `round` brings it).
+     *
+     * Before the ledger is asked, the order is in the phone's store: a
+     * purchase whose answer got lost is found again (`bought`, `round`).
+     */
+    async buy({ seller, hash }, { cost, ...choice }) {
+      const pay = await read("order", JSON.stringify({ seller, hash, ...choice }));
+      if (pay.amount !== cost) {
+        await ask("forget", pay.order);
+        throw fail("price", String(pay.amount));
+      }
+      mark(pay.order, true);
+      const words = { ...pay, seller: fromHex(pay.seller), item: fromHex(pay.item), order: fromHex(pay.order) };
+      const sale = await act(M.buy(words), "Buy", () => read("stands", pay.order));
+      try { await letter(pay.order); } catch { return { ...sale, told: false }; }
+      return { ...sale, told: true };
+    },
+    /** What was ordered on this phone: [{ order, seller, amount, delivery, at, offer }]. */
+    bought: () => read("bought"),
+    /** Where an order stands on the ledger (`number`, `stage`, `due` …). */
+    stands: (order) => read("stands", order),
+    /** What the seller answered: [{ about, at, text }]. */
+    answers: (order) => read("answers", order),
+    /** Received, all fine: the seller is paid at once. */
+    async received(order) {
+      const { number } = await this.stands(order);
+      return act(M.confirm(number), "Received", until(number, ["accepted", "paid"]));
+    },
+    /** Something is wrong. The ledger gets the hash of the words; the words stay here for whoever decides. */
+    async complain(order, words) {
+      const { number } = await this.stands(order);
+      const text = JSON.stringify({ order, words });
+      const reason = await sha256(enc.encode(text));
+      const sale = await act(M.complain(number, reason), "Complain", until(number, ["complained"]));
+      return { ...sale, reason: hex(reason), text };
+    },
+    /** Not sent in time: the Capita are free again. */
+    async cancel(order) {
+      const { number } = await this.stands(order);
+      return act(M.cancel(number), "Cancel the purchase", until(number, ["refunded"]));
+    },
+    forget: async (order) => { await ask("forget", order); mark(order, false); },
+
+    /**
+     * The regular round while the app is in front: takes new offers, brings
+     * letters that reached no host yet. Answers the orders still waiting.
+     */
+    async round() {
+      await this.sync();
+      for (const order of untold()) {
+        try { await letter(order); } catch { /* not paid (yet), or no host: the next round */ }
+      }
+      return untold();
+    },
+  });
+}

@@ -15,7 +15,7 @@
 // exchange rates (price.js).
 import * as L from "./logic.js";
 import * as M from "./money.js";
-import * as P from "./price.js";
+import * as P from "../../chain/price.js";
 import * as R from "../../native/reminder.js";
 
 export const manifest = Object.freeze({
@@ -647,10 +647,10 @@ export function install(core) {
   }
 
   // ------------------------------------------------------------ prices (rule 2)
-  let table = null; // prices.json, read when first needed
+  let table = null; // chain/prices.json, read when first needed
   async function levels() {
     try {
-      table ??= await (await fetch(new URL("prices.json", import.meta.url))).json();
+      table ??= await P.levels();
     } catch { /* not there now: no recommendation */ }
     return table;
   }
