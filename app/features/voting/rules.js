@@ -17,4 +17,10 @@ export const RULES = Object.freeze({
   look: Object.freeze({ samePerson: 0.363, moves: 2, blink: true, blinkShare: 0.6, depthMin: 0.04, frames: [4, 60], tries: 3 }),
   /** The re-vote hint comes within this share of the time left (`voting.revote_hint_within`). */
   revoteHintWithin: 0.5,
+  /** Two PINs, one of them safe (`voting.safe_pin`, ADR 0054). */
+  safePin: true,
+  /** Digits of a PIN (`voting.pin_digits`), wrong ones in a row (`pin_tries`) before the app waits (`pin_wait`, seconds). */
+  pinDigits: 4,
+  pinTries: 5,
+  pinWait: 900,
 });

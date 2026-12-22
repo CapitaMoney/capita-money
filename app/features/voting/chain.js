@@ -28,6 +28,7 @@ export const at = Object.freeze({
   pollText: (n) => concat(prefix("PollTexts"), twox64Concat(u32le(n))),
   leaves: (page) => concat(prefix("Leaves"), twox64Concat(u32le(page))),
   ballot: (poll, nullifierHex) => concat(prefix("Ballots"), twox64Concat(u32le(poll)), blake2_128Concat(fromHex(nullifierHex))),
+  lastCast: (poll, nullifierHex) => concat(prefix("LastCast"), twox64Concat(u32le(poll)), blake2_128Concat(fromHex(nullifierHex))),
   // the trustees' side
   nextCouncil: () => prefix("NextCouncil"),
   council: (n) => concat(prefix("Councils"), twox64Concat(u32le(n))),
@@ -129,13 +130,23 @@ export function decodeLeaves(bytes) {
   return out;
 }
 
-/** The voter's stored ballot: only its round matters to the app. */
+const choice = (r) => ({ a: r.bytes32(), b: r.bytes32() });
+
+/** The voter's stored ballot: its round, and its choices as they are now. */
 export function decodeStoredBallot(bytes) {
   const r = reader(bytes);
-  r.vec(() => [r.bytes32(), r.bytes32()]);
+  const choices = r.vec(() => choice(r));
   const round = r.u8();
   if (!r.done()) throw new Error("ballot: bytes left over");
-  return { round };
+  return { round, choices };
+}
+
+/** The choices of the voter's last ballot as cast (`LastCast`, ADR 0054). */
+export function decodeChoices(bytes) {
+  const r = reader(bytes);
+  const choices = r.vec(() => choice(r));
+  if (!r.done()) throw new Error("choices: bytes left over");
+  return choices;
 }
 
 /** Where a council stands (`CouncilState`, by index). */

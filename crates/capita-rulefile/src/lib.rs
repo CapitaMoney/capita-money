@@ -675,6 +675,15 @@ pub struct VotingRules {
     /// The hint that a vote can be changed unseen comes at a random moment
     /// in this share of the time left; 0 % = no hint.
     pub revote_hint_within: Rule<Percent>,
+    /// Every voter has a second, safe PIN: a ballot under it leaves the vote
+    /// as it was and looks like any other (ADR 0054).
+    pub safe_pin: Rule<bool>,
+    /// Digits of a voting PIN.
+    pub pin_digits: Rule<u8>,
+    /// Wrong PINs in a row before the app waits.
+    pub pin_tries: Rule<u8>,
+    /// How long it waits then.
+    pub pin_wait: Rule<Span>,
 }
 
 /// Names of the membership proofs `capita-ballot` implements.
@@ -2085,6 +2094,18 @@ impl RuleSet {
                 &v.revote_hint_within,
                 v.revote_hint_within.value.to_string(),
             ),
+            value("voting.safe_pin", &v.safe_pin, v.safe_pin.value.to_string()),
+            value(
+                "voting.pin_digits",
+                &v.pin_digits,
+                v.pin_digits.value.to_string(),
+            ),
+            value(
+                "voting.pin_tries",
+                &v.pin_tries,
+                v.pin_tries.value.to_string(),
+            ),
+            value("voting.pin_wait", &v.pin_wait, v.pin_wait.value.to_string()),
         ]);
         let o = &self.ondevice;
         lines.extend([

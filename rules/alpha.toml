@@ -779,6 +779,30 @@ status = "default"
 source = "owner H2 2026-12-13, P04.2 verification §9.7; number: Claude's default"
 note = "After a vote the app reminds the voter once, at the first start after a random moment in this share of the time left, that a vote can be changed unseen. 0 %: no hint."
 
+[voting.safe_pin]
+value = true
+status = "decided"
+source = "owner H2 2026-12-13, P04.2 verification §9.7 H2a"
+note = "Every voter has two PINs. Under the voting PIN the ballot counts; under the safe PIN, for a moment under force, it leaves the vote as it was. Screens and chain show no difference."
+
+[voting.pin_digits]
+value = 4
+status = "default"
+source = "Claude's default (task 2.53)"
+note = "Digits of each of the two PINs: as many as a bank card has."
+
+[voting.pin_tries]
+value = 5
+status = "default"
+source = "Claude's default (task 2.53)"
+note = "Wrong PINs in a row before the app waits. Nobody is locked out for good: a passport check on the phone sets new PINs."
+
+[voting.pin_wait]
+value = "15 minutes"
+status = "default"
+source = "Claude's default (task 2.53)"
+note = "How long the app waits after that many wrong PINs, so that nobody tries them all on a phone they hold."
+
 # ---------------------------------------------------------------- ondevice
 # The face check and liveness of a document verification (rules diary 35
 # and 43, ADR 0038). Read by identity services and, through their
