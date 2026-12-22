@@ -614,6 +614,7 @@ fn a_verified_person_is_paid_from_the_market_under_the_alpha_rules() {
         };
         assert!(run(Charlie, 12, buy(1)).is_err());
         crate::configs::MarketOpen::set(&true);
+        let revenue = pallet_capita::MarketRevenueLast365Days::<Runtime>::get();
         assert_ok!(run(Charlie, 13, buy(1)));
         assert_eq!(balance(Charlie), before - 100);
         assert_eq!(
@@ -631,7 +632,10 @@ fn a_verified_person_is_paid_from_the_market_under_the_alpha_rules() {
         assert_eq!(balance(Charlie), before - 200);
         assert_eq!(balance(Dave), dave_before + 200);
         // not counted as market revenue: `market.count_sales` is off
-        assert!(pallet_capita::MarketRevenueLast365Days::<Runtime>::get().is_zero());
+        assert_eq!(
+            pallet_capita::MarketRevenueLast365Days::<Runtime>::get(),
+            revenue
+        );
         crate::Market::do_try_state().unwrap();
         end_block();
     });
