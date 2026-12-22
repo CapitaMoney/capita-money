@@ -208,3 +208,12 @@ test("the overview knows every kind describe() names", () => {
     assert.ok(L.describe({ kind, cents: 1 }), kind);
   }
 });
+
+test("the demo counts the birthdays after the verification ran out (task 2.14)", () => {
+  const start = Date.UTC(2027, 0, 1);
+  const s = L.verify(L.newAccount("Ada", start), start, "1990-05-17");
+  assert.equal(L.missedCents(s, start + 200 * 86400000), 0, "verified: nothing missed");
+  assert.equal(L.missedCents(s, Date.UTC(2028, 4, 16)), 0, "run out, no birthday yet");
+  assert.equal(L.missedCents(s, Date.UTC(2028, 4, 17)), 1800);
+  assert.equal(L.missedCents(L.newAccount("Ben", start), Date.UTC(2030, 0, 1)), 0);
+});

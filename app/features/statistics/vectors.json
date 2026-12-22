@@ -1,0 +1,23 @@
+{
+  "note": "Written by runtime/src/tests.rs (the_app_reads_the_statistics_as_the_runtime_wrote_it). Do not edit.",
+  "ofAge": {
+    "age": 300,
+    "bytes": "0x71110100",
+    "count": 70001,
+    "key": "0xa548bbc39eb310c0d6ddd87476ff475b99ec236d62ce044c5fa5a5bdf0ea03f214ea91fa77ee9e1a2c01"
+  },
+  "totals": {
+    "bytes": "0xd20400000000000013f2052a010000000000000000000000020000000000000000000000000000000300000000000000000000000000000004000000000000000000000000000000701101000000000000000000000000000600000000000000000000000000000007000000000000000000000000000000",
+    "key": "0xa548bbc39eb310c0d6ddd87476ff475b5a686264a5eda20d15aba326f9fa5628",
+    "view": {
+      "accountsOpened": 1234,
+      "closedCents": 4,
+      "demurrageCents": 3,
+      "issuedCents": 5000000019,
+      "lentCents": 6,
+      "paidCents": 70000,
+      "purchasedCents": 2,
+      "repaidCents": 7
+    }
+  }
+}

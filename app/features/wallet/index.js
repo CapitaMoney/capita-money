@@ -397,12 +397,14 @@ export function install(core) {
         cents: state.balanceCents, spendable: L.isLapsed(state, at) ? 0 : L.spendableCents(state), lapsed: L.isLapsed(state, at),
         verified: L.isVerified(state, at), renew: state.verifiedAt !== null, next: L.nextBirthday(state, at),
         history: state.history, due: 0, note: L.isLapsed(state, at) ? LAPSED : "",
+        missed: L.missedCents(state, at), waits: state.firstPaid ? 0 : L.RULES.seedCents,
       };
     }
     const v = view();
     return {
       cents: v?.cents ?? 0, spendable: M.isLapsed(v, at) ? 0 : M.spendableCents(v), lapsed: M.isLapsed(v, at),
       verified: M.isVerified(v, at), renew: M.wasVerified(v), next: M.nextBirthday(v, at),
+      missed: M.missed(v, at).cents, waits: M.missed(v, at).gift,
       history: theBook().history, due: waiting ? M.claimableCents(v, at - CLOCK_SLACK) : 0,
       // a key move (ADR 0028): this account leaves for a new key, or one comes to it
       leaving: v?.account?.status === "moving" ? v.account.moveUntil : null, arriving: v?.incoming ?? null,
@@ -453,6 +455,17 @@ export function install(core) {
       b.className = "btn primary";
       b.dataset.go = "verify";
       b.textContent = t("Verify");
+      // The missed-Capita counter (rule 5): said once, calmly, no deadline (owner O142).
+      // Before the first verification no date of birth is known: only the gift counts.
+      const counted = f.missed > 0 ? t("By now your birthdays could have brought {amount} {units}.", { amount: money(f.missed) })
+        : f.waits > 0 ? t("{amount} {units} are waiting for you.", { amount: money(f.waits) }) : "";
+      if (counted) {
+        const p = document.createElement("p");
+        p.className = "fine";
+        p.id = "missed";
+        p.textContent = counted;
+        items.push(p);
+      }
       items.push(b);
     } else if (f.due > 0) {
       // The birthday Capita wait for a confirmation with this device's key.
@@ -514,7 +527,7 @@ export function install(core) {
   const view = () => theBook().view;
   // Every look at the money also reads the live numbers of the days its
   // birthdays would be paid with (payout schedule, ADR 0036).
-  D.wantDays((seen) => M.birthdayDays(seen, Date.now()));
+  D.wantDays((seen) => [...M.birthdayDays(seen, Date.now()), ...M.missedDays(seen, Date.now())]);
 
   /** Reads the ledger and writes down what changed; `as` names what this device just did. */
   async function sync(as = null) {

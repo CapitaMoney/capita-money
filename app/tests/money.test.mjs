@@ -239,3 +239,22 @@ test("the new-member hold keeps the welcome gift until it ends, then a claim rel
   assert.equal(M.heldUntil(after), null);
   assert.equal(M.releases(after, ms(T0 + 8 * DAY)), false);
 });
+
+test("the missed-Capita counter: the gift that waits, and birthdays without a verification (rule 5, task 2.14)", () => {
+  // Never verified: no date of birth is known, only the welcome gift waits.
+  const fresh = view({ person: false, level: 0, levelUntil: null, born: null, welcomed: false });
+  assert.deepEqual(M.missed(fresh, ms(T0 + 900 * DAY)), { gift: 100, birthdays: 0, cents: 0 });
+  // Verified: nothing is missed, whatever the birthdays.
+  assert.deepEqual(M.missed(view(), ms(BIRTHDAY + DAY)), { gift: 0, birthdays: 0, cents: 0 });
+  // Run out before the birthday: it would have paid 18 weighted years (working age) at the day's 1.00.
+  const lapsed = view({ levelUntil: BIRTHDAY - DAY });
+  assert.deepEqual(M.missed(lapsed, ms(BIRTHDAY - 1)), { gift: 0, birthdays: 0, cents: 0 }, "not yet");
+  assert.deepEqual(M.missed(lapsed, ms(BIRTHDAY)), { gift: 0, birthdays: 1, cents: 1800 });
+  assert.deepEqual(M.missedDays(lapsed, ms(BIRTHDAY)), [BDAY]);
+  // Each at the numbers of its own day; a birthday held under a verification does not count.
+  const later = Math.floor(Date.UTC(2028, 4, 17) / 1000 / DAY);
+  const two = view({ levelUntil: BIRTHDAY - DAY }, 0, { [BDAY]: numbers(100), [later]: numbers(50) });
+  assert.equal(M.missed(two, ms(later * DAY)).cents, 1800 + 900);
+  assert.equal(M.missed(view({ levelUntil: BIRTHDAY + 1 }), ms(BIRTHDAY + DAY)).birthdays, 0);
+  assert.deepEqual(M.missed({ cents: 0, account: null, rules }, ms(T0)), { gift: 0, birthdays: 0, cents: 0 });
+});

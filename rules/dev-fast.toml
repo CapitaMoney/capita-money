@@ -905,6 +905,15 @@ status = "example"
 source = "test chain"
 note = "From this many accounts that passed their latest payout to the same address, each sees a private notice in the app."
 
+# -------------------------------------------------------------- statistics
+# The statistics page (task 2.16): what the ledger counts, read by the app.
+
+[statistics.smallest_group]
+value = 10
+status = "example"
+source = "test chain"
+note = "Groups of fewer people are not shown on the statistics page. Read by the app, not by the ledger."
+
 # ------------------------------------------------------------------- kudos
 # Reserved kudos (ADR 0048): as in alpha.toml, a short time for tests.
 

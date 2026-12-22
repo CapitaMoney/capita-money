@@ -964,6 +964,15 @@ status = "default"
 source = "owner H3 (verification.md §9.7); the number: Claude's default, ADR 0046"
 note = "From this many accounts (the person included) that passed their latest payout to the same address, each of them sees a private notice in the app: where it went, that they may stop at any time, and how to take the account back. Read by the app, not by the ledger."
 
+# -------------------------------------------------------------- statistics
+# The statistics page (task 2.16): what the ledger counts, read by the app.
+
+[statistics.smallest_group]
+value = 10
+status = "decided"
+source = "owner O18: hide groups under 10 people"
+note = "Groups of fewer people are not shown on the statistics page. Read by the app, not by the ledger."
+
 # ------------------------------------------------------------------- kudos
 # Kudos reserved for somebody without an account (rule 38: owner O106 –
 # O108, Claude defaults C108/C109; ADR 0048): held in the giver's own
@@ -1402,7 +1411,7 @@ id = "public-ledger"
 rule = "Totals and every payment between addresses are public; no names."
 status = "decided"
 source = "diary 23, E3"
-planned = "statistics page (M5)"
+code = ["pallets/capita/src/days.rs", "app/features/statistics/index.js"]
 
 [[register]]
 id = "member-data"
