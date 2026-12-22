@@ -134,6 +134,8 @@ pub mod pallet {
         /// Of these, what a parent may do while their own account is locked:
         /// object to a move.
         type ObjectingCalls: Contains<<Self as Config>::RuntimeCall>;
+        /// Who accredits helpers: in the alpha the owner (rule 41, O49).
+        type AccreditorOrigin: EnsureOrigin<Self::RuntimeOrigin>;
         /// The level a parent needs (`verification.document_level`).
         #[pallet::constant]
         type ParentLevel: Get<u8>;
@@ -176,6 +178,11 @@ pub mod pallet {
     pub type Added<T: Config> =
         StorageMap<_, Blake2_128Concat, T::AccountId, BoundedVec<u32, T::MaxPerYear>, ValueQuery>;
 
+    /// The accredited helpers (rule 41, ADR 0060), named like a family, so
+    /// that the role follows its holder to a new phone.
+    #[pallet::storage]
+    pub type Helpers<T: Config> = StorageMap<_, Blake2_128Concat, T::AccountId, ()>;
+
     #[pallet::event]
     #[pallet::generate_deposit(pub(super) fn deposit_event)]
     pub enum Event<T: Config> {
@@ -195,6 +202,8 @@ pub mod pallet {
             child: T::AccountId,
             to: T::AccountId,
         },
+        /// Somebody may help others verify, or no longer.
+        Helper { who: T::AccountId, accredited: bool },
     }
 
     #[pallet::error]
@@ -271,7 +280,11 @@ pub mod pallet {
                 };
             }
             ensure!(age < T::OwnCheckFromAge::get(), Error::<T>::OwnCheckNeeded);
-            Self::count_new(&family, today)?;
+            // The brake is against made-up children; whom the accreditor
+            // trusts to verify others is exempt (verification table C6).
+            if !Helpers::<T>::contains_key(&family) {
+                Self::count_new(&family, today)?;
+            }
             OfFamily::<T>::insert(&family, &child, mark);
             FamilyOf::<T>::insert(&parent, &family);
             Children::<T>::insert(&child, (family, born));
@@ -329,9 +342,41 @@ pub mod pallet {
             Self::deposit_event(Event::Acted { child, result });
             result
         }
+
+        /// Accredit `who` as a helper, or end it (rule 41, ADR 0060). A
+        /// helper is verified by a document of their own.
+        #[pallet::call_index(2)]
+        #[pallet::weight(T::DbWeight::get().reads_writes(4, 2))]
+        pub fn accredit(
+            origin: OriginFor<T>,
+            who: T::AccountId,
+            accredited: bool,
+        ) -> DispatchResult {
+            T::AccreditorOrigin::ensure_origin(origin)?;
+            let family = FamilyOf::<T>::get(&who).unwrap_or_else(|| who.clone());
+            if accredited {
+                ensure!(
+                    T::Ledger::level(&who) >= T::ParentLevel::get(),
+                    Error::<T>::ParentNotVerified
+                );
+                FamilyOf::<T>::insert(&who, &family);
+                Helpers::<T>::insert(&family, ());
+            } else {
+                Helpers::<T>::remove(&family);
+            }
+            Self::deposit_event(Event::Helper { who, accredited });
+            Ok(())
+        }
     }
 
     impl<T: Config> Pallet<T> {
+        /// Whether `who` is an accredited helper now: named by the
+        /// accreditor, and verified by a document of their own.
+        pub fn is_helper(who: &T::AccountId) -> bool {
+            FamilyOf::<T>::get(who).is_some_and(Helpers::<T>::contains_key)
+                && T::Ledger::level(who) >= T::ParentLevel::get()
+        }
+
         fn today() -> Result<Date, DispatchError> {
             Date::of(Timestamp::from_secs(T::Ledger::now()))
                 .map_err(|_| DispatchError::Other("clock outside the calendar"))

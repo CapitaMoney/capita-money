@@ -63,7 +63,7 @@ From [`rules/alpha.toml`](../rules/alpha.toml); the prototype mirrors them in `a
 - Verification costs 1.00 (1 € = 1 verification); the gift pays the first one; it holds 365 days.
 - Verified: Capita by age (ADR 0026) – the age × 1.00 at the first verification, at once; the age × 2.00 on each birthday, all at once, collected on opening.
 - No claim window: what is not collected stays claimable. A lapsed account keeps its Capita and cannot send until verified again.
-- After a verification the account moves to the paying step by its own call (`step-by-holder`): the app makes that call itself, unseen.
+- A verification moves the account to the paying step by itself (`step-by-verification`, ADR 0060): no second call.
 - No balance below zero.
 
 ## Platforms

@@ -169,6 +169,30 @@ pub fn plan_attest(
     Ok(Plan::of(next))
 }
 
+/// The step a verification leads to: the highest one the level of the
+/// account reaches and the gate has unlocked, if it is above its own
+/// (ADR 0060). `None`: it stays where it is.
+///
+/// Only upwards: when a verification runs out or gets weaker, the lower
+/// step counts by itself ([`crate::issuance::step_rate`]).
+#[must_use]
+pub fn step_reached(
+    state: &AccountState,
+    params: &Params,
+    gate: &impl TierGate,
+    now: Timestamp,
+) -> Option<TierId> {
+    let level = level_at(state, now);
+    params
+        .ladder
+        .iter()
+        .rev()
+        .take_while(|step| step.id != state.tier)
+        .find(|step| step.min_level <= level && gate.unlocked(step.id, now))
+        .map(|step| step.id)
+        .filter(|_| state.status == AccountStatus::Active)
+}
+
 /// Plans a move to another step of the ladder (up or down).
 ///
 /// The step must exist, the verification level must reach it, and the gate
