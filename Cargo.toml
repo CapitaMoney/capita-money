@@ -21,6 +21,7 @@ members = [
     "crates/capita-marks",
     "crates/capita-mrtd",
     "crates/capita-person-key",
+    "crates/capita-prints",
     "crates/capita-rulefile",
     "crates/capita-rules",
     "pallets/ballot",
@@ -31,6 +32,7 @@ members = [
     "pallets/family",
     "pallets/kudos",
     "pallets/market",
+    "pallets/works",
     "pallets/keys",
     "pallets/quota",
     "pallets/writers",
@@ -42,6 +44,7 @@ members = [
     "services/issuer",
     "services/face",
     "services/keyshare",
+    "services/works",
     "tools/ballot-trustee",
     "tools/rule-check",
 ]
@@ -64,6 +67,7 @@ default-members = [
     "crates/capita-marks",
     "crates/capita-mrtd",
     "crates/capita-person-key",
+    "crates/capita-prints",
     "crates/capita-rulefile",
     "crates/capita-rules",
     "tools/rule-check",
@@ -92,6 +96,8 @@ capita-keyshare-service = { path = "services/keyshare" }
 # service turns `check` on.
 capita-mrtd = { path = "crates/capita-mrtd", default-features = false }
 capita-person-key = { path = "crates/capita-person-key", default-features = false }
+capita-marks = { path = "crates/capita-marks" }
+capita-prints = { path = "crates/capita-prints" }
 capita-rulefile = { path = "crates/capita-rulefile" }
 capita-rules = { path = "crates/capita-rules", default-features = false }
 pallet-capita = { path = "pallets/capita", default-features = false }
@@ -103,6 +109,7 @@ pallet-capita-funnel = { path = "pallets/funnel", default-features = false }
 pallet-capita-family = { path = "pallets/family", default-features = false }
 pallet-capita-kudos = { path = "pallets/kudos", default-features = false }
 pallet-capita-market = { path = "pallets/market", default-features = false }
+pallet-capita-works = { path = "pallets/works", default-features = false }
 pallet-capita-keys = { path = "pallets/keys", default-features = false }
 pallet-capita-quota = { path = "pallets/quota", default-features = false }
 pallet-capita-writers = { path = "pallets/writers", default-features = false }

@@ -22,11 +22,13 @@ Rules as code with tests (M1): `capita-core`. The same rules inside a Substrate 
 - [`crates/capita-http`](crates/capita-http) – the HTTP server of the door, the identity service and the share holders: a slow or silent caller holds no thread of theirs ([ADR 0040](docs/adr/0040-http-server.md))
 - [`crates/capita-door`](crates/capita-door) – the euro door: vouchers and tickets, signed bytes, check (Rust, `no_std`)
 - [`crates/capita-goods`](crates/capita-goods) – sold digital goods: sanction ladder, compensation, work registry, text print (Rust, `no_std`)
+- [`crates/capita-prints`](crates/capita-prints) – what is left of a file to find it again: prints of texts, pictures and sounds
 - [`crates/capita-marks`](crates/capita-marks) – personal copies of EPUB, PDF and text with a hidden mark, the mark reader, fingerprints; command line `capita-marks`
 - [`crates/capita-chat`](crates/capita-chat) – the verified chat: chat certificates signed by the Capita key, one account per person, end-to-end encrypted groups on MLS (OpenMLS), signed forum posts ([ADR 0032](docs/adr/0032-verified-chat.md))
 - [`crates/capita-chat-net`](crates/capita-chat-net) – the chat's network: one swappable transport (iroh), devices showing their Capita identity on every connection, sealed letters directly or through mailboxes, forum gossip among members ([ADR 0039](docs/adr/0039-chat-network.md))
 - [`services/chat-mailbox`](services/chat-mailbox) – mailbox and forum keeper of the chat: keeps sealed letters for devices that are offline; test devices `capita-chat-try`
 - [`services/chat-relay`](services/chat-relay) – a relay of the chat any member can run (iroh relay with own certificate or Let's Encrypt)
+- [`services/works`](services/works) – the copyright check: compares an offered work with every earlier one, signs what it found, keeps no file
 - [`services/door`](services/door) – the euro door service: GNU Taler payment in, voucher or tickets out
 - [`services/face`](services/face) – the face check: selfie against document photo, liveness by head movements, keeps nothing
 - [`crates/capita-rulefile`](crates/capita-rulefile) – reads and checks a rules file
@@ -95,7 +97,7 @@ Euros → Capita, never back (diary 3). A door takes a payment through GNU Taler
 - **Limits** come from the rules file: `door.capita_per_euro`, `door.max_payment_eur`, `verification.price_eur`.
 ```
 cargo test -p capita-door -p capita-door-service
-cargo test -p capita-goods -p capita-marks
+cargo test -p capita-goods -p capita-marks -p capita-prints -p capita-works-service -p pallet-capita-works
 cargo test -p pallet-capita-door
 services/door/demo/run-demo.sh                 # test chain + door + GNU Taler demo money (KUDOS)
 MERCHANT=mock services/door/demo/run-demo.sh   # the same without a wallet: orders count as paid

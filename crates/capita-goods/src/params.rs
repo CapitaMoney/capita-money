@@ -36,6 +36,13 @@ pub struct GoodsParams {
     /// Similarity of the text print from which an upload counts as the
     /// same work as a registered one.
     pub match_threshold: Share,
+    /// Similarity of the picture print from which it counts as the same
+    /// picture.
+    pub image_threshold: Share,
+    /// Time an offered work waits for the copyright check.
+    pub check_within: Duration,
+    /// Works of one seller waiting for the check or a decision, at most.
+    pub open_offers: u32,
     /// A buyer may give the licence away.
     pub gift: bool,
     /// A buyer may sell the licence on.
@@ -69,6 +76,20 @@ impl GoodsParams {
             return Err(GoodsError::InvalidParams(
                 "match_threshold: above 0 %, else every upload matches",
             ));
+        }
+        // two pictures that have nothing in common agree in half of the bits
+        if self.image_threshold.ppm() <= Share::SCALE / 2 {
+            return Err(GoodsError::InvalidParams(
+                "image_threshold: above 50 %, else unlike pictures match",
+            ));
+        }
+        if self.check_within.is_zero() || self.answer_time.is_zero() {
+            return Err(GoodsError::InvalidParams(
+                "check_within, answer_time: some time, not \"off\"",
+            ));
+        }
+        if self.open_offers == 0 {
+            return Err(GoodsError::InvalidParams("open_offers: at least one"));
         }
         if self.resale && !self.gift {
             return Err(GoodsError::InvalidParams(

@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "capita-works-service"
+description = "The copyright check (rules 27 and 28, ADR 0058): takes the file of a work offered on the ledger, compares it with every registered work and signs what it found. A service of its own, so that other platforms can use it too."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "capita-works"
+path = "src/main.rs"
+
+[dependencies]
+blake2 = "0.10.6"
+capita-core = { workspace = true, features = ["scale", "serde", "std"] }
+capita-door = { workspace = true, features = ["std"] }
+capita-goods = { workspace = true, features = ["scale", "serde", "std"] }
+capita-http = { workspace = true }
+capita-prints = { workspace = true }
+capita-rulefile = { workspace = true }
+codec = { workspace = true, features = ["derive", "std"] }
+ed25519-dalek = "2.2.0"
+rustix = { version = "1", features = ["process"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = { version = "1.2", default-features = false, features = ["parse", "serde"] }
+twox-hash = { version = "2", default-features = false, features = ["xxhash64"] }
+ureq = { version = "2.12", default-features = false, features = ["tls", "json"] }
+
+[dev-dependencies]
+capita-rules = { workspace = true }

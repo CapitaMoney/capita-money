@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The check itself: which case, which file, what it is like.
+
+use std::collections::BTreeMap;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use capita_core::types::{AccountId, Duration, Share, Timestamp};
+use capita_goods::case::{Case, Check, Finding, Stage};
+use capita_goods::fingerprint::ContentHash;
+use capita_goods::registry::{judge, Decision, Match, Print, Work};
+use capita_goods::GoodsParams;
+use capita_prints::Prints;
+use ed25519_dalek::{Signer, SigningKey};
+
+use crate::chain::{transaction_hex, Ledger};
+use crate::reader::Reader;
+use crate::store::{Line, Store};
+
+/// So long a finding may be on its way to the ledger: until then a work the
+/// ledger does not have yet counts as its seller's.
+const ON_ITS_WAY: Duration = Duration::from_secs(3_600);
+
+const DAY: u64 = 86_400;
+/// Files of one seller a day that may turn out unreadable.
+pub const FAILURES_PER_DAY: u8 = 5;
+
+/// Why there is no finding.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// No such case, or it waits for no check.
+    NoCase,
+    /// Not the file that was offered.
+    OtherFile,
+    /// The file cannot be read.
+    Unreadable(String),
+    /// The ledger or the memory of the service cannot be reached.
+    Later(String),
+}
+
+/// A finding, signed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    /// What the ledger gets.
+    pub check: Check,
+    /// The signature of the service.
+    pub signature: [u8; 64],
+    /// How much alike, for the seller to read.
+    pub alike: Option<Share>,
+    /// The transaction that brings it, for the app to bring as well.
+    pub transaction: String,
+    /// Whether a node has taken it.
+    pub brought: bool,
+}
+
+/// Who the service is and what it goes by.
+pub struct Settings {
+    /// The hash of the first block of the chain.
+    pub audience: [u8; 32],
+    /// Its number on the ledger's list.
+    pub service: u32,
+    /// The goods rules.
+    pub rules: GoodsParams,
+}
+
+/// The checking service.
+pub struct Checker<L, R> {
+    settings: Settings,
+    key: SigningKey,
+    ledger: L,
+    reader: R,
+    store: Mutex<Store>,
+    /// Per seller: the day and the files that could not be read on it.
+    failures: Mutex<BTreeMap<AccountId, (u64, u8)>>,
+    clock: fn() -> Timestamp,
+}
+
+impl<L: Ledger, R: Reader> Checker<L, R> {
+    /// A service with its key, ledger, reader and memory.
+    pub fn new(
+        settings: Settings,
+        seed: &[u8; 32],
+        ledger: L,
+        reader: R,
+        store: Store,
+        clock: fn() -> Timestamp,
+    ) -> Self {
+        Self {
+            settings,
+            key: SigningKey::from_bytes(seed),
+            ledger,
+            reader,
+            store: Mutex::new(store),
+            failures: Mutex::default(),
+            clock,
+        }
+    }
+
+    /// The public key the ledger lists.
+    #[must_use]
+    pub fn public_key(&self) -> [u8; 32] {
+        self.key.verifying_key().to_bytes()
+    }
+
+    /// Its number on the ledger's list.
+    #[must_use]
+    pub const fn number(&self) -> u32 {
+        self.settings.service
+    }
+
+    /// Compares the file of a case with every earlier work.
+    ///
+    /// The same file again gives the same answer while the case waits, so a
+    /// lost answer costs nothing.
+    ///
+    /// # Errors
+    /// See [`Refusal`].
+    pub fn check(&self, number: u64, file: Vec<u8>) -> Result<Found, Refusal> {
+        // Cheap questions first: anybody can send a file.
+        let case = self
+            .ledger
+            .case(number)
+            .map_err(Refusal::Later)?
+            .filter(|c| c.stage == Stage::Checking)
+            .ok_or(Refusal::NoCase)?;
+        if capita_prints::hash(&file) != case.item {
+            return Err(Refusal::OtherFile);
+        }
+        let prints = self.read(&case, file)?;
+        if prints.hash != case.item {
+            return Err(Refusal::OtherFile);
+        }
+        let digest = prints.digest();
+        let (finding, alike) = self.compare(&case, prints)?;
+        let check = Check {
+            service: self.settings.service,
+            case: number,
+            item: case.item,
+            prints: digest,
+            finding,
+        };
+        let signature = self
+            .key
+            .sign(&check.bytes(&self.settings.audience))
+            .to_bytes();
+        let transaction = transaction_hex(&check, &signature);
+        let brought = match self.ledger.bring(&transaction) {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("capita-works: case {number} not brought: {e}");
+                false
+            }
+        };
+        Ok(Found {
+            check,
+            signature,
+            alike,
+            transaction,
+            brought,
+        })
+    }
+
+    /// Compares, and remembers the prints before anything signed leaves the
+    /// house. Comparing goes on beside other checks; it counts only if no
+    /// work was remembered meanwhile, so that two alike sent at once do not
+    /// both count as new.
+    fn compare(&self, case: &Case, prints: Prints) -> Result<(Finding, Option<Share>), Refusal> {
+        let now = (self.clock)();
+        let rules = &self.settings.rules;
+        let mut works = Vec::new();
+        let mut seen = 0;
+        loop {
+            let new: Vec<_> = self
+                .store()
+                .lines()
+                .get(seen..)
+                .unwrap_or_default()
+                .to_vec();
+            for line in &new {
+                if prints.matches(&line.prints, rules).is_some() {
+                    works.extend(self.whose(line, now)?);
+                }
+            }
+            seen = seen.saturating_add(new.len());
+            let (finding, alike) = match judge(rules, &prints, &case.seller, &works) {
+                Decision::Register | Decision::AlreadyYours(_) => (Finding::New, None),
+                Decision::Hold { earlier, why } => (
+                    Finding::Alike(earlier.print.hash),
+                    match why {
+                        Match::SameFile => Some(Share::ONE),
+                        Match::Similar(share) => Some(share),
+                    },
+                ),
+            };
+            let mut store = self.store();
+            if store.lines().len() != seen {
+                continue;
+            }
+            store
+                .remember(Line {
+                    seller: case.seller,
+                    offered: case.offered,
+                    compared: now,
+                    prints,
+                })
+                .map_err(Refusal::Later)?;
+            return Ok((finding, alike));
+        }
+    }
+
+    fn store(&self) -> MutexGuard<'_, Store> {
+        self.store.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The prints of a file, read once. A file that cannot be read may cost
+    /// minutes: each seller has [`FAILURES_PER_DAY`].
+    fn read(&self, case: &Case, file: Vec<u8>) -> Result<Prints, Refusal> {
+        let known = self
+            .store()
+            .lines()
+            .iter()
+            .find(|line| line.item() == case.item)
+            .map(|line| line.prints.clone());
+        if let Some(prints) = known {
+            return Ok(prints);
+        }
+        let today = (self.clock)().secs() / DAY;
+        let failures = || self.failures.lock().unwrap_or_else(PoisonError::into_inner);
+        {
+            let mut failures = failures();
+            failures.retain(|_, (day, _)| *day == today);
+            if failures
+                .get(&case.seller)
+                .is_some_and(|(_, n)| *n >= FAILURES_PER_DAY)
+            {
+                return Err(Refusal::Unreadable(
+                    "too many files that could not be read; try again tomorrow".into(),
+                ));
+            }
+        }
+        self.reader.prints(file).map_err(|e| {
+            let mut failures = failures();
+            let count = failures.entry(case.seller).or_insert((today, 0));
+            count.1 = count.1.saturating_add(1);
+            Refusal::Unreadable(e.0)
+        })
+    }
+
+    /// Whose a remembered work is now, says the ledger, and whether it was
+    /// found stolen. `None`: it never came into the registry.
+    fn whose(&self, line: &Line, now: Timestamp) -> Result<Option<Work<Prints>>, Refusal> {
+        let item: ContentHash = line.item();
+        Ok(match self.ledger.work(&item).map_err(Refusal::Later)? {
+            Some(entry) => Some(line.work(entry.seller, entry.registered, entry.stolen)),
+            None if line
+                .compared
+                .checked_add(ON_ITS_WAY)
+                .is_ok_and(|until| now < until) =>
+            {
+                Some(line.work(line.seller, line.offered, false))
+            }
+            None => None,
+        })
+    }
+}

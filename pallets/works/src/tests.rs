@@ -1,0 +1,371 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Offering, finding, objecting, deciding and the passing of time (ADR
+//! 0058).
+
+use capita_core::types::{AccountId as CoreId, Timestamp};
+use capita_goods::case::{Check, Finding, Stage, Verdict};
+use capita_goods::fingerprint::ContentHash;
+use capita_goods::sanction::{Action, Offence, Step};
+use frame_support::pallet_prelude::{
+    InvalidTransaction, TransactionSource, TransactionValidityError, ValidateUnsigned,
+};
+use frame_support::traits::Hooks;
+use frame_support::{assert_noop, assert_ok};
+use sp_core::{ed25519, Pair};
+use sp_runtime::AccountId32;
+
+use crate::mock::*;
+use crate::{Call, CaseOf, Cases, DueOn, Error, NextCase, Records, Works as Registry};
+
+const AUTHOR: u8 = 1;
+const OTHER: u8 = 2;
+const BOOK: ContentHash = ContentHash([7; 32]);
+const COPY: ContentHash = ContentHash([8; 32]);
+
+fn origin(n: u8) -> RuntimeOrigin {
+    RuntimeOrigin::signed(AccountId32::new([n; 32]))
+}
+fn root() -> RuntimeOrigin {
+    RuntimeOrigin::root()
+}
+fn cid(n: u8) -> CoreId {
+    CoreId([n; 32])
+}
+fn day(n: u64) {
+    with(|s| s.now = T0 + n * DAY);
+}
+fn block() {
+    Works::on_initialize(1);
+    Works::do_try_state().unwrap();
+}
+fn until(last: u64) {
+    let from = with(|s| (s.now - T0) / DAY);
+    for d in from..=last {
+        day(d);
+        block();
+    }
+}
+fn key() -> ed25519::Pair {
+    ed25519::Pair::from_seed(&[3; 32])
+}
+fn offer(who: u8, item: ContentHash) -> u64 {
+    let number = NextCase::<Test>::get();
+    assert_ok!(Works::offer(origin(who), item));
+    number
+}
+fn signed(case: u64, item: ContentHash, finding: Finding) -> (Check, [u8; 64]) {
+    let check = Check {
+        service: 0,
+        case,
+        item,
+        prints: [5; 32],
+        finding,
+    };
+    let signature = key().sign(&check.bytes(&Works::audience())).0;
+    (check, signature)
+}
+fn found(case: u64, item: ContentHash, finding: Finding) {
+    let (check, signature) = signed(case, item, finding);
+    assert_ok!(Works::found(RuntimeOrigin::none(), check, signature));
+}
+fn stage(number: u64) -> Option<Stage> {
+    Cases::<Test>::get(number).map(|c| c.stage)
+}
+fn step_of(who: u8) -> Option<Step> {
+    Records::<Test>::get(cid(who)).map(|r| Step::at(r.position))
+}
+fn sells(who: u8, item: ContentHash) -> bool {
+    Works::for_sale(&item.0, &cid(who))
+}
+fn run(test: impl FnOnce()) {
+    new_test_ext().execute_with(|| {
+        assert_ok!(Works::set_checker(root(), 0, Some(key().public().0)));
+        test();
+        Works::do_try_state().unwrap();
+    });
+}
+
+#[test]
+fn a_new_work_is_registered_with_the_day_it_was_offered() {
+    run(|| {
+        let n = offer(AUTHOR, BOOK);
+        assert!(!sells(AUTHOR, BOOK), "not before it was compared");
+        assert_noop!(
+            Works::offer(origin(AUTHOR), BOOK),
+            Error::<Test>::AlreadyOffered
+        );
+        day(2);
+        found(n, BOOK, Finding::New);
+        let work = Registry::<Test>::get(BOOK).unwrap();
+        assert_eq!(work.seller, cid(AUTHOR));
+        assert_eq!(work.registered, Timestamp::from_secs(T0));
+        assert_eq!(work.prints, [5; 32]);
+        assert!(sells(AUTHOR, BOOK) && !sells(OTHER, BOOK));
+        // the earnings of a new work wait (rule 28)
+        assert_eq!(
+            Works::free_from(&BOOK.0),
+            Some(Timestamp::from_secs(T0 + 14 * DAY))
+        );
+        assert_noop!(
+            Works::offer(origin(AUTHOR), BOOK),
+            Error::<Test>::AlreadyYours
+        );
+        assert_noop!(Works::offer(origin(200), COPY), Error::<Test>::MayNotSell);
+        assert_eq!(DueOn::<Test>::iter().count(), 0);
+    });
+}
+
+#[test]
+fn only_the_service_finds_and_once() {
+    run(|| {
+        let n = offer(AUTHOR, BOOK);
+        let (check, good) = signed(n, BOOK, Finding::New);
+        let refused = |check: Check, signature: [u8; 64]| {
+            assert_noop!(
+                Works::found(RuntimeOrigin::none(), check, signature),
+                Error::<Test>::BadCheck
+            );
+        };
+        refused(check, [0; 64]);
+        // signed for another file, another finding, by nobody on the list
+        refused(
+            Check {
+                item: COPY,
+                ..check
+            },
+            good,
+        );
+        refused(
+            Check {
+                finding: Finding::Alike(COPY),
+                ..check
+            },
+            good,
+        );
+        refused(
+            Check {
+                service: 1,
+                ..check
+            },
+            good,
+        );
+        assert_noop!(
+            Works::found(origin(AUTHOR), check, good),
+            sp_runtime::DispatchError::BadOrigin
+        );
+        let call = Call::<Test>::found {
+            check,
+            signature: good,
+        };
+        let pool = || Works::validate_unsigned(TransactionSource::External, &call);
+        assert!(pool().is_ok());
+        assert_ok!(Works::found(RuntimeOrigin::none(), check, good));
+        assert_eq!(
+            pool(),
+            Err(TransactionValidityError::Invalid(InvalidTransaction::Stale))
+        );
+        // off the list: its word counts no more
+        assert_ok!(Works::set_checker(root(), 0, None));
+        let n = offer(AUTHOR, COPY);
+        let (check, good) = signed(n, COPY, Finding::New);
+        refused(check, good);
+        // nobody compared it: the offer lapses
+        until(9);
+        assert_eq!((stage(n), step_of(AUTHOR)), (None, None));
+        assert_eq!(CaseOf::<Test>::iter().count(), 0);
+    });
+}
+
+#[test]
+fn the_same_file_of_somebody_else_is_held_and_goes_on_the_ladder() {
+    run(|| {
+        found(offer(AUTHOR, BOOK), BOOK, Finding::New);
+        let n = offer(OTHER, BOOK);
+        assert_eq!(stage(n), Some(Stage::SameFile));
+        assert!(!sells(OTHER, BOOK));
+        until(13);
+        assert_eq!(stage(n), Some(Stage::SameFile));
+        until(16);
+        // rule 28: no warning first
+        assert_eq!((stage(n), step_of(OTHER)), (None, Some(Step::SellingBan)));
+        assert_noop!(Works::offer(origin(OTHER), COPY), Error::<Test>::MayNotSell);
+        assert!(Works::allows(
+            &cid(OTHER),
+            Action::Buy,
+            Timestamp::from_secs(T0 + 16 * DAY)
+        ));
+        assert!(sells(AUTHOR, BOOK));
+        // taken back by the decider
+        assert_ok!(Works::forgive(root(), AccountId32::new([OTHER; 32])));
+        assert_ok!(Works::offer(origin(OTHER), COPY));
+    });
+}
+
+#[test]
+fn an_objection_waits_for_a_person() {
+    run(|| {
+        found(offer(AUTHOR, BOOK), BOOK, Finding::New);
+        // the real author comes second
+        let n = offer(OTHER, BOOK);
+        assert_noop!(
+            Works::object(origin(AUTHOR), n, [1; 32]),
+            Error::<Test>::NotYours
+        );
+        assert_ok!(Works::object(origin(OTHER), n, [1; 32]));
+        until(60);
+        assert_eq!(stage(n), Some(Stage::Objected));
+        assert_noop!(
+            Works::decide(origin(OTHER), n, Verdict::Sellers, [2; 32]),
+            sp_runtime::DispatchError::BadOrigin
+        );
+        assert_ok!(Works::decide(root(), n, Verdict::Sellers, [2; 32]));
+        assert!(sells(OTHER, BOOK) && !sells(AUTHOR, BOOK));
+        assert_eq!((step_of(OTHER), step_of(AUTHOR)), (None, None));
+        // an honest mistake costs nothing, a theft does
+        for (verdict, step) in [
+            (Verdict::Mistake, None),
+            (Verdict::Stolen, Some(Step::SellingBan)),
+        ] {
+            let n = offer(AUTHOR, BOOK);
+            assert_ok!(Works::object(origin(AUTHOR), n, [1; 32]));
+            assert_ok!(Works::decide(root(), n, verdict, [2; 32]));
+            assert_eq!((stage(n), step_of(AUTHOR)), (None, step));
+        }
+        // too late to object
+        let n = offer(3, BOOK);
+        with(|s| s.now += 14 * DAY);
+        assert_noop!(Works::object(origin(3), n, [1; 32]), Error::<Test>::TooLate);
+    });
+}
+
+#[test]
+fn what_is_only_alike_never_sanctions_by_itself() {
+    run(|| {
+        found(offer(AUTHOR, BOOK), BOOK, Finding::New);
+        let n = offer(OTHER, COPY);
+        found(n, COPY, Finding::Alike(BOOK));
+        assert_eq!(stage(n), Some(Stage::Alike(BOOK)));
+        assert!(!sells(OTHER, COPY));
+        until(16);
+        assert_eq!((stage(n), step_of(OTHER)), (None, None));
+        assert!(!Registry::<Test>::contains_key(COPY));
+    });
+}
+
+#[test]
+fn two_offers_of_one_file_the_earlier_wins() {
+    run(|| {
+        let first = offer(AUTHOR, BOOK);
+        day(1);
+        let second = offer(OTHER, BOOK);
+        // the later one was compared first
+        found(second, BOOK, Finding::New);
+        found(first, BOOK, Finding::New);
+        // clear to a person only, and no sanction by time
+        assert_eq!(stage(first), Some(Stage::Alike(BOOK)));
+        // the other way round it is clear
+        let first = offer(AUTHOR, COPY);
+        day(2);
+        let second = offer(OTHER, COPY);
+        found(first, COPY, Finding::New);
+        found(second, COPY, Finding::New);
+        assert_eq!(stage(second), Some(Stage::SameFile));
+    });
+}
+
+#[test]
+fn taken_down_after_a_report() {
+    run(|| {
+        found(offer(AUTHOR, BOOK), BOOK, Finding::New);
+        assert_ok!(Works::take_down(root(), BOOK, true, [2; 32]));
+        assert_eq!(step_of(AUTHOR), Some(Step::SellingBan));
+        assert!(!sells(AUTHOR, BOOK));
+        assert_noop!(
+            Works::take_down(root(), BOOK, true, [2; 32]),
+            Error::<Test>::FoundStolen
+        );
+        // the one it was stolen from is not taken for a thief
+        let n = offer(OTHER, BOOK);
+        assert_eq!(stage(n), Some(Stage::Alike(BOOK)));
+        assert_ok!(Works::object(origin(OTHER), n, [1; 32]));
+        assert_ok!(Works::decide(root(), n, Verdict::Sellers, [2; 32]));
+        assert!(sells(OTHER, BOOK));
+    });
+}
+
+#[test]
+fn the_one_it_was_stolen_from_is_not_sanctioned_by_time() {
+    run(|| {
+        // the thief came first; the author offers it, is held, and reports
+        found(offer(OTHER, BOOK), BOOK, Finding::New);
+        let n = offer(AUTHOR, BOOK);
+        assert_eq!(stage(n), Some(Stage::SameFile));
+        assert_ok!(Works::take_down(root(), BOOK, true, [2; 32]));
+        until(20);
+        assert_eq!((stage(n), step_of(AUTHOR)), (None, None));
+        // what the thief sold is given back, what the author sells is not
+        assert!(Works::taken(&BOOK.0, &cid(OTHER)));
+        let n = offer(AUTHOR, BOOK);
+        assert_ok!(Works::decide(root(), n, Verdict::Sellers, [2; 32]));
+        assert!(!Works::taken(&BOOK.0, &cid(AUTHOR)) && Works::taken(&BOOK.0, &cid(OTHER)));
+    });
+}
+
+#[test]
+fn offers_in_one_block_and_too_many_offers() {
+    run(|| {
+        let first = offer(AUTHOR, BOOK);
+        let second = offer(OTHER, BOOK);
+        found(second, BOOK, Finding::New);
+        found(first, BOOK, Finding::New);
+        // nobody was earlier: a person decides, no sanction by time
+        assert_eq!(stage(first), Some(Stage::Alike(BOOK)));
+        for n in 0..19 {
+            offer(AUTHOR, ContentHash([100 + n; 32]));
+        }
+        assert_noop!(Works::offer(origin(AUTHOR), COPY), Error::<Test>::TooMany);
+        assert_ok!(Works::offer(origin(OTHER), COPY));
+    });
+}
+
+#[test]
+fn a_record_follows_the_member_to_a_new_key() {
+    run(|| {
+        let member = AccountId32::new([OTHER; 32]);
+        assert_noop!(
+            Works::sanction(root(), member.clone(), Offence::NotAsDescribed, [2; 32]),
+            Error::<Test>::WrongStage
+        );
+        for step in [Step::Warning, Step::SellingBan, Step::FullBan] {
+            assert_ok!(Works::sanction(
+                root(),
+                member.clone(),
+                Offence::LeakedCopy,
+                [2; 32]
+            ));
+            assert_eq!(step_of(OTHER), Some(step));
+        }
+        let new = 12;
+        with(|s| s.first.insert(cid(new), cid(OTHER)));
+        assert_noop!(Works::offer(origin(new), COPY), Error::<Test>::MayNotSell);
+        let now = Timestamp::from_secs(T0);
+        assert!(!Works::allows(&cid(OTHER), Action::Send, now));
+        assert!(Works::allows(&cid(OTHER), Action::Vote, now));
+    });
+}
+
+#[test]
+fn a_block_settles_a_few() {
+    run(|| {
+        block();
+        for n in 0..12 {
+            offer(AUTHOR, ContentHash([n; 32]));
+        }
+        day(20);
+        for _ in 0..5 {
+            block();
+        }
+        assert_eq!(Cases::<Test>::iter().count(), 0);
+        assert_eq!(step_of(AUTHOR), None);
+    });
+}

@@ -506,12 +506,31 @@ parameter_types! {
 /// members (rule 27, Q4).
 impl pallet_capita_market::Config for Runtime {
     type Ledger = crate::market::Ledger;
-    type Goods = ();
+    type Goods = crate::market::Goods;
     type DeciderOrigin = EnsureRoot<AccountId>;
     type Open = MarketOpen;
     type CountSales = MarketCountSales;
     type Escrow = MarketEscrow;
     type Seller = MarketSeller;
+}
+
+parameter_types! {
+    /// The goods rules (`[goods]` of `rules/alpha.toml`), checked when
+    /// `capita-rules` was built.
+    pub GoodsRules: capita_goods::GoodsParams =
+        capita_rules::alpha::goods().expect("checked when capita-rules was built");
+    pub const WorksPriority: u64 = 1 << 20;
+}
+
+/// Who registered which work first, held uploads, the copyright ladder
+/// (rules 27 and 28, ADR 0058). Root stands for the decider, like in the
+/// market.
+impl pallet_capita_works::Config for Runtime {
+    type Accounts = crate::market::Sellers;
+    type DeciderOrigin = EnsureRoot<AccountId>;
+    type RegistryOrigin = EnsureRoot<AccountId>;
+    type Rules = GoodsRules;
+    type UnsignedPriority = WorksPriority;
 }
 
 parameter_types! {

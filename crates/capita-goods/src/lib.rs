@@ -34,10 +34,13 @@
 
 #![no_std]
 #![forbid(unsafe_code)]
+// `Encode` writes the number of an enum variant as one byte.
+#![cfg_attr(feature = "scale", allow(clippy::cast_possible_truncation))]
 
 extern crate alloc;
 
 pub mod calendar;
+pub mod case;
 pub mod compensation;
 pub mod fingerprint;
 pub mod licence;
@@ -67,6 +70,10 @@ pub enum GoodsError {
     GiftOff,
     /// A gift to the holder itself.
     SameHolder,
+    /// Not possible at this stage of the case.
+    WrongStage,
+    /// The time to object is over.
+    TooLate,
 }
 
 impl fmt::Display for GoodsError {
@@ -79,6 +86,8 @@ impl fmt::Display for GoodsError {
             Self::DownloadsUsed => f.write_str("all downloads of this sale are used"),
             Self::GiftOff => f.write_str("gifts are off"),
             Self::SameHolder => f.write_str("a gift to the holder itself"),
+            Self::WrongStage => f.write_str("not possible at this stage of the case"),
+            Self::TooLate => f.write_str("the time to object is over"),
         }
     }
 }

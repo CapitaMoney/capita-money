@@ -292,10 +292,10 @@ fn first_registration_wins() {
         text: TextPrint::of_text(text),
     };
     let early = Work {
-        hash: ContentHash([1; 32]),
-        text: TextPrint::of_text(BOOK),
+        print: print(BOOK, 1),
         seller: account(1),
         registered: at(2026, 1, 1),
+        stolen: false,
     };
     let late = Work {
         registered: at(2026, 6, 1),
@@ -324,17 +324,58 @@ fn first_registration_wins() {
     ));
     // the first seller's own file again, and a new edition of their own
     // work: no conflict with themselves (the later seller still conflicts)
+    let early_again = early;
     let solo = [early];
     assert!(matches!(
         judge(&p, &same, &account(1), &solo),
         Decision::AlreadyYours(_)
     ));
     assert_eq!(judge(&p, &copy, &account(1), &solo), Decision::Register);
+    // somebody copied it later: the first seller's next edition goes on
+    assert_eq!(judge(&p, &copy, &account(1), &works), Decision::Register);
+    // the later one is held by the earlier one all the same
+    assert!(matches!(
+        judge(&p, &copy, &account(3), &works),
+        Decision::Hold { .. }
+    ));
     // a different work
     assert_eq!(
         judge(&p, &print(OTHER, 7), &account(2), &works),
         Decision::Register
     );
+    // an own work answers only for what is like it: not for a book of
+    // somebody else under one cover with it
+    let (mine, theirs) = (print(OTHER, 7), print(BOOK, 1));
+    let both = [
+        Work {
+            print: mine,
+            seller: account(2),
+            registered: at(2026, 1, 1),
+            stolen: false,
+        },
+        Work {
+            print: theirs,
+            seller: account(1),
+            registered: at(2026, 2, 1),
+            stolen: false,
+        },
+    ];
+    let bound = print(&format!("{OTHER} {BOOK}"), 5);
+    assert!(matches!(
+        judge(&p, &bound, &account(2), &both),
+        Decision::Hold { earlier, .. } if earlier.seller == account(1)
+    ));
+    // found stolen: held whoever brings it, also who brought it before
+    let stolen = [Work {
+        stolen: true,
+        ..early_again
+    }];
+    for who in [1, 2] {
+        assert!(matches!(
+            judge(&p, &copy, &account(who), &stolen),
+            Decision::Hold { .. }
+        ));
+    }
 }
 
 #[test]

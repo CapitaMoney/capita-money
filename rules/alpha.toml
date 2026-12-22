@@ -696,6 +696,24 @@ status = "default"
 source = "ADR 0019"
 note = "An upload whose text print agrees this much with a work another seller registered earlier is held for review (first registration wins). Small edits, a new cover or another format stay far above; different books lie near 0 %."
 
+[goods.image_threshold]
+value = "90 %"
+status = "default"
+source = "Claude default, ADR 0058"
+note = "A picture whose print agrees this much with a picture another seller registered earlier is held for review. Other sizes, formats and small touch-ups stay above; different pictures lie near 50 %."
+
+[goods.check_within]
+value = "7 days"
+status = "default"
+source = "Claude default, ADR 0058"
+note = "A work offered for sale waits this long for the copyright check (the file has to reach the checking service). Then the offer lapses; it can be made again."
+
+[goods.open_offers]
+value = 20
+status = "default"
+source = "Claude default, ADR 0058"
+note = "Works one seller can have waiting for the copyright check or for a decision at a time. The check itself takes seconds; a flood of offers would bury the people who decide."
+
 [goods.gift]
 value = false
 status = "default"
@@ -1534,14 +1552,14 @@ id = "goods-work-registry"
 rule = "First registration wins: an upload that is the same file as, or whose text print agrees goods.match_threshold with, a work another seller registered earlier is held for review. Older dated public evidence beats first registration; in alpha the board decides."
 status = "decided"
 source = "owner 2026-11-16, diary 27, ADR 0019"
-code = ["crates/capita-goods/src/registry.rs", "crates/capita-goods/src/fingerprint.rs", "crates/capita-marks/src/lib.rs"]
+code = ["pallets/works/src/lib.rs", "crates/capita-goods/src/case.rs", "crates/capita-goods/src/registry.rs", "crates/capita-goods/src/fingerprint.rs", "crates/capita-prints/src/lib.rs", "services/works/src/check.rs"]
 
 [[register]]
 id = "goods-on-chain"
-rule = "The public part of the work registry (hash, text print, seller, time; never a sale) and the bans live on the chain, so that a full ban stops Capita movements."
+rule = "The public part of the work registry (hash of the file, hash of its prints, seller, time; never a sale) and the bans live on the chain, so that a full ban stops Capita movements."
 status = "default"
-source = "DRM concept v0.1 (P04.8), ADR 0019"
-planned = "pallet of its own + check in pallets/capita"
+source = "DRM concept v0.1 (P04.8), ADR 0019, ADR 0058"
+code = ["pallets/works/src/lib.rs", "runtime/src/market.rs", "runtime/src/kudos.rs"]
 
 [[register]]
 id = "goods-decider"

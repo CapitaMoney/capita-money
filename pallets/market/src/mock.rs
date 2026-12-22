@@ -62,10 +62,17 @@ impl pallet_capita_market::Config for Test {
 
 /// The registry of the tests: one new work, one person banned elsewhere.
 pub const NEW_WORK: [u8; 32] = [0xee; 32];
+pub const STOLEN: [u8; 32] = [0xdd; 32];
 pub const FREE_FROM: u64 = T0 + 14 * DAY;
 pub struct Registry;
 
 impl crate::Goods for Registry {
+    fn for_sale(item: &[u8; 32], _: &CoreId) -> bool {
+        *item != STOLEN
+    }
+    fn taken(item: &[u8; 32], _: &CoreId) -> bool {
+        with(|s| s.taken.contains(item))
+    }
     fn free_from(item: &[u8; 32]) -> Option<Timestamp> {
         (*item == NEW_WORK).then(|| Timestamp::from_secs(FREE_FROM))
     }
@@ -87,6 +94,7 @@ pub struct State {
     pub sold: Vec<(CoreId, CoreId, [u8; 32], u64)>,
     pub frozen: Vec<CoreId>,
     pub moved: BTreeMap<CoreId, CoreId>,
+    pub taken: Vec<[u8; 32]>,
 }
 
 thread_local! {

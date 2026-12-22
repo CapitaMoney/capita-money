@@ -637,6 +637,53 @@ fn a_verified_person_is_paid_from_the_market_under_the_alpha_rules() {
             revenue
         );
         crate::Market::do_try_state().unwrap();
+
+        // Dave offers a work (registry, ADR 0058); a checking service finds
+        // nothing like it and says so without an account of its own.
+        use capita_goods::case::{Check, Finding};
+        use capita_goods::fingerprint::ContentHash;
+        let service = sp_core::ed25519::Pair::from_seed(&[9; 32]);
+        let item = ContentHash([7; 32]);
+        assert_ok!(crate::Works::set_checker(
+            RuntimeOrigin::root(),
+            0,
+            Some(service.public().0)
+        ));
+        assert_ok!(run(Dave, 5, pallet_capita_works::Call::offer { item }));
+        let check = Check {
+            service: 0,
+            case: 0,
+            item,
+            prints: [0; 32],
+            finding: Finding::New,
+        };
+        let signature = service.sign(&check.bytes(&crate::Works::audience())).0;
+        let found = RuntimeCall::from(pallet_capita_works::Call::found { check, signature });
+        assert_ok!(Executive::apply_extrinsic(UncheckedExtrinsic::new_bare(
+            found
+        )));
+        // only Dave sells it now
+        assert!(crate::Works::for_sale(&item.0, &core_id(Dave)));
+        assert!(!crate::Works::for_sale(&item.0, &core_id(Charlie)));
+        // under a full ban (rule 27) nobody sends to Dave, and he to nobody
+        for _ in 0..3 {
+            assert_ok!(crate::Works::sanction(
+                RuntimeOrigin::root(),
+                Dave.to_account_id(),
+                capita_goods::sanction::Offence::LeakedCopy,
+                [0; 32]
+            ));
+        }
+        let pay = |to: Sr25519Keyring| pallet_capita::Call::<Runtime>::transfer {
+            to: to.to_account_id(),
+            amount: reserved,
+        };
+        let barred = Err(pallet_capita::Error::<Runtime>::Barred.into());
+        assert_eq!(run(Charlie, 16, pay(Dave)), barred);
+        assert_eq!(run(Dave, 6, pay(Charlie)), barred);
+        assert!(crate::Capita::spendable(&core_id(Dave)).is_zero());
+        assert_ok!(run(Dave, 7, pallet_capita::Call::claim {}));
+        crate::Works::do_try_state().unwrap();
         end_block();
     });
 }
@@ -3462,4 +3509,54 @@ fn the_app_reads_reserved_kudos_as_the_runtime_wrote_it() {
         "app/features/kudos/vectors.json is not what the runtime writes now: \
          CAPITA_WRITE_VECTORS=1 cargo test -p capita-runtime the_app_reads_reserved_kudos"
     );
+}
+
+/// What the checking service (`services/works`) reads and writes on the
+/// chain, byte by byte; its own tests hold the same files. Written anew with
+/// `CAPITA_WRITE_VECTORS=1`.
+#[test]
+fn the_checking_service_speaks_the_language_of_the_chain() {
+    use capita_goods::case::{Check, Finding};
+    use capita_goods::fingerprint::ContentHash;
+    use pallet_capita_works::{Call, Cases, Work, Works};
+    let check = Check {
+        service: 3,
+        case: 5,
+        item: ContentHash([2; 32]),
+        prints: [4; 32],
+        finding: Finding::Alike(ContentHash([6; 32])),
+    };
+    let signature = [7; 64];
+    let call = RuntimeCall::from(Call::found { check, signature });
+    let found = bare_extrinsic(&call.encode()).unwrap();
+    assert_eq!(
+        UncheckedExtrinsic::decode(&mut &found[..])
+            .unwrap()
+            .function,
+        call
+    );
+    for (file, bytes) in [
+        ("case-5.key", Cases::<Runtime>::hashed_key_for(5)),
+        ("work-2.key", Works::<Runtime>::hashed_key_for(check.item)),
+        ("found.extrinsic", found),
+    ] {
+        let path = format!(
+            "{}/../services/works/tests/{file}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        if std::env::var_os("CAPITA_WRITE_VECTORS").is_some() {
+            std::fs::write(&path, format!("{hex}\n")).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), hex);
+    }
+    // the service reads a work as these four, in this order
+    let work = Work {
+        seller: core_id(Dave),
+        registered: capita_core::types::Timestamp::from_secs(9),
+        prints: [4; 32],
+        stolen: true,
+    };
+    let fields = (work.seller, work.registered, work.prints, work.stolen);
+    assert_eq!(work.encode(), fields.encode());
 }

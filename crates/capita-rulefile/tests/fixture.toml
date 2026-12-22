@@ -641,6 +641,24 @@ status = "default"
 source = "ADR 0019"
 note = "An upload whose text print agrees this much with a work another seller registered earlier is held for review (first registration wins). Small edits, a new cover or another format stay far above; different books lie near 0 %."
 
+[goods.image_threshold]
+value = "90 %"
+status = "default"
+source = "Claude default, ADR 0058"
+note = "A picture whose print agrees this much with a picture another seller registered earlier is held for review. Other sizes, formats and small touch-ups stay above; different pictures lie near 50 %."
+
+[goods.check_within]
+value = "7 days"
+status = "default"
+source = "Claude default, ADR 0058"
+note = "A work offered for sale waits this long for the copyright check (the file has to reach the checking service). Then the offer lapses; it can be made again."
+
+[goods.open_offers]
+value = 20
+status = "default"
+source = "Claude default, ADR 0058"
+note = "Works one seller can have waiting for the copyright check or for a decision at a time. The check itself takes seconds; a flood of offers would bury the people who decide."
+
 [goods.gift]
 value = false
 status = "default"

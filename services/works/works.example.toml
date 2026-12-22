@@ -1,0 +1,19 @@
+# Capita Money – configuration of a copyright check (capita-works, ADR 0058)
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Paths count from the folder of this file. Secrets stand in files.
+
+# Put a web server that speaks TLS and limits callers in front of it.
+listen = "127.0.0.1:8795"
+rules = "../../rules/alpha.toml"
+# The prints of every work compared, one JSON object per line. Keep it: a
+# copy of a work whose prints are lost is not found again.
+store = "works-prints.jsonl"
+# The hash of the chain's first block (`chain_getBlockHash(0)`).
+audience = "0x0000000000000000000000000000000000000000000000000000000000000000"
+# The number on the ledger's list (`works.setChecker`).
+service = 0
+# 32 bytes in hexadecimal; `capita-works <this file> key` prints the public
+# key for the list.
+signing_seed_file = "works-seed.hex"
+rpc_url = "http://127.0.0.1:9944"

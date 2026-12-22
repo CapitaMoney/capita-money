@@ -160,7 +160,10 @@ pub struct CapitaPurchases;
 impl pallet_capita_door::Rules<AccountId> for CapitaPurchases {
     fn can_buy(who: &AccountId) -> bool {
         // Rule 3: Capita are only earned while `door.open` is false.
-        capita_rules::alpha::DOOR_OPEN && Capita::can_buy(&Capita::id(who.clone()))
+        let id = Capita::id(who.clone());
+        capita_rules::alpha::DOOR_OPEN
+            && Capita::can_buy(&id)
+            && !<crate::kudos::Holders as pallet_capita::Holds>::barred(&id, Capita::now())
     }
 
     fn purchase(who: &AccountId, amount: capita_core::types::Amount) -> DispatchResult {
