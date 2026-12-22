@@ -25,6 +25,7 @@ A document check (`document-chip`, also through a helper, ADR 0022) counts only 
 
 - **Android – key attestation.** For each verification the app makes a fresh, short-lived *session key* in the Keystore with the service's nonce as attestation challenge. Android answers with a certificate chain from the phone's security chip up to Google's hardware attestation root. The service checks, offline:
   - the chain up to a root on its list (Google publishes the roots); no certificate on Google's revocation list (the service fetches the list, the phone does not);
+  - the key description stands in the last certificate only: a certificate signed by an attested key is its holder's word, not the chip's (found by the red team, task 2.69; before, one genuine phone could vouch for any number of forged ones);
   - attestation security level *trusted environment* or *StrongBox*, not software;
   - attestation challenge = the session nonce (fresh, used once);
   - `attestationApplicationId`: package `com.capitamoney.app`, signing certificate on the service's list;

@@ -152,6 +152,14 @@ pub fn check(chain: &[Vec<u8>], challenge: &[u8], policy: &Policy) -> Result<Pho
             return Err(AttestError::Revoked(s));
         }
     }
+    // The chip describes a key in that key's own certificate, and the chain
+    // ends there: a certificate below it was signed by the key itself – by
+    // whoever has the phone, not by its maker.
+    for certificate in chain.iter().skip(1) {
+        if der::extension(certificate, KEY_DESCRIPTION)?.is_some() {
+            return Err(AttestError::Chain);
+        }
+    }
     let leaf = chain.first().ok_or(AttestError::Chain)?;
     let description = der::extension(leaf, KEY_DESCRIPTION)?
         .ok_or(AttestError::Malformed("no key description"))?;

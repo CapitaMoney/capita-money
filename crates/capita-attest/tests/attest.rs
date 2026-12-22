@@ -611,3 +611,36 @@ fn iphone_proofs_that_must_not_pass() {
     );
     assert_eq!(apple::assertion(&assertion, request, &key, 0), Ok(1));
 }
+
+/// Every app may let a key of the phone's chip sign what it likes, a
+/// certificate too. A chain with such a certificate at its end is signed
+/// link by link up to Google, but what it says about phone and app is the
+/// forger's own word.
+#[test]
+fn a_description_the_phone_key_itself_signed_does_not_count() {
+    let maker = Maker::new();
+    // A genuine key: of another app, on a phone with an open bootloader.
+    let mut real = Desc::good();
+    real.package = "com.forger.app".into();
+    real.signer = [1; 32];
+    real.locked = false;
+    real.boot = 2;
+    let (phone_key, chain) = maker.chain(&real);
+    let mine = ec_key(Nid::X9_62_PRIME256V1);
+    let forged = make(&Cert {
+        cn: "Android Keystore Key",
+        key: &mine,
+        issuer: "Android Keystore Key",
+        issuer_key: &phone_key,
+        serial: 1,
+        extension: Some(("1.3.6.1.4.1.11129.2.1.17", Desc::good().der())),
+        from: 0,
+        until: 2_000_000_000,
+    });
+    let mut longer = vec![forged.to_der().unwrap()];
+    longer.extend(chain);
+    assert_eq!(
+        android::check(&longer, &Desc::good().challenge, &maker.policy()).unwrap_err(),
+        AttestError::Chain
+    );
+}
