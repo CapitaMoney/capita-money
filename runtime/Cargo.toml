@@ -58,6 +58,7 @@ sp-consensus-grandpa = { workspace = true, features = ["serde"] }
 sp-core = { workspace = true, features = ["serde"] }
 sp-genesis-builder = { workspace = true }
 sp-inherents = { workspace = true }
+sp-io = { workspace = true, optional = true }
 sp-keyring = { workspace = true }
 sp-offchain = { workspace = true }
 sp-runtime = { workspace = true, features = ["serde"] }
@@ -134,6 +135,7 @@ std = [
     "sp-core/std",
     "sp-genesis-builder/std",
     "sp-inherents/std",
+    "sp-io?/std",
     "sp-keyring/std",
     "sp-membership/std",
     "sp-offchain/std",
@@ -147,6 +149,7 @@ std = [
 # The benchmarks inside the runtime: for `capita-node benchmark pallet` only,
 # never for a chain (scripts/benchmark-pallet.sh).
 runtime-benchmarks = [
+    "dep:sp-io",
     "frame-benchmarking/runtime-benchmarks",
     "frame-support/runtime-benchmarks",
     "frame-system/runtime-benchmarks",

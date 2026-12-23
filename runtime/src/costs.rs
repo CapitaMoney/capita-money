@@ -39,7 +39,7 @@ use sp_runtime::traits::Dispatchable;
 
 use crate::{
     AccountId, Capita, Credential, Family, Kudos, Market, Runtime, RuntimeCall, RuntimeOrigin,
-    System, Works,
+    Works,
 };
 
 /// Not a pallet of the chain: the place of these benchmarks.
