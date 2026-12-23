@@ -4,6 +4,7 @@
 // port 4723: it holds the app's web view, which the debug build allows.
 //   node iphone.mjs <App.app>
 import { execFileSync, spawn } from "node:child_process";
+import { request } from "node:http";
 import { mkdirSync, readFileSync, writeFileSync, openSync } from "node:fs";
 import { walk, until } from "./walk.mjs";
 import { WHO, playNetwork, report } from "./phone.mjs";
@@ -29,11 +30,19 @@ const faults = running() ? [] : ["the app does not stay up"];
 
 // ---------------------------------------------------------------- WebDriver, by hand: five calls
 let session = "";
-async function ask(method, path, body) {
-  const r = await fetch(`http://127.0.0.1:4723${session}${path}`, {
-    method, headers: { "content-type": "application/json" }, body: body && JSON.stringify(body), signal: AbortSignal.timeout(600000),
+// Not fetch: that gives up after five minutes without an answer, and a busy
+// Mac needs longer to build Appium's helper for the first call.
+const send = (method, path, body) => new Promise((done, failed) => {
+  const r = request(`http://127.0.0.1:4723${session}${path}`, {
+    method, headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(600000),
+  }, (answer) => {
+    let text = "";
+    answer.setEncoding("utf8").on("data", (part) => { text += part; }).on("end", () => done(text)).on("error", failed);
   });
-  const { value } = await r.json();
+  r.on("error", failed).end(body && JSON.stringify(body));
+});
+async function ask(method, path, body) {
+  const { value } = JSON.parse(await send(method, path, body));
   if (value?.error) throw new Error(`${value.error}: ${String(value.message).slice(0, 300)}`);
   return value;
 }
