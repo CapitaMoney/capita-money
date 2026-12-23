@@ -211,16 +211,29 @@ function capita_shop_alone($order_id, callable $what)
         }
     }
     try {
-        clean_post_cache($order_id);
-        $order = wc_get_order($order_id);
-        if (!$order) {
-            return null;
-        }
-        $order->read_meta_data(true); // from the database, not as this request read it before
-        return $what($order);
+        $order = capita_shop_fresh($order_id);
+        return $order ? $what($order) : null;
     } finally {
         $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s", $name, $mine));
     }
+}
+
+/** The order as the database has it, not as this request or a cache remembers it. */
+function capita_shop_fresh($order_id)
+{
+    clean_post_cache($order_id); // where orders are kept as posts
+    $cache = 'Automattic\\WooCommerce\\Caches\\OrderCache'; // where they have their own tables
+    if (class_exists($cache)) {
+        wc_get_container()->get($cache)->remove($order_id);
+    }
+    // Does nothing where the store has no such thing (WC_Data_Store::__call).
+    WC_Data_Store::load('order')->clear_cached_data(array($order_id));
+    $order = wc_get_order($order_id);
+    if (!$order instanceof WC_Order) {
+        return null;
+    }
+    $order->read_meta_data(true);
+    return $order;
 }
 
 /**
@@ -284,8 +297,10 @@ function capita_shop_paid($order, array $sale, $as_ordered)
     // leaves an order that is looked at again, not one that is half paid.
     if ($order->has_status('cancelled') || !$as_ordered) {
         // Paid after the shop had given up on it, or for other goods than
-        // the order holds now: a person decides.
-        $order->update_status('on-hold', capita_shop_text($as_ordered ? 'late' : 'edited'));
+        // the order holds now: a person decides. (WooCommerce drops the
+        // note of a status that stays the same, so it is written apart.)
+        $order->update_status('on-hold');
+        $order->add_order_note(capita_shop_text($as_ordered ? 'late' : 'edited'));
     } else {
         $order->payment_complete('capita-' . $sale['number']);
     }
@@ -339,10 +354,37 @@ function capita_shop_follow($order, array $nodes)
         return;
     }
     $order->update_meta_data(CAPITA_SHOP_STAGE, $stage);
-    $order->save();
     if ($stage === 'refunded') {
-        $order->update_status('refunded', capita_shop_text('refunded_note'));
-    } elseif (in_array($stage, array('sent', 'complained', 'paid'), true)) {
+        $order->update_status('refunded'); // saves both at once
+        $order->add_order_note(capita_shop_text('refunded_note'));
+        return;
+    }
+    $order->save();
+    if (in_array($stage, array('sent', 'complained', 'paid'), true)) {
         $order->add_order_note(capita_shop_text($stage === 'paid' ? 'ended_note' : $stage . '_note'));
     }
+    if ($before === 'waiting') {
+        capita_shop_open_downloads($order);
+    }
+}
+
+/**
+ * The downloads of an order open now, not when it was paid: the days they
+ * can be used count from here, and the buyer gets the links by mail
+ * (WooCommerce's own mail went out while they were closed).
+ */
+function capita_shop_open_downloads($order)
+{
+    if (!$order->has_downloadable_item() || !$order->is_download_permitted()) {
+        return;
+    }
+    foreach (WC_Data_Store::load('customer-download')->get_downloads(array('order_id' => $order->get_id())) as $download) {
+        $product = wc_get_product($download->get_product_id());
+        $days = $product ? (int) $product->get_download_expiry() : 0;
+        if ($days > 0) {
+            $download->set_access_expires(time() + $days * DAY_IN_SECONDS);
+            $download->save();
+        }
+    }
+    WC()->mailer()->customer_invoice($order);
 }

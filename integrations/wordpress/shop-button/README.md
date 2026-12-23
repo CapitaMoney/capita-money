@@ -6,7 +6,7 @@ What happens:
 1. The buyer orders and chooses "Givens with SysTr". The order page shows a code (and a link for the same device).
 2. The buyer's app shows shop, order number and amount, and pays. The Givens are **held in the buyer's account** until the goods are there ([ADR 0057](../../../docs/adr/0057-escrow.md)).
 3. The shop reads the ledger, sees its order paid, and WooCommerce goes on as with any payment.
-   A download stays closed until step 4: until then the buyer could take the Givens back.
+   A download stays closed until step 4: until then the buyer could take the Givens back. Then it opens, its days count from there, and the buyer gets the links by mail.
 4. The owner opens the code on the order's admin page with their own app and says "It is on its way" or "The download is ready". Without that, a reminder comes after 4 days by mail and as a note; after 7 days the buyer can take the Givens back. The buyer confirms, or says that something is wrong.
 
 Set up: copy this folder to `wp-content/plugins/shop-button/`, activate it, then WooCommerce → Settings → Payments → "Givens with SysTr":

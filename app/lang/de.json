@@ -672,6 +672,7 @@
     "Somebody else has paid under the number of this order. If you did not pay from another account, you have paid nothing.": "Unter der Nummer dieser Bestellung ist eine Zahlung von einem anderen Konto da. Wenn Sie nicht selbst von einem anderen Konto bezahlt haben, haben Sie nichts bezahlt.",
     "The shop’s page shows a new code within a few minutes.": "Auf der Seite des Ladens steht in wenigen Minuten ein neuer Code.",
     "This order is over. The {units} went back to the buyer.": "Diese Bestellung ist vorbei. Die {units} sind zurückgegeben.",
+    "Careful: you have pressed Pay for this order before. If the {units} are already held or gone, do not pay again; ask the shop.": "Achtung: Sie haben für diese Bestellung schon einmal auf „Bezahlen“ gedrückt. Wenn die {units} schon zurückgelegt oder weg sind, bezahlen Sie nicht noch einmal, sondern fragen Sie den Laden.",
     "This order is over.": "Diese Bestellung ist vorbei.",
  "This is an order in your own shop. Nobody has paid it yet.": "Das ist eine Bestellung in Ihrem eigenen Laden. Noch hat sie niemand bezahlt.",
  "Paid and held for you. The buyer confirms when the goods are handed over.": "Bezahlt und für Sie zurückgelegt. Bei der Übergabe wird die Ware in der App bestätigt.",
