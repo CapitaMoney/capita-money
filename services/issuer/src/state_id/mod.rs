@@ -547,13 +547,12 @@ impl StateId {
         };
         // The list could not be read before: again, without the table.
         let (asker, _) = self.wallet.as_ref().ok_or(Unfit::Binding)?;
-        asker.stands(&claims, now).or_else(|why| match why {
-            Unfit::Later(_) => Err(why),
-            why => {
+        if let Err(why) = asker.stands(&claims, now) {
+            if !matches!(why, Unfit::Later(_)) {
                 self.say(name, Err(why.clone()), now);
-                Err(why)
             }
-        })?;
+            return Err(why);
+        }
         let person = claims.person();
         self.say(name, person.clone(), now);
         person.map(|p| (Kind::Wallet, p))

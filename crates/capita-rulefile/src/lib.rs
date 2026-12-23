@@ -2208,6 +2208,12 @@ impl RuleSet {
             didit,
             didit.value.to_string(),
         ));
+        let state = &self.verification.state_id;
+        lines.push(value(
+            "verification.state_id",
+            state,
+            state.value.to_string(),
+        ));
         let age = &self.verification.trust_list_max_age;
         lines.push(value(
             "verification.trust_list_max_age",
