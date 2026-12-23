@@ -1,0 +1,8 @@
+<s:Envelope xmlns:s="urn:s">
+  <s:Head xmlns:a="urn:a" xmlns:b="urn:b" plain="3" xml:lang="de" a:y="two &quot;quotes&quot; &lt; &#x9;tab" b:z="1"></s:Head>
+  <item>no space, &lt;raw&gt; &amp; more &gt; &#xD; &amp; ü €</item>
+  <a:Body xmlns:a="urn:a">
+    <a:In xmlns:a="urn:other" xmlns:b="urn:b" b:k="x"><inner xmlns="urn:default"></inner></a:In>
+    <s:Out first="line break" second="2"></s:Out>
+  </a:Body>
+</s:Envelope>

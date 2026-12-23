@@ -56,6 +56,7 @@ use capita_issuer::didit::Didit;
 use capita_issuer::http::{now, serve, App};
 use capita_issuer::issue::Person;
 use capita_issuer::namesake::Case;
+use capita_issuer::state_id::StateId;
 use capita_issuer::store::Store;
 use capita_issuer::{hex, unhex_n};
 use capita_person_key::canonical::{Date, Name};
@@ -191,6 +192,21 @@ fn run() -> Result<(), String> {
                     "capita-issuer: backup check at Didit on – at most {} checks in 30 days",
                     settings.monthly_checks
                 );
+            }
+            if let Some(ids) =
+                StateId::load(config.checks.wallet.as_ref(), config.checks.eid.as_ref())?
+            {
+                if service_dedup {
+                    return Err("[checks.wallet], [checks.eid] bring no face print: not together with identity.face_dedup (ADR 0103)".into());
+                }
+                if !config.rule_set()?.verification.state_id.value {
+                    return Err("[checks.wallet], [checks.eid]: the rules have not switched this on (verification.state_id)".into());
+                }
+                eprintln!(
+                    "capita-issuer: check by state identity on – {}",
+                    ids.ways().join(", ")
+                );
+                app = app.with_state_id(ids);
             }
             let run = || match desk(&config)? {
                 None => serve(&app, &config.listen),

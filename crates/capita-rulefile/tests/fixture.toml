@@ -425,6 +425,12 @@ status = "default"
 source = "P04.2 verification §9.3 T8 (Claude's default), ADR 0059"
 note = "Backup checks at Didit one account may have in 365 days; after that a person of the association looks at the document. 0: none. Read by identity services."
 
+[verification.state_id]
+value = false
+status = "example"
+source = "ADR 0103 (Claude's default)"
+note = "Whether a state's own electronic identity counts like the passport check: the German online identity card and the EU wallet. Off until the law part is clear (certificate, registration, a legal body) and both were tried with real test systems. Read by identity services."
+
 [verification.trust_list_max_age]
 value = "35 days"
 status = "default"

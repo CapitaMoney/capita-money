@@ -148,6 +148,7 @@ impl Request {
 pub struct Response {
     status: u16,
     headers: Vec<(&'static str, &'static str)>,
+    location: Option<HeaderValue>,
     body: Payload,
 }
 
@@ -159,6 +160,7 @@ impl Response {
         Self {
             status,
             headers: Vec::new(),
+            location: None,
             body: Payload::Whole((!body.is_empty()).then_some(body)),
         }
     }
@@ -179,8 +181,17 @@ impl Response {
         Ok(Self {
             status: 200,
             headers: Vec::new(),
+            location: None,
             body: Payload::File { file, left },
         })
+    }
+
+    /// Sends the browser on to another address.
+    #[must_use]
+    pub fn go_to(address: &str) -> Self {
+        let mut out = Self::new(303, "").header("cache-control", "no-store");
+        out.location = HeaderValue::from_str(address).ok();
+        out
     }
 
     /// The same with one more header.
@@ -200,6 +211,9 @@ impl Response {
         let mut out = hyper::Response::new(self.body);
         *out.status_mut() =
             StatusCode::from_u16(self.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        if let Some(address) = self.location {
+            out.headers_mut().insert("location", address);
+        }
         for (name, value) in self.headers {
             if let (Ok(name), Ok(value)) = (
                 HeaderName::from_bytes(name.as_bytes()),
