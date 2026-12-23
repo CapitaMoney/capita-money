@@ -39,10 +39,16 @@ export function newest(things, kind = (r) => `${r.workflow_id} ${r.event}`) {
 }
 export const onMac = (job) => job.conclusion !== "skipped" && (job.labels ?? []).some((l) => /^macos/i.test(l));
 
-/** The jobs to send now: in the order of the list, as many as there is room for. */
+/** The jobs to send now: in the order of the list, as many as there is room for.
+ * One that another job pushed out of the line goes alone: sent beside others,
+ * two would push each other out for ever. */
 export function toSend(list, room = WAITING) {
-  const free = room - list.filter((x) => x.state === "waiting").length;
-  return list.filter((x) => x.state === "no-mac").slice(0, Math.max(0, free));
+  const line = list.filter((x) => x.state === "waiting"), sent = [];
+  for (const x of list.filter((x) => x.state === "no-mac")) {
+    if (line.length + sent.length >= room) break;
+    if (!x.pushed || !(line.length + sent.length)) sent.push(x);
+  }
+  return sent;
 }
 
 const SAYS = {
@@ -81,7 +87,7 @@ async function main() {
     }
     for (const { job, run } of newest(jobs, (x) => x.kind)) {
       const notes = job.conclusion && job.conclusion !== "success" ? (await api(`check-runs/${job.id}/annotations`)).map((n) => n.message ?? "") : [];
-      list.push({ where, name: job.name, id: job.id, url: job.html_url, state: stateOf(job, notes), tries: job.run_attempt, since: run.created_at, workflow: run.workflow_id, branch });
+      list.push({ where, name: job.name, id: job.id, url: job.html_url, state: stateOf(job, notes), pushed: !notes.some((n) => NO_MAC.test(n)), tries: job.run_attempt, since: run.created_at, workflow: run.workflow_id, branch });
     }
   }
   if (process.argv.includes("--json")) return console.log(JSON.stringify({ at: new Date().toISOString(), jobs: list.map(({ where, name, url, state }) => ({ where, name, url, state })) }));

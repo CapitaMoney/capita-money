@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
 import { stateOf, toSend, table, newest, onMac, usedUp, TRIES, DAYS } from "./iphone-queue.mjs";
 
 const done = (conclusion, steps = [{}]) => ({ status: "completed", conclusion, steps });
@@ -27,6 +28,22 @@ test("sends in order, two waiting at most, and never gives up", () => {
   assert.deepEqual(toSend([job("waiting"), job("waiting"), job("waiting"), a]), []);
   assert.equal(toSend([job("running"), job("no-mac", TRIES + 5), a]).length, 2);
   assert.deepEqual(toSend([job("broken"), job("stopped")]), []);
+});
+
+test("jobs that push each other out of the line go one at a time", () => {
+  const p = { state: "no-mac", pushed: true }, q = { ...p }, a = { state: "no-mac" }, w = { state: "waiting" };
+  assert.deepEqual(toSend([p, q]), [p]);
+  assert.deepEqual(toSend([w, p]), []);
+  assert.deepEqual(toSend([p, a]), [p, a]);
+  assert.deepEqual(toSend([a, p, { ...a }]).length, 2);
+});
+
+test("the resender wakes after every workflow that has a job on a Mac", () => {
+  const dir = new URL("../.github/workflows/", import.meta.url);
+  const text = (f) => readFileSync(new URL(f, dir), "utf8");
+  const wakes = text("iphone-queue.yml").match(/workflows: \[(.*?)\]/)[1].split(", ").sort();
+  const macs = readdirSync(dir).filter((f) => /runs-on:.*macos/i.test(text(f))).map((f) => text(f).match(/^name: (.+)$/m)[1]).sort();
+  assert.deepEqual(wakes, macs);
 });
 
 test("the table says what waits, and a title cannot break it", () => {
