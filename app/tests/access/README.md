@@ -1,6 +1,6 @@
 # Usable for everybody
 
-`npm run access` (from `app/`, with Chrome or Chromium on the computer) opens every screen of the app and looks at it as people do who read with a screen reader, use only the keyboard, need large letters or strong contrast, read from right to left, have a long name, or sit at a tablet, a computer or a slow phone. It ends with 1 if anything is in the way and says where. `npm run access -- shots` also keeps pictures in `shots/`; `only=home,send` looks at a few screens.
+`npm run access` (from `app/`, with Chrome or Chromium on the computer) builds `www/` and opens every screen of the app and looks at it as people do who read with a screen reader, use only the keyboard, need large letters or strong contrast, read from right to left, have a long name, or sit at a tablet, a computer or a slow phone. It ends with 1 if anything is in the way and says where. `npm run access -- shots` also keeps pictures in `shots/`; `only=home,send` looks at a few screens.
 
 It walks as three people: the demo in English, and on the play network (`tests/play-network.mjs`) in English and in German, each with a name of 40 letters without a break.
 

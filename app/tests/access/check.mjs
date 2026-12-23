@@ -153,7 +153,7 @@ async function walk(browser, net, languages, connected) {
 
 for (const s of ["SIGTERM", "SIGINT"]) process.once(s, () => process.exit(1)); // so that Chrome and the network stop too
 if (shots) mkdirSync("shots", { recursive: true });
-const net = await playNetwork(PORT, {}, ".");
+const net = await playNetwork(PORT, {}, "www");
 const browser = await chrome();
 let said = [];
 try {
