@@ -68,7 +68,7 @@ fn merge(base: &mut Value, patch: Value) {
 }
 
 /// The state a chain starts with under `preset`.
-fn new_ext(preset: &str) -> sp_io::TestExternalities {
+pub(crate) fn new_ext(preset: &str) -> sp_io::TestExternalities {
     let patch = genesis_config_presets::get_preset(&preset.into()).expect("preset exists");
     let mut config = serde_json::to_value(RuntimeGenesisConfig::default()).unwrap();
     merge(&mut config, serde_json::from_slice(&patch).unwrap());

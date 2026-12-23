@@ -56,6 +56,7 @@ flowchart TB
 | `capita-goods`, `capita-marks` | sold digital goods: sanction ladder, compensation, work registry and text print (pure); personal copies with a hidden mark, mark reader, fingerprints (ADR 0019) | `crates/capita-goods`, `crates/capita-marks` |
 | `rules/*.toml`, `capita-rulefile`, `capita-rules` | every rule value in one file; read, checked and compiled for the hosts (ADR 0012) | `rules`, `crates/capita-rulefile`, `crates/capita-rules` |
 | swappable formulas, rule check | open payout formulas as traits with named versions, picked by `issuance.<formula>.policy` (ADR 0037); `capita-rule-check compare` runs every version on 100 / 1 000 / 100 000 members and at several money turnovers | `crates/capita-core/src/issuance/policy.rs`, `tools/rule-check` |
+| economy simulator | invented members live many years on the rule functions of `capita-core`, compared with the chain and with separate books; tables for the payout ladder ([payout-ladder-values.md](payout-ladder-values.md), ADR 0080) | `tools/economy`, `runtime/src/economy.rs` |
 | identity services (issuers) | verify people, sign claims | after M3 |
 | app, website | user interface | M5 |
 | messaging, content distribution | later ports (libp2p, iroh) | – |
