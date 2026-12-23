@@ -18,6 +18,15 @@ dir = "/var/lib/capita/mailbox/content"
 # Other hosts to copy newer texts from: their hop.toml files.
 copy_from = []
 
+# Offers of the sellers, their photos and sealed order letters (ADR 0090).
+# While the rules keep the market closed nothing is taken. Each seller may
+# bring up to 40 MB: 100 sellers are 4 GB at most.
+[market]
+dir = "/var/lib/capita/mailbox/market"
+# Other hosts to copy newer lists from: their hop.toml files.
+copy_from = []
+max_sellers = 100
+
 [chain]
 node = "http://127.0.0.1:9944"
 audience = "@AUDIENCE@"
