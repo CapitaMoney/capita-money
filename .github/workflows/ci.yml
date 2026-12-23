@@ -26,6 +26,9 @@ jobs:
       # What a phone downloads, module by module; fails past the shell budget (task 2.43).
       - run: npm ci && npm run web && npm run size
         working-directory: app
+      # Usable for everybody: every screen in Chrome, by screen reader, keyboard, large letters … (task 2.20).
+      - run: npm run access
+        working-directory: app
   # The Android shell: the web app plus chip reader and passkeys (ADR 0023).
   # Signed with the public development key; on main the APK becomes the
   # pre-release "android-alpha".

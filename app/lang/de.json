@@ -695,5 +695,7 @@
  "The network did not take the payment. Do you have enough {units}?": "Das Netz hat die Zahlung nicht angenommen. Haben Sie genug {units}?",
  "Paying needs an account on a network.": "Zum Bezahlen brauchen Sie ein Konto in einem Netz.",
  "{name}: {amount} {units}": "{name}: {amount} {units}",
- "Orders of shops do not open here.": "Bestellungen von Läden lassen sich hier nicht öffnen."
+ "Orders of shops do not open here.": "Bestellungen von Läden lassen sich hier nicht öffnen.",
+ "Your account": "Ihr Konto",
+ "Answer this": "Darauf antworten"
 }

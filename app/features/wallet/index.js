@@ -28,7 +28,7 @@ export const manifest = Object.freeze({
   parts: ["home.top", "home.bottom", "settings.about", "settings.more"],
   rules: ["issuance", "verification"],
   uses: [
-    "go", "toast", "words", "store", "bus", "scan", "task.run", "account.name", "account.exists", "account.reset", "ui.plain", "ui.drawQr",
+    "go", "toast", "words", "store", "bus", "scan", "task.run", "account.name", "account.exists", "account.reset", "ui.plain", "ui.row", "ui.drawQr",
     "device.on", "device.hasKey", "device.current", "device.money", "device.claimDue", "device.waitFor",
     "device.canReceive", "device.pay", "device.payCode", "device.wantDays", "device.stopMove",
   ],
@@ -41,7 +41,7 @@ export const manifest = Object.freeze({
 export const html = `
   <!-- 25–40 s: the moment -->
   <section class="screen center" data-screen="gift">
-    <p class="kicker" id="gift-hello">Welcome</p>
+    <h2 class="kicker" id="gift-hello">Welcome</h2>
     <!-- issuance.welcome.seed of rules/alpha.toml -->
     <div class="amount huge" id="gift-amount"><span id="gift-cents">1.00</span><small>{units}</small></div>
     <p class="lead">Your welcome gift – everyone gets one, once verified.</p>
@@ -53,7 +53,7 @@ export const html = `
   <!-- the moment after a verification: the welcome gift, at once (ADR 0036) -->
   <section class="screen center" data-screen="verified">
     <div class="tick" aria-hidden="true">✓</div>
-    <p class="kicker">Verified</p>
+    <h2 class="kicker">Verified</h2>
     <div class="amount huge" id="verified-amount"><span id="verified-cents">0.00</span><small>{units}</small></div>
     <p class="lead" id="verified-lead"></p>
     <p id="verified-next"></p>
@@ -239,14 +239,7 @@ export function install(core) {
         li.textContent = t("People you pay appear here.");
         return ul.replaceChildren(li);
       }
-      ul.replaceChildren(...people.map((p) => {
-        const li = document.createElement("li");
-        li.textContent = p.name;
-        li.tabIndex = 0;
-        li.addEventListener("click", () => pickPerson(p));
-        li.addEventListener("keydown", (e) => { if (e.key === "Enter") pickPerson(p); });
-        return li;
-      }));
+      ul.replaceChildren(...people.map((p) => ui.row(() => pickPerson(p), p.name)));
     },
     amount() {
       if (!sendTo) return go("send", true);

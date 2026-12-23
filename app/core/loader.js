@@ -48,7 +48,7 @@ export const SERVICES = Object.freeze([
   "go", "toast", "need", "scan", "store", "bus",
   "task.run", "task.stop", "task.running",
   "account.name", "account.exists", "account.create", "account.reset",
-  "ui.plain", "ui.button", "ui.para", "ui.drawQr",
+  "ui.plain", "ui.button", "ui.row", "ui.para", "ui.drawQr",
   "words",
   "content.book", "content.page", "content.render", "content.offerPeers",
   "device.ready",

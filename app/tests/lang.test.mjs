@@ -117,3 +117,22 @@ test("help is there in German too, page for page (ADR 0041)", () => {
   assert.deepEqual(readdirSync(here("texts/help/de")).sort(), en);
   assert.ok(existsSync(here("content/help.de.json")), "the German help is packed and signed (npm run content)");
 });
+
+test("the words before the app is there exist in every language", () => {
+  const texts = /const TEXTS = (\{[\s\S]*?\n {2}\});/.exec(read("opening.js"))[1];
+  const said = new Function(`return ${texts}`)();
+  assert.deepEqual(Object.keys(said).sort(), [...LANGUAGES].sort());
+  for (const words of Object.values(said)) assert.equal(words.filter((w) => w.trim()).length, 3);
+});
+
+test("styles say start and end, not left and right: a language from right to left turns them", () => {
+  const styles = ["design/css/app.css", ...readdirSync(here("features")).flatMap((f) => (statSync(here(`features/${f}`)).isDirectory() ? readdirSync(here(`features/${f}`)).filter((x) => x.endsWith(".css")).map((x) => `features/${f}/${x}`) : []))];
+  assert.ok(styles.length > 3);
+  for (const file of styles) {
+    for (const line of read(file).split("\n")) {
+      if (/^\[dir="rtl"\]/.test(line) || /\/\* *both ways/.test(line)) continue;
+      const m = /(?:padding|margin|border)-(?:left|right)\b|text-align: *(?:left|right)\b|[;{ ]right: *\d/.exec(line);
+      assert.equal(m, null, `${file}: ${line.trim().slice(0, 80)}`);
+    }
+  }
+});
