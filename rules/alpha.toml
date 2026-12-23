@@ -975,6 +975,12 @@ status = "default"
 source = "diary 43 (owner O117, Claude C118), ADR 0041 (alpha: the owner holds the key)"
 note = "Ed25519 keys whose signature makes a content package valid. The app shows a page only if a package signed by one of them names its SHA-256."
 
+[content.needed]
+value = 1
+status = "default"
+source = "Claude's default, ADR 0102"
+note = "How many different keys of content.publishers must have signed a package. 1: as before, one key is enough. Raise it once several people hold keys."
+
 [content.mirrors]
 value = ["content/", "https://capitamoney.github.io/capita-money/content/"]
 status = "default"
@@ -1044,6 +1050,51 @@ value = 20
 status = "default"
 source = "Claude's default, ADR 0048"
 note = "Most open reservations of one giver at a time. The ledger reads the giver's list with every payment the giver makes, so it stays short; ended ones make room."
+
+# ----------------------------------------------------------------- holders
+# Several people instead of one key (rule 43, task 2.33, ADR 0101): what the
+# chain's master key may do, decided by more than half of a circle. Off until
+# a circle is appointed. Read by the ledger (`pallet-capita-holders`).
+
+[holders.fewest]
+value = 5
+status = "default"
+source = "Claude's default, ADR 0101"
+note = "Fewest people in the circle that decides together instead of the one master key of the chain. More than half of them must agree, never all: one lost key must not stop everything. The circle itself is appointed on the ledger; until then the master key decides alone."
+
+[holders.notice]
+value = "7 days"
+status = "default"
+source = "Claude's default, ADR 0101"
+note = "Time between the last agreement needed and the act, for everybody to see what comes and for holders to think again. No notice if every holder agrees: repairs cannot wait."
+
+[holders.plan_open]
+value = "30 days"
+status = "default"
+source = "Claude's default, ADR 0101"
+note = "How long a plan waits for agreement before it lapses. At least twice the notice."
+
+# ----------------------------------------------------------------- release
+# New versions of what members run, signed by several people (rule 43, ADR
+# 0102). Read by the hosting kit (`tools/host`), not by the ledger.
+
+[release.signers]
+value = []
+status = "default"
+source = "Claude's default, ADR 0102"
+note = "Ed25519 keys that sign the list of a new version (hosting packages, app, the chain's program), each held by another person. Empty: nobody is named yet, hosts update only by a hash given by hand."
+
+[release.needed]
+value = 3
+status = "default"
+source = "Claude's default, ADR 0102"
+note = "How many different keys of release.signers must have signed the list before a host takes a version from it."
+
+[release.places]
+value = ["https://github.com/CapitaMoney/capita-money/releases/latest/download/"]
+status = "default"
+source = "Claude's default, ADR 0102"
+note = "Places a host looks for a newer version: https:// addresses ending in /, in this order. The signatures decide, not the place."
 
 # ------------------------------------------------------------------ market
 # Every sale is held until the goods are there (rule 42), and what happens
@@ -1834,9 +1885,9 @@ code = ["crates/capita-chat-net/src/forum.rs", "crates/capita-chat-net/src/host.
 
 [[register]]
 id = "signed-content"
-rule = "Texts the app shows from content packages (help, rule explanations, translations) are Markdown pages named by their SHA-256 in a manifest signed by a key of content.publishers. The app takes a package from any mirror only with a valid signature and a higher version than it keeps, a page only with the hash the package names, nothing in content.blocked; it shows Markdown as plain elements and text, never HTML or scripts. Only public texts go into packages, never personal data."
+rule = "Texts the app shows from content packages (help, rule explanations, translations) are Markdown pages named by their SHA-256 in a manifest signed by content.needed different keys of content.publishers. The app takes a package from any mirror only with valid signatures and a higher version than it keeps, a page only with the hash the package names, nothing in content.blocked; it shows Markdown as plain elements and text, never HTML or scripts. Only public texts go into packages, never personal data."
 status = "default"
-source = "diary 43 (owner O117, O119; Claude C118), ADR 0041, ADR 0055"
+source = "diary 43 (owner O117, O119; Claude C118), ADR 0041, ADR 0055, ADR 0102"
 code = ["app/core/content.js", "app/core/md.js", "app/scripts/content-pack.mjs", "crates/capita-chat-net/src/content.rs", "services/chat-mailbox/src/lib.rs"]
 
 [[register]]
@@ -1845,3 +1896,17 @@ rule = "The ledger counts, in the open, how many accounts passed almost all of t
 status = "decided"
 source = "owner H3 2026-12-13 (verification.md §9.7), ADR 0046"
 code = ["crates/capita-core/src/funnel.rs", "pallets/funnel/src/lib.rs", "app/features/funnel/index.js"]
+
+[[register]]
+id = "holders"
+rule = "Several people instead of one key: what the chain's master key may do (change rules, list services, bring a new program for the chain) is decided by more than half of a circle of at least holders.fewest people. A plan stands on the ledger for everybody to read; once enough agree, holders.notice passes before it can run; if all agree it runs at once. A circle counts only when each of its people has accepted with their own key. Off until a circle is appointed; who the holders are is not decided."
+status = "default"
+source = "diary 43, task 2.33, ADR 0101 (Claude's design)"
+code = ["pallets/holders/src/lib.rs", "runtime/src/holders.rs", "tools/holder/src/lib.rs"]
+
+[[register]]
+id = "signed-releases"
+rule = "A new version of what members run at home counts when release.needed different keys of release.signers have signed its list of hashes; the place it comes from does not matter, and a host never goes back to an older one by itself. Anybody can build the same bytes from the code and compare. No keys are named yet: until then a host updates only by a hash given by hand."
+status = "default"
+source = "diary 43, task 2.33, ADR 0100, ADR 0102 (Claude's design)"
+code = ["crates/capita-signers/src/lib.rs", "tools/host/src/release.rs", "hosting/build.sh"]

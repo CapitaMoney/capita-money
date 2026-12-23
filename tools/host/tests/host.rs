@@ -18,16 +18,26 @@ use capita_host::backup::{backup, restore};
 use capita_host::install::{back, current, install, remove, update, Memory, Pending, Wishes};
 use capita_host::machine::Machine;
 use capita_host::package::{hash_file, processor, List};
+use capita_host::release::update_signed;
 use capita_host::services::SERVICES;
 
 const RELAY: &str = "https://relay.example.org";
+
+/// The rules with three people who sign versions, two of them needed.
+fn rules() -> String {
+    let real = fs::read_to_string("../../rules/alpha.toml").unwrap();
+    let keys: Vec<String> = (1..=3).map(|n| capita_signers::public(&[n; 32])).collect();
+    let (before, after) = real.split_once("[release.signers]\nvalue = []").unwrap();
+    let named = format!("{before}[release.signers]\nvalue = {keys:?}{after}");
+    named.replace("[release.needed]\nvalue = 3", "[release.needed]\nvalue = 2")
+}
 
 /// A package as build.sh makes it, with little scripts for programs.
 fn package(below: &Path, number: u64) -> PathBuf {
     let folder = below.join(format!("capita-host-0.1.0-{number}"));
     let mut files = vec![
         ("capita-host".to_owned(), "kit".to_owned()),
-        ("rules/alpha.toml".into(), "rules".into()),
+        ("rules/alpha.toml".into(), rules()),
         (
             "content/help.en.json".into(),
             format!("{{\"manifest\":\"{{\\\"version\\\":{number}}}\"}}"),
@@ -237,6 +247,59 @@ fn update_keeps_settings_and_back_returns() {
         fs::read_to_string(&help).unwrap().contains(":2}"),
         "newer texts stay"
     );
+}
+
+#[test]
+fn a_version_counts_when_enough_people_signed_it() {
+    use capita_signers::release::{SignedList, FILE};
+    let t = tempfile::tempdir().unwrap();
+    let m = Machine::in_folder(t.path().join("pc"));
+    install(&m, &package(t.path(), 1), &words(&["node"]), &trial()).unwrap();
+    // A place with version 2: package and list.
+    let place = t.path().join("place");
+    let offer = |number: u64, signers: &[u8]| {
+        let (file, hash) = packed(&package(t.path(), number));
+        let name = format!("capita-host-0.1.0-{number}-{}.tar.gz", processor());
+        fs::create_dir_all(&place).unwrap();
+        fs::rename(file, place.join(&name)).unwrap();
+        let list = serde_json::json!({ "v": 1, "version": format!("0.1.0-{number}"), "number": number, "commit": "c", "files": { name: hash } });
+        let mut signed = SignedList {
+            list: list.to_string(),
+            signatures: vec![],
+        };
+        signers.iter().for_each(|n| signed.add(&[*n; 32]));
+        fs::write(
+            place.join(FILE),
+            serde_json::to_string_pretty(&signed).unwrap(),
+        )
+        .unwrap();
+    };
+    let look = || update_signed(&m, &[place.display().to_string()]);
+    // one; one twice; one and a stranger
+    for signers in [&[1][..], &[1, 1], &[1, 9]] {
+        offer(2, signers);
+        assert!(look().unwrap_err().contains("2 are needed"), "{signers:?}");
+    }
+    offer(2, &[1, 3]);
+    look().unwrap();
+    assert_eq!(current(&m).as_deref(), Some("0.1.0-2"));
+    // nothing newer; an older one is never taken
+    assert!(look().unwrap()[0].contains("the newest"));
+    offer(1, &[1, 2, 3]);
+    assert!(look().unwrap()[0].contains("the newest"));
+    // a package that is not the one on the list
+    offer(3, &[1, 2]);
+    let name = format!("capita-host-0.1.0-3-{}.tar.gz", processor());
+    fs::write(place.join(name), "something else").unwrap();
+    assert!(look().unwrap_err().contains("not the one that was signed"));
+    assert_eq!(current(&m).as_deref(), Some("0.1.0-2"));
+    // another place has the right one
+    let other = t.path().join("other");
+    fs::rename(&place, &other).unwrap();
+    offer(3, &[1, 2]);
+    let both = [other, place.clone()].map(|p| p.display().to_string());
+    update_signed(&m, &both).unwrap();
+    assert_eq!(current(&m).as_deref(), Some("0.1.0-3"));
 }
 
 #[test]

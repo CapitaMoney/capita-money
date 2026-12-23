@@ -25,6 +25,8 @@ path = "src/main.rs"
 # Backups are age files: whoever has the passphrase opens them with the
 # common program `age` too, without this one.
 age = { version = "0.13", default-features = false }
+capita-rulefile = { workspace = true }
+capita-signers = { workspace = true }
 flate2 = "1"
 getrandom = "0.3"
 rustix = { version = "1", features = ["fs"] }
@@ -32,7 +34,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10.9"
 tar = { version = "0.4", default-features = false }
-ureq = { version = "2.12", default-features = false, features = ["json"] }
+ureq = { version = "2.12", default-features = false, features = ["json", "tls"] }
 
 [dev-dependencies]
 tempfile = "3"

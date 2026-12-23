@@ -13,6 +13,7 @@
 //! - [`install`]: versions side by side, switched by one link, back at once
 //!   when the new one does not run;
 //! - [`check`]: what a member wants to know, in plain words;
+//! - [`release`]: a newer version, signed by several people.
 //! - [`backup`]: what cannot be made again, sealed with a passphrase.
 //!
 //! The services never run as root, each has a user of its own, and nothing
@@ -23,5 +24,6 @@ pub mod check;
 pub mod install;
 pub mod machine;
 pub mod package;
+pub mod release;
 pub mod services;
 pub mod writer;

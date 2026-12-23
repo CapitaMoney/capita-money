@@ -17,9 +17,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use capita_chat::reach::Hop;
-use ed25519_dalek::{Signature, VerifyingKey};
+use capita_signers::Signed;
 use n0_future::time::timeout;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use tokio::sync::Semaphore;
 
@@ -28,7 +28,7 @@ use crate::transport::{finish, read_frame, write_frame, Connection, Public, Tran
 use crate::NetError;
 
 /// What a publisher signs: this tag, then the manifest's bytes.
-pub const CONTENT_TAG: &[u8] = b"capita/content/v1\n";
+pub const CONTENT_TAG: &str = "capita/content/v1\n";
 /// Largest package (manifest and signature): some thousand pages.
 pub const MAX_PACKAGE: usize = 512 * 1024;
 /// Most books one shelf names.
@@ -58,6 +58,8 @@ pub type PageHash = [u8; 32];
 pub struct ContentRules {
     /// `content.publishers`: the keys whose packages count.
     pub publishers: Vec<[u8; 32]>,
+    /// `content.needed`: how many different ones must have signed.
+    pub needed: u32,
     /// `content.blocked`: pages and packages nobody gives or takes.
     pub blocked: BTreeSet<PageHash>,
     /// `content.page_bytes`: the largest page.
@@ -93,12 +95,15 @@ pub struct Package {
 }
 
 /// Nothing else may stand in it: what no signature covers is not passed on.
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Envelope {
     manifest: String,
     key: String,
     sig: String,
+    /// Signatures of further publishers (ADR 0102).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    more: Vec<Signed>,
 }
 
 #[derive(Deserialize)]
@@ -190,20 +195,35 @@ impl Package {
             return Err(NetError::TooLarge);
         }
         let e: Envelope = serde_json::from_str(text).map_err(|_| bad("not a package"))?;
-        let key = unhex::<32>(&e.key).ok_or(bad("package key"))?;
-        let sig = unhex::<64>(&e.sig).ok_or(bad("package signature"))?;
-        if !rules.publishers.contains(&key) {
-            return Err(bad("not signed by a publisher"));
+        let mut all = vec![Signed {
+            key: e.key,
+            sig: e.sig,
+        }];
+        all.extend(e.more);
+        let mut counts =
+            capita_signers::counting(CONTENT_TAG, &e.manifest, &all, &rules.publishers).into_iter();
+        let enough = usize::try_from(rules.needed.max(1)).unwrap_or(usize::MAX);
+        if counts.len() < enough {
+            return Err(bad("not signed by enough publishers"));
         }
-        let mut signed = CONTENT_TAG.to_vec();
-        signed.extend_from_slice(e.manifest.as_bytes());
-        VerifyingKey::from_bytes(&key)
-            .and_then(|k| k.verify_strict(&signed, &Signature::from_bytes(&sig)))
-            .map_err(|_| bad("package signature"))?;
+        let first = counts.next().ok_or(bad("package signature"))?;
         if rules.blocked.contains(&hash(e.manifest.as_bytes())) {
             return Err(bad("blocked"));
         }
         let m: Manifest = serde_json::from_str(&e.manifest).map_err(|_| bad("manifest"))?;
+        // Passed on with the signatures that count, and nothing else.
+        let more: Vec<Signed> = counts.collect();
+        let text = if all.len() == 1 {
+            text.to_owned()
+        } else {
+            serde_json::to_string(&Envelope {
+                manifest: e.manifest,
+                key: first.key,
+                sig: first.sig,
+                more,
+            })
+            .map_err(|_| bad("package"))?
+        };
         if m.v != 1 || !is_name(&m.book) || !is_lang(&m.lang) {
             return Err(bad("manifest"));
         }
@@ -232,7 +252,7 @@ impl Package {
             lang: m.lang,
             version: m.version,
             pages,
-            text: text.to_owned(),
+            text,
         })
     }
 }

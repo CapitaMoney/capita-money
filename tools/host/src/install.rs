@@ -544,7 +544,7 @@ fn put_version(machine: &Machine, from: &Path, list: &List) -> Result<(), String
                 machine.folder(&below, 0o755, None)?;
             }
         }
-        let runs = name == "capita-host" || name.starts_with("bin/");
+        let runs = ["capita-host", "capita-holder"].contains(&name) || name.starts_with("bin/");
         machine.write(&target, &bytes, if runs { 0o755 } else { 0o644 }, None)?;
     }
     let copied = List::checked(&new)?;

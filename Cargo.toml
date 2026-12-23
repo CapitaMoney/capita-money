@@ -25,12 +25,14 @@ members = [
     "crates/capita-prints",
     "crates/capita-rulefile",
     "crates/capita-rules",
+    "crates/capita-signers",
     "pallets/ballot",
     "pallets/capita",
     "pallets/credential",
     "pallets/door",
     "pallets/funnel",
     "pallets/family",
+    "pallets/holders",
     "pallets/kudos",
     "pallets/market",
     "pallets/works",
@@ -48,6 +50,7 @@ members = [
     "services/works",
     "tools/ballot-trustee",
     "tools/economy",
+    "tools/holder",
     "tools/host",
     "tools/rule-check",
 ]
@@ -75,6 +78,7 @@ default-members = [
     "crates/capita-rulefile",
     "crates/capita-rules",
     "tools/economy",
+    "crates/capita-signers",
     "tools/rule-check",
 ]
 
@@ -103,6 +107,7 @@ capita-mrtd = { path = "crates/capita-mrtd", default-features = false }
 capita-person-key = { path = "crates/capita-person-key", default-features = false }
 capita-marks = { path = "crates/capita-marks" }
 capita-prints = { path = "crates/capita-prints" }
+capita-signers = { path = "crates/capita-signers" }
 capita-rulefile = { path = "crates/capita-rulefile" }
 capita-rules = { path = "crates/capita-rules", default-features = false }
 pallet-capita = { path = "pallets/capita", default-features = false }
@@ -112,6 +117,7 @@ pallet-capita-credential = { path = "pallets/credential", default-features = fal
 pallet-capita-door = { path = "pallets/door", default-features = false }
 pallet-capita-funnel = { path = "pallets/funnel", default-features = false }
 pallet-capita-family = { path = "pallets/family", default-features = false }
+pallet-capita-holders = { path = "pallets/holders", default-features = false }
 pallet-capita-kudos = { path = "pallets/kudos", default-features = false }
 pallet-capita-market = { path = "pallets/market", default-features = false }
 pallet-capita-works = { path = "pallets/works", default-features = false }

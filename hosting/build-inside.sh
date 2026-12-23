@@ -22,8 +22,12 @@ done
 # find the versions of Cargo.lock and take the newest of the day.
 export WASM_BUILD_WORKSPACE_HINT=/src
 
-services=(capita-host capita-chat-relay capita-chat-mailbox capita-door capita-issuer capita-keyshare capita-works)
-cargo build --release --locked "${targets[@]}" -p capita-host -p capita-chat-relay -p capita-chat-mailbox \
+# Some libraries write the time of the build into the program. Always the same
+# one: what is kept from an earlier build has that of an older commit in it.
+stamp=$SOURCE_DATE_EPOCH; export SOURCE_DATE_EPOCH=1767225600
+
+services=(capita-host capita-holder capita-chat-relay capita-chat-mailbox capita-door capita-issuer capita-keyshare capita-works)
+cargo build --release --locked "${targets[@]}" -p capita-host -p capita-holder -p capita-chat-relay -p capita-chat-mailbox \
   -p capita-door-service -p capita-issuer -p capita-keyshare-service -p capita-works-service \
   --features capita-issuer/openssl-built-in
 if [ "$NODE" = 1 ]; then
@@ -36,9 +40,11 @@ for a in $ARCHS; do
   mkdir -p "$out/bin" "$out/rules" "$out/content" "$out/desk" "$out/trust"
   for s in "${services[@]}"; do
     install -m 755 "/target/${triple[$a]}/release/$s" "$out/bin/$s"
-    "${strip[$a]}" --strip-all "$out/bin/$s"
+    # The linker's own number of a program is made from parts that are cut off
+    # here, and differs when only those do.
+    "${strip[$a]}" --strip-all --remove-section=.note.gnu.build-id "$out/bin/$s"
   done
-  mv "$out/bin/capita-host" "$out/capita-host"
+  mv "$out/bin/capita-host" "$out/bin/capita-holder" "$out/"
   cp rules/*.toml rules/*.csv "$out/rules/"
   cp app/content/* "$out/content/"
   cp -r services/desk/. "$out/desk/"
@@ -57,7 +63,7 @@ json.dump({"v": 1, "name": "capita-host", "version": os.environ["VERSION"], "num
            "commit": os.environ["COMMIT"], "arch": arch, "files": dict(sorted(files.items()))},
           open(os.path.join(out, "package.json"), "w"), indent=1)
 PY
-  tar c -C /tmp/pack --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE_DATE_EPOCH" --format=gnu "$name" | gzip -9n > "/dist/$name.tar.gz"
+  tar c -C /tmp/pack --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$stamp" --format=gnu "$name" | gzip -9n > "/dist/$name.tar.gz"
 done
 # The chain's own program: what an upgrade puts on the chain. Anybody can
 # build it again and compare before a vote or a signature.
@@ -66,5 +72,13 @@ if [ "$NODE" = 1 ]; then
   [ "$(sha256sum "${wasm[@]}" | cut -c1-64 | sort -u | wc -l)" = 1 ] || { echo "the chain's program differs between processors" >&2; exit 1; }
   install -m 644 "${wasm[0]}" "/dist/capita-runtime-$VERSION.wasm"
 fi
-cd /dist && rm -f SHA256SUMS && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
+cd /dist && rm -f SHA256SUMS capita-release.json && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
+# The same as a list for several people to sign (ADR 0102): capita-holder sign.
+python3 -I - > capita-release.json <<'PY'
+import json, os
+files = dict(reversed(l.split()) for l in open("SHA256SUMS"))
+text = json.dumps({"v": 1, "version": os.environ["VERSION"], "number": int(os.environ["NUMBER"]),
+                   "commit": os.environ["COMMIT"], "files": dict(sorted(files.items()))}, separators=(",", ":"))
+print(json.dumps({"list": text, "signatures": []}, indent=1))
+PY
 chown -R "$OWNER" /dist

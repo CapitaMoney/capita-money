@@ -20,6 +20,7 @@ use capita_host::backup;
 use capita_host::check::{self, State};
 use capita_host::install::{self, Wishes};
 use capita_host::machine::{said, Machine};
+use capita_host::release;
 use capita_host::services::SERVICES;
 use capita_host::writer;
 
@@ -35,8 +36,11 @@ const USAGE: &str = "capita-host – run services of Capita Money at home
        --domain <name>         domain of a relay
        --url <https://...>     where a share holder is reached
   capita-host check [--json]                  is all well? (sudo: looks at more)
+  sudo capita-host update [--from <folder or https://...>]
+                                              the newest version enough people have signed; goes back
+                                              by itself if it does not run
   sudo capita-host update <package.tar.gz> --sha256 <hash>
-                                              a newer version; goes back by itself if it does not run
+                                              this package, by the hash the project publishes
   sudo capita-host back                       the version before
   sudo capita-host backup <file> [--passphrase-file <file>]
   sudo capita-host restore <file> [--passphrase-file <file>]
@@ -50,6 +54,7 @@ struct Words {
     root: Option<PathBuf>,
     wishes: Wishes,
     sha256: Option<String>,
+    from: Vec<String>,
     passphrase_file: Option<PathBuf>,
     json: bool,
     with_data: bool,
@@ -61,6 +66,7 @@ fn words() -> Result<Words, String> {
         root: None,
         wishes: Wishes::default(),
         sha256: None,
+        from: Vec::new(),
         passphrase_file: None,
         json: false,
         with_data: false,
@@ -78,6 +84,7 @@ fn words() -> Result<Words, String> {
             "--domain" => w.wishes.domain = Some(value()?),
             "--url" => w.wishes.url = Some(value()?),
             "--sha256" => w.sha256 = Some(value()?),
+            "--from" => w.from.push(value()?),
             "--passphrase-file" => w.passphrase_file = Some(PathBuf::from(value()?)),
             "--json" => w.json = true,
             "--with-data" => w.with_data = true,
@@ -136,11 +143,15 @@ fn run() -> Result<ExitCode, String> {
             install::install(&machine, folder, rest, &w.wishes)?
         }
         "update" => {
-            let hash = w
-                .sha256
-                .as_deref()
-                .ok_or("--sha256 <hash>: the package's hash, as the project publishes it")?;
-            install::update(&machine, one_file(rest)?, hash)?
+            if rest.is_empty() && w.sha256.is_none() {
+                release::update_signed(&machine, &w.from)?
+            } else {
+                let hash = w
+                    .sha256
+                    .as_deref()
+                    .ok_or("--sha256 <hash>: the package's hash, as the project publishes it")?;
+                install::update(&machine, one_file(rest)?, hash)?
+            }
         }
         "back" => install::back(&machine)?,
         // Called by `update` in the version it turned to.
