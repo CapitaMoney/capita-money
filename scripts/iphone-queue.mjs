@@ -5,7 +5,8 @@
 // ran and failed has found something, and stays for a person to repair.
 // Looks at open pull requests (`ios`, needed for the merge), then at main
 // (`ios`, `iphone`), each at its newest state: older ones are overtaken.
-//   GITHUB_TOKEN=… node scripts/iphone-queue.mjs [--dry]
+//   GITHUB_TOKEN=… node scripts/iphone-queue.mjs [--dry | --json]
+// --dry shows what a round would do, --json prints the list; both send nothing.
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
@@ -67,6 +68,7 @@ async function main() {
       list.push({ where, name, id: job.id, url: job.html_url, state: stateOf(job, notes), tries: (await api(`actions/jobs/${job.id}`)).run_attempt });
     }
   }
+  if (process.argv.includes("--json")) return console.log(JSON.stringify({ at: new Date().toISOString(), jobs: list.map(({ where, name, url, state }) => ({ where, name, url, state })) }));
   const sent = [];
   for (const job of toSend(list)) {
     // Refused while other jobs of the same run still work: then the next round sends it.
