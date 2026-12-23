@@ -514,7 +514,7 @@ impl Chaos {
 }
 
 /// The clock goes on by `secs`, and the blocks do what falls due.
-fn pass(secs: u64) {
+pub(crate) fn pass(secs: u64) {
     let from = System::block_number();
     let to = from + 1 + u32::try_from(secs / 6).unwrap();
     let now = Capita::now().secs() + secs;
@@ -535,7 +535,7 @@ fn pass(secs: u64) {
 }
 
 /// What must hold whatever happened.
-fn holds() -> Result<(), String> {
+pub(crate) fn holds() -> Result<(), String> {
     #[cfg(feature = "try-runtime")]
     {
         let block = System::block_number();

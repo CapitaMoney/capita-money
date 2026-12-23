@@ -57,6 +57,7 @@ mod benchmarking;
 pub mod days;
 pub use days::DAYS_PER_BLOCK;
 pub mod history;
+pub mod migrations;
 pub mod weights;
 pub use weights::WeightInfo;
 
@@ -238,7 +239,12 @@ pub mod pallet {
     use frame_support::traits::UnixTime;
     use frame_system::pallet_prelude::*;
 
+    /// The form of the stored records; [`crate::migrations`] brings older
+    /// ones up to it.
+    pub const STORAGE_VERSION: StorageVersion = StorageVersion::new(1);
+
     #[pallet::pallet]
+    #[pallet::storage_version(STORAGE_VERSION)]
     pub struct Pallet<T>(_);
 
     /// What the runtime supplies. Account identifiers must be 32 bytes, the
