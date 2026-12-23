@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Sends iPhone jobs again that never got one of GitHub's few Macs, until all
+# are through (scripts/iphone-queue.mjs). Every half hour by itself; at once:
+# Actions → iphone-queue → Run workflow. The table lies in each run's summary.
+# It starts existing jobs again and nothing else; what is needed for a merge
+# stays needed.
+name: iphone-queue
+on:
+  schedule:
+    - cron: "11,41 * * * *"
+  workflow_dispatch:
+  pull_request:
+    paths: ["scripts/iphone-queue*", ".github/workflows/iphone-queue.yml"]
+permissions:
+  contents: read
+jobs:
+  test:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v5
+      - run: node --test scripts/iphone-queue.test.mjs
+      - run: node scripts/iphone-queue.mjs --dry
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+  send:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: iphone-queue
+    permissions:
+      contents: read
+      actions: write # start a job again
+      checks: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v5
+      - run: node scripts/iphone-queue.mjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
