@@ -2,19 +2,21 @@
 """Weights measured on a faster computer, as the reference machine would have
 measured them (docs/adr/0082-chain-in-operation.md).
 
-  scripts/scale-weights.py NEW OLD OUT --by 2.5 [--versions present renew …]
+  scripts/scale-weights.py NEW OLD OUT --by 3 [--versions present renew …]
 
 NEW   the file scripts/benchmark-pallet.sh wrote on this computer
-OLD   the file it replaces ("-": none): no call reads or writes less than it
-      claimed before, for a benchmark need not meet every case
+OLD   the file it replaces ("-": none): no call claims less than before –
+      time, reads, writes, proof size –, for a benchmark need not meet every
+      case, and the old time may come from the reference machine
 --by  how much slower the reference machine is: compare calls whose code did
-      not change since they were measured there
+      not change since they were measured there, and take the slowest
 --versions  calls measured with one version of the rules in force, which meet
       an account that slept across 16: 15 more reads, 250 µs more. A call
       named twice brings two such accounts.
 """
 import argparse
 import re
+import sys
 from collections import Counter
 from pathlib import Path
 
@@ -29,48 +31,87 @@ args = parser.parse_args()
 FN = re.compile(r"^\tfn (\w+)\(.*\{$")
 PARTS = re.compile(r"Weight::from_parts\((\d[\d_]*), (\d[\d_]*)\)")
 FIXED = re.compile(r"\.(reads|writes)\((\d+)_u64\)\)$")
+EACH = re.compile(r"\.(reads|writes)\(\((\d+)_u64\)\.saturating_mul\((\w+)\.into\(\)\)\)\)$")
+PER = re.compile(r"\.saturating_mul\((\w+)\.into\(\)\)")
 
 
 def number(text):
     return int(text.replace("_", ""))
 
 
-def fixed(path):
-    """What each call claims whatever its parameters: proof size, reads, writes."""
-    claims, call = {}, None
+def claims(path):
+    """What each call claims: {call: {(what, parameter or None): number}}."""
+    found, call = {}, None
     for line in Path(path).read_text().splitlines():
         if m := FN.match(line):
             call = m[1]
-            claims.setdefault(call, {"proof": 0, "reads": 0, "writes": 0})
-        elif call and "saturating_mul" not in line:
+            # A file holds every call twice (two databases), with the same numbers.
+            found[call] = Counter()
+        elif call:
+            per = (PER.search(line) or [None, None])[1]
             if m := PARTS.search(line):
-                claims[call]["proof"] = number(m[2])
-            if m := FIXED.search(line):
-                claims[call][m[1]] = int(m[2])
-    return claims
+                found[call]["time", per] += number(m[1])
+                found[call]["proof", per] += number(m[2])
+            elif m := EACH.search(line):
+                found[call][m[1], m[3]] += int(m[2])
+            elif m := FIXED.search(line):
+                found[call][m[1], None] += int(m[2])
+    return found
 
 
-before = fixed(args.old) if args.old != "-" else {}
+measured = claims(args.new)
+before = claims(args.old) if args.old != "-" else {}
 sleepers = Counter(args.versions)
-out, call = [], None
+if unknown := set(sleepers) - set(measured):
+    sys.exit(f"no such call: {', '.join(sorted(unknown))}")
+
+
+def scaled(call):
+    """What each call shall claim."""
+    claim = Counter()
+    for (what, per), value in measured[call].items():
+        claim[what, per] = round(value * args.by) if what == "time" else value
+    claim["time", None] += sleepers[call] * 250_000_000
+    claim["reads", None] += sleepers[call] * 15
+    for key, value in before.get(call, {}).items():
+        if value > claim[key]:
+            print(f"{call}: {' per '.join(filter(None, key))} stays {value:_} (measured: {claim[key]:_})")
+            claim[key] = value
+    return claim
+
+
+out, call, claim, written = [], None, Counter(), set()
+
+
+def finish():
+    """Everything a call shall claim has found its line."""
+    if call and (missing := {key for key, value in claim.items() if value} - written):
+        sys.exit(f"{call}: no line for {missing}; add it by hand to {args.new}")
+
+
 for line in Path(args.new).read_text().splitlines():
     if m := FN.match(line):
-        call = m[1]
-    floor = before.get(call, {})
-    each = "saturating_mul" in line
+        finish()
+        call, claim, written = m[1], scaled(m[1]), set()
+    elif call:
+        per = (PER.search(line) or [None, None])[1]
 
-    def parts(m):
-        time = round(number(m[1]) * args.by) + (0 if each else sleepers[call] * 250_000_000)
-        proof = number(m[2]) if each else max(number(m[2]), floor.get("proof", 0))
-        return f"Weight::from_parts({time:_}, {proof:_})"
+        def parts(_):
+            # The first line of a kind carries the whole, the next ones none.
+            time, proof = (0 if (k, per) in written else claim[k, per] for k in ("time", "proof"))
+            written.update({("time", per), ("proof", per)})
+            return f"Weight::from_parts({time:_}, {proof:_})"
 
-    def entries(m):
-        more = sleepers[call] * 15 if m[1] == "reads" else 0
-        return f".{m[1]}({max(int(m[2]) + more, floor.get(m[1], 0))}_u64))"
-
-    line = PARTS.sub(parts, line)
-    line = line if each else FIXED.sub(entries, line)
-    out.append(line)
+        if PARTS.search(line):
+            line = PARTS.sub(parts, line)
+        elif m := EACH.search(line):
+            written.add((m[1], m[3]))
+            line = line.replace(f"({m[2]}_u64)", f"({claim[m[1], m[3]]}_u64)")
+        elif m := FIXED.search(line):
+            written.add((m[1], None))
+            line = line.replace(f"({m[2]}_u64)", f"({claim[m[1], None]}_u64)")
+    out.append(line.replace(" (the reference machine: docs/adr/0035-secret-ballot.md)", ""))
     if line.startswith("//! WASM-EXECUTION"):
-        out.append(f"//! Then `scripts/scale-weights.py`: times {args.by} for the reference machine (ADR 0082).")
+        out.append(f"//! Then `scripts/scale-weights.py`: times {args.by:g} for the reference machine (ADR 0082).")
+finish()
 Path(args.out).write_text("\n".join(out) + "\n")

@@ -609,8 +609,8 @@ pub mod pallet {
         }
 
         /// Rounded up from what was measured on the runtime
-        /// (`runtime/src/costs.rs`, ADR 0082): the case, the work, the record and the number read, up
-        /// to six entries written.
+        /// (`runtime/src/costs.rs`, ADR 0082): the case, the work, the record
+        /// and the number read, up to six entries written.
         pub fn step_weight() -> Weight {
             T::DbWeight::get()
                 .reads_writes(8, 9)

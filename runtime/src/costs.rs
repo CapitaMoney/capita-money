@@ -12,7 +12,7 @@
 // for more details: <https://www.gnu.org/licenses/>.
 
 //! What the calls cost whose pallets estimate it by hand – market, works,
-//! kudos, family (tasks 2.13, 2.14, 2.49 and later) – measured on this
+//! kudos, family, holders (tasks 2.13, 2.14, 2.33, 2.49) – measured on this
 //! runtime, with the ledger, the claims and the holds they really work
 //! with. A pallet of its own would have to imitate all of that.
 //!
@@ -24,6 +24,7 @@
 //! call catches up on; the purse is full, the lists are as long as they get.
 
 use alloc::vec::Vec;
+use codec::Encode as _;
 
 use capita_core::escrow::{Delivery, Verdict as Sale};
 use capita_core::types::{AccountId as CoreId, Amount, Date, Timestamp};
@@ -38,8 +39,8 @@ use sp_core::crypto::KeyTypeId;
 use sp_runtime::traits::Dispatchable;
 
 use crate::{
-    AccountId, Capita, Credential, Family, Kudos, Market, Runtime, RuntimeCall, RuntimeOrigin,
-    Works,
+    AccountId, Capita, Credential, Family, Holders, Kudos, Market, Runtime, RuntimeCall,
+    RuntimeOrigin, Works,
 };
 
 /// Not a pallet of the chain: the place of these benchmarks.
@@ -149,6 +150,52 @@ fn child_of(
     let bytes = capita_credential::encoding::claim_bytes(&Credential::audience(), &claim);
     let signature = sign(&signer, &bytes)?;
     Ok((child, claim, signature))
+}
+
+/// Most people of a circle.
+const MOST: u32 = 15;
+
+/// A full circle in office. Holders need no account of a person.
+fn circle() -> Result<Vec<AccountId>, BenchmarkError> {
+    setup::<Runtime>();
+    let people: Vec<AccountId> = (0..MOST).map(|n| account("holder", n, 0)).collect();
+    pallet_capita_holders::Holders::<Runtime>::put(pallet_capita_holders::Circle {
+        people: people
+            .clone()
+            .try_into()
+            .map_err(|_| "a circle has too many people")?,
+        needed: MOST / 2 + 1,
+    });
+    Ok(people)
+}
+
+/// The longest call holders may propose.
+fn long_call() -> RuntimeCall {
+    frame_system::Call::remark {
+        remark: alloc::vec![7; 4_090],
+    }
+    .into()
+}
+
+/// As many plans as a circle may have open, of the longest calls.
+fn plans(people: &[AccountId]) {
+    let until = Capita::now().secs() + 7 * DAY;
+    let call: Vec<u8> = long_call().encode();
+    let numbers = 0..MOST * pallet_capita_holders::PLANS_PER_HOLDER;
+    for (number, who) in numbers.clone().zip(people.iter().cycle()) {
+        pallet_capita_holders::Plans::<Runtime>::insert(
+            number,
+            pallet_capita_holders::Plan {
+                by: who.clone(),
+                call: call.clone().try_into().unwrap_or_default(),
+                agreed: alloc::vec![who.clone()].try_into().unwrap_or_default(),
+                enough_since: None,
+                until,
+                version: crate::VERSION.spec_version,
+            },
+        );
+    }
+    pallet_capita_holders::NextPlan::<Runtime>::put(numbers.end);
 }
 
 fn done(call: impl Into<RuntimeCall>, origin: RuntimeOrigin) -> DispatchResult {
@@ -428,6 +475,57 @@ mod benchmarks {
 
     /// A parent acts for a child: what comes on top of the call itself, here
     /// one that ends at its first look (no move waits).
+    #[benchmark]
+    fn holders_accept() -> Result<(), BenchmarkError> {
+        // The last of a full circle, while the one before has all its plans.
+        let people = circle()?;
+        plans(&people);
+        let needed = MOST / 2 + 1;
+        Holders::appoint(RuntimeOrigin::root(), people.clone(), needed)?;
+        let hash = pallet_capita_holders::Appointed::<Runtime>::get()
+            .map(|(circle, _)| circle.using_encoded(sp_io::hashing::blake2_256))
+            .ok_or("no circle appointed")?;
+        for who in people.iter().skip(1) {
+            Holders::accept(by(who), hash)?;
+        }
+        #[block]
+        {
+            Holders::accept(by(&people[0]), hash)?;
+        }
+        assert_eq!(pallet_capita_holders::Plans::<Runtime>::count(), 0);
+        Ok(())
+    }
+
+    #[benchmark]
+    fn holders_propose() -> Result<(), BenchmarkError> {
+        // Every plan but one is open, each as long as a call may be.
+        let people = circle()?;
+        plans(&people);
+        pallet_capita_holders::Plans::<Runtime>::remove(0);
+        let call = long_call();
+        #[block]
+        {
+            Holders::propose(by(&people[0]), alloc::boxed::Box::new(call))?;
+        }
+        assert_eq!(
+            pallet_capita_holders::Plans::<Runtime>::count(),
+            MOST * pallet_capita_holders::PLANS_PER_HOLDER
+        );
+        Ok(())
+    }
+
+    #[benchmark]
+    fn holders_agree() -> Result<(), BenchmarkError> {
+        let people = circle()?;
+        plans(&people);
+        let hash = sp_io::hashing::blake2_256(&long_call().encode());
+        #[block]
+        {
+            Holders::agree(by(&people[1]), 0, hash)?;
+        }
+        Ok(())
+    }
+
     #[benchmark]
     fn family_act_for() -> Result<(), BenchmarkError> {
         first_day();

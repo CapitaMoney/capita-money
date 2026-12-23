@@ -309,7 +309,7 @@ pub mod pallet {
             (
                 T::DbWeight::get()
                     .reads(5)
-                    .saturating_add(Weight::from_parts(200_000_000, 4_736))
+                    .saturating_add(Weight::from_parts(250_000_000, 4_736))
                     .saturating_add(inner.call_weight),
                 inner.class,
             )

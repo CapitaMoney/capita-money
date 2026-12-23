@@ -19,7 +19,8 @@ Until now every test chain started afresh. A chain with members cannot: its runt
 
 ### The storm, livelier
 - The storm of ADR 0081 said less than it seemed to: not one sale had ever gone through. Too many of its people had no account, no money or had left. Now new people keep coming, whoever can do a thing mostly tries it, and the test fails if one of 25 calls never works in twelve storms. (No loan is made: the rules allow no credit line.)
-- **Found by it at once:** whoever asked for the old account with a new key and then locked that new key („my key was stolen") blocked the way for up to a year. The move waited for a key that could take nothing, and a third key was refused because a move was waiting. Locking the new key now ends the move, as withdrawing it did already.
+- **Found on the way:** a move of an account ended in a refusal when somebody had taken the wanted name meanwhile. The old account stayed locked. A taken name no longer holds a move up: the chain derives one.
+- **Looked at and left as it is:** a move whose target account the authority freezes waits until the freeze ends. Only root can cause it, and root can end it.
 
 ### Honest weights
 @@WEIGHTS@@

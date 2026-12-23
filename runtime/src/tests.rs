@@ -1227,30 +1227,55 @@ fn a_refused_move_returns_the_account_to_the_old_key() {
     });
 }
 
-/// A name that is taken – by somebody else while the move waited, or by the
-/// person's own old key – does not keep the person from the account.
+/// A name somebody else took while the move waited does not keep the person
+/// from the account; one taken from the start is refused, to choose again.
 #[test]
 fn a_taken_name_does_not_hold_a_move_up() {
-    dev().execute_with(|| {
-        charlie_is_verified();
-        crate::configs::KeyMoveDelay::set(&0);
-        start_block(2, 6);
-        assert_ok!(run(Dave, 0, pallet_capita::Call::open {}));
+    let asks_for = |name: &str| {
         let again = Claim {
             subject_ref: SubjectRef(Charlie.public().0),
             ..claim(Dave, capita_rules::alpha::DOCUMENT_LEVEL, 2, 365)
         };
         let mut call = request_move(again);
-        if let pallet_capita_credential::Call::request_move { name, .. } = &mut call {
-            *name = Some(b"Charlie".to_vec());
+        if let pallet_capita_credential::Call::request_move { name: wanted, .. } = &mut call {
+            *wanted = Some(name.as_bytes().to_vec());
         }
-        assert_ok!(run(Dave, 1, call));
+        call
+    };
+    dev().execute_with(|| {
+        charlie_is_verified();
+        start_block(2, 6);
+        assert_ok!(run(Dave, 0, pallet_capita::Call::open {}));
+        // Without a waiting time: refused, and nothing has changed.
+        let delay = crate::configs::KeyMoveDelay::get();
+        crate::configs::KeyMoveDelay::set(&0);
+        assert!(run(Dave, 1, asks_for("Charlie")).is_err());
+        assert!(Capita::has_person(&core_id(Charlie)));
+        crate::configs::KeyMoveDelay::set(&delay);
+        assert_ok!(run(Dave, 2, asks_for("Karla")));
         end_block();
-        let dave = Dave.to_account_id();
+
+        start_block(3, 3_606);
+        assert_ok!(run(Eve, 0, pallet_capita::Call::open {}));
+        assert_ok!(run(Eve, 1, present(claim(Eve, 1, 3, 365), Some("Karla"))));
+        end_block();
+
+        skip_to(10);
+        start_block(10, 3_606 + delay);
+        let from = Charlie.to_account_id();
+        let complete = pallet_capita_credential::Call::complete_move { from };
+        assert_ok!(run(Bob, 1, complete));
+        end_block();
+        let named = |name| pallet_identity::IdentitiesNames::<Runtime>::get(name);
+        let (dave, eve) = (Dave.to_account_id(), Eve.to_account_id());
         assert!(Capita::has_person(&core_id(Dave)));
-        let named = pallet_identity::IdentitiesNames::<Runtime>::get(derived_name(&dave));
-        assert_eq!(named, Identity::identity_index_of(&dave));
-        assert!(named.is_some());
+        assert_eq!(
+            named(pallet_identity::IdtyName::from("Karla")),
+            Identity::identity_index_of(&eve)
+        );
+        let derived = named(derived_name(&dave));
+        assert_eq!(derived, Identity::identity_index_of(&dave));
+        assert!(derived.is_some());
     });
 }
 
@@ -3891,12 +3916,13 @@ fn what_was_estimated_by_hand_is_enough() {
             )
         };
         let objection: RuntimeCall = pallet_capita_credential::Call::stop_move {}.into();
+        let inner = claimed(objection.clone());
         let offer = pallet_capita_works::Call::offer {
             item: capita_goods::fingerprint::ContentHash([0; 32]),
         };
         // What a block hook claims for a full block.
-        let block = |step: Weight| {
-            step.saturating_mul(5)
+        let block = |step: Weight, most: u32| {
+            step.saturating_mul(most.into())
                 .saturating_add(<Runtime as frame_system::Config>::DbWeight::get().reads(2))
         };
         for (what, claimed, measured) in [
@@ -3913,7 +3939,10 @@ fn what_was_estimated_by_hand_is_enough() {
             ),
             (
                 "market, a block",
-                block(Market::step_weight()),
+                block(
+                    Market::step_weight(),
+                    pallet_capita_market::SETTLED_PER_BLOCK,
+                ),
                 Measured::market_block(),
             ),
             (
@@ -3933,7 +3962,7 @@ fn what_was_estimated_by_hand_is_enough() {
             ),
             (
                 "works, a block",
-                block(Works::step_weight()),
+                block(Works::step_weight(), pallet_capita_works::SETTLED_PER_BLOCK),
                 Measured::works_block(),
             ),
             (
@@ -3957,6 +3986,37 @@ fn what_was_estimated_by_hand_is_enough() {
                 Measured::family_ask_for_child(),
             ),
             (
+                "holders.accept",
+                claimed(
+                    pallet_capita_holders::Call::accept {
+                        circle_hash: [0; 32],
+                    }
+                    .into(),
+                ),
+                Measured::holders_accept(),
+            ),
+            (
+                "holders.propose",
+                claimed(
+                    pallet_capita_holders::Call::propose {
+                        call: Box::new(objection.clone()),
+                    }
+                    .into(),
+                ),
+                Measured::holders_propose(),
+            ),
+            (
+                "holders.agree",
+                claimed(
+                    pallet_capita_holders::Call::agree {
+                        plan: 0,
+                        call_hash: [0; 32],
+                    }
+                    .into(),
+                ),
+                Measured::holders_agree(),
+            ),
+            (
                 "family.actFor",
                 claimed(
                     pallet_capita_family::Call::act_for {
@@ -3964,7 +4024,8 @@ fn what_was_estimated_by_hand_is_enough() {
                         call: Box::new(objection),
                     }
                     .into(),
-                ),
+                )
+                .saturating_sub(inner),
                 Measured::family_act_for(),
             ),
         ] {

@@ -283,13 +283,13 @@ pub mod pallet {
         }
 
         /// Rounded up from what was measured on the runtime
-        /// (`runtime/src/costs.rs`, ADR 0082): the key, the list and the ledger's view of the giver
-        /// (account, balance, list again) read; the list, the key and every
-        /// ended key written.
+        /// (`runtime/src/costs.rs`, ADR 0082): the key, the list and the
+        /// ledger's view of the giver (account, balance, list again) read;
+        /// the list, the key and every ended key written.
         pub fn reserve_weight() -> Weight {
             T::DbWeight::get()
                 .reads_writes(8, 2_u64.saturating_add(T::MaxOpen::get().into()))
-                .saturating_add(Weight::from_parts(400_000_000, 4_608))
+                .saturating_add(Weight::from_parts(450_000_000, 4_608))
         }
 
         /// Like [`Pallet::reserve_weight`]: one Ed25519

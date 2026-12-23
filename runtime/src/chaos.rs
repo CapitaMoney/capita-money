@@ -921,7 +921,8 @@ fn storm(seed: u64, steps: u32) -> std::collections::BTreeMap<String, u32> {
                 let claimed = call.get_dispatch_info().call_weight;
                 // What a key nobody stands behind may not send never comes in.
                 if who.as_ref().is_some_and(|who| {
-                    WhoSends::sender(who) == Sender::NewKey && !WhoSends::open_to_new_keys(&call)
+                    WhoSends::sender(who, Some(&call)) == Sender::NewKey
+                        && !WhoSends::open_to_new_keys(&call)
                 }) {
                     continue;
                 }

@@ -652,13 +652,14 @@ pub mod pallet {
         }
 
         /// Rounded up from what was measured on the runtime
-        /// (`runtime/src/costs.rs`, ADR 0082): the ledger's view of both accounts, the two records, the
-        /// order, the number and the hold read; eight entries written.
+        /// (`runtime/src/costs.rs`, ADR 0082): the ledger's view of both
+        /// accounts, the two records, the order, the number and the hold
+        /// read; eight entries written.
         pub fn buy_weight() -> Weight {
             T::DbWeight::get()
                 .reads_writes(14, 8)
                 .saturating_add(T::Goods::weight().saturating_mul(3))
-                .saturating_add(Weight::from_parts(550_000_000, 6_656))
+                .saturating_add(Weight::from_parts(620_000_000, 6_656))
         }
 
         /// Like [`Pallet::buy_weight`]: the sale, both
