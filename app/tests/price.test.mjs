@@ -4,7 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import * as P from "../features/wallet/price.js";
+import * as P from "../chain/price.js";
 
 const table = { world: 1, countries: { US: ["USD", 1, 1, 2025], DE: ["EUR", 0.8, 0.9, 2025], IN: ["INR", 0.25, 80, 2025] } };
 const today = { usd: { usd: 1, eur: 0.9, inr: 80 } };
@@ -56,7 +56,7 @@ test("rates: read once a day; offline an old table serves for a week, then none"
 });
 
 test("the shipped table: countries with currency, ratio, rate and year", () => {
-  const { world, countries } = JSON.parse(readFileSync(new URL("../features/wallet/prices.json", import.meta.url)));
+  const { world, countries } = JSON.parse(readFileSync(new URL("../chain/prices.json", import.meta.url)));
   assert.ok(Object.keys(countries).length > 150);
   for (const [cc, [currency, ratio, official, year]] of Object.entries(countries)) {
     assert.match(cc, /^[A-Z]{2}$/);

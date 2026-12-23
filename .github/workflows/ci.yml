@@ -188,8 +188,8 @@ jobs:
       - run: echo "::add-matcher::.github/rust-problem-matcher.json"
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --target wasm32-unknown-unknown
       - run: cargo clippy -p capita-hostile --all-targets -- -D warnings
-      - run: cargo clippy -p capita-chat -p capita-chat-net -p capita-chat-app -p capita-chat-relay -p capita-chat-mailbox --all-targets -- -D warnings
-      - run: cargo test -p capita-chat -p capita-chat-net -p capita-chat-app -p capita-chat-relay
+      - run: cargo clippy -p capita-chat -p capita-chat-net -p capita-chat-app -p capita-chat-relay -p capita-chat-mailbox -p capita-market --all-targets -- -D warnings
+      - run: cargo test -p capita-chat -p capita-chat-net -p capita-chat-app -p capita-chat-relay -p capita-market
       # The NAT lab needs unprivileged user namespaces (Ubuntu's AppArmor
       # restricts them) and nft; without them it skips and says why.
       - run: |

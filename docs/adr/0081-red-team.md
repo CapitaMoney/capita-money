@@ -18,7 +18,7 @@ Fourteen large pieces came together in one day, each with its own tests. Nobody 
 5. **A parent could be blocked for ever** by a child whose account was closed or never came to be: „leads children" counted them. Now only living accounts count.
 6. **Passport reader:** boxes in boxes used up the stack and would have taken the identity service down. At most 16 levels.
 7. **Copyright marks:** a two-megabyte text of nothing but mark tokens kept the checking service busy for most of a minute. One pass now.
-8. **Chat:** any level above 0 counted as verified; the rules ask for an own document check (`verification.document_level`). No known way to use it: a child's account has no key.
+8. **Chat: found, not changed.** Any level above 0 may chat, so also a person only vouched for (level 1), once that way exists. Children cannot: their accounts have no key. Offene Frage: may a vouched person chat, or only after an own document check?
 9. **A move to an account that is not there.** Anybody whose check named the person could ask for a move to a key without an open account: the old account was locked for a move that could not happen. Refused now (`TargetNotReady`). Found by the storm.
 10. **Clocks.** The chain refuses a claim from the future, so an identity service whose clock ran a few seconds early was refused every time. A claim now dates back five minutes.
 
@@ -34,6 +34,13 @@ A fresh review of these repairs, by somebody who had not written them, found mor
 
 Read through without finding a fault: two devices of one account (linked and home key, one place in the census), the front desk with the verification table and the new-member hold, the safe PIN with the look before a vote.
 
+A second fresh review, of those repairs:
+
+18. **The old key could close a frozen account** – older than all of this. The Capita in it would have been burnt and the person shut out for good. Only an account in normal operation can be closed by its key.
+19. **The holder's own lock** („my key was stolen") now outlives every freeze by the authority, with or without a move: the first reopening goes back to that lock, a second one opens the account.
+20. **The next look at a voter** is set anew with every statement, also one that ends earlier; and a person in the new-member hold keeps one place, not two, when the identifier changes.
+21. **The app** said „You take part" also when the chain had refused, and told a voter of a lost place only after a failed vote.
+
 ## Consequences
-+ Each has a test for the repaired behaviour, except 17 (the app part: only read, no test of its own).
++ Each has a test for the repaired behaviour, except 17 and 21 (the app: only read, no test of their own).
 − The storm knows only what it was taught; new calls have to be added to it.

@@ -35,6 +35,17 @@ dir = "content"
 copy_from = []
 # copy_hours = 6
 
+# The market: the sellers' signed lists of offers, their photos and the
+# sealed order letters (ADR 0090). Leave the section out to keep none; it
+# needs a `node` below. While market.open is false nothing new is taken.
+# [market]
+# dir = "market"
+# Hosts to copy newer lists from: their hop.toml files.
+# copy_from = []
+# copy_minutes = 10
+# Each seller may bring market.offers.seller_bytes of photos.
+# max_sellers = 1000
+
 [chain]
 # The node beside the mailbox. Who is a member, which keys an account has,
 # which identity services sign name cards: all read from its chain as the

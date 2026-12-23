@@ -81,8 +81,6 @@ fn vector(name: &str) -> ([u8; 32], Vec<u8>, u64) {
 }
 
 const T0: u64 = 1_800_700_000;
-/// Of an own document check, as the runtime wrote it in the vectors.
-const LEVEL: u8 = 2;
 
 fn chain(shelf: &Arc<Shelf>, now: &Arc<AtomicU64>) -> LiveChain {
     let clock = now.clone();
@@ -91,7 +89,6 @@ fn chain(shelf: &Arc<Shelf>, now: &Arc<AtomicU64>) -> LiveChain {
         Arc::new(move || clock.load(Ordering::SeqCst)),
         60,
         3600,
-        LEVEL,
     )
 }
 
@@ -210,26 +207,4 @@ async fn unverified_and_locked_accounts_do_not_write() {
 async fn an_empty_chain_trusts_nobody() {
     let shelf = Arc::new(Shelf::default());
     assert_eq!(Trusted::read(&Handle(shelf)).await, Ok(Trusted::default()));
-}
-
-/// A child a parent leads stands below the level of an own check (ADR 0052):
-/// it does not chat, even if its account had a key.
-#[tokio::test]
-async fn below_the_level_of_an_own_check_nobody_writes() {
-    let shelf = Arc::new(Shelf::default());
-    let (id, bytes, _) = vector("verified");
-    shelf
-        .values
-        .lock()
-        .unwrap()
-        .insert(map(ACCOUNTS, &id), bytes);
-    let live = LiveChain::new(
-        Arc::new(Handle(shelf)),
-        Arc::new(|| T0),
-        60,
-        3600,
-        LEVEL + 1,
-    );
-    live.refresh(id).await;
-    assert_eq!(may_post(&live, &id, 0), Err(Denied::NotVerified));
 }

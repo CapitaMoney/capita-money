@@ -1,0 +1,761 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! [`Phone`] with text in and out, as the app's module of WebAssembly
+//! passes it on (`crates/capita-chat-wasm`): keys and hashes as hex, the
+//! rest as JSON. Here, and not there, so that it is tested without a
+//! browser.
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use capita_chat::reach::Hop;
+use capita_chat_net::content::hex;
+use capita_chat_net::Transport;
+use capita_core::escrow::{Blame, Delivery, Purchase, Stage};
+use capita_keys::types::{Audience, DeviceKey, Proof};
+use codec::DecodeAll as _;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::banned::Pattern;
+use crate::catalog::{Found, Keep};
+use crate::chain::Ledger;
+use crate::net::MarketError;
+use crate::offer::{Category, Kind, Offer, Photo, Postage, Ways, Zone, CATEGORIES};
+use crate::order::{amount, only_way, About, Reply};
+use crate::phone::{Choice, PerHost, Phone};
+use crate::search::{tiers, Query, Sort};
+use crate::shelf::Shelf;
+use crate::{Account, Fault, MarketRules};
+
+/// What went wrong, for the app's words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    /// [`Fault::code`], or „net", or „app" for a call the app got wrong.
+    pub code: String,
+    /// What it is about.
+    pub about: String,
+}
+
+impl From<Fault> for Problem {
+    fn from(f: Fault) -> Self {
+        Self {
+            code: f.code().to_owned(),
+            about: f.about(),
+        }
+    }
+}
+impl From<MarketError> for Problem {
+    fn from(e: MarketError) -> Self {
+        Self {
+            code: e.code().to_owned(),
+            about: e.about(),
+        }
+    }
+}
+impl From<serde_json::Error> for Problem {
+    fn from(e: serde_json::Error) -> Self {
+        app(&e.to_string())
+    }
+}
+
+fn app(about: &str) -> Problem {
+    Problem {
+        code: "app".into(),
+        about: about.into(),
+    }
+}
+
+fn bytes<const N: usize>(text: &str) -> Result<[u8; N], Problem> {
+    let text = text.trim_start_matches("0x");
+    let bad = || app("not a key");
+    if text.len() != N.saturating_mul(2) || !text.is_ascii() {
+        return Err(bad());
+    }
+    let mut out = [0u8; N];
+    for (i, o) in out.iter_mut().enumerate() {
+        let at = i.saturating_mul(2);
+        let pair = text.get(at..at.saturating_add(2)).ok_or_else(bad)?;
+        *o = u8::from_str_radix(pair, 16).map_err(|_| bad())?;
+    }
+    Ok(out)
+}
+
+fn letters<const N: usize>(text: &str, what: &'static str) -> Result<[u8; N], Problem> {
+    <[u8; N]>::try_from(text.as_bytes()).map_err(|_| Fault::Field(what).into())
+}
+
+fn word(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// `features/market/rules.js` `RULES`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RulesText {
+    open: bool,
+    days: u32,
+    most: usize,
+    title_chars: usize,
+    text_chars: usize,
+    photos: usize,
+    photo_bytes: usize,
+    seller_bytes: usize,
+    changes_per_day: u32,
+    guards: Vec<String>,
+    banned_words: Vec<String>,
+    effort_fee: u64,
+    chain_fresh_secs: u32,
+    chain_stale_secs: u32,
+}
+
+/// The rules from the app's text, and how long a look at the ledger counts
+/// (seconds: fresh, at most).
+///
+/// # Errors
+/// Not the text of rules.
+pub fn rules(text: &str) -> Result<(MarketRules, u32, u32), Problem> {
+    let r: RulesText = serde_json::from_str(text)?;
+    let line = |w: &String| Pattern::read(w).ok_or_else(|| app(w));
+    let rules = MarketRules {
+        open: r.open,
+        days: r.days,
+        most: r.most,
+        title_chars: r.title_chars,
+        text_chars: r.text_chars,
+        photos: r.photos,
+        photo_bytes: r.photo_bytes,
+        seller_bytes: r.seller_bytes,
+        changes_per_day: r.changes_per_day,
+        banned: r.banned_words.iter().map(line).collect::<Result<_, _>>()?,
+        guards: r
+            .guards
+            .iter()
+            .map(|g| bytes(g))
+            .collect::<Result<_, _>>()?,
+        effort_fee: r.effort_fee,
+    };
+    Ok((rules, r.chain_fresh_secs, r.chain_stale_secs))
+}
+
+/// The hosts from the app's text: `[{ key, relays }]`.
+///
+/// # Errors
+/// Not the text of hosts.
+pub fn hosts(text: &str) -> Result<Vec<Hop>, Problem> {
+    #[derive(Deserialize)]
+    struct Host {
+        key: String,
+        relays: Vec<String>,
+    }
+    let list: Vec<Host> = serde_json::from_str(text)?;
+    list.into_iter()
+        .map(|h| {
+            let hop = Hop {
+                key: bytes(&h.key)?,
+                relays: h.relays,
+                direct: Vec::new(),
+            };
+            hop.valid().map_err(|e| app(&e.to_string()))?;
+            Ok(hop)
+        })
+        .collect()
+}
+
+/// The categories, for the app's list: `[{ code, name, kind }]`.
+#[must_use]
+pub fn categories() -> String {
+    let one = |c: &Category| json!({ "code": c.code, "name": c.name, "kind": kind(c.kind) });
+    CATEGORIES.iter().map(one).collect::<Value>().to_string()
+}
+
+fn kind(k: Kind) -> &'static str {
+    match k {
+        Kind::Work => "work",
+        Kind::Thing => "thing",
+        Kind::Service => "service",
+    }
+}
+
+fn kind_of(name: &str) -> Result<Kind, Problem> {
+    match name {
+        "work" => Ok(Kind::Work),
+        "thing" => Ok(Kind::Thing),
+        "service" => Ok(Kind::Service),
+        _ => Err(app("kind")),
+    }
+}
+
+fn delivery(d: Delivery) -> &'static str {
+    match d {
+        Delivery::Digital => "digital",
+        Delivery::PickUp => "pick-up",
+        Delivery::Shipping => "shipping",
+    }
+}
+
+fn delivery_of(name: &str) -> Result<Delivery, Problem> {
+    match name {
+        "digital" => Ok(Delivery::Digital),
+        "pick-up" => Ok(Delivery::PickUp),
+        "shipping" => Ok(Delivery::Shipping),
+        _ => Err(app("delivery")),
+    }
+}
+
+/// An offer as the app writes it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OfferText {
+    id: String,
+    kind: String,
+    category: u8,
+    title: String,
+    #[serde(default)]
+    text: String,
+    lang: String,
+    price: u64,
+    #[serde(default)]
+    photos: Vec<PhotoText>,
+    #[serde(default)]
+    country: Option<String>,
+    #[serde(default)]
+    place: String,
+    #[serde(default)]
+    pick_up: bool,
+    #[serde(default)]
+    post: Vec<PostText>,
+    #[serde(default)]
+    since: u32,
+    declared: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PhotoText {
+    sha256: String,
+    bytes: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PostText {
+    /// Two letters, or nothing for everywhere else.
+    to: Option<String>,
+    /// Hundredths of the currency.
+    cash: u32,
+    currency: String,
+}
+
+impl OfferText {
+    fn of(o: &Offer) -> Self {
+        Self {
+            id: hex(&o.id),
+            kind: kind(o.kind).into(),
+            category: o.category,
+            title: o.title.clone(),
+            text: o.text.clone(),
+            lang: o.lang.clone(),
+            price: o.price,
+            photos: o
+                .photos
+                .iter()
+                .map(|p| PhotoText {
+                    sha256: hex(&p.sha256),
+                    bytes: p.bytes,
+                })
+                .collect(),
+            country: o.country.map(|c| word(&c)),
+            place: o.place.clone(),
+            pick_up: o.ways.pick_up,
+            post: o
+                .ways
+                .post
+                .iter()
+                .map(|p| PostText {
+                    to: match p.zone {
+                        Zone::Country(c) => Some(word(&c)),
+                        Zone::World => None,
+                    },
+                    cash: p.cash,
+                    currency: word(&p.currency),
+                })
+                .collect(),
+            since: o.since,
+            declared: o.declared,
+        }
+    }
+
+    fn offer(self) -> Result<Offer, Problem> {
+        let kind = kind_of(&self.kind)?;
+        let country = |c: &String| letters(c, "country");
+        Ok(Offer {
+            id: bytes(&self.id)?,
+            kind,
+            category: self.category,
+            title: self.title,
+            text: self.text,
+            lang: self.lang,
+            price: self.price,
+            photos: self
+                .photos
+                .iter()
+                .map(|p| {
+                    Ok(Photo {
+                        sha256: bytes(&p.sha256)?,
+                        bytes: p.bytes,
+                    })
+                })
+                .collect::<Result<_, Problem>>()?,
+            country: self.country.as_ref().map(country).transpose()?,
+            place: self.place,
+            ways: Ways {
+                online: kind != Kind::Thing,
+                pick_up: self.pick_up,
+                post: self
+                    .post
+                    .iter()
+                    .map(|p| {
+                        Ok(Postage {
+                            zone: match &p.to {
+                                Some(c) => Zone::Country(letters(c, "postage")?),
+                                None => Zone::World,
+                            },
+                            cash: p.cash,
+                            currency: letters(&p.currency, "postage")?,
+                        })
+                    })
+                    .collect::<Result<_, Problem>>()?,
+            },
+            since: self.since,
+            declared: self.declared,
+        })
+    }
+}
+
+fn offer(o: &Offer) -> Value {
+    serde_json::to_value(OfferText::of(o)).unwrap_or(Value::Null)
+}
+
+fn found(f: &Found) -> Value {
+    json!({
+        "seller": hex(&f.seller),
+        "hash": hex(&f.hash),
+        "offer": offer(&f.offer),
+        "way": only_way(&f.offer).map(delivery),
+    })
+}
+
+/// What somebody looks for, as the app writes it.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+struct QueryText {
+    words: String,
+    kind: Option<String>,
+    categories: Vec<u8>,
+    lang: Option<String>,
+    country: Option<String>,
+    near: Option<String>,
+    min: Option<u64>,
+    max: Option<u64>,
+    seller: Option<String>,
+    hidden: Vec<String>,
+    sort: Option<String>,
+    /// Draws a new order among equals.
+    shuffle: u32,
+    /// How many to give, after how many.
+    count: Option<usize>,
+    from: usize,
+    /// Prices up to this many cents are counted (`tiers`).
+    tiers: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ChangeText {
+    #[serde(default)]
+    put: Vec<OfferText>,
+    #[serde(default)]
+    end: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OrderText {
+    buyer: String,
+    seller: String,
+    hash: String,
+    delivery: String,
+    #[serde(default)]
+    country: Option<String>,
+    #[serde(default)]
+    address: String,
+    #[serde(default)]
+    note: String,
+}
+
+/// How each host took it: `[{ host, code?, about? }]`; a number too where
+/// something was counted.
+fn per_host<R>(done: PerHost<R>, count: impl Fn(R) -> Option<usize>) -> String {
+    let one = |(host, r): ([u8; 32], Result<R, MarketError>)| match r {
+        Ok(r) => json!({ "host": hex(&host), "changed": count(r) }),
+        Err(e) => json!({ "host": hex(&host), "code": e.code(), "about": e.about() }),
+    };
+    done.into_iter().map(one).collect::<Value>().to_string()
+}
+
+fn sale(number: u64, s: &Purchase) -> Value {
+    json!({
+        "number": number,
+        "buyer": hex(&s.buyer.0),
+        "seller": hex(&s.seller.0),
+        "item": hex(&s.item),
+        "order": hex(&s.order),
+        "amount": s.amount.cents(),
+        "delivery": delivery(s.delivery),
+        "stage": match s.stage {
+            Stage::Waiting => "waiting",
+            Stage::Sent => "sent",
+            Stage::Complained => "complained",
+            Stage::Accepted => "accepted",
+            Stage::Paid => "paid",
+            Stage::Refunded => "refunded",
+        },
+        "blamed": s.blame != Blame::None,
+        "bought": s.bought.secs(),
+        "due": s.due.secs(),
+    })
+}
+
+fn about(a: About) -> &'static str {
+    match a {
+        About::Note => "note",
+        About::Sent => "sent",
+        About::Download => "download",
+    }
+}
+
+/// The phone's market, text in and out.
+pub struct Door<T, K> {
+    phone: Phone<T, K>,
+    ledger: Arc<Ledger>,
+    draft: Mutex<Option<(Shelf, Vec<Offer>)>>,
+}
+
+impl<T, K> core::fmt::Debug for Door<T, K> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Door").finish_non_exhaustive()
+    }
+}
+
+impl<T: Transport, K: Keep> Door<T, K> {
+    /// A door to a phone's market.
+    #[must_use]
+    pub fn new(
+        transport: T,
+        hosts: Vec<Hop>,
+        keep: Arc<K>,
+        rules: MarketRules,
+        audience: Audience,
+        ledger: Arc<Ledger>,
+    ) -> Self {
+        Self {
+            phone: Phone::new(transport, hosts, keep, rules, audience, ledger.clone()),
+            ledger,
+            draft: Mutex::new(None),
+        }
+    }
+
+    /// The phone itself.
+    #[must_use]
+    pub fn phone(&self) -> &Phone<T, K> {
+        &self.phone
+    }
+
+    /// Takes what is new from the hosts.
+    pub async fn sync(&self) -> String {
+        per_host(self.phone.sync().await, Some)
+    }
+
+    /// Looks through the offers on the phone: `{ total, found: [{ seller,
+    /// hash, offer, way }], tiers: [[cents, how many], …] }`.
+    ///
+    /// # Errors
+    /// Not the text of a question.
+    pub fn find(&self, query: &str) -> Result<String, Problem> {
+        let q: QueryText = serde_json::from_str(query)?;
+        let all = self.phone.find(&Query {
+            words: q.words,
+            kind: q.kind.as_deref().map(kind_of).transpose()?,
+            categories: q.categories,
+            lang: q.lang,
+            country: q.country.map(|c| letters(&c, "country")).transpose()?,
+            near: q.near,
+            min: q.min,
+            max: q.max,
+            seller: q.seller.map(|s| bytes(&s)).transpose()?,
+            hidden: q
+                .hidden
+                .iter()
+                .map(|h| bytes(h))
+                .collect::<Result<_, _>>()?,
+            sort: match q.sort.as_deref() {
+                None | Some("best") => Sort::Best,
+                Some("newest") => Sort::Newest,
+                Some("cheapest") => Sort::Cheapest,
+                Some("dearest") => Sort::Dearest,
+                Some(_) => return Err(app("sort")),
+            },
+            shuffle: u64::from(q.shuffle),
+        });
+        let tiers: Vec<_> = tiers(&all, q.tiers).into_iter().collect();
+        let page = all.iter().skip(q.from).take(q.count.unwrap_or(50));
+        Ok(json!({
+            "total": all.len(),
+            "found": page.map(found).collect::<Value>(),
+            "tiers": tiers,
+        })
+        .to_string())
+    }
+
+    /// A photo's bytes.
+    ///
+    /// # Errors
+    /// No host has it.
+    pub async fn photo(&self, hash: &str) -> Result<Vec<u8>, Problem> {
+        Ok(self.phone.photo(&bytes(hash)?).await?)
+    }
+
+    /// Whether an offer could stand like this: nothing, or `{ reason, words
+    /// }` the seller should look at once more.
+    ///
+    /// # Errors
+    /// What is wrong with it.
+    pub fn look_over(&self, offer: &str) -> Result<Option<String>, Problem> {
+        let offer = serde_json::from_str::<OfferText>(offer)?.offer()?;
+        let doubt = self.phone.look_over(&offer)?;
+        Ok(doubt.map(|d| json!({ "reason": d.reason.name(), "words": d.words }).to_string()))
+    }
+
+    /// The own offers, also the ones that ran out or were taken down:
+    /// `[{ hash, offer, removed: reason | null }]`.
+    ///
+    /// # Errors
+    /// Not an account.
+    pub fn own(&self, me: &str) -> Result<String, Problem> {
+        let me: Account = bytes(me)?;
+        let one = |o: &Arc<Offer>| {
+            let removed = self.phone.catalog().removed(&me, &o.id);
+            json!({
+                "hash": o.hash().map(|h| hex(&h)).ok(),
+                "offer": offer(o),
+                "removed": removed.map(|n| n.reason.name()),
+            })
+        };
+        let own = self.phone.catalog().own(&me);
+        Ok(own.iter().map(one).collect::<Value>().to_string())
+    }
+
+    /// The last day (since 1970-01-01) the own offers are shown.
+    ///
+    /// # Errors
+    /// Not an account.
+    pub fn until(&self, me: &str) -> Result<Option<u32>, Problem> {
+        let shelf = self.phone.catalog().shelf(&bytes(me)?, self.ledger.now());
+        Ok(shelf.map(|s| s.shelf.until_day))
+    }
+
+    /// Prepares a change of the own offers: `{ put: [offer], end: [id] }`.
+    /// Answers the 32 bytes the money key `signer` (`keys.js` `keyBytes`)
+    /// is to sign.
+    ///
+    /// # Errors
+    /// An offer that does not hold.
+    pub async fn draft(&self, me: &str, signer: &[u8], change: &str) -> Result<[u8; 32], Problem> {
+        let me: Account = bytes(me)?;
+        let signer = DeviceKey::decode_all(&mut &signer[..]).map_err(|_| app("not a money key"))?;
+        let change: ChangeText = serde_json::from_str(change)?;
+        let put = change
+            .put
+            .into_iter()
+            .map(OfferText::offer)
+            .collect::<Result<Vec<_>, _>>()?;
+        let end = change
+            .end
+            .iter()
+            .map(|id| bytes(id))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.phone.sync_own(&me).await;
+        let draft = self.phone.draft(me, signer, put, &end)?;
+        let challenge = draft.0.challenge(self.phone.catalog().audience())?;
+        *self.draft.lock().unwrap_or_else(PoisonError::into_inner) = Some(draft);
+        Ok(challenge)
+    }
+
+    /// Publishes the draft with the proof (`keys.js` `proofBytes`) and the
+    /// photos of new offers. Answers how each host took it.
+    ///
+    /// # Errors
+    /// It does not hold; nobody has seen it then.
+    pub async fn publish(&self, proof: &[u8], photos: &[Vec<u8>]) -> Result<String, Problem> {
+        let proof = Proof::decode_all(&mut &proof[..]).map_err(|_| app("not a proof"))?;
+        let draft = self
+            .draft
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let (shelf, offers) = draft.ok_or_else(|| app("nothing to sign"))?;
+        let done = self.phone.publish(shelf, &offers, photos, proof).await?;
+        Ok(per_host(done, |()| None))
+    }
+
+    /// Gives the hosts the own offers again, with what they lack.
+    ///
+    /// # Errors
+    /// Not an account.
+    pub async fn push(&self, me: &str) -> Result<String, Problem> {
+        Ok(per_host(self.phone.push(&bytes(me)?).await, |()| None))
+    }
+
+    /// What an offer costs delivered this way, in cents of a Capita.
+    ///
+    /// # Errors
+    /// It is gone, or not delivered this way.
+    pub fn cost(&self, seller: &str, hash: &str, way: &str) -> Result<u64, Problem> {
+        let now = self.ledger.now();
+        let found = self
+            .phone
+            .catalog()
+            .offer(&bytes(seller)?, &bytes(hash)?, now)
+            .ok_or(Fault::Gone)?;
+        Ok(amount(&found.offer, delivery_of(way)?, self.phone.rules())?)
+    }
+
+    /// Prepares a purchase: the words of the ledger's call, `{ seller, item,
+    /// order, amount, delivery }`.
+    ///
+    /// # Errors
+    /// What is in the way of buying.
+    pub async fn order(&self, order: &str) -> Result<String, Problem> {
+        let o: OrderText = serde_json::from_str(order)?;
+        let choice = Choice {
+            delivery: delivery_of(&o.delivery)?,
+            country: o.country.map(|c| letters(&c, "country")).transpose()?,
+            address: o.address,
+            note: o.note,
+            buyer: bytes(&o.buyer)?,
+        };
+        let p = self
+            .phone
+            .order(&bytes(&o.seller)?, &bytes(&o.hash)?, choice)
+            .await?;
+        Ok(json!({
+            "seller": hex(&p.seller),
+            "item": hex(&p.item),
+            "order": hex(&p.order),
+            "amount": p.amount,
+            "delivery": delivery(p.delivery),
+        })
+        .to_string())
+    }
+
+    /// The purchases prepared on this phone, the newest first.
+    #[must_use]
+    pub fn bought(&self) -> String {
+        let one = |b: crate::phone::Bought| {
+            json!({
+                "order": hex(&b.payment.order),
+                "seller": hex(&b.payment.seller),
+                "amount": b.payment.amount,
+                "delivery": delivery(b.payment.delivery),
+                "at": b.at,
+                "offer": offer(&b.offer),
+            })
+        };
+        let all = self.phone.bought().into_iter().map(one);
+        all.collect::<Value>().to_string()
+    }
+
+    /// Where a purchase stands on the ledger.
+    ///
+    /// # Errors
+    /// `not-bought`, `other-purchase`, `not-now`.
+    pub async fn stands(&self, order: &str) -> Result<String, Problem> {
+        let (number, s) = self.phone.stands(&bytes(order)?).await?;
+        Ok(sale(number, &s).to_string())
+    }
+
+    /// Gives the letter of a paid purchase to the hosts.
+    ///
+    /// # Errors
+    /// `not-bought`: not on the ledger yet.
+    pub async fn deliver(&self, order: &str) -> Result<String, Problem> {
+        let done = self.phone.deliver(&bytes(order)?).await?;
+        Ok(per_host(done, |()| None))
+    }
+
+    /// Forgets a purchase that was never paid, or is long over.
+    ///
+    /// # Errors
+    /// Not an order.
+    pub fn forget(&self, order: &str) -> Result<(), Problem> {
+        self.phone.forget(&bytes(order)?);
+        Ok(())
+    }
+
+    /// The seller's answers: `[{ about, at, text }]`.
+    ///
+    /// # Errors
+    /// Not ordered here.
+    pub async fn answers(&self, order: &str) -> Result<String, Problem> {
+        let all = self.phone.answers(&bytes(order)?).await?;
+        let one = |r: Reply| json!({ "about": about(r.about), "at": r.at, "text": r.text });
+        Ok(all.into_iter().map(one).collect::<Value>().to_string())
+    }
+
+    /// An order paid at this seller: `{ sale, address, note, delivery,
+    /// offer, fits: true | what differs }`.
+    ///
+    /// # Errors
+    /// `not-bought`; `gone`: no letter yet.
+    pub async fn ordered(&self, me: &str, order: &str) -> Result<String, Problem> {
+        let o = self.phone.ordered(&bytes(me)?, &bytes(order)?).await?;
+        Ok(json!({
+            "sale": sale(o.number, &o.sale),
+            "address": o.slip.address,
+            "note": o.slip.note,
+            "delivery": delivery(o.slip.delivery),
+            "offer": o.offer.as_ref().map(offer),
+            "fits": match &o.fits {
+                Ok(()) => Value::Bool(true),
+                Err(Fault::Gone) => "offer".into(),
+                Err(e) => e.about().into(),
+            },
+        })
+        .to_string())
+    }
+
+    /// Answers an order; `kind`: „note", „sent" or „download".
+    ///
+    /// # Errors
+    /// No letter to answer.
+    pub async fn answer(
+        &self,
+        me: &str,
+        order: &str,
+        kind: &str,
+        text: &str,
+    ) -> Result<String, Problem> {
+        let reply = Reply {
+            about: match kind {
+                "note" => About::Note,
+                "sent" => About::Sent,
+                "download" => About::Download,
+                _ => return Err(app("about")),
+            },
+            at: self.ledger.now(),
+            text: text.to_owned(),
+        };
+        let (me, order) = (bytes(me)?, bytes(order)?);
+        let done = self.phone.answer(&me, &order, &reply).await?;
+        Ok(per_host(done, |()| None))
+    }
+}

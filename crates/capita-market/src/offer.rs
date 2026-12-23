@@ -1,0 +1,381 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! One offer: bytes named by their SHA-256. A shelf ([`crate::shelf`]) names
+//! the hash, so an offer needs no signature of its own, and a changed offer
+//! is another hash under the same [`Offer::id`].
+
+use capita_keys::encoding::sha256;
+
+use crate::bytes::{flag, put_text, text_of, u64_of, Reader};
+use crate::rules::MarketRules;
+use crate::{Fault, Hash};
+
+/// Version byte of the encoding.
+const VERSION: u8 = 1;
+/// The highest price: beyond every wallet, below every overflow.
+pub const MAX_PRICE: u64 = 100_000_000_000;
+/// Most zones a seller names for the cash postage.
+pub const MAX_ZONES: usize = 40;
+/// Longest place („79098 Freiburg").
+pub const MAX_PLACE: usize = 60;
+/// The largest offer as bytes, whatever the rules allow.
+pub const MAX_OFFER: usize = 64 * 1024;
+
+/// What is offered (rule 7, step 1: digital goods and services, and the
+/// flea market).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind {
+    /// A digital work: a file of the registry (rules 27 and 28).
+    Work,
+    /// A tangible thing, new or used.
+    Thing,
+    /// Work done for the buyer and delivered online.
+    Service,
+}
+
+/// A category: its byte, its name for the app, what may stand in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Category {
+    /// The byte on the wire. Never given to another category.
+    pub code: u8,
+    /// The name; the app has the words.
+    pub name: &'static str,
+    /// What stands in it.
+    pub kind: Kind,
+}
+
+const fn category(code: u8, name: &'static str, kind: Kind) -> Category {
+    Category { code, name, kind }
+}
+
+/// All categories. A list to begin with (ADR 0090): new ones may be added,
+/// a code is never used twice.
+pub const CATEGORIES: &[Category] = &[
+    category(1, "music", Kind::Work),
+    category(2, "books", Kind::Work),
+    category(3, "pictures", Kind::Work),
+    category(4, "courses", Kind::Work),
+    category(5, "software", Kind::Work),
+    category(6, "patterns", Kind::Work),
+    category(7, "films", Kind::Work),
+    category(9, "other-works", Kind::Work),
+    category(20, "home", Kind::Thing),
+    category(21, "clothing", Kind::Thing),
+    category(22, "electronics", Kind::Thing),
+    category(23, "media", Kind::Thing),
+    category(24, "children", Kind::Thing),
+    category(25, "tools", Kind::Thing),
+    category(26, "leisure", Kind::Thing),
+    category(27, "handmade", Kind::Thing),
+    category(39, "other-things", Kind::Thing),
+    category(40, "language", Kind::Service),
+    category(41, "design", Kind::Service),
+    category(42, "lessons", Kind::Service),
+    category(43, "computer", Kind::Service),
+    category(44, "advice", Kind::Service),
+    category(59, "other-services", Kind::Service),
+];
+
+/// The category of a code.
+#[must_use]
+pub fn category_of(code: u8) -> Option<&'static Category> {
+    CATEGORIES.iter().find(|c| c.code == code)
+}
+
+/// A photo of an offer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Photo {
+    /// The SHA-256 of its bytes.
+    pub sha256: Hash,
+    /// How many bytes.
+    pub bytes: u32,
+}
+
+/// Where the cash for the postage goes: a country, or everywhere else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Zone {
+    /// A country, by its two letters (ISO 3166).
+    Country([u8; 2]),
+    /// Every country not named.
+    World,
+}
+
+/// What a parcel costs in cash, beside the Capita (rule 7: not fixed, paid
+/// straight to the seller; the app only shows it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Postage {
+    /// To where.
+    pub zone: Zone,
+    /// Hundredths of the currency: postage and packaging.
+    pub cash: u32,
+    /// The currency (ISO 4217).
+    pub currency: [u8; 3],
+}
+
+/// How the buyer gets it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Ways {
+    /// Online: a download, or the result of the work.
+    pub online: bool,
+    /// Picked up at [`Offer::place`].
+    pub pick_up: bool,
+    /// Sent by post to these zones; empty: not sent.
+    pub post: Vec<Postage>,
+}
+
+/// One offer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Offer {
+    /// Stays the same through every change: for a digital work the SHA-256
+    /// of its file, else 32 random bytes. It is the item on the ledger.
+    pub id: [u8; 32],
+    /// What it is.
+    pub kind: Kind,
+    /// [`Category::code`].
+    pub category: u8,
+    /// One line.
+    pub title: String,
+    /// The description.
+    pub text: String,
+    /// The language of both (two or three small letters).
+    pub lang: String,
+    /// In Capita cents, free (rule 2: the app only recommends).
+    pub price: u64,
+    /// Photos, the best first.
+    pub photos: Vec<Photo>,
+    /// The country the thing is in (two capital letters), if it is one.
+    pub country: Option<[u8; 2]>,
+    /// The town, as the seller writes it; public.
+    pub place: String,
+    /// How the buyer gets it.
+    pub ways: Ways,
+    /// The day it was first offered (days since 1970-01-01).
+    pub since: u32,
+    /// „Nothing on the list of what is banned" (rule 13).
+    pub declared: bool,
+}
+
+fn is_country(c: [u8; 2]) -> bool {
+    c.iter().all(u8::is_ascii_uppercase)
+}
+
+fn is_lang(s: &str) -> bool {
+    (2..=3).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase())
+}
+
+/// Text people read: no control signs but line breaks, and none that turn
+/// the writing direction of what stands beside it.
+fn is_readable(text: &str, lines: bool) -> bool {
+    text.chars().all(|c| {
+        (lines && c == '\n')
+            || !(c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+    })
+}
+
+impl Offer {
+    /// The offer as bytes.
+    ///
+    /// # Errors
+    /// A field longer than the format counts.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, Fault> {
+        let mut out = Vec::with_capacity(self.text.len().saturating_add(256));
+        out.push(VERSION);
+        out.extend_from_slice(&self.id);
+        out.push(match self.kind {
+            Kind::Work => 0,
+            Kind::Thing => 1,
+            Kind::Service => 2,
+        });
+        out.push(self.category);
+        put_text(&mut out, &self.title, "title")?;
+        put_text(&mut out, &self.text, "text")?;
+        put_text(&mut out, &self.lang, "language")?;
+        out.extend_from_slice(&self.price.to_le_bytes());
+        out.push(u8::try_from(self.photos.len()).map_err(|_| Fault::Field("photos"))?);
+        for p in &self.photos {
+            out.extend_from_slice(&p.sha256);
+            out.extend_from_slice(&p.bytes.to_le_bytes());
+        }
+        out.extend_from_slice(&self.country.unwrap_or_default());
+        put_text(&mut out, &self.place, "place")?;
+        out.push(u8::from(self.ways.online));
+        out.push(u8::from(self.ways.pick_up));
+        out.push(u8::try_from(self.ways.post.len()).map_err(|_| Fault::Field("postage"))?);
+        for p in &self.ways.post {
+            out.extend_from_slice(&match p.zone {
+                Zone::Country(c) => c,
+                Zone::World => [0, 0],
+            });
+            out.extend_from_slice(&p.cash.to_le_bytes());
+            out.extend_from_slice(&p.currency);
+        }
+        out.extend_from_slice(&self.since.to_le_bytes());
+        out.push(u8::from(self.declared));
+        Ok(out)
+    }
+
+    /// Reads what [`Offer::to_bytes`] wrote. Says nothing about whether the
+    /// offer holds ([`Offer::check`]).
+    ///
+    /// # Errors
+    /// Bytes that are no offer.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, Fault> {
+        if bytes.len() > MAX_OFFER {
+            return Err(Fault::Malformed("offer too long"));
+        }
+        let mut r = Reader::new(bytes);
+        if r.u8("offer version")? != VERSION {
+            return Err(Fault::Malformed("offer version"));
+        }
+        let id = r.array("id")?;
+        let kind = match r.u8("kind")? {
+            0 => Kind::Work,
+            1 => Kind::Thing,
+            2 => Kind::Service,
+            _ => return Err(Fault::Malformed("kind")),
+        };
+        let category = r.u8("category")?;
+        let title = text_of(&mut r, "title")?;
+        let text = text_of(&mut r, "text")?;
+        let lang = text_of(&mut r, "language")?;
+        let price = u64_of(&mut r, "price")?;
+        let count = r.u8("photos")?;
+        let mut photos = Vec::with_capacity(usize::from(count));
+        for _ in 0..count {
+            photos.push(Photo {
+                sha256: r.array("photo")?,
+                bytes: r.u32("photo")?,
+            });
+        }
+        let country: [u8; 2] = r.array("country")?;
+        let place = text_of(&mut r, "place")?;
+        let online = flag(&mut r, "online")?;
+        let pick_up = flag(&mut r, "pick-up")?;
+        let count = r.u8("postage")?;
+        let mut post = Vec::with_capacity(usize::from(count));
+        for _ in 0..count {
+            let zone: [u8; 2] = r.array("zone")?;
+            post.push(Postage {
+                zone: if zone == [0, 0] {
+                    Zone::World
+                } else {
+                    Zone::Country(zone)
+                },
+                cash: r.u32("postage")?,
+                currency: r.array("currency")?,
+            });
+        }
+        let since = r.u32("since")?;
+        let declared = flag(&mut r, "declared")?;
+        r.end("offer")?;
+        Ok(Self {
+            id,
+            kind,
+            category,
+            title,
+            text,
+            lang,
+            price,
+            photos,
+            country: (country != [0, 0]).then_some(country),
+            place,
+            ways: Ways {
+                online,
+                pick_up,
+                post,
+            },
+            since,
+            declared,
+        })
+    }
+
+    /// The hash a shelf names it by.
+    ///
+    /// # Errors
+    /// As [`Offer::to_bytes`].
+    pub fn hash(&self) -> Result<Hash, Fault> {
+        Ok(sha256(&self.to_bytes()?))
+    }
+
+    /// Whether the offer is one: every field within the rules, fields that
+    /// fit each other, nothing banned by its title. Whose it is, and whether
+    /// they may sell it, is asked elsewhere ([`crate::chain`]).
+    ///
+    /// # Errors
+    /// The first thing wrong with it.
+    pub fn check(&self, rules: &MarketRules) -> Result<(), Fault> {
+        let field = |ok: bool, name| if ok { Ok(()) } else { Err(Fault::Field(name)) };
+        let title = self.title.chars().count();
+        field(
+            title <= rules.title_chars
+                && !self.title.trim().is_empty()
+                && is_readable(&self.title, false),
+            "title",
+        )?;
+        field(
+            self.text.chars().count() <= rules.text_chars && is_readable(&self.text, true),
+            "text",
+        )?;
+        field(is_lang(&self.lang), "language")?;
+        field((1..=MAX_PRICE).contains(&self.price), "price")?;
+        field(
+            category_of(self.category).is_some_and(|c| c.kind == self.kind),
+            "category",
+        )?;
+        let largest = u32::try_from(rules.photo_bytes).unwrap_or(u32::MAX);
+        field(
+            self.photos.len() <= rules.photos
+                && self.photos.iter().all(|p| (1..=largest).contains(&p.bytes)),
+            "photos",
+        )?;
+        field(
+            self.place.chars().count() <= MAX_PLACE && is_readable(&self.place, false),
+            "place",
+        )?;
+        field(self.country.is_none_or(is_country), "country")?;
+        self.check_ways()?;
+        if !self.declared {
+            return Err(Fault::NotDeclared);
+        }
+        crate::banned::check(self, &rules.banned).map(|_| ())
+    }
+
+    fn check_ways(&self) -> Result<(), Fault> {
+        let field = |ok: bool, name| if ok { Ok(()) } else { Err(Fault::Field(name)) };
+        let w = &self.ways;
+        match self.kind {
+            // Rule 7: a thing is picked up or sent; it is somewhere.
+            Kind::Thing => {
+                field(!w.online && (w.pick_up || !w.post.is_empty()), "delivery")?;
+                field(self.country.is_some(), "country")?;
+                field(!w.pick_up || !self.place.trim().is_empty(), "place")?;
+            }
+            // Work in person is a later step (rule 7).
+            Kind::Work | Kind::Service => {
+                field(w.online && !w.pick_up && w.post.is_empty(), "delivery")?;
+            }
+        }
+        field(w.post.len() <= MAX_ZONES, "postage")?;
+        let mut zones: Vec<Zone> = w.post.iter().map(|p| p.zone).collect();
+        zones.sort_unstable();
+        let named = zones.len();
+        zones.dedup();
+        field(
+            zones.len() == named
+                && w.post.iter().all(|p| {
+                    p.currency.iter().all(u8::is_ascii_uppercase)
+                        && match p.zone {
+                            Zone::Country(c) => is_country(c),
+                            Zone::World => true,
+                        }
+                }),
+            "postage",
+        )
+    }
+
+    /// The cash postage to a country, if the seller sends there.
+    #[must_use]
+    pub fn postage_to(&self, country: [u8; 2]) -> Option<&Postage> {
+        let to = |zone| self.ways.post.iter().find(move |p| p.zone == zone);
+        to(Zone::Country(country)).or_else(|| to(Zone::World))
+    }
+}

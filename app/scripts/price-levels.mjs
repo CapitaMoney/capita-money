@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Writes features/wallet/prices.json: per country the currency and the price
+// Writes chain/prices.json: per country the currency and the price
 // level ratio (PPP conversion factor / official exchange rate, same year),
 // and the yardstick: the price level of the median person on earth.
 // Numbers: © World Bank, World Development Indicators, CC BY 4.0. Currencies:
 // Unicode CLDR. Run once a year: node scripts/price-levels.mjs
 import { writeFileSync } from "node:fs";
-import { medianLevel } from "../features/wallet/price.js";
+import { medianLevel } from "../chain/price.js";
 
 // The World Bank's API answers 502 now and then: a few tries.
 const get = async (url, tries = 5) => {
@@ -48,7 +48,7 @@ const sorted = Object.fromEntries(Object.entries(countries).sort(([a], [b]) => a
 // US's, not an average, not weighted by money spent, not by members.
 const latest = new Map(people.sort((a, b) => a.date - b.date).map((x) => [x.country.id, x.value]));
 const world = medianLevel(Object.entries(sorted).map(([cc, [, ratio]]) => [ratio, latest.get(cc) ?? 0]));
-writeFileSync(new URL("../features/wallet/prices.json", import.meta.url),
+writeFileSync(new URL("../chain/prices.json", import.meta.url),
   JSON.stringify({ source: "World Bank, World Development Indicators (PA.NUS.PPP / PA.NUS.FCRF / SP.POP.TOTL), CC BY 4.0", world, fields: ["currency", "ratio", "official rate", "year"], countries: sorted })
     .replace(/(\],)/g, "$1\n") + "\n");
 console.log(`${Object.keys(sorted).length} countries, median person's price level ${world}`);

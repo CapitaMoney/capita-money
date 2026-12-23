@@ -13,6 +13,9 @@
 //! - Texts: with a `[content]` section it also keeps the signed content
 //!   packages (help, rule explanations) and gives them to whoever asks,
 //!   members or not (ADR 0055): one more mirror, over the chat network.
+//! - The market: with a `[market]` section it also keeps the sellers'
+//!   signed lists of offers, their photos and the sealed order letters
+//!   (ADR 0090). It needs a chain: who may sell is asked there.
 //! - The values come from the rules file (`chat.*`); what is the
 //!   operator's own (ports, store, how many boxes) from the configuration.
 //!
@@ -37,6 +40,9 @@ use capita_chat_net::live::{LiveChain, Source, Trusted};
 use capita_chat_net::store_fs::FsStore;
 use capita_chat_net::transport::BoxFuture;
 use capita_keys::types::{AccountBytes, Audience, DeviceKey};
+use capita_market::catalog::FolderKeep;
+use capita_market::chain::Ledger;
+use capita_market::MarketRules;
 use capita_rulefile::RuleSet;
 use rustls_pki_types::pem::PemObject as _;
 use rustls_pki_types::CertificateDer;
@@ -47,6 +53,12 @@ pub const ACCOUNTS_RELOAD: Duration = Duration::from_secs(30);
 
 /// Hours between two copies of the texts, unless the operator says more.
 const COPY_HOURS: u64 = 6;
+/// Minutes between two copies of the market's offers.
+const COPY_MINUTES: u64 = 10;
+/// Hours between two looks through what the market's folder holds.
+const TEND_HOURS: u64 = 6;
+/// Sellers a host keeps, unless the operator says otherwise.
+const MAX_SELLERS: usize = 1_000;
 
 /// Lower-case hex.
 #[must_use]
@@ -444,6 +456,8 @@ pub struct Settings {
     pub sweep_minutes: Option<u64>,
     /// Texts it keeps for everybody. Left out: none.
     pub content: Option<ContentSettings>,
+    /// Offers to keep and give, if this host does (ADR 0090).
+    pub market: Option<MarketSettings>,
     /// Who the members are.
     pub chain: ChainSettings,
 }
@@ -460,6 +474,22 @@ pub struct ContentSettings {
     pub copy_from: Vec<PathBuf>,
     /// Hours between two copies.
     pub copy_hours: Option<u64>,
+}
+
+/// Where the market's offers are (`[market]`).
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MarketSettings {
+    /// The folder for lists, offers, photos and order letters.
+    pub dir: PathBuf,
+    /// Hosts to copy newer lists from (their `hop.toml` files).
+    #[serde(default)]
+    pub copy_from: Vec<PathBuf>,
+    /// Minutes between two copies.
+    pub copy_minutes: Option<u64>,
+    /// Sellers it keeps at most; each may bring `market.offers.seller_bytes`
+    /// of photos.
+    pub max_sellers: Option<usize>,
 }
 
 /// The rule values of texts (`content.*`) from a rules file.
@@ -528,7 +558,6 @@ impl ChainSettings {
                     system_clock(),
                     values.chain_fresh_secs,
                     values.chain_stale_secs,
-                    values.document_level,
                 );
                 Ok((Arc::new(Members::Chain(live)), genesis, trusted))
             }
@@ -569,6 +598,10 @@ impl Settings {
         fix(&mut s.key_file);
         s.chain.accounts_file.iter_mut().for_each(fix);
         s.trust_ca_files.iter_mut().for_each(fix);
+        if let Some(m) = &mut s.market {
+            let named = core::iter::once(&mut m.dir).chain(&mut m.copy_from);
+            named.for_each(fix);
+        }
         if let Some(c) = &mut s.content {
             fix(&mut c.dir);
             c.copy_from.iter_mut().for_each(fix);
@@ -671,8 +704,6 @@ pub struct ChatValues {
     pub chain_fresh_secs: u32,
     /// `chat.chain_stale_secs`.
     pub chain_stale_secs: u32,
-    /// `verification.document_level`.
-    pub document_level: u8,
 }
 
 impl ChatValues {
@@ -694,7 +725,6 @@ impl ChatValues {
             forum_keep_days: c.forum_keep_days.value,
             chain_fresh_secs: c.chain_fresh_secs.value,
             chain_stale_secs: c.chain_stale_secs.value,
-            document_level: rules.verification.document_level.value,
         })
     }
 
@@ -786,6 +816,9 @@ pub async fn start(s: &Settings) -> Result<Running, String> {
     if let Some(c) = &s.content {
         start_content(&transport, c, content_rules(&s.rules)?)?;
     }
+    if let Some(m) = &s.market {
+        start_market(&transport, m, s, &values, audience)?;
+    }
     let host = Host::start(transport, checker, store, values.host_config(s)).await;
     if let Members::File(file) = &*chain {
         let weak = Arc::downgrade(file);
@@ -839,6 +872,68 @@ fn start_content(
                 }
             }
             tokio::time::sleep(Duration::from_secs(hours.saturating_mul(3600))).await;
+        }
+    });
+    Ok(())
+}
+
+/// Keeps and gives the market's offers, copies from other hosts and looks
+/// through its folder now and then. Ends with the program.
+fn start_market(
+    transport: &IrohTransport,
+    m: &MarketSettings,
+    s: &Settings,
+    values: &ChatValues,
+    audience: Audience,
+) -> Result<(), String> {
+    let node = s
+        .chain
+        .node
+        .as_ref()
+        .ok_or("[market] needs a chain: name `node` in [chain]")?;
+    let rules = RuleSet::read(&s.rules).map_err(|e| e.to_string())?;
+    let rules = MarketRules::read(&rules)?;
+    if !rules.open {
+        tracing::info!("the market is closed (market.open): no new offers are taken");
+    }
+    let ledger = Arc::new(Ledger::new(
+        Arc::new(NodeSource::new(node)),
+        system_clock(),
+        values.chain_fresh_secs,
+        values.chain_stale_secs,
+    ));
+    let keep = Arc::new(FolderKeep::open(m.dir.clone())?);
+    let max = m.max_sellers.unwrap_or(MAX_SELLERS);
+    let host = capita_market::net::Host::new(keep, rules, audience, ledger, max);
+    let host = Arc::new(host);
+    tokio::spawn(capita_market::net::serve(transport.clone(), host.clone()));
+    let tended = host.clone();
+    tokio::spawn(async move {
+        loop {
+            tended.tend().await;
+            tokio::time::sleep(Duration::from_secs(TEND_HOURS.saturating_mul(3600))).await;
+        }
+    });
+    let peers = m
+        .copy_from
+        .iter()
+        .map(|f| HopFile::read(f))
+        .collect::<Result<Vec<_>, _>>()?;
+    if peers.is_empty() {
+        return Ok(());
+    }
+    let minutes = m.copy_minutes.unwrap_or(COPY_MINUTES).max(1);
+    let transport = transport.clone();
+    tokio::spawn(async move {
+        loop {
+            for peer in &peers {
+                match host.copy_from(&transport, peer).await {
+                    Ok(0) => {}
+                    Ok(n) => tracing::info!("{n} lists newer from {}", hex(&peer.key)),
+                    Err(e) => tracing::warn!("no offers from {}: {e}", hex(&peer.key)),
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(minutes.saturating_mul(60))).await;
         }
     });
     Ok(())

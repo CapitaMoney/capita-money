@@ -42,6 +42,31 @@ pub type Writer = Box<dyn AsyncWrite + Send + Unpin>;
 /// The receiving half of a byte stream.
 pub type Reader = Box<dyn AsyncRead + Send + Unpin>;
 
+/// What is given to anybody who asks, each over a protocol of its own.
+/// Nobody shows a Capita identity for it, and the connection carries
+/// nothing of the chat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Public {
+    /// Texts ([`crate::content`]).
+    Texts,
+    /// The offers of the market (`capita-market`).
+    Market,
+}
+
+impl Public {
+    /// All of them.
+    pub const ALL: [Self; 2] = [Self::Texts, Self::Market];
+
+    /// The protocol's name on every transport (QUIC ALPN with iroh).
+    #[must_use]
+    pub const fn alpn(self) -> &'static [u8] {
+        match self {
+            Self::Texts => crate::CONTENT_ALPN,
+            Self::Market => crate::MARKET_ALPN,
+        }
+    }
+}
+
 /// A future that can be stored.
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
@@ -90,13 +115,17 @@ pub trait Transport: Clone + Send + Sync + 'static {
     /// The next incoming connection; `None` once the network is shut down.
     fn incoming(&self) -> impl Future<Output = Option<Self::Conn>> + Send;
 
-    /// Opens a connection to `to` for its public texts
-    /// ([`crate::content`]): a protocol of its own, without a hello.
-    fn dial_content(&self, to: &Hop) -> impl Future<Output = Result<Self::Conn, NetError>> + Send;
+    /// Opens a connection to `to` for something public ([`Public`]): a
+    /// protocol of its own, without a hello.
+    fn dial_public(
+        &self,
+        to: &Hop,
+        what: Public,
+    ) -> impl Future<Output = Result<Self::Conn, NetError>> + Send;
 
-    /// The next incoming connection of a reader of texts. A device that
-    /// never asks for one gives none and lets no reader in.
-    fn incoming_content(&self) -> impl Future<Output = Option<Self::Conn>> + Send;
+    /// The next incoming connection for something public. A device that
+    /// never asks for one gives nothing and lets nobody in.
+    fn incoming_public(&self, what: Public) -> impl Future<Output = Option<Self::Conn>> + Send;
 
     /// Joins a gossip topic; `peers` are the first neighbours to try.
     fn join(

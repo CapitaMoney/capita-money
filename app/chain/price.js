@@ -4,6 +4,7 @@
 // that one Given buys everywhere about what one US dollar buys at the price
 // level of the median person on earth (half of humanity lives cheaper, half
 // dearer) – no country's money is the yardstick, and members play no part.
+// The wallet and the market ask here (both features, so it is shared).
 // A recommendation only: the seller sets the price, the ledger knows no rate.
 //
 // The rates are one public table (CC0) from a public server, read at most
@@ -15,6 +16,9 @@ const KEEP = 7 * DAY; // an older table gives no recommendation
 // Today's rate this far from the rate of the price level's year: another
 // currency, or a level too old to say anything.
 const DRIFT = 5;
+
+/** The table of price levels that comes with the app. */
+export const levels = async (get = fetch) => (await get(new URL("prices.json", import.meta.url))).json();
 
 /**
  * The yardstick: the price level of the person in the middle, when every

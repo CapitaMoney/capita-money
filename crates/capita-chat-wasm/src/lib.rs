@@ -7,9 +7,14 @@
 //! [`texts::TextReader`] is the other door: signed texts from peers
 //! (ADR 0055), apart from the chat.
 //!
+//! [`market::MarketPhone`] is the third: offers, orders and their answers
+//! (ADR 0090), apart from the chat as well.
+//!
 //! Keys, ids and accounts go through the doors as hex, lists as JSON.
 //! Errors carry a `code` the app has words for (`app/features/chat`).
 
+#[cfg(all(target_family = "wasm", target_os = "unknown"))]
+pub mod market;
 #[cfg(all(target_family = "wasm", target_os = "unknown"))]
 pub mod phone;
 #[cfg(all(target_family = "wasm", target_os = "unknown"))]

@@ -21,7 +21,7 @@ use capita_chat::chain::{AccountInfo, ChainView, Person, Refreshing};
 use capita_core::account::{AccountState, AccountStatus};
 use capita_credential::types::{Issuer, IssuerStatus, PublicKey};
 use capita_keys::types::{AccountBytes, DeviceKey};
-use codec::{Decode, Encode as _};
+use codec::Decode;
 
 use crate::check::Clock;
 use crate::node::lock;
@@ -49,30 +49,46 @@ fn twox128(data: &[u8]) -> Vec<u8> {
     [twox(data, 0), twox(data, 1)].concat()
 }
 
-fn value(pallet: &str, item: &str) -> Vec<u8> {
+/// The address of a single value.
+#[must_use]
+pub fn value(pallet: &str, item: &str) -> Vec<u8> {
     [twox128(pallet.as_bytes()), twox128(item.as_bytes())].concat()
 }
 
-/// The address in a map keyed with `Blake2_128Concat`.
-fn entry(pallet: &str, item: &str, key: &[u8]) -> Vec<u8> {
+fn blake2_128(key: &[u8]) -> [u8; 16] {
     let mut h = Blake2b::<U16>::new();
     h.update(key);
-    let digest: [u8; 16] = h.finalize().into();
-    [value(pallet, item).as_slice(), &digest, key].concat()
+    h.finalize().into()
 }
 
-/// `Credential::Issuers(n)`: keyed with `Twox64Concat`.
-fn issuer_entry(n: u32) -> Vec<u8> {
-    let key = n.encode();
+/// The address in a map keyed with `Blake2_128Concat`.
+#[must_use]
+pub fn entry(pallet: &str, item: &str, key: &[u8]) -> Vec<u8> {
+    [value(pallet, item).as_slice(), &blake2_128(key), key].concat()
+}
+
+/// The address in a double map keyed with `Blake2_128Concat` twice.
+#[must_use]
+pub fn entry2(pallet: &str, item: &str, first: &[u8], second: &[u8]) -> Vec<u8> {
     [
-        value("Credential", "Issuers").as_slice(),
-        &twox(&key, 0),
-        &key,
+        entry(pallet, item, first).as_slice(),
+        &blake2_128(second),
+        second,
     ]
     .concat()
 }
 
-async fn read<T: Decode>(source: &dyn Source, address: Vec<u8>) -> Result<Option<T>, String> {
+/// The address in a map keyed with `Twox64Concat`.
+#[must_use]
+pub fn twox64_entry(pallet: &str, item: &str, key: &[u8]) -> Vec<u8> {
+    [value(pallet, item).as_slice(), &twox(key, 0), key].concat()
+}
+
+/// Reads and decodes a value.
+///
+/// # Errors
+/// The chain cannot be asked, or the value is laid out differently.
+pub async fn read<T: Decode>(source: &dyn Source, address: Vec<u8>) -> Result<Option<T>, String> {
     match source.get(address).await? {
         None => Ok(None),
         Some(bytes) => {
@@ -115,7 +131,12 @@ impl Trusted {
             .unwrap_or(0);
         let mut issuers = Vec::new();
         for n in 0..count {
-            let Some(issuer) = read::<Issuer>(source, issuer_entry(n)).await? else {
+            let Some(issuer) = read::<Issuer>(
+                source,
+                twox64_entry("Credential", "Issuers", &n.to_le_bytes()),
+            )
+            .await?
+            else {
                 continue;
             };
             if issuer.status == IssuerStatus::Active {
@@ -206,7 +227,6 @@ pub struct LiveChain {
     clock: Clock,
     fresh_secs: u64,
     stale_secs: u64,
-    level: u8,
     known: Mutex<Memory>,
 }
 
@@ -217,23 +237,14 @@ impl core::fmt::Debug for LiveChain {
 }
 
 impl LiveChain {
-    /// A view on `source`; the seconds are the rules' (`chat.chain_*`), the
-    /// `level` that of an own document check
-    /// (`verification.document_level`).
+    /// A view on `source`; the seconds are the rules' (`chat.chain_*`).
     #[must_use]
-    pub fn new(
-        source: Arc<dyn Source>,
-        clock: Clock,
-        fresh_secs: u32,
-        stale_secs: u32,
-        level: u8,
-    ) -> Self {
+    pub fn new(source: Arc<dyn Source>, clock: Clock, fresh_secs: u32, stale_secs: u32) -> Self {
         Self {
             source,
             clock,
             fresh_secs: u64::from(fresh_secs),
             stale_secs: u64::from(stale_secs.max(fresh_secs)),
-            level: level.max(1),
             known: Mutex::new(Memory::default()),
         }
     }
@@ -252,9 +263,8 @@ impl LiveChain {
         };
         Ok(Some(Entry {
             keys: keys.unwrap_or_default(),
-            // Below the level of an own document check nobody chats: not
-            // verified, or a child a parent leads (rule 30, ADR 0052).
-            person: person.filter(|_| state.level.0 >= self.level),
+            // Level 0 is „not verified“, whoever it was before.
+            person: person.filter(|_| state.level.0 > 0),
             account_of_person,
             open: state.status == AccountStatus::Active,
             verified_until: state.level_until.map(|t| t.secs()),

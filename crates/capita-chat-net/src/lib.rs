@@ -59,7 +59,7 @@ pub mod wire;
 
 pub use check::{Checker, Clock};
 pub use error::{NetError, Refusal};
-pub use transport::{Connection, NetKey, Transport};
+pub use transport::{Connection, NetKey, Public, Transport};
 
 /// The protocol name of the chat on every transport (QUIC ALPN with iroh).
 pub const CHAT_ALPN: &[u8] = b"capita/chat/1";
@@ -68,6 +68,9 @@ pub const GOSSIP_ALPN: &[u8] = b"capita/forum-gossip/1";
 
 /// The protocol name of public texts ([`content`]).
 pub const CONTENT_ALPN: &[u8] = b"capita/content/1";
+
+/// The protocol name of the market's offers (`capita-market`).
+pub const MARKET_ALPN: &[u8] = b"capita/market/1";
 
 /// Seconds in a day.
 pub(crate) const DAY_SECS: u64 = 86_400;

@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! What the market reads from the ledger. Hosts ask the node beside them,
+//! phones their own light client; both decide for themselves, so a host
+//! that lets anything through changes nothing for a buyer.
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use capita_chat::chain::ChainView as _;
+use capita_chat::check::Dalek;
+use capita_chat::Denied;
+use capita_chat_net::live::{entry, entry2, read, twox64_entry, LiveChain, Source, Trusted};
+use capita_chat_net::Clock;
+use capita_core::escrow::Purchase;
+use capita_core::types::Timestamp;
+use capita_goods::sanction::{Action, Record};
+use capita_keys::check::verify_proof;
+use capita_keys::types::Audience;
+use codec::{Decode, Encode};
+
+use crate::offer::{Kind, Offer};
+use crate::rules::MarketRules;
+use crate::shelf::SignedShelf;
+use crate::{Account, Fault};
+
+/// How long the relying parties and origins of passkeys are remembered.
+const TRUST_SECS: u64 = 600;
+
+/// A work in the registry, as `pallet-capita-works` writes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Decode, Encode)]
+pub struct Work {
+    /// Who registered it, by the first key of the account.
+    pub seller: Account,
+    /// When it was offered: the date that counts.
+    pub registered: Timestamp,
+    /// The hash of its prints.
+    pub prints: [u8; 32],
+    /// Found to be somebody else's.
+    pub stolen: bool,
+}
+
+/// The ledger as the market asks it.
+pub struct Ledger {
+    source: Arc<dyn Source>,
+    chain: LiveChain,
+    clock: Clock,
+    trusted: Mutex<Option<(u64, Trusted)>>,
+}
+
+impl core::fmt::Debug for Ledger {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Ledger").finish_non_exhaustive()
+    }
+}
+
+/// A break of the node is no answer.
+fn asked<T>(answer: Result<T, String>) -> Result<T, Fault> {
+    answer.map_err(|e| {
+        tracing::warn!("the ledger was not read: {e}");
+        Fault::NotNow
+    })
+}
+
+impl Ledger {
+    /// A view on `source`; the seconds are the rules' (`chat.chain_*`).
+    #[must_use]
+    pub fn new(source: Arc<dyn Source>, clock: Clock, fresh_secs: u32, stale_secs: u32) -> Self {
+        Self {
+            chain: LiveChain::new(source.clone(), clock.clone(), fresh_secs, stale_secs),
+            source,
+            clock,
+            trusted: Mutex::new(None),
+        }
+    }
+
+    /// Now, in seconds since 1970-01-01.
+    #[must_use]
+    pub fn now(&self) -> u64 {
+        (self.clock)()
+    }
+
+    async fn trusted(&self) -> Result<Trusted, Fault> {
+        let now = self.now();
+        let known = self
+            .trusted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some((at, trusted)) = known {
+            if now.saturating_sub(at) < TRUST_SECS {
+                return Ok(trusted);
+            }
+        }
+        let fresh = asked(Trusted::read(&*self.source).await)?;
+        *self.trusted.lock().unwrap_or_else(PoisonError::into_inner) = Some((now, fresh.clone()));
+        Ok(fresh)
+    }
+
+    /// The first key an account ever had: paid orders, violations and works
+    /// are kept under it.
+    ///
+    /// # Errors
+    /// [`Fault::NotNow`].
+    pub async fn first(&self, account: &Account) -> Result<Account, Fault> {
+        let first = asked(read(&*self.source, entry("Market", "First", account)).await)?;
+        Ok(first.unwrap_or(*account))
+    }
+
+    /// Whether the account may sell (rules 21, 27, 36): a verified person,
+    /// in their one account, not locked, no selling ban from the market or
+    /// the copyright ladder. Answers the account's first key.
+    ///
+    /// # Errors
+    /// [`Fault::MayNotSell`], [`Fault::NotNow`].
+    pub async fn seller(&self, account: &Account) -> Result<Account, Fault> {
+        self.chain.refresh(*account).await;
+        if !self.chain.knows(account) {
+            return Err(Fault::NotNow);
+        }
+        let now = self.now();
+        let today = u32::try_from(now.checked_div(86_400).unwrap_or(0)).unwrap_or(u32::MAX);
+        match capita_chat::rights::may_post(&self.chain, account, today) {
+            // A ban of the chat is none of the market.
+            Ok(_) | Err(Denied::PostingBan { .. }) => {}
+            Err(_) => return Err(Fault::MayNotSell),
+        }
+        let first = self.first(account).await?;
+        for (pallet, item) in [("Market", "Sellers"), ("Works", "Records")] {
+            let record: Option<Record> =
+                asked(read(&*self.source, entry(pallet, item, &first)).await)?;
+            if record.is_some_and(|r| !r.allows(Action::Sell, Timestamp::from_secs(now))) {
+                return Err(Fault::MayNotSell);
+            }
+        }
+        Ok(first)
+    }
+
+    /// Whether a shelf is its seller's: signed by a key the account has
+    /// now, and the account may sell. Answers the account's first key.
+    ///
+    /// # Errors
+    /// What does not hold.
+    pub async fn shelf(&self, signed: &SignedShelf, audience: &Audience) -> Result<Account, Fault> {
+        let s = &signed.shelf;
+        let first = self.seller(&s.account).await?;
+        let info = self.chain.account(&s.account).ok_or(Fault::NotNow)?;
+        if !info.keys.contains(&s.signer) {
+            return Err(Fault::KeyNotOnAccount);
+        }
+        let trusted = self.trusted().await?;
+        verify_proof::<Dalek>(
+            &s.signer,
+            &s.challenge(audience)?,
+            &signed.proof,
+            &trusted.relying_parties,
+            |o| trusted.origins.iter().any(|t| t.as_slice() == o),
+        )
+        .map_err(|_| Fault::BadSignature)?;
+        Ok(first)
+    }
+
+    /// Whether the registry lets this seller (first key) sell the offer: a
+    /// digital work has to be registered as theirs (rules 27, 28), and what
+    /// is no digital work must not carry the id of one. The ledger itself
+    /// takes any id it does not know (ADR 0058), so this check is what keeps
+    /// unregistered works out.
+    ///
+    /// # Errors
+    /// [`Fault::NotRegistered`], [`Fault::NotNow`].
+    pub async fn work(&self, offer: &Offer, first: &Account) -> Result<(), Fault> {
+        let work: Option<Work> =
+            asked(read(&*self.source, entry("Works", "Works", &offer.id)).await)?;
+        let fine = match (offer.kind, work) {
+            (Kind::Work, Some(w)) => {
+                let case: Option<u64> =
+                    asked(read(&*self.source, entry2("Works", "CaseOf", first, &offer.id)).await)?;
+                w.seller == *first && !w.stolen && case.is_none()
+            }
+            (Kind::Work, None) | (_, Some(_)) => false,
+            (_, None) => true,
+        };
+        if fine {
+            Ok(())
+        } else {
+            Err(Fault::NotRegistered)
+        }
+    }
+
+    /// The purchase that pays an order, if it is on the ledger.
+    ///
+    /// # Errors
+    /// [`Fault::NotNow`].
+    pub async fn purchase(
+        &self,
+        seller: &Account,
+        order: &[u8; 32],
+    ) -> Result<Option<(u64, Purchase)>, Fault> {
+        let first = self.first(seller).await?;
+        let number: Option<u64> =
+            asked(read(&*self.source, entry2("Market", "Orders", &first, order)).await)?;
+        let Some(number) = number else {
+            return Ok(None);
+        };
+        let at = twox64_entry("Market", "Purchases", &number.to_le_bytes());
+        let sale: Option<Purchase> = asked(read(&*self.source, at).await)?;
+        Ok(sale.map(|s| (number, s)))
+    }
+
+    /// Everything a buyer's phone asks before it offers „buy": the shelf
+    /// holds, the seller may sell, the offer holds, the registry agrees.
+    /// (The ledger asks most of it again at the purchase.)
+    ///
+    /// # Errors
+    /// What is in the way.
+    pub async fn ready(
+        &self,
+        signed: &SignedShelf,
+        offer: &Offer,
+        rules: &MarketRules,
+        audience: &Audience,
+    ) -> Result<(), Fault> {
+        if !rules.open {
+            return Err(Fault::Closed);
+        }
+        signed.shelf.check(rules, self.now())?;
+        offer.check(rules)?;
+        let first = self.shelf(signed, audience).await?;
+        self.work(offer, &first).await
+    }
+}
