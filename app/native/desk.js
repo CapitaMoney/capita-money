@@ -9,7 +9,7 @@
 // What must not come from the desk is the key packets are sealed to: the
 // identity service signs its whole word (`GET /v1/info`), and
 // core/device.js checks that against the key the ledger lists.
-import { verify } from "../core/ed25519.js";
+import { verify } from "../chain/ed25519.js";
 import { b64, unb64 } from "./phone.js";
 
 const enc = new TextEncoder();
