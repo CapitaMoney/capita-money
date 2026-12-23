@@ -642,10 +642,9 @@ fn update_from(
     memory.write(machine)?;
     let running = memory.pending.as_ref().map_or(&[][..], |p| &p.running);
     let went = switch(machine, &list.version, running).and_then(|()| {
-        if well_soon(machine, &were_well)? {
-            Ok(())
-        } else {
-            Err("the services did not run".to_owned())
+        match unwell(machine, &were_well).as_slice() {
+            [] => Ok(()),
+            names => Err(format!("{} did not run", names.join(", "))),
         }
     });
     if let Err(why) = went {
@@ -768,26 +767,38 @@ fn well(machine: &Machine) -> Result<Vec<&'static Service>, String> {
         .collect())
 }
 
-/// Whether those that were well are so again, and still a little later. One
-/// that was unwell before does not keep the others from going back.
-fn well_soon(machine: &Machine, before: &[&Service]) -> Result<bool, String> {
+/// Those that were well and are not so again within the time given, or not
+/// still so a little later. One that was unwell before does not keep the
+/// others from going on.
+fn unwell<'a>(machine: &Machine, before: &[&'a Service]) -> Vec<&'a str> {
     if !machine.live() || before.is_empty() {
-        return Ok(true);
+        return Vec::new();
     }
     let start = Instant::now();
     let mut good = 0u32;
+    let mut missing = Vec::new();
     while start.elapsed() < WELL_WITHIN {
         std::thread::sleep(Duration::from_secs(4));
-        good = if before.iter().all(|s| crate::check::runs(machine, s)) {
-            good.saturating_add(1)
+        let now: Vec<&str> = before
+            .iter()
+            .filter(|s| !crate::check::runs(machine, s))
+            .map(|s| s.name)
+            .collect();
+        if now.is_empty() {
+            good = good.saturating_add(1);
+            if good >= 4 {
+                return now;
+            }
         } else {
-            0
-        };
-        if good >= 4 {
-            return Ok(true);
+            good = 0;
+            missing = now;
         }
     }
-    Ok(false)
+    if missing.is_empty() {
+        // All came, but too late to be watched for a while.
+        missing = before.iter().map(|s| s.name).collect();
+    }
+    missing
 }
 
 fn forget_others(machine: &Machine, keep: &[&str]) -> Result<(), String> {

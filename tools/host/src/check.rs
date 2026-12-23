@@ -83,7 +83,8 @@ pub fn runs(machine: &Machine, service: &Service) -> bool {
         return false;
     }
     match (service.name, service.answers) {
-        (_, None) => true,
+        // Nobody to ask: what stops at once would look well in between.
+        (_, None) => machine.steady(&service.unit()),
         ("node", _) => ask_node("system_health", &json!([])).is_some(),
         (_, Some(url)) => agent().get(url).call().is_ok(),
     }
@@ -160,7 +161,11 @@ fn one(machine: &Machine, service: &Service, found: &mut Vec<Finding>) -> Result
     } else if machine.active(&unit) {
         found.push(finding(
             State::Broken,
-            format!("{name}: started, but does not answer"),
+            if service.answers.is_some() {
+                format!("{name}: started, but does not answer")
+            } else {
+                format!("{name}: started only just now; look again in a moment")
+            },
             format!("why: journalctl -u {unit} -n 50"),
         ));
     } else {

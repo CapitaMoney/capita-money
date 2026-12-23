@@ -60,17 +60,19 @@ make() { # $1 = number, $2 = broken?
   cd /tmp/new && tar czf "/tmp/t$1.tar.gz" "capita-host-t$1"
 }
 make 1 yes; cd /tmp
-capita-host update /tmp/t1.tar.gz --sha256 "$(sha256sum /tmp/t1.tar.gz | cut -c1-64)" && no "a broken version stayed"
+capita-host update /tmp/t1.tar.gz --sha256 "$(sha256sum /tmp/t1.tar.gz | cut -c1-64)" 2>/tmp/why && no "a broken version stayed"; cat /tmp/why; grep -q "door did not run" /tmp/why || no "it does not say who"
 [ "$(readlink /opt/capita/now)" = "versions/$version" ] || no "not back"
 well || no "not well after going back"
 
 say "a mailbox gone bad lays a link: root does not follow it"
+# It was unwell before, so it does not hold up the update either.
+systemctl stop capita-mailbox
 mkdir /tmp/target; chmod 755 /tmp/target; content=/var/lib/capita/mailbox/content
 mv $content $content.real; ln -s /tmp/target $content
 make 3 no; cd /tmp
 capita-host update /tmp/t3.tar.gz --sha256 "$(sha256sum /tmp/t3.tar.gz | cut -c1-64)" || no "a planted link holds up updates"
 [ "$(stat -c '%a %U' /tmp/target)" = "755 root" ] && [ -z "$(ls /tmp/target)" ] || no "root followed the link"
-rm $content; mv $content.real $content; well || no "not well after that"
+rm $content; mv $content.real $content; systemctl start capita-mailbox; well || no "not well after that"
 
 say "an update that breaks off is told, and undone"
 make 4 no; cd /tmp

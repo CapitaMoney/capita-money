@@ -2,7 +2,7 @@
 # capita-host; yours to change. After a change: sudo systemctl restart capita-mailbox
 data_dir = "/var/lib/capita/mailbox/data"
 rules = "@RULES@"
-key_file = "/var/lib/capita/mailbox/secrets/mailbox-key.hex"
+key_file = "/etc/capita/mailbox/secrets/mailbox-key.hex"
 # Relays devices reach this mailbox through: no port has to be open for it.
 relays = [@RELAYS@]
 # With fixed ports, open in the router, most devices come without a relay:

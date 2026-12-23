@@ -61,7 +61,7 @@ pub const SERVICES: &[Service] = &[
         binary: "capita-chat-mailbox",
         arguments: "/etc/capita/mailbox/mailbox.toml",
         settings: ("mailbox.toml", include_str!("../../../hosting/config/mailbox.toml")),
-        seeds: &[],
+        seeds: &["mailbox-key.hex"],
         answers: None,
         open: &[("udp", 7843)],
         any_udp: true,

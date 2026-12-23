@@ -29,6 +29,7 @@ Node, mailbox, relay, identity service, door, share holder and copyright check e
 - RISC-V is tried in emulation, not yet on the board.
 - One library of the SDK (`parity-db`) refuses RISC-V by a line of its own. The node keeps its data in RocksDB and never uses it; the build takes that line out, for every processor alike. To be dropped once the library allows it.
 - Services on one computer can reach each other over 127.0.0.1; the units separate files, users and processes, not that.
+- A service that was well and fails with the new version holds up the update, and could do so on purpose. The tool names it; stopped or removed first, it holds up nothing.
 - The daily check runs as root with two rights left (reading, seeing processes).
 
 ## Alternatives

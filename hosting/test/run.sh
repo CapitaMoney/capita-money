@@ -10,7 +10,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 package=$(realpath "$1")
 docker build -q -t capita-host-test "$here" >/dev/null
 box=$(docker run -d --rm --cgroupns=private --tmpfs /run --tmpfs /tmp:exec \
-  --cap-add SYS_ADMIN --security-opt writable-cgroups=true --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+  --cap-add SYS_ADMIN --cap-add SYS_PTRACE --security-opt writable-cgroups=true --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
   -v "$package:/given/package.tar.gz:ro" -v "$here/inside.sh:/given/inside.sh:ro" capita-host-test)
 trap 'docker rm -f "$box" >/dev/null 2>&1' EXIT
 for _ in $(seq 30); do docker exec "$box" systemctl is-system-running 2>/dev/null | grep -Eq 'running|degraded' && break; sleep 1; done

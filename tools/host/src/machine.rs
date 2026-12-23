@@ -110,6 +110,27 @@ impl Machine {
                 .is_ok_and(|s| s.success())
     }
 
+    /// Whether a unit has been running for ten seconds, which is as long as
+    /// systemd waits before it starts a stopped one again.
+    #[must_use]
+    pub fn steady(&self, unit: &str) -> bool {
+        // Both count from the start of the computer, sleep included: the
+        // process in hundredths of a second, field 22 of its line.
+        let since = self.property(unit, "MainPID").and_then(|pid| {
+            let line = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).ok()?;
+            let (_, rest) = line.rsplit_once(')')?;
+            rest.split_whitespace().nth(19)?.parse::<u64>().ok()
+        });
+        let now = std::fs::read_to_string("/proc/uptime").ok().and_then(|t| {
+            let (seconds, _) = t.split_once('.')?;
+            seconds.parse::<u64>().ok()?.checked_mul(100)
+        });
+        match (since, now) {
+            (Some(since), Some(now)) => self.active(unit) && now.saturating_sub(since) >= 1_000,
+            _ => false,
+        }
+    }
+
     /// Whether a unit is meant to run now: it runs, starts, waits to be
     /// started again or has given up. Not: somebody switched it off.
     #[must_use]
