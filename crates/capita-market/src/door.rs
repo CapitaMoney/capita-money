@@ -380,6 +380,7 @@ struct ChangeText {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct OrderText {
+    buyer: String,
     seller: String,
     hash: String,
     delivery: String,
@@ -640,6 +641,7 @@ impl<T: Transport, K: Keep> Door<T, K> {
             country: o.country.map(|c| letters(&c, "country")).transpose()?,
             address: o.address,
             note: o.note,
+            buyer: bytes(&o.buyer)?,
         };
         let p = self
             .phone

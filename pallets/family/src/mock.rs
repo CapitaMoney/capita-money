@@ -77,6 +77,7 @@ impl pallet_capita_family::Config for Test {
     type ChildCalls = Allowed;
     type SpendingCalls = Paying;
     type ObjectingCalls = Objecting;
+    type AccreditorOrigin = frame_system::EnsureRoot<AccountId32>;
     type ParentLevel = ParentLevel;
     type OwnCheckFromAge = OwnCheckFromAge;
     type ParentCheckUntilAge = ParentCheckUntilAge;

@@ -26,4 +26,4 @@ The core already takes every monetary number as a parameter (ADR 0001). But the 
 − Behaviour is registered, not yet switchable. Each switch costs a branch and tests for both sides; they are added when a decision needs them, not in advance.
 − The diary stays with the owner, outside this repository: the file can lag behind it. `diary` shows which version it mirrors.
 
-Offene Frage: with the ladder dropped, a verified person still has to choose the step by a call of their own (`register step-by-holder`). Simpler would be: verification moves the account to the highest step it reaches.
+Answered 2026-12-22 by ADR 0060 (the simpler way). Offene Frage: with the ladder dropped, a verified person still has to choose the step by a call of their own (`register step-by-holder`). Simpler would be: verification moves the account to the highest step it reaches.

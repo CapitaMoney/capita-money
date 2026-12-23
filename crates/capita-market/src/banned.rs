@@ -176,8 +176,26 @@ pub fn fold(text: &str) -> String {
             'ü' => "ue",
             'ý' | 'ÿ' => "y",
             'ź' | 'ž' | 'ż' => "z",
-            // A combining accent belongs to the letter before it.
-            '\u{300}'..='\u{36f}' => continue,
+            // Two dots that come as a sign of their own (ä written as a and
+            // dots): the same letter.
+            '\u{308}' if !gap && out.ends_with(['a', 'o', 'u']) => "e",
+            // Any other accent belongs to the letter before it.
+            '\u{300}'..='\u{36f}'
+            | '\u{1ab0}'..='\u{1aff}'
+            | '\u{1dc0}'..='\u{1dff}'
+            | '\u{20d0}'..='\u{20ff}'
+            | '\u{fe20}'..='\u{fe2f}' => continue,
+            // Letters of double width.
+            '\u{ff01}'..='\u{ff5e}' => {
+                let narrow = u32::from(c).checked_sub(0xfee0).and_then(char::from_u32);
+                let narrow = narrow.filter(char::is_ascii_alphanumeric);
+                if gap && !out.is_empty() && narrow.is_some() {
+                    out.push(' ');
+                }
+                gap = narrow.is_none();
+                out.extend(narrow);
+                continue;
+            }
             c if c.is_alphanumeric() => {
                 if gap && !out.is_empty() {
                     out.push(' ');
@@ -186,8 +204,17 @@ pub fn fold(text: &str) -> String {
                 out.push(c);
                 continue;
             }
-            // Written inside a word to hide it.
-            '\u{ad}' | '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}' => continue,
+            // Signs nobody sees, written inside a word to hide it.
+            '\u{ad}'
+            | '\u{61c}'
+            | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{e0000}'..='\u{e0fff}' => continue,
             _ => {
                 gap = true;
                 continue;

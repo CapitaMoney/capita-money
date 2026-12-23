@@ -8,7 +8,7 @@
 //! **before** it signs, or a purchase could lose its letter.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use capita_chat::reach::Hop;
 use capita_chat::seal::BoxKey;
@@ -23,17 +23,21 @@ use crate::banned::{self, Doubt};
 use crate::bytes::{put_long, u64_of, Reader};
 use crate::catalog::{Catalog, Found, Keep};
 use crate::chain::Ledger;
-use crate::net::{copy_all, copy_shelf, Asking, MarketError};
+use crate::net::{checked_offers, copy_all, copy_shelf, Asking, MarketError};
 use crate::offer::Offer;
 use crate::order::{amount, Answer, OrderLetter, Reply, Secret, Slip};
 use crate::rules::MarketRules;
 use crate::search::Query;
-use crate::shelf::{Desk, Listed, Shelf, SignedShelf, MAX_DESKS};
+use crate::shelf::{Desk, Head, Listed, Shelf, SignedShelf, MAX_DESKS, MAX_TRAIL};
 use crate::{Account, Fault, Hash};
 
-/// Days an old version of an own offer is remembered beyond its shelf, to
-/// compare late orders with.
-const REMEMBER_DAYS: u32 = 31;
+/// Days a version of an own offer is remembered after it was changed or
+/// ended, to compare running orders with: longer than a sale runs.
+const REMEMBER_DAYS: u64 = 91;
+/// How long after its end a version may still be bought: the buyer's phone
+/// looked shortly before, and hosts copy from each other every few minutes.
+const LATE_SECS: u64 = 3600;
+const DAY: u64 = 86_400;
 
 /// See the module.
 pub struct Phone<T, K> {
@@ -42,6 +46,89 @@ pub struct Phone<T, K> {
     keep: Arc<K>,
     catalog: Catalog<K>,
     ledger: Arc<Ledger>,
+    /// Lists of the own account at a host that this phone's own changes were
+    /// not built on: the next draft brings both together.
+    branches: Mutex<BTreeMap<Account, Branch>>,
+}
+
+/// The offers of a list: the hash by id.
+type Ids = BTreeMap<[u8; 32], Hash>;
+
+/// The own list as a host is known to have had it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Known {
+    head: Head,
+    /// What it was built on, itself the last ([`Shelf::trail`]).
+    trail: Vec<[u8; 8]>,
+    offers: Ids,
+}
+
+/// What another phone of the same person made meanwhile.
+#[derive(Clone, Debug)]
+struct Branch {
+    head: Head,
+    trail: Vec<[u8; 8]>,
+    offers: BTreeMap<[u8; 32], Offer>,
+    desks: Vec<Desk>,
+    /// What both began with.
+    base: Ids,
+}
+
+impl Branch {
+    /// Their list with what was changed here since both began.
+    fn with(&self, mine: &BTreeMap<[u8; 32], Offer>) -> Result<BTreeMap<[u8; 32], Offer>, Fault> {
+        let mut out = self.offers.clone();
+        for (id, offer) in mine {
+            if self.base.get(id) != Some(&offer.hash()?) {
+                out.insert(*id, offer.clone());
+            }
+        }
+        // Ended here.
+        out.retain(|id, _| mine.contains_key(id) || !self.base.contains_key(id));
+        Ok(out)
+    }
+}
+
+fn ids<'a>(offers: impl IntoIterator<Item = &'a Offer>) -> Result<Ids, Fault> {
+    offers.into_iter().map(|o| Ok((o.id, o.hash()?))).collect()
+}
+
+impl Known {
+    fn to_bytes(&self) -> Vec<u8> {
+        let mut out = self.head.version.to_le_bytes().to_vec();
+        out.extend_from_slice(&self.head.digest);
+        // Never more than MAX_TRAIL and one.
+        out.push(u8::try_from(self.trail.len()).unwrap_or(0));
+        for mark in &self.trail {
+            out.extend_from_slice(mark);
+        }
+        for (id, hash) in &self.offers {
+            out.extend_from_slice(id);
+            out.extend_from_slice(hash);
+        }
+        out
+    }
+
+    fn from_bytes(bytes: &[u8]) -> Result<Self, Fault> {
+        let mut r = Reader::new(bytes);
+        let head = Head {
+            version: u64_of(&mut r, "version")?,
+            digest: r.array("digest")?,
+        };
+        let mut trail = Vec::new();
+        for _ in 0..r.u8("trail")? {
+            trail.push(r.array("trail")?);
+        }
+        let mut offers = Ids::new();
+        while r.remaining() > 0 {
+            offers.insert(r.array("id")?, r.array("hash")?);
+        }
+        Ok(Self {
+            head,
+            trail,
+            offers,
+        })
+    }
 }
 
 impl<T, K> core::fmt::Debug for Phone<T, K> {
@@ -79,6 +166,8 @@ pub struct Choice {
     pub address: String,
     /// A word to the seller.
     pub note: String,
+    /// The account that will pay.
+    pub buyer: Account,
 }
 
 /// A purchase as the buyer's phone keeps it.
@@ -86,6 +175,8 @@ pub struct Choice {
 pub struct Bought {
     /// The secret everything is made of.
     pub secret: Secret,
+    /// The account that pays.
+    pub buyer: Account,
     /// What is paid.
     pub payment: Payment,
     /// When it was ordered (seconds since 1970-01-01).
@@ -119,8 +210,18 @@ fn bought_name(order: &[u8; 32]) -> String {
 fn version_name(offer: &Hash) -> String {
     format!("v-{}", hex(offer))
 }
+fn known_name(account: &Account) -> String {
+    format!("k-{}", hex(account))
+}
 fn desk_name(account: &Account) -> String {
     format!("d-{}", hex(account))
+}
+
+/// A kept version: when it ended (0: it stands), and the offer's bytes.
+fn version_of(kept: &[u8]) -> Option<(Option<u64>, Vec<u8>)> {
+    let (over, bytes) = kept.split_first_chunk::<8>()?;
+    let over = u64::from_le_bytes(*over);
+    Some(((over > 0).then_some(over), bytes.to_vec()))
 }
 
 fn delivery_byte(d: Delivery) -> u8 {
@@ -136,7 +237,7 @@ impl Bought {
         let p = &self.payment;
         let mut out = vec![1];
         out.extend_from_slice(&self.secret.0);
-        for part in [&p.seller, &p.item, &p.order] {
+        for part in [&self.buyer, &p.seller, &p.item, &p.order] {
             out.extend_from_slice(part);
         }
         out.extend_from_slice(&p.amount.to_le_bytes());
@@ -157,6 +258,7 @@ impl Bought {
             return Err(Fault::Malformed("version"));
         }
         let secret = Secret(r.array("secret")?);
+        let buyer = r.array("buyer")?;
         let (seller, item, order) = (r.array("seller")?, r.array("item")?, r.array("order")?);
         let amount = u64_of(&mut r, "amount")?;
         let delivery = match r.u8("delivery")? {
@@ -177,6 +279,7 @@ impl Bought {
         }
         Ok(Self {
             secret,
+            buyer,
             payment: Payment {
                 seller,
                 item,
@@ -233,6 +336,7 @@ impl<T: Transport, K: Keep> Phone<T, K> {
             catalog: Catalog::open(keep.clone(), rules, audience),
             keep,
             ledger,
+            branches: Mutex::default(),
         }
     }
 
@@ -252,7 +356,10 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         for host in &self.hosts {
             let done = async {
                 let from = Asking::from(&self.transport, host).await?;
-                let done = copy_all(&from, &self.catalog, &self.ledger, false, None).await;
+                let done = copy_all(&from, &self.catalog, &self.ledger, false, None, mine).await;
+                for me in self.catalog.sellers().iter().filter(|a| mine(a)) {
+                    let _ = self.pull(&from, me).await;
+                }
                 from.close();
                 done
             };
@@ -325,17 +432,113 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         for host in &self.hosts {
             let done = async {
                 let from = Asking::from(&self.transport, host).await?;
-                let done = copy_shelf(&from, &self.catalog, &self.ledger, me).await;
+                let done = self.pull(&from, me).await;
                 from.close();
-                match done {
-                    // Nothing newer there.
-                    Err(MarketError::Fault(Fault::Gone | Fault::Outdated)) => Ok(()),
-                    other => other,
-                }
+                done
             };
             out.push((host.key, done.await));
         }
         out
+    }
+
+    /// The own list as a host is known to have had it. Before this phone has
+    /// changed anything, the one it holds came from a host.
+    fn known(&self, me: &Account) -> Result<Known, Fault> {
+        let kept = self.keep.get(&known_name(me));
+        if let Some(known) = kept.and_then(|b| Known::from_bytes(&b).ok()) {
+            return Ok(known);
+        }
+        let own = self.catalog.own(me);
+        Ok(Known {
+            head: self.catalog.head(me).unwrap_or_default(),
+            trail: self.catalog.trail(me),
+            offers: ids(own.iter().map(AsRef::as_ref))?,
+        })
+    }
+
+    fn know(&self, me: &Account, known: &Known) -> Result<(), Fault> {
+        self.keep
+            .put(&known_name(me), &known.to_bytes())
+            .map_err(|_| Fault::NotNow)
+    }
+
+    fn branches(&self) -> std::sync::MutexGuard<'_, BTreeMap<Account, Branch>> {
+        self.branches.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Looks at the own list at one host. One that was built on what this
+    /// phone knows takes the place of the one here; if something was changed
+    /// here too, or it was built on something else, it is kept beside, for
+    /// [`Phone::draft`].
+    async fn pull(&self, from: &Asking<T::Conn>, me: &Account) -> Result<(), MarketError> {
+        let rules = self.catalog.rules();
+        let Some(signed) = from.shelf(me, rules).await? else {
+            return Ok(());
+        };
+        let head = signed.head()?;
+        let known = self.known(me)?;
+        let seen = self.branches().get(me).map(|b| b.head);
+        // The one this phone knows, or a host that lies behind.
+        if head <= known.head || Some(head) <= seen {
+            return Ok(());
+        }
+        let mut trail = signed.shelf.trail.clone();
+        trail.push(head.mark());
+        let here = self.catalog.head(me);
+        if here == Some(head) {
+            // This phone's own; the host's word for it got lost.
+            let own = self.catalog.own(me);
+            let offers = ids(own.iter().map(AsRef::as_ref))?;
+            let known = Known {
+                head,
+                trail,
+                offers,
+            };
+            return Ok(self.know(me, &known)?);
+        }
+        let bytes = checked_offers(from, &self.catalog, &self.ledger, &signed).await?;
+        let straight = signed.shelf.follows(&known.head);
+        let changed = here.is_some_and(|h| h != known.head);
+        if straight && !changed {
+            let at = signed.shelf.version;
+            self.catalog.put(signed, &bytes, false, self.ledger.now())?;
+            let own = self.catalog.own(me);
+            let offers = ids(own.iter().map(AsRef::as_ref))?;
+            let known = Known {
+                head,
+                trail,
+                offers,
+            };
+            self.know(me, &known)?;
+            self.branches().remove(me);
+            return Ok(self.remember(me, at)?);
+        }
+        let mut offers = BTreeMap::new();
+        for listed in &signed.shelf.offers {
+            let held = self.catalog.own_bytes(me, &listed.offer);
+            let Some(bytes) = bytes.get(&listed.offer).cloned().or(held) else {
+                continue;
+            };
+            let offer = Offer::from_bytes(&bytes)?;
+            // An order may name it, also once both are brought together.
+            let name = version_name(&listed.offer);
+            if !self.keep.has(&name) {
+                let kept = [&0u64.to_le_bytes(), bytes.as_slice()].concat();
+                self.keep.put(&name, &kept).map_err(|_| Fault::NotNow)?;
+            }
+            offers.insert(offer.id, offer);
+        }
+        let branch = Branch {
+            head,
+            trail,
+            offers,
+            desks: signed.shelf.desks,
+            // Built on something this phone never saw: nothing is taken for
+            // ended, rather an offer too many than one lost.
+            base: if straight { known.offers } else { Ids::new() },
+        };
+        self.branches().insert(*me, branch);
+        Ok(())
     }
 
     /// The next version of the own shelf: the offers there are, without the
@@ -358,12 +561,29 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         }
         let now = self.ledger.now();
         let today = u32::try_from(now.checked_div(86_400).unwrap_or(0)).unwrap_or(u32::MAX);
-        let mut offers: BTreeMap<[u8; 32], Offer> = self
-            .catalog
-            .own(&me)
-            .into_iter()
-            .map(|o| (o.id, (*o).clone()))
-            .collect();
+        let own = self.catalog.own(&me);
+        let mut offers: BTreeMap<[u8; 32], Offer> =
+            own.iter().map(|o| (o.id, (**o).clone())).collect();
+        let mut desks = self.catalog.desks(&me);
+        let known = self.known(&me)?;
+        let (mut after, mut trail) = (known.head, known.trail);
+        if let Some(branch) = self.branches().get(&me) {
+            offers = branch.with(&offers)?;
+            desks.extend(
+                branch
+                    .desks
+                    .iter()
+                    .filter(|d| !desks.contains(d))
+                    .copied()
+                    .collect::<Vec<_>>(),
+            );
+            after = branch.head;
+            // Built on both.
+            trail.retain(|m| !branch.trail.contains(m));
+            trail.extend(&branch.trail);
+        }
+        let extra = trail.len().saturating_sub(MAX_TRAIL);
+        trail.drain(..extra);
         for mut offer in put {
             offer.since = offers.get(&offer.id).map_or(today, |old| old.since);
             offer.check(rules)?;
@@ -382,17 +602,17 @@ impl<T: Transport, K: Keep> Phone<T, K> {
             .collect::<Result<Vec<_>, Fault>>()?;
         // This phone's desk last: with too many, the one unused longest goes.
         let mine = self.desk(&me)?.public();
-        let mut desks = self.catalog.desks(&me);
         desks.retain(|d| *d != mine);
         desks.push(mine);
         let extra = desks.len().saturating_sub(MAX_DESKS);
         desks.drain(..extra);
-        let after = self.catalog.head(&me).unwrap_or_default();
+        let newest = after.max(self.catalog.head(&me).unwrap_or_default());
         let shelf = Shelf {
             account: me,
             signer,
-            version: now.max(after.version.saturating_add(1)),
+            version: now.max(newest.version.saturating_add(1)),
             after,
+            trail,
             from_day: today.saturating_sub(1),
             until_day: today.saturating_add(rules.days.saturating_sub(1)),
             desks,
@@ -420,7 +640,10 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         let signed = SignedShelf { shelf, proof };
         let me = signed.shelf.account;
         self.sync_own(&me).await;
-        if self.catalog.head(&me) > Some(signed.shelf.after) {
+        let known = self.known(&me)?;
+        let branch = self.branches().get(&me).cloned();
+        let newest = branch.as_ref().map_or(known.head, |b| b.head);
+        if newest > signed.shelf.after {
             return Err(Fault::Outdated);
         }
         let now = self.ledger.now();
@@ -437,7 +660,18 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         for photo in photos {
             crate::photo::check(photo)?;
         }
+        let known = match &branch {
+            Some(b) => Known {
+                head: b.head,
+                trail: b.trail.clone(),
+                offers: ids(b.offers.values())?,
+            },
+            None => known,
+        };
         self.catalog.put(signed, &bytes, true, now)?;
+        // From here on the list held here is this phone's own.
+        self.know(&me, &known)?;
+        self.branches().remove(&me);
         for photo in photos {
             match self
                 .catalog
@@ -448,37 +682,45 @@ impl<T: Transport, K: Keep> Phone<T, K> {
                 Err(e) => return Err(e),
             }
         }
-        self.remember(&bytes, now)?;
+        self.remember(&me, now)?;
         Ok(self.push(&me).await)
     }
 
-    /// Old versions of the own offers: an order names the one the buyer saw.
-    fn remember(&self, offers: &BTreeMap<Hash, Vec<u8>>, now: u64) -> Result<(), Fault> {
-        let today = u32::try_from(now.checked_div(86_400).unwrap_or(0)).unwrap_or(u32::MAX);
-        let last = self.catalog.rules().days.saturating_add(REMEMBER_DAYS);
-        for name in self.keep.names() {
-            let old = name.starts_with("v-")
-                && self
-                    .keep
-                    .get(&name)
-                    .and_then(|b| b.first_chunk::<4>().copied())
-                    .is_none_or(|day| u32::from_le_bytes(day).saturating_add(last) < today);
-            if old {
-                self.keep.remove(&name);
+    /// Keeps every version of the own offers, as an order names the one the
+    /// buyer saw, and since when it is not offered any more (`at`: when the
+    /// list came that now stands).
+    fn remember(&self, me: &Account, at: u64) -> Result<(), Fault> {
+        let keep = |name: &str, over: u64, bytes: &[u8]| {
+            let kept = [&over.to_le_bytes(), bytes].concat();
+            self.keep.put(name, &kept).map_err(|_| Fault::NotNow)
+        };
+        let mut now = BTreeMap::new();
+        for offer in self.catalog.own(me) {
+            now.insert(version_name(&offer.hash()?), offer.to_bytes()?);
+        }
+        for name in self.keep.names().iter().filter(|n| n.starts_with("v-")) {
+            let Some((over, bytes)) = self.keep.get(name).and_then(|b| version_of(&b)) else {
+                self.keep.remove(name);
+                continue;
+            };
+            match over {
+                None if !now.contains_key(name) => keep(name, at, &bytes)?,
+                Some(over) if over.saturating_add(REMEMBER_DAYS.saturating_mul(DAY)) < at => {
+                    self.keep.remove(name);
+                }
+                _ => {}
             }
         }
-        for (hash, bytes) in offers {
-            let kept = [&today.to_le_bytes(), bytes.as_slice()].concat();
-            self.keep
-                .put(&version_name(hash), &kept)
-                .map_err(|_| Fault::NotNow)?;
+        for (name, bytes) in now {
+            keep(&name, 0, &bytes)?;
         }
         Ok(())
     }
 
-    fn own_version(&self, hash: &Hash) -> Option<Offer> {
-        let kept = self.keep.get(&version_name(hash))?;
-        Offer::from_bytes(kept.get(4..)?).ok()
+    /// A version of an own offer, and when it ended, if it did.
+    fn own_version(&self, hash: &Hash) -> Option<(Option<u64>, Offer)> {
+        let (over, bytes) = version_of(&self.keep.get(&version_name(hash))?)?;
+        Some((over, Offer::from_bytes(&bytes).ok()?))
     }
 
     /// Gives every host the own shelf as it stands, with what is missing
@@ -488,13 +730,34 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         let Some(signed) = self.catalog.shelf(me, now) else {
             return Vec::new();
         };
+        let own = self.catalog.own(me);
+        let there = signed.head().and_then(|head| {
+            let offers = ids(own.iter().map(AsRef::as_ref))?;
+            let trail = self.catalog.trail(me);
+            Ok(Known {
+                head,
+                trail,
+                offers,
+            })
+        });
+        let there = match there {
+            Ok(there) => there,
+            Err(e) => {
+                return self
+                    .hosts
+                    .iter()
+                    .map(|h| (h.key, Err(e.clone().into())))
+                    .collect()
+            }
+        };
         let mut out = Vec::new();
         for host in &self.hosts {
             let done = async {
                 let to = Asking::from(&self.transport, host).await?;
-                let done = to.publish(&signed, &self.catalog, now).await;
+                let done = to.publish(&signed, &self.catalog).await;
                 to.close();
-                done
+                done?;
+                Ok(self.know(me, &there)?)
             };
             out.push((host.key, done.await));
         }
@@ -517,7 +780,12 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         offer: &Hash,
         choice: Choice,
     ) -> Result<Payment, Fault> {
-        let _ = self.sync_own(seller).await;
+        for host in &self.hosts {
+            if let Ok(from) = Asking::from(&self.transport, host).await {
+                let _ = copy_shelf(&from, &self.catalog, &self.ledger, seller).await;
+                from.close();
+            }
+        }
         let now = self.ledger.now();
         let rules = self.catalog.rules();
         let signed = self.catalog.shelf(seller, now).ok_or(Fault::Gone)?;
@@ -538,6 +806,7 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         let slip = Slip {
             offer: *offer,
             item: found.id,
+            buyer: choice.buyer,
             amount: amount(&found, choice.delivery, rules)?,
             delivery: choice.delivery,
             address: choice.address,
@@ -556,6 +825,7 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         };
         let bought = Bought {
             secret,
+            buyer: choice.buyer,
             payment,
             at: now,
             offer: (*found).clone(),
@@ -621,8 +891,10 @@ impl<T: Transport, K: Keep> Phone<T, K> {
             .purchase(&p.seller, &p.order)
             .await?
             .ok_or(Fault::NotBought)?;
-        let same =
-            sale.item == p.item && sale.amount.cents() == p.amount && sale.delivery == p.delivery;
+        let same = sale.buyer.0 == b.buyer
+            && sale.item == p.item
+            && sale.amount.cents() == p.amount
+            && sale.delivery == p.delivery;
         if same {
             Ok((number, sale))
         } else {
@@ -697,8 +969,18 @@ impl<T: Transport, K: Keep> Phone<T, K> {
             .await?
             .ok_or(Fault::NotBought)?;
         let slip = self.slip(me, order).await?;
-        let offer = self.own_version(&slip.offer);
-        let fits = slip.check(&sale, offer.as_ref(), self.catalog.rules());
+        let version = self.own_version(&slip.offer);
+        let (over, offer) = version.map_or((None, None), |(o, v)| (o, Some(v)));
+        // Still on the list: until that runs out.
+        let over = over.or_else(|| {
+            let day = self.catalog.until_day(me)?;
+            Some(u64::from(day).saturating_add(1).saturating_mul(DAY))
+        });
+        let mut fits = slip.check(&sale, offer.as_ref(), self.catalog.rules());
+        let late = |over: u64| sale.bought.secs() > over.saturating_add(LATE_SECS);
+        if fits.is_ok() && over.is_some_and(late) {
+            fits = Err(Fault::OtherPurchase("time"));
+        }
         Ok(Ordered {
             number,
             sale,

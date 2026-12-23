@@ -159,7 +159,7 @@ pub trait SpotCheck: Send + Sync {
     fn name(&self) -> &'static str;
 }
 
-/// No Didit adapter yet (task 2.10): counts, keeps no personal data, lets
+/// Spot checks are cut (verification table T10; ADR 0059): counts, keeps no personal data, lets
 /// every verification go on.
 #[derive(Debug, Default)]
 pub struct NoAdapter {
@@ -189,7 +189,7 @@ impl SpotCheck for NoAdapter {
     }
 
     fn name(&self) -> &'static str {
-        "none (counted only; Didit adapter: task 2.10)"
+        "none (counted only)"
     }
 }
 

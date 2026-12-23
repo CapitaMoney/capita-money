@@ -70,6 +70,7 @@ function capita_shop_purchase($bytes)
         'cents'    => unpack('P', substr($bytes, 128, 8))[1],
         'delivery' => CAPITA_SHOP_DELIVERY[$way],
         'stage'    => CAPITA_SHOP_STAGES[$stage],
+        'bought'   => unpack('P', substr($bytes, 139, 8))[1],
     );
 }
 

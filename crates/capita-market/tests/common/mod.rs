@@ -75,6 +75,12 @@ impl Member {
     }
 }
 
+/// The account of the member with this seed.
+pub fn account(seed: u8) -> Account {
+    let key = SigningKey::from_bytes(&[seed; 32]).verifying_key();
+    capita_keys::encoding::account_of(&DeviceKey::Ed25519(key.to_bytes()))
+}
+
 fn state() -> AccountState {
     let text = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app/tests/state-vectors.json"),

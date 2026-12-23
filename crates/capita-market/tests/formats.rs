@@ -149,6 +149,11 @@ fn money_in_another_shape_and_banned_goods_are_refused_by_their_title() {
 fn words_are_compared_without_accents_and_signs() {
     assert_eq!(fold("  Größe: «ÉTÉ»  2,5 "), "groesse ete 2 5");
     assert_eq!(fold("ЧАСЫ 手表"), "часы 手表");
+    // Written another way it is the same word: dots as a sign of their own,
+    // signs nobody sees, letters of double width.
+    assert_eq!(fold("Gro\u{308}\u{df}e E\u{301}te\u{301}"), "groesse ete");
+    assert_eq!(fold("Gut\u{200e}sch\u{2066}ein\u{200f}"), "gutschein");
+    assert_eq!(fold("Ｇｕｔｓｃｈｅｉｎ！ ja"), "gutschein ja");
     assert!(Pattern::read("money/").is_none());
     assert!(Pattern::read("money/ * ").is_none());
     assert!(Pattern::read("nonsense/word").is_none());
@@ -164,7 +169,7 @@ fn a_photo_tells_nothing_about_where_it_was_taken() {
     let chunk = |name: &[u8], body: &[u8]| {
         [
             name,
-            &(body.len() as u32).to_le_bytes(),
+            &u32::try_from(body.len()).unwrap().to_le_bytes(),
             body,
             &vec![0; body.len() % 2],
         ]
@@ -172,11 +177,11 @@ fn a_photo_tells_nothing_about_where_it_was_taken() {
     };
     let webp = |chunks: &[Vec<u8>]| {
         let body = chunks.concat();
-        let size = (body.len() as u32 + 4).to_le_bytes();
+        let size = (u32::try_from(body.len()).unwrap() + 4).to_le_bytes();
         [&b"RIFF"[..], &size, b"WEBP", &body].concat()
     };
     let picture = chunk(b"VP8 ", &[1, 2, 3]);
-    assert_eq!(photo::check(&webp(&[picture.clone()])), Ok(()));
+    assert_eq!(photo::check(&webp(std::slice::from_ref(&picture))), Ok(()));
     assert_eq!(
         photo::check(&webp(&[picture, chunk(b"EXIF", &[1])])),
         Err(Fault::Field("photo-notes"))
@@ -192,6 +197,7 @@ fn shelf(seller: &Member) -> Shelf {
         signer: seller.device(),
         version: NOW,
         after: Head::default(),
+        trail: vec![],
         from_day: TODAY - 1,
         until_day: TODAY + 59,
         desks: vec![Desk {
@@ -295,6 +301,7 @@ fn only_the_sellers_desk_opens_the_letter_and_only_the_buyer_the_answer() {
     let slip = Slip {
         offer: bike(1).hash().unwrap(),
         item: [1; 32],
+        buyer: [2; 32],
         amount: 10_300,
         delivery: Delivery::Shipping,
         address: "Erika Muster\nWeg 1\n79098 Freiburg".into(),

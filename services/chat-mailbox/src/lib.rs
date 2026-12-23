@@ -600,7 +600,7 @@ impl Settings {
         s.trust_ca_files.iter_mut().for_each(fix);
         if let Some(m) = &mut s.market {
             let named = core::iter::once(&mut m.dir).chain(&mut m.copy_from);
-            named.for_each(&mut fix);
+            named.for_each(fix);
         }
         if let Some(c) = &mut s.content {
             fix(&mut c.dir);

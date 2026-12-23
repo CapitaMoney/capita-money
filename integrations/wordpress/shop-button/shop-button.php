@@ -167,12 +167,16 @@ function capita_shop_rest($request)
     $state = get_transient($just);
     if ($state === false) {
         set_transient($just, 'wait', 5);
-        $refs = $order->get_meta(CAPITA_SHOP_REFS);
-        $state = capita_shop_check($order, capita_shop_asks(capita_shop_settings()['nodes']));
-        if ($state !== 'paid' && $order->get_meta(CAPITA_SHOP_REFS) !== $refs) {
-            $state = 'again'; // a new number: the page shows a new code
-        }
+        $state = capita_shop_alone($order->get_id(), function ($now) use (&$order) {
+            $order = $now;
+            $settings = capita_shop_settings();
+            return capita_shop_check($now, capita_shop_asks($settings['nodes']), $settings['salt']);
+        });
+        $state = $state === null ? 'wait' : $state;
         set_transient($just, $state, 5);
+    }
+    if ($state !== 'paid' && $request->get_param('ref') !== capita_shop_ref($order)) {
+        $state = 'again'; // whoever made the new number: the page shows an old code
     }
     $answer = new WP_REST_Response(array('state' => $state));
     $answer->header('Cache-Control', 'no-store');
@@ -194,42 +198,80 @@ register_deactivation_hook(__FILE__, function () {
 });
 add_action(CAPITA_SHOP_CRON, 'capita_shop_look');
 
-/** A handful of orders, by chance, so that none is always last. */
+/** Some orders each time, one page after the other, so that all have their turn. */
 function capita_shop_look()
 {
-    $asks = capita_shop_asks(capita_shop_settings()['nodes']);
+    $settings = capita_shop_settings();
+    $asks = capita_shop_asks($settings['nodes']);
     if (!$asks) {
         return;
     }
-    $some = function ($statuses) {
-        return wc_get_orders(array(
+    $some = function ($what, $statuses) {
+        $page = max(1, (int) get_option('capita_shop_page_' . $what, 1));
+        $orders = wc_get_orders(array(
             'payment_method' => CAPITA_SHOP_ID,
             'status'         => $statuses,
             'date_created'   => '>' . (time() - CAPITA_SHOP_DAYS * DAY_IN_SECONDS),
             'limit'          => 25,
-            'orderby'        => 'rand',
+            'paged'          => $page,
+            'orderby'        => 'ID',
+            'order'          => 'DESC',
         ));
+        update_option('capita_shop_page_' . $what, count($orders) < 25 ? 1 : $page + 1, false);
+        return $orders;
     };
-    foreach ($some(array('wc-pending', 'wc-on-hold', 'wc-failed', 'wc-cancelled')) as $order) {
-        if (capita_shop_check($order, $asks) === 'failed') {
+    foreach ($some('open', array('wc-pending', 'wc-on-hold', 'wc-failed', 'wc-cancelled')) as $order) {
+        $state = capita_shop_alone($order->get_id(), function ($now) use ($asks, $settings) {
+            return capita_shop_check($now, $asks, $settings['salt']);
+        });
+        if ($state === 'failed') {
             return; // the node is away: next time
         }
     }
-    foreach ($some(array('wc-processing', 'wc-completed', 'wc-on-hold')) as $order) {
-        capita_shop_follow($order, $asks);
+    foreach ($some('paid', array('wc-processing', 'wc-completed', 'wc-on-hold', 'wc-cancelled')) as $order) {
+        capita_shop_alone($order->get_id(), function ($now) use ($asks) {
+            capita_shop_follow($now, $asks);
+        });
     }
 }
+
+// ---------------------------------------------------------------- what the shop does with a paid order
+
+// Until the owner says in the app that the download is ready, the buyer can
+// take the {units} back: so long there is nothing to download.
+add_filter('woocommerce_order_is_download_permitted', function ($may, $order) {
+    $waits = $order->get_payment_method() === CAPITA_SHOP_ID && $order->get_meta(CAPITA_SHOP_SALE) !== ''
+        && $order->get_meta(CAPITA_SHOP_STAGE) === 'waiting';
+    return $may && !$waits;
+}, 10, 2);
+
+// WooCommerce cannot give {units} back; only the owner's app can.
+add_action('woocommerce_order_status_changed', function ($id, $from, $to, $order) {
+    if (in_array($to, array('cancelled', 'refunded'), true) && $order->get_payment_method() === CAPITA_SHOP_ID
+        && $order->get_meta(CAPITA_SHOP_SALE) !== '' && !in_array($order->get_meta(CAPITA_SHOP_STAGE), CAPITA_SHOP_ENDS, true)) {
+        $order->add_order_note(capita_shop_text('give_back'));
+    }
+}, 10, 4);
 
 // ---------------------------------------------------------------- the shop's own view
 
 // The same code on the order in the admin pages: the owner's app opens it as
 // the seller ("It is on its way", "Give it back").
 add_action('woocommerce_admin_order_data_after_billing_address', function ($order) {
-    if ($order->get_payment_method() !== CAPITA_SHOP_ID || $order->get_meta(CAPITA_SHOP_SALE) === '') {
+    if ($order->get_payment_method() !== CAPITA_SHOP_ID) {
         return;
     }
-    echo '<div class="capita-shop"><p><strong>' . esc_html(capita_shop_text('title')) . '</strong><br>'
-        . esc_html(capita_shop_text('owner')) . '</p>' . capita_shop_qr(capita_shop_link($order, get_bloginfo('name')), 160) . '</div>';
+    $show = function ($text, $ref) use ($order) {
+        echo '<div class="capita-shop"><p><strong>' . esc_html(capita_shop_text('title')) . '</strong><br>'
+            . esc_html(capita_shop_text($text)) . '</p>' . capita_shop_qr(capita_shop_link($order, capita_shop_name(), $ref), 160) . '</div>';
+    };
+    if ($order->get_meta(CAPITA_SHOP_SALE) !== '' && !in_array($order->get_meta(CAPITA_SHOP_STAGE), CAPITA_SHOP_ENDS, true)) {
+        $show('owner', null);
+    }
+    // Payments of others under a number of this order: to be given back.
+    foreach ((array) ($order->get_meta(CAPITA_SHOP_TAKEN) ?: array()) as $ref) {
+        $show('owner_odd', $ref);
+    }
 });
 
 /** The code as a picture; drawn in the page itself, nothing is asked from elsewhere. */

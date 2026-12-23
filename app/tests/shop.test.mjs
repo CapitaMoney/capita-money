@@ -27,6 +27,8 @@ test("the rules are those of rules/alpha.toml", () => {
   const value = (name) => toml.match(new RegExp(`\\n\\[${name.replaceAll(".", "\\.")}\\]\\nvalue = (.+)\\n`))[1];
   assert.equal(String(RULES.open), value("market.open"));
   assert.equal(`"${RULES.sendWithinDays} days"`, value("market.escrow.send_within"));
+  assert.equal(`"${RULES.releaseDays.digital} days"`, value("market.escrow.release_digital"));
+  assert.equal(`"${RULES.releaseDays.shipping} days"`, value("market.escrow.release_shipping"));
 });
 
 test("the code of an order is read, as text and as a link; anything incomplete is none", () => {
@@ -70,12 +72,28 @@ test("where an order stands is the ledger's word", async () => {
   assert.deepEqual([mine.role, mine.sale.number, mine.sale.stage], ["buyer", 7, "waiting"]);
   assert.equal((await look(ledger([[at, seven], [sale, bought(OTHER)]]), code)).role, "taken");
   assert.equal((await look(ledger([]), { ...code, account: ME })).role, "seller");
+  // A shop whose account moved to a new key is still a shop.
+  const next = fromHex("1a".repeat(32));
+  assert.equal((await look(ledger([open, [C.at.movedTo(fromHex(SHOP)), next], [C.at.capitaAccount(next), verified]]), code)).role, "pay");
   // The shop's owner and the buyer have new keys since: the first ones count.
   const old = fromHex("0f".repeat(32));
   const moved = ledger([[M.at.first(fromHex(ME)), old], [M.at.first(fromHex(SHOP)), old], [M.at.order(old, fromHex(ORDER)), seven], [sale, bought(OTHER)]]);
   assert.deepEqual([(await look(moved, code)).role, (await look(moved, code)).sale.number], ["seller", 7]);
   const buyer = ledger([[M.at.first(fromHex(ME)), old], [M.at.first(fromHex(OTHER)), old], [at, seven], [sale, bought(OTHER)]]);
   assert.equal((await look(buyer, code)).role, "buyer");
+});
+
+test("an order that was paid once is never offered for payment again", async () => {
+  const open = [M.at.open(), Uint8Array.of(1)], shop = [C.at.capitaAccount(fromHex(SHOP)), verified], known = { role: "buyer", number: 7, stage: "waiting" };
+  // Given back: the ledger has the sale, but the number of the order is free.
+  const back = bought(ME, "refunded");
+  back.set(fromHex(ORDER), 96);
+  const gone = await look(ledger([open, shop, [M.at.purchase(7), back]]), code, known);
+  assert.deepEqual([gone.role, gone.sale.stage], ["buyer", "refunded"]);
+  assert.deepEqual(choices(gone.role, gone.sale, 0), []);
+  // A month later the ledger has forgotten the sale.
+  assert.deepEqual(await look(ledger([open, shop]), code, { ...known, stage: "paid" }), { role: "over", sale: null, stage: "paid" });
+  assert.equal((await look(ledger([open, shop, [M.at.purchase(7), bought(OTHER)]]), code, known)).role, "over");
 });
 
 test("each side is offered what the ledger would do now, and no more", () => {

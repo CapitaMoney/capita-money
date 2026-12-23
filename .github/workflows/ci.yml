@@ -117,6 +117,9 @@ jobs:
       # Rule check: every named version of the open payout formulas (ADR 0037)
       - run: cargo clippy -p capita-rule-check --all-targets -- -D warnings
       - run: cargo test -p capita-rule-check
+      # Economy simulator (ADR 0080): small worlds, no cent too many or too few
+      - run: cargo clippy -p capita-economy --all-targets -- -D warnings
+      - run: cargo test -p capita-economy
       # the person key: canonical forms, keyed function
       - run: cargo clippy -p capita-person-key --all-targets -- -D warnings
       - run: cargo test -p capita-person-key

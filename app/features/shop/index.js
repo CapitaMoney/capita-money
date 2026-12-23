@@ -10,10 +10,13 @@
 // (task 2.1) replaces them without touching order.js.
 //
 // Keeps (prefixed "shop."): "waiting" – the code of a followed link;
-// "orders" – the codes of orders paid here, the newest first; "words" – what
-// a complaint said, by order: the ledger has only its hash.
+// "orders" – the codes of orders paid here, the newest first; "sales" – the
+// sale that paid each of them, or an order of the own shop: { role, number,
+// stage } by order; "words" – what a complaint said, by order: the ledger
+// has only its hash.
 import { ACTS, choices, look, payment, reason } from "./order.js";
 import * as M from "../../chain/market.js";
+import { RULES } from "./rules.js";
 
 export const manifest = Object.freeze({
   id: "shop",
@@ -120,12 +123,19 @@ export function install(core) {
     cancel: () => t("Not sent – take my {units} back"),
     complain: () => t("Something is wrong"),
   };
+  /** What the shop says about the delivery decides how long the buyer can complain: so it is shown before paying. */
+  function way({ delivery }) {
+    if (delivery === "digital") return t("A download: you can complain for {n} days once the shop says it is ready, then the shop is paid.", { n: RULES.releaseDays.digital });
+    if (delivery === "shipping") return t("It is sent to you: you can complain for {n} days once the shop says it is on its way, then the shop is paid.", { n: RULES.releaseDays.shipping });
+    return t("You pick it up: the shop is paid when you confirm.");
+  }
   function words({ role, sale }, code) {
     const who = { name: name(code) };
-    if (role === "pay") return [t("You pay {name}. The {units} stay in your account, held, until you have your goods.", who), t("Every shop here belongs to a verified person. The name is what the shop calls itself.")];
+    if (role === "pay") return [t("You pay {name}. The {units} stay in your account, held, until you have your goods.", who), `${way(code)} ${t("Every shop here belongs to a verified person. The name is what the shop calls itself.")}`];
     if (role === "closed") return [t("Paying in shops has not started yet.")];
     if (role === "unknown") return [t("This shop cannot take {units}: its owner is not a verified member."), ""];
-    if (role === "taken") return [t("This order is already paid.")];
+    if (role === "taken") return [t("Somebody else has paid under the number of this order. If you did not pay from another account, you have paid nothing."), t("The shop’s page shows a new code within a few minutes.")];
+    if (role === "over") return [seen.stage === "refunded" ? t("This order is over. The {units} went back to the buyer.") : t("This order is over.")];
     if (!sale) return [t("This is an order in your own shop. Nobody has paid it yet.")];
     const until = { day: day(sale.due) };
     if (role === "seller") {
@@ -165,10 +175,19 @@ export function install(core) {
     }
     $("#shop-words-box").hidden = true;
   }
+  const sales = () => json("sales", {});
+  /** A sale of this member is kept: an order that was paid once is not offered for payment again. */
+  function remember({ order }, { role, sale }) {
+    if (!sale || (role !== "buyer" && role !== "seller")) return;
+    const { [order]: _, ...others } = sales();
+    const all = [...Object.entries(others), [order, { role, number: sale.number, stage: sale.stage }]];
+    store.set("sales", JSON.stringify(Object.fromEntries(all.slice(-400))));
+  }
   /** Reads the ledger; an answer that comes after another order was opened is dropped. */
   async function read() {
     const of = open;
-    const now = await look(D, of.code);
+    const now = await look(D, of.code, sales()[of.code.order]);
+    remember(of.code, now);
     if (open === of) { seen = now; paint(); }
     return now;
   }
@@ -182,6 +201,7 @@ export function install(core) {
     await D.act(payment(code), t("Pay {amount} {units} to {name}", { amount: amount(code.cents), name: name(code) }));
     const now = await D.waitFor(async () => { const l = await look(D, code); return l.sale ? l : null; }, 30);
     if (!now) throw new Error(t("The network did not take the payment. Do you have enough {units}?"));
+    remember(code, now);
   }
   async function act(what) {
     const { code } = open, { number } = seen.sale;

@@ -47,6 +47,7 @@ members = [
     "services/keyshare",
     "services/works",
     "tools/ballot-trustee",
+    "tools/economy",
     "tools/rule-check",
 ]
 # Plain `cargo test` covers the crates without the Polkadot SDK only; the
@@ -72,6 +73,7 @@ default-members = [
     "crates/capita-prints",
     "crates/capita-rulefile",
     "crates/capita-rules",
+    "tools/economy",
     "tools/rule-check",
 ]
 

@@ -7,7 +7,7 @@
 //
 // An error carries `code` (and `about`): the codes of crates/capita-market
 // (lib.rs `Fault`), "net", "not-kept", and here "no-module", "no-browser",
-// "elsewhere" (another window has the market open), "no-place" (nobody says
+// "unknown-offer" (another phone of the seller made it), "elsewhere" (another window has the market open), "no-place" (nobody says
 // where the offers are) and "refused" (the ledger did not do it).
 import { fromHex, hex, proofBytes } from "../../chain/keys.js";
 import * as P from "../../chain/price.js";
@@ -49,11 +49,11 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
     if (!at.length) throw fail("no-place");
     release = await lock(`capita-market-${account}`);
     if (!release) throw fail("elsewhere");
-    db = await openDb(account, audience);
+    const mine = db = await openDb(account, audience);
     const save = async (step) => {
-      try { await db.step(step); return true; } catch (e) { console.warn("market: not kept", e); return false; }
+      try { await mine.step(step); return true; } catch (e) { console.warn("market: not kept", e); return false; }
     };
-    phone = await m.MarketPhone.open(audience, JSON.stringify(rules), JSON.stringify(at), await db.entries(), (address) => D.read(address), save);
+    phone = await m.MarketPhone.open(audience, JSON.stringify(rules), JSON.stringify(at), await mine.entries(), (address) => D.read(address), save);
     return phone;
   }
   function shut() {
@@ -73,8 +73,8 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
    * `shown()` answers something once it does. The ledger counts an action
    * also when it refuses what was asked, so only its state tells.
    */
-  async function act(call, title, shown) {
-    await D.act(call, title);
+  async function act(call, title, shown, last) {
+    await D.act(call, title, last);
     const v = await wait(shown, 30);
     if (!v) throw fail("refused");
     return v;
@@ -103,7 +103,29 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
 
   /** Orders whose letter reached no host yet. */
   const untold = () => kept("untold", []);
-  const mark = (order, open) => keep("untold", [...untold().filter((o) => o !== order), ...(open ? [order] : [])]);
+  /** Orders the ledger was asked for and nobody saw there yet. */
+  const unseen = () => kept("unseen", []);
+  const flag = (list, order, open) => keep(list, [...kept(list, []).filter((o) => o !== order), ...(open ? [order] : [])]);
+  const mark = (order, open) => flag("untold", order, open);
+  /**
+   * An unseen purchase of the same thing that did reach the ledger, or null.
+   * What cannot be asked just now is no "no": then this throws.
+   */
+  async function late({ seller, item }, look = false) {
+    const open = unseen();
+    if (!open.length) return null;
+    for (const b of await read("bought")) {
+      if (!open.includes(b.order) || b.seller !== seller || b.offer.id !== item) continue;
+      try {
+        const sale = await read("stands", b.order);
+        if (!look) flag("unseen", b.order, false);
+        return sale;
+      } catch (e) {
+        if (!["not-bought", "other-purchase"].includes(e.code)) throw e;
+      }
+    }
+    return null;
+  }
   async function letter(order) {
     told(await read("deliver", order));
     mark(order, false);
@@ -233,12 +255,19 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
     /**
      * A sale with what the buyer wrote: { sale, address, note, delivery,
      * offer, fits }. Unless `fits` is true, nothing is to be sent: the
-     * payment is not what the offer asks; `giveBack` returns it.
+     * payment is not what the offer asks; `giveBack` returns it. „offer":
+     * this phone does not know the version of the offer, another one of the
+     * same person may.
      */
     ordered: (order) => read("ordered", me(), order),
     /** Sent, or ready for download; `text`: number of the parcel, or where the download is. */
     async sent(order, text = "") {
-      const { sale } = await this.ordered(order);
+      const { sale, fits } = await this.ordered(order);
+      // A version of the offer this phone never saw: the seller's other
+      // phone, which made it, can compare.
+      if (fits === "offer") throw fail("unknown-offer");
+      // Paid otherwise than offered: nothing is sent, `giveBack` returns it.
+      if (fits !== true) throw fail("other-purchase", String(fits));
       if (text) told(await read("answer", me(), order, sale.delivery === "digital" ? "download" : "sent", text));
       return act(M.sent(sale.number), "Mark as sent", until(sale.number, ["sent", "complained", "paid"]));
     },
@@ -259,16 +288,49 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
      *
      * Before the ledger is asked, the order is in the phone's store: a
      * purchase whose answer got lost is found again (`bought`, `round`).
+     * Whoever then taps again does not pay twice: the purchase found is
+     * answered, with `again: true`. That is asked once more when the number
+     * of the new payment is set: what comes later cannot come beside it
+     * (core/device.js `act`).
      */
     async buy({ seller, hash }, { cost, ...choice }) {
-      const pay = await read("order", JSON.stringify({ seller, hash, ...choice }));
-      if (pay.amount !== cost) {
+      const pay = await read("order", JSON.stringify({ buyer: me(), seller, hash, ...choice }));
+      const found = async (sale) => {
+        try { await letter(sale.order); } catch { return { ...sale, again: true, told: false }; }
+        return { ...sale, again: true, told: true };
+      };
+      let before;
+      try {
+        before = await late(pay);
+        if (!before && pay.amount !== cost) throw fail("price", String(pay.amount));
+      } catch (e) { await ask("forget", pay.order); throw e; }
+      if (before) {
         await ask("forget", pay.order);
-        throw fail("price", String(pay.amount));
+        return found(before);
       }
+      const earlier = unseen();
       mark(pay.order, true);
+      flag("unseen", pay.order, true);
       const words = { ...pay, seller: fromHex(pay.seller), item: fromHex(pay.item), order: fromHex(pay.order) };
-      const sale = await act(M.buy(words), "Buy", () => read("stands", pay.order));
+      let sale;
+      try {
+        sale = await act(M.buy(words), "Buy", () => read("stands", pay.order), async () => {
+          if (await late(pay, true)) throw fail("again");
+        });
+      } catch (e) {
+        before = await late(pay).catch(() => null);
+        if (!before) throw e;
+        return before.order === pay.order ? { ...await found(before), again: false } : found(before);
+      }
+      flag("unseen", pay.order, false);
+      // This one was taken: what was sent before it and is not there now
+      // cannot come any more. What is there stays, until its thing is
+      // bought again.
+      for (const o of earlier) {
+        try { await read("stands", o); } catch (e) {
+          if (["not-bought", "other-purchase", "gone"].includes(e.code)) flag("unseen", o, false);
+        }
+      }
       try { await letter(pay.order); } catch { return { ...sale, told: false }; }
       return { ...sale, told: true };
     },
@@ -296,17 +358,18 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
       const { number } = await this.stands(order);
       return act(M.cancel(number), "Cancel the purchase", until(number, ["refunded"]));
     },
-    forget: async (order) => { await ask("forget", order); mark(order, false); },
+    forget: async (order) => { await ask("forget", order); mark(order, false); flag("unseen", order, false); },
 
     /**
-     * The regular round while the app is in front: takes new offers, brings
-     * letters that reached no host yet. Answers the orders still waiting.
+     * The regular round while the app is in front: brings letters that
+     * reached no host yet – first, a seller waits for them –, then takes new
+     * offers. Answers the orders still waiting.
      */
     async round() {
-      await this.sync();
       for (const order of untold()) {
         try { await letter(order); } catch { /* not paid (yet), or no host: the next round */ }
       }
+      await this.sync();
       return untold();
     },
   });

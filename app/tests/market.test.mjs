@@ -107,7 +107,7 @@ function phone({ answers = {}, open = true } = {}) {
     read: async (at) => state.get(h(at)) ?? null,
     under: async (at) => [...state.keys()].filter((k) => k.startsWith(h(at))).map(bytes),
     prove: async () => ({ kind: "ed25519", signature: new Uint8Array(64) }),
-    act: async (call, title) => { acts.push([h(call), title]); await onAct(call); },
+    act: async (call, title, last) => { await last?.(); acts.push([h(call), title]); await onAct(call); },
   };
   let opened = null;
   const MarketPhone = {
@@ -178,10 +178,10 @@ test("publishing: one confirmation, and one host that took it is enough", async 
 
 const pay = { seller: OTHER, item: ITEM, order: ORDER, amount: 1300, delivery: "shipping" };
 test("buying: the shown price or nothing, held on the ledger, then the letter", async () => {
-  let there = false, deliver = [{ host: "a", changed: null }];
+  let there = false, deliver = [{ host: "a", changed: null }], cut = false;
   const p = phone({ answers: {
-    order: pay, forget: "", sync: [],
-    stands: () => { if (!there) throw Object.assign(new Error("x"), { code: "not-bought" }); return { number: 7, stage: "waiting", order: ORDER }; },
+    order: pay, forget: "", sync: [], bought: [{ order: ORDER, seller: OTHER, offer: { id: ITEM } }],
+    stands: () => { if (cut) throw Object.assign(new Error("x"), { code: "not-now" }); if (!there) throw Object.assign(new Error("x"), { code: "not-bought" }); return { number: 7, stage: "waiting", order: ORDER }; },
     deliver: () => { if (!there) throw Object.assign(new Error("x"), { code: "not-bought" }); return deliver; },
   } });
   const offer = { seller: OTHER, hash: "ff".repeat(32) }, choice = { delivery: "shipping", country: "DE", address: "Weg 1", cost: 1300 };
@@ -190,8 +190,16 @@ test("buying: the shown price or nothing, held on the ledger, then the letter", 
   // The ledger counted it and did not do it: said so, and nothing is told to the seller.
   await assert.rejects(p.engine.buy(offer, choice), (e) => e.code === "refused");
   assert.ok(!p.asked.some(([n]) => n === "deliver"));
+  assert.deepEqual(JSON.parse(p.asked.find(([n]) => n === "order")[1]).buyer, ME);
+  // Tapped again while the ledger cannot be asked: nothing is paid.
+  cut = true;
+  const paid = p.acts.length;
+  await assert.rejects(p.engine.buy(offer, choice), (e) => e.code === "not-now");
+  assert.equal(p.acts.length, paid);
+  cut = false;
   p.act(() => { there = true; });
   const done = await p.engine.buy(offer, choice);
+  assert.equal(done.again, undefined);
   assert.deepEqual([done.number, done.told], [7, true]);
   assert.equal(p.acts.at(-1)[0], h(M.buy({ ...pay, seller: fromHex(OTHER), item: fromHex(ITEM), order: fromHex(ORDER) })));
   assert.deepEqual(await p.engine.round(), []);
@@ -201,6 +209,46 @@ test("buying: the shown price or nothing, held on the ledger, then the letter", 
   assert.deepEqual(await p.engine.round(), [ORDER]);
   deliver = [{ host: "a", code: "net" }, { host: "b", changed: null }];
   assert.deepEqual(await p.engine.round(), []);
+});
+
+test("a purchase whose answer got lost is found, not paid again", async () => {
+  const there = new Set();
+  let n = 0;
+  const orders = ["c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8"].map((x) => x.repeat(32)), items = [];
+  let item = ITEM;
+  const p = phone({ answers: {
+    order: () => { items.push(item); return { ...pay, item, order: orders[n++] }; }, forget: "",
+    bought: () => orders.slice(0, n).map((order, i) => ({ order, seller: OTHER, offer: { id: items[i] } })),
+    stands: (order) => { if (order === there.arrives && asks++) there.add(order); if (!there.has(order)) throw Object.assign(new Error("x"), { code: "not-bought" }); return { number: 7, stage: "waiting", order }; },
+    deliver: [{ host: "a", changed: null }],
+  } });
+  const offer = { seller: OTHER, hash: "ff".repeat(32) }, choice = { delivery: "shipping", country: "DE", address: "Weg 1", cost: 1300 };
+  // The answer is lost, the payment is not.
+  p.act(() => { throw new Error("The network did not take it."); });
+  await assert.rejects(p.engine.buy(offer, choice), /did not take it/);
+  there.add(orders[0]);
+  const got = await p.engine.buy(offer, choice);
+  assert.deepEqual([got.order, got.again, got.told, p.acts.length], [orders[0], true, true, 1]);
+  assert.deepEqual(p.asked.filter(([w]) => w === "forget").at(-1), ["forget", orders[1]]);
+  // Arrives while the next one gets its number: found as well.
+  let asks = 0;
+  p.act(() => { throw new Error("The network did not take it."); });
+  await assert.rejects(p.engine.buy(offer, choice), /did not take it/);
+  there.arrives = orders[2];
+  const between = await p.engine.buy(offer, choice);
+  assert.deepEqual([between.order, between.again, p.acts.length], [orders[2], true, 2]);
+  // Another thing bought in between: the lost one is still found.
+  p.act(() => { throw new Error("The network did not take it."); });
+  await assert.rejects(p.engine.buy(offer, choice), /did not take it/);
+  p.act(() => { there.add(orders[5]); there.add(orders[4]); });
+  item = "ab".repeat(32);
+  assert.equal((await p.engine.buy(offer, choice)).order, orders[5]);
+  item = ITEM;
+  assert.equal((await p.engine.buy(offer, choice)).order, orders[4]);
+  // Wanted once more, that is another purchase.
+  p.act(() => { there.add(orders[7]); });
+  const more = await p.engine.buy(offer, choice);
+  assert.deepEqual([more.order, more.again, p.acts.length], [orders[7], undefined, 5]);
 });
 
 test("received, complained, cancelled: true only once the ledger says so", async () => {
@@ -216,6 +264,15 @@ test("received, complained, cancelled: true only once the ledger says so", async
   assert.deepEqual(JSON.parse(c.text), { order: ORDER, words: "Es ist zerbrochen" });
   p.act(() => p.state.set(at7, sale("refunded")));
   assert.equal((await p.engine.cancel(ORDER)).stage, "refunded");
+});
+
+test("what is paid otherwise than offered is not sent", async () => {
+  const p = phone({ answers: { ordered: { sale: { number: 7, delivery: "shipping" }, fits: "price" }, answer: [{ host: "a", changed: null }] } });
+  await assert.rejects(p.engine.sent(ORDER, "RR 1"), { code: "other-purchase", about: "price" });
+  assert.equal(p.acts.length, 0);
+  assert.ok(!p.asked.some(([what]) => what === "answer"));
+  const other = phone({ answers: { ordered: { sale: { number: 7, delivery: "shipping" }, fits: "offer" } } });
+  await assert.rejects(other.engine.sent(ORDER), { code: "unknown-offer" });
 });
 
 test("the seller sees the sales of all own keys, sends, or gives back", async () => {

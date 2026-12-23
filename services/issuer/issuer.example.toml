@@ -56,6 +56,18 @@ test = false
 # client_secret_file = "secrets/challenger-client-secret"
 # redirect_uri = "https://id.example.org/v1/challenger/callback"
 
+# The backup check at Didit (rule 26, ADR 0059): for people the own check
+# cannot serve. Costs money per check. Not before the legal check (P04.3).
+# In Didit's console: a workflow with document, liveness and face match; data
+# retention at the shortest (1 month) – this service deletes each check itself.
+# [checks.didit]
+# api_key_file = "secrets/didit-api-key"
+# workflow_id = "00000000-0000-0000-0000-000000000000"
+# sites = ["https://app.example.org"]  # whose passkeys may ask
+# callback = "https://app.example.org/"
+# monthly_checks = 30                  # in 30 days, all people together: the cap on the bill
+# store = "issuer-didit.jsonl"
+
 # The document check: chip of a passport or ID card + filmed head movements
 # (ADR 0021), only from a checked phone (ADR 0024). Remove the comment signs
 # to switch it on.

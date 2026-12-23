@@ -18,7 +18,7 @@ use std::time::Duration;
 use capita_chat::reach::Hop;
 use capita_chat_net::content::hex;
 use capita_chat_net::transport::{finish, read_frame, write_frame, Connection, Public, Transport};
-use capita_chat_net::NetError;
+use capita_chat_net::{NetError, NetKey};
 use n0_future::time::timeout;
 use tokio::sync::Semaphore;
 
@@ -37,9 +37,18 @@ const MAX_ASKERS: usize = 64;
 /// Questions answered per connection.
 const MAX_ASKS: usize = 4096;
 /// Large bodies (a shelf, a photo) read at the same time.
-const MAX_BODIES: usize = 8;
+const MAX_BODIES: usize = 32;
+/// Whole shelves, the largest bodies, a host takes at once: whoever holds
+/// these places keeps nobody's letter out.
+const MAX_SHELVES: usize = 8;
+/// Connections of one device at once.
+const MAX_OF_ONE: usize = 4;
 /// How long an asker may take for one question, and be silent between two.
 const ASK_TIME: Duration = Duration::from_secs(60);
+/// How long the body of a question may take, but for a whole shelf.
+const BODY_TIME: Duration = Duration::from_secs(20);
+/// How long one copy from a host takes at most; the next one goes on.
+const COPY_SECS: u64 = 600;
 /// How long a device waits for an answer.
 const ANSWER_TIME: Duration = Duration::from_secs(60);
 /// How long it waits for a connection.
@@ -317,6 +326,7 @@ impl<K: Keep> Host<K> {
             }
             PUT_NOTICE => {
                 self.catalog.note(Notice::from_bytes(body)?, now)?;
+                self.catalog.clear_removed();
                 Some(Vec::new())
             }
             PUT_LETTER => {
@@ -349,12 +359,20 @@ impl<K: Keep> Host<K> {
         signed.shelf.check(rules, now)?;
         match self.catalog.head(&signed.shelf.account) {
             Some(held) if held == signed.head()? => Ok(()),
-            // Something newer, or something the seller's phone did not know
-            // when it wrote this.
-            Some(held) if held > signed.head()? || held > signed.shelf.after => {
+            Some(held) if held > signed.head()? => Err(Fault::Outdated),
+            // Something the seller's phone did not know when it wrote this.
+            // (A list that ran out is given to nobody, so it cannot know.)
+            Some(held)
+                if held > signed.shelf.after
+                    && self.catalog.shelf(&signed.shelf.account, now).is_some() =>
+            {
                 Err(Fault::Outdated)
             }
-            None if self.catalog.sellers().len() >= self.max_sellers => Err(Fault::Full),
+            _ if !self.catalog.holds(&signed.shelf.account)
+                && self.catalog.sellers().len() >= self.max_sellers =>
+            {
+                Err(Fault::Full)
+            }
             _ => Ok(()),
         }
     }
@@ -364,12 +382,20 @@ impl<K: Keep> Host<K> {
         let signed = parts.next().ok_or(Fault::Malformed("shelf"))?;
         let signed = SignedShelf::from_bytes(&signed)?;
         self.may_come(&signed, now)?;
+        let missing = self.catalog.missing(&signed);
+        let known = self.catalog.head(&signed.shelf.account) == Some(signed.head()?)
+            && self.catalog.holds(&signed.shelf.account);
+        if known && missing.is_empty() {
+            return Ok(());
+        }
         let first = self.ledger.shelf(&signed, self.catalog.audience()).await?;
         let account = signed.shelf.account;
-        if self.catalog.head(&account) != Some(signed.head()?) {
+        if !known {
             self.count_change(account, now)?;
         }
-        let offers = by_hash(parts);
+        // Whatever else came along is not looked at.
+        let mut offers = by_hash(parts);
+        offers.retain(|h, _| missing.contains(h));
         for bytes in offers.values() {
             let offer = Offer::from_bytes(bytes)?;
             // First what costs nothing.
@@ -447,6 +473,7 @@ impl<K: Keep> Host<K> {
     pub async fn tend(&self) {
         let now = self.ledger.now();
         self.catalog.expire(now, GRACE_DAYS, |_| false);
+        self.catalog.clear_removed();
         for account in self.catalog.sellers() {
             let Some(signed) = self.catalog.shelf(&account, now) else {
                 continue;
@@ -486,8 +513,9 @@ impl<K: Keep> Host<K> {
     ) -> Result<usize, MarketError> {
         let from = Asking::from(transport, peer).await?;
         let room = Some(self.max_sellers);
-        let done = copy_all(&from, &self.catalog, &self.ledger, true, room).await;
+        let done = copy_all(&from, &self.catalog, &self.ledger, true, room, |_| false).await;
         from.close();
+        self.catalog.clear_removed();
         done
     }
 }
@@ -502,30 +530,57 @@ fn by_hash(offers: impl Iterator<Item = Vec<u8>>) -> BTreeMap<Hash, Vec<u8>> {
 /// Answers questions until the network is shut down.
 pub async fn serve<T: Transport, K: Keep>(transport: T, host: Arc<Host<K>>) {
     let askers = Arc::new(Semaphore::new(MAX_ASKERS));
-    let bodies = Arc::new(Semaphore::new(MAX_BODIES));
+    let rooms = Arc::new(Rooms {
+        bodies: Semaphore::new(MAX_BODIES),
+        shelves: Semaphore::new(MAX_SHELVES),
+    });
+    let here: Arc<Mutex<BTreeMap<NetKey, usize>>> = Arc::default();
     while let Some(conn) = transport.incoming_public(Public::Market).await {
         let Ok(place) = askers.clone().try_acquire_owned() else {
             conn.close();
             continue;
         };
-        let (host, bodies) = (host.clone(), bodies.clone());
+        let who = conn.remote();
+        {
+            let mut here = lock(&here);
+            let n = here.entry(who).or_insert(0);
+            if *n >= MAX_OF_ONE {
+                conn.close();
+                continue;
+            }
+            *n = n.saturating_add(1);
+        }
+        let (host, rooms, here) = (host.clone(), rooms.clone(), here.clone());
         n0_future::task::spawn(async move {
             for _ in 0..MAX_ASKS {
-                let one = serve_one(&conn, &host, &bodies);
+                let one = serve_one(&conn, &host, &rooms);
                 if !matches!(timeout(ASK_TIME, one).await, Ok(Ok(()))) {
                     break;
                 }
             }
             conn.close();
+            let mut here = lock(&here);
+            let left = here.get(&who).map_or(0, |n| n.saturating_sub(1));
+            if left == 0 {
+                here.remove(&who);
+            } else {
+                here.insert(who, left);
+            }
             drop(place);
         });
     }
 }
 
+/// Places for bodies, so that nobody fills the memory.
+struct Rooms {
+    bodies: Semaphore,
+    shelves: Semaphore,
+}
+
 async fn serve_one<C: Connection, K: Keep>(
     conn: &C,
     host: &Host<K>,
-    bodies: &Semaphore,
+    rooms: &Rooms,
 ) -> Result<(), NetError> {
     let (mut w, mut r) = conn.accept().await?;
     let ask = read_frame(&mut r, MAX_ASK).await?;
@@ -533,8 +588,14 @@ async fn serve_one<C: Connection, K: Keep>(
     let answer = match max {
         None => host.answer(&ask, &[]).await,
         Some(max) => {
-            let _room = bodies.acquire().await.map_err(|_| NetError::Closed)?;
-            let body = read_frame(&mut r, max).await?;
+            let (room, time) = match ask.first() {
+                Some(&PUT_SHELF) => (&rooms.shelves, ASK_TIME),
+                _ => (&rooms.bodies, BODY_TIME),
+            };
+            let _room = room.acquire().await.map_err(|_| NetError::Closed)?;
+            let body = timeout(time, read_frame(&mut r, max))
+                .await
+                .map_err(|_| NetError::Timeout)??;
             host.answer(&ask, &body).await
         }
     };
@@ -634,7 +695,7 @@ impl<C: Connection> Asking<C> {
     }
 
     /// A seller's shelf, unchecked.
-    async fn shelf(
+    pub(crate) async fn shelf(
         &self,
         account: &Account,
         rules: &MarketRules,
@@ -696,32 +757,32 @@ impl<C: Connection> Asking<C> {
         Ok(Some(bytes))
     }
 
-    /// The guards' notes.
-    async fn notices(&self) -> Result<Vec<Notice>, MarketError> {
-        let mut out: Vec<Notice> = Vec::new();
-        loop {
-            let mut ask = vec![ASK_NOTICES];
-            if let Some(last) = out.last() {
-                ask.extend_from_slice(&last.account);
-                ask.extend_from_slice(&last.offer);
-            }
-            let max = PAGE.saturating_mul(NOTICE_BYTES);
-            let bytes = self.ask(&ask, None, max).await?.unwrap_or_default();
-            let page = bytes
-                .chunks(NOTICE_BYTES)
-                .map(Notice::from_bytes)
-                .collect::<Result<Vec<_>, _>>()?;
-            let after = out.last().map(|n| (n.account, n.offer));
-            let more = page.len() >= PAGE;
-            // In order, or it could go on for ever.
-            if page.first().map(|n| Some((n.account, n.offer)) > after) == Some(false) {
+    /// The guards' notes after `after`: at most [`PAGE`], unchecked.
+    async fn notices(
+        &self,
+        after: Option<(Account, [u8; 32])>,
+    ) -> Result<Vec<Notice>, MarketError> {
+        let mut ask = vec![ASK_NOTICES];
+        if let Some((account, offer)) = &after {
+            ask.extend_from_slice(account);
+            ask.extend_from_slice(offer);
+        }
+        let max = PAGE.saturating_mul(NOTICE_BYTES);
+        let bytes = self.ask(&ask, None, max).await?.unwrap_or_default();
+        let page = bytes
+            .chunks(NOTICE_BYTES)
+            .map(Notice::from_bytes)
+            .collect::<Result<Vec<_>, _>>()?;
+        // In order, or it could go on for ever.
+        let mut last = after;
+        for n in &page {
+            let at = Some((n.account, n.offer));
+            if at <= last {
                 return Err(Fault::Malformed("notices").into());
             }
-            out.extend(page);
-            if !more {
-                return Ok(out);
-            }
+            last = at;
         }
+        Ok(page)
     }
 
     /// Gives it a guard's note.
@@ -741,7 +802,6 @@ impl<C: Connection> Asking<C> {
         &self,
         signed: &SignedShelf,
         catalog: &Catalog<K>,
-        now: u64,
     ) -> Result<(), MarketError> {
         let shelf = signed.to_bytes()?;
         let account = signed.shelf.account;
@@ -754,8 +814,9 @@ impl<C: Connection> Asking<C> {
             .await?;
         let mut parts = vec![shelf];
         for hash in hashes(&missing.unwrap_or_default())? {
-            // Only what is on the shelf is given away.
-            parts.extend(catalog.offer_bytes(&account, &hash, now));
+            // Only what is on the shelf is given away; all of it, or the
+            // host would refuse the list for one offer a guard took down.
+            parts.extend(catalog.own_bytes(&account, &hash));
         }
         let body = list(parts.iter().map(Vec::as_slice))?;
         if body.len() > MAX_PUBLISH {
@@ -822,19 +883,23 @@ impl<C: Connection> Asking<C> {
 ///
 /// # Errors
 /// The host stopped answering, or the ledger cannot be asked. What was
-/// taken before stays.
+/// taken before stays, so the next copy goes on from there.
+///
+/// `skip`: sellers to leave out (the phone's own person, whose list is not
+/// simply replaced: [`crate::phone::Phone::sync_own`]).
 pub async fn copy_all<C: Connection, K: Keep>(
     from: &Asking<C>,
     catalog: &Catalog<K>,
     ledger: &Ledger,
     photos: bool,
     max_sellers: Option<usize>,
+    skip: impl Fn(&Account) -> bool,
 ) -> Result<usize, MarketError> {
-    let now = ledger.now();
-    for notice in from.notices().await? {
-        // A guard of another version of the rules is none of ours.
-        let _ = catalog.note(notice, now);
+    if !catalog.rules().open {
+        return Err(Fault::Closed.into());
     }
+    let end = ledger.now().saturating_add(COPY_SECS);
+    copy_notices(from, catalog, ledger, end).await?;
     let mut changed: usize = 0;
     let mut after: Option<Account> = None;
     loop {
@@ -845,11 +910,18 @@ pub async fn copy_all<C: Connection, K: Keep>(
             return Err(Fault::Malformed("heads").into());
         }
         for (account, head) in &page {
-            let held = catalog.head(account);
-            if held.is_none() && max_sellers.is_some_and(|m| catalog.sellers().len() >= m) {
+            if ledger.now() > end {
+                return Ok(changed);
+            }
+            if skip(account) {
                 continue;
             }
-            if held.is_none_or(|h| h < *head) {
+            let held = catalog.head(account);
+            let holds = catalog.holds(account);
+            if !holds && max_sellers.is_some_and(|m| catalog.sellers().len() >= m) {
+                continue;
+            }
+            if held.is_none_or(|h| h < *head || (h == *head && !holds)) {
                 match copy_shelf(from, catalog, ledger, account).await {
                     Ok(()) => changed = changed.saturating_add(1),
                     // One bad shelf does not keep the others away.
@@ -880,14 +952,30 @@ pub async fn copy_shelf<C: Connection, K: Keep>(
     account: &Account,
 ) -> Result<(), MarketError> {
     let rules = catalog.rules();
-    let now = ledger.now();
+    if !rules.open {
+        return Err(Fault::Closed.into());
+    }
     let signed = from.shelf(account, rules).await?.ok_or(Fault::Gone)?;
-    signed.shelf.check(rules, now)?;
     if catalog.head(account) > Some(signed.head()?) {
         return Err(Fault::Outdated.into());
     }
-    let first = ledger.shelf(&signed, catalog.audience()).await?;
-    let mut offers = from.offers(account, &catalog.missing(&signed)).await?;
+    let offers = checked_offers(from, catalog, ledger, &signed).await?;
+    Ok(catalog.put(signed, &offers, false, ledger.now())?)
+}
+
+/// Checks a shelf that came from a host against clock, rules and ledger, and
+/// fetches the offers on it that are not held; those the registry refuses
+/// are left out.
+pub(crate) async fn checked_offers<C: Connection, K: Keep>(
+    from: &Asking<C>,
+    catalog: &Catalog<K>,
+    ledger: &Ledger,
+    signed: &SignedShelf,
+) -> Result<BTreeMap<Hash, Vec<u8>>, MarketError> {
+    let account = &signed.shelf.account;
+    signed.shelf.check(catalog.rules(), ledger.now())?;
+    let first = ledger.shelf(signed, catalog.audience()).await?;
+    let mut offers = from.offers(account, &catalog.missing(signed)).await?;
     // A digital work that is not in the registry is left out; a thing that
     // carries the id of one too.
     let mut refused = Vec::new();
@@ -903,7 +991,30 @@ pub async fn copy_shelf<C: Connection, K: Keep>(
         }
     }
     offers.retain(|h, _| !refused.contains(h));
-    Ok(catalog.put(signed, &offers, false, now)?)
+    Ok(offers)
+}
+
+/// Takes the guards' notes from a host, page by page. A host that sends a
+/// whole page without one that counts is not asked for more.
+async fn copy_notices<C: Connection, K: Keep>(
+    from: &Asking<C>,
+    catalog: &Catalog<K>,
+    ledger: &Ledger,
+    end: u64,
+) -> Result<(), MarketError> {
+    let mut after = None;
+    loop {
+        let page = from.notices(after).await?;
+        let mut counts = false;
+        for notice in &page {
+            // A guard of another version of the rules is none of ours.
+            counts |= catalog.note(*notice, ledger.now()).is_ok();
+        }
+        after = page.last().map(|n| (n.account, n.offer));
+        if page.len() < PAGE || !counts || ledger.now() > end {
+            return Ok(());
+        }
+    }
 }
 
 async fn copy_photos<C: Connection, K: Keep>(

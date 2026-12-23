@@ -55,7 +55,7 @@ fn attestation(person: u8, level: u8) -> Attestation {
     }
 }
 
-/// Opens account `n`, attests `level` and moves it to the ladder step of
+/// Opens account `n` and attests `level`; it stands on the ladder step of
 /// the same number.
 fn member(n: u8, level: u8) {
     open(n);
@@ -67,8 +67,9 @@ fn member(n: u8, level: u8) {
             attestation
         }
     ));
-    let tier = TierId(u16::from(level));
-    assert_ok!(call(signed(n), Call::set_tier { tier }));
+    // The verification moved it there by itself (ADR 0060).
+    let tier = Accounts::<Test>::get(cid(n)).unwrap().tier;
+    assert_eq!(tier, TierId(u16::from(level)));
 }
 
 fn purchase(n: u8, amount: u64) {
@@ -469,7 +470,12 @@ fn one_person_holds_one_account() {
             call(signed(1), Call::set_tier { tier: TierId(2) }),
             Error::<Test>::LevelTooLow
         );
-        assert_ok!(call(signed(1), Call::set_tier { tier: TierId(1) }));
+        // A lower one may be chosen, until the next verification.
+        let tier = || Accounts::<Test>::get(cid(1)).unwrap().tier;
+        assert_ok!(call(signed(1), Call::set_tier { tier: TierId(0) }));
+        assert_eq!(tier(), TierId(0));
+        assert_ok!(attest(1, Some(attestation(7, 1))));
+        assert_eq!(tier(), TierId(1));
         assert_ok!(attest(1, None));
         assert_noop!(
             call(signed(1), Call::set_tier { tier: TierId(1) }),

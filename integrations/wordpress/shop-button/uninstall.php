@@ -6,3 +6,5 @@ if (!defined('WP_UNINSTALL_PLUGIN')) {
 }
 delete_option('woocommerce_capita_shop_settings');
 delete_option('capita_shop_salt');
+delete_option('capita_shop_page_open');
+delete_option('capita_shop_page_paid');
