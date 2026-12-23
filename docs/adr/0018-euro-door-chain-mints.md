@@ -1,6 +1,6 @@
 # ADR 0018 – The euro door: GNU Taler pays, the chain mints
 
-Status: accepted for the alpha (2026-11-14). Built and tested: `capita-door` (vouchers, tickets, signed bytes, check), `pallet-capita-door` (list of doors, redemption), the record of bought money in `pallet-capita` (`Backed`), tickets in `capita-issuer`, the door service `services/door` with a GNU Taler merchant client. Tested against a stand-in for the merchant backend and – in CI – against a running test chain; with GNU Taler demo money (KUDOS) by `services/door/demo/run-demo.sh` on a computer that reaches the demo system. Not built: a door for real euros (needs an operator, below).
+Status: accepted for the alpha (2026-11-14). Built and tested: `capita-door` (vouchers, tickets, signed bytes, check), `pallet-capita-door` (list of doors, redemption), the record of bought money in `pallet-capita` (`Backed`), tickets in `capita-issuer`, the door service `services/door` with a GNU Taler merchant client. Tested against a stand-in for the merchant backend and – in CI – against a running test chain; with GNU Taler demo money (KUDOS) by `services/door/demo/run-demo.sh` on a computer that reaches the demo system. Since 2026-12-23 (task 2.25) also against a whole GNU Taler system – bank, exchange, merchant, wallet of the Taler project itself – in a container without network: `services/door/taler/run.sh`. Not built: a door for real euros (needs an operator, below).
 
 Decided (owner 2026-11-14): this door is kept; the parallel first build (PR 4, `services/euro-door`, ticket codes in a file of the identity service) is not taken. Its decision chain = ledger stands as ADR 0016.
 
@@ -32,6 +32,9 @@ Bought Capita is Capita: it is spent and received like any other (no second kind
 ### Rules come from the rules file
 `door.capita_per_euro` (default 1.00: the guide value, diary 2), `door.max_payment_eur` (default 100.00: a brake, not a judgement), `verification.price_eur` (1.00, decided). The door reads them at start; the genesis of the test chains derives the limit of door 0 from them.
 
+### The door's key at the merchant
+Taler's merchant (protocol 19 and later) gives out keys with a scope. The door needs `order-simple`: open orders, look at them. Such a key gives no money back and shows no bank account (tested), so a door that is broken into cannot empty the shop. It is made once, with `duration` `forever`, by whoever runs the shop (`door.example.toml` says how), and can be withdrawn there alone.
+
 ### No way back
 The door asks the backend for no refund window (`refund_delay` 0). A payment given back, or not of the amount ordered, buys nothing (`void`). There is no function that pays out euros.
 
@@ -50,6 +53,6 @@ One line per event in a file: order opened (before it exists at the backend), pa
 − On a Taler-first ledger (ADR 0004) the same voucher would be redeemed by the service host instead of the chain: the host checks it with the same `capita-door`.
 
 ## Open
-Vermutung (Claude, ungeprüft): instance and token of the public GNU Taler demo backend (`run-demo.sh`: `TALER_BACKEND`, `TALER_AUTH`).
+Vermutung (Claude, ungeprüft): instance and token of the public GNU Taler demo backend (`run-demo.sh`: `TALER_BACKEND`, `TALER_AUTH`). The local system above needs neither.
 Offene Frage: whether a sponsor's ticket may name a target group (diary 6) – tickets are anonymous now.
 Offene Frage: a fee of the payment service is the operator's cost; the payer pays the price only.

@@ -18,7 +18,9 @@ signing_seed_file = "/etc/capita/door/secrets/door-seed.hex"
 
 [merchant]
 base_url = "https://backend.demo.taler.net/instances/sandbox/"
-# One line, the whole value of the Authorization header.
+# One line, the whole value of the Authorization header: "Bearer secret-token:…".
+# A key that can only open orders and look at them (scope "order-simple") is
+# enough; services/door/door.example.toml in the code says how to make one.
 authorization_file = "/etc/capita/door/secrets/merchant-authorization.txt"
 currency = "KUDOS"
 
