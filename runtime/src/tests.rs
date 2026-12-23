@@ -3833,5 +3833,9 @@ fn a_freeze_keeps_what_was_locked_and_what_is_in_it() {
         assert_eq!(set(AccountStatus::Active), AccountStatus::HolderFrozen);
         // The authority can still open it, knowingly.
         assert_eq!(set(AccountStatus::Active), AccountStatus::Active);
+        // Revoking the own identity locks, also under a freeze.
+        assert_eq!(set(AccountStatus::Frozen), AccountStatus::Frozen);
+        Credential::identity_revoked(&who);
+        assert_eq!(set(AccountStatus::Active), AccountStatus::HolderFrozen);
     });
 }

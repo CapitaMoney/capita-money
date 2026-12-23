@@ -209,6 +209,7 @@ export function install(core) {
   }
   /** The key goes to the earlier ones: the list of polls offers to join again. */
   function retire() {
+    if (!secret()) return; // left the network meanwhile
     store.set("secrets.before", JSON.stringify([secret(), ...JSON.parse(store.get("secrets.before") ?? "[]")].slice(0, 3)));
     store.del("secret");
   }
@@ -236,7 +237,11 @@ export function install(core) {
   async function lookForPlace() {
     if (placeSeen || !secret() || !D.ready()) return;
     placeSeen = true;
-    if (!await left()) return;
+    const mine = secret();
+    // Only what the chain says it emptied: a node that is behind shows no
+    // leaf at all.
+    const leaf = await leafOf((await keys())[0].commitment);
+    if (!leaf || leaf.removed === null || secret() !== mine) return;
     retire();
     toast(placeEnded());
     $("#polls-join").hidden = false;

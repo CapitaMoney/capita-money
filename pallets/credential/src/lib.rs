@@ -1061,7 +1061,8 @@ pub mod pallet {
             // dispute over a move and a closed account stay what they are.
             // A waiting move goes on; should it end without moving, the
             // account is locked as by its holder.
-            if Moves::<T>::contains_key(who) {
+            if Moves::<T>::contains_key(who) || T::Rules::status(who) == Some(AccountStatus::Frozen)
+            {
                 OwnLock::<T>::insert(who, ());
             }
             let locked = match T::Rules::status(who) {
