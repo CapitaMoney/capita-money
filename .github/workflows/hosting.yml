@@ -72,6 +72,16 @@ jobs:
       - run: |
           cat first/SHA256SUMS hosting/dist/*/SHA256SUMS
           diff first/SHA256SUMS hosting/dist/*/SHA256SUMS
+      # Not the same: both packages, to find out where.
+      - if: failure()
+        run: mkdir -p second && mv hosting/dist/*/* second/
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: differing-x86-64
+          path: |
+            first
+            second
   # One list of all hashes, once a second machine has found the same.
   hashes:
     needs: [build, try, again]
