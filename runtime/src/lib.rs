@@ -108,6 +108,10 @@ impl_opaque_keys! {
     }
 }
 
+/// Where `costs.rs` measures.
+#[cfg(feature = "runtime-benchmarks")]
+pub type Costs = costs::Pallet<Runtime>;
+
 /// The pallets with benchmarks (`scripts/benchmark-pallet.sh`). The names
 /// are resolved where `list_benchmarks!` and `add_benchmarks!` are used
 /// (`apis.rs`, with the crate's items in scope).
@@ -121,7 +125,7 @@ mod benches {
         [pallet_capita_keys, Keys]
         [pallet_capita_quota, Quota]
         [pallet_capita_writers, Writers]
-        [costs, crate::costs::Pallet::<Runtime>]
+        [costs, Costs]
     );
 }
 /// Name and version of this runtime. `spec_version` rises with every change

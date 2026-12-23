@@ -183,7 +183,7 @@ pub fn later<T: Config>() {
     let first = day_of(Timestamp::from_secs(START)).expect("a day");
     if let Some(numbers) = DayRecords::<T>::get(first) {
         for day in first..=today - CLOSED_DAYS {
-            DayRecords::<T>::insert(day, &numbers);
+            DayRecords::<T>::insert(day, numbers);
         }
     }
     ClosedUntil::<T>::put(today - CLOSED_DAYS);
