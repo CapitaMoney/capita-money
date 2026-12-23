@@ -7,6 +7,9 @@
 // attributes (aria-label, placeholder, title).
 import { LANGUAGES, useLanguage, t, fill } from "./words.js";
 
+/** Languages written from right to left; the screens turn with `dir` (their styles say start and end, not left and right). */
+export const RIGHT_TO_LEFT = Object.freeze(["ar", "ckb", "dv", "fa", "he", "ps", "ug", "ur", "yi"]);
+
 /** The phone's languages (["de-AT", "en"]) → the first the app speaks, else "en". */
 export function choose(phone) {
   for (const tag of phone ?? []) {
@@ -62,6 +65,7 @@ export async function language(phone = globalThis.navigator?.languages ?? [globa
   }
   const html = document.documentElement;
   html.lang = code === "de" ? "de-DE" : "en-GB";
+  html.dir = RIGHT_TO_LEFT.includes(code) ? "rtl" : "ltr";
   translate(html);
   return code;
 }

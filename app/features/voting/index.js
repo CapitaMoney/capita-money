@@ -297,15 +297,12 @@ export function install(core) {
       return;
     }
     for (const p of list) {
-      const li = document.createElement("li");
       const left = document.createElement("span");
       left.textContent = p.question;
       const sub = Object.assign(document.createElement("span"), { className: "when", textContent: when(p) });
       left.append(sub);
       const right = Object.assign(document.createElement("span"), { className: "c" });
-      li.append(left, right);
-      li.addEventListener("click", () => { chosenPoll = p.n; go("poll"); });
-      ul.append(li);
+      ul.append(ui.row(() => { chosenPoll = p.n; go("poll"); }, left, right));
       if (now() < p.closes) myRound(p).then((r) => { if (r) { right.textContent = "✓"; right.classList.add("vote-ok"); } }).catch(() => {});
     }
   }
@@ -405,16 +402,10 @@ export function install(core) {
       older = Math.max(0, below - 20);
     } catch { /* shown as empty */ }
     for (const p of list.filter((x) => now() >= x.closes)) {
-      const li = document.createElement("li");
       const left = document.createElement("span");
       left.textContent = p.question;
       left.append(Object.assign(document.createElement("span"), { className: "when", textContent: historyLine(p) }));
-      li.append(left);
-      li.tabIndex = 0;
-      const open = () => { chosenPoll = p.n; go("poll"); };
-      li.addEventListener("click", open);
-      li.addEventListener("keydown", (e) => { if (e.key === "Enter") open(); });
-      ul.append(li);
+      ul.append(ui.row(() => { chosenPoll = p.n; go("poll"); }, left));
     }
     if (!ul.children.length && older === 0) empty(t("No closed polls yet."));
     btn.hidden = older === 0;

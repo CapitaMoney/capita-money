@@ -26,6 +26,9 @@ jobs:
       # What a phone downloads, module by module; fails past the shell budget (task 2.43).
       - run: npm ci && npm run web && npm run size
         working-directory: app
+      # Usable for everybody: every screen in Chrome, by screen reader, keyboard, large letters … (task 2.20).
+      - run: npm run access
+        working-directory: app
   # The Android shell: the web app plus chip reader and passkeys (ADR 0023).
   # Signed with the public development key; on main the APK becomes the
   # pre-release "android-alpha".
@@ -144,6 +147,8 @@ jobs:
       - run: cargo clippy -p capita-issuer --all-targets -- -D warnings
       # with the front desk (ADR 0056): services/desk under PHP, called over HTTP
       - run: php -v && php -m | grep -qi sodium && for f in services/desk/*.php; do php -l "$f"; done
+      # the shop button for WooCommerce (ADR 0091)
+      - run: php integrations/wordpress/tests/shop-button.php
       - run: cargo test -p capita-issuer
       # The chip check: passive authentication with OpenSSL (libssl-dev).
       - run: cargo clippy -p capita-mrtd --all-targets -- -D warnings
@@ -250,8 +255,8 @@ jobs:
       # compiler errors and failed tests become annotations of the run
       - run: echo "::add-matcher::.github/rust-problem-matcher.json"
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --target wasm32v1-none
-      - run: cargo clippy -p pallet-capita -p pallet-capita-credential -p pallet-capita-door -p pallet-capita-keys -p pallet-capita-quota -p pallet-capita-writers -p pallet-capita-ballot -p pallet-capita-funnel -p pallet-capita-kudos -p pallet-capita-market -p pallet-capita-works -p pallet-capita-family --all-targets -- -D warnings
-      - run: cargo test -p pallet-capita -p pallet-capita-credential -p pallet-capita-door -p pallet-capita-keys -p pallet-capita-quota -p pallet-capita-writers -p pallet-capita-ballot -p pallet-capita-funnel -p pallet-capita-kudos -p pallet-capita-market -p pallet-capita-works -p pallet-capita-family
+      - run: cargo clippy -p pallet-capita -p pallet-capita-credential -p pallet-capita-door -p pallet-capita-keys -p pallet-capita-quota -p pallet-capita-writers -p pallet-capita-ballot -p pallet-capita-funnel -p pallet-capita-kudos -p pallet-capita-market -p pallet-capita-works -p pallet-capita-family -p pallet-capita-holders --all-targets -- -D warnings
+      - run: cargo test -p pallet-capita -p pallet-capita-credential -p pallet-capita-door -p pallet-capita-keys -p pallet-capita-quota -p pallet-capita-writers -p pallet-capita-ballot -p pallet-capita-funnel -p pallet-capita-kudos -p pallet-capita-market -p pallet-capita-works -p pallet-capita-family -p pallet-capita-holders
       - run: cargo check -p pallet-capita --features try-runtime
       - run: cargo check -p pallet-capita-credential --features try-runtime
       - run: cargo check -p pallet-capita-door --features try-runtime
@@ -259,10 +264,10 @@ jobs:
       - run: cargo check -p pallet-capita-quota --features try-runtime
       - run: cargo check -p pallet-capita-writers --features try-runtime
       - run: cargo check -p pallet-capita-ballot --features try-runtime
-      - run: cargo check -p pallet-capita-funnel -p pallet-capita-kudos -p pallet-capita-market -p pallet-capita-works -p pallet-capita-family --features try-runtime
+      - run: cargo check -p pallet-capita-funnel -p pallet-capita-kudos -p pallet-capita-market -p pallet-capita-works -p pallet-capita-family -p pallet-capita-holders --features try-runtime
       # the benchmarks of every pallet, run once each as tests in the mock
-      - run: cargo clippy -p pallet-capita -p pallet-capita-credential -p pallet-capita-door -p pallet-capita-keys -p pallet-capita-quota -p pallet-capita-writers -p pallet-capita-ballot -p pallet-capita-funnel -p pallet-capita-kudos -p pallet-capita-market -p pallet-capita-works -p pallet-capita-family --all-targets --features runtime-benchmarks -- -D warnings
-      - run: cargo test -p pallet-capita -p pallet-capita-credential -p pallet-capita-door -p pallet-capita-keys -p pallet-capita-quota -p pallet-capita-writers -p pallet-capita-ballot -p pallet-capita-funnel -p pallet-capita-kudos -p pallet-capita-market -p pallet-capita-works -p pallet-capita-family --features runtime-benchmarks
+      - run: cargo clippy -p pallet-capita -p pallet-capita-credential -p pallet-capita-door -p pallet-capita-keys -p pallet-capita-quota -p pallet-capita-writers -p pallet-capita-ballot -p pallet-capita-funnel -p pallet-capita-kudos -p pallet-capita-market -p pallet-capita-works -p pallet-capita-family -p pallet-capita-holders --all-targets --features runtime-benchmarks -- -D warnings
+      - run: cargo test -p pallet-capita -p pallet-capita-credential -p pallet-capita-door -p pallet-capita-keys -p pallet-capita-quota -p pallet-capita-writers -p pallet-capita-ballot -p pallet-capita-funnel -p pallet-capita-kudos -p pallet-capita-market -p pallet-capita-works -p pallet-capita-family -p pallet-capita-holders --features runtime-benchmarks
       # the form the pallets take inside a runtime: WebAssembly, no std
       - run: cargo check -p pallet-capita --no-default-features --target wasm32v1-none
       - run: cargo check -p pallet-capita-credential --no-default-features --target wasm32v1-none
@@ -271,7 +276,7 @@ jobs:
       - run: cargo check -p pallet-capita-quota --no-default-features --target wasm32v1-none
       - run: cargo check -p pallet-capita-writers --no-default-features --target wasm32v1-none
       - run: cargo check -p pallet-capita-ballot --no-default-features --target wasm32v1-none
-      - run: cargo check -p pallet-capita-funnel -p pallet-capita-kudos -p pallet-capita-market -p pallet-capita-works -p pallet-capita-family --no-default-features --target wasm32v1-none
+      - run: cargo check -p pallet-capita-funnel -p pallet-capita-kudos -p pallet-capita-market -p pallet-capita-works -p pallet-capita-family -p pallet-capita-holders --no-default-features --target wasm32v1-none
   # The test chain, natively: genesis, signed transactions, invariants.
   runtime:
     runs-on: ubuntu-latest

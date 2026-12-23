@@ -69,6 +69,10 @@ const blake = (b) => concat(blake2b(b, 16), b);
 const twox = (b) => concat(twox64(b), b);
 export const at = Object.freeze({
   purchase: (number) => concat(prefix("Market", "Purchases"), twox(u64le(whole(number, "number")))),
+  /** The number of the purchase that pays an order; `first`: the seller's first key. */
+  order: (first, order) => concat(prefix("Market", "Orders"), blake(bytes32(first, "account")), blake(bytes32(order, "order"))),
+  /** Whether anything can be bought (`market.open`), where root changed it; else nothing is there. */
+  open: () => twox128(enc.encode(":MarketOpen:")),
   /** Under it, one entry per sale and purchase of the account. */
   salesOf: (account) => concat(prefix("Market", "SalesOf"), blake(bytes32(account, "account"))),
   /** The key an account had before it moved. */
@@ -80,6 +84,12 @@ export const at = Object.freeze({
 });
 /** The number of a sale, from its address under `at.salesOf`. */
 export const saleNumber = (address) => u64(address, address.length - 8);
+
+/** The number of a purchase, from the bytes at `at.order`. */
+export function decodeNumber(b) {
+  if (b.length !== 8) throw new RangeError("order: not the bytes this app knows");
+  return u64(b);
+}
 
 /** A purchase as the ledger holds it (hex, cents, seconds), or null. */
 export function decodePurchase(b) {

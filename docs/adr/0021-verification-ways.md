@@ -12,8 +12,8 @@ Each way is an **adapter** of the identity service. All end in the same claim (A
 |---|---|---|
 | `chip` – chip of a passport or ID card + filmed head movements | `document-chip` | built (this ADR) |
 | `chip` through a helper's phone or from a laptop (QR hand-over) | `document-chip` + `via-helper` | same adapter; ADR 0022 |
-| `eid-de` – German eID (card + PIN), through the AusweisApp SDK and an eID service | `eid` | after the e.V. (authorisation certificate) |
-| `eudi` – EU wallet, person data (PID) by OpenID4VP | `eudi-pid` | sandbox test; live with the German wallet (about 2027-01-02) and registration (German seat) |
+| `eid-de` – German eID (card + PIN), through the AusweisApp SDK and an eID service | `eid` | built, off ([ADR 0103](0103-state-id.md)); after the e.V. (authorisation certificate) |
+| `eudi` – EU wallet, person data (PID) by OpenID4VP | `eudi-pid` | built, off (ADR 0103); live with the German wallet (about 2027-01-02) and registration (German seat) |
 | `eid-ee` and other national eIDs | `eid` | after the e.V., one by one |
 | `letter` – Challenger letter to a postal address | `letter` | exists (M3b) |
 

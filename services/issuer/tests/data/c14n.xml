@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- a comment that goes -->
+<s:Envelope xmlns:s="urn:s" xmlns="urn:default" xmlns:unused="urn:unused" xmlns:b="urn:b" xmlns:a="urn:a">
+  <s:Head b:z="1" a:y='two "quotes" &lt; &#9;tab' plain="3" xml:lang="de"/>
+  <item xmlns="">no space, <![CDATA[<raw> & more]]> &gt; &#13; &amp; ü €</item>
+  <a:Body xmlns:a="urn:a">
+    <a:In xmlns:a="urn:other" b:k="x"><inner/></a:In>
+    <!-- gone --><s:Out xmlns="urn:default"
+       second="2"
+       first="line
+break"></s:Out>
+  </a:Body>
+</s:Envelope>

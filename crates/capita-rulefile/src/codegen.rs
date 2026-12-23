@@ -404,6 +404,14 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
          \x20       capita_core::types::Duration::from_secs({k_for});\n\
          \x20   /// Most open reservations of one giver (`kudos.max_open`).\n\
          \x20   pub const KUDOS_MAX_OPEN: u32 = {k_open};\n\
+         \x20   /// Fewest people of a circle of holders (`holders.fewest`).\n\
+         \x20   pub const HOLDERS_FEWEST: u32 = {h_fewest};\n\
+         \x20   /// Time between agreement and act (`holders.notice`).\n\
+         \x20   pub const HOLDERS_NOTICE: capita_core::types::Duration =\n\
+         \x20       capita_core::types::Duration::from_secs({h_notice});\n\
+         \x20   /// How long a plan stays open (`holders.plan_open`).\n\
+         \x20   pub const HOLDERS_PLAN_OPEN: capita_core::types::Duration =\n\
+         \x20       capita_core::types::Duration::from_secs({h_open});\n\
          \x20   /// Whether anything can be bought (`market.open`).\n\
          \x20   pub const MARKET_OPEN: bool = {m_open};\n\
          \x20   /// Whether a paid sale counts for the payout schedule\n\
@@ -512,6 +520,9 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
         f_notice = set.funnel.notice_from.value,
         k_for = set.kudos.reserve_for.value.0.secs(),
         k_open = set.kudos.max_open.value,
+        h_fewest = set.holders.fewest.value,
+        h_notice = set.holders.notice.value.0.secs(),
+        h_open = set.holders.plan_open.value.0.secs(),
         m_open = set.market.open.value,
         m_count = set.market.count_sales.value,
         m_send = set.market.escrow.send_within.value.0.secs(),

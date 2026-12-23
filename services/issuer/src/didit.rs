@@ -277,7 +277,13 @@ pub struct Signed {
 /// What the key signs: BLAKE2b-256 of [`START_TAG`], chain, account, time.
 #[must_use]
 pub fn start_challenge(audience: &[u8; 32], account: &[u8; 32], at: u64) -> [u8; 32] {
-    let mut bytes = START_TAG.to_vec();
+    challenge(START_TAG, audience, account, at)
+}
+
+/// The same for another check, which has a tag of its own.
+#[must_use]
+pub fn challenge(tag: &[u8], audience: &[u8; 32], account: &[u8; 32], at: u64) -> [u8; 32] {
+    let mut bytes = tag.to_vec();
     bytes.extend_from_slice(audience);
     bytes.extend_from_slice(account);
     bytes.extend_from_slice(&at.to_le_bytes());
@@ -288,11 +294,25 @@ impl Signed {
     /// Whether `account` itself said so just now.
     #[must_use]
     pub fn by(&self, account: &[u8; 32], audience: &[u8; 32], sites: &[String], now: u64) -> bool {
-        self.check(account, audience, sites, now).is_some()
+        self.says(START_TAG, account, audience, sites, now)
+    }
+
+    /// The same for another check with a `tag` of its own.
+    #[must_use]
+    pub fn says(
+        &self,
+        tag: &[u8],
+        account: &[u8; 32],
+        audience: &[u8; 32],
+        sites: &[String],
+        now: u64,
+    ) -> bool {
+        self.check(tag, account, audience, sites, now).is_some()
     }
 
     fn check(
         &self,
+        tag: &[u8],
         account: &[u8; 32],
         audience: &[u8; 32],
         sites: &[String],
@@ -331,7 +351,7 @@ impl Signed {
             .filter_map(|site| site.strip_prefix("https://"))
             .map(|host| sha256(host.as_bytes()))
             .collect();
-        let challenge = start_challenge(audience, account, self.at);
+        let challenge = challenge(tag, audience, account, self.at);
         verify_proof::<Dalek>(&key, &challenge, &proof, &parties, |origin| {
             sites.iter().any(|site| site.as_bytes() == origin)
         })
@@ -792,11 +812,7 @@ pub fn person(decision: &Value, now: u64) -> Result<Person, No> {
         // A letter that has none would be left out without a word, and the
         // same person would get another key from a passport.
         text(field)
-            .filter(|name| {
-                name.chars()
-                    .all(|c| letters(c).is_some() || matches!(c, ' ' | '-' | '\'' | '’' | '.'))
-            })
-            .map(str::to_owned)
+            .and_then(latin)
             .ok_or(No::Board("the name is not in Latin letters"))
     };
     Ok(Person::NameBirthdate {
@@ -807,4 +823,15 @@ pub fn person(decision: &Value, now: u64) -> Result<Person, No> {
         born,
         place_of_birth: None,
     })
+}
+
+/// A name, if every letter of it has a Latin form. A letter without one
+/// would be left out silently and make another person key than the passport.
+#[must_use]
+pub fn latin(name: &str) -> Option<String> {
+    let name = name.trim();
+    let good = name
+        .chars()
+        .all(|c| letters(c).is_some() || matches!(c, ' ' | '-' | '\'' | '’' | '.'));
+    (good && !name.is_empty()).then(|| name.to_owned())
 }

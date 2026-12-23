@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "capita-host"
+description = "Hosting kit of Capita Money: installs, updates, checks, backs up and removes the services a member runs at home (ADR 0100)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[lib]
+name = "capita_host"
+path = "src/lib.rs"
+
+[[bin]]
+name = "capita-host"
+path = "src/main.rs"
+
+[dependencies]
+# Backups are age files: whoever has the passphrase opens them with the
+# common program `age` too, without this one.
+age = { version = "0.13", default-features = false }
+capita-rulefile = { workspace = true }
+capita-signers = { workspace = true }
+flate2 = "1"
+getrandom = "0.3"
+rustix = { version = "1", features = ["fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10.9"
+tar = { version = "0.4", default-features = false }
+ureq = { version = "2.12", default-features = false, features = ["json", "tls"] }
+
+[dev-dependencies]
+tempfile = "3"

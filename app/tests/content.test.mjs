@@ -48,6 +48,7 @@ test("the rules of content. are those of rules/alpha.toml", () => {
   assert.deepEqual(JSON.parse(value("publishers")), RULES.publishers);
   assert.deepEqual(JSON.parse(value("mirrors")), RULES.mirrors);
   assert.deepEqual(JSON.parse(value("blocked")), RULES.blocked);
+  assert.equal(Number(value("needed")), RULES.needed);
   assert.equal(Number(value("page_bytes")), RULES.pageBytes);
 });
 
@@ -59,11 +60,11 @@ test("a package counts only signed by a publisher, unchanged, for the book asked
   // another key, even one that signs well
   await assert.rejects(open(pack(3, undefined, { key: other.privateKey, pub: OTHER }), "help", "en", R), /publisher/);
   // a publisher's key named, someone else's signature
-  await assert.rejects(open(pack(3, undefined, { key: other.privateKey }), "help", "en", R), /signature/);
+  await assert.rejects(open(pack(3, undefined, { key: other.privateKey }), "help", "en", R), /not signed by enough/);
   // one letter changed after signing
   const env = JSON.parse(pack(3));
   env.manifest = env.manifest.replace('"version":3', '"version":9');
-  await assert.rejects(open(JSON.stringify(env), "help", "en", R), /signature/);
+  await assert.rejects(open(JSON.stringify(env), "help", "en", R), /not signed by enough/);
   await assert.rejects(open(pack(3), "help", "de", R), /book help in de/);
   await assert.rejects(open(pack(3, undefined, { book: "rules" }), "help", "en", R), /book help/);
   await assert.rejects(open("<html>", "help", "en", R), /not a package/);
@@ -71,6 +72,23 @@ test("a package counts only signed by a publisher, unchanged, for the book asked
   const big = page("big", "x".repeat(R.pageBytes + 1));
   await assert.rejects(open(pack(1, [big]), "help", "en", R), /too big/);
   assert.throws(() => checkManifest({ v: 1, book: "help", lang: "en", version: 1, pages: [P1, P1] }, "help", "en"), /twice/);
+});
+
+test("several must sign: different publishers count, one of them twice does not", async () => {
+  const two = { ...R, publishers: [PUB, OTHER], needed: 2 };
+  const a = JSON.parse(pack(3)), b = JSON.parse(pack(3, undefined, { key: other.privateKey, pub: OTHER }));
+  const text = (more, first = a) => JSON.stringify({ ...first, more });
+  const second = { key: b.key, sig: b.sig };
+  assert.equal((await open(text([second]), "help", "en", two)).version, 3);
+  await assert.rejects(open(pack(3), "help", "en", two), /enough/);
+  await assert.rejects(open(text([{ key: a.key, sig: a.sig }]), "help", "en", two), /enough/);
+  await assert.rejects(open(text([{ key: OTHER, sig: a.sig }]), "help", "en", two), /enough/);
+  await assert.rejects(open(text([second]), "help", "en", { ...two, publishers: [PUB] }), /enough/);
+  // what is kept and passed on carries the signatures that count, nothing else
+  const store = memStore();
+  const s = shelf({ store, rules: two, cache: memCache(), fetch: net({ "a/help.en.json": text([{ key: "00", sig: "junk" }, second]) }) });
+  assert.equal((await s.book("help", "en")).version, 3);
+  assert.deepEqual(JSON.parse(JSON.parse(store.get("content.help.en")).text ?? store.get("content.help.en")).more, [second]);
 });
 
 test("the shelf takes the newest valid package of all mirrors and never goes back", async () => {

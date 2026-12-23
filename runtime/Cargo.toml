@@ -24,6 +24,7 @@ pallet-capita-door = { workspace = true }
 pallet-capita-keys = { workspace = true }
 pallet-capita-funnel = { workspace = true }
 pallet-capita-family = { workspace = true }
+pallet-capita-holders = { workspace = true }
 pallet-capita-kudos = { workspace = true }
 pallet-capita-market = { workspace = true }
 pallet-capita-works = { workspace = true }
@@ -75,6 +76,8 @@ tokio = { version = "1.44", default-features = false, features = ["rt", "time"] 
 finality-grandpa = { version = "0.16.3", default-features = false, features = ["derive-codec"] }
 capita-ballot = { workspace = true, features = ["scale", "trustee", "std", "serde"] }
 capita-economy = { path = "../tools/economy" }
+capita-holder = { path = "../tools/holder" }
+capita-signers = { workspace = true }
 capita-keys = { workspace = true, features = ["scale", "std"] }
 capita-rulefile = { workspace = true }
 ark-bn254 = { version = "0.5", default-features = false }
@@ -111,6 +114,7 @@ std = [
     "pallet-capita-keys/std",
     "pallet-capita-funnel/std",
     "pallet-capita-family/std",
+    "pallet-capita-holders/std",
     "pallet-capita-kudos/std",
     "pallet-capita-market/std",
     "pallet-capita-works/std",
@@ -156,6 +160,7 @@ runtime-benchmarks = [
     "pallet-capita-keys/runtime-benchmarks",
     "pallet-capita-funnel/runtime-benchmarks",
     "pallet-capita-family/runtime-benchmarks",
+    "pallet-capita-holders/runtime-benchmarks",
     "pallet-capita-kudos/runtime-benchmarks",
     "pallet-capita-market/runtime-benchmarks",
     "pallet-capita-works/runtime-benchmarks",
@@ -179,6 +184,7 @@ try-runtime = [
     "pallet-capita-keys/try-runtime",
     "pallet-capita-funnel/try-runtime",
     "pallet-capita-family/try-runtime",
+    "pallet-capita-holders/try-runtime",
     "pallet-capita-kudos/try-runtime",
     "pallet-capita-market/try-runtime",
     "pallet-capita-works/try-runtime",

@@ -7,9 +7,9 @@ import { appendFileSync } from "node:fs";
 
 const APP = fileURLToPath(new URL("../..", import.meta.url));
 
-/** Starts the play network (tests/play-network.mjs) on the built app, `www/`. */
-export async function playNetwork(port = 8000, env = {}) {
-  const child = spawn(process.execPath, ["tests/play-network.mjs", String(port), "www"], { cwd: APP, stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, ...env } });
+/** Starts the play network (tests/play-network.mjs) on the built app, `www/` (or another folder of app/). */
+export async function playNetwork(port = 8000, env = {}, folder = "www") {
+  const child = spawn(process.execPath, ["tests/play-network.mjs", String(port), folder], { cwd: APP, stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, ...env } });
   process.once("exit", () => child.kill()); // also after a crash of the walk
   await new Promise((ready, broke) => {
     child.stdout.once("data", ready);

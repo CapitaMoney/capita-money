@@ -543,6 +543,9 @@ pub struct Verification {
     pub sessions_per_day: Rule<u32>,
     /// Backup checks at Didit per account in 365 days.
     pub didit_per_year: Rule<u32>,
+    /// Whether a state's own electronic identity (German online identity
+    /// card, EU wallet) counts as a check (ADR 0103).
+    pub state_id: Rule<bool>,
     /// How old the list of the countries' signing certificates may get
     /// before an identity service warns its operator.
     pub trust_list_max_age: Rule<Span>,
@@ -809,6 +812,8 @@ pub struct KeyshareRules {
 pub struct ContentRules {
     /// Ed25519 keys (64 hex digits) whose signature makes a package valid.
     pub publishers: Rule<Vec<String>>,
+    /// How many different keys of `publishers` must have signed.
+    pub needed: Rule<u32>,
     /// Places that serve packages and pages by name and hash, in the order
     /// asked: a path of the app's own origin or an `https://` address,
     /// each ending in `/`.
@@ -853,6 +858,32 @@ pub struct KudosRules {
     pub reserve_for: Rule<Span>,
     /// Most open reservations of one giver.
     pub max_open: Rule<u32>,
+}
+
+/// Several people instead of the chain's one master key (rule 43, ADR 0101).
+/// Read by the ledger (`pallet-capita-holders`).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HoldersRules {
+    /// Fewest people of a circle.
+    pub fewest: Rule<u32>,
+    /// Time between the last agreement needed and the act.
+    pub notice: Rule<Span>,
+    /// How long a plan waits for agreement.
+    pub plan_open: Rule<Span>,
+}
+
+/// New versions of what members run, signed by several people (rule 43, ADR
+/// 0102). Read by the hosting kit, not by the ledger.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseRules {
+    /// Ed25519 keys (64 hex digits) that sign the list of a version.
+    pub signers: Rule<Vec<String>>,
+    /// How many different ones must have signed.
+    pub needed: Rule<u32>,
+    /// Places that serve the newest version, each ending in `/`.
+    pub places: Rule<Vec<String>>,
 }
 
 /// The market (rules 36 and 42, ADR 0057): the hold on every sale and the
@@ -934,6 +965,9 @@ pub struct SellerRules {
     /// Time without a violation after which the ladder starts again.
     pub reset_after: Rule<Span>,
 }
+
+/// Most people of a circle of holders: a list that is read with every step.
+pub const MOST_HOLDERS: u32 = 15;
 
 /// 64 lower-case hex digits: a SHA-256 or an Ed25519 key.
 fn is_hex32(text: &str) -> bool {
@@ -1068,6 +1102,10 @@ pub struct RuleSet {
     pub statistics: StatisticsRules,
     /// Kudos reserved for somebody without an account.
     pub kudos: KudosRules,
+    /// Several people instead of the chain's one master key.
+    pub holders: HoldersRules,
+    /// New versions of what members run, signed by several people.
+    pub release: ReleaseRules,
     /// The market: the hold on every sale, the ladder of sellers.
     pub market: MarketRules,
     /// Rules that are behaviour and live in code.
@@ -1452,6 +1490,7 @@ impl RuleSet {
         self.check_content()?;
         self.check_funnel()?;
         self.check_kudos()?;
+        self.check_holders()?;
         self.check_market()?;
         self.goods.params()?;
         if self.identity.membership_period.value.0.is_zero() {
@@ -1636,6 +1675,53 @@ impl RuleSet {
         Ok(())
     }
 
+    /// The circle that decides together, and who signs new versions.
+    fn check_holders(&self) -> Result<(), Error> {
+        let h = &self.holders;
+        if !(3..=MOST_HOLDERS).contains(&h.fewest.value) {
+            return Err(Error::at(
+                "holders.fewest",
+                format!("between 3 and {MOST_HOLDERS}"),
+            ));
+        }
+        let (notice, open) = (h.notice.value.0.secs(), h.plan_open.value.0.secs());
+        if !(60..=90 * 86_400).contains(&notice) {
+            return Err(Error::at("holders.notice", "between 1 minute and 90 days"));
+        }
+        if open < notice.saturating_mul(2) || open > 365 * 86_400 {
+            return Err(Error::at(
+                "holders.plan_open",
+                "at least twice holders.notice, at most 365 days",
+            ));
+        }
+        let r = &self.release;
+        let mut once = r.signers.value.clone();
+        once.sort();
+        once.dedup();
+        if once.len() != r.signers.value.len() || !once.iter().all(|k| is_hex32(k)) {
+            return Err(Error::at(
+                "release.signers",
+                "each once, 64 lower-case hex digits (an Ed25519 key)",
+            ));
+        }
+        let named = u32::try_from(once.len()).unwrap_or(u32::MAX);
+        if r.needed.value == 0 || (named > 0 && r.needed.value > named) {
+            return Err(Error::at(
+                "release.needed",
+                "at least 1, and not more than there are release.signers",
+            ));
+        }
+        for place in &r.places.value {
+            if !place.starts_with("https://") || !place.ends_with('/') || place.contains("..") {
+                return Err(Error::at(
+                    "release.places",
+                    format!("\"{place}\": an https:// address ending in /"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn check_market(&self) -> Result<(), Error> {
         let e = &self.market.escrow;
         for (path, time) in [
@@ -1711,6 +1797,16 @@ impl RuleSet {
             return Err(Error::at(
                 "content.publishers",
                 "at least one key, each 64 lower-case hex digits (an Ed25519 key)",
+            ));
+        }
+        let mut once = c.publishers.value.clone();
+        once.sort();
+        once.dedup();
+        let named = u32::try_from(once.len()).unwrap_or(u32::MAX);
+        if c.needed.value == 0 || c.needed.value > named {
+            return Err(Error::at(
+                "content.needed",
+                "at least 1, and not more than there are different content.publishers",
             ));
         }
         if c.mirrors.value.is_empty() {
@@ -2112,6 +2208,12 @@ impl RuleSet {
             didit,
             didit.value.to_string(),
         ));
+        let state = &self.verification.state_id;
+        lines.push(value(
+            "verification.state_id",
+            state,
+            state.value.to_string(),
+        ));
         let age = &self.verification.trust_list_max_age;
         lines.push(value(
             "verification.trust_list_max_age",
@@ -2462,6 +2564,7 @@ impl RuleSet {
                 &c.publishers,
                 format!("{:?}", c.publishers.value),
             ),
+            value("content.needed", &c.needed, c.needed.value.to_string()),
             value(
                 "content.mirrors",
                 &c.mirrors,
@@ -2509,6 +2612,23 @@ impl RuleSet {
                 k.reserve_for.value.to_string(),
             ),
             value("kudos.max_open", &k.max_open, k.max_open.value.to_string()),
+        ]);
+        let (h, r) = (&self.holders, &self.release);
+        lines.extend([
+            value("holders.fewest", &h.fewest, h.fewest.value.to_string()),
+            value("holders.notice", &h.notice, h.notice.value.to_string()),
+            value(
+                "holders.plan_open",
+                &h.plan_open,
+                h.plan_open.value.to_string(),
+            ),
+            value(
+                "release.signers",
+                &r.signers,
+                format!("{:?}", r.signers.value),
+            ),
+            value("release.needed", &r.needed, r.needed.value.to_string()),
+            value("release.places", &r.places, format!("{:?}", r.places.value)),
         ]);
         let m = &self.market;
         lines.extend([

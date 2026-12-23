@@ -5,12 +5,13 @@
 import { cpSync, rmSync, mkdirSync, existsSync, writeFileSync, readFileSync, readdirSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { fill } from "../core/words.js";
+import { modules, named } from "./preload.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = join(dirname(fileURLToPath(import.meta.url)), "..");
 const out = join(here, "www");
-const SHIP = ["index.html", "app.js", "core", "sw.js", "manifest.webmanifest", "vendor", "icons", "design", "chain", "native", "features",
+const SHIP = ["index.html", "app.js", "opening.js", "core", "sw.js", "manifest.webmanifest", "vendor", "icons", "design", "chain", "native", "features",
   // the signed content packages (ADR 0041): this copy is the first mirror
   "content",
   // the language tables (ADR 0047)
@@ -44,7 +45,7 @@ const outsideMain = (text) => text.replace(/^([\s\S]*?)(<main[\s\S]*<\/main>)([\
 writeFileSync(join(out, "manifest.webmanifest"), fill(readFileSync(join(out, "manifest.webmanifest"), "utf8")));
 const page = readFileSync(join(out, "index.html"), "utf8");
 if (!/<main[\s\S]*<\/main>/.test(page)) throw new Error("index.html: <main> not found");
-writeFileSync(join(out, "index.html"), outsideMain(page));
+writeFileSync(join(out, "index.html"), named(outsideMain(page), await modules(out)));
 // The offline shell's cache name = hash of everything shipped (sw.js): a
 // release that changes any file reaches phones; one that changes none keeps the cache.
 const all = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) =>

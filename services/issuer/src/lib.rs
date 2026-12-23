@@ -39,6 +39,7 @@
 //!   every month (ADR 0051).
 //! - [`desk`]: the front desk on ordinary webspace, for the hours this
 //!   service's computer is off (ADR 0056).
+//! - [`state_id`]: the EU wallet and the German online identity card.
 //! - [`didit`]: the backup check by a company, for people without a chip or
 //!   a checked phone (rule 26, ADR 0059).
 //! - [`http`]: the interface for apps.
@@ -58,6 +59,7 @@ pub mod namesake;
 pub mod ondevice;
 pub mod phone;
 pub mod relay;
+pub mod state_id;
 pub mod store;
 pub mod trust;
 
