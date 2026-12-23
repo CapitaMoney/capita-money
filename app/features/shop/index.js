@@ -14,7 +14,7 @@
 // sale that paid each of them, or an order of the own shop: { role, number,
 // stage } by order; "words" – what a complaint said, by order: the ledger
 // has only its hash.
-import { ACTS, choices, look, payment, reason } from "./order.js";
+import { ACTS, choices, look, payment, reason, tried } from "./order.js";
 import * as M from "../../chain/market.js";
 import { RULES } from "./rules.js";
 
@@ -165,7 +165,8 @@ export function install(core) {
     $("#shop-amount").textContent = amount(cents);
     const [state, more] = seen ? words(seen, code) : [t("One moment …")];
     $("#shop-state").textContent = state;
-    $("#shop-more").textContent = more ?? "";
+    const before = seen?.role === "pay" && sales()[code.order];
+    $("#shop-more").textContent = before ? t("Careful: you have pressed Pay for this order before. If the {units} are already held or gone, do not pay again; ask the shop.") : more ?? "";
     const can = seen?.role === "pay" ? ["pay"] : choices(seen?.role, seen?.sale, Date.now() / 1000);
     for (const [el, what] of [[$("#shop-main"), can[0]], [$("#shop-other"), can[1]]]) {
       el.hidden = !what;
@@ -176,13 +177,25 @@ export function install(core) {
     $("#shop-words-box").hidden = true;
   }
   const sales = () => json("sales", {});
+  const keep = (order, sale) => {
+    const { [order]: _, ...others } = sales();
+    store.set("sales", JSON.stringify(Object.fromEntries([...Object.entries(others), [order, sale]].slice(-400))));
+  };
   /** A sale of this member is kept: an order that was paid once is not offered for payment again. */
   function remember({ order }, { role, sale }) {
     if (!sale || (role !== "buyer" && role !== "seller")) return;
-    const { [order]: _, ...others } = sales();
-    const all = [...Object.entries(others), [order, { role, number: sale.number, stage: sale.stage }]];
-    store.set("sales", JSON.stringify(Object.fromEntries(all.slice(-400))));
+    keep(order, { role, number: sale.number, stage: sale.stage });
   }
+  /** A payment whose answer never came (the app was closed, the network slow) is looked up later. */
+  async function catchUp() {
+    if (!real()) return;
+    const open = tried(sales(), Date.now() / 1000);
+    if (!open.length) return;
+    for (const code of json("orders", []).map((text) => D.readCode(text))) {
+      if (open.includes(code?.order)) await look(D, code).then((now) => remember(code, now), () => {});
+    }
+  }
+  bus.on("core.screen.home", catchUp);
   /** Reads the ledger; an answer that comes after another order was opened is dropped. */
   async function read() {
     const of = open;
@@ -198,6 +211,7 @@ export function install(core) {
     // Kept before the ledger is asked: an answer that gets lost is found again.
     const others = json("orders", []).filter((o) => o !== text);
     store.set("orders", JSON.stringify([text, ...others].slice(0, 200)));
+    keep(code.order, { role: "buyer", number: null, tried: Math.floor(Date.now() / 1000) });
     await D.act(payment(code), t("Pay {amount} {units} to {name}", { amount: amount(code.cents), name: name(code) }));
     const now = await D.waitFor(async () => { const l = await look(D, code); return l.sale ? l : null; }, 30);
     if (!now) throw new Error(t("The network did not take the payment. Do you have enough {units}?"));

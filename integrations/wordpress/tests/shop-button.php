@@ -14,7 +14,7 @@ define('DAY_IN_SECONDS', 86400);
 // ---------------------------------------------------------------- the stand-in
 
 $w = (object) array('hooks' => array(), 'options' => array(), 'transients' => array(), 'locale' => 'en_US', 'posts' => array(), 'node' => null,
-    'orders' => array(), 'products' => array(), 'cart' => array(), 'errors' => array(), 'cron' => array(), 'pay' => 0, 'mails' => array());
+    'orders' => array(), 'products' => array(), 'cart' => array(), 'errors' => array(), 'cron' => array(), 'pay' => 0, 'mails' => array(), 'forgot' => array(), 'download' => null);
 
 function add_action($name, $fn, $at = 10, $args = 1) { $GLOBALS['w']->hooks[$name][] = $fn; }
 function add_filter($name, $fn, $at = 10, $args = 1) { add_action($name, $fn); }
@@ -55,7 +55,7 @@ function wc_get_order($id) { return $GLOBALS['w']->orders[$id] ?? false; }
 function wc_get_orders($q) {
     $all = array_values(array_filter($GLOBALS['w']->orders, fn($o) => $o->get_payment_method() === $q['payment_method'] && in_array('wc-' . $o->status, $q['status'], true)));
     usort($all, fn($x, $y) => $y->id <=> $x->id);
-    return array_slice($all, ($q['paged'] - 1) * $q['limit'], $q['limit']);
+    return array_map(fn($o) => $q['return'] === 'ids' ? $o->id : $o, array_slice($all, ($q['paged'] - 1) * $q['limit'], $q['limit']));
 }
 /** The table of options, for the turns: one row per name. */
 $wpdb = new class {
@@ -73,7 +73,23 @@ $wpdb = new class {
         return 1;
     }
 };
-function WC() { return (object) array('cart' => new class { public function get_cart() { return $GLOBALS['w']->cart; } public function empty_cart() { $GLOBALS['w']->cart = array(); } }); }
+/** One permission to download per order; the caches that were asked to forget an order. */
+class Download { public $expires = 5, $saved = false; public function get_product_id() { return 1; } public function set_access_expires($t) { $this->expires = $t; } public function save() { $this->saved = true; } }
+class WC_Data_Store
+{
+    public function __construct(public $what) {}
+    public static function load($what) { return new self($what); }
+    public function clear_cached_data($ids) { $GLOBALS['w']->forgot = $ids; }
+    public function get_downloads($q) { return array($GLOBALS['w']->download); }
+}
+function WC()
+{
+    return new class {
+        public $cart;
+        public function __construct() { $this->cart = new class { public function get_cart() { return $GLOBALS['w']->cart; } public function empty_cart() { $GLOBALS['w']->cart = array(); } }; }
+        public function mailer() { return new class { public function customer_invoice($o) { $GLOBALS['w']->mails[] = 'links ' . $o->get_id() . ($o->is_download_permitted() ? ' open' : ' closed'); } }; }
+    };
+}
 class WP_Error { public function __construct(public $code = '', public $text = '', public $data = array()) {} }
 class WP_REST_Response { public $headers = array(); public function __construct(public $data) {} public function header($k, $v) { $this->headers[$k] = $v; } }
 class WC_Admin_Settings { public static function add_error($t) { $GLOBALS['w']->errors[] = $t; } }
@@ -97,10 +113,15 @@ class Product extends Meta
     public function __construct(public $id, $price, public $sent = false, public $parent = 0) { if ($price !== null) { $this->meta['_capita_price'] = $price; } $GLOBALS['w']->products[$id] = $this; }
     public function get_id() { return $this->id; }
     public function get_parent_id() { return $this->parent; }
+    public function get_download_expiry() { return 3; }
     public function needs_shipping() { return $this->sent; }
 }
-class Order extends Meta
+class WC_Order extends Meta {}
+class Order extends WC_Order
 {
+    /** As WooCommerce: a processing or completed order, and what the filter says. */
+    public function is_download_permitted() { return fire('woocommerce_order_is_download_permitted', in_array($this->status, array('processing', 'completed'), true), $this); }
+    public function has_downloadable_item() { return true; }
     public $status = 'pending', $notes = array(), $transaction = '', $saved = array();
     public function __construct(public $id, public $lines) { $GLOBALS['w']->orders[$id] = $this; }
     public function get_id() { return $this->id; }
@@ -109,7 +130,7 @@ class Order extends Meta
     public function get_payment_method() { return 'capita_shop'; }
     public function get_items() { return array_map(fn($l) => new class($l) { public function __construct(private $l) {} public function get_product() { return $this->l[0]; } public function get_quantity() { return $this->l[1]; } }, $this->lines); }
     public function has_status($s) { return in_array($this->status, (array) $s, true); }
-    public function update_status($s, $note = '') { $old = $this->status; $this->status = $s; $this->notes[] = $note; $this->save(); fire('woocommerce_order_status_changed', $this->id, $old, $s, $this); }
+    public function update_status($s, $note = '') { $old = $this->status; $this->status = $s; $this->save(); if ($old === $s) { return; } if ($note !== '') { $this->notes[] = $note; } fire('woocommerce_order_status_changed', $this->id, $old, $s, $this); }
     public function add_order_note($t) { $this->notes[] = $t; }
     public function save() { $this->saved = $this->meta; }
     public function payment_complete($id) { $this->transaction = $id; $this->status = 'processing'; $this->save(); }
@@ -258,6 +279,11 @@ $request = new class(array('id' => '10')) extends ArrayObject { public $key = 'w
 same(($w->route['callback'])($request)->data, array('status' => 404), 'the page of somebody else');
 $request->key = 'wc_order_key10';
 $request->ref = $ref;
+$w->orders[11] = new class { public function get_payment_method() { return ''; } }; // WooCommerce answers a refund here
+$request['id'] = '11';
+same(($w->route['callback'])($request)->data, array('status' => 404), 'a refund is no order');
+unset($w->orders[11]);
+$request['id'] = '10';
 $before = count($w->posts);
 same(($w->route['callback'])($request)->data, array('state' => 'paid'), 'paid');
 $asked = count($w->posts);
@@ -324,6 +350,7 @@ $o = new Order(23, array(array($song, 1)));
 $gateway->process_payment(23);
 same(capita_shop_alone(23, fn($now) => array($check($o, $asks), $gateway->process_payment(23)['result'])), array(null, 'failure'), 'one at a time');
 same($check($o, $asks), 'wait', 'then the next');
+same($w->forgot, array(23), 'read from the database');
 $w->options['capita_shop_turn_23'] = (time() - 1) . '-dead';
 same($check($o, $asks), 'wait', 'a turn that ran out');
 same(isset($w->options['capita_shop_turn_23']), false, 'and nothing is left');
@@ -357,8 +384,10 @@ $stage(0, time() - 3 * 86400);
 same(count($w->mails), 0, 'no reminder yet');
 $stage(0, time() - 5 * 86400);
 capita_shop_look();
-same($w->mails, array('Order A-10: please say in SysTr that it is on its way'), 'one reminder');
+same($w->mails, array('Order A-10: please say in SysTr that it is on its way'), 'one reminder, and no links yet');
+$w->download = new Download();
 $stage(1);
+same(array($w->mails[1], $w->download->saved, $w->download->expires > time() + 2 * 86400), array('links 10 open', true, true), 'the buyer gets the links, and the days count from now');
 same(end($order->notes), 'SysTr: marked as sent or ready.', 'sent');
 same($may($order), true, 'then the download opens');
 $notes = count($order->notes);
@@ -405,7 +434,9 @@ same(array_keys($t['en']), array_keys($t['de']), 'both languages have every text
 foreach ($t as $lang => $all) { foreach ($all as $k => $x) { same(trim($x) !== '' && !preg_match('/\b(SysTr|Givens|du|dein)\b/', $x), true, "$lang $k"); } }
 $w->locale = 'de_DE';
 same(capita_shop_text('is_paid'), 'Mit SysTr bezahlt', 'German');
-fire('woocommerce_product_options_pricing');
+ob_start();
+fire('woocommerce_product_options_general_product_data');
+ob_end_clean();
 same($w->field['label'], 'Preis in Givens', 'the field');
 foreach (array('7,5' => '7.50', 'x' => '') as $typed => $kept) {
     $_POST['_capita_price'] = $typed;

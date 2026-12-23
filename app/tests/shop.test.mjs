@@ -11,7 +11,7 @@ import * as C from "../chain/calls.js";
 import { fromHex, hex } from "../chain/keys.js";
 import { WORDS } from "../core/words.js";
 import { RULES } from "../features/shop/rules.js";
-import { ACTS, choices, look, payment, reason } from "../features/shop/order.js";
+import { ACTS, choices, look, payment, reason, tried } from "../features/shop/order.js";
 import { FEATURES } from "../features/list.js";
 
 const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
@@ -94,6 +94,15 @@ test("an order that was paid once is never offered for payment again", async () 
   // A month later the ledger has forgotten the sale.
   assert.deepEqual(await look(ledger([open, shop]), code, { ...known, stage: "paid" }), { role: "over", sale: null, stage: "paid" });
   assert.equal((await look(ledger([open, shop, [M.at.purchase(7), bought(OTHER)]]), code, known)).role, "over");
+});
+
+test("a payment without an answer is looked up for a day, and found", async () => {
+  const at = M.at.order(fromHex(SHOP), fromHex(ORDER)), open = { role: "buyer", number: null, tried: 1000 };
+  assert.deepEqual(tried({ [ORDER]: open, [ITEM]: { role: "buyer", number: 0, stage: "waiting" } }, 2000), [ORDER]);
+  assert.deepEqual(tried({ [ORDER]: open }, 1000 + 86400), []);
+  assert.equal((await look(ledger([[at, seven], [M.at.purchase(7), bought(ME)]]), code, open)).sale.number, 7);
+  const shop = [[M.at.open(), Uint8Array.of(1)], [C.at.capitaAccount(fromHex(SHOP)), verified]];
+  assert.equal((await look(ledger(shop), code, open)).role, "pay");
 });
 
 test("each side is offered what the ledger would do now, and no more", () => {

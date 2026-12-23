@@ -24,7 +24,7 @@ const DAY = 86400;
  * `known`: { role, number, stage } of a sale this phone saw for this order
  * (its buyer's or its seller's). The ledger gives the order's number free
  * once a sale ended; without this the order would look unpaid, and be paid
- * again.
+ * again. `number` null: paying was tried, and no answer has come yet.
  */
 export async function look(D, code, known = null) {
   const me = hex(await first(D, D.account()));
@@ -39,7 +39,7 @@ export async function look(D, code, known = null) {
       return { role: own ? "seller" : mine ? "buyer" : "taken", sale: { number, ...sale } };
     }
   }
-  if (known) {
+  if (known && known.number !== null) {
     const sale = M.decodePurchase(await D.read(M.at.purchase(known.number)));
     if (sale?.order === code.order) return { role: known.role, sale: { number: known.number, ...sale } };
     return { role: "over", sale: null, stage: known.stage };
@@ -66,6 +66,9 @@ async function now(D, account) {
   }
   return account;
 }
+
+/** The orders (hex) that were tried to be paid within a day, whose answer is still open. */
+export const tried = (sales, now) => Object.entries(sales).filter(([, s]) => s.number === null && now - s.tried < DAY).map(([order]) => order);
 
 /** The purchase that pays the order: exactly what the code says. */
 export const payment = (code) => M.buy({

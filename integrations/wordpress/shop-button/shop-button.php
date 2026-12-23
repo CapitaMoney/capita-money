@@ -128,7 +128,10 @@ add_action('woocommerce_blocks_payment_method_type_registration', function ($reg
 
 // ---------------------------------------------------------------- a price per product
 
-add_action('woocommerce_product_options_pricing', function () {
+// In a group of its own: WooCommerce hides its price fields for products with
+// variations, and there this price is the one of every variation.
+add_action('woocommerce_product_options_general_product_data', function () {
+    echo '<div class="options_group show_if_simple show_if_variable">';
     woocommerce_wp_text_input(array(
         'id'          => CAPITA_SHOP_PRICE,
         'label'       => capita_shop_text('price'),
@@ -136,6 +139,7 @@ add_action('woocommerce_product_options_pricing', function () {
         'desc_tip'    => true,
         'data_type'   => 'decimal',
     ));
+    echo '</div>';
 });
 // WooCommerce has checked the form and the right to edit before this runs.
 add_action('woocommerce_admin_process_product_object', function ($product) {
@@ -159,7 +163,7 @@ function capita_shop_rest($request)
 {
     $order = wc_get_order((int) $request['id']);
     $key = $request->get_param('key');
-    if (!$order || !is_string($key) || !hash_equals($order->get_order_key(), $key) || $order->get_payment_method() !== CAPITA_SHOP_ID) {
+    if (!$order instanceof WC_Order || !is_string($key) || !hash_equals($order->get_order_key(), $key) || $order->get_payment_method() !== CAPITA_SHOP_ID) {
         return new WP_Error('capita_shop_unknown', 'unknown', array('status' => 404));
     }
     // However many pages ask: the nodes are asked once in five seconds.
@@ -216,20 +220,21 @@ function capita_shop_look()
             'paged'          => $page,
             'orderby'        => 'ID',
             'order'          => 'DESC',
+            'return'         => 'ids', // each is read when it is its turn
         ));
         update_option('capita_shop_page_' . $what, count($orders) < 25 ? 1 : $page + 1, false);
         return $orders;
     };
-    foreach ($some('open', array('wc-pending', 'wc-on-hold', 'wc-failed', 'wc-cancelled')) as $order) {
-        $state = capita_shop_alone($order->get_id(), function ($now) use ($asks, $settings) {
+    foreach ($some('open', array('wc-pending', 'wc-on-hold', 'wc-failed', 'wc-cancelled')) as $id) {
+        $state = capita_shop_alone($id, function ($now) use ($asks, $settings) {
             return capita_shop_check($now, $asks, $settings['salt']);
         });
         if ($state === 'failed') {
             return; // the node is away: next time
         }
     }
-    foreach ($some('paid', array('wc-processing', 'wc-completed', 'wc-on-hold', 'wc-cancelled')) as $order) {
-        capita_shop_alone($order->get_id(), function ($now) use ($asks) {
+    foreach ($some('paid', array('wc-processing', 'wc-completed', 'wc-on-hold', 'wc-cancelled')) as $id) {
+        capita_shop_alone($id, function ($now) use ($asks) {
             capita_shop_follow($now, $asks);
         });
     }
