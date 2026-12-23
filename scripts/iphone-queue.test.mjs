@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from "node:test";
 import assert from "node:assert/strict";
-import { stateOf, toSend, table, TRIES } from "./iphone-queue.mjs";
+import { stateOf, toSend, table, newest, onMac, TRIES } from "./iphone-queue.mjs";
 
 const done = (conclusion) => ({ status: "completed", conclusion });
 const none = "The job was not acquired by Runner of type hosted even after multiple attempts";
@@ -31,4 +31,12 @@ test("the table says what waits, and a title cannot break it", () => {
   const x = { where: "PR 1: a | b\n<img>", name: "ios", url: "https://x", state: "no-mac", tries: 2 };
   assert.match(table([x], [x]), /1 of 1 not through yet[\s\S]*\| PR 1: a {3}b  img  \| \[ios\]\(https:\/\/x\) \| sent again \| 2 \|/);
   assert.match(table([{ ...x, state: "passed" }], []), /all through/);
+});
+
+test("any job on a Mac counts, whatever its name; the newest run of each workflow", () => {
+  assert.ok(onMac({ name: "something new", labels: ["macos-26-xlarge"], conclusion: null }));
+  assert.ok(!onMac({ name: "ios", labels: ["ubuntu-latest"], conclusion: null }));
+  assert.ok(!onMac({ name: "iphone", labels: ["macos-latest"], conclusion: "skipped" }));
+  const run = (id, workflow_id, event = "push") => ({ id, workflow_id, event });
+  assert.deepEqual(newest([run(9, 1), run(3, 1), run(4, 2), run(5, 2, "workflow_dispatch")]).map((r) => r.id).sort(), [4, 5, 9]);
 });

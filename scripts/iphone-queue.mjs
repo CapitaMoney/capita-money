@@ -3,14 +3,15 @@
 // GitHub has few free Macs: a job that waits too long is cancelled before its
 // first step and leaves one sentence. Only such jobs start again – a job that
 // ran and failed has found something, and stays for a person to repair.
-// Looks at open pull requests (`ios`, needed for the merge), then at main
-// (`ios`, `iphone`), each at its newest state: older ones are overtaken.
+// Every job that asks for a Mac counts, whatever its name and workflow: first
+// those of open pull requests, then those of main, each at its newest state –
+// older ones are overtaken.
 //   GITHUB_TOKEN=… node scripts/iphone-queue.mjs [--dry | --json]
 // --dry shows what a round would do, --json prints the list; both send nothing.
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
-export const JOBS = ["ios", "iphone"], NO_MAC = "not acquired by Runner";
+export const NO_MAC = "not acquired by Runner";
 // So many may wait for a Mac at once, and so often one job starts again (GitHub ends at 50).
 export const WAITING = 2, TRIES = 40;
 
@@ -22,6 +23,14 @@ export function stateOf(job, notes = []) {
   if (notes.some((n) => n.includes(NO_MAC))) return "no-mac";
   return job.conclusion === "cancelled" ? "stopped" : "broken";
 }
+
+/** The newest run of each workflow; one started by hand stands beside the one of the push. */
+export function newest(runs) {
+  const by = new Map();
+  for (const r of [...runs].sort((a, b) => a.id - b.id)) by.set(`${r.workflow_id} ${r.event}`, r);
+  return [...by.values()];
+}
+export const onMac = (job) => job.conclusion !== "skipped" && (job.labels ?? []).some((l) => /^macos/i.test(l));
 
 /** The jobs to send now: in the order of the list, as many as there is room for. */
 export function toSend(list, room = WAITING) {
@@ -50,22 +59,18 @@ async function main() {
     return method === "GET" ? r.json() : null;
   };
   const places = (await api("pulls?state=open&sort=created&direction=asc&per_page=50"))
-    .filter((p) => !p.draft && p.head.repo?.full_name === repo)
-    .map((p) => ({ where: `PR ${p.number}: ${p.title}`, sha: p.head.sha }));
-  const branch = (await api("branches/main")).commit.sha;
-  places.push({ where: "main", sha: branch });
-  // The walk runs only when the app changed, so its newest one may belong to an older state.
-  const walk = (await api("actions/workflows/phones.yml/runs?branch=main&per_page=1")).workflow_runs[0]?.head_sha;
-  if (walk && walk !== branch) places.push({ where: "main", sha: walk, only: "iphone" });
+    .filter((p) => p.head.repo?.full_name === repo)
+    .map((p) => ({ where: `PR ${p.number}: ${p.title}`, runs: `head_sha=${p.head.sha}` }));
+  // On main a workflow may run only when its part changed: its newest run counts, however old.
+  places.push({ where: "main", runs: "branch=main&event=push" });
 
   const list = [];
-  for (const { where, sha, only } of places) {
-    const { check_runs: runs } = await api(`commits/${sha}/check-runs?filter=latest&per_page=100`);
-    for (const name of only ? [only] : JOBS) {
-      const job = runs.filter((c) => c.name === name && c.app?.slug === "github-actions" && c.conclusion !== "skipped").sort((a, b) => b.id - a.id)[0];
-      if (!job) continue;
-      const notes = job.conclusion && job.conclusion !== "success" ? (await api(`check-runs/${job.id}/annotations`)).map((n) => n.message ?? "") : [];
-      list.push({ where, name, id: job.id, url: job.html_url, state: stateOf(job, notes), tries: (await api(`actions/jobs/${job.id}`)).run_attempt });
+  for (const { where, runs } of places) {
+    for (const run of newest((await api(`actions/runs?${runs}&per_page=100`)).workflow_runs)) {
+      for (const job of (await api(`actions/runs/${run.id}/jobs?filter=latest&per_page=100`)).jobs.filter(onMac)) {
+        const notes = job.conclusion && job.conclusion !== "success" ? (await api(`check-runs/${job.id}/annotations`)).map((n) => n.message ?? "") : [];
+        list.push({ where, name: job.name, id: job.id, url: job.html_url, state: stateOf(job, notes), tries: job.run_attempt });
+      }
     }
   }
   if (process.argv.includes("--json")) return console.log(JSON.stringify({ at: new Date().toISOString(), jobs: list.map(({ where, name, url, state }) => ({ where, name, url, state })) }));
