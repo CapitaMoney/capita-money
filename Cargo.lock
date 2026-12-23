@@ -1920,6 +1920,7 @@ dependencies = [
  "sha2 0.10.9",
  "toml 1.2.1+spec-1.1.0",
  "ureq",
+ "x509-parser 0.18.1",
 ]
 
 [[package]]

@@ -19,7 +19,7 @@
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use openssl::pkey::{PKey, Private, Public};
@@ -66,6 +66,9 @@ pub struct CardConfig {
     /// say so itself.
     #[serde(default)]
     pub card_address: Option<String>,
+    /// Most sessions opened at the eID server on one day, of all people
+    /// together: whoever plays with this service must not run up its bill.
+    pub daily_sessions: u32,
 }
 
 /// Sends a message to the eID server and brings the answer.
@@ -78,6 +81,9 @@ pub struct Card {
     about: String,
     server: PKey<Public>,
     address: Option<String>,
+    most: u32,
+    /// The day and how many sessions were opened on it.
+    opened: Mutex<(u64, u32)>,
 }
 
 /// A session at the eID server.
@@ -146,6 +152,7 @@ impl Card {
             key,
             &certificate(&config.server_certificate_file)?,
             config.card_address.clone(),
+            config.daily_sessions,
         )
     }
 
@@ -159,6 +166,7 @@ impl Card {
         key: PKey<Private>,
         server: &X509,
         address: Option<String>,
+        most: u32,
     ) -> Result<Self, String> {
         let fits = own.public_key().is_ok_and(|p| p.public_eq(&key));
         if !fits || key.rsa().is_err() {
@@ -185,6 +193,8 @@ impl Card {
             about,
             server,
             address,
+            most,
+            opened: Mutex::new((0, 0)),
         })
     }
 
@@ -207,6 +217,19 @@ impl Card {
     /// # Errors
     /// [`Unfit::Later`].
     pub fn open(&self, now: u64) -> Result<Session, Unfit> {
+        {
+            let mut opened = self
+                .opened
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if opened.0 != now / 86_400 {
+                *opened = (now / 86_400, 0);
+            }
+            if opened.1 >= self.most {
+                return Err(Unfit::Later("the day's sessions are used up".into()));
+            }
+            opened.1 = opened.1.saturating_add(1);
+        }
         let wanted: String = ["GivenNames", "FamilyNames", "DateOfBirth"]
             .iter()
             .map(|n| format!("<eid:{n}>REQUIRED</eid:{n}>"))
@@ -285,6 +308,7 @@ impl Card {
             given: text("GivenNames")?,
             born,
             status: None,
+            lives: None,
         }))
     }
 

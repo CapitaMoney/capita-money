@@ -12,12 +12,15 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::keys::{unb64, Anchors, Jws};
-use super::Unfit;
+use super::keys::{unb64, Anchors, Jws, Use};
+use super::{Claims, Unfit};
 
 /// Largest list read, as sent and unpacked.
 const MOST_SENT: u64 = 8 * 1024 * 1024;
 const MOST_BYTES: u64 = 32 * 1024 * 1024;
+/// Longest whole life, in seconds, of a credential that says nothing about
+/// revocation.
+const SHORT: u64 = 24 * 3_600;
 
 /// Fetches a list: address → text.
 pub type Fetch = Box<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
@@ -52,20 +55,19 @@ pub fn over_https() -> Fetch {
     })
 }
 
-/// Checks that the credential with this word on revocation stands. One
-/// without any (they live only days) stands; one whose word cannot be
-/// followed does not count.
+/// Checks that a credential was not taken back. One without a word on
+/// revocation stands only if its whole life is a day at most; one whose word
+/// cannot be followed does not count.
 ///
 /// # Errors
 /// [`Unfit::Revoked`]; [`Unfit::Later`] if the list cannot be read now.
-pub fn stands(
-    status: Option<&Value>,
-    fetch: &Fetch,
-    anchors: &Anchors,
-    now: u64,
-) -> Result<(), Unfit> {
-    let Some(status) = status else {
-        return Ok(());
+pub fn stands(claims: &Claims, fetch: &Fetch, anchors: &Anchors, now: u64) -> Result<(), Unfit> {
+    let Some(status) = &claims.status else {
+        return if claims.lives.is_some_and(|lives| lives <= SHORT) {
+            Ok(())
+        } else {
+            Err(Unfit::Broken("no word on revocation, and a long life"))
+        };
     };
     let place = status
         .get("status_list")
@@ -82,7 +84,7 @@ pub fn stands(
     let later = |why: &str| Unfit::Later(format!("the list of revoked credentials: {why}"));
     let text = fetch(address).map_err(|e| later(&e))?;
     let list = Jws::read(text.trim())
-        .and_then(|j| j.trusted("statuslist+jwt", anchors, now))
+        .and_then(|j| j.trusted("statuslist+jwt", anchors, Use::List, now))
         .ok_or_else(|| later("not signed by an issuer known here"))?;
     let time = |name: &str| list.get(name).and_then(Value::as_u64);
     if list.get("sub").and_then(Value::as_str) != Some(address)

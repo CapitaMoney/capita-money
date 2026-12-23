@@ -75,6 +75,9 @@ use crate::{hex, unhex_n};
 
 /// Longest request body read, in bytes.
 const MAX_BODY: usize = 16 * 1024;
+
+/// The same for a wallet's answer: a credential with its certificates.
+const WALLET_MAX_BODY: usize = 128 * 1024;
 /// How long a person has to come back from Challenger, in seconds.
 const SESSION_SECS: u64 = 3 * 3_600;
 /// Longest request of a document check: chip data and frames, in base64.
@@ -791,7 +794,13 @@ impl<K: KeyService, S: Store> App<K, S> {
         if self.no_check_left(&account, now) {
             return checks_today();
         }
-        match (start, word.way, word.signed, word.check, word.word) {
+        match (
+            start,
+            word.way,
+            word.signed,
+            word.check.zip(word.before),
+            word.word,
+        ) {
             (true, Some(way), Some(signed), None, None) => {
                 let (audience, unpaid) = match self.service.lock() {
                     Ok(service) => (
@@ -817,7 +826,7 @@ impl<K: KeyService, S: Store> App<K, S> {
                     Err(why) => unfit(&why),
                 }
             }
-            (false, None, None, Some(check), Some(shown)) => {
+            (false, None, None, Some((check, before)), Some(shown)) => {
                 let former = match self.former(&word.ask) {
                     Ok(former) => former,
                     Err(answer) => return answer,
@@ -833,7 +842,7 @@ impl<K: KeyService, S: Store> App<K, S> {
                                 ticket: word.ask.ticket,
                                 helper: None,
                                 face: None,
-                                before: word.before,
+                                before: Some(before),
                                 child: false,
                                 check: Some(check),
                             },
@@ -902,10 +911,15 @@ impl<K: KeyService, S: Store> App<K, S> {
             },
             ("GET", "eid/back") => {
                 let fine = form(query, "ResultMajor").is_some_and(|major| major == "ok");
-                self.state_id
-                    .as_ref()?
-                    .back(id, fine, now)
-                    .map_or_else(missing, |to| Response::go_to(&to.0))
+                match self.state_id.as_ref()?.back(id, fine, now) {
+                    Ok(Some(to)) => Response::go_to(&to.0),
+                    Ok(None) => missing(),
+                    Err(why) => {
+                        eprintln!("capita-issuer: {why:?}");
+                        Response::new(503, "Bitte diese Seite gleich noch einmal laden. / Please load this page again in a moment.")
+                            .header("content-type", "text/plain; charset=utf-8")
+                    }
+                }
             }
             _ => return None,
         };
@@ -1682,6 +1696,8 @@ where
         let path = target.split('?').next().unwrap_or_default();
         let body_limit = if path == "/v1/document/finish" {
             DOCUMENT_MAX_BODY
+        } else if path.starts_with("/v1/wallet/answer/") {
+            WALLET_MAX_BODY
         } else {
             MAX_BODY
         };
@@ -1697,9 +1713,7 @@ where
             | "/v1/state-id/result"
             | "/v1/test-check" => Lane::Outside,
             // these ask the states' lists or the eID server
-            path if path.starts_with("/v1/wallet/answer/")
-                || path.starts_with("/v1/eid/token/") =>
-            {
+            path if path.starts_with("/v1/wallet/answer/") || path.starts_with("/v1/eid/") => {
                 Lane::Outside
             }
             _ => Lane::Own,
@@ -1734,15 +1748,22 @@ where
         }
         if let Some(page) = self.state_page(&request.method, &request.target, &request.body, now())
         {
-            // The last part of the path is a secret of the check.
-            let place = path.rsplit_once('/').map_or(path, |(place, _)| place);
-            eprintln!("{} {place}/… {}", request.method, page.status());
+            eprintln!("{} {} {}", request.method, told(path), page.status());
             return page;
         }
         let (status, answer) = self.handle(&request.method, &request.target, &request.body, now());
-        eprintln!("{} {path} {status}", request.method);
+        eprintln!("{} {} {status}", request.method, told(path));
         answered((status, answer))
     }
+}
+
+/// A path as the log shows it: behind these two stands a secret of a check,
+/// whoever asks and however.
+fn told(path: &str) -> &str {
+    ["/v1/wallet/", "/v1/eid/"]
+        .into_iter()
+        .find(|place| path.starts_with(place))
+        .unwrap_or(path)
 }
 
 /// Listens on `listen` and answers requests until the process ends.
@@ -1754,4 +1775,21 @@ where
     let server = Server::bind(listen).map_err(|e| format!("{listen}: {e}"))?;
     eprintln!("capita-issuer: listening on {listen}");
     server.serve(app).map_err(|e| format!("{listen}: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::told;
+
+    #[test]
+    fn the_log_never_shows_the_secret_of_a_check() {
+        for path in [
+            "/v1/wallet/answer/SECRET",
+            "/v1/eid/back/SECRET/",
+            "/v1/eid/SECRET",
+        ] {
+            assert!(!told(path).contains("SECRET"), "{path}");
+        }
+        assert_eq!(told("/v1/status"), "/v1/status");
+    }
 }

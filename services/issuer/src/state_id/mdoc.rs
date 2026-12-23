@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 use ciborium::Value;
 use openssl::pkey::PKey;
 
-use super::keys::{es256, point, Anchors};
+use super::keys::{es256, point, Anchors, Use};
 use super::{Asked, Claims, Unfit};
 
 /// Days, times and embedded texts are marked by these numbers.
@@ -39,10 +39,26 @@ fn decoded(bytes: &[u8]) -> Result<Value, Unfit> {
     let mut rest = bytes;
     let value = ciborium::de::from_reader_with_recursion_limit(&mut rest, 32)
         .map_err(|_| Unfit::Broken("binary data"))?;
-    if rest.is_empty() {
+    if rest.is_empty() && !twice(&value) {
         Ok(value)
     } else {
         Err(Unfit::Broken("binary data"))
+    }
+}
+
+/// Whether a name stands twice in a map, however deep: two readers could
+/// each take another one.
+fn twice(value: &Value) -> bool {
+    match value {
+        Value::Map(entries) => {
+            let mut names = BTreeSet::new();
+            entries
+                .iter()
+                .any(|(k, v)| encoded(k).map_or(true, |k| !names.insert(k)) || twice(v))
+        }
+        Value::Array(all) => all.iter().any(twice),
+        Value::Tag(_, inner) => twice(inner),
+        _ => false,
     }
 }
 
@@ -198,7 +214,7 @@ pub fn check(bytes: &[u8], asked: &Asked<'_>, anchors: &Anchors) -> Result<Claim
     let list = signed.payload.ok_or(Unfit::Broken("the signed list"))?;
     let signer = signed
         .chain()
-        .and_then(|chain| anchors.signer(&chain, asked.now))
+        .and_then(|chain| anchors.signer(&chain, Use::Person, asked.now))
         .and_then(|c| c.public_key().ok())
         .ok_or(Unfit::Issuer)?;
     if !es256(&signer, &signed.covered(list)?, signed.signature) {
@@ -213,9 +229,9 @@ pub fn check(bytes: &[u8], asked: &Asked<'_>, anchors: &Anchors) -> Result<Claim
         return Err(Unfit::Broken("another kind of hash"));
     }
     let valid = named(&list, "validityInfo")?;
-    if seconds(named(valid, "validFrom")?)? > asked.now.saturating_add(CLOCK)
-        || seconds(named(valid, "validUntil")?)? <= asked.now
-    {
+    let from = seconds(named(valid, "validFrom")?)?;
+    let until = seconds(named(valid, "validUntil")?)?;
+    if from > asked.now.saturating_add(CLOCK) || until <= asked.now {
         return Err(Unfit::Expired);
     }
 
@@ -247,7 +263,11 @@ pub fn check(bytes: &[u8], asked: &Asked<'_>, anchors: &Anchors) -> Result<Claim
         .map(|s| s.deserialized::<serde_json::Value>())
         .transpose()
         .map_err(|_| Unfit::Broken("the word on revocation"))?;
-    Ok(Claims { status, ..claims })
+    Ok(Claims {
+        status,
+        lives: until.checked_sub(from),
+        ..claims
+    })
 }
 
 fn device_key(key: &Value) -> Option<openssl::ec::EcKey<openssl::pkey::Public>> {
@@ -304,5 +324,6 @@ fn statements(issuer: &Value, list: &Value) -> Result<Claims, Unfit> {
         given: given.ok_or(Unfit::Missing)?,
         born: born.ok_or(Unfit::Missing)?,
         status: None,
+        lives: None,
     })
 }

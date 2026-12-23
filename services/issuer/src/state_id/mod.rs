@@ -31,7 +31,7 @@ pub mod wallet;
 pub mod xml;
 
 use std::collections::BTreeMap;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use capita_person_key::canonical::{Date, Name};
 use serde::Deserialize;
@@ -101,6 +101,8 @@ pub struct Claims {
     pub born: String,
     /// Where to look whether it was taken back.
     pub status: Option<Value>,
+    /// From its beginning to its end, in seconds, if it names both.
+    pub lives: Option<u64>,
 }
 
 /// Why a check brings nothing.
@@ -153,9 +155,13 @@ impl Claims {
 enum Stage {
     /// Opened; nobody has answered.
     Asked,
+    /// Being asked elsewhere: whoever else comes now gets nothing.
+    Busy,
     /// Card: the `AusweisApp` has the token; the session at the eID server
     /// and how often it was asked.
     Reading(String, u32),
+    /// Wallet: all good, but the list of revoked ones could not be read.
+    Unlisted(Claims),
     /// The state's word is here.
     Said(Result<Person, Unfit>),
 }
@@ -185,7 +191,29 @@ pub struct Coming(pub String);
 pub struct StateId {
     wallet: Option<(Asker, String)>,
     card: Option<(Card, String, String)>,
-    open: Mutex<BTreeMap<String, Check>>,
+    open: Arc<Mutex<Checks>>,
+    most: usize,
+}
+
+type Checks = BTreeMap<String, Check>;
+
+fn open_ones(all: &Mutex<Checks>, now: u64) -> MutexGuard<'_, Checks> {
+    let mut all = all
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    all.retain(|_, c| now.saturating_sub(c.since) < OPEN_SECS);
+    all
+}
+
+/// Forgets what is over also when nobody comes any more: names must not lie
+/// in memory until the next visitor.
+fn sweep(all: &Arc<Mutex<Checks>>) {
+    let all = Arc::downgrade(all);
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        let Some(all) = all.upgrade() else { return };
+        drop(open_ones(&all, crate::http::now()));
+    });
 }
 
 fn random() -> Result<String, Unfit> {
@@ -222,13 +250,15 @@ impl StateId {
                 ));
             }
         }
-        Ok(Some(Self::new(
+        let ids = Self::new(
             wallet
                 .map(|w| Asker::load(w).map(|a| (a, w.app.clone())))
                 .transpose()?,
             card.map(|c| Card::load(c).map(|s| (s, c.url.clone(), c.app.clone())))
                 .transpose()?,
-        )))
+        );
+        sweep(&ids.open);
+        Ok(Some(ids))
     }
 
     /// From its parts: a wallet's asker and the app's address; an eID
@@ -238,8 +268,16 @@ impl StateId {
         Self {
             wallet,
             card,
-            open: Mutex::new(BTreeMap::new()),
+            open: Arc::default(),
+            most: MOST_OPEN,
         }
+    }
+
+    /// With another number of checks open at a time.
+    #[must_use]
+    pub const fn at_most(mut self, most: usize) -> Self {
+        self.most = most;
+        self
     }
 
     /// The names of the ways that are on, for the app.
@@ -259,10 +297,15 @@ impl StateId {
             .collect()
     }
 
-    fn checks(&self) -> MutexGuard<'_, BTreeMap<String, Check>> {
-        self.open
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    /// The checks still open; the others are forgotten.
+    fn checks(&self, now: u64) -> MutexGuard<'_, Checks> {
+        open_ones(&self.open, now)
+    }
+
+    /// How many are open.
+    #[must_use]
+    pub fn count(&self, now: u64) -> usize {
+        self.checks(now).len()
     }
 
     /// Opens a check for `account`; an older one of the same account ends.
@@ -292,10 +335,18 @@ impl StateId {
                 (card::link(&token, kind == Kind::CardPhone), None)
             }
         };
-        let mut checks = self.checks();
-        checks.retain(|_, c| now.saturating_sub(c.since) < OPEN_SECS && c.account != account);
-        if checks.len() >= MOST_OPEN {
-            return Err(Unfit::Later("too many open checks".into()));
+        let mut checks = self.checks(now);
+        checks.retain(|_, c| c.account != account);
+        if checks.len() >= self.most {
+            // Accounts cost nothing, so anybody can open many. The oldest
+            // one nobody has answered yet goes, not the one who comes now.
+            let oldest = checks
+                .iter()
+                .filter(|(_, c)| matches!(c.stage, Stage::Asked))
+                .min_by_key(|(_, c)| c.since)
+                .map(|(name, _)| name.clone())
+                .ok_or(Unfit::Later("too many open checks".into()))?;
+            checks.remove(&oldest);
         }
         checks.insert(
             name.clone(),
@@ -320,10 +371,8 @@ impl StateId {
         which: impl Fn(&Check) -> bool,
         then: impl FnOnce(&mut Check) -> Option<T>,
     ) -> Option<T> {
-        let mut checks = self.checks();
-        let found = checks
-            .values_mut()
-            .find(|c| now.saturating_sub(c.since) < OPEN_SECS && which(c))?;
+        let mut checks = self.checks(now);
+        let found = checks.values_mut().find(|c| which(c))?;
         then(found)
     }
 
@@ -362,21 +411,25 @@ impl StateId {
                 Some((c.question.take()?, answer))
             },
         )?;
-        let said = answer.map_or(Err(Unfit::Declined), |answer| {
-            asker.person(path, &question, &answer, now)?.person()
-        });
+        let said = answer
+            .ok_or(Unfit::Declined)
+            .and_then(|answer| asker.person(path, &question, &answer, now))
+            .map_or_else(
+                |why| Stage::Said(Err(why)),
+                |claims| listed(asker, claims, now),
+            );
         self.with(
             now,
             |c| same(&c.path, path),
             |c| {
-                c.stage = Stage::Said(said);
+                c.stage = said;
                 c.returned = true;
                 Some(Coming(format!("{app}#state-id={}", c.word)))
             },
         )
     }
 
-    /// The `AusweisApp` fetches its token: once.
+    /// The `AusweisApp` fetches its token: once, if there is one.
     ///
     /// # Errors
     /// The eID server opens no session.
@@ -391,7 +444,7 @@ impl StateId {
             |c| {
                 let fresh = c.kind != Kind::Wallet && matches!(c.stage, Stage::Asked);
                 fresh.then(|| {
-                    c.stage = Stage::Said(Err(Unfit::Later("no session yet".into())));
+                    c.stage = Stage::Busy;
                     c.back.clone()
                 })
             },
@@ -399,37 +452,68 @@ impl StateId {
         let Some(back) = claimed else {
             return Ok(None);
         };
-        let session = card.open(now)?;
+        let session = card.open(now);
         self.with(
             now,
             |c| same(&c.path, path),
             |c| {
-                c.stage = Stage::Reading(session.id.clone(), 0);
+                c.stage = session.as_ref().map_or(Stage::Asked, |session| {
+                    Stage::Reading(session.id.clone(), 0)
+                });
                 Some(())
             },
         );
+        let session = session?;
         Ok(Some(Card::token(
             &session,
             &format!("{url}/v1/eid/back/{back}"),
         )))
     }
 
-    /// The browser comes back from the card. `fine`: whether the
-    /// `AusweisApp` says it went well.
-    #[must_use]
-    pub fn back(&self, back: &str, fine: bool, now: u64) -> Option<Coming> {
-        let (_, _, app) = self.card.as_ref()?;
-        self.with(
-            now,
-            |c| c.kind != Kind::Wallet && same(&c.back, back),
-            |c| {
-                if !fine && matches!(c.stage, Stage::Reading(..)) {
-                    c.stage = Stage::Said(Err(Unfit::Declined));
-                }
-                c.returned = true;
-                Some(Coming(format!("{app}#state-id={}", c.word)))
-            },
-        )
+    /// The browser comes back from the card: once. `fine`: whether the
+    /// `AusweisApp` says it went well. Before the word is given out, the eID
+    /// server has to have read a card: whoever only fetched the token and
+    /// comes here with what it says ends the check.
+    ///
+    /// # Errors
+    /// [`Unfit::Later`]: the eID server does not answer; come again.
+    pub fn back(&self, back: &str, fine: bool, now: u64) -> Result<Option<Coming>, Unfit> {
+        let Some((card, _, app)) = &self.card else {
+            return Ok(None);
+        };
+        let this = |c: &Check| c.kind != Kind::Wallet && same(&c.back, back);
+        let reading = self.with(now, this, |c| {
+            let Stage::Reading(session, count) = &c.stage else {
+                return None;
+            };
+            let session = (session.clone(), count.saturating_add(1));
+            c.stage = Stage::Busy;
+            Some(session)
+        });
+        let Some((session, count)) = reading else {
+            return Ok(None);
+        };
+        let said = if fine {
+            match card.result(&session, count, now) {
+                Ok(Some(claims)) => claims.person(),
+                Ok(None) => Err(Unfit::Declined),
+                Err(why) => Err(why),
+            }
+        } else {
+            Err(Unfit::Declined)
+        };
+        if let Err(Unfit::Later(why)) = said {
+            self.with(now, this, |c| {
+                c.stage = Stage::Reading(session, count);
+                Some(())
+            });
+            return Err(Unfit::Later(why));
+        }
+        Ok(self.with(now, this, |c| {
+            c.stage = Stage::Said(said);
+            c.returned = true;
+            Some(Coming(format!("{app}#state-id={}", c.word)))
+        }))
     }
 
     /// The app asks how the check `name` of its `account` ended and shows
@@ -446,35 +530,51 @@ impl StateId {
         word: &str,
         now: u64,
     ) -> Result<(Kind, Person), Unfit> {
-        let mine = |c: &Check| c.returned && c.account == *account && same(&c.word, word);
-        let ask = {
-            let mut checks = self.checks();
-            let check = checks
-                .get_mut(name)
-                .filter(|c| now.saturating_sub(c.since) < OPEN_SECS && mine(c))
-                .ok_or(Unfit::Binding)?;
-            match &mut check.stage {
-                Stage::Said(said) => return said.clone().map(|p| (check.kind, p)),
-                Stage::Asked => return Err(Unfit::Binding),
-                Stage::Reading(session, count) => {
-                    *count = count.saturating_add(1);
-                    (check.kind, session.clone(), *count)
-                }
+        let look = |check: &Check| match &check.stage {
+            Stage::Said(said) => Ok(said.clone().map(|p| (check.kind, p))),
+            Stage::Unlisted(claims) => Err(claims.clone()),
+            Stage::Asked | Stage::Busy | Stage::Reading(..) => Ok(Err(Unfit::Binding)),
+        };
+        let claims = match self
+            .checks(now)
+            .get(name)
+            .filter(|c| c.returned && c.account == *account && same(&c.word, word))
+            .map(look)
+            .ok_or(Unfit::Binding)?
+        {
+            Ok(said) => return said,
+            Err(claims) => claims,
+        };
+        // The list could not be read before: again, without the table.
+        let (asker, _) = self.wallet.as_ref().ok_or(Unfit::Binding)?;
+        asker.stands(&claims, now).or_else(|why| match why {
+            Unfit::Later(_) => Err(why),
+            why => {
+                self.say(name, Err(why.clone()), now);
+                Err(why)
             }
-        };
-        let (kind, session, count) = ask;
-        let (card, _, _) = self.card.as_ref().ok_or(Unfit::Binding)?;
-        let said = match card.result(&session, count, now) {
-            Ok(None) => return Err(Unfit::Later("not finished yet".into())),
-            // Asked again, it may do.
-            Err(Unfit::Later(why)) => return Err(Unfit::Later(why)),
-            Ok(Some(claims)) => claims.person(),
-            Err(why) => Err(why),
-        };
-        if let Some(check) = self.checks().get_mut(name) {
-            check.stage = Stage::Said(said.clone());
+        })?;
+        let person = claims.person();
+        self.say(name, person.clone(), now);
+        person.map(|p| (Kind::Wallet, p))
+    }
+
+    /// Writes down how a check ended, if that is still open.
+    fn say(&self, name: &str, said: Result<Person, Unfit>, now: u64) {
+        if let Some(check) = self.checks(now).get_mut(name) {
+            if matches!(check.stage, Stage::Unlisted(_)) {
+                check.stage = Stage::Said(said);
+            }
         }
-        said.map(|p| (kind, p))
+    }
+}
+
+/// Where a wallet's good answer stands once the state's list was asked.
+fn listed(asker: &Asker, claims: Claims, now: u64) -> Stage {
+    match asker.stands(&claims, now) {
+        Ok(()) => Stage::Said(claims.person()),
+        Err(Unfit::Later(_)) => Stage::Unlisted(claims),
+        Err(why) => Stage::Said(Err(why)),
     }
 }
 

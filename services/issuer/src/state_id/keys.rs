@@ -16,7 +16,7 @@ use openssl::pkey::{HasPublic, PKeyRef, Private, Public};
 use openssl::stack::Stack;
 use openssl::x509::store::X509StoreBuilder;
 use openssl::x509::verify::{X509VerifyFlags, X509VerifyParam};
-use openssl::x509::{X509StoreContext, X509};
+use openssl::x509::{X509KeyUsage, X509StoreContext, X509};
 use serde_json::{json, Value};
 
 /// Most certificates in one chain.
@@ -34,8 +34,21 @@ pub fn unb64(text: &str) -> Option<Vec<u8>> {
     URL_SAFE_NO_PAD.decode(text).ok()
 }
 
+/// What a certificate has to be for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Use {
+    /// Signing a person's data.
+    Person,
+    /// Signing a list of revoked credentials.
+    List,
+}
+
 /// The certificates a state's issuers of personal data hang on.
-pub struct Anchors(Vec<X509>);
+pub struct Anchors {
+    all: Vec<X509>,
+    person: Vec<String>,
+    list: Vec<String>,
+}
 
 impl Anchors {
     /// Every certificate in the files of a folder (PEM or DER).
@@ -61,19 +74,80 @@ impl Anchors {
     /// These certificates; `None` for none.
     #[must_use]
     pub fn new(all: Vec<X509>) -> Option<Self> {
-        (!all.is_empty()).then_some(Self(all))
+        (!all.is_empty()).then_some(Self {
+            all,
+            person: vec![],
+            list: vec![],
+        })
+    }
+
+    /// Purposes (extended key usage, as numbers with dots) a signer's
+    /// certificate may name: of a person's data, of a list. A certificate
+    /// that names any other counts for nothing; one that names none may
+    /// sign both.
+    #[must_use]
+    pub fn for_purposes(mut self, person: &[String], list: &[String]) -> Self {
+        self.person = person.to_vec();
+        self.list = list.to_vec();
+        self
+    }
+
+    /// Whether this certificate may sign `what`. One root may stand above
+    /// web servers or driving licences too: they must not make people.
+    fn may(&self, cert: &X509, what: Use) -> bool {
+        let look = || -> Option<bool> {
+            if cert
+                .key_usage()
+                .is_some_and(|u| !u.contains(X509KeyUsage::DIGITAL_SIGNATURE))
+            {
+                return Some(false);
+            }
+            let der = cert.to_der().ok()?;
+            let (_, read) = x509_parser::parse_x509_certificate(&der).ok()?;
+            if read.basic_constraints().ok()?.is_some_and(|b| b.value.ca) {
+                return Some(false);
+            }
+            let Some(named) = read.extended_key_usage().ok()? else {
+                return Some(true);
+            };
+            // Every purpose the parser has a name for is one of others.
+            let (known, others) = {
+                let e = named.value;
+                (
+                    e.any
+                        || e.server_auth
+                        || e.client_auth
+                        || e.code_signing
+                        || e.email_protection
+                        || e.time_stamping
+                        || e.ocsp_signing,
+                    &e.other,
+                )
+            };
+            let allowed = match what {
+                Use::Person => &self.person,
+                Use::List => &self.list,
+            };
+            Some(
+                !known
+                    && !others.is_empty()
+                    && others.iter().all(|o| allowed.contains(&o.to_id_string())),
+            )
+        };
+        look().unwrap_or(false)
     }
 
     /// How many.
     #[must_use]
     pub fn count(&self) -> usize {
-        self.0.len()
+        self.all.len()
     }
 
     /// The certificate that signed, if its `chain` (DER, that one first)
-    /// ends at one of these and every link is valid at `now`.
+    /// ends at one of these, every link is valid at `now`, and it may sign
+    /// `what`.
     #[must_use]
-    pub fn signer(&self, chain: &[Vec<u8>], now: u64) -> Option<X509> {
+    pub fn signer(&self, chain: &[Vec<u8>], what: Use, now: u64) -> Option<X509> {
         if chain.len() > MOST_CHAIN {
             return None;
         }
@@ -84,7 +158,7 @@ impl Anchors {
             .into_iter();
         let leaf = chain.next()?;
         let mut store = X509StoreBuilder::new().ok()?;
-        for anchor in &self.0 {
+        for anchor in &self.all {
             store.add_cert(anchor.clone()).ok()?;
         }
         let mut param = X509VerifyParam::new().ok()?;
@@ -101,7 +175,7 @@ impl Anchors {
             .ok()?
             .init(&store, &leaf, &between, |context| context.verify_cert())
             .ok()?;
-        good.then_some(leaf)
+        (good && self.may(&leaf, what)).then_some(leaf)
     }
 }
 
@@ -253,10 +327,11 @@ impl Jws {
             .collect()
     }
 
-    /// What it says, if its signer hangs on one of `anchors`.
+    /// What it says, if its signer hangs on one of `anchors` and may sign
+    /// `what`.
     #[must_use]
-    pub fn trusted(self, typ: &str, anchors: &Anchors, now: u64) -> Option<Value> {
-        let signer = anchors.signer(&self.chain()?, now)?;
+    pub fn trusted(self, typ: &str, anchors: &Anchors, what: Use, now: u64) -> Option<Value> {
+        let signer = anchors.signer(&self.chain()?, what, now)?;
         self.by(signer.public_key().ok()?.as_ref(), typ)
             .then_some(self.payload)
     }

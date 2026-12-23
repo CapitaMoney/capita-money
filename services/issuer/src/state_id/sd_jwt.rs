@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use openssl::pkey::PKey;
 use serde_json::{Map, Value};
 
-use super::keys::{b64, from_jwk, unb64, Anchors, Jws};
+use super::keys::{b64, from_jwk, unb64, Anchors, Jws, Use};
 use super::{Asked, Claims, Unfit};
 
 /// Statements about the credential itself. They must stand in the signed
@@ -143,7 +143,7 @@ pub fn check(text: &str, asked: &Asked<'_>, anchors: &Anchors) -> Result<Claims,
     let issued = parts.next().unwrap_or_default();
     let jws = Jws::read(issued).ok_or(Unfit::Broken("the signed text"))?;
     let payload = jws
-        .trusted("dc+sd-jwt", anchors, now)
+        .trusted("dc+sd-jwt", anchors, Use::Person, now)
         .ok_or(Unfit::Issuer)?;
 
     let mut shown = BTreeMap::new();
@@ -196,11 +196,14 @@ pub fn check(text: &str, asked: &Asked<'_>, anchors: &Anchors) -> Result<Claims,
     if !kinds.into_iter().any(|k| k.as_str() == Some(super::VCT)) {
         return Err(Unfit::Kind);
     }
-    if number(&all, "nbf")?.is_some_and(|from| from > now.saturating_add(CLOCK))
-        || number(&all, "exp")?.is_some_and(|until| until <= now)
+    let (from, until) = (number(&all, "nbf")?, number(&all, "exp")?);
+    if from.is_some_and(|from| from > now.saturating_add(CLOCK))
+        || until.is_some_and(|until| until <= now)
     {
         return Err(Unfit::Expired);
     }
+    let made = from.or(number(&all, "iat")?);
+    let lives = until.zip(made).and_then(|(u, f)| u.checked_sub(f));
 
     // The wallet's word: its key is named by the state.
     let holder = all
@@ -234,5 +237,6 @@ pub fn check(text: &str, asked: &Asked<'_>, anchors: &Anchors) -> Result<Claims,
         given: text("given_name")?,
         born: text("birthdate")?,
         status: all.get("status").cloned(),
+        lives,
     })
 }

@@ -22,13 +22,13 @@ use capita_issuer::http::App;
 use capita_issuer::issue::{Payment, Person, Rules, Service, Settings};
 use capita_issuer::state_id::card::{Card, Send_};
 use capita_issuer::state_id::keys::{
-    b64, coordinates, from_jwk, jws, p256, sign_es256, thumbprint, to_jwk, unb64, Anchors,
+    b64, coordinates, from_jwk, jws, p256, sign_es256, thumbprint, to_jwk, unb64, Anchors, Use,
 };
 use capita_issuer::state_id::status::{value, Fetch};
 use capita_issuer::state_id::wallet::{agreed, Asker};
 use capita_issuer::state_id::xml::{signed as soap, verified, Element};
 use capita_issuer::state_id::{
-    mdoc, seconds, utc, Claims, Kind, StateId, Unfit, DOCTYPE, OPEN_SECS, START_TAG, VCT,
+    mdoc, seconds, utc, Claims, Coming, Kind, StateId, Unfit, DOCTYPE, OPEN_SECS, START_TAG, VCT,
 };
 use capita_issuer::store::MemoryStore;
 use capita_keys::encoding::account_of;
@@ -46,7 +46,7 @@ use openssl::hash::MessageDigest;
 use openssl::pkey::{PKey, Private};
 use openssl::rsa::Rsa;
 use openssl::symm::{encrypt_aead, Cipher};
-use openssl::x509::extension::{BasicConstraints, KeyUsage};
+use openssl::x509::extension::{BasicConstraints, ExtendedKeyUsage, KeyUsage};
 use openssl::x509::{X509NameBuilder, X509};
 use serde_json::{json, Value};
 
@@ -65,6 +65,18 @@ fn certificate(
     by: Option<(&X509, &PKey<Private>)>,
     from: u64,
     until: u64,
+) -> X509 {
+    certificate_for(name, key, by, from, until, |_| {})
+}
+
+/// `more`: what else stands in it.
+fn certificate_for(
+    name: &str,
+    key: &PKey<Private>,
+    by: Option<(&X509, &PKey<Private>)>,
+    from: u64,
+    until: u64,
+    more: impl Fn(&mut openssl::x509::X509Builder),
 ) -> X509 {
     let mut subject = X509NameBuilder::new().unwrap();
     subject.append_entry_by_text("C", "ZZ").unwrap();
@@ -90,6 +102,7 @@ fn certificate(
             .append_extension(KeyUsage::new().critical().key_cert_sign().build().unwrap())
             .unwrap();
     }
+    more(&mut builder);
     builder
         .sign(by.map_or(key, |(_, k)| k), MessageDigest::sha256())
         .unwrap();
@@ -115,14 +128,18 @@ impl Land {
         Self::until(NOW + 100 * DAY)
     }
     fn until(until: u64) -> Self {
+        Self::with(until, |_| {})
+    }
+    fn with(until: u64, more: impl Fn(&mut openssl::x509::X509Builder)) -> Self {
         let (top, key) = (ec(), ec());
         let root = certificate("Root", &pkey(&top), None, NOW - DAY, NOW + 900 * DAY);
-        let signer = certificate(
+        let signer = certificate_for(
             "PID",
             &pkey(&key),
             Some((&root, &pkey(&top))),
             NOW - DAY,
             until,
+            more,
         );
         Self {
             root,
@@ -165,7 +182,7 @@ impl Default for Shape {
             kind: VCT.into(),
             from: NOW - DAY,
             until: NOW + 10 * DAY,
-            status: None,
+            status: Some(place(4)),
             other_key: false,
             nonce: None,
             client: None,
@@ -410,11 +427,17 @@ fn place(index: u64) -> Value {
 fn asker(land: &Land, fetch: Fetch) -> Asker {
     let key = pkey(&ec());
     let own = certificate("Capita", &key, None, NOW - DAY, NOW + 900 * DAY);
-    let anchors = Anchors::new(vec![land.root.clone()]).unwrap();
+    let purposes = ["1.2.3.4".to_owned()];
+    let anchors = Anchors::new(vec![land.root.clone()])
+        .unwrap()
+        .for_purposes(&purposes, &purposes);
     Asker::new(HERE, &[own], &key, anchors, fetch).unwrap()
 }
 fn wallets(land: &Land) -> StateId {
-    let text = list(land, NOW);
+    wallets_at(land, NOW)
+}
+fn wallets_at(land: &Land, now: u64) -> StateId {
+    let text = list(land, now);
     let fetch: Fetch = Box::new(move |address| {
         assert_eq!(address, LIST);
         Ok(text.clone())
@@ -657,6 +680,177 @@ fn without_a_good_list_the_answer_is_not_now() {
 }
 
 #[test]
+fn an_unreadable_list_can_be_read_later() {
+    let land = Land::new();
+    let state = Arc::new(Mutex::new(Err("away".to_owned())));
+    let now_state = Arc::clone(&state);
+    let fetch: Fetch = Box::new(move |_| now_state.lock().unwrap().clone());
+    let ids = StateId::new(Some((asker(&land, fetch), APP.into())), None);
+    for (index, end) in [(4, None), (5, Some(Unfit::Revoked))] {
+        *state.lock().unwrap() = Err("away".to_owned());
+        let shape = Shape {
+            status: Some(place(index)),
+            ..Shape::default()
+        };
+        let (check, path, question) = ask(&ids, NOW);
+        let one = as_text(&land, &shape, &question, |_, _| {});
+        let to = ids
+            .answer(&path, Some(&shown(&question, "pid-text", &one)), NOW)
+            .unwrap();
+        let result = || ids.result(&check, &ME, &word(&to.0), NOW).map(|_| ());
+        assert!(matches!(result(), Err(Unfit::Later(_))));
+        assert_eq!(ids.result(&check, &ME, "x", NOW), Err(Unfit::Binding));
+        *state.lock().unwrap() = Ok(list(&land, NOW));
+        for _ in 0..2 {
+            assert_eq!(result().err(), end);
+        }
+    }
+}
+
+#[test]
+fn without_a_word_on_revocation_only_a_short_life_counts() {
+    let land = Land::new();
+    let lives = |from, until| Shape {
+        status: None,
+        from,
+        until,
+        ..Shape::default()
+    };
+    let short = lives(NOW - DAY / 2, NOW + DAY / 2);
+    same_as_passport(&text(&land, &short).unwrap());
+    same_as_passport(&binary(&land, &short).unwrap());
+    let long = lives(NOW - DAY / 2, NOW + DAY);
+    assert!(matches!(text(&land, &long), Err(Unfit::Broken(_))));
+    assert!(matches!(binary(&land, &long), Err(Unfit::Broken(_))));
+    // no end, no beginning
+    for gone in ["exp", "nbf"] {
+        let said = brings(&wallets(&land), |q| {
+            let bend = |p: &mut Value, _: &mut Vec<String>| {
+                p.as_object_mut().unwrap().remove(gone);
+            };
+            ("pid-text", as_text(&land, &short, q, bend))
+        });
+        assert!(matches!(said, Err(Unfit::Broken(_))), "{gone}: {said:?}");
+    }
+}
+
+#[test]
+fn a_certificate_for_something_else_makes_no_people() {
+    type More = fn(&mut openssl::x509::X509Builder);
+    let purpose: [(&str, More, bool); 6] = [
+        (
+            "may sign",
+            |b| {
+                b.append_extension(
+                    KeyUsage::new()
+                        .critical()
+                        .digital_signature()
+                        .build()
+                        .unwrap(),
+                )
+                .unwrap()
+            },
+            true,
+        ),
+        (
+            "agrees on keys",
+            |b| {
+                b.append_extension(KeyUsage::new().critical().key_agreement().build().unwrap())
+                    .unwrap()
+            },
+            false,
+        ),
+        (
+            "web server",
+            |b| {
+                b.append_extension(ExtendedKeyUsage::new().server_auth().build().unwrap())
+                    .unwrap()
+            },
+            false,
+        ),
+        (
+            "driving licences",
+            |b| {
+                b.append_extension(
+                    ExtendedKeyUsage::new()
+                        .other("1.0.18013.5.1.2")
+                        .build()
+                        .unwrap(),
+                )
+                .unwrap()
+            },
+            false,
+        ),
+        (
+            "another state office",
+            |b| {
+                b.append_extension(BasicConstraints::new().critical().ca().build().unwrap())
+                    .unwrap()
+            },
+            false,
+        ),
+        (
+            "personal data",
+            |b| {
+                b.append_extension(ExtendedKeyUsage::new().other("1.2.3.4").build().unwrap())
+                    .unwrap()
+            },
+            true,
+        ),
+    ];
+    for (name, more, good) in purpose {
+        let land = Land::with(NOW + 100 * DAY, more);
+        for said in [
+            text(&land, &Shape::default()),
+            binary(&land, &Shape::default()),
+        ] {
+            if good {
+                same_as_passport(&said.unwrap());
+            } else {
+                assert_eq!(said, Err(Unfit::Issuer), "{name}");
+            }
+        }
+    }
+    // whoever signs people does not sign lists by that, and the other way
+    let land = Land::with(NOW + 100 * DAY, |b| {
+        let one = ExtendedKeyUsage::new().other("1.2.3.4").build().unwrap();
+        b.append_extension(one).unwrap();
+    });
+    let anchors = |person: &[String], list: &[String]| {
+        Anchors::new(vec![land.root.clone()])
+            .unwrap()
+            .for_purposes(person, list)
+    };
+    let own = ["1.2.3.4".to_owned()];
+    let signs = |a: &Anchors, what| a.signer(&land.chain, what, NOW).is_some();
+    assert!(signs(&anchors(&own, &[]), Use::Person));
+    assert!(!signs(&anchors(&own, &[]), Use::List));
+    assert!(signs(&anchors(&[], &own), Use::List));
+    assert!(!signs(&anchors(&[], &own), Use::Person));
+}
+
+#[test]
+fn open_checks_are_forgotten_and_nobody_is_kept_out() {
+    let land = Land::new();
+    let ids = wallets(&land).at_most(100);
+    // whoever fills the table loses their own oldest ones
+    let account = |n: u32| {
+        let mut a = [0u8; 32];
+        a[..4].copy_from_slice(&n.to_be_bytes());
+        a
+    };
+    for n in 0..100 {
+        ids.start(account(n), Kind::Wallet, NOW + u64::from(n > 0))
+            .unwrap();
+    }
+    assert_eq!(ids.count(NOW + 1), 100);
+    assert!(ids.start(ME, Kind::Wallet, NOW + 2).is_ok());
+    assert_eq!(ids.count(NOW + 2), 100);
+    assert_eq!(ids.count(NOW + OPEN_SECS), 100, "the first one went");
+    assert_eq!(ids.count(NOW + OPEN_SECS + 2), 0);
+}
+
+#[test]
 fn statements_are_only_what_the_state_signed() {
     let land = Land::new();
     // one more statement, shown but not signed
@@ -779,6 +973,21 @@ fn a_no_in_the_wallet_ends_the_check() {
         ids.result(&check, &ME, &word(&to.0), NOW),
         Err(Unfit::Declined)
     );
+}
+
+#[test]
+fn a_name_that_stands_twice_is_refused() {
+    let land = Land::new();
+    let ids = wallets(&land);
+    let said = brings(&ids, |q| {
+        let good = as_binary(&land, &Shape::default(), q, false);
+        let mut all: Cbor = ciborium::from_reader(good.as_slice()).unwrap();
+        all.as_map_mut()
+            .unwrap()
+            .push(("more".into(), map(vec![("a", 1.into()), ("a", 2.into())])));
+        ("pid-binary", b64(&cbor(&all)))
+    });
+    assert_eq!(said, Err(Unfit::Broken("binary data")));
 }
 
 #[test]
@@ -906,7 +1115,7 @@ fn desk(forge: impl Fn(String) -> String + Send + Sync + 'static) -> Desk {
             soap(&answer, &utc(NOW), &utc(NOW + 60), &theirs, "").unwrap(),
         ))
     });
-    let card = Card::new(send, &own_cert, own, &their_cert, None).unwrap();
+    let card = Card::new(send, &own_cert, own, &their_cert, None, 7).unwrap();
     Desk {
         ids: StateId::new(None, Some((card, HERE.into(), APP.into()))),
         office,
@@ -924,6 +1133,9 @@ impl Desk {
         (check, path, token)
     }
     fn returns(&self, token: &str, fine: bool) -> String {
+        word(&self.comes_back(token, fine).unwrap().unwrap().0)
+    }
+    fn comes_back(&self, token: &str, fine: bool) -> Result<Option<Coming>, Unfit> {
         let back = Element::read(token)
             .unwrap()
             .child("", "RefreshAddress")
@@ -933,11 +1145,11 @@ impl Desk {
         let back = back
             .strip_prefix("https://id.example/v1/eid/back/")
             .unwrap();
-        word(&self.ids.back(back, fine, NOW).unwrap().0)
+        self.ids.back(back, fine, NOW)
     }
     fn ends(&self) -> Result<Person, Unfit> {
         let (check, _, token) = self.token(NOW);
-        let word = self.returns(&token, true);
+        let word = word(&self.comes_back(&token, true)?.unwrap().0);
         self.ids.result(&check, &ME, &word, NOW).map(|(_, p)| p)
     }
 }
@@ -954,19 +1166,17 @@ fn the_card_gives_the_same_person_as_the_passport() {
     // the token is handed out once
     assert_eq!(desk.ids.token(&path, NOW), Ok(None));
     // the way back is not the way of the token
-    assert!(desk.ids.back(&path, true, NOW).is_none());
+    assert!(desk.ids.back(&path, true, NOW).unwrap().is_none());
     let word = desk.returns(&token, true);
-    // the office takes its time
-    desk.office.lock().unwrap().waits = 1;
-    let early = desk.ids.result(&check, &ME, &word, NOW);
-    assert!(matches!(early, Err(Unfit::Later(_))));
     let (kind, person) = desk.ids.result(&check, &ME, &word, NOW).unwrap();
     assert_eq!(kind.proof(), "eid");
     same_as_passport(&person);
     // asked again, the office is not
     assert!(desk.ids.result(&check, &ME, &word, NOW).is_ok());
+    // the browser comes back once
+    assert_eq!(desk.comes_back(&token, true), Ok(None));
     let office = desk.office.lock().unwrap();
-    assert_eq!(office.counts, ["1", "2"]);
+    assert_eq!(office.counts, ["1"]);
     assert_eq!(office.asked, ["GivenNames", "FamilyNames", "DateOfBirth"]);
 }
 
@@ -981,6 +1191,62 @@ fn whoever_only_opened_the_check_gets_nothing_of_the_card() {
         );
     }
     assert!(desk.office.lock().unwrap().counts.is_empty());
+}
+
+#[test]
+fn whoever_only_fetched_the_token_ends_the_check() {
+    let desk = desk(|a| a);
+    // No card was read yet: the word given out opens nothing, later either.
+    desk.office.lock().unwrap().waits = 1;
+    let (check, _, token) = desk.token(NOW);
+    let word = desk.returns(&token, true);
+    for _ in 0..2 {
+        assert_eq!(
+            desk.ids.result(&check, &ME, &word, NOW),
+            Err(Unfit::Declined)
+        );
+    }
+    assert_eq!(desk.comes_back(&token, true), Ok(None));
+}
+
+#[test]
+fn when_the_office_is_away_one_may_come_again() {
+    let away = Arc::new(Mutex::new(true));
+    let now_away = Arc::clone(&away);
+    let desk = desk(move |a| {
+        if *now_away.lock().unwrap() {
+            String::new()
+        } else {
+            a
+        }
+    });
+    let (check, link) = desk.ids.start(ME, Kind::CardPhone, NOW).unwrap();
+    let path = link.split("token%2F").nth(1).unwrap();
+    assert!(matches!(desk.ids.token(path, NOW), Err(Unfit::Later(_))));
+    *away.lock().unwrap() = false;
+    let token = desk.ids.token(path, NOW).unwrap().unwrap();
+    *away.lock().unwrap() = true;
+    assert!(matches!(
+        desk.comes_back(&token, true),
+        Err(Unfit::Later(_))
+    ));
+    *away.lock().unwrap() = false;
+    let word = desk.returns(&token, true);
+    assert!(desk.ids.result(&check, &ME, &word, NOW).is_ok());
+}
+
+#[test]
+fn a_day_has_only_so_many_sessions_at_the_office() {
+    let desk = desk(|a| a);
+    for _ in 0..7 {
+        desk.token(NOW);
+    }
+    let (_, link) = desk.ids.start(ME, Kind::CardPhone, NOW).unwrap();
+    let path = link.split("token%2F").nth(1).unwrap();
+    assert!(matches!(desk.ids.token(path, NOW), Err(Unfit::Later(_))));
+    let (_, link) = desk.ids.start(ME, Kind::CardPhone, NOW + DAY).unwrap();
+    let path = link.split("token%2F").nth(1).unwrap();
+    assert!(desk.ids.token(path, NOW + DAY).unwrap().is_some());
 }
 
 #[test]
@@ -1143,7 +1409,7 @@ fn a_claim_by_way_of_the_wallet_over_http() {
     let holds = (NOW - DAY..NOW + 90 * DAY).contains(&now);
     let server = Server::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", server.local_addr().unwrap());
-    let app = app(wallets(&land));
+    let app = app(wallets_at(&land, now));
     std::thread::spawn(move || server.serve(&app));
     let json = |path: &str, body: &Value| {
         let (status, text) = post(
@@ -1202,6 +1468,10 @@ fn a_claim_by_way_of_the_wallet_over_http() {
     let ask =
         |word: &str| json!({ "ask": me, "check": opened["check"], "word": word, "before": false });
     assert_eq!(json("/v1/state-id/result", &ask("no")).0, 404);
+    // the question about a former account belongs to it
+    let mut short = ask(&shown);
+    short.as_object_mut().unwrap().remove("before");
+    assert_eq!(json("/v1/state-id/result", &short).0, 400);
     let (status, claim) = json("/v1/state-id/result", &ask(&shown));
     if holds {
         assert_eq!(status, 200, "{claim}");
@@ -1220,6 +1490,7 @@ fn a_person_reads_like_from_every_other_check() {
         given: "Jürgen O’Neil".into(),
         born: "1950-01-01".into(),
         status: None,
+        lives: None,
     };
     assert!(claims.person().is_ok());
 }

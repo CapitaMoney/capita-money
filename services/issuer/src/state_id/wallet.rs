@@ -47,6 +47,12 @@ pub struct WalletConfig {
     pub key_file: PathBuf,
     /// Folder with the certificates of the states' issuers.
     pub trust: PathBuf,
+    /// Purposes (extended key usage) an issuer's certificate may name.
+    #[serde(default)]
+    pub person_purposes: Vec<String>,
+    /// The same for whoever signs lists of revoked credentials.
+    #[serde(default)]
+    pub list_purposes: Vec<String>,
 }
 
 /// This service towards wallets.
@@ -86,7 +92,8 @@ impl Asker {
             &config.url,
             &chain,
             &key,
-            Anchors::load(&config.trust)?,
+            Anchors::load(&config.trust)?
+                .for_purposes(&config.person_purposes, &config.list_purposes),
             over_https(),
         )
     }
@@ -201,7 +208,8 @@ impl Asker {
         jws(&self.key, &header, &payload)
     }
 
-    /// Whom the opened answer is about.
+    /// Whom the opened answer is about; whether it was taken back is asked
+    /// apart ([`Self::stands`]).
     ///
     /// # Errors
     /// Why it does not count.
@@ -236,16 +244,22 @@ impl Asker {
             answer_to: &answer_to,
             now,
         };
-        let claims = match name.as_str() {
+        match name.as_str() {
             AS_TEXT => sd_jwt::check(one, &asked, &self.anchors),
             AS_BINARY => {
                 let bytes = unb64(one).ok_or(Unfit::Broken("binary data"))?;
                 mdoc::check(&bytes, &asked, &self.anchors)
             }
             _ => Err(Unfit::Broken("another credential than asked for")),
-        }?;
-        stands(claims.status.as_ref(), &self.fetch, &self.anchors, now)?;
-        Ok(claims)
+        }
+    }
+
+    /// Whether the state has not taken it back.
+    ///
+    /// # Errors
+    /// [`Unfit::Revoked`]; [`Unfit::Later`] if that cannot be told now.
+    pub fn stands(&self, claims: &Claims, now: u64) -> Result<(), Unfit> {
+        stands(claims, &self.fetch, &self.anchors, now)
     }
 }
 

@@ -803,8 +803,16 @@ impl<K: KeyService, S: Store> Service<K, S> {
             None => Err(Refusal::AskBefore),
             // The link to a check at Didit can be sent to somebody else, who
             // then hands a stranger their account (ADR 0059): a person of
-            // the association decides.
-            Some(true) if found.accounts.len() == 1 && proof != crate::didit::PROOF => Ok(()),
+            // the association decides. The German card the same, until a run
+            // with the real AusweisApp has shown that it refuses a token
+            // from a strange address (ADR 0103, point 5).
+            Some(true)
+                if found.accounts.len() == 1
+                    && proof != crate::didit::PROOF
+                    && proof != crate::state_id::Kind::CardPhone.proof() =>
+            {
+                Ok(())
+            }
             Some(_) => {
                 self.namesakes
                     .hold(account, &found.accounts, now)
