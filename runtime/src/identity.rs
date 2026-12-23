@@ -131,9 +131,9 @@ pub struct CapitaRules;
 impl pallet_capita_credential::Rules<AccountId> for CapitaRules {
     fn attest(who: &AccountId, attestation: Option<Attestation>) -> DispatchResult {
         let id = Capita::id(who.clone());
-        let before = Capita::person_of(&id);
+        let before = Capita::known_person(&id);
         Capita::do_attest(id, attestation)?;
-        crate::ballot::same_person(before, Capita::person_of(&id));
+        crate::ballot::same_person(before, Capita::known_person(&id));
         crate::ballot::no_voter_any_more(who);
         Ok(())
     }
@@ -160,7 +160,7 @@ impl pallet_capita_credential::Rules<AccountId> for CapitaRules {
     }
 
     fn move_account(from: &AccountId, to: &AccountId, attestation: &Attestation) -> DispatchResult {
-        let before = Capita::person_of(&Capita::id(from.clone()));
+        let before = Capita::known_person(&Capita::id(from.clone()));
         Capita::do_move(
             Capita::id(from.clone()),
             Capita::id(to.clone()),
@@ -180,6 +180,10 @@ pub struct WaitingMoves;
 impl pallet_capita::Moves for WaitingMoves {
     fn lock(who: &capita_core::types::AccountId, was_locked: bool) -> Option<AccountStatus> {
         crate::Credential::relock(&AccountId::from(who.0), was_locked)
+    }
+
+    fn keep_lock(who: &capita_core::types::AccountId) {
+        crate::Credential::keep_lock(&AccountId::from(who.0));
     }
 
     fn closed(who: &capita_core::types::AccountId) {

@@ -1705,6 +1705,14 @@ pub mod pallet {
             }
         }
 
+        /// `person` is a voter until `until`: that is when to look again, if
+        /// they are in the census.
+        pub fn look_at(person: [u8; 32], until: u64) {
+            if LeafOf::<T>::contains_key(person) {
+                LookAgain::<T>::insert(until.to_be_bytes(), person, ());
+            }
+        }
+
         /// The person known as `before` is known as `now`: one place in the
         /// census, not a second one under the new name.
         pub fn renamed(before: [u8; 32], now: [u8; 32]) {
@@ -1720,7 +1728,7 @@ pub mod pallet {
                 Leaving::<T>::insert(now, waits);
             }
             if let Some(until) = T::Persons::until(&now) {
-                LookAgain::<T>::insert(until.to_be_bytes(), now, ());
+                Self::look_at(now, until);
             }
         }
 

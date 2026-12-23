@@ -122,12 +122,16 @@ impl Dependants for () {
 /// The moves of accounts to a new key that wait (`pallet-capita-credential`,
 /// owner O52). `()`: none.
 pub trait Moves {
-    /// The state a waiting move, or a dispute about it, keeps `who` in;
-    /// `was_locked`: without it the holder's own lock would stay.
+    /// The state a waiting move, a dispute about it or the holder's own lock
+    /// from before a freeze keeps `who` in; `was_locked`: the holder's own
+    /// lock is what was asked for.
     fn lock(
         who: &capita_core::types::AccountId,
         was_locked: bool,
     ) -> Option<capita_core::account::AccountStatus>;
+    /// The authority freezes `who`, whose holder had locked it: that lock
+    /// is there again when the freeze ends.
+    fn keep_lock(who: &capita_core::types::AccountId);
     /// `who` was closed: a move from it or to it ends.
     fn closed(who: &capita_core::types::AccountId);
     /// The most one of them costs.
@@ -141,6 +145,7 @@ impl Moves for () {
     ) -> Option<capita_core::account::AccountStatus> {
         None
     }
+    fn keep_lock(_: &capita_core::types::AccountId) {}
     fn closed(_: &capita_core::types::AccountId) {}
     fn weight() -> frame_support::weights::Weight {
         frame_support::weights::Weight::zero()
@@ -847,9 +852,11 @@ pub mod pallet {
         pub fn close(origin: OriginFor<T>) -> DispatchResult {
             let who = Self::id(ensure_signed(origin)?);
             // A locked account is not the key's to end: whose it is, a new
-            // verification or the second check says (rules diary 15).
+            // verification or the second check says (rules diary 15). Nor a
+            // frozen one: the Capita in it would be gone for good, and the
+            // person with them.
             ensure!(
-                !Self::account(&who)?.status.locked(),
+                Self::account(&who)?.status == AccountStatus::Active,
                 Error::<T>::AccountNotActive
             );
             ensure!(
@@ -949,7 +956,12 @@ pub mod pallet {
                     let own_lock = status == AccountStatus::HolderFrozen;
                     <T::Moves as crate::Moves>::lock(&account, own_lock).unwrap_or(status)
                 }
-                kept => kept,
+                kept => {
+                    if Self::account(&account)?.status == AccountStatus::HolderFrozen {
+                        <T::Moves as crate::Moves>::keep_lock(&account);
+                    }
+                    kept
+                }
             };
             Self::do_set_status(account, status)
         }
@@ -1245,6 +1257,11 @@ pub mod pallet {
             Accounts::<T>::get(account)
                 .filter(|state| state.held_until.is_none())
                 .and_then(|state| state.person)
+        }
+
+        /// The person an account belongs to, in the new-member hold or not.
+        pub fn known_person(account: &CoreId) -> Option<capita_core::types::PersonId> {
+            Accounts::<T>::get(account).and_then(|state| state.person)
         }
 
         /// The date of birth an account counts as a member with: a person

@@ -20,15 +20,15 @@ if (!nodes.length || nodes.some((n) => !["127.0.0.1", "localhost"].includes(new 
 const enc = new TextEncoder();
 const subtle = crypto.subtle;
 let turn = 0;
-async function call(method, params, node = nodes[turn++ % nodes.length]) {
+async function call(method, params, node = nodes[0]) {
   const r = await fetch(node, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
   });
   return r.json();
 }
-const read = async (address, at) => {
-  const j = await call("state_getStorage", ["0x" + K.hex(address), ...(at ? [at] : [])], at ? nodes[0] : undefined);
+const read = async (address, at, node = nodes[0]) => {
+  const j = await call("state_getStorage", ["0x" + K.hex(address), ...(at ? [at] : [])], node);
   return j.result ? K.fromHex(j.result) : null;
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -55,12 +55,14 @@ async function person() {
   const pair = await subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
   const key = { kind: "ed25519", public: new Uint8Array(await subtle.exportKey("raw", pair.publicKey)) };
   const sign = async (challenge) => ({ kind: "ed25519", signature: new Uint8Array(await subtle.sign("Ed25519", pair.privateKey, challenge)) });
-  return { key, sign, account: K.accountOf(key), n: 0 };
+  // Everybody stays with one node, as the app does: another may be a
+  // moment behind and not know the key yet.
+  return { key, sign, account: K.accountOf(key), n: 0, node: nodes[turn++ % nodes.length] };
 }
 const refused = new Map();
-async function send(extrinsic) {
+async function send(extrinsic, node) {
   for (let tries = 0; ; tries++) {
-    const j = await call("author_submitExtrinsic", ["0x" + K.hex(extrinsic)]);
+    const j = await call("author_submitExtrinsic", ["0x" + K.hex(extrinsic)], node);
     if (typeof j.result === "string") return true;
     const why = `${j.error?.message} ${j.error?.data ?? ""}`;
     if (tries > 40 || !/Priority|ready|future|full|limit|temporarily|exhaust/i.test(why)) {
@@ -73,9 +75,9 @@ async function send(extrinsic) {
 /** `who` acts; waits until the chain counted it. */
 async function act(who, inner) {
   const proof = await who.sign(K.actChallenge(audience, who.account, who.n, inner));
-  if (!await send(K.bareExtrinsic(K.actCall(who.account, who.key, inner, who.n, proof)))) return false;
+  if (!await send(K.bareExtrinsic(K.actCall(who.account, who.key, inner, who.n, proof)), who.node)) return false;
   for (let i = 0; i < 240; i++) {
-    const n = C.decodeNonce(await read(C.at.nonce(who.account)));
+    const n = C.decodeNonce(await read(C.at.nonce(who.account), undefined, who.node));
     if (n > who.n) { who.n = n; return true; }
     await sleep(1000);
   }
@@ -89,9 +91,9 @@ const open = C.openAccount();
 let done = { opened: 0, verified: 0, paid: 0 };
 const progress = setInterval(async () => console.log(`${await height()}: ${JSON.stringify(done)}`), 15000);
 await Promise.all(all.map(async (who) => {
-  if (!await send(K.bareExtrinsic(K.openCall(who.key, open, await who.sign(K.actChallenge(audience, who.account, 0, open)))))) return;
-  for (let i = 0; i < 240 && !(await read(C.at.capitaAccount(who.account))); i++) await sleep(1000);
-  who.n = C.decodeNonce(await read(C.at.nonce(who.account)));
+  if (!await send(K.bareExtrinsic(K.openCall(who.key, open, await who.sign(K.actChallenge(audience, who.account, 0, open)))), who.node)) return;
+  for (let i = 0; i < 240 && !(await read(C.at.capitaAccount(who.account), undefined, who.node)); i++) await sleep(1000);
+  who.n = C.decodeNonce(await read(C.at.nonce(who.account), undefined, who.node));
   done.opened++;
   const claim = {
     issuer: 0, serial: "0x" + K.hex(crypto.getRandomValues(new Uint8Array(16))), subject: "0x" + K.hex(who.account),

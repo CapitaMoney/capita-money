@@ -52,11 +52,13 @@ impl pallet_capita_ballot::Persons<AccountId> for VerifiedPersons {
 
 /// The state of `who` changed: a voter whose account is closed, or whose
 /// verification ended or fell below a document of their own, leaves the
-/// census.
+/// census. For the others the census looks again when their verification
+/// of now ends.
 pub fn no_voter_any_more(who: &AccountId) {
-    if let Some(person) = Capita::person_of(&Capita::id(who.clone())) {
-        if voter_until(&person).is_none() {
-            crate::Ballot::leaves(person.0, false);
+    if let Some(person) = Capita::known_person(&Capita::id(who.clone())) {
+        match voter_until(&person) {
+            Some(until) => crate::Ballot::look_at(person.0, until),
+            None => crate::Ballot::leaves(person.0, false),
         }
     }
 }

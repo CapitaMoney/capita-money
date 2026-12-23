@@ -12,6 +12,7 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 node="$(realpath "$1")"; more="$2"; people="$3"; payments="$4"; wasm="${5:-}"
+if curl -s -o /dev/null http://127.0.0.1:32000; then echo "a network runs already (port 32000)"; exit 1; fi
 work="$(mktemp -d)"; pids=()
 finish() { kill "${pids[@]}" 2>/dev/null || true; wait 2>/dev/null || true; mkdir -p "${LOGS:-$work/logs}"; cp "$work"/*.log "${LOGS:-$work/logs}/" 2>/dev/null || true; rm -rf "$work"; }
 trap finish EXIT
@@ -48,9 +49,12 @@ if [ -n "$wasm" ]; then
   tx="$(rpc 32000 state_getRuntimeVersion '[]' | say transactionVersion)"
   "${UPGRADE:?path of the built example upgrade}" "$wasm" "$genesis" "$spec" "$tx" "$(rpc 32000 system_accountNextIndex '["5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY"]' | say)" \
     | python3 -c 'import json,sys; print(json.dumps({"id":1,"jsonrpc":"2.0","method":"author_submitExtrinsic","params":[sys.stdin.read().strip()]}))' > "$work/upgrade.json"
-  curl -s -H 'Content-Type: application/json' -d @"$work/upgrade.json" http://127.0.0.1:32000 | cut -c1-300; echo
+  answer="$(curl -s -H 'Content-Type: application/json' -d @"$work/upgrade.json" http://127.0.0.1:32000)"
+  echo "update sent: ${answer:0:200}"
+  case "$answer" in *'"error"'*) exit 1 ;; esac
   for _ in $(seq 60); do now="$(rpc 32000 state_getRuntimeVersion '[]' | say specVersion)"; [ "$now" != "$spec" ] && break; sleep 2; done
   echo "runtime: $spec -> $now"; [ "$now" != "$spec" ]
+  sleep 8 # until every node has that block: what is signed for the old version is refused
   node "$here/load.mjs" "$people" "$payments" "${urls[@]}" || echo "some were refused"
 fi
 sleep 12

@@ -16,6 +16,7 @@ use frame_support::weights::Weight;
 use sp_core::H256;
 use sp_keyring::Sr25519Keyring::Alice;
 use sp_runtime::{generic::Era, MultiAddress};
+use std::fmt::Write as _;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -58,8 +59,13 @@ fn main() {
         Signature::Sr25519(signature),
         extension,
     );
-    println!(
-        "0x{}",
-        sp_core::hexdisplay::HexDisplay::from(&signed.encode())
-    );
+    // Not `HexDisplay`: it shortens what is long.
+    let hex = signed
+        .encode()
+        .iter()
+        .fold(String::from("0x"), |mut all, byte| {
+            let _ = write!(all, "{byte:02x}");
+            all
+        });
+    println!("{hex}");
 }

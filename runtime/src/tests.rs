@@ -3714,6 +3714,17 @@ fn a_new_identifier_brings_no_second_vote() {
         assert_ok!(run(Charlie, 3, present(again, None)));
         assert_ok!(run(Charlie, 4, join(2)));
         assert_eq!(LeafOf::<Runtime>::iter().count(), 1);
+        // A shorter statement moves the next look forward.
+        let short = Claim {
+            subject_ref: SubjectRef([7; 32]),
+            ..claim(Charlie, document, 3, 30)
+        };
+        assert_ok!(run(Charlie, 5, present(short, None)));
+        let until = Capita::level_until(&Capita::id(Charlie.to_account_id())).unwrap();
+        let next = pallet_capita_ballot::LookAgain::<Runtime>::iter_keys()
+            .next()
+            .unwrap();
+        assert_eq!(u64::from_be_bytes(next.0), until.secs());
         let live = pallet_capita_ballot::Leaves::<Runtime>::get(0);
         assert_eq!(live.iter().filter(|leaf| leaf.removed.is_none()).count(), 1);
     });
@@ -3767,5 +3778,53 @@ fn a_parent_stays_while_the_account_of_a_child_is_on_its_way() {
             Capita::status_of(&Capita::id(Dave.to_account_id())),
             Some(AccountStatus::Active)
         );
+    });
+}
+
+/// Whatever the holder of the old key does under a freeze by the authority:
+/// the account does not end, and the holder's own lock is there again after
+/// it – also if a move began and ended meanwhile.
+#[test]
+fn a_freeze_keeps_what_was_locked_and_what_is_in_it() {
+    dev().execute_with(|| {
+        start_block(1, 0);
+        let who = Charlie.to_account_id();
+        let set = |status| {
+            assert_ok!(Capita::set_status(
+                RuntimeOrigin::root(),
+                who.clone(),
+                status
+            ));
+            Capita::status_of(&Capita::id(who.clone())).unwrap()
+        };
+        for (person, serial) in [(Charlie, 1), (Dave, 2)] {
+            assert_ok!(run(person, 0, pallet_capita::Call::open {}));
+            if person == Charlie {
+                assert_ok!(run(person, 1, present(claim(person, 1, serial, 730), None)));
+            }
+        }
+        assert_eq!(set(AccountStatus::Frozen), AccountStatus::Frozen);
+        assert_eq!(
+            Capita::close(RuntimeOrigin::signed(who.clone())),
+            Err(pallet_capita::Error::<Runtime>::AccountNotActive.into())
+        );
+        assert_eq!(set(AccountStatus::Active), AccountStatus::Active);
+        // Locked by the holder, frozen, reopened.
+        assert_ok!(Capita::freeze_own(RuntimeOrigin::signed(who.clone())));
+        assert_eq!(set(AccountStatus::Frozen), AccountStatus::Frozen);
+        assert_eq!(set(AccountStatus::Active), AccountStatus::HolderFrozen);
+        // The same with a move that begins before the freeze and ends in it.
+        let again = Claim {
+            subject_ref: SubjectRef(Charlie.public().0),
+            ..claim(Dave, 1, 9, 730)
+        };
+        assert_ok!(run(Dave, 1, request_move(again)));
+        assert_eq!(set(AccountStatus::Frozen), AccountStatus::Frozen);
+        assert_ok!(Credential::stop_move(RuntimeOrigin::signed(
+            Dave.to_account_id()
+        )));
+        assert_eq!(set(AccountStatus::Active), AccountStatus::HolderFrozen);
+        // The authority can still open it, knowingly.
+        assert_eq!(set(AccountStatus::Active), AccountStatus::Active);
     });
 }

@@ -376,9 +376,9 @@ pub mod pallet {
     #[pallet::storage]
     pub type MoveOf<T: Config> = StorageMap<_, Blake2_128Concat, T::AccountId, T::AccountId>;
 
-    /// Accounts with a waiting move whose holder had locked them: that lock
-    /// is there again if the move ends without moving. Kept apart from the
-    /// status, which a freeze by the authority replaces.
+    /// Accounts whose holder had locked them before a move or a freeze by
+    /// the authority: that lock is there again when these end. Kept apart
+    /// from the status, which they replace.
     #[pallet::storage]
     pub type OwnLock<T: Config> = StorageMap<_, Blake2_128Concat, T::AccountId, ()>;
 
@@ -1080,8 +1080,12 @@ pub mod pallet {
         /// An account is about to be reopened, or locked as by its holder
         /// (`own_lock`): the state a waiting move from `who` keeps it in
         /// instead. The holder's own lock counts again when the move ends.
+        /// Without a move that lock is what a freeze by the authority leaves
+        /// behind; reopened once more, the account is open.
         pub fn relock(who: &T::AccountId, own_lock: bool) -> Option<AccountStatus> {
-            let pending = Moves::<T>::get(who)?;
+            let Some(pending) = Moves::<T>::get(who) else {
+                return OwnLock::<T>::take(who).map(|()| AccountStatus::HolderFrozen);
+            };
             if own_lock {
                 OwnLock::<T>::insert(who, ());
             }
@@ -1094,9 +1098,15 @@ pub mod pallet {
             })
         }
 
+        /// The authority freezes `who`, whose holder had locked it.
+        pub fn keep_lock(who: &T::AccountId) {
+            OwnLock::<T>::insert(who, ());
+        }
+
         /// `who` was closed: nothing moves from it or to it any more.
         pub fn account_closed(who: &T::AccountId) {
             Self::drop_move(who, StopReason::Closed);
+            OwnLock::<T>::remove(who);
             if let Some(from) = MoveOf::<T>::get(who) {
                 Self::drop_move(&from, StopReason::Closed);
             }
@@ -1109,7 +1119,6 @@ pub mod pallet {
         fn drop_move(from: &T::AccountId, reason: StopReason) {
             if let Some(pending) = Moves::<T>::take(from) {
                 MoveOf::<T>::remove(&pending.to);
-                let own_lock = OwnLock::<T>::take(from).is_some();
                 let back = match (pending.disputed, T::Rules::status(from)) {
                     (Some(dispute), Some(AccountStatus::Disputed)) => Some(dispute.before),
                     (None, Some(moving @ AccountStatus::Moving { .. })) => {
@@ -1118,7 +1127,8 @@ pub mod pallet {
                     _ => None,
                 };
                 if let Some(back) = back {
-                    let back = if own_lock {
+                    // Under a freeze the lock waits for its end (`relock`).
+                    let back = if OwnLock::<T>::take(from).is_some() {
                         AccountStatus::HolderFrozen
                     } else {
                         back

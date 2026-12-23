@@ -212,20 +212,34 @@ export function install(core) {
     store.set("secrets.before", JSON.stringify([secret(), ...JSON.parse(store.get("secrets.before") ?? "[]")].slice(0, 3)));
     store.del("secret");
   }
+  /** The leaf with this fingerprint in the census of now, or null. */
+  async function leafOf(commitment) {
+    for (let page = 0; ; page++) {
+      const raw = await D.read(V.at.leaves(page));
+      const leaves = raw ? V.decodeLeaves(raw) : [];
+      const leaf = leaves.find((l) => l.commitment === commitment);
+      if (leaf || leaves.length < V.PAGE) return leaf ?? null;
+    }
+  }
   /**
    * Whether the chain took this phone out of the census: the verification
    * ended, or the account moved. Then only joining again helps.
    */
   async function left() {
     if (!secret()) return false;
-    const mine = (await keys())[0].commitment;
-    for (let page = 0; ; page++) {
-      const raw = await D.read(V.at.leaves(page));
-      const leaves = raw ? V.decodeLeaves(raw) : [];
-      const leaf = leaves.find((l) => l.commitment === mine);
-      if (leaf) return leaf.removed !== null;
-      if (leaves.length < V.PAGE) return true;
-    }
+    const leaf = await leafOf((await keys())[0].commitment);
+    return leaf === null || leaf.removed !== null;
+  }
+  const placeEnded = () => t("Your place in the polls ended when your verification did, or with a new phone. Take part again on the list of polls: you can vote in the next one.");
+  /** Once each time the app runs: better learnt here than in a poll that opened meanwhile. */
+  let placeSeen = false;
+  async function lookForPlace() {
+    if (placeSeen || !secret() || !D.ready()) return;
+    placeSeen = true;
+    if (!await left()) return;
+    retire();
+    toast(placeEnded());
+    $("#polls-join").hidden = false;
   }
   /** This voter's last ballot in the poll: { round, previous, secret } – `previous` its choices as cast. */
   async function myLast(p) {
@@ -263,6 +277,7 @@ export function install(core) {
     const ul = $("#polls-list");
     $("#polls-join").hidden = !!secret() || !D.ready();
     $("#polls-join-btn").onclick = join;
+    lookForPlace().catch(() => { placeSeen = false; });
     $("#polls-pins").hidden = !(D.ready() && secret() && RULES.safePin && !stored("pins"));
     $("#polls-face").hidden = !(D.ready() && secret() && lookNeeded() && phoneCheckPossible() && !D.face());
     ul.replaceChildren();
@@ -298,6 +313,8 @@ export function install(core) {
       const made = m.run("secret", { random: randomHex(64) });
       const { call } = m.run("register", { commitment: made.commitment });
       await D.act(Uint8Array.from(call.match(/../g), (h) => parseInt(h, 16)), t("Take part in polls"));
+      // The chain counts the call even when it refuses to do it.
+      if (!await D.waitFor(async () => !!(await leafOf(made.commitment)), 20)) throw new Error("NotAPerson");
       store.set("secret", made.secret);
       toast(t("You take part in polls from now on."));
       // now, not at the first vote: then somebody may stand beside the voter
@@ -645,7 +662,7 @@ export function install(core) {
       if (e instanceof Left) return;
       if (/not in the census/i.test(String(e?.message ?? e)) && await left().catch(() => false)) {
         retire();
-        return say(t("Your place in the polls ended when your verification did, or with a new phone. Take part again on the list of polls: you can vote in the next one."));
+        return say(placeEnded());
       }
       status.textContent = words(e);
     } finally {
