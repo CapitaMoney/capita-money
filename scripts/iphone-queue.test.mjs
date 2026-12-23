@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from "node:test";
 import assert from "node:assert/strict";
-import { stateOf, toSend, table, newest, onMac, TRIES } from "./iphone-queue.mjs";
+import { readdirSync, readFileSync } from "node:fs";
+import { stateOf, toSend, table, newest, onMac, usedUp, TRIES, DAYS } from "./iphone-queue.mjs";
 
-const done = (conclusion) => ({ status: "completed", conclusion });
+const done = (conclusion, steps = [{}]) => ({ status: "completed", conclusion, steps });
 const none = "The job was not acquired by Runner of type hosted even after multiple attempts";
 
-test("only a job that never got a Mac counts as such", () => {
+test("a job that was not tested is told from one that failed", () => {
   assert.equal(stateOf(done("cancelled"), ["Due to capacity constraints …", none]), "no-mac");
   assert.equal(stateOf(done("failure"), [none]), "no-mac");
   assert.equal(stateOf(done("failure"), ["Process completed with exit code 1.", "Due to capacity constraints …"]), "broken");
+  assert.equal(stateOf(done("failure"), ["The hosted runner lost communication with the server. Anything …"]), "no-mac");
+  assert.equal(stateOf(done("cancelled", [])), "no-mac");
   assert.equal(stateOf(done("timed_out")), "broken");
   assert.equal(stateOf(done("cancelled")), "stopped");
   assert.equal(stateOf(done("success"), [none]), "passed");
@@ -17,14 +20,30 @@ test("only a job that never got a Mac counts as such", () => {
   assert.equal(stateOf({ status: "in_progress", conclusion: null }), "running");
 });
 
-test("sends in order, two waiting at most, and not for ever", () => {
+test("sends in order, two waiting at most, and never gives up", () => {
   const job = (state, tries = 1) => ({ state, tries });
   const a = job("no-mac"), b = job("no-mac"), c = job("no-mac");
   assert.deepEqual(toSend([job("broken"), a, job("passed"), b, c]), [a, b]);
   assert.deepEqual(toSend([job("waiting"), a, b]), [a]);
   assert.deepEqual(toSend([job("waiting"), job("waiting"), job("waiting"), a]), []);
-  assert.deepEqual(toSend([job("running"), job("no-mac", TRIES), a]), [a]);
+  assert.equal(toSend([job("running"), job("no-mac", TRIES + 5), a]).length, 2);
   assert.deepEqual(toSend([job("broken"), job("stopped")]), []);
+});
+
+test("jobs that push each other out of the line go one at a time", () => {
+  const p = { state: "no-mac", pushed: true }, q = { ...p }, a = { state: "no-mac" }, w = { state: "waiting" };
+  assert.deepEqual(toSend([p, q]), [p]);
+  assert.deepEqual(toSend([w, p]), []);
+  assert.deepEqual(toSend([p, a]), [p, a]);
+  assert.deepEqual(toSend([a, p, { ...a }]).length, 2);
+});
+
+test("the resender wakes after every workflow that has a job on a Mac", () => {
+  const dir = new URL("../.github/workflows/", import.meta.url);
+  const text = (f) => readFileSync(new URL(f, dir), "utf8");
+  const wakes = text("iphone-queue.yml").match(/workflows: \[(.*?)\]/)[1].split(", ").sort();
+  const macs = readdirSync(dir).filter((f) => /runs-on:.*macos/i.test(text(f))).map((f) => text(f).match(/^name: (.+)$/m)[1]).sort();
+  assert.deepEqual(wakes, macs);
 });
 
 test("the table says what waits, and a title cannot break it", () => {
@@ -39,4 +58,13 @@ test("any job on a Mac counts, whatever its name; the newest run of each workflo
   assert.ok(!onMac({ name: "iphone", labels: ["macos-latest"], conclusion: "skipped" }));
   const run = (id, workflow_id, event = "push") => ({ id, workflow_id, event });
   assert.deepEqual(newest([run(9, 1), run(3, 1), run(4, 2), run(5, 2, "workflow_dispatch")]).map((r) => r.id).sort(), [4, 5, 9]);
+});
+
+test("before GitHub's limit a job starts afresh, and the fresh one takes its place", () => {
+  const now = Date.parse("2026-12-23T12:00:00Z"), since = "2026-12-23T00:00:00Z";
+  assert.ok(!usedUp({ tries: TRIES - 1, since }, now));
+  assert.ok(usedUp({ tries: TRIES, since }, now));
+  assert.ok(usedUp({ tries: 1, since: new Date(now - (DAYS + 1) * 864e5).toISOString() }, now));
+  const old = { id: 1, kind: "7 ios", tries: TRIES }, fresh = { id: 2, kind: "7 ios", tries: 1 }, other = { id: 1, kind: "8 iphone" };
+  assert.deepEqual(newest([fresh, old, other], (x) => x.kind), [fresh, other]);
 });

@@ -1,13 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Sends iPhone jobs again that never got one of GitHub's few Macs, until all
-# are through (scripts/iphone-queue.mjs). Every half hour by itself; at once:
-# Actions → iphone-queue → Run workflow. The table lies in each run's summary.
+# are through (scripts/iphone-queue.mjs). Wakes whenever a workflow with an
+# iPhone job ends – also when it ended because no Mac came, some 20 minutes
+# after it was sent. The timer is only a second way: GitHub may leave it out.
+# At once: Actions → iphone-queue → Run workflow. The table lies in each run's summary.
 # It starts existing jobs again and nothing else; what is needed for a merge
 # stays needed.
 name: iphone-queue
 on:
+  workflow_run:
+    workflows: [ci, phones] # every workflow with a job on a Mac (tested)
+    types: [completed]
   schedule:
-    - cron: "11,41 * * * *"
+    - cron: "17,47 * * * *"
   workflow_dispatch:
   pull_request:
     paths: ["scripts/iphone-queue*", ".github/workflows/iphone-queue.yml"]
