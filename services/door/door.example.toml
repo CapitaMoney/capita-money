@@ -32,8 +32,12 @@ signing_seed_file = "door-seed.hex"
 # Real euros need a merchant instance at a Taler exchange for EUR, run for
 # a legal owner with a bank account (rules diary, 2discuss N).
 base_url = "https://backend.demo.taler.net/instances/sandbox/"
-# The value of the Authorization header, for example
-# "Bearer secret-token:sandbox".
+# The value of the Authorization header: "Bearer secret-token:…". A key that
+# can only open orders and look at them is enough, and safer than the one of
+# the shop's owner. Whoever runs the shop makes it once:
+#   curl -u <instance>:<password> <base_url>private/token -d \
+#     '{"scope":"order-simple","duration":{"d_us":"forever"},"description":"euro door"}'
+# and writes "Bearer " and its access_token into this file.
 authorization_file = "merchant-authorization.txt"
 currency = "KUDOS"
 
