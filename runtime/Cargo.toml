@@ -71,7 +71,6 @@ sp-version = { workspace = true, features = ["serde"] }
 capita-chat = { path = "../crates/capita-chat" }
 capita-chat-net = { path = "../crates/capita-chat-net", default-features = false, features = ["chain"] }
 capita-market = { path = "../crates/capita-market", default-features = false, features = ["rulefile"] }
-capita-rulefile = { workspace = true }
 tokio = { version = "1.44", default-features = false, features = ["rt", "time"] }
 finality-grandpa = { version = "0.16.3", default-features = false, features = ["derive-codec"] }
 capita-ballot = { workspace = true, features = ["scale", "trustee", "std", "serde"] }
