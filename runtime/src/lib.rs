@@ -34,6 +34,8 @@ pub mod ballot;
 #[cfg(feature = "runtime-benchmarks")]
 pub mod benchmarks;
 pub mod configs;
+#[cfg(test)]
+mod economy;
 pub mod family;
 pub mod funnel;
 pub mod genesis_config_presets;
