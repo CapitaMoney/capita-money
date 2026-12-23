@@ -44,7 +44,9 @@ pub const SERVICES: &[Service] = &[
         binary: "capita-node",
         arguments: "$CAPITA_NODE_FLAGS $CAPITA_NODE_KEYS",
         settings: ("node.env", include_str!("../../../hosting/config/node.env")),
-        seeds: &[],
+        // Its name in the network. The node makes none by itself: one
+        // that writes blocks must keep its address.
+        seeds: &["network-key.hex"],
         answers: Some("http://127.0.0.1:9944"),
         open: &[("tcp", 30333), ("tcp", 30334)],
         any_udp: true,

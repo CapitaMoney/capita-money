@@ -3,6 +3,15 @@
 
 //! `capita-host` – run services of Capita Money at home (hosting/README.md).
 
+/// Like the standard one, but a reader that stops early (`| head`) is no
+/// reason to fail.
+macro_rules! println {
+    ($($what:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($what)*);
+    }};
+}
+
 use std::io::{BufRead as _, IsTerminal as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;

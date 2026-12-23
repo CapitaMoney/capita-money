@@ -100,6 +100,12 @@ fn a_member_installs_node_and_mailbox() {
     let unit = fs::read_to_string(m.at("/etc/systemd/system/capita-node.service")).unwrap();
     assert!(unit.contains("User=capita-node\n") && unit.contains("NoNewPrivileges=yes"));
     let flags = fs::read_to_string(m.at("/etc/capita/node/node.env")).unwrap();
+    // The node reads its key only if nothing else stands in the file.
+    let key = fs::read_to_string(m.at("/etc/capita/node/secrets/network-key.hex")).unwrap();
+    assert!(
+        key.len() == 64 && flags.contains("--node-key-file"),
+        "{flags}"
+    );
     // nothing listens to the outside
     assert!(
         flags.contains("/ip4/127.0.0.1/tcp/30333") && !flags.contains("0.0.0.0"),

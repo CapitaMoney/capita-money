@@ -24,13 +24,13 @@ cd /tmp && tar xzf /p.tar.gz && cd capita-host-*/
 # `--root /`: the files as on a real computer, but systemd is not asked.
 "$Q" ./capita-host --root / install node mailbox issuer door works keyshare --chain /tmp/chain.json \
   --relay https://relay.example.org --url https://h.example.org >/dev/null
-genesis=
+printf "%064d" 7 >/tmp/key; genesis=
 start() { (exec "$Q" /opt/capita/now/bin/"$@") >/tmp/"$1".log 2>&1 & }
-start capita-node --chain /tmp/chain.json --alice --force-authoring --tmp --no-telemetry --no-prometheus --no-mdns
+start capita-node --chain /tmp/chain.json --alice --force-authoring --tmp --node-key-file /tmp/key --no-telemetry --no-prometheus --no-mdns
 rpc() { curl -s -m 20 -H 'Content-Type: application/json' -d "{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"$1\",\"params\":$2}" http://127.0.0.1:9944; }
 for _ in $(seq 100); do
   n=$(rpc chain_getHeader '[]' | jq -r '.result.number // "0x0"' 2>/dev/null || echo 0x0)
-  [ "${n:-0x0}" != 0x0 ] && break; sleep 3
+  [ "${n:-0x0}" != 0x0 ] && break; pgrep -f bin/capita-node >/dev/null || no "the node stopped"; sleep 3
 done
 [ "${n:-0x0}" != 0x0 ] || no "the node makes no blocks"
 echo "node: block $n"

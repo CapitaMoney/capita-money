@@ -8,6 +8,20 @@ declare -A triple=([x86-64]=x86_64-unknown-linux-gnu [arm64]=aarch64-unknown-lin
 declare -A strip=([x86-64]=x86_64-linux-gnu-strip [arm64]=aarch64-linux-gnu-strip [riscv64]=riscv64-linux-gnu-strip)
 targets=(); for a in $ARCHS; do targets+=(--target "${triple[$a]}"); done
 
+# One library of the node, parity-db, refuses to be compiled for RISC-V. It is
+# one line; the code after it is the plain one ARM uses, and the node keeps
+# its data in RocksDB, not in this one. The line goes, for all processors
+# alike. hosting/test/foreign.sh runs the node that comes out.
+cargo fetch --locked --quiet
+for f in "$CARGO_HOME"/registry/src/*/parity-db-0.4.13/src/lib.rs; do
+  sed -i '/^compile_error!("parity-db only supports x86_64/d; /^#\[cfg(not(any(target_arch = "x86_64"/d' "$f"
+  ! grep -q 'only supports x86_64' "$f" || { echo "parity-db: the line is still there" >&2; exit 1; }
+done
+
+# The chain's program is built by a build of its own; without this it would not
+# find the versions of Cargo.lock and take the newest of the day.
+export WASM_BUILD_WORKSPACE_HINT=/src
+
 services=(capita-host capita-chat-relay capita-chat-mailbox capita-door capita-issuer capita-keyshare capita-works)
 cargo build --release --locked "${targets[@]}" -p capita-host -p capita-chat-relay -p capita-chat-mailbox \
   -p capita-door-service -p capita-issuer -p capita-keyshare-service -p capita-works-service \

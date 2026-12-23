@@ -18,6 +18,8 @@ Node, mailbox, relay, identity service, door, share holder and copyright check e
 10. **Backups leave out what must not exist twice:** a node's writing keys (two nodes with one key sign twice, which bars the person, ADR 0049), a share of the person key and its holder's seed (ADR 0038). The rest is sealed with a passphrase the tool makes, in the open format `age`.
 11. **No identity service by accident.** The tool never makes a person-key secret for a real chain: a second one would let the same person count twice. Such a service starts only when somebody put the secret or the share holders in. The same marker (`FILL-IN`) keeps every service with open settings from starting.
 12. **A trial chain is written down once** (`chain.json`), so it stays the same chain through updates.
+13. **The node's name in the network** (its network key) is made once by the tool. A node that writes blocks refuses to make one by itself, and a new one at every start would lose it its neighbours.
+14. **The chain's program is built with `Cargo.lock`** like everything else (`WASM_BUILD_WORKSPACE_HINT`): without the hint the SDK's builder takes whatever versions are newest that day.
 
 ## Limits
 - There is no public chain and no release key yet: a member compares hashes by hand (`update --sha256`). Signed release lists by several holders: ADR 0102.
@@ -25,6 +27,7 @@ Node, mailbox, relay, identity service, door, share holder and copyright check e
 - The tool does not open ports in router or firewall and gets no certificates, except the relay's own (Let's Encrypt).
 - An update can change what a service writes; going back then relies on that service still reading it. Services so far only add fields.
 - RISC-V is tried in emulation, not yet on the board.
+- One library of the SDK (`parity-db`) refuses RISC-V by a line of its own. The node keeps its data in RocksDB and never uses it; the build takes that line out, for every processor alike. To be dropped once the library allows it.
 - Services on one computer can reach each other over 127.0.0.1; the units separate files, users and processes, not that.
 - The daily check runs as root with two rights left (reading, seeing processes).
 

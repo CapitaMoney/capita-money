@@ -300,12 +300,9 @@ fn make_seed(machine: &Machine, file: &Path, user: &str) -> Result<(), String> {
     }
     let mut seed = [0u8; 32];
     getrandom::fill(&mut seed).map_err(|e| format!("no randomness: {e}"))?;
-    machine.write(
-        file,
-        format!("{}\n", hex(&seed)).as_bytes(),
-        0o600,
-        Some(user),
-    )
+    // No line end: the node takes the file for its key only at exactly
+    // this length.
+    machine.write(file, hex(&seed).as_bytes(), 0o600, Some(user))
 }
 
 /// The file that describes the chain: the one given, or a chain of one's own.
@@ -424,6 +421,7 @@ fn node_flags(wishes: &Wishes, trial: bool) -> String {
     let mut flags = vec![
         "--chain /etc/capita/node/chain.json".to_owned(),
         "--base-path /var/lib/capita/node".to_owned(),
+        "--node-key-file /etc/capita/node/secrets/network-key.hex".to_owned(),
         "--no-telemetry --no-prometheus".to_owned(),
         "--experimental-rpc-endpoint listen-addr=127.0.0.1:9944,methods=safe".to_owned(),
     ];
