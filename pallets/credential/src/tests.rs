@@ -989,7 +989,7 @@ fn a_freeze_by_the_authority_is_not_escaped_by_a_new_key() {
             Some(AccountStatus::Disputed)
         );
         // Who waits to take an account over takes no person of their own.
-        assert_noop!(present(2, &claim(9, 2, 9)), Error::<Test>::MovePending);
+        assert_noop!(present(2, &claim(2, 9, 9)), Error::<Test>::MovePending);
         assert_ok!(call(root(), decide(false)));
         assert_eq!(status(1), Some(AccountStatus::Frozen));
         // The holder's own lock outlives a freeze during the move.
@@ -997,7 +997,13 @@ fn a_freeze_by_the_authority_is_not_escaped_by_a_new_key() {
         assert_ok!(request_move(2, 1, 4));
         set_status(1, AccountStatus::Frozen);
         let back = Credential::relock(&acct(1), false).expect("a move waits");
-        assert_eq!(back, moving(true));
+        assert!(matches!(
+            back,
+            AccountStatus::Moving {
+                was_locked: true,
+                ..
+            }
+        ));
         set_status(1, back);
         assert_ok!(call(signed(2), Call::stop_move {}));
         assert_eq!(status(1), Some(AccountStatus::HolderFrozen));

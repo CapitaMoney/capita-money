@@ -767,7 +767,7 @@ pub mod pallet {
         /// census. A person has one leaf: a new one (new phone) empties the
         /// old one. Polls already open keep the census of their opening.
         #[pallet::call_index(0)]
-        #[pallet::weight(T::WeightInfo::register().saturating_add(Self::leaving_weight()))]
+        #[pallet::weight(T::WeightInfo::register().saturating_add(Pallet::<T>::leaving_weight()))]
         pub fn register(origin: OriginFor<T>, commitment: Field32) -> DispatchResult {
             let who = ensure_signed(origin)?;
             let person = T::Persons::person(&who).ok_or(Error::<T>::NotAPerson)?;
