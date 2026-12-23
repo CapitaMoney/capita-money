@@ -24,7 +24,7 @@
 use capita_core::quota::Sender;
 use sp_runtime::transaction_validity::{InvalidTransaction, TransactionPriority};
 
-use crate::{AccountId, Capita, Quota, Runtime, RuntimeCall};
+use crate::{AccountId, Capita, Holders, Quota, Runtime, RuntimeCall};
 
 /// Who stands behind a key, and what a key without a person may send.
 pub struct WhoSends;
@@ -32,14 +32,26 @@ pub struct WhoSends;
 impl pallet_capita_quota::Senders<AccountId, RuntimeCall> for WhoSends {
     /// - The key of the authority (sudo on the test chains) is the one
     ///   service: it keeps the lists and the rules, and is not counted.
+    /// - A holder (ADR 0101), or somebody appointed to be one, counts as a
+    ///   person for the calls of that duty and for nothing else.
     /// - An account bound to a person – verified once by a document check –
     ///   is that person, also while its claim has lapsed or it is locked:
     ///   one person, one quota.
     /// - Everything else is a key nobody stands behind.
-    fn sender(who: &AccountId) -> Sender {
+    fn sender(who: &AccountId, call: Option<&RuntimeCall>) -> Sender {
+        let duty = matches!(
+            call,
+            Some(RuntimeCall::Holders(
+                pallet_capita_holders::Call::accept { .. }
+                    | pallet_capita_holders::Call::propose { .. }
+                    | pallet_capita_holders::Call::agree { .. }
+                    | pallet_capita_holders::Call::take_back { .. }
+                    | pallet_capita_holders::Call::run { .. }
+            ))
+        );
         if pallet_sudo::Key::<Runtime>::get().as_ref() == Some(who) {
             Sender::Service
-        } else if Capita::has_person(&Capita::id(who.clone())) {
+        } else if (duty && Holders::is_known(who)) || Capita::has_person(&Capita::id(who.clone())) {
             Sender::Person
         } else {
             Sender::NewKey

@@ -26,6 +26,7 @@ test-utils = ["iroh", "iroh/test-utils"]
 
 [dependencies]
 capita-chat = { path = "../capita-chat" }
+capita-signers = { workspace = true }
 capita-keys = { workspace = true, features = ["std"] }
 blake2 = { version = "0.10.6", optional = true }
 capita-core = { workspace = true, features = ["std", "scale"], optional = true }

@@ -16,6 +16,8 @@ import { verify } from "../chain/ed25519.js";
 export const RULES = Object.freeze({
   /** `content.publishers`: Ed25519 keys whose packages count. */
   publishers: Object.freeze(["2c9e0709a199d579e52fbbbf26ea626df38c3da5fc571ee90080a6394fa71240"]),
+  /** `content.needed`: how many different ones must have signed. */
+  needed: 1,
   /** `content.mirrors`: asked in this order; a path of the app's own origin or https://. */
   mirrors: Object.freeze(["content/", "https://capitamoney.github.io/capita-money/content/"]),
   /** `content.blocked`: SHA-256 of pages and packages never shown. */
@@ -36,6 +38,27 @@ export const fromHex = (h) => Uint8Array.from(h.match(/../g) ?? [], (x) => parse
 export const sha256Hex = async (bytes) => hex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
 /** The bytes a package's signature covers. */
 export const signed = (manifest) => enc.encode(TAG + manifest);
+
+/** How many signatures are looked at, as in crates/capita-signers. */
+const MOST = 64;
+
+/**
+ * The signatures of a package that count: from different publishers, valid
+ * (ADR 0102). `key` and `sig` are the first, `more` the further ones.
+ */
+export async function counting(env, rules = RULES) {
+  const seen = new Set(), out = [];
+  for (const s of [{ key: env.key, sig: env.sig }, ...(Array.isArray(env.more) ? env.more : [])].slice(0, MOST)) {
+    if (!HEX64.test(s?.key ?? "") || !/^[0-9a-f]{128}$/.test(s.sig ?? "")) continue;
+    if (!rules.publishers.includes(s.key) || seen.has(s.key)) continue;
+    if (!(await verify(fromHex(s.key), fromHex(s.sig), signed(env.manifest)))) continue;
+    seen.add(s.key);
+    out.push({ key: s.key, sig: s.sig });
+  }
+  return out;
+}
+/** A package's text with the signatures in `list` and nothing else. */
+export const packageText = (manifest, [first, ...more], space) => JSON.stringify({ manifest, ...first, ...(more.length ? { more } : {}) }, null, space);
 
 const no = (why) => { throw new Error(why); };
 
@@ -64,10 +87,10 @@ export async function open(text, book, lang, rules = RULES) {
   let env;
   try { env = JSON.parse(text); } catch { no("not a package"); }
   if (typeof env?.manifest !== "string" || !HEX64.test(env.key ?? "") || !/^[0-9a-f]{128}$/.test(env.sig ?? "")) no("not a package");
-  if (!rules.publishers.includes(env.key)) no("not signed by a publisher");
+  const signatures = await counting(env, rules);
+  if (!(signatures.length >= Math.max(1, rules.needed))) no("not signed by enough publishers");
   const id = await sha256Hex(enc.encode(env.manifest));
   if (rules.blocked.includes(id)) no("blocked");
-  if (!(await verify(fromHex(env.key), fromHex(env.sig), signed(env.manifest)))) no("the signature does not hold");
   let m;
   try { m = JSON.parse(env.manifest); } catch { no("not a package"); }
   checkManifest(m, book, lang, rules);
@@ -107,8 +130,8 @@ export function shelf({ peers = () => null, store, fetch = (...a) => globalThis.
   async function tryOpen(text, book, lang) {
     if (!text) return null;
     try {
-      const m = await open(text, book, lang, rules), { manifest, key, sig } = JSON.parse(text);
-      return { m, text: JSON.stringify({ manifest, key, sig }) };
+      const m = await open(text, book, lang, rules), env = JSON.parse(text);
+      return { m, text: packageText(env.manifest, await counting(env, rules)) };
     } catch { return null; }
   }
   async function ask(url) {

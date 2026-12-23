@@ -24,7 +24,7 @@ capita-host check
 | You want to | Command |
 |---|---|
 | know whether all is well | `sudo capita-host check` (runs once a day by itself; `systemctl --failed` shows trouble) |
-| update | `sudo capita-host update capita-host-….tar.gz --sha256 <hash>` – if the new version does not run, the old one returns by itself |
+| update | `sudo capita-host update` – takes the newest version enough people have signed; if it does not run, the old one returns by itself. Until signers are named: `sudo capita-host update capita-host-….tar.gz --sha256 <hash>` |
 | return to the version before | `sudo capita-host back` |
 | back up | `sudo capita-host backup /media/stick/capita.age` – shows a passphrase once; write it down |
 | bring it back, also on another computer | install the same services there, then `sudo capita-host restore capita.age` |
@@ -39,7 +39,7 @@ A backup is an [age](https://age-encryption.org) file: the program `age` opens i
 - **No service runs as root.** Each has a user of its own without password or shell, sees the system read-only, neither your home folder nor the other services, and has no way to more rights (`systemd-analyze security capita-node`).
 - **Nobody can connect to it from outside unless you ask for it.** The node finds others by itself; the mailbox is reached through a relay and uses UDP the way a video call does: it asks out, and answers come back. With `node --public` other nodes can connect to yours: then open 30333 and 30334 (TCP) in the router. A relay needs 443 → 3443 (TCP), 7842 and 3478 (UDP).
 - The node answers programs on this computer on 127.0.0.1:9944, harmless questions only. A web server may stand in front of it.
-- The kit does not touch the firewall and sends nothing to anybody.
+- The kit does not touch the firewall. It asks nobody anything by itself; `update` fetches from the places in the rules (`release.places`).
 
 ## Services behind a web server
 Identity service, euro door, share holder and copyright check speak plain HTTP to this computer only. For the outside put a web server with a certificate in front, for example [Caddy](https://caddyserver.com), which fetches one by itself:

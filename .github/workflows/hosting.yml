@@ -85,7 +85,7 @@ jobs:
       - run: |
           mkdir all
           for f in each/*/*; do
-            n=$(basename "$f"); [ "$n" = SHA256SUMS ] && continue
+            n=$(basename "$f"); case "$n" in SHA256SUMS|capita-release.json) continue ;; esac
             [ ! -e "all/$n" ] || cmp "$f" "all/$n"
             cp "$f" "all/$n"
           done

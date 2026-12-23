@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "capita-holder"
+description = "Tool of a key holder of Capita Money: decide together with the others on the chain, sign new versions (ADR 0101, 0102)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[lib]
+name = "capita_holder"
+path = "src/lib.rs"
+
+[[bin]]
+name = "capita-holder"
+path = "src/main.rs"
+
+[dependencies]
+blake2 = "0.10.6"
+capita-rulefile = { workspace = true }
+capita-signers = { workspace = true }
+codec = { workspace = true, features = ["derive", "std"] }
+getrandom = "0.3"
+serde_json = "1"
+sha2 = "0.10.9"
+twox-hash = { version = "2", default-features = false, features = ["xxhash64"] }
+ureq = { version = "2.12", default-features = false, features = ["tls", "json"] }
+
+[dev-dependencies]
+tempfile = "3"

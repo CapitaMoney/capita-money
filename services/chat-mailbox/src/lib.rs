@@ -504,6 +504,7 @@ pub fn content_rules(path: &Path) -> Result<ContentRules, String> {
         publishers: keys(&c.publishers.value)
             .into_iter()
             .collect::<Result<_, _>>()?,
+        needed: c.needed.value,
         blocked: keys(&c.blocked.value)
             .into_iter()
             .collect::<Result<_, _>>()?,

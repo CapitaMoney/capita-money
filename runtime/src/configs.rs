@@ -231,7 +231,35 @@ impl pallet_sudo::Config for Runtime {
     type WeightInfo = pallet_sudo::weights::SubstrateWeight<Runtime>;
 }
 
-/// The rules. Every authority is root, reached through the sudo key: the
+parameter_types! {
+    /// `holders.fewest` of `rules/alpha.toml`.
+    pub const HoldersFewest: u32 = capita_rules::alpha::HOLDERS_FEWEST;
+    /// Most people of a circle (`capita_rulefile::MOST_HOLDERS`).
+    pub const HoldersMost: u32 = 15;
+    /// Longest call holders propose; a new program is named by its hash.
+    pub const HoldersMaxCall: u32 = 4096;
+    /// `holders.notice`, in seconds.
+    pub const HoldersNotice: u64 = capita_rules::alpha::HOLDERS_NOTICE.secs();
+    /// `holders.plan_open`, in seconds.
+    pub const HoldersPlanOpen: u64 = capita_rules::alpha::HOLDERS_PLAN_OPEN.secs();
+}
+
+/// Several people instead of the sudo key (rule 43, ADR 0101): off until root
+/// appoints a circle; both then act as root until the key is handed over.
+impl pallet_capita_holders::Config for Runtime {
+    type Call = RuntimeCall;
+    type Time = Timestamp;
+    type MasterKey = crate::holders::SudoKey;
+    type Never = crate::holders::NotSudo;
+    type Fewest = HoldersFewest;
+    type Most = HoldersMost;
+    type MaxCall = HoldersMaxCall;
+    type Notice = HoldersNotice;
+    type PlanOpen = HoldersPlanOpen;
+}
+
+/// The rules. Every authority is root, reached through the sudo key (or the
+/// circle of holders above, once there is one): the
 /// questions who governs, who attests and who sells Capita are not decided
 /// (E1, F3, C1), and a test chain needs no answer. Persons are attested by
 /// the credential pallet below; root can still do so by hand.

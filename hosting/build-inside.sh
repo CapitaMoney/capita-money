@@ -22,8 +22,8 @@ done
 # find the versions of Cargo.lock and take the newest of the day.
 export WASM_BUILD_WORKSPACE_HINT=/src
 
-services=(capita-host capita-chat-relay capita-chat-mailbox capita-door capita-issuer capita-keyshare capita-works)
-cargo build --release --locked "${targets[@]}" -p capita-host -p capita-chat-relay -p capita-chat-mailbox \
+services=(capita-host capita-holder capita-chat-relay capita-chat-mailbox capita-door capita-issuer capita-keyshare capita-works)
+cargo build --release --locked "${targets[@]}" -p capita-host -p capita-holder -p capita-chat-relay -p capita-chat-mailbox \
   -p capita-door-service -p capita-issuer -p capita-keyshare-service -p capita-works-service \
   --features capita-issuer/openssl-built-in
 if [ "$NODE" = 1 ]; then
@@ -38,7 +38,7 @@ for a in $ARCHS; do
     install -m 755 "/target/${triple[$a]}/release/$s" "$out/bin/$s"
     "${strip[$a]}" --strip-all "$out/bin/$s"
   done
-  mv "$out/bin/capita-host" "$out/capita-host"
+  mv "$out/bin/capita-host" "$out/bin/capita-holder" "$out/"
   cp rules/*.toml rules/*.csv "$out/rules/"
   cp app/content/* "$out/content/"
   cp -r services/desk/. "$out/desk/"
@@ -66,5 +66,13 @@ if [ "$NODE" = 1 ]; then
   [ "$(sha256sum "${wasm[@]}" | cut -c1-64 | sort -u | wc -l)" = 1 ] || { echo "the chain's program differs between processors" >&2; exit 1; }
   install -m 644 "${wasm[0]}" "/dist/capita-runtime-$VERSION.wasm"
 fi
-cd /dist && rm -f SHA256SUMS && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
+cd /dist && rm -f SHA256SUMS capita-release.json && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
+# The same as a list for several people to sign (ADR 0102): capita-holder sign.
+python3 -I - > capita-release.json <<'PY'
+import json, os
+files = dict(reversed(l.split()) for l in open("SHA256SUMS"))
+text = json.dumps({"v": 1, "version": os.environ["VERSION"], "number": int(os.environ["NUMBER"]),
+                   "commit": os.environ["COMMIT"], "files": dict(sorted(files.items()))}, separators=(",", ":"))
+print(json.dumps({"list": text, "signatures": []}, indent=1))
+PY
 chown -R "$OWNER" /dist
