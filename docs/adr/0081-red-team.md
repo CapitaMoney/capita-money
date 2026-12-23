@@ -35,5 +35,5 @@ A fresh review of these repairs, by somebody who had not written them, found mor
 Read through without finding a fault: two devices of one account (linked and home key, one place in the census), the front desk with the verification table and the new-member hold, the safe PIN with the look before a vote.
 
 ## Consequences
-+ Every one of these has a test that fails without the repair.
++ Each has a test for the repaired behaviour, except 17 (the app part: only read, no test of its own).
 − The storm knows only what it was taught; new calls have to be added to it.
