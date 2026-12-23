@@ -237,6 +237,10 @@ impl pallet_capita_credential::Rules<AccountId32> for RulesStub {
             Ok(())
         })
     }
+
+    fn weight() -> frame_support::weights::Weight {
+        frame_support::weights::Weight::zero()
+    }
 }
 
 /// Stand-in for the accounts of children: those a test marks.

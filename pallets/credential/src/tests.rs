@@ -970,21 +970,37 @@ fn a_freeze_by_the_authority_is_not_escaped_by_a_new_key() {
         assert_ok!(present(1, &claim(1, 1, 1)));
         set_status(1, AccountStatus::Frozen);
         assert_noop!(request_move(2, 1, 2), Error::<Test>::AccountFrozen);
-        // Frozen while a move waits: the old key's stop only clears the
-        // move away, the freeze stays.
+        // Frozen while a move waits: the freeze stays when the old key
+        // objects, and once it ends the second check still has to decide.
         set_status(1, AccountStatus::Active);
         assert_ok!(request_move(2, 1, 2));
         set_status(1, AccountStatus::Frozen);
         assert_ok!(call(signed(1), Call::stop_move {}));
         assert_eq!(
             events().last(),
-            Some(&Event::MoveStopped {
+            Some(&Event::MoveDisputed {
                 from: acct(1),
                 to: acct(2),
-                reason: StopReason::ByOldKey,
             })
         );
         assert_eq!(status(1), Some(AccountStatus::Frozen));
+        assert_eq!(
+            Credential::relock(&acct(1), false),
+            Some(AccountStatus::Disputed)
+        );
+        // Who waits to take an account over takes no person of their own.
+        assert_noop!(present(2, &claim(9, 2, 9)), Error::<Test>::MovePending);
+        assert_ok!(call(root(), decide(false)));
+        assert_eq!(status(1), Some(AccountStatus::Frozen));
+        // The holder's own lock outlives a freeze during the move.
+        set_status(1, AccountStatus::HolderFrozen);
+        assert_ok!(request_move(2, 1, 4));
+        set_status(1, AccountStatus::Frozen);
+        let back = Credential::relock(&acct(1), false).expect("a move waits");
+        assert_eq!(back, moving(true));
+        set_status(1, back);
+        assert_ok!(call(signed(2), Call::stop_move {}));
+        assert_eq!(status(1), Some(AccountStatus::HolderFrozen));
         // Frozen during a dispute: the second check cannot move the
         // account, and its refusal does not reopen it.
         set_status(1, AccountStatus::Active);

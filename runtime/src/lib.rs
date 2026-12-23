@@ -230,7 +230,10 @@ pub type Executive = frame_executive::Executive<
 >;
 
 /// What an update does with the records of the runtimes before it (ADR 0082).
-pub type Migrations = (pallet_capita::migrations::Migrations<Runtime>,);
+pub type Migrations = (
+    pallet_capita::migrations::Migrations<Runtime>,
+    pallet_capita_ballot::migrations::Migrations<Runtime>,
+);
 
 /// The pallets of the chain. An index never changes once a chain runs; the
 /// gaps leave room.

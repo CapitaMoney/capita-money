@@ -23,7 +23,7 @@ fn chips() {
     let (dg14, dg15) = (file("proof/dg14.bin"), file("proof/dg15.bin"));
     let sods = [file("sod.bin"), file("proof/sod.bin")];
     let trust = pa::TrustList::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures"));
-    feed("dg1", &[dg1.clone()], rounds(30_000), |b| {
+    feed("dg1", std::slice::from_ref(&dg1), rounds(30_000), |b| {
         if let Ok(text) = groups::mrz_text(b) {
             let _ = mrz::parse(&text);
         }
@@ -38,7 +38,7 @@ fn chips() {
     feed("dg14", &[dg14], rounds(30_000), |b| {
         let _ = aa::needs_chip_authentication(b);
     });
-    feed("dg15", &[dg15.clone()], rounds(5_000), |b| {
+    feed("dg15", std::slice::from_ref(&dg15), rounds(5_000), |b| {
         let _ = aa::dg15_key(b);
         let _ = aa::active_authentication(b, None, &[1; 8], &[2; 64]);
     });

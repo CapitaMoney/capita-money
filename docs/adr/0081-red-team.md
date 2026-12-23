@@ -22,6 +22,18 @@ Fourteen large pieces came together in one day, each with its own tests. Nobody 
 9. **A move to an account that is not there.** Anybody whose check named the person could ask for a move to a key without an open account: the old account was locked for a move that could not happen. Refused now (`TargetNotReady`). Found by the storm.
 10. **Clocks.** The chain refuses a claim from the future, so an identity service whose clock ran a few seconds early was refused every time. A claim now dates back five minutes.
 
+A fresh review of these repairs, by somebody who had not written them, found more on the same borders:
+
+11. **Two votes for one person.** A new document can give a person another identifier (`replaces`). The place in the census stayed under the old one, and joining again made a second. The place goes along now.
+12. **A frozen account still went back to the thief** (second way into 2.): during the freeze the old key could clear the waiting move away. Its objection now leads to the second check, as without the freeze. And the holder's own lock is remembered beside the status (`OwnLock`), so that a freeze does not wipe it.
+13. **A verification that simply ends says so to nobody**, so those voters stayed in the census. The chain now notes when each ends and looks then (`LookAgain`), two in each block. Voters from before are looked at after the update.
+14. **Renewed in time and still thrown out:** who renewed while waiting to be emptied lost the place. Only a move empties it whatever happens.
+15. **A parent could leave a child's money without anybody to lead it**, by closing the own account while the child's was moving over. A child account waiting to take over counts as living.
+16. **An account waiting to take over another could take a person of its own**; the move then could not happen and the old account stayed locked. Refused.
+17. **The app** offered phones that had joined before this version no way to join again, and would have ended the changes of a vote in polls still open. It keeps the earlier keys for those.
+
+Read through without finding a fault: two devices of one account (linked and home key, one place in the census), the front desk with the verification table and the new-member hold, the safe PIN with the look before a vote.
+
 ## Consequences
 + Every one of these has a test that fails without the repair.
 − The storm knows only what it was taught; new calls have to be added to it.

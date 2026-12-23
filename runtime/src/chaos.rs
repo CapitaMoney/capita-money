@@ -513,6 +513,40 @@ impl Chaos {
     }
 }
 
+/// Calls and hooks by name: how often, the most each took and claimed, and
+/// the worst share of its claim one used (task 2.70).
+#[derive(Default)]
+struct Cost {
+    times: u32,
+    longest: std::time::Duration,
+    claimed: std::time::Duration,
+    share: u64,
+}
+
+std::thread_local! {
+    static COSTS: core::cell::RefCell<std::collections::BTreeMap<String, Cost>> = core::cell::RefCell::default();
+}
+
+fn note(name: &str, took: std::time::Duration, claimed: frame_support::weights::Weight) {
+    // One picosecond of reference time is a weight of one.
+    let claimed = std::time::Duration::from_nanos(claimed.ref_time() / 1_000);
+    COSTS.with_borrow_mut(|costs| {
+        let cost = costs.entry(name.into()).or_default();
+        cost.times += 1;
+        cost.longest = cost.longest.max(took);
+        cost.claimed = cost.claimed.max(claimed);
+        let share = took.as_nanos() * 100 / claimed.as_nanos().max(1);
+        cost.share = cost.share.max(u64::try_from(share).unwrap());
+    });
+}
+
+/// Runs a hook and holds its time against the weight it says it used.
+fn hook(name: &str, run: impl FnOnce() -> frame_support::weights::Weight) {
+    let start = std::time::Instant::now();
+    let claimed = run();
+    note(name, start.elapsed(), claimed);
+}
+
 /// The clock goes on by `secs`, and the blocks do what falls due.
 pub(crate) fn pass(secs: u64) {
     let from = System::block_number();
@@ -527,10 +561,10 @@ pub(crate) fn pass(secs: u64) {
     due.insert(to);
     for block in due {
         System::set_block_number(block);
-        Identity::on_initialize(block);
-        Membership::on_initialize(block);
-        Market::on_initialize(block);
-        Works::on_initialize(block);
+        hook("Identity hook", || Identity::on_initialize(block));
+        hook("Membership hook", || Membership::on_initialize(block));
+        hook("Market hook", || Market::on_initialize(block));
+        hook("Works hook", || Works::on_initialize(block));
     }
 }
 
@@ -705,7 +739,13 @@ fn storm(seed: u64, steps: u32) -> std::collections::BTreeMap<String, u32> {
                     }
                     (None, _) => RuntimeOrigin::root(),
                 };
+                let claimed = call.get_dispatch_info().call_weight;
+                let start = std::time::Instant::now();
                 let result = call.dispatch(origin).map(|_| ()).map_err(|e| e.error);
+                if result.is_ok() {
+                    let short: String = name.chars().take_while(|c| *c != '{').collect();
+                    note(&short, start.elapsed(), claimed);
+                }
                 if result.is_ok() {
                     let name: String = name.chars().take_while(|c| *c != '{').collect();
                     *done.entry(name).or_default() += 1;
@@ -743,6 +783,19 @@ fn whatever_everybody_does_the_books_hold_and_nothing_is_stuck() {
         }
     }
     println!("{done:#?}");
+    // Read it from a build with optimisation (`--release`); native code, the
+    // state in memory (`docs/adr/0082-chain-in-operation.md`).
+    COSTS.with_borrow(|costs| {
+        let mut costs: Vec<_> = costs.iter().collect();
+        costs.sort_by_key(|(_, cost)| core::cmp::Reverse(cost.share));
+        println!("used of its claim | longest | claimed | times | call");
+        for (name, cost) in costs {
+            println!(
+                "{:>5} % | {:?} | {:?} | {} | {name}",
+                cost.share, cost.longest, cost.claimed, cost.times
+            );
+        }
+    });
 }
 
 /// Any call at all, from bytes that mean nothing: pieces that decode often –

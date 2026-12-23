@@ -6,7 +6,7 @@
 //! census of depth 4, five trustees of whom three count.
 
 use core::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use frame_support::derive_impl;
 use frame_support::traits::{ConstU32, ConstU64, ConstU8};
@@ -39,6 +39,8 @@ pub const DEPTH: u8 = 4;
 
 thread_local! {
     pub static NOW: RefCell<u64> = const { RefCell::new(NOON) };
+    /// When the verification of some ends; the others' does not.
+    pub static UNTIL: RefCell<BTreeMap<AccountId32, u64>> = const { RefCell::new(BTreeMap::new()) };
     pub static PERSONS: RefCell<BTreeSet<AccountId32>> = const { RefCell::new(BTreeSet::new()) };
 }
 
@@ -63,6 +65,17 @@ impl crate::Persons<AccountId32> for Lists {
             out[31] ^= 0xaa;
             out
         })
+    }
+
+    fn until(person: &[u8; 32]) -> Option<u64> {
+        let mut who = *person;
+        who[31] ^= 0xaa;
+        let who = AccountId32::from(who);
+        let ends = UNTIL.with(|u| u.borrow().get(&who).copied());
+        let known = PERSONS.with(|p| p.borrow().contains(&who));
+        known
+            .then(|| ends.unwrap_or(u64::MAX))
+            .filter(|until| crate::Pallet::<Test>::now() < *until)
     }
 
     #[cfg(feature = "runtime-benchmarks")]
@@ -106,6 +119,7 @@ pub fn person(n: u8) -> AccountId32 {
 
 pub fn new_test_ext(verifying_key: Vec<u8>) -> sp_io::TestExternalities {
     NOW.with(|n| *n.borrow_mut() = NOON);
+    UNTIL.with(|u| u.borrow_mut().clear());
     PERSONS.with(|p| p.borrow_mut().clear());
     let storage = RuntimeGenesisConfig {
         system: Default::default(),

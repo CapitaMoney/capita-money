@@ -1264,6 +1264,11 @@ pub mod pallet {
                 })
         }
 
+        /// When the verification of an account ends, if it does by itself.
+        pub fn level_until(account: &CoreId) -> Option<Timestamp> {
+            Accounts::<T>::get(account).and_then(|state| state.level_until)
+        }
+
         /// The life-cycle state of an account, if it is open. For identity
         /// pallets of the same runtime.
         pub fn status_of(account: &CoreId) -> Option<AccountStatus> {

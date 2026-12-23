@@ -3666,6 +3666,11 @@ fn who_is_verified_no_longer_votes_no_longer() {
         ));
     });
     world(&|| Credential::membership_ended(&Charlie.to_account_id()));
+    // The claim ends by itself; nobody sends anything.
+    world(&|| {
+        let past = Capita::level_until(&Capita::id(Charlie.to_account_id())).unwrap();
+        pallet_timestamp::Now::<Runtime>::put(past.secs() * 1_000);
+    });
     world(&|| {
         assert_ok!(run(Dave, 0, pallet_capita::Call::open {}));
         let again = Claim {
@@ -3681,5 +3686,33 @@ fn who_is_verified_no_longer_votes_no_longer() {
             Charlie.to_account_id(),
             true
         ));
+    });
+}
+
+/// A new document gives a person another identifier (`replaces`): their
+/// place in the census goes with them, or they would vote twice.
+#[test]
+fn a_new_identifier_brings_no_second_vote() {
+    use pallet_capita_ballot::LeafOf;
+    dev().execute_with(|| {
+        start_block(1, 0);
+        let document = capita_rules::alpha::DOCUMENT_LEVEL;
+        let join = |n| pallet_capita_ballot::Call::register {
+            commitment: capita_ballot::wire::Field32([n; 32]),
+        };
+        assert_ok!(run(Charlie, 0, pallet_capita::Call::open {}));
+        let first = claim(Charlie, document, 1, 730);
+        assert_ok!(run(Charlie, 1, present(first.clone(), None)));
+        assert_ok!(run(Charlie, 2, join(1)));
+        let again = Claim {
+            subject_ref: SubjectRef([7; 32]),
+            replaces: Some(first.subject_ref),
+            ..claim(Charlie, document, 2, 730)
+        };
+        assert_ok!(run(Charlie, 3, present(again, None)));
+        assert_ok!(run(Charlie, 4, join(2)));
+        assert_eq!(LeafOf::<Runtime>::iter().count(), 1);
+        let live = pallet_capita_ballot::Leaves::<Runtime>::get(0);
+        assert_eq!(live.iter().filter(|leaf| leaf.removed.is_none()).count(), 1);
     });
 }

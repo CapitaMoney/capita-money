@@ -130,9 +130,16 @@ pub struct CapitaRules;
 
 impl pallet_capita_credential::Rules<AccountId> for CapitaRules {
     fn attest(who: &AccountId, attestation: Option<Attestation>) -> DispatchResult {
-        Capita::do_attest(Capita::id(who.clone()), attestation)?;
+        let id = Capita::id(who.clone());
+        let before = Capita::person_of(&id);
+        Capita::do_attest(id, attestation)?;
+        crate::ballot::same_person(before, Capita::person_of(&id));
         crate::ballot::no_voter_any_more(who);
         Ok(())
+    }
+
+    fn weight() -> frame_support::weights::Weight {
+        crate::Ballot::leaving_weight()
     }
 
     fn status(who: &AccountId) -> Option<AccountStatus> {
@@ -153,6 +160,7 @@ impl pallet_capita_credential::Rules<AccountId> for CapitaRules {
     }
 
     fn move_account(from: &AccountId, to: &AccountId, attestation: &Attestation) -> DispatchResult {
+        let before = Capita::person_of(&Capita::id(from.clone()));
         Capita::do_move(
             Capita::id(from.clone()),
             Capita::id(to.clone()),
@@ -160,7 +168,8 @@ impl pallet_capita_credential::Rules<AccountId> for CapitaRules {
         )?;
         // The voting secret lies on the old phone: who found it must not
         // vote with it. The new phone joins anew.
-        crate::Ballot::leaves(attestation.person.0);
+        crate::ballot::same_person(before, Some(attestation.person));
+        crate::Ballot::leaves(attestation.person.0, true);
         Ok(())
     }
 }
@@ -170,7 +179,7 @@ pub struct WaitingMoves;
 
 impl pallet_capita::Moves for WaitingMoves {
     fn lock(who: &capita_core::types::AccountId, was_locked: bool) -> Option<AccountStatus> {
-        crate::Credential::lock_of(&AccountId::from(who.0), was_locked)
+        crate::Credential::relock(&AccountId::from(who.0), was_locked)
     }
 
     fn closed(who: &capita_core::types::AccountId) {

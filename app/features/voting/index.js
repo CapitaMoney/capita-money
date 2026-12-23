@@ -195,13 +195,30 @@ export function install(core) {
     return V.censusOf(p, pages);
   }
   const secret = () => store.get("secret");
+  const anyKey = () => secret() || store.get("secrets.before");
+  /**
+   * The keys of this phone to polls, the one of now first: { secret,
+   * commitment }. Earlier ones still open the polls that were open when they
+   * ended. The fingerprint is worked out from the secret: 64 bytes with the
+   * secret in the lower half give that very secret again.
+   */
+  async function keys() {
+    const m = await wasm();
+    return [secret(), ...JSON.parse(store.get("secrets.before") ?? "[]")].filter(Boolean)
+      .map((s) => ({ secret: s, commitment: m.run("secret", { random: s + "0".repeat(64) }).commitment }));
+  }
+  /** The key goes to the earlier ones: the list of polls offers to join again. */
+  function retire() {
+    store.set("secrets.before", JSON.stringify([secret(), ...JSON.parse(store.get("secrets.before") ?? "[]")].slice(0, 3)));
+    store.del("secret");
+  }
   /**
    * Whether the chain took this phone out of the census: the verification
    * ended, or the account moved. Then only joining again helps.
    */
   async function left() {
-    const mine = store.get("commitment");
-    if (!mine) return false;
+    if (!secret()) return false;
+    const mine = (await keys())[0].commitment;
     for (let page = 0; ; page++) {
       const raw = await D.read(V.at.leaves(page));
       const leaves = raw ? V.decodeLeaves(raw) : [];
@@ -210,14 +227,17 @@ export function install(core) {
       if (leaves.length < V.PAGE) return true;
     }
   }
-  /** This voter's last ballot in the poll: { round, previous } – `previous` its choices as cast. */
+  /** This voter's last ballot in the poll: { round, previous, secret } – `previous` its choices as cast. */
   async function myLast(p) {
-    if (!secret()) return { round: 0, previous: null };
-    const { nullifier } = (await wasm()).run("nullifier", { scope: p.scope, secret: secret() });
-    const [raw, cast] = await Promise.all([D.read(V.at.ballot(p.n, nullifier)), D.read(V.at.lastCast(p.n, nullifier))]);
-    if (!raw) return { round: 0, previous: null };
-    const { round, choices } = V.decodeStoredBallot(raw);
-    return { round, previous: cast ? V.decodeChoices(cast) : choices };
+    const m = await wasm();
+    for (const { secret } of await keys()) {
+      const { nullifier } = m.run("nullifier", { scope: p.scope, secret });
+      const [raw, cast] = await Promise.all([D.read(V.at.ballot(p.n, nullifier)), D.read(V.at.lastCast(p.n, nullifier))]);
+      if (!raw) continue;
+      const { round, choices } = V.decodeStoredBallot(raw);
+      return { round, previous: cast ? V.decodeChoices(cast) : choices, secret };
+    }
+    return { round: 0, previous: null, secret: null };
   }
   const myRound = async (p) => (await myLast(p)).round;
 
@@ -279,7 +299,6 @@ export function install(core) {
       const { call } = m.run("register", { commitment: made.commitment });
       await D.act(Uint8Array.from(call.match(/../g), (h) => parseInt(h, 16)), t("Take part in polls"));
       store.set("secret", made.secret);
-      store.set("commitment", made.commitment);
       toast(t("You take part in polls from now on."));
       // now, not at the first vote: then somebody may stand beside the voter
       if (RULES.safePin && !stored("pins")) { backTo = "polls"; return go("pins"); }
@@ -309,7 +328,7 @@ export function install(core) {
     $("#poll-pin").hidden = true;
     $("#poll-pins").hidden = true;
     const open = now() < p.closes;
-    $("#poll-vote").hidden = !open || !secret();
+    $("#poll-vote").hidden = !open || !anyKey();
     if (!open) return paintResult(p, result);
     const type = p.max === 1 ? "radio" : "checkbox";
     p.options.forEach((text, i) => {
@@ -319,7 +338,7 @@ export function install(core) {
       box.append(label);
     });
     if (p.max > 1) $("#poll-when").textContent += " · " + (p.min === p.max ? t("choose {n}", { n: p.max }) : t("choose {min} to {max}", { min: p.min, max: p.max }));
-    if (!secret()) $("#poll-status").textContent = t("Take part in polls first (on the list of polls).");
+    if (!anyKey()) $("#poll-status").textContent = t("Take part in polls first (on the list of polls).");
     const round = await myRound(p).catch(() => 0);
     if (round) {
       $("#poll-status").textContent = t("Your vote is in. You can change it until {day}.", { day: date(p.closes) });
@@ -536,7 +555,7 @@ export function install(core) {
   // Whoever leaves the network leaves the right to vote behind: a new account
   // on this phone must not find the voter's secret, nor choose its PINs.
   bus.on("core.network.left", () => {
-    for (const name of ["secret", "pins", "wrong", "hints", "commitment"]) store.del(name);
+    for (const name of ["secret", "pins", "wrong", "hints", "secrets.before"]) store.del(name);
     forgotten = false;
   });
 
@@ -596,8 +615,10 @@ export function install(core) {
       const leaves = await census(p);
       const last = await myLast(p);
       round = last.round;
+      // the key this poll knows: an earlier one, if it opened before this phone joined anew
+      const mine = last.secret ?? (await keys()).find((k) => leaves.includes(k.commitment))?.secret ?? (await keys())[0].secret;
       const made = m.run("ballot", {
-        poll: p.n, context: V.contextOf(p), leaves, secret: secret(), chosen, keep: !pin.counts, round: round + 1, previous: last.previous, random: randomHex(32),
+        poll: p.n, context: V.contextOf(p), leaves, secret: mine, chosen, keep: !pin.counts, round: round + 1, previous: last.previous, random: randomHex(32),
       });
       // A random wait, so that the moment does not point to this phone.
       // Leaving the app sends at once: a vote never stays behind.
@@ -623,8 +644,7 @@ export function install(core) {
     } catch (e) {
       if (e instanceof Left) return;
       if (/not in the census/i.test(String(e?.message ?? e)) && await left().catch(() => false)) {
-        store.del("secret"); // the list of polls offers to join again
-        store.del("commitment");
+        retire();
         return say(t("Your place in the polls ended when your verification did, or with a new phone. Take part again on the list of polls: you can vote in the next one."));
       }
       status.textContent = words(e);
