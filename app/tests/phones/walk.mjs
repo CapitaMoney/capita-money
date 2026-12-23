@@ -77,7 +77,7 @@ export async function walk(phone, { net = null, say = () => {} } = {}) {
   if (!(await has("#qr svg, #qr canvas, #qr img"))) faults.push("receive: no code to scan");
   await step("#bar-back", "home");
   await step(on(`[data-go="send"]`), "send");
-  await step("#people li", "amount");
+  await step("#people li button", "amount");
   await phone.tap("#keys button"); // "1"
   await step("#send-go", "sent");
   await step(on(`[data-go="home"]`), "home");

@@ -73,12 +73,25 @@ step("hold its web view");
 const [device] = await _android.devices();
 const page = await (await device.webView({ pkg: APP }, { timeout: 60000 })).page();
 // Each use of the money key asks for the phone's lock: its PIN is given.
-let asked = 0, busy = false;
+// An overloaded emulator asks whether to close the app because it does not
+// answer: like a person we tap "Wait". Until then that box lies over the app
+// and swallows the back button. An app that is really stuck shows in the walk.
+let asked = 0, waited = 0, busy = false;
+function tapWait() {
+  shell("uiautomator", "dump", "/sdcard/box.xml");
+  const at = shell("cat", "/sdcard/box.xml").match(/resource-id="android:id\/aerr_wait"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/)?.slice(1).map(Number);
+  if (!at) return;
+  if (!waited++) picture("not-responding");
+  shell("input", "tap", String((at[0] + at[2]) >> 1), String((at[1] + at[3]) >> 1));
+  step("the phone said the app does not respond; tapped Wait");
+}
 const lock = setInterval(() => {
   if (busy) return;
   busy = true;
   try {
-    if (/mCurrentFocus=.*(BiometricPrompt|Credential)/i.test(shell("dumpsys", "window"))) {
+    const windows = shell("dumpsys", "window");
+    if (/Window\{[^}]*Application Not Responding: /.test(windows)) tapWait();
+    else if (/mCurrentFocus=.*(BiometricPrompt|Credential)/i.test(windows)) {
       if (!asked++) picture("confirm-with-pin");
       shell("input", "text", PIN);
       shell("input", "keyevent", "66");
@@ -94,7 +107,6 @@ const result = await walk(phone, { net: net.address, say: (n) => console.log(n) 
   picture("stopped-here");
   return { seen: [], faults: [`stopped: ${e.message}`, ...(await held.problems())] };
 });
-clearInterval(lock);
 if (!asked) result.faults.push("the money key never asked for the phone's lock");
 // Back leaves a screen, not the app.
 if (result.seen.length) {
@@ -113,6 +125,7 @@ if (result.seen.length) {
   await page.evaluate(`document.querySelector(".screen.on").dataset.screen`)
     .catch(() => result.faults.push("the back button at home closes the app"));
 }
+clearInterval(lock);
 if (!running()) faults.push("the app is not running at the end");
 faults.push(...crashes());
 writeFileSync(`${DIR}/logcat.txt`, adb("logcat", "-d"));
