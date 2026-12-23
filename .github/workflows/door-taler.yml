@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# The euro door against a whole GNU Taler system (ADR 0018) with test money, in
+# a container without network. Taler's packages are the newest of the day, so a
+# change on their side shows here. Runs when the door changes, or by hand; not
+# needed for a merge.
+name: door-taler
+on:
+  pull_request:
+    paths: ["services/door/**", ".github/workflows/door-taler.yml"]
+  workflow_dispatch:
+env:
+  RUSTUP_TOOLCHAIN: "1.97.0"
+permissions:
+  contents: read
+concurrency:
+  group: door-taler-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  taler:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - run: services/door/taler/run.sh

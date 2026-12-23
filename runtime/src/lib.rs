@@ -23,6 +23,8 @@
 //! `docs/adr/0010-test-chain.md`, `docs/adr/0011-identity-by-credentials.md`.
 
 #![cfg_attr(not(feature = "std"), no_std)]
+// The macro that puts the pallets together nests once per pallet.
+#![recursion_limit = "256"]
 
 #[cfg(feature = "std")]
 include!(concat!(env!("OUT_DIR"), "/wasm_binary.rs"));
@@ -43,6 +45,7 @@ mod economy;
 pub mod family;
 pub mod funnel;
 pub mod genesis_config_presets;
+pub mod holders;
 pub mod identity;
 pub mod kudos;
 pub mod market;
@@ -129,7 +132,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     spec_name: alloc::borrow::Cow::Borrowed("capita-test"),
     impl_name: alloc::borrow::Cow::Borrowed("capita-test"),
     authoring_version: 1,
-    spec_version: 30,
+    spec_version: 32,
     impl_version: 1,
     apis: apis::RUNTIME_API_VERSIONS,
     transaction_version: 6,
@@ -366,4 +369,10 @@ mod runtime {
     /// (`services/works/src/chain.rs`).
     #[runtime::pallet_index(31)]
     pub type Works = pallet_capita_works;
+
+    /// Several people instead of the sudo key (rule 43, ADR 0101): off until
+    /// root appoints a circle. Its index is part of the bytes the holders'
+    /// tool writes (`tools/holder`).
+    #[runtime::pallet_index(40)]
+    pub type Holders = pallet_capita_holders;
 }

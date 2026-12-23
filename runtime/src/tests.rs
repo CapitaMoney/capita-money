@@ -3980,3 +3980,160 @@ fn what_was_estimated_by_hand_is_enough() {
         }
     });
 }
+
+/// Brings a transaction of `capita-holder` in, as a node would.
+fn from_the_tool(bytes: &[u8]) -> sp_runtime::DispatchResult {
+    let it = UncheckedExtrinsic::decode(&mut &*bytes).expect("the chain can read it");
+    assert_eq!(it.encode(), bytes, "no bytes left over or changed");
+    Executive::apply_extrinsic(it).expect("the chain lets it in")
+}
+
+/// Five people take over from the sudo key and let a new program in, with
+/// the transactions of their own tool, byte for byte (rule 43, ADR 0101).
+#[test]
+fn the_holders_tool_speaks_the_language_of_the_chain() {
+    use capita_holder::chain as tool;
+    let seeds: Vec<[u8; 32]> = (1..=5).map(|n| [n; 32]).collect();
+    let account = |seed: &[u8; 32]| capita_signers::unhex::<32>(&capita_signers::public(seed));
+    let people: Vec<[u8; 32]> = seeds.iter().map(|s| account(s).unwrap()).collect();
+    let bound = || tool::Bound {
+        genesis: System::block_hash(0).into(),
+        recent: (0, System::block_hash(0).into()),
+        spec_version: crate::VERSION.spec_version,
+        transaction_version: crate::VERSION.transaction_version,
+    };
+    let send = |who: usize, nonce: u32, call: &[u8]| {
+        from_the_tool(&tool::transaction(&seeds[who], nonce, call, &bound()))
+    };
+    let stored = |key: Vec<u8>| sp_io::storage::get(&key).map(|b| b.to_vec());
+    let program = b"\0asm the next one".to_vec();
+    let upgrade = tool::authorize_upgrade(&tool::program_hash(&program));
+
+    dev().execute_with(|| {
+        start_block(1, 0);
+        // strangers: not even let in
+        let stranger = tool::transaction(
+            &seeds[0],
+            0,
+            &tool::holders_call(tool::ACCEPT, &[0; 32]),
+            &bound(),
+        );
+        let stranger = UncheckedExtrinsic::decode(&mut &*stranger).unwrap();
+        assert_eq!(
+            Executive::apply_extrinsic(stranger),
+            Err(not_let_in(pallet_capita_quota::NOT_FOR_NEW_KEYS))
+        );
+        sudo(
+            0,
+            pallet_capita_holders::Call::appoint {
+                people: people.iter().map(|p| AccountId::from(*p)).collect(),
+                needed: 3,
+            },
+        );
+        let (appointed, _) = <(tool::Circle, Vec<[u8; 32]>)>::decode(
+            &mut &*stored(tool::place("Appointed")).unwrap(),
+        )
+        .unwrap();
+        // the duty opens its own calls, and no others
+        let remark = [&[0u8, 0][..], &b"flood".to_vec().encode()].concat();
+        let flood = tool::transaction(&seeds[0], 0, &remark, &bound());
+        assert_eq!(
+            Executive::apply_extrinsic(UncheckedExtrinsic::decode(&mut &*flood).unwrap()),
+            Err(not_let_in(pallet_capita_quota::NOT_FOR_NEW_KEYS))
+        );
+        // what was let in before is not the word of the circle
+        sudo(
+            1,
+            frame_system::Call::authorize_upgrade {
+                code_hash: Default::default(),
+            },
+        );
+        for who in 0..5 {
+            assert!(System::authorized_upgrade().is_some());
+            assert_ok!(send(who, 0, &tool::accept(&appointed)));
+        }
+        assert!(System::authorized_upgrade().is_none());
+        let circle = tool::Circle::decode(&mut &*stored(tool::place("Holders")).unwrap()).unwrap();
+        assert_eq!((circle.people.clone(), circle.needed), (people.clone(), 3));
+        assert!(stored(tool::place("Appointed")).is_none());
+        // the sudo key goes for good
+        sudo(2, pallet_capita_holders::Call::hand_over {});
+        assert!(!pallet_sudo::Key::<Runtime>::exists());
+
+        // no plan brings the sudo key back
+        let back = RuntimeCall::Sudo(pallet_sudo::Call::remove_key {}).encode();
+        assert_eq!(
+            send(4, 1, &tool::holders_call(tool::PROPOSE, &back)),
+            Err(pallet_capita_holders::Error::<Runtime>::Never.into())
+        );
+        assert_ok!(send(0, 1, &tool::holders_call(tool::PROPOSE, &upgrade)));
+        let read = || tool::Plan::decode(&mut &*stored(tool::plan_place(0)).unwrap()).unwrap();
+        let plan = read();
+        assert_eq!((plan.by, &plan.call), (people[0], &upgrade));
+        assert!(tool::in_words(&plan.call).starts_with("a NEW PROGRAM"));
+        assert_ok!(send(1, 1, &tool::agree(0, &plan.call)));
+        assert_ok!(send(2, 1, &tool::agree(0, &plan.call)));
+        let zero = 0u32.to_le_bytes();
+        assert_ok!(send(2, 2, &tool::holders_call(tool::TAKE_BACK, &zero)));
+        assert_eq!(read().enough_since, None);
+        assert_ok!(send(3, 1, &tool::agree(0, &plan.call)));
+        assert_eq!(read().agreed, [people[0], people[1], people[3]]);
+        let plan_now = read();
+        let run = tool::holders_call(tool::RUN, &[&zero[..], &plan.call].concat());
+        // too early: only the number of the transaction is used up
+        assert_eq!(
+            send(4, 2, &run),
+            Err(pallet_capita_holders::Error::<Runtime>::TooEarly.into())
+        );
+        assert_eq!(read(), plan_now);
+        assert!(System::authorized_upgrade().is_none());
+        end_block();
+
+        // the notice has passed
+        start_block(2, crate::configs::HoldersNotice::get() + 6);
+        assert_ok!(send(4, 3, &run));
+        let let_in = System::authorized_upgrade().expect("the new program is let in");
+        assert_eq!(let_in.code_hash().0, tool::program_hash(&program));
+        // anybody brings it, without a key; another one is refused
+        let valid = |program: &[u8]| {
+            Executive::validate_transaction(
+                sp_runtime::transaction_validity::TransactionSource::External,
+                UncheckedExtrinsic::decode(&mut &*tool::bring_program(program)).unwrap(),
+                System::parent_hash(),
+            )
+            .is_ok()
+        };
+        assert!(valid(&program));
+        assert!(!valid(b"\0asm another one"));
+        end_block();
+    });
+}
+
+/// What root may do hangs on one key until the holders have it. Whoever adds
+/// a power of root also writes it into the list of powers (rule 43).
+#[test]
+fn every_power_of_root_is_on_the_list() {
+    let configs = include_str!("configs.rs");
+    let list = include_str!("../../docs/powers.md");
+    let mut pallet = "";
+    let mut found = 0;
+    for line in configs.lines() {
+        if let Some(rest) = line.strip_prefix("impl ") {
+            pallet = rest.split("::Config").next().unwrap_or_default();
+        }
+        let line = line.trim();
+        if let Some(name) = line
+            .strip_prefix("type ")
+            .filter(|l| l.contains("EnsureRoot"))
+            .and_then(|l| l.split(' ').next())
+        {
+            found += 1;
+            let entry = format!("| `{pallet}` | `{name}` |");
+            assert!(
+                list.contains(&entry),
+                "docs/powers.md does not name {entry}"
+            );
+        }
+    }
+    assert!(found > 10, "the search finds the powers");
+}

@@ -69,11 +69,15 @@ use crate::issue::{child_account, Action, Issued, Person, Refusal, Request, Serv
 use crate::ondevice::{Policy, CHALLENGE_SECS};
 use crate::phone::PhoneProof;
 use crate::relay::Relay;
+use crate::state_id::{Kind, StateId, Unfit};
 use crate::store::Store;
 use crate::{hex, unhex_n};
 
 /// Longest request body read, in bytes.
 const MAX_BODY: usize = 16 * 1024;
+
+/// The same for a wallet's answer: a credential with its certificates.
+const WALLET_MAX_BODY: usize = 128 * 1024;
 /// How long a person has to come back from Challenger, in seconds.
 const SESSION_SECS: u64 = 3 * 3_600;
 /// Longest request of a document check: chip data and frames, in base64.
@@ -167,6 +171,7 @@ pub struct App<K: KeyService, S: Store> {
     chat: Option<ChatPlace>,
     document: Option<DocumentCheck>,
     didit: Option<Didit>,
+    state_id: Option<StateId>,
     documents: Mutex<BTreeMap<String, DocumentSession>>,
     relay: Mutex<Relay>,
     /// Finished checks that wait for the person's answer
@@ -193,6 +198,29 @@ struct DiditWord {
     #[serde(default)]
     check: Option<String>,
     /// `result`: „Did you have a Capita account before?“, asked before.
+    #[serde(default)]
+    before: Option<bool>,
+}
+
+/// What `POST /v1/state-id/start` and `…/result` accept.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StateWord {
+    /// Whom it is about; the same both times.
+    ask: Ask,
+    /// `start`: which way.
+    #[serde(default)]
+    way: Option<Kind>,
+    /// `start`: the word of the account.
+    #[serde(default)]
+    signed: Option<Signed>,
+    /// `result`: the name `start` answered.
+    #[serde(default)]
+    check: Option<String>,
+    /// `result`: the word the browser came back with.
+    #[serde(default)]
+    word: Option<String>,
+    /// `result`: „Did you have a Capita account before?“, if known.
     #[serde(default)]
     before: Option<bool>,
 }
@@ -389,6 +417,7 @@ impl<K: KeyService, S: Store> App<K, S> {
             chat: None,
             document: None,
             didit: None,
+            state_id: None,
             documents: Mutex::new(BTreeMap::new()),
             relay: Mutex::new(Relay::default()),
             asked: Mutex::new(BTreeMap::new()),
@@ -448,6 +477,9 @@ impl<K: KeyService, S: Store> App<K, S> {
         }
         if self.didit.is_some() {
             checks.push("didit");
+        }
+        if let Some(ids) = &self.state_id {
+            checks.extend(ids.ways());
         }
         let face = self.document.as_ref().map(|d| {
             let r = d.rules();
@@ -730,6 +762,168 @@ impl<K: KeyService, S: Store> App<K, S> {
             },
             now,
         )
+    }
+
+    /// With the checks by a state's identity.
+    #[must_use]
+    pub fn with_state_id(mut self, ids: StateId) -> Self {
+        self.state_id = Some(ids);
+        self
+    }
+
+    /// `POST /v1/state-id/start`, `…/result` (ADR 0103).
+    fn state_step(&self, body: &[u8], start: bool, now: u64) -> Answer {
+        let Some(ids) = &self.state_id else {
+            return refuse(404, "not-found", "no such check");
+        };
+        let word: StateWord = match serde_json::from_slice(body) {
+            Ok(word) => word,
+            Err(e) => return refuse(400, "request", &e.to_string()),
+        };
+        let account = match unhex_n::<32>(&word.ask.account) {
+            Some(account) if word.ask.child.is_none() && word.ask.helper.is_none() => account,
+            Some(_) => {
+                return refuse(
+                    400,
+                    "request",
+                    "this check is for the person themselves: no child, no helper",
+                )
+            }
+            None => return refuse(400, "request", "account: 32 bytes in hexadecimal"),
+        };
+        if self.no_check_left(&account, now) {
+            return checks_today();
+        }
+        match (
+            start,
+            word.way,
+            word.signed,
+            word.check.zip(word.before),
+            word.word,
+        ) {
+            (true, Some(way), Some(signed), None, None) => {
+                let (audience, unpaid) = match self.service.lock() {
+                    Ok(service) => (
+                        service.settings().audience.0,
+                        service.paid(word.ask.ticket.clone()).err(),
+                    ),
+                    Err(_) => return refuse(500, "system", "service unavailable"),
+                };
+                if !signed.says(
+                    crate::state_id::START_TAG,
+                    &account,
+                    &audience,
+                    &ids.sites(),
+                    now,
+                ) {
+                    return refuse(403, "signature", "not signed by this account just now");
+                }
+                if let Some(why) = unpaid {
+                    return refusal(&why);
+                }
+                match ids.start(account, way, now) {
+                    Ok((check, url)) => (200, json!({ "check": check, "url": url })),
+                    Err(why) => unfit(&why),
+                }
+            }
+            (false, None, None, Some((check, before)), Some(shown)) => {
+                let former = match self.former(&word.ask) {
+                    Ok(former) => former,
+                    Err(answer) => return answer,
+                };
+                match ids.result(&check, &account, &shown, now) {
+                    Ok((way, person)) => {
+                        let answer = self.issue(
+                            Request {
+                                account,
+                                person,
+                                proof: way.proof().into(),
+                                former,
+                                ticket: word.ask.ticket,
+                                helper: None,
+                                face: None,
+                                before: Some(before),
+                                child: false,
+                                check: Some(check),
+                            },
+                            now,
+                        );
+                        if answer.0 == 200 {
+                            self.count_check(account, now);
+                        }
+                        answer
+                    }
+                    Err(why) => unfit(&why),
+                }
+            }
+            _ => refuse(
+                400,
+                "request",
+                "start: ask, way, signed; result: ask, check, word, before",
+            ),
+        }
+    }
+
+    /// What wallets, the `AusweisApp` and browsers ask for: no JSON of the
+    /// app's. `None`: another address.
+    fn state_page(&self, method: &str, target: &str, body: &[u8], now: u64) -> Option<Response> {
+        let (path, query) = target.split_once('?').unwrap_or((target, ""));
+        let (place, id) = path.rsplit_once('/')?;
+        let place = place.strip_prefix("/v1/")?;
+        let missing = || Response::new(404, "");
+        let form = |text: &str, name: &str| {
+            text.split('&')
+                .filter_map(|pair| pair.split_once('='))
+                .find(|(n, _)| *n == name)
+                .map(|(_, value)| unescape(value))
+        };
+        let own = std::str::from_utf8(body).unwrap_or_default();
+        let page = match (method, place) {
+            ("GET" | "POST", "wallet/question") => {
+                let nonce = form(own, "wallet_nonce").filter(|n| n.len() <= 512);
+                let ids = self.state_id.as_ref()?;
+                ids.question(id, nonce.as_deref(), now)
+                    .map_or_else(missing, |text| {
+                        Response::new(200, text)
+                            .header("content-type", "application/oauth-authz-req+jwt")
+                    })
+            }
+            ("POST", "wallet/answer") => {
+                let sealed = form(own, "response");
+                if sealed.is_none() && form(own, "error").is_none() {
+                    return Some(Response::new(400, ""));
+                }
+                let ids = self.state_id.as_ref()?;
+                ids.answer(id, sealed.as_deref(), now).map_or_else(
+                    || Response::json(400, &json!({ "error": "invalid_request" })),
+                    |to| Response::json(200, &json!({ "redirect_uri": to.0 })),
+                )
+            }
+            ("GET", "eid/token") => match self.state_id.as_ref()?.token(id, now) {
+                Ok(Some(text)) => {
+                    Response::new(200, text).header("content-type", "text/xml; charset=utf-8")
+                }
+                Ok(None) => missing(),
+                Err(why) => {
+                    eprintln!("capita-issuer: {why:?}");
+                    Response::new(503, "")
+                }
+            },
+            ("GET", "eid/back") => {
+                let fine = form(query, "ResultMajor").is_some_and(|major| major == "ok");
+                match self.state_id.as_ref()?.back(id, fine, now) {
+                    Ok(Some(to)) => Response::go_to(&to.0),
+                    Ok(None) => missing(),
+                    Err(why) => {
+                        eprintln!("capita-issuer: {why:?}");
+                        Response::new(503, "Bitte diese Seite gleich noch einmal laden. / Please load this page again in a moment.")
+                            .header("content-type", "text/plain; charset=utf-8")
+                    }
+                }
+            }
+            _ => return None,
+        };
+        Some(page.header("cache-control", "no-store"))
     }
 
     /// `POST /v1/didit/start`, `…/result`, `…/done` (ADR 0059).
@@ -1167,6 +1361,8 @@ impl<K: KeyService, S: Store> App<K, S> {
             ("POST", "/v1/didit/start") => self.didit_step("start", body, now),
             ("POST", "/v1/didit/result") => self.didit_step("result", body, now),
             ("POST", "/v1/didit/done") => self.didit_step("done", body, now),
+            ("POST", "/v1/state-id/start") => self.state_step(body, true, now),
+            ("POST", "/v1/state-id/result") => self.state_step(body, false, now),
             ("POST", "/v1/before") => self.before(body, now),
             ("POST", "/v1/relay/put") => self.relay(body, now, true),
             ("POST", "/v1/relay/take") => self.relay(body, now, false),
@@ -1277,6 +1473,27 @@ fn helper_of(ask: &Ask, account: &[u8; 32]) -> Result<Option<String>, Answer> {
         Some(Some(helper)) if helper == *account => Ok(None),
         Some(Some(helper)) => Ok(Some(hex(&helper))),
     }
+}
+
+/// What the app is told when a state's identity brings nothing.
+fn unfit(why: &Unfit) -> Answer {
+    let (status, code, words) = match why {
+        Unfit::Binding => (404, "not-found", "no such check, or it is over"),
+        Unfit::Broken(what) => (422, "state-id", *what),
+        Unfit::Issuer => (422, "state-id", "not signed by a state known here"),
+        Unfit::Kind => (422, "state-id", "not the personal data of a state"),
+        Unfit::Missing => (422, "state-id", "name or date of birth is missing"),
+        Unfit::Expired => (422, "expired", "the document has expired"),
+        Unfit::Revoked => (422, "revoked", "the document does not count any more"),
+        Unfit::Declined => (409, "declined", "broken off"),
+        Unfit::Birthday => (422, "board", "the date of birth is not a whole one"),
+        Unfit::Letters => (422, "board", "the name is not in Latin letters"),
+        Unfit::Later(why) => {
+            eprintln!("capita-issuer: {why}");
+            (503, "later", "not now, please try again")
+        }
+    };
+    refuse(status, code, words)
 }
 
 /// What the app is told when there is no result from Didit.
@@ -1479,6 +1696,8 @@ where
         let path = target.split('?').next().unwrap_or_default();
         let body_limit = if path == "/v1/document/finish" {
             DOCUMENT_MAX_BODY
+        } else if path.starts_with("/v1/wallet/answer/") {
+            WALLET_MAX_BODY
         } else {
             MAX_BODY
         };
@@ -1491,7 +1710,12 @@ where
             | "/v1/didit/start"
             | "/v1/didit/result"
             | "/v1/didit/done"
+            | "/v1/state-id/result"
             | "/v1/test-check" => Lane::Outside,
+            // these ask the states' lists or the eID server
+            path if path.starts_with("/v1/wallet/answer/") || path.starts_with("/v1/eid/") => {
+                Lane::Outside
+            }
             _ => Lane::Own,
         };
         Rule { body_limit, lane }
@@ -1522,10 +1746,24 @@ where
             eprintln!("{} {path} {}", request.method, response.status());
             return response;
         }
+        if let Some(page) = self.state_page(&request.method, &request.target, &request.body, now())
+        {
+            eprintln!("{} {} {}", request.method, told(path), page.status());
+            return page;
+        }
         let (status, answer) = self.handle(&request.method, &request.target, &request.body, now());
-        eprintln!("{} {path} {status}", request.method);
+        eprintln!("{} {} {status}", request.method, told(path));
         answered((status, answer))
     }
+}
+
+/// A path as the log shows it: behind these two stands a secret of a check,
+/// whoever asks and however.
+fn told(path: &str) -> &str {
+    ["/v1/wallet/", "/v1/eid/"]
+        .into_iter()
+        .find(|place| path.starts_with(place))
+        .unwrap_or(path)
 }
 
 /// Listens on `listen` and answers requests until the process ends.
@@ -1537,4 +1775,21 @@ where
     let server = Server::bind(listen).map_err(|e| format!("{listen}: {e}"))?;
     eprintln!("capita-issuer: listening on {listen}");
     server.serve(app).map_err(|e| format!("{listen}: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::told;
+
+    #[test]
+    fn the_log_never_shows_the_secret_of_a_check() {
+        for path in [
+            "/v1/wallet/answer/SECRET",
+            "/v1/eid/back/SECRET/",
+            "/v1/eid/SECRET",
+        ] {
+            assert!(!told(path).contains("SECRET"), "{path}");
+        }
+        assert_eq!(told("/v1/status"), "/v1/status");
+    }
 }

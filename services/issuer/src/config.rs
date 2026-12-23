@@ -89,7 +89,7 @@ pub struct ChatPlace {
     pub stun: Vec<String>,
 }
 
-/// The mailbox of the chat (`capita-chat-mailbox … check` prints both).
+/// The mailbox of the chat (`capita-chat-mailbox … key` prints both).
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChatMailbox {
@@ -225,6 +225,12 @@ pub struct Checks {
     /// The backup check: Didit (rule 26, ADR 0059).
     #[serde(default)]
     pub didit: Option<crate::didit::DiditConfig>,
+    /// The EU wallet (ADR 0103).
+    #[serde(default)]
+    pub wallet: Option<crate::state_id::wallet::WalletConfig>,
+    /// The German online identity card (ADR 0103).
+    #[serde(default)]
+    pub eid: Option<crate::state_id::card::CardConfig>,
 }
 
 /// How verifications are paid for.

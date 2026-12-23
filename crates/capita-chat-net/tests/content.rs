@@ -30,6 +30,7 @@ fn publisher() -> SigningKey {
 fn rules() -> ContentRules {
     ContentRules {
         publishers: vec![publisher().verifying_key().to_bytes()],
+        needed: 1,
         page_bytes: 1000,
         ..ContentRules::default()
     }
@@ -40,7 +41,7 @@ fn sha(bytes: &[u8]) -> PageHash {
 }
 
 fn sign(manifest: &str, key: &SigningKey) -> String {
-    let mut bytes = CONTENT_TAG.to_vec();
+    let mut bytes = CONTENT_TAG.as_bytes().to_vec();
     bytes.extend_from_slice(manifest.as_bytes());
     serde_json::json!({
         "manifest": manifest,
@@ -220,4 +221,32 @@ async fn over_real_connections() {
     assert!(asked.await.unwrap().is_err());
     host.shutdown().await;
     me.shutdown().await;
+}
+
+#[test]
+fn several_publishers_must_sign_when_the_rules_say_so() {
+    let (one, two) = (publisher(), SigningKey::from_bytes(&[8; 32]));
+    let rules = ContentRules {
+        publishers: [&one, &two].map(|k| k.verifying_key().to_bytes()).to_vec(),
+        needed: 2,
+        ..rules()
+    };
+    let m = manifest("help", 1, &["a"]);
+    let signed = |k: &SigningKey| -> serde_json::Value {
+        let v: serde_json::Value = serde_json::from_str(&sign(&m, k)).unwrap();
+        serde_json::json!({ "key": v["key"], "sig": v["sig"] })
+    };
+    let with = |more: Vec<serde_json::Value>| {
+        let mut v: serde_json::Value = serde_json::from_str(&sign(&m, &one)).unwrap();
+        v["more"] = more.into();
+        Package::open(&v.to_string(), &rules)
+    };
+    assert!(with(vec![]).is_err());
+    assert!(with(vec![signed(&one)]).is_err(), "one person twice");
+    assert!(with(vec![signed(&SigningKey::from_bytes(&[9; 32]))]).is_err());
+    let p = with(vec![signed(&one), signed(&two)]).unwrap();
+    // Passed on without the one that does not count, and still good.
+    let text: serde_json::Value = serde_json::from_str(&p.text).unwrap();
+    assert_eq!(text["more"], serde_json::json!([signed(&two)]));
+    assert!(Package::open(&p.text, &rules).is_ok());
 }

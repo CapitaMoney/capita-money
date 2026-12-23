@@ -59,7 +59,8 @@ use capita_core::quota::Sender;
 /// What the runtime knows about senders and calls.
 pub trait Senders<AccountId, Call> {
     /// Who stands behind the account `who`.
-    fn sender(who: &AccountId) -> Sender;
+    /// `call`: what it sends, if that is known; some duties open some calls.
+    fn sender(who: &AccountId, call: Option<&Call>) -> Sender;
     /// Whether a key without a person may send `call`: open an account,
     /// present its claim (rules diary 32).
     fn open_to_new_keys(call: &Call) -> bool;
@@ -158,7 +159,7 @@ pub mod pallet {
         /// How many transactions `who` may still send today; `None`: not
         /// counted. For the screens.
         pub fn left(who: &T::AccountId) -> Option<u32> {
-            let limit = Self::limits().per_day(T::Senders::sender(who))?;
+            let limit = Self::limits().per_day(T::Senders::sender(who, None))?;
             Some(Used::<T>::get(who).left(Self::today(), limit))
         }
 
@@ -221,7 +222,7 @@ pub mod pallet {
             call: &<T as frame_system::Config>::RuntimeCall,
             in_block: bool,
         ) -> Result<Admitted, InvalidTransaction> {
-            let sender = T::Senders::sender(who);
+            let sender = T::Senders::sender(who, Some(call));
             let limits = Self::limits();
             let Some(limit) = limits.per_day(sender) else {
                 return Ok(Admitted {

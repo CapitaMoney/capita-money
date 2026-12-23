@@ -1,0 +1,28 @@
+# Euro door (ADR 0018). Written once by capita-host; yours to change.
+# After a change: sudo systemctl restart capita-door
+#
+# Nobody may take real euros with it before the legal questions are answered
+# and the chain lists this door. Play money of GNU Taler (KUDOS) is fine.
+listen = "127.0.0.1:8790"
+rules = "@RULES@"
+store = "/var/lib/capita/door/door-orders.jsonl"
+demo_page = @TRIAL@
+
+[host]
+audience = "@AUDIENCE@"
+# Number of this door on the list of the chain.
+door = @NUMBER@
+
+[keys]
+signing_seed_file = "/etc/capita/door/secrets/door-seed.hex"
+
+[merchant]
+base_url = "https://backend.demo.taler.net/instances/sandbox/"
+# One line, the whole value of the Authorization header: "Bearer secret-token:…".
+# A key that can only open orders and look at them (scope "order-simple") is
+# enough; services/door/door.example.toml in the code says how to make one.
+authorization_file = "/etc/capita/door/secrets/merchant-authorization.txt"
+currency = "KUDOS"
+
+[chain]
+rpc_url = "http://127.0.0.1:9944"

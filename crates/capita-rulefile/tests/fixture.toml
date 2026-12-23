@@ -425,6 +425,12 @@ status = "default"
 source = "P04.2 verification §9.3 T8 (Claude's default), ADR 0059"
 note = "Backup checks at Didit one account may have in 365 days; after that a person of the association looks at the document. 0: none. Read by identity services."
 
+[verification.state_id]
+value = false
+status = "example"
+source = "ADR 0103 (Claude's default)"
+note = "Whether a state's own electronic identity counts like the passport check: the German online identity card and the EU wallet. Off until the law part is clear (certificate, registration, a legal body) and both were tried with real test systems. Read by identity services."
+
 [verification.trust_list_max_age]
 value = "35 days"
 status = "default"
@@ -920,6 +926,12 @@ status = "default"
 source = "diary 43 (owner O117, Claude C118), ADR 0041 (alpha: the owner holds the key)"
 note = "Ed25519 keys whose signature makes a content package valid. The app shows a page only if a package signed by one of them names its SHA-256."
 
+[content.needed]
+value = 1
+status = "default"
+source = "Claude's default, ADR 0102"
+note = "How many different keys of content.publishers must have signed a package. 1: as before, one key is enough. Raise it once several people hold keys."
+
 [content.mirrors]
 value = ["content/", "https://capitamoney.github.io/capita-money/content/"]
 status = "default"
@@ -989,6 +1001,51 @@ value = 20
 status = "default"
 source = "Claude's default, ADR 0048"
 note = "Most open reservations of one giver at a time. The ledger reads the giver's list with every payment the giver makes, so it stays short; ended ones make room."
+
+# ----------------------------------------------------------------- holders
+# Several people instead of one key (rule 43, task 2.33, ADR 0101): what the
+# chain's master key may do, decided by more than half of a circle. Off until
+# a circle is appointed. Read by the ledger (`pallet-capita-holders`).
+
+[holders.fewest]
+value = 5
+status = "default"
+source = "Claude's default, ADR 0101"
+note = "Fewest people in the circle that decides together instead of the one master key of the chain. More than half of them must agree, never all: one lost key must not stop everything. The circle itself is appointed on the ledger; until then the master key decides alone."
+
+[holders.notice]
+value = "7 days"
+status = "default"
+source = "Claude's default, ADR 0101"
+note = "Time between the last agreement needed and the act, for everybody to see what comes and for holders to think again. No notice if every holder agrees: repairs cannot wait."
+
+[holders.plan_open]
+value = "30 days"
+status = "default"
+source = "Claude's default, ADR 0101"
+note = "How long a plan waits for agreement before it lapses. At least twice the notice."
+
+# ----------------------------------------------------------------- release
+# New versions of what members run, signed by several people (rule 43, ADR
+# 0102). Read by the hosting kit (`tools/host`), not by the ledger.
+
+[release.signers]
+value = []
+status = "default"
+source = "Claude's default, ADR 0102"
+note = "Ed25519 keys that sign the list of a new version (hosting packages, app, the chain's program), each held by another person. Empty: nobody is named yet, hosts update only by a hash given by hand."
+
+[release.needed]
+value = 3
+status = "default"
+source = "Claude's default, ADR 0102"
+note = "How many different keys of release.signers must have signed the list before a host takes a version from it."
+
+[release.places]
+value = ["https://github.com/CapitaMoney/capita-money/releases/latest/download/"]
+status = "default"
+source = "Claude's default, ADR 0102"
+note = "Places a host looks for a newer version: https:// addresses ending in /, in this order. The signatures decide, not the place."
 
 # ------------------------------------------------------------------ market
 # Every sale is held until the goods are there (rule 42), and what happens

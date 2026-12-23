@@ -22,6 +22,19 @@ export function button(text, primary, onClick) {
   return b;
 }
 
+/**
+ * A row of a list that can be pressed: the finger hits the whole row, the
+ * keyboard reaches it, a screen reader calls it a button (app.css `.pick`).
+ */
+export function row(onClick, ...inside) {
+  const li = document.createElement("li"), b = document.createElement("button");
+  b.type = "button";
+  b.append(...inside);
+  b.addEventListener("click", onClick);
+  li.append(b);
+  return li;
+}
+
 export function para(text, cls) {
   const p = document.createElement("p");
   if (cls) p.className = cls;
@@ -35,4 +48,6 @@ export function drawQr(el, text) {
   qr.addData(text);
   qr.make();
   el.innerHTML = qr.createSvgTag({ cellSize: 6, margin: 0, scalable: true });
+  // The box around it says what the code is (role and aria-label in the screens).
+  el.firstElementChild.setAttribute("aria-hidden", "true");
 }

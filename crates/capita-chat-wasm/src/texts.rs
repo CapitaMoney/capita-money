@@ -22,6 +22,7 @@ const RELAY: Duration = Duration::from_secs(8);
 #[serde(rename_all = "camelCase")]
 struct Rules {
     publishers: Vec<String>,
+    needed: u32,
     blocked: Vec<String>,
     page_bytes: usize,
 }
@@ -55,6 +56,7 @@ impl TextReader {
         let ids = |list: &[String]| list.iter().map(|x| id(x)).collect::<Result<Vec<_>, _>>();
         let rules = ContentRules {
             publishers: ids(&rules.publishers)?,
+            needed: rules.needed,
             blocked: ids(&rules.blocked)?.into_iter().collect(),
             page_bytes: rules.page_bytes,
         };

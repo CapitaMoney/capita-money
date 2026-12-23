@@ -541,8 +541,10 @@ export const payCode = (name, cents = null) =>
 export function readCode(text) {
   let u;
   try { u = new URL(text); } catch { return null; }
-  if (u.protocol !== "capita:") return null;
   const q = u.searchParams;
+  // A link that opens the app with a code in it (a kudos button, a shop's order).
+  if (u.protocol === "https:") return text.startsWith(WORDS.web) ? readCode(q.get("order") ?? q.get("give") ?? "") : null;
+  if (u.protocol !== "capita:") return null;
   const what = u.pathname.replace(/^\/+/, "").split("/")[0];
   const box = q.get("b");
   const sameService = !q.get("s") || !saved?.service || clean(q.get("s")) === clean(saved.service);
@@ -553,6 +555,16 @@ export function readCode(text) {
   if (what === "pay" && /^[0-9a-f]{64}$/.test(q.get("a") ?? "")) {
     const cents = /^[1-9]\d{0,8}$/.test(q.get("c") ?? "") ? Number(q.get("c")) : null;
     return { what, account: q.get("a"), name: q.get("n") ?? "", cents, sameService };
+  }
+  // The order of a shop (features/shop, ADR 0091).
+  if (what === "order") {
+    const [account, order, item] = ["a", "o", "i"].map((k) => q.get(k) ?? "");
+    const right = [account, order, item].every((v) => /^[0-9a-f]{64}$/.test(v))
+      && /^[1-9]\d{0,8}$/.test(q.get("c") ?? "") && ["digital", "pick-up", "shipping"].includes(q.get("d"));
+    return right ? {
+      what, text, account, order, item, cents: Number(q.get("c")), delivery: q.get("d"), sameService,
+      name: (q.get("n") ?? "").slice(0, 60), ref: (q.get("r") ?? "").slice(0, 40),
+    } : null;
   }
   // Somebody's chat code (features/chat): the feature reads it.
   if (what === "chat") return { what, text, sameService: true };

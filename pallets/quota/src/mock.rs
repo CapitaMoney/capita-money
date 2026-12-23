@@ -60,7 +60,7 @@ pub fn advance(secs: u64) {
 pub struct Lists;
 
 impl crate::Senders<AccountId32, RuntimeCall> for Lists {
-    fn sender(who: &AccountId32) -> Sender {
+    fn sender(who: &AccountId32, _: Option<&RuntimeCall>) -> Sender {
         if SERVICES.with(|s| s.borrow().contains(who)) {
             Sender::Service
         } else if PERSONS.with(|p| p.borrow().contains(who)) {
