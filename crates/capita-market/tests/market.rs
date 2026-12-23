@@ -1041,3 +1041,34 @@ async fn one_device_does_not_take_all_places() {
     let ask = Asking::from(&t, &at).await.unwrap();
     assert!(ask.letter(&[0; 32]).await.is_ok());
 }
+
+/// The first phone's list was at a host the second one could not reach; the
+/// second made two lists of its own. Seen afterwards, they were not built on
+/// the first one's, though their number says nothing about it.
+#[tokio::test]
+async fn a_list_that_was_not_built_on_the_own_one_does_not_replace_it() {
+    let w = World::new();
+    let (_h1, h2) = (w.host(101), w.host(102));
+    let seller = w.chain.member(1, true);
+    let keep = Arc::new(MemoryKeep::default());
+    let one = w.phone_with(1, &[101], keep.clone());
+    fine(&w.publish(&one, &seller, vec![bike(1)], &[]).await.unwrap());
+    let other = w.phone(4, &[102]);
+    for n in 2..=3 {
+        w.chain.now.fetch_add(60, Ordering::SeqCst);
+        fine(
+            &w.publish(&other, &seller, vec![bike(n)], &[])
+                .await
+                .unwrap(),
+        );
+    }
+    let one = w.phone_with(5, &[102], keep);
+    one.sync().await;
+    assert_eq!(one.catalog().own(&seller.account).len(), 1);
+    fine(&w.publish(&one, &seller, vec![], &[]).await.unwrap());
+    assert_eq!(h2.catalog().all(NOW + 120).len(), 3);
+    // The other phone takes that over as it is: it was built on its own.
+    fine(&w.publish(&one, &seller, vec![], &[[3; 32]]).await.unwrap());
+    other.sync().await;
+    assert_eq!(other.catalog().own(&seller.account).len(), 2);
+}

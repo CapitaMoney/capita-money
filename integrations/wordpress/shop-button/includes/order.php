@@ -10,12 +10,23 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-// Kept with an order: every number asked for so far (the newest is on the
-// page), what is asked, the purchase that paid, where that one stood last.
+// Kept with an order: every number asked for so far, each with what was
+// asked for under it (the newest is on the page); the numbers somebody else
+// took; the purchase that paid, its number, where it stood last, since when
+// the ledger does not show it, and whether the owner was reminded.
 const CAPITA_SHOP_REFS = '_capita_refs';
-const CAPITA_SHOP_ASKED = '_capita_asked';
+const CAPITA_SHOP_TAKEN = '_capita_taken';
 const CAPITA_SHOP_SALE = '_capita_sale';
+const CAPITA_SHOP_PAID_REF = '_capita_paid_ref';
 const CAPITA_SHOP_STAGE = '_capita_stage';
+const CAPITA_SHOP_MISSING = '_capita_missing';
+const CAPITA_SHOP_REMINDED = '_capita_reminded';
+/** Stages after which nothing comes any more. */
+const CAPITA_SHOP_ENDS = array('paid', 'refunded', 'over');
+/** Days without "sent" until the owner is reminded; after 7 the buyer can take the {units} back. */
+const CAPITA_SHOP_REMIND_DAYS = 4;
+/** Days the ledger has to be without a running purchase until that is believed. */
+const CAPITA_SHOP_MISSING_DAYS = 3;
 
 /** "12.50" or "12,5" → 1250; null if it is no price above zero. */
 function capita_shop_cents($text)
@@ -81,7 +92,7 @@ function capita_shop_item(array $lines, $salt)
 {
     $names = array();
     foreach ($lines as list($product, $quantity)) {
-        $names[] = $product->get_id() . 'x' . $quantity;
+        $names[] = ($product ? $product->get_id() : 0) . 'x' . $quantity;
     }
     sort($names);
     return hash_hmac('sha256', implode(',', $names), $salt);
@@ -96,13 +107,20 @@ function capita_shop_lines($order)
     return $lines;
 }
 
-/** A new number for this order; earlier ones stay known, a payment under them still counts. */
-function capita_shop_new_ref($order)
+/**
+ * Every number asked for so far, the newest last: number => what was asked
+ * for under it. A payment under an earlier one still counts, for what the
+ * code said then.
+ */
+function capita_shop_refs($order)
 {
-    $refs = (array) ($order->get_meta(CAPITA_SHOP_REFS) ?: array());
-    $refs[] = bin2hex(random_bytes(32));
-    $order->update_meta_data(CAPITA_SHOP_REFS, $refs);
-    return end($refs);
+    $refs = $order->get_meta(CAPITA_SHOP_REFS);
+    return is_array($refs) ? $refs : array();
+}
+
+function capita_shop_new_ref($order, array $asked)
+{
+    $order->update_meta_data(CAPITA_SHOP_REFS, capita_shop_refs($order) + array(bin2hex(random_bytes(32)) => $asked));
 }
 
 /** Writes down what is asked for this order. False: it cannot be paid with the app. */
@@ -113,29 +131,45 @@ function capita_shop_ask($order, array $settings)
     if ($price === null || $settings['shop'] === null) {
         return false;
     }
-    $order->update_meta_data(CAPITA_SHOP_ASKED, $price + array(
+    $asked = $price + array(
         'item'    => capita_shop_item($lines, $settings['salt']),
         'account' => $settings['shop']['account'],
         'service' => $settings['shop']['service'],
-    ));
-    if (!$order->get_meta(CAPITA_SHOP_REFS)) {
-        capita_shop_new_ref($order);
+    );
+    $refs = capita_shop_refs($order);
+    // Something else than before: under a number of its own.
+    if (!$refs || end($refs) !== $asked) {
+        capita_shop_new_ref($order, $asked);
     }
     $order->save();
     return true;
 }
 
-/** The code of an order, as the app reads it (app/core/device.js `readCode`). */
-function capita_shop_code($order, $shop_name)
+/** The number the code of an order carries now: the one that was paid, else the newest. */
+function capita_shop_ref($order)
 {
-    $asked = $order->get_meta(CAPITA_SHOP_ASKED);
-    $refs = (array) $order->get_meta(CAPITA_SHOP_REFS);
-    if (!$asked || !$refs) {
+    $paid = $order->get_meta(CAPITA_SHOP_PAID_REF);
+    return $paid !== '' ? $paid : (string) array_key_last(capita_shop_refs($order));
+}
+
+/** The shop's name as people read it (WordPress keeps it with &amp; for &). */
+function capita_shop_name()
+{
+    return html_entity_decode(get_bloginfo('name'), ENT_QUOTES, 'UTF-8');
+}
+
+/** The code of an order, as the app reads it (app/core/device.js `readCode`); `$ref`: under another number of it. */
+function capita_shop_code($order, $shop_name, $ref = null)
+{
+    $ref = $ref === null ? capita_shop_ref($order) : $ref;
+    $refs = capita_shop_refs($order);
+    if (!isset($refs[$ref])) {
         return '';
     }
+    $asked = $refs[$ref];
     $q = array(
         'a' => $asked['account'],
-        'o' => end($refs),
+        'o' => $ref,
         'i' => $asked['item'],
         'c' => $asked['cents'],
         'd' => $asked['delivery'],
@@ -149,18 +183,53 @@ function capita_shop_code($order, $shop_name)
 }
 
 /** The same as a link that opens the web app: any camera reads it. */
-function capita_shop_link($order, $shop_name)
+function capita_shop_link($order, $shop_name, $ref = null)
 {
-    $code = capita_shop_code($order, $shop_name);
+    $code = capita_shop_code($order, $shop_name, $ref);
     return $code === '' ? '' : CAPITA_SHOP_WORDS['web'] . '?order=' . rawurlencode($code);
+}
+
+/**
+ * Does something with an order that nobody else does at the same time: the
+ * open page, the clock and a new checkout would otherwise overwrite each
+ * other's numbers. The order is read again once the turn has come. Null: it
+ * is somebody else's turn.
+ */
+function capita_shop_alone($order_id, callable $what)
+{
+    global $wpdb;
+    $name = 'capita_shop_turn_' . (int) $order_id;
+    // Longer than all questions to slow nodes take.
+    $mine = (time() + 900) . '-' . bin2hex(random_bytes(8));
+    $put = "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')";
+    if (!$wpdb->query($wpdb->prepare($put, $name, $mine))) {
+        // Left behind by a request that was cut off.
+        $held = (string) $wpdb->get_var($wpdb->prepare("SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $name));
+        $take = "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND option_value = %s";
+        if ((int) $held > time() || !$wpdb->query($wpdb->prepare($take, $mine, $name, $held))) {
+            return null;
+        }
+    }
+    try {
+        clean_post_cache($order_id);
+        $order = wc_get_order($order_id);
+        if (!$order) {
+            return null;
+        }
+        $order->read_meta_data(true); // from the database, not as this request read it before
+        return $what($order);
+    } finally {
+        $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s", $name, $mine));
+    }
 }
 
 /**
  * Looks whether an order is paid, and does what follows. Answers "paid",
  * "wait" or "failed" (no answer, ask again later). `$nodes`: see
- * capita_shop_agree.
+ * capita_shop_agree; `$salt`: of the settings. Only inside
+ * capita_shop_alone.
  */
-function capita_shop_check($order, array $nodes)
+function capita_shop_check($order, array $nodes, $salt)
 {
     if ($order->get_payment_method() !== CAPITA_SHOP_ID) {
         return 'wait';
@@ -168,29 +237,33 @@ function capita_shop_check($order, array $nodes)
     if ($order->get_meta(CAPITA_SHOP_SALE) !== '') {
         return 'paid';
     }
-    $asked = $order->get_meta(CAPITA_SHOP_ASKED);
-    $refs = (array) ($order->get_meta(CAPITA_SHOP_REFS) ?: array());
-    if (!$asked || !$refs || !$order->has_status(array('pending', 'on-hold', 'failed', 'cancelled'))) {
+    $refs = capita_shop_refs($order);
+    if (!$refs || !$order->has_status(array('pending', 'on-hold', 'failed', 'cancelled'))) {
         return 'wait';
     }
+    $newest = array_key_last($refs);
+    $taken = (array) ($order->get_meta(CAPITA_SHOP_TAKEN) ?: array());
     try {
-        foreach (array_reverse($refs) as $ref) {
+        foreach (array_reverse($refs, true) as $ref => $asked) {
             $sale = capita_shop_agree($nodes, function ($node) use ($asked, $ref) {
                 return $node->paid($asked['account'], $ref);
             });
             if ($sale === null || $sale['stage'] === 'refunded') {
                 continue;
             }
-            $differs = capita_shop_differs($sale, $asked + array('order' => $ref));
-            if ($differs === null) {
-                capita_shop_paid($order, $sale);
+            if (capita_shop_differs($sale, $asked + array('order' => $ref)) === null) {
+                capita_shop_paid($order, $sale, capita_shop_item(capita_shop_lines($order), $salt) === $asked['item']);
                 return 'paid';
             }
             // Somebody saw the number and took it with another payment (or
             // the page was tampered with): nothing is sent for it, and the
             // buyer gets a new number.
-            if ($ref === end($refs) && count($refs) < 20) {
-                capita_shop_new_ref($order);
+            if (!in_array($ref, $taken, true)) {
+                $taken[] = $ref;
+                $order->update_meta_data(CAPITA_SHOP_TAKEN, $taken);
+                if ($ref === $newest && count($refs) < 20) {
+                    capita_shop_new_ref($order, $asked);
+                }
                 $order->save();
                 $order->add_order_note(capita_shop_text('odd'));
             }
@@ -201,26 +274,31 @@ function capita_shop_check($order, array $nodes)
     return 'wait';
 }
 
-function capita_shop_paid($order, array $sale)
+/** `$as_ordered`: the order still holds what was paid for. */
+function capita_shop_paid($order, array $sale, $as_ordered)
 {
     $order->update_meta_data(CAPITA_SHOP_SALE, (string) $sale['number']);
+    $order->update_meta_data(CAPITA_SHOP_PAID_REF, $sale['order']);
     $order->update_meta_data(CAPITA_SHOP_STAGE, $sale['stage']);
+    // Saved below together with the status: a request cut off in between
+    // leaves an order that is looked at again, not one that is half paid.
+    if ($order->has_status('cancelled') || !$as_ordered) {
+        // Paid after the shop had given up on it, or for other goods than
+        // the order holds now: a person decides.
+        $order->update_status('on-hold', capita_shop_text($as_ordered ? 'late' : 'edited'));
+    } else {
+        $order->payment_complete('capita-' . $sale['number']);
+    }
     $order->save();
     $order->add_order_note(strtr(capita_shop_text('paid_note'), array('{amount}' => capita_shop_money($sale['cents']))));
-    if ($order->has_status('cancelled')) {
-        // Paid after the shop had given up on it: a person decides.
-        $order->update_status('on-hold', capita_shop_text('late'));
-        return;
-    }
-    $order->payment_complete('capita-' . $sale['number']);
 }
 
-/** Follows a paid order: the buyer complained, the payment ended or was given back. */
+/** Follows a paid order: the buyer complained, the payment ended or was given back. Only inside capita_shop_alone. */
 function capita_shop_follow($order, array $nodes)
 {
     $number = $order->get_meta(CAPITA_SHOP_SALE);
     $before = $order->get_meta(CAPITA_SHOP_STAGE);
-    if ($number === '' || in_array($before, array('paid', 'refunded', 'over'), true)) {
+    if ($number === '' || in_array($before, CAPITA_SHOP_ENDS, true)) {
         return;
     }
     try {
@@ -230,8 +308,33 @@ function capita_shop_follow($order, array $nodes)
     } catch (UnexpectedValueException $e) {
         return;
     }
-    // The ledger forgets a purchase some weeks after it ended.
-    $stage = $sale === null ? 'over' : $sale['stage'];
+    if ($sale === null) {
+        // The ledger forgets a purchase only weeks after its end, and the
+        // end was not seen here: rather a node that lies behind. Believed
+        // after some days, and then a person looks.
+        $since = (int) $order->get_meta(CAPITA_SHOP_MISSING);
+        if ($since === 0) {
+            $order->update_meta_data(CAPITA_SHOP_MISSING, time());
+            $order->save();
+        } elseif (time() - $since > CAPITA_SHOP_MISSING_DAYS * DAY_IN_SECONDS) {
+            $order->update_meta_data(CAPITA_SHOP_STAGE, 'over');
+            $order->save();
+            $order->add_order_note(capita_shop_text('lost_note'));
+        }
+        return;
+    }
+    if ((int) $order->get_meta(CAPITA_SHOP_MISSING) !== 0) {
+        $order->update_meta_data(CAPITA_SHOP_MISSING, 0);
+        $order->save();
+    }
+    $stage = $sale['stage'];
+    if ($stage === 'waiting' && time() - $sale['bought'] > CAPITA_SHOP_REMIND_DAYS * DAY_IN_SECONDS
+        && $order->get_meta(CAPITA_SHOP_REMINDED) === '') {
+        $order->update_meta_data(CAPITA_SHOP_REMINDED, 'yes');
+        $order->save();
+        $order->add_order_note(capita_shop_text('remind'));
+        wp_mail(get_option('admin_email'), strtr(capita_shop_text('remind_title'), array('{order}' => $order->get_order_number())), capita_shop_text('remind'));
+    }
     if ($stage === $before) {
         return;
     }

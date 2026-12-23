@@ -85,11 +85,14 @@ class Capita_Shop_Gateway extends WC_Payment_Gateway
 
     public function process_payment($order_id)
     {
-        $order = wc_get_order($order_id);
-        if (!capita_shop_ask($order, capita_shop_settings())) {
-            wc_add_notice(capita_shop_text('cannot'), 'error');
+        $asked = capita_shop_alone($order_id, function ($order) {
+            return capita_shop_ask($order, capita_shop_settings()) ? 'yes' : 'no';
+        });
+        if ($asked !== 'yes') {
+            wc_add_notice(capita_shop_text($asked === 'no' ? 'cannot' : 'busy'), 'error');
             return array('result' => 'failure');
         }
+        $order = wc_get_order($order_id);
         $order->update_status('on-hold', capita_shop_text('waiting_note'));
         if (function_exists('WC') && WC()->cart) {
             WC()->cart->empty_cart();
@@ -104,18 +107,27 @@ class Capita_Shop_Gateway extends WC_Payment_Gateway
         if (!$order || $order->get_payment_method() !== $this->id) {
             return;
         }
-        $link = capita_shop_link($order, get_bloginfo('name'));
+        $link = capita_shop_link($order, capita_shop_name());
         if ($link === '') {
             return;
         }
         $paid = $order->get_meta(CAPITA_SHOP_SALE) !== '';
-        $asked = $order->get_meta(CAPITA_SHOP_ASKED);
+        $ref = capita_shop_ref($order);
+        $asked = capita_shop_refs($order)[$ref];
+        $stage = $order->get_meta(CAPITA_SHOP_STAGE);
+        if ($paid && in_array($stage, CAPITA_SHOP_ENDS, true)) {
+            // Nothing is held any more, and the code would open an order
+            // that is over.
+            echo '<section class="capita-shop"><h2>' . esc_html(capita_shop_text('title')) . '</h2><p>'
+                . esc_html(capita_shop_text($stage === 'refunded' ? 'refunded_note' : 'finished')) . '</p></section>';
+            return;
+        }
         echo '<section class="capita-shop"><h2>' . esc_html(capita_shop_text($paid ? 'is_paid' : 'now')) . '</h2>';
         if (!$paid && !$order->has_status(array('pending', 'on-hold'))) {
             echo '</section>';
             return;
         }
-        $watch = $paid ? '' : 'data-ask="' . esc_url(add_query_arg('key', $order->get_order_key(), rest_url('capita-shop/v1/order/' . $order->get_id()))) . '"';
+        $watch = $paid ? '' : 'data-ask="' . esc_url(add_query_arg('ref', $ref, add_query_arg('key', $order->get_order_key(), rest_url('capita-shop/v1/order/' . $order->get_id())))) . '"';
         echo '<p>' . esc_html(strtr(capita_shop_text($paid ? 'after' : 'scan'), array('{amount}' => capita_shop_money($asked['cents'])))) . '</p>'
             . capita_shop_qr($link, 220, $watch)
             . '<p><a class="button" href="' . esc_url($link) . '" target="_blank" rel="noopener">' . esc_html(capita_shop_text('open')) . '</a></p>'

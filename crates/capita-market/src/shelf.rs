@@ -27,6 +27,8 @@ const VERSION: u8 = 1;
 pub const MAX_DESKS: usize = 4;
 /// Offers on one shelf, whatever the rules allow.
 pub const MAX_LISTED: usize = 10_000;
+/// Earlier lists a list names ([`Shelf::trail`]).
+pub const MAX_TRAIL: usize = 64;
 /// How far ahead of the clock a version may be (another device's clock).
 const AHEAD_SECS: u64 = 86_400;
 /// Seconds of a day.
@@ -65,6 +67,10 @@ pub struct Shelf {
     /// holds a newer one says so instead of dropping what another phone of
     /// the same person added.
     pub after: Head,
+    /// The lists it was built on, the newest last ([`Head::mark`]; at most
+    /// [`MAX_TRAIL`]). So another phone of the same person knows whether its
+    /// own changes are in here.
+    pub trail: Vec<[u8; 8]>,
     /// First day it holds (days since 1970-01-01, UTC).
     pub from_day: u32,
     /// Last day it holds: whoever does not open the app for that long is
@@ -85,6 +91,10 @@ impl Shelf {
         out.extend_from_slice(&self.version.to_le_bytes());
         out.extend_from_slice(&self.after.version.to_le_bytes());
         out.extend_from_slice(&self.after.digest);
+        out.push(u8::try_from(self.trail.len()).map_err(|_| Fault::Field("after"))?);
+        for mark in &self.trail {
+            out.extend_from_slice(mark);
+        }
         out.extend_from_slice(&self.from_day.to_le_bytes());
         out.extend_from_slice(&self.until_day.to_le_bytes());
         out.push(u8::try_from(self.desks.len()).map_err(|_| Fault::Field("desks"))?);
@@ -129,6 +139,9 @@ impl Shelf {
             return Err(Fault::Field("version"));
         }
         if self.version <= self.after.version {
+            return Err(Fault::Field("after"));
+        }
+        if self.trail.len() > MAX_TRAIL {
             return Err(Fault::Field("after"));
         }
         if self.offers.len() > rules.most.min(MAX_LISTED) {
@@ -202,6 +215,10 @@ impl SignedShelf {
             version: u64_of(&mut r, "after")?,
             digest: r.array("after")?,
         };
+        let mut trail = Vec::new();
+        for _ in 0..r.u8("trail")? {
+            trail.push(r.array("trail")?);
+        }
         let from_day = r.u32("from")?;
         let until_day = r.u32("until")?;
         let mut desks = Vec::new();
@@ -227,6 +244,7 @@ impl SignedShelf {
                 signer,
                 version,
                 after,
+                trail,
                 from_day,
                 until_day,
                 desks,
@@ -257,4 +275,23 @@ pub struct Head {
     pub version: u64,
     /// The digest of the list, without the signature.
     pub digest: [u8; 32],
+}
+
+impl Head {
+    /// The head in short, for [`Shelf::trail`].
+    #[must_use]
+    pub fn mark(&self) -> [u8; 8] {
+        self.digest.first_chunk().copied().unwrap_or_default()
+    }
+}
+
+impl Shelf {
+    /// Whether this list was built on the one with this head, as far as it
+    /// tells: a trail that is full may have begun before it.
+    #[must_use]
+    pub fn follows(&self, head: &Head) -> bool {
+        *head == Head::default()
+            || self.trail.contains(&head.mark())
+            || (self.trail.len() >= MAX_TRAIL && self.after >= *head)
+    }
 }

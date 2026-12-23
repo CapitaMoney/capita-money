@@ -6,4 +6,6 @@ export const RULES = Object.freeze({
   open: false,
   /** Days a seller has to send before the buyer may take the {units} back (`market.escrow.send_within`). */
   sendWithinDays: 7,
+  /** Days after "sent" until the shop is paid if nobody complains (`market.escrow.release_digital`, `release_shipping`). */
+  releaseDays: Object.freeze({ digital: 7, shipping: 30 }),
 });

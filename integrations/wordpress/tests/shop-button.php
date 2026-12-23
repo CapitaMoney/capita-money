@@ -14,12 +14,15 @@ define('DAY_IN_SECONDS', 86400);
 // ---------------------------------------------------------------- the stand-in
 
 $w = (object) array('hooks' => array(), 'options' => array(), 'transients' => array(), 'locale' => 'en_US', 'posts' => array(), 'node' => null,
-    'orders' => array(), 'products' => array(), 'cart' => array(), 'errors' => array(), 'cron' => array(), 'pay' => 0);
+    'orders' => array(), 'products' => array(), 'cart' => array(), 'errors' => array(), 'cron' => array(), 'pay' => 0, 'mails' => array());
 
-function add_action($name, $fn, $at = 10) { $GLOBALS['w']->hooks[$name][] = $fn; }
-function add_filter($name, $fn) { add_action($name, $fn); }
+function add_action($name, $fn, $at = 10, $args = 1) { $GLOBALS['w']->hooks[$name][] = $fn; }
+function add_filter($name, $fn, $at = 10, $args = 1) { add_action($name, $fn); }
 function fire($name, ...$a) { $r = null; foreach ($GLOBALS['w']->hooks[$name] ?? array() as $fn) { $r = $fn(...$a); } return $r; }
 function get_option($k, $d = false) { return $GLOBALS['w']->options[$k] ?? $d; }
+function update_option($k, $v, $load = null) { $GLOBALS['w']->options[$k] = $v; }
+function clean_post_cache($id) {}
+function wp_mail($to, $title, $text) { $GLOBALS['w']->mails[] = $title; }
 function add_option($k, $v) { $GLOBALS['w']->options[$k] = $v; }
 function get_transient($k) { return $GLOBALS['w']->transients[$k] ?? false; }
 function set_transient($k, $v, $s) { $GLOBALS['w']->transients[$k] = $v; }
@@ -33,10 +36,10 @@ function wp_unslash($v) { return stripslashes($v); }
 function sanitize_text_field($v) { return trim(strip_tags($v)); }
 function absint($v) { return abs((int) $v); }
 function get_query_var($k) { return $GLOBALS['w']->pay; }
-function get_bloginfo($k) { return 'Ewa’s Laden & Söhne'; }
+function get_bloginfo($k) { return 'Ewa’s Laden &amp; Söhne'; } // as WordPress keeps it
 function plugins_url($p, $f) { return 'https://shop.example/p/' . $p; }
 function rest_url($p) { return 'https://shop.example/wp-json/' . $p; }
-function add_query_arg($k, $v, $u) { return $u . '?' . $k . '=' . rawurlencode($v); }
+function add_query_arg($k, $v, $u) { return $u . (str_contains($u, '?') ? '&' : '?') . $k . '=' . rawurlencode($v); }
 function register_rest_route($ns, $route, $a) { $GLOBALS['w']->route = $a; }
 function register_deactivation_hook($f, $fn) {}
 function wp_next_scheduled($n) { return $GLOBALS['w']->cron[$n] ?? false; }
@@ -50,8 +53,26 @@ function wp_remote_post($url, $a) { $GLOBALS['w']->posts[] = $url; return ($GLOB
 function wc_get_product($id) { return $GLOBALS['w']->products[$id] ?? false; }
 function wc_get_order($id) { return $GLOBALS['w']->orders[$id] ?? false; }
 function wc_get_orders($q) {
-    return array_values(array_filter($GLOBALS['w']->orders, fn($o) => $o->get_payment_method() === $q['payment_method'] && in_array('wc-' . $o->status, $q['status'], true)));
+    $all = array_values(array_filter($GLOBALS['w']->orders, fn($o) => $o->get_payment_method() === $q['payment_method'] && in_array('wc-' . $o->status, $q['status'], true)));
+    usort($all, fn($x, $y) => $y->id <=> $x->id);
+    return array_slice($all, ($q['paged'] - 1) * $q['limit'], $q['limit']);
 }
+/** The table of options, for the turns: one row per name. */
+$wpdb = new class {
+    public $options = 'wp_options';
+    public function prepare($sql, ...$a) { return array($sql, $a); }
+    public function get_var($q) { return $GLOBALS['w']->options[$q[1][0]] ?? null; }
+    public function query($q)
+    {
+        list($sql, $a) = $q;
+        $o = &$GLOBALS['w']->options;
+        if (str_starts_with($sql, 'INSERT IGNORE')) { if (isset($o[$a[0]])) { return 0; } $o[$a[0]] = $a[1]; return 1; }
+        if (str_starts_with($sql, 'UPDATE')) { if (($o[$a[1]] ?? null) !== $a[2]) { return 0; } $o[$a[1]] = $a[0]; return 1; }
+        if (($o[$a[0]] ?? null) !== $a[1]) { return 0; }
+        unset($o[$a[0]]);
+        return 1;
+    }
+};
 function WC() { return (object) array('cart' => new class { public function get_cart() { return $GLOBALS['w']->cart; } public function empty_cart() { $GLOBALS['w']->cart = array(); } }); }
 class WP_Error { public function __construct(public $code = '', public $text = '', public $data = array()) {} }
 class WP_REST_Response { public $headers = array(); public function __construct(public $data) {} public function header($k, $v) { $this->headers[$k] = $v; } }
@@ -69,6 +90,7 @@ class Meta
     public $meta = array();
     public function get_meta($k) { return $this->meta[$k] ?? ''; }
     public function update_meta_data($k, $v) { $this->meta[$k] = $v; }
+    public function read_meta_data($force) {}
 }
 class Product extends Meta
 {
@@ -87,10 +109,10 @@ class Order extends Meta
     public function get_payment_method() { return 'capita_shop'; }
     public function get_items() { return array_map(fn($l) => new class($l) { public function __construct(private $l) {} public function get_product() { return $this->l[0]; } public function get_quantity() { return $this->l[1]; } }, $this->lines); }
     public function has_status($s) { return in_array($this->status, (array) $s, true); }
-    public function update_status($s, $note = '') { $this->status = $s; $this->notes[] = $note; }
+    public function update_status($s, $note = '') { $old = $this->status; $this->status = $s; $this->notes[] = $note; $this->save(); fire('woocommerce_order_status_changed', $this->id, $old, $s, $this); }
     public function add_order_note($t) { $this->notes[] = $t; }
     public function save() { $this->saved = $this->meta; }
-    public function payment_complete($id) { $this->transaction = $id; $this->status = 'processing'; }
+    public function payment_complete($id) { $this->transaction = $id; $this->status = 'processing'; $this->save(); }
 }
 
 $count = 0;
@@ -143,11 +165,11 @@ class Ledger
         return array('code' => 200, 'body' => json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'result' => $r)));
     }
 }
-function buy($ledger, $first, $number, $order, $item, $cents, $way = 0, $stage = 0)
+function buy($ledger, $first, $number, $order, $item, $cents, $way = 0, $stage = 0, $bought = null)
 {
     $ledger->put(capita_shop_at_order(hex2bin($first), hex2bin($order)), pack('P', $number));
     $ledger->put(capita_shop_at_purchase($number), str_repeat("\x01", 32) . hex2bin($first) . hex2bin($item) . hex2bin($order)
-        . pack('P', $cents) . chr($way) . chr($stage) . "\0" . pack('P', 1) . pack('P', 2));
+        . pack('P', $cents) . chr($way) . chr($stage) . "\0" . pack('P', $bought ?? time()) . pack('P', 2));
 }
 $a = new Ledger();
 $b = new Ledger();
@@ -199,38 +221,43 @@ foreach (array(array(array($song, 1.5)), array(array($song, 0)), array(array($so
 $order = new Order(10, array(array($song, 1), array($book, 2)));
 $done = $gateway->process_payment(10);
 same(array($done['result'], $order->status), array('success', 'on-hold'), 'ordered');
-$ref = $order->meta['_capita_refs'][0];
-$item = $order->meta['_capita_asked']['item'];
-$code = capita_shop_code($order, get_bloginfo('name'));
+// The number number `$i` of an order, and what is asked for under it.
+$ref_of = fn($o, $i = 0) => array_keys($o->meta['_capita_refs'])[$i];
+$item_of = fn($o, $i = 0) => array_values($o->meta['_capita_refs'])[$i]['item'];
+$check = fn($o, $asks) => capita_shop_alone($o->id, fn($now) => capita_shop_check($now, $asks, capita_shop_settings()['salt']));
+$ref = $ref_of($order);
+$item = $item_of($order);
+$code = capita_shop_code($order, capita_shop_name());
 parse_str(substr($code, strlen('capita:order?')), $q);
 same($q, array('a' => $SHOP, 'o' => $ref, 'i' => $item, 'c' => '1000', 'd' => 'digital', 'n' => 'Ewa’s Laden & Söhne', 'r' => 'A-10', 's' => 'https://service.example/'), 'the code');
 same(preg_match('/^[0-9a-f]{64}$/', $ref . '') . preg_match('/^[0-9a-f]{64}$/', $item), '11', '32 bytes each');
 ob_start();
 $gateway->page(10);
 $page = ob_get_clean();
-same(substr_count($page, esc_attr(capita_shop_link($order, get_bloginfo('name')))), 2, 'the page shows code and link');
+same(substr_count($page, esc_attr(capita_shop_link($order, capita_shop_name()))), 2, 'the page shows code and link');
 same(str_contains($page, 'It asks for 10.00 Givens'), true, 'and the amount');
 $asks = capita_shop_asks(array('https://a.example', 'https://b.example'));
-same(capita_shop_check($order, $asks), 'wait', 'not paid yet');
+same($check($order, $asks), 'wait', 'not paid yet');
 
 // The account of the shop has a new key since: orders are under the first.
 foreach (array($a, $b) as $l) {
     $l->put(capita_shop_at_first(hex2bin($SHOP)), hex2bin($OLD));
     buy($l, $OLD, 300, $ref, $item, 1000);
 }
-same(capita_shop_check($order, $asks), 'wait', 'in a block, not final');
+same($check($order, $asks), 'wait', 'in a block, not final');
 $a->seal();
-same(capita_shop_check($order, $asks), 'failed', 'one node is behind: no answer yet');
+same($check($order, $asks), 'failed', 'one node is behind: no answer yet');
 $b->seal();
 $b->down = true;
-same(capita_shop_check($order, $asks), 'failed', 'one node is down');
+same($check($order, $asks), 'failed', 'one node is down');
 same($order->status, 'on-hold', 'nothing happened to the order');
 $b->down = false;
 
 fire('rest_api_init');
-$request = new class(array('id' => '10')) extends ArrayObject { public $key = 'wrong'; public function get_param($k) { return $this->key; } };
+$request = new class(array('id' => '10')) extends ArrayObject { public $key = 'wrong', $ref = ''; public function get_param($k) { return $this->$k; } };
 same(($w->route['callback'])($request)->data, array('status' => 404), 'the page of somebody else');
 $request->key = 'wc_order_key10';
+$request->ref = $ref;
 $before = count($w->posts);
 same(($w->route['callback'])($request)->data, array('state' => 'paid'), 'paid');
 $asked = count($w->posts);
@@ -238,6 +265,8 @@ same(($w->route['callback'])($request)->data, array('state' => 'paid'), 'asked a
 same(array($asked > $before, count($w->posts)), array(true, $asked), 'the nodes are asked once');
 same(array($order->status, $order->transaction, $order->saved['_capita_sale']), array('processing', 'capita-300', '300'), 'WooCommerce goes on');
 same(str_contains(end($order->notes), '10.00 Givens'), true, 'a note for the owner');
+$may = fn($o) => fire('woocommerce_order_is_download_permitted', true, $o);
+same($may($order), false, 'no download while the buyer can take the money back');
 ob_start();
 $gateway->page(10);
 fire('woocommerce_admin_order_data_after_billing_address', $order);
@@ -253,45 +282,121 @@ $n = 400;
 foreach ($wrong as $what => $x) {
     $o = new Order($n, array(array($song, 1)));
     $gateway->process_payment($n);
-    $r = $o->meta['_capita_refs'][0];
-    foreach (array($a, $b) as $l) { buy($l, $OLD, $n, $r, $x['item'] ?? $o->meta['_capita_asked']['item'], $x['cents'] ?? 500, $x['way'] ?? 0); $l->seal(); }
-    same(capita_shop_check($o, $asks), 'wait', $what);
+    $r = $ref_of($o);
+    foreach (array($a, $b) as $l) { buy($l, $OLD, $n, $r, $x['item'] ?? $item_of($o), $x['cents'] ?? 500, $x['way'] ?? 0); $l->seal(); }
+    same($check($o, $asks), 'wait', $what);
     same(array($o->status, count($o->meta['_capita_refs']), str_contains(end($o->notes), 'another payment')), array('on-hold', 2, true), "$what: a new number");
-    same(capita_shop_check($o, $asks), 'wait', $what);
+    same($check($o, $asks), 'wait', $what);
     same(count($o->meta['_capita_refs']), 2, "$what: only one new number");
     // The buyer pays under the new one.
-    foreach (array($a, $b) as $l) { buy($l, $OLD, $n + 50, $o->meta['_capita_refs'][1], $o->meta['_capita_asked']['item'], 500); $l->seal(); }
-    same(capita_shop_check($o, $asks), 'paid', "$what: then paid");
+    foreach (array($a, $b) as $l) { buy($l, $OLD, $n + 50, $ref_of($o, 1), $item_of($o), 500); $l->seal(); }
+    same($check($o, $asks), 'paid', "$what: then paid");
     $n++;
 }
 // A refunded purchase pays nothing.
 $o = new Order(20, array(array($song, 1)));
 $gateway->process_payment(20);
-foreach (array($a, $b) as $l) { buy($l, $OLD, 500, $o->meta['_capita_refs'][0], $o->meta['_capita_asked']['item'], 500, 0, 5); $l->seal(); }
-same(array(capita_shop_check($o, $asks), count($o->meta['_capita_refs'])), array('wait', 1), 'refunded');
+foreach (array($a, $b) as $l) { buy($l, $OLD, 500, $ref_of($o), $item_of($o), 500, 0, 5); $l->seal(); }
+same(array($check($o, $asks), count($o->meta['_capita_refs'])), array('wait', 1), 'refunded');
 // Paid after the order was cancelled: a person decides.
 $o->status = 'cancelled';
-foreach (array($a, $b) as $l) { buy($l, $OLD, 501, $o->meta['_capita_refs'][0], $o->meta['_capita_asked']['item'], 500); $l->seal(); }
-same(array(capita_shop_check($o, $asks), $o->status, $o->transaction), array('paid', 'on-hold', ''), 'late');
+foreach (array($a, $b) as $l) { buy($l, $OLD, 501, $ref_of($o), $item_of($o), 500); $l->seal(); }
+same(array($check($o, $asks), $o->status, $o->transaction), array('paid', 'on-hold', ''), 'late');
+// Asked for twice with other goods, paid under the first number: the code stays with that one.
+$o = new Order(22, array(array($song, 1)));
+$gateway->process_payment(22);
+$first = $ref_of($o);
+$o->lines = array(array($song, 2));
+$gateway->process_payment(22);
+same(count($o->meta['_capita_refs']), 2, 'other goods, another number');
+$gateway->process_payment(22);
+same(count($o->meta['_capita_refs']), 2, 'the same goods, the same number');
+foreach (array($a, $b) as $l) { buy($l, $OLD, 502, $first, $item_of($o), 500); $l->seal(); }
+same(array($check($o, $asks), $o->status, $o->transaction, str_contains(implode($o->notes), 'was changed after')), array('paid', 'on-hold', '', true), 'paid for what the order does not hold any more: a person decides');
+parse_str(substr(capita_shop_code($o, 'x'), strlen('capita:order?')), $q);
+same(array($q['o'], $q['c'], capita_shop_ref($o)), array($first, '500', $first), 'the code is that of the payment');
+// Cancelled in WooCommerce while the money is held: said, once.
+$o->update_status('cancelled');
+same(str_contains(end($o->notes), 'does not give them back'), true, 'the owner is told to give it back');
+
+// Two at a time: the second waits, one that was cut off holds nobody up for ever.
+$o = new Order(23, array(array($song, 1)));
+$gateway->process_payment(23);
+same(capita_shop_alone(23, fn($now) => array($check($o, $asks), $gateway->process_payment(23)['result'])), array(null, 'failure'), 'one at a time');
+same($check($o, $asks), 'wait', 'then the next');
+$w->options['capita_shop_turn_23'] = (time() - 1) . '-dead';
+same($check($o, $asks), 'wait', 'a turn that ran out');
+same(isset($w->options['capita_shop_turn_23']), false, 'and nothing is left');
+try { capita_shop_alone(23, function () { throw new LogicException('x'); }); } catch (LogicException $e) { $count++; }
+same(isset($w->options['capita_shop_turn_23']), false, 'also after an error');
+
+// The clock made the new number: the open page learns it all the same.
+$request['id'] = '23';
+$request->key = 'wc_order_key23';
+$request->ref = $ref_of($o);
+same(($w->route['callback'])($request)->data, array('state' => 'wait'), 'the page shows the newest');
+foreach (array($a, $b) as $l) { buy($l, $OLD, 503, $ref_of($o), $item_of($o), 1); $l->seal(); }
+$check($o, $asks);
+same(($w->route['callback'])($request)->data, array('state' => 'again'), 'a new code');
+ob_start();
+fire('woocommerce_admin_order_data_after_billing_address', $o);
+$page = ob_get_clean();
+same(array(substr_count($page, $ref_of($o)), str_contains($page, 'else’s payment')), array(1, true), 'the owner gets the code to give the other payment back');
+
 // Without any node nothing is ever paid.
 $o = new Order(21, array(array($song, 1)));
 $gateway->process_payment(21);
-same(capita_shop_check($o, array()), 'failed', 'no node');
+same($check($o, array()), 'failed', 'no node');
 
 // ---------------------------------------------------------------- after the payment, by the clock
 
 fire('init');
 same(isset($w->cron['capita_shop_look']), true, 'the clock is set');
-$stage = function ($s) use ($a, $b, $OLD, $ref, $item) { foreach (array($a, $b) as $l) { buy($l, $OLD, 300, $ref, $item, 1000, 0, $s); $l->seal(); } capita_shop_look(); };
+$stage = function ($s, $bought = null) use ($a, $b, $OLD, $ref, $item) { foreach (array($a, $b) as $l) { buy($l, $OLD, 300, $ref, $item, 1000, 0, $s, $bought); $l->seal(); } capita_shop_look(); };
+$stage(0, time() - 3 * 86400);
+same(count($w->mails), 0, 'no reminder yet');
+$stage(0, time() - 5 * 86400);
+capita_shop_look();
+same($w->mails, array('Order A-10: please say in SysTr that it is on its way'), 'one reminder');
 $stage(1);
 same(end($order->notes), 'SysTr: marked as sent or ready.', 'sent');
+same($may($order), true, 'then the download opens');
 $notes = count($order->notes);
 capita_shop_look();
 same(count($order->notes), $notes, 'said once');
 $stage(2);
 same(str_contains(end($order->notes), 'something is wrong'), true, 'a complaint');
+// Both nodes lie behind: no sale to be seen, and that is not an end.
+$kept = array($a->final, $b->final);
+$a->final = $b->final = array();
+capita_shop_look();
+same(array($order->meta['_capita_stage'], $order->status), array('complained', 'processing'), 'nothing to be seen is no end');
+list($a->final, $b->final) = $kept;
+capita_shop_look();
+same($order->meta['_capita_missing'], 0, 'there again');
 $stage(5);
 same(array($order->status, end($order->notes)), array('refunded', 'The buyer has the Givens back.'), 'given back');
+ob_start();
+$gateway->page(10);
+$page = ob_get_clean();
+same(array(str_contains($page, 'order='), str_contains($page, 'has the Givens back')), array(false, true), 'no code any more: it would be paid again');
+// Gone for days: a person looks.
+$gone = $w->orders[401];
+same($gone->meta['_capita_stage'], 'waiting', 'a paid one');
+$a->final = $b->final = array();
+$gone->meta['_capita_missing'] = time() - 4 * 86400;
+capita_shop_look();
+same(array($gone->meta['_capita_stage'], str_contains(end($gone->notes), 'does not show')), array('over', true), 'over');
+// Many orders: each has its turn.
+$w->orders = array();
+for ($i = 1000; $i < 1060; $i++) { new Order($i, array(array($song, 1))); $gateway->process_payment($i); }
+$w->options['capita_shop_page_open'] = 1;
+$posts = array();
+foreach (array(25, 50, 60) as $sum) {
+    capita_shop_look();
+    $posts[] = $w->options['capita_shop_page_open'];
+}
+same($posts, array(2, 3, 1), 'page after page, then from the start');
 
 // ---------------------------------------------------------------- texts and the product field
 

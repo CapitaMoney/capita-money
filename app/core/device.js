@@ -273,14 +273,19 @@ export async function waitFor(check, seconds = 45, signal, every = 1500) {
  * (`keys.act`; the first action opens the account with `keys.open`).
  * Answers once the chain has counted the action; whether the call itself
  * did what it should, the caller checks in the chain's state.
+ *
+ * `last()` is asked once the number of this action is known, and stops it by
+ * throwing. Whatever this account sent before and is not on the ledger by
+ * then cannot come beside this action: the ledger takes each number once.
  */
-export async function act(call, title) {
+export async function act(call, title, last) {
   const acc = account();
   let opening = !saved.opened && K.hex(acc) === K.hex(K.accountOf(myKey()));
   if (opening && (await ownerOf(keyRaw()))) {
     saved.opened = true; keep(); opening = false;
   }
   const n = opening ? 0 : await nonce();
+  await last?.();
   const proof = await prove(K.actChallenge(audience(), acc, n, call), title);
   const tx = opening ? K.openCall(myKey(), call, proof) : K.actCall(acc, myKey(), call, n, proof);
   await rpc("author_submitExtrinsic", ["0x" + K.hex(K.bareExtrinsic(tx))]);

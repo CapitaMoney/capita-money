@@ -197,6 +197,7 @@ fn shelf(seller: &Member) -> Shelf {
         signer: seller.device(),
         version: NOW,
         after: Head::default(),
+        trail: vec![],
         from_day: TODAY - 1,
         until_day: TODAY + 59,
         desks: vec![Desk {
