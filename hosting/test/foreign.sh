@@ -4,7 +4,7 @@
 # a container; nothing is set up on this computer):
 #   hosting/test/foreign.sh <package.tar.gz>
 set -euo pipefail
-package=$(realpath "$1")
+package=$(realpath "$1"); [ -f "$package" ] || { echo "no package: $1" >&2; exit 2; }
 case "$package" in
   *-arm64.tar.gz) q=aarch64 t=aarch64-linux-gnu ;;
   *-riscv64.tar.gz) q=riscv64 t=riscv64-linux-gnu ;;

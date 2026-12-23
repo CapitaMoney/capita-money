@@ -7,7 +7,7 @@
 # thrown away afterwards too (CI).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-package=$(realpath "$1")
+package=$(realpath "$1"); [ -f "$package" ] || { echo "no package: $1" >&2; exit 2; }
 docker build -q -t capita-host-test "$here" >/dev/null
 box=$(docker run -d --rm --cgroupns=private --tmpfs /run --tmpfs /tmp:exec \
   --cap-add SYS_ADMIN --cap-add SYS_PTRACE --security-opt writable-cgroups=true --security-opt seccomp=unconfined --security-opt apparmor=unconfined \

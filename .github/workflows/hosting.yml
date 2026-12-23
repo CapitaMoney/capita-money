@@ -31,10 +31,11 @@ jobs:
           fetch-depth: 0
       - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
       - run: JOBS=4 MEMORY=14g hosting/build.sh --arch ${{ matrix.arch }}
+      - run: mkdir out && mv hosting/dist/*/* out/
       - uses: actions/upload-artifact@v4
         with:
           name: hosting-${{ matrix.arch }}
-          path: hosting/dist/*/*
+          path: out/*
   try:
     needs: build
     strategy:
