@@ -23,7 +23,14 @@ Until now every test chain started afresh. A chain with members cannot: its runt
 - **Looked at and left as it is:** a move whose target account the authority freezes waits until the freeze ends. Only root can cause it, and root can end it.
 
 ### Honest weights
-@@WEIGHTS@@
+- A weight says how much of a block a call may use. One that is too small lets somebody fill a block with more work than the nodes can do in time.
+- **All calls measured again** (`scripts/benchmark-pallet.sh`), on a computer faster than the reference machine of ADR 0035, a small server. Calls whose code did not change since they were measured there took it 0.32 to 0.43 of the time. So `scripts/scale-weights.py` takes the measured times by 3. It never claims less than before – no time, no read, no write –, for a benchmark need not meet every case.
+- **What had grown unseen:** the ledger's and the identity checks' calls did up to 2.8 times the work they claimed, `close`, `set_status` and `stop_move` most. A move of an account read three times as many entries as claimed.
+- **Market, works, kudos, family, holders** say by hand what a call costs. `runtime/src/costs.rs` measures them on the real runtime, for accounts that slept 400 days and with full lists. `runtime/src/measured.rs` holds the numbers, and a test fails if one of the estimates is below them. Whoever makes such a call dearer measures again.
+- **Not measured, estimated as before:** what a writer's misbehaviour costs (`report_block_equivocation`, `note_finality`, `punish`: they need a real finality proof), and the 15 further versions of the rules an account may have slept through (15 reads, 250 µs).
 
 ## Consequences
-@@CONS@@
+- A block now takes fewer of the dear calls. For payments the limit of the crowd above falls accordingly; it stays far above what the test chains need.
+- The storms are the net under this: they compare every call's time with its claim and print the table.
+- An account that moved many times costs one more read for each move, up to 64. Claimed is one that moved a few times; the rest is less than half a millisecond, and every move takes days.
+- Measure once more on the reference machine before the pilot. Then the factor 3 can go.

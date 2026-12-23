@@ -10,9 +10,9 @@
 //! THIS FILE WAS AUTO-GENERATED USING THE SUBSTRATE BENCHMARK CLI VERSION 54.0.0
 //! DATE: 2026-12-23, STEPS: `20`, REPEAT: `10`, LOW RANGE: `[]`, HIGH RANGE: `[]`
 //! WORST CASE MAP SIZE: `1000000`
-//! CPU: `12th Gen Intel(R) Core(TM) i7-1260P` (the reference machine: docs/adr/0035-secret-ballot.md)
+//! CPU: `12th Gen Intel(R) Core(TM) i7-1260P`
 //! WASM-EXECUTION: `Compiled`, CHAIN: `Some("dev")`, DB CACHE: `1024`
-//! Then `scripts/scale-weights.py`: times 2.5 for the reference machine (ADR 0082).
+//! Then `scripts/scale-weights.py`: times 3 for the reference machine (ADR 0082).
 
 // Executed Command:
 // ./capita-node
@@ -62,6 +62,9 @@ pub trait WeightInfo {
 	fn kudos_claim() -> Weight;
 	fn family_add_child() -> Weight;
 	fn family_ask_for_child() -> Weight;
+	fn holders_accept() -> Weight;
+	fn holders_propose() -> Weight;
+	fn holders_agree() -> Weight;
 	fn family_act_for() -> Weight;
 }
 
@@ -106,8 +109,8 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `1660`
 		//  Estimated: `6648`
-		// Minimum execution time: 144_939_000 picoseconds.
-		Weight::from_parts(498_210_000, 6_648)
+		// Minimum execution time: 132_097_000 picoseconds.
+		Weight::from_parts(509_265_000, 6_648)
 			.saturating_add(T::DbWeight::get().reads(18_u64))
 			.saturating_add(T::DbWeight::get().writes(7_u64))
 	}
@@ -163,8 +166,8 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `47348`
 		//  Estimated: `87938`
-		// Minimum execution time: 411_257_000 picoseconds.
-		Weight::from_parts(1_352_530_000, 87_938)
+		// Minimum execution time: 397_945_000 picoseconds.
+		Weight::from_parts(1_414_134_000, 87_938)
 			.saturating_add(T::DbWeight::get().reads(43_u64))
 			.saturating_add(T::DbWeight::get().writes(14_u64))
 	}
@@ -190,8 +193,8 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `1140`
 		//  Estimated: `3636`
-		// Minimum execution time: 82_916_000 picoseconds.
-		Weight::from_parts(258_335_000, 3_636)
+		// Minimum execution time: 81_415_000 picoseconds.
+		Weight::from_parts(314_268_000, 3_636)
 			.saturating_add(T::DbWeight::get().reads(7_u64))
 			.saturating_add(T::DbWeight::get().writes(6_u64))
 	}
@@ -249,8 +252,8 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `53541`
 		//  Estimated: `94131`
-		// Minimum execution time: 1_548_698_000 picoseconds.
-		Weight::from_parts(4_855_550_000, 94_131)
+		// Minimum execution time: 1_515_170_000 picoseconds.
+		Weight::from_parts(5_688_738_000, 94_131)
 			.saturating_add(T::DbWeight::get().reads(125_u64))
 			.saturating_add(T::DbWeight::get().writes(54_u64))
 	}
@@ -278,8 +281,8 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `2818`
 		//  Estimated: `55149`
-		// Minimum execution time: 122_351_000 picoseconds.
-		Weight::from_parts(430_335_000, 55_149)
+		// Minimum execution time: 116_326_000 picoseconds.
+		Weight::from_parts(434_751_000, 55_149)
 			.saturating_add(T::DbWeight::get().reads(28_u64))
 			.saturating_add(T::DbWeight::get().writes(4_u64))
 	}
@@ -303,8 +306,8 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `382`
 		//  Estimated: `3595`
-		// Minimum execution time: 90_614_000 picoseconds.
-		Weight::from_parts(310_320_000, 3_595)
+		// Minimum execution time: 91_906_000 picoseconds.
+		Weight::from_parts(361_149_000, 3_595)
 			.saturating_add(T::DbWeight::get().reads(5_u64))
 			.saturating_add(T::DbWeight::get().writes(5_u64))
 	}
@@ -322,8 +325,8 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `297`
 		//  Estimated: `3595`
-		// Minimum execution time: 37_933_000 picoseconds.
-		Weight::from_parts(119_860_000, 3_595)
+		// Minimum execution time: 35_376_000 picoseconds.
+		Weight::from_parts(130_062_000, 3_595)
 			.saturating_add(T::DbWeight::get().reads(3_u64))
 			.saturating_add(T::DbWeight::get().writes(4_u64))
 	}
@@ -345,8 +348,8 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `1485`
 		//  Estimated: `14015`
-		// Minimum execution time: 213_322_000 picoseconds.
-		Weight::from_parts(664_045_000, 14_015)
+		// Minimum execution time: 200_803_000 picoseconds.
+		Weight::from_parts(742_731_000, 14_015)
 			.saturating_add(T::DbWeight::get().reads(22_u64))
 			.saturating_add(T::DbWeight::get().writes(20_u64))
 	}
@@ -368,10 +371,10 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Proof: `Market::Held` (`max_values`: None, `max_size`: Some(56), added: 2531, mode: `MaxEncodedLen`)
 	fn kudos_reserve() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `2625`
+		//  Measured:  `2639`
 		//  Estimated: `4474`
-		// Minimum execution time: 111_758_000 picoseconds.
-		Weight::from_parts(332_675_000, 4_474)
+		// Minimum execution time: 116_517_000 picoseconds.
+		Weight::from_parts(435_855_000, 4_474)
 			.saturating_add(T::DbWeight::get().reads(8_u64))
 			.saturating_add(T::DbWeight::get().writes(22_u64))
 	}
@@ -411,8 +414,8 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `48209`
 		//  Estimated: `88799`
-		// Minimum execution time: 464_312_000 picoseconds.
-		Weight::from_parts(1_457_755_000, 88_799)
+		// Minimum execution time: 471_422_000 picoseconds.
+		Weight::from_parts(1_683_204_000, 88_799)
 			.saturating_add(T::DbWeight::get().reads(37_u64))
 			.saturating_add(T::DbWeight::get().writes(28_u64))
 	}
@@ -500,8 +503,8 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `7321`
 		//  Estimated: `13261`
-		// Minimum execution time: 857_022_000 picoseconds.
-		Weight::from_parts(2_627_622_500, 13_261)
+		// Minimum execution time: 830_086_000 picoseconds.
+		Weight::from_parts(2_852_661_000, 13_261)
 			.saturating_add(T::DbWeight::get().reads(43_u64))
 			.saturating_add(T::DbWeight::get().writes(31_u64))
 	}
@@ -557,10 +560,63 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `6315`
 		//  Estimated: `9780`
-		// Minimum execution time: 603_341_000 picoseconds.
-		Weight::from_parts(1_807_120_000, 9_780)
+		// Minimum execution time: 659_662_000 picoseconds.
+		Weight::from_parts(2_293_329_000, 9_780)
 			.saturating_add(T::DbWeight::get().reads(26_u64))
 			.saturating_add(T::DbWeight::get().writes(13_u64))
+	}
+	/// Storage: `Holders::Appointed` (r:1 w:1)
+	/// Proof: `Holders::Appointed` (`max_values`: Some(1), `max_size`: Some(966), added: 1461, mode: `MaxEncodedLen`)
+	/// Storage: `Holders::Plans` (r:45 w:45)
+	/// Proof: `Holders::Plans` (`max_values`: None, `max_size`: Some(4644), added: 7119, mode: `MaxEncodedLen`)
+	/// Storage: `System::AuthorizedUpgrade` (r:0 w:1)
+	/// Proof: `System::AuthorizedUpgrade` (`max_values`: Some(1), `max_size`: Some(33), added: 528, mode: `MaxEncodedLen`)
+	/// Storage: `Holders::Holders` (r:0 w:1)
+	/// Proof: `Holders::Holders` (`max_values`: Some(1), `max_size`: Some(485), added: 980, mode: `MaxEncodedLen`)
+	/// Storage: `Holders::CounterForPlans` (r:0 w:1)
+	/// Proof: `Holders::CounterForPlans` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+	fn holders_accept() -> Weight {
+		// Proof Size summary in bytes:
+		//  Measured:  `3235`
+		//  Estimated: `321345`
+		// Minimum execution time: 83_308_000 picoseconds.
+		Weight::from_parts(306_795_000, 321_345)
+			.saturating_add(T::DbWeight::get().reads(46_u64))
+			.saturating_add(T::DbWeight::get().writes(49_u64))
+	}
+	/// Storage: `Holders::Holders` (r:1 w:0)
+	/// Proof: `Holders::Holders` (`max_values`: Some(1), `max_size`: Some(485), added: 980, mode: `MaxEncodedLen`)
+	/// Storage: `Timestamp::Now` (r:1 w:0)
+	/// Proof: `Timestamp::Now` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
+	/// Storage: `Holders::Plans` (r:46 w:1)
+	/// Proof: `Holders::Plans` (`max_values`: None, `max_size`: Some(4644), added: 7119, mode: `MaxEncodedLen`)
+	/// Storage: `Holders::NextPlan` (r:1 w:1)
+	/// Proof: `Holders::NextPlan` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+	/// Storage: `Holders::CounterForPlans` (r:1 w:1)
+	/// Proof: `Holders::CounterForPlans` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+	fn holders_propose() -> Weight {
+		// Proof Size summary in bytes:
+		//  Measured:  `185189`
+		//  Estimated: `328464`
+		// Minimum execution time: 345_073_000 picoseconds.
+		Weight::from_parts(1_174_476_000, 328_464)
+			.saturating_add(T::DbWeight::get().reads(50_u64))
+			.saturating_add(T::DbWeight::get().writes(3_u64))
+	}
+	/// Storage: `Holders::Holders` (r:1 w:0)
+	/// Proof: `Holders::Holders` (`max_values`: Some(1), `max_size`: Some(485), added: 980, mode: `MaxEncodedLen`)
+	/// Storage: `Holders::Plans` (r:1 w:1)
+	/// Proof: `Holders::Plans` (`max_values`: None, `max_size`: Some(4644), added: 7119, mode: `MaxEncodedLen`)
+	/// Storage: `Timestamp::Now` (r:1 w:0)
+	/// Proof: `Timestamp::Now` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
+	fn holders_agree() -> Weight {
+		// Proof Size summary in bytes:
+		//  Measured:  `5488`
+		//  Estimated: `8109`
+		// Minimum execution time: 44_455_000 picoseconds.
+		Weight::from_parts(165_780_000, 8_109)
+			.saturating_add(T::DbWeight::get().reads(3_u64))
+			.saturating_add(T::DbWeight::get().writes(1_u64))
 	}
 	/// Storage: `Family::Children` (r:1 w:0)
 	/// Proof: `Family::Children` (`max_values`: None, `max_size`: Some(84), added: 2559, mode: `MaxEncodedLen`)
@@ -578,8 +634,8 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `1214`
 		//  Estimated: `4679`
-		// Minimum execution time: 57_468_000 picoseconds.
-		Weight::from_parts(165_190_000, 4_679)
+		// Minimum execution time: 59_541_000 picoseconds.
+		Weight::from_parts(208_866_000, 4_679)
 			.saturating_add(T::DbWeight::get().reads(6_u64))
 	}
 }
@@ -624,8 +680,8 @@ impl WeightInfo for () {
 		// Proof Size summary in bytes:
 		//  Measured:  `1660`
 		//  Estimated: `6648`
-		// Minimum execution time: 144_939_000 picoseconds.
-		Weight::from_parts(498_210_000, 6_648)
+		// Minimum execution time: 132_097_000 picoseconds.
+		Weight::from_parts(509_265_000, 6_648)
 			.saturating_add(RocksDbWeight::get().reads(18_u64))
 			.saturating_add(RocksDbWeight::get().writes(7_u64))
 	}
@@ -681,8 +737,8 @@ impl WeightInfo for () {
 		// Proof Size summary in bytes:
 		//  Measured:  `47348`
 		//  Estimated: `87938`
-		// Minimum execution time: 411_257_000 picoseconds.
-		Weight::from_parts(1_352_530_000, 87_938)
+		// Minimum execution time: 397_945_000 picoseconds.
+		Weight::from_parts(1_414_134_000, 87_938)
 			.saturating_add(RocksDbWeight::get().reads(43_u64))
 			.saturating_add(RocksDbWeight::get().writes(14_u64))
 	}
@@ -708,8 +764,8 @@ impl WeightInfo for () {
 		// Proof Size summary in bytes:
 		//  Measured:  `1140`
 		//  Estimated: `3636`
-		// Minimum execution time: 82_916_000 picoseconds.
-		Weight::from_parts(258_335_000, 3_636)
+		// Minimum execution time: 81_415_000 picoseconds.
+		Weight::from_parts(314_268_000, 3_636)
 			.saturating_add(RocksDbWeight::get().reads(7_u64))
 			.saturating_add(RocksDbWeight::get().writes(6_u64))
 	}
@@ -767,8 +823,8 @@ impl WeightInfo for () {
 		// Proof Size summary in bytes:
 		//  Measured:  `53541`
 		//  Estimated: `94131`
-		// Minimum execution time: 1_548_698_000 picoseconds.
-		Weight::from_parts(4_855_550_000, 94_131)
+		// Minimum execution time: 1_515_170_000 picoseconds.
+		Weight::from_parts(5_688_738_000, 94_131)
 			.saturating_add(RocksDbWeight::get().reads(125_u64))
 			.saturating_add(RocksDbWeight::get().writes(54_u64))
 	}
@@ -796,8 +852,8 @@ impl WeightInfo for () {
 		// Proof Size summary in bytes:
 		//  Measured:  `2818`
 		//  Estimated: `55149`
-		// Minimum execution time: 122_351_000 picoseconds.
-		Weight::from_parts(430_335_000, 55_149)
+		// Minimum execution time: 116_326_000 picoseconds.
+		Weight::from_parts(434_751_000, 55_149)
 			.saturating_add(RocksDbWeight::get().reads(28_u64))
 			.saturating_add(RocksDbWeight::get().writes(4_u64))
 	}
@@ -821,8 +877,8 @@ impl WeightInfo for () {
 		// Proof Size summary in bytes:
 		//  Measured:  `382`
 		//  Estimated: `3595`
-		// Minimum execution time: 90_614_000 picoseconds.
-		Weight::from_parts(310_320_000, 3_595)
+		// Minimum execution time: 91_906_000 picoseconds.
+		Weight::from_parts(361_149_000, 3_595)
 			.saturating_add(RocksDbWeight::get().reads(5_u64))
 			.saturating_add(RocksDbWeight::get().writes(5_u64))
 	}
@@ -840,8 +896,8 @@ impl WeightInfo for () {
 		// Proof Size summary in bytes:
 		//  Measured:  `297`
 		//  Estimated: `3595`
-		// Minimum execution time: 37_933_000 picoseconds.
-		Weight::from_parts(119_860_000, 3_595)
+		// Minimum execution time: 35_376_000 picoseconds.
+		Weight::from_parts(130_062_000, 3_595)
 			.saturating_add(RocksDbWeight::get().reads(3_u64))
 			.saturating_add(RocksDbWeight::get().writes(4_u64))
 	}
@@ -863,8 +919,8 @@ impl WeightInfo for () {
 		// Proof Size summary in bytes:
 		//  Measured:  `1485`
 		//  Estimated: `14015`
-		// Minimum execution time: 213_322_000 picoseconds.
-		Weight::from_parts(664_045_000, 14_015)
+		// Minimum execution time: 200_803_000 picoseconds.
+		Weight::from_parts(742_731_000, 14_015)
 			.saturating_add(RocksDbWeight::get().reads(22_u64))
 			.saturating_add(RocksDbWeight::get().writes(20_u64))
 	}
@@ -886,10 +942,10 @@ impl WeightInfo for () {
 	/// Proof: `Market::Held` (`max_values`: None, `max_size`: Some(56), added: 2531, mode: `MaxEncodedLen`)
 	fn kudos_reserve() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `2625`
+		//  Measured:  `2639`
 		//  Estimated: `4474`
-		// Minimum execution time: 111_758_000 picoseconds.
-		Weight::from_parts(332_675_000, 4_474)
+		// Minimum execution time: 116_517_000 picoseconds.
+		Weight::from_parts(435_855_000, 4_474)
 			.saturating_add(RocksDbWeight::get().reads(8_u64))
 			.saturating_add(RocksDbWeight::get().writes(22_u64))
 	}
@@ -929,8 +985,8 @@ impl WeightInfo for () {
 		// Proof Size summary in bytes:
 		//  Measured:  `48209`
 		//  Estimated: `88799`
-		// Minimum execution time: 464_312_000 picoseconds.
-		Weight::from_parts(1_457_755_000, 88_799)
+		// Minimum execution time: 471_422_000 picoseconds.
+		Weight::from_parts(1_683_204_000, 88_799)
 			.saturating_add(RocksDbWeight::get().reads(37_u64))
 			.saturating_add(RocksDbWeight::get().writes(28_u64))
 	}
@@ -1018,8 +1074,8 @@ impl WeightInfo for () {
 		// Proof Size summary in bytes:
 		//  Measured:  `7321`
 		//  Estimated: `13261`
-		// Minimum execution time: 857_022_000 picoseconds.
-		Weight::from_parts(2_627_622_500, 13_261)
+		// Minimum execution time: 830_086_000 picoseconds.
+		Weight::from_parts(2_852_661_000, 13_261)
 			.saturating_add(RocksDbWeight::get().reads(43_u64))
 			.saturating_add(RocksDbWeight::get().writes(31_u64))
 	}
@@ -1075,10 +1131,63 @@ impl WeightInfo for () {
 		// Proof Size summary in bytes:
 		//  Measured:  `6315`
 		//  Estimated: `9780`
-		// Minimum execution time: 603_341_000 picoseconds.
-		Weight::from_parts(1_807_120_000, 9_780)
+		// Minimum execution time: 659_662_000 picoseconds.
+		Weight::from_parts(2_293_329_000, 9_780)
 			.saturating_add(RocksDbWeight::get().reads(26_u64))
 			.saturating_add(RocksDbWeight::get().writes(13_u64))
+	}
+	/// Storage: `Holders::Appointed` (r:1 w:1)
+	/// Proof: `Holders::Appointed` (`max_values`: Some(1), `max_size`: Some(966), added: 1461, mode: `MaxEncodedLen`)
+	/// Storage: `Holders::Plans` (r:45 w:45)
+	/// Proof: `Holders::Plans` (`max_values`: None, `max_size`: Some(4644), added: 7119, mode: `MaxEncodedLen`)
+	/// Storage: `System::AuthorizedUpgrade` (r:0 w:1)
+	/// Proof: `System::AuthorizedUpgrade` (`max_values`: Some(1), `max_size`: Some(33), added: 528, mode: `MaxEncodedLen`)
+	/// Storage: `Holders::Holders` (r:0 w:1)
+	/// Proof: `Holders::Holders` (`max_values`: Some(1), `max_size`: Some(485), added: 980, mode: `MaxEncodedLen`)
+	/// Storage: `Holders::CounterForPlans` (r:0 w:1)
+	/// Proof: `Holders::CounterForPlans` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+	fn holders_accept() -> Weight {
+		// Proof Size summary in bytes:
+		//  Measured:  `3235`
+		//  Estimated: `321345`
+		// Minimum execution time: 83_308_000 picoseconds.
+		Weight::from_parts(306_795_000, 321_345)
+			.saturating_add(RocksDbWeight::get().reads(46_u64))
+			.saturating_add(RocksDbWeight::get().writes(49_u64))
+	}
+	/// Storage: `Holders::Holders` (r:1 w:0)
+	/// Proof: `Holders::Holders` (`max_values`: Some(1), `max_size`: Some(485), added: 980, mode: `MaxEncodedLen`)
+	/// Storage: `Timestamp::Now` (r:1 w:0)
+	/// Proof: `Timestamp::Now` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
+	/// Storage: `Holders::Plans` (r:46 w:1)
+	/// Proof: `Holders::Plans` (`max_values`: None, `max_size`: Some(4644), added: 7119, mode: `MaxEncodedLen`)
+	/// Storage: `Holders::NextPlan` (r:1 w:1)
+	/// Proof: `Holders::NextPlan` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+	/// Storage: `Holders::CounterForPlans` (r:1 w:1)
+	/// Proof: `Holders::CounterForPlans` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+	fn holders_propose() -> Weight {
+		// Proof Size summary in bytes:
+		//  Measured:  `185189`
+		//  Estimated: `328464`
+		// Minimum execution time: 345_073_000 picoseconds.
+		Weight::from_parts(1_174_476_000, 328_464)
+			.saturating_add(RocksDbWeight::get().reads(50_u64))
+			.saturating_add(RocksDbWeight::get().writes(3_u64))
+	}
+	/// Storage: `Holders::Holders` (r:1 w:0)
+	/// Proof: `Holders::Holders` (`max_values`: Some(1), `max_size`: Some(485), added: 980, mode: `MaxEncodedLen`)
+	/// Storage: `Holders::Plans` (r:1 w:1)
+	/// Proof: `Holders::Plans` (`max_values`: None, `max_size`: Some(4644), added: 7119, mode: `MaxEncodedLen`)
+	/// Storage: `Timestamp::Now` (r:1 w:0)
+	/// Proof: `Timestamp::Now` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
+	fn holders_agree() -> Weight {
+		// Proof Size summary in bytes:
+		//  Measured:  `5488`
+		//  Estimated: `8109`
+		// Minimum execution time: 44_455_000 picoseconds.
+		Weight::from_parts(165_780_000, 8_109)
+			.saturating_add(RocksDbWeight::get().reads(3_u64))
+			.saturating_add(RocksDbWeight::get().writes(1_u64))
 	}
 	/// Storage: `Family::Children` (r:1 w:0)
 	/// Proof: `Family::Children` (`max_values`: None, `max_size`: Some(84), added: 2559, mode: `MaxEncodedLen`)
@@ -1096,8 +1205,8 @@ impl WeightInfo for () {
 		// Proof Size summary in bytes:
 		//  Measured:  `1214`
 		//  Estimated: `4679`
-		// Minimum execution time: 57_468_000 picoseconds.
-		Weight::from_parts(165_190_000, 4_679)
+		// Minimum execution time: 59_541_000 picoseconds.
+		Weight::from_parts(208_866_000, 4_679)
 			.saturating_add(RocksDbWeight::get().reads(6_u64))
 	}
 }
