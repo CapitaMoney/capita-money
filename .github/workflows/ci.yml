@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # by hand, and by iphone-queue when a job has been started again too often
+  workflow_dispatch:
 permissions:
   contents: read
 env:
