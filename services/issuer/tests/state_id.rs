@@ -961,7 +961,7 @@ fn the_card_gives_the_same_person_as_the_passport() {
     let early = desk.ids.result(&check, &ME, &word, NOW);
     assert!(matches!(early, Err(Unfit::Later(_))));
     let (kind, person) = desk.ids.result(&check, &ME, &word, NOW).unwrap();
-    assert_eq!(kind.proof(), "eid-de");
+    assert_eq!(kind.proof(), "eid");
     same_as_passport(&person);
     // asked again, the office is not
     assert!(desk.ids.result(&check, &ME, &word, NOW).is_ok());

@@ -71,7 +71,7 @@ impl Kind {
     pub const fn proof(self) -> &'static str {
         match self {
             Self::Wallet => "eudi-pid",
-            Self::CardPhone | Self::CardComputer => "eid-de",
+            Self::CardPhone | Self::CardComputer => "eid",
         }
     }
 }
