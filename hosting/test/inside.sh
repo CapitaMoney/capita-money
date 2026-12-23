@@ -92,8 +92,9 @@ capita-host back; well || no "not well after back"
 [ "$(readlink /opt/capita/now)" = "versions/$version" ] || no "back did not turn"
 
 say "changed programs are noticed"
-cp -a /opt/capita/now/bin/capita-works /tmp/w; echo >> /opt/capita/now/bin/capita-works
-capita-host check >/tmp/check && no "a changed program was not noticed"; grep "capita-works" /tmp/check; cp -a /tmp/w /opt/capita/now/bin/capita-works
+# A running program cannot be written to, only replaced.
+one=/opt/capita/now/bin/capita-works; mv $one /tmp/w; { cat /tmp/w; echo; } > $one; chmod 755 $one
+capita-host check >/tmp/check && no "a changed program was not noticed"; grep "capita-works" /tmp/check; mv /tmp/w $one
 
 say "restore"
 rm /var/lib/capita/door/mark
