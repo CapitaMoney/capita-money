@@ -108,7 +108,7 @@ test = false
 # every_secs = 60
 
 # Where the chat is, told to the apps (ADR 0070): `capita-chat-mailbox
-# <configuration> check` prints the mailbox's key. Without it the apps have no
+# <configuration> key` prints the mailbox's key. Without it the apps have no
 # chat.
 # [chat]
 # relays = ["https://relay.example.org"]

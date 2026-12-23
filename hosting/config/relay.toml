@@ -1,0 +1,25 @@
+# Chat relay (ADR 0039). Written once by capita-host; yours to change.
+# After a change: sudo systemctl restart capita-relay
+#
+# It passes on what it cannot read. In the router, send these to this computer:
+#   443/tcp  -> 3443      7842/udp -> 7842      3478/udp -> 3478
+http = "127.0.0.1:3340"
+public_urls = ["https://@DOMAIN@"]
+quic = "0.0.0.0:7842"
+# Tells phones their public address before a video call.
+stun = "0.0.0.0:3478"
+
+[tls]
+https = "0.0.0.0:3443"
+
+# A free certificate from Let's Encrypt, renewed by itself.
+[tls.acme]
+domains = ["@DOMAIN@"]
+contact = []
+cache_dir = "/var/lib/capita/relay/acme"
+
+[limits]
+bytes_per_second = 2097152
+burst_bytes = 4194304
+accept_per_second = 50.0
+accept_burst = 100

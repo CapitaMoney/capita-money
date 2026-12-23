@@ -89,7 +89,7 @@ pub struct ChatPlace {
     pub stun: Vec<String>,
 }
 
-/// The mailbox of the chat (`capita-chat-mailbox … check` prints both).
+/// The mailbox of the chat (`capita-chat-mailbox … key` prints both).
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChatMailbox {

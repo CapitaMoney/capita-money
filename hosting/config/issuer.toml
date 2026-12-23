@@ -1,0 +1,28 @@
+# Identity service (ADR 0014). Written once by capita-host; yours to change.
+# After a change: sudo systemctl restart capita-issuer
+# Every setting, explained: services/issuer/issuer.example.toml in the code.
+#
+# This role handles data of real people. It is given by the community, not
+# taken: the chain lists the service and its key first.
+listen = "127.0.0.1:8787"
+rules = "@RULES@"
+store = "/var/lib/capita/issuer/issuer-store.jsonl"
+
+[host]
+audience = "@AUDIENCE@"
+# Number of this service on the list of the chain.
+issuer = @NUMBER@
+
+[keys]
+signing_seed_file = "/etc/capita/issuer/secrets/signing-seed.hex"
+# The secret behind the person keys. NEVER make a new one for a chain people
+# use: the same person would then count twice. It comes from the share holders
+# (put a [keys.shared] section here instead) or from the service before.
+person_key_secret_file = "@PERSON_KEY@"
+
+[policy]
+allow_name_change = true
+
+[checks]
+# Believes whatever it is told. Only for a chain to try things out.
+test = @TRIAL@

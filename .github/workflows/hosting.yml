@@ -1,0 +1,96 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# The hosting packages (ADR 0100): built for three processors, tried on a real
+# systemd (x86-64 and arm64) and in emulation (RISC-V), and built a second time
+# on another machine to see that the bytes are the same. Runs when the kit
+# changes, or by hand; not needed for a merge.
+name: hosting
+on:
+  pull_request:
+    paths: ["hosting/**", "tools/host/**", ".github/workflows/hosting.yml"]
+  push:
+    branches: [main]
+    paths: ["hosting/**", "tools/host/**", ".github/workflows/hosting.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: hosting-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86-64, arm64, riscv64]
+    steps:
+      # the whole history: the version counts the commits
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+      - run: JOBS=4 MEMORY=14g hosting/build.sh --arch ${{ matrix.arch }}
+      - run: mkdir out && mv hosting/dist/*/* out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hosting-${{ matrix.arch }}
+          path: out/*
+  try:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86-64, on: ubuntu-latest, how: run.sh }
+          - { arch: arm64, on: ubuntu-24.04-arm, how: run.sh }
+          - { arch: riscv64, on: ubuntu-latest, how: foreign.sh }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: hosting-${{ matrix.arch }}
+          path: given
+      - run: hosting/test/${{ matrix.how }} given/capita-host-*-${{ matrix.arch }}.tar.gz
+  # Everything for one processor once more, on another machine: the same bytes?
+  again:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+      - run: JOBS=4 MEMORY=14g hosting/build.sh --arch x86-64 --fresh
+      - uses: actions/download-artifact@v4
+        with:
+          name: hosting-x86-64
+          path: first
+      - run: |
+          cat first/SHA256SUMS hosting/dist/*/SHA256SUMS
+          diff first/SHA256SUMS hosting/dist/*/SHA256SUMS
+  # One list of all hashes, once a second machine has found the same.
+  hashes:
+    needs: [build, try, again]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: each
+          pattern: hosting-*
+      # The chain's own program is in each part and must be the same in all.
+      - run: |
+          mkdir all
+          for f in each/*/*; do
+            n=$(basename "$f"); [ "$n" = SHA256SUMS ] && continue
+            [ ! -e "all/$n" ] || cmp "$f" "all/$n"
+            cp "$f" "all/$n"
+          done
+          cd all && sha256sum -- * | tee SHA256SUMS && cat SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hosting-hashes
+          path: all/SHA256SUMS

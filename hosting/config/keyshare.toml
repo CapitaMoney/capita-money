@@ -1,0 +1,16 @@
+# Share holder of the person key (ADR 0038). Written once by capita-host;
+# yours to change. After a change: sudo systemctl restart capita-keyshare
+listen = "127.0.0.1:9101"
+# Where the other holders and the identity service reach this one.
+url = "@URL@"
+rules = "@RULES@"
+seed_file = "/etc/capita/keyshare/secrets/holder.seed"
+# Written by the ceremony; take the comment signs away afterwards.
+# share_file = "/var/lib/capita/keyshare/holder.share"
+# record_file = "/var/lib/capita/keyshare/key-record.json"
+board = false
+
+# The identity services this holder answers.
+# [[clients]]
+# name = "identity service 1"
+# key = "64 hexadecimal digits"

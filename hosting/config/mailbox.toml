@@ -1,0 +1,32 @@
+# Chat mailbox and mirror of the texts (ADR 0039, 0055). Written once by
+# capita-host; yours to change. After a change: sudo systemctl restart capita-mailbox
+data_dir = "/var/lib/capita/mailbox/data"
+rules = "@RULES@"
+key_file = "/etc/capita/mailbox/secrets/mailbox-key.hex"
+# Relays devices reach this mailbox through: no port has to be open for it.
+relays = [@RELAYS@]
+# With fixed ports, open in the router, most devices come without a relay:
+# bind = ["0.0.0.0:7843", "[::]:7843"]
+publish_direct = true
+# Your own limits.
+max_boxes = 1000
+max_forums = 100
+sweep_minutes = 60
+
+[content]
+dir = "/var/lib/capita/mailbox/content"
+# Other hosts to copy newer texts from: their hop.toml files.
+copy_from = []
+
+# Offers of the sellers, their photos and sealed order letters (ADR 0090).
+# While the rules keep the market closed nothing is taken. Each seller may
+# bring up to 40 MB: 100 sellers are 4 GB at most.
+[market]
+dir = "/var/lib/capita/mailbox/market"
+# Other hosts to copy newer lists from: their hop.toml files.
+copy_from = []
+max_sellers = 100
+
+[chain]
+node = "http://127.0.0.1:9944"
+audience = "@AUDIENCE@"
