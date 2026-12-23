@@ -61,6 +61,8 @@ pub struct Slip {
     pub offer: Hash,
     /// [`Offer::id`]: the item on the ledger.
     pub item: [u8; 32],
+    /// The account that pays.
+    pub buyer: Account,
     /// What is paid, in cents: price, and the effort fee if it is sent.
     pub amount: u64,
     /// How it is delivered.
@@ -106,6 +108,7 @@ impl Slip {
         let mut out = vec![VERSION];
         out.extend_from_slice(&self.offer);
         out.extend_from_slice(&self.item);
+        out.extend_from_slice(&self.buyer);
         out.extend_from_slice(&self.amount.to_le_bytes());
         out.push(match self.delivery {
             Delivery::Digital => 0,
@@ -126,6 +129,7 @@ impl Slip {
         let slip = Self {
             offer: r.array("offer")?,
             item: r.array("item")?,
+            buyer: r.array("buyer")?,
             amount: u64_of(&mut r, "amount")?,
             delivery: match r.u8("delivery")? {
                 0 => Delivery::Digital,
@@ -161,6 +165,8 @@ impl Slip {
                 Err(Fault::OtherPurchase(what))
             }
         };
+        // Somebody else paid under this order number: the buyer did not.
+        same(sale.buyer.0 == self.buyer, "buyer")?;
         same(sale.item == self.item, "item")?;
         same(
             u128::from(self.amount) == sale.amount.cents().into(),

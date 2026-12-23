@@ -13,6 +13,7 @@ use capita_chat_net::content::hex;
 use capita_keys::encoding::sha256;
 use capita_keys::types::Audience;
 
+use crate::bytes::{u64_of, Reader};
 use crate::notice::Notice;
 use crate::offer::Offer;
 use crate::rules::MarketRules;
@@ -62,6 +63,11 @@ impl MemoryKeep {
             held: Mutex::new(held),
             changed: Mutex::default(),
         }
+    }
+
+    /// These changes were not written after all: they are handed out again.
+    pub fn again(&self, names: impl IntoIterator<Item = String>) {
+        lock(&self.changed).extend(names);
     }
 
     /// What changed since the last call.
@@ -172,6 +178,10 @@ fn offer_name(offer: &Hash) -> String {
 fn photo_name(photo: &Hash) -> String {
     format!("p-{}", hex(photo))
 }
+/// The last list of a seller that was dropped: nothing older comes back.
+fn floor_name(account: &Account) -> String {
+    format!("f-{}", hex(account))
+}
 fn notice_name(account: &Account, offer: &[u8; 32]) -> String {
     format!("n-{}{}", hex(account), hex(offer))
 }
@@ -188,8 +198,10 @@ struct Stand {
 struct State {
     stands: BTreeMap<Account, Stand>,
     notices: BTreeMap<(Account, [u8; 32]), Notice>,
-    /// How many shelves name a photo; at none it is dropped.
-    photos: BTreeMap<Hash, usize>,
+    /// Which offers name a photo (seller, id); without any it is dropped.
+    photos: BTreeMap<Hash, BTreeSet<(Account, [u8; 32])>>,
+    /// Heads of dropped shelves.
+    floors: BTreeMap<Account, Head>,
 }
 
 /// An offer as it is found: whose, and which.
@@ -254,6 +266,18 @@ impl<K: Keep> Catalog<K> {
             state.count(&stand, true);
             state.stands.insert(stand.signed.shelf.account, stand);
         }
+        for name in names.iter().filter(|n| n.starts_with("f-")) {
+            let read = |bytes: Vec<u8>| {
+                let mut r = Reader::new(&bytes);
+                let account: Account = r.array("account").ok()?;
+                let version = u64_of(&mut r, "version").ok()?;
+                let digest = r.array("digest").ok()?;
+                Some((account, Head { version, digest }))
+            };
+            if let Some((account, head)) = keep.get(name).and_then(read) {
+                state.floors.insert(account, head);
+            }
+        }
         for name in names.iter().filter(|n| n.starts_with("n-")) {
             if let Some(n) = keep.get(name).and_then(|b| Notice::from_bytes(&b).ok()) {
                 state.notices.insert((n.account, n.offer), n);
@@ -305,10 +329,24 @@ impl<K: Keep> Catalog<K> {
             .collect()
     }
 
-    /// The head of a seller's shelf, valid or not: nothing older comes in.
+    /// The head of a seller's newest shelf, valid, dropped or neither:
+    /// nothing older comes in.
     #[must_use]
     pub fn head(&self, account: &Account) -> Option<Head> {
-        lock(&self.state).stands.get(account).map(|s| s.head)
+        lock(&self.state).newest(account)
+    }
+
+    /// Whether it holds a shelf of this seller.
+    #[must_use]
+    pub fn holds(&self, account: &Account) -> bool {
+        lock(&self.state).stands.contains_key(account)
+    }
+
+    /// The last day of a seller's shelf, also when it is over.
+    #[must_use]
+    pub fn until_day(&self, account: &Account) -> Option<u32> {
+        let state = lock(&self.state);
+        state.stands.get(account).map(|s| s.signed.shelf.until_day)
     }
 
     /// A seller's shelf, if it is valid at `now`.
@@ -351,9 +389,23 @@ impl<K: Keep> Catalog<K> {
     }
 
     /// Drops a seller's shelf (they may not sell any more, or the key that
-    /// signed was taken from the account).
+    /// signed was taken from the account). An older one that has not run out
+    /// does not come back in its place.
     pub fn drop_shelf(&self, account: &Account) {
-        self.take_out(&mut lock(&self.state), account);
+        let mut state = lock(&self.state);
+        if let Some(head) = state.stands.get(account).map(|s| s.head) {
+            let kept = [
+                account.as_slice(),
+                &head.version.to_le_bytes(),
+                &head.digest,
+            ]
+            .concat();
+            if let Err(e) = self.keep.put(&floor_name(account), &kept) {
+                tracing::warn!("a dropped shelf was not noted: {e}");
+            }
+            state.floors.insert(*account, head);
+        }
+        self.take_out(&mut state, account);
     }
 
     fn take_out(&self, state: &mut State, account: &Account) {
@@ -400,7 +452,7 @@ impl<K: Keep> Catalog<K> {
         let account = signed.shelf.account;
         let mut state = lock(&self.state);
         let old = state.stands.get(&account).cloned();
-        if old.as_ref().is_some_and(|s| s.head > head) {
+        if state.newest(&account).is_some_and(|newest| newest > head) {
             return Err(Fault::Outdated);
         }
         let (mut held, mut ids, mut photos) = (BTreeMap::new(), BTreeSet::new(), BTreeMap::new());
@@ -409,7 +461,7 @@ impl<K: Keep> Catalog<K> {
             let known = old.as_ref().and_then(|s| s.offers.get(&listed.offer));
             let found = match known {
                 Some(offer) => Ok(offer.clone()),
-                None => self.read(&listed.offer, offers).map(Arc::new),
+                None => self.read(&listed.offer, offers, now).map(Arc::new),
             };
             let found = found.and_then(|offer| {
                 if offer.category != listed.category {
@@ -455,10 +507,10 @@ impl<K: Keep> Catalog<K> {
             head,
             offers: held,
         };
-        state.count(&stand, true);
         if let Some(old) = &old {
             state.count(old, false);
         }
+        state.count(&stand, true);
         state.stands.insert(account, stand);
         if let Some(old) = old {
             self.sweep(&mut state, &old);
@@ -467,13 +519,24 @@ impl<K: Keep> Catalog<K> {
     }
 
     /// An offer among the bytes that came along.
-    fn read(&self, hash: &Hash, offers: &BTreeMap<Hash, Vec<u8>>) -> Result<Offer, Fault> {
+    fn read(
+        &self,
+        hash: &Hash,
+        offers: &BTreeMap<Hash, Vec<u8>>,
+        now: u64,
+    ) -> Result<Offer, Fault> {
         let bytes = offers.get(hash).ok_or(Fault::Malformed("missing offer"))?;
         if sha256(bytes) != *hash {
             return Err(Fault::Malformed("another offer"));
         }
         let offer = Offer::from_bytes(bytes)?;
         offer.check(&self.rules)?;
+        // Of tomorrow at most (a phone east of here): „newest first" is not
+        // for sale.
+        let tomorrow = now.checked_div(86_400).unwrap_or(0).saturating_add(1);
+        if u64::from(offer.since) > tomorrow {
+            return Err(Fault::Field("since"));
+        }
         Ok(offer)
     }
 
@@ -485,7 +548,7 @@ impl<K: Keep> Catalog<K> {
                 self.keep.remove(&offer_name(hash));
             }
             for p in &offer.photos {
-                if state.photos.get(&p.sha256).is_some_and(|n| *n == 0) {
+                if state.photos.get(&p.sha256).is_some_and(BTreeSet::is_empty) {
                     state.photos.remove(&p.sha256);
                     self.keep.remove(&photo_name(&p.sha256));
                 }
@@ -512,6 +575,19 @@ impl<K: Keep> Catalog<K> {
         for account in gone {
             self.take_out(&mut state, &account);
         }
+        // Whatever is older than a dropped shelf has run out by then.
+        let longest = u64::from(self.rules.days.saturating_add(grace));
+        let over = |h: &Head| {
+            let day = h.version.checked_div(86_400).unwrap_or(0);
+            day.saturating_add(longest) < today
+        };
+        state.floors.retain(|account, head| {
+            let stays = !over(head);
+            if !stays {
+                self.keep.remove(&floor_name(account));
+            }
+            stays
+        });
     }
 
     /// Takes a guard's note; answers whether it is news.
@@ -532,6 +608,16 @@ impl<K: Keep> Catalog<K> {
         Ok(true)
     }
 
+    /// Deletes the photos that only offers taken down name. For hosts: what
+    /// was taken down is not kept. (The seller's phone keeps its own: a note
+    /// can be taken back.)
+    pub fn clear_removed(&self) {
+        let state = lock(&self.state);
+        for hash in state.photos.keys().filter(|h| !state.shows(h)) {
+            self.keep.remove(&photo_name(hash));
+        }
+    }
+
     /// The guards' notes, after `after` in the order of seller and offer.
     #[must_use]
     pub fn notices(&self, after: Option<(Account, [u8; 32])>, most: usize) -> Vec<Notice> {
@@ -548,6 +634,14 @@ impl<K: Keep> Catalog<K> {
     #[must_use]
     pub fn removed(&self, seller: &Account, offer: &[u8; 32]) -> Option<Notice> {
         lock(&self.state).removed(seller, offer).copied()
+    }
+
+    /// The bytes of an offer on a shelf, also of one that was taken down:
+    /// for its seller, whose whole list a host wants.
+    #[must_use]
+    pub fn own_bytes(&self, seller: &Account, hash: &Hash) -> Option<Vec<u8>> {
+        let state = lock(&self.state);
+        state.stands.get(seller)?.offers.get(hash)?.to_bytes().ok()
     }
 
     /// The bytes of an offer that is shown at `now`.
@@ -607,14 +701,20 @@ impl<K: Keep> Catalog<K> {
             .into_iter()
             .flat_map(|s| s.offers.values())
             .flat_map(|o| o.photos.iter().copied())
-            .filter(|p| seen.insert(p.sha256) && !self.keep.has(&photo_name(&p.sha256)))
+            .filter(|p| {
+                seen.insert(p.sha256)
+                    && state.shows(&p.sha256)
+                    && !self.keep.has(&photo_name(&p.sha256))
+            })
             .collect()
     }
 
     /// A photo a shown offer names.
     #[must_use]
     pub fn photo(&self, hash: &Hash) -> Option<Vec<u8>> {
-        lock(&self.state).photos.get(hash)?;
+        if !lock(&self.state).shows(hash) {
+            return None;
+        }
         self.keep.get(&photo_name(hash))
     }
 
@@ -632,7 +732,7 @@ impl<K: Keep> Catalog<K> {
         }
         crate::photo::check(bytes)?;
         let state = lock(&self.state);
-        if !state.photos.contains_key(hash) {
+        if !state.shows(hash) {
             return Err(Fault::Gone);
         }
         // As large as an offer says, or a seller's share of the space would
@@ -657,15 +757,30 @@ impl State {
         self.notices.get(&(*seller, *offer)).filter(|n| n.removed)
     }
 
-    /// Counts the photos of a stand in, or out again.
+    /// The newest shelf there ever was here.
+    fn newest(&self, account: &Account) -> Option<Head> {
+        let held = self.stands.get(account).map(|s| s.head);
+        held.max(self.floors.get(account).copied())
+    }
+
+    /// Whether an offer that was not taken down names this photo.
+    fn shows(&self, photo: &Hash) -> bool {
+        let named = self.photos.get(photo);
+        named.is_some_and(|n| n.iter().any(|(who, id)| self.removed(who, id).is_none()))
+    }
+
+    /// Notes the photos of a stand, or strikes them out again.
     fn count(&mut self, stand: &Stand, add: bool) {
-        for p in stand.offers.values().flat_map(|o| &o.photos) {
-            let n = self.photos.entry(p.sha256).or_insert(0);
-            *n = if add {
-                n.saturating_add(1)
-            } else {
-                n.saturating_sub(1)
-            };
+        let account = stand.signed.shelf.account;
+        for offer in stand.offers.values() {
+            for p in &offer.photos {
+                let named = self.photos.entry(p.sha256).or_default();
+                if add {
+                    named.insert((account, offer.id));
+                } else {
+                    named.remove(&(account, offer.id));
+                }
+            }
         }
     }
 }

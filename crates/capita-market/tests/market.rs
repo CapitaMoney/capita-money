@@ -113,6 +113,7 @@ fn post() -> Choice {
         country: Some(*b"FR"),
         address: "Erika Muster, 1 Rue, Paris".into(),
         note: "bitte klingeln".into(),
+        buyer: account(2),
     }
 }
 
@@ -270,6 +271,16 @@ async fn whoever_pays_less_or_something_else_is_found_out() {
         let got = sells.ordered(&seller.account, &p.order).await.unwrap();
         assert_eq!(got.fits, Err(Fault::OtherPurchase(what)));
     }
+    // Somebody else pays under this order number, all else as ordered: the
+    // buyer has bought nothing, and the seller is told.
+    let thief = w.chain.member(3, true);
+    w.pay(7, &thief, &p);
+    assert_eq!(
+        buys.stands(&p.order).await,
+        Err(Fault::OtherPurchase("order"))
+    );
+    let got = sells.ordered(&seller.account, &p.order).await.unwrap();
+    assert_eq!(got.fits, Err(Fault::OtherPurchase("buyer")));
     // The seller raised the price meanwhile: the old order still fits the
     // offer the buyer saw.
     let mut dearer = bike(1);
@@ -278,6 +289,13 @@ async fn whoever_pays_less_or_something_else_is_found_out() {
     fine(&w.publish(&sells, &seller, vec![dearer], &[]).await.unwrap());
     let got = sells.ordered(&seller.account, &p.order).await.unwrap();
     assert_eq!(got.fits, Ok(()));
+    // Bought long after it was taken off the list, with an app that looks
+    // away: that is no order.
+    let mut late = w.pay(7, &buyer, &p);
+    late.bought = Timestamp::from_secs(NOW + 7_200);
+    w.chain.buy(7, &late);
+    let got = sells.ordered(&seller.account, &p.order).await.unwrap();
+    assert_eq!(got.fits, Err(Fault::OtherPurchase("time")));
     // A new order for the old price is not even written.
     assert_eq!(
         buys.order(&seller.account, &hash, post()).await,
@@ -401,6 +419,7 @@ async fn a_digital_work_has_to_be_in_the_registry() {
         country: None,
         address: String::new(),
         note: String::new(),
+        buyer: account(2),
     };
     let order = buys.order(&seller.account, &found[0].hash, choice.clone());
     assert_eq!(order.await.unwrap().amount, 1);
@@ -471,7 +490,7 @@ async fn two_phones_of_one_seller_and_an_old_shelf() {
     let ask = Asking::from(&w.net.transport([9; 32]), &Hop::key([101; 32]))
         .await
         .unwrap();
-    let r = ask.publish(&raw, far.catalog(), NOW).await;
+    let r = ask.publish(&raw, far.catalog()).await;
     assert_eq!(r.unwrap_err().code(), "outdated");
     assert_eq!(host.catalog().all(NOW).len(), 3);
     // Both read an order.
@@ -702,6 +721,10 @@ async fn a_closed_market_takes_nothing_new() {
         w.publish(&phone, &seller, vec![bike(1)], &[]).await,
         Err(Fault::Closed)
     );
+    assert_eq!(
+        phone.sync().await[0].1.as_ref().unwrap_err().code(),
+        "closed"
+    );
     // A phone with other rules: the host says it.
     w.rules.open = true;
     let eager = w.phone(1, &[101]);
@@ -808,4 +831,213 @@ async fn over_real_connections() {
     assert_eq!(buyer.photo(&hash).await.unwrap(), picture);
     at.shutdown().await;
     mine.shutdown().await;
+}
+
+/// The second phone changed something without having seen the first one's
+/// list. Nothing is lost on either side.
+#[tokio::test]
+async fn two_phones_that_did_not_see_each_other_are_brought_together() {
+    let w = World::new();
+    let seller = w.chain.member(1, true);
+    let me = seller.account;
+    let keep = Arc::new(MemoryKeep::default());
+    let one = w.phone(1, &[101]);
+    let two = w.phone_with(4, &[101], keep.clone());
+    let host = w.host(101);
+    fine(
+        &w.publish(&one, &seller, vec![bike(1), bike(2), bike(5)], &[])
+            .await
+            .unwrap(),
+    );
+    fine(&two.sync_own(&me).await);
+    // The second one is cut off, changes 1, ends 2, adds 3.
+    let far = w.phone_with(5, &[], keep.clone());
+    let mut other = bike(1);
+    other.price = 9_000;
+    let ended = [[2; 32]];
+    w.publish(&far, &seller, vec![other, bike(3)], &ended)
+        .await
+        .unwrap();
+    // Meanwhile the first one adds 4 and ends 5.
+    w.chain.now.fetch_add(60, Ordering::SeqCst);
+    fine(
+        &w.publish(&one, &seller, vec![bike(4)], &[[5; 32]])
+            .await
+            .unwrap(),
+    );
+    // Back again, the second one changes something else. (Its list has the
+    // greater number by now: that alone wins nothing.)
+    w.chain.now.fetch_add(60, Ordering::SeqCst);
+    let back = w.phone_with(6, &[101], keep);
+    w.publish(&far, &seller, vec![], &[]).await.unwrap();
+    back.sync().await;
+    fine(&w.publish(&back, &seller, vec![], &[]).await.unwrap());
+    let mut there: Vec<_> = host
+        .catalog()
+        .all(NOW + 120)
+        .iter()
+        .map(|f| (f.offer.id[0], f.offer.price))
+        .collect();
+    there.sort_unstable();
+    assert_eq!(there, [(1, 9_000), (3, 10_000), (4, 10_000)]);
+    assert_eq!(host.catalog().desks(&me).len(), 2);
+    // And the first one takes that over.
+    one.sync().await;
+    assert_eq!(one.catalog().own(&me).len(), 3);
+    fine(&w.publish(&one, &seller, vec![], &[]).await.unwrap());
+    assert_eq!(host.catalog().all(NOW + 120).len(), 3);
+}
+
+#[tokio::test]
+async fn what_was_taken_down_is_not_kept_and_keeps_nothing_else_out() {
+    let w = World::new();
+    let h1 = w.host(101);
+    let seller = w.chain.member(1, true);
+    let keep = Arc::new(MemoryKeep::default());
+    let sells = w.phone_with(1, &[101], keep.clone());
+    let mut offer = bike(1);
+    offer.photos = vec![photo_of(&photo(1))];
+    let hash = offer.photos[0].sha256;
+    let offers = vec![offer, bike(2)];
+    fine(&w.publish(&sells, &seller, offers, &[]).await.unwrap());
+    assert!(h1.catalog().photo(&hash).is_some());
+    let t = w.net.transport([103; 32]);
+    let ask = Asking::from(&t, &Hop::key([101; 32])).await.unwrap();
+    let at = (seller.account, [1; 32]);
+    let note = Notice::sign(&guard(), &AUDIENCE, at, true, Reason::Junk, NOW);
+    ask.put_notice(&note).await.unwrap();
+    // The host has the photo no more and does not take it again.
+    assert!(ask.photo(&hash, &w.rules).await.unwrap().is_none());
+    assert_eq!(h1.catalog().put_photo(&hash, &photo(1)), Err(Fault::Gone));
+    assert!(h1.catalog().missing_photos(&seller.account).is_empty());
+    // A second host takes the list, though one offer on it is taken down.
+    sells.sync().await;
+    let h2 = w.host(102);
+    let both = w.phone_with(7, &[101, 102], keep);
+    fine(&both.push(&seller.account).await);
+    let ask2 = Asking::from(&t, &Hop::key([102; 32])).await.unwrap();
+    ask2.put_notice(&note).await.unwrap();
+    assert_eq!(h2.catalog().all(NOW).len(), 1);
+    // Taken back: the seller's phone still has the photo.
+    let back = Notice::sign(&guard(), &AUDIENCE, at, false, Reason::Junk, NOW + 1);
+    ask.put_notice(&back).await.unwrap();
+    both.sync().await;
+    fine(&both.push(&seller.account).await);
+    assert!(h1.catalog().photo(&hash).is_some());
+}
+
+#[tokio::test]
+async fn an_older_list_does_not_come_back_after_a_ban() {
+    let w = World::new();
+    let dir = std::env::temp_dir().join(format!("capita-market-floor-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let keep = Arc::new(FolderKeep::open(dir.clone()).unwrap());
+    let (host, t) = w.host_with(101, keep.clone());
+    let seller = w.chain.member(1, true);
+    let sells = w.phone(1, &[101]);
+    fine(
+        &w.publish(&sells, &seller, vec![bike(1)], &[])
+            .await
+            .unwrap(),
+    );
+    let old = sells.catalog().shelf(&seller.account, NOW).unwrap();
+    // Somebody kept the old list, with its offer.
+    let thief = w.phone(3, &[101]);
+    thief.sync().await;
+    w.chain.now.fetch_add(10, Ordering::SeqCst);
+    let end = [[1; 32]];
+    fine(
+        &w.publish(&sells, &seller, vec![bike(2)], &end)
+            .await
+            .unwrap(),
+    );
+    w.chain.ban(&seller.account, NOW + 1000);
+    host.tend().await;
+    assert!(host.catalog().sellers().is_empty());
+    t.shutdown().await;
+    let (host, _) = w.host_with(105, keep);
+    w.chain.now.store(NOW + 1001, Ordering::SeqCst);
+    let ask = Asking::from(&w.net.transport([9; 32]), &Hop::key([105; 32]))
+        .await
+        .unwrap();
+    let r = ask.publish(&old, thief.catalog()).await;
+    assert_eq!(r.unwrap_err().code(), "outdated");
+    // The list that was dropped may come back once the ban is over.
+    let new = sells.catalog().shelf(&seller.account, NOW).unwrap();
+    ask.publish(&new, sells.catalog()).await.unwrap();
+    assert_eq!(host.catalog().all(NOW + 1001).len(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn photos_as_large_as_said_and_offers_of_today() {
+    let w = World::new();
+    let host = w.host(101);
+    let seller = w.chain.member(1, true);
+    let sells = w.phone(1, &[101]);
+    let mut offer = bike(1);
+    offer.photos = vec![photo_of(&photo(1))];
+    offer.photos[0].bytes -= 1;
+    let r = w.publish(&sells, &seller, vec![offer], &[]).await;
+    assert_eq!(r, Err(Fault::Field("photos")));
+    assert!(host.catalog().sellers().is_empty());
+    // An offer of next month, first in „newest" for weeks: signed by hand.
+    let mut early = bike(2);
+    early.since = TODAY + 30;
+    let (mut shelf, _) = sells
+        .draft(seller.account, seller.device(), vec![bike(2)], &[])
+        .unwrap();
+    shelf.offers = vec![capita_market::shelf::Listed {
+        category: early.category,
+        offer: early.hash().unwrap(),
+    }];
+    let proof = seller.sign(&shelf.challenge(&AUDIENCE).unwrap());
+    let r = sells.publish(shelf, &[early], &[], proof).await;
+    assert_eq!(r, Err(Fault::Field("since")));
+}
+
+#[tokio::test]
+async fn what_the_store_did_not_take_is_handed_over_again() {
+    let keep = MemoryKeep::default();
+    keep.put("b-01", &[1]).unwrap();
+    keep.put("b-02", &[1]).unwrap();
+    keep.remove("b-02");
+    let first = keep.changes();
+    assert_eq!(first.len(), 2);
+    assert!(keep.changes().is_empty());
+    keep.again(first.iter().map(|(n, _)| n.clone()));
+    keep.put("b-01", &[2]).unwrap();
+    assert_eq!(
+        keep.changes(),
+        [
+            ("b-01".to_owned(), Some(vec![2])),
+            ("b-02".to_owned(), None)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn one_device_does_not_take_all_places() {
+    let w = World::new();
+    w.host(101);
+    let t = w.net.transport([9; 32]);
+    let at = Hop::key([101; 32]);
+    let mut open = Vec::new();
+    for _ in 0..4 {
+        open.push(Asking::from(&t, &at).await.unwrap());
+        assert!(open.last().unwrap().letter(&[0; 32]).await.is_ok());
+    }
+    let more = Asking::from(&t, &at).await;
+    assert!(match more {
+        Ok(more) => more.letter(&[0; 32]).await.is_err(),
+        Err(_) => true,
+    });
+    // Others still get in, and it too once it lets go.
+    let other = w.net.transport([10; 32]);
+    let ask = Asking::from(&other, &at).await.unwrap();
+    assert!(ask.letter(&[0; 32]).await.is_ok());
+    open.pop().unwrap().close();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let ask = Asking::from(&t, &at).await.unwrap();
+    assert!(ask.letter(&[0; 32]).await.is_ok());
 }

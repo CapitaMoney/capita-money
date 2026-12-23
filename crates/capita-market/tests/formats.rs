@@ -149,6 +149,11 @@ fn money_in_another_shape_and_banned_goods_are_refused_by_their_title() {
 fn words_are_compared_without_accents_and_signs() {
     assert_eq!(fold("  Größe: «ÉTÉ»  2,5 "), "groesse ete 2 5");
     assert_eq!(fold("ЧАСЫ 手表"), "часы 手表");
+    // Written another way it is the same word: dots as a sign of their own,
+    // signs nobody sees, letters of double width.
+    assert_eq!(fold("Gro\u{308}\u{df}e E\u{301}te\u{301}"), "groesse ete");
+    assert_eq!(fold("Gut\u{200e}sch\u{2066}ein\u{200f}"), "gutschein");
+    assert_eq!(fold("Ｇｕｔｓｃｈｅｉｎ！ ja"), "gutschein ja");
     assert!(Pattern::read("money/").is_none());
     assert!(Pattern::read("money/ * ").is_none());
     assert!(Pattern::read("nonsense/word").is_none());
@@ -295,6 +300,7 @@ fn only_the_sellers_desk_opens_the_letter_and_only_the_buyer_the_answer() {
     let slip = Slip {
         offer: bike(1).hash().unwrap(),
         item: [1; 32],
+        buyer: [2; 32],
         amount: 10_300,
         delivery: Delivery::Shipping,
         address: "Erika Muster\nWeg 1\n79098 Freiburg".into(),

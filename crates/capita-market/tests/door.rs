@@ -134,7 +134,7 @@ async fn sell_find_order_and_answer_in_text() {
     assert_eq!(code(buys.cost(&me, hash, "digital")).0, "field");
 
     let mut order = json!({
-        "seller": me, "hash": hash, "delivery": "shipping", "country": "FR",
+        "buyer": hex(&buyer.account), "seller": me, "hash": hash, "delivery": "shipping", "country": "FR",
         "address": "Weg 1", "note": "danke",
     });
     // Not sent to France.

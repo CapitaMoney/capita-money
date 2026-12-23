@@ -206,6 +206,7 @@ async fn choose(phone: &P, title: &str, delivery: Delivery) -> Result<Payment, F
             _ => String::new(),
         },
         note: String::new(),
+        buyer: raw(BUYER),
     };
     phone.order(&one.seller, &one.hash, choice).await
 }

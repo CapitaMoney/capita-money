@@ -10,7 +10,7 @@ use capita_chat_net::check::system_clock;
 use capita_chat_net::iroh_net::{IrohConfig, IrohTransport};
 use capita_chat_net::transport::Transport as _;
 use capita_keys::types::Audience;
-use capita_market::catalog::MemoryKeep;
+use capita_market::catalog::{Change, MemoryKeep};
 use capita_market::chain::Ledger;
 use capita_market::door::{self, Door, Problem};
 use js_sys::{Array, Function, Object, Reflect, Uint8Array};
@@ -42,14 +42,28 @@ pub struct MarketPhone {
     transport: IrohTransport,
     kept: Arc<MemoryKeep>,
     keep: Function,
+    /// One writes at a time: whoever comes second waits until what the first
+    /// one took along is kept too.
+    saving: tokio::sync::Mutex<()>,
 }
 
 impl MarketPhone {
     /// Hands what changed to the app's store; nothing counts before it is
-    /// kept.
+    /// kept. What could not be kept is handed over again the next time.
     async fn save(&self) -> Result<(), JsValue> {
+        let _one = self.saving.lock().await;
+        let changes = self.kept.changes();
+        let names: Vec<String> = changes.iter().map(|(n, _)| n.clone()).collect();
+        let done = self.write(changes).await;
+        if done.is_err() {
+            self.kept.again(names);
+        }
+        done
+    }
+
+    async fn write(&self, changes: Vec<Change>) -> Result<(), JsValue> {
         let (put, drop) = (Array::new(), Array::new());
-        for (name, bytes) in self.kept.changes() {
+        for (name, bytes) in changes {
             match bytes {
                 Some(b) => put.push(&Array::of2(
                     &name.into(),
@@ -141,6 +155,7 @@ impl MarketPhone {
             transport,
             kept,
             keep,
+            saving: tokio::sync::Mutex::new(()),
         })
     }
 
