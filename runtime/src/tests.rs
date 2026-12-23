@@ -3575,6 +3575,7 @@ fn the_authority_never_opens_a_moving_account_to_its_old_key() {
             who.to_account_id(),
             status
         ));
+        #[cfg(feature = "try-runtime")]
         assert_ok!(Credential::do_try_state());
     };
     let world = |test: &dyn Fn()| {
@@ -3621,6 +3622,7 @@ fn the_authority_never_opens_a_moving_account_to_its_old_key() {
     });
     world(&|| {
         assert_ok!(Capita::close(RuntimeOrigin::signed(Dave.to_account_id())));
+        #[cfg(feature = "try-runtime")]
         assert_ok!(Credential::do_try_state());
         assert_eq!(status(Charlie), Some(AccountStatus::Active));
         assert_eq!(
@@ -3714,5 +3716,56 @@ fn a_new_identifier_brings_no_second_vote() {
         assert_eq!(LeafOf::<Runtime>::iter().count(), 1);
         let live = pallet_capita_ballot::Leaves::<Runtime>::get(0);
         assert_eq!(live.iter().filter(|leaf| leaf.removed.is_none()).count(), 1);
+    });
+}
+
+/// A child's account on its way from one parent to the other: the parent who
+/// asked for it cannot close the own account meanwhile, or the child's money
+/// would arrive with nobody to lead it.
+#[test]
+fn a_parent_stays_while_the_account_of_a_child_is_on_its_way() {
+    dev().execute_with(|| {
+        start_block(1, 0);
+        let document = capita_rules::alpha::DOCUMENT_LEVEL;
+        let today = Date::of(Capita::now()).unwrap();
+        let born = Date::new(today.year() - 5, today.month(), 1).unwrap();
+        let add = |parent: Sr25519Keyring, serial, moving| {
+            let family: [u8; 32] = parent.to_account_id().into();
+            let kid = AccountId::from(pallet_capita_family::child_account(&family, &[1; 16]));
+            let claim = Claim {
+                subject: Capita::id(kid),
+                subject_ref: SubjectRef([77; 32]),
+                born: Some(born),
+                ..claim(parent, 1, serial, 300)
+            };
+            let bytes = claim_bytes(&Credential::audience(), &claim);
+            pallet_capita_family::Call::add_child {
+                mark: [1; 16],
+                signature: capita_credential::types::Signature::Ed25519(
+                    issuer_key().sign(&bytes).0,
+                ),
+                claim,
+                moving,
+            }
+        };
+        for (who, serial) in [(Charlie, 1), (Dave, 2)] {
+            assert_ok!(run(who, 0, pallet_capita::Call::open {}));
+            assert_ok!(run(
+                who,
+                1,
+                present(claim(who, document, serial, 730), None)
+            ));
+        }
+        assert_ok!(run(Charlie, 2, add(Charlie, 3, false)));
+        assert_ok!(run(Dave, 2, add(Dave, 4, true)));
+        assert_eq!(
+            pallet_capita_credential::MoveOf::<Runtime>::iter().count(),
+            1
+        );
+        assert!(run(Dave, 3, pallet_capita::Call::close {}).is_err());
+        assert_eq!(
+            Capita::status_of(&Capita::id(Dave.to_account_id())),
+            Some(AccountStatus::Active)
+        );
     });
 }

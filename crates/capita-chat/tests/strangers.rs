@@ -159,7 +159,12 @@ fn sealed_letters() {
     let letter = Letter::new(LetterKind::Mls, vec![7; 700]);
     let sealed = letter.seal(&key.public()).unwrap();
     assert_eq!(key.open(&sealed).unwrap(), letter);
-    feed("seal", &[sealed.clone()], rounds(3_000), |bytes| {
-        assert!(bytes == sealed || key.open(bytes).is_err());
-    });
+    feed(
+        "seal",
+        std::slice::from_ref(&sealed),
+        rounds(3_000),
+        |bytes| {
+            assert!(bytes == sealed || key.open(bytes).is_err());
+        },
+    );
 }
