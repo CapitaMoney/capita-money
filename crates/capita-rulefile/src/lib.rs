@@ -541,6 +541,8 @@ pub struct Verification {
     /// Most document checks of one account a day, counted when a genuine
     /// phone brings one to its end; 0 = no limit.
     pub sessions_per_day: Rule<u32>,
+    /// Backup checks at Didit per account in 365 days.
+    pub didit_per_year: Rule<u32>,
     /// How old the list of the countries' signing certificates may get
     /// before an identity service warns its operator.
     pub trust_list_max_age: Rule<Span>,
@@ -2103,6 +2105,12 @@ impl RuleSet {
             "verification.sessions_per_day",
             sessions,
             sessions.value.to_string(),
+        ));
+        let didit = &self.verification.didit_per_year;
+        lines.push(value(
+            "verification.didit_per_year",
+            didit,
+            didit.value.to_string(),
         ));
         let age = &self.verification.trust_list_max_age;
         lines.push(value(

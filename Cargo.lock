@@ -1720,6 +1720,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "capita-economy"
+version = "0.1.0"
+dependencies = [
+ "capita-core",
+ "capita-rulefile",
+]
+
+[[package]]
 name = "capita-face"
 version = "0.1.0"
 dependencies = [
@@ -1778,6 +1786,7 @@ dependencies = [
  "capita-door",
  "capita-face",
  "capita-http",
+ "capita-keys",
  "capita-keyshare",
  "capita-keyshare-service",
  "capita-mrtd",
@@ -1988,6 +1997,7 @@ dependencies = [
  "capita-core",
  "capita-credential",
  "capita-door",
+ "capita-economy",
  "capita-goods",
  "capita-keys",
  "capita-market",

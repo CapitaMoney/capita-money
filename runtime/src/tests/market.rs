@@ -85,8 +85,20 @@ fn spendable(n: u8) -> i64 {
     i64::try_from(Capita::spendable(&CoreId(raw(n))).cents()).unwrap()
 }
 
+/// A member's action. A device key's action always ends well for the chain;
+/// how it went stands in the event, which is where the app looks too.
 fn act(n: u8, call: impl Into<RuntimeCall>) -> sp_runtime::DispatchResult {
-    Executive::apply_extrinsic(device_acts(n, call.into())).expect("the chain takes it")
+    assert_ok!(Executive::apply_extrinsic(device_acts(n, call.into())).expect("the chain takes it"));
+    let last = System::events()
+        .into_iter()
+        .rev()
+        .find_map(|e| match e.event {
+            crate::RuntimeEvent::Keys(pallet_capita_keys::Event::Acted {
+                account, result, ..
+            }) if account == device(n).2 => Some(result),
+            _ => None,
+        });
+    last.expect("the event of the action")
 }
 
 /// The call the app sends for a payment the phone prepared.
@@ -188,8 +200,13 @@ async fn choose(phone: &P, title: &str, delivery: Delivery) -> Result<Payment, F
     let choice = Choice {
         delivery,
         country: (delivery == Delivery::Shipping).then_some(*b"DE"),
-        address: "Erika Muster, Weg 1".into(),
+        // An address only where something is sent.
+        address: match delivery {
+            Delivery::Shipping => "Erika Muster, Weg 1".into(),
+            _ => String::new(),
+        },
         note: String::new(),
+        buyer: raw(BUYER),
     };
     phone.order(&one.seller, &one.hash, choice).await
 }
@@ -403,7 +420,7 @@ fn hex(bytes: &[u8]) -> String {
 #[test]
 fn the_app_reads_purchases_and_works_as_the_runtime_wrote_them() {
     use capita_core::escrow::Blame;
-    use pallet_capita_market::{Before, First, Purchases, SalesOf};
+    use pallet_capita_market::{Before, First, Orders, Purchases, SalesOf};
     use pallet_capita_works::{CaseOf, Work, Works};
     use serde_json::json;
     let (buyer, seller, first) = (CoreId([1; 32]), CoreId([2; 32]), CoreId([5; 32]));
@@ -449,6 +466,8 @@ fn the_app_reads_purchases_and_works_as_the_runtime_wrote_them() {
             "salesOf300": hex(&SalesOf::<Runtime>::hashed_key_for(seller, 300)),
             "before": hex(&Before::<Runtime>::hashed_key_for(seller)),
             "first": hex(&First::<Runtime>::hashed_key_for(seller)),
+            "open": hex(&crate::configs::MarketOpen::key()),
+            "order": hex(&Orders::<Runtime>::hashed_key_for(first, [4; 32])),
             "work": hex(&Works::<Runtime>::hashed_key_for(item)),
             "caseOf": hex(&CaseOf::<Runtime>::hashed_key_for(first, item)),
         },

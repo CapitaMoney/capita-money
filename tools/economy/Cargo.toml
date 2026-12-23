@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "capita-economy"
+description = "Economy simulator: many years with thousands to a million simulated members on the rules file and the core the chain uses (docs/adr/0080)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "economy"
+path = "src/main.rs"
+
+[lib]
+name = "capita_economy"
+path = "src/lib.rs"
+
+[dependencies]
+capita-core = { workspace = true }
+capita-rulefile = { workspace = true }
