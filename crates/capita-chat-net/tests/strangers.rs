@@ -67,6 +67,7 @@ fn packages() {
     let public = key.verifying_key().to_bytes();
     let rules = ContentRules {
         publishers: vec![public],
+        needed: 1,
         page_bytes: 100_000,
         ..ContentRules::default()
     };
@@ -75,7 +76,7 @@ fn packages() {
         "ab".repeat(32)
     );
     let sign = |manifest: &str| {
-        let mut signed = capita_chat_net::content::CONTENT_TAG.to_vec();
+        let mut signed = capita_chat_net::content::CONTENT_TAG.as_bytes().to_vec();
         signed.extend_from_slice(manifest.as_bytes());
         serde_json::json!({
             "manifest": manifest,
