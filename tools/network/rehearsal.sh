@@ -22,7 +22,7 @@ print(v)' "$@"; }
 height() { python3 -c 'import sys; print(int(sys.argv[1],16))' "$(rpc "$1" chain_getHeader "[\"$(rpc "$1" "$2" '[]' | say)\"]" | say number)"; }
 start() { # name, port, further arguments
   local name="$1" port="$2"; shift 2
-  "$node" --chain "$work/spec.json" --base-path "$work/$name" --name "$name" --port "$port" --rpc-port $((port + 1000)) \
+  "$node" --chain "$work/spec.json" --base-path "$work/$name" --name "$name" --rpc-port $((port + 1000)) \
     --listen-addr "/ip4/127.0.0.1/tcp/$port" --no-telemetry --no-prometheus --no-mdns --allow-private-ip \
     --rpc-max-connections 5000 "$@" > "$work/$name.log" 2>&1 &
   pids+=($!)
@@ -31,6 +31,7 @@ for chain in local dev; do "$node" build-spec --chain "$chain" --raw > "$work/$c
 node "$here/spec.mjs" "$work/local.json" "$work/dev.json" "${NEW_KEYS_PER_BLOCK:-200}" "$work/spec.json"
 start alice 31000 --alice --validator --node-key "$(printf '%064d' 1)"
 for _ in $(seq 60); do peer="$(rpc 32000 system_localPeerId '[]' | say 2>/dev/null || true)"; [ -n "$peer" ] && break; sleep 1; done
+[ -n "$peer" ] || { echo "the first node does not run:"; tail -5 "$work/alice.log"; exit 1; }
 boot="/ip4/127.0.0.1/tcp/31000/p2p/$peer"
 start bob 31001 --bob --validator --bootnodes "$boot" --node-key "$(printf '%064d' 2)"
 urls=(http://127.0.0.1:32000 http://127.0.0.1:32001)
@@ -38,6 +39,7 @@ for i in $(seq 2 $((more + 1))); do
   start "node$i" $((31000 + i)) --bootnodes "$boot"; urls+=("http://127.0.0.1:$((32000 + i))")
 done
 for _ in $(seq 60); do [ "$(height 32000 chain_getFinalizedHead 2>/dev/null || echo 0)" -gt 0 ] && break; sleep 2; done
+[ "$(height 32000 chain_getFinalizedHead)" -gt 0 ] || { echo "nothing is finalised:"; tail -3 "$work"/*.log; exit 1; }
 echo "finalised: $(height 32000 chain_getFinalizedHead); runtime $(rpc 32000 state_getRuntimeVersion '[]' | say specVersion)"
 node "$here/load.mjs" "$people" "$payments" "${urls[@]}" || echo "some were refused"
 if [ -n "$wasm" ]; then
