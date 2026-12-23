@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The check of a signature for browsers without Ed25519 (core/ed25519.js)
+// The check of a signature for browsers without Ed25519 (chain/ed25519.js)
 // must say what the built-in one says.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { reckon, verify } from "../core/ed25519.js";
+import { oneTime, reckon, reckonKey, verify } from "../chain/ed25519.js";
 
 const un = (h) => Uint8Array.from(h.match(/../g) ?? [], (x) => parseInt(x, 16));
 const L = 2n ** 252n + 27742317777372353535851937790883648493n, P = 2n ** 255n - 19n;
@@ -61,4 +61,36 @@ test("a browser that does not know Ed25519 takes the other way", async (t) => {
   t.mock.method(crypto.subtle, "importKey", async () => { throw new DOMException("Unrecognized name.", "NotSupportedError"); });
   assert.equal(await verify(key, signature, Uint8Array.of(0x72)), true);
   assert.equal(await verify(key, signature, Uint8Array.of(0x73)), false);
+});
+
+test("reserved kudos: the key and the signatures are those of RFC 8032", async () => {
+  for (const [seed, key, message, signature] of [
+    ["9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60", "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", "",
+      "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"],
+    ["4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb", "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c", "72",
+      "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"],
+  ]) {
+    const one = await reckonKey(un(seed));
+    assert.deepEqual(one.key, un(key));
+    assert.deepEqual(await one.sign(un(message)), un(signature));
+  }
+});
+
+test("reserved kudos: reckoned or built in, the same key and the same signature", async () => {
+  for (let i = 0; i < 12; i++) {
+    const seed = crypto.getRandomValues(new Uint8Array(32)), message = crypto.getRandomValues(new Uint8Array(i * 11));
+    const [own, built] = [await reckonKey(seed), await oneTime(seed)];
+    assert.deepEqual(own.key, built.key);
+    assert.deepEqual(await own.sign(message), await built.sign(message));
+    assert.deepEqual(await own.sign(message), await own.sign(message));
+  }
+  await assert.rejects(oneTime(new Uint8Array(31)), /32 bytes/);
+});
+
+test("reserved kudos on a phone that does not know Ed25519", async (t) => {
+  const seed = un("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb");
+  t.mock.method(crypto.subtle, "importKey", async () => { throw new DOMException("Unrecognized name.", "NotSupportedError"); });
+  const one = await oneTime(seed);
+  assert.deepEqual(one.key, un("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"));
+  assert.equal(await verify(one.key, await one.sign(Uint8Array.of(1, 2)), Uint8Array.of(1, 2)), true);
 });

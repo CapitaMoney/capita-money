@@ -10,7 +10,7 @@
 // fetched when someone opens them and kept on the device (by hash, so they
 // never go stale). Markdown only, shown by core/md.js – never HTML.
 
-import { verify } from "./ed25519.js";
+import { verify } from "../chain/ed25519.js";
 
 /** The rules of namespace `content.` as in rules/alpha.toml; tests/content.test.mjs fails when they differ. */
 export const RULES = Object.freeze({
