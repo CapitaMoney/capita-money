@@ -103,7 +103,7 @@ function phone({ answers = {}, open = true } = {}) {
     read: async (at) => state.get(h(at)) ?? null,
     under: async (at) => [...state.keys()].filter((k) => k.startsWith(h(at))).map(bytes),
     prove: async () => ({ kind: "ed25519", signature: new Uint8Array(64) }),
-    act: async (call, title) => { acts.push([h(call), title]); await onAct(call); },
+    act: async (call, title, last) => { await last?.(); acts.push([h(call), title]); await onAct(call); },
   };
   let opened = null;
   const MarketPhone = {
@@ -210,11 +210,12 @@ test("buying: the shown price or nothing, held on the ledger, then the letter", 
 test("a purchase whose answer got lost is found, not paid again", async () => {
   const there = new Set();
   let n = 0;
-  const orders = ["c1", "c2", "c3"].map((x) => x.repeat(32));
+  const orders = ["c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8"].map((x) => x.repeat(32)), items = [];
+  let item = ITEM;
   const p = phone({ answers: {
-    order: () => ({ ...pay, order: orders[n++] }), forget: "",
-    bought: () => orders.slice(0, n).map((order) => ({ order, seller: OTHER, offer: { id: ITEM } })),
-    stands: (order) => { if (!there.has(order)) throw Object.assign(new Error("x"), { code: "not-bought" }); return { number: 7, stage: "waiting", order }; },
+    order: () => { items.push(item); return { ...pay, item, order: orders[n++] }; }, forget: "",
+    bought: () => orders.slice(0, n).map((order, i) => ({ order, seller: OTHER, offer: { id: items[i] } })),
+    stands: (order) => { if (order === there.arrives && asks++) there.add(order); if (!there.has(order)) throw Object.assign(new Error("x"), { code: "not-bought" }); return { number: 7, stage: "waiting", order }; },
     deliver: [{ host: "a", changed: null }],
   } });
   const offer = { seller: OTHER, hash: "ff".repeat(32) }, choice = { delivery: "shipping", country: "DE", address: "Weg 1", cost: 1300 };
@@ -225,10 +226,25 @@ test("a purchase whose answer got lost is found, not paid again", async () => {
   const got = await p.engine.buy(offer, choice);
   assert.deepEqual([got.order, got.again, got.told, p.acts.length], [orders[0], true, true, 1]);
   assert.deepEqual(p.asked.filter(([w]) => w === "forget").at(-1), ["forget", orders[1]]);
+  // Arrives while the next one gets its number: found as well.
+  let asks = 0;
+  p.act(() => { throw new Error("The network did not take it."); });
+  await assert.rejects(p.engine.buy(offer, choice), /did not take it/);
+  there.arrives = orders[2];
+  const between = await p.engine.buy(offer, choice);
+  assert.deepEqual([between.order, between.again, p.acts.length], [orders[2], true, 2]);
+  // Another thing bought in between: the lost one is still found.
+  p.act(() => { throw new Error("The network did not take it."); });
+  await assert.rejects(p.engine.buy(offer, choice), /did not take it/);
+  p.act(() => { there.add(orders[5]); there.add(orders[4]); });
+  item = "ab".repeat(32);
+  assert.equal((await p.engine.buy(offer, choice)).order, orders[5]);
+  item = ITEM;
+  assert.equal((await p.engine.buy(offer, choice)).order, orders[4]);
   // Wanted once more, that is another purchase.
-  p.act(() => { there.add(orders[2]); });
+  p.act(() => { there.add(orders[7]); });
   const more = await p.engine.buy(offer, choice);
-  assert.deepEqual([more.order, more.again, p.acts.length], [orders[2], undefined, 2]);
+  assert.deepEqual([more.order, more.again, p.acts.length], [orders[7], undefined, 5]);
 });
 
 test("received, complained, cancelled: true only once the ledger says so", async () => {
@@ -251,6 +267,8 @@ test("what is paid otherwise than offered is not sent", async () => {
   await assert.rejects(p.engine.sent(ORDER, "RR 1"), { code: "other-purchase", about: "price" });
   assert.equal(p.acts.length, 0);
   assert.ok(!p.asked.some(([what]) => what === "answer"));
+  const other = phone({ answers: { ordered: { sale: { number: 7, delivery: "shipping" }, fits: "offer" } } });
+  await assert.rejects(other.engine.sent(ORDER), { code: "unknown-offer" });
 });
 
 test("the seller sees the sales of all own keys, sends, or gives back", async () => {

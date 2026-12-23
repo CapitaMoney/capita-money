@@ -28,7 +28,7 @@ use crate::offer::Offer;
 use crate::order::{amount, Answer, OrderLetter, Reply, Secret, Slip};
 use crate::rules::MarketRules;
 use crate::search::Query;
-use crate::shelf::{Desk, Head, Listed, Shelf, SignedShelf, MAX_DESKS};
+use crate::shelf::{Desk, Head, Listed, Shelf, SignedShelf, MAX_DESKS, MAX_TRAIL};
 use crate::{Account, Fault, Hash};
 
 /// Days a version of an own offer is remembered after it was changed or
@@ -58,6 +58,8 @@ type Ids = BTreeMap<[u8; 32], Hash>;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Known {
     head: Head,
+    /// What it was built on, itself the last ([`Shelf::trail`]).
+    trail: Vec<[u8; 8]>,
     offers: Ids,
 }
 
@@ -65,6 +67,7 @@ struct Known {
 #[derive(Clone, Debug)]
 struct Branch {
     head: Head,
+    trail: Vec<[u8; 8]>,
     offers: BTreeMap<[u8; 32], Offer>,
     desks: Vec<Desk>,
     /// What both began with.
@@ -94,6 +97,11 @@ impl Known {
     fn to_bytes(&self) -> Vec<u8> {
         let mut out = self.head.version.to_le_bytes().to_vec();
         out.extend_from_slice(&self.head.digest);
+        // Never more than MAX_TRAIL and one.
+        out.push(u8::try_from(self.trail.len()).unwrap_or(0));
+        for mark in &self.trail {
+            out.extend_from_slice(mark);
+        }
         for (id, hash) in &self.offers {
             out.extend_from_slice(id);
             out.extend_from_slice(hash);
@@ -107,11 +115,19 @@ impl Known {
             version: u64_of(&mut r, "version")?,
             digest: r.array("digest")?,
         };
+        let mut trail = Vec::new();
+        for _ in 0..r.u8("trail")? {
+            trail.push(r.array("trail")?);
+        }
         let mut offers = Ids::new();
         while r.remaining() > 0 {
             offers.insert(r.array("id")?, r.array("hash")?);
         }
-        Ok(Self { head, offers })
+        Ok(Self {
+            head,
+            trail,
+            offers,
+        })
     }
 }
 
@@ -435,6 +451,7 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         let own = self.catalog.own(me);
         Ok(Known {
             head: self.catalog.head(me).unwrap_or_default(),
+            trail: self.catalog.trail(me),
             offers: ids(own.iter().map(AsRef::as_ref))?,
         })
     }
@@ -465,15 +482,34 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         if head <= known.head || Some(head) <= seen {
             return Ok(());
         }
+        let mut trail = signed.shelf.trail.clone();
+        trail.push(head.mark());
+        let here = self.catalog.head(me);
+        if here == Some(head) {
+            // This phone's own; the host's word for it got lost.
+            let own = self.catalog.own(me);
+            let offers = ids(own.iter().map(AsRef::as_ref))?;
+            let known = Known {
+                head,
+                trail,
+                offers,
+            };
+            return Ok(self.know(me, &known)?);
+        }
         let bytes = checked_offers(from, &self.catalog, &self.ledger, &signed).await?;
-        let straight = signed.shelf.after >= known.head;
-        let changed = self.catalog.head(me).is_some_and(|h| h != known.head);
+        let straight = signed.shelf.follows(&known.head);
+        let changed = here.is_some_and(|h| h != known.head);
         if straight && !changed {
             let at = signed.shelf.version;
             self.catalog.put(signed, &bytes, false, self.ledger.now())?;
             let own = self.catalog.own(me);
             let offers = ids(own.iter().map(AsRef::as_ref))?;
-            self.know(me, &Known { head, offers })?;
+            let known = Known {
+                head,
+                trail,
+                offers,
+            };
+            self.know(me, &known)?;
             self.branches().remove(me);
             return Ok(self.remember(me, at)?);
         }
@@ -484,10 +520,17 @@ impl<T: Transport, K: Keep> Phone<T, K> {
                 continue;
             };
             let offer = Offer::from_bytes(&bytes)?;
+            // An order may name it, also once both are brought together.
+            let name = version_name(&listed.offer);
+            if !self.keep.has(&name) {
+                let kept = [&0u64.to_le_bytes(), bytes.as_slice()].concat();
+                self.keep.put(&name, &kept).map_err(|_| Fault::NotNow)?;
+            }
             offers.insert(offer.id, offer);
         }
         let branch = Branch {
             head,
+            trail,
             offers,
             desks: signed.shelf.desks,
             // Built on something this phone never saw: nothing is taken for
@@ -522,7 +565,8 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         let mut offers: BTreeMap<[u8; 32], Offer> =
             own.iter().map(|o| (o.id, (**o).clone())).collect();
         let mut desks = self.catalog.desks(&me);
-        let mut after = self.known(&me)?.head;
+        let known = self.known(&me)?;
+        let (mut after, mut trail) = (known.head, known.trail);
         if let Some(branch) = self.branches().get(&me) {
             offers = branch.with(&offers)?;
             desks.extend(
@@ -534,7 +578,12 @@ impl<T: Transport, K: Keep> Phone<T, K> {
                     .collect::<Vec<_>>(),
             );
             after = branch.head;
+            // Built on both.
+            trail.retain(|m| !branch.trail.contains(m));
+            trail.extend(&branch.trail);
         }
+        let extra = trail.len().saturating_sub(MAX_TRAIL);
+        trail.drain(..extra);
         for mut offer in put {
             offer.since = offers.get(&offer.id).map_or(today, |old| old.since);
             offer.check(rules)?;
@@ -563,6 +612,7 @@ impl<T: Transport, K: Keep> Phone<T, K> {
             signer,
             version: now.max(newest.version.saturating_add(1)),
             after,
+            trail,
             from_day: today.saturating_sub(1),
             until_day: today.saturating_add(rules.days.saturating_sub(1)),
             desks,
@@ -613,6 +663,7 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         let known = match &branch {
             Some(b) => Known {
                 head: b.head,
+                trail: b.trail.clone(),
                 offers: ids(b.offers.values())?,
             },
             None => known,
@@ -682,7 +733,12 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         let own = self.catalog.own(me);
         let there = signed.head().and_then(|head| {
             let offers = ids(own.iter().map(AsRef::as_ref))?;
-            Ok(Known { head, offers })
+            let trail = self.catalog.trail(me);
+            Ok(Known {
+                head,
+                trail,
+                offers,
+            })
         });
         let there = match there {
             Ok(there) => there,

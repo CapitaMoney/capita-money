@@ -336,6 +336,18 @@ impl<K: Keep> Catalog<K> {
         lock(&self.state).newest(account)
     }
 
+    /// The lists the one held here was built on, itself the last.
+    #[must_use]
+    pub fn trail(&self, account: &Account) -> Vec<[u8; 8]> {
+        let state = lock(&self.state);
+        let Some(s) = state.stands.get(account) else {
+            return Vec::new();
+        };
+        let mut trail = s.signed.shelf.trail.clone();
+        trail.push(s.head.mark());
+        trail
+    }
+
     /// Whether it holds a shelf of this seller.
     #[must_use]
     pub fn holds(&self, account: &Account) -> bool {
