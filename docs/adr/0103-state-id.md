@@ -13,7 +13,7 @@ Status: built 2026-12-23 (task 7.2), engine only, tested against made-up states:
 8. **Nothing is kept.** Open checks live in memory, 15 minutes, and are cleared every minute; after that, and after a restart, one starts again. In the claim's record stands the kind of proof, never the data.
 9. **Not together with face dedup** (ADR 0030): neither way brings a face print. The service refuses to start with both, as with Didit.
 10. **The wallet may move an account to a new phone**, unlike Didit: the word of point 5 shows that the person themselves is there, and the state's word is as strong as the chip's. The card may not yet, a person of the association decides: until the trial of point 5 with the real AusweisApp has passed.
-11. **Playing with it costs little:** when too many checks are open the oldest unanswered one goes, not the newcomer; the eID server is asked for `daily_sessions` a day at most. A limit by address belongs into the web server in front.
+11. **Playing with it costs little:** when too many checks are open the oldest one without a good answer goes, not the newcomer; the eID server is asked for `daily_sessions` a day at most. A limit by address belongs into the web server in front.
 
 | value | start | status |
 |---|---|---|

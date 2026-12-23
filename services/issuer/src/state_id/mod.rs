@@ -339,10 +339,10 @@ impl StateId {
         checks.retain(|_, c| c.account != account);
         if checks.len() >= self.most {
             // Accounts cost nothing, so anybody can open many. The oldest
-            // one nobody has answered yet goes, not the one who comes now.
+            // one without a good answer goes, not the one who comes now.
             let oldest = checks
                 .iter()
-                .filter(|(_, c)| matches!(c.stage, Stage::Asked))
+                .filter(|(_, c)| matches!(c.stage, Stage::Asked | Stage::Said(Err(_))))
                 .min_by_key(|(_, c)| c.since)
                 .map(|(name, _)| name.clone())
                 .ok_or(Unfit::Later("too many open checks".into()))?;

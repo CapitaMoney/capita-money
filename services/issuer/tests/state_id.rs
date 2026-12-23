@@ -848,6 +848,19 @@ fn open_checks_are_forgotten_and_nobody_is_kept_out() {
     assert_eq!(ids.count(NOW + 2), 100);
     assert_eq!(ids.count(NOW + OPEN_SECS), 100, "the first one went");
     assert_eq!(ids.count(NOW + OPEN_SECS + 2), 0);
+    // broken-off ones do not hold a place either, good ones do
+    let ids = wallets(&land).at_most(1);
+    let (_, path, _) = ask(&ids, NOW);
+    assert!(ids.answer(&path, None, NOW).is_some());
+    let (_, path, question) = {
+        ids.start(account(1), Kind::Wallet, NOW).unwrap();
+        ask(&ids, NOW)
+    };
+    let good = as_text(&land, &Shape::default(), &question, |_, _| {});
+    let good = shown(&question, "pid-text", &good);
+    assert!(ids.answer(&path, Some(&good), NOW).is_some());
+    let full = ids.start(account(1), Kind::Wallet, NOW);
+    assert!(matches!(full, Err(Unfit::Later(_))));
 }
 
 #[test]
