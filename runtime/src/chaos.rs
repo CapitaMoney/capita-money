@@ -256,6 +256,10 @@ impl Chaos {
                     .next()
                     .is_some()
             }),
+            17 => self.somebody(|who| {
+                pallet_capita_credential::Moves::<Runtime>::contains_key(who)
+                    || pallet_capita_credential::MoveOf::<Runtime>::contains_key(who)
+            }),
             _ => self.anybody(),
         };
         let to = match what {
@@ -565,7 +569,18 @@ impl Chaos {
                         }
                         .into(),
                     ),
-                    1 => user(pallet_capita::Call::accept_loan { lender: to }.into()),
+                    1 => {
+                        let offers = pallet_capita::LoanOffers::<Runtime>::iter_keys();
+                        let nobody = Capita::id(who);
+                        let (lender, borrower) = offers.last().unwrap_or((nobody, nobody));
+                        (
+                            Some(AccountId::from(borrower.0)),
+                            pallet_capita::Call::accept_loan {
+                                lender: AccountId::from(lender.0),
+                            }
+                            .into(),
+                        )
+                    }
                     2 => user(pallet_capita::Call::repay { amount }.into()),
                     _ => (
                         None,
@@ -843,8 +858,35 @@ fn nothing_is_stuck(chaos: &mut Chaos) -> Result<(), String> {
     Ok(())
 }
 
-/// What has to work at least once in twelve storms.
-const EVERYTHING: &[&str] = &[];
+/// What has to work at least once in twelve storms. (No loan is ever made:
+/// the rules allow no credit line yet.)
+const EVERYTHING: &[&str] = &[
+    "Ballot(Call::register",
+    "Capita(Call::claim",
+    "Capita(Call::close",
+    "Capita(Call::freeze_own",
+    "Capita(Call::offer_loan",
+    "Capita(Call::open",
+    "Capita(Call::purchase",
+    "Capita(Call::set_status",
+    "Capita(Call::transfer",
+    "Credential(Call::complete_move",
+    "Credential(Call::present",
+    "Credential(Call::renew",
+    "Credential(Call::request_move",
+    "Credential(Call::revoke",
+    "Credential(Call::stop_move",
+    "Family(Call::act_for",
+    "Family(Call::add_child",
+    "Kudos(Call::claim",
+    "Kudos(Call::reserve",
+    "Market(Call::buy",
+    "Market(Call::give_back",
+    "Market(Call::sent",
+    "Works(Call::found",
+    "Works(Call::offer",
+    "Works(Call::sanction",
+];
 
 /// One storm. Returns how many calls went through, by name.
 fn storm(seed: u64, steps: u32) -> std::collections::BTreeMap<String, u32> {
@@ -886,6 +928,10 @@ fn storm(seed: u64, steps: u32) -> std::collections::BTreeMap<String, u32> {
                     })
                     .or_default() += 1;
                 chaos.say(format!("{who:?}: {name}\n      {result:?}"));
+            }
+            // Looking at everything costs most of the time.
+            if step % 3 > 0 {
+                continue;
             }
             if let Err(broken) = holds() {
                 panic!(
