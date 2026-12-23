@@ -38,6 +38,8 @@ pub mod benchmarks;
 #[cfg(test)]
 mod chaos;
 pub mod configs;
+#[cfg(feature = "runtime-benchmarks")]
+pub mod costs;
 #[cfg(test)]
 mod economy;
 pub mod family;
@@ -47,6 +49,8 @@ pub mod holders;
 pub mod identity;
 pub mod kudos;
 pub mod market;
+#[cfg(test)]
+mod measured;
 pub mod nonce;
 pub mod quota;
 #[cfg(test)]
@@ -104,6 +108,10 @@ impl_opaque_keys! {
     }
 }
 
+/// Where `costs.rs` measures.
+#[cfg(feature = "runtime-benchmarks")]
+pub type Costs = costs::Pallet<Runtime>;
+
 /// The pallets with benchmarks (`scripts/benchmark-pallet.sh`). The names
 /// are resolved where `list_benchmarks!` and `add_benchmarks!` are used
 /// (`apis.rs`, with the crate's items in scope).
@@ -117,6 +125,7 @@ mod benches {
         [pallet_capita_keys, Keys]
         [pallet_capita_quota, Quota]
         [pallet_capita_writers, Writers]
+        [costs, Costs]
     );
 }
 /// Name and version of this runtime. `spec_version` rises with every change
@@ -127,7 +136,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     spec_name: alloc::borrow::Cow::Borrowed("capita-test"),
     impl_name: alloc::borrow::Cow::Borrowed("capita-test"),
     authoring_version: 1,
-    spec_version: 31,
+    spec_version: 32,
     impl_version: 1,
     apis: apis::RUNTIME_API_VERSIONS,
     transaction_version: 6,

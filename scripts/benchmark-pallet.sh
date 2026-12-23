@@ -19,6 +19,7 @@
 # (or NODE=path). The variable skips the WebAssembly of a test runtime that
 # only `benchmark storage` uses (not wired here); its build fails outside
 # the polkadot-sdk workspace. STEPS and REPEAT: 50 and 20 unless set.
+# EXTRINSIC: one call only (all unless set).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 host=""
@@ -28,8 +29,9 @@ out="${2:-pallets/ballot/src/weights.rs}"
 node="${NODE:-target/release/capita-node}"
 steps="${STEPS:-50}"
 repeat="${REPEAT:-20}"
+calls="${EXTRINSIC:-*}"
 [ -x "$node" ] || { echo "no node at $node: see the head of $0 for how to build it" >&2; exit 1; }
-args=(benchmark pallet --chain dev --pallet "$pallet" --extrinsic '*'
+args=(benchmark pallet --chain dev --pallet "$pallet" --extrinsic "$calls"
   --steps "$steps" --repeat "$repeat" --wasm-execution compiled
   --template frame-weight-template.hbs --header weights-header.txt --output weights.rs)
 

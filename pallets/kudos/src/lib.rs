@@ -282,23 +282,23 @@ pub mod pallet {
             T::DbWeight::get().reads_writes(2, 2_u64.saturating_add(T::MaxOpen::get().into()))
         }
 
-        /// Hand-estimated (ADR 0048; measure on capita-mini once a node
-        /// builds): the key, the list and the ledger's view of the giver
-        /// (account, balance, list again) read; the list, the key and every
-        /// ended key written.
+        /// Rounded up from what was measured on the runtime
+        /// (`runtime/src/costs.rs`, ADR 0082): the key, the list and the
+        /// ledger's view of the giver (account, balance, list again) read;
+        /// the list, the key and every ended key written.
         pub fn reserve_weight() -> Weight {
             T::DbWeight::get()
-                .reads_writes(5, 2_u64.saturating_add(T::MaxOpen::get().into()))
-                .saturating_add(Weight::from_parts(25_000_000, 1_024))
+                .reads_writes(8, 2_u64.saturating_add(T::MaxOpen::get().into()))
+                .saturating_add(Weight::from_parts(450_000_000, 4_608))
         }
 
-        /// Hand-estimated like [`Pallet::reserve_weight`]: one Ed25519
+        /// Like [`Pallet::reserve_weight`]: one Ed25519
         /// signature checked (about 50 µs), the key, the list and the
         /// ledger's view read, list and keys written, then the payment.
         pub fn claim_weight() -> Weight {
             T::DbWeight::get()
-                .reads_writes(6, 2_u64.saturating_add(T::MaxOpen::get().into()))
-                .saturating_add(Weight::from_parts(75_000_000, 1_024))
+                .reads_writes(9, 2_u64.saturating_add(T::MaxOpen::get().into()))
+                .saturating_add(Weight::from_parts(450_000_000, 4_608))
                 .saturating_add(T::Ledger::pay_weight())
         }
     }

@@ -200,6 +200,10 @@ impl pallet_capita::Moves for WaitingMoves {
     }
 }
 
+/// Rule 3: Capita are only earned while `door.open` is false. Its cost is
+/// measured with the door open (`runtime-benchmarks`: never on a chain).
+const DOOR_OPEN: bool = capita_rules::alpha::DOOR_OPEN || cfg!(feature = "runtime-benchmarks");
+
 /// The monetary rules for the euro door: `pallet-capita`.
 pub struct CapitaPurchases;
 
@@ -207,14 +211,14 @@ impl pallet_capita_door::Rules<AccountId> for CapitaPurchases {
     fn can_buy(who: &AccountId) -> bool {
         // Rule 3: Capita are only earned while `door.open` is false.
         let id = Capita::id(who.clone());
-        capita_rules::alpha::DOOR_OPEN
+        DOOR_OPEN
             && Capita::can_buy(&id)
             && !<crate::kudos::Holders as pallet_capita::Holds>::barred(&id, Capita::now())
     }
 
     fn purchase(who: &AccountId, amount: capita_core::types::Amount) -> DispatchResult {
         frame_support::ensure!(
-            capita_rules::alpha::DOOR_OPEN,
+            DOOR_OPEN,
             sp_runtime::DispatchError::Other("the euro door is closed")
         );
         Capita::do_purchase(Capita::id(who.clone()), amount)

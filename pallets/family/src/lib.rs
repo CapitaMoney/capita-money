@@ -307,7 +307,10 @@ pub mod pallet {
         #[pallet::weight({
             let inner = call.get_dispatch_info();
             (
-                T::DbWeight::get().reads(3).saturating_add(inner.call_weight),
+                T::DbWeight::get()
+                    .reads(5)
+                    .saturating_add(Weight::from_parts(250_000_000, 4_736))
+                    .saturating_add(inner.call_weight),
                 inner.class,
             )
         })]

@@ -63,7 +63,7 @@ extern crate alloc;
 pub use pallet::*;
 
 #[cfg(feature = "runtime-benchmarks")]
-mod benchmarking;
+pub mod benchmarking;
 #[cfg(test)]
 mod mock;
 #[cfg(test)]
@@ -864,7 +864,7 @@ pub mod pallet {
                 executable_at,
             });
             if delay.is_zero() {
-                return Self::execute_move(&from, pending);
+                return Self::execute_move(&from, pending, false);
             }
             // Locked at once (owner O52): from now on nobody spends – a thief
             // holding the old key neither; the move completes at
@@ -948,7 +948,7 @@ pub mod pallet {
                 Self::drop_move(&from, StopReason::Lapsed);
                 return Ok(());
             }
-            Self::execute_move(&from, pending)
+            Self::execute_move(&from, pending, true)
         }
 
         /// The second check decides a move the old key stopped (rules
@@ -982,7 +982,7 @@ pub mod pallet {
             let counts = Issuers::<T>::get(pending.claim.issuer)
                 .is_some_and(|issuer| still_counts(&pending.claim, &issuer, Self::now()));
             ensure!(counts, Error::<T>::ClaimLapsed);
-            Self::execute_move(&from, pending)
+            Self::execute_move(&from, pending, true)
         }
 
         /// Put an identity service on the list. Its number is the next
@@ -1147,8 +1147,13 @@ pub mod pallet {
 
         /// The move itself: the old account loses claim and identity, the
         /// rules move person and money, the new account becomes a member
-        /// identity with the claim.
-        fn execute_move(from: &T::AccountId, pending: PendingMove<T::AccountId>) -> DispatchResult {
+        /// identity with the claim. `waited`: the person asked for it earlier
+        /// and cannot choose another name now.
+        fn execute_move(
+            from: &T::AccountId,
+            pending: PendingMove<T::AccountId>,
+            waited: bool,
+        ) -> DispatchResult {
             let PendingMove {
                 to, claim, name, ..
             } = pending;
@@ -1160,7 +1165,14 @@ pub mod pallet {
             Credentials::<T>::remove(from);
             T::Memberships::retire(from);
             T::Rules::move_account(from, &to, &stated)?;
-            T::Memberships::grant(&to, name.as_deref())?;
+            // A name taken meanwhile, or the person's own from before, does
+            // not hold the account up: the chain then derives one.
+            with_storage_layer(|| T::Memberships::grant(&to, name.as_deref())).or_else(
+                |refused| match waited {
+                    true => T::Memberships::grant(&to, None),
+                    false => Err(refused),
+                },
+            )?;
             T::Families::moved(from, &to);
             Self::deposit_event(Event::Presented {
                 account: to.clone(),

@@ -527,9 +527,10 @@ pub mod pallet {
             Ok(())
         }
 
-        /// One step: the circle, one plan, an event (estimated by hand).
+        /// One step: the circle, one plan, an event. Rounded up from what
+        /// was measured on the runtime (`runtime/src/costs.rs`, ADR 0082).
         fn step_weight() -> Weight {
-            Weight::from_parts(40_000_000, 20_000)
+            Weight::from_parts(200_000_000, 20_000)
                 .saturating_add(T::DbWeight::get().reads_writes(4, 4))
         }
 
@@ -538,7 +539,7 @@ pub mod pallet {
             let most = u64::from(T::Most::get().saturating_mul(PLANS_PER_HOLDER));
             Self::step_weight()
                 .saturating_add(Weight::from_parts(
-                    0,
+                    most.saturating_mul(10_000_000),
                     u64::from(T::MaxCall::get()).saturating_mul(most),
                 ))
                 .saturating_add(T::DbWeight::get().reads_writes(most, most))
