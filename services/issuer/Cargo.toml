@@ -25,7 +25,9 @@ capita-keyshare-service = { workspace = true }
 capita-mrtd = { workspace = true, features = ["check"] }
 capita-person-key = { workspace = true, features = ["local"] }
 capita-rulefile = { workspace = true }
+ciborium = "0.2.2"
 ed25519-dalek = "2.2.0"
+flate2 = "1"
 base64 = "0.22"
 blake2 = "0.10.6"
 getrandom = "0.3"
@@ -33,10 +35,13 @@ hpke-rs = { version = "0.7", features = ["rustcrypto", "std"] }
 image = { version = "0.25", default-features = false }
 jpeg2k = { version = "0.11", features = ["image"] }
 openssl = "0.10.73"
+quick-xml = "0.42"
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10.9"
 toml = { version = "1.2", default-features = false, features = ["parse", "serde"] }
+x509-parser = "0.18.1"
 ureq = { version = "2.12", default-features = false, features = ["tls", "json"] }
 
 [dev-dependencies]

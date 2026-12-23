@@ -543,6 +543,9 @@ pub struct Verification {
     pub sessions_per_day: Rule<u32>,
     /// Backup checks at Didit per account in 365 days.
     pub didit_per_year: Rule<u32>,
+    /// Whether a state's own electronic identity (German online identity
+    /// card, EU wallet) counts as a check (ADR 0103).
+    pub state_id: Rule<bool>,
     /// How old the list of the countries' signing certificates may get
     /// before an identity service warns its operator.
     pub trust_list_max_age: Rule<Span>,
@@ -2204,6 +2207,12 @@ impl RuleSet {
             "verification.didit_per_year",
             didit,
             didit.value.to_string(),
+        ));
+        let state = &self.verification.state_id;
+        lines.push(value(
+            "verification.state_id",
+            state,
+            state.value.to_string(),
         ));
         let age = &self.verification.trust_list_max_age;
         lines.push(value(

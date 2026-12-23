@@ -1904,18 +1904,23 @@ dependencies = [
  "capita-mrtd",
  "capita-person-key",
  "capita-rulefile",
+ "ciborium",
  "ed25519-dalek 2.2.0",
+ "flate2",
  "getrandom 0.3.4",
  "hpke-rs",
  "image",
  "jpeg2k",
  "openssl",
+ "quick-xml",
  "rand_core 0.6.4",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "toml 1.2.1+spec-1.1.0",
  "ureq",
+ "x509-parser 0.18.1",
 ]
 
 [[package]]

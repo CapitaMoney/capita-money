@@ -68,6 +68,32 @@ test = false
 # monthly_checks = 30                  # in 30 days, all people together: the cap on the bill
 # store = "issuer-didit.jsonl"
 
+# What a state has checked already (ADR 0103). Only while the rules allow it
+# (verification.state_id), and not together with identity.face_dedup. Both need
+# a legal body: a certificate for reading the card, a registration as a relying
+# party. Until then the service refuses to start with either section.
+# [checks.wallet]                      # EU wallet
+# url = "https://id.example.org"       # this service as phones reach it
+# app = "https://app.example.org/"     # where people go back to; its passkeys may ask
+# certificate_file = "secrets/wallet-access.pem"   # ours, without the root
+# key_file = "secrets/wallet-access.key"           # P-256
+# trust = "trust/pid"                  # folder: certificates of the states' issuers of personal data; best their own, else a root nothing else hangs on
+# person_purposes = []                 # purposes (extended key usage, "1.2.3") their certificates may name; any other counts for nothing
+# list_purposes = []                   # the same for whoever signs lists of revoked credentials
+#
+# [checks.eid]                         # German online identity card, by an eID server
+# url = "https://id.example.org"
+# app = "https://app.example.org/"
+# server = "https://eid-server.example.org/eID-Server"
+# server_certificate_file = "secrets/eid-server-sign.pem"   # what it signs with
+# server_root_file = "secrets/eid-server-root.pem"          # what its connection hangs on
+# certificate_file = "secrets/eid-sign.pem"        # what we sign with, RSA
+# key_file = "secrets/eid-sign.key"
+# tls_certificate_file = "secrets/eid-tls.pem"     # how we show who connects
+# tls_key_file = "secrets/eid-tls.key"
+# daily_sessions = 200                 # most sessions a day there, of all people together: the bill
+# card_address = "https://eid-server.example.org/paos"   # only if the server does not say it
+
 # The document check: chip of a passport or ID card + filmed head movements
 # (ADR 0021), only from a checked phone (ADR 0024). Remove the comment signs
 # to switch it on.
