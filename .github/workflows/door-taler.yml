@@ -8,6 +8,8 @@ on:
   pull_request:
     paths: ["services/door/**", ".github/workflows/door-taler.yml"]
   workflow_dispatch:
+env:
+  RUSTUP_TOOLCHAIN: "1.97.0"
 permissions:
   contents: read
 concurrency:
@@ -19,5 +21,5 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
-      - run: rustup toolchain install --profile minimal
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - run: services/door/taler/run.sh
