@@ -80,7 +80,7 @@ jobs:
           timeout 600 "$tools/sdkmanager" --install emulator platform-tools "$image" | tail -n 1
           echo no | "$tools/avdmanager" create avd --name phone --package "$image" --device pixel_6 --force
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
-          nohup "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 > emulator.log 2>&1 &
+          nohup "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -cores 4 -gpu swiftshader_indirect -memory 4096 > emulator.log 2>&1 &
           timeout 420 sh -c 'until [ "$('"$ANDROID_HOME"'/platform-tools/adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = 1 ]; do sleep 3; done' || { tail -n 40 emulator.log; exit 1; }
       - run: PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci && npm run android
         timeout-minutes: 12

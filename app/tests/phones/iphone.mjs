@@ -24,6 +24,7 @@ simctl("install", "booted", process.argv[2]);
 const net = await playNetwork();
 // The app's console, from its first line on (Capacitor writes it in debug builds).
 const app = spawn("xcrun", ["simctl", "launch", "--console-pty", "booted", APP], { stdio: ["ignore", openSync(LOG, "w"), openSync(LOG, "a")] });
+await until(async () => running(), "the app starts", 120).catch(() => {}); // a busy Mac takes its time
 await new Promise((r) => setTimeout(r, 10000));
 picture("00-started");
 const faults = running() ? [] : ["the app does not stay up"];
