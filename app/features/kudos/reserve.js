@@ -13,30 +13,17 @@
 //   on birthdays – no "free", no "every month", no time it takes), opened in
 //   the giver's own mail program, to change and send there. The project
 //   sends nothing.
-import { hex, fromHex } from "../../chain/keys.js";
+import { hex } from "../../chain/keys.js";
+import { oneTime } from "../../chain/ed25519.js";
 
 // ---------------------------------------------------------------- the key
 
 /** 32 random bytes: the secret of a new reservation. */
 export const newSeed = () => crypto.getRandomValues(new Uint8Array(32));
 
-// PKCS #8 of an Ed25519 private key: this header, then the 32 bytes.
-const PKCS8 = fromHex("302e020100300506032b657004220420");
-const fromB64url = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
-
-/** The one-time key of `seed`: { key (32 bytes), sign(message) → 64 bytes }. */
-export async function oneTime(seed) {
-  if (!(seed instanceof Uint8Array) || seed.length !== 32) throw new TypeError("seed: 32 bytes");
-  const der = new Uint8Array(PKCS8.length + 32);
-  der.set(PKCS8);
-  der.set(seed, PKCS8.length);
-  const priv = await crypto.subtle.importKey("pkcs8", der, { name: "Ed25519" }, true, ["sign"]);
-  const { x } = await crypto.subtle.exportKey("jwk", priv);
-  return {
-    key: fromB64url(x),
-    sign: async (message) => new Uint8Array(await crypto.subtle.sign({ name: "Ed25519" }, priv, message)),
-  };
-}
+// The key of a seed: `oneTime` of chain/ed25519.js, on phones that do not know
+// this kind of key too.
+export { oneTime };
 
 // ---------------------------------------------------------------- the link
 
