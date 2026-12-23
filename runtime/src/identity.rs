@@ -130,11 +130,25 @@ pub struct CapitaRules;
 
 impl pallet_capita_credential::Rules<AccountId> for CapitaRules {
     fn attest(who: &AccountId, attestation: Option<Attestation>) -> DispatchResult {
-        Capita::do_attest(Capita::id(who.clone()), attestation)
+        let id = Capita::id(who.clone());
+        let before = Capita::known_person(&id);
+        Capita::do_attest(id, attestation)?;
+        crate::ballot::same_person(before, Capita::known_person(&id));
+        crate::ballot::no_voter_any_more(who);
+        Ok(())
+    }
+
+    fn weight() -> frame_support::weights::Weight {
+        crate::Ballot::leaving_weight()
     }
 
     fn status(who: &AccountId) -> Option<AccountStatus> {
         Capita::status_of(&Capita::id(who.clone()))
+    }
+
+    fn can_take(who: &AccountId) -> bool {
+        let id = Capita::id(who.clone());
+        Capita::status_of(&id) == Some(AccountStatus::Active) && !Capita::has_person(&id)
     }
 
     fn set_status(who: &AccountId, status: AccountStatus) -> DispatchResult {
@@ -146,11 +160,43 @@ impl pallet_capita_credential::Rules<AccountId> for CapitaRules {
     }
 
     fn move_account(from: &AccountId, to: &AccountId, attestation: &Attestation) -> DispatchResult {
+        let before = Capita::known_person(&Capita::id(from.clone()));
         Capita::do_move(
             Capita::id(from.clone()),
             Capita::id(to.clone()),
             attestation,
-        )
+        )?;
+        // The voting secret lies on the old phone: who found it must not
+        // vote with it. The new phone joins anew.
+        crate::ballot::same_person(before, Some(attestation.person));
+        crate::Ballot::leaves(attestation.person.0, true);
+        Ok(())
+    }
+}
+
+/// The moves to a new key that wait, for the ledger.
+pub struct WaitingMoves;
+
+impl pallet_capita::Moves for WaitingMoves {
+    fn lock(who: &capita_core::types::AccountId, was_locked: bool) -> Option<AccountStatus> {
+        crate::Credential::relock(&AccountId::from(who.0), was_locked)
+    }
+
+    fn keep_lock(who: &capita_core::types::AccountId) {
+        crate::Credential::keep_lock(&AccountId::from(who.0));
+    }
+
+    fn closed(who: &capita_core::types::AccountId) {
+        let who = AccountId::from(who.0);
+        crate::Credential::account_closed(&who);
+        crate::ballot::no_voter_any_more(&who);
+    }
+
+    fn weight() -> frame_support::weights::Weight {
+        // Two moves at most: the one from the account and the one to it.
+        <pallet_capita_credential::weights::SubstrateWeight<Runtime> as pallet_capita_credential::WeightInfo>::stop_move()
+            .saturating_mul(2)
+            .saturating_add(crate::Ballot::leaving_weight())
     }
 }
 

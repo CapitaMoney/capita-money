@@ -60,6 +60,8 @@ pub trait Ledger<AccountId> {
     fn active(who: &AccountId) -> bool;
     /// Whether the account is closed for good.
     fn closed(who: &AccountId) -> bool;
+    /// Whether the account is open and a verified person stands behind it.
+    fn lives(who: &AccountId) -> bool;
     /// Opens the account, if it is not open.
     fn open(who: &AccountId) -> DispatchResult;
     /// Presents `claim` for the account it is made out to.
@@ -420,10 +422,13 @@ pub mod pallet {
                 })
         }
 
-        /// Whether `parent` leads a child: then the account stays open.
+        /// Whether `parent` leads a child: then the account stays open. A
+        /// child whose account was closed, or never came to them because the
+        /// other parent kept it, holds nobody back.
         pub fn leads(parent: &T::AccountId) -> bool {
-            FamilyOf::<T>::get(parent)
-                .is_some_and(|family| OfFamily::<T>::iter_prefix(family).next().is_some())
+            FamilyOf::<T>::get(parent).is_some_and(|family| {
+                OfFamily::<T>::iter_key_prefix(family).any(|child| T::Ledger::lives(&child))
+            })
         }
 
         /// The account `from` moved to `to`. A parent's family follows; a

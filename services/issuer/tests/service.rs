@@ -211,6 +211,8 @@ fn a_checked_person_gets_a_claim_the_chain_accepts_and_the_service_forgets() {
         Some(capita_core::types::Date::new(1990, 7, 4).unwrap())
     );
     assert!(accepted(service.public_key(), &issued, NOW + 60));
+    // also on a chain whose clock runs a little late
+    assert!(accepted(service.public_key(), &issued, NOW - 240));
     // signed for this chain and no other
     assert!(!{
         let mut elsewhere = issued.clone();

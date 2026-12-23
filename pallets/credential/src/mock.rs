@@ -197,6 +197,11 @@ impl pallet_capita_credential::Rules<AccountId32> for RulesStub {
         })
     }
 
+    fn can_take(who: &AccountId32) -> bool {
+        Self::status(who) == Some(AccountStatus::Active)
+            && world(|w| !w.persons.values().any(|holder| holder == who))
+    }
+
     fn set_status(who: &AccountId32, status: AccountStatus) -> DispatchResult {
         world(|w| {
             if !w.open.contains(who) {
@@ -231,6 +236,10 @@ impl pallet_capita_credential::Rules<AccountId32> for RulesStub {
             w.moved.insert(from.clone(), to.clone());
             Ok(())
         })
+    }
+
+    fn weight() -> frame_support::weights::Weight {
+        frame_support::weights::Weight::zero()
     }
 }
 

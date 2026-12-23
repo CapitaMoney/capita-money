@@ -35,6 +35,8 @@ pub mod apis;
 pub mod ballot;
 #[cfg(feature = "runtime-benchmarks")]
 pub mod benchmarks;
+#[cfg(test)]
+mod chaos;
 pub mod configs;
 #[cfg(test)]
 mod economy;
@@ -49,6 +51,8 @@ pub mod nonce;
 pub mod quota;
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, feature = "try-runtime"))]
+mod upgrade;
 pub mod writers;
 
 use alloc::vec::Vec;
@@ -123,7 +127,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     spec_name: alloc::borrow::Cow::Borrowed("capita-test"),
     impl_name: alloc::borrow::Cow::Borrowed("capita-test"),
     authoring_version: 1,
-    spec_version: 30,
+    spec_version: 31,
     impl_version: 1,
     apis: apis::RUNTIME_API_VERSIONS,
     transaction_version: 6,
@@ -225,7 +229,14 @@ pub type Executive = frame_executive::Executive<
     frame_system::ChainContext<Runtime>,
     Runtime,
     AllPalletsWithSystem,
+    Migrations,
 >;
+
+/// What an update does with the records of the runtimes before it (ADR 0082).
+pub type Migrations = (
+    pallet_capita::migrations::Migrations<Runtime>,
+    pallet_capita_ballot::migrations::Migrations<Runtime>,
+);
 
 /// The pallets of the chain. An index never changes once a chain runs; the
 /// gaps leave room.

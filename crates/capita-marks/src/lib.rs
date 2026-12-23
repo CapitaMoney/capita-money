@@ -152,18 +152,16 @@ pub fn plain_text(bytes: &[u8]) -> Result<Option<String>, MarksError> {
 /// Zero-width characters need no removal: the print skips them.
 #[must_use]
 pub fn strip_marks(text: &str) -> String {
-    let mut out = text.replace(VISIBLE_LINE, " ");
-    while let Some(i) = out.find(pdf::TOKEN) {
-        let end = i
-            .saturating_add(pdf::TOKEN.len())
-            .saturating_add(16)
-            .min(out.len());
-        if out.is_char_boundary(end) {
-            out.replace_range(i..end, " ");
-        } else {
-            out.replace_range(i..i.saturating_add(pdf::TOKEN.len()), " ");
-        }
+    let text = text.replace(VISIBLE_LINE, " ");
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.as_str();
+    // One pass: a book may consist of nothing but tokens.
+    while let Some((before, after)) = rest.split_once(pdf::TOKEN) {
+        out.push_str(before);
+        out.push(' ');
+        rest = after.get(16.min(after.len())..).unwrap_or(after);
     }
+    out.push_str(rest);
     out
 }
 

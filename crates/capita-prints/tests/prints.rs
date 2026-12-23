@@ -223,3 +223,18 @@ fn comparing_sounds_never_takes_long() {
     assert_eq!(close, [Share::ONE, Share::ONE, Share::ZERO]);
     assert!(begun.elapsed().as_secs() < 30, "{:?}", begun.elapsed());
 }
+
+/// Sounds, films and pictures broken in every way (task 2.69).
+#[test]
+fn broken_files_are_read_or_refused() {
+    use capita_hostile::{feed, rounds};
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files");
+    for name in ["tune.mp3", "piece.m4a", "video.mp4"] {
+        let mut good = std::fs::read(dir.join(name)).unwrap();
+        // A second or two of sound: the decoder is slow without optimisation.
+        good.truncate(16 * 1024);
+        feed(name, &[good], rounds(25), |bytes| {
+            let _ = capita_prints::Prints::of(bytes);
+        });
+    }
+}

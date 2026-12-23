@@ -64,6 +64,7 @@ impl pallet_capita::Config for Test {
     type Watch = Watched;
     type Holds = Held;
     type Dependants = ();
+    type Moves = ();
     type WeightInfo = ();
     #[cfg(feature = "runtime-benchmarks")]
     type BenchmarkHelper = Clock;

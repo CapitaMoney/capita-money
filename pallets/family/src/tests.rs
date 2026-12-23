@@ -361,3 +361,22 @@ fn the_money_of_a_child_can_wait_for_an_age() {
         assert_ok!(Family::act_for(origin(&mum), kid, paying()));
     });
 }
+
+/// A child whose account was closed, or that never came because the other
+/// parent kept it, does not hold the parent's account open for ever.
+#[test]
+fn a_child_that_is_gone_or_never_came_holds_nobody_back() {
+    new_test_ext().execute_with(|| {
+        let mum = parent(1);
+        let kid = child(1, 0);
+        assert_ok!(add(&mum, &kid, SIX));
+        assert!(Family::leads(&mum));
+        with(|s| s.closed.insert(kid.clone()));
+        assert!(!Family::leads(&mum));
+        with(|s| {
+            s.closed.clear();
+            s.levels.remove(&kid);
+        });
+        assert!(!Family::leads(&mum));
+    });
+}

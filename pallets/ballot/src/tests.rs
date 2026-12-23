@@ -266,6 +266,48 @@ fn census_one_leaf_per_person() {
     });
 }
 
+/// Who is a voter no longer leaves the census with the next blocks, two in
+/// each; who joined anew meanwhile stays.
+#[test]
+fn who_votes_no_longer_leaves_the_census() {
+    use frame_support::traits::Hooks as _;
+    let k = keys();
+    new_test_ext(k.verifying).execute_with(|| {
+        for n in 1..=5 {
+            register(n);
+        }
+        let of = |who: &AccountId32| {
+            <<Test as crate::Config>::Persons as crate::Persons<_>>::person(who)
+                .expect("a verified person")
+        };
+        for n in 1..=4 {
+            Ballot::leaves(of(&person(n)), true);
+        }
+        Ballot::leaves([99; 32], true); // nobody
+        let fresh = commitment(&poseidon(), &secret(33));
+        assert_ok!(Ballot::register(signed(&person(3)), Field32::of(&fresh)));
+        let version = crate::CensusVersion::<Test>::get();
+        for block in 2..=4 {
+            Ballot::on_initialize(block);
+        }
+        assert_eq!(crate::Leaving::<Test>::iter().count(), 0);
+        assert_eq!(crate::CensusVersion::<Test>::get(), version + 2);
+        let none = Fr::from(0u64);
+        let mut leaves = vec![none; 6];
+        leaves[4] = commitment(&poseidon(), &secret(5));
+        leaves[5] = fresh;
+        let (_, rebuilt) = path_and_root(&poseidon(), DEPTH, &leaves, 5).unwrap();
+        assert_eq!(Root::<Test>::get(), Field32::of(&rebuilt));
+        for (n, joined) in [(1, false), (2, false), (3, true), (4, false), (5, true)] {
+            let leaf = crate::LeafOf::<Test>::get(of(&person(n)));
+            assert_eq!(leaf.is_some(), joined, "{n}");
+        }
+        // verified again, joined again
+        register(1);
+        assert_eq!(crate::LeafOf::<Test>::get(of(&person(1))), Some(6));
+    });
+}
+
 #[test]
 fn council_steps_in_order() {
     let k = keys();
@@ -1396,5 +1438,52 @@ fn a_ballot_from_before_the_upgrade_can_still_be_changed() {
         let plan = Ballot::plan_reencryption(&[3; 32]);
         assert_ok!(Ballot::reencrypt(RuntimeOrigin::none(), plan));
         assert_ok!(Ballot::cast(RuntimeOrigin::none(), poll, second));
+    });
+}
+
+/// A verification ends without a word: the census looks by itself. Renewed
+/// in time – before the look or while the leaf waits – the place stays.
+#[test]
+fn a_verification_that_ends_takes_the_place_along() {
+    use crate::mock::{NOW, UNTIL};
+    use crate::{LeafOf, Leaving, LookAgain};
+    use frame_support::traits::Hooks as _;
+    let k = keys();
+    new_test_ext(k.verifying).execute_with(|| {
+        let now = Ballot::now();
+        let of = |n| {
+            <<Test as crate::Config>::Persons as crate::Persons<_>>::person(&person(n))
+                .expect("a verified person")
+        };
+        for n in 1..=3 {
+            UNTIL.with(|u| u.borrow_mut().insert(person(n), now + 100));
+            register(n);
+        }
+        register(4); // without an end
+        UNTIL.with(|u| u.borrow_mut().insert(person(2), now + 500)); // renewed
+        let turn = |block| {
+            Ballot::on_initialize(block);
+            LeafOf::<Test>::iter().count()
+        };
+        assert_eq!(turn(2), 4);
+        NOW.with(|n| *n.borrow_mut() = now + 100);
+        for block in 3..=6 {
+            turn(block);
+        }
+        assert!(LeafOf::<Test>::contains_key(of(2)));
+        assert!(LeafOf::<Test>::contains_key(of(4)));
+        assert_eq!(LeafOf::<Test>::iter().count(), 2);
+        // Waiting to be emptied and verified again meanwhile: stays – unless
+        // the account moved, for then the secret is on the old phone.
+        Ballot::leaves(of(2), false);
+        assert_eq!(turn(7), 2);
+        Ballot::leaves(of(2), true);
+        Ballot::leaves(of(2), false);
+        assert_eq!(turn(8), 1);
+        // Known by another name: one place, not two.
+        Ballot::renamed(of(4), of(3));
+        assert_eq!(LeafOf::<Test>::iter_keys().collect::<Vec<_>>(), [of(3)]);
+        assert_eq!(Leaving::<Test>::iter().count(), 0);
+        assert!(LookAgain::<Test>::iter().count() <= 3);
     });
 }

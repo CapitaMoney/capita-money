@@ -17,6 +17,8 @@
 
 use capita_ballot::count::CountMethod;
 use capita_ballot::snark::MembershipProof;
+use capita_core::account::AccountStatus;
+use capita_core::types::PersonId;
 
 use crate::{AccountId, Capita};
 
@@ -35,6 +37,10 @@ impl pallet_capita_ballot::Persons<AccountId> for VerifiedPersons {
         person
     }
 
+    fn until(person: &[u8; 32]) -> Option<u64> {
+        voter_until(&PersonId(*person))
+    }
+
     /// The benchmarks' persons: a mark of their own in storage, read in
     /// place of a verified account (one read, as the real check).
     #[cfg(feature = "runtime-benchmarks")]
@@ -42,6 +48,39 @@ impl pallet_capita_ballot::Persons<AccountId> for VerifiedPersons {
         let key = benchmark_key(who);
         frame_support::storage::unhashed::put_raw(&key, &[1]);
     }
+}
+
+/// The state of `who` changed: a voter whose account is closed, or whose
+/// verification ended or fell below a document of their own, leaves the
+/// census. For the others the census looks again when their verification
+/// of now ends.
+pub fn no_voter_any_more(who: &AccountId) {
+    if let Some(person) = Capita::known_person(&Capita::id(who.clone())) {
+        match voter_until(&person) {
+            Some(until) => crate::Ballot::look_at(person.0, until),
+            None => crate::Ballot::leaves(person.0, false),
+        }
+    }
+}
+
+/// A person goes by another identifier now (a new document): the place in
+/// the census goes with them, for one person has one.
+pub fn same_person(before: Option<PersonId>, now: Option<PersonId>) {
+    if let (Some(before), Some(now)) = (before, now) {
+        if before != now {
+            crate::Ballot::renamed(before.0, now.0);
+        }
+    }
+}
+
+/// Until when `person` is a voter; `None`: no longer. A locked account is
+/// still its person's.
+fn voter_until(person: &PersonId) -> Option<u64> {
+    let id = Capita::holder_of(person)?;
+    let votes = Capita::person_of(&id) == Some(*person)
+        && Capita::status_of(&id) != Some(AccountStatus::Closed)
+        && Capita::level_of(&id).0 >= capita_rules::alpha::DOCUMENT_LEVEL;
+    votes.then(|| Capita::level_until(&id).map_or(u64::MAX, |until| until.secs()))
 }
 
 #[cfg(feature = "runtime-benchmarks")]

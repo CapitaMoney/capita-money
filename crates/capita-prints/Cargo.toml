@@ -24,4 +24,5 @@ sha2 = "0.10.9"
 symphonia = { version = "0.5", default-features = false, features = ["aac", "flac", "isomp4", "mkv", "mp3", "ogg", "pcm", "vorbis", "wav"] }
 
 [dev-dependencies]
+capita-hostile = { workspace = true }
 capita-rules = { workspace = true }

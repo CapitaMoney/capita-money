@@ -115,12 +115,23 @@ pub fn child(value: &[u8], tag: u32) -> Result<Option<Tlv<'_>>, MrtdError> {
 /// [`MrtdError::Malformed`] if a constructed object on the way is not
 /// readable.
 pub fn find(value: &[u8], tag: u32) -> Result<Option<Tlv<'_>>, MrtdError> {
+    find_within(value, tag, DEEPEST)
+}
+
+/// Objects inside objects a document may hold; real ones need about five.
+/// Without an end, a file of nested boxes would use up the stack.
+const DEEPEST: u8 = 16;
+
+fn find_within(value: &[u8], tag: u32, depth: u8) -> Result<Option<Tlv<'_>>, MrtdError> {
+    let depth = depth
+        .checked_sub(1)
+        .ok_or(MrtdError::Malformed("objects too deep"))?;
     for object in children(value)? {
         if object.tag == tag {
             return Ok(Some(object));
         }
         if object.constructed {
-            if let Some(found) = find(object.value, tag)? {
+            if let Some(found) = find_within(object.value, tag, depth)? {
                 return Ok(Some(found));
             }
         }

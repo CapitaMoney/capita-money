@@ -84,6 +84,13 @@ impl pallet_capita_family::Ledger<AccountId> for Ledger {
         Capita::status_of(&Capita::id(who.clone())) == Some(AccountStatus::Closed)
     }
 
+    fn lives(who: &AccountId) -> bool {
+        // Waiting to take over a child's account counts: its money comes.
+        !Self::closed(who)
+            && (Capita::has_person(&Capita::id(who.clone()))
+                || pallet_capita_credential::MoveOf::<Runtime>::contains_key(who))
+    }
+
     fn open(who: &AccountId) -> DispatchResult {
         if Capita::status_of(&Capita::id(who.clone())).is_some() {
             return Ok(());

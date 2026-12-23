@@ -52,6 +52,7 @@ members = [
     "tools/economy",
     "tools/holder",
     "tools/host",
+    "tools/hostile",
     "tools/rule-check",
 ]
 # Plain `cargo test` covers the crates without the Polkadot SDK only; the
@@ -77,8 +78,9 @@ default-members = [
     "crates/capita-prints",
     "crates/capita-rulefile",
     "crates/capita-rules",
-    "tools/economy",
     "crates/capita-signers",
+    "tools/economy",
+    "tools/hostile",
     "tools/rule-check",
 ]
 
@@ -95,6 +97,7 @@ authors = ["Capita Money contributors"]
 capita-attest = { path = "crates/capita-attest" }
 capita-core = { path = "crates/capita-core", default-features = false }
 capita-credential = { path = "crates/capita-credential", default-features = false }
+capita-hostile = { path = "tools/hostile" }
 capita-door = { path = "crates/capita-door", default-features = false }
 capita-goods = { path = "crates/capita-goods", default-features = false }
 capita-http = { path = "crates/capita-http" }

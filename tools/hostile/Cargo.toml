@@ -1,0 +1,12 @@
+[package]
+name = "capita-hostile"
+description = "Broken and hostile bytes for everything that reads what strangers send: no crash, no endless work, and one form only for what is signed or hashed."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true

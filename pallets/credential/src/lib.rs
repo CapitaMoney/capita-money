@@ -101,6 +101,9 @@ pub trait Rules<AccountId> {
     fn attest(who: &AccountId, attestation: Option<Attestation>) -> DispatchResult;
     /// The life-cycle state of the account `who`, if it is open.
     fn status(who: &AccountId) -> Option<AccountStatus>;
+    /// Whether an account can move to `who`: open, in normal operation, and
+    /// nobody's yet.
+    fn can_take(who: &AccountId) -> bool;
     /// Changes the life-cycle state of the account: locked when its
     /// identity was revoked or its move was stopped, and back.
     fn set_status(who: &AccountId, status: AccountStatus) -> DispatchResult;
@@ -111,6 +114,9 @@ pub trait Rules<AccountId> {
     /// is closed. `attestation` is what an identity service now states
     /// about the holder of `to`.
     fn move_account(from: &AccountId, to: &AccountId, attestation: &Attestation) -> DispatchResult;
+    /// What the runtime does besides when a statement is recorded or an
+    /// account moves (the census of voters).
+    fn weight() -> frame_support::weights::Weight;
 }
 
 /// Accounts of children, led by a parent (ADR 0052): `pallet-capita-family`.
@@ -288,7 +294,7 @@ pub mod pallet {
     )]
     pub enum StopReason {
         /// The old key objected to the move of an account that could not
-        /// have moved anyway (frozen by the authority, or closed).
+        /// have moved anyway (closed).
         ByOldKey,
         /// Whoever asked for it withdrew.
         Withdrawn,
@@ -297,6 +303,9 @@ pub mod pallet {
         Lapsed,
         /// The old key objected, and the second check refused the move.
         Refused,
+        /// The account it was to leave, or the one it was to go to, was
+        /// closed.
+        Closed,
     }
 
     /// What became of a claim number.
@@ -366,6 +375,12 @@ pub mod pallet {
     /// The same moves, by the account to move to.
     #[pallet::storage]
     pub type MoveOf<T: Config> = StorageMap<_, Blake2_128Concat, T::AccountId, T::AccountId>;
+
+    /// Accounts whose holder had locked them before a move or a freeze by
+    /// the authority: that lock is there again when these end. Kept apart
+    /// from the status, which they replace.
+    #[pallet::storage]
+    pub type OwnLock<T: Config> = StorageMap<_, Blake2_128Concat, T::AccountId, ()>;
 
     /// The identity services the chain trusts from its first block.
     #[pallet::genesis_config]
@@ -572,6 +587,8 @@ pub mod pallet {
         InvalidKeys,
         /// More attribute keys than an issuer entry may hold.
         TooManyAttributeKeys,
+        /// The account to move to is not open, locked, or somebody's already.
+        TargetNotReady,
     }
 
     impl<T> From<CredentialError> for Error<T> {
@@ -616,7 +633,7 @@ pub mod pallet {
         ///
         /// The account must be open (`capita.open`).
         #[pallet::call_index(0)]
-        #[pallet::weight(T::WeightInfo::present())]
+        #[pallet::weight(T::WeightInfo::present().saturating_add(T::Rules::weight()))]
         pub fn present(
             origin: OriginFor<T>,
             claim: Claim,
@@ -628,6 +645,10 @@ pub mod pallet {
                 who.clone().into() == claim.subject.0,
                 Error::<T>::NotSubject
             );
+            // An account waiting to take over another one stays nobody's: with
+            // a person of its own the move could not happen, and the old
+            // account would stay locked.
+            ensure!(!MoveOf::<T>::contains_key(&who), Error::<T>::MovePending);
             let issuer = Issuers::<T>::get(claim.issuer).ok_or(Error::<T>::UnknownIssuer)?;
             match Serials::<T>::get(claim.issuer, claim.serial) {
                 Some(SerialState::Presented(_)) => return Err(Error::<T>::AlreadyPresented.into()),
@@ -671,7 +692,7 @@ pub mod pallet {
         /// holds, as long as that claim counts. Needed when a membership
         /// ran out before the claim did.
         #[pallet::call_index(1)]
-        #[pallet::weight(T::WeightInfo::renew())]
+        #[pallet::weight(T::WeightInfo::renew().saturating_add(T::Rules::weight()))]
         pub fn renew(origin: OriginFor<T>) -> DispatchResult {
             let who = ensure_signed(origin)?;
             let claim = Credentials::<T>::get(&who).ok_or(Error::<T>::NoCredential)?;
@@ -692,7 +713,7 @@ pub mod pallet {
         /// the account loses its membership and its verification level; a
         /// claim not yet presented can no longer be.
         #[pallet::call_index(2)]
-        #[pallet::weight(T::WeightInfo::revoke())]
+        #[pallet::weight(T::WeightInfo::revoke().saturating_add(T::Rules::weight()))]
         pub fn revoke(
             origin: OriginFor<T>,
             revocation: Revocation,
@@ -732,7 +753,7 @@ pub mod pallet {
         /// expired, or its issuer was struck off the list. Anybody may call
         /// this; the account loses its membership.
         #[pallet::call_index(3)]
-        #[pallet::weight(T::WeightInfo::drop_invalid())]
+        #[pallet::weight(T::WeightInfo::drop_invalid().saturating_add(T::Rules::weight()))]
         pub fn drop_invalid(origin: OriginFor<T>, account: T::AccountId) -> DispatchResult {
             ensure_signed(origin)?;
             let claim = Credentials::<T>::get(&account).ok_or(Error::<T>::NoCredential)?;
@@ -760,6 +781,7 @@ pub mod pallet {
                 .saturating_add(T::WeightInfo::stop_move())
                 .saturating_add(T::WeightInfo::complete_move())
                 .saturating_add(T::Families::weight())
+                .saturating_add(T::Rules::weight())
         )]
         pub fn request_move(
             origin: OriginFor<T>,
@@ -810,6 +832,9 @@ pub mod pallet {
                 !Credentials::<T>::contains_key(&who),
                 Error::<T>::TargetHoldsClaim
             );
+            // Else the old account would be locked for a move that cannot
+            // happen.
+            ensure!(T::Rules::can_take(&who), Error::<T>::TargetNotReady);
             ensure!(
                 !Moves::<T>::contains_key(&from) && !MoveOf::<T>::contains_key(&who),
                 Error::<T>::MovePending
@@ -845,11 +870,15 @@ pub mod pallet {
             // holding the old key neither; the move completes at
             // `executable_at` unless the old key stops it.
             let before = T::Rules::status(&from).ok_or(Error::<T>::NothingToMove)?;
+            let was_locked = before == AccountStatus::HolderFrozen;
+            if was_locked {
+                OwnLock::<T>::insert(&from, ());
+            }
             T::Rules::set_status(
                 &from,
                 AccountStatus::Moving {
                     until: executable_at,
-                    was_locked: before == AccountStatus::HolderFrozen,
+                    was_locked,
                 },
             )?;
             MoveOf::<T>::insert(&who, &from);
@@ -877,17 +906,23 @@ pub mod pallet {
                 return Ok(());
             };
             ensure!(pending.disputed.is_none(), Error::<T>::MoveDisputed);
-            let before = T::Rules::status(&who).ok_or(Error::<T>::NothingToMove)?;
-            if !before.may_move() {
-                // Frozen by the authority meanwhile: the account could not
-                // move anyway, and that freeze stays what it is.
-                Self::drop_move(&who, StopReason::ByOldKey);
-                return Ok(());
-            }
-            T::Rules::set_status(&who, AccountStatus::Disputed)?;
+            let before = match T::Rules::status(&who).ok_or(Error::<T>::NothingToMove)? {
+                // Frozen by the authority meanwhile: that freeze stays what
+                // it is, and once it ends the dispute locks the account –
+                // else the old key could clear the move away under it.
+                AccountStatus::Frozen => AccountStatus::Active,
+                AccountStatus::Closed => {
+                    Self::drop_move(&who, StopReason::ByOldKey);
+                    return Ok(());
+                }
+                status => {
+                    T::Rules::set_status(&who, AccountStatus::Disputed)?;
+                    status.before_move()
+                }
+            };
             pending.disputed = Some(Dispute {
                 since: Self::now(),
-                before: before.before_move(),
+                before,
             });
             let to = pending.to.clone();
             Moves::<T>::insert(&who, pending);
@@ -899,7 +934,9 @@ pub mod pallet {
         /// Anybody may call this. If the claim behind the move counts no
         /// longer, the move is cleared away instead.
         #[pallet::call_index(6)]
-        #[pallet::weight(T::WeightInfo::complete_move().saturating_add(T::Families::weight()))]
+        #[pallet::weight(T::WeightInfo::complete_move()
+            .saturating_add(T::Families::weight())
+            .saturating_add(T::Rules::weight()))]
         pub fn complete_move(origin: OriginFor<T>, from: T::AccountId) -> DispatchResult {
             ensure_signed(origin)?;
             let pending = Moves::<T>::get(&from).ok_or(Error::<T>::NoMove)?;
@@ -921,7 +958,9 @@ pub mod pallet {
         /// An account the authority froze meanwhile does not move, and is
         /// not reopened by a refusal either.
         #[pallet::call_index(7)]
-        #[pallet::weight(T::WeightInfo::decide_move().saturating_add(T::Families::weight()))]
+        #[pallet::weight(T::WeightInfo::decide_move()
+            .saturating_add(T::Families::weight())
+            .saturating_add(T::Rules::weight()))]
         pub fn decide_move(
             origin: OriginFor<T>,
             from: T::AccountId,
@@ -1022,12 +1061,13 @@ pub mod pallet {
             // dispute over a move and a closed account stay what they are.
             // A waiting move goes on; should it end without moving, the
             // account is locked as by its holder.
+            if Moves::<T>::contains_key(who) || T::Rules::status(who) == Some(AccountStatus::Frozen)
+            {
+                OwnLock::<T>::insert(who, ());
+            }
             let locked = match T::Rules::status(who) {
                 Some(AccountStatus::Active) => Some(AccountStatus::HolderFrozen),
-                Some(AccountStatus::Moving {
-                    until,
-                    was_locked: false,
-                }) => Some(AccountStatus::Moving {
+                Some(AccountStatus::Moving { until, .. }) => Some(AccountStatus::Moving {
                     until,
                     was_locked: true,
                 }),
@@ -1035,6 +1075,41 @@ pub mod pallet {
             };
             if let Some(locked) = locked {
                 let _ = with_storage_layer(|| T::Rules::set_status(who, locked));
+            }
+        }
+
+        /// An account is about to be reopened, or locked as by its holder
+        /// (`own_lock`): the state a waiting move from `who` keeps it in
+        /// instead. The holder's own lock counts again when the move ends.
+        /// Without a move that lock is what a freeze by the authority leaves
+        /// behind; reopened once more, the account is open.
+        pub fn relock(who: &T::AccountId, own_lock: bool) -> Option<AccountStatus> {
+            let Some(pending) = Moves::<T>::get(who) else {
+                return OwnLock::<T>::take(who).map(|()| AccountStatus::HolderFrozen);
+            };
+            if own_lock {
+                OwnLock::<T>::insert(who, ());
+            }
+            Some(match pending.disputed {
+                Some(_) => AccountStatus::Disputed,
+                None => AccountStatus::Moving {
+                    until: pending.executable_at,
+                    was_locked: OwnLock::<T>::contains_key(who),
+                },
+            })
+        }
+
+        /// The authority freezes `who`, whose holder had locked it.
+        pub fn keep_lock(who: &T::AccountId) {
+            OwnLock::<T>::insert(who, ());
+        }
+
+        /// `who` was closed: nothing moves from it or to it any more.
+        pub fn account_closed(who: &T::AccountId) {
+            Self::drop_move(who, StopReason::Closed);
+            OwnLock::<T>::remove(who);
+            if let Some(from) = MoveOf::<T>::get(who) {
+                Self::drop_move(&from, StopReason::Closed);
             }
         }
 
@@ -1053,6 +1128,12 @@ pub mod pallet {
                     _ => None,
                 };
                 if let Some(back) = back {
+                    // Under a freeze the lock waits for its end (`relock`).
+                    let back = if OwnLock::<T>::take(from).is_some() {
+                        AccountStatus::HolderFrozen
+                    } else {
+                        back
+                    };
                     // Called from hooks too, where nothing rolls back on its own.
                     let _ = with_storage_layer(|| T::Rules::set_status(from, back));
                 }
@@ -1074,6 +1155,7 @@ pub mod pallet {
             let issuer = Issuers::<T>::get(claim.issuer).ok_or(Error::<T>::UnknownIssuer)?;
             let stated = attestation::<HostCrypto>(&claim, issuer.realm);
             Moves::<T>::remove(from);
+            OwnLock::<T>::remove(from);
             MoveOf::<T>::remove(&to);
             Credentials::<T>::remove(from);
             T::Memberships::retire(from);

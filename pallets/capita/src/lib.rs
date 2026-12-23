@@ -57,6 +57,7 @@ mod benchmarking;
 pub mod days;
 pub use days::DAYS_PER_BLOCK;
 pub mod history;
+pub mod migrations;
 pub mod weights;
 pub use weights::WeightInfo;
 
@@ -115,6 +116,39 @@ pub trait Dependants {
 impl Dependants for () {
     fn any(_: &capita_core::types::AccountId) -> bool {
         false
+    }
+}
+
+/// The moves of accounts to a new key that wait (`pallet-capita-credential`,
+/// owner O52). `()`: none.
+pub trait Moves {
+    /// The state a waiting move, a dispute about it or the holder's own lock
+    /// from before a freeze keeps `who` in; `was_locked`: the holder's own
+    /// lock is what was asked for.
+    fn lock(
+        who: &capita_core::types::AccountId,
+        was_locked: bool,
+    ) -> Option<capita_core::account::AccountStatus>;
+    /// The authority freezes `who`, whose holder had locked it: that lock
+    /// is there again when the freeze ends.
+    fn keep_lock(who: &capita_core::types::AccountId);
+    /// `who` was closed: a move from it or to it ends.
+    fn closed(who: &capita_core::types::AccountId);
+    /// The most one of them costs.
+    fn weight() -> frame_support::weights::Weight;
+}
+
+impl Moves for () {
+    fn lock(
+        _: &capita_core::types::AccountId,
+        _: bool,
+    ) -> Option<capita_core::account::AccountStatus> {
+        None
+    }
+    fn keep_lock(_: &capita_core::types::AccountId) {}
+    fn closed(_: &capita_core::types::AccountId) {}
+    fn weight() -> frame_support::weights::Weight {
+        frame_support::weights::Weight::zero()
     }
 }
 
@@ -210,7 +244,12 @@ pub mod pallet {
     use frame_support::traits::UnixTime;
     use frame_system::pallet_prelude::*;
 
+    /// The form of the stored records; [`crate::migrations`] brings older
+    /// ones up to it.
+    pub const STORAGE_VERSION: StorageVersion = StorageVersion::new(1);
+
     #[pallet::pallet]
+    #[pallet::storage_version(STORAGE_VERSION)]
     pub struct Pallet<T>(_);
 
     /// What the runtime supplies. Account identifiers must be 32 bytes, the
@@ -255,6 +294,8 @@ pub mod pallet {
         type Holds: crate::Holds;
         /// Who depends on an account: it does not close under them.
         type Dependants: crate::Dependants;
+        /// The moves to a new key that wait.
+        type Moves: crate::Moves;
         /// Weights of the calls, measured by the benchmarks.
         type WeightInfo: crate::WeightInfo;
         /// Readies the chain for the benchmarks.
@@ -805,13 +846,17 @@ pub mod pallet {
 
         /// Close the account of the caller for good (exit).
         #[pallet::call_index(9)]
-        #[pallet::weight(T::WeightInfo::close().saturating_add(T::Holds::weight()))]
+        #[pallet::weight(T::WeightInfo::close()
+            .saturating_add(T::Holds::weight())
+            .saturating_add(<T::Moves as crate::Moves>::weight()))]
         pub fn close(origin: OriginFor<T>) -> DispatchResult {
             let who = Self::id(ensure_signed(origin)?);
             // A locked account is not the key's to end: whose it is, a new
-            // verification or the second check says (rules diary 15).
+            // verification or the second check says (rules diary 15). Nor a
+            // frozen one: the Capita in it would be gone for good, and the
+            // person with them.
             ensure!(
-                !Self::account(&who)?.status.locked(),
+                Self::account(&who)?.status == AccountStatus::Active,
                 Error::<T>::AccountNotActive
             );
             ensure!(
@@ -885,9 +930,13 @@ pub mod pallet {
             Self::do_attest(Self::id(account), attestation)
         }
 
-        /// Freeze, reopen or close an account.
+        /// Freeze, reopen or close an account. While a move to a new key
+        /// waits, an account reopened goes back to the lock of that move: a
+        /// freeze that ends must not open it to the old key.
         #[pallet::call_index(23)]
-        #[pallet::weight(T::WeightInfo::set_status().saturating_add(T::Holds::weight()))]
+        #[pallet::weight(T::WeightInfo::set_status()
+            .saturating_add(T::Holds::weight())
+            .saturating_add(<T::Moves as crate::Moves>::weight()))]
         pub fn set_status(
             origin: OriginFor<T>,
             account: T::AccountId,
@@ -901,7 +950,20 @@ pub mod pallet {
                 ),
                 Error::<T>::StatusOfAMove
             );
-            Self::do_set_status(Self::id(account), status)
+            let account = Self::id(account);
+            let status = match status {
+                AccountStatus::Active | AccountStatus::HolderFrozen => {
+                    let own_lock = status == AccountStatus::HolderFrozen;
+                    <T::Moves as crate::Moves>::lock(&account, own_lock).unwrap_or(status)
+                }
+                kept => {
+                    if Self::account(&account)?.status == AccountStatus::HolderFrozen {
+                        <T::Moves as crate::Moves>::keep_lock(&account);
+                    }
+                    kept
+                }
+            };
+            Self::do_set_status(account, status)
         }
 
         /// Record a paid sale between two members for the market revenue
@@ -1197,6 +1259,11 @@ pub mod pallet {
                 .and_then(|state| state.person)
         }
 
+        /// The person an account belongs to, in the new-member hold or not.
+        pub fn known_person(account: &CoreId) -> Option<capita_core::types::PersonId> {
+            Accounts::<T>::get(account).and_then(|state| state.person)
+        }
+
         /// The date of birth an account counts as a member with: a person
         /// welcomed, not in the new-member hold (ADR 0044).
         fn member_born(state: &AccountState) -> Option<Date> {
@@ -1212,6 +1279,11 @@ pub mod pallet {
                 .map_or(capita_core::attributes::VerificationLevel(0), |state| {
                     capita_core::issuance::level_at(&state, Self::now())
                 })
+        }
+
+        /// When the verification of an account ends, if it does by itself.
+        pub fn level_until(account: &CoreId) -> Option<Timestamp> {
+            Accounts::<T>::get(account).and_then(|state| state.level_until)
         }
 
         /// The life-cycle state of an account, if it is open. For identity
@@ -1230,7 +1302,9 @@ pub mod pallet {
             let days = ChainDays::<T>::default();
             let plan = lifecycle::plan_set_status(&state, balance, &list, &days, status, now);
             let plan = plan.map_err(Self::rule)?;
-            if plan.state.status == AccountStatus::Closed && state.status != AccountStatus::Closed {
+            let closed =
+                plan.state.status == AccountStatus::Closed && state.status != AccountStatus::Closed;
+            if closed {
                 // Closed for good: no member, no longer expected.
                 if Members::<T>::contains_key(account) {
                     Self::uncount_member(account)?;
@@ -1241,7 +1315,11 @@ pub mod pallet {
                 T::Watch::gone(&account);
                 T::Holds::closed(&account);
             }
-            Self::apply(plan)
+            Self::apply(plan)?;
+            if closed {
+                <T::Moves as crate::Moves>::closed(&account);
+            }
+            Ok(())
         }
 
         /// Mints what fell due for `account` since its last claim. The first

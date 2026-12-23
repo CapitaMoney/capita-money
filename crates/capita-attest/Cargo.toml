@@ -19,3 +19,5 @@ ciborium = "0.2.2"
 # X.509 chains and signatures, as in capita-mrtd (libssl-dev to build).
 openssl = "0.10.73"
 
+[dev-dependencies]
+capita-hostile = { workspace = true }
