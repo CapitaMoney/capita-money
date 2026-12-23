@@ -27,8 +27,15 @@ use crate::{AccountId, Capita, Identity, IdtyIndex, RuntimeCall, RuntimeOrigin, 
 /// The helper of every pallet's benchmarks.
 pub struct Bench;
 
-/// Opens the Capita account of `who`, if it is not open.
+/// Noon on 2027-03-01.
+const NOON: u64 = 1_803_902_400;
+
+/// Opens the Capita account of `who`, if it is not open. On a chain whose
+/// clock never ran no day is closed, and nobody opens an account.
 fn open(who: &AccountId) {
+    if Capita::now().secs() == 0 {
+        set_time(NOON);
+    }
     if Capita::status_of(&Capita::id(who.clone())).is_none() {
         Capita::open(RuntimeOrigin::signed(who.clone())).expect("a new account opens");
     }

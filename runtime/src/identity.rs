@@ -186,6 +186,10 @@ impl pallet_capita::Moves for WaitingMoves {
         crate::Credential::keep_lock(&AccountId::from(who.0));
     }
 
+    fn locked(who: &capita_core::types::AccountId) {
+        crate::Credential::account_locked(&AccountId::from(who.0));
+    }
+
     fn closed(who: &capita_core::types::AccountId) {
         let who = AccountId::from(who.0);
         crate::Credential::account_closed(&who);

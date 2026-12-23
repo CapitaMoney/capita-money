@@ -132,6 +132,10 @@ pub trait Moves {
     /// The authority freezes `who`, whose holder had locked it: that lock
     /// is there again when the freeze ends.
     fn keep_lock(who: &capita_core::types::AccountId);
+    /// The holder's own lock closed `who`: a move to it ends. A locked key
+    /// takes no account over, and is not opened again but by a new check –
+    /// which a key that waits for an account cannot present.
+    fn locked(who: &capita_core::types::AccountId);
     /// `who` was closed: a move from it or to it ends.
     fn closed(who: &capita_core::types::AccountId);
     /// The most one of them costs.
@@ -146,6 +150,7 @@ impl Moves for () {
         None
     }
     fn keep_lock(_: &capita_core::types::AccountId) {}
+    fn locked(_: &capita_core::types::AccountId) {}
     fn closed(_: &capita_core::types::AccountId) {}
     fn weight() -> frame_support::weights::Weight {
         frame_support::weights::Weight::zero()
@@ -874,16 +879,20 @@ pub mod pallet {
         /// on nobody can spend or claim – whoever holds the key. The key
         /// cannot open it again: the account moves to a new key after a
         /// new verification (rules diary 15), or the authority reopens it.
-        /// What the person is entitled to keeps accruing meanwhile.
+        /// What the person is entitled to keeps accruing meanwhile. A key
+        /// that waits to take over another account gives that up.
         #[pallet::call_index(10)]
-        #[pallet::weight(T::WeightInfo::freeze_own())]
+        #[pallet::weight(T::WeightInfo::freeze_own()
+            .saturating_add(<T::Moves as crate::Moves>::weight()))]
         pub fn freeze_own(origin: OriginFor<T>) -> DispatchResult {
             let who = Self::id(ensure_signed(origin)?);
             ensure!(
                 Self::account(&who)?.status == AccountStatus::Active,
                 Error::<T>::AccountNotActive
             );
-            Self::do_set_status(who, AccountStatus::HolderFrozen)
+            Self::do_set_status(who, AccountStatus::HolderFrozen)?;
+            <T::Moves as crate::Moves>::locked(&who);
+            Ok(())
         }
 
         /// Grant or change the credit line of an account.
@@ -963,7 +972,11 @@ pub mod pallet {
                     kept
                 }
             };
-            Self::do_set_status(account, status)
+            Self::do_set_status(account, status)?;
+            if status == AccountStatus::HolderFrozen {
+                <T::Moves as crate::Moves>::locked(&account);
+            }
+            Ok(())
         }
 
         /// Record a paid sale between two members for the market revenue

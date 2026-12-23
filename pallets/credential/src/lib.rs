@@ -1104,6 +1104,13 @@ pub mod pallet {
             OwnLock::<T>::insert(who, ());
         }
 
+        /// `who` was locked by its holder: nothing moves to it any more.
+        pub fn account_locked(who: &T::AccountId) {
+            if let Some(from) = MoveOf::<T>::get(who) {
+                Self::drop_move(&from, StopReason::Withdrawn);
+            }
+        }
+
         /// `who` was closed: nothing moves from it or to it any more.
         pub fn account_closed(who: &T::AccountId) {
             Self::drop_move(who, StopReason::Closed);

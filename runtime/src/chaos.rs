@@ -46,11 +46,14 @@ use crate::{
 };
 
 const DAY: u64 = 86_400;
-/// Grown-ups, then children.
+/// People of one generation: grown-ups, then children. Who leaves is gone for
+/// good, so new people keep coming ([`Chaos::grow`]).
 const PEOPLE: u32 = 9;
 const GROWN: u32 = 6;
-/// Keys anybody opens an account with.
-const KEYS: u32 = 16;
+/// Keys each generation opens accounts with.
+const KEYS: u32 = 12;
+/// Steps until the next generation.
+const GENERATION: u32 = 150;
 /// 2027-01-15.
 const T0: u64 = 1_800_000_000;
 
@@ -61,6 +64,9 @@ struct Chaos {
     kudos: u32,
     /// Accounts that ever existed: the keys, and those of children.
     known: BTreeSet<AccountId>,
+    generations: u32,
+    /// Whom each key was last verified as: mostly the same person comes back.
+    was: std::collections::BTreeMap<AccountId, u32>,
     log: Vec<String>,
 }
 
@@ -87,6 +93,15 @@ fn family_of(parent: &AccountId) -> AccountId {
     pallet_capita_family::FamilyOf::<Runtime>::get(parent).unwrap_or_else(|| parent.clone())
 }
 
+fn has_money(who: &AccountId) -> bool {
+    pallet_capita::Balances::<Runtime>::get(Capita::id(who.clone())).cents() > 0
+}
+
+/// Verified with a document, now.
+fn verified(who: &AccountId) -> bool {
+    Capita::level_of(&Capita::id(who.clone())).0 >= capita_rules::alpha::DOCUMENT_LEVEL
+}
+
 fn status(who: &AccountId) -> Option<AccountStatus> {
     Capita::status_of(&Capita::id(who.clone()))
 }
@@ -109,6 +124,8 @@ impl Chaos {
             issued: Vec::new(),
             kudos: 0,
             known: (0..KEYS).map(key).collect(),
+            generations: 1,
+            was: std::collections::BTreeMap::new(),
             log: Vec::new(),
         }
     }
@@ -117,9 +134,60 @@ impl Chaos {
         self.dice.below(end)
     }
 
-    fn anybody(&mut self) -> AccountId {
+    /// Any key at all, with an account or without.
+    fn any_key(&mut self) -> AccountId {
         let at = self.below(u32::try_from(self.known.len()).unwrap());
         self.known.iter().nth(at as usize).unwrap().clone()
+    }
+
+    /// Mostly somebody with an account that works.
+    fn anybody(&mut self) -> AccountId {
+        let mut who = self.any_key();
+        for _ in 0..self.below(40) {
+            if status(&who) == Some(AccountStatus::Active) {
+                break;
+            }
+            who = self.any_key();
+        }
+        who
+    }
+
+    /// Mostly somebody of whom `is` holds.
+    fn somebody(&mut self, is: impl Fn(&AccountId) -> bool) -> AccountId {
+        let mut who = self.anybody();
+        for _ in 0..self.below(40) {
+            if is(&who) {
+                break;
+            }
+            who = self.any_key();
+        }
+        who
+    }
+
+    /// New people with new keys.
+    fn grow(&mut self) {
+        let first = self.generations * KEYS;
+        self.known.extend((first..first + KEYS).map(key));
+        self.generations += 1;
+    }
+
+    /// The `n`th of one of the last two generations.
+    fn person(&mut self, n: u32) -> u32 {
+        (self.generations - 1).saturating_sub(self.below(2)) * PEOPLE + n
+    }
+
+    /// Who `who` says to be: mostly who they were before.
+    fn person_of(&mut self, who: &AccountId) -> u32 {
+        let before = self.was.get(who).copied();
+        let n = self.below(PEOPLE);
+        match before {
+            Some(person) if self.below(8) > 0 => person,
+            _ => self.person(n),
+        }
+    }
+
+    fn level(&mut self) -> u8 {
+        [1, capita_rules::alpha::DOCUMENT_LEVEL][usize::from(self.below(4) > 0)]
     }
 
     fn cents(&mut self, who: &AccountId) -> Amount {
@@ -136,13 +204,14 @@ impl Chaos {
     /// The date of birth of a person: grown-ups, a child that turns 14
     /// soon, and two small ones.
     fn born(person: u32) -> Date {
-        let year = match person {
+        let kind = person % PEOPLE;
+        let year = match kind {
             6 => 2013,
             7 => 2020,
             8 => 2026,
             n => 1950 + u16::try_from(n).unwrap() * 9,
         };
-        Date::new(year, 1 + u8::try_from(person).unwrap(), 28).unwrap()
+        Date::new(year, 1 + u8::try_from(kind).unwrap(), 28).unwrap()
     }
 
     fn claim(&mut self, person: u32, subject: &AccountId, level: u8) -> Claim {
@@ -150,15 +219,17 @@ impl Chaos {
         let mut serial = [0; 16];
         serial[..8].copy_from_slice(&self.serial.to_le_bytes());
         let now = Credential::now();
-        let days = 1 + u64::from(self.below(400));
+        let days = match self.below(4) {
+            0 => 1 + u64::from(self.below(100)),
+            _ => 366,
+        };
         let claim = Claim {
             issuer: IssuerId(0),
             serial: Serial(serial),
             subject: Capita::id(subject.clone()),
-            subject_ref: SubjectRef(sp_io::hashing::blake2_256(&[
-                b'p',
-                u8::try_from(person).unwrap(),
-            ])),
+            subject_ref: SubjectRef(sp_io::hashing::blake2_256(
+                &[b"p", &person.to_le_bytes()[..]].concat(),
+            )),
             replaces: None,
             level: VerificationLevel(level),
             residence: None,
@@ -174,17 +245,36 @@ impl Chaos {
     /// One call and who sends it; `None`: root.
     #[allow(clippy::too_many_lines)]
     fn call(&mut self) -> (Option<AccountId>, RuntimeCall) {
-        let who = self.anybody();
-        let to = self.anybody();
-        let document = capita_rules::alpha::DOCUMENT_LEVEL;
+        // Who can do it mostly tries it: a storm of refusals tests little.
+        let what = self.below(52);
+        let who = match what {
+            5..=7 | 25 | 26 | 29..=31 => self.somebody(has_money),
+            27 | 28 | 36 | 39 | 40 | 48..=50 => self.somebody(verified),
+            41 | 42 => self.somebody(|who| {
+                let family = family_of(who);
+                pallet_capita_family::OfFamily::<Runtime>::iter_key_prefix(family)
+                    .next()
+                    .is_some()
+            }),
+            _ => self.anybody(),
+        };
+        let to = match what {
+            29..=31 => self.somebody(verified),
+            18..=20 => {
+                self.somebody(|who| pallet_capita_credential::Moves::<Runtime>::contains_key(who))
+            }
+            _ => self.anybody(),
+        };
         let sale = pallet_capita_market::NextNumber::<Runtime>::get();
-        let sale = sale.saturating_sub(1 + u64::from(self.below(8)));
+        let back = u32::try_from(sale).unwrap().clamp(1, 8);
+        let sale = sale.saturating_sub(1 + u64::from(self.below(back)));
         let case = pallet_capita_works::NextCase::<Runtime>::get();
-        let case = case.saturating_sub(1 + u64::from(self.below(5)));
+        let back = u32::try_from(case).unwrap().clamp(1, 5);
+        let case = case.saturating_sub(1 + u64::from(self.below(back)));
         let item = [u8::try_from(self.below(4)).unwrap(); 32];
         let user = |call: RuntimeCall| (Some(who.clone()), call);
-        match self.below(46) {
-            0 | 1 => user(pallet_capita::Call::open {}.into()),
+        match what {
+            0 | 1 => (Some(self.any_key()), pallet_capita::Call::open {}.into()),
             2..=4 => user(pallet_capita::Call::claim {}.into()),
             5..=7 => {
                 let amount = self.cents(&who);
@@ -193,7 +283,8 @@ impl Chaos {
             8 if self.below(4) == 0 => user(pallet_capita::Call::close {}.into()),
             9 if self.below(3) == 0 => user(pallet_capita::Call::freeze_own {}.into()),
             10..=14 => {
-                let (person, level) = (self.below(PEOPLE), [1, document][self.below(2) as usize]);
+                let (person, level) = (self.person_of(&who), self.level());
+                self.was.insert(who.clone(), person);
                 let claim = self.claim(person, &who, level);
                 let signature = signed(&claim);
                 user(
@@ -206,7 +297,8 @@ impl Chaos {
                 )
             }
             15 | 16 => {
-                let (person, level) = (self.below(PEOPLE), [1, document][self.below(2) as usize]);
+                // Somebody lost a phone: the person of another account.
+                let (person, level) = (self.person_of(&to), self.level());
                 let claim = self.claim(person, &who, level);
                 let signature = signed(&claim);
                 user(
@@ -427,7 +519,8 @@ impl Chaos {
                     &mark,
                 ));
                 self.known.insert(child.clone());
-                let person = GROWN + self.below(PEOPLE - GROWN);
+                let kid = GROWN + self.below(PEOPLE - GROWN);
+                let person = self.person(kid);
                 let claim = self.claim(person, &child, 1);
                 let signature = signed(&claim);
                 user(
@@ -484,11 +577,23 @@ impl Chaos {
                     ),
                 }
             }
-            44 => (
+            44..=47 => (
                 None,
                 pallet_capita::Call::purchase {
                     account: to,
-                    amount: Amount::from_cents(777),
+                    amount: Amount::from_cents(7_777),
+                }
+                .into(),
+            ),
+            48..=50 => user(
+                pallet_capita_ballot::Call::register {
+                    commitment: capita_ballot::wire::Field32(core::array::from_fn(|n| {
+                        if n < 4 {
+                            u8::try_from(self.below(256)).unwrap()
+                        } else {
+                            0
+                        }
+                    })),
                 }
                 .into(),
             ),
@@ -500,7 +605,8 @@ impl Chaos {
         let secs = match self.below(4) {
             0 => u64::from(self.below(7_200)),
             1 | 2 => u64::from(self.below(5)) * DAY + 1,
-            _ => u64::from(self.below(60)) * DAY,
+            _ if self.below(4) == 0 => u64::from(self.below(60)) * DAY,
+            _ => DAY / 2,
         };
         pass(secs);
     }
@@ -514,13 +620,13 @@ impl Chaos {
 }
 
 /// Calls and hooks by name: how often, the most each took and claimed, and
-/// the worst share of its claim one used (task 2.70).
+/// the shares of its claim each used (task 2.70).
 #[derive(Default)]
 struct Cost {
     times: u32,
     longest: std::time::Duration,
     claimed: std::time::Duration,
-    share: u64,
+    shares: Vec<u64>,
 }
 
 std::thread_local! {
@@ -536,7 +642,7 @@ fn note(name: &str, took: std::time::Duration, claimed: frame_support::weights::
         cost.longest = cost.longest.max(took);
         cost.claimed = cost.claimed.max(claimed);
         let share = took.as_nanos() * 100 / claimed.as_nanos().max(1);
-        cost.share = cost.share.max(u64::try_from(share).unwrap());
+        cost.shares.push(u64::try_from(share).unwrap());
     });
 }
 
@@ -565,6 +671,7 @@ pub(crate) fn pass(secs: u64) {
         hook("Membership hook", || Membership::on_initialize(block));
         hook("Market hook", || Market::on_initialize(block));
         hook("Works hook", || Works::on_initialize(block));
+        hook("Ballot hook", || crate::Ballot::on_initialize(block));
     }
 }
 
@@ -601,6 +708,22 @@ pub(crate) fn holds() -> Result<(), String> {
                 "{balance} cents nobody can reach on the closed {id:?}"
             ));
         }
+    }
+    // One place in the census for one person, and each place somebody's.
+    let mut places: Vec<u32> = pallet_capita_ballot::LeafOf::<Runtime>::iter_values().collect();
+    places.sort_unstable();
+    let mut living: Vec<u32> = Vec::new();
+    for page in 0..=pallet_capita_ballot::LeafCount::<Runtime>::get() / pallet_capita_ballot::PAGE {
+        for (at, leaf) in (0..).zip(pallet_capita_ballot::Leaves::<Runtime>::get(page)) {
+            if leaf.removed.is_none() {
+                living.push(page * pallet_capita_ballot::PAGE + at);
+            }
+        }
+    }
+    if places != living {
+        return Err(format!(
+            "places of voters {places:?}, but living {living:?}"
+        ));
     }
     for (child, (family, _)) in pallet_capita_family::Children::<Runtime>::iter() {
         if !pallet_capita_family::OfFamily::<Runtime>::contains_key(&family, &child) {
@@ -660,7 +783,7 @@ fn nothing_is_stuck(chaos: &mut Chaos) -> Result<(), String> {
             continue;
         }
         // The same person again: found by trying them all.
-        let verified = (0..PEOPLE).any(|person| {
+        let verified = (0..PEOPLE * chaos.generations).any(|person| {
             let mut claim = chaos.claim(person, &account, 1);
             claim.expires_at = Some(Timestamp::from_secs(claim.issued_at.secs() + 400 * DAY));
             let signature = signed(&claim);
@@ -720,18 +843,26 @@ fn nothing_is_stuck(chaos: &mut Chaos) -> Result<(), String> {
     Ok(())
 }
 
+/// What has to work at least once in twelve storms.
+const EVERYTHING: &[&str] = &[];
+
 /// One storm. Returns how many calls went through, by name.
 fn storm(seed: u64, steps: u32) -> std::collections::BTreeMap<String, u32> {
     let mut done = std::collections::BTreeMap::<String, u32>::new();
     crate::tests::new_ext(sp_genesis_builder::LOCAL_TESTNET_RUNTIME_PRESET).execute_with(|| {
         let mut chaos = Chaos::begin(seed);
         for step in 0..steps {
+            if step % GENERATION == GENERATION - 1 {
+                chaos.grow();
+            }
             if chaos.below(7) == 0 {
                 chaos.wait();
                 chaos.say(format!("-- {}", Capita::now().secs()));
             } else {
                 let (who, call) = chaos.call();
                 let name = format!("{call:?}");
+                let short: String = name.chars().take_while(|c| *c != '{').collect();
+                let short = short.trim_end_matches([' ', ')']).to_owned();
                 let origin = match (&who, &call) {
                     (Some(who), _) => RuntimeOrigin::signed(who.clone()),
                     (None, RuntimeCall::Works(pallet_capita_works::Call::found { .. })) => {
@@ -743,13 +874,17 @@ fn storm(seed: u64, steps: u32) -> std::collections::BTreeMap<String, u32> {
                 let start = std::time::Instant::now();
                 let result = call.dispatch(origin).map(|_| ()).map_err(|e| e.error);
                 if result.is_ok() {
-                    let short: String = name.chars().take_while(|c| *c != '{').collect();
                     note(&short, start.elapsed(), claimed);
                 }
-                if result.is_ok() {
-                    let name: String = name.chars().take_while(|c| *c != '{').collect();
-                    *done.entry(name).or_default() += 1;
-                }
+                *done
+                    .entry(match &result {
+                        Ok(()) => short,
+                        Err(sp_runtime::DispatchError::Module(m)) => {
+                            format!("{short} refused: {}", m.message.unwrap_or("?"))
+                        }
+                        Err(other) => format!("{short} refused: {other:?}"),
+                    })
+                    .or_default() += 1;
                 chaos.say(format!("{who:?}: {name}\n      {result:?}"));
             }
             if let Err(broken) = holds() {
@@ -783,16 +918,31 @@ fn whatever_everybody_does_the_books_hold_and_nothing_is_stuck() {
         }
     }
     println!("{done:#?}");
+    // A storm in which something never works says nothing about it.
+    if seeds >= 12 {
+        let never: Vec<_> = EVERYTHING
+            .iter()
+            .filter(|call| !done.contains_key(**call))
+            .collect();
+        assert!(never.is_empty(), "never done: {never:?}");
+    }
     // Read it from a build with optimisation (`--release`); native code, the
     // state in memory (`docs/adr/0082-chain-in-operation.md`).
     COSTS.with_borrow(|costs| {
-        let mut costs: Vec<_> = costs.iter().collect();
-        costs.sort_by_key(|(_, cost)| core::cmp::Reverse(cost.share));
-        println!("used of its claim | longest | claimed | times | call");
-        for (name, cost) in costs {
+        // The longest alone would tell of whatever else the computer did.
+        println!("used of its claim: middle | 99 of 100 | most | longest | claimed | times | call");
+        for (name, cost) in costs.iter() {
+            let mut shares = cost.shares.clone();
+            shares.sort_unstable();
+            let at = |of_100: usize| shares[(shares.len() - 1) * of_100 / 100];
             println!(
-                "{:>5} % | {:?} | {:?} | {} | {name}",
-                cost.share, cost.longest, cost.claimed, cost.times
+                "{:>5} % | {:>5} % | {:>5} % | {:?} | {:?} | {} | {name}",
+                at(50),
+                at(99),
+                at(100),
+                cost.longest,
+                cost.claimed,
+                cost.times
             );
         }
     });

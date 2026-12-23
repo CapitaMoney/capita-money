@@ -176,9 +176,16 @@ fn setup<T: Config>() {
 }
 
 /// Lets the clock run to [`NOW`]: the last [`CLOSED_DAYS`] days are closed,
-/// today too.
+/// today too. The days before have the numbers of the first: a chain closes
+/// each, and a birthday among them is paid at them.
 fn later<T: Config>() {
     let today = day_of(Timestamp::from_secs(NOW)).expect("a day");
+    let first = day_of(Timestamp::from_secs(START)).expect("a day");
+    if let Some(numbers) = DayRecords::<T>::get(first) {
+        for day in first..=today - CLOSED_DAYS {
+            DayRecords::<T>::insert(day, &numbers);
+        }
+    }
     ClosedUntil::<T>::put(today - CLOSED_DAYS);
     set_time::<T>(NOW);
 }

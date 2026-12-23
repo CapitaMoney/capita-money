@@ -3614,6 +3614,29 @@ fn the_authority_never_opens_a_moving_account_to_its_old_key() {
         set(Charlie, AccountStatus::HolderFrozen);
         assert_eq!(status(Charlie), Some(AccountStatus::Disputed));
     });
+    // The new key locked itself: it cannot take the account over any more,
+    // and the person is free to ask with another key.
+    let new_key_locked = || {
+        assert_eq!(status(Dave), Some(AccountStatus::HolderFrozen));
+        assert_eq!(status(Charlie), Some(AccountStatus::Active));
+        assert_ok!(run(Eve, 0, pallet_capita::Call::open {}));
+        let third = Claim {
+            subject_ref: SubjectRef(Charlie.public().0),
+            ..claim(Eve, 2, 10, 730)
+        };
+        assert_ok!(run(Eve, 1, request_move(third)));
+        assert!(moving(Charlie));
+    };
+    world(&|| {
+        assert_ok!(Capita::freeze_own(RuntimeOrigin::signed(
+            Dave.to_account_id()
+        )));
+        new_key_locked();
+    });
+    world(&|| {
+        set(Dave, AccountStatus::HolderFrozen);
+        new_key_locked();
+    });
     world(&|| {
         set(Charlie, AccountStatus::Closed);
         assert_eq!(status(Charlie), Some(AccountStatus::Closed));
