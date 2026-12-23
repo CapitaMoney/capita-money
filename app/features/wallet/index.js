@@ -34,7 +34,7 @@ export const manifest = Object.freeze({
   ],
   events: {
     on: ["core.account.created", "core.account.renamed", "core.key.ready", "core.screen.home", "core.screen.settings", "verify.done", "wallet.give"],
-    emit: [],
+    emit: ["wallet.order"],
   },
 });
 
@@ -732,6 +732,7 @@ export function install(core) {
   $("#scan").addEventListener("click", () => {
     if (!real()) return toast(t("Here the camera opens. Demo: choose a person below."));
     core.scan(t("Scan their code"), t("The code on their Receive screen."), (code) => {
+      if (code.what === "order") return bus.emit("wallet.order", { text: code.text }).then((heard) => { if (!heard.length) toast(t("Orders of shops do not open here.")); });
       if (code.what !== "pay") {
         toast(code.what === "demo" ? t("That code comes from the demo. It is not on this network.") : t("That is not a payment code. Ask for the code on their Receive screen."));
         return go("send", true);
