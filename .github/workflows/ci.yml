@@ -283,6 +283,8 @@ jobs:
       - run: SKIP_WASM_BUILD=1 cargo test -p capita-runtime --features try-runtime
       - run: SKIP_WASM_BUILD=1 cargo clippy -p capita-runtime --all-targets --features try-runtime -- -D warnings
       - run: SKIP_WASM_BUILD=1 cargo clippy -p capita-runtime --all-targets --features runtime-benchmarks -- -D warnings
+      # The benchmarks of the runtime itself run once, so that they still fit it.
+      - run: SKIP_WASM_BUILD=1 cargo test -p capita-runtime --features runtime-benchmarks --lib costs
   # The runtime as WebAssembly, the node around it, and a chain that runs.
   node:
     runs-on: ubuntu-latest

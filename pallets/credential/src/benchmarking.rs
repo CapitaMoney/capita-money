@@ -77,7 +77,7 @@ fn dearest(realm: u32) -> (Issuer, Public) {
 }
 
 /// The dearest issuer on the list: its number and the key that signs.
-fn listed<T: Config>() -> (IssuerId, Public) {
+pub fn listed<T: Config>() -> (IssuerId, Public) {
     let (issuer, signer) = dearest(7);
     let id = NextIssuer::<T>::get();
     Issuers::<T>::insert(IssuerId(id), issuer);
@@ -86,7 +86,7 @@ fn listed<T: Config>() -> (IssuerId, Public) {
 }
 
 /// The dearest claim of `issuer` for `subject` about person `person`.
-fn claim<T: Config>(issuer: IssuerId, serial: u8, subject: &T::AccountId, person: u8) -> Claim {
+pub fn claim<T: Config>(issuer: IssuerId, serial: u8, subject: &T::AccountId, person: u8) -> Claim {
     let now = Pallet::<T>::now();
     let first = (MAX_ATTRIBUTE_KEYS - MAX_ATTRIBUTES) as u16;
     Claim {
@@ -112,7 +112,7 @@ fn claim<T: Config>(issuer: IssuerId, serial: u8, subject: &T::AccountId, person
     }
 }
 
-fn sign(signer: &Public, bytes: &[u8]) -> Result<Signature, BenchmarkError> {
+pub fn sign(signer: &Public, bytes: &[u8]) -> Result<Signature, BenchmarkError> {
     sp_io::crypto::sr25519_sign(ISSUER, signer, bytes)
         .map(|s| Signature::Sr25519(s.0))
         .ok_or(BenchmarkError::Stop("no key in the keystore"))

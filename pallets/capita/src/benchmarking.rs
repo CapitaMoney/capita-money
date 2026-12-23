@@ -169,7 +169,7 @@ fn top_tier<T: Config>() -> TierId {
 
 /// The rules in place, the clock at [`START`], the first day of the chain
 /// (a test chain may have closed a later one at its genesis).
-fn setup<T: Config>() {
+pub fn setup<T: Config>() {
     rules::<T>();
     ClosedUntil::<T>::kill();
     set_time::<T>(START);
@@ -178,7 +178,7 @@ fn setup<T: Config>() {
 /// Lets the clock run to [`NOW`]: the last [`CLOSED_DAYS`] days are closed,
 /// today too. The days before have the numbers of the first: a chain closes
 /// each, and a birthday among them is paid at them.
-fn later<T: Config>() {
+pub fn later<T: Config>() {
     let today = day_of(Timestamp::from_secs(NOW)).expect("a day");
     let first = day_of(Timestamp::from_secs(START)).expect("a day");
     if let Some(numbers) = DayRecords::<T>::get(first) {
@@ -217,7 +217,7 @@ fn attestation<T: Config>(person: u8, at: u64) -> Attestation {
 
 /// A member: opened and verified now (the welcome gift paid), with money
 /// bought.
-fn member<T: Config>(name: &'static str, person: u8) -> T::AccountId {
+pub fn member<T: Config>(name: &'static str, person: u8) -> T::AccountId {
     let who = opened::<T>(name);
     let now = Pallet::<T>::now().secs();
     Pallet::<T>::do_attest(id::<T>(&who), Some(attestation::<T>(person, now)))

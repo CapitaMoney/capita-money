@@ -36,6 +36,8 @@ pub mod benchmarks;
 #[cfg(test)]
 mod chaos;
 pub mod configs;
+#[cfg(feature = "runtime-benchmarks")]
+pub mod costs;
 #[cfg(test)]
 mod economy;
 pub mod family;
@@ -114,6 +116,7 @@ mod benches {
         [pallet_capita_keys, Keys]
         [pallet_capita_quota, Quota]
         [pallet_capita_writers, Writers]
+        [costs, crate::costs::Pallet::<Runtime>]
     );
 }
 /// Name and version of this runtime. `spec_version` rises with every change

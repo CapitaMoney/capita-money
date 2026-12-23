@@ -53,7 +53,7 @@ extern crate alloc;
 pub use pallet::*;
 
 #[cfg(feature = "runtime-benchmarks")]
-mod benchmarking;
+pub mod benchmarking;
 pub mod days;
 pub use days::DAYS_PER_BLOCK;
 pub mod history;
