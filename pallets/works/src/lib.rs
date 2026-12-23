@@ -222,6 +222,7 @@ pub mod pallet {
         /// to sell it."
         #[pallet::call_index(0)]
         #[pallet::weight(Pallet::<T>::step_weight()
+            .saturating_add(Weight::from_parts(300_000_000, 0))
             .saturating_add(T::DbWeight::get().reads(T::Rules::get().open_offers.into())))]
         pub fn offer(origin: OriginFor<T>, item: ContentHash) -> DispatchResult {
             let who = CoreId(ensure_signed(origin)?.into());
@@ -607,21 +608,21 @@ pub mod pallet {
             T::DbWeight::get().reads(2)
         }
 
-        /// Hand-estimated (ADR 0058; measure on capita-mini once a node
-        /// builds): the case, the work, the record and the number read, up
+        /// Rounded up from what was measured on the runtime
+        /// (`runtime/src/costs.rs`, ADR 0082): the case, the work, the record and the number read, up
         /// to six entries written.
         pub fn step_weight() -> Weight {
             T::DbWeight::get()
                 .reads_writes(8, 9)
                 .saturating_add(T::Accounts::weight().saturating_mul(2))
-                .saturating_add(Weight::from_parts(40_000_000, 2_048))
+                .saturating_add(Weight::from_parts(150_000_000, 3_648))
         }
 
         /// A step, and one signature checked.
         pub fn found_weight() -> Weight {
             Self::step_weight()
                 .saturating_add(T::DbWeight::get().reads(2))
-                .saturating_add(Weight::from_parts(80_000_000, 0))
+                .saturating_add(Weight::from_parts(200_000_000, 0))
         }
     }
 

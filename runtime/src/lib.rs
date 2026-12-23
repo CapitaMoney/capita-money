@@ -46,6 +46,8 @@ pub mod genesis_config_presets;
 pub mod identity;
 pub mod kudos;
 pub mod market;
+#[cfg(test)]
+mod measured;
 pub mod nonce;
 pub mod quota;
 #[cfg(test)]

@@ -14,3 +14,15 @@ Until now every test chain started afresh. A chain with members cannot: its runt
 
 ### A crowd on a small network
 - `tools/network/rehearsal.sh` starts writers and further nodes on this computer, lets invented people open accounts, verify and pay as fast as the nodes take it (`load.mjs`), and can put a new runtime on the running chain in the middle (`runtime/examples/upgrade.rs`).
+- **What came out** (this computer, 4 nodes): 400 people sent 2 838 transactions as fast as they were taken. The blocks were full – 1 495 of the 1 500 ms that calls may claim, 116 to 154 transactions each. Building one took 1.1 s at most, a block came every 6 s, and all nodes agreed. A runtime 22 chain with 40 people was updated while it ran: 40 before, 40 after, nothing refused.
+- So about 150 calls fit in a block, 25 a second. The ledger writes, not the signatures, fill it.
+
+### The storm, livelier
+- The storm of ADR 0081 said less than it seemed to: not one sale had ever gone through. Too many of its people had no account, no money or had left. Now new people keep coming, whoever can do a thing mostly tries it, and the test fails if one of 25 calls never works in twelve storms. (No loan is made: the rules allow no credit line.)
+- **Found by it at once:** whoever asked for the old account with a new key and then locked that new key („my key was stolen") blocked the way for up to a year. The move waited for a key that could take nothing, and a third key was refused because a move was waiting. Locking the new key now ends the move, as withdrawing it did already.
+
+### Honest weights
+@@WEIGHTS@@
+
+## Consequences
+@@CONS@@

@@ -651,24 +651,24 @@ pub mod pallet {
             T::DbWeight::get().reads_writes(3, 4)
         }
 
-        /// Hand-estimated (ADR 0057; measure on capita-mini once a node
-        /// builds): the ledger's view of both accounts, the two records, the
+        /// Rounded up from what was measured on the runtime
+        /// (`runtime/src/costs.rs`, ADR 0082): the ledger's view of both accounts, the two records, the
         /// order, the number and the hold read; eight entries written.
         pub fn buy_weight() -> Weight {
             T::DbWeight::get()
                 .reads_writes(14, 8)
                 .saturating_add(T::Goods::weight().saturating_mul(3))
-                .saturating_add(Weight::from_parts(40_000_000, 2_048))
+                .saturating_add(Weight::from_parts(550_000_000, 6_656))
         }
 
-        /// Hand-estimated like [`Pallet::buy_weight`]: the sale, both
+        /// Like [`Pallet::buy_weight`]: the sale, both
         /// accounts, the hold and the record read, up to six entries
         /// written, and the payment.
         pub fn step_weight() -> Weight {
             T::DbWeight::get()
                 .reads_writes(12, 9)
                 .saturating_add(T::Goods::weight())
-                .saturating_add(Weight::from_parts(40_000_000, 2_048))
+                .saturating_add(Weight::from_parts(300_000_000, 3_648))
                 .saturating_add(T::Ledger::pay_weight())
         }
     }

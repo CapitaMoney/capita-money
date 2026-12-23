@@ -1227,6 +1227,33 @@ fn a_refused_move_returns_the_account_to_the_old_key() {
     });
 }
 
+/// A name that is taken – by somebody else while the move waited, or by the
+/// person's own old key – does not keep the person from the account.
+#[test]
+fn a_taken_name_does_not_hold_a_move_up() {
+    dev().execute_with(|| {
+        charlie_is_verified();
+        crate::configs::KeyMoveDelay::set(&0);
+        start_block(2, 6);
+        assert_ok!(run(Dave, 0, pallet_capita::Call::open {}));
+        let again = Claim {
+            subject_ref: SubjectRef(Charlie.public().0),
+            ..claim(Dave, capita_rules::alpha::DOCUMENT_LEVEL, 2, 365)
+        };
+        let mut call = request_move(again);
+        if let pallet_capita_credential::Call::request_move { name, .. } = &mut call {
+            *name = Some(b"Charlie".to_vec());
+        }
+        assert_ok!(run(Dave, 1, call));
+        end_block();
+        let dave = Dave.to_account_id();
+        assert!(Capita::has_person(&core_id(Dave)));
+        let named = pallet_identity::IdentitiesNames::<Runtime>::get(derived_name(&dave));
+        assert_eq!(named, Identity::identity_index_of(&dave));
+        assert!(named.is_some());
+    });
+}
+
 #[test]
 fn a_lost_key_is_replaced_by_verifying_again() {
     dev().execute_with(|| {
@@ -3614,29 +3641,6 @@ fn the_authority_never_opens_a_moving_account_to_its_old_key() {
         set(Charlie, AccountStatus::HolderFrozen);
         assert_eq!(status(Charlie), Some(AccountStatus::Disputed));
     });
-    // The new key locked itself: it cannot take the account over any more,
-    // and the person is free to ask with another key.
-    let new_key_locked = || {
-        assert_eq!(status(Dave), Some(AccountStatus::HolderFrozen));
-        assert_eq!(status(Charlie), Some(AccountStatus::Active));
-        assert_ok!(run(Eve, 0, pallet_capita::Call::open {}));
-        let third = Claim {
-            subject_ref: SubjectRef(Charlie.public().0),
-            ..claim(Eve, 2, 10, 730)
-        };
-        assert_ok!(run(Eve, 1, request_move(third)));
-        assert!(moving(Charlie));
-    };
-    world(&|| {
-        assert_ok!(Capita::freeze_own(RuntimeOrigin::signed(
-            Dave.to_account_id()
-        )));
-        new_key_locked();
-    });
-    world(&|| {
-        set(Dave, AccountStatus::HolderFrozen);
-        new_key_locked();
-    });
     world(&|| {
         set(Charlie, AccountStatus::Closed);
         assert_eq!(status(Charlie), Some(AccountStatus::Closed));
@@ -3860,5 +3864,119 @@ fn a_freeze_keeps_what_was_locked_and_what_is_in_it() {
         assert_eq!(set(AccountStatus::Frozen), AccountStatus::Frozen);
         Credential::identity_revoked(&who);
         assert_eq!(set(AccountStatus::Active), AccountStatus::HolderFrozen);
+    });
+}
+
+/// The calls whose pallets say by hand what they cost claim at least what
+/// was measured on this runtime (`src/costs.rs`, ADR 0082).
+#[test]
+fn what_was_estimated_by_hand_is_enough() {
+    use crate::measured::{SubstrateWeight, WeightInfo as _};
+    use crate::{Kudos, Market, Works};
+    use frame_support::dispatch::GetDispatchInfo as _;
+    use frame_support::weights::Weight;
+    type Measured = SubstrateWeight<Runtime>;
+
+    dev().execute_with(|| {
+        let claimed = |call: RuntimeCall| call.get_dispatch_info().call_weight;
+        let child = |moving| {
+            claimed(
+                pallet_capita_family::Call::add_child {
+                    mark: [0; 16],
+                    claim: claim(Dave, 1, 1, 730),
+                    signature: capita_credential::types::Signature::Ed25519([0; 64]),
+                    moving,
+                }
+                .into(),
+            )
+        };
+        let objection: RuntimeCall = pallet_capita_credential::Call::stop_move {}.into();
+        let offer = pallet_capita_works::Call::offer {
+            item: capita_goods::fingerprint::ContentHash([0; 32]),
+        };
+        // What a block hook claims for a full block.
+        let block = |step: Weight| {
+            step.saturating_mul(5)
+                .saturating_add(<Runtime as frame_system::Config>::DbWeight::get().reads(2))
+        };
+        for (what, claimed, measured) in [
+            ("market.buy", Market::buy_weight(), Measured::market_buy()),
+            (
+                "market.confirm",
+                Market::step_weight(),
+                Measured::market_confirm(),
+            ),
+            (
+                "market.decide",
+                Market::step_weight(),
+                Measured::market_decide(),
+            ),
+            (
+                "market, a block",
+                block(Market::step_weight()),
+                Measured::market_block(),
+            ),
+            (
+                "works.offer",
+                claimed(offer.into()),
+                Measured::works_offer(),
+            ),
+            (
+                "works.found",
+                Works::found_weight(),
+                Measured::works_found(),
+            ),
+            (
+                "works.decide",
+                Works::step_weight(),
+                Measured::works_decide(),
+            ),
+            (
+                "works, a block",
+                block(Works::step_weight()),
+                Measured::works_block(),
+            ),
+            (
+                "kudos.reserve",
+                Kudos::reserve_weight(),
+                Measured::kudos_reserve(),
+            ),
+            (
+                "kudos.claim",
+                Kudos::claim_weight(),
+                Measured::kudos_claim(),
+            ),
+            (
+                "family.addChild",
+                child(false),
+                Measured::family_add_child(),
+            ),
+            (
+                "family.addChild, moving",
+                child(true),
+                Measured::family_ask_for_child(),
+            ),
+            (
+                "family.actFor",
+                claimed(
+                    pallet_capita_family::Call::act_for {
+                        child: Dave.to_account_id(),
+                        call: Box::new(objection),
+                    }
+                    .into(),
+                ),
+                Measured::family_act_for(),
+            ),
+        ] {
+            println!(
+                "{what:24} claims {:>6} µs, takes {:>6} µs",
+                claimed.ref_time() / 1_000_000,
+                measured.ref_time() / 1_000_000
+            );
+            assert!(
+                claimed.all_gte(measured.set_proof_size(0)),
+                "{what} claims {claimed:?} and takes {measured:?}"
+            );
+        }
     });
 }

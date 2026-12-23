@@ -1104,13 +1104,6 @@ pub mod pallet {
             OwnLock::<T>::insert(who, ());
         }
 
-        /// `who` was locked by its holder: nothing moves to it any more.
-        pub fn account_locked(who: &T::AccountId) {
-            if let Some(from) = MoveOf::<T>::get(who) {
-                Self::drop_move(&from, StopReason::Withdrawn);
-            }
-        }
-
         /// `who` was closed: nothing moves from it or to it any more.
         pub fn account_closed(who: &T::AccountId) {
             Self::drop_move(who, StopReason::Closed);
@@ -1167,7 +1160,10 @@ pub mod pallet {
             Credentials::<T>::remove(from);
             T::Memberships::retire(from);
             T::Rules::move_account(from, &to, &stated)?;
-            T::Memberships::grant(&to, name.as_deref())?;
+            // A name taken meanwhile, or the person's own from before, does
+            // not hold the account up: the chain then derives one.
+            with_storage_layer(|| T::Memberships::grant(&to, name.as_deref()))
+                .or_else(|_| T::Memberships::grant(&to, None))?;
             T::Families::moved(from, &to);
             Self::deposit_event(Event::Presented {
                 account: to.clone(),

@@ -25,6 +25,7 @@ use std::collections::BTreeSet;
 use capita_core::account::AccountStatus;
 use capita_core::attributes::VerificationLevel;
 use capita_core::escrow::{Delivery, Verdict as Sale};
+use capita_core::quota::Sender;
 use capita_core::types::{Amount, Date, Timestamp};
 use capita_credential::encoding::{claim_bytes, revocation_bytes};
 use capita_credential::types::{Claim, IssuerId, Revocation, Serial, Signature, SubjectRef};
@@ -35,11 +36,13 @@ use capita_goods::sanction::Offence;
 use codec::{Decode as _, Encode as _};
 use frame_support::dispatch::GetDispatchInfo as _;
 use frame_support::traits::Hooks as _;
+use pallet_capita_quota::Senders as _;
 use sp_core::{ed25519, Pair as _};
 use sp_runtime::traits::Dispatchable as _;
 use sp_runtime::transaction_validity::TransactionSource;
 
 use crate::genesis_config_presets::DEV_ISSUER_SEED;
+use crate::quota::WhoSends;
 use crate::{
     AccountId, Capita, Credential, Executive, Identity, Market, Membership, Runtime, RuntimeCall,
     RuntimeOrigin, System, UncheckedExtrinsic, Works,
@@ -768,7 +771,10 @@ fn nothing_is_stuck(chaos: &mut Chaos) -> Result<(), String> {
         while root(pallet_capita_market::Call::forgive {
             seller: account.clone(),
         }) {}
-        if status(&account) == Some(AccountStatus::Frozen) {
+        if matches!(
+            status(&account),
+            Some(AccountStatus::Frozen | AccountStatus::HolderFrozen)
+        ) {
             root(pallet_capita::Call::set_status {
                 account: account.clone(),
                 status: AccountStatus::Active,
@@ -913,6 +919,12 @@ fn storm(seed: u64, steps: u32) -> std::collections::BTreeMap<String, u32> {
                     (None, _) => RuntimeOrigin::root(),
                 };
                 let claimed = call.get_dispatch_info().call_weight;
+                // What a key nobody stands behind may not send never comes in.
+                if who.as_ref().is_some_and(|who| {
+                    WhoSends::sender(who) == Sender::NewKey && !WhoSends::open_to_new_keys(&call)
+                }) {
+                    continue;
+                }
                 let start = std::time::Instant::now();
                 let result = call.dispatch(origin).map(|_| ()).map_err(|e| e.error);
                 if result.is_ok() {
