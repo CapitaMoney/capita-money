@@ -76,6 +76,26 @@
       "key": "0x000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
       "signature": "0x88888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888",
       "call": "0x1c01000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f88888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888"
+    },
+    "marketBuy": {
+      "seller": "0x000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "item": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "order": "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "cents": 1250,
+      "call": "0x1e00000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1faaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaabbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbe20400000000000002"
+    },
+    "marketSent": "0x1e012c01000000000000",
+    "marketConfirm": "0x1e022c01000000000000",
+    "marketComplain": {
+      "reason": "0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "call": "0x1e032c01000000000000cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    },
+    "marketCancel": "0x1e042c01000000000000",
+    "marketGiveBack": "0x1e052c01000000000000",
+    "marketSettle": "0x1e082c01000000000000",
+    "worksOffer": {
+      "item": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "call": "0x1f00aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     }
   },
   "storage": {

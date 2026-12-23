@@ -6,6 +6,7 @@
 import { writeFileSync } from "node:fs";
 import * as C from "../chain/calls.js";
 import * as K from "../features/kudos/chain.js";
+import * as M from "../chain/market.js";
 import { hex } from "../chain/keys.js";
 
 const h = (b) => "0x" + hex(b);
@@ -37,6 +38,14 @@ export function vectors() {
       refuseHome: h(C.refuseHome()),
       kudosReserve: { key: h(account), cents: 1250, call: h(K.reserve(account, 1250)) },
       kudosClaim: { key: h(account), signature: fill(64, "88"), call: h(K.claim(account, new Uint8Array(64).fill(0x88))) },
+      marketBuy: { seller: h(account), item: fill(32, "aa"), order: fill(32, "bb"), cents: 1250, call: h(M.buy({ seller: account, item: new Uint8Array(32).fill(0xaa), order: new Uint8Array(32).fill(0xbb), amount: 1250, delivery: "shipping" })) },
+      marketSent: h(M.sent(300)),
+      marketConfirm: h(M.confirm(300)),
+      marketComplain: { reason: fill(32, "cc"), call: h(M.complain(300, new Uint8Array(32).fill(0xcc))) },
+      marketCancel: h(M.cancel(300)),
+      marketGiveBack: h(M.giveBack(300)),
+      marketSettle: h(M.settle(300)),
+      worksOffer: { item: fill(32, "aa"), call: h(M.register(new Uint8Array(32).fill(0xaa))) },
     },
     storage: {
       keys: h(C.at.keys(account)),

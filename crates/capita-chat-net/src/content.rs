@@ -24,7 +24,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::sync::Semaphore;
 
 use crate::node::lock;
-use crate::transport::{finish, read_frame, write_frame, Connection, Transport};
+use crate::transport::{finish, read_frame, write_frame, Connection, Public, Transport};
 use crate::NetError;
 
 /// What a publisher signs: this tag, then the manifest's bytes.
@@ -398,7 +398,7 @@ fn answer<S: Shelf>(ask: &[u8], shelf: &S, rules: &ContentRules) -> Option<Vec<u
 pub async fn serve<T: Transport, S: Shelf>(transport: T, shelf: Arc<S>, rules: ContentRules) {
     let readers = Arc::new(Semaphore::new(MAX_READERS));
     let rules = Arc::new(rules);
-    while let Some(conn) = transport.incoming_content().await {
+    while let Some(conn) = transport.incoming_public(Public::Texts).await {
         let Ok(place) = readers.clone().try_acquire_owned() else {
             conn.close();
             continue;
@@ -464,7 +464,7 @@ impl<C: Connection> Reading<C> {
     /// # Errors
     /// It is not there, or keeps no texts.
     pub async fn from<T: Transport<Conn = C>>(transport: &T, peer: &Hop) -> Result<Self, NetError> {
-        let conn = timeout(ANSWER_TIME, transport.dial_content(peer))
+        let conn = timeout(ANSWER_TIME, transport.dial_public(peer, Public::Texts))
             .await
             .map_err(|_| NetError::Timeout)??;
         Ok(Self { conn })

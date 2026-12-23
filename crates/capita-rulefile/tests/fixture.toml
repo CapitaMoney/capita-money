@@ -1049,6 +1049,175 @@ status = "default"
 source = "Claude's default, as goods.reset_after (rule 27)"
 note = "This long without a violation and the ladder of sellers starts again at the warning."
 
+# Offers: signed by the seller, kept by any host, checked by every phone
+# (ADR 0090). Read by the hosts and the app, not by the ledger.
+[market.offers.days]
+value = 60
+status = "default"
+source = "Claude's default, ADR 0090"
+note = "A seller's list of offers holds this many days after it was signed. Whoever does not open the app for so long is not selling any more."
+
+[market.offers.most]
+value = 500
+status = "default"
+source = "Claude's default, ADR 0090"
+note = "Offers one seller may have at the same time."
+
+[market.offers.title_chars]
+value = 80
+status = "default"
+source = "Claude's default, ADR 0090"
+note = "Longest title of an offer."
+
+[market.offers.text_chars]
+value = 4000
+status = "default"
+source = "Claude's default, ADR 0090"
+note = "Longest description of an offer."
+
+[market.offers.photos]
+value = 8
+status = "default"
+source = "Claude's default, ADR 0090"
+note = "Photos of one offer."
+
+[market.offers.photo_bytes]
+value = 200000
+status = "default"
+source = "Claude's default, ADR 0090"
+note = "Largest photo in bytes. The app makes photos smaller before they are sent."
+
+[market.offers.seller_bytes]
+value = 40000000
+status = "default"
+source = "Claude's default, ADR 0090"
+note = "All photos of one seller together, in bytes: what every host has to keep for one person."
+
+[market.offers.changes_per_day]
+value = 50
+status = "default"
+source = "Claude's default, ADR 0090"
+note = "How often a host takes a changed list of one seller per day. One change may hold any number of new or changed offers."
+
+[market.offers.guards]
+value = []
+status = "default"
+source = "rule 13 (the team removes reported offers), Claude's default"
+note = "Ed25519 keys of the team whose signed note takes an offer down on every host and phone. Empty: nobody can yet; who holds the keys is not decided."
+
+[market.offers.banned_words]
+value = [
+    "money/*gutschein*",
+    "money/*voucher*",
+    "money/gift card*",
+    "money/giftcard*",
+    "money/*geschenkkarte*",
+    "money/*guthabenkarte*",
+    "money/prepaid card*",
+    "money/prepaidkarte*",
+    "money/paysafe*",
+    "money/store credit",
+    "money/bitcoin*",
+    "money/*coin wallet*",
+    "money/ethereum*",
+    "money/crypto",
+    "money/cryptocurrenc*",
+    "money/krypto",
+    "money/kryptowaehrung*",
+    "money/usdt",
+    "money/stablecoin*",
+    "money/paypal*",
+    "money/euro gegen",
+    "money/euros for",
+    "money/cash for",
+    "money/bargeld",
+    "money/gold bar",
+    "money/gold bars",
+    "money/goldbarren",
+    "gambling/casino*",
+    "gambling/lottery*",
+    "gambling/lotto*",
+    "gambling/*sportwette*",
+    "gambling/betting*",
+    "gambling/*gluecksspiel*",
+    "gambling/raffle ticket*",
+    "adult/porn*",
+    "adult/xxx",
+    "adult/erotic*",
+    "adult/erotik*",
+    "adult/nudes",
+    "adult/onlyfans*",
+    "adult/escort service*",
+    "adult/escortservice*",
+    "adult/sex",
+    "weapons/firearm*",
+    "weapons/handgun*",
+    "weapons/pistol*",
+    "weapons/revolver*",
+    "weapons/rifle",
+    "weapons/rifles",
+    "weapons/ammunition*",
+    "weapons/munition",
+    "weapons/*schusswaffe*",
+    "weapons/*sprengstoff*",
+    "weapons/explosive*",
+    "weapons/switchblade*",
+    "weapons/springmesser",
+    "drugs/cocaine",
+    "drugs/kokain",
+    "drugs/heroin",
+    "drugs/cannabis*",
+    "drugs/marijuana",
+    "drugs/ecstasy",
+    "drugs/mdma",
+    "drugs/ketamin*",
+    "drugs/*rezeptpflichtig*",
+    "drugs/prescription drug*",
+    "drugs/viagra",
+    "drugs/ozempic",
+    "drugs/zigaretten",
+    "drugs/cigarettes",
+    "drugs/tabak",
+    "drugs/tobacco",
+    "malware/malware*",
+    "malware/ransomware*",
+    "malware/keylogger*",
+    "malware/spyware*",
+    "malware/botnet*",
+    "malware/exploit kit*",
+    "malware/*passwort hack*",
+    "copies/bootleg*",
+    "copies/pirated",
+    "copies/cracked",
+    "copies/raubkopie*",
+    "copies/warez",
+    "copies/keygen*",
+    "copies/counterfeit*",
+    "copies/fake rolex",
+    "copies/leaked",
+    "law/stolen",
+    "law/gestohlen*",
+    "law/fake id*",
+    "law/fake passport*",
+    "law/forged passport*",
+    "law/gefaelscht*",
+    "law/ivory carving*",
+    "law/elfenbeinschnitzerei*",
+    "law/human kidney*",
+    "law/human organ*",
+    "law/account password*",
+]
+status = "default"
+source = "rule 13 (categories: owner 2026-11-14; money-likes: Claude default C54); words: Claude's default, ADR 0090"
+note = "Reason and words (* = any letters). In the title of a thing or of work: the offer is refused. In a description, or in the title of a digital work, a printed book, a record or a film: the app only asks the seller to look again. Words catch the honest mistake, not the clever cheat; for that there are the report and the team."
+
+# The two parts of postage (rule 7): the effort in Capita, the stamp in cash.
+[market.postage.effort_fee]
+value = "3.00"
+status = "default"
+source = "rule 7 (owner's example 2026-11-20; the amount is to be voted upon)"
+note = "What a buyer pays the seller on top of the price for packing and posting, in Capita. The postage itself is paid in cash, outside the ledger."
+
 # ---------------------------------------------------------------- register
 #
 # Rules that are behaviour, not numbers. They live in code; this list says

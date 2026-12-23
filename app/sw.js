@@ -8,13 +8,13 @@ const FILES = ["./", "index.html", "app.js",
   "core/index.js", "core/device.js", "core/store.js", "core/bus.js", "core/loader.js", "core/ui.js", "core/scan.js", "core/theme.js", "core/words.js", "core/lang.js", "core/content.js", "core/md.js",
   // the language tables (ADR 0047): read at start when the phone speaks one
   "lang/de.json",
-  "chain/keys.js", "chain/ed25519.js", "chain/blake2b.js", "chain/calls.js", "chain/xxhash.js", "chain/light.js",
+  "chain/keys.js", "chain/ed25519.js", "chain/blake2b.js", "chain/calls.js", "chain/xxhash.js", "chain/light.js", "chain/price.js", "chain/prices.json", "chain/peers.js",
   "native/chip.js", "native/film.js", "native/phone.js", "native/verify.js", "native/desk.js", "native/reminder.js",
   // the face check on the phone (ADR 0038); its module (11 MB) loads when a check is made
   "native/ondevice.js", "native/face-worker.js", "native/unlock.js",
   // the features (features/list.js)
   "features/list.js", "features/wallet/index.js", "features/wallet/logic.js", "features/wallet/money.js",
-  "features/wallet/price.js", "features/wallet/prices.json", "features/kudos/index.js",
+  "features/kudos/index.js",
   // reserved kudos (ADR 0048)
   "features/kudos/chain.js", "features/kudos/rules.js", "features/kudos/reserve.js", "features/kudos/kudos.css",
   "features/verify/index.js", "features/devices/index.js", "features/helper/index.js", "features/network/index.js",

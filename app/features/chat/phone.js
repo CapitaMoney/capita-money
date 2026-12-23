@@ -5,6 +5,7 @@
 // app is in front. Nothing runs in the background: letters wait in the
 // mailbox.
 import { proofBytes } from "../../chain/keys.js";
+import { alone, module } from "../../chain/peers.js";
 import { RULES } from "./rules.js";
 import { dropChats, openStore } from "./store.js";
 
@@ -13,28 +14,7 @@ const ROUND = 30_000;
 /** Left the app: off the network after this. */
 const LINGER = 20_000;
 
-let loading = null;
-/** The module, or an error with code "no-module" (a build without it). */
-export function module() {
-  loading ??= import(new URL("module/chat.js", import.meta.url).href)
-    .then(async (m) => { await m.default(); return m; })
-    .catch((e) => { loading = null; throw Object.assign(new Error("no chat module", { cause: e }), { code: "no-module" }); });
-  return loading;
-}
-
-/**
- * One window only: two would use the same keys twice. Answers what lets go
- * again, or null if another window holds it; held until then or until the
- * page closes.
- */
-function alone(name) {
-  return new Promise((ok, no) => {
-    navigator.locks.request(name, { ifAvailable: true }, (lock) => {
-      if (!lock) return void ok(null);
-      return new Promise((release) => ok(release));
-    }).catch(no);
-  });
-}
+export { module };
 
 const fail = (code) => Object.assign(new Error(`chat: ${code}`), { code });
 

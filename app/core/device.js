@@ -105,6 +105,20 @@ export async function read(address) {
   const v = await rpc("state_getStorage", ["0x" + K.hex(address)]);
   return v ? K.fromHex(v) : null;
 }
+/**
+ * The addresses on the ledger that begin with `prefix`, up to `most`, in the
+ * ledger's order: what an account's list of entries holds.
+ */
+export async function under(prefix, most = 1000) {
+  const all = [];
+  while (all.length < most) {
+    const ask = Math.min(100, most - all.length);
+    const page = await rpc("state_getKeysPaged", ["0x" + K.hex(prefix), ask, all.at(-1) ?? null]);
+    all.push(...page);
+    if (page.length < ask) break;
+  }
+  return all.map(K.fromHex);
+}
 async function service(path, body) {
   const r = await fetch(new URL(path, saved.service), body === undefined ? {} : {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
@@ -259,14 +273,19 @@ export async function waitFor(check, seconds = 45, signal, every = 1500) {
  * (`keys.act`; the first action opens the account with `keys.open`).
  * Answers once the chain has counted the action; whether the call itself
  * did what it should, the caller checks in the chain's state.
+ *
+ * `last()` is asked once the number of this action is known, and stops it by
+ * throwing. Whatever this account sent before and is not on the ledger by
+ * then cannot come beside this action: the ledger takes each number once.
  */
-export async function act(call, title) {
+export async function act(call, title, last) {
   const acc = account();
   let opening = !saved.opened && K.hex(acc) === K.hex(K.accountOf(myKey()));
   if (opening && (await ownerOf(keyRaw()))) {
     saved.opened = true; keep(); opening = false;
   }
   const n = opening ? 0 : await nonce();
+  await last?.();
   const proof = await prove(K.actChallenge(audience(), acc, n, call), title);
   const tx = opening ? K.openCall(myKey(), call, proof) : K.actCall(acc, myKey(), call, n, proof);
   await rpc("author_submitExtrinsic", ["0x" + K.hex(K.bareExtrinsic(tx))]);

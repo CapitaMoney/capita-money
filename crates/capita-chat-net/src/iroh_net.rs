@@ -42,8 +42,10 @@ use n0_future::StreamExt as _;
 use tokio::sync::mpsc;
 
 use crate::node::lock;
-use crate::transport::{Admit, Connection, Gossip, NetKey, Reader, Topic, Transport, Writer};
-use crate::{NetError, CHAT_ALPN, CONTENT_ALPN, GOSSIP_ALPN};
+use crate::transport::{
+    Admit, Connection, Gossip, NetKey, Public, Reader, Topic, Transport, Writer,
+};
+use crate::{NetError, CHAT_ALPN, CONTENT_ALPN, GOSSIP_ALPN, MARKET_ALPN};
 
 /// Largest gossip message: a post (32 KiB) and room for the envelope.
 pub const MAX_GOSSIP: usize = 64 * 1024;
@@ -53,8 +55,8 @@ const ADMIT_TIMEOUT: Duration = Duration::from_secs(10);
 const JOIN_TIMEOUT: Duration = Duration::from_secs(10);
 /// Close code for a gossip connection of a key that has not shown itself.
 const NOT_ADMITTED: u32 = 403;
-/// Close code for a reader of texts where none are given.
-const NO_CONTENT: u32 = 404;
+/// Close code for whoever asks for something public that is not given here.
+const NOT_HERE: u32 = 404;
 
 /// How an iroh device is set up.
 #[derive(Clone, Debug, Default)]
@@ -177,15 +179,15 @@ impl ProtocolHandler for ChatAccept {
     }
 }
 
-/// Hands readers of texts to [`Transport::incoming_content`], once this
-/// device gives any.
+/// Hands whoever asks for something public to
+/// [`Transport::incoming_public`], once this device gives any of it.
 #[derive(Debug, Clone)]
-struct ContentAccept {
+struct PublicAccept {
     tx: mpsc::Sender<IrohConn>,
     gives: Arc<AtomicBool>,
 }
 
-impl ProtocolHandler for ContentAccept {
+impl ProtocolHandler for PublicAccept {
     async fn accept(&self, connection: IrohConnection) -> Result<(), AcceptError> {
         if self.gives.load(Ordering::SeqCst) {
             // Too many at once: the reader asks somebody else.
@@ -193,10 +195,16 @@ impl ProtocolHandler for ContentAccept {
                 e.into_inner().close();
             }
         } else {
-            connection.close(VarInt::from_u32(NO_CONTENT), b"no texts here");
+            connection.close(VarInt::from_u32(NOT_HERE), b"none here");
         }
         Ok(())
     }
+}
+
+/// Where the askers of one [`Public`] arrive.
+struct Door {
+    askers: tokio::sync::Mutex<mpsc::Receiver<IrohConn>>,
+    gives: Arc<AtomicBool>,
 }
 
 /// A device on iroh.
@@ -207,8 +215,7 @@ pub struct IrohTransport {
     gossip: IrohGossip,
     lookup: MemoryLookup,
     incoming: Arc<tokio::sync::Mutex<mpsc::Receiver<IrohConn>>>,
-    readers: Arc<tokio::sync::Mutex<mpsc::Receiver<IrohConn>>>,
-    gives: Arc<AtomicBool>,
+    public: Arc<BTreeMap<Public, Door>>,
     gate: Arc<Gate>,
     publish_direct: bool,
 }
@@ -286,6 +293,7 @@ impl IrohTransport {
                 CHAT_ALPN.to_vec(),
                 GOSSIP_ALPN.to_vec(),
                 CONTENT_ALPN.to_vec(),
+                MARKET_ALPN.to_vec(),
             ])
             .address_lookup(lookup.clone())
             .relay_mode(relay_mode)
@@ -330,25 +338,29 @@ impl IrohTransport {
             .max_message_size(MAX_GOSSIP)
             .spawn(endpoint.clone());
         let (tx, rx) = mpsc::channel(64);
-        let (content_tx, readers) = mpsc::channel(16);
-        let gives = Arc::new(AtomicBool::new(false));
-        let content = ContentAccept {
-            tx: content_tx,
-            gives: gives.clone(),
-        };
-        let router = Router::builder(endpoint.clone())
+        let mut router = Router::builder(endpoint.clone())
             .accept(CHAT_ALPN, ChatAccept { tx })
-            .accept(CONTENT_ALPN, content)
-            .accept(GOSSIP_ALPN, gossip.clone())
-            .spawn();
+            .accept(GOSSIP_ALPN, gossip.clone());
+        let mut public = BTreeMap::new();
+        for what in Public::ALL {
+            let (tx, askers) = mpsc::channel(16);
+            let gives = Arc::new(AtomicBool::new(false));
+            let accept = PublicAccept {
+                tx,
+                gives: gives.clone(),
+            };
+            router = router.accept(what.alpn(), accept);
+            let askers = tokio::sync::Mutex::new(askers);
+            public.insert(what, Door { askers, gives });
+        }
+        let router = router.spawn();
         Ok(Self {
             endpoint,
             router,
             gossip,
             lookup,
             incoming: Arc::new(tokio::sync::Mutex::new(rx)),
-            readers: Arc::new(tokio::sync::Mutex::new(readers)),
-            gives,
+            public: Arc::new(public),
             gate,
             publish_direct: config.publish_direct,
         })
@@ -468,13 +480,14 @@ impl Transport for IrohTransport {
         self.connect(to, CHAT_ALPN).await
     }
 
-    async fn dial_content(&self, to: &Hop) -> Result<IrohConn, NetError> {
-        self.connect(to, CONTENT_ALPN).await
+    async fn dial_public(&self, to: &Hop, what: Public) -> Result<IrohConn, NetError> {
+        self.connect(to, what.alpn()).await
     }
 
-    async fn incoming_content(&self) -> Option<IrohConn> {
-        self.gives.store(true, Ordering::SeqCst);
-        self.readers.lock().await.recv().await
+    async fn incoming_public(&self, what: Public) -> Option<IrohConn> {
+        let door = self.public.get(&what)?;
+        door.gives.store(true, Ordering::SeqCst);
+        door.askers.lock().await.recv().await
     }
 
     async fn incoming(&self) -> Option<IrohConn> {
