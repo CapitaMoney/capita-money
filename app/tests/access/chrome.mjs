@@ -18,7 +18,13 @@ export async function chrome() {
     "--disable-extensions", "--disable-background-networking", "--hide-scrollbars", ...(process.env.CI ? ["--no-sandbox"] : []), "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
   process.once("exit", () => child.kill()); // also after a crash
   const stop = () => new Promise((done) => {
-    child.once("exit", () => { rmSync(home, { recursive: true, force: true, maxRetries: 5 }); done(); });
+    child.once("exit", () => {
+      // Chrome's helpers may still write for a moment. A folder left in /tmp
+      // says nothing about the app, so it does not fail the check.
+      try { rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+      catch (e) { console.warn(`left behind: ${home} (${e.code})`); }
+      done();
+    });
     child.kill();
   });
   const address = await new Promise((ok, no) => {
