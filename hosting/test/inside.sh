@@ -73,6 +73,7 @@ make 3 no; cd /tmp
 capita-host update /tmp/t3.tar.gz --sha256 "$(sha256sum /tmp/t3.tar.gz | cut -c1-64)" || no "a planted link holds up updates"
 [ "$(stat -c '%a %U' /tmp/target)" = "755 root" ] && [ -z "$(ls /tmp/target)" ] || no "root followed the link"
 rm $content; mv $content.real $content; systemctl start capita-mailbox; well || no "not well after that"
+version=t3 # the kit keeps this one and the one before
 
 say "an update that breaks off is told, and undone"
 make 4 no; cd /tmp
