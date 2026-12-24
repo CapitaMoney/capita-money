@@ -6,6 +6,7 @@ members = [
     "crates/capita-attest",
     "crates/capita-ballot",
     "crates/capita-ballot-wasm",
+    "crates/capita-books",
     "crates/capita-chat",
     "crates/capita-chat-app",
     "crates/capita-chat-net",
@@ -49,6 +50,7 @@ members = [
     "services/keyshare",
     "services/works",
     "tools/ballot-trustee",
+    "tools/book",
     "tools/economy",
     "tools/holder",
     "tools/host",
@@ -61,6 +63,7 @@ members = [
 default-members = [
     "crates/capita-attest",
     "crates/capita-ballot",
+    "crates/capita-books",
     "crates/capita-chat",
     "crates/capita-chat-app",
     "crates/capita-chat-net",
@@ -95,6 +98,7 @@ authors = ["Capita Money contributors"]
 # One place for every outside source of the chain side (docs/adr/0010).
 [workspace.dependencies]
 capita-attest = { path = "crates/capita-attest" }
+capita-books = { path = "crates/capita-books" }
 capita-core = { path = "crates/capita-core", default-features = false }
 capita-credential = { path = "crates/capita-credential", default-features = false }
 capita-hostile = { path = "tools/hostile" }

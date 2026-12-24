@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "capita-book"
+description = "Makes books of a folder of single files on the seller's own computer: EPUB for the phone, PDF for the printer (ADR 0121). Every file is read in a process of its own."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "capita-book"
+path = "src/main.rs"
+
+[dependencies]
+capita-books = { workspace = true }
+clap = { workspace = true, features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# The limits a process sets itself; elsewhere only its time is limited.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
+[dev-dependencies]
+capita-marks = { workspace = true }
