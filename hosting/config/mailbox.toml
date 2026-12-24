@@ -27,6 +27,16 @@ dir = "/var/lib/capita/mailbox/market"
 copy_from = []
 max_sellers = 100
 
+# Large files: the locked works and free samples those offers name (ADR 0130).
+# Take the signs off to keep them. A reader without a direct way comes through
+# the relay: its limit for each client then holds for all readers together.
+# [files]
+# dir = "/var/lib/capita/mailbox/files"
+# max_gb = 20
+# max_mbit = 50
+# max_readers = 256
+# copy_from = []
+
 [chain]
 node = "http://127.0.0.1:9944"
 audience = "@AUDIENCE@"

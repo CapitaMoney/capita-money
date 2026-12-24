@@ -25,8 +25,8 @@ Rules as code with tests (M1): `capita-core`. The same rules inside a Substrate 
 - [`crates/capita-prints`](crates/capita-prints) – what is left of a file to find it again: prints of texts, pictures and sounds
 - [`crates/capita-marks`](crates/capita-marks) – personal copies of EPUB, PDF and text with a hidden mark, the mark reader, fingerprints; command line `capita-marks`
 - [`crates/capita-chat`](crates/capita-chat) – the chat: a tick from the chain for verified people, rooms ([ADR 0110](docs/adr/0110-open-chat.md)), chat certificates signed by the Capita key, one account per person, end-to-end encrypted groups on MLS (OpenMLS), signed forum posts ([ADR 0032](docs/adr/0032-verified-chat.md))
-- [`crates/capita-chat-net`](crates/capita-chat-net) – the chat's network: one swappable transport (iroh), devices showing their Capita identity on every connection, sealed letters directly or through mailboxes, forum gossip among members ([ADR 0039](docs/adr/0039-chat-network.md))
-- [`services/chat-mailbox`](services/chat-mailbox) – mailbox and forum keeper of the chat: keeps sealed letters for devices that are offline; test devices `capita-chat-try`
+- [`crates/capita-chat-net`](crates/capita-chat-net) – the chat's network: one swappable transport (iroh), devices showing their Capita identity on every connection, sealed letters directly or through mailboxes, forum gossip among members ([ADR 0039](docs/adr/0039-chat-network.md)); large files in checked pieces, given out by hosts, later by devices ([ADR 0130](docs/adr/0130-large-files.md))
+- [`services/chat-mailbox`](services/chat-mailbox) – mailbox and forum keeper of the chat: keeps sealed letters for devices that are offline; if its owner wants, offers of the market and large files; test devices `capita-chat-try`
 - [`services/chat-relay`](services/chat-relay) – a relay of the chat any member can run (iroh relay with own certificate or Let's Encrypt)
 - [`services/works`](services/works) – the copyright check: compares an offered work with every earlier one, signs what it found, keeps no file
 - [`services/door`](services/door) – the euro door service: GNU Taler payment in, voucher or tickets out

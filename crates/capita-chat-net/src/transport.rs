@@ -51,11 +51,13 @@ pub enum Public {
     Texts,
     /// The offers of the market (`capita-market`).
     Market,
+    /// Large files in pieces ([`crate::files`]).
+    Files,
 }
 
 impl Public {
     /// All of them.
-    pub const ALL: [Self; 2] = [Self::Texts, Self::Market];
+    pub const ALL: [Self; 3] = [Self::Texts, Self::Market, Self::Files];
 
     /// The protocol's name on every transport (QUIC ALPN with iroh).
     #[must_use]
@@ -63,6 +65,7 @@ impl Public {
         match self {
             Self::Texts => crate::CONTENT_ALPN,
             Self::Market => crate::MARKET_ALPN,
+            Self::Files => crate::FILES_ALPN,
         }
     }
 }

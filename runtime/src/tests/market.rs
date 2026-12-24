@@ -144,6 +144,8 @@ fn bike() -> Offer {
         lang: "de".into(),
         price: 700,
         photos: vec![],
+        work: None,
+        sample: None,
         country: Some(*b"DE"),
         place: "Freiburg".into(),
         ways: Ways {

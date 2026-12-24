@@ -16,7 +16,7 @@ workspace = true
 [features]
 default = ["fs"]
 # A shelf store in a folder (hosts; not in the browser).
-fs = []
+fs = ["capita-chat-net/fs"]
 # Reads its values from a rules file (hosts, tests).
 rulefile = ["dep:capita-rulefile"]
 # The phone's market with text in and out, for the app (door.rs).
@@ -34,10 +34,12 @@ ed25519-dalek = { version = "2.2.0", features = ["rand_core"] }
 n0-future = "0.3"
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { workspace = true, features = ["std"], optional = true }
+sha2 = "0.10"
 tokio = { version = "1.44", default-features = false, features = ["sync"] }
 tracing = "0.1"
 
 [dev-dependencies]
+capita-hostile = { workspace = true }
 capita-chat-net = { path = "../capita-chat-net", features = ["chain", "iroh"] }
 capita-market = { path = ".", features = ["door", "rulefile"] }
 serde_json = "1"

@@ -1,6 +1,6 @@
 # ADR 0090 – The market: signed offers on any host, searched on the phone
 
-Status: built 2026-12-22 (task 2.56, the engine without a screen), closed (`market.open = false`). Rules 7, 13, 27, 28, 36, 42; the rule set's flea market items. The ledger side is [ADR 0057](0057-escrow.md) and [ADR 0058](0058-registry-of-works.md).
+Status: built 2026-12-22 (task 2.56, the engine without a screen), closed (`market.open = false`). Rules 7, 13, 27, 28, 36, 42; the rule set's flea market items. The ledger side is [ADR 0057](0057-escrow.md) and [ADR 0058](0058-registry-of-works.md). Offers can name files (a work, a free sample) since [ADR 0130](0130-large-files.md): version 2 of the offer, and a seller's answer that brings the work's key.
 
 ## Decision
 1. **No market server.** An offer is a signed text, like a letter with a seal: who keeps or hands it on cannot change it. Any host may keep offers (`services/chat-mailbox`, section `[market]`); hosts copy from each other; a phone asks all hosts it knows. A host that leaves something out is found out by the next one. Hosts and phones apply the same checks (`crates/capita-market`), so a careless host changes nothing for a buyer.

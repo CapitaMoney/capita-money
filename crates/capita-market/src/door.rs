@@ -19,7 +19,7 @@ use crate::banned::Pattern;
 use crate::catalog::{Found, Keep};
 use crate::chain::Ledger;
 use crate::net::MarketError;
-use crate::offer::{Category, Kind, Offer, Photo, Postage, Ways, Zone, CATEGORIES};
+use crate::offer::{Category, FileRef, Kind, Offer, Photo, Postage, Ways, Zone, CATEGORIES};
 use crate::order::{amount, only_way, About, Reply};
 use crate::phone::{Choice, PerHost, Phone};
 use crate::search::{tiers, Query, Sort};
@@ -99,6 +99,9 @@ struct RulesText {
     photos: usize,
     photo_bytes: usize,
     seller_bytes: usize,
+    file_bytes: u32,
+    sample_bytes: u32,
+    seller_file_bytes: u64,
     changes_per_day: u32,
     guards: Vec<String>,
     banned_words: Vec<String>,
@@ -124,6 +127,9 @@ pub fn rules(text: &str) -> Result<(MarketRules, u32, u32), Problem> {
         photos: r.photos,
         photo_bytes: r.photo_bytes,
         seller_bytes: r.seller_bytes,
+        file_bytes: r.file_bytes,
+        sample_bytes: r.sample_bytes,
+        seller_file_bytes: r.seller_file_bytes,
         changes_per_day: r.changes_per_day,
         banned: r.banned_words.iter().map(line).collect::<Result<_, _>>()?,
         guards: r
@@ -216,6 +222,10 @@ struct OfferText {
     #[serde(default)]
     photos: Vec<PhotoText>,
     #[serde(default)]
+    work: Option<FileText>,
+    #[serde(default)]
+    sample: Option<FileText>,
+    #[serde(default)]
     country: Option<String>,
     #[serde(default)]
     place: String,
@@ -233,6 +243,29 @@ struct OfferText {
 struct PhotoText {
     sha256: String,
     bytes: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileText {
+    id: String,
+    bytes: u32,
+}
+
+impl FileText {
+    fn of(f: &FileRef) -> Self {
+        Self {
+            id: hex(&f.id),
+            bytes: f.bytes,
+        }
+    }
+
+    fn file(&self) -> Result<FileRef, Problem> {
+        Ok(FileRef {
+            id: bytes(&self.id)?,
+            bytes: self.bytes,
+        })
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -263,6 +296,8 @@ impl OfferText {
                     bytes: p.bytes,
                 })
                 .collect(),
+            work: o.work.as_ref().map(FileText::of),
+            sample: o.sample.as_ref().map(FileText::of),
             country: o.country.map(|c| word(&c)),
             place: o.place.clone(),
             pick_up: o.ways.pick_up,
@@ -305,6 +340,8 @@ impl OfferText {
                     })
                 })
                 .collect::<Result<_, Problem>>()?,
+            work: self.work.as_ref().map(FileText::file).transpose()?,
+            sample: self.sample.as_ref().map(FileText::file).transpose()?,
             country: self.country.as_ref().map(country).transpose()?,
             place: self.place,
             ways: Ways {
@@ -430,6 +467,7 @@ fn about(a: About) -> &'static str {
         About::Note => "note",
         About::Sent => "sent",
         About::Download => "download",
+        About::Key => "key",
     }
 }
 
@@ -733,7 +771,8 @@ impl<T: Transport, K: Keep> Door<T, K> {
         .to_string())
     }
 
-    /// Answers an order; `kind`: „note", „sent" or „download".
+    /// Answers an order; `kind`: „note", „sent", „download" or „key"
+    /// ([`crate::order::WorkKey`] as text).
     ///
     /// # Errors
     /// No letter to answer.
@@ -749,6 +788,7 @@ impl<T: Transport, K: Keep> Door<T, K> {
                 "note" => About::Note,
                 "sent" => About::Sent,
                 "download" => About::Download,
+                "key" => About::Key,
                 _ => return Err(app("about")),
             },
             at: self.ledger.now(),

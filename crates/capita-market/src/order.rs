@@ -16,13 +16,17 @@
 //! pays.
 
 use capita_chat::seal::{BoxKey, Letter, LetterKind};
+use capita_chat_net::content::{hex, unhex};
+use capita_chat_net::files::locked::FileKey;
+use capita_chat_net::files::store::{good_piece, FileStore};
 use capita_core::escrow::{Delivery, Purchase};
 use capita_keys::encoding::blake2_256;
 use capita_keys::types::Audience;
 use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
+use sha2::{Digest as _, Sha256};
 
 use crate::bytes::{put_long, put_text, text_of, u64_of, Reader};
-use crate::offer::{Kind, Offer, Ways};
+use crate::offer::{FileRef, Kind, Offer, Ways};
 use crate::rules::MarketRules;
 use crate::shelf::{Desk, MAX_DESKS};
 use crate::{Account, Fault, Hash};
@@ -377,10 +381,87 @@ pub enum About {
     Sent,
     /// Where the download is.
     Download,
+    /// The key of the work that hosts keep locked: a [`WorkKey`].
+    Key,
+}
+
+/// What opens a bought work: the locked file and its key. The hosts of the
+/// file never see it, so they cannot know who bought what, nor whether
+/// somebody did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkKey {
+    /// The locked file.
+    pub file: FileRef,
+    /// Its key.
+    pub key: FileKey,
+}
+
+impl WorkKey {
+    /// As it stands in a [`Reply`]: name, size and key.
+    #[must_use]
+    pub fn text(&self) -> String {
+        let FileRef { id, bytes } = &self.file;
+        format!("{} {bytes} {}", hex(id), hex(&self.key.0))
+    }
+
+    /// Opens the work this buyer paid for: a file of `store`, fetched
+    /// whole, written to `out`. It counts only if this says so: then it is
+    /// the very work the registry names.
+    ///
+    /// # Errors
+    /// The key is of another file than the offer's, does not open it, or
+    /// what comes out is another work; or a piece is missing.
+    pub fn open<S: FileStore>(
+        &self,
+        offer: &Offer,
+        store: &S,
+        out: &mut impl std::io::Write,
+    ) -> Result<(), Fault> {
+        if offer.work != Some(self.file) {
+            return Err(Fault::Field("work"));
+        }
+        let missing = || Fault::Malformed("a piece is missing");
+        let list = store.list(&self.file.id).ok_or_else(missing)?;
+        let mut hash = Sha256::new();
+        for index in 0..list.count() {
+            let piece = good_piece(store, &self.file.id, &list, index).ok_or_else(missing)?;
+            let open = self.key.open(index, &piece);
+            let open = open.map_err(|_| Fault::Malformed("work key"))?;
+            hash.update(&open);
+            out.write_all(&open).map_err(|_| Fault::NotNow)?;
+        }
+        if <[u8; 32]>::from(hash.finalize()) != offer.id {
+            return Err(Fault::Malformed("another work"));
+        }
+        Ok(())
+    }
+
+    /// Reads [`WorkKey::text`].
+    ///
+    /// # Errors
+    /// Another text.
+    pub fn read(text: &str) -> Result<Self, Fault> {
+        let parts: Vec<&str> = text.split(' ').collect();
+        let read = || {
+            let [id, bytes, key] = parts.as_slice() else {
+                return None;
+            };
+            Some(Self {
+                file: FileRef {
+                    id: unhex(id)?,
+                    bytes: bytes.parse().ok()?,
+                },
+                key: FileKey(unhex(key)?),
+            })
+        };
+        read()
+            .filter(|k| k.text() == text)
+            .ok_or(Fault::Malformed("work key"))
+    }
 }
 
 /// What a seller answers to an order.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Reply {
     /// About what.
     pub about: About,
@@ -388,6 +469,16 @@ pub struct Reply {
     pub at: u64,
     /// The words, the number or the address.
     pub text: String,
+}
+
+// The text may be a key.
+impl core::fmt::Debug for Reply {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Reply")
+            .field("about", &self.about)
+            .field("at", &self.at)
+            .finish_non_exhaustive()
+    }
 }
 
 /// An answer, as hosts keep it.
@@ -421,12 +512,16 @@ impl Answer {
         if reply.text.chars().count() > MAX_ANSWER || reply.text.trim().is_empty() {
             return Err(Fault::Field("text"));
         }
+        if reply.about == About::Key {
+            WorkKey::read(&reply.text)?;
+        }
         // The order inside too: no answer can be passed on to another one.
         let mut plain = order.to_vec();
         plain.push(match reply.about {
             About::Note => 0,
             About::Sent => 1,
             About::Download => 2,
+            About::Key => 3,
         });
         plain.extend_from_slice(&reply.at.to_le_bytes());
         put_text(&mut plain, &reply.text, "text")?;
@@ -515,6 +610,7 @@ impl Answer {
             0 => About::Note,
             1 => About::Sent,
             2 => About::Download,
+            3 => About::Key,
             _ => return Err(Fault::Malformed("about")),
         };
         let reply = Reply {

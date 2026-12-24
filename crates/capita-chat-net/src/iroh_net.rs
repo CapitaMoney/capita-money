@@ -30,7 +30,7 @@ use capita_chat::reach::{Hop, MAX_ADDRS};
 use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::{
     presets, AfterHandshakeOutcome, BeforeConnectOutcome, Connection as IrohConnection,
-    EndpointHooks, VarInt, WeakConnectionHandle,
+    EndpointHooks, QuicTransportConfig, VarInt, WeakConnectionHandle,
 };
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::tls::CaTlsConfig;
@@ -45,10 +45,18 @@ use crate::node::lock;
 use crate::transport::{
     Admit, Connection, Gossip, NetKey, Public, Reader, Topic, Transport, Writer,
 };
-use crate::{NetError, CHAT_ALPN, CONTENT_ALPN, GOSSIP_ALPN, MARKET_ALPN};
+use crate::{NetError, CHAT_ALPN, CONTENT_ALPN, FILES_ALPN, GOSSIP_ALPN, MARKET_ALPN};
 
 /// Largest gossip message: a post (32 KiB) and room for the envelope.
 pub const MAX_GOSSIP: usize = 64 * 1024;
+/// Bytes on their way in one connection, sent and not yet confirmed: what a
+/// reader who takes them slowly, or never, can hold of this device's memory
+/// (large files, ADR 0130). Enough for 160 Mbit/s at 100 ms there and back.
+const SEND_WINDOW: u64 = 2 * 1024 * 1024;
+/// The other way round: bytes that came in one connection and were not read
+/// yet. Without it somebody could fill the memory with what nobody asked
+/// for.
+const RECEIVE_WINDOW: u32 = 2 * 1024 * 1024;
 /// How long the admission check before a gossip connection may take.
 const ADMIT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long joining a topic waits for a first neighbour.
@@ -294,7 +302,14 @@ impl IrohTransport {
                 GOSSIP_ALPN.to_vec(),
                 CONTENT_ALPN.to_vec(),
                 MARKET_ALPN.to_vec(),
+                FILES_ALPN.to_vec(),
             ])
+            .transport_config(
+                QuicTransportConfig::builder()
+                    .send_window(SEND_WINDOW)
+                    .receive_window(VarInt::from_u32(RECEIVE_WINDOW))
+                    .build(),
+            )
             .address_lookup(lookup.clone())
             .relay_mode(relay_mode)
             .hooks(Hooks { gate: gate.clone() });
@@ -452,8 +467,9 @@ impl Connection for IrohConn {
 
     fn relayed(&self) -> Option<bool> {
         let paths = self.conn.paths();
-        let selected = paths.iter().find(|p| p.is_selected())?;
-        Some(selected.is_relay())
+        let selected = paths.iter().find(|p| p.is_selected());
+        // None chosen yet: not direct so far.
+        Some(selected.is_none_or(|p| p.is_relay()))
     }
 }
 

@@ -24,6 +24,13 @@ pub struct MarketRules {
     pub photo_bytes: usize,
     /// `market.offers.seller_bytes`: all photos of one seller together.
     pub seller_bytes: usize,
+    /// `market.offers.file_bytes`: the largest work, locked.
+    pub file_bytes: u32,
+    /// `market.offers.sample_bytes`: the largest free sample.
+    pub sample_bytes: u32,
+    /// `market.offers.seller_file_bytes`: all works and samples of one
+    /// seller together.
+    pub seller_file_bytes: u64,
     /// `market.offers.changes_per_day`: new versions of one shelf a host
     /// takes a day.
     pub changes_per_day: u32,
@@ -62,6 +69,9 @@ impl MarketRules {
             photos: size(o.photos.value),
             photo_bytes: size(o.photo_bytes.value),
             seller_bytes: size(o.seller_bytes.value),
+            file_bytes: o.file_bytes.value,
+            sample_bytes: o.sample_bytes.value,
+            seller_file_bytes: u64::from(o.seller_file_bytes.value),
             changes_per_day: o.changes_per_day.value,
             banned: o
                 .banned_words

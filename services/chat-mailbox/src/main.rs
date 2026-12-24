@@ -6,6 +6,9 @@
 //! capita-chat-mailbox <configuration file> key     make the network key if missing,
 //!                                                  print the hop (hop.toml) devices need
 //! capita-chat-mailbox <configuration file> check   read configuration, rules and members
+//! capita-chat-mailbox <configuration file> keep <file>     keep a file of one's own and
+//!                                                          give it to everybody ([files])
+//! capita-chat-mailbox <configuration file> drop <name>     and not any more
 //! ```
 //!
 //! While it runs, `<data_dir>/hop.toml` holds where it can be reached now
@@ -16,10 +19,12 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use capita_chat_mailbox::{
-    content_rules, hex, planned_hop, start, write_private, ChatValues, HopFile, Members, Settings,
+    content_rules, hex, planned_hop, start, unhex, write_private, ChatValues, HopFile, Members,
+    Settings,
 };
 
-const USAGE: &str = "usage: capita-chat-mailbox <configuration file> [key | check]";
+const USAGE: &str =
+    "usage: capita-chat-mailbox <configuration file> [key | check | keep <file> | drop <name>]";
 
 async fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
@@ -43,6 +48,24 @@ async fn run() -> Result<(), String> {
             println!("identity services: {}", trusted.issuers.len());
             if let Members::File(file) = &*members {
                 println!("accounts: {}", file.len());
+            }
+            return Ok(());
+        }
+        Some(what @ ("keep" | "drop")) => {
+            let which = args.next().ok_or(USAGE)?;
+            let files = settings.files.as_ref().ok_or("no [files] section")?;
+            let store = files.open()?;
+            if what == "keep" {
+                let id = store.add(Path::new(&which)).map_err(|e| e.to_string())?;
+                println!("{}", hex(&id));
+            } else {
+                // The running host deletes it at its next look, unless an
+                // offer names it.
+                let id = unhex(&which)?;
+                if !store.is_own(&id) {
+                    return Err("no file of yours has this name".into());
+                }
+                store.set_own(&id, false).map_err(|e| e.to_string())?;
             }
             return Ok(());
         }

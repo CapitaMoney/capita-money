@@ -34,6 +34,8 @@
 //! - [`host`]: an always-on device that keeps mailboxes and forums for
 //!   others (alpha: the owner's mini server; later member devices, rule 31).
 //!   Sees ciphertext and who sends to whom, never content.
+//! - [`files`]: large files in pieces, from hosts and from other devices
+//!   (ADR 0130).
 //! - [`live`]: the chain read while the chat runs, by a mailbox from its
 //!   node, by the app from its light client (feature `chain`).
 //! - [`wire`]: the requests and answers as bytes.
@@ -43,6 +45,7 @@
 pub mod check;
 pub mod content;
 pub mod error;
+pub mod files;
 pub mod forum;
 pub mod hello;
 pub mod host;
@@ -71,6 +74,9 @@ pub const CONTENT_ALPN: &[u8] = b"capita/content/1";
 
 /// The protocol name of the market's offers (`capita-market`).
 pub const MARKET_ALPN: &[u8] = b"capita/market/1";
+
+/// The protocol name of large files ([`files`]).
+pub const FILES_ALPN: &[u8] = b"capita/files/1";
 
 /// Seconds in a day.
 pub(crate) const DAY_SECS: u64 = 86_400;

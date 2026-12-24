@@ -200,6 +200,9 @@ struct State {
     notices: BTreeMap<(Account, [u8; 32]), Notice>,
     /// Which offers name a photo (seller, id); without any it is dropped.
     photos: BTreeMap<Hash, BTreeSet<(Account, [u8; 32])>>,
+    /// Which offers name a large file (seller, id), and how large they say
+    /// it is.
+    files: BTreeMap<Hash, BTreeMap<(Account, [u8; 32]), u32>>,
     /// Heads of dropped shelves.
     floors: BTreeMap<Account, Head>,
 }
@@ -502,6 +505,11 @@ impl<K: Keep> Catalog<K> {
             }
             held.insert(listed.offer, offer);
         }
+        let files = sizes(held.values().map(Arc::as_ref));
+        let large = files.values().map(|b| u64::from(*b));
+        if large.fold(0, u64::saturating_add) > self.rules.seller_file_bytes {
+            return Err(Fault::TooMuch);
+        }
         // Written before it counts, the shelf last: whoever is cut off in
         // between has the old one.
         let keep = |name: String, bytes: &[u8]| {
@@ -721,6 +729,29 @@ impl<K: Keep> Catalog<K> {
             .collect()
     }
 
+    /// Which offers (seller, id) name a large file, and how large they say
+    /// it is; also those a guard took down ([`Catalog::removed`]).
+    #[must_use]
+    pub fn naming(&self, file: &Hash) -> BTreeMap<(Account, [u8; 32]), u32> {
+        let state = lock(&self.state);
+        state.files.get(file).cloned().unwrap_or_default()
+    }
+
+    /// The large files offers name.
+    #[must_use]
+    pub fn files(&self) -> Vec<Hash> {
+        lock(&self.state).files.keys().copied().collect()
+    }
+
+    /// The large files of one seller, and their sizes.
+    #[must_use]
+    pub fn files_of(&self, seller: &Account) -> BTreeMap<Hash, u32> {
+        let state = lock(&self.state);
+        let stand = state.stands.get(seller);
+        let offers = stand.into_iter().flat_map(|s| s.offers.values());
+        sizes(offers.map(Arc::as_ref))
+    }
+
     /// A photo a shown offer names.
     #[must_use]
     pub fn photo(&self, hash: &Hash) -> Option<Vec<u8>> {
@@ -764,6 +795,17 @@ impl<K: Keep> Catalog<K> {
     }
 }
 
+/// The large files of some offers; one that several name counts once, with
+/// the largest size.
+fn sizes<'a>(offers: impl Iterator<Item = &'a Offer>) -> BTreeMap<Hash, u32> {
+    let mut out = BTreeMap::new();
+    for f in offers.flat_map(Offer::files) {
+        let size = out.entry(f.id).or_default();
+        *size = f.bytes.max(*size);
+    }
+    out
+}
+
 impl State {
     fn removed(&self, seller: &Account, offer: &[u8; 32]) -> Option<&Notice> {
         self.notices.get(&(*seller, *offer)).filter(|n| n.removed)
@@ -781,7 +823,7 @@ impl State {
         named.is_some_and(|n| n.iter().any(|(who, id)| self.removed(who, id).is_none()))
     }
 
-    /// Notes the photos of a stand, or strikes them out again.
+    /// Notes the photos and files of a stand, or strikes them out again.
     fn count(&mut self, stand: &Stand, add: bool) {
         let account = stand.signed.shelf.account;
         for offer in stand.offers.values() {
@@ -791,6 +833,17 @@ impl State {
                     named.insert((account, offer.id));
                 } else {
                     named.remove(&(account, offer.id));
+                }
+            }
+            for f in offer.files() {
+                let named = self.files.entry(f.id).or_default();
+                if add {
+                    named.insert((account, offer.id), f.bytes);
+                } else {
+                    named.remove(&(account, offer.id));
+                }
+                if named.is_empty() {
+                    self.files.remove(&f.id);
                 }
             }
         }
