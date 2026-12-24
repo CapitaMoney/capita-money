@@ -323,8 +323,8 @@ pub(crate) struct Inner<T: Transport, C> {
     /// One [`Chat::tick`] at a time.
     ticking: Mutex<()>,
     waits: Lock<Waits>,
-    /// The day the accounts of everybody known were read last.
-    looked: Lock<u32>,
+    /// The hour the accounts of everybody known were read last.
+    looked: Lock<u64>,
 }
 
 /// Letters in the mailbox that belong to no chat known here. The welcome that
@@ -846,21 +846,22 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
             Ok::<usize, NetError>(came)
         }
         .await;
-        self.look_around(today).await;
+        self.look_around().await;
         self.flush().await;
         Ok(fetched?)
     }
 
-    /// Once a day, and at start: who is known, and who is in the rooms, as
+    /// Once an hour, and at start: who is known, and who is in the rooms, as
     /// the chain sees them now. Not reached: next time.
-    async fn look_around(&self, today: u32) {
+    async fn look_around(&self) {
+        let hour = self.inner.checker.now().div_euclid(3600);
         let looked = || {
             self.inner
                 .looked
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
         };
-        if *looked() == today {
+        if *looked() == hour {
             return;
         }
         let accounts: BTreeSet<AccountBytes> = {
@@ -890,7 +891,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
             })
             .await;
         if seen.is_ok() {
-            *looked() = today;
+            *looked() = hour;
         }
     }
 
@@ -1310,7 +1311,9 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
             let mut live = self.inner.live.lock().await;
             let kept = self
                 .step(&mut live, |live, _, news| {
-                    if gone {
+                    // The number may be another letter's by now, if this one
+                    // was given up meanwhile.
+                    if gone && live.book.out.get(&n) == Some(&out) {
                         live.book.out.remove(&n);
                     }
                     // In a room the message is gone once it is gone to

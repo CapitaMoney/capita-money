@@ -172,6 +172,10 @@ impl World {
         }
     }
 
+    pub fn person(&self, account: &AccountBytes) -> Option<Person> {
+        self.chain.account(account)?.person
+    }
+
     pub fn update(&self, account: &AccountBytes, f: impl FnOnce(&mut AccountInfo)) {
         self.chain.0.write().unwrap().update(account, f);
     }
