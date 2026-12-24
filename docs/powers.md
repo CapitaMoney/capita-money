@@ -26,6 +26,7 @@ One key, on the test chains the public one of "Alice". It can do everything on t
 | `pallet_capita_door` | `RegistryOrigin` | lists euro doors and their limits |
 | `pallet_capita_keys` | `PolicyOrigin` | says which kinds of keys and attestations count |
 | `pallet_capita_ballot` | `PollOrigin` | opens votes and lists their trustees |
+| `pallet_capita_petition` | `Authority` | answers petitions: report on law and research, words of the proposal; takes unlawful words down (off, `petition.on`) |
 | `pallet_capita_market` | `DeciderOrigin` | decides about held money of a disputed sale |
 | `pallet_capita_works` | `DeciderOrigin` | decides about a work claimed by two people |
 | `pallet_capita_works` | `RegistryOrigin` | lists the services that check works |

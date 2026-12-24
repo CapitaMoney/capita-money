@@ -951,6 +951,126 @@ status = "default"
 source = "Claude's default (task 2.53)"
 note = "How long the app waits after that many wrong PINs, so that nobody tries them all on a phone they hold."
 
+# ---------------------------------------------------------------- petition
+#
+# The petition door (rule 22, ADR 0130): the one way a rule comes up for a
+# vote. Read by the chain (pallet-capita-petition) and the app's voting
+# feature.
+
+[petition.on]
+value = false
+status = "default"
+source = "Claude's default (the owner decides after seeing it)"
+note = "Whether the petition door is there at all: on the chain and in the app."
+
+[petition.signatures]
+value = "2 %"
+status = "decided"
+source = "rule 22 (owner O116 2026-12-07; number C117)"
+note = "Signatures a petition needs, as a share of the verified members at the moment the roll it rests on was made. Rounded up. Members leaving later do not lower it."
+
+[petition.fewest_signatures]
+value = 20
+status = "decided"
+source = "rule 22 (owner O116 2026-12-07; number C117)"
+note = "And at least so many signatures, however few members there are."
+
+[petition.topic_pause]
+value = "365 days"
+status = "decided"
+source = "rule 22 (owner O116 2026-12-07; number C117)"
+note = "One petition per topic and year: so long a topic rests, counted from the day a petition on it got through. A petition with too few signatures costs the topic nothing."
+
+[petition.roll_every]
+value = "30 days"
+status = "default"
+source = "ADR 0130 (Claude's default)"
+note = "How often the list of who can sign is frozen anew. One person opens one petition per roll; whoever joins later signs from the next one on."
+
+[petition.collect]
+value = "90 days"
+status = "default"
+source = "ADR 0130 (Claude's default)"
+note = "How long petitions on a topic collect signatures, side by side. Then the one with the most goes on, if it has enough."
+
+[petition.companions]
+value = "45 days"
+status = "default"
+source = "ADR 0130 (Claude's default)"
+note = "How long after the first petition on a topic others may join in: so that a small group cannot take the topic's year with a weak one."
+
+[petition.discussion]
+value = "30 days"
+status = "default"
+source = "ADR 0130 (Claude's default)"
+note = "Shortest discussion between the signatures and the research."
+
+[petition.report]
+value = "30 days"
+status = "decided"
+source = "2discuss T (owner O102 2026-12-07; number C104)"
+note = "How long the report on law and research is public before a core rule's proposal may follow."
+
+[petition.report_ordinary]
+value = "14 days"
+status = "default"
+source = "ADR 0130 (Claude's default)"
+note = "The same for an ordinary rule."
+
+[petition.proposal]
+value = "14 days"
+status = "default"
+source = "ADR 0130 (Claude's default)"
+note = "How long the exact words are public before the vote opens."
+
+[petition.answer_max]
+value = "180 days"
+status = "default"
+source = "ADR 0130 (Claude's default)"
+note = "How long the authority may take for its report, and again for its proposal. After that the petition ends as unanswered, for all to see, and its topic is free."
+
+[petition.vote]
+value = "30 days"
+status = "decided"
+source = "2discuss T (owner O102 2026-12-07; number C104: 14 to 60 days)"
+note = "How long the secret vote is open."
+
+[petition.quorum]
+value = "10 %"
+status = "default"
+source = "rule 12 (owner O96 2026-12-07: the larger of a number and a share; share: Claude's default)"
+note = "Votes needed, as a share of the verified members when the vote opens. Missed: nothing changes. A core rule needs twice as many."
+
+[petition.fewest_votes]
+value = 7
+status = "decided"
+source = "rule 12 (owner O96 2026-12-07)"
+note = "And at least so many votes; a core rule twice as many."
+
+[petition.core_majority]
+value = "75 %"
+status = "decided"
+source = "2discuss T (owner O102 2026-12-07; number C104)"
+note = "Share of the votes a change of a core rule needs. An ordinary rule: more yes than no."
+
+[petition.ordinary]
+value = ["digital-goods-first"]
+status = "example"
+source = "fast test chain"
+note = "Rules of the register that are not core. Whatever is not named here counts as core and needs the higher hurdles; so does a petition on something new."
+
+[petition.max_title]
+value = 120
+status = "default"
+source = "ADR 0130 (Claude's default)"
+note = "Longest title of a petition, in bytes. It is the question of the vote."
+
+[petition.per_block]
+value = 10
+status = "default"
+source = "ADR 0130 (Claude's default)"
+note = "Petitions and signatures one block takes. They have no signer and pay no quota: this number keeps them from filling blocks."
+
 # ---------------------------------------------------------------- ondevice
 # The face check and liveness of a document verification (rules diary 35
 # and 43, ADR 0038). Read by identity services and, through their

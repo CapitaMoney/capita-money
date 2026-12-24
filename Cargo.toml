@@ -33,6 +33,7 @@ members = [
     "pallets/funnel",
     "pallets/family",
     "pallets/holders",
+    "pallets/petition",
     "pallets/kudos",
     "pallets/market",
     "pallets/works",
@@ -124,6 +125,7 @@ pallet-capita-door = { path = "pallets/door", default-features = false }
 pallet-capita-funnel = { path = "pallets/funnel", default-features = false }
 pallet-capita-family = { path = "pallets/family", default-features = false }
 pallet-capita-holders = { path = "pallets/holders", default-features = false }
+pallet-capita-petition = { path = "pallets/petition", default-features = false }
 pallet-capita-kudos = { path = "pallets/kudos", default-features = false }
 pallet-capita-market = { path = "pallets/market", default-features = false }
 pallet-capita-works = { path = "pallets/works", default-features = false }

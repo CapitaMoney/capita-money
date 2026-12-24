@@ -129,6 +129,7 @@ async function walk(browser, net, languages, connected) {
     const who = await tab.js(WHO);
     await net.play("verify?born=1990-05-17&ago=3", who);
     await net.play("pay?cents=250", who);
+    await net.play("petitions");
   }
   const names = await tab.js(`[...document.querySelectorAll(".screen")].map((e) => e.dataset.screen)`);
   for (const name of names) {

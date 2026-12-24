@@ -89,6 +89,9 @@ pub const MAX_KEY_LEN: u32 = 1024;
 /// half of a `register`).
 const LEAVING_PER_BLOCK: usize = 2;
 
+/// How many of the newest councils are looked at for one that is ready.
+pub const COUNCILS_LOOKED_AT: u32 = 8;
+
 /// Most polls open at a time.
 pub const MAX_OPEN: u32 = 64;
 
@@ -139,7 +142,10 @@ pub mod pallet {
     use frame_system::pallet_prelude::*;
     use sp_runtime::traits::Zero;
 
-    use super::{refusal, Persons, WeightInfo, INHERENT_IDENTIFIER, MAX_KEY_LEN, MAX_OPEN, PAGE};
+    use super::{
+        refusal, Persons, WeightInfo, COUNCILS_LOOKED_AT, INHERENT_IDENTIFIER, MAX_KEY_LEN,
+        MAX_OPEN, PAGE,
+    };
 
     /// The form of the stored records; [`crate::migrations`] brings older
     /// ones up to it.
@@ -1211,64 +1217,10 @@ pub mod pallet {
             basis: Vec<u8>,
         ) -> DispatchResult {
             T::PollOrigin::ensure_origin(origin)?;
-            let c = Councils::<T>::get(council).ok_or(Error::<T>::UnknownCouncil)?;
-            ensure!(c.state == CouncilState::Ready, Error::<T>::WrongStep);
-            let key = c.key.ok_or(Error::<T>::WrongStep)?;
-            ensure!(!VerifyingKey::<T>::get().is_empty(), Error::<T>::NoKey);
-            let text = options
-                .iter()
-                .fold(question.len(), |sum, o| sum.saturating_add(o.len()));
-            ensure!(
-                !question.is_empty()
-                    && options.len() >= 2
-                    && options.iter().all(|o| !o.is_empty())
-                    && u32::try_from(text).is_ok_and(|t| t <= T::MaxText::get()),
-                Error::<T>::Text
-            );
-            let texts = PollText::<T> {
-                proposal: BoundedVec::try_from(proposal).map_err(|_| Error::<T>::Text)?,
-                basis: BoundedVec::try_from(basis).map_err(|_| Error::<T>::Text)?,
-            };
-            let count = u8::try_from(options.len()).map_err(|_| Error::<T>::Text)?;
-            ensure!(u32::from(count) <= T::MaxOptions::get(), Error::<T>::Text);
-            ensure!(min >= 1 && min <= max && max <= count, Error::<T>::Choices);
-            ensure!(
-                duration >= T::MinDuration::get() && duration <= T::MaxDuration::get(),
-                Error::<T>::Duration
-            );
-            let options: Vec<BoundedVec<u8, T::MaxText>> = options
-                .into_iter()
-                .map(|o| BoundedVec::try_from(o).map_err(|_| Error::<T>::Text))
-                .collect::<Result<_, _>>()?;
-            let id = NextPoll::<T>::get();
-            let opens = Self::now();
-            let poll = Poll::<T> {
-                council,
-                question: BoundedVec::try_from(question).map_err(|_| Error::<T>::Text)?,
-                options: BoundedVec::try_from(options).map_err(|_| Error::<T>::Text)?,
-                min,
-                max,
-                opens,
-                closes: opens.saturating_add(duration),
-                root: Root::<T>::get(),
-                census_size: LeafCount::<T>::get(),
-                census_version: CensusVersion::<T>::get(),
-                scope: census::scope(&Self::chain(), id),
-                key,
-                voters: 0,
-                result: None,
-                eligible: Voters::<T>::get(),
-            };
-            Self::keep(poll.census_version, poll.closes)?;
-            OpenPolls::<T>::try_mutate(|open| open.try_push(id))
-                .map_err(|_| Error::<T>::TooManyPolls)?;
-            Polls::<T>::insert(id, poll);
-            if !texts.proposal.is_empty() || !texts.basis.is_empty() {
-                PollTexts::<T>::insert(id, texts);
-            }
-            NextPoll::<T>::put(id.saturating_add(1));
-            Self::deposit_event(Event::PollCreated { poll: id });
-            Ok(())
+            Self::open_poll(
+                council, question, options, min, max, duration, proposal, basis,
+            )
+            .map(|_| ())
         }
 
         /// A ballot: no signer, no account. Taken when every proof holds and
@@ -1748,6 +1700,87 @@ pub mod pallet {
             c.state = CouncilState::Ready;
             Self::deposit_event(Event::CouncilReady { council });
             Ok(())
+        }
+
+        /// Opens a poll as [`Pallet::create_poll`] does, for whoever the
+        /// runtime lets do it (a petition whose time has come).
+        pub fn open_poll(
+            council: u32,
+            question: Vec<u8>,
+            options: Vec<Vec<u8>>,
+            min: u8,
+            max: u8,
+            duration: u64,
+            proposal: Vec<u8>,
+            basis: Vec<u8>,
+        ) -> Result<u32, DispatchError> {
+            let c = Councils::<T>::get(council).ok_or(Error::<T>::UnknownCouncil)?;
+            ensure!(c.state == CouncilState::Ready, Error::<T>::WrongStep);
+            let key = c.key.ok_or(Error::<T>::WrongStep)?;
+            ensure!(!VerifyingKey::<T>::get().is_empty(), Error::<T>::NoKey);
+            let text = options
+                .iter()
+                .fold(question.len(), |sum, o| sum.saturating_add(o.len()));
+            ensure!(
+                !question.is_empty()
+                    && options.len() >= 2
+                    && options.iter().all(|o| !o.is_empty())
+                    && u32::try_from(text).is_ok_and(|t| t <= T::MaxText::get()),
+                Error::<T>::Text
+            );
+            let texts = PollText::<T> {
+                proposal: BoundedVec::try_from(proposal).map_err(|_| Error::<T>::Text)?,
+                basis: BoundedVec::try_from(basis).map_err(|_| Error::<T>::Text)?,
+            };
+            let count = u8::try_from(options.len()).map_err(|_| Error::<T>::Text)?;
+            ensure!(u32::from(count) <= T::MaxOptions::get(), Error::<T>::Text);
+            ensure!(min >= 1 && min <= max && max <= count, Error::<T>::Choices);
+            ensure!(
+                duration >= T::MinDuration::get() && duration <= T::MaxDuration::get(),
+                Error::<T>::Duration
+            );
+            let options: Vec<BoundedVec<u8, T::MaxText>> = options
+                .into_iter()
+                .map(|o| BoundedVec::try_from(o).map_err(|_| Error::<T>::Text))
+                .collect::<Result<_, _>>()?;
+            let id = NextPoll::<T>::get();
+            let opens = Self::now();
+            let poll = Poll::<T> {
+                council,
+                question: BoundedVec::try_from(question).map_err(|_| Error::<T>::Text)?,
+                options: BoundedVec::try_from(options).map_err(|_| Error::<T>::Text)?,
+                min,
+                max,
+                opens,
+                closes: opens.saturating_add(duration),
+                root: Root::<T>::get(),
+                census_size: LeafCount::<T>::get(),
+                census_version: CensusVersion::<T>::get(),
+                scope: census::scope(&Self::chain(), id),
+                key,
+                voters: 0,
+                result: None,
+                eligible: Voters::<T>::get(),
+            };
+            Self::keep(poll.census_version, poll.closes)?;
+            OpenPolls::<T>::try_mutate(|open| open.try_push(id))
+                .map_err(|_| Error::<T>::TooManyPolls)?;
+            Polls::<T>::insert(id, poll);
+            if !texts.proposal.is_empty() || !texts.basis.is_empty() {
+                PollTexts::<T>::insert(id, texts);
+            }
+            NextPoll::<T>::put(id.saturating_add(1));
+            Self::deposit_event(Event::PollCreated { poll: id });
+            Ok(id)
+        }
+
+        /// The newest council whose election key stands, among the last few.
+        #[must_use]
+        pub fn ready_council() -> Option<u32> {
+            let next = NextCouncil::<T>::get();
+            (next.saturating_sub(COUNCILS_LOOKED_AT)..next)
+                .rev()
+                .find(|c| Councils::<T>::get(c).is_some_and(|c| c.state == CouncilState::Ready))
         }
 
         /// The version of the census something open rests on until `until`

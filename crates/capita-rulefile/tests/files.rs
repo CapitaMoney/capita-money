@@ -465,6 +465,14 @@ fn the_overview_lists_every_rule_with_its_status() {
     assert_eq!(line("voting.pin_wait").value, "15 minutes");
     assert_eq!(line("voting.council_step").value, "3 days");
     assert_eq!(line("voting.join_again").value, "1 day");
+    assert_eq!(line("petition.on").value, "false");
+    assert_eq!(line("petition.signatures").value, "2 %");
+    assert_eq!(line("petition.fewest_signatures").value, "20");
+    assert_eq!(line("petition.core_majority").value, "75 %");
+    let topics: Vec<_> = set.topics().collect();
+    assert!(topics.contains(&("digital-goods-first", false)));
+    assert!(topics.contains(&("residence-proof", true)));
+    assert_eq!(topics.last(), Some(&("new", true)));
     assert_eq!(line("ondevice.policy").value, "phone");
     assert_eq!(line("ondevice.same_person").value, "36.3 %");
     assert_eq!(line("ondevice.blink").value, "true");
@@ -605,6 +613,31 @@ fn rules_that_do_not_fit_together_are_refused() {
             "[funnel.pass_share]\nvalue = \"90 %\"",
             "[funnel.pass_share]\nvalue = \"50 %\"",
             "funnel.pass_share",
+        ),
+        (
+            "[petition.companions]\nvalue = \"45 days\"",
+            "[petition.companions]\nvalue = \"100 days\"",
+            "petition.companions",
+        ),
+        (
+            "[petition.roll_every]\nvalue = \"30 days\"",
+            "[petition.roll_every]\nvalue = \"1 day\"",
+            "petition.roll_every",
+        ),
+        (
+            "[petition.core_majority]\nvalue = \"75 %\"",
+            "[petition.core_majority]\nvalue = \"50 %\"",
+            "petition.core_majority",
+        ),
+        (
+            "[petition.vote]\nvalue = \"30 days\"",
+            "[petition.vote]\nvalue = \"91 days\"",
+            "petition.vote",
+        ),
+        (
+            "[petition.ordinary]\nvalue = [\"digital-goods-first\"]",
+            "[petition.ordinary]\nvalue = [\"no-such-rule\"]",
+            "petition.ordinary",
         ),
         (
             "[funnel.pass_within]\nvalue = \"30 days\"",

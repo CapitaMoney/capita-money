@@ -52,6 +52,7 @@ pub mod market;
 #[cfg(test)]
 mod measured;
 pub mod nonce;
+pub mod petition;
 pub mod quota;
 #[cfg(test)]
 mod tests;
@@ -136,7 +137,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     spec_name: alloc::borrow::Cow::Borrowed("capita-test"),
     impl_name: alloc::borrow::Cow::Borrowed("capita-test"),
     authoring_version: 1,
-    spec_version: 35,
+    spec_version: 36,
     impl_version: 1,
     apis: apis::RUNTIME_API_VERSIONS,
     transaction_version: 7,
@@ -373,6 +374,13 @@ mod runtime {
     /// (`services/works/src/chain.rs`).
     #[runtime::pallet_index(31)]
     pub type Works = pallet_capita_works;
+
+    /// The petition door (rule 22, ADR 0130): petitions opened and signed
+    /// without a name, then discussion, research, proposal, secret vote.
+    /// After the ballot, whose census and polls it uses. Its index is part
+    /// of the bytes the app writes (`app/features/voting/petition.js`).
+    #[runtime::pallet_index(32)]
+    pub type Petition = pallet_capita_petition;
 
     /// Several people instead of the sudo key (rule 43, ADR 0101): off until
     /// root appoints a circle. Its index is part of the bytes the holders'

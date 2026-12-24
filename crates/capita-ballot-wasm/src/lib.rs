@@ -28,6 +28,8 @@
 //! | `nullifier` | `scope`, `secret` | `nullifier` |
 //! | `ballot` | `poll`, `context`, `leaves`, `secret`, `chosen`, `keep`, `round`, `previous`, `random` (32 bytes) | `ballot`, `call` (bytes of `ballot.cast`); `keep`: leave the vote as it was (the safe PIN, ADR 0054); `previous`: the choices of the ballot before, as cast |
 //! | `cast` | `poll`, `ballot` | `call` |
+//! | `tag` | `genesis`, `kind`, `number`, `secret` | `nullifier`: this person's tag as opener on roll `number` (`kind` `open`) or signer of petition `number` (`sign`), ADR 0130 |
+//! | `petition` | the same, and `root`, `leaves`, `topic`, `title`, `text` (to open), `random` (32 bytes) | `nullifier`, `call` (bytes of `petition.open` or `petition.sign`) |
 //! | `verify` | `context`, `ballot`, `previous`, `key` | `true` |
 //! | `trustee` | `step`, `genesis`, `store`, `secrets`, `council`, `index`, `poll`, `random` (32 bytes) | `secrets`, `call`, `complaints`, `counts` |
 //!
@@ -49,7 +51,8 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use capita_ballot::ballot::make::{ballot, nullifier_of, Vote, Voter};
-use capita_ballot::census::{commitment, path_and_root, poseidon, secret_from};
+use capita_ballot::census::{commitment, nullifier, path_and_root, poseidon, secret_from};
+use capita_ballot::petition;
 use capita_ballot::snark::prove::proving_key;
 use capita_ballot::{Ballot, Ciphertext, Field32, Groth16Poseidon, PollContext};
 use codec::Encode;
@@ -63,6 +66,8 @@ pub const PALLET: u8 = 26;
 pub const REGISTER: u8 = 0;
 /// Call index of `cast`.
 pub const CAST: u8 = 7;
+/// Index of the petition pallet; its calls `open` and `sign` are 0 and 1.
+pub const PETITIONS: u8 = 32;
 /// Depth of the census of the keys this module is built for.
 pub const DEPTH: u8 = 20;
 
@@ -120,6 +125,113 @@ struct BallotReq {
     #[serde(default)]
     previous: Option<Vec<Ciphertext>>,
     random: String,
+}
+
+/// To open a petition on a roll, or to sign one.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Kind {
+    Open,
+    Sign,
+}
+
+#[derive(Deserialize)]
+struct TagReq {
+    genesis: String,
+    kind: Kind,
+    number: u32,
+    secret: Field32,
+}
+
+#[derive(Deserialize)]
+struct PetitionReq {
+    #[serde(flatten)]
+    tag: TagReq,
+    root: Field32,
+    leaves: Vec<Field32>,
+    #[serde(default)]
+    topic: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    text: String,
+    random: String,
+}
+
+fn petition_scope(r: &TagReq) -> Result<Field32, String> {
+    let genesis = unhex::<32>(&r.genesis)?;
+    Ok(match r.kind {
+        Kind::Open => petition::opening_scope(&genesis, r.number),
+        Kind::Sign => petition::signing_scope(&genesis, r.number),
+    })
+}
+
+/// The voter's place in a census as read from the chain, checked against its
+/// root.
+fn place(
+    p: &capita_ballot::census::Poseidon,
+    secret: &capita_ballot::census::Fr,
+    leaves: &[Field32],
+    root: &Field32,
+) -> Result<capita_ballot::census::Path, String> {
+    let leaves = leaves
+        .iter()
+        .map(Field32::decode)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("{e:?}"))?;
+    let mine = commitment(p, secret);
+    let index = leaves
+        .iter()
+        .position(|l| *l == mine)
+        .ok_or("not in the census of this poll")?;
+    let index = u32::try_from(index).map_err(|e| e.to_string())?;
+    let (path, found) = path_and_root(p, DEPTH, &leaves, index).map_err(|e| format!("{e:?}"))?;
+    if Field32::of(&found) != *root {
+        return Err("the census read does not match the poll".into());
+    }
+    Ok(path)
+}
+
+fn petition_call(r: PetitionReq) -> Result<Value, String> {
+    let scope = petition_scope(&r.tag)?;
+    let secret = r.tag.secret.decode().map_err(|e| format!("{e:?}"))?;
+    let path = place(&poseidon(), &secret, &r.leaves, &r.root)?;
+    let digest = match r.tag.kind {
+        Kind::Open => petition::opening_digest(
+            &scope,
+            r.topic.as_bytes(),
+            r.title.as_bytes(),
+            r.text.as_bytes(),
+        ),
+        Kind::Sign => petition::signing_digest(&scope),
+    };
+    let guard = KEY.lock().map_err(|_| "key lock")?;
+    let voter = Voter {
+        secret,
+        path,
+        depth: DEPTH,
+        proving_key: guard.as_ref().ok_or("no proving key loaded")?,
+    };
+    let mut rng = rand_chacha::ChaCha20Rng::from_seed(unhex::<32>(&r.random)?);
+    let (nullifier, proof) = petition::make::proof(&voter, &r.root, &scope, &digest, &mut rng)
+        .map_err(|e| format!("{e:?}"))?;
+    let mut call = vec![PETITIONS];
+    match r.tag.kind {
+        Kind::Open => {
+            call.push(0);
+            r.tag.number.encode_to(&mut call);
+            for words in [&r.topic, &r.title, &r.text] {
+                words.as_bytes().encode_to(&mut call);
+            }
+        }
+        Kind::Sign => {
+            call.push(1);
+            r.tag.number.encode_to(&mut call);
+        }
+    }
+    nullifier.encode_to(&mut call);
+    proof.encode_to(&mut call);
+    Ok(json!({ "nullifier": nullifier, "call": hex(&call) }))
 }
 
 #[derive(Deserialize)]
@@ -241,23 +353,7 @@ fn op(name: &str, request: &str) -> Result<Value, String> {
         "ballot" => {
             let r: BallotReq = serde_json::from_str(request).map_err(parse)?;
             let secret = r.secret.decode().map_err(|e| format!("{e:?}"))?;
-            let leaves = r
-                .leaves
-                .iter()
-                .map(Field32::decode)
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| format!("{e:?}"))?;
-            let mine = commitment(&p, &secret);
-            let index = leaves
-                .iter()
-                .position(|l| *l == mine)
-                .ok_or("not in the census of this poll")?;
-            let index = u32::try_from(index).map_err(|e| e.to_string())?;
-            let (path, root) =
-                path_and_root(&p, DEPTH, &leaves, index).map_err(|e| format!("{e:?}"))?;
-            if Field32::of(&root) != r.context.root {
-                return Err("the census read does not match the poll".into());
-            }
+            let path = place(&p, &secret, &r.leaves, &r.context.root)?;
             let guard = KEY.lock().map_err(|_| "key lock")?;
             let key = guard.as_ref().ok_or("no proving key loaded")?;
             let voter = Voter {
@@ -287,6 +383,13 @@ fn op(name: &str, request: &str) -> Result<Value, String> {
             let r: CastReq = serde_json::from_str(request).map_err(parse)?;
             Ok(json!({ "call": hex(&cast_call(r.poll, &r.ballot)) }))
         }
+        "tag" => {
+            let r: TagReq = serde_json::from_str(request).map_err(parse)?;
+            let secret = r.secret.decode().map_err(|e| format!("{e:?}"))?;
+            let scope = petition_scope(&r)?.decode().map_err(|e| format!("{e:?}"))?;
+            Ok(json!({ "nullifier": Field32::of(&nullifier(&p, &secret, &scope)) }))
+        }
+        "petition" => petition_call(serde_json::from_str(request).map_err(parse)?),
         "verify" => {
             let r: VerifyReq = serde_json::from_str(request).map_err(parse)?;
             let text = r.key.strip_prefix("0x").unwrap_or(&r.key);

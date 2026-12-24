@@ -31,6 +31,8 @@
 //!   "my fingerprint is a leaf of the poll's census, and this is my one tag
 //!   (nullifier) for this poll" without saying which leaf. The proof is
 //!   bound to the encrypted choices.
+//! - **Petitions** ([`petition`], ADR 0130): opening and signing one with
+//!   the same proof, one tag per person and petition.
 //! - **Trustees** ([`trustee`]): the key that opens the count is made by
 //!   Pedersen's distributed key generation; any `threshold` of `n` trustees
 //!   decrypt the sum, each with a proof, nobody alone.
@@ -59,6 +61,7 @@ pub mod ballot;
 pub mod census;
 pub mod count;
 pub mod elgamal;
+pub mod petition;
 pub mod proofs;
 pub mod snark;
 pub mod transcript;
