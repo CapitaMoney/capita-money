@@ -1140,9 +1140,11 @@ pub mod pallet {
         }
 
         /// What accounting costs besides the measured: the past years of
-        /// life that flow in (ADR 0120), each by the numbers of its own day.
+        /// life that flow in (ADR 0120), each by the numbers of its own day;
+        /// and noting when the verification of a member ends (ADR 0036).
         pub fn years_weight() -> Weight {
-            T::DbWeight::get().reads(u64::from(years::MAX_YEARS_AT_ONCE))
+            let reads = u64::from(years::MAX_YEARS_AT_ONCE).saturating_add(4);
+            T::DbWeight::get().reads_writes(reads, 5)
         }
 
         /// Records that `account` proved a verification step (ADR 0120): the

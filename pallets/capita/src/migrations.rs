@@ -352,8 +352,8 @@ impl<T: Config> UncheckedOnRuntimeUpgrade for Years<T> {
 }
 
 /// The work of [`ToV3`]: notes the end of every member's verification. Whose
-/// ran out already leaves the counts with the next blocks. All members in
-/// one block, like [`Years`].
+/// ran out already leaves the counts before the next day is closed. All
+/// members in one block, like [`Years`]: some 5 000 fit.
 pub struct Ends<T>(core::marker::PhantomData<T>);
 
 impl<T: Config> UncheckedOnRuntimeUpgrade for Ends<T> {

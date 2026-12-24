@@ -314,6 +314,15 @@ impl Purchase {
         self.at(Stage::Accepted, now, wait)
     }
 
+    /// How long to wait before the next try, after `tries` in vain: 1, 2,
+    /// 4, 8 … days, at most a year. Who never comes back costs less and less
+    /// work, and no sale is ever forgotten.
+    #[must_use]
+    pub fn patience(tries: u8) -> Duration {
+        let days = 1_u64.checked_shl(tries.into()).unwrap_or(365).min(365);
+        Duration::from_secs(days.saturating_mul(86_400))
+    }
+
     /// The decider finds a violation of the seller: only where the buyer
     /// complained and has the Capita back, and once.
     ///

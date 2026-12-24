@@ -69,6 +69,8 @@ const blake = (b) => concat(blake2b(b, 16), b);
 const twox = (b) => concat(twox64(b), b);
 export const at = Object.freeze({
   purchase: (number) => concat(prefix("Market", "Purchases"), twox(u64le(whole(number, "number")))),
+  /** There while a sale could not be paid: how often the ledger tried. */
+  unpaid: (number) => concat(prefix("Market", "Unpaid"), twox(u64le(whole(number, "number")))),
   /** The number of the purchase that pays an order; `first`: the seller's first key. */
   order: (first, order) => concat(prefix("Market", "Orders"), blake(bytes32(first, "account")), blake(bytes32(order, "order"))),
   /** Whether anything can be bought (`market.open`), where root changed it; else nothing is there. */

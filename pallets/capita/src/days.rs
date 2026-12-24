@@ -68,8 +68,9 @@ pub const DAYS_PER_BLOCK: u32 = 8;
 const DAY_SECONDS: u64 = 86_400;
 
 /// Most members one block stops counting because their verification ran
-/// out: 700 000 a day. Each costs some ten reads and ten writes.
-pub const LAPSES_PER_BLOCK: u32 = 50;
+/// out, some 0.6 milliseconds each. The day is closed once all have left:
+/// if 100 000 checks end on one day, 25 minutes after midnight.
+pub const LAPSES_PER_BLOCK: u32 = 400;
 
 /// What one of them may cost, in reads and in writes.
 const LAPSE_COST: u64 = 10;
@@ -155,49 +156,52 @@ impl<T: Config> Pallet<T> {
     /// stays open and is tried again with the next block, and the calls
     /// that need it fail until then.
     ///
-    /// Before that, whose verification ran out is no longer counted, so
-    /// that a day is closed without them.
+    /// A day counts whose verification holds when it begins: before it is
+    /// closed, everybody leaves whose ran out by then, at most
+    /// [`LAPSES_PER_BLOCK`] per block. More than that, and the day waits.
     pub fn close_due_days() -> Weight {
-        let lapsed = Self::lapse_due(LAPSES_PER_BLOCK);
-        lapsed.saturating_add(Self::close_due().0)
+        Self::close_due().0
     }
 
-    /// Stops counting members whose verification ran out, at most `most`;
-    /// answers the weight used.
-    fn lapse_due(most: u32) -> Weight {
+    /// Stops counting the members whose verification ran out by the
+    /// beginning of `last`, at most `left`; answers whether that was all, and
+    /// the weight used.
+    fn lapse_until(last: u32, left: &mut u32) -> (bool, Weight) {
         let db = T::DbWeight::get();
-        let mut weight = db.reads(3);
-        let (Ok(today), Some(start)) = (day_of(Self::now()), EndsFrom::<T>::get()) else {
-            return weight;
+        let mut weight = db.reads(1);
+        // Nobody was ever counted whose verification ends.
+        let Some(start) = EndsFrom::<T>::get() else {
+            return (true, weight);
         };
-        // No day closed yet: nobody can be counted.
-        if ClosedUntil::<T>::get().is_none() {
-            return weight;
-        }
-        let (mut day, mut left, mut days) = (start, most, DAYS_PER_BLOCK);
-        while day <= today && left > 0 && days > 0 {
+        let mut day = start;
+        while day <= last && *left > 0 {
+            let ended: Vec<CoreId> = EndsOn::<T>::iter_key_prefix(day)
+                .take(usize::try_from(*left).unwrap_or(usize::MAX))
+                .collect();
             weight.saturating_accrue(db.reads(1));
-            let Some(account) = EndsOn::<T>::iter_key_prefix(day).next() else {
+            if ended.is_empty() {
                 day = day.saturating_add(1);
-                days = days.saturating_sub(1);
-                continue;
-            };
-            left = left.saturating_sub(1);
-            weight.saturating_accrue(db.reads_writes(LAPSE_COST, LAPSE_COST));
-            let result = with_transaction(|| match Self::lapse(account) {
-                Ok(()) => TransactionOutcome::Commit(Ok(())),
-                Err(error) => TransactionOutcome::Rollback(Err::<(), DispatchError>(error)),
-            });
-            if result.is_err() {
-                frame_support::defensive!("a member could not be uncounted");
-                break;
+                *left = left.saturating_sub(1);
+            }
+            for account in ended {
+                *left = left.saturating_sub(1);
+                weight.saturating_accrue(db.reads_writes(LAPSE_COST, LAPSE_COST));
+                let result = with_transaction(|| match Self::lapse(account) {
+                    Ok(()) => TransactionOutcome::Commit(Ok(())),
+                    Err(error) => TransactionOutcome::Rollback(Err::<(), DispatchError>(error)),
+                });
+                if result.is_err() {
+                    // A bug. The day must close all the same.
+                    frame_support::defensive!("a member could not be uncounted");
+                    Self::forget_end(account);
+                }
             }
         }
         if day != start {
             EndsFrom::<T>::put(day);
             weight.saturating_accrue(db.writes(1));
         }
-        weight
+        (day > last, weight)
     }
 
     /// The verification of a member ran out.
@@ -279,6 +283,7 @@ impl<T: Config> Pallet<T> {
         let mut ahead: Option<Params> = None;
         let mut looked: u32 = 0;
         let mut closed = 0;
+        let mut left = LAPSES_PER_BLOCK;
         'days: while closed < DAYS_PER_BLOCK {
             let Some(start) = Date::from_day_number(day)
                 .ok()
@@ -310,6 +315,11 @@ impl<T: Config> Pallet<T> {
                         break;
                     }
                 }
+            }
+            let (all_left, lapsed) = Self::lapse_until(day, &mut left);
+            weight.saturating_accrue(lapsed);
+            if !all_left {
+                break;
             }
             let result = with_transaction(|| match Self::close_day(&rules, day) {
                 Ok(looked_back) => TransactionOutcome::Commit(Ok(looked_back)),
@@ -703,7 +713,8 @@ impl<T: Config> Pallet<T> {
     /// the market of the same runtime (escrow, 2discuss AF), which moves
     /// the money; the call `record_sale` does the same for an origin.
     ///
-    /// Counting limits (C13): both sides are members, not the same one;
+    /// Counting limits (C13): both sides are members, not the same one (both
+    /// were verified when the sale began; a check may run out meanwhile);
     /// each item counts once per buyer and seller. Offers, gifts, kudos and
     /// plain transfers never count. Returns whether the sale counted.
     pub fn do_record_sale(
@@ -716,7 +727,7 @@ impl<T: Config> Pallet<T> {
         ensure!(!amount.is_zero(), Error::<T>::ZeroAmount);
         ensure!(buyer != seller, Error::<T>::SameAccount);
         ensure!(
-            Members::<T>::contains_key(buyer) && Members::<T>::contains_key(seller),
+            Self::was_member(&buyer) && Self::was_member(&seller),
             Error::<T>::NotAMember
         );
         let counted = !CountedSales::<T>::contains_key((buyer, seller), item);

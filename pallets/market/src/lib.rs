@@ -114,20 +114,12 @@ impl Goods for () {
 const DAY: u64 = 86_400;
 /// Sales one block settles by itself.
 pub const SETTLED_PER_BLOCK: u32 = 5;
-/// How often the ledger tries by itself to pay a sale it could not pay (an
-/// account is locked or banned, a verification ran out): after 1, 2, 4, 8
-/// and then every [`LONGEST_WAIT`] days, for almost four months – longer
-/// than a ban of three. Then the sale rests until somebody asks for it
-/// ([`Pallet::settle`]).
-pub const TRIES: u8 = 10;
-/// The most days between two tries.
-const LONGEST_WAIT: u64 = 16;
 /// Empty days one block looks through at most (after a standstill).
 const DAYS_PER_BLOCK: u32 = 10;
 
 #[frame_support::pallet]
 pub mod pallet {
-    use super::{Goods, Ledger, DAY, DAYS_PER_BLOCK, LONGEST_WAIT, SETTLED_PER_BLOCK, TRIES};
+    use super::{Goods, Ledger, DAY, DAYS_PER_BLOCK, SETTLED_PER_BLOCK};
     use capita_core::escrow::{Delivery, EscrowError, EscrowRules, Purchase, Stage, Step, Verdict};
     use capita_core::types::{AccountId as CoreId, Amount, Duration, Timestamp};
     use capita_goods::sanction::{Action, Ladder, Offence, Record, Sanction};
@@ -200,8 +192,8 @@ pub mod pallet {
     #[pallet::storage]
     pub type DueOn<T: Config> = StorageDoubleMap<_, Twox64Concat, u32, Twox64Concat, u64, ()>;
 
-    /// Sales that could not be paid, and how often the ledger tried again.
-    /// After [`TRIES`] a sale is in no [`DueOn`] any more.
+    /// Sales that could not be paid (an account is locked or banned, a
+    /// verification ran out), and how often it was tried in vain.
     #[pallet::storage]
     pub type Unpaid<T: Config> = StorageMap<_, Twox64Concat, u64, u8>;
 
@@ -241,9 +233,6 @@ pub mod pallet {
         Sanctioned { seller: CoreId, sanction: Sanction },
         /// The decider took the last violation back.
         Forgiven { seller: CoreId },
-        /// The sale could not be paid for almost four months: it stays held, and is
-        /// tried again when somebody asks for it (`settle`).
-        Resting { number: u64 },
     }
 
     #[pallet::error]
@@ -463,7 +452,7 @@ pub mod pallet {
 
         /// Settle a sale whose time is over now, instead of waiting for the
         /// block hook of the next day – also one the ledger could not pay
-        /// and tries again later, or no more. Anybody may.
+        /// and tries again later. Anybody may.
         #[pallet::call_index(8)]
         #[pallet::weight(Pallet::<T>::step_weight())]
         pub fn settle(origin: OriginFor<T>, number: u64) -> DispatchResult {
@@ -578,34 +567,22 @@ pub mod pallet {
             Ok(())
         }
 
-        /// `next` could not be settled now. The ledger tries again after 1,
-        /// 2, 4 … days, [`TRIES`] times in all; then the sale rests, due at any
-        /// time, until somebody asks ([`Pallet::settle`]). A buyer who never
-        /// verifies again costs no block any time. The Capita stay held.
+        /// `next` could not be settled now. The ledger tries again, each time
+        /// after a longer wait ([`Purchase::patience`]); whoever does not
+        /// want to wait asks ([`Pallet::settle`]). The Capita stay held.
         fn again(number: u64, old: &Purchase, next: Purchase) -> DispatchResult {
             let tries = Unpaid::<T>::get(number).unwrap_or(0);
-            let now = T::Ledger::now();
-            let rests = tries >= TRIES;
-            let wait = if rests {
-                0
-            } else {
-                let days = 1_u64.checked_shl(tries.into()).unwrap_or(LONGEST_WAIT);
-                DAY.saturating_mul(days.min(LONGEST_WAIT))
-            };
-            let due = now
-                .checked_add(Duration::from_secs(wait))
+            let due = T::Ledger::now()
+                .checked_add(Purchase::patience(tries))
                 .map_err(|_| Error::<T>::Overflow)?;
             Self::write(number, old, Purchase { due, ..next })?;
             Unpaid::<T>::insert(number, tries.saturating_add(1));
-            if rests {
-                DueOn::<T>::remove(Self::day_after(due)?, number);
-                Self::deposit_event(Event::Resting { number });
-            } else if next.stage == old.stage {
-                Self::deposit_event(Event::Postponed { number, due });
+            Self::deposit_event(if next.stage == old.stage {
+                Event::Postponed { number, due }
             } else {
                 let stage = next.stage;
-                Self::deposit_event(Event::Changed { number, stage, due });
-            }
+                Event::Changed { number, stage, due }
+            });
             Ok(())
         }
 
@@ -790,11 +767,10 @@ pub mod pallet {
         }
 
         /// The holds are the sums of the running sales, and every sale is
-        /// sorted under its order, its two accounts and, unless it rests,
-        /// its due day.
+        /// sorted under its order, its two accounts and its due day.
         pub fn do_try_state() -> Result<(), &'static str> {
             let mut held = alloc::collections::BTreeMap::<CoreId, u128>::new();
-            let (mut sales, mut orders, mut resting) = (0_usize, 0_usize, 0_usize);
+            let (mut sales, mut orders) = (0_usize, 0_usize);
             for (number, sale) in Purchases::<T>::iter() {
                 sales = sales.saturating_add(1);
                 if number >= NextNumber::<T>::get() {
@@ -812,9 +788,7 @@ pub mod pallet {
                     return Err("a sale not found under its accounts");
                 }
                 let day = Self::day_after(sale.due).map_err(|_| "a due time beyond bounds")?;
-                let rests = Unpaid::<T>::get(number).is_some_and(|tries| tries > TRIES);
-                resting = resting.saturating_add(usize::from(rests));
-                if DueOn::<T>::contains_key(day, number) == rests {
+                if !DueOn::<T>::contains_key(day, number) {
                     return Err("a sale not found under its due day");
                 }
                 let buyer = T::Ledger::resolve(&sale.buyer);
@@ -823,10 +797,13 @@ pub mod pallet {
                     *sum = sum.saturating_add(u128::from(sale.amount.cents()));
                 }
             }
-            if Orders::<T>::iter().count() != orders
-                || DueOn::<T>::iter().count().saturating_add(resting) != sales
-            {
+            if Orders::<T>::iter().count() != orders || DueOn::<T>::iter().count() != sales {
                 return Err("an order or a due day without its sale");
+            }
+            for number in Unpaid::<T>::iter_keys() {
+                if Purchases::<T>::get(number).is_none_or(|sale| !sale.stage.open()) {
+                    return Err("tries kept of a sale that is over");
+                }
             }
             let kept: alloc::collections::BTreeMap<CoreId, u128> = Held::<T>::iter()
                 .map(|(account, amount)| (account, u128::from(amount.cents())))

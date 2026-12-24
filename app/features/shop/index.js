@@ -14,7 +14,7 @@
 // sale that paid each of them, or an order of the own shop: { role, number,
 // stage } by order; "words" – what a complaint said, by order: the ledger
 // has only its hash.
-import { ACTS, choices, look, payment, reason, rests, tried } from "./order.js";
+import { ACTS, choices, look, payment, reason, tried } from "./order.js";
 import * as M from "../../chain/market.js";
 import { RULES } from "./rules.js";
 
@@ -139,13 +139,13 @@ export function install(core) {
     if (role === "over") return [seen.stage === "refunded" ? t("This order is over. The {units} went back to the buyer.") : t("This order is over.")];
     if (!sale) return [t("This is an order in your own shop. Nobody has paid it yet.")];
     const until = { day: day(sale.due) };
+    if (sale.unpaid) return [t("The {units} are held, but could not be paid out: one of the two accounts is locked or no longer verified. The ledger tries again on {day}. Once both are in order, you can ask for it here.", until)];
     if (role === "seller") {
       switch (sale.stage) {
         case "waiting": return [sale.delivery === "pick-up" ? t("Paid and held for you. The buyer confirms when the goods are handed over.") : t("Paid and held for you. Send the goods, then say so here.")];
         case "sent": return [t("Sent. You get the {units} when the buyer says all is fine, on {day} at the latest.", until)];
         case "complained": return [t("The buyer says something is wrong. Talk to each other; else the team decides.")];
-        case "accepted": if (rests(sale, Date.now() / 1000)) return [t("The {units} are held for you, but the buyer’s account is locked or no longer verified. You are paid once it is in order and you ask again.")];
-          return [t("Accepted. The {units} come to you on {day}.", until)];
+        case "accepted": return [t("Accepted. The {units} come to you on {day}.", until)];
         case "paid": return [t("Done: the {units} are yours.")];
         default: return [t("The buyer has the {units} back.")];
       }

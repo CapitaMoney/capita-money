@@ -19,7 +19,9 @@ const DAY = 86400;
  *   "closed"   nobody can buy anything yet
  *   "unknown"  the shop's account may not sell: not verified, or not there
  *   "pay"      can be paid
- * `sale`: { number, …chain/market.js decodePurchase }.
+ * `sale`: { number, unpaid, …chain/market.js decodePurchase }; `unpaid`: the
+ * shop should have its money, but an account is locked or not verified, and
+ * the ledger tries again after longer and longer waits (ADR 0057).
  *
  * `known`: { role, number, stage } of a sale this phone saw for this order
  * (its buyer's or its seller's). The ledger gives the order's number free
@@ -33,15 +35,15 @@ export async function look(D, code, known = null) {
   const at = await D.read(M.at.order(shop, fromHex(code.order)));
   if (at) {
     const number = M.decodeNumber(at);
-    const sale = M.decodePurchase(await D.read(M.at.purchase(number)));
+    const sale = await saleOf(D, number);
     if (sale) {
       const mine = hex(await first(D, fromHex(sale.buyer))) === me;
-      return { role: own ? "seller" : mine ? "buyer" : "taken", sale: { number, ...sale } };
+      return { role: own ? "seller" : mine ? "buyer" : "taken", sale };
     }
   }
   if (known && known.number !== null) {
-    const sale = M.decodePurchase(await D.read(M.at.purchase(known.number)));
-    if (sale?.order === code.order) return { role: known.role, sale: { number: known.number, ...sale } };
+    const sale = await saleOf(D, known.number);
+    if (sale?.order === code.order) return { role: known.role, sale };
     return { role: "over", sale: null, stage: known.stage };
   }
   if (own) return { role: "seller", sale: null };
@@ -50,6 +52,12 @@ export async function look(D, code, known = null) {
   const seller = C.decodeAccount(await D.read(C.at.capitaAccount(await now(D, fromHex(code.account)))));
   if (seller?.status !== "active" || !seller.person || !seller.level) return { role: "unknown", sale: null };
   return { role: "pay", sale: null };
+}
+
+async function saleOf(D, number) {
+  const sale = M.decodePurchase(await D.read(M.at.purchase(number)));
+  if (!sale) return null;
+  return { number, unpaid: sale.stage === "accepted" && !!(await D.read(M.at.unpaid(number))), ...sale };
 }
 
 /** The first key an account ever had: a shop's orders are kept under it. */
@@ -78,9 +86,9 @@ export const payment = (code) => M.buy({
 /** What this member can do with a sale now: names of `ACTS`, the usual one first. */
 export function choices(role, sale, now) {
   if (!sale) return [];
+  if (sale.unpaid && (role === "buyer" || role === "seller")) return ["ask"];
   if (role === "seller") {
     if (sale.stage === "waiting") return sale.delivery === "pick-up" ? ["giveBack"] : ["sent", "giveBack"];
-    if (rests(sale, now)) return ["ask"];
     return sale.stage === "sent" || sale.stage === "complained" ? ["giveBack"] : [];
   }
   if (role !== "buyer") return [];
@@ -92,13 +100,6 @@ export function choices(role, sale, now) {
   }
 }
 
-/**
- * Whether the ledger gave up paying this sale by itself: the buyer's account
- * is locked or not verified (ADR 0057). Its day is long over, and nothing
- * happens until somebody asks.
- */
-export const rests = (sale, now) => sale.stage === "accepted" && now > sale.due + 2 * DAY;
-
 /** Each step: the call, and the stages that show it was done. */
 export const ACTS = Object.freeze({
   sent: { call: M.sent, done: ["sent"] },
@@ -106,7 +107,7 @@ export const ACTS = Object.freeze({
   received: { call: M.confirm, done: ["accepted", "paid"] },
   cancel: { call: M.cancel, done: ["refunded"] },
   complain: { call: M.complain, done: ["complained"] },
-  ask: { call: M.settle, done: ["paid"] },
+  ask: { call: M.settle, done: ["paid", "refunded"] },
 });
 
 /** SHA-256 of what a complaint says; only this goes on the ledger. */
