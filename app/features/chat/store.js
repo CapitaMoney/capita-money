@@ -74,7 +74,7 @@ export async function openStore(account, audience) {
     async step({ put, drop, news }) {
       const sealed = await Promise.all(put.map(async ([k, v]) => [k, await seal(v, `e/${k}`)]));
       const rows = new Map();
-      for (const { message: m } of news) if (m) rows.set(m.id, await seal(enc.encode(JSON.stringify({ mine: m.mine, at: m.at, parent: m.parent, text: m.text, call: m.call })), `m/${m.id}`));
+      for (const { message: m } of news) if (m) rows.set(m.id, await seal(enc.encode(JSON.stringify({ from: m.from, mine: m.mine, at: m.at, parent: m.parent, text: m.text, call: m.call })), `m/${m.id}`));
       const tx = at(["entries", "messages"], "readwrite");
       const kept = done(tx);
       const e = tx.objectStore("entries"), m = tx.objectStore("messages");

@@ -6,7 +6,7 @@
 // mailbox.
 import { proofBytes } from "../../chain/keys.js";
 import { alone, module } from "../../chain/peers.js";
-import { RULES } from "./rules.js";
+import { DOCUMENT_LEVEL, RULES } from "./rules.js";
 import { dropChats, openStore } from "./store.js";
 
 /** While the app is in front: fetch and send again this often. */
@@ -55,7 +55,7 @@ export function chatPhone({ D, store, heard, talking = () => false }) {
       if (list.length) queueMicrotask(() => heard(list));
       return true;
     };
-    phone = await m.ChatPhone.open(audience, JSON.stringify(trusted), JSON.stringify(RULES), await db.entries(), read, keep);
+    phone = await m.ChatPhone.open(audience, JSON.stringify(trusted), JSON.stringify({ ...RULES, documentLevel: DOCUMENT_LEVEL }), await db.entries(), read, keep);
     return phone;
   }
 
@@ -133,15 +133,27 @@ export function chatPhone({ D, store, heard, talking = () => false }) {
     isOnline: () => online,
     me: async () => JSON.parse(await phone.myself()),
     people: async () => JSON.parse(await phone.people()),
+    rooms: async () => JSON.parse(await phone.rooms()),
     messages: (chat) => db.messages(chat),
-    /** Signs in: one confirmation with the money key, good for RULES.certDays. */
-    async signIn() {
+    /**
+     * Signs in: one confirmation with the money key, good for RULES.certDays.
+     * `chosen`: what somebody without a checked name calls themselves.
+     */
+    async signIn(chosen) {
       await this.open();
       const challenge = await phone.draft(D.current().account, D.keyRaw());
       const proof = await D.prove(challenge, "Start chatting");
-      await phone.signIn(proofBytes(proof), D.nameCard());
+      await phone.signIn(proofBytes(proof), D.nameCard(), chosen || undefined);
     },
+    rename: (name) => phone.rename(name),
+    onlyVerified: (only) => phone.onlyVerified(only),
     ask: (code) => phone.ask(code),
+    /** Rooms (ADR 0110): `kind` is "all", "verified" or "unverified"; opening and asking answer the id. */
+    openRoom: (kind, title) => phone.openRoom(kind, title),
+    askRoom: (code) => phone.askRoom(code),
+    letIn: (room, who) => phone.letIn(room, who),
+    shutOut: (room, who) => phone.shutOut(room, who),
+    leaveRoom: (room) => phone.leaveRoom(room),
     accept: (chat) => phone.accept(chat),
     decline: (chat) => phone.decline(chat),
     forget: (chat) => phone.forget(chat),

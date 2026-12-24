@@ -566,8 +566,8 @@ export function readCode(text) {
       name: (q.get("n") ?? "").slice(0, 60), ref: (q.get("r") ?? "").slice(0, 40),
     } : null;
   }
-  // Somebody's chat code (features/chat): the feature reads it.
-  if (what === "chat") return { what, text, sameService: true };
+  // The code of somebody's chat, or of a chat room (features/chat): the feature reads it.
+  if (what === "chat" || what === "room") return { what, text, sameService: true };
   if (what.startsWith("demo")) return { what: "demo", sameService: true }; // the unconnected demo's code
   return null;
 }

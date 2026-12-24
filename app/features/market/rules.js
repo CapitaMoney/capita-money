@@ -26,6 +26,8 @@ export const RULES = Object.freeze({
   /** Seconds an account read from the ledger counts (`chat.chain_fresh_secs`, `chat.chain_stale_secs`). */
   chainFreshSecs: 60,
   chainStaleSecs: 3600,
+  /** The level of a check of a document (`verification.document_level`). */
+  documentLevel: 2,
   /** What may not be offered: "reason/words", * = any letters (`market.offers.banned_words`). */
   bannedWords: Object.freeze([
     "money/*gutschein*", "money/*voucher*", "money/gift card*", "money/giftcard*", "money/*geschenkkarte*", "money/*guthabenkarte*",
