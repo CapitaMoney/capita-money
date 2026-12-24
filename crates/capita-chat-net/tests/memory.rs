@@ -375,8 +375,9 @@ async fn devices_that_are_not_capita_accounts_get_nowhere() {
     );
     assert!(quiet(&mut brx, 200).await);
 
-    // On the chain, not verified: may not write.
+    // Closed on the chain: neither directly nor by the mailbox.
     let ghost = w.member(67, None);
+    w.update(&ghost.account, |i| i.active = false);
     let (g, _grx) = w.node(&ghost, net.transport(key(67)), None, node_config());
     let r = g.send(&b.reach(), &letter("spam")).await;
     assert!(matches!(r, Err(NetError::Refused(_))), "{r:?}");
@@ -387,6 +388,131 @@ async fn devices_that_are_not_capita_accounts_get_nowhere() {
         .await;
     assert!(matches!(r, Err(NetError::Refused(_))), "{r:?}");
     assert!(host.store().list(&bob.chat_key(), 0, 10).is_empty());
+}
+
+/// Task 2.72: who is not verified writes, a little, and to no minor.
+#[tokio::test]
+async fn unverified_people_have_a_small_quota_and_reach_no_minor() {
+    let w = World::new();
+    let net = MemoryNet::new();
+    let mut hc = host_config();
+    hc.limits.unverified_messages_per_day = 2;
+    let host = w.host(net.transport(key(9)), memory_store(), hc).await;
+    let mut nc = node_config();
+    nc.limits.unverified_messages_per_day = 2;
+    let dora = w.member(1, None);
+    let bob = w.member(2, Some(2));
+    let kim = w.member(3, Some(3));
+    w.update(&kim.account, |i| i.minor = true);
+    let (d, _drx) = w.node(&dora, net.transport(key(1)), None, node_config());
+    let (b, mut brx) = w.node(&bob, net.transport(key(2)), Some(host.hop()), nc.clone());
+    let (k, mut krx) = w.node(&kim, net.transport(key(3)), Some(host.hop()), nc);
+    b.register().await.unwrap();
+    k.register().await.unwrap();
+
+    d.send(&b.reach(), &letter("1")).await.unwrap();
+    d.send(&b.reach(), &letter("2")).await.unwrap();
+    assert_eq!(
+        d.send(&b.reach(), &letter("3")).await,
+        Err(NetError::Refused(Refusal::Quota))
+    );
+    for _ in 0..2 {
+        assert!(next(&mut brx, 5).await.is_some());
+    }
+
+    // Kim's phone and Kim's box take nothing of hers, Bob's box does.
+    let r = d.send(&k.reach(), &letter("psst")).await;
+    assert!(
+        matches!(r, Err(NetError::Refused(Refusal::Denied))),
+        "{r:?}"
+    );
+    assert!(quiet(&mut krx, 200).await);
+    let l = letter("both");
+    let to = |m: &common::Member| (m.chat_key(), l.seal(&m.box_key.public()).unwrap());
+    let st = d
+        .deposit(&host.hop(), l.id(), vec![to(&kim), to(&bob)])
+        .await;
+    assert_eq!(st, Ok(vec![Some(Refusal::Denied), None]));
+    // Kim's friends who are verified do.
+    b.send(&k.reach(), &letter("hello Kim")).await.unwrap();
+    assert_eq!(body(&next(&mut krx, 5).await.unwrap()), "hello Kim");
+
+    // The mailbox counts too: a second one, not a third, new letters or not.
+    for (text, right) in [("x", true), ("y", false)] {
+        let l = letter(text);
+        let sealed = l.seal(&bob.box_key.public()).unwrap();
+        let r = d
+            .deposit(&host.hop(), l.id(), vec![(bob.chat_key(), sealed)])
+            .await;
+        let wanted = if right {
+            Ok(vec![None])
+        } else {
+            Err(NetError::Refused(Refusal::Quota))
+        };
+        assert_eq!(r, wanted);
+    }
+    // A chat key more is no quota more: the account counts.
+    let r = d.follow([42; 32], &[host.hop()], None).await;
+    assert!(r.is_ok(), "reading stays free");
+}
+
+/// Task 2.72: throwaway accounts never close a box, or a host, to members.
+#[tokio::test]
+async fn throwaway_accounts_fill_neither_a_box_nor_a_host() {
+    let w = World::new();
+    let net = MemoryNet::new();
+    let mut hc = host_config();
+    hc.item_bytes = 4096;
+    hc.box_bytes = 4096 * 16;
+    hc.max_boxes = 6;
+    hc.unverified_boxes = 1;
+    let host = w.host(net.transport(key(9)), memory_store(), hc).await;
+    let bob = w.member(2, Some(2));
+    let (b, _brx) = w.node(&bob, net.transport(key(2)), Some(host.hop()), node_config());
+    b.register().await.unwrap();
+    let to_bob = |tag: u8| {
+        let l = Letter::new(LetterKind::Other(42), vec![tag; 3500]);
+        let sealed = l.seal(&bob.box_key.public()).unwrap();
+        (l.id(), vec![(bob.chat_key(), sealed)])
+    };
+    // One letter each, and all of them together half the box.
+    let mut st = Vec::new();
+    for m in 100u8..112 {
+        let dora = w.member(m, None);
+        let (d, _drx) = w.node(&dora, net.transport(key(m)), None, node_config());
+        for tag in [m, m + 100] {
+            let (id, items) = to_bob(tag);
+            st.extend(d.deposit(&host.hop(), id, items).await.unwrap());
+        }
+    }
+    let left = st.iter().filter(|s| s.is_none()).count();
+    assert_eq!(st[1], Some(Refusal::BoxFull), "the second of the first");
+    assert!((7..=9).contains(&left), "{left}");
+    let alice = w.member(1, Some(1));
+    let (a, _arx) = w.node(&alice, net.transport(key(1)), None, node_config());
+    let (id, items) = to_bob(1);
+    assert_eq!(a.deposit(&host.hop(), id, items).await, Ok(vec![None]));
+
+    // Boxes: half of the host's, so members always find one.
+    for m in 120u8..126 {
+        let dora = w.member(m, None);
+        let (d, _drx) = w.node(
+            &dora,
+            net.transport(key(m)),
+            Some(host.hop()),
+            node_config(),
+        );
+        let _ = d.register().await;
+    }
+    assert_eq!(host.store().box_count(), 3);
+    let carol = w.member(3, Some(3));
+    let (c, _crx) = w.node(
+        &carol,
+        net.transport(key(3)),
+        Some(host.hop()),
+        node_config(),
+    );
+    c.register().await.unwrap();
 }
 
 #[tokio::test]
