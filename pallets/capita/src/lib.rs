@@ -361,7 +361,8 @@ pub mod pallet {
     #[pallet::storage]
     pub type EndsAt<T: Config> = StorageMap<_, Twox64Concat, CoreId, u32>;
 
-    /// [`EndsAt`] by day: whom the ledger stops counting then.
+    /// [`EndsAt`] by day: whom that day does not count any more. They leave
+    /// in the course of the day before.
     #[pallet::storage]
     pub type EndsOn<T: Config> = StorageDoubleMap<_, Twox64Concat, u32, Twox64Concat, CoreId, ()>;
 
@@ -578,8 +579,9 @@ pub mod pallet {
             /// per buyer and seller).
             counted: bool,
         },
-        /// The verification of a member ran out: counted again once they
-        /// verify.
+        /// The verification of a member ends before tomorrow begins, and no
+        /// new one is there: tomorrow counts without them. Comes in the course
+        /// of the last day.
         MemberLapsed {
             /// The account.
             account: CoreId,
