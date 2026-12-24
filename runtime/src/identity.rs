@@ -140,7 +140,10 @@ impl pallet_capita_credential::Rules<AccountId> for CapitaRules {
     }
 
     fn weight() -> frame_support::weights::Weight {
+        // A move accounts two accounts.
         crate::Ballot::leaving_weight()
+            .saturating_add(Capita::years_weight())
+            .saturating_add(Capita::years_weight())
     }
 
     fn prove(who: &AccountId, step: StepKind) -> DispatchResult {

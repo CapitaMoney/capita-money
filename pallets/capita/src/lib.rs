@@ -772,7 +772,7 @@ pub mod pallet {
 
         /// Move the caller to another step of the incentive ladder.
         #[pallet::call_index(4)]
-        #[pallet::weight(T::WeightInfo::set_tier())]
+        #[pallet::weight(T::WeightInfo::set_tier().saturating_add(Pallet::<T>::years_weight()))]
         pub fn set_tier(origin: OriginFor<T>, tier: TierId) -> DispatchResult {
             let who = Self::id(ensure_signed(origin)?);
             let (now, list) = Self::context(&[who], &[])?;
@@ -857,6 +857,7 @@ pub mod pallet {
         /// Close the account of the caller for good (exit).
         #[pallet::call_index(9)]
         #[pallet::weight(T::WeightInfo::close()
+            .saturating_add(Pallet::<T>::years_weight())
             .saturating_add(T::Holds::weight())
             .saturating_add(<T::Moves as crate::Moves>::weight()))]
         pub fn close(origin: OriginFor<T>) -> DispatchResult {
@@ -886,7 +887,7 @@ pub mod pallet {
         /// new verification (rules diary 15), or the authority reopens it.
         /// What the person is entitled to keeps accruing meanwhile.
         #[pallet::call_index(10)]
-        #[pallet::weight(T::WeightInfo::freeze_own())]
+        #[pallet::weight(T::WeightInfo::freeze_own().saturating_add(Pallet::<T>::years_weight()))]
         pub fn freeze_own(origin: OriginFor<T>) -> DispatchResult {
             let who = Self::id(ensure_signed(origin)?);
             ensure!(
@@ -930,7 +931,9 @@ pub mod pallet {
         /// Record what the identity provider states about the holder of an
         /// account. `None`: the verification was revoked.
         #[pallet::call_index(22)]
-        #[pallet::weight(T::WeightInfo::attest().saturating_add(T::WeightInfo::set_tier()))]
+        #[pallet::weight(T::WeightInfo::attest()
+            .saturating_add(T::WeightInfo::set_tier())
+            .saturating_add(Pallet::<T>::years_weight()))]
         pub fn attest(
             origin: OriginFor<T>,
             account: T::AccountId,
@@ -945,6 +948,7 @@ pub mod pallet {
         /// freeze that ends must not open it to the old key.
         #[pallet::call_index(23)]
         #[pallet::weight(T::WeightInfo::set_status()
+            .saturating_add(Pallet::<T>::years_weight())
             .saturating_add(T::Holds::weight())
             .saturating_add(<T::Moves as crate::Moves>::weight()))]
         pub fn set_status(
@@ -1000,7 +1004,7 @@ pub mod pallet {
         /// or owes, so anyone may do it for any account. `from`: the
         /// position of the version in force when the account last settled.
         #[pallet::call_index(11)]
-        #[pallet::weight(T::WeightInfo::catch_up())]
+        #[pallet::weight(T::WeightInfo::catch_up().saturating_add(Pallet::<T>::years_weight()))]
         pub fn catch_up(origin: OriginFor<T>, account: T::AccountId, from: u32) -> DispatchResult {
             ensure_signed(origin)?;
             Self::do_catch_up(Self::id(account), from)
@@ -1105,7 +1109,15 @@ pub mod pallet {
 
         /// The most a payout costs.
         pub fn claim_weight() -> Weight {
-            T::WeightInfo::claim().saturating_add(T::Watch::weight())
+            T::WeightInfo::claim()
+                .saturating_add(T::Watch::weight())
+                .saturating_add(Self::years_weight())
+        }
+
+        /// What accounting costs besides the measured: the past years of
+        /// life that flow in (ADR 0120), each by the numbers of its own day.
+        pub fn years_weight() -> Weight {
+            T::DbWeight::get().reads(u64::from(years::MAX_YEARS_AT_ONCE))
         }
 
         /// Records that `account` proved a verification step (ADR 0120): the

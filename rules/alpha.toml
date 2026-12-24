@@ -1562,6 +1562,13 @@ source = "owner A′ 2026-12-13, P04.2 verification §9.4b; ADR 0052"
 code = ["pallets/family/src/lib.rs", "runtime/src/family.rs", "services/issuer/src/issue.rs"]
 
 [[register]]
+id = "years-of-life"
+rule = "Built, not in force (issuance.years.on): every year of life pays once, what its birthday pays. An e-mail address is a newborn with nothing. From the step issuance.years.full_from on (the document) every birthday pays by the real age, and the years before flow in one by one, every issuance.years.back_pay_days, while the verification holds. Each open step of issuance.years.step claims the next year at once, each only once; who stops before full_from keeps what was paid and gets the next year after issuance.years.next_year_days with a face check. Nothing can leave the account before full_from. No separate welcome gift."
+status = "default"
+source = "owner O149, O150 2026-12-24 (rules 4 and 5, verification §10.6, §10.7), ADR 0120"
+code = ["crates/capita-core/src/issuance/years.rs", "pallets/capita/src/lib.rs", "pallets/credential/src/lib.rs", "services/issuer/src/steps.rs", "app/features/wallet/years.js"]
+
+[[register]]
 id = "renewal-by-holder"
 rule = "The holder renews a membership with the claim held, or presents a new claim."
 status = "decided"
