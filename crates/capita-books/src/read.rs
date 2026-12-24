@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! One file of the seller becomes one [`Part`].
 
-use crate::draft::{all_words, Draft};
-use crate::model::Part;
+use crate::draft::{all_words, Draft, HEAVIEST};
+use crate::model::{weight, Part};
 use crate::office::Archive;
 use crate::{draft, html, office, pdf, picture};
 use encoding_rs::{Encoding, UTF_16BE, UTF_16LE, UTF_8, WINDOWS_1252};
@@ -77,9 +77,12 @@ fn one(name: &str, bytes: &[u8], pages: bool) -> Result<Part, String> {
         words(name, bytes, &mut d)?;
     }
     if d.too_long() {
-        return Err("more than three million letters; split it".into());
+        return Err(TOO_LONG.into());
     }
     let part = d.done();
+    if weight(&part.blocks) > HEAVIEST {
+        return Err(TOO_LONG.into());
+    }
     if marked(&all_words(&part)) {
         return Err(SOLD.into());
     }
@@ -94,6 +97,9 @@ pub(crate) fn marked(text: &str) -> bool {
     let frames = capita_marks::text::find_frames(text);
     frames.iter().any(|f| f.payload().is_some())
 }
+
+/// Said of a file no book can take.
+const TOO_LONG: &str = "too long (three million letters, or fewer in many small pieces, like the cells of a table); split it";
 
 /// Said of a PDF that some readers open and others do not.
 const UNSURE: &str = "a damaged or locked PDF: nobody can tell if it is somebody's personal copy; print it into a new PDF";

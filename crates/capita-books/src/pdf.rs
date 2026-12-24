@@ -428,8 +428,9 @@ fn repeats(text: &str, page: u32) -> Vec<(String, Option<i64>)> {
 /// Takes out what repeats at the head and the foot of the pages: numbers
 /// that go along with the pages, and in the margin the same words, which
 /// stay where they stand first. In doubt a line stays: a dose at the end of
-/// each page is no foot. Names some of what went.
-fn drop_heads(pages: &mut [(u32, Seen)]) -> Vec<String> {
+/// each page is no foot, "Exercise 3" in greater letters (than `body`) no
+/// head. Names some of what went.
+fn drop_heads(pages: &mut [(u32, Seen)], body: f64) -> Vec<String> {
     /// Places of the highest and the lowest line; `true` in the margin.
     fn ends(lines: &[Line], high: f64) -> Vec<(usize, bool)> {
         let by = |a: &(usize, &Line), b: &(usize, &Line)| a.1.y.total_cmp(&b.1.y);
@@ -469,10 +470,17 @@ fn drop_heads(pages: &mut [(u32, Seen)]) -> Vec<String> {
                 let often = |way: &(String, Option<i64>)| seen.get(way).is_some_and(|n| *n >= 3);
                 let ways = repeats(&l.text, *page);
                 let words = l.text.chars().any(char::is_alphabetic);
-                let number = ways.iter().any(|w| w.1.is_some() && often(w));
+                let number = ways.iter().find(|w| w.1.is_some() && often(w));
                 let same = ways.iter().any(|w| w.1.is_none() && often(w));
-                if number && (margin || !words) {
+                // a bare number under the text is a page's, above it perhaps
+                // the name of a poem
+                let under = lines.iter().all(|o| o.y <= l.y);
+                if l.size > body * 1.15 {
+                } else if let Some((text, _)) = number.filter(|_| margin || (!words && under)) {
                     gone.push(i);
+                    if words && !named.contains(text) && named.len() < 10 {
+                        named.push(text.clone());
+                    }
                 } else if same && margin && words {
                     let text = line(&l.text);
                     if stands.contains(&text) {
@@ -631,7 +639,8 @@ pub(crate) fn read(bytes: &[u8], pages: bool, name: &str, draft: &mut Draft) -> 
             (n, seen)
         })
         .collect();
-    let heads = drop_heads(&mut seen);
+    let size = usual(&seen);
+    let heads = drop_heads(&mut seen, size);
     let body = usual(&seen);
     let step = step(&seen, body);
     let mut greater: Vec<u64> = all_lines(&seen)
@@ -778,8 +787,8 @@ mod tests {
                 )
             })
             .collect();
-        let named = drop_heads(&mut pages);
-        assert_eq!(named, ["© A SCHOOL"]);
+        let named = drop_heads(&mut pages, 11.0);
+        assert_eq!(named, ["Page # of 40", "© A SCHOOL"]);
         let left: Vec<&str> = all_lines(&pages).map(|l| l.text.as_str()).collect();
         let count = |w: &str| left.iter().filter(|l| l.starts_with(w)).count();
         assert_eq!(
@@ -790,7 +799,22 @@ mod tests {
         let mut pages: Vec<(u32, Seen)> = [(1, "- 1 -"), (2, "- 2 -"), (3, "- 3 -"), (4, "1994")]
             .map(|(n, t)| page(n, &[("words", 300.0), (t, 600.0)]))
             .into();
-        drop_heads(&mut pages);
+        drop_heads(&mut pages, 11.0);
         assert_eq!(all_lines(&pages).count(), 5);
+        // exercises in great letters, and poems with a number for a name
+        for (y, size) in [(42.0, 9.0), (120.0, 11.0)] {
+            let mut pages: Vec<(u32, Seen)> = (1u32..=4)
+                .map(|n| {
+                    let name = if size < 11.0 {
+                        format!("Exercise {n}")
+                    } else {
+                        n.to_string()
+                    };
+                    page(n, &[(&name, y), ("words", 300.0)])
+                })
+                .collect();
+            assert!(drop_heads(&mut pages, size).is_empty());
+            assert_eq!(all_lines(&pages).count(), 8);
+        }
     }
 }

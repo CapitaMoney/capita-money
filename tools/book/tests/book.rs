@@ -67,7 +67,7 @@ fn a_folder_becomes_books() {
     );
     assert!(told.contains("in no book:\n  notes.css"), "{told}");
     assert!(told.contains("left out, a link or something else: baking/lesson 99.txt"));
-    let whole = std::fs::read_to_string(base.join("out/report.txt")).unwrap();
+    let whole = std::fs::read_to_string(base.join("out/capita-book-report.txt")).unwrap();
     assert!(whole.contains("notes.css") && whole.contains("lesson 99"));
     for name in ["first-steps", "all-lessons"] {
         let of = |end: &str| base.join("out").join(name).join(format!("{name}{end}"));

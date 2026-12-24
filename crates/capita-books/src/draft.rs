@@ -18,9 +18,9 @@ const NESTED: usize = 6;
 const COLUMNS: usize = 12;
 /// Most pictures inside one file.
 const PICTURES: usize = 2_000;
-/// Most letters of one file, in bytes: three thick novels. A small file can
-/// say the same note a million times.
-const LETTERS: usize = 3_000_000;
+/// Most that one file may weigh ([`crate::model::weight`]): three thick
+/// novels. A small file can say the same note a million times.
+pub(crate) const HEAVIEST: usize = 3_000_000;
 /// Missing pictures that are named one by one.
 const NAMED: usize = 200;
 
@@ -42,7 +42,7 @@ pub(crate) struct Draft {
     pub title_is_line: bool,
     /// missing pictures that are not named any more
     more: u32,
-    /// bytes of all letters so far
+    /// all letters so far
     said: usize,
 }
 
@@ -85,7 +85,7 @@ impl Draft {
     }
 
     fn put(&mut self, text: &str, dress: &Dress) {
-        if text.is_empty() || !self.room(text.len()) {
+        if text.is_empty() || !self.room(text.chars().count()) {
             return;
         }
         match self.runs.last_mut() {
@@ -106,7 +106,7 @@ impl Draft {
 
     /// `true` if the file holds more letters than a book can take.
     pub fn too_long(&self) -> bool {
-        self.said > LETTERS
+        self.said > HEAVIEST
     }
 
     /// `true` if nothing was written yet.
@@ -114,9 +114,16 @@ impl Draft {
         self.blocks.is_empty() && self.runs.is_empty()
     }
 
+    /// Words with their dress behind the ones that are there.
+    pub fn extend_runs(&mut self, runs: &[Run]) {
+        for r in runs {
+            self.put(&r.text, &r.dress);
+        }
+    }
+
     /// A footnote at this place.
     pub fn note(&mut self, note: Vec<Run>) {
-        let long = note.iter().map(|r| r.text.len()).sum();
+        let long = note.iter().map(|r| r.text.chars().count()).sum();
         if self.room(long) && !words(&note).is_empty() {
             self.runs.push(Run {
                 note,
@@ -151,9 +158,9 @@ impl Draft {
     pub fn add(&mut self, block: Block) {
         self.end();
         let long = match &block {
-            Block::Code { text } => text.len(),
+            Block::Code { text } => text.chars().count(),
             Block::Paragraph { runs } | Block::Heading { runs, .. } => {
-                runs.iter().map(|r| r.text.len()).sum()
+                runs.iter().map(|r| r.text.chars().count()).sum()
             }
             _ => 0,
         };
@@ -398,10 +405,13 @@ impl Draft {
     pub fn done(mut self) -> Part {
         self.end();
         if !self.hosts.is_empty() {
-            let hosts = std::mem::take(&mut self.hosts);
-            self.find(Finding::LinksOutside {
-                hosts: hosts.into_iter().take(50).collect(),
-            });
+            let all = std::mem::take(&mut self.hosts);
+            let more = all.len().saturating_sub(50);
+            let mut hosts: Vec<String> = all.into_iter().take(50).collect();
+            if more > 0 {
+                hosts.push(format!("and {more} more"));
+            }
+            self.find(Finding::LinksOutside { hosts });
         }
         if self.formulas > 0 {
             let count = self.formulas;

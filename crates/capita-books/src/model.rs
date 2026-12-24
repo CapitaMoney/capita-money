@@ -357,6 +357,41 @@ pub fn letters(blocks: &[Block], hear: &mut dyn FnMut(&str)) {
     }
 }
 
+/// What one paragraph, cell or change of dress weighs, in letters: it takes
+/// time and memory even if it is empty.
+const PIECE: usize = 20;
+
+/// How much `blocks` ask of whoever sets them: their letters, and something
+/// for each piece.
+#[must_use]
+pub fn weight(blocks: &[Block]) -> usize {
+    fn of(runs: &[Run]) -> usize {
+        runs.iter().fold(PIECE, |sum, r| {
+            let note = if r.note.is_empty() { 0 } else { of(&r.note) };
+            sum.saturating_add(r.text.chars().count())
+                .saturating_add(PIECE)
+                .saturating_add(note)
+        })
+    }
+    blocks.iter().fold(0, |sum: usize, block| {
+        sum.saturating_add(match block {
+            Block::Heading { runs, .. } | Block::Paragraph { runs } => of(runs),
+            Block::List { items, .. } => items.iter().fold(PIECE, |n, i| {
+                n.saturating_add(weight(i)).saturating_add(PIECE)
+            }),
+            Block::Quote { blocks } => weight(blocks).saturating_add(PIECE),
+            Block::Table { rows, .. } => rows
+                .iter()
+                .flatten()
+                .fold(PIECE, |n, cell| n.saturating_add(of(cell))),
+            Block::Code { text }
+            | Block::Picture { alt: text, .. }
+            | Block::Page { alt: text, .. } => text.chars().count().saturating_add(PIECE),
+            Block::Rule => PIECE,
+        })
+    })
+}
+
 /// Everything in `blocks` that can be changed in place: each list of words
 /// and each picture.
 pub fn visit(

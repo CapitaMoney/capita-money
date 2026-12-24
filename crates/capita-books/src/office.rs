@@ -209,7 +209,15 @@ fn word_numbers(doc: &Document<'_>) -> BTreeMap<(String, u8), u32> {
             .and_then(|a| attr(a, "val"))
             .and_then(|a| kinds.get(a));
         for (at, first) in levels.into_iter().flatten() {
-            out.insert((attr(n, "numId").unwrap_or("").to_owned(), *at), *first);
+            // this list begins elsewhere
+            let own = n
+                .children()
+                .filter(|o| name(*o) == "lvlOverride")
+                .find(|o| attr(*o, "ilvl").and_then(level) == Some(*at))
+                .and_then(|o| child(o, "startOverride"))
+                .and_then(|s| attr(s, "val")?.parse().ok());
+            let id = attr(n, "numId").unwrap_or("").to_owned();
+            out.insert((id, *at), own.unwrap_or(*first));
         }
     }
     out
@@ -463,10 +471,14 @@ impl Word<'_> {
                     }
                 }
                 // how a word is spoken, above it
-                "rt" => {
-                    draft.say(" (", dress);
-                    self.runs(n, draft, dress, deeper);
-                    draft.say(")", dress);
+                "ruby" => {
+                    for (piece, before, after) in [("rubyBase", "", ""), ("rt", "(", ")")] {
+                        if let Some(piece) = child(n, piece) {
+                            draft.say(before, dress);
+                            self.runs(piece, draft, dress, deeper);
+                            draft.say(after, dress);
+                        }
+                    }
                 }
                 "AlternateContent" => {
                     if let Some(first) = child(n, "Choice") {
@@ -478,7 +490,7 @@ impl Word<'_> {
                     draft.say(&text_of(n), dress);
                 }
                 "ins" | "moveTo" | "smartTag" | "sdt" | "sdtContent" | "fldSimple" | "bdo"
-                | "dir" | "customXml" | "oMathPara" | "ruby" | "rubyBase" => {
+                | "dir" | "customXml" | "oMathPara" => {
                     self.runs(n, draft, dress, deeper);
                 }
                 _ => {}
@@ -712,13 +724,14 @@ impl Writer<'_> {
                         let next = self.counts.get(style.unwrap_or("")).copied();
                         next.filter(|_| goes_on).unwrap_or(first)
                     });
+                    let many = u32::try_from(items.len()).unwrap_or(u32::MAX);
+                    draft.end();
+                    draft.list(from, items, |d, item| self.blocks(item, d, style, deeper));
+                    // afterwards: a list inside this one has the same style
                     if let (Some(from), Some(style)) = (from, style) {
-                        let many = u32::try_from(items.len()).unwrap_or(u32::MAX);
                         self.counts
                             .insert(style.to_owned(), from.saturating_add(many));
                     }
-                    draft.end();
-                    draft.list(from, items, |d, item| self.blocks(item, d, style, deeper));
                 }
                 "table" => {
                     let mut rows = Vec::new();

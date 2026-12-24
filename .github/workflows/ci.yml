@@ -183,7 +183,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: echo "::add-matcher::.github/rust-problem-matcher.json"
-      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --target wasm32-unknown-unknown
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt --target wasm32-unknown-unknown
       - run: cargo clippy -p capita-marks --all-targets -- -D warnings
       - run: cargo test -p capita-marks
       # the W3C's checker looks at the e-books the tests make

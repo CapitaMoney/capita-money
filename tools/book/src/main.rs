@@ -78,9 +78,11 @@ fn plain(text: &str) -> String {
     text.chars()
         .map(|c| match c {
             c if c.is_control() => '\u{fffd}',
-            '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {
-                '\u{fffd}'
-            }
+            '\u{61c}'
+            | '\u{feff}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2069}' => '\u{fffd}',
             c => c,
         })
         .collect()
@@ -118,6 +120,9 @@ fn files(folder: &Path, without: &[&Path], told: &mut Vec<String>) -> Result<Vec
             if !kind.is_symlink() && !without.is_empty() {
                 let place = entry.path().canonicalize().map_err(at(&path))?;
                 if without.contains(&place) {
+                    told.push(format!(
+                        "no material, the books or their list: {before}{name}"
+                    ));
                     continue;
                 }
             }
@@ -369,7 +374,7 @@ fn make(folder: &Path, list_at: &Path, out: &Path, fonts: Option<&Path>) -> Resu
         told.extend(left.iter().map(|f| format!("  {f}")));
     }
     let report: String = told.iter().map(|l| plain(l) + "\n").collect();
-    let path = out.join("report.txt");
+    let path = out.join("capita-book-report.txt");
     std::fs::write(&path, &report).map_err(at(&path))?;
     print!("{report}");
     Ok(whole)

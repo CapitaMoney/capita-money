@@ -399,7 +399,7 @@ fn marks_and_prints_work_on_both_forms() {
 
 /// The document of a DOCX with `body` in it.
 fn word(body: &str) -> Part {
-    let numbers = "<n><abstractNum abstractNumId=\"0\"><lvl ilvl=\"0\"><numFmt val=\"decimal\"/></lvl></abstractNum><num numId=\"1\"><abstractNumId val=\"0\"/></num></n>";
+    let numbers = "<n><abstractNum abstractNumId=\"0\"><lvl ilvl=\"0\"><numFmt val=\"decimal\"/></lvl></abstractNum><num numId=\"1\"><abstractNumId val=\"0\"/></num><num numId=\"2\"><abstractNumId val=\"0\"/><lvlOverride ilvl=\"0\"><startOverride val=\"5\"/></lvlOverride></num></n>";
     let notes = "<f><footnote id=\"1\"><p><hyperlink id=\"r1\"><r><t>right</t></r></hyperlink></p><tbl><tr><tc><p><r><t>in a table</t></r></p></tc></tr></tbl></footnote></f>";
     let rels = |to: &str| format!("<R><R Id=\"r1\" Target=\"https://{to}.example/\"/></R>");
     let body = format!("<d><body>{body}</body></d>");
@@ -417,11 +417,21 @@ fn word(body: &str) -> Part {
 fn lists_of_word_stay_where_they_are_and_count_on() {
     let p = |t: &str| format!("<p><r><t>{t}</t></r></p>");
     let i = |t: &str| {
+        let list = if t == "five" { 2 } else { 1 };
         format!(
-            "<p><pPr><numPr><ilvl val=\"0\"/><numId val=\"1\"/></numPr></pPr><r><t>{t}</t></r></p>"
+            "<p><pPr><numPr><ilvl val=\"0\"/><numId val=\"{list}\"/></numPr></pPr><r><t>{t}</t></r></p>"
         )
     };
-    let body = [p("AAA"), i("one"), i("two"), p("BBB"), i("three"), p("CCC")].concat();
+    let body = [
+        p("AAA"),
+        i("one"),
+        i("two"),
+        p("BBB"),
+        i("three"),
+        p("CCC"),
+        i("five"),
+    ]
+    .concat();
     let got: Vec<String> = word(&body)
         .blocks
         .iter()
@@ -433,7 +443,14 @@ fn lists_of_word_stay_where_they_are_and_count_on() {
         .collect();
     assert_eq!(
         got,
-        ["AAA", "2 from Some(1)", "BBB", "1 from Some(3)", "CCC"]
+        [
+            "AAA",
+            "2 from Some(1)",
+            "BBB",
+            "1 from Some(3)",
+            "CCC",
+            "1 from Some(5)"
+        ]
     );
 }
 
@@ -499,6 +516,36 @@ fn nothing_of_a_page_vanishes_without_a_word() {
     assert!(empty.unwrap_err().contains("nothing to read"));
     let p = part("a.md", b"x[^1]\n\n[^1]: note\n\n    - one\n    - two\n");
     assert!(text(&p).contains("two"));
+    // a note in a note, and one nobody leads to
+    let p = part(
+        "a.md",
+        b"x[^1]\n\n[^1]: one[^2]\n\n[^2]: second\n\n[^3]: third\n",
+    );
+    let json = text(&p);
+    assert!(
+        json.contains("[2] second") && json.contains("[3] third"),
+        "{json}"
+    );
+    assert_eq!(json.matches("one").count(), 1, "{json}");
+    let late =
+        b"<p>x</p><img src='data:image/gif;base64,R0' data-src='b.png'><iframe src=x></iframe>";
+    let p = part("a.html", late);
+    assert!(text(&p).contains("b.png"));
+    assert!(p.findings.iter().any(|f| matches!(
+        f,
+        Finding::NotTaken {
+            what: Lost::Inside,
+            ..
+        }
+    )));
+    // cells weigh, even empty ones
+    let table = format!(
+        "<table>{}</table>",
+        format!("<tr>{}</tr>", "<td>".repeat(12)).repeat(20_000)
+    );
+    assert!(read("a.html", format!("<p>x{table}").as_bytes(), false)
+        .unwrap_err()
+        .contains("too long"));
     let many: String = (0..300)
         .map(|i| format!("<img src='https://x.example/{i}'>"))
         .collect();
@@ -519,7 +566,7 @@ fn nothing_of_a_page_vanishes_without_a_word() {
     );
     assert!(read("a.md", long.as_bytes(), false)
         .unwrap_err()
-        .contains("three million"));
+        .contains("too long"));
 }
 
 #[test]

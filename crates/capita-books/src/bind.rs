@@ -4,7 +4,7 @@
 //! Parts become a book.
 
 use crate::list::{Entry, List, Place};
-use crate::model::{letters, visit, Block, Book, Chapter, Finding, Part, Picture, Run, Shown};
+use crate::model::{visit, weight, Block, Book, Chapter, Finding, Part, Picture, Run, Shown};
 use crate::{draft, MakeError};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -14,9 +14,9 @@ pub type Read = Result<Part, String>;
 /// What the seller should know, file by file.
 pub type Findings = Vec<(String, Finding)>;
 
-/// Most letters of a book, in bytes: some 2,500 pages. Setting them takes
+/// Most that a book may weigh ([`weight`]): some 2,500 pages. Setting them takes
 /// 3 GB of memory, and the process that does it has 4.
-const LETTERS: usize = 5_000_000;
+const HEAVIEST: usize = 5_000_000;
 
 /// The word over the table of contents.
 fn contents(language: &str) -> &'static str {
@@ -201,10 +201,9 @@ fn put_together(
         for f in &part.findings {
             findings.push((place.file.clone(), f.clone()));
         }
-        let mut long = said;
-        letters(&part.blocks, &mut |t| long = long.saturating_add(t.len()));
-        if long > LETTERS {
-            let why = "too many letters for one book; put it into another one".into();
+        let long = said.saturating_add(weight(&part.blocks));
+        if long > HEAVIEST {
+            let why = "the book would be too long; put it into another one".into();
             findings.push((place.file.clone(), Finding::LeftOut { why }));
             continue;
         }

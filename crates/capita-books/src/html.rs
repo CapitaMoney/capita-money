@@ -9,14 +9,15 @@
 //! left aside, and nothing is fetched.
 
 use crate::draft::{strip_word, Draft, DEEPEST};
-use crate::model::{Block, Dress, Run};
+use crate::model::{Block, Dress, Lost, Run};
 use ego_tree::{NodeId, NodeRef};
 use html5ever::driver::{parse_document, ParseOpts};
 use html5ever::tendril::TendrilSink;
 use pulldown_cmark::{html::push_html, Options, Parser};
 use scraper::node::{Element, Node};
 use scraper::{Html, HtmlTreeSink};
-use std::collections::{BTreeMap, HashMap};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 /// Deepest that elements lie in each other. In a page of people it is some
@@ -81,6 +82,7 @@ pub(crate) fn read(page: &str, draft: &mut Draft) -> Result<(), String> {
                     let mut inner = Walk {
                         draft: d,
                         notes: Rc::default(),
+                        told: Rc::default(),
                     };
                     inner.children(node, &Dress::default(), 0);
                 });
@@ -89,8 +91,20 @@ pub(crate) fn read(page: &str, draft: &mut Draft) -> Result<(), String> {
         }
     }
     let notes = Rc::new(notes);
-    let mut walk = Walk { draft, notes };
+    let told = Rc::new(RefCell::new(BTreeSet::new()));
+    let mut walk = Walk {
+        draft,
+        notes: Rc::clone(&notes),
+        told: Rc::clone(&told),
+    };
     walk.children(page.tree.root(), &Dress::default(), 0);
+    draft.end();
+    // notes that nothing in the text leads to, or only another note
+    for (id, note) in notes.iter().filter(|(id, _)| !told.borrow().contains(*id)) {
+        draft.say(&format!("[{id}] "), &Dress::default());
+        draft.extend_runs(note);
+        draft.end();
+    }
     // the name of a page is not its text
     if draft.is_empty() {
         return Err("nothing to read in it".into());
@@ -115,6 +129,8 @@ pub(crate) fn markdown(text: &str, draft: &mut Draft) -> Result<(), String> {
 struct Walk<'a> {
     draft: &'a mut Draft,
     notes: Rc<BTreeMap<String, Vec<Run>>>,
+    /// Names of the notes that stand in the text.
+    told: Rc<RefCell<BTreeSet<String>>>,
 }
 
 /// All words below `node`, however deep.
@@ -185,9 +201,9 @@ impl Walk<'_> {
         styled(e, &mut dress);
         match e.name() {
             // not for readers, or nothing a book can show
-            "head" | "script" | "style" | "template" | "noscript" | "iframe" | "frame"
-            | "object" | "embed" | "applet" | "nav" | "button" | "select" | "textarea"
-            | "input" | "dialog" | "link" | "meta" => {}
+            "iframe" | "frame" | "object" | "embed" | "applet" => self.draft.lose(Lost::Inside),
+            "head" | "script" | "style" | "template" | "noscript" | "nav" | "button" | "select"
+            | "textarea" | "input" | "dialog" | "link" | "meta" => {}
             what @ ("svg" | "canvas" | "video" | "audio") => {
                 self.draft
                     .no_picture(what, "only JPEG, PNG, GIF and WebP go into a book");
@@ -228,7 +244,8 @@ impl Walk<'_> {
                     .descendants()
                     .filter_map(|n| n.value().as_element()?.attr("href"))
                     .find_map(|h| h.strip_prefix('#'));
-                if let Some(note) = id.and_then(|id| self.notes.get(id)) {
+                if let Some((id, note)) = id.and_then(|id| self.notes.get_key_value(id)) {
+                    self.told.borrow_mut().insert(id.clone());
                     self.draft.note(note.clone());
                 }
             }
@@ -248,8 +265,13 @@ impl Walk<'_> {
             }
             "img" => {
                 let alt = e.attr("alt").unwrap_or("");
-                // pages that load late keep the address elsewhere
-                match e.attr("src").or_else(|| e.attr("data-src")) {
+                // pages that load late keep the address elsewhere, and show
+                // an empty picture until then
+                let late = e.attr("data-src");
+                let src = e
+                    .attr("src")
+                    .filter(|s| late.is_none() || strip_word(s.trim(), "data:").is_none());
+                match src.or(late) {
                     Some(src) => self.draft.named_picture(src, alt),
                     None => self
                         .draft
@@ -261,16 +283,16 @@ impl Walk<'_> {
                     .then(|| e.attr("start").and_then(|s| s.parse().ok()).unwrap_or(1));
                 let items: Vec<_> = node.children().filter(|n| !is_space(*n)).collect();
                 self.draft.end();
-                let notes = &self.notes;
+                let (notes, told) = (&self.notes, &self.told);
                 self.draft.list(from, items, |draft, item| {
-                    let notes = Rc::clone(notes);
-                    Walk { draft, notes }.node(item, &dress, depth.saturating_add(1));
+                    let (notes, told) = (Rc::clone(notes), Rc::clone(told));
+                    Walk { draft, notes, told }.node(item, &dress, depth.saturating_add(1));
                 });
             }
             "blockquote" => {
-                let notes = Rc::clone(&self.notes);
+                let (notes, told) = (Rc::clone(&self.notes), Rc::clone(&self.told));
                 self.draft.nest(
-                    |draft| Walk { draft, notes }.children(node, &dress, depth),
+                    |draft| Walk { draft, notes, told }.children(node, &dress, depth),
                     |blocks| Block::Quote { blocks },
                 );
             }
@@ -320,9 +342,9 @@ impl Walk<'_> {
                 line.children()
                     .filter(|n| named(n, &["td", "th"]))
                     .map(|cell| {
-                        let notes = Rc::clone(&self.notes);
+                        let (notes, told) = (Rc::clone(&self.notes), Rc::clone(&self.told));
                         self.draft
-                            .apart(|draft| Walk { draft, notes }.children(cell, dress, depth))
+                            .apart(|draft| Walk { draft, notes, told }.children(cell, dress, depth))
                     })
                     .collect()
             })
