@@ -272,6 +272,89 @@ status = "default"
 source = "owner idea O-V4, not decided"
 note = "From pension age on a payout is multiplied by this. 1 = no extra. The yearly cap (issuance.gni) still applies."
 
+[issuance.dose.signals]
+value = false
+status = "decided"
+source = "owner O149 2026-12-24 (rule 4)"
+note = "Whether the two use signals decide about the step. false: the ladder stays on issuance.dose.start, 1 Capita per year of age; the numbers above are parked, not dropped."
+
+# One verification per year of life (owner O149, O150; docs/adr/0120). Every
+# year of life pays once, what its birthday pays: claimed by a verification
+# step, flowing in after the document, or on the birthday itself. Needs
+# payout.policy = "age-ladder". Switching it on: on = true, payout.policy =
+# "age-ladder", set.params_version + 1.
+[issuance.years.on]
+value = false
+status = "default"
+source = "owner O149, O150 2026-12-24; ADR 0120"
+note = "In force. Off until the owner has settled how the past years are released (2discuss AU) and a running chain is to change. While on there is no separate welcome gift: year 1 is the first of the years."
+
+[issuance.years.full_from]
+value = "document"
+status = "default"
+source = "owner O150 2026-12-24 (verification §10.7); Claude §10.6"
+note = "From this step on every birthday pays by the real age, the past years flow in, and what is in the account can leave it. Offene Frage: confirmed by the owner for the ID; whether a later step should ever be asked for is open."
+
+[issuance.years.back_pay_days]
+value = 7
+status = "default"
+source = "owner O150 2026-12-24 (example: weekly); Claude reading: week k pays k"
+note = "Every so many days one past year flows in, from the step full_from on: 1, 2, 3 … up to the age at that step. 0: the past does not flow in, only steps claim years of childhood. Offene Frage: how to release the past years exactly (2discuss AU)."
+
+[issuance.years.next_year_days]
+value = 365
+status = "decided"
+source = "owner O149 2026-12-24"
+note = "Who stops before the step full_from keeps what was paid and gets the next year only after so many days, with another face check."
+
+[[issuance.years.step]]
+name = "email"
+years = 0
+open = true
+status = "default"
+source = "owner O149, O150"
+note = "An address to write to: newborn, 0 Capita. No service states it yet."
+
+[[issuance.years.step]]
+name = "selfie"
+years = 1
+open = false
+status = "default"
+source = "owner O149; order replaced by O150"
+note = "A short video of the own face. Closed: since O150 the face is part of the document check, and without a comparison of faces one person could do it a hundred times."
+
+[[issuance.years.step]]
+name = "document"
+years = 0
+open = true
+status = "default"
+source = "owner O150 2026-12-24"
+note = "Passport or identity card, compared with the face: one person, the age. Claims no year by itself; the past years flow in (back_pay_days)."
+
+[[issuance.years.step]]
+name = "bank-cent"
+years = 1
+open = false
+status = "default"
+source = "owner O149; closed by O150"
+note = "One cent from a bank account, with a code. Interface only, no bank behind it: asked for by a feature that needs an account, never for Capita alone."
+
+[[issuance.years.step]]
+name = "address-letter"
+years = 1
+open = false
+status = "default"
+source = "owner O149; closed by O150"
+note = "A letter with a code. Interface only, no letters are sent."
+
+[[issuance.years.step]]
+name = "face-check"
+years = 1
+open = false
+status = "default"
+source = "owner O149"
+note = "Once a year, for who stopped before the step full_from: brings the next year. From that step on the yearly check is a verification and birthdays pay."
+
 [issuance.kids.hold_until_age]
 value = 0
 status = "default"
@@ -1477,6 +1560,13 @@ rule = "A child under 14 has an account without a key: a verified parent reads t
 status = "decided"
 source = "owner A′ 2026-12-13, P04.2 verification §9.4b; ADR 0052"
 code = ["pallets/family/src/lib.rs", "runtime/src/family.rs", "services/issuer/src/issue.rs"]
+
+[[register]]
+id = "years-of-life"
+rule = "Built, not in force (issuance.years.on): every year of life pays once, what its birthday pays. An e-mail address is a newborn with nothing. From the step issuance.years.full_from on (the document) every birthday pays by the real age, and the years before flow in one by one, every issuance.years.back_pay_days, while the verification holds. Each open step of issuance.years.step claims the next year at once, each only once; who stops before full_from keeps what was paid and gets the next year after issuance.years.next_year_days with a face check. Nothing can leave the account before full_from. No separate welcome gift."
+status = "default"
+source = "owner O149, O150 2026-12-24 (rules 4 and 5, verification §10.6, §10.7), ADR 0120"
+code = ["crates/capita-core/src/issuance/years.rs", "pallets/capita/src/lib.rs", "pallets/credential/src/lib.rs", "services/issuer/src/steps.rs", "app/features/wallet/years.js"]
 
 [[register]]
 id = "renewal-by-holder"

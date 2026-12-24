@@ -25,6 +25,7 @@ use alloc::vec::Vec;
 
 use capita_core::account::AccountStatus;
 use capita_core::attributes::Attestation;
+use capita_core::issuance::years::StepKind;
 use capita_core::types::PersonId;
 use frame_support::pallet_prelude::{DispatchError, DispatchResult};
 use frame_support::weights::Weight;
@@ -139,7 +140,18 @@ impl pallet_capita_credential::Rules<AccountId> for CapitaRules {
     }
 
     fn weight() -> frame_support::weights::Weight {
+        // A move accounts two accounts.
         crate::Ballot::leaving_weight()
+            .saturating_add(Capita::years_weight())
+            .saturating_add(Capita::years_weight())
+    }
+
+    fn prove(who: &AccountId, step: StepKind) -> DispatchResult {
+        Capita::do_prove(Capita::id(who.clone()), step)
+    }
+
+    fn prove_weight() -> frame_support::weights::Weight {
+        Capita::claim_weight()
     }
 
     fn status(who: &AccountId) -> Option<AccountStatus> {
@@ -244,7 +256,8 @@ impl sp_membership::traits::OnRemoveMembership<IdtyIndex> for CredentialLink {
         if let Some(owner) = owner(*idty_index) {
             Credential::membership_ended(&owner);
         }
-        weight
+        // The past years of life accounted before the verification ends.
+        weight.saturating_add(Capita::years_weight())
     }
 }
 

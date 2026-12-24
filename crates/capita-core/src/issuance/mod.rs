@@ -30,6 +30,7 @@
 pub mod dose;
 pub mod policy;
 pub mod schedule;
+pub mod years;
 
 use core::cmp::max;
 
@@ -42,6 +43,8 @@ use crate::params::{check_sequence, in_force_at, next_change, Params, MAX_SEGMEN
 use crate::plan::{begin, next_op, require_active, require_settled, Plan};
 use crate::ports::{Event, LedgerOp, MintKind, PayoutDays, TransferPurpose};
 use crate::types::{mul_div, Amount, Date, Duration, Rate, Timestamp};
+
+use years::YearsOfLife;
 
 /// Verification level that counts at `t`: the attested level until it
 /// expires, afterwards none.
@@ -186,8 +189,20 @@ pub fn birthdays_due(
     from: Timestamp,
     upto: Timestamp,
 ) -> Result<Amount, CoreError> {
+    Ok(birthdays(state, list, days, from, upto)?.0)
+}
+
+/// [`birthdays_due`], and the years of life after it.
+fn birthdays(
+    state: &AccountState,
+    list: &[Params],
+    days: &dyn PayoutDays,
+    from: Timestamp,
+    upto: Timestamp,
+) -> Result<(Amount, YearsOfLife), CoreError> {
+    let mut years = state.years;
     let Some(born) = state.born else {
-        return Ok(Amount::ZERO);
+        return Ok((Amount::ZERO, years));
     };
     let mut total = Amount::ZERO;
     let mut age = born.age_on(Date::of(from)?);
@@ -217,15 +232,16 @@ pub fn birthdays_due(
             continue;
         }
         let rules = &in_force_at(list, day)?.issuance;
-        if level_at(state, day) < rules.min_level {
+        if level_at(state, day) < rules.min_level || !years.birthday_pays(&rules.years, age) {
             continue;
         }
         let paid = days.paid_on(date).ok_or(CoreError::DayNotClosed)?;
         let residence = state.residence.map(|r| r.country);
         let payout = rules.birthday_payout(age, residence, paid)?;
         total = total.checked_add(payout)?;
+        years.birthday_paid(age, day);
     }
-    Ok(total)
+    Ok((total, years))
 }
 
 /// Result of [`accrue`].
@@ -238,6 +254,8 @@ pub struct Accrued {
     pub from: Timestamp,
     /// Bookkeeping after the accrual.
     pub issuance: IssuanceState,
+    /// The years of life accounted after it (ADR 0120).
+    pub years: YearsOfLife,
 }
 
 /// Entitlement of the account from where its bookkeeping stands up to
@@ -297,6 +315,7 @@ pub(crate) fn accrue_span(
             amount: Amount::ZERO,
             from: iss.paid_until,
             issuance: iss,
+            years: state.years,
         });
     }
     let from = iss.paid_until;
@@ -324,13 +343,18 @@ pub(crate) fn accrue_span(
     }
     let due = iss.rate.accrued(upto.duration_since(iss.anchor)?)?;
     total = total.checked_add(due.checked_sub(iss.paid_since_anchor)?)?;
-    total = total.checked_add(birthdays_due(state, list, days, from, upto)?)?;
+    // The birthdays, and the past years of life that flow in: never the same
+    // year twice. A birthday can end childhood, so it comes first.
+    let (paid, years) = birthdays(state, list, days, from, upto)?;
+    let (flowed, years) = years::flow(state, years, list, days, from, upto)?;
+    total = total.checked_add(flowed)?.checked_add(paid)?;
     iss.paid_since_anchor = due;
     iss.paid_until = upto;
     Ok(Accrued {
         amount: total,
         from,
         issuance: iss,
+        years,
     })
 }
 
@@ -352,6 +376,7 @@ pub(crate) fn carry_forward(
     }
     let accrued = accrue(state, list, days, now)?;
     state.issuance = accrued.issuance;
+    state.years = accrued.years;
     set_aside(state, in_force_at(list, now)?, accrued.amount, now)
 }
 
@@ -388,6 +413,9 @@ pub(crate) fn set_aside(
 /// under the old date of birth must have been accounted before
 /// (`carry_forward`). A statement without a date of birth leaves one stated
 /// earlier untouched.
+///
+/// Where the years of life are in force (ADR 0120), there is no gift besides
+/// them: the first year is one of them.
 pub(crate) fn take_birth(
     state: &mut AccountState,
     params: &Params,
@@ -395,23 +423,39 @@ pub(crate) fn take_birth(
     born: Option<Date>,
     now: Timestamp,
 ) -> Result<(), CoreError> {
+    let before = state.born;
     if let Some(born) = born {
         if born > Date::of(now)? {
             return Err(CoreError::AttestationNotValid);
         }
         state.born = Some(born);
     }
+    let corrected = before.filter(|before| Some(*before) != state.born);
     let rules = &params.issuance;
-    if state.born.is_none() || state.welcome_gift_made || level_at(state, now) < rules.min_level {
-        return Ok(());
+    let mut gift = Amount::ZERO;
+    if state.born.is_some() && !state.welcome_gift_made && level_at(state, now) >= rules.min_level {
+        // Nor one for whom a step claimed the first year already.
+        if !rules.years.on && state.years.none_paid() {
+            let paid = days
+                .paid_on(Date::of(now)?)
+                .ok_or(CoreError::DayNotClosed)?;
+            gift = rules.welcome_gift(paid);
+        }
+        state.welcome_gift_made = true;
+        start_hold(state, params, now)?;
+        set_aside(state, params, gift, now)?;
     }
-    let paid = days
-        .paid_on(Date::of(now)?)
-        .ok_or(CoreError::DayNotClosed)?;
-    let amount = rules.welcome_gift(paid);
-    state.welcome_gift_made = true;
-    // The first verification of a person starts the new-member hold (ADR
-    // 0044): the gift waits, set aside, and nothing else is created.
+    years::document(state, params, days, corrected, gift, now)
+}
+
+/// The first verification of a person starts the new-member hold (ADR
+/// 0044): what it brought waits, set aside, and nothing else is created.
+pub(crate) fn start_hold(
+    state: &mut AccountState,
+    params: &Params,
+    now: Timestamp,
+) -> Result<(), CoreError> {
+    let rules = &params.issuance;
     if rules.new_member_hold_days > 0 {
         let secs = Duration::DAY
             .secs()
@@ -420,7 +464,7 @@ pub(crate) fn take_birth(
         let hold = Duration::from_secs(secs);
         state.held_until = Some(now.checked_add(hold)?);
     }
-    set_aside(state, params, amount, now)
+    Ok(())
 }
 
 /// Plans a claim of per-capita money.
@@ -470,6 +514,7 @@ pub fn plan_claim(
     if let Ok(horizon) = now.checked_sub(params.ripening) {
         let accrued = accrue(state, list, days, horizon)?;
         next.issuance = accrued.issuance;
+        next.years = accrued.years;
         issued = accrued.amount;
         covered = (accrued.from, accrued.issuance.paid_until);
     }
@@ -489,7 +534,8 @@ pub fn plan_claim(
         kind: MintKind::Issued,
     }];
     let mut repaid = Amount::ZERO;
-    if !state.loan.outstanding.is_zero() {
+    // Nothing that cannot leave the account goes to the lender.
+    if !state.loan.outstanding.is_zero() && next.years.locked.is_zero() {
         let lender = state
             .loan
             .lender

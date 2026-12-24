@@ -21,6 +21,7 @@ use capita_core::issuance::policy::{
     BackingPolicy, DistributionPolicy, PayoutPolicy, Policies, ReleasePolicy,
 };
 use capita_core::issuance::schedule::{live_numbers, DayCounts};
+use capita_core::issuance::years::YearsParams;
 use capita_core::params::{
     AgeGroup, AgeGroups, BackingParams, BaselineParams, CountryGni, DoseParams, GniParams,
     IssuanceParams, PayoutCeilingParams, WelcomeParams, YearlyCap,
@@ -91,7 +92,9 @@ fn rules(policy: Policies) -> IssuanceParams {
             empty_below: Share::from_ppm(100_000).unwrap(),
             working_age_lid: false,
             elderly_factor: Factor::ONE,
+            signals: true,
         },
+        years: YearsParams::off(),
     }
 }
 

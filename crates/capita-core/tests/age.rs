@@ -781,7 +781,7 @@ fn an_absurd_amount_is_an_error_not_a_wrong_number() {
     let when = at(2026, 11, 15);
     let list = [p.clone()];
     let state = open(1, &p, when);
-    let att = born(attestation(1, 1, None, when, None), date(1, 1, 1));
+    let att = born(attestation(1, 1, None, when, None), date(1900, 1, 1));
     let state = plan_attest(&state, &list, &huge, Some(&att), None, when)
         .unwrap()
         .state;

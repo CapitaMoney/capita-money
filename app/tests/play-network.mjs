@@ -61,6 +61,7 @@ function accountBytes(a) {
     Uint8Array.of(0), zero(16 + 8), // no new-member hold (ADR 0044): the gift comes at once
     zero(8 + 16 + 8), u64(a.paidUntil), u64(a.paidUntil), zero(8 + 8), zero(8 + 8), Uint8Array.of(0),
     zero(8 + 8 + 8), u64(a.moves), zero(8),
+    zero(1 + 16 + 1 + 8 + 8), // the years of life (ADR 0120): the alpha rules have them off
   );
 }
 

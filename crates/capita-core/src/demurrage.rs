@@ -128,6 +128,13 @@ pub(crate) fn settle_to(
     }
     next.demurrage_settled_at = upto;
     next.demurrage_carry = carry;
+    // What may not leave the account is never more than what is there or
+    // still to be created.
+    let rest = balance.positive_part().checked_sub(total);
+    let there = rest
+        .unwrap_or(Amount::ZERO)
+        .checked_add(next.issuance.carried)?;
+    next.years.locked = next.years.locked.min(there);
     Ok(total)
 }
 

@@ -32,6 +32,8 @@ use crate::people::{Growth, Plot, World};
 pub fn ladder_rules(set: &RuleSet) -> Result<(Params, EscrowRules), String> {
     let mut params = set.params().map_err(|e| e.to_string())?;
     params.issuance.policy.payout = PayoutPolicy::AgeLadder;
+    // What the two signals would decide; in force they are off (O149).
+    params.issuance.dose.signals = true;
     let times = &set.market.escrow;
     let escrow = EscrowRules {
         send_within: times.send_within.value.0,
@@ -41,6 +43,73 @@ pub fn ladder_rules(set: &RuleSet) -> Result<(Params, EscrowRules), String> {
         keep_ended: times.keep_ended.value.0,
     };
     Ok((params, escrow))
+}
+
+/// The rules of ADR 0120: every year of life pays once, 1 Given per year of
+/// age for good. `back_pay_days`: how often a past year comes; `None`: the
+/// welcome gift as before, for comparison.
+pub fn years_rules(
+    set: &RuleSet,
+    back_pay_days: Option<u16>,
+) -> Result<(Params, EscrowRules), String> {
+    let (mut params, escrow) = ladder_rules(set)?;
+    params.issuance.dose.signals = false;
+    params.issuance.years.on = back_pay_days.is_some();
+    params.issuance.years.back_pay_days = back_pay_days.unwrap_or(0);
+    params
+        .validate()
+        .map_err(|e| format!("the rules do not fit: {e:?}"))?;
+    Ok((params, escrow))
+}
+
+/// The tables of ADR 0120: what the past brings into the world.
+pub fn past(set: &RuleSet) -> Result<String, String> {
+    let ways = [
+        ("welcome gift, birthdays only", None),
+        ("no past at all", Some(0)),
+        ("a past year every day", Some(1)),
+        ("a past year a week", Some(7)),
+        ("a past year a month", Some(30)),
+    ];
+    let shapes = [
+        ("the crowd joins over ten years", World::middle()),
+        (
+            "everybody joins in year 1",
+            World {
+                growth: Growth::Flat,
+                ..World::middle()
+            },
+        ),
+    ];
+    let mut out = String::new();
+    for (name, world) in shapes {
+        let runs = all(&ways, |(_, days)| {
+            let (params, escrow) = years_rules(set, *days)?;
+            live(&params, escrow, world).map_err(|b| b.0)
+        });
+        let runs: Vec<Run> = runs.into_iter().collect::<Result<_, _>>()?;
+        let _ = write!(out, "\n### {name}\n\n| Way |");
+        for year in 1..=world.years {
+            let _ = write!(out, " created in year {year} |");
+        }
+        out.push_str(" exist at the end | per living member |\n|---|");
+        out.push_str(&"---|".repeat(world.years as usize + 2));
+        out.push('\n');
+        for ((way, _), run) in ways.iter().zip(&runs) {
+            let _ = write!(out, "| {way} |");
+            for year in &run.years {
+                let _ = write!(out, " {} |", year.issued / 100);
+            }
+            let members = u128::try_from(run.members.1.max(1)).unwrap_or(1);
+            let _ = writeln!(
+                out,
+                " {} | {} |",
+                run.supply / 100,
+                run.supply / 100 / members
+            );
+        }
+    }
+    Ok(out)
 }
 
 /// One finished run.
@@ -70,6 +139,7 @@ pub fn books(params: &Params) -> Books {
         seed: rules.welcome.seed.cents(),
         lid: rules.dose.working_age_lid,
         elderly: u64::from(rules.dose.elderly_factor.ppm()) / 10_000,
+        years: rules.years.on.then(|| u32::from(rules.years.back_pay_days)),
     }
 }
 

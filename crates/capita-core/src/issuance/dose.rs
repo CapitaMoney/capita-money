@@ -290,10 +290,12 @@ impl DoseStep {
     }
 
     /// Whether the step is decided anew on `date` (`day` as a number): the
-    /// step date, once the step has stood for a whole window.
+    /// step date, once the step has stood for a whole window; never while
+    /// the signals are off.
     #[must_use]
     pub fn is_due(&self, rules: &DoseParams, date: Date, day: u32) -> bool {
-        (date.month(), date.day()) == (rules.step_month, rules.step_day)
+        rules.signals
+            && (date.month(), date.day()) == (rules.step_month, rules.step_day)
             && day.saturating_sub(self.since) >= u32::from(rules.window_days)
     }
 

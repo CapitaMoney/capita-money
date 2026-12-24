@@ -42,10 +42,11 @@ use alloc::vec::Vec;
 use crate::account::{AccountState, AccountStatus, LoanState};
 use crate::attributes::{Attestation, VerificationLevel};
 use crate::errors::CoreError;
-use crate::issuance::{carry_forward, take_birth};
+use crate::issuance::years::{self, step_stated};
+use crate::issuance::{carry_forward, level_at, take_birth};
 use crate::params::{check_sequence, in_force_at, Params};
 use crate::plan::{begin, next_op, require_active, require_settled};
-use crate::ports::{Event, LedgerOp, PayoutDays, TransferPurpose};
+use crate::ports::{BurnReason, Event, LedgerOp, PayoutDays, TransferPurpose};
 use crate::types::{Amount, Balance, Timestamp};
 
 /// The outcome of [`plan_move`]: both accounts change together. The host
@@ -101,6 +102,9 @@ pub fn plan_move(
     if attestation.issued_at > now || attestation.expires_at.is_some_and(|end| end <= now) {
         return Err(CoreError::AttestationNotValid);
     }
+    if step_stated(&attestation.attributes)?.is_some() {
+        return Err(CoreError::AttestationNotValid);
+    }
     let bound = from
         .person
         .is_some_and(|p| p == attestation.person || attestation.replaces == Some(p));
@@ -121,6 +125,10 @@ pub fn plan_move(
     // Everything accrued so far, on either side, under the old conditions.
     carry_forward(&mut old, list, days, now)?;
     carry_forward(&mut new, list, days, now)?;
+    // Years of life the new key claimed before it was known who holds it
+    // were paid under the old one already, or will be (ADR 0120).
+    let twice = years::follow(&old, &mut new);
+    old.years.locked = Amount::ZERO;
     if !old.issuance.carried.is_zero() {
         new.issuance.carried_ripe_at = if new.issuance.carried.is_zero() {
             old.issuance.carried_ripe_at
@@ -132,6 +140,20 @@ pub fn plan_move(
     }
     let mut ops = Vec::new();
     let mut events = Vec::new();
+    if !twice.is_zero() {
+        ops.push(LedgerOp::Burn {
+            id: next_op(&mut new)?,
+            from: to.id,
+            amount: twice,
+            reason: BurnReason::PaidTwice,
+        });
+        events.push(Event::Burnt {
+            account: to.id,
+            amount: twice,
+            reason: BurnReason::PaidTwice,
+            at: now,
+        });
+    }
     if !rest.is_zero() {
         ops.push(LedgerOp::Transfer {
             id: next_op(&mut old)?,
@@ -161,8 +183,12 @@ pub fn plan_move(
     // earns no second one.
     new.born = from.born;
     new.welcome_gift_made = from.welcome_gift_made || to.welcome_gift_made;
-    // So does a new-member hold not over yet: a new key does not end it.
-    new.held_until = from.held_until.or(to.held_until);
+    // So does a new-member hold not over yet: a new key does not end it. One
+    // of the new key's own was about the years just given back.
+    new.held_until = from.held_until;
+    if level_at(from, now) < params.issuance.min_level {
+        years::resume(&mut new, now);
+    }
     take_birth(&mut new, params, days, attestation.born, now)?;
 
     old.person = None;

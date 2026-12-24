@@ -22,7 +22,7 @@ use capita_core::types::{Amount, Date, Timestamp};
 use capita_economy::host::{Figures, Host, Memory, Who};
 use capita_economy::life::Economy;
 use capita_economy::people::{Growth, Plot, World};
-use capita_economy::report::{books, frozen, ladder_rules, live, percent};
+use capita_economy::report::{books, frozen, ladder_rules, live, percent, years_rules};
 use capita_rulefile::RuleSet;
 
 fn rules() -> (Params, EscrowRules) {
@@ -77,6 +77,21 @@ fn the_other_formulas_and_switches_keep_the_books_too() {
     params.issuance.dose.working_age_lid = true;
     live(&params, escrow, small()).unwrap();
     live(&frozen(&params, 4), escrow, small()).unwrap();
+}
+
+/// The books of the simulation read rule 5 v0.97 a second time: the past
+/// flows in while a check holds, birthdays come on top, no welcome gift.
+#[test]
+fn every_year_of_life_pays_once_in_the_books_too() {
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rules/alpha.toml");
+    let set = RuleSet::read(&file).unwrap();
+    let created = |days| {
+        let (params, escrow) = years_rules(&set, days).unwrap();
+        let run = live(&params, escrow, small()).unwrap_or_else(|b| panic!("{days:?}: {}", b.0));
+        run.years.iter().map(|y| y.issued).sum::<u128>()
+    };
+    let (none, month, week) = (created(Some(0)), created(Some(30)), created(Some(7)));
+    assert!(none < month && month < week, "{none} {month} {week}");
 }
 
 #[test]

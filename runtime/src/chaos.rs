@@ -23,8 +23,10 @@
 use std::collections::BTreeSet;
 
 use capita_core::account::AccountStatus;
-use capita_core::attributes::VerificationLevel;
+use capita_core::attributes::{AttrValue, Attribute, VerificationLevel};
 use capita_core::escrow::{Delivery, Verdict as Sale};
+use capita_core::issuance::policy::PayoutPolicy;
+use capita_core::issuance::years::StepKind;
 use capita_core::quota::Sender;
 use capita_core::types::{Amount, Date, Timestamp};
 use capita_credential::encoding::{claim_bytes, revocation_bytes};
@@ -249,7 +251,7 @@ impl Chaos {
     #[allow(clippy::too_many_lines)]
     fn call(&mut self) -> (Option<AccountId>, RuntimeCall) {
         // Who can do it mostly tries it: a storm of refusals tests little.
-        let what = self.below(52);
+        let what = self.below(55);
         let who = match what {
             5..=7 | 25 | 26 | 29..=31 => self.somebody(has_money),
             27 | 28 | 36 | 39 | 40 | 48..=50 => self.somebody(verified),
@@ -615,6 +617,22 @@ impl Chaos {
                 }
                 .into(),
             ),
+            51..=53 => {
+                // One verification step, sometimes with somebody else's face.
+                let person = match self.below(5) {
+                    0 => self.person_of(&to),
+                    _ => self.person_of(&who),
+                };
+                let step = self.dice.below(StepKind::ALL.len() as u32);
+                let mut claim = self.claim(person, &who, 1);
+                claim.born = None;
+                claim.attributes = vec![Attribute {
+                    key: StepKind::ALL[step as usize].attribute(),
+                    value: AttrValue(1),
+                }];
+                let signature = signed(&claim);
+                user(pallet_capita_credential::Call::prove { claim, signature }.into())
+            }
             _ => user(pallet_capita_market::Call::settle { number: sale }.into()),
         }
     }
@@ -878,6 +896,7 @@ const EVERYTHING: &[&str] = &[
     "Capita(Call::transfer",
     "Credential(Call::complete_move",
     "Credential(Call::present",
+    "Credential(Call::prove",
     "Credential(Call::renew",
     "Credential(Call::request_move",
     "Credential(Call::revoke",
@@ -894,11 +913,48 @@ const EVERYTHING: &[&str] = &[
     "Works(Call::sanction",
 ];
 
+/// Writes the whole state, as `upgrade.rs` reads it: what a later runtime
+/// has to take over (ADR 0082). To be made before a stored record changes
+/// its form: `CAPITA_SAVE_STATES=<dir> CAPITA_CHAOS_SEEDS=2 cargo test … chaos`.
+fn save(path: &std::path::Path) {
+    let mut pairs = Vec::<(Vec<u8>, Vec<u8>)>::new();
+    let mut key = Vec::new();
+    while let Some(next) = sp_io::storage::next_key(&key) {
+        let value = sp_io::storage::get(&next).unwrap_or_default();
+        pairs.push((next.clone(), value.to_vec()));
+        key = next;
+    }
+    std::fs::write(path, pairs.encode()).unwrap();
+}
+
+/// Two of three storms rage while every year of life pays once (ADR 0120):
+/// the past flowing in after the document, or a year claimed by each step.
+fn years_of_life(seed: u64) {
+    pallet_capita::ParamsVersions::<Runtime>::mutate(0, |rules| {
+        let rules = &mut rules.as_mut().unwrap().issuance;
+        if seed.is_multiple_of(3) {
+            return;
+        }
+        rules.policy.payout = PayoutPolicy::AgeLadder;
+        rules.years.on = true;
+        if seed % 3 == 2 {
+            rules.years.back_pay_days = 0;
+            rules.years.next_year_days = 60;
+            for step in &mut rules.years.steps {
+                step.open = true;
+                step.years = u8::from(step.kind != StepKind::Email);
+            }
+        }
+        assert_eq!(rules.years.validate(true), Ok(()));
+    });
+}
+
 /// One storm. Returns how many calls went through, by name.
 fn storm(seed: u64, steps: u32) -> std::collections::BTreeMap<String, u32> {
     let mut done = std::collections::BTreeMap::<String, u32>::new();
     crate::tests::new_ext(sp_genesis_builder::LOCAL_TESTNET_RUNTIME_PRESET).execute_with(|| {
         let mut chaos = Chaos::begin(seed);
+        years_of_life(seed);
         for step in 0..steps {
             if step % GENERATION == GENERATION - 1 {
                 chaos.grow();
@@ -952,6 +1008,9 @@ fn storm(seed: u64, steps: u32) -> std::collections::BTreeMap<String, u32> {
                     chaos.log.join("\n")
                 );
             }
+        }
+        if let Some(dir) = std::env::var_os("CAPITA_SAVE_STATES") {
+            save(&std::path::Path::new(&dir).join(format!("storm-{seed}.state")));
         }
         if let Err(stuck) = nothing_is_stuck(&mut chaos) {
             panic!("seed {seed}, after the storm: {stuck}");

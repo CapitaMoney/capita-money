@@ -84,6 +84,8 @@ pub enum BurnReason {
     Demurrage,
     /// Balance of a closed account.
     AccountClosed,
+    /// Years of life one person claimed under two keys (ADR 0120).
+    PaidTwice,
 }
 
 /// Why money moves between two accounts.

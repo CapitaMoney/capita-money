@@ -13,7 +13,7 @@ const FILES = ["./", "index.html", "app.js", "opening.js",
   // the face check on the phone (ADR 0038); its module (11 MB) loads when a check is made
   "native/ondevice.js", "native/face-worker.js", "native/unlock.js",
   // the features (features/list.js)
-  "features/list.js", "features/wallet/index.js", "features/wallet/logic.js", "features/wallet/money.js",
+  "features/list.js", "features/wallet/index.js", "features/wallet/logic.js", "features/wallet/money.js", "features/wallet/years.js",
   "features/kudos/index.js",
   // the order of a shop (ADR 0091)
   "features/shop/index.js", "features/shop/order.js", "features/shop/rules.js",

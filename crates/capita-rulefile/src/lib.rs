@@ -42,6 +42,7 @@ use std::path::Path;
 use capita_core::issuance::policy::{
     BackingPolicy, DistributionPolicy, PayoutPolicy, Policies, ReleasePolicy,
 };
+use capita_core::issuance::years::{StepKind, StepRule, YearsParams};
 use capita_core::params::{
     AgeGroup, AgeGroups, BackingParams, BaselineParams, CapParams, ClosedBalance, CountryCap,
     CountryGni, DemurrageParams, DoseParams, GniParams, IssuanceParams, LadderStep, LoanParams,
@@ -340,6 +341,43 @@ pub struct DoseRules {
     pub working_age_lid: Rule<bool>,
     /// Pension age × this.
     pub elderly_factor: Rule<Multiplier>,
+    /// Whether the two signals decide; off: the ladder stays on `start`.
+    pub signals: Rule<bool>,
+}
+
+/// One verification step (`[[issuance.years.step]]`), in the order the app
+/// shows them.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct YearStep {
+    /// Which: a name of `capita_core::issuance::years::StepKind`.
+    pub name: String,
+    /// The years of life it claims at once.
+    pub years: u8,
+    /// Whether it is offered now.
+    pub open: bool,
+    /// How firm the step is.
+    pub status: Status,
+    /// Where it comes from.
+    pub source: String,
+    /// What it means.
+    pub note: String,
+}
+
+/// One verification per year of life (rules 4 and 5, ADR 0120).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct YearsRules {
+    /// In force.
+    pub on: Rule<bool>,
+    /// The step the full payout by the real age begins with.
+    pub full_from: Rule<String>,
+    /// Days between two past years that flow in; 0 = they do not.
+    pub back_pay_days: Rule<u16>,
+    /// Days until who stopped may claim the next year.
+    pub next_year_days: Rule<u16>,
+    /// The steps.
+    pub step: Vec<YearStep>,
 }
 
 /// The payout schedule (rule 4 v0.41, ADR 0036).
@@ -371,6 +409,8 @@ pub struct Issuance {
     pub new_member_hold_days: Rule<u16>,
     /// The age ladder and its two use signals.
     pub dose: DoseRules,
+    /// One verification per year of life.
+    pub years: YearsRules,
     /// The money of children.
     pub kids: Kids,
     /// How far back a claim reaches.
@@ -1238,7 +1278,43 @@ impl RuleSet {
                 empty_below: i.dose.empty_below.value.0,
                 working_age_lid: i.dose.working_age_lid.value,
                 elderly_factor: i.dose.elderly_factor.value.0,
+                signals: i.dose.signals.value,
             },
+            years: self.years()?,
+        })
+    }
+
+    /// One verification per year of life (`issuance.years.*`).
+    fn years(&self) -> Result<YearsParams, Error> {
+        let y = &self.issuance.years;
+        let kind = |path: &str, name: &str| {
+            StepKind::from_name(name).ok_or_else(|| {
+                let known: Vec<_> = StepKind::ALL
+                    .iter()
+                    .map(|k| format!("\"{}\"", k.name()))
+                    .collect();
+                Error::at(
+                    path,
+                    format!("unknown name \"{name}\"; known: {}", known.join(", ")),
+                )
+            })
+        };
+        Ok(YearsParams {
+            on: y.on.value,
+            steps: y
+                .step
+                .iter()
+                .map(|s| {
+                    Ok(StepRule {
+                        kind: kind("issuance.years.step", &s.name)?,
+                        years: s.years,
+                        open: s.open,
+                    })
+                })
+                .collect::<Result<Vec<_>, Error>>()?,
+            full_from: kind("issuance.years.full_from", &y.full_from.value)?,
+            back_pay_days: y.back_pay_days.value,
+            next_year_days: y.next_year_days.value,
         })
     }
 
@@ -2109,7 +2185,42 @@ impl RuleSet {
                 &i.dose.elderly_factor,
                 i.dose.elderly_factor.value.to_string(),
             ),
+            value(
+                "issuance.dose.signals",
+                &i.dose.signals,
+                i.dose.signals.value.to_string(),
+            ),
+            value(
+                "issuance.years.on",
+                &i.years.on,
+                i.years.on.value.to_string(),
+            ),
+            value(
+                "issuance.years.full_from",
+                &i.years.full_from,
+                i.years.full_from.value.clone(),
+            ),
+            value(
+                "issuance.years.back_pay_days",
+                &i.years.back_pay_days,
+                i.years.back_pay_days.value.to_string(),
+            ),
+            value(
+                "issuance.years.next_year_days",
+                &i.years.next_year_days,
+                i.years.next_year_days.value.to_string(),
+            ),
         ]);
+        lines.extend(i.years.step.iter().map(|s| Line {
+            path: format!("issuance.years.step, {}", s.name),
+            value: format!(
+                "claims {} year(s), {}",
+                s.years,
+                if s.open { "open" } else { "closed" }
+            ),
+            status: s.status,
+            source: s.source.clone(),
+        }));
         lines.extend([
             value(
                 "issuance.claim_window",

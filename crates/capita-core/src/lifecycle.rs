@@ -23,6 +23,7 @@ use alloc::vec::Vec;
 use crate::account::{AccountState, AccountStatus, CapRamp, IssuanceState, LoanState};
 use crate::attributes::{Attestation, VerificationLevel};
 use crate::errors::CoreError;
+use crate::issuance::years::{self, step_stated, YearsOfLife};
 use crate::issuance::{cap_at, carry_forward, effective_rate, level_at, take_birth};
 use crate::params::{check_sequence, in_force_at, ClosedBalance, Params};
 use crate::plan::{begin, next_op, require_active, require_settled, Plan};
@@ -69,6 +70,7 @@ pub fn plan_open(id: AccountId, params: &Params, now: Timestamp) -> Result<Plan,
         last_seen: now,
         next_op_seq: 0,
         revision: 1,
+        years: YearsOfLife::default(),
     };
     state.issuance.rate = effective_rate(params, &state, now)?;
     let events = vec![Event::AccountOpened {
@@ -133,6 +135,10 @@ pub fn plan_attest(
     if att.issued_at > now || att.expires_at.is_some_and(|end| end <= now) {
         return Err(CoreError::AttestationNotValid);
     }
+    // A step (ADR 0120) says nothing about who somebody is.
+    if step_stated(&att.attributes)?.is_some() {
+        return Err(CoreError::AttestationNotValid);
+    }
     // Bound to another identifier: only if this statement says that the
     // person was known under exactly that one before.
     if state
@@ -150,7 +156,10 @@ pub fn plan_attest(
         (_, None) => false,
     };
     let born_changed = att.born.is_some_and(|born| state.born != Some(born));
-    if moved || born_changed || level_at(state, now) != att.level {
+    // The full payout may begin now (ADR 0120): birthdays before it are
+    // accounted as what they were.
+    let begins = state.years.until.is_none();
+    if moved || born_changed || begins || level_at(state, now) != att.level {
         carry_forward(&mut next, list, days, now)?;
     }
     if state.residence.is_some() && moved {
@@ -164,6 +173,9 @@ pub fn plan_attest(
     next.level_until = att.expires_at;
     if att.residence.is_some() {
         next.residence = att.residence;
+    }
+    if level_at(state, now) < params.issuance.min_level {
+        years::resume(&mut next, now);
     }
     take_birth(&mut next, params, days, att.born, now)?;
     Ok(Plan::of(next))
@@ -289,11 +301,14 @@ pub fn plan_set_status(
                 next.issuance.paid_since_anchor = Amount::ZERO;
                 next.issuance.paid_until = now;
                 next.issuance.rate = effective_rate(params, &next, now)?;
+                years::resume(&mut next, now);
             }
         }
         AccountStatus::Frozen => {}
         AccountStatus::Closed => {
             next.issuance.carried = Amount::ZERO;
+            // Nothing is left that could stay in the account.
+            next.years.locked = Amount::ZERO;
             let rest = balance.positive_part();
             if params.closed_balance == ClosedBalance::Burn && !rest.is_zero() {
                 require_settled(state, params, now)?;

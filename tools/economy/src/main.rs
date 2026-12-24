@@ -24,13 +24,15 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use capita_economy::people::World;
-use capita_economy::report::{in_percent, ladder, ladder_rules, live};
+use capita_economy::report::{in_percent, ladder, ladder_rules, live, past};
 use capita_rulefile::RuleSet;
 
 const USAGE: &str = "usage: economy ladder [--part NAME] [--rules FILE]
+       economy past [--rules FILE]
        economy run [--people N] [--years N] [--wants CAPITA] [--seed N] [--rules FILE]
   ladder  the tables of docs/payout-ladder-values.md, as Markdown; --part: one of
           worlds leftover groups sizes dates shocks guesses switches
+  past    the tables of docs/adr/0120: what the years of life before the check bring
   run     one world, year by year; stops at the first cent too many or too few";
 
 fn main() -> ExitCode {
@@ -74,6 +76,7 @@ fn run(args: Vec<String>) -> Result<String, String> {
     let (params, escrow) = ladder_rules(&set)?;
     match command.as_str() {
         "ladder" => ladder(&params, escrow, part.as_deref()).map_err(|b| b.0),
+        "past" => past(&set),
         "run" => {
             let run = live(&params, escrow, world).map_err(|b| b.0)?;
             let mut text = String::from(

@@ -24,6 +24,7 @@ use crate::attributes::{AttrKey, VerificationLevel};
 use crate::errors::CoreError;
 use crate::issuance::dose::MAX_WINDOW_DAYS;
 use crate::issuance::policy::Policies;
+use crate::issuance::years::YearsParams;
 use crate::types::{
     Amount, CountryCode, Date, Duration, Factor, ParamsVersion, Rate, Share, TierId, Timestamp,
 };
@@ -380,6 +381,8 @@ pub struct DoseParams {
     pub working_age_lid: bool,
     /// Pension age counts its years × this.
     pub elderly_factor: Factor,
+    /// Whether the two signals decide. Off: the ladder stays on `start`.
+    pub signals: bool,
 }
 
 /// The payout schedule (rule 4 v0.41, ADR 0036; rules file `issuance.*`):
@@ -428,6 +431,8 @@ pub struct IssuanceParams {
     pub new_member_hold_days: u16,
     /// The age ladder and its two use signals (ADR 0050).
     pub dose: DoseParams,
+    /// One verification per year of life (ADR 0120).
+    pub years: YearsParams,
 }
 
 impl IssuanceParams {
@@ -480,7 +485,9 @@ impl IssuanceParams {
                 empty_below: Share::ZERO,
                 working_age_lid: false,
                 elderly_factor: Factor::ONE,
+                signals: true,
             },
+            years: YearsParams::off(),
         }
     }
 
@@ -545,7 +552,7 @@ impl IssuanceParams {
                 "the window of the use signals is not between 1 and 365 days",
             ));
         }
-        Ok(())
+        self.years.validate(self.follows_ladder())
     }
 }
 
@@ -694,6 +701,11 @@ impl Params {
             }
         }
         self.issuance.validate()?;
+        if self.issuance.years.on && self.ladder.iter().any(|s| !s.rate.amount().is_zero()) {
+            return Err(CoreError::InvalidParams(
+                "years of life besides a rate of the ladder",
+            ));
+        }
         if self.caps.period.is_zero() {
             return Err(CoreError::InvalidParams("cap period is zero"));
         }
@@ -769,6 +781,14 @@ impl Params {
         if self.valid_from <= prev.valid_from {
             return Err(CoreError::InvalidParams(
                 "start time not after the previous version",
+            ));
+        }
+        // The numbers of a day follow the rules at its beginning: the first
+        // past year, due at once, would be paid by the formula before.
+        let begins = self.issuance.years.on && !prev.issuance.years.on;
+        if begins && !self.valid_from.secs().is_multiple_of(Duration::DAY.secs()) {
+            return Err(CoreError::InvalidParams(
+                "years of life begin at the beginning of a day (UTC)",
             ));
         }
         Ok(())
