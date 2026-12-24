@@ -6,11 +6,18 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { calls } from "../features/chat/call.js";
 
-const soon = () => new Promise((r) => setTimeout(r, 5));
-
-/** Two phones; `hold` keeps steps back until it is called. */
+/**
+ * Two phones. What goes from one to the other, and a connection that comes up,
+ * takes a turn of the event loop; `quiet()` waits until nothing of it is on
+ * its way any more, however busy the computer is. `hold` keeps steps back
+ * until `release`.
+ */
 function pair({ ringSecs = 45, quietSecs = 0, camera, elsewhere } = {}) {
   const open = new Set();
+  let busy = 0;
+  const later = (what) => { busy++; setImmediate(() => { busy--; what(); }); };
+  // Between two turns all promises are dealt with, so nothing new comes after busy is 0.
+  const quiet = async () => { do await new Promise((r) => setImmediate(r)); while (busy); };
   function stream() {
     const tracks = ["audio", "video"].map((kind) => ({ kind, enabled: true, stop() { open.delete(this); } }));
     tracks.forEach((t) => open.add(t));
@@ -25,7 +32,7 @@ function pair({ ringSecs = 45, quietSecs = 0, camera, elsewhere } = {}) {
     async setRemoteDescription(d) { if (d.sdp === "nonsense") throw new Error("sdp"); this.remoteDescription = d; this.#both(); }
     #both() {
       if (!this.localDescription || !this.remoteDescription) return;
-      setTimeout(() => { this.connectionState = "connected"; this.onconnectionstatechange?.(); });
+      later(() => { this.connectionState = "connected"; this.onconnectionstatechange?.(); });
     }
     close() { this.closed = true; }
   }
@@ -42,25 +49,25 @@ function pair({ ringSecs = 45, quietSecs = 0, camera, elsewhere } = {}) {
         const step = { call: ring ?? id, chat: me, what, text: text ?? "", at: n, age: 0 };
         sent.push(step);
         const go = () => phones[other].heard(step);
-        if (held) held.push(go); else setTimeout(go);
+        if (held) held.push(go); else later(go);
         return id;
       },
     }), { log, sent });
   }
-  return { ...phones, open, Peer, hold() { held = []; }, release() { const all = held; held = null; all.forEach((go) => go()); } };
+  return { ...phones, open, Peer, quiet, hold() { held = []; }, release() { const all = held; held = null; all.forEach((go) => go()); } };
 }
 
 test("called, taken, talking, over; the cameras go off", async () => {
   const p = pair();
   await p.ada.start("ben");
-  await soon();
+  await p.quiet();
   assert.equal(p.ben.current().state, "ringing");
   // Until it is taken the called phone did nothing: no camera, no connection.
   assert.equal(p.open.size, 2);
   assert.equal(p.Peer.all.length, 1);
   assert.deepEqual(p.Peer.all[0].settings, { iceServers: [{ urls: ["stun:x"] }] });
   await p.ben.take();
-  await soon();
+  await p.quiet();
   assert.deepEqual([p.ada.current().state, p.ben.current().state], ["talking", "talking"]);
   assert.equal(p.ada.toggle("audio"), false);
   assert.equal(p.ada.toggle("audio"), true);
@@ -75,30 +82,33 @@ test("called, taken, talking, over; the cameras go off", async () => {
   p.ada.hidden(false);
   assert.equal(camera.enabled, false);
   p.ada.end();
-  await soon();
+  await p.quiet();
   assert.deepEqual([...new Set(p.ada.log)], ["calling", "joining", "talking", "over"]);
   assert.deepEqual([...new Set(p.ben.log)], ["ringing", "joining", "talking", "over"]);
   assert.equal(p.open.size, 0);
   assert.ok(p.Peer.all.every((c) => c.closed));
 });
 
-test("not taken, given up, nobody there, too late", async () => {
-  const p = pair({ ringSecs: 0.03 });
+test("not taken, given up, nobody there, too late", async (test) => {
+  test.mock.timers.enable({ apis: ["setTimeout"] });
+  const p = pair({ ringSecs: 45 });
   await p.ada.start("ben");
-  await soon();
+  await p.quiet();
   p.ben.end();
-  await soon();
+  await p.quiet();
   assert.deepEqual([p.ada.log.at(-1), p.ben.log.at(-1)], ["refused", "over"]);
   await p.ada.start("ben");
-  await soon();
+  await p.quiet();
   p.ada.end();
-  await soon();
+  await p.quiet();
   assert.equal(p.ben.log.at(-1), "missed");
   await p.ada.start("ben");
-  await new Promise((r) => setTimeout(r, 60));
+  await p.quiet();
+  test.mock.timers.tick(45_000);
+  await p.quiet();
   assert.deepEqual([p.ada.log.at(-1), p.ben.log.at(-1)], ["no-answer", "missed"]);
   assert.equal(p.open.size, 0);
-  p.ben.heard({ call: "x", chat: "ada", what: "ring", text: "offer", age: 1 });
+  p.ben.heard({ call: "x", chat: "ada", what: "ring", text: "offer", age: 46 });
   assert.deepEqual([p.ben.current(), p.ben.log.at(-1)], [null, "missed"]);
 });
 
@@ -110,7 +120,7 @@ test("both call each other at once: one call, nobody has to take it", async () =
     for (const x of [p.ada, p.ben]) x.toggle("audio");
     await both;
     if (!early) p.release();
-    await soon(); await soon();
+    await p.quiet();
     assert.deepEqual([p.ada.current()?.state, p.ben.current()?.state], ["talking", "talking"]);
     assert.equal(p.ada.current().ring, p.ben.current().ring);
     assert.equal(p.open.size, 4);
@@ -122,7 +132,7 @@ test("both call each other at once: one call, nobody has to take it", async () =
 test("steps of other calls, other chats and broken ones do nothing", async () => {
   const p = pair();
   await p.ada.start("ben");
-  await soon();
+  await p.quiet();
   const { ring } = p.ada.current();
   // Somebody else knows the id, or Ben names another call.
   p.ada.heard({ call: ring, chat: "eve", what: "answer", text: "answer", age: 0 });
@@ -138,7 +148,7 @@ test("steps of other calls, other chats and broken ones do nothing", async () =>
   assert.equal(p.ada.sent.filter((x) => x.what === "end").length, 1);
   // An answer no browser can read ends the call and says so.
   p.ada.heard({ call: ring, chat: "ben", what: "answer", text: "nonsense", age: 0 });
-  await soon();
+  await p.quiet();
   assert.equal(p.ada.current(), null);
   assert.equal(p.ben.log.at(-1), "missed");
 });
@@ -162,17 +172,18 @@ test("ended while the camera starts: it goes off again", async () => {
 test("not now: quiet for a while; and nobody rings without end", async () => {
   const p = pair({ quietSecs: 60 });
   await p.ada.start("ben");
-  await soon();
+  await p.quiet();
   p.ben.end();
-  await soon();
+  await p.quiet();
   await p.ada.start("ben");
-  await soon();
+  await p.quiet();
   assert.deepEqual([p.ben.current(), p.ben.log.at(-1)], [null, "missed"]);
   const ring = (call) => p.ben.heard({ call, chat: "eve", what: "ring", text: "offer", at: 1, age: 0 });
   const end = (call) => p.ben.heard({ call, chat: "eve", what: "end", text: "", at: 2, age: 0 });
   for (const id of ["1", "2", "3"]) { ring(id); assert.equal(p.ben.current().ring, id); end(id); }
   ring("4");
   assert.equal(p.ben.current(), null);
+  p.ada.end();
 });
 
 test("late steps: an ended call does not ring, an older one does not replace a newer", () => {
