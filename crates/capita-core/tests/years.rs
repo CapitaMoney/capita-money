@@ -495,9 +495,8 @@ fn a_step_says_nothing_about_who_somebody_is() {
         key: StepKind::Selfie.attribute(),
         value: AttrValue(1),
     }];
-    let refused = |att: &Attestation| {
-        plan_attest(&state, &list, &ONE, Some(att), None, start).map(|_| ())
-    };
+    let refused =
+        |att: &Attestation| plan_attest(&state, &list, &ONE, Some(att), None, start).map(|_| ());
     assert_eq!(refused(&att), Err(CoreError::AttestationNotValid));
     // Nor hidden among others.
     att.attributes.push(Attribute {
@@ -531,7 +530,10 @@ fn members_of_a_running_chain_get_what_everybody_gets() {
 
     // The same state, rebuilt for an account of an older runtime.
     let years = YearsOfLife::of_member(born, start, at(2027, 6, 1), at(2027, 6, 1)).unwrap();
-    assert_eq!((years.claimed, years.until, years.birthday), (1, Some(39), 40));
+    assert_eq!(
+        (years.claimed, years.until, years.birthday),
+        (1, Some(39), 40)
+    );
     let baby = YearsOfLife::of_member(date(2026, 12, 1), start, start, start).unwrap();
     assert_eq!((baby.claimed, baby.until, baby.birthday), (0, Some(0), 0));
 }

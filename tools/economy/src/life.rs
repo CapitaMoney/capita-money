@@ -57,6 +57,11 @@ struct Person {
     spent: bool,
     /// The welcome gift was fetched.
     fetched: bool,
+    /// Years of life before the first check, how many of them were paid, and
+    /// the day from which the wait for the next one counts.
+    lived: u16,
+    past: u16,
+    past_from: u32,
 }
 
 /// What happens to a member on a day.
@@ -66,6 +71,8 @@ enum Plan {
     First(Who),
     /// The yearly check, and the payout with it.
     Birthday(Who),
+    /// The past still flows in: a payout between two birthdays.
+    Past(Who),
     /// A shopping trip.
     Shop(Who),
     /// A purchase goes on: sent, then received.
@@ -117,6 +124,9 @@ pub struct Books {
     /// From 65 on a payout is worth this much, in percent
     /// (`issuance.dose.elderly_factor`).
     pub elderly: u64,
+    /// Every year of life pays once (ADR 0120): no welcome gift, one past
+    /// year comes every so many days (0: none does). `None`: switched off.
+    pub years: Option<u32>,
 }
 
 impl Books {
@@ -293,13 +303,17 @@ impl<H: Host> Economy<H> {
             .verify(who, birth, until)
             .map_err(|e| self.broken("first check", &e))?;
         let paid = self.paid_today();
+        let date = Date::from_day_number(self.today).unwrap_or(birth);
         self.people.push(Person {
             kind,
             born: birth,
             wants,
             until: day,
             paid_to: self.today,
-            gift: self.books.seed.max(paid),
+            gift: match self.books.years {
+                Some(_) => 0,
+                None => self.books.seed.max(paid),
+            },
             from: self.today + 7,
             parent,
             dead: false,
@@ -307,6 +321,9 @@ impl<H: Host> Economy<H> {
             last: 0,
             spent: false,
             fetched: false,
+            lived: birth.age_on(date),
+            past: 0,
+            past_from: self.today,
         });
         match kind {
             Kind::Maker => self.makers.push(who),
@@ -316,6 +333,9 @@ impl<H: Host> Economy<H> {
         }
         let wait = 7 + self.dice.below(14);
         self.plan(wait, Plan::First(who));
+        if self.past_flows(who).is_some() {
+            self.plan(30, Plan::Past(who));
+        }
         self.next_birthday(who);
         Ok(())
     }
@@ -372,6 +392,14 @@ impl<H: Host> Economy<H> {
                     if self.people[who as usize].kind != Kind::Funnel {
                         let wait = 1 + self.dice.below(36);
                         self.plan(wait, Plan::Shop(who));
+                    }
+                }
+            }
+            Plan::Past(who) => {
+                if self.alive(who) {
+                    self.fetch(who)?;
+                    if self.past_flows(who).is_some() {
+                        self.plan(30, Plan::Past(who));
                     }
                 }
             }
@@ -446,7 +474,12 @@ impl<H: Host> Economy<H> {
         self.host
             .verify(who, birth, until)
             .map_err(|e| self.broken("yearly check", &e))?;
-        self.people[who as usize].until = day;
+        let p = &mut self.people[who as usize];
+        if self.today >= p.until {
+            // Without a check nothing came: the wait begins anew.
+            p.past_from = self.today;
+        }
+        p.until = day;
         self.fetch(who)?;
         self.next_birthday(who);
         Ok(())
@@ -475,6 +508,30 @@ impl<H: Host> Economy<H> {
             }
         }
         self.people[who as usize].paid_to = self.today;
+        // The years before the first check, one by one, while a check holds.
+        while let Some(wait) = self.past_flows(who) {
+            let p = self.people[who as usize];
+            let day = p.past_from + wait;
+            if day > self.today || day >= p.until {
+                break;
+            }
+            let step = Date::from_day_number(day)
+                .ok()
+                .and_then(|date| self.host.paid_on(date))
+                .map_or(0, |a| a.cents());
+            let p = &mut self.people[who as usize];
+            p.past += 1;
+            p.past_from = day;
+            p.gift += self.books.birthday(p.past, step);
+        }
+    }
+
+    /// The days between two past years of `who`, if any is still to come.
+    fn past_flows(&self, who: Who) -> Option<u32> {
+        let p = self.people.get(who as usize)?;
+        self.books
+            .years
+            .filter(|wait| *wait > 0 && p.past < p.lived)
     }
 
     /// Fetches what is due and compares it with the books.

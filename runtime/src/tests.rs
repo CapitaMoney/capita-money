@@ -2034,6 +2034,8 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
         two.push(second);
         // A resident of Germany under the second version: the cap of 10.00.
         state.status = AccountStatus::Active;
+        // That birthday was paid above: once more, for the vector.
+        state.years.birthday = 0;
         state.issuance.paid_until = Timestamp::from_secs(birthday - 86_400);
         let capped = due(&state, &two, birthday + 5);
         assert_eq!(capped, 1_000);

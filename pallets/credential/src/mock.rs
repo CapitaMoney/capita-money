@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use capita_core::account::AccountStatus;
 use capita_core::attributes::{Attestation, AttrKey, VerificationLevel};
+use capita_core::issuance::years::StepKind;
 use capita_core::types::{AccountId as CoreId, Duration, PersonId, Timestamp as Instant};
 use capita_credential::encoding::{claim_bytes, revocation_bytes};
 use capita_credential::types::{
@@ -103,6 +104,8 @@ pub struct World {
     pub status: BTreeMap<AccountId32, AccountStatus>,
     /// Accounts whose identity ended because their person moved away.
     pub retired: BTreeSet<AccountId32>,
+    /// Verification steps proven.
+    pub proven: Vec<(AccountId32, StepKind)>,
     /// Accounts that moved, with where to.
     pub moved: BTreeMap<AccountId32, AccountId32>,
     /// Accounts of children.
@@ -187,6 +190,20 @@ impl pallet_capita_credential::Rules<AccountId32> for RulesStub {
             w.attested.insert(who.clone(), attestation);
             Ok(())
         })
+    }
+
+    fn prove(who: &AccountId32, step: StepKind) -> DispatchResult {
+        world(|w| {
+            if !w.open.contains(who) {
+                return Err(DispatchError::Other("no account"));
+            }
+            w.proven.push((who.clone(), step));
+            Ok(())
+        })
+    }
+
+    fn prove_weight() -> frame_support::weights::Weight {
+        frame_support::weights::Weight::zero()
     }
 
     fn status(who: &AccountId32) -> Option<AccountStatus> {
@@ -329,7 +346,9 @@ pub fn issuer() -> Issuer {
         realm: Realm(1),
         max_level: VerificationLevel(3),
         residence: true,
-        attributes: vec![AttrKey(1)],
+        attributes: core::iter::once(AttrKey(1))
+            .chain(StepKind::ALL.map(StepKind::attribute))
+            .collect(),
         max_validity: Some(Duration::from_secs(2 * 365 * DAY)),
         status: IssuerStatus::Active,
     }

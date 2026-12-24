@@ -73,6 +73,7 @@ pub use weights::WeightInfo;
 
 use capita_core::account::AccountStatus;
 use capita_core::attributes::Attestation;
+use capita_core::issuance::years::StepKind;
 use capita_core::types::PersonId;
 use capita_credential::check::Crypto;
 use capita_credential::types::{PublicKey, Signature};
@@ -114,6 +115,11 @@ pub trait Rules<AccountId> {
     /// is closed. `attestation` is what an identity service now states
     /// about the holder of `to`.
     fn move_account(from: &AccountId, to: &AccountId, attestation: &Attestation) -> DispatchResult;
+    /// Records that the holder of `who` proved a verification step (ADR
+    /// 0120).
+    fn prove(who: &AccountId, step: StepKind) -> DispatchResult;
+    /// What [`Rules::prove`] costs.
+    fn prove_weight() -> frame_support::weights::Weight;
     /// What the runtime does besides when a statement is recorded or an
     /// account moves (the census of voters).
     fn weight() -> frame_support::weights::Weight;
@@ -193,7 +199,8 @@ pub mod pallet {
 
     use capita_core::account::AccountStatus;
     use capita_core::attributes::VerificationLevel;
-    use capita_core::types::Timestamp;
+    use capita_core::issuance::years::{step_stated, StepKind};
+    use capita_core::types::{PersonId, Timestamp};
     use capita_credential::check::{attestation, check_claim, check_revocation, still_counts};
     use capita_credential::errors::CredentialError;
     use capita_credential::types::{
@@ -376,6 +383,19 @@ pub mod pallet {
     #[pallet::storage]
     pub type MoveOf<T: Config> = StorageMap<_, Blake2_128Concat, T::AccountId, T::AccountId>;
 
+    /// Which account an e-mail address, a face, a bank account or a home
+    /// address stands for, by verification step and the key the identity
+    /// service derives from it (ADR 0120): none proves a step for a second
+    /// account. Kept when the account closes.
+    #[pallet::storage]
+    pub type StepHolders<T: Config> =
+        StorageDoubleMap<_, Twox64Concat, StepKind, Blake2_128Concat, PersonId, T::AccountId>;
+
+    /// The same by account: what goes with the person to a new key.
+    #[pallet::storage]
+    pub type StepsOf<T: Config> =
+        StorageDoubleMap<_, Blake2_128Concat, T::AccountId, Twox64Concat, StepKind, PersonId>;
+
     /// Accounts whose holder had locked them before a move or a freeze by
     /// the authority: that lock is there again when these end. Kept apart
     /// from the status, which they replace.
@@ -431,6 +451,17 @@ pub mod pallet {
             level: VerificationLevel,
             /// End of validity, if any.
             expires_at: Option<Timestamp>,
+        },
+        /// The holder of an account proved a verification step.
+        StepProven {
+            /// The account.
+            account: T::AccountId,
+            /// The step.
+            step: StepKind,
+            /// Who stated it.
+            issuer: IssuerId,
+            /// Number of the claim at the issuer.
+            serial: Serial,
         },
         /// An account renewed its membership with the claim it holds.
         Renewed {
@@ -589,6 +620,11 @@ pub mod pallet {
         TooManyAttributeKeys,
         /// The account to move to is not open, locked, or somebody's already.
         TargetNotReady,
+        /// The claim states no verification step, or more than one.
+        NoStep,
+        /// The same e-mail address, face, bank account or home address
+        /// proved this step for another account.
+        StepUsedElsewhere,
     }
 
     impl<T> From<CredentialError> for Error<T> {
@@ -688,6 +724,63 @@ pub mod pallet {
             Ok(())
         }
 
+        /// Prove one verification step with a claim made out to the caller
+        /// (ADR 0120): the next years of life of the account are claimed.
+        /// Such a claim states the step and nothing about the person; the
+        /// claim the account holds stays as it is.
+        #[pallet::call_index(8)]
+        #[pallet::weight(T::WeightInfo::present()
+            .saturating_add(T::Rules::prove_weight())
+            .saturating_add(T::DbWeight::get().reads_writes(1, 2)))]
+        pub fn prove(origin: OriginFor<T>, claim: Claim, signature: Signature) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            ensure!(
+                who.clone().into() == claim.subject.0,
+                Error::<T>::NotSubject
+            );
+            ensure!(!MoveOf::<T>::contains_key(&who), Error::<T>::MovePending);
+            let issuer = Issuers::<T>::get(claim.issuer).ok_or(Error::<T>::UnknownIssuer)?;
+            match Serials::<T>::get(claim.issuer, claim.serial) {
+                Some(SerialState::Presented(_)) => return Err(Error::<T>::AlreadyPresented.into()),
+                Some(SerialState::Revoked) => return Err(Error::<T>::ClaimRevoked.into()),
+                None => {}
+            }
+            let stated = check_claim::<HostCrypto>(
+                &claim,
+                &signature,
+                claim.issuer,
+                &issuer,
+                &Self::audience(),
+                Self::now(),
+            )
+            .map_err(Self::refused)?;
+            // A date of birth comes with the document, which `present` takes.
+            let step = step_stated(&stated.attributes)
+                .ok()
+                .flatten()
+                .filter(|step| *step != StepKind::Document && stated.born.is_none())
+                .ok_or(Error::<T>::NoStep)?;
+            ensure!(
+                StepHolders::<T>::get(step, stated.person).is_none_or(|holder| holder == who),
+                Error::<T>::StepUsedElsewhere
+            );
+            T::Rules::prove(&who, step)?;
+            StepHolders::<T>::insert(step, stated.person, &who);
+            StepsOf::<T>::insert(&who, step, stated.person);
+            Serials::<T>::insert(
+                claim.issuer,
+                claim.serial,
+                SerialState::Presented(who.clone()),
+            );
+            Self::deposit_event(Event::StepProven {
+                account: who,
+                step,
+                issuer: claim.issuer,
+                serial: claim.serial,
+            });
+            Ok(())
+        }
+
         /// Renew the membership of the caller with the claim the account
         /// holds, as long as that claim counts. Needed when a membership
         /// ran out before the claim did.
@@ -780,6 +873,7 @@ pub mod pallet {
             T::WeightInfo::request_move()
                 .saturating_add(T::WeightInfo::stop_move())
                 .saturating_add(T::WeightInfo::complete_move())
+                .saturating_add(Pallet::<T>::steps_weight())
                 .saturating_add(T::Families::weight())
                 .saturating_add(T::Rules::weight())
         )]
@@ -935,6 +1029,7 @@ pub mod pallet {
         /// longer, the move is cleared away instead.
         #[pallet::call_index(6)]
         #[pallet::weight(T::WeightInfo::complete_move()
+            .saturating_add(Pallet::<T>::steps_weight())
             .saturating_add(T::Families::weight())
             .saturating_add(T::Rules::weight()))]
         pub fn complete_move(origin: OriginFor<T>, from: T::AccountId) -> DispatchResult {
@@ -959,6 +1054,7 @@ pub mod pallet {
         /// not reopened by a refusal either.
         #[pallet::call_index(7)]
         #[pallet::weight(T::WeightInfo::decide_move()
+            .saturating_add(Pallet::<T>::steps_weight())
             .saturating_add(T::Families::weight())
             .saturating_add(T::Rules::weight()))]
         pub fn decide_move(
@@ -1165,6 +1261,11 @@ pub mod pallet {
             Credentials::<T>::remove(from);
             T::Memberships::retire(from);
             T::Rules::move_account(from, &to, &stated)?;
+            // At most one entry per step.
+            for (step, person) in StepsOf::<T>::drain_prefix(from) {
+                StepHolders::<T>::insert(step, person, &to);
+                StepsOf::<T>::insert(&to, step, person);
+            }
             // A name taken meanwhile, or the person's own from before, does
             // not hold the account up: the chain then derives one.
             with_storage_layer(|| T::Memberships::grant(&to, name.as_deref())).or_else(
@@ -1187,6 +1288,12 @@ pub mod pallet {
             });
             Credentials::<T>::insert(to, claim);
             Ok(())
+        }
+
+        /// What it costs that the proven steps go along with a move.
+        fn steps_weight() -> Weight {
+            let steps = StepKind::ALL.len() as u64;
+            T::DbWeight::get().reads_writes(steps.saturating_add(1), steps.saturating_mul(3))
         }
 
         fn refused(error: CredentialError) -> DispatchError {

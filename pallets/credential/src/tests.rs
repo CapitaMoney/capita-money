@@ -19,6 +19,7 @@
 
 use capita_core::account::AccountStatus;
 use capita_core::attributes::{AttrKey, AttrValue, Attribute, Residence, VerificationLevel};
+use capita_core::issuance::years::StepKind;
 use capita_core::types::{CountryCode, Date};
 use capita_credential::check::person_id;
 use capita_credential::did::did_key;
@@ -33,7 +34,7 @@ use sp_runtime::DispatchError::{self, BadOrigin};
 use crate::mock::*;
 use crate::{
     Call, Credentials, DropReason, Error, Event, HostCrypto, Issuers, MoveOf, Moves, NextIssuer,
-    SerialState, Serials, StopReason,
+    SerialState, Serials, StepsOf, StopReason,
 };
 
 /// Account `n` presents `claim`, signed by issuer key 1.
@@ -1118,6 +1119,112 @@ fn without_a_waiting_time_a_move_happens_at_once() {
         // A person whose key changed twice.
         assert_ok!(request_move(4, 1, 5));
         assert!(!is_member(2) && is_member(4));
+        check();
+    });
+}
+
+/// Account `n`, person key `person`: the claim that a step was proven.
+fn step_claim(n: u8, person: u8, serial: u8, step: StepKind) -> Claim {
+    Claim {
+        attributes: vec![Attribute {
+            key: step.attribute(),
+            value: AttrValue(1),
+        }],
+        subject_ref: SubjectRef([person; 32]),
+        ..claim(n, 1, serial)
+    }
+}
+
+fn prove(n: u8, claim: &Claim) -> sp_runtime::DispatchResult {
+    call(
+        signed(n),
+        Call::prove {
+            claim: claim.clone(),
+            signature: sign(1, claim),
+        },
+    )
+}
+
+#[test]
+fn a_step_is_proven_without_touching_the_claim_held() {
+    new_test_ext().execute_with(|| {
+        // Before the document there is no membership, and none comes of it.
+        assert_ok!(prove(1, &step_claim(1, 101, 1, StepKind::Email)));
+        assert!(!is_member(1) && Credentials::<Test>::get(acct(1)).is_none());
+        assert_ok!(present(1, &claim(1, 1, 2)));
+        assert_ok!(prove(1, &step_claim(1, 102, 3, StepKind::BankCent)));
+        assert_eq!(Credentials::<Test>::get(acct(1)), Some(claim(1, 1, 2)));
+        assert_eq!(
+            world(|w| w.proven.clone()),
+            [(acct(1), StepKind::Email), (acct(1), StepKind::BankCent)]
+        );
+        assert_eq!(
+            events().last(),
+            Some(&Event::StepProven {
+                account: acct(1),
+                step: StepKind::BankCent,
+                issuer: IssuerId(0),
+                serial: Serial([3; 16]),
+            })
+        );
+        // The same statement a second time, from the second phone.
+        let twice = step_claim(1, 102, 3, StepKind::BankCent);
+        assert_noop!(prove(1, &twice), Error::<Test>::AlreadyPresented);
+        // One taken back before it was used.
+        assert_ok!(revoke(4, 1));
+        let gone = step_claim(1, 103, 4, StepKind::Selfie);
+        assert_noop!(prove(1, &gone), Error::<Test>::ClaimRevoked);
+        check();
+    });
+}
+
+#[test]
+fn only_one_step_and_nothing_else_is_proven() {
+    new_test_ext().execute_with(|| {
+        let good = step_claim(1, 101, 1, StepKind::Selfie);
+        assert_noop!(prove(2, &good), Error::<Test>::NotSubject);
+        assert_noop!(prove(1, &claim(1, 1, 1)), Error::<Test>::NoStep);
+        // The document is a claim with a date of birth, for `present`.
+        let document = step_claim(1, 101, 1, StepKind::Document);
+        assert_noop!(prove(1, &document), Error::<Test>::NoStep);
+        let dated = Claim {
+            born: Some(Date::new(1980, 1, 1).unwrap()),
+            ..good.clone()
+        };
+        assert_noop!(prove(1, &dated), Error::<Test>::NoStep);
+        let mut two = good.clone();
+        two.attributes.push(Attribute {
+            key: StepKind::Email.attribute(),
+            value: AttrValue(1),
+        });
+        assert_noop!(prove(1, &two), Error::<Test>::NoStep);
+        // A service that may not state steps.
+        assert_ok!(update(Issuer {
+            attributes: vec![],
+            ..issuer()
+        }));
+        assert_noop!(prove(1, &good), Error::<Test>::AttributeNotAllowed);
+    });
+}
+
+#[test]
+fn one_address_or_face_proves_a_step_for_one_account() {
+    new_test_ext().execute_with(|| {
+        MoveDelay::set(&0);
+        assert_ok!(prove(1, &step_claim(1, 101, 1, StepKind::Email)));
+        let second = step_claim(2, 101, 2, StepKind::Email);
+        assert_noop!(prove(2, &second), Error::<Test>::StepUsedElsewhere);
+        // Another step is another list; the same account may come again (the
+        // yearly face check – the rules decide).
+        assert_ok!(prove(2, &step_claim(2, 101, 3, StepKind::Selfie)));
+        assert_ok!(prove(1, &step_claim(1, 101, 4, StepKind::Email)));
+        // The person moves to a new key: the address goes along.
+        assert_ok!(present(1, &claim(1, 1, 5)));
+        assert_ok!(request_move(4, 1, 6));
+        assert_ok!(prove(4, &step_claim(4, 101, 7, StepKind::Email)));
+        let old = step_claim(2, 101, 8, StepKind::Email);
+        assert_noop!(prove(2, &old), Error::<Test>::StepUsedElsewhere);
+        assert_eq!(StepsOf::<Test>::iter_prefix(acct(1)).count(), 0);
         check();
     });
 }

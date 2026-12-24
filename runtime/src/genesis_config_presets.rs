@@ -28,6 +28,7 @@ use crate::{
 };
 use alloc::{collections::BTreeMap, vec, vec::Vec};
 use capita_core::attributes::VerificationLevel;
+use capita_core::issuance::years::StepKind;
 use capita_core::params::Params;
 use capita_core::types::Amount;
 use capita_credential::did::did_key;
@@ -89,7 +90,13 @@ pub fn test_issuer(top_level: VerificationLevel) -> Issuer {
         realm: Realm(0),
         max_level: top_level,
         residence: true,
-        attributes: vec![],
+        // The verification steps (ADR 0120); the document is proven by a
+        // date of birth.
+        attributes: StepKind::ALL
+            .into_iter()
+            .filter(|step| *step != StepKind::Document)
+            .map(StepKind::attribute)
+            .collect(),
         max_validity: None,
         status: IssuerStatus::Active,
     }

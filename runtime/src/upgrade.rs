@@ -113,7 +113,48 @@ fn records_that_are_new_already_stay() {
             pallet_capita::ParamsVersions::<crate::Runtime>::get(0),
             rules
         );
-        assert_eq!(Capita::on_chain_storage_version(), StorageVersion::new(1));
+        assert_eq!(Capita::on_chain_storage_version(), StorageVersion::new(2));
         everything_is_read().unwrap();
     });
+}
+
+/// Members of a chain older than the years of life (ADR 0120): nothing is
+/// paid by the update, the gift they had counts as year 1, and the rules go
+/// on as they were.
+#[test]
+fn members_from_before_the_years_of_life_keep_what_they_have() {
+    use capita_core::account::AccountStatus;
+    use pallet_capita::{Accounts, Balances, ParamsVersions};
+    type Runtime = crate::Runtime;
+
+    let mut members = 0;
+    for name in ["states/32/storm-1.state", "states/32/storm-2.state"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(name);
+        storage(&path).execute_with(|| {
+            assert_eq!(Capita::on_chain_storage_version(), StorageVersion::new(1));
+            let balances: Vec<_> = Balances::<Runtime>::iter().collect();
+            Executive::execute_on_runtime_upgrade();
+            let mut after: Vec<_> = Balances::<Runtime>::iter().collect();
+            after.sort_by_key(|(id, _)| *id);
+            let mut before = balances;
+            before.sort_by_key(|(id, _)| *id);
+            assert_eq!(before, after);
+            for rules in ParamsVersions::<Runtime>::iter_values() {
+                assert!(!rules.issuance.years.on && rules.issuance.dose.signals);
+            }
+            for state in Accounts::<Runtime>::iter_values() {
+                let years = state.years;
+                assert!(years.locked.is_zero());
+                let Some(until) = years.until else {
+                    continue;
+                };
+                assert!(state.born.is_some() && state.welcome_gift_made);
+                assert_eq!(years.claimed, until.min(1));
+                if state.status == AccountStatus::Active {
+                    members += 1;
+                }
+            }
+        });
+    }
+    assert!(members > 5, "{members}");
 }

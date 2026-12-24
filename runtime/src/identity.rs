@@ -25,6 +25,7 @@ use alloc::vec::Vec;
 
 use capita_core::account::AccountStatus;
 use capita_core::attributes::Attestation;
+use capita_core::issuance::years::StepKind;
 use capita_core::types::PersonId;
 use frame_support::pallet_prelude::{DispatchError, DispatchResult};
 use frame_support::weights::Weight;
@@ -140,6 +141,14 @@ impl pallet_capita_credential::Rules<AccountId> for CapitaRules {
 
     fn weight() -> frame_support::weights::Weight {
         crate::Ballot::leaving_weight()
+    }
+
+    fn prove(who: &AccountId, step: StepKind) -> DispatchResult {
+        Capita::do_prove(Capita::id(who.clone()), step)
+    }
+
+    fn prove_weight() -> frame_support::weights::Weight {
+        Capita::claim_weight()
     }
 
     fn status(who: &AccountId) -> Option<AccountStatus> {

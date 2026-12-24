@@ -475,7 +475,8 @@ impl Memory {
         let entry = self.entry(who)?;
         Ok(entry
             .balance
-            .checked_debit(Amount::from_cents(entry.held))?)
+            .checked_debit(Amount::from_cents(entry.held))?
+            .checked_debit(entry.state.locked_years())?)
     }
 
     fn transfer(&mut self, from: Who, to: Who, amount: Amount) -> Result<(), CoreError> {
@@ -515,9 +516,12 @@ impl Memory {
             .map_err(refused)?;
         let (buyer, seller) = (who(&sale.buyer), who(&sale.seller));
         if next.stage == Stage::Paid {
-            self.accounts[buyer as usize].held -= sale.amount.cents();
+            // Like the market: the account may be closed meanwhile.
+            let held = &mut self.accounts[buyer as usize].held;
+            let before = *held;
+            *held = held.saturating_sub(sale.amount.cents());
             if self.transfer(buyer, seller, sale.amount).is_err() {
-                self.accounts[buyer as usize].held += sale.amount.cents();
+                self.accounts[buyer as usize].held = before;
                 next = sale.unpaid(Duration::DAY, self.now).map_err(refused)?;
             }
         } else if next.stage == Stage::Refunded {

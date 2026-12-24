@@ -59,7 +59,7 @@ impl pallet_capita_quota::Senders<AccountId, RuntimeCall> for WhoSends {
     }
 
     /// "Open an account and present its claim": open the account, present
-    /// the claim, and – a lost key – ask for the move of the account,
+    /// the claim or prove a verification step (ADR 0120), and – a lost key – ask for the move of the account,
     /// withdraw that, complete it after the waiting time. Nothing else: no
     /// payment, no second device, no remark. (Verification is no longer
     /// paid in Capita: rule 5 v0.33, ADR 0036.)
@@ -69,6 +69,7 @@ impl pallet_capita_quota::Senders<AccountId, RuntimeCall> for WhoSends {
             RuntimeCall::Capita(pallet_capita::Call::open { .. })
                 | RuntimeCall::Credential(
                     pallet_capita_credential::Call::present { .. }
+                        | pallet_capita_credential::Call::prove { .. }
                         | pallet_capita_credential::Call::request_move { .. }
                         | pallet_capita_credential::Call::stop_move { .. }
                         | pallet_capita_credential::Call::complete_move { .. }

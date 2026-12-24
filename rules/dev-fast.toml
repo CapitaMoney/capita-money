@@ -390,6 +390,89 @@ status = "example"
 source = "test chain"
 note = "From pension age on a payout is multiplied by this. 1 = no extra. The yearly cap (issuance.gni) still applies."
 
+[issuance.dose.signals]
+value = true
+status = "example"
+source = "test chain"
+note = "Whether the two use signals decide about the step. false: the ladder stays on issuance.dose.start, 1 Capita per year of age; the numbers above are parked, not dropped."
+
+# One verification per year of life (owner O149, O150; docs/adr/0120). Every
+# year of life pays once, what its birthday pays: claimed by a verification
+# step, flowing in after the document, or on the birthday itself. Needs
+# payout.policy = "age-ladder". Switching it on: on = true, payout.policy =
+# "age-ladder", set.params_version + 1.
+[issuance.years.on]
+value = false
+status = "example"
+source = "test chain"
+note = "In force. Off until the owner has settled how the past years are released (2discuss AU) and a running chain is to change. While on there is no separate welcome gift: year 1 is the first of the years."
+
+[issuance.years.full_from]
+value = "document"
+status = "example"
+source = "test chain"
+note = "From this step on every birthday pays by the real age, the past years flow in, and what is in the account can leave it. Offene Frage: confirmed by the owner for the ID; whether a later step should ever be asked for is open."
+
+[issuance.years.back_pay_days]
+value = 7
+status = "example"
+source = "test chain"
+note = "Every so many days one past year flows in, from the step full_from on: 1, 2, 3 … up to the age at that step. 0: the past does not flow in, only steps claim years of childhood. Offene Frage: how to release the past years exactly (2discuss AU)."
+
+[issuance.years.next_year_days]
+value = 365
+status = "example"
+source = "test chain"
+note = "Who stops before the step full_from keeps what was paid and gets the next year only after so many days, with another face check."
+
+[[issuance.years.step]]
+name = "email"
+years = 0
+open = true
+status = "example"
+source = "test chain"
+note = "An address to write to: newborn, 0 Capita. No service states it yet."
+
+[[issuance.years.step]]
+name = "selfie"
+years = 1
+open = false
+status = "example"
+source = "test chain"
+note = "A short video of the own face. Closed: since O150 the face is part of the document check, and without a comparison of faces one person could do it a hundred times."
+
+[[issuance.years.step]]
+name = "document"
+years = 0
+open = true
+status = "example"
+source = "test chain"
+note = "Passport or identity card, compared with the face: one person, the age. Claims no year by itself; the past years flow in (back_pay_days)."
+
+[[issuance.years.step]]
+name = "bank-cent"
+years = 1
+open = false
+status = "example"
+source = "test chain"
+note = "One cent from a bank account, with a code. Interface only, no bank behind it: asked for by a feature that needs an account, never for Capita alone."
+
+[[issuance.years.step]]
+name = "address-letter"
+years = 1
+open = false
+status = "example"
+source = "test chain"
+note = "A letter with a code. Interface only, no letters are sent."
+
+[[issuance.years.step]]
+name = "face-check"
+years = 1
+open = false
+status = "example"
+source = "test chain"
+note = "Once a year, for who stopped before the step full_from: brings the next year. From that step on the yearly check is a verification and birthdays pay."
+
 [issuance.kids.hold_until_age]
 value = 0
 status = "example"

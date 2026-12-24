@@ -229,6 +229,7 @@ pub mod pallet {
     use capita_core::history::MAX_PENDING_VERSIONS;
     use capita_core::issuance::dose::{DoseStep, Signal, UseCounts, UseRecord};
     use capita_core::issuance::schedule::{BaselineChange, LiveNumbers};
+    use capita_core::issuance::years::{self, StepKind};
     use capita_core::params::{in_force_at, Params, MAX_HOLD_DAYS};
     use capita_core::plan::Plan;
     use capita_core::ports::{Event as RuleEvent, LedgerOp, MintKind, TierGate};
@@ -246,7 +247,7 @@ pub mod pallet {
 
     /// The form of the stored records; [`crate::migrations`] brings older
     /// ones up to it.
-    pub const STORAGE_VERSION: StorageVersion = StorageVersion::new(1);
+    pub const STORAGE_VERSION: StorageVersion = StorageVersion::new(2);
 
     #[pallet::pallet]
     #[pallet::storage_version(STORAGE_VERSION)]
@@ -609,6 +610,12 @@ pub mod pallet {
         UnknownTier,
         /// The verification level does not reach the step.
         LevelTooLow,
+        /// The verification step is not offered, or brings nothing here.
+        StepNotOpen,
+        /// The verification step was proven before: each counts once.
+        StepProven,
+        /// The next year of life is not over yet.
+        YearNotOver,
         /// The step is not unlocked yet.
         TierGated,
         /// The attestation belongs to another person than the account.
@@ -679,6 +686,9 @@ pub mod pallet {
                 CoreError::DemurrageNotSettled => Self::DemurrageNotSettled,
                 CoreError::UnknownTier => Self::UnknownTier,
                 CoreError::LevelTooLow => Self::LevelTooLow,
+                CoreError::StepNotOpen => Self::StepNotOpen,
+                CoreError::StepProven => Self::StepProven,
+                CoreError::YearNotOver => Self::YearNotOver,
                 CoreError::TierGated => Self::TierGated,
                 CoreError::PersonMismatch => Self::PersonMismatch,
                 CoreError::DuplicatePerson => Self::DuplicatePerson,
@@ -740,7 +750,7 @@ pub mod pallet {
         /// (ADR 0036), and what accrued by rate. While debt is recorded, a share of it goes on to the
         /// lender.
         #[pallet::call_index(1)]
-        #[pallet::weight(T::WeightInfo::claim().saturating_add(T::Watch::weight()))]
+        #[pallet::weight(Pallet::<T>::claim_weight())]
         pub fn claim(origin: OriginFor<T>) -> DispatchResult {
             let who = Self::id(ensure_signed(origin)?);
             let (now, list) = Self::context(&[who], &Self::lender_of(who))?;
@@ -1083,6 +1093,7 @@ pub mod pallet {
             if let Some(attestation) = attestation {
                 PersonAccount::<T>::insert(attestation.person, account);
             }
+            // With the years of life on: what the document step claims.
             let welcome = plan.state.welcome_gift_made && !state.welcome_gift_made;
             if let Some(born) = Self::member_born(&plan.state) {
                 Self::count_member(&plan.state, born)?;
@@ -1090,6 +1101,28 @@ pub mod pallet {
             Self::apply(plan)?;
             Self::step_up(&account, &list, now)?;
             Self::pay_first(&account, welcome, &list, now)
+        }
+
+        /// The most a payout costs.
+        pub fn claim_weight() -> Weight {
+            T::WeightInfo::claim().saturating_add(T::Watch::weight())
+        }
+
+        /// Records that `account` proved a verification step (ADR 0120): the
+        /// next years of life are claimed, and created at once unless the
+        /// new-member hold keeps them. For identity pallets of the same
+        /// runtime, which check the statement.
+        pub fn do_prove(account: CoreId, step: StepKind) -> DispatchResult {
+            let (now, list) = Self::context(&[account], &Self::lender_of(account))?;
+            let state = Self::account(&account)?;
+            let days = ChainDays::<T>::default();
+            let plan = years::plan_prove(&state, &list, &days, step, now).map_err(Self::rule)?;
+            let waits = plan.state.held_until.is_some() || plan.state.issuance.carried.is_zero();
+            Self::apply(plan)?;
+            if waits {
+                return Ok(());
+            }
+            Self::do_claim(&account, &list, now)
         }
 
         /// A verified account goes to the highest step it reaches by itself
@@ -1218,11 +1251,16 @@ pub mod pallet {
             Ok(())
         }
 
-        /// The balance of `account` less what is held back in it at `now`:
-        /// what its key may spend (with its credit line).
+        /// The balance of `account` less what is held back in it at `now` –
+        /// and less the years of life claimed before it was known who the
+        /// person is (ADR 0120): what its key may spend (with its credit
+        /// line).
         pub fn free(account: &CoreId, now: Timestamp) -> Result<Balance, DispatchError> {
+            let locked =
+                Accounts::<T>::get(account).map_or(Amount::ZERO, |state| state.locked_years());
             Balances::<T>::get(account)
                 .checked_debit(T::Holds::held(account, now))
+                .and_then(|rest| rest.checked_debit(locked))
                 .map_err(|e| Self::rule(e.into()))
         }
 

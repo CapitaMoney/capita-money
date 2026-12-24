@@ -35,6 +35,7 @@ use capita_core::errors::CoreError;
 use capita_core::issuance::dose::Signal;
 use capita_core::issuance::policy::PayoutPolicy;
 use capita_core::issuance::schedule::BaselineChange;
+use capita_core::issuance::years::{StepKind, StepRule, YearsParams};
 use capita_core::params::DoseParams;
 use capita_core::types::{Amount, Factor, Share, WeightedYears};
 
@@ -1607,5 +1608,95 @@ fn held_capita_stay_in_the_account_but_its_key_cannot_spend_them() {
         assert_ok!(call(signed(3), Call::close {}));
         assert!(HELD.with(|h| h.borrow().iter().all(|(a, _)| *a != cid(3))));
         check();
+    });
+}
+
+/// One verification per year of life (ADR 0120), the order of owner O149:
+/// e-mail nothing, selfie, document and bank account a year each.
+fn params_years() -> capita_core::params::Params {
+    let step = |kind, years| StepRule {
+        kind,
+        years,
+        open: true,
+    };
+    let mut rules = params_schedule();
+    rules.issuance.policy.payout = PayoutPolicy::AgeLadder;
+    rules.issuance.dose.start = cents(100);
+    rules.issuance.dose.max = cents(400);
+    rules.issuance.dose.signals = false;
+    rules.issuance.new_member_hold_days = 7;
+    rules.issuance.years = YearsParams {
+        on: true,
+        steps: vec![
+            step(StepKind::Email, 0),
+            step(StepKind::Selfie, 1),
+            step(StepKind::Document, 1),
+            step(StepKind::BankCent, 1),
+        ],
+        full_from: StepKind::Document,
+        back_pay_days: 0,
+        next_year_days: 365,
+    };
+    rules
+}
+
+#[test]
+fn steps_create_the_years_of_life_and_the_document_makes_them_sendable() {
+    new_test_ext(params_years()).execute_with(|| {
+        let free = |n: u8| Capita::free(&cid(n), Capita::now()).unwrap().cents();
+        open(1);
+        open(2);
+        verify_born(2, Date::new(1960, 5, 17).unwrap());
+        assert_ok!(Capita::do_prove(cid(1), StepKind::Email));
+        assert_eq!(balance(1), 0);
+        // The selfie: year 1, kept for the hold of a new member.
+        assert_ok!(Capita::do_prove(cid(1), StepKind::Selfie));
+        assert_eq!(balance(1), 0);
+        // The same step a second time, for example from another device.
+        assert_noop!(
+            Capita::do_prove(cid(1), StepKind::Selfie),
+            Error::<Test>::StepProven
+        );
+        assert_noop!(
+            Capita::do_prove(cid(1), StepKind::AddressLetter),
+            Error::<Test>::StepNotOpen
+        );
+        set_time(7 * DAY);
+        assert_ok!(call(signed(1), Call::claim {}));
+        assert_eq!((balance(1), free(1)), (100, 0));
+        assert_noop!(transfer(1, 2, 1), Error::<Test>::InsufficientFunds);
+        check();
+        // Who the person is: what is there is theirs. Years 2 and 3 wait
+        // for the hold, which begins anew: only now can it show that the
+        // person has another account.
+        verify_born(1, Date::new(1990, 5, 17).unwrap());
+        assert_eq!((balance(1), free(1)), (100, 100));
+        assert_ok!(Capita::do_prove(cid(1), StepKind::BankCent));
+        assert_eq!(balance(1), 100);
+        set_time(14 * DAY);
+        assert_ok!(call(signed(1), Call::claim {}));
+        assert_eq!((balance(1), free(1)), (600, 600));
+        assert_ok!(transfer(1, 2, 600));
+        assert_noop!(
+            Capita::do_prove(cid(1), StepKind::FaceCheck),
+            Error::<Test>::StepNotOpen
+        );
+        check();
+    });
+}
+
+#[test]
+fn a_locked_account_proves_no_step() {
+    new_test_ext(params_years()).execute_with(|| {
+        assert_noop!(
+            Capita::do_prove(cid(1), StepKind::Email),
+            Error::<Test>::NoAccount
+        );
+        open(1);
+        assert_ok!(Capita::do_set_status(cid(1), AccountStatus::Frozen));
+        assert_noop!(
+            Capita::do_prove(cid(1), StepKind::Selfie),
+            Error::<Test>::AccountNotActive
+        );
     });
 }
