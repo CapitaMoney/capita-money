@@ -126,6 +126,9 @@ pub trait Store: Send + Sync + 'static {
     fn expire_posts(&self, before_day: u32) -> usize;
 }
 
+/// Letters counted already: (sender, day, letter id).
+type Counted = BTreeSet<([u8; 32], u32, [u8; 32])>;
+
 /// Bytes per (sender, day, box).
 type Shares = BTreeMap<([u8; 32], u32, [u8; 32]), u64>;
 
@@ -331,7 +334,7 @@ struct HostInner<T: Transport, C, S> {
     store: S,
     config: HostConfig,
     quota: Mutex<Quota>,
-    counted: Mutex<BTreeSet<([u8; 32], u32, [u8; 32])>>,
+    counted: Mutex<Counted>,
     /// Bytes each sender left in each box today; also keeps deposits one
     /// at a time (a letter id is put once per box).
     shares: Mutex<Shares>,

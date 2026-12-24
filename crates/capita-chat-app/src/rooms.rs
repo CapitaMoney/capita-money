@@ -90,7 +90,10 @@ fn way_in(id: &[u8; 32], welcome: &[u8], cards: &[Card]) -> Result<Letter, ChatE
 
 type Card = (Identity, SignedReach);
 
-fn read_way_in(body: &[u8]) -> Result<([u8; 32], Vec<u8>, Vec<Card>), ChatError> {
+/// A way in: the room, the welcome, the cards of those inside.
+type WayIn = ([u8; 32], Vec<u8>, Vec<Card>);
+
+fn read_way_in(body: &[u8]) -> Result<WayIn, ChatError> {
     let mut r = Reader::new(body);
     let id = r.array("room")?;
     let welcome = r.long("welcome")?.to_vec();
@@ -151,6 +154,20 @@ fn mate<C: ChainView>(ctx: &Context<'_, C>, pinned: &Identity, cards: &[Card]) -
         known(ctx, &mut mate, &who);
     }
     Some(mate)
+}
+
+/// Remembers somebody of a room. The card came by the opener: an older one
+/// than the phone has already changes nothing.
+fn meet(live: &mut Live, key: [u8; 32], new: Mate) {
+    let old = live.book.mates.get(&key);
+    let older = |old: &Mate| {
+        old.identity.is_some()
+            && old.account == new.account
+            && old.reach.reach.until_day >= new.reach.reach.until_day
+    };
+    if !old.is_some_and(older) {
+        live.book.mates.insert(key, new);
+    }
 }
 
 fn known<C: ChainView>(ctx: &Context<'_, C>, mate: &mut Mate, who: &Checked) {
@@ -718,7 +735,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
             // Without a card nobody could be written to, or told apart.
             let mate = mate(ctx, pinned, &cards)
                 .ok_or_else(|| Refused::Other("a room without cards".into()))?;
-            live.book.mates.insert(chat_key(pinned), mate);
+            meet(live, chat_key(pinned), mate);
         }
         let entry = live.book.rooms.get_mut(&id).ok_or(Refused::Unknown)?;
         entry.state = InRoom::Open;
@@ -749,7 +766,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
             Ok(Change::Members(came)) => {
                 for pinned in came {
                     if let Some(mate) = mate(ctx, &pinned, &cards) {
-                        live.book.mates.insert(chat_key(&pinned), mate);
+                        meet(live, chat_key(&pinned), mate);
                     }
                 }
                 tidy(live)?;

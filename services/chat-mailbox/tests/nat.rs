@@ -114,6 +114,7 @@ impl World {
         let identity = Identity {
             cert: SignedCert { cert, proof },
             name: Some(NameCard::sign(&self.issuer, account, "Erika Mustermann", TODAY).unwrap()),
+            chosen: None,
         };
         device.set_identity(identity.clone());
         Member {

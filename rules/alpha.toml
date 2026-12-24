@@ -1872,10 +1872,24 @@ code = ["crates/capita-chat/src/cert.rs", "crates/capita-chat/src/check.rs"]
 
 [[register]]
 id = "chat-one-account"
-rule = "Only verified persons write in the chat (messages, posts, comments, private chats), and only from the first account of their person: a younger account of the same person never writes, so nobody walks away and starts again under a new account. Unverified members read public forums; writing is greyed out."
+rule = "Everybody with an account chats and joins rooms; only verified persons write in public forums. A verified person writes only from the first account of their person: a younger account of the same person never writes, so nobody walks away and starts again under a new account."
 status = "default"
-source = "owner 2026-11-16 (2discuss AB), diary 5, 21, 29, 30, 32, ADR 0032"
+source = "owner 2026-11-16 (2discuss AB), diary 5, 21, 29, 30, 32, ADR 0032; opened for unverified people: C142, ADR 0110"
 code = ["crates/capita-chat/src/rights.rs", "crates/capita-chat/src/group.rs", "crates/capita-chat/src/post.rs"]
+
+[[register]]
+id = "chat-unverified"
+rule = "Who is not verified carries no tick and is shown under a self-chosen name, marked as such; writes only where invited (the code of a person or a yes in a room), within chat.unverified_messages_per_day; at most chat.unverified_asking of their questions wait at one phone; never writes with minors (verified persons under chat.adult_age, or without a known date of birth). Whether somebody is verified every phone reads from the chain itself. Video calls: two verified people."
+status = "default"
+source = "task 2.72, C142, ADR 0110 (Claude's design)"
+code = ["crates/capita-chat/src/rights.rs", "crates/capita-chat/src/name.rs", "crates/capita-chat-app/src/chat.rs", "crates/capita-chat-net/src/host.rs"]
+
+[[register]]
+id = "chat-rooms"
+rule = "Anybody opens a chat room: for everybody, for verified people only, or for unverified people only. The phone that opened it lets people in one by one and takes them out, nobody else; at most chat.room_members phones. Minors only in rooms for verified people. Every phone checks with the chain who is in the room before it writes; is somebody there who may not be, nothing is written."
+status = "default"
+source = "task 2.72, C142, ADR 0110 (Claude's design)"
+code = ["crates/capita-chat/src/room.rs", "crates/capita-chat/src/group.rs", "crates/capita-chat-app/src/rooms.rs", "app/features/chat/index.js"]
 
 [[register]]
 id = "chat-sanctions"
@@ -1907,7 +1921,7 @@ code = ["crates/capita-chat-net/src/transport.rs", "crates/capita-chat-net/src/i
 
 [[register]]
 id = "chat-mailbox"
-rule = "Mailboxes keep letters for devices that are offline, sealed to the receiving device so the mailbox cannot read them: a box only for an account that may receive (a posting ban still receives, a ban from social interaction does not), a letter only from an account that may write, within chat.messages_per_day; deleted when fetched, at the latest after chat.mailbox_keep_days; at most chat.mailbox_item_bytes per letter and chat.mailbox_box_bytes per box. Alpha: the owner's mini server with test data; any always-on device can run one."
+rule = "Mailboxes keep letters for devices that are offline, sealed to the receiving device so the mailbox cannot read them: a box only for an account that may receive (a posting ban still receives, a ban from social interaction does not), a letter only from an account that may write, within chat.messages_per_day (unverified: chat.unverified_messages_per_day, half of a box, chat.unverified_boxes_per_person boxes); deleted when fetched, at the latest after chat.mailbox_keep_days; at most chat.mailbox_item_bytes per letter and chat.mailbox_box_bytes per box. Alpha: the owner's mini server with test data; any always-on device can run one."
 status = "default"
 source = "diary 24, diary 31 (direction), diary 32, ADR 0039 (Claude's design)"
 code = ["crates/capita-chat-net/src/host.rs", "crates/capita-chat-net/src/store_fs.rs", "crates/capita-chat/src/seal.rs", "services/chat-mailbox/src/lib.rs"]
