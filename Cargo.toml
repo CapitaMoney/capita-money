@@ -58,6 +58,9 @@ members = [
 # Plain `cargo test` covers the crates without the Polkadot SDK only; the
 # pallets pull in all of it: `cargo test -p pallet-capita`,
 # `-p pallet-capita-credential`, `-p capita-runtime`, `-p capita-node`.
+# The book maker has a workspace and a lock file of its own: what it needs
+# must not change what the chain and the ballot are built from (ADR 0140).
+exclude = ["crates/capita-books", "tools/book"]
 default-members = [
     "crates/capita-attest",
     "crates/capita-ballot",

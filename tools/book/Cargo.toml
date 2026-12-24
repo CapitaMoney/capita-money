@@ -1,0 +1,84 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# A workspace of its own, with a lock file of its own: what books need (a
+# typesetter, readers of PDF and web pages) must not change what the chain
+# and the secret ballot are built from (ADR 0140). The rules are the same as
+# in the workspace of the repository.
+[workspace]
+resolver = "2"
+members = ["../../crates/capita-books"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+repository = "https://github.com/CapitaMoney/capita-money"
+homepage = "https://capitamoney.com"
+authors = ["Capita Money contributors"]
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+arithmetic_side_effects = "deny"
+float_arithmetic = "deny"
+cast_possible_truncation = "deny"
+cast_sign_loss = "deny"
+cast_possible_wrap = "deny"
+indexing_slicing = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[profile.dev.package."*"]
+debug = false
+# Pages of a PDF drawn as pictures: seconds each unoptimised.
+[profile.dev.package.capita-books]
+opt-level = 2
+[profile.dev.package.vello_cpu]
+opt-level = 3
+[profile.dev.package.vello_common]
+opt-level = 3
+[profile.dev.package.hayro]
+opt-level = 3
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
+[package]
+name = "capita-book"
+description = "Makes books of a folder of single files on the seller's own computer: EPUB for the phone, PDF for the printer (ADR 0140). Every file is read in a process of its own."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "capita-book"
+path = "src/main.rs"
+
+[dependencies]
+capita-books = { path = "../../crates/capita-books" }
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# The limits a process sets itself; elsewhere only its time is limited.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
+[dev-dependencies]
+capita-marks = { path = "../../crates/capita-marks" }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+zip = { version = "9.6", default-features = false, features = ["deflate"] }
