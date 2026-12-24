@@ -173,6 +173,9 @@ impl crate::Voting for TheBallot {
     fn poll(poll: u32) -> Option<Standing> {
         POLLS.with(|p| p.borrow().get(poll as usize).copied())
     }
+    fn blank(poll: u32) {
+        ASKED.with(|a| a.borrow_mut()[poll as usize].0.clear());
+    }
     fn proof_weight() -> Weight {
         Weight::zero()
     }

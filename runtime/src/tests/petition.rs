@@ -194,6 +194,7 @@ fn a_petition_on_the_test_chain() {
                 petition: 0,
                 lawful: true,
                 supported: false,
+                core: false,
                 text: b"Lawful. Studies say little.".to_vec(),
                 basis: b"https://systr.app/research/league".to_vec(),
             },
@@ -236,6 +237,7 @@ fn a_petition_on_the_test_chain() {
                 reason: pallet_capita_petition::Reason::Law,
             },
         );
+        assert!(pallet_capita_ballot::Polls::<Runtime>::get(0).unwrap().question.is_empty());
         let removed = raw(Removed::<Runtime>::hashed_key_for(0));
         assert!(WordsOf::<Runtime>::get(0).is_none());
         WordsOf::<Runtime>::insert(
@@ -261,7 +263,7 @@ fn a_petition_on_the_test_chain() {
             "rules": { "at": hex(&PetitionRules::key()), "value": hex(&quick().encode()) },
             "nextRoll": raw(NextRoll::<Runtime>::hashed_key().to_vec()),
             "roll": raw(Rolls::<Runtime>::hashed_key_for(0)),
-            "rollIs": { "root": roll.root, "censusSize": 1, "censusVersion": roll.census_version, "voters": 1, "members": 1, "from": roll.from, "until": roll.until },
+            "rollIs": { "root": roll.root, "censusSize": 1, "censusVersion": roll.census_version, "voters": 1, "members": 1, "from": roll.from, "until": roll.until, "keptUntil": roll.kept_until },
             "nextPetition": raw(NextPetition::<Runtime>::hashed_key().to_vec()),
             "collecting": collecting,
             "round": round,

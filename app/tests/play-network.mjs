@@ -198,7 +198,7 @@ function petitions() {
   for (const v of [P.nextPoll, P.poll, P.leaves, X.report, X.proposal]) put(K.fromHex(v.at), K.fromHex(v.value));
   const at = V.petitionAt, words = K.fromHex(X.words.value);
   put(at.nextRoll(), K.u32le(1));
-  put(at.roll(0), until(X.roll.value, -8, 20)); // its last field: until
+  put(at.roll(0), until(X.roll.value, -16, 20)); // the last field but one
   put(at.next(), K.u32le(3));
   put(at.petition(0), K.fromHex(X.done.value));
   put(at.petition(1), until(X.collecting.value, X.topic.length + 15, 60)); // after topic, core, roll, needed, signatures, stage

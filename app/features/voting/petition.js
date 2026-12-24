@@ -150,7 +150,7 @@ export function findings(r, t) {
 
 /**
  * The screens. `help` is what the feature's polls already have: { withKey,
- * wasm, keys, pages, opened, passport, wait, paintBasis, showPoll }.
+ * keys, pages, opened, passport, wait, paintBasis, showPoll }.
  */
 export function installPetition(core, help) {
   const { go, store, ui, words: W, device: D } = core;
@@ -183,21 +183,28 @@ export function installPetition(core, help) {
     const leaves = V.censusOf(roll, await help.pages(roll.censusSize));
     return { leaves, key: (await help.keys()).find((k) => leaves.includes(k.commitment)) ?? null };
   }
-  const tag = async (kind, number, secret) =>
-    (await help.wasm()).run("tag", { genesis: genesis(), kind, number, secret }).nullifier;
   const genesis = () => String(D.current()?.audience ?? "").replace(/^0x/, "");
-  /** Whether this phone signed the petition, with any of its keys. */
-  async function signed(n) {
-    for (const { secret } of await help.keys()) {
-      if (await D.read(V.petitionAt.signer(n, await tag("sign", n, secret)))) return true;
-    }
-    return false;
+  /**
+   * What this phone signed and started on this network. Kept here: to ask the
+   * node for the own mark would tell it whose mark that is, before and
+   * without a signature.
+   */
+  function mineDone() {
+    let kept = null;
+    try { kept = JSON.parse(store.get("petitions")); } catch { /* none */ }
+    return kept?.network === genesis() ? kept : { network: genesis(), signed: [], started: [] };
+  }
+  function keepDone(what, number) {
+    const done = mineDone();
+    if (!done[what].includes(number)) done[what].push(number);
+    store.set("petitions", JSON.stringify(done));
   }
 
   // ------------------------------------------------------------ words
+  /** The chain's number for why it did not take something. */
+  const refused = (e) => /Custom error: (\d+)/.exec(`${e?.data ?? ""} ${e?.message ?? e}`)?.[1];
   function wordsFor(e) {
-    const said = `${e?.data ?? ""} ${e?.message ?? e}`;
-    const code = /Custom error: (\d+)/.exec(said)?.[1];
+    const code = refused(e);
     if (code === "50") return t("That is not possible any more. Look at the list again.");
     if (code === "51") return t("You did that already.");
     if (code === "53") return t("The network did not take these words. Make them shorter.");
@@ -268,21 +275,29 @@ export function installPetition(core, help) {
     if (!w || !signable(p, now())) return;
     const say = (text) => { if (chosen === n) $("#petition-status").textContent = text; };
     if (!store.get("secret")) return say(t("Take part in polls first (on the list of polls)."));
-    if (await signed(n).catch(() => false)) return say(t("You signed. Only you can see that."));
-    if (chosen !== n) return;
+    if (mineDone().signed.includes(n)) return say(t("You signed. Only you can see that."));
     $("#petition-sign").hidden = false;
     $("#petition-sign").onclick = () => sign(n, p, say);
   }
 
   /** Proves, waits, sends; answers whether the network showed it. */
-  async function send(request, number, sentWhen, { say, now: nowBtn }) {
+  async function send(request, number, what, { say, now: nowBtn }) {
     const m = await help.withKey();
     const made = m.run("petition", { genesis: genesis(), number, random: randomHex(32), ...request });
     say(t("Ready. It goes out within minutes, so that the moment does not point to you – keep this screen open."));
     await help.wait(nowBtn);
     say(t("Sending…"));
-    await D.submitBare(bytes(made.call));
-    return D.waitFor(() => sentWhen(made.nullifier), 60);
+    // The node this goes through sees the mark now anyway: it may be asked for it.
+    const at = V.petitionAt[what === "signed" ? "signer" : "opener"](number, made.nullifier);
+    try {
+      await D.submitBare(bytes(made.call));
+    } catch (e) {
+      if (refused(e) === "51") keepDone(what, number); // done before this phone kept it
+      throw e;
+    }
+    const shown = await D.waitFor(async () => !!(await D.read(at)), 60);
+    if (shown) keepDone(what, number);
+    return shown;
   }
 
   async function sign(n, p, say) {
@@ -296,7 +311,7 @@ export function installPetition(core, help) {
       D.useCheck(); // as with a vote: a passport check opens one thing
       const shown = await send(
         { kind: "sign", root: roll.root, leaves, secret: key.secret }, n,
-        async (mark) => !!(await D.read(V.petitionAt.signer(n, mark))), { say, now: $("#petition-now") },
+        "signed", { say, now: $("#petition-now") },
       );
       if (chosen !== n) return;
       if (!shown) return say(t("Sent. The network has not shown it yet – look again in a minute."));
@@ -345,13 +360,13 @@ export function installPetition(core, help) {
       if (!roll) return say(t("That is not possible any more. Look at the list again."));
       const { leaves, key } = await mine(roll);
       if (!key) return say(outside());
-      if (await D.read(V.petitionAt.opener(roll.n, await tag("open", roll.n, key.secret)))) return say(t("You started a petition this month. The next one can start after {day}.", { day: day(roll.until) }));
+      if (mineDone().started.includes(roll.n)) return say(t("You started a petition this month. The next one can start after {day}.", { day: day(roll.until) }));
       if (!(await help.opened(say, "petition-new"))) return;
       D.useCheck();
       const before = await next();
       const shown = await send(
         { kind: "open", root: roll.root, leaves, secret: key.secret, topic, title, text }, roll.n,
-        async (mark) => !!(await D.read(V.petitionAt.opener(roll.n, mark))), { say, now: $("#petition-new-now") },
+        "started", { say, now: $("#petition-new-now") },
       );
       if (!shown) return say(t("Sent. The network has not shown it yet – look again in a minute."));
       $("#petition-form").reset();

@@ -1890,11 +1890,11 @@ impl RuleSet {
         if self
             .register
             .iter()
-            .any(|e| e.id.len() > 64 || e.id == TOPIC_NEW)
+            .any(|e| e.id.len() > 63 || e.id == TOPIC_NEW)
         {
             return Err(Error::at(
                 "register",
-                "an id has at most 64 letters and is not \"new\": it is a topic of petitions",
+                "an id has at most 63 letters and is not \"new\": it is a topic of petitions",
             ));
         }
         Ok(())

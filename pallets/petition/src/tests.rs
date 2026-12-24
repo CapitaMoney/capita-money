@@ -49,6 +49,7 @@ fn report(id: u32, lawful: bool, supported: bool) -> Result<(), sp_runtime::Disp
         petition: id,
         lawful,
         supported,
+        core: false,
         text: b"What we found.".to_vec(),
         basis: b"https://systr.app/research/1".to_vec(),
     })
@@ -384,10 +385,97 @@ fn members_leaving_do_not_make_a_petition_easier() {
 #[test]
 fn few_members_need_twenty() {
     with_people(19, || {
+        // Nothing could come of it, and a tag would hide nobody: no roll yet.
+        assert_eq!(NextRoll::<Test>::get(), 0);
+        assert_noop!(send(opening(1, b"no-debt", b"A")), Error::Roll);
+        join(20, 1);
+        block();
         assert_ok!(send(opening(1, b"no-debt", b"A")));
+        assert_ok!(send(opening(2, b"spam-quota", b"B")));
         sign(1..20, 0);
+        sign(1..21, 1);
         pass(90 * DAY);
         assert_eq!(stage(0), Stage::Collecting);
+        assert_eq!(stage(1), Stage::Discussion);
+    });
+}
+
+#[test]
+fn a_core_change_under_an_ordinary_topic_gets_the_hurdles_of_a_core_rule() {
+    with_people(100, || {
+        for (id, topic) in [(0, &b"spam-quota"[..]), (1, b"promo-league")] {
+            assert_ok!(send(opening(1 + id, topic, b"Two accounts for everybody")));
+            sign(1..21, u32::try_from(id).unwrap());
+        }
+        pass(120 * DAY);
+        let report = |petition, supported| {
+            root(Call::report {
+                petition,
+                lawful: true,
+                supported,
+                core: true,
+                text: b"It is about one person, one account.".to_vec(),
+                basis: b"-".to_vec(),
+            })
+        };
+        assert_ok!(report(0, false));
+        assert_eq!(stage(0), Stage::NotSupported);
+        assert_ok!(report(1, true));
+        pass(30 * DAY);
+        assert_ok!(propose(1));
+        pass(14 * DAY);
+        let p = Petitions::<Test>::get(1).unwrap();
+        assert!(p.core);
+        assert_eq!(p.quorum, 20);
+        // The other way round nothing gets easier.
+        assert_ok!(send(opening(3, b"no-debt", b"A")));
+        sign(1..21, 2);
+        pass(120 * DAY);
+        assert_ok!(crate::tests::report(2, true, true));
+        assert!(Petitions::<Test>::get(2).unwrap().core);
+    });
+}
+
+#[test]
+fn the_only_petition_taken_down_ends_the_round() {
+    with_people(100, || {
+        let down = |petition| {
+            root(Call::take_down {
+                petition,
+                reason: Reason::Law,
+            })
+        };
+        assert_ok!(send(opening(1, b"no-debt", b"A")));
+        sign(1..21, 0);
+        pass(50 * DAY);
+        assert_noop!(send(opening(2, b"no-debt", b"B")), Error::TopicBusy);
+        assert_ok!(down(0));
+        assert_ok!(send(opening(2, b"no-debt", b"B")));
+        // One of a round long over does not touch the round of now.
+        pass(90 * DAY);
+        assert_eq!(stage(1), Stage::Collecting);
+        assert_ok!(send(opening(3, b"no-debt", b"C")));
+        assert_ok!(down(1));
+        sign(1..21, 2);
+        pass(90 * DAY);
+        assert_eq!(stage(2), Stage::Discussion);
+    });
+}
+
+#[test]
+fn no_petition_collects_longer_than_its_roll_is_kept() {
+    with_people(100, || {
+        let kept = Door::roll().unwrap().1.kept_until;
+        RULES.with(|r| r.borrow_mut().collect = 180 * DAY);
+        pass(20 * DAY);
+        assert_ok!(send(opening(1, b"no-debt", b"A")));
+        assert_eq!(Petitions::<Test>::get(0).unwrap().until, kept);
+        // Nor does one that joins a round: its own roll has to last as well.
+        pass(11 * DAY);
+        assert_ok!(send(opening(1, b"promo-league", b"B")));
+        RULES.with(|r| r.borrow_mut().collect = DAY);
+        pass(30 * DAY);
+        assert_noop!(send(opening(1, b"promo-league", b"C")), Error::TopicBusy);
     });
 }
 
@@ -454,6 +542,7 @@ fn unlawful_words_go_the_record_stays_and_the_next_one_takes_the_place() {
         // During the vote the words of the petition go, the vote goes on.
         let (id, poll) = up_to_the_vote(b"promo-league");
         assert_ok!(down(id));
+        assert!(ASKED.with(|a| a.borrow()[poll as usize].0.is_empty()));
         assert_eq!(stage(id), Stage::Vote { poll });
         count(poll, 30, 0);
         pass(31 * DAY);
@@ -470,6 +559,8 @@ fn switched_off_nothing_happens_and_nobody_gets_in() {
         pass(100 * DAY);
         assert_eq!(KEPT.with(|k| k.borrow().len()), kept);
         assert_eq!(NextRoll::<Test>::get(), 1);
+        // Phones see it: the roll has ended.
+        assert!(Door::roll().unwrap().1.until < Door::now());
     });
 }
 
@@ -523,6 +614,7 @@ fn a_roll_is_kept_as_long_as_its_petitions_and_waits_for_room() {
 #[test]
 fn the_leaders_keep_their_order() {
     with_people(100, || {
+        RULES.with(|r| r.borrow_mut().fewest = 1);
         for n in 1..8 {
             assert_ok!(send(opening(n, b"no-debt", b"A")));
         }

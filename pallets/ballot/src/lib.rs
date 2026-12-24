@@ -1702,6 +1702,16 @@ pub mod pallet {
             Ok(())
         }
 
+        /// Takes the question of a poll away: it broke the law, or named
+        /// somebody. No proof hangs on it; everything else stays.
+        pub fn blank_question(poll: u32) {
+            Polls::<T>::mutate(poll, |p| {
+                if let Some(p) = p {
+                    p.question = BoundedVec::new();
+                }
+            });
+        }
+
         /// Opens a poll as [`Pallet::create_poll`] does, for whoever the
         /// runtime lets do it (a petition whose time has come).
         pub fn open_poll(

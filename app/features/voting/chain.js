@@ -241,7 +241,7 @@ function stage(r) {
 }
 /** The census frozen for a time. */
 export const decodeRoll = (bytes) => whole(bytes, "roll", (r) => ({
-  root: r.bytes32(), censusSize: r.u32(), censusVersion: r.u32(), voters: r.u32(), members: r.u64(), from: r.u64(), until: r.u64(),
+  root: r.bytes32(), censusSize: r.u32(), censusVersion: r.u32(), voters: r.u32(), members: r.u64(), from: r.u64(), until: r.u64(), keptUntil: r.u64(),
 }));
 /** A petition, without its words. */
 export const decodePetition = (bytes) => whole(bytes, "petition", (r) => ({
@@ -253,7 +253,7 @@ export const decodeText = (bytes) => whole(bytes, "text", (r) => r.text());
 export const decodeRemoved = (bytes) => whole(bytes, "removed", (r) => ({ reason: REASONS[r.u8()], at: r.u64() }));
 export const decodeReport = (bytes) => whole(bytes, "report", (r) => ({ lawful: r.u8() === 1, supported: r.u8() === 1, text: r.text(), basis: r.text() }));
 export const decodeTopicState = (bytes) => whole(bytes, "topic", (r) => ({
-  round: r.option(() => ({ from: r.u64(), until: r.u64(), leaders: r.vec(() => [r.u32(), r.u32()]) })),
+  round: r.option(() => ({ from: r.u64(), until: r.u64(), open: r.u32(), leaders: r.vec(() => [r.u32(), r.u32()]) })),
   running: r.option(r.u32), restsUntil: r.u64(),
 }));
 

@@ -277,6 +277,8 @@ export function install(core) {
   const myRound = async (p) => (await myLast(p)).round;
 
   // ------------------------------------------------------------ words
+  /** The question of a poll; it is gone when the words of its petition were taken down. */
+  const questionOf = (p) => p.question || t("The words of this petition were taken down");
   const now = () => Math.floor(Date.now() / 1000);
   const date = (secs) => new Date(secs * 1000).toLocaleDateString(W.locale, { day: "numeric", month: "long" });
   function when(p) {
@@ -318,7 +320,7 @@ export function install(core) {
     }
     for (const p of list) {
       const left = document.createElement("span");
-      left.textContent = p.question;
+      left.textContent = questionOf(p);
       const sub = Object.assign(document.createElement("span"), { className: "when", textContent: when(p) });
       left.append(sub);
       const right = Object.assign(document.createElement("span"), { className: "c" });
@@ -354,7 +356,7 @@ export function install(core) {
   async function paintPoll() {
     const p = chosenPoll === null ? null : await readPoll(chosenPoll).catch(() => null);
     if (!p) return go("polls", true);
-    $("#poll-question").textContent = p.question;
+    $("#poll-question").textContent = questionOf(p);
     $("#poll-when").textContent = when(p);
     paintText(await readText(p.n).catch(() => null));
     $("#poll-status").textContent = "";
@@ -429,7 +431,7 @@ export function install(core) {
     } catch { /* shown as empty */ }
     for (const p of list.filter((x) => now() >= x.closes)) {
       const left = document.createElement("span");
-      left.textContent = p.question;
+      left.textContent = questionOf(p);
       left.append(Object.assign(document.createElement("span"), { className: "when", textContent: historyLine(p) }));
       ul.append(ui.row(() => { chosenPoll = p.n; go("poll"); }, left));
     }
@@ -596,7 +598,7 @@ export function install(core) {
   // Whoever leaves the network leaves the right to vote behind: a new account
   // on this phone must not find the voter's secret, nor choose its PINs.
   bus.on("core.network.left", () => {
-    for (const name of ["secret", "pins", "wrong", "hints", "secrets.before", "placed"]) store.del(name);
+    for (const name of ["secret", "pins", "wrong", "hints", "secrets.before", "placed", "petitions"]) store.del(name);
     forgotten = false;
   });
 
@@ -701,7 +703,7 @@ export function install(core) {
 
   const paintTrustee = installTrustee(core, wasm);
   const door = installPetition(core, {
-    withKey, wasm, keys, pages, opened, passport, wait, paintBasis,
+    withKey, keys, pages, opened, passport, wait, paintBasis,
     showPoll: (n) => { chosenPoll = n; go("poll"); },
   });
 

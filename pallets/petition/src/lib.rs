@@ -188,6 +188,8 @@ pub trait Voting {
     ) -> Result<u32, DispatchError>;
     /// How a poll stands; `None`: there is no such poll.
     fn poll(poll: u32) -> Option<Standing>;
+    /// Takes the question of a poll away; everything else about it stays.
+    fn blank(poll: u32);
     /// What checking a proof costs.
     fn proof_weight() -> Weight;
     /// What opening a poll costs.
@@ -300,6 +302,9 @@ pub struct Roll {
     pub from: u64,
     /// Until when petitions can be opened on it.
     pub until: u64,
+    /// Until when the ballot keeps its census readable: no petition on it
+    /// collects longer.
+    pub kept_until: u64,
 }
 
 #[frame_support::pallet]
@@ -359,7 +364,8 @@ pub mod pallet {
     pub struct Petition {
         /// What it is about.
         pub topic: Topic,
-        /// Whether that is a core rule: fixed at the opening.
+        /// Whether that is a core rule: by its topic, or because the report
+        /// said so.
         pub core: bool,
         /// The roll it rests on.
         pub roll: u32,
@@ -413,7 +419,9 @@ pub mod pallet {
         pub from: u64,
         /// When all of them stop collecting.
         pub until: u64,
-        /// Those with the most signatures, the most first; of two with as
+        /// How many there are, without those taken down.
+        pub open: u32,
+        /// Those that have as many signatures as they need, the most first; of two with as
         /// many, the one that had them first.
         pub leaders: BoundedVec<(u32, u32), ConstU32<LEADERS>>,
     }
@@ -567,7 +575,7 @@ pub mod pallet {
             let look = T::DbWeight::get().reads(1);
             let rules = T::Rules::get();
             if !rules.on {
-                return look;
+                return look.saturating_add(Self::end_roll());
             }
             let now = Self::now();
             look.saturating_add(Self::make_roll(&rules, now))
@@ -585,9 +593,11 @@ pub mod pallet {
         /// Opens a petition: no signer, no account. `nullifier` is the tag of
         /// a person on the roll for openings; the proof is bound to every
         /// word. It has no signature yet: whoever opens it signs like
-        /// everybody.
+        /// everybody. (Weight: the proof is checked before the block takes
+        /// the call, and once more in it.)
         #[pallet::call_index(0)]
         #[pallet::weight(T::Voting::proof_weight()
+            .saturating_mul(2)
             .saturating_add(T::DbWeight::get().reads_writes(8, 8)))]
         pub fn open(
             origin: OriginFor<T>,
@@ -601,7 +611,7 @@ pub mod pallet {
             ensure_none(origin)?;
             let rules = T::Rules::get();
             Self::block_has_room(&rules)?;
-            let (members, core) =
+            let (held, core) =
                 Self::check_open(&rules, roll, &topic, &title, &text, &nullifier, &proof)?;
             let words = Words::<T> {
                 title: BoundedVec::try_from(title).map_err(|_| Error::<T>::Words)?,
@@ -610,18 +620,18 @@ pub mod pallet {
             let now = Self::now();
             let id = NextPetition::<T>::get();
             let until = TopicStates::<T>::mutate(&topic, |state| {
-                state
-                    .round
-                    .get_or_insert_with(|| {
-                        let until = now.saturating_add(rules.collect);
-                        Dues::<T>::insert(until.to_be_bytes(), Due::Round(topic.clone()), ());
-                        Round {
-                            from: now,
-                            until,
-                            leaders: BoundedVec::new(),
-                        }
-                    })
-                    .until
+                let round = state.round.get_or_insert_with(|| {
+                    let until = now.saturating_add(rules.collect).min(held.kept_until);
+                    Dues::<T>::insert(until.to_be_bytes(), Due::Round(topic.clone()), ());
+                    Round {
+                        from: now,
+                        until,
+                        open: 0,
+                        leaders: BoundedVec::new(),
+                    }
+                });
+                round.open = round.open.saturating_add(1);
+                round.until
             });
             Petitions::<T>::insert(
                 id,
@@ -629,7 +639,7 @@ pub mod pallet {
                     topic,
                     core,
                     roll,
-                    needed: rules.needed(members),
+                    needed: rules.needed(held.members),
                     signatures: 0,
                     stage: Stage::Collecting,
                     until,
@@ -650,6 +660,7 @@ pub mod pallet {
         /// Signs a petition: no signer, no account; one per person.
         #[pallet::call_index(1)]
         #[pallet::weight(T::Voting::proof_weight()
+            .saturating_mul(2)
             .saturating_add(T::DbWeight::get().reads_writes(6, 4)))]
         pub fn sign(
             origin: OriginFor<T>,
@@ -664,11 +675,13 @@ pub mod pallet {
             Signers::<T>::insert(petition, nullifier, ());
             p.signatures = p.signatures.saturating_add(1);
             let signatures = p.signatures;
-            TopicStates::<T>::mutate(&p.topic, |state| {
-                if let Some(round) = &mut state.round {
-                    Self::place(&mut round.leaders, petition, signatures);
-                }
-            });
+            if signatures >= p.needed {
+                TopicStates::<T>::mutate(&p.topic, |state| {
+                    if let Some(round) = &mut state.round {
+                        Self::place(&mut round.leaders, petition, signatures);
+                    }
+                });
+            }
             Petitions::<T>::insert(petition, p);
             Self::one_more();
             Self::deposit_event(Event::Signed {
@@ -681,7 +694,9 @@ pub mod pallet {
         /// The authority's report: is the change lawful, does research
         /// support it, and where is that research. A change that is not
         /// lawful ends here; so does one of a core rule that research does
-        /// not support (the hurdles of core rules).
+        /// not support (the hurdles of core rules). `core`: the change
+        /// touches a core rule, whatever topic was chosen for it; that
+        /// raises the hurdles, and nothing lowers them.
         #[pallet::call_index(2)]
         #[pallet::weight(T::DbWeight::get().reads_writes(4, 6))]
         pub fn report(
@@ -689,6 +704,7 @@ pub mod pallet {
             petition: u32,
             lawful: bool,
             supported: bool,
+            core: bool,
             text: Vec<u8>,
             basis: Vec<u8>,
         ) -> DispatchResult {
@@ -702,6 +718,7 @@ pub mod pallet {
                 basis: Self::text(basis)?,
             };
             Reports::<T>::insert(petition, report);
+            p.core |= core;
             if lawful && (supported || !p.core) {
                 let rules = T::Rules::get();
                 let shown = if p.core {
@@ -733,23 +750,40 @@ pub mod pallet {
 
         /// Takes the words of a petition out of the chain's records: whoever
         /// opened it did so without a name, and words that break the law or
-        /// expose somebody must not stay. That it was done, when and why
+        /// expose somebody must not stay, nor in the question of its poll. That it was done, when and why
         /// stays public. A petition not yet voted on ends with it, and its
         /// topic is free again. (Old blocks keep what they held.)
         #[pallet::call_index(4)]
-        #[pallet::weight(T::DbWeight::get().reads_writes(5, 7))]
+        #[pallet::weight(T::DbWeight::get().reads_writes(6, 8))]
         pub fn take_down(origin: OriginFor<T>, petition: u32, reason: Reason) -> DispatchResult {
             T::Authority::ensure_origin(origin)?;
             let mut p = Petitions::<T>::get(petition).ok_or(Error::<T>::UnknownPetition)?;
             ensure!(WordsOf::<T>::contains_key(petition), Error::<T>::WrongStage);
             WordsOf::<T>::remove(petition);
             Removed::<T>::insert(petition, (reason, Self::now()));
+            if let Some(poll) = p.steps.iter().find_map(|(stage, _)| match stage {
+                Stage::Vote { poll } => Some(*poll),
+                _ => None,
+            }) {
+                T::Voting::blank(poll);
+            }
             Self::deposit_event(Event::WordsRemoved { petition, reason });
             match p.stage {
                 Stage::Collecting => {
                     TopicStates::<T>::mutate(&p.topic, |state| {
-                        if let Some(round) = &mut state.round {
-                            round.leaders.retain(|(id, _)| *id != petition);
+                        // One of an earlier round has nothing to do with this one.
+                        let Some(round) = state.round.as_mut().filter(|r| r.until == p.until)
+                        else {
+                            return;
+                        };
+                        round.leaders.retain(|(id, _)| *id != petition);
+                        round.open = round.open.saturating_sub(1);
+                        if round.open == 0 {
+                            Dues::<T>::remove(
+                                round.until.to_be_bytes(),
+                                Due::Round(p.topic.clone()),
+                            );
+                            state.round = None;
                         }
                     });
                     Self::note(petition, &mut p, Stage::TakenDown, 0);
@@ -845,8 +879,7 @@ pub mod pallet {
             })
         }
 
-        /// Whether this opening would be taken: gives the members of the
-        /// roll, and whether the topic is a core rule. The proof comes last,
+        /// Whether this opening would be taken: gives the roll, and whether the topic is a core rule. The proof comes last,
         /// it costs the most.
         fn check_open(
             rules: &Rules,
@@ -856,7 +889,7 @@ pub mod pallet {
             text: &[u8],
             nullifier: &Field32,
             proof: &[u8],
-        ) -> Result<(u64, bool), Error<T>> {
+        ) -> Result<(Roll, bool), Error<T>> {
             ensure!(rules.on, Error::<T>::Shut);
             let now = Self::now();
             let (id, held) = Self::roll().ok_or(Error::<T>::Roll)?;
@@ -867,7 +900,9 @@ pub mod pallet {
             ensure!(now >= state.rests_until, Error::<T>::TopicRests);
             if let Some(round) = state.round {
                 ensure!(
-                    now < round.from.saturating_add(rules.companions) && now < round.until,
+                    now < round.from.saturating_add(rules.companions)
+                        && now < round.until
+                        && round.until <= held.kept_until,
                     Error::<T>::TopicBusy
                 );
             }
@@ -890,7 +925,7 @@ pub mod pallet {
                 digest: petition::opening_digest(&scope, topic, title, text),
             };
             ensure!(T::Voting::proves(proof, &public), Error::<T>::Proof);
-            Ok((held.members, core))
+            Ok((held, core))
         }
 
         /// Whether this signature would be taken: gives the petition.
@@ -1002,19 +1037,23 @@ pub mod pallet {
         }
 
         /// Freezes the census when the roll of now has ended. If the ballot
-        /// cannot keep one more version, the next block tries again.
+        /// cannot keep one more version, the next block tries again. With
+        /// fewer people than a petition needs signatures there is no roll:
+        /// nothing could come of it, and a tag would hide nobody.
         fn make_roll(rules: &Rules, now: u64) -> Weight {
             let mut spent = T::DbWeight::get().reads(2);
             if Self::roll().is_some_and(|(_, roll)| now < roll.until) {
                 return spent;
             }
             let census = T::Voting::census();
-            spent = spent.saturating_add(T::DbWeight::get().reads(5));
-            if census.voters == 0 {
+            spent = spent.saturating_add(T::DbWeight::get().reads(7));
+            let members = T::Members::get();
+            if census.voters < rules.needed(members).max(1) {
                 return spent;
             }
             let until = now.saturating_add(rules.roll_every);
-            if T::Voting::keep(census.version, until.saturating_add(rules.collect)).is_err() {
+            let kept_until = until.saturating_add(rules.collect);
+            if T::Voting::keep(census.version, kept_until).is_err() {
                 return spent;
             }
             let id = NextRoll::<T>::get();
@@ -1025,14 +1064,28 @@ pub mod pallet {
                     census_size: census.size,
                     census_version: census.version,
                     voters: census.voters,
-                    members: T::Members::get(),
+                    members,
                     from: now,
                     until,
+                    kept_until,
                 },
             );
             NextRoll::<T>::put(id.saturating_add(1));
             Self::deposit_event(Event::RollMade { roll: id });
             spent.saturating_add(T::DbWeight::get().reads_writes(2, 4))
+        }
+
+        /// The door is shut: the roll of now ends, so that phones see it.
+        fn end_roll() -> Weight {
+            let now = Self::now();
+            match Self::roll() {
+                Some((id, mut roll)) if now < roll.until => {
+                    roll.until = now;
+                    Rolls::<T>::insert(id, roll);
+                    T::DbWeight::get().reads_writes(3, 1)
+                }
+                _ => T::DbWeight::get().reads(3),
+            }
         }
 
         fn what_falls_due(rules: &Rules, now: u64) -> Weight {
@@ -1201,8 +1254,11 @@ pub mod pallet {
                         "a round never ends"
                     );
                     ensure!(
-                        round.leaders.iter().all(|(id, n)| Petitions::<T>::get(id)
-                            .is_some_and(|p| p.signatures == *n && p.stage == Stage::Collecting)),
+                        round.open > 0
+                            && round.leaders.iter().all(|(id, n)| Petitions::<T>::get(id)
+                                .is_some_and(
+                                    |p| p.signatures == *n && p.stage == Stage::Collecting
+                                )),
                         "a round counts other signatures than its petitions"
                     );
                 }

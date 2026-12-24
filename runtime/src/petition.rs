@@ -134,6 +134,10 @@ impl pallet_capita_petition::Voting for SecretBallot {
         })
     }
 
+    fn blank(poll: u32) {
+        Ballot::blank_question(poll);
+    }
+
     /// A ballot with one option holds the same proof and more besides.
     fn proof_weight() -> Weight {
         BallotWeights::cast(1)
