@@ -87,7 +87,7 @@ export const html = `
       <div class="qr" id="room-qr" role="img" aria-label="The code of this room"></div>
     </div>
     <div class="grow"></div>
-    <button class="link" id="room-leave"></button>
+    <button class="link" id="room-leave">Leave this room</button>
   </section>
 
   <section class="screen" data-screen="chat">
