@@ -537,8 +537,11 @@ pub(crate) fn document(
     if let (Some(until), Some(before)) = (state.years.until, corrected) {
         let today = Date::of(now)?;
         let (old, new) = (before.age_on(today), born.age_on(today));
-        // Childhood ends as many years earlier or later.
-        let until = until.saturating_add(new).saturating_sub(old);
+        // The past ends at the age of today, less the birthdays missed: those
+        // that passed without being paid. No other year is lost.
+        let passed = until.saturating_add(1)..=old.min(LAST_YEAR);
+        let missed = passed.filter(|year| !state.years.is_paid(*year)).count();
+        let until = new.saturating_sub(u16::try_from(missed).unwrap_or(u16::MAX));
         state.years.until = Some(until);
         // The gift to a baby was year 1 of somebody older, unless a first
         // birthday came on top already.
