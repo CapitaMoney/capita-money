@@ -306,12 +306,21 @@ impl Purchase {
 
     /// The purchase when it should be paid now and the ledger refuses (the
     /// buyer or the seller is locked): the seller's word stands, and it is
-    /// tried again after `wait`. Whoever locks an account wins nothing.
+    /// tried again, first after `wait`. Whoever locks an account wins nothing.
     ///
     /// # Errors
     /// Only on times beyond the calendar.
     pub fn unpaid(&self, wait: Duration, now: Timestamp) -> Result<Self, EscrowError> {
         self.at(Stage::Accepted, now, wait)
+    }
+
+    /// How long to wait before the next try, after `tries` in vain: 1, 2,
+    /// 4, 8 … days, at most a year. Who never comes back costs less and less
+    /// work, and no sale is ever forgotten.
+    #[must_use]
+    pub fn patience(tries: u8) -> Duration {
+        let days = 1_u64.checked_shl(tries.into()).unwrap_or(365).min(365);
+        Duration::from_secs(days.saturating_mul(86_400))
     }
 
     /// The decider finds a violation of the seller: only where the buyer

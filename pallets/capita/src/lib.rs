@@ -247,7 +247,7 @@ pub mod pallet {
 
     /// The form of the stored records; [`crate::migrations`] brings older
     /// ones up to it.
-    pub const STORAGE_VERSION: StorageVersion = StorageVersion::new(2);
+    pub const STORAGE_VERSION: StorageVersion = StorageVersion::new(3);
 
     #[pallet::pallet]
     #[pallet::storage_version(STORAGE_VERSION)]
@@ -350,9 +350,29 @@ pub mod pallet {
     // What the chain counts for the payout schedule. Nobody sets them; the
     // names are those of `rules/alpha.toml` and the spec.
 
-    /// Verified members (first verification with a date of birth).
+    /// Verified members: people with a date of birth whose verification
+    /// holds. When it runs out they are no longer counted, until they
+    /// verify again.
     #[pallet::storage]
     pub type VerifiedMembers<T: Config> = StorageValue<_, u64, ValueQuery>;
+
+    /// Per counted member whose verification ends by itself: the first day
+    /// that begins without it.
+    #[pallet::storage]
+    pub type EndsAt<T: Config> = StorageMap<_, Twox64Concat, CoreId, u32>;
+
+    /// [`EndsAt`] by day: whom that day does not count any more. They leave
+    /// in the course of the day before.
+    #[pallet::storage]
+    pub type EndsOn<T: Config> = StorageDoubleMap<_, Twox64Concat, u32, Twox64Concat, CoreId, ()>;
+
+    /// The day up to which [`EndsOn`] was worked off.
+    #[pallet::storage]
+    pub type EndsFrom<T: Config> = StorageValue<_, u32>;
+
+    /// Members whose verification ran out: open accounts, not counted.
+    #[pallet::storage]
+    pub type LapsedMembers<T: Config> = StorageMap<_, Twox64Concat, CoreId, ()>;
 
     /// Unverified accounts that joined in the last 12 months.
     #[pallet::storage]
@@ -558,6 +578,13 @@ pub mod pallet {
             /// Whether it counts for the market revenue (an item counts once
             /// per buyer and seller).
             counted: bool,
+        },
+        /// The verification of a member ends before tomorrow begins, and no
+        /// new one is there: tomorrow counts without them. Comes in the course
+        /// of the last day.
+        MemberLapsed {
+            /// The account.
+            account: CoreId,
         },
     }
 
@@ -1100,7 +1127,7 @@ pub mod pallet {
             // With the years of life on: what the document step claims.
             let welcome = plan.state.welcome_gift_made && !state.welcome_gift_made;
             if let Some(born) = Self::member_born(&plan.state) {
-                Self::count_member(&plan.state, born)?;
+                Self::count_member(&plan.state, born, now)?;
             }
             Self::apply(plan)?;
             Self::step_up(&account, &list, now)?;
@@ -1115,9 +1142,11 @@ pub mod pallet {
         }
 
         /// What accounting costs besides the measured: the past years of
-        /// life that flow in (ADR 0120), each by the numbers of its own day.
+        /// life that flow in (ADR 0120), each by the numbers of its own day;
+        /// and noting when the verification of a member ends (ADR 0036).
         pub fn years_weight() -> Weight {
-            T::DbWeight::get().reads(u64::from(years::MAX_YEARS_AT_ONCE))
+            let reads = u64::from(years::MAX_YEARS_AT_ONCE).saturating_add(4);
+            T::DbWeight::get().reads_writes(reads, 5)
         }
 
         /// Records that `account` proved a verification step (ADR 0120): the
@@ -1202,7 +1231,7 @@ pub mod pallet {
             T::Holds::moved(&from, &to, now);
             Self::move_use(from, to)?;
             if let Some(born) = Self::member_born(&plan.to) {
-                Self::count_member(&plan.to, born)?;
+                Self::count_member(&plan.to, born, now)?;
             }
             ensure!(
                 old.revision.checked_add(1) == Some(plan.from.revision)
@@ -1356,7 +1385,7 @@ pub mod pallet {
                 plan.state.status == AccountStatus::Closed && state.status != AccountStatus::Closed;
             if closed {
                 // Closed for good: no member, no longer expected.
-                if Members::<T>::contains_key(account) {
+                if Self::was_member(&account) {
                     Self::uncount_member(account)?;
                 } else {
                     Self::forget_opened(&state);
@@ -1385,7 +1414,7 @@ pub mod pallet {
             let plan = issuance::plan_claim(&state, list, &days, now).map_err(Self::rule)?;
             if state.held_until.is_some() {
                 if let Some(born) = Self::member_born(&plan.state) {
-                    Self::count_member(&plan.state, born)?;
+                    Self::count_member(&plan.state, born, now)?;
                 }
             }
             // The payout: what the claim creates for the account itself.

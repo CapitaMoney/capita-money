@@ -41,11 +41,11 @@ use frame_support::storage::unhashed;
 use frame_support::traits::{Get as _, UncheckedOnRuntimeUpgrade};
 use frame_support::weights::Weight;
 
-use crate::pallet::{Accounts, Config, DayRecords, Pallet, ParamsVersions};
+use crate::pallet::{Accounts, Config, DayRecords, Members, Pallet, ParamsVersions};
 
 /// Every step so far, in order. Each runs once, on a chain that has not
 /// done it yet.
-pub type Migrations<T> = (ToV1<T>, ToV2<T>);
+pub type Migrations<T> = (ToV1<T>, ToV2<T>, ToV3<T>);
 
 /// 0 → 1: the rule versions know the age ladder, the daily numbers its step
 /// (ADR 0050). Writes the form of today; the steps after it leave those as
@@ -57,6 +57,11 @@ pub type ToV1<T> =
 /// them were paid (ADR 0120).
 pub type ToV2<T> =
     VersionedMigration<1, 2, Years<T>, Pallet<T>, <T as frame_system::Config>::DbWeight>;
+
+/// 2 → 3: the ledger knows when the verification of each member ends, and
+/// stops counting them then (ADR 0036).
+pub type ToV3<T> =
+    VersionedMigration<2, 3, Ends<T>, Pallet<T>, <T as frame_system::Config>::DbWeight>;
 
 /// `IssuanceParams` before ADR 0050.
 #[derive(Encode, Decode)]
@@ -343,5 +348,35 @@ impl<T: Config> UncheckedOnRuntimeUpgrade for Years<T> {
             });
         }
         T::DbWeight::get().reads_writes(records.saturating_mul(2).saturating_add(3), records)
+    }
+}
+
+/// The work of [`ToV3`]: notes the end of every member's verification. Whose
+/// ran out already leaves the counts before the next day is closed. All
+/// members in one block, like [`Years`]: some 5 000 fit.
+pub struct Ends<T>(core::marker::PhantomData<T>);
+
+impl<T: Config> UncheckedOnRuntimeUpgrade for Ends<T> {
+    fn on_runtime_upgrade() -> Weight {
+        let members: Vec<_> = Members::<T>::iter_keys().collect();
+        let count = u64::try_from(members.len()).unwrap_or(u64::MAX);
+        for account in members {
+            let Some(state) = Accounts::<T>::get(account) else {
+                continue;
+            };
+            // Taken back: there is no day on which it ends.
+            let done = if state.level.0 == 0 {
+                Pallet::<T>::lapse(account)
+            } else {
+                Pallet::<T>::note_end(account, state.level_until)
+            };
+            if done.is_err() {
+                frame_support::defensive!("the end of a member's verification");
+            }
+        }
+        T::DbWeight::get().reads_writes(
+            count.saturating_mul(8).saturating_add(2),
+            count.saturating_mul(7).saturating_add(1),
+        )
     }
 }
