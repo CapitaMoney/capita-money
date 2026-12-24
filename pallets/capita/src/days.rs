@@ -31,6 +31,7 @@
 //! ([`AgeCounts`](crate::pallet::AgeCounts)): new rules need no recount
 //! over all members, and the cost of a close does not grow with them.
 
+use alloc::vec::Vec;
 use core::marker::PhantomData;
 
 use capita_core::account::AccountState;
