@@ -29,7 +29,7 @@ use crate::{
     SignedPayload, System, TxExtension, UncheckedExtrinsic, SLOT_DURATION,
 };
 use capita_core::account::AccountStatus;
-use capita_core::attributes::{Attestation, VerificationLevel};
+use capita_core::attributes::{Attestation, AttrKey, AttrValue, Attribute, VerificationLevel};
 use capita_core::types::{AccountId as CoreId, Date, PersonId, TierId, Timestamp};
 use capita_credential::encoding::{claim_bytes, revocation_bytes};
 use capita_credential::types::{
@@ -1474,7 +1474,15 @@ fn the_apps_calls_and_storage_addresses_are_the_runtimes() {
                 )
                 .unwrap()
             }),
-            attributes: Vec::new(),
+            attributes: c["attributes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| Attribute {
+                    key: AttrKey(u16::try_from(a["key"].as_u64().unwrap()).unwrap()),
+                    value: AttrValue(a["value"].as_u64().unwrap()),
+                })
+                .collect(),
             issued_at: Timestamp::from_secs(c["issuedAt"].as_u64().unwrap()),
             expires_at: c["expiresAt"].as_u64().map(Timestamp::from_secs),
         };
@@ -1511,6 +1519,22 @@ fn the_apps_calls_and_storage_addresses_are_the_runtimes() {
             }
             (_, other) => panic!("{name}: {other:?}"),
         }
+    }
+    // One verification step proven (ADR 0120).
+    let (claim, signature) = claim_of(&calls["prove"]["answer"]);
+    assert_eq!(
+        capita_core::issuance::years::step_stated(&claim.attributes),
+        Ok(Some(capita_core::issuance::years::StepKind::BankCent))
+    );
+    match call(&calls["prove"]["call"]) {
+        RuntimeCall::Credential(pallet_capita_credential::Call::prove {
+            claim: got,
+            signature: sig,
+        }) => {
+            assert_eq!(got, claim);
+            assert_eq!(sig, capita_credential::types::Signature::Ed25519(signature));
+        }
+        other => panic!("{other:?}"),
     }
     match call(&calls["addKey"]["call"]) {
         RuntimeCall::Keys(pallet_capita_keys::Call::add_key { key, possession }) => {
@@ -1669,8 +1693,9 @@ fn the_app_knows_every_formula_by_its_tag() {
 #[test]
 fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
     use capita_core::account::AccountState;
-    use capita_core::attributes::{AttrKey, Residence};
+    use capita_core::attributes::Residence;
     use capita_core::issuance::schedule::{BaselineChange, LiveNumbers};
+    use capita_core::issuance::years::{StepKind, YearsOfLife};
     use capita_core::params::{in_force_at, AgeGroup, CountryCap, Params, YearlyCap};
     use capita_core::types::{Amount, CountryCode, ParamsVersion, Share};
     use serde_json::json;
@@ -1719,6 +1744,18 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
             "carriedRipeAt": state.issuance.carried_ripe_at.secs(),
             "demurrageSettledAt": state.demurrage_settled_at.secs(),
             "moves": state.next_op_seq,
+            "years": {
+                "proven": StepKind::ALL
+                    .into_iter()
+                    .filter(|step| state.years.has(*step))
+                    .map(StepKind::name)
+                    .collect::<Vec<_>>(),
+                "claimed": state.years.claimed,
+                "until": state.years.until,
+                "birthday": state.years.birthday,
+                "since": state.years.since.secs(),
+                "lockedCents": state.years.locked.cents(),
+            },
         })
     }
     fn group_view(g: &AgeGroup) -> Value {
@@ -1779,6 +1816,18 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
                             "emptyBelowPpm": i.dose.empty_below.ppm(),
                             "workingAgeLid": i.dose.working_age_lid,
                             "elderlyFactorPpm": i.dose.elderly_factor.ppm(),
+                            "signals": i.dose.signals,
+                        },
+                        "years": {
+                            "on": i.years.on,
+                            "steps": i.years.steps.iter().map(|s| json!({
+                                "kind": s.kind.name(),
+                                "years": s.years,
+                                "open": s.open,
+                            })).collect::<Vec<_>>(),
+                            "fullFrom": i.years.full_from.name(),
+                            "backPayDays": i.years.back_pay_days,
+                            "nextYearDays": i.years.next_year_days,
                         },
                     },
                     "claimWindow": p.claim_window.secs(),
@@ -1808,28 +1857,22 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
             "doseStepCents": n.dose_step.map(Amount::cents),
         })
     }
-    // What a claim at `secs` pays for birthdays, by the rules themselves
-    // and the numbers of the days the chain closed.
+    // What fell due by `secs` – birthdays, and past years of life that flow
+    // in (ADR 0120) –, by the rules themselves and the numbers of the days
+    // the chain closed.
     fn due(state: &AccountState, list: &[Params], secs: u64) -> u64 {
         let now = Timestamp::from_secs(secs);
-        let current = in_force_at(list, now).unwrap();
-        let upto = now.checked_sub(current.ripening).unwrap();
-        let mut from = state.issuance.paid_until;
-        if upto <= from {
-            return 0;
-        }
-        if !current.claim_window.is_zero()
-            && upto.duration_since(from).unwrap() > current.claim_window
-        {
-            from = upto.checked_sub(current.claim_window).unwrap();
-        }
+        let upto = now
+            .checked_sub(in_force_at(list, now).unwrap().ripening)
+            .unwrap();
         let days = pallet_capita::days::ChainDays::<Runtime>::default();
-        capita_core::issuance::birthdays_due(state, list, &days, from, upto)
+        capita_core::issuance::accrue(state, list, &days, upto)
             .unwrap()
+            .amount
             .cents()
     }
     // One account as the app meets it: its storage values, their meaning,
-    // and what a claim would bring for birthdays at some moments.
+    // and what fell due at some moments.
     fn snapshot(name: &str, who: Sr25519Keyring, list: &[Params], moments: &[u64]) -> Value {
         let id = core_id(who);
         let state = pallet_capita::Accounts::<Runtime>::get(id).unwrap();
@@ -2049,6 +2092,53 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
             "account": { "bytes": hex(&state.encode()), "view": account_view(&state) },
             "due": [{ "at": birthday + 5, "cents": capped }],
         }));
+        // Every year of life pays once (ADR 0120): year 1 came with a week,
+        // the next ones follow; and an account before its document, with one
+        // step proven, what that brought locked in it.
+        let mut third = two[two.len() - 1].clone();
+        third.issuance.years.on = true;
+        third.valid_from = Timestamp::from_secs(0);
+        assert_eq!(third.validate(), Ok(()));
+        let three = vec![third];
+        let first = u64::from(birthday_day) * 86_400;
+        let flowing = YearsOfLife {
+            claimed: 1,
+            until: Some(3),
+            birthday: 0,
+            since: Timestamp::from_secs(first),
+            ..state.years
+        };
+        state.years = flowing;
+        state.issuance.paid_until = Timestamp::from_secs(first);
+        let early = YearsOfLife {
+            proven: 0b11,
+            until: None,
+            locked: Amount::from_cents(100),
+            ..flowing
+        };
+        for number in 1..=2 {
+            let day = birthday_day + 7 * number;
+            let numbers = pallet_capita::DayRecords::<Runtime>::get(birthday_day).unwrap();
+            pallet_capita::DayRecords::<Runtime>::insert(day, numbers);
+            days.push(day_record(day));
+        }
+        for (name, years) in [
+            ("the past flows in", flowing),
+            ("a selfie, no document yet", early),
+        ] {
+            state.years = years;
+            let moments = [first + 7 * 86_400 - 1, first + 7 * 86_400, first + 30 * 86_400];
+            accounts.push(json!({
+                "name": name,
+                "rules": {
+                    "versions": three.iter().map(|p| hex(&p.encode())).collect::<Vec<_>>(),
+                    "view": rules_view(&three),
+                },
+                "balance": { "bytes": hex(&capita_core::types::Balance::from_cents(100).encode()), "cents": 100 },
+                "account": { "bytes": hex(&state.encode()), "view": account_view(&state) },
+                "due": moments.map(|at| json!({ "at": at, "cents": due(&state, &three, at) })),
+            }));
+        }
         let count = pallet_capita::ParamsCount::<Runtime>::get();
         rules = json!({
             "count": hex(&raw(&pallet_capita::ParamsCount::<Runtime>::hashed_key())),

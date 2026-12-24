@@ -283,6 +283,30 @@ fn every_step_claims_the_next_year_at_once() {
 }
 
 #[test]
+fn who_leaves_before_the_document_leaves_nothing_behind() {
+    let start = at(2027, 1, 4);
+    let mut l = Life::begin(&step_by_step(), start);
+    l.prove(StepKind::Selfie, start).unwrap();
+    assert_eq!(l.claim(plus(start, WEEK)), Ok(100));
+    let now = plus(start, 2 * WEEK);
+    let plan = plan_set_status(
+        &l.state,
+        l.balance,
+        &l.list,
+        &ONE,
+        AccountStatus::Closed,
+        now,
+    )
+    .unwrap();
+    assert!(
+        matches!(plan.ops[..], [LedgerOp::Burn { amount, .. }] if amount == cents(100)),
+        "{:?}",
+        plan.ops
+    );
+    assert_eq!(plan.state.locked_years(), Amount::ZERO);
+}
+
+#[test]
 fn a_step_counts_once() {
     let start = at(2027, 1, 4);
     let mut l = Life::begin(&step_by_step(), start);

@@ -17,8 +17,9 @@
 //! what the simulator says about a million members, it says about the chain.
 
 use capita_core::account::AccountStatus;
-use capita_core::escrow::{Delivery, Step};
+use capita_core::escrow::{Delivery, EscrowRules, Step};
 use capita_core::issuance::dose::UseCounts;
+use capita_core::params::Params;
 use capita_core::ports::PayoutDays as _;
 use capita_core::types::{Amount, Date, Timestamp};
 use capita_economy::host::{
@@ -156,13 +157,28 @@ impl Host for Chain {
     }
 }
 
-/// Lives `world` on both ledgers, month by month side by side.
-fn both(world: World) {
-    let set = capita_rulefile::RuleSet::read(
+/// The year-of-life formula on both ledgers (ADR 0120).
+#[test]
+fn a_world_in_which_every_year_of_life_pays_once_counts_alike_too() {
+    let (rules, escrow) = capita_economy::report::years_rules(&rule_set(), Some(7)).unwrap();
+    let world = World {
+        people: 60,
+        years: 3,
+        ..World::middle()
+    };
+    side_by_side(&rules, escrow, world);
+}
+
+fn rule_set() -> capita_rulefile::RuleSet {
+    capita_rulefile::RuleSet::read(
         &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rules/alpha.toml"),
     )
-    .unwrap();
-    let (mut rules, escrow) = ladder_rules(&set).unwrap();
+    .unwrap()
+}
+
+/// Lives `world` on both ledgers while the ladder climbs.
+fn both(world: World) {
+    let (mut rules, escrow) = ladder_rules(&rule_set()).unwrap();
     // A small world: twenty active members are enough for a decision, and
     // the ladder climbs.
     rules.issuance.dose.min_active_members = 20;
@@ -180,13 +196,18 @@ fn both(world: World) {
             memory.host.figures().totals.closed > 0 && memory.host.decisions().iter().any(climbs)
         })
         .unwrap();
-    let mut memory = start(world);
+    side_by_side(&rules, escrow, world);
+}
+
+/// Lives `world` on both ledgers, month by month side by side.
+fn side_by_side(rules: &Params, escrow: EscrowRules, world: World) {
+    let mut memory = Economy::new(Memory::new(rules.clone(), escrow), world, books(rules));
     crate::tests::new_ext(sp_genesis_builder::LOCAL_TESTNET_RUNTIME_PRESET).execute_with(|| {
         System::set_block_number(1);
-        pallet_capita::ParamsVersions::<Runtime>::insert(0, &rules);
+        pallet_capita::ParamsVersions::<Runtime>::insert(0, rules);
         crate::configs::MarketOpen::set(&true);
         assert_eq!(crate::configs::MarketEscrow::get(), escrow);
-        let mut chain = Economy::new(Chain, world, books(&rules));
+        let mut chain = Economy::new(Chain, world, books(rules));
         for month in 0..world.years * 12 {
             memory.live_days(30).unwrap();
             chain.live_days(30).unwrap();

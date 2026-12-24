@@ -616,6 +616,16 @@ impl<K: KeyService, S: Store> Service<K, S> {
         self
     }
 
+    /// The secret of the person keys, as the function it computes.
+    pub(crate) const fn person_keys(&self) -> &K {
+        &self.key
+    }
+
+    /// The key the claims are signed with.
+    pub(crate) const fn signing(&self) -> &SigningKey {
+        &self.signing
+    }
+
     /// Where somebody turns to whom a person has to help.
     #[must_use]
     pub fn contact(&self) -> &str {

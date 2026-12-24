@@ -18,6 +18,7 @@ export function vectors() {
   };
   const present = { call: "credential.present", from: null, claim, signature: fill(64, "44") };
   const moved = { call: "credential.requestMove", from: fill(32, "55"), claim: { ...claim, replaces: fill(32, "66"), born: null, expiresAt: null }, signature: fill(64, "77") };
+  const proven = { claim: { ...claim, subjectRef: fill(32, "88"), born: null, attributes: [{ key: C.stepAttribute("bank-cent"), value: 1 }] }, signature: fill(64, "99") };
   const account = Uint8Array.from({ length: 32 }, (_, i) => i);
   const hardware = Uint8Array.of(2, ...Array.from({ length: 33 }, (_, i) => (i === 0 ? 3 : i)));
   const ed = Uint8Array.of(0, ...new Uint8Array(32).fill(9));
@@ -31,6 +32,7 @@ export function vectors() {
       catchUp: { account: h(account), from: 7, call: h(C.catchUp(account, 7)) },
       present: { answer: present, call: h(C.claimCall(present)) },
       requestMove: { answer: moved, call: h(C.claimCall(moved)) },
+      prove: { answer: proven, call: h(C.proveCall(proven)) },
       addKey: { key: h(ed), possession: h(edProof), call: h(C.addKeyRaw(ed, edProof)) },
       removeKey: { key: h(hardware), call: h(C.removeKeyRaw(hardware)) },
       claimHome: h(C.claimHome()),

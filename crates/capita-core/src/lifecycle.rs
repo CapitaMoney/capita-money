@@ -304,6 +304,8 @@ pub fn plan_set_status(
         AccountStatus::Frozen => {}
         AccountStatus::Closed => {
             next.issuance.carried = Amount::ZERO;
+            // Nothing is left that could stay in the account.
+            next.years.locked = Amount::ZERO;
             let rest = balance.positive_part();
             if params.closed_balance == ClosedBalance::Burn && !rest.is_zero() {
                 require_settled(state, params, now)?;

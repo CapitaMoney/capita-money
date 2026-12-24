@@ -98,9 +98,10 @@ test("balance, account and rules read as the runtime wrote them", () => {
     assert.equal(C.decodeBalance(fromHex(a.balance.bytes)), a.balance.cents, a.name);
     const rules = a.rules ? a.rules.versions.map((b) => C.decodeVersion(fromHex(b))) : ledgerRules;
     if (a.rules) assert.deepEqual(rules, a.rules.view, a.name);
-    // What a claim would bring for birthdays: the app counts as the rules do.
+    // What fell due – birthdays and past years of life: the app counts as the rules do.
     for (const d of a.due) {
-      assert.equal(M.birthdaysDue({ cents: a.balance.cents, account, rules, days, today: null }, d.at * 1000), d.cents, `${a.name}, at ${d.at}`);
+      const view = { cents: a.balance.cents, account, rules, days, today: null };
+      assert.equal(M.birthdaysDue(view, d.at * 1000) + M.pastDue(view, d.at * 1000), d.cents, `${a.name}, at ${d.at}`);
     }
     // A value laid out differently is refused, not guessed.
     assert.throws(() => C.decodeAccount(bytes.slice(0, -1)), RangeError);

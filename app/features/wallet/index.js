@@ -15,6 +15,7 @@
 // exchange rates (price.js).
 import * as L from "./logic.js";
 import * as M from "./money.js";
+import { pastCard, stepCard } from "./years.js";
 import * as P from "../../chain/price.js";
 import * as R from "../../native/reminder.js";
 
@@ -342,6 +343,9 @@ export function install(core) {
   }
   // Text M7 (owner draft, verification §9.4c H7).
   function heldText(f) {
+    if (f.years) {
+      return t("They are created on {day} – we use the week to make sure every account is one real person.", { day: moveText(f.held) });
+    }
     return t("Your {amount} {units} are created on {day} – we use the week to make sure every account is one real person.", { amount: money(f.gift), day: moveText(f.held) });
   }
   function birthdayText(when) {
@@ -382,6 +386,10 @@ export function install(core) {
 
   // ------------------------------------------------------------ what the screens show
   const LAPSED = t("Your verification has run out. Your {units} stay – verify again to send them.");
+  // The verification steps this app has a screen for, of those the identity
+  // service offers (ADR 0120). The others come with their services.
+  const HAS_SCREEN = ["document"];
+  const offered = () => (D.current().checks ?? []).filter((kind) => HAS_SCREEN.includes(kind));
   // One face for both kinds of money: the ledger's on a test network, else the demo's.
   function face() {
     const at = now();
@@ -403,6 +411,8 @@ export function install(core) {
       leaving: v?.account?.status === "moving" ? v.account.moveUntil : null, arriving: v?.incoming ?? null,
       // the new-member hold (ADR 0044): the welcome gift waits until then
       held: M.isHeld(v, at) ? M.heldUntil(v) : null, gift: v?.account?.carriedCents ?? 0, release: M.releases(v, at),
+      // every year of life pays once (ADR 0120), while the rules have it on
+      years: M.yearsOn(v, at), step: M.nextStep(v, at, offered()), past: M.nextPast(v, at), left: M.yearsLeft(v), locked: M.lockedCents(v),
       note: note || M.statusNote(v, t) || (M.isLapsed(v, at) ? LAPSED : "") || (v && !v.account ? t("{app} opens your account when you verify.") : ""),
     };
   }
@@ -437,8 +447,24 @@ export function install(core) {
       text.textContent = t("Your account is moving to this phone. For your safety your money is held for 7 days and arrives on {day}. Nothing is lost: birthdays keep counting.", { day: moveText(f.arriving) });
     } else if (f.held) {
       // The new-member hold (text M7, verification §9.4c): nothing created yet.
-      title.textContent = t("Your welcome gift is on its way");
+      title.textContent = f.years ? t("Your first {units} are on their way") : t("Your welcome gift is on its way");
       text.textContent = heldText(f);
+    } else if (f.step && !f.renew) {
+      // One card at a time: the next step and the year of life it claims.
+      const card = stepCard(f.step, { t, money, day: birthdayText }, now());
+      title.textContent = card.title;
+      text.textContent = card.text;
+      if (f.locked > 0) {
+        const p = document.createElement("p");
+        p.className = "fine";
+        p.textContent = t("{amount} {units} stay in your account until you verify with your passport.", { amount: money(f.locked) });
+        items.push(p);
+      }
+      const b = document.createElement("button");
+      b.className = "btn primary";
+      b.dataset.go = "verify";
+      b.textContent = t("Verify");
+      items.push(b);
     } else if (!f.verified) {
       title.textContent = f.renew ? t("Verify again") : t("Receive your welcome gift");
       text.textContent = f.renew
@@ -462,13 +488,22 @@ export function install(core) {
       items.push(b);
     } else if (f.due > 0) {
       // The birthday Capita wait for a confirmation with this device's key.
-      title.textContent = f.release ? t("Your welcome gift is here") : t("{amount} {units} for your birthday", { amount: money(f.due) });
-      text.textContent = f.release ? t("Confirm on this device to receive it.") : t("Happy birthday! Confirm on this device to receive them.");
+      if (f.years) {
+        title.textContent = t("{amount} {units} for the years of your life", { amount: money(f.due) });
+        text.textContent = t("Confirm on this device to receive them.");
+      } else {
+        title.textContent = f.release ? t("Your welcome gift is here") : t("{amount} {units} for your birthday", { amount: money(f.due) });
+        text.textContent = f.release ? t("Confirm on this device to receive it.") : t("Happy birthday! Confirm on this device to receive them.");
+      }
       const b = document.createElement("button");
       b.className = "btn primary";
       b.textContent = t("Receive");
       b.addEventListener("click", async () => { b.disabled = true; await birthdays(true); paintHome(); });
       items.push(b);
+    } else if (f.past) {
+      const card = pastCard(f.past, f.left, { t, money, day: birthdayText });
+      title.textContent = card.title;
+      text.textContent = card.text;
     } else if (f.next) {
       // No promise: sales between members decide what the day pays (ADR 0036).
       if (f.next.cents > 0) {
@@ -567,12 +602,14 @@ export function install(core) {
     if (!byTap && (waiting || Date.now() < quietUntil)) return;
     try {
       const before = theBook().cents ?? 0;
-      const after = await D.claimDue(release ? t("Receive your welcome gift") : t("Receive your birthday {units}"));
+      const years = M.yearsOn(view(), at);
+      const after = await D.claimDue(years ? t("Receive {units} for the years of your life")
+        : release ? t("Receive your welcome gift") : t("Receive your birthday {units}"));
       waiting = false;
       if (!after) { quietUntil = Date.now() + 3600000; return; }
       keepBook(M.settle(theBook(), after, Date.now(), { kind: release ? "welcome" : "birthday" }));
       const got = `+${money(after.cents - before)} ${W.units}`;
-      toast(release ? t("Your welcome gift has arrived! {got}", { got }) : t("Happy birthday! {got}", { got }));
+      toast(years ? t("For the years of your life: {got}", { got }) : release ? t("Your welcome gift has arrived! {got}", { got }) : t("Happy birthday! {got}", { got }));
     } catch (e) {
       waiting = true;
       const why = ui.plain(e);

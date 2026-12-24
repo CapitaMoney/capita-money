@@ -20,6 +20,10 @@ export function rulesAt(rules, secs) {
   return hit;
 }
 
+/** The years of life of an account (ADR 0120); none in what a device kept from before. */
+const NO_YEARS = Object.freeze({ proven: [], claimed: 0, until: null, birthday: 0, since: 0, lockedCents: 0 });
+const yearsOf = (account) => account?.years ?? NO_YEARS;
+
 // ---------------------------------------------------------------- the payout schedule (ADR 0036)
 // As `capita_core::issuance::schedule`: a birthday pays what one weighted
 // year of age is paid that day – min(baseline, ceiling) – times the age
@@ -92,8 +96,11 @@ export const wasVerified = (view) => !!view?.account?.person;
 /** Verified once, not now: the Capita stay, nothing can be sent (rules diary 20). */
 export const isLapsed = (view, now) => wasVerified(view) && levelAt(view.account, Math.floor(now / 1000)) < 1;
 
-/** What may be sent: the balance; nothing while the account is frozen or locked. */
-export const spendableCents = (view) => (view?.account?.status === "active" ? Math.max(0, view.cents) : 0);
+/** What stays in the account until the document (ADR 0120), of what is there already. */
+export const lockedCents = (view) => Math.max(0, yearsOf(view?.account).lockedCents - (view?.account?.carriedCents ?? 0));
+
+/** What may be sent: the balance without what waits for the document; nothing while the account is frozen or locked. */
+export const spendableCents = (view) => (view?.account?.status === "active" ? Math.max(0, view.cents - lockedCents(view)) : 0);
 
 /**
  * What to say under the balance while the account is not in normal
@@ -152,10 +159,90 @@ export function birthdaysDue(view, now) {
   for (const { age, day } of birthdaysReached(view, now)) {
     const rules = rulesAt(view.rules, day).issuance;
     if (levelAt(view.account, day) < rules.minLevel) continue; // not verified on that day
+    const years = yearsOf(view.account);
+    if (age <= years.birthday || age <= years.claimed || (rules.years?.on && years.until === null)) continue; // paid before
     const paid = paidOf(numbersOf(view, dayOf(day))) ?? 0;
     cents += birthdayPayout(rules, age, view.account.country, paid);
   }
   return cents;
+}
+
+// ---------------------------------------------------------------- every year of life pays once (ADR 0120)
+
+/** Whether the rules of `now` pay every year of life once. */
+export const yearsOn = (view, now) => !!view?.rules?.length && !!rulesAt(view.rules, Math.floor(now / 1000)).issuance.years?.on;
+
+/** How many past years are still to come (0 before the document). */
+export const yearsLeft = (view) => {
+  const y = yearsOf(view?.account);
+  return y.until !== null ? Math.max(0, y.until - y.claimed) : 0;
+};
+
+/**
+ * What the past brings by `now`, in cents: from the document on one year of
+ * life every so many days, each like the birthday of that age, while the
+ * verification holds (`capita_core::issuance::years::flow`).
+ */
+export function pastDue(view, now) {
+  const a = view?.account;
+  if (!a || a.status !== "active" || !view.rules.length) return 0;
+  const secs = Math.floor(now / 1000);
+  const upto = secs - rulesAt(view.rules, secs).ripening;
+  const { claimed } = yearsOf(a);
+  let { since } = yearsOf(a);
+  let cents = 0;
+  for (let year = claimed + 1, left = yearsLeft(view); left > 0; year++, left--) {
+    const rules = rulesAt(view.rules, since).issuance;
+    if (!rules.years?.on || !rules.years.backPayDays) break;
+    const day = Math.max(since + rules.years.backPayDays * DAY, a.paidUntil);
+    if (day > upto || levelAt(a, day) < rules.minLevel) break;
+    cents += birthdayPayout(rules, year, a.country, paidOf(numbersOf(view, dayOf(day))) ?? 0);
+    since = day;
+  }
+  return cents;
+}
+
+/** The next past year: { year, t (ms), cents } at today's numbers, or null. */
+export function nextPast(view, now) {
+  const a = view?.account;
+  if (!yearsOn(view, now) || !yearsLeft(view)) return null;
+  const { issuance } = rulesAt(view.rules, Math.floor(now / 1000));
+  if (!issuance.years.backPayDays) return null;
+  const { claimed, since } = yearsOf(a);
+  const year = claimed + 1;
+  return { year, t: (since + issuance.years.backPayDays * DAY) * 1000, cents: birthdayPayout(issuance, year, a.country, paidOf(view.today) ?? 0) };
+}
+
+/**
+ * The card for the next verification step, one at a time, in the order of
+ * the rules: { kind, year (the next year of life it claims; null if none),
+ * cents, t (ms; when it is due, for the yearly look into the camera) } or
+ * null. `offered`: the steps the identity service of this app can check.
+ * Only steps that bring something: a year, or the full payout.
+ */
+export function nextStep(view, now, offered) {
+  if (!yearsOn(view, now)) return null;
+  const { issuance } = rulesAt(view.rules, Math.floor(now / 1000));
+  const rules = issuance.years;
+  const mine = yearsOf(view.account);
+  if (view.account && view.account.status !== "active") return null;
+  const full = mine.until !== null;
+  if (full && isLapsed(view, now)) return null; // the document again comes first
+  for (const step of rules.steps) {
+    if (!step.open || !offered.includes(step.kind)) continue;
+    const yearly = step.kind === "face-check";
+    if (yearly ? full || mine.claimed === 0 : mine.proven.includes(step.kind)) continue;
+    // Once childhood is paid a further step brings nothing.
+    const brings = step.years > 0 && (!full || mine.claimed < mine.until);
+    if (!brings && step.kind !== rules.fullFrom) continue;
+    const year = brings ? mine.claimed + 1 : null;
+    let cents = 0;
+    for (let i = 0; brings && i < step.years && (!full || mine.claimed + i < mine.until); i++) {
+      cents += birthdayPayout(issuance, mine.claimed + 1 + i, view.account?.country ?? null, paidOf(view.today) ?? 0);
+    }
+    return { kind: step.kind, year, cents, t: yearly ? Math.max(now, (mine.since + rules.nextYearDays * DAY) * 1000) : now };
+  }
+  return null;
 }
 
 /**
@@ -168,7 +255,7 @@ export function claimableCents(view, now) {
   if (!a || a.status !== "active") return 0;
   if (isHeld(view, now)) return 0; // the new-member hold: nothing is created before it ends
   const ripe = a.carriedCents > 0 && Math.floor(now / 1000) >= a.carriedRipeAt ? a.carriedCents : 0;
-  return ripe + birthdaysDue(view, now);
+  return ripe + birthdaysDue(view, now) + pastDue(view, now);
 }
 
 /**
@@ -228,7 +315,9 @@ export function missed(view, now) {
   for (const { age, day } of days) {
     cents += birthdayPayout(rulesAt(view.rules, day).issuance, age, a.country, paidOf(numbersOf(view, dayOf(day))) ?? 0);
   }
-  return { gift: a.welcomed ? 0 : rulesAt(view.rules, Math.floor(now / 1000)).issuance.seedCents, birthdays: days.length, cents };
+  // With every year of life paid once there is no gift besides: year 1 is one of them.
+  const gift = yearsOn(view, now) ? paidOf(view.today) ?? 0 : rulesAt(view.rules, Math.floor(now / 1000)).issuance.seedCents;
+  return { gift: a.welcomed || yearsOf(a).claimed > 0 ? 0 : gift, birthdays: days.length, cents };
 }
 
 // ---------------------------------------------------------------- the book of this device

@@ -23,8 +23,9 @@ import { KEYS, concat, compact, bytesVec, fromHex, hex, keyBytes } from "./keys.
 /** Pallet indexes of the runtime (`runtime/src/lib.rs`) and the calls used. */
 export const PALLETS = Object.freeze({ capita: 10, credential: 22, keys: KEYS.pallet });
 export const CAPITA = Object.freeze({ open: 0, claim: 1, transfer: 2, catchUp: 11 });
-export const CREDENTIAL = Object.freeze({ present: 0, requestMove: 4, stopMove: 5 });
+export const CREDENTIAL = Object.freeze({ present: 0, requestMove: 4, stopMove: 5, prove: 8 });
 
+const u16le = (n) => Uint8Array.of(n & 255, (n >>> 8) & 255);
 const u32le = (n) => Uint8Array.of(n & 255, (n >>> 8) & 255, (n >>> 16) & 255, (n >>> 24) & 255);
 function u64le(n) {
   let v = BigInt(n);
@@ -113,7 +114,6 @@ export function catchUp(account, from) {
  */
 export function claimBytes(c) {
   if (c.residence !== null && c.residence !== undefined) throw new TypeError("claim with residence");
-  if (c.attributes?.length) throw new TypeError("claim with attributes");
   return concat(
     u32le(c.issuer),
     exact(c.serial, 16, "serial"),
@@ -123,7 +123,8 @@ export function claimBytes(c) {
     Uint8Array.of(c.level),
     Uint8Array.of(0), // residence: none
     option(c.born, dateBytes), // date of birth: the ledger issues Capita by age
-    compact(0), // attributes: none
+    compact(c.attributes?.length ?? 0), // only in a claim about a verification step (ADR 0120)
+    ...(c.attributes ?? []).map(({ key, value }) => concat(u16le(key), u64le(value))),
     u64le(c.issuedAt),
     option(c.expiresAt, u64le),
   );
@@ -135,6 +136,7 @@ export function claimBytes(c) {
  * No name: an identity's name is public for ever; the chain derives one.
  */
 export function claimCall(answer) {
+  if (answer.claim.attributes?.length) throw new TypeError("claim with attributes");
   const index = { "credential.present": CREDENTIAL.present, "credential.requestMove": CREDENTIAL.requestMove }[answer.call];
   if (index === undefined) throw new TypeError(`unknown call ${answer.call}`);
   return concat(
@@ -143,6 +145,19 @@ export function claimCall(answer) {
     Uint8Array.of(0), exact(answer.signature, 64, "signature"), // Signature::Ed25519
     Uint8Array.of(0), // name: none
   );
+}
+
+/** The number that says "step proven" in a claim: 1000 + the step's number (`StepKind::attribute`). */
+export const stepAttribute = (kind) => 1000 + STEPS.indexOf(kind);
+
+/**
+ * `credential.prove(claim, signature)`: one verification step proven (ADR
+ * 0120). Such a claim says the step and nothing about the person.
+ */
+export function proveCall({ claim, signature }) {
+  const [step, more] = claim.attributes ?? [];
+  if (!step || more || claim.born || !STEPS[step.key - 1000] || STEPS[step.key - 1000] === "document") throw new TypeError("not a claim about one step");
+  return concat(Uint8Array.of(PALLETS.credential, CREDENTIAL.prove), claimBytes(claim), Uint8Array.of(0), exact(signature, 64, "signature"));
 }
 
 /** `keys.add_key(key, possession)` from the bytes a new device handed over. */
@@ -325,8 +340,17 @@ export function decodeAccount(bytes) {
   r.take(8 + 8); // the remainder of demurrage; latest time seen
   const moves = r.u64(); // ledger operations of this account so far
   r.take(8); // revision
+  // Every year of life pays once (ADR 0120): the steps proven, the years
+  // paid, the age where childhood ends (null before the document), the last
+  // birthday paid, since when the next year is waited for, and what stays in
+  // the account until the document.
+  const proven = r.u8();
+  const years = {
+    proven: STEPS.filter((_, i) => proven & (1 << i)), claimed: r.u16(), until: r.option(() => r.u16()),
+    birthday: r.u16(), since: r.u64(), lockedCents: r.u64(),
+  };
   r.end("account");
-  return { person, status, moveUntil, openedAt, level, levelUntil, country, born, welcomed, heldUntil, paidUntil, lastClaim, carriedCents, carriedRipeAt, demurrageSettledAt, moves };
+  return { person, status, moveUntil, openedAt, level, levelUntil, country, born, welcomed, heldUntil, paidUntil, lastClaim, carriedCents, carriedRipeAt, demurrageSettledAt, moves, years };
 }
 
 /** One age group of the payout schedule: weight (ppm), lid (years or null), cap (cents, null = the GNI). */
@@ -350,6 +374,13 @@ export const POLICY_NAMES = {
   distribution: ["members-and-expected", "verified-only"],
   release: ["lowest-of-hold-days", "straight-baseline", "never-falling"],
 };
+
+/** The verification steps by their number on the chain (`StepKind` in capita-core). */
+export const STEPS = Object.freeze(["email", "selfie", "document", "bank-cent", "address-letter", "face-check"]);
+function stepName(tag) {
+  if (tag >= STEPS.length) throw new RangeError("rules: unknown verification step");
+  return STEPS[tag];
+}
 
 /** The payout schedule (rules file `issuance.*`, ADR 0036; formulas ADR 0037). */
 function issuance(r) {
@@ -379,12 +410,18 @@ function issuance(r) {
   const dose = {
     startCents: r.u64(), riseCents: r.u64(), maxCents: r.u64(), stepMonth: r.u8(), stepDay: r.u8(),
     windowDays: r.u16(), minActiveMembers: r.u32(), unspentHoldAbovePpm: r.u32(), emptyRiseAbovePpm: r.u32(),
-    emptyBelowPpm: r.u32(), workingAgeLid: r.u8() === 1, elderlyFactorPpm: r.u32(),
+    emptyBelowPpm: r.u32(), workingAgeLid: r.u8() === 1, elderlyFactorPpm: r.u32(), signals: r.u8() === 1,
+  };
+  // One verification per year of life (ADR 0120).
+  const years = {
+    on: r.u8() === 1,
+    steps: Array.from({ length: r.compact() }, () => ({ kind: stepName(r.u8()), years: r.u8(), open: r.u8() === 1 })),
+    fullFrom: stepName(r.u8()), backPayDays: r.u16(), nextYearDays: r.u16(),
   };
   return {
     minLevel, workingFromAge, pensionFromAge, kids, working, pension, gniDefaultCents, gni,
     stepCents, backingTargetPpm, ceilingStartCents, ceilingMaxCents, holdDays, seedCents,
-    policy, moneyTargetMonths, newMemberHoldDays, dose,
+    policy, moneyTargetMonths, newMemberHoldDays, dose, years,
   };
 }
 

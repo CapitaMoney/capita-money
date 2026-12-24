@@ -128,6 +128,7 @@ pub fn plan_move(
     // Years of life the new key claimed before it was known who holds it
     // were paid under the old one already, or will be (ADR 0120).
     let twice = years::follow(&old, &mut new);
+    old.years.locked = Amount::ZERO;
     if !old.issuance.carried.is_zero() {
         new.issuance.carried_ripe_at = if new.issuance.carried.is_zero() {
             old.issuance.carried_ripe_at

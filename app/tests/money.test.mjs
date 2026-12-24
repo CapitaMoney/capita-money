@@ -258,3 +258,108 @@ test("the missed-Capita counter: the gift that waits, and birthdays without a ve
   assert.equal(M.missed(view({ levelUntil: BIRTHDAY + 1 }), ms(BIRTHDAY + DAY)).birthdays, 0);
   assert.deepEqual(M.missed({ cents: 0, account: null, rules }, ms(T0)), { gift: 0, birthdays: 0, cents: 0 });
 });
+
+// ------------------------------------------------ every year of life pays once (ADR 0120)
+
+const step = (kind, years, open = true) => ({ kind, years, open });
+const EVERY = ["email", "selfie", "document", "bank-cent", "address-letter", "face-check"];
+/** Owner O150: e-mail, then the document; the past flows in, a year a week. */
+const FLOW = { on: true, steps: [step("email", 0), step("document", 0), step("bank-cent", 1, false)], fullFrom: "document", backPayDays: 7, nextYearDays: 365 };
+/** Owner O149: every step claims a year. */
+const STEPS = { ...FLOW, steps: EVERY.map((k) => step(k, k === "email" ? 0 : 1)), backPayDays: 0 };
+const withYears = (yearRules, mine, over = {}, cents = 0) => {
+  const v = view({ welcomed: false, ...over, years: { proven: [], claimed: 0, until: null, birthday: 0, since: T0, lockedCents: 0, ...mine } }, cents);
+  const dose = { workingAgeLid: false, elderlyFactorPpm: 1000000 };
+  v.rules = [{ ...rules[0], claimWindow: 0, issuance: { ...issuance, policy: { payout: "age-ladder" }, dose, years: yearRules } }];
+  return v;
+};
+
+test("the past flows in, a year of life a week, while the check holds", () => {
+  const v = withYears(FLOW, { proven: ["document"], until: 36 });
+  assert.equal(M.pastDue(v, ms(T0 + 7 * DAY - 1)), 0);
+  assert.equal(M.pastDue(v, ms(T0 + 7 * DAY)), 100);
+  assert.equal(M.pastDue(v, ms(T0 + 21 * DAY)), 600, "1 + 2 + 3");
+  assert.deepEqual(M.nextPast(v, ms(T0)), { year: 1, t: ms(T0 + 7 * DAY), cents: 100 });
+  assert.equal(M.yearsLeft(v), 36);
+  // The check ran out after 10 days: one year came, no other.
+  const short = withYears(FLOW, { proven: ["document"], until: 36 }, { levelUntil: T0 + 10 * DAY });
+  assert.equal(M.pastDue(short, ms(T0 + 100 * DAY)), 100);
+  // All of childhood is paid, or the rules have it off: nothing flows.
+  assert.equal(M.pastDue(withYears(FLOW, { claimed: 36, until: 36 }), ms(T0 + 100 * DAY)), 0);
+  assert.equal(M.pastDue(withYears({ ...FLOW, on: false }, { until: 36 }), ms(T0 + 100 * DAY)), 0);
+  assert.equal(M.nextPast(withYears({ ...FLOW, on: false }, { until: 36 }), ms(T0)), null);
+});
+
+test("a birthday paid before does not pay again, and none pays before the document", () => {
+  const due = (mine) => M.birthdaysDue(withYears(FLOW, mine), ms(BIRTHDAY + 5));
+  assert.equal(due({ until: 36 }), 3700);
+  assert.equal(due({ until: 36, birthday: 37 }), 0);
+  assert.equal(due({ until: 40, claimed: 38 }), 0);
+  assert.equal(due({ until: null }), 0);
+});
+
+test("what came before the document stays in the account", () => {
+  const v = withYears(STEPS, { proven: ["selfie"], claimed: 1, lockedCents: 100 }, {}, 150);
+  assert.equal(M.lockedCents(v), 100);
+  assert.equal(M.spendableCents(v), 50, "what somebody sent is free");
+  // Still waiting for the hold: not in the balance yet, nothing to subtract.
+  assert.equal(M.spendableCents(withYears(STEPS, { claimed: 1, lockedCents: 100 }, { carriedCents: 100 }, 50)), 50);
+});
+
+test("one card at a time: the next step, in the order of the rules", () => {
+  const next = (yearRules, mine, over, offered = EVERY, at = T0) => M.nextStep(withYears(yearRules, mine, over), ms(at), offered);
+  // O150: the e-mail brings nothing, the card is the document.
+  assert.deepEqual(next(FLOW, {}), { kind: "document", year: null, cents: 0, t: ms(T0) });
+  assert.equal(next(FLOW, { proven: ["document"], until: 36 }), null, "a closed step has no card");
+  // O149: year by year.
+  assert.deepEqual(next(STEPS, {}), { kind: "selfie", year: 1, cents: 100, t: ms(T0) });
+  assert.deepEqual(next(STEPS, { proven: ["selfie"], claimed: 1 }), { kind: "document", year: 2, cents: 200, t: ms(T0) });
+  assert.equal(next(STEPS, { proven: ["selfie", "document"], claimed: 2, until: 36 }).kind, "bank-cent");
+  assert.equal(next(STEPS, { proven: ["selfie", "document"], claimed: 2, until: 2 }), null, "a child of two has no third year");
+  // Who stops: the yearly look into the camera, when the year is over.
+  const stopped = { proven: ["selfie"], claimed: 1 };
+  assert.deepEqual(next(STEPS, stopped, {}, ["face-check"]), { kind: "face-check", year: 2, cents: 200, t: ms(T0 + 365 * DAY) });
+  // Only what the identity service can check; nothing while off or locked.
+  assert.equal(next(STEPS, {}, {}, []), null);
+  assert.equal(next({ ...STEPS, on: false }, {}), null);
+  assert.equal(next(STEPS, {}, { status: "holder-frozen" }), null);
+  // Nobody opened the account yet: the first card is there already.
+  assert.equal(M.nextStep({ ...withYears(FLOW, {}), account: null }, ms(T0), EVERY).kind, "document");
+});
+
+test("what a device kept from before the years of life still shows", () => {
+  const old = view();
+  assert.equal(M.spendableCents(old), 3700);
+  assert.equal(M.pastDue(old, ms(BIRTHDAY)), 0);
+  assert.equal(M.nextStep(old, ms(T0), EVERY), null);
+  assert.equal(M.nextPast(old, ms(T0)), null);
+});
+
+test("every card has its words, in English and German", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { stepCard, pastCard } = await import("../features/wallet/years.js");
+  const { t, useLanguage } = await import("../core/words.js");
+  const say = { t, money: (c) => (c / 100).toFixed(2), day: () => "1.1." };
+  const de = JSON.parse(readFileSync(new URL("../lang/de.json", import.meta.url), "utf8"));
+  const cards = () => [
+    ...EVERY.map((kind) => stepCard({ kind, year: 3, cents: 300, t: 0 }, say, 1)),
+    stepCard({ kind: "document", year: null, cents: 0, t: 0 }, say, 1),
+    stepCard({ kind: "face-check", year: 3, cents: 300, t: 9 }, say, 1),
+    pastCard({ year: 3, t: 0, cents: 300 }, 5, say),
+    pastCard({ year: 3, t: 0, cents: 300 }, 1, say),
+  ];
+  const english = cards();
+  try {
+    useLanguage("de", de);
+    const german = cards();
+    english.forEach((c, i) => {
+      for (const part of ["title", "text"]) {
+        assert.ok(c[part] && german[i][part] && c[part] !== german[i][part], `${i} ${part}`);
+        assert.ok(!/[{}]/.test(c[part] + german[i][part]), `${i} ${part}`);
+      }
+    });
+    assert.match(german[3].title, /^Ihr 3\. Lebensjahr abholen: 3\.00 /);
+  } finally {
+    useLanguage("en", {});
+  }
+});
