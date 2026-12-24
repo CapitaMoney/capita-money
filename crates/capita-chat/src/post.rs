@@ -73,7 +73,7 @@ impl SignedPost {
     ) -> Result<Self, ChatError> {
         let identity = device.identity().ok_or(ChatError::NoIdentity)?.clone();
         let me = ctx.identity(&identity, &device.chat_key()?)?;
-        ctx.writer(&me)?;
+        ctx.poster(&me)?;
         let signature = device.sign(&signed_message(&identity, &post)?)?;
         Ok(Self {
             post,
@@ -107,7 +107,7 @@ impl SignedPost {
             &Signature::from_bytes(&self.signature),
         )
         .map_err(|_| ChatError::BadSignature)?;
-        ctx.writer(&writer)?;
+        ctx.poster(&writer)?;
         Ok(writer)
     }
 

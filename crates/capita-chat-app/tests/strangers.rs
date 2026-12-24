@@ -6,7 +6,8 @@
 use capita_hostile::{feed, rounds};
 
 use capita_chat::reach::Hop;
-use capita_chat_app::Code;
+use capita_chat::room::{Room, RoomKind};
+use capita_chat_app::{Code, RoomCode};
 
 #[test]
 fn codes() {
@@ -18,7 +19,8 @@ fn codes() {
             relays: vec!["https://relay.example/".into()],
             direct: vec![],
         },
-        name: "Zoë & 100 %".into(),
+        invitation: Some([4; 16]),
+        name: "Zoë & Co.".into(),
     };
     assert_eq!(Code::parse(&code.text()), Some(code.clone()));
     feed(
@@ -28,6 +30,27 @@ fn codes() {
         |bytes| {
             if let Some(code) = Code::parse(&String::from_utf8_lossy(bytes)) {
                 assert_eq!(Code::parse(&code.text()), Some(code));
+            }
+        },
+    );
+    let room = RoomCode {
+        room: Room {
+            kind: RoomKind::Unverified,
+            opener: [2; 32],
+            account: [1; 32],
+            salt: [5; 16],
+            title: "Gärten & Höfe".into(),
+        },
+        mailbox: code.mailbox,
+    };
+    assert_eq!(RoomCode::parse(&room.text()), Some(room.clone()));
+    feed(
+        "room code",
+        &[room.text().into_bytes()],
+        rounds(60_000),
+        |bytes| {
+            if let Some(code) = RoomCode::parse(&String::from_utf8_lossy(bytes)) {
+                assert_eq!(RoomCode::parse(&code.text()), Some(code));
             }
         },
     );

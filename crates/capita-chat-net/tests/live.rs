@@ -16,8 +16,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use capita_chat::chain::{ChainView as _, Trusted};
-use capita_chat::rights::{may_post, Denied};
-use capita_chat_net::live::{read_trusted, twox64_entry, value, LiveChain, Source};
+use capita_chat::rights::{may_chat, may_post, Denied};
+use capita_chat_net::live::{read_trusted, twox64_entry, value, LiveChain, ReadRules, Source};
 use capita_chat_net::transport::BoxFuture;
 use capita_core::attributes::VerificationLevel;
 use capita_credential::types::{Issuer, IssuerStatus, PublicKey, Realm};
@@ -89,8 +89,12 @@ fn chain(shelf: &Arc<Shelf>, now: &Arc<AtomicU64>) -> LiveChain {
     LiveChain::new(
         Arc::new(Handle(shelf.clone())),
         Arc::new(move || clock.load(Ordering::SeqCst)),
-        60,
-        3600,
+        ReadRules {
+            fresh_secs: 60,
+            stale_secs: 3600,
+            document_level: 2,
+            adult_age: 18,
+        },
     )
 }
 
@@ -154,9 +158,14 @@ async fn a_member_as_the_runtime_wrote_it_may_write_until_the_verification_ends(
     // The verification ends by the clock, without another question.
     now.store(until - 1, Ordering::SeqCst);
     live.refresh(id).await;
-    assert!(live.account(&id).unwrap().active);
+    assert!(live.account(&id).unwrap().verified);
     now.store(until, Ordering::SeqCst);
-    assert_eq!(may_post(&live, &id, day(until)), Err(Denied::Inactive));
+    assert_eq!(may_post(&live, &id, day(until)), Err(Denied::NotVerified));
+    // The account goes on as one of somebody who is not verified; it stays
+    // the person's, so a second one gains nothing.
+    let writer = may_chat(&live, &id, day(until)).unwrap();
+    assert!(!writer.verified);
+    assert_eq!(writer.counted, person);
 }
 
 #[tokio::test]
@@ -194,6 +203,9 @@ async fn unverified_and_locked_accounts_do_not_write() {
         .insert(map(ACCOUNTS, &id), bytes);
     live.refresh(id).await;
     assert_eq!(may_post(&live, &id, 0), Err(Denied::NotVerified));
+    let writer = may_chat(&live, &id, 0).unwrap();
+    assert!(!writer.verified && !writer.minor);
+    assert_eq!(writer.counted, id);
     // A value laid out differently is not guessed.
     shelf
         .values

@@ -200,7 +200,7 @@ function play(path, q) {
     const at = secs() - Number(q.get("ago") ?? 0) * 86400;
     const paid = M.paidOf(today());
     const first = who.welcomed ? 0 : Math.max(M.rulesAt(rules, at).issuance.seedCents, paid);
-    Object.assign(who, { person: true, level: 1, levelUntil: at + 365 * 86400, born, welcomed: true, paidUntil: at });
+    Object.assign(who, { person: true, level: 2, levelUntil: at + 365 * 86400, born, welcomed: true, paidUntil: at });
     who.cents += first; who.moves++;
     circulation += first;
     return `Verified, born ${born}, ${q.get("ago") ?? 0} days ago; welcome gift ${first} cents.`;

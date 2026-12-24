@@ -23,7 +23,7 @@ const INDEX = read("../index.html");
 const BEFORE = ["welcome", "name", "gift", "home", "verify", "doc", "check", "verified", "handover", "held", "double", "helper", "scan", "devices",
   "adddevice", "link", "network", "receive", "send", "amount", "sent", "history", "settings", "polls", "poll", "trustee"];
 /** Screens of features added since: kudos (task 2.38), vote history (task 2.42), help (task 2.44), funnel notice (task 2.54), voting PINs (task 2.53), a check left at the front desk (task 2.49), statistics (task 2.16), chat (task 2.12), a shop's order (task 2.63). */
-const ADDED = ["kudos", "votes", "help", "help-page", "funnel", "kudos-reserve", "pins", "queued", "statistics", "chats", "chat", "chatcode", "call", "shop-order", "shop-orders"];
+const ADDED = ["kudos", "votes", "help", "help-page", "funnel", "kudos-reserve", "pins", "queued", "statistics", "chats", "chat", "chatcode", "chatroom", "roomnew", "call", "shop-order", "shop-orders"];
 const SCREENS = [...BEFORE, ...ADDED];
 
 /** All markup of an assembled app: the core's page and every feature's screens and parts. */

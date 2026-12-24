@@ -29,7 +29,7 @@ use std::time::Duration;
 use capita_chat::chain::ChainView;
 use capita_chat::check::{Checked, Identity};
 use capita_chat::post::SignedPost;
-use capita_chat::quota::{Limits, Quota, What};
+use capita_chat::quota::{Limits, Quota};
 use capita_chat::reach::{Hop, Reach, SignedReach};
 use capita_chat::seal::{BoxKey, Letter};
 use capita_chat::ChatError;
@@ -68,15 +68,12 @@ pub struct NodeConfig {
 }
 
 impl NodeConfig {
-    /// The settings with the limits of the rules file (`chat.*`).
+    /// The settings with the values of the rules file (`chat.*`).
     #[must_use]
-    pub fn new(item_bytes: u32, messages_per_day: u32, posts_per_day: u32) -> Self {
+    pub fn new(item_bytes: u32, limits: Limits) -> Self {
         Self {
             item_bytes: usize::try_from(item_bytes).unwrap_or(usize::MAX),
-            limits: Limits {
-                messages_per_day,
-                posts_per_day,
-            },
+            limits,
             forum_keep_days: 30,
             dial_timeout: Duration::from_secs(5),
             request_timeout: Duration::from_secs(20),
@@ -465,11 +462,13 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
     async fn take_letter(&self, peer: &Peer, sealed: &[u8]) -> Result<(), Refusal> {
         let member = peer.member().ok_or(Refusal::Role)?;
         self.inner.checker.refresh(&member.checked.account).await?;
-        let person = self
+        let writer = self
             .inner
             .checker
             .writer(member)
             .map_err(|e| Refusal::of(&e))?;
+        let mine = self.role().0.cert.cert.account;
+        self.inner.checker.reaches(&writer, &mine).await?;
         if sealed.len() > self.inner.config.item_bytes {
             return Err(Refusal::TooLarge);
         }
@@ -487,7 +486,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
         }
         let today = self.inner.checker.today();
         lock(&self.inner.quota)
-            .count(&self.inner.config.limits, &person, today, What::Message)
+            .message(&self.inner.config.limits, &writer, today)
             .map_err(|_| Refusal::Quota)?;
         if self
             .hand_over(id, letter, Via::Direct(member.checked.account))

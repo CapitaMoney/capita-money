@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! What a phone keeps of its chat, besides the messages themselves: its
-//! keys, its identity, whom it knows, what still has to be sent. Written as
+//! keys, its identity, whom it knows, its rooms, what still has to be sent. Written as
 //! many small entries, so that a message changes a few of them and not all.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use capita_chat::check::Checked;
 use capita_chat::check::Identity;
 use capita_chat::codec::{put_long, put_short, Reader};
+use capita_chat::group::chat_of;
 use capita_chat::reach::{Hop, SignedReach};
+use capita_chat::request::{invitation, Door, SignedRequest};
+use capita_chat::room::Room;
 use capita_chat::seal::{seed, Letter, LetterKind};
 use capita_chat::ChatError;
 use capita_keys::types::AccountBytes;
@@ -25,7 +29,12 @@ const CONTACT: &[u8] = b"b/c/";
 const OUT: &[u8] = b"b/o/";
 const DECLINED: &[u8] = b"b/no";
 const IDS: &[u8] = b"b/ids";
+const ROOM: &[u8] = b"b/r/";
+const MATE: &[u8] = b"b/m/";
+const ONLY: &[u8] = b"b/only";
 const VERSION: u8 = 1;
+/// A contact with the tick; those kept without it were all verified.
+const CONTACT_VERSION: u8 = 2;
 
 /// The three secrets of this phone, each for one job (ADR 0039).
 #[derive(Clone, PartialEq, Eq)]
@@ -74,6 +83,8 @@ pub struct Contact {
     pub name: String,
     /// Whether an identity service signed the name.
     pub named: bool,
+    /// Whether they were verified when the chain was read last.
+    pub verified: bool,
     /// The newest identity shown.
     pub identity: Option<Identity>,
     /// The newest reach card.
@@ -90,6 +101,63 @@ pub struct Contact {
     pub again: Option<Vec<u8>>,
     /// Day this phone last sent them its own card.
     pub card_day: u32,
+}
+
+/// Somebody in a room with this phone, by their phone's chat key. May be a
+/// [`Contact`] as well.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mate {
+    /// The account.
+    pub account: AccountBytes,
+    /// The name: signed (`named`) or self-chosen.
+    pub name: String,
+    /// Whether an identity service signed the name.
+    pub named: bool,
+    /// Whether they were verified when the chain was read last.
+    pub verified: bool,
+    /// The newest identity shown; none of an opener who has not answered.
+    pub identity: Option<Identity>,
+    /// The newest reach card.
+    pub reach: SignedReach,
+    /// The mailbox that knows where the phone waits.
+    pub mailbox: Hop,
+    /// Day this phone last sent them its own card.
+    pub card_day: u32,
+}
+
+/// How it stands between this phone and a room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InRoom {
+    /// This phone asked and waits for the opener.
+    Asked,
+    /// In it.
+    Open,
+    /// It ended, or this phone was taken out: only to be read.
+    Over,
+}
+
+/// A room this phone knows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoomEntry {
+    /// What it is.
+    pub room: Room,
+    /// How it stands.
+    pub state: InRoom,
+    /// Who asks to come in, by chat key, with the key package of the
+    /// request (the opener only).
+    pub asking: BTreeMap<[u8; 32], (Mate, Vec<u8>)>,
+    /// Accounts the opener does not let in (again).
+    pub shut: BTreeSet<AccountBytes>,
+}
+
+/// Takes over the name of somebody who was checked: a signed one always, a
+/// self-chosen one only while no signed one is known.
+pub fn call_them(name: &mut String, named: &mut bool, who: &Checked) {
+    match who.shown() {
+        (Some(new), true) => (*name, *named) = (new.to_owned(), true),
+        (Some(new), false) if !*named => new.clone_into(name),
+        _ => {}
+    }
 }
 
 /// A letter that waits to be sent.
@@ -117,14 +185,21 @@ pub struct Book {
     pub out: BTreeMap<u64, Out>,
     /// Accounts whose request was declined: they are not shown again.
     pub declined: BTreeSet<AccountBytes>,
+    /// The rooms, by id.
+    pub rooms: BTreeMap<[u8; 32], RoomEntry>,
+    /// Who is in rooms with this phone, by chat key.
+    pub mates: BTreeMap<[u8; 32], Mate>,
+    /// Requests of unverified people are dropped, invited or not.
+    pub only_verified: bool,
     taken: VecDeque<[u8; 32]>,
 }
 
 fn write_contact(c: &Contact) -> Result<Vec<u8>, ChatError> {
-    let mut out = vec![VERSION];
+    let mut out = vec![CONTACT_VERSION];
     out.extend_from_slice(&c.account);
     put_short(&mut out, c.name.as_bytes(), "name")?;
     out.push(u8::from(c.named));
+    out.push(u8::from(c.verified));
     let identity = c.identity.as_ref().map(Identity::to_bytes).transpose()?;
     put_long(&mut out, &identity.unwrap_or_default(), "identity")?;
     let reach = c.reach.as_ref().map(SignedReach::to_bytes).transpose()?;
@@ -168,10 +243,14 @@ fn some<T>(
 
 fn read_contact(bytes: &[u8]) -> Result<Contact, ChatError> {
     let mut r = Reader::new(bytes);
-    version(&mut r)?;
+    let version = r.u8("version")?;
+    if version != VERSION && version != CONTACT_VERSION {
+        return Err(ChatError::Malformed("kept by another version"));
+    }
     let account = r.array("account")?;
     let name = text(r.short("name")?)?;
     let named = r.u8("named")? == 1;
+    let verified = version == VERSION || r.u8("verified")? == 1;
     let identity = some(r.long("identity")?, Identity::from_bytes)?;
     let reach = some(r.long("reach")?, SignedReach::from_bytes)?;
     let mailbox = Hop::from_bytes(r.short("mailbox")?)?;
@@ -191,6 +270,7 @@ fn read_contact(bytes: &[u8]) -> Result<Contact, ChatError> {
         account,
         name,
         named,
+        verified,
         identity,
         reach,
         mailbox,
@@ -198,6 +278,88 @@ fn read_contact(bytes: &[u8]) -> Result<Contact, ChatError> {
         since,
         again,
         card_day,
+    })
+}
+
+fn put_mate(out: &mut Vec<u8>, m: &Mate) -> Result<(), ChatError> {
+    out.extend_from_slice(&m.account);
+    put_short(out, m.name.as_bytes(), "name")?;
+    out.push(u8::from(m.named));
+    out.push(u8::from(m.verified));
+    let identity = m.identity.as_ref().map(Identity::to_bytes).transpose()?;
+    put_long(out, &identity.unwrap_or_default(), "identity")?;
+    put_long(out, &m.reach.to_bytes()?, "reach")?;
+    put_short(out, &m.mailbox.to_bytes()?, "mailbox")?;
+    out.extend_from_slice(&m.card_day.to_le_bytes());
+    Ok(())
+}
+
+fn take_mate(r: &mut Reader<'_>) -> Result<Mate, ChatError> {
+    Ok(Mate {
+        account: r.array("account")?,
+        name: text(r.short("name")?)?,
+        named: r.u8("named")? == 1,
+        verified: r.u8("verified")? == 1,
+        identity: some(r.long("identity")?, Identity::from_bytes)?,
+        reach: SignedReach::from_bytes(r.long("reach")?)?,
+        mailbox: Hop::from_bytes(r.short("mailbox")?)?,
+        card_day: r.u32("card day")?,
+    })
+}
+
+fn write_mate(m: &Mate) -> Result<Vec<u8>, ChatError> {
+    let mut out = vec![VERSION];
+    put_mate(&mut out, m)?;
+    Ok(out)
+}
+
+fn read_mate(bytes: &[u8]) -> Result<Mate, ChatError> {
+    let mut r = Reader::new(bytes);
+    version(&mut r)?;
+    let mate = take_mate(&mut r)?;
+    r.end("mate")?;
+    Ok(mate)
+}
+
+fn write_room(e: &RoomEntry) -> Result<Vec<u8>, ChatError> {
+    let mut out = vec![VERSION];
+    put_long(&mut out, &e.room.to_bytes()?, "room")?;
+    out.push(match e.state {
+        InRoom::Asked => 0,
+        InRoom::Open => 1,
+        InRoom::Over => 2,
+    });
+    put_long(&mut out, &ids(e.shut.iter()), "shut")?;
+    for (key, (mate, key_package)) in &e.asking {
+        out.extend_from_slice(key);
+        put_mate(&mut out, mate)?;
+        put_long(&mut out, key_package, "key package")?;
+    }
+    Ok(out)
+}
+
+fn read_room(bytes: &[u8]) -> Result<RoomEntry, ChatError> {
+    let mut r = Reader::new(bytes);
+    version(&mut r)?;
+    let room = Room::from_bytes(r.long("room")?)?;
+    let state = match r.u8("state")? {
+        0 => InRoom::Asked,
+        1 => InRoom::Open,
+        2 => InRoom::Over,
+        _ => return Err(ChatError::Malformed("state")),
+    };
+    let shut = read_ids(r.long("shut")?)?.into_iter().collect();
+    let mut asking = BTreeMap::new();
+    while r.remaining() > 0 {
+        let key = r.array("asking")?;
+        let mate = take_mate(&mut r)?;
+        asking.insert(key, (mate, r.long("key package")?.to_vec()));
+    }
+    Ok(RoomEntry {
+        room,
+        state,
+        asking,
+        shut,
     })
 }
 
@@ -229,8 +391,7 @@ fn ids<'a>(list: impl Iterator<Item = &'a [u8; 32]>) -> Vec<u8> {
     list.flatten().copied().collect()
 }
 
-fn read_ids(bytes: Option<&Vec<u8>>) -> Result<Vec<[u8; 32]>, ChatError> {
-    let bytes = bytes.map(Vec::as_slice).unwrap_or_default();
+fn read_ids(bytes: &[u8]) -> Result<Vec<[u8; 32]>, ChatError> {
     let mut r = Reader::new(bytes);
     let mut out = Vec::new();
     while r.remaining() > 0 {
@@ -251,6 +412,9 @@ impl Book {
             contacts: BTreeMap::new(),
             out: BTreeMap::new(),
             declined: BTreeSet::new(),
+            rooms: BTreeMap::new(),
+            mates: BTreeMap::new(),
+            only_verified: false,
             taken: VecDeque::new(),
         })
     }
@@ -275,6 +439,15 @@ impl Book {
         for (n, o) in &self.out {
             all.insert([OUT, &n.to_be_bytes()].concat(), write_out(o)?);
         }
+        for (id, e) in &self.rooms {
+            all.insert([ROOM, id].concat(), write_room(e)?);
+        }
+        for (key, m) in &self.mates {
+            all.insert([MATE, key].concat(), write_mate(m)?);
+        }
+        if self.only_verified {
+            all.insert(ONLY.to_vec(), vec![1]);
+        }
         all.insert(DECLINED.to_vec(), ids(self.declined.iter()));
         all.insert(IDS.to_vec(), ids(self.taken.iter()));
         Ok(all)
@@ -298,23 +471,32 @@ impl Book {
         let identity = all.get(ME).map(|b| Identity::from_bytes(b)).transpose()?;
         let mut contacts = BTreeMap::new();
         let mut out = BTreeMap::new();
+        let mut rooms = BTreeMap::new();
+        let mut mates = BTreeMap::new();
+        let id = |b: &[u8]| <[u8; 32]>::try_from(b).map_err(|_| ChatError::Malformed("key"));
         for (key, value) in all {
             if let Some(chat_key) = key.strip_prefix(CONTACT) {
-                let chat_key =
-                    <[u8; 32]>::try_from(chat_key).map_err(|_| ChatError::Malformed("contact"))?;
-                contacts.insert(chat_key, read_contact(value)?);
+                contacts.insert(id(chat_key)?, read_contact(value)?);
+            } else if let Some(room) = key.strip_prefix(ROOM) {
+                rooms.insert(id(room)?, read_room(value)?);
+            } else if let Some(chat_key) = key.strip_prefix(MATE) {
+                mates.insert(id(chat_key)?, read_mate(value)?);
             } else if let Some(n) = key.strip_prefix(OUT) {
                 let n = <[u8; 8]>::try_from(n).map_err(|_| ChatError::Malformed("out"))?;
                 out.insert(u64::from_be_bytes(n), read_out(value)?);
             }
         }
+        let list = |key: &[u8]| read_ids(all.get(key).map(Vec::as_slice).unwrap_or_default());
         Ok(Some(Self {
             seeds,
             identity,
             contacts,
             out,
-            declined: read_ids(all.get(DECLINED))?.into_iter().collect(),
-            taken: read_ids(all.get(IDS))?.into(),
+            declined: list(DECLINED)?.into_iter().collect(),
+            rooms,
+            mates,
+            only_verified: all.contains_key(ONLY),
+            taken: list(IDS)?.into(),
         }))
     }
 
@@ -339,6 +521,57 @@ impl Book {
             .last_key_value()
             .map_or(0, |(n, _)| n.saturating_add(1));
         self.out.insert(next, Out { to, letter, shown });
+    }
+
+    /// The room a letter belongs to: a message, or a change of who is in it.
+    #[must_use]
+    pub fn room_of(&self, letter: &Letter) -> Option<[u8; 32]> {
+        let wire = match letter.kind {
+            LetterKind::Mls => letter.body.as_slice(),
+            LetterKind::RoomChange => Reader::new(&letter.body).long("change").ok()?,
+            _ => return None,
+        };
+        let id = <[u8; 32]>::try_from(chat_of(wire).ok()?).ok()?;
+        self.rooms.contains_key(&id).then_some(id)
+    }
+
+    /// The letters of the chat of two with this phone are not sent any more.
+    /// What is about a room both are in stays: a change that never comes
+    /// would leave the phone behind, and somebody who was taken out reading.
+    pub fn drop_pair(&mut self, phone: &[u8; 32]) {
+        let guest = self.mates.contains_key(phone);
+        self.out.retain(|_, o| {
+            let l = &o.letter;
+            o.to != *phone
+                || match l.kind {
+                    LetterKind::RoomChange | LetterKind::RoomWelcome => true,
+                    // A room's id has 32 bytes, a chat of two never has.
+                    LetterKind::Mls => chat_of(&l.body).is_ok_and(|id| id.len() == 32),
+                    LetterKind::Request => SignedRequest::from_bytes(&l.body)
+                        .is_ok_and(|r| matches!(r.door, Door::Room(_))),
+                    LetterKind::Card => guest,
+                    _ => false,
+                }
+        });
+    }
+
+    /// The invitation in this phone's code.
+    #[must_use]
+    pub fn invitation(&self) -> [u8; 16] {
+        invitation(&self.seeds.letters)
+    }
+
+    /// Where a phone waits as far as known, and the mailbox that knows it
+    /// better.
+    #[must_use]
+    pub fn way_to(&self, phone: &[u8; 32]) -> Option<(Option<SignedReach>, Hop)> {
+        let contact = self.contacts.get(phone);
+        contact
+            .map(|c| (c.reach.clone(), c.mailbox.clone()))
+            .or_else(|| {
+                let m = self.mates.get(phone)?;
+                Some((Some(m.reach.clone()), m.mailbox.clone()))
+            })
     }
 
     /// The chat key of the contact whose chat has this id.

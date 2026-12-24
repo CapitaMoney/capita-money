@@ -5,6 +5,16 @@
 export const RULES = Object.freeze({
   /** Messages a person may send a day (`chat.messages_per_day`). */
   messagesPerDay: 500,
+  /** The same for somebody who is not verified (`chat.unverified_messages_per_day`). */
+  unverifiedMessagesPerDay: 30,
+  /** Questions of unverified people that wait for an answer at a time (`chat.unverified_asking`). */
+  unverifiedAsking: 10,
+  /** Mailboxes of an unverified account at one host (`chat.unverified_boxes_per_person`). */
+  unverifiedBoxesPerPerson: 2,
+  /** Full years from which somebody is no minor (`chat.adult_age`). */
+  adultAge: 18,
+  /** Phones in one room, with the one that opened it (`chat.room_members`). */
+  roomMembers: 30,
   /** Posts and comments in forums a day (`chat.posts_per_day`). */
   postsPerDay: 20,
   /** Days one confirmation with the money key holds (`chat.cert_days`). */
@@ -22,3 +32,6 @@ export const RULES = Object.freeze({
   /** Seconds a chat does not ring after a call was not wanted (`chat.call_quiet_secs`). */
   callQuietSecs: 300,
 });
+
+/** The level of a check of a document (`verification.document_level`): who has it is verified. */
+export const DOCUMENT_LEVEL = 2;
