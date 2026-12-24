@@ -722,7 +722,7 @@
  "The buyer says something is wrong. Talk to each other; else the team decides.": "Es gibt eine Beschwerde. Sprechen Sie miteinander, sonst entscheidet das Team.",
  "Accepted. The {units} come to you on {day}.": "Angenommen. Die {units} kommen am {day} zu Ihnen.",
  "Ask for the payment again": "Zahlung erneut anfordern",
- "The {units} are held, but could not be paid out: one of the two accounts is locked or no longer verified. The ledger tries again on {day}. Once both are in order, you can ask for it here.": "Die {units} sind zurückgelegt, konnten aber nicht ausgezahlt werden: Eines der beiden Konten ist gesperrt oder nicht mehr geprüft. Der nächste Versuch ist am {day}. Sobald beide in Ordnung sind, können Sie es hier erneut anfordern.",
+ "The {units} are held, but could not be paid out: one of the two accounts is locked or no longer verified. The ledger tries again on {day}. You can ask for it here once both are in order; if the other account was closed, asking ends the sale.": "Die {units} sind zurückgelegt, konnten aber nicht ausgezahlt werden: Eines der beiden Konten ist gesperrt oder nicht mehr geprüft. Der nächste Versuch ist am {day}. Sobald beide in Ordnung sind, können Sie es hier erneut anfordern; wurde das andere Konto geschlossen, endet der Kauf damit.",
  "Done: the {units} are yours.": "Fertig: Die {units} gehören Ihnen.",
  "The buyer has the {units} back.": "Die {units} sind zurückgegeben.",
  "Paid. The {units} are held for {name} until you have your goods.": "Bezahlt. Die {units} sind für {name} zurückgelegt, bis Sie Ihre Ware haben.",

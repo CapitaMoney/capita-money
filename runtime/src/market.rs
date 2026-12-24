@@ -37,6 +37,10 @@ impl pallet_capita_market::Ledger for Ledger {
         Capita::now()
     }
 
+    fn ready() -> bool {
+        Capita::ready()
+    }
+
     fn spendable(account: &CoreId) -> Amount {
         Capita::spendable(account)
     }

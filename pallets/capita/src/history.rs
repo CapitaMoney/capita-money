@@ -97,7 +97,8 @@ impl<T: Config> Pallet<T> {
     /// it only settles. The day of the call must be closed (whatever the
     /// call does happens after the live numbers of its day are counted):
     /// the clock closes it, at the start of the block. Only after a halt of
-    /// the chain may a few blocks pass before it has caught up.
+    /// the chain, or if more checks end on one day than the blocks of a day
+    /// can take in, may a few blocks pass before it has caught up.
     pub(crate) fn context(
         accounted: &[CoreId],
         settled: &[CoreId],

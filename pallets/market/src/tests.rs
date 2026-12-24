@@ -471,6 +471,27 @@ fn a_sale_nobody_can_pay_is_tried_after_longer_and_longer_waits() {
 }
 
 #[test]
+fn while_the_ledger_catches_up_no_sale_is_taken_for_unpaid() {
+    run(|| {
+        block();
+        let n = buy(1, 100, Delivery::Digital);
+        assert_ok!(Market::sent(origin(SELLER), n));
+        with(|l| l.catching_up = true);
+        day(20);
+        block();
+        assert_noop!(Market::settle(origin(SELLER), n), Error::<Test>::TooEarly);
+        assert_noop!(Market::confirm(origin(BUYER), n), Error::<Test>::TooEarly);
+        assert_eq!(stage(n), Some(Stage::Sent));
+        with(|l| l.catching_up = false);
+        for _ in 0..3 {
+            block();
+        }
+        assert_eq!((stage(n), balance(SELLER)), (Some(Stage::Paid), 100));
+        assert_eq!(crate::Unpaid::<Test>::iter().count(), 0);
+    });
+}
+
+#[test]
 fn an_unpaid_sale_ends_when_the_seller_is_gone_or_gives_it_back() {
     run(|| {
         block();

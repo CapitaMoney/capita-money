@@ -67,10 +67,15 @@ pub const DAYS_PER_BLOCK: u32 = 8;
 /// Seconds of a day.
 const DAY_SECONDS: u64 = 86_400;
 
-/// Most members one block stops counting because their verification ran
-/// out, some 0.6 milliseconds each. The day is closed once all have left:
-/// if 100 000 checks end on one day, 25 minutes after midnight.
-pub const LAPSES_PER_BLOCK: u32 = 400;
+/// Most members one block stops counting on the last day of their
+/// verification, once that day is closed: the day after counts without
+/// them, and nobody has to wait at midnight. 700 000 a day, some 0.6
+/// milliseconds each.
+pub const LAPSES_PER_BLOCK: u32 = 50;
+
+/// Most of them before a day is closed that comes too early for that (after
+/// a halt): the day waits until all have left.
+pub const LAPSES_BEFORE_CLOSE: u32 = 400;
 
 /// What one of them may cost, in reads and in writes.
 const LAPSE_COST: u64 = 10;
@@ -156,11 +161,29 @@ impl<T: Config> Pallet<T> {
     /// stays open and is tried again with the next block, and the calls
     /// that need it fail until then.
     ///
-    /// A day counts whose verification holds when it begins: before it is
-    /// closed, everybody leaves whose ran out by then, at most
-    /// [`LAPSES_PER_BLOCK`] per block. More than that, and the day waits.
+    /// A day counts whose verification holds when it begins. The numbers of
+    /// today are taken: whoever is not verified any more when tomorrow
+    /// begins leaves the counts in the course of today
+    /// ([`LAPSES_PER_BLOCK`]). Only who is left over then, as after a halt,
+    /// leaves right before the day is closed ([`LAPSES_BEFORE_CLOSE`]).
     pub fn close_due_days() -> Weight {
-        Self::close_due().0
+        let (weight, _) = Self::close_due();
+        let Ok(today) = day_of(Self::now()) else {
+            return weight;
+        };
+        if !Self::ready() {
+            return weight;
+        }
+        let mut left = LAPSES_PER_BLOCK;
+        let (_, lapsed) = Self::lapse_until(today.saturating_add(1), &mut left);
+        weight.saturating_add(lapsed)
+    }
+
+    /// Whether the clock's day is closed, so that everybody can pay and be
+    /// paid. After a halt it takes a few blocks.
+    #[must_use]
+    pub fn ready() -> bool {
+        Self::day_closed(Self::now()).unwrap_or(false)
     }
 
     /// Stops counting the members whose verification ran out by the
@@ -283,7 +306,7 @@ impl<T: Config> Pallet<T> {
         let mut ahead: Option<Params> = None;
         let mut looked: u32 = 0;
         let mut closed = 0;
-        let mut left = LAPSES_PER_BLOCK;
+        let mut left = LAPSES_BEFORE_CLOSE;
         'days: while closed < DAYS_PER_BLOCK {
             let Some(start) = Date::from_day_number(day)
                 .ok()
@@ -713,8 +736,8 @@ impl<T: Config> Pallet<T> {
     /// the market of the same runtime (escrow, 2discuss AF), which moves
     /// the money; the call `record_sale` does the same for an origin.
     ///
-    /// Counting limits (C13): both sides are members, not the same one (both
-    /// were verified when the sale began; a check may run out meanwhile);
+    /// Counting limits (C13): both sides are members, not the same one (also
+    /// if a check ran out before the sale was paid);
     /// each item counts once per buyer and seller. Offers, gifts, kudos and
     /// plain transfers never count. Returns whether the sale counted.
     pub fn do_record_sale(

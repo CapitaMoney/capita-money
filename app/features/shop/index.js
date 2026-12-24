@@ -139,7 +139,7 @@ export function install(core) {
     if (role === "over") return [seen.stage === "refunded" ? t("This order is over. The {units} went back to the buyer.") : t("This order is over.")];
     if (!sale) return [t("This is an order in your own shop. Nobody has paid it yet.")];
     const until = { day: day(sale.due) };
-    if (sale.unpaid) return [t("The {units} are held, but could not be paid out: one of the two accounts is locked or no longer verified. The ledger tries again on {day}. Once both are in order, you can ask for it here.", until)];
+    if (sale.unpaid) return [t("The {units} are held, but could not be paid out: one of the two accounts is locked or no longer verified. The ledger tries again on {day}. You can ask for it here once both are in order; if the other account was closed, asking ends the sale.", until)];
     if (role === "seller") {
       switch (sale.stage) {
         case "waiting": return [sale.delivery === "pick-up" ? t("Paid and held for you. The buyer confirms when the goods are handed over.") : t("Paid and held for you. Send the goods, then say so here.")];

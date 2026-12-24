@@ -611,6 +611,8 @@ impl Host for Memory {
         for day in first..=today {
             self.close_day(day)?;
         }
+        // In the course of today, for tomorrow counts without them.
+        self.lapse_until(today + 1)?;
         while let Some(entry) = self.due.first_entry() {
             if *entry.key() > today {
                 break;

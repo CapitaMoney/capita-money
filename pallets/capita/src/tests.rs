@@ -1038,11 +1038,12 @@ fn who_never_verifies_again_is_no_longer_counted() {
         // One renews early, and is counted for as long as that holds.
         set_time(50 * DAY);
         verify(1, 100);
-        // The day the time is up is still theirs.
+        // The day the time is up still counts them; then they leave.
         set_time(100 * DAY);
-        assert_eq!(counted(), (4, 0, 1));
+        assert_eq!(counted(), (1, 3, 1), "three run out");
+        assert_eq!(TotalAgeWeight::<Test>::get(), years(18 * 5));
         set_time(101 * DAY);
-        assert_eq!(counted(), (1, 3, 1), "three ran out");
+        assert_eq!(counted(), (1, 3, 1));
         assert_eq!(TotalAgeWeight::<Test>::get(), years(18 + 18));
         assert_eq!(
             System::events()
@@ -1087,11 +1088,50 @@ fn who_never_verifies_again_is_no_longer_counted() {
 }
 
 #[test]
+fn many_checks_ending_on_one_day_leave_the_day_before_and_nobody_waits() {
+    new_test_ext(params_schedule()).execute_with(|| {
+        let many = u8::try_from(crate::days::LAPSES_PER_BLOCK).unwrap() + 10;
+        for n in 1..=many {
+            open(n);
+            let mut stated = attestation(n, 1);
+            stated.born = Date::new(1990, 5, 17).ok();
+            stated.expires_at = Some(ts(10 * DAY));
+            assert_ok!(Capita::do_attest(cid(n), Some(stated)));
+        }
+        let first = ClosedUntil::<Test>::get().unwrap();
+        set_time(9 * DAY);
+        assert_eq!(VerifiedMembers::<Test>::get(), u64::from(many));
+        // The first block of the last day closes it with everybody, then
+        // they begin to leave; the second takes the rest.
+        Timestamp::set_timestamp((T0 + 10 * DAY) * 1_000);
+        assert_eq!(VerifiedMembers::<Test>::get(), 10);
+        check();
+        Capita::close_due_days();
+        assert_eq!(VerifiedMembers::<Test>::get(), 0);
+        // One verifies again the same evening.
+        let mut again = attestation(1, 1);
+        again.born = Date::new(1990, 5, 17).ok();
+        again.expires_at = Some(ts(100 * DAY));
+        assert_ok!(Capita::do_attest(cid(1), Some(again)));
+        check();
+        Timestamp::set_timestamp((T0 + 11 * DAY) * 1_000);
+        assert!(Capita::ready(), "the first block of the day closes it");
+        let of = |day| {
+            DayRecords::<Test>::get(first + day)
+                .unwrap()
+                .verified_members
+        };
+        assert_eq!((of(10), of(11)), (u64::from(many), 1));
+        check();
+    });
+}
+
+#[test]
 fn a_day_is_closed_once_all_whose_verification_ended_have_left() {
     new_test_ext(params_schedule()).execute_with(|| {
         let born = Date::new(1990, 5, 17).unwrap();
         // One ends on day 9, the others on day 11: more than a block takes.
-        let many = u16::try_from(crate::days::LAPSES_PER_BLOCK).unwrap() + 10;
+        let many = u16::try_from(crate::days::LAPSES_BEFORE_CLOSE).unwrap() + 10;
         let person = |n: u16| {
             let mut id = [7; 32];
             id[..2].copy_from_slice(&n.to_le_bytes());

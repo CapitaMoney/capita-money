@@ -53,6 +53,9 @@ use frame_support::weights::Weight;
 pub trait Ledger {
     /// The time of the chain.
     fn now() -> Timestamp;
+    /// Whether payments can be made now at all. After a halt of the chain it
+    /// takes a few blocks.
+    fn ready() -> bool;
     /// What `account` could give away now: its balance less every hold
     /// (this pallet's included), never credit; nothing unless active and
     /// not lapsed.
@@ -544,6 +547,11 @@ pub mod pallet {
                     .after(Step::GiveBack, &T::Escrow::get(), None, now)
                     .map_err(Error::<T>::from)?;
             }
+            // No fault of buyer or seller: nothing happens until it can.
+            ensure!(
+                next.stage != Stage::Paid || T::Ledger::ready(),
+                Error::<T>::TooEarly
+            );
             // Refused: an account is locked, or its verification ran out.
             // The hold stays, and so does the word that the seller is paid.
             if next.stage == Stage::Paid && with_storage_layer(|| Self::pay(&sale)).is_err() {
@@ -718,13 +726,14 @@ pub mod pallet {
     impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
         /// Settles what is due: at most [`SETTLED_PER_BLOCK`] sales.
         fn on_initialize(_: BlockNumberFor<T>) -> Weight {
-            let look = T::DbWeight::get().reads(2);
+            let look = T::DbWeight::get().reads(3);
             let now = T::Ledger::now();
             let Ok(today) = u32::try_from(now.secs() / DAY) else {
                 return look;
             };
-            if today == 0 {
-                return look; // no clock yet
+            // No clock yet, or the ledger still catches up after a halt.
+            if today == 0 || !T::Ledger::ready() {
+                return look;
             }
             let mut spent = look;
             let start = DueFrom::<T>::get();
