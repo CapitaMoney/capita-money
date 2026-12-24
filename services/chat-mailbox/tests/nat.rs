@@ -133,13 +133,14 @@ fn host_config() -> HostConfig {
         30,
         Limits {
             messages_per_day: 200,
+            unverified_messages_per_day: 30,
             posts_per_day: 20,
         },
     )
 }
 
 fn node_config() -> NodeConfig {
-    let mut c = NodeConfig::new(262_144, 200, 20);
+    let mut c = NodeConfig::new(262_144, host_config().limits);
     c.dial_timeout = Duration::from_secs(4);
     c
 }

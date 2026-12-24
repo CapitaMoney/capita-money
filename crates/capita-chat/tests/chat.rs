@@ -13,13 +13,13 @@
 use capita_chat::cert::{ChatCert, Kind, SignedCert};
 use capita_chat::chain::{ChainView, MemoryChain, Trusted};
 use capita_chat::check::Identity;
-use capita_chat::group::{ChatDevice, ChatGroup, Received};
-use capita_chat::message::ChatMessage;
+use capita_chat::group::{ChatDevice, ChatGroup, Incoming};
+use capita_chat::message::{Body, ChatMessage};
 use capita_chat::name::NameCard;
 use capita_chat::post::{Post, SignedPost};
-use capita_chat::quota::{Limits, Quota, What};
+use capita_chat::quota::{Limits, Quota};
 use capita_chat::reach::{Hop, Reach, SignedReach};
-use capita_chat::rights::{may_post, may_receive};
+use capita_chat::rights::{may_chat, may_post, may_receive, Writer};
 use capita_chat::seal::{BoxKey, Letter, LetterKind};
 use capita_chat::{ChatError, Context, Denied};
 use capita_keys::encoding::account_of;
@@ -104,8 +104,15 @@ impl World {
             TODAY,
             TODAY + DAYS - 1,
         );
-        let name = person.map(|_| NameCard::sign(&self.issuer, account, name, TODAY).unwrap());
-        device.set_identity(Identity { cert: signed, name });
+        let card = person.map(|_| NameCard::sign(&self.issuer, account, name, TODAY).unwrap());
+        let chosen = person
+            .is_none()
+            .then(|| device.sign_name(&account, name).unwrap());
+        device.set_identity(Identity {
+            cert: signed,
+            name: card,
+            chosen,
+        });
         Member {
             key,
             account,
@@ -118,15 +125,33 @@ impl World {
     }
 }
 
-/// Alice starts a chat and adds Bob; Bob joins.
+/// Alice starts a chat with Bob; Bob joins.
 fn pair(w: &World, alice: &Member, bob: &Member) -> (ChatGroup, ChatGroup) {
     let c = w.ctx();
-    let mut a = alice.device.create_group(&c).unwrap();
-    let added = a
-        .add(&alice.device, &c, &bob.device.key_package().unwrap())
+    let (a, welcome) = alice
+        .device
+        .create_pair(&c, &bob.device.key_package().unwrap())
         .unwrap();
-    let b = bob.device.join(&c, &added.welcome).unwrap();
+    let (b, _) = bob.device.join_pair(&c, &welcome, |_, _| true).unwrap();
     (a, b)
+}
+
+/// `to` reads what `from` sent.
+fn read(
+    group: &mut ChatGroup,
+    to: &Member,
+    c: &Context<'_, MemoryChain>,
+    from: &Member,
+    wire: &[u8],
+) -> Result<Incoming, ChatError> {
+    group.take(&to.device, c, wire, |_| from.device.identity().cloned())
+}
+
+fn text(m: &Incoming) -> &ChatMessage {
+    match &m.message {
+        Body::Text(m) => m,
+        other => panic!("no text: {other:?}"),
+    }
 }
 
 #[test]
@@ -146,41 +171,58 @@ fn two_verified_members_chat_end_to_end_with_comments() {
         !out.wire.windows(9).any(|x| x == b"Hello Max"),
         "the text travels encrypted"
     );
-    let Received::Message(m) = b.receive(&bob.device, &c, &out.wire).unwrap() else {
-        panic!("a message")
-    };
-    assert_eq!(m.message.text, "Hello Max");
-    assert_eq!(m.from, alice.account);
-    assert_eq!(m.name.as_deref(), Some("Erika Mustermann"));
+    let m = read(&mut b, &bob, &c, &alice, &out.wire).unwrap();
+    assert_eq!(text(&m).text, "Hello Max");
+    assert_eq!(m.from.account, alice.account);
+    assert_eq!(m.from.shown(), (Some("Erika Mustermann"), true));
     assert_eq!(m.id, out.id);
 
     // A comment under Alice's message.
     let reply = b
         .send(&bob.device, &c, &ChatMessage::comment(m.id, "Hello Erika"))
         .unwrap();
-    let Received::Message(r) = a.receive(&alice.device, &c, &reply.wire).unwrap() else {
-        panic!("a message")
-    };
-    assert_eq!(r.message.parent, Some(out.id));
-    assert_eq!(r.name.as_deref(), Some("Max Mustermann"));
+    let r = read(&mut a, &alice, &c, &bob, &reply.wire).unwrap();
+    assert_eq!(text(&r).parent, Some(out.id));
+    assert_eq!(r.from.name.as_deref(), Some("Max Mustermann"));
 }
 
 #[test]
-fn unverified_members_are_in_no_private_chat() {
+fn an_unverified_member_chats_under_a_name_of_their_own() {
     let mut w = World::new();
     let alice = w.member(1, Some(1), "Erika Mustermann");
-    let carol = w.member(3, None, "");
+    let carol = w.member(3, None, "Carol  ✓");
+    let (_, mut a) = pair(&w, &carol, &alice);
     let c = w.ctx();
-    let mut a = alice.device.create_group(&c).unwrap();
-    let kp = carol.device.key_package().unwrap();
-    assert_eq!(
-        a.add(&alice.device, &c, &kp).unwrap_err(),
-        ChatError::Denied(Denied::NotVerified)
-    );
-    assert_eq!(
-        carol.device.create_group(&c).err(),
-        Some(ChatError::Denied(Denied::NotVerified))
-    );
+    let id = a.id();
+    let mut of_carol = carol.device.chat(&id).unwrap().unwrap();
+    let out = of_carol
+        .send(&carol.device, &c, &ChatMessage::new("hello"))
+        .unwrap();
+    assert_eq!(alice.device.account_of(&out.wire), Some(carol.account));
+    let m = read(&mut a, &alice, &c, &carol, &out.wire).unwrap();
+    // The name is said to be self-chosen, and holds no tick of its own.
+    assert_eq!(m.from.shown(), (Some("Carol"), false));
+    let who = may_chat(&w.chain, &carol.account, TODAY).unwrap();
+    assert_eq!((who.verified, who.counted), (false, carol.account));
+
+    // Somebody on the way who changes the name breaks the signature.
+    let mut other = carol.device.identity().unwrap().clone();
+    other.chosen.as_mut().unwrap().name = "Erika Mustermann".into();
+    let key = carol.device.chat_key().unwrap();
+    assert_eq!(c.identity(&other, &key), Err(ChatError::BadNameCard));
+    // Nor does a changed app get a tick through: signed, but no name.
+    for bad in [
+        "Carol ✓",
+        "Carol \u{2714}\u{FE0F}",
+        " Carol",
+        "",
+        "\u{202E}loraC",
+    ] {
+        assert!(carol
+            .device
+            .sign_name(&carol.account, bad)
+            .map_or(true, |n| n.name != bad));
+    }
 }
 
 #[test]
@@ -191,11 +233,15 @@ fn a_second_account_of_the_same_person_never_writes() {
     let again = w.member(9, Some(1), "Erika Mustermann");
     let c = w.ctx();
     let mut a = alice.device.create_group(&c).unwrap();
-    assert_eq!(
-        a.add(&alice.device, &c, &again.device.key_package().unwrap())
-            .unwrap_err(),
-        ChatError::Denied(Denied::SecondAccount)
-    );
+    let mut add = |w: &World| {
+        a.add(
+            &alice.device,
+            &w.ctx(),
+            &again.device.key_package().unwrap(),
+        )
+        .unwrap_err()
+    };
+    assert_eq!(add(&w), ChatError::Denied(Denied::SecondAccount));
     let post = Post {
         forum: [1; 32],
         parent: None,
@@ -227,7 +273,7 @@ fn a_ban_takes_effect_at_once_in_every_app() {
         )
         .unwrap();
     assert_eq!(
-        a.receive(&alice.device, &w.ctx(), &out.wire).unwrap_err(),
+        read(&mut a, &alice, &w.ctx(), &bob, &out.wire).unwrap_err(),
         ChatError::Denied(Denied::SocialBan { until: TODAY + 31 })
     );
     // A current app does not even send.
@@ -270,31 +316,6 @@ fn an_inactive_account_does_not_write() {
 }
 
 #[test]
-fn a_commit_that_adds_someone_who_may_not_write_is_not_taken() {
-    let mut w = World::new();
-    let alice = w.member(1, Some(1), "Erika Mustermann");
-    let bob = w.member(2, Some(2), "Max Mustermann");
-    let carol = w.member(3, None, "");
-    let (_a, mut b) = pair(&w, &alice, &bob);
-    let (mut a, _) = (_a, ());
-    // Bob's app wrongly believes Carol is verified.
-    let mut wrong = w.chain.clone();
-    wrong.verify(&carol.account, [3; 32]);
-    let added = b
-        .add(
-            &bob.device,
-            &ctx(&wrong, &w.trusted, TODAY),
-            &carol.device.key_package().unwrap(),
-        )
-        .unwrap();
-    assert_eq!(
-        a.receive(&alice.device, &w.ctx(), &added.commit)
-            .unwrap_err(),
-        ChatError::Denied(Denied::NotVerified)
-    );
-}
-
-#[test]
 fn certificates_that_do_not_hold_are_refused() {
     let mut w = World::new();
     let alice = w.member(1, Some(1), "Erika Mustermann");
@@ -307,7 +328,11 @@ fn certificates_that_do_not_hold_are_refused() {
                    name: Option<NameCard>,
                    device: Option<ChatDevice>| {
         let mut d = device.unwrap_or_else(|| ChatDevice::new().unwrap());
-        d.set_identity(Identity { cert: signed, name });
+        d.set_identity(Identity {
+            cert: signed,
+            name,
+            chosen: None,
+        });
         a.add(&alice.device, &c, &d.key_package().unwrap())
             .unwrap_err()
     };
@@ -406,6 +431,7 @@ fn certificates_that_do_not_hold_are_refused() {
     let nameless = Identity {
         cert: ok,
         name: Some(fake),
+        chosen: None,
     };
     let checked = w.ctx().identity(&nameless, &d.chat_key().unwrap()).unwrap();
     assert_eq!((checked.account, checked.name), (bob.account, None));
@@ -446,7 +472,7 @@ fn forum_posts_are_signed_readable_by_all_and_commented() {
     let mut w = World::new();
     let alice = w.member(1, Some(1), "Erika Mustermann");
     let bob = w.member(2, Some(2), "Max Mustermann");
-    let carol = w.member(3, None, "");
+    let carol = w.member(3, None, "Carol");
     let c = w.ctx();
     let forum = [5; 32];
     let post = SignedPost::write(
@@ -507,23 +533,27 @@ fn forum_posts_are_signed_readable_by_all_and_commented() {
 fn the_quota_counts_per_person_and_day() {
     let limits = Limits {
         messages_per_day: 2,
+        unverified_messages_per_day: 1,
         posts_per_day: 1,
     };
+    let who = |n: u8, verified| Writer {
+        counted: [n; 32],
+        verified,
+        minor: false,
+    };
+    let full = Err(ChatError::QuotaReached);
     let mut q = Quota::new();
-    let p = [1; 32];
-    assert!(q.count(&limits, &p, TODAY, What::Message).is_ok());
-    assert!(q.count(&limits, &p, TODAY, What::Message).is_ok());
-    assert_eq!(
-        q.count(&limits, &p, TODAY, What::Message),
-        Err(ChatError::QuotaReached)
-    );
-    assert!(q.count(&limits, &p, TODAY, What::Post).is_ok());
-    assert_eq!(
-        q.count(&limits, &p, TODAY, What::Post),
-        Err(ChatError::QuotaReached)
-    );
-    assert!(q.count(&limits, &[2; 32], TODAY, What::Message).is_ok());
-    assert!(q.count(&limits, &p, TODAY + 1, What::Message).is_ok());
+    let p = who(1, true);
+    assert!(q.message(&limits, &p, TODAY).is_ok());
+    assert!(q.message(&limits, &p, TODAY).is_ok());
+    assert_eq!(q.message(&limits, &p, TODAY), full);
+    assert!(q.post(&limits, &p.counted, TODAY).is_ok());
+    assert_eq!(q.post(&limits, &p.counted, TODAY), full);
+    // Unverified: fewer.
+    let u = who(2, false);
+    assert!(q.message(&limits, &u, TODAY).is_ok());
+    assert_eq!(q.message(&limits, &u, TODAY), full);
+    assert!(q.message(&limits, &p, TODAY + 1).is_ok());
 }
 
 #[test]
@@ -532,9 +562,11 @@ fn the_limits_come_from_the_rules_file() {
     let set = capita_rulefile::RuleSet::from_toml(&std::fs::read_to_string(path).unwrap()).unwrap();
     let limits = Limits {
         messages_per_day: set.chat.messages_per_day.value,
+        unverified_messages_per_day: set.chat.unverified_messages_per_day.value,
         posts_per_day: set.chat.posts_per_day.value,
     };
     assert_eq!(limits.messages_per_day, 500);
+    assert_eq!(limits.unverified_messages_per_day, 30);
     assert_eq!(limits.posts_per_day, 20);
     assert_eq!(set.chat.cert_days.value, DAYS);
     // The mailbox values (ADR 0039): a longest message fits into a letter,
@@ -744,9 +776,7 @@ fn the_letter_id_of_a_chat_message_is_its_message_id() {
     let opened = bob_box
         .open(&letter.seal(&bob_box.public()).unwrap())
         .unwrap();
-    let Received::Message(m) = b.receive(&bob.device, &c, &opened.body).unwrap() else {
-        panic!("a message")
-    };
+    let m = read(&mut b, &bob, &c, &alice, &opened.body).unwrap();
     assert_eq!(m.id, letter.id());
     assert_ne!(
         Letter::new(LetterKind::Welcome, out.wire.clone()).id(),
@@ -759,21 +789,21 @@ fn the_letter_id_of_a_chat_message_is_its_message_id() {
 fn a_posting_ban_still_receives_a_social_ban_does_not() {
     let mut w = World::new();
     let alice = w.member(1, Some(1), "Erika Mustermann");
-    let carol = w.member(3, None, "");
+    let carol = w.member(3, None, "Carol");
     w.chain
         .update(&alice.account, |i| i.posting_ban_until = Some(TODAY + 30));
     assert!(may_post(&w.chain, &alice.account, TODAY).is_err());
-    assert_eq!(may_receive(&w.chain, &alice.account, TODAY), Ok([1; 32]));
+    assert_eq!(
+        may_receive(&w.chain, &alice.account, TODAY).map(|r| r.counted),
+        Ok([1; 32])
+    );
     w.chain
         .update(&alice.account, |i| i.social_ban_until = Some(TODAY + 30));
     assert_eq!(
         may_receive(&w.chain, &alice.account, TODAY),
         Err(Denied::SocialBan { until: TODAY + 30 })
     );
-    assert_eq!(
-        may_receive(&w.chain, &carol.account, TODAY),
-        Err(Denied::NotVerified)
-    );
+    assert!(may_receive(&w.chain, &carol.account, TODAY).is_ok());
 }
 
 #[test]

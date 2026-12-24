@@ -14,7 +14,8 @@
 //! # capita-chat
 //!
 //! The verified chat of [Capita Money](https://capitamoney.com)
-//! (`docs/adr/0032-verified-chat.md`): only verified persons write, one
+//! (`docs/adr/0032-verified-chat.md`, `docs/adr/0110-open-chat.md`):
+//! everybody chats where they are invited, who is verified is seen, one
 //! person has one account, and private chats are end-to-end encrypted.
 //!
 //! - [`cert`]: the **chat certificate**. The Capita key of an account
@@ -22,11 +23,15 @@
 //!   made by one device. That is the whole login: no password, no server
 //!   account.
 //! - [`name`]: the **name card** – the shown name, signed by an identity
-//!   service. Names are on no chain and on no server (rules diary 24).
+//!   service – and the **self-chosen name** of who is not verified. Names
+//!   are on no chain and on no server (rules diary 24).
 //! - [`chain`]: what the chat reads from the chain – keys, person, status,
 //!   bans – behind the trait [`chain::ChainView`].
-//! - [`rights`]: who may write: verified, active, the first account of
-//!   the person, not banned. Everybody may read public forums.
+//! - [`rights`]: who may write where: chats are open to every account that
+//!   is not banned, forums to verified persons only. Everybody may read
+//!   public forums.
+//! - [`room`]: **rooms** – chats of several people: for everybody, for
+//!   verified people only, for unverified people only.
 //! - [`check`]: the check of a member: certificate, name card, rights.
 //! - [`group`]: direct and group chats on MLS (RFC 9420, OpenMLS). Every
 //!   app checks every member it adds or meets and every sender – no server
@@ -63,6 +68,7 @@ pub mod quota;
 pub mod reach;
 pub mod request;
 pub mod rights;
+pub mod room;
 pub mod seal;
 
 pub use check::Context;
@@ -96,6 +102,11 @@ pub enum ChatError {
     NoIdentity,
     /// An error of the MLS library.
     Mls(String),
+    /// A message from a later state of a room: the change before it has not
+    /// come yet.
+    Early,
+    /// The room holds nobody more.
+    Full,
     /// A sealed letter that does not open with this device's box key.
     Unreadable,
 }

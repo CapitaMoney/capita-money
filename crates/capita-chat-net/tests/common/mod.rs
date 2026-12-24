@@ -160,6 +160,7 @@ impl World {
         let identity = Identity {
             cert: SignedCert { cert, proof },
             name,
+            chosen: None,
         };
         device.set_identity(identity.clone());
         Member {
@@ -230,25 +231,22 @@ impl World {
     }
 }
 
+const LIMITS: Limits = Limits {
+    messages_per_day: 200,
+    unverified_messages_per_day: 30,
+    posts_per_day: 20,
+};
+
 /// The alpha's values (`rules/alpha.toml`), with room to shrink in tests.
 pub fn node_config() -> NodeConfig {
-    let mut c = NodeConfig::new(262_144, 200, 20);
+    let mut c = NodeConfig::new(262_144, LIMITS);
     c.dial_timeout = Duration::from_secs(3);
     c.request_timeout = Duration::from_secs(10);
     c
 }
 
 pub fn host_config() -> HostConfig {
-    HostConfig::new(
-        14,
-        262_144,
-        16_777_216,
-        30,
-        Limits {
-            messages_per_day: 200,
-            posts_per_day: 20,
-        },
-    )
+    HostConfig::new(14, 262_144, 16_777_216, 30, LIMITS)
 }
 
 pub fn memory_store() -> MemoryStore {

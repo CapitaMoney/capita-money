@@ -22,7 +22,6 @@ use std::sync::{Arc, Mutex, Weak};
 
 use capita_chat::chain::ChainView;
 use capita_chat::post::SignedPost;
-use capita_chat::quota::What;
 use capita_chat::reach::Hop;
 use capita_chat::ChatError;
 use capita_keys::encoding::blake2_256;
@@ -219,9 +218,9 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
             .await
             .map_err(NetError::Refused)?;
         let writer = self.inner.checker.with(|ctx| post.verify(ctx))?;
-        let person = self.inner.checker.with(|ctx| ctx.writer(&writer))?;
+        let person = self.inner.checker.with(|ctx| ctx.poster(&writer))?;
         let today = self.inner.checker.today();
-        lock(&self.inner.quota).count(&self.inner.config.limits, &person, today, What::Post)?;
+        lock(&self.inner.quota).post(&self.inner.config.limits, &person, today)?;
         let id = post.id()?;
         lock(&self.inner.seen).first(id);
         send.send(post.to_bytes()?)
@@ -295,13 +294,8 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
             if post.post.day.saturating_add(1) < today {
                 return Err(ChatError::Expired);
             }
-            let person = self.inner.checker.with(|ctx| ctx.writer(&writer))?;
-            lock(&self.inner.quota).count(
-                &self.inner.config.limits,
-                &person,
-                post.post.day,
-                What::Post,
-            )?;
+            let person = self.inner.checker.with(|ctx| ctx.poster(&writer))?;
+            lock(&self.inner.quota).post(&self.inner.config.limits, &person, post.post.day)?;
         }
         Ok(Some((id, post, writer)))
     }

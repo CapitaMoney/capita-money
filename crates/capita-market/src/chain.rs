@@ -8,7 +8,7 @@ use std::sync::Arc;
 use capita_chat::chain::ChainView as _;
 use capita_chat::check::Dalek;
 use capita_chat::Denied;
-use capita_chat_net::live::{entry, entry2, read, twox64_entry, LiveChain, Source};
+use capita_chat_net::live::{entry, entry2, read, twox64_entry, LiveChain, ReadRules, Source};
 use capita_chat_net::Clock;
 use capita_core::escrow::Purchase;
 use capita_core::types::Timestamp;
@@ -57,11 +57,11 @@ fn asked<T>(answer: Result<T, String>) -> Result<T, Fault> {
 }
 
 impl Ledger {
-    /// A view on `source`; the seconds are the rules' (`chat.chain_*`).
+    /// A view on `source`.
     #[must_use]
-    pub fn new(source: Arc<dyn Source>, clock: Clock, fresh_secs: u32, stale_secs: u32) -> Self {
+    pub fn new(source: Arc<dyn Source>, clock: Clock, rules: ReadRules) -> Self {
         Self {
-            chain: LiveChain::new(source.clone(), clock.clone(), fresh_secs, stale_secs),
+            chain: LiveChain::new(source.clone(), clock.clone(), rules),
             source,
             clock,
         }

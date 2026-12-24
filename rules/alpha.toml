@@ -600,7 +600,7 @@ note = "Transactions of keys without a person one block takes (a block: 6 second
 value = 500
 status = "default"
 source = "diary 32 (no fees, free quota), ADR 0032 (the number: Claude's default)"
-note = "Chat messages a verified person may send per day (UTC), free. Receiving apps and mailboxes drop what goes beyond."
+note = "Chat messages a verified person may send per day (UTC), free (unverified: chat.unverified_messages_per_day). Receiving apps and mailboxes drop what goes beyond."
 
 [chat.posts_per_day]
 value = 20
@@ -667,6 +667,36 @@ value = 300
 status = "default"
 source = "ADR 0072 (Claude's default)"
 note = "Seconds for which a chat does not ring again after its call was not wanted („Not now“), and within which it may ring at most 3 times. Its calls show as missed. Longer: more peace; shorter: somebody can be reached again sooner."
+
+[chat.unverified_messages_per_day]
+value = 30
+status = "default"
+source = "ADR 0110 (Claude's default)"
+note = "Chat messages somebody who is not verified may send per day (UTC), counted per account by every phone and mailbox that takes them. A letter into a room counts once at a mailbox. Fewer than for verified people: throwaway accounts cost nothing. Higher: a livelier talk before the verification; lower: less noise."
+
+[chat.unverified_asking]
+value = 10
+status = "default"
+source = "ADR 0110 (Claude's default)"
+note = "Most requests of unverified people that wait for an answer on one phone; further ones are dropped until some are answered. Verified people have their own, larger share, so that throwaway accounts never crowd them out."
+
+[chat.unverified_boxes_per_person]
+value = 2
+status = "default"
+source = "ADR 0110 (Claude's default)"
+note = "Most boxes an unverified account has at a mailbox, and all unverified accounts together have at most half of a mailbox's boxes: throwaway accounts never take the room of verified people."
+
+[chat.adult_age]
+value = 18
+status = "default"
+source = "ADR 0110 (Claude's default; C142: unverified people do not reach minors)"
+note = "Age in years from which a verified person may be in a chat or room with unverified people. How old an unverified person is nobody knows, so younger members meet verified people only. A verified person whose birth date is not known counts as a minor."
+
+[chat.room_members]
+value = 30
+status = "default"
+source = "ADR 0110 (Claude's default)"
+note = "Most phones in one room, the opener's included. Every message goes to each of them as a letter of its own, and before writing the app reads all of them from the chain. Higher: bigger rooms, more data; the welcome into a room has to fit into chat.mailbox_item_bytes."
 
 # ------------------------------------------------------------------- goods
 # Sold digital goods (diary 27, 28; ADR 0019): protection by identity, not

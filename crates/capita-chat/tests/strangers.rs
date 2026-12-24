@@ -8,11 +8,12 @@ use capita_hostile::{feed, rounds};
 
 use capita_chat::cert::{ChatCert, Kind, SignedCert};
 use capita_chat::check::Identity;
-use capita_chat::message::{Body, CallSignal, CallStep, ChatMessage};
-use capita_chat::name::NameCard;
+use capita_chat::message::{Body, CallSignal, CallStep, ChatMessage, RoomStep};
+use capita_chat::name::{ChosenName, NameCard};
 use capita_chat::post::{Post, SignedPost};
 use capita_chat::reach::{Hop, Reach, SignedReach};
-use capita_chat::request::SignedRequest;
+use capita_chat::request::{Door, SignedRequest};
+use capita_chat::room::{Room, RoomKind};
 use capita_chat::seal::{BoxKey, Letter, LetterKind};
 use capita_chat::ChatError;
 use capita_keys::types::{DeviceKey, Proof};
@@ -55,6 +56,10 @@ fn identity(signer: DeviceKey, proof: Proof, name: bool) -> Identity {
             proof,
         },
         name: name.then(|| card.unwrap()),
+        chosen: (!name).then(|| ChosenName {
+            name: "Zoë".into(),
+            signature: [1; 64],
+        }),
     }
 }
 
@@ -124,6 +129,7 @@ fn letters_cards_and_posts() {
         .map(|step| Body::Call(CallSignal { at: 1, step }))
         .to_vec();
     bodies.extend(texts.map(Body::Text));
+    bodies.extend([RoomStep::Leave, RoomStep::End].map(Body::Room));
     one_form("body", &bodies, Body::to_bytes, Body::from_bytes);
     let posts: Vec<_> = people()
         .into_iter()
@@ -139,18 +145,32 @@ fn letters_cards_and_posts() {
         })
         .collect();
     one_form("post", &posts, SignedPost::to_bytes, SignedPost::from_bytes);
-    let request = SignedRequest {
+    let requests = [
+        Door::Phone(None),
+        Door::Phone(Some([7; 16])),
+        Door::Room([8; 32]),
+    ]
+    .map(|door| SignedRequest {
         reach: reach(),
         key_package: vec![1; 300],
         answer: true,
+        door,
         signature: [2; 64],
-    };
+    });
     one_form(
         "request",
-        &[request],
+        &requests,
         SignedRequest::to_bytes,
         SignedRequest::from_bytes,
     );
+    let room = Room {
+        kind: RoomKind::Verified,
+        opener: [1; 32],
+        account: [2; 32],
+        salt: [3; 16],
+        title: "Gärtner im Süden".into(),
+    };
+    one_form("room", &[room], Room::to_bytes, Room::from_bytes);
 }
 
 #[test]

@@ -36,7 +36,7 @@ use capita_chat_net::check::{system_clock, Checker};
 use capita_chat_net::content::{copy_from, serve, ContentRules, FolderShelf};
 use capita_chat_net::host::{Host, HostConfig};
 use capita_chat_net::iroh_net::{IrohConfig, IrohTransport};
-use capita_chat_net::live::{read_trusted, LiveChain, Source};
+use capita_chat_net::live::{read_trusted, LiveChain, ReadRules, Source};
 use capita_chat_net::store_fs::FsStore;
 use capita_chat_net::transport::BoxFuture;
 use capita_keys::types::{AccountBytes, Audience, DeviceKey};
@@ -160,6 +160,9 @@ pub struct AccountEntry {
     /// Whether it is active.
     #[serde(default = "yes")]
     pub active: bool,
+    /// Whether the person is a minor.
+    #[serde(default)]
+    pub minor: bool,
     /// Last day (exclusive) of a posting ban.
     pub posting_ban_until: Option<u32>,
     /// Last day (exclusive) of a ban from social interaction.
@@ -219,6 +222,8 @@ impl AccountsFile {
                 AccountInfo {
                     keys,
                     person,
+                    verified: person.is_some(),
+                    minor: a.minor,
                     active: a.active,
                     posting_ban_until: a.posting_ban_until,
                     social_ban_until: a.social_ban_until,
@@ -560,12 +565,7 @@ impl ChainSettings {
                     return Err(format!("the node at {url} belongs to another chain"));
                 }
                 let trusted = read_trusted(&node).await?;
-                let live = LiveChain::new(
-                    Arc::new(node),
-                    system_clock(),
-                    values.chain_fresh_secs,
-                    values.chain_stale_secs,
-                );
+                let live = LiveChain::new(Arc::new(node), system_clock(), values.read_rules());
                 Ok((Arc::new(Members::Chain(live)), genesis, trusted))
             }
             (None, Some(file)) => {
@@ -693,6 +693,8 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
 pub struct ChatValues {
     /// `chat.messages_per_day`.
     pub messages_per_day: u32,
+    /// `chat.unverified_messages_per_day`.
+    pub unverified_messages_per_day: u32,
     /// `chat.posts_per_day`.
     pub posts_per_day: u32,
     /// `chat.cert_days`.
@@ -703,6 +705,8 @@ pub struct ChatValues {
     pub item_bytes: u32,
     /// `chat.mailbox_boxes_per_person`.
     pub boxes_per_account: usize,
+    /// `chat.unverified_boxes_per_person`.
+    pub unverified_boxes: usize,
     /// `chat.mailbox_box_bytes`.
     pub box_bytes: u32,
     /// `chat.forum_keep_days`.
@@ -711,6 +715,10 @@ pub struct ChatValues {
     pub chain_fresh_secs: u32,
     /// `chat.chain_stale_secs`.
     pub chain_stale_secs: u32,
+    /// `verification.document_level`.
+    pub document_level: u8,
+    /// `chat.adult_age`.
+    pub adult_age: u8,
 }
 
 impl ChatValues {
@@ -723,16 +731,31 @@ impl ChatValues {
         let c = &rules.chat;
         Ok(Self {
             messages_per_day: c.messages_per_day.value,
+            unverified_messages_per_day: c.unverified_messages_per_day.value,
             posts_per_day: c.posts_per_day.value,
             cert_days: c.cert_days.value,
             keep_days: c.mailbox_keep_days.value,
             item_bytes: c.mailbox_item_bytes.value,
             box_bytes: c.mailbox_box_bytes.value,
             boxes_per_account: usize::from(c.mailbox_boxes_per_person.value),
+            unverified_boxes: usize::from(c.unverified_boxes_per_person.value),
             forum_keep_days: c.forum_keep_days.value,
             chain_fresh_secs: c.chain_fresh_secs.value,
             chain_stale_secs: c.chain_stale_secs.value,
+            document_level: rules.verification.document_level.value,
+            adult_age: c.adult_age.value,
         })
+    }
+
+    /// How the chain is read.
+    #[must_use]
+    pub fn read_rules(&self) -> ReadRules {
+        ReadRules {
+            fresh_secs: self.chain_fresh_secs,
+            stale_secs: self.chain_stale_secs,
+            document_level: self.document_level,
+            adult_age: self.adult_age,
+        }
     }
 
     /// The host settings from these values and the operator's own.
@@ -745,10 +768,12 @@ impl ChatValues {
             self.forum_keep_days,
             Limits {
                 messages_per_day: self.messages_per_day,
+                unverified_messages_per_day: self.unverified_messages_per_day,
                 posts_per_day: self.posts_per_day,
             },
         );
         c.boxes_per_account = self.boxes_per_account;
+        c.unverified_boxes = self.unverified_boxes;
         if let Some(n) = s.max_boxes {
             c.max_boxes = n;
         }
@@ -902,8 +927,7 @@ fn start_market(
     let ledger = Arc::new(Ledger::new(
         Arc::new(NodeSource::new(node)),
         system_clock(),
-        values.chain_fresh_secs,
-        values.chain_stale_secs,
+        values.read_rules(),
     ));
     let keep = Arc::new(FolderKeep::open(m.dir.clone())?);
     let max = m.max_sellers.unwrap_or(MAX_SELLERS);

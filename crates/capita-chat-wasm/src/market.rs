@@ -110,7 +110,7 @@ impl MarketPhone {
         read: Function,
         keep: Function,
     ) -> Result<MarketPhone, JsValue> {
-        let (rules, fresh, stale) = door::rules(&rules).map_err(problem)?;
+        let (rules, read_rules) = door::rules(&rules).map_err(problem)?;
         let hosts = door::hosts(&hosts).map_err(problem)?;
         let audience = Audience(id(audience.trim_start_matches("0x"))?);
         let held = entries
@@ -141,7 +141,7 @@ impl MarketPhone {
             })
         })?;
         transport.online(RELAY).await;
-        let ledger = Ledger::new(Arc::new(JsChain::new(read)), system_clock(), fresh, stale);
+        let ledger = Ledger::new(Arc::new(JsChain::new(read)), system_clock(), read_rules);
         let ledger = Arc::new(ledger);
         Ok(Self {
             door: Door::new(

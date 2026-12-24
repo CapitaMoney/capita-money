@@ -653,6 +653,16 @@ pub struct ChatRules {
     pub call_ring_secs: Rule<u32>,
     /// Seconds a chat does not ring after a call was not wanted.
     pub call_quiet_secs: Rule<u32>,
+    /// Chat messages an unverified account may send per day.
+    pub unverified_messages_per_day: Rule<u32>,
+    /// Most requests of unverified people that wait on a phone.
+    pub unverified_asking: Rule<u16>,
+    /// Most boxes an unverified account has at a mailbox.
+    pub unverified_boxes_per_person: Rule<u16>,
+    /// From this age on a person is no minor in the chat.
+    pub adult_age: Rule<u8>,
+    /// Most phones in a room.
+    pub room_members: Rule<u16>,
 }
 
 /// The secret ballot (ADR 0035): census, trustees, polls, ballots and the
@@ -1469,6 +1479,26 @@ impl RuleSet {
                 "chat.mailbox_item_bytes",
                 "at least 4096: a chat message of the longest text must fit",
             ));
+        }
+        if !(1..=self.chat.messages_per_day.value)
+            .contains(&self.chat.unverified_messages_per_day.value)
+        {
+            return Err(Error::at(
+                "chat.unverified_messages_per_day",
+                "above zero, and not more than chat.messages_per_day",
+            ));
+        }
+        if self.chat.unverified_boxes_per_person.value == 0 {
+            return Err(Error::at(
+                "chat.unverified_boxes_per_person",
+                "must be above zero: unverified people could not be reached",
+            ));
+        }
+        if !(16..=30).contains(&self.chat.adult_age.value) {
+            return Err(Error::at("chat.adult_age", "between 16 and 30"));
+        }
+        if !(2..=100).contains(&self.chat.room_members.value) {
+            return Err(Error::at("chat.room_members", "between 2 and 100"));
         }
         if !(10..=300).contains(&self.chat.call_ring_secs.value) {
             return Err(Error::at("chat.call_ring_secs", "between 10 and 300"));
@@ -2348,6 +2378,31 @@ impl RuleSet {
                 "chat.call_quiet_secs",
                 &chat.call_quiet_secs,
                 chat.call_quiet_secs.value.to_string(),
+            ),
+            value(
+                "chat.unverified_messages_per_day",
+                &chat.unverified_messages_per_day,
+                chat.unverified_messages_per_day.value.to_string(),
+            ),
+            value(
+                "chat.unverified_asking",
+                &chat.unverified_asking,
+                chat.unverified_asking.value.to_string(),
+            ),
+            value(
+                "chat.unverified_boxes_per_person",
+                &chat.unverified_boxes_per_person,
+                chat.unverified_boxes_per_person.value.to_string(),
+            ),
+            value(
+                "chat.adult_age",
+                &chat.adult_age,
+                chat.adult_age.value.to_string(),
+            ),
+            value(
+                "chat.room_members",
+                &chat.room_members,
+                chat.room_members.value.to_string(),
             ),
         ]);
         let g = &self.goods;

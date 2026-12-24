@@ -74,6 +74,7 @@ fn hello_bytes(me: &Role) -> Result<Vec<u8>, NetError> {
             let nameless = Identity {
                 cert: identity.cert.clone(),
                 name: None,
+                chosen: None,
             };
             put_long(&mut out, &nameless.to_bytes()?, "identity")?;
             put_long(&mut out, &reach.to_bytes()?, "reach")?;

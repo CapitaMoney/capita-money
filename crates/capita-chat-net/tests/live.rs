@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use capita_chat::chain::{ChainView as _, Trusted};
 use capita_chat::rights::{may_post, Denied};
-use capita_chat_net::live::{read_trusted, twox64_entry, value, LiveChain, Source};
+use capita_chat_net::live::{read_trusted, twox64_entry, value, LiveChain, ReadRules, Source};
 use capita_chat_net::transport::BoxFuture;
 use capita_core::attributes::VerificationLevel;
 use capita_credential::types::{Issuer, IssuerStatus, PublicKey, Realm};
@@ -89,8 +89,12 @@ fn chain(shelf: &Arc<Shelf>, now: &Arc<AtomicU64>) -> LiveChain {
     LiveChain::new(
         Arc::new(Handle(shelf.clone())),
         Arc::new(move || clock.load(Ordering::SeqCst)),
-        60,
-        3600,
+        ReadRules {
+            fresh_secs: 60,
+            stale_secs: 3600,
+            document_level: 2,
+            adult_age: 18,
+        },
     )
 }
 

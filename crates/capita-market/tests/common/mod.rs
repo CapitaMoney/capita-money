@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use capita_chat_net::live::{entry, entry2, twox64_entry, Source};
+use capita_chat_net::live::{entry, entry2, twox64_entry, ReadRules, Source};
 use capita_chat_net::transport::BoxFuture;
 use capita_core::account::AccountState;
 use capita_core::escrow::Purchase;
@@ -102,6 +102,14 @@ fn state() -> AccountState {
         .unwrap()
 }
 
+/// Read anew every time.
+const READ: ReadRules = ReadRules {
+    fresh_secs: 0,
+    stale_secs: 600,
+    document_level: 2,
+    adult_age: 0,
+};
+
 impl Chain {
     pub fn new() -> Arc<Self> {
         let c = Self::default();
@@ -112,8 +120,7 @@ impl Chain {
     pub fn ledger(self: &Arc<Self>) -> Arc<Ledger> {
         let c = self.clone();
         let clock = Arc::new(move || c.now.load(Ordering::SeqCst));
-        // Read anew every time.
-        Arc::new(Ledger::new(Arc::new(Handle(self.clone())), clock, 0, 600))
+        Arc::new(Ledger::new(Arc::new(Handle(self.clone())), clock, READ))
     }
 
     pub fn put(&self, address: Vec<u8>, value: Vec<u8>) {

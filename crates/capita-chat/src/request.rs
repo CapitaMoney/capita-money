@@ -6,6 +6,11 @@
 //! it on: somebody else would read „Alice wants to chat", which Alice never
 //! said, or give up an open chat with her for a new one she knows nothing
 //! about.
+//!
+//! **Invited.** Who is not verified asks only where they were invited (ADR
+//! 0110). The code of a phone holds an *invitation*, a secret only that phone
+//! can make; a request brings it back. The id of a room does the same for
+//! the room: only its code and those in it know it.
 
 use capita_keys::encoding::blake2_256;
 use ed25519_dalek::{Signature, VerifyingKey};
@@ -15,8 +20,29 @@ use crate::group::ChatDevice;
 use crate::reach::SignedReach;
 use crate::ChatError;
 
+/// Tag of the invitation in a phone's code.
+pub const INVITE_TAG: &[u8] = b"capita/chat-invite/v1";
 /// Tag of the signature.
 pub const REQUEST_TAG: &[u8] = b"capita/chat-request/v1";
+
+/// The invitation in a phone's code, from a secret of the phone.
+#[must_use]
+pub fn invitation(secret: &[u8; 32]) -> [u8; 16] {
+    let long = blake2_256(&[INVITE_TAG, secret].concat());
+    let mut short = [0; 16];
+    short.iter_mut().zip(long).for_each(|(s, l)| *s = l);
+    short
+}
+
+/// What a request is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Door {
+    /// A chat with the phone, with the invitation of its code if there is
+    /// one.
+    Phone(Option<[u8; 16]>),
+    /// The room with this id, which the phone opened.
+    Room([u8; 32]),
+}
 
 /// A request as it travels.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,16 +54,34 @@ pub struct SignedRequest {
     /// Sent because theirs came while this phone's own was on its way: both
     /// want the chat, and they shall open it.
     pub answer: bool,
+    /// What it is for.
+    pub door: Door,
     /// Ed25519 signature of the asking chat key over `REQUEST_TAG ‖ chat key
-    /// asked ‖ BLAKE2b-256(reach card, key package, answer)`.
+    /// asked ‖ BLAKE2b-256(reach card, key package, answer, door)`.
     pub signature: [u8; 64],
 }
 
-fn content(reach: &SignedReach, key_package: &[u8], answer: bool) -> Result<Vec<u8>, ChatError> {
+fn content(
+    reach: &SignedReach,
+    key_package: &[u8],
+    answer: bool,
+    door: &Door,
+) -> Result<Vec<u8>, ChatError> {
     let mut out = Vec::with_capacity(1024);
     put_long(&mut out, &reach.to_bytes()?, "reach")?;
     put_long(&mut out, key_package, "key package")?;
     out.push(u8::from(answer));
+    match door {
+        Door::Phone(None) => out.push(0),
+        Door::Phone(Some(invitation)) => {
+            out.push(1);
+            out.extend_from_slice(invitation);
+        }
+        Door::Room(id) => {
+            out.push(2);
+            out.extend_from_slice(id);
+        }
+    }
     Ok(out)
 }
 
@@ -60,15 +104,21 @@ impl SignedRequest {
         reach: SignedReach,
         key_package: Vec<u8>,
         answer: bool,
+        door: Door,
     ) -> Result<Self, ChatError> {
-        let signature =
-            device.sign(&signed_message(to, &content(&reach, &key_package, answer)?))?;
+        let content = content(&reach, &key_package, answer, &door)?;
+        let signature = device.sign(&signed_message(to, &content))?;
         Ok(Self {
             reach,
             key_package,
             answer,
+            door,
             signature,
         })
+    }
+
+    fn content(&self) -> Result<Vec<u8>, ChatError> {
+        content(&self.reach, &self.key_package, self.answer, &self.door)
     }
 
     /// Whether `from` asked the phone with the chat key `to` – this very
@@ -79,7 +129,7 @@ impl SignedRequest {
     pub fn verify(&self, from: &[u8; 32], to: &[u8; 32]) -> Result<(), ChatError> {
         let vk = VerifyingKey::from_bytes(from).map_err(|_| ChatError::BadSignature)?;
         vk.verify_strict(
-            &signed_message(to, &content(&self.reach, &self.key_package, self.answer)?),
+            &signed_message(to, &self.content()?),
             &Signature::from_bytes(&self.signature),
         )
         .map_err(|_| ChatError::BadSignature)
@@ -90,7 +140,7 @@ impl SignedRequest {
     /// # Errors
     /// A card that cannot be encoded.
     pub fn to_bytes(&self) -> Result<Vec<u8>, ChatError> {
-        let mut out = content(&self.reach, &self.key_package, self.answer)?;
+        let mut out = self.content()?;
         out.extend_from_slice(&self.signature);
         Ok(out)
     }
@@ -108,12 +158,19 @@ impl SignedRequest {
             1 => true,
             _ => return Err(ChatError::Malformed("answer")),
         };
+        let door = match r.u8("door")? {
+            0 => Door::Phone(None),
+            1 => Door::Phone(Some(r.array("invitation")?)),
+            2 => Door::Room(r.array("room")?),
+            _ => return Err(ChatError::Malformed("door")),
+        };
         let signature = r.array("signature")?;
         r.end("request")?;
         Ok(Self {
             reach,
             key_package,
             answer,
+            door,
             signature,
         })
     }

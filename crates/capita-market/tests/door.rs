@@ -39,7 +39,7 @@ fn text_of_rules() -> String {
         "sellerBytes": o.seller_bytes.value, "changesPerDay": o.changes_per_day.value,
         "guards": [hex(&guard().verifying_key().to_bytes())],
         "bannedWords": o.banned_words.value, "effortFee": 300,
-        "chainFreshSecs": 60, "chainStaleSecs": 600,
+        "chainFreshSecs": 60, "chainStaleSecs": 600, "documentLevel": 2,
     })
     .to_string()
 }

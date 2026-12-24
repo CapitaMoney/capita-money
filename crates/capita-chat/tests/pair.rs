@@ -99,7 +99,13 @@ fn identity(m: &Member, from_day: u32) -> Identity {
     Identity {
         cert: SignedCert { cert, proof },
         name: Some(name),
+        chosen: None,
     }
+}
+
+/// The newest identity somebody showed.
+fn shows(identity: &Identity) -> impl Fn(&[u8; 32]) -> Option<Identity> + '_ {
+    move |_| Some(identity.clone())
 }
 
 /// Bob asked Alice: Alice starts the chat with his key package.
@@ -147,9 +153,11 @@ fn a_chat_of_two_goes_on_after_both_phones_restarted() {
     let (alice, bob) = (restarted(&alice), restarted(&bob));
     let mut b = bob.device.chat(&id).unwrap().unwrap();
     let from_alice = identity(&alice, TODAY);
-    let got = b.take(&bob.device, &c, &first.wire, &from_alice).unwrap();
+    let got = b
+        .take(&bob.device, &c, &first.wire, shows(&from_alice))
+        .unwrap();
     assert_eq!(text(&got.message), "one");
-    assert_eq!(got.name.as_deref(), Some("Member 1"));
+    assert_eq!(got.from.name.as_deref(), Some("Member 1"));
     // The sender's keys went on too: a new message is a new key.
     let mut a = alice.device.chat(&id).unwrap().unwrap();
     let second = a.send(&alice.device, &c, &ChatMessage::new("two")).unwrap();
@@ -158,10 +166,12 @@ fn a_chat_of_two_goes_on_after_both_phones_restarted() {
     // reading it again after a restart fails, the second reads.
     let bob = restarted(&bob);
     let mut b = bob.device.chat(&id).unwrap().unwrap();
-    assert!(b.take(&bob.device, &c, &first.wire, &from_alice).is_err());
+    assert!(b
+        .take(&bob.device, &c, &first.wire, shows(&from_alice))
+        .is_err());
     assert_eq!(
         text(
-            &b.take(&bob.device, &c, &second.wire, &from_alice)
+            &b.take(&bob.device, &c, &second.wire, shows(&from_alice))
                 .unwrap()
                 .message
         ),
@@ -187,7 +197,7 @@ fn letters_that_overtake_each_other_or_are_lost_do_not_break_a_chat() {
         })
         .collect();
     let mut text = |i: usize| {
-        b.take(&bob.device, &c, &sent[i], &from)
+        b.take(&bob.device, &c, &sent[i], shows(&from))
             .map(|m| text(&m.message).to_owned())
     };
     assert_eq!(text(5).unwrap(), "5");
@@ -216,14 +226,14 @@ fn a_step_that_did_not_count_can_be_undone() {
     w.chain.update(&alice.account, |i| i.active = false);
     let mut b = bob.device.chat(&id).unwrap().unwrap();
     assert_eq!(
-        b.take(&bob.device, &w.ctx(TODAY), &sent.wire, &from),
+        b.take(&bob.device, &w.ctx(TODAY), &sent.wire, shows(&from)),
         Err(ChatError::Denied(Denied::Inactive))
     );
     bob.device.put_back(before);
     w.chain.update(&alice.account, |i| i.active = true);
     let mut b = bob.device.chat(&id).unwrap().unwrap();
     assert!(b
-        .take(&bob.device, &w.ctx(TODAY), &sent.wire, &from)
+        .take(&bob.device, &w.ctx(TODAY), &sent.wire, shows(&from))
         .is_ok());
 }
 
@@ -250,15 +260,15 @@ fn a_renewed_certificate_carries_the_chat_on_an_old_one_does_not() {
     };
     let wire = sent(&mut a);
     assert_eq!(
-        b.take(&bob.device, &c, &wire, &old),
+        b.take(&bob.device, &c, &wire, shows(&old)),
         Err(ChatError::Expired)
     );
     let wire = sent(&mut a);
-    assert!(b.take(&bob.device, &c, &wire, &new).is_ok());
+    assert!(b.take(&bob.device, &c, &wire, shows(&new)).is_ok());
     // Another member's identity never speaks for this chat.
     let wire = sent(&mut a);
     assert_eq!(
-        b.take(&bob.device, &c, &wire, &identity(&carol, later)),
+        b.take(&bob.device, &c, &wire, shows(&identity(&carol, later))),
         Err(ChatError::KeyMismatch)
     );
 }
@@ -275,8 +285,8 @@ fn a_chat_of_two_stays_one_of_two() {
         .unwrap();
     let from = identity(&alice, TODAY);
     assert_eq!(
-        b.take(&bob.device, &c, &added.commit, &from),
-        Err(ChatError::Malformed("a chat of two does not change"))
+        b.take(&bob.device, &c, &added.commit, shows(&from)),
+        Err(ChatError::Malformed("no message"))
     );
     assert_eq!(b.members().len(), 2);
     // A welcome into a chat of three is no welcome into one of two.
@@ -310,7 +320,7 @@ fn a_chat_of_two_stays_one_of_two() {
 fn text(body: &Body) -> &str {
     match body {
         Body::Text(m) => &m.text,
-        Body::Call(_) => panic!("a call"),
+        _ => panic!("no text"),
     }
 }
 
@@ -328,7 +338,7 @@ fn a_step_of_a_call_goes_through_the_chat_and_nothing_else_reads_as_one() {
         let body = Body::Call(CallSignal { at: 5, step });
         let sent = a.send_body(&alice.device, &c, &body).unwrap();
         let got = b
-            .take(&bob.device, &c, &sent.wire, &identity(&alice, TODAY))
+            .take(&bob.device, &c, &sent.wire, shows(&identity(&alice, TODAY)))
             .unwrap();
         assert_eq!(got.message, body);
         // Every byte string is one thing or none.

@@ -13,24 +13,29 @@
 //! The rules it keeps:
 //! - a **box** only for a device whose own reach card names this host
 //!   ([`Request::Register`]), of an account that may receive private chats
-//!   ([`capita_chat::rights::may_receive`]); it ends with the card;
+//!   ([`capita_chat::rights::may_receive`]); it ends with the card.
+//!   Unverified accounts have fewer, and all of them together at most half
+//!   of the host's boxes;
 //! - a **letter** only from a member who may write today, within the daily
-//!   quota (`chat.messages_per_day`, one letter id counted once however many
-//!   boxes it goes to), at most `chat.mailbox_item_bytes`, while the box
+//!   quota (`chat.messages_per_day`, `chat.unverified_messages_per_day`; one
+//!   letter id counted once however many boxes it goes to), at most `chat.mailbox_item_bytes`, while the box
 //!   holds less than `chat.mailbox_box_bytes`, and one sender fills at
-//!   most a quarter of a box a day ([`SENDER_SHARE`]);
+//!   most a quarter of a box a day ([`SENDER_SHARE`]). What unverified
+//!   people send goes into the first half of a box only, a sixteenth each
+//!   ([`UNVERIFIED_SHARE`]), and never to a minor;
 //! - letters go **after fetch** (the device says which ones it took) or
 //!   after `chat.mailbox_keep_days`;
-//! - **forum posts**: checked like any reader checks them, within
+//! - **forums** kept for verified persons; posts checked like any reader
+//!   checks them, within
 //!   `chat.posts_per_day`, kept `chat.forum_keep_days`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use capita_chat::chain::{ChainView, Person};
+use capita_chat::chain::ChainView;
 use capita_chat::post::SignedPost;
-use capita_chat::quota::{Limits, Quota, What};
+use capita_chat::quota::{Limits, Quota};
 use capita_chat::reach::{Hop, SignedReach};
 use capita_keys::types::AccountBytes;
 use tokio::sync::mpsc;
@@ -53,6 +58,14 @@ pub const MAX_FETCH: u32 = 256;
 /// counts a letter to a whole group once, so without it one member could
 /// fill every box of a host with a few letters.
 pub const SENDER_SHARE: u64 = 4;
+
+/// One unverified sender may fill at most this part of a box a day (1/16),
+/// and only while the box is less than half full: throwaway accounts never
+/// close a box to verified people.
+pub const UNVERIFIED_SHARE: u64 = 16;
+
+/// Unverified accounts have at most this part of a host's boxes (1/2).
+const UNVERIFIED_BOXES: usize = 2;
 
 /// A box at a host.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,7 +127,7 @@ pub trait Store: Send + Sync + 'static {
 }
 
 /// Bytes per (sender, day, box).
-type Shares = BTreeMap<(Person, u32, [u8; 32]), u64>;
+type Shares = BTreeMap<([u8; 32], u32, [u8; 32]), u64>;
 
 /// The posts of one forum by (day, id).
 type Posts = BTreeMap<(u32, [u8; 32]), Vec<u8>>;
@@ -268,9 +281,12 @@ pub struct HostConfig {
     pub box_bytes: u64,
     /// `chat.mailbox_boxes_per_person`.
     pub boxes_per_account: usize,
+    /// `chat.unverified_boxes_per_person`.
+    pub unverified_boxes: usize,
     /// `chat.forum_keep_days`.
     pub forum_keep_days: u32,
-    /// `chat.messages_per_day`, `chat.posts_per_day`.
+    /// `chat.messages_per_day`, `chat.unverified_messages_per_day`,
+    /// `chat.posts_per_day`.
     pub limits: Limits,
     /// Most boxes this host keeps (operator).
     pub max_boxes: usize,
@@ -298,6 +314,7 @@ impl HostConfig {
             item_bytes: usize::try_from(item_bytes).unwrap_or(usize::MAX),
             box_bytes: u64::from(box_bytes),
             boxes_per_account: 8,
+            unverified_boxes: 2,
             forum_keep_days,
             limits,
             max_boxes: 10_000,
@@ -314,7 +331,7 @@ struct HostInner<T: Transport, C, S> {
     store: S,
     config: HostConfig,
     quota: Mutex<Quota>,
-    counted: Mutex<BTreeSet<(Person, u32, [u8; 32])>>,
+    counted: Mutex<BTreeSet<([u8; 32], u32, [u8; 32])>>,
     /// Bytes each sender left in each box today; also keeps deposits one
     /// at a time (a letter id is put once per box).
     shares: Mutex<Shares>,
@@ -513,7 +530,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static, S: Store> Host<T, C, S>
             Err(NetError::Refused(why)) => Reply::Refused(why),
             Err(_) => Reply::Refused(Refusal::Malformed),
             Ok(Request::Register(bytes)) => self.register(member, &bytes),
-            Ok(Request::Deposit { id, items }) => self.deposit(member, id, &items),
+            Ok(Request::Deposit { id, items }) => self.deposit(member, id, &items).await,
             Ok(Request::Fetch { skip, max }) => return self.fetch(member, skip, max, w, r).await,
             Ok(Request::Keep { forum }) => self.keep(member, forum).await,
             Ok(Request::Sync { forum, since_day }) => {
@@ -546,21 +563,28 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static, S: Store> Host<T, C, S>
         {
             return Reply::Refused(Refusal::Reach);
         }
-        if let Err(e) = self.inner.checker.receiver(member) {
-            return Reply::Refused(Refusal::of(&e));
-        }
+        let who = match self.inner.checker.receiver(member) {
+            Ok(who) => who,
+            Err(e) => return Reply::Refused(Refusal::of(&e)),
+        };
         if self.inner.store.registration(&chat_key).is_none() {
             // Every fresh install is a new device: beyond its share an
             // account's own oldest box makes room – nobody can fill the host
             // with boxes, and nobody locks themselves out.
             let mut own = self.inner.store.boxes_of(&member.checked.account);
             own.sort_by_key(|(_, until)| *until);
-            let share = self.inner.config.boxes_per_account.max(1);
+            let c = &self.inner.config;
+            let (share, most) = if who.verified {
+                (c.boxes_per_account, c.max_boxes)
+            } else {
+                (c.unverified_boxes, c.max_boxes / UNVERIFIED_BOXES)
+            };
+            let share = share.max(1);
             let over = own.len().saturating_add(1).saturating_sub(share);
             for (old, _) in own.iter().take(over) {
                 self.inner.store.close(old);
             }
-            if self.inner.store.box_count() >= self.inner.config.max_boxes {
+            if self.inner.store.box_count() >= most {
                 return Reply::Refused(Refusal::Busy);
             }
         }
@@ -578,31 +602,49 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static, S: Store> Host<T, C, S>
         }
     }
 
-    fn deposit(&self, member: &Member, id: [u8; 32], items: &[([u8; 32], Vec<u8>)]) -> Reply {
-        let person = match self.inner.checker.writer(member) {
-            Ok(p) => p,
+    async fn deposit(&self, member: &Member, id: [u8; 32], items: &[([u8; 32], Vec<u8>)]) -> Reply {
+        let writer = match self.inner.checker.writer(member) {
+            Ok(w) => w,
             Err(e) => return Reply::Refused(Refusal::of(&e)),
         };
+        // Whom an unverified sender does not reach, asked before anything
+        // is counted or kept.
+        let mut reaches = Vec::with_capacity(items.len());
+        for (box_id, _) in items {
+            reaches.push(match self.inner.store.registration(box_id) {
+                Some(reg) => self.inner.checker.reaches(&writer, &reg.account).await,
+                None => Ok(()),
+            });
+        }
+        let who = writer.counted;
         let today = self.inner.checker.today();
         {
             let mut counted = lock(&self.inner.counted);
-            if !counted.contains(&(person, today, id)) {
+            if !counted.contains(&(who, today, id)) {
                 if lock(&self.inner.quota)
-                    .count(&self.inner.config.limits, &person, today, What::Message)
+                    .message(&self.inner.config.limits, &writer, today)
                     .is_err()
                 {
                     return Reply::Refused(Refusal::Quota);
                 }
-                counted.insert((person, today, id));
+                counted.insert((who, today, id));
             }
         }
         let now = self.inner.checker.now();
         let c = &self.inner.config;
-        let share = c.box_bytes / SENDER_SHARE;
+        let (share, room) = if writer.verified {
+            (c.box_bytes / SENDER_SHARE, c.box_bytes)
+        } else {
+            (c.box_bytes / UNVERIFIED_SHARE, c.box_bytes / 2)
+        };
         let mut shares = lock(&self.inner.shares);
         let statuses = items
             .iter()
-            .map(|(box_id, sealed)| {
+            .zip(reaches)
+            .map(|((box_id, sealed), reaches)| {
+                if let Err(why) = reaches {
+                    return Some(why);
+                }
                 if sealed.len() > c.item_bytes {
                     return Some(Refusal::TooLarge);
                 }
@@ -614,10 +656,10 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static, S: Store> Host<T, C, S>
                     return None;
                 }
                 let size = u64::try_from(sealed.len()).unwrap_or(u64::MAX);
-                if self.inner.store.box_bytes(box_id).saturating_add(size) > c.box_bytes {
+                if self.inner.store.box_bytes(box_id).saturating_add(size) > room {
                     return Some(Refusal::BoxFull);
                 }
-                let mine = shares.entry((person, today, *box_id)).or_insert(0);
+                let mine = shares.entry((who, today, *box_id)).or_insert(0);
                 if mine.saturating_add(size) > share {
                     return Some(Refusal::BoxFull);
                 }
@@ -671,6 +713,9 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static, S: Store> Host<T, C, S>
     }
 
     async fn keep(&self, member: &Member, forum: [u8; 32]) -> Reply {
+        if let Err(e) = self.inner.checker.with(|ctx| ctx.poster(&member.checked)) {
+            return Reply::Refused(Refusal::of(&e));
+        }
         if lock(&self.inner.topics).contains_key(&forum) {
             return Reply::Ok;
         }
@@ -733,16 +778,11 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static, S: Store> Host<T, C, S>
         if !lock(&self.inner.seen).first(id) {
             return false;
         }
-        let Ok(person) = self.inner.checker.with(|ctx| ctx.writer(&writer)) else {
+        let Ok(person) = self.inner.checker.with(|ctx| ctx.poster(&writer)) else {
             return false;
         };
         if lock(&self.inner.quota)
-            .count(
-                &self.inner.config.limits,
-                &person,
-                post.post.day,
-                What::Post,
-            )
+            .post(&self.inner.config.limits, &person, post.post.day)
             .is_err()
         {
             return false;

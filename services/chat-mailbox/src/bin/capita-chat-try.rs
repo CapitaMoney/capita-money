@@ -30,6 +30,7 @@ use capita_chat::chain::Trusted;
 use capita_chat::check::Identity;
 use capita_chat::group::ChatDevice;
 use capita_chat::name::NameCard;
+use capita_chat::quota::Limits;
 use capita_chat::reach::SignedReach;
 use capita_chat::seal::{BoxKey, Letter, LetterKind};
 use capita_chat_mailbox::{
@@ -185,6 +186,7 @@ async fn device(
     let identity = Identity {
         cert: SignedCert { cert, proof },
         name: Some(name_card),
+        chosen: None,
     };
     chat.set_identity(identity.clone());
     let mut roots = Vec::new();
@@ -232,7 +234,14 @@ async fn device(
         identity,
         reach,
         box_key,
-        NodeConfig::new(262_144, 200, 20),
+        NodeConfig::new(
+            262_144,
+            Limits {
+                messages_per_day: 200,
+                unverified_messages_per_day: 30,
+                posts_per_day: 20,
+            },
+        ),
     )
     .map_err(|e| e.to_string())?;
     Ok(Device {
