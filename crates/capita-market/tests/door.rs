@@ -39,7 +39,7 @@ fn text_of_rules() -> String {
         "sellerBytes": o.seller_bytes.value, "changesPerDay": o.changes_per_day.value,
         "guards": [hex(&guard().verifying_key().to_bytes())],
         "bannedWords": o.banned_words.value, "effortFee": 300,
-        "chainFreshSecs": 60, "chainStaleSecs": 600, "documentLevel": 2,
+        "chainFreshSecs": 60, "chainStaleSecs": 600,
     })
     .to_string()
 }
@@ -55,10 +55,8 @@ fn code<R: core::fmt::Debug>(r: Result<R, capita_market::door::Problem>) -> (Str
 
 #[tokio::test]
 async fn sell_find_order_and_answer_in_text() {
-    let (rules_, ledger) = read_rules(&text_of_rules()).unwrap();
-    assert_eq!(rules_, rules());
-    assert_eq!((ledger.fresh_secs, ledger.stale_secs), (60, 600));
-    assert_eq!(ledger.document_level, 2);
+    let (rules_, fresh, stale) = read_rules(&text_of_rules()).unwrap();
+    assert_eq!((&rules_, fresh, stale), (&rules(), 60, 600));
     assert!(read_rules("{}").is_err());
     let host_key = [101u8; 32];
     let place = json!([{ "key": hex(&host_key), "relays": [] }]).to_string();

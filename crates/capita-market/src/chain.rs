@@ -57,9 +57,17 @@ fn asked<T>(answer: Result<T, String>) -> Result<T, Fault> {
 }
 
 impl Ledger {
-    /// A view on `source`.
+    /// A view on `source`; the seconds are the rules' (`chat.chain_*`).
     #[must_use]
-    pub fn new(source: Arc<dyn Source>, clock: Clock, rules: ReadRules) -> Self {
+    pub fn new(source: Arc<dyn Source>, clock: Clock, fresh_secs: u32, stale_secs: u32) -> Self {
+        // Any verified person deals here, whatever showed who they are, and
+        // of any age (the family rules hold on the chain).
+        let rules = ReadRules {
+            fresh_secs,
+            stale_secs,
+            document_level: 1,
+            adult_age: 0,
+        };
         Self {
             chain: LiveChain::new(source.clone(), clock.clone(), rules),
             source,

@@ -927,7 +927,8 @@ fn start_market(
     let ledger = Arc::new(Ledger::new(
         Arc::new(NodeSource::new(node)),
         system_clock(),
-        values.read_rules(),
+        values.chain_fresh_secs,
+        values.chain_stale_secs,
     ));
     let keep = Arc::new(FolderKeep::open(m.dir.clone())?);
     let max = m.max_sellers.unwrap_or(MAX_SELLERS);

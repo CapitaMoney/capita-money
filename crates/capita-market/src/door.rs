@@ -8,7 +8,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use capita_chat::reach::Hop;
 use capita_chat_net::content::hex;
-use capita_chat_net::live::ReadRules;
 use capita_chat_net::Transport;
 use capita_core::escrow::{Blame, Delivery, Purchase, Stage};
 use capita_keys::types::{Audience, DeviceKey, Proof};
@@ -106,14 +105,14 @@ struct RulesText {
     effort_fee: u64,
     chain_fresh_secs: u32,
     chain_stale_secs: u32,
-    document_level: u8,
 }
 
-/// The rules from the app's text, and those for reading the ledger.
+/// The rules from the app's text, and how long a look at the ledger counts
+/// (seconds: fresh, at most).
 ///
 /// # Errors
 /// Not the text of rules.
-pub fn rules(text: &str) -> Result<(MarketRules, ReadRules), Problem> {
+pub fn rules(text: &str) -> Result<(MarketRules, u32, u32), Problem> {
     let r: RulesText = serde_json::from_str(text)?;
     let line = |w: &String| Pattern::read(w).ok_or_else(|| app(w));
     let rules = MarketRules {
@@ -134,14 +133,7 @@ pub fn rules(text: &str) -> Result<(MarketRules, ReadRules), Problem> {
             .collect::<Result<_, _>>()?,
         effort_fee: r.effort_fee,
     };
-    let read = ReadRules {
-        fresh_secs: r.chain_fresh_secs,
-        stale_secs: r.chain_stale_secs,
-        document_level: r.document_level,
-        // The market asks for a verified person, not for the age.
-        adult_age: 0,
-    };
-    Ok((rules, read))
+    Ok((rules, r.chain_fresh_secs, r.chain_stale_secs))
 }
 
 /// The hosts from the app's text: `[{ key, relays }]`.

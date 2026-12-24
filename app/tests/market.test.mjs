@@ -33,7 +33,6 @@ test("the rules are those of rules/alpha.toml; the market is off and on no list"
   assert.equal(RULES.effortFee, Math.round(Number(JSON.parse(value("market.postage.effort_fee"))) * 100));
   assert.equal(RULES.chainFreshSecs, Number(value("chat.chain_fresh_secs")));
   assert.equal(RULES.chainStaleSecs, Number(value("chat.chain_stale_secs")));
-  assert.equal(RULES.documentLevel, Number(value("verification.document_level")));
   const words = (name) => [...value(name).matchAll(/"([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(RULES.guards, words("market.offers.guards"));
   assert.deepEqual(RULES.bannedWords, words("market.offers.banned_words"));
