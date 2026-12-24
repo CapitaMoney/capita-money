@@ -54,6 +54,7 @@ test("purchases, works and their places are read as the runtime wrote them", () 
   assert.deepEqual(M.decodeWork(bytes(vectors.work)), { seller: "05".repeat(32), registered: 1800000000, stolen: false });
   const { at } = vectors;
   assert.equal(h(M.at.purchase(300)), at.purchase300);
+  assert.equal(h(M.at.unpaid(300)), at.unpaid300);
   assert.ok(at.salesOf300.startsWith(h(M.at.salesOf(account))));
   assert.equal(M.saleNumber(bytes(at.salesOf300)), 300);
   assert.equal(h(M.at.before(account)), at.before);

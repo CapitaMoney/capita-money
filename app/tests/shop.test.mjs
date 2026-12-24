@@ -116,6 +116,9 @@ test("each side is offered what the ledger would do now, and no more", () => {
   assert.deepEqual(choices("seller", sale("waiting", "pick-up"), T0), ["giveBack"]);
   assert.deepEqual(choices("seller", sale("complained"), T0), ["giveBack"]);
   for (const stage of ["accepted", "paid", "refunded"]) for (const role of ["buyer", "seller"]) assert.deepEqual(choices(role, sale(stage), T0), []);
+  // The ledger could not pay: either side may ask again.
+  for (const role of ["buyer", "seller"]) assert.deepEqual(choices(role, { ...sale("accepted"), unpaid: true }, T0), ["ask"]);
+  assert.deepEqual(choices("taken", { ...sale("accepted"), unpaid: true }, T0), []);
   assert.deepEqual(choices("taken", sale("sent"), T0), []);
   assert.deepEqual(choices("seller", null, T0), []);
   for (const { done } of Object.values(ACTS)) for (const s of done) assert.ok(M.STAGES.includes(s));

@@ -436,6 +436,92 @@ fn a_locked_account_is_tried_again_and_a_closed_one_ends_the_sale() {
 }
 
 #[test]
+fn a_sale_nobody_can_pay_is_tried_after_longer_and_longer_waits() {
+    run(|| {
+        block();
+        let n = buy(1, 100, Delivery::Digital);
+        assert_ok!(Market::sent(origin(SELLER), n));
+        // The buyer's verification ran out, perhaps for ever.
+        with(|l| l.frozen.push(cid(BUYER)));
+        let mut tried = vec![];
+        for d in 7..1_400 {
+            day(d);
+            let before = crate::Unpaid::<Test>::get(n);
+            block();
+            if crate::Unpaid::<Test>::get(n) != before {
+                tried.push(d);
+            }
+        }
+        // Due times fall on 8 in the morning here, tries on the midnight after.
+        assert_eq!(
+            tried,
+            [8, 10, 13, 18, 27, 44, 77, 142, 271, 528, 894, 1_260]
+        );
+        assert_eq!((stage(n), held(BUYER)), (Some(Stage::Accepted), 100));
+        // Asking in vain changes nothing; once the buyer is back it is paid.
+        assert_noop!(
+            Market::settle(origin(STRANGER), n),
+            Error::<Test>::StillUnpaid
+        );
+        with(|l| l.frozen.clear());
+        assert_ok!(Market::settle(origin(SELLER), n));
+        assert_eq!((balance(SELLER), held(BUYER)), (100, 0));
+        assert_eq!(crate::Unpaid::<Test>::iter().count(), 0);
+    });
+}
+
+#[test]
+fn while_the_ledger_catches_up_no_sale_is_taken_for_unpaid() {
+    run(|| {
+        block();
+        let n = buy(1, 100, Delivery::Digital);
+        assert_ok!(Market::sent(origin(SELLER), n));
+        with(|l| l.catching_up = true);
+        day(20);
+        block();
+        assert_noop!(Market::settle(origin(SELLER), n), Error::<Test>::TooEarly);
+        assert_noop!(Market::confirm(origin(BUYER), n), Error::<Test>::TooEarly);
+        assert_eq!(stage(n), Some(Stage::Sent));
+        with(|l| l.catching_up = false);
+        for _ in 0..3 {
+            block();
+        }
+        assert_eq!((stage(n), balance(SELLER)), (Some(Stage::Paid), 100));
+        assert_eq!(crate::Unpaid::<Test>::iter().count(), 0);
+    });
+}
+
+#[test]
+fn an_unpaid_sale_ends_when_the_seller_is_gone_or_gives_it_back() {
+    run(|| {
+        block();
+        let (back, gone) = (
+            buy(1, 50, Delivery::Digital),
+            buy(2, 100, Delivery::Digital),
+        );
+        for n in [back, gone] {
+            assert_ok!(Market::sent(origin(SELLER), n));
+        }
+        with(|l| l.frozen.push(cid(BUYER)));
+        for d in 7..100 {
+            day(d);
+            block();
+        }
+        assert_eq!(held(BUYER), 150);
+        assert_ok!(Market::give_back(origin(SELLER), back));
+        assert_eq!((stage(back), held(BUYER)), (Some(Stage::Refunded), 100));
+        // Nobody has to ask: the next try finds the seller's account closed.
+        with(|l| l.closed.push(cid(SELLER)));
+        for d in 100..150 {
+            day(d);
+            block();
+        }
+        assert_eq!(held(BUYER), 0);
+        assert_eq!(crate::Unpaid::<Test>::iter().count(), 0);
+    });
+}
+
+#[test]
 fn a_buyer_who_locks_the_account_pays_all_the_same() {
     run(|| {
         block();
@@ -452,8 +538,10 @@ fn a_buyer_who_locks_the_account_pays_all_the_same() {
         }
         assert_eq!((stage(n), held(BUYER)), (Some(Stage::Accepted), 100));
         with(|l| l.frozen.clear());
-        day(72);
-        block();
+        for d in 71..=140 {
+            day(d);
+            block();
+        }
         assert_eq!((stage(n), balance(SELLER)), (Some(Stage::Paid), 100));
     });
 }

@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# A real WordPress with a real WooCommerce for the shop button's test
+# (check.mjs starts it). Official images; reachable from this computer only;
+# nothing is kept when it goes.
+services:
+  db:
+    image: mariadb:11.4
+    environment:
+      MARIADB_DATABASE: wordpress
+      MARIADB_USER: wordpress
+      MARIADB_PASSWORD: only-for-this-test
+      MARIADB_RANDOM_ROOT_PASSWORD: "1"
+    tmpfs: /var/lib/mysql
+    healthcheck:
+      test: healthcheck.sh --connect --innodb_initialized
+      interval: 1s
+      retries: 60
+  wordpress:
+    image: wordpress:${WORDPRESS:-php8.3-apache}
+    depends_on: { db: { condition: service_healthy } }
+    ports: ["127.0.0.1:${PORT:?}:80"]
+    environment: &shop
+      WORDPRESS_DB_HOST: db
+      WORDPRESS_DB_NAME: wordpress
+      WORDPRESS_DB_USER: wordpress
+      WORDPRESS_DB_PASSWORD: only-for-this-test
+      WORDPRESS_DEBUG: "1"
+      # No updates, no news, no telemetry: once set up, the shop talks to
+      # nobody but the made-up node. The clock runs when the test says so.
+      WORDPRESS_CONFIG_EXTRA: |
+        define('WP_HTTP_BLOCK_EXTERNAL', !getenv('SHOP_MAY_LOAD'));
+        define('WP_ACCESSIBLE_HOSTS', '127.0.0.1');
+        define('DISABLE_WP_CRON', true);
+        define('WP_DEBUG_DISPLAY', false);
+        define('WP_DEBUG_LOG', '/shared/debug.log');
+    healthcheck: # the image copies WordPress into place first
+      test: test -f wp-config.php && chown 33:33 /shared
+      interval: 1s
+      retries: 60
+    volumes: &files
+      - html:/var/www/html
+      - shared:/shared
+      - ../../shop-button:/var/www/html/wp-content/plugins/shop-button:ro
+      - ./inside.php:/var/www/html/wp-content/mu-plugins/inside.php:ro
+      - ./node.php:/test/node.php:ro
+      - ./shop.php:/test/shop.php:ro
+      - ${WOOCOMMERCE_ZIP:?check.mjs says where it is}:/test/woocommerce.zip:ro
+  # The made-up node, where the shop finds it: on the shop's own computer.
+  node:
+    image: wordpress:${WORDPRESS:-php8.3-apache}
+    network_mode: service:wordpress
+    depends_on: { wordpress: { condition: service_healthy } }
+    entrypoint: ["php", "-S", "127.0.0.1:9944", "/test/node.php"]
+    volumes: *files
+  # `wp`: sets the shop up and looks into it.
+  wp:
+    image: wordpress:${WORDPRESS_CLI:-cli-php8.3}
+    user: "33:33"
+    network_mode: service:wordpress
+    depends_on: { wordpress: { condition: service_healthy } }
+    entrypoint: ["sleep", "infinity"]
+    environment: *shop
+    configs: [{ source: memory, target: /usr/local/etc/php/conf.d/memory.ini }]
+    volumes: *files
+volumes:
+  html:
+  shared:
+configs:
+  memory: # WooCommerce is too much for PHP's usual 128 MB on the command line
+    content: memory_limit = 512M

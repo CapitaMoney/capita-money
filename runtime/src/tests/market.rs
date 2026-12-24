@@ -465,6 +465,7 @@ fn the_app_reads_purchases_and_works_as_the_runtime_wrote_them() {
         "work": hex(&work.encode()),
         "at": {
             "purchase300": hex(&Purchases::<Runtime>::hashed_key_for(300)),
+            "unpaid300": hex(&pallet_capita_market::Unpaid::<Runtime>::hashed_key_for(300)),
             "salesOf300": hex(&SalesOf::<Runtime>::hashed_key_for(seller, 300)),
             "before": hex(&Before::<Runtime>::hashed_key_for(seller)),
             "first": hex(&First::<Runtime>::hashed_key_for(seller)),

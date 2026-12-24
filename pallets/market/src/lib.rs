@@ -53,6 +53,9 @@ use frame_support::weights::Weight;
 pub trait Ledger {
     /// The time of the chain.
     fn now() -> Timestamp;
+    /// Whether payments can be made now at all. After a halt of the chain it
+    /// takes a few blocks.
+    fn ready() -> bool;
     /// What `account` could give away now: its balance less every hold
     /// (this pallet's included), never credit; nothing unless active and
     /// not lapsed.
@@ -192,6 +195,11 @@ pub mod pallet {
     #[pallet::storage]
     pub type DueOn<T: Config> = StorageDoubleMap<_, Twox64Concat, u32, Twox64Concat, u64, ()>;
 
+    /// Sales that could not be paid (an account is locked or banned, a
+    /// verification ran out), and how often it was tried in vain.
+    #[pallet::storage]
+    pub type Unpaid<T: Config> = StorageMap<_, Twox64Concat, u64, u8>;
+
     /// The day the block hook works on.
     #[pallet::storage]
     pub type DueFrom<T: Config> = StorageValue<_, u32>;
@@ -258,6 +266,8 @@ pub mod pallet {
         Ended,
         /// Not possible at this stage.
         WrongStage,
+        /// Buyer or seller are still locked, or not verified.
+        StillUnpaid,
         /// The caller's account is locked.
         Locked,
         /// The time for it has not come.
@@ -444,12 +454,23 @@ pub mod pallet {
         }
 
         /// Settle a sale whose time is over now, instead of waiting for the
-        /// block hook of the next day. Anybody may.
+        /// block hook of the next day – also one the ledger could not pay
+        /// and tries again later. Anybody may.
         #[pallet::call_index(8)]
         #[pallet::weight(Pallet::<T>::step_weight())]
         pub fn settle(origin: OriginFor<T>, number: u64) -> DispatchResult {
             ensure_signed(origin)?;
-            Self::time_up(number)
+            if !Unpaid::<T>::contains_key(number) {
+                return Self::time_up(number);
+            }
+            let sale = Purchases::<T>::get(number).ok_or(Error::<T>::UnknownSale)?;
+            // Its time was over long ago: `due` is only the next try.
+            let due = T::Ledger::now();
+            Self::write(number, &sale, Purchase { due, ..sale })?;
+            Self::time_up(number)?;
+            // Refused as a whole: asking uses up none of the ledger's tries.
+            ensure!(!Unpaid::<T>::contains_key(number), Error::<T>::StillUnpaid);
+            Ok(())
         }
 
         /// The decider finds a violation in a complaint the seller ended by
@@ -526,13 +547,20 @@ pub mod pallet {
                     .after(Step::GiveBack, &T::Escrow::get(), None, now)
                     .map_err(Error::<T>::from)?;
             }
+            // No fault of buyer or seller: nothing happens until it can.
+            ensure!(
+                next.stage != Stage::Paid || T::Ledger::ready(),
+                Error::<T>::TooEarly
+            );
             // Refused: an account is locked, or its verification ran out.
             // The hold stays, and so does the word that the seller is paid.
             if next.stage == Stage::Paid && with_storage_layer(|| Self::pay(&sale)).is_err() {
                 next = sale
-                    .unpaid(Duration::from_secs(DAY), now)
+                    .unpaid(Duration::from_secs(0), now)
                     .map_err(Error::<T>::from)?;
+                return Self::again(number, &sale, next);
             }
+            Unpaid::<T>::remove(number);
             if next.stage == Stage::Refunded {
                 Self::release(&T::Ledger::resolve(&sale.buyer), sale.amount);
                 // Nobody paid this order: somebody else may.
@@ -543,6 +571,25 @@ pub mod pallet {
                 number,
                 stage: next.stage,
                 due: next.due,
+            });
+            Ok(())
+        }
+
+        /// `next` could not be settled now. The ledger tries again, each time
+        /// after a longer wait ([`Purchase::patience`]); whoever does not
+        /// want to wait asks ([`Pallet::settle`]). The Capita stay held.
+        fn again(number: u64, old: &Purchase, next: Purchase) -> DispatchResult {
+            let tries = Unpaid::<T>::get(number).unwrap_or(0);
+            let due = T::Ledger::now()
+                .checked_add(Purchase::patience(tries))
+                .map_err(|_| Error::<T>::Overflow)?;
+            Self::write(number, old, Purchase { due, ..next })?;
+            Unpaid::<T>::insert(number, tries.saturating_add(1));
+            Self::deposit_event(if next.stage == old.stage {
+                Event::Postponed { number, due }
+            } else {
+                let stage = next.stage;
+                Event::Changed { number, stage, due }
             });
             Ok(())
         }
@@ -594,6 +641,7 @@ pub mod pallet {
 
         fn forget(number: u64, sale: &Purchase) {
             Purchases::<T>::remove(number);
+            Unpaid::<T>::remove(number);
             // A refunded sale gave its order free; another may have it now.
             if sale.stage != Stage::Refunded {
                 Orders::<T>::remove(Self::first(&sale.seller), sale.order);
@@ -667,7 +715,7 @@ pub mod pallet {
         /// written, and the payment.
         pub fn step_weight() -> Weight {
             T::DbWeight::get()
-                .reads_writes(12, 9)
+                .reads_writes(13, 10)
                 .saturating_add(T::Goods::weight())
                 .saturating_add(Weight::from_parts(300_000_000, 3_648))
                 .saturating_add(T::Ledger::pay_weight())
@@ -678,13 +726,14 @@ pub mod pallet {
     impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
         /// Settles what is due: at most [`SETTLED_PER_BLOCK`] sales.
         fn on_initialize(_: BlockNumberFor<T>) -> Weight {
-            let look = T::DbWeight::get().reads(2);
+            let look = T::DbWeight::get().reads(3);
             let now = T::Ledger::now();
             let Ok(today) = u32::try_from(now.secs() / DAY) else {
                 return look;
             };
-            if today == 0 {
-                return look; // no clock yet
+            // No clock yet, or the ledger still catches up after a halt.
+            if today == 0 || !T::Ledger::ready() {
+                return look;
             }
             let mut spent = look;
             let start = DueFrom::<T>::get();
@@ -700,7 +749,7 @@ pub mod pallet {
                 left = left.saturating_sub(1);
                 spent = spent.saturating_add(Self::step_weight());
                 if with_storage_layer(|| Self::time_up(number)).is_err() {
-                    Self::postpone(day, number, now);
+                    Self::postpone(day, number);
                 }
             }
             if start != Some(day) {
@@ -718,17 +767,11 @@ pub mod pallet {
 
     impl<T: Config> Pallet<T> {
         /// A sale could not be settled today, for a reason nobody foresaw.
-        /// Again tomorrow; the Capita stay held.
-        fn postpone(day: u32, number: u64, now: Timestamp) {
+        /// Again later; the Capita stay held.
+        fn postpone(day: u32, number: u64) {
             DueOn::<T>::remove(day, number);
-            let Some(sale) = Purchases::<T>::get(number) else {
-                return;
-            };
-            let Ok(due) = now.checked_add(Duration::from_secs(DAY)) else {
-                return;
-            };
-            if Self::write(number, &sale, Purchase { due, ..sale }).is_ok() {
-                Self::deposit_event(Event::Postponed { number, due });
+            if let Some(sale) = Purchases::<T>::get(number) {
+                let _ = with_storage_layer(|| Self::again(number, &sale, sale));
             }
         }
 
@@ -765,6 +808,11 @@ pub mod pallet {
             }
             if Orders::<T>::iter().count() != orders || DueOn::<T>::iter().count() != sales {
                 return Err("an order or a due day without its sale");
+            }
+            for number in Unpaid::<T>::iter_keys() {
+                if Purchases::<T>::get(number).is_none_or(|sale| !sale.stage.open()) {
+                    return Err("tries kept of a sale that is over");
+                }
             }
             let kept: alloc::collections::BTreeMap<CoreId, u128> = Held::<T>::iter()
                 .map(|(account, amount)| (account, u128::from(amount.cents())))
