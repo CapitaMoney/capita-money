@@ -15,10 +15,12 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use capita_chat::chain::ChainView as _;
+use capita_chat::chain::{ChainView as _, Trusted};
 use capita_chat::rights::{may_post, Denied};
-use capita_chat_net::live::{LiveChain, Source, Trusted};
+use capita_chat_net::live::{read_trusted, twox64_entry, value, LiveChain, Source};
 use capita_chat_net::transport::BoxFuture;
+use capita_core::attributes::VerificationLevel;
+use capita_credential::types::{Issuer, IssuerStatus, PublicKey, Realm};
 use capita_keys::types::DeviceKey;
 use codec::Encode as _;
 
@@ -206,5 +208,63 @@ async fn unverified_and_locked_accounts_do_not_write() {
 #[tokio::test]
 async fn an_empty_chain_trusts_nobody() {
     let shelf = Arc::new(Shelf::default());
-    assert_eq!(Trusted::read(&Handle(shelf)).await, Ok(Trusted::default()));
+    assert_eq!(read_trusted(&Handle(shelf)).await, Ok(Trusted::default()));
+}
+
+fn service(key: u8, status: IssuerStatus) -> Vec<u8> {
+    Issuer {
+        did: b"did:web:id.example.org".to_vec(),
+        keys: vec![PublicKey::Ed25519([key; 32])],
+        realm: Realm(1),
+        max_level: VerificationLevel(2),
+        residence: false,
+        attributes: Vec::new(),
+        max_validity: None,
+        status,
+    }
+    .encode()
+}
+
+#[tokio::test]
+async fn identity_services_come_and_go_while_it_runs() {
+    let shelf = Arc::new(Shelf::default());
+    let now = Arc::new(AtomicU64::new(T0));
+    let live = chain(&shelf, &now);
+    let put = |list: &[(u8, IssuerStatus)]| {
+        let mut v = shelf.values.lock().unwrap();
+        v.insert(
+            value("Credential", "NextIssuer"),
+            u32::try_from(list.len()).unwrap().encode(),
+        );
+        for (n, (key, status)) in (0u32..).zip(list) {
+            v.insert(
+                twox64_entry("Credential", "Issuers", &n.to_le_bytes()),
+                service(*key, *status),
+            );
+        }
+    };
+    let counts = || live.trusted().map(|t| t.issuers.clone());
+    put(&[(1, IssuerStatus::Active)]);
+    // Nothing read yet: whoever asks goes on with what it was started with.
+    assert_eq!(counts(), None);
+    live.refresh([9; 32]).await;
+    assert_eq!(counts(), Some(vec![[1; 32]]));
+
+    // A new one; it counts once the values are read again.
+    put(&[(1, IssuerStatus::Active), (2, IssuerStatus::Active)]);
+    live.refresh([9; 32]).await;
+    assert_eq!(counts(), Some(vec![[1; 32]]));
+    now.store(T0 + 60, Ordering::SeqCst);
+    live.refresh([9; 32]).await;
+    assert_eq!(counts(), Some(vec![[1; 32], [2; 32]]));
+
+    // The first is withdrawn while the node is away: seen as soon as it is back.
+    put(&[(1, IssuerStatus::Revoked), (2, IssuerStatus::Active)]);
+    shelf.down.store(true, Ordering::SeqCst);
+    now.store(T0 + 120, Ordering::SeqCst);
+    live.refresh([9; 32]).await;
+    assert_eq!(counts(), Some(vec![[1; 32], [2; 32]]));
+    shelf.down.store(false, Ordering::SeqCst);
+    live.refresh([9; 32]).await;
+    assert_eq!(counts(), Some(vec![[2; 32]]));
 }

@@ -11,7 +11,7 @@
 )]
 
 use capita_chat::cert::{ChatCert, Kind, SignedCert};
-use capita_chat::chain::MemoryChain;
+use capita_chat::chain::{MemoryChain, Trusted};
 use capita_chat::check::Identity;
 use capita_chat::group::{ChatDevice, ChatGroup};
 use capita_chat::message::{Body, CallSignal, CallStep, ChatMessage};
@@ -27,7 +27,7 @@ const AUDIENCE: Audience = Audience([7; 32]);
 
 struct World {
     chain: MemoryChain,
-    issuers: Vec<[u8; 32]>,
+    trusted: Trusted,
 }
 
 struct Member {
@@ -40,9 +40,12 @@ impl World {
     fn new() -> Self {
         Self {
             chain: MemoryChain::new(),
-            issuers: vec![SigningKey::from_bytes(&[200; 32])
-                .verifying_key()
-                .to_bytes()],
+            trusted: Trusted {
+                issuers: vec![SigningKey::from_bytes(&[200; 32])
+                    .verifying_key()
+                    .to_bytes()],
+                ..Trusted::default()
+            },
         }
     }
 
@@ -50,9 +53,7 @@ impl World {
         Context {
             chain: &self.chain,
             audience: AUDIENCE,
-            relying_parties: &[],
-            origins: &[],
-            issuers: &self.issuers,
+            trusted: &self.trusted,
             today,
             cert_days: DAYS,
         }

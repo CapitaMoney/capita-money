@@ -564,7 +564,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
             }
             let identity = Identity {
                 cert: SignedCert { cert, proof },
-                name: name.filter(|n| n.verify(&account, ctx.issuers).is_ok()),
+                name: name.filter(|n| n.verify(&account, &ctx.trusted.issuers).is_ok()),
             };
             let me = ctx.identity(&identity, &live.device.chat_key()?)?;
             ctx.writer(&me)?;
@@ -750,6 +750,13 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
     /// Whom the phone knows.
     pub async fn people(&self) -> Vec<Person> {
         let live = self.inner.live.lock().await;
+        // A service that was withdrawn stands for no name any more.
+        let counts = |c: &Contact| {
+            let card = c.identity.as_ref().and_then(|i| i.name.as_ref());
+            self.inner
+                .checker
+                .with(|ctx| card.is_some_and(|n| ctx.trusted.issuers.contains(&n.issuer)))
+        };
         live.book
             .contacts
             .iter()
@@ -757,7 +764,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
                 chat: *chat,
                 account: c.account,
                 name: c.name.clone(),
-                named: c.named,
+                named: c.named && counts(c),
                 stands: match c.state {
                     State::Asked => Stands::Asked,
                     State::Asking(_) => Stands::Asking,

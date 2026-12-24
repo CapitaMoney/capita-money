@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use capita_keys::types::{AccountBytes, DeviceKey};
 
@@ -28,6 +29,18 @@ pub struct AccountInfo {
     /// No social interaction at all until this day (exclusive): ladder step
     /// 3 and further (rule 27).
     pub social_ban_until: Option<u32>,
+}
+
+/// What the chain says about whose signatures count.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Trusted {
+    /// SHA-256 of the relying party ids of passkeys (`Keys::RelyingParties`).
+    pub relying_parties: Vec<[u8; 32]>,
+    /// Origins of passkeys (`Keys::Origins`).
+    pub origins: Vec<Vec<u8>>,
+    /// Ed25519 keys of the identity services that are active
+    /// (`Credential::Issuers`): theirs are the name cards that count.
+    pub issuers: Vec<[u8; 32]>,
 }
 
 /// What [`ChainView::refresh`] answers.
@@ -54,6 +67,11 @@ pub trait ChainView {
     /// The first (oldest) account of a person. A younger one is a double
     /// (rule 21) and may not write.
     fn first_account_of(&self, person: &Person) -> Option<AccountBytes>;
+    /// Whose signatures count, as the chain said last: a new identity
+    /// service counts, and one that was withdrawn stops counting, while the
+    /// chat runs. `None`: this view does not say, or has not read it yet –
+    /// then what the checker was started with counts.
+    fn trusted(&self) -> Option<Arc<Trusted>>;
 }
 
 /// A chain in memory, for tests and examples. Test data only.
@@ -113,5 +131,9 @@ impl ChainView for MemoryChain {
 
     fn first_account_of(&self, person: &Person) -> Option<AccountBytes> {
         self.persons.get(person).and_then(|l| l.first()).copied()
+    }
+
+    fn trusted(&self) -> Option<Arc<Trusted>> {
+        None
     }
 }

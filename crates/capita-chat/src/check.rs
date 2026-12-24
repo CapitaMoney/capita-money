@@ -7,7 +7,7 @@ use capita_keys::types::{AccountBytes, Audience};
 use ed25519_dalek::{Signature, VerifyingKey};
 
 use crate::cert::{Kind, SignedCert};
-use crate::chain::{ChainView, Person};
+use crate::chain::{ChainView, Person, Trusted};
 use crate::codec::Reader;
 use crate::name::NameCard;
 use crate::rights::may_post;
@@ -89,12 +89,8 @@ pub struct Context<'a, C: ChainView> {
     /// The chain's audience (ADR 0020): a certificate for another chain does
     /// not count.
     pub audience: Audience,
-    /// SHA-256 of the allowed passkey relying party ids.
-    pub relying_parties: &'a [[u8; 32]],
-    /// Allowed passkey origins.
-    pub origins: &'a [&'a [u8]],
-    /// Ed25519 keys of the trusted identity services (name cards).
-    pub issuers: &'a [[u8; 32]],
+    /// Whose signatures count: passkey sites, identity services.
+    pub trusted: &'a Trusted,
     /// Today, in days since 1970-01-01 (UTC).
     pub today: u32,
     /// Days a certificate may hold at most (`chat.cert_days`).
@@ -130,21 +126,22 @@ impl<C: ChainView> Context<'_, C> {
         if !info.keys.contains(&c.signer) {
             return Err(ChatError::KeyNotOnAccount);
         }
-        let origins = self.origins;
         verify_proof::<Dalek>(
             &c.signer,
             &c.challenge(&self.audience),
             &identity.cert.proof,
-            self.relying_parties,
-            |o| origins.contains(&o),
+            &self.trusted.relying_parties,
+            |o| self.trusted.origins.iter().any(|t| t.as_slice() == o),
         )
         .map_err(|_| ChatError::BadSignature)?;
         let name = match &identity.name {
-            None => None,
-            Some(card) => {
-                card.verify(&c.account, self.issuers)?;
+            // From a service that does not count, or no longer: the name is
+            // missing, the person is still who the account says.
+            Some(card) if self.trusted.issuers.contains(&card.issuer) => {
+                card.verify(&c.account, &self.trusted.issuers)?;
                 Some(card.name.clone())
             }
+            _ => None,
         };
         Ok(Checked {
             account: c.account,

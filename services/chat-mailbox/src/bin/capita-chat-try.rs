@@ -23,7 +23,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use std::sync::Arc;
+
 use capita_chat::cert::{ChatCert, Kind, SignedCert};
+use capita_chat::chain::Trusted;
 use capita_chat::check::Identity;
 use capita_chat::group::ChatDevice;
 use capita_chat::name::NameCard;
@@ -216,9 +219,10 @@ async fn device(
     let checker = Checker {
         chain: FileChain::open(dir.join("accounts.toml"))?,
         audience,
-        relying_parties: Vec::new(),
-        origins: Vec::new(),
-        issuers: vec![issuer.verifying_key().to_bytes()],
+        trusted: Arc::new(Trusted {
+            issuers: vec![issuer.verifying_key().to_bytes()],
+            ..Trusted::default()
+        }),
         cert_days: CERT_DAYS,
         clock: system_clock(),
     };

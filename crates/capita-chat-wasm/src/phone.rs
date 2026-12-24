@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use capita_chat::cert::ChatCert;
+use capita_chat::chain::Trusted;
 use capita_chat::message::CallStep;
 use capita_chat::name::NameCard;
 use capita_chat::reach::Hop;
@@ -16,7 +17,7 @@ use capita_chat_app::code::{hex, key};
 use capita_chat_app::{Chat, Code};
 use capita_chat_net::check::{system_clock, Checker};
 use capita_chat_net::iroh_net::{IrohConfig, IrohTransport};
-use capita_chat_net::live::{LiveChain, Source, Trusted};
+use capita_chat_net::live::{read_trusted, LiveChain, Source};
 use capita_chat_net::node::NodeConfig;
 use capita_chat_net::transport::{BoxFuture, Transport as _};
 use capita_keys::types::{Audience, DeviceKey, Proof};
@@ -245,7 +246,7 @@ struct TrustedText {
 /// `later`: the chain cannot be read.
 #[wasm_bindgen]
 pub async fn trusted(read: Function) -> Result<String, JsValue> {
-    let t = Trusted::read(&JsChain::new(read))
+    let t = read_trusted(&JsChain::new(read))
         .await
         .map_err(|_| refused(Refused::Later))?;
     serde_json::to_string(&TrustedText {
@@ -321,13 +322,16 @@ impl ChatPhone {
                 rules.chain_stale_secs,
             )),
             audience: Audience(id(audience.trim_start_matches("0x"))?),
-            relying_parties: ids(&trusted.parties)?,
-            origins: trusted
-                .origins
-                .iter()
-                .map(|o| unhex(o))
-                .collect::<Result<_, _>>()?,
-            issuers: ids(&trusted.issuers)?,
+            // Until the chain is read; from then on what it says.
+            trusted: Arc::new(Trusted {
+                relying_parties: ids(&trusted.parties)?,
+                origins: trusted
+                    .origins
+                    .iter()
+                    .map(|o| unhex(o))
+                    .collect::<Result<_, _>>()?,
+                issuers: ids(&trusted.issuers)?,
+            }),
             cert_days: rules.cert_days,
             clock,
         };
