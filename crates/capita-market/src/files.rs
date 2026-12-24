@@ -41,6 +41,8 @@ struct Past {
     /// When it was first seen that no offer names it any more (seconds
     /// since 1970-01-01); 0 while one does.
     ended: u64,
+    /// Whether it was whole at one time: a piece may have spoilt since.
+    whole: bool,
     /// The offers that named it at one time.
     names: BTreeSet<Name>,
 }
@@ -48,6 +50,7 @@ struct Past {
 impl Past {
     fn to_bytes(&self) -> Vec<u8> {
         let mut out = self.ended.to_le_bytes().to_vec();
+        out.push(self.whole.into());
         for (seller, offer) in &self.names {
             out.extend_from_slice(seller);
             out.extend_from_slice(offer);
@@ -56,10 +59,12 @@ impl Past {
     }
 
     fn from_bytes(bytes: &[u8]) -> Option<Self> {
-        let (ended, names) = bytes.split_first_chunk::<8>()?;
+        let (ended, rest) = bytes.split_first_chunk::<8>()?;
+        let (whole, names) = rest.split_first()?;
         let name = |c: &[u8]| Some((*c.first_chunk::<32>()?, *c.last_chunk::<32>()?));
         Some(Self {
             ended: u64::from_le_bytes(*ended),
+            whole: *whole != 0,
             names: names.chunks_exact(64).filter_map(name).collect(),
         })
     }
@@ -72,7 +77,7 @@ enum State {
     Named(BTreeSet<u32>, BTreeSet<Account>),
     /// No offer names it (any more).
     Ended,
-    /// Every seller who named it had an offer with it taken down.
+    /// Nobody names it but sellers who had an offer with it taken down.
     TakenDown,
 }
 
@@ -105,7 +110,7 @@ impl FileGate {
         blocked: BTreeSet<FileId>,
     ) -> Self {
         let noted = |id: FileId| Some((id, Past::from_bytes(&store.remark(&id)?)?));
-        let past = store.ids().into_iter().filter_map(noted).collect();
+        let past = store.remarked().into_iter().filter_map(noted).collect();
         Self {
             store,
             market,
@@ -127,22 +132,19 @@ impl FileGate {
         let catalog = market.catalog();
         let named = catalog.naming(id);
         let ever = named.keys().chain(past.into_iter().flat_map(|p| &p.names));
-        let (mut who, mut down) = (BTreeSet::new(), BTreeSet::new());
-        for (seller, offer) in ever {
-            who.insert(*seller);
-            if catalog.removed(seller, offer).is_some() {
-                down.insert(*seller);
-            }
-        }
+        let down: BTreeSet<Account> = ever
+            .filter(|(seller, offer)| catalog.removed(seller, offer).is_some())
+            .map(|(seller, _)| *seller)
+            .collect();
         let standing = named.iter().filter(|((s, _), _)| !down.contains(s));
         let (sizes, sellers): (BTreeSet<_>, BTreeSet<_>) =
             standing.map(|((s, _), bytes)| (*bytes, *s)).unzip();
         if !sizes.is_empty() {
             State::Named(sizes, sellers)
-        } else if !down.is_empty() && down == who {
-            State::TakenDown
-        } else {
+        } else if down.is_empty() {
             State::Ended
+        } else {
+            State::TakenDown
         }
     }
 
@@ -158,15 +160,34 @@ impl FileGate {
     fn remove(&self, id: &FileId, why: &str) {
         tracing::info!("file {} is not kept any more: {why}", hex(id));
         self.store.remove(id);
-        self.past().remove(id);
+        // Who had it taken down does not bring it back with another offer.
+        let mut past = self.past();
+        if let Some(p) = past.remove(id) {
+            if self.state(id, Some(&p)) == State::TakenDown {
+                self.write(id, &p);
+                past.insert(*id, p);
+            }
+        }
+    }
+
+    fn write(&self, id: &FileId, past: &Past) {
+        if let Err(e) = self.store.set_remark(id, &past.to_bytes()) {
+            tracing::warn!("a file was not noted: {e}");
+        }
     }
 
     /// Brings the folder in line with the offers: what was taken down or
     /// blocked goes at once, what nobody names any more after a while.
     pub fn tidy(&self) {
         self.store.refresh();
-        let ids = self.store.ids();
-        self.past().retain(|id, _| ids.contains(id));
+        let ids: BTreeSet<FileId> = self.store.ids().into_iter().collect();
+        self.past().retain(|id, p| {
+            let stays = ids.contains(id) || self.state(id, Some(p)) == State::TakenDown;
+            if !stays {
+                self.store.forget_remark(id);
+            }
+            stays
+        });
         for id in ids {
             if let Some(why) = self.over(&id) {
                 self.remove(&id, why);
@@ -185,17 +206,19 @@ impl FileGate {
         let before = self.past().get(id).cloned();
         let waiting = self.store.waiting(id);
         let mut past = before.clone().unwrap_or_default();
+        past.whole |= waiting.is_none();
+        // Never whole: of no use to anybody yet.
+        let begun = waiting.filter(|_| !past.whole);
         match self.state(id, before.as_ref()) {
             State::TakenDown => return Some("taken down"),
             State::Named(..) => {
-                if waiting.is_some_and(|t| t > KEEP_BEGUN) {
+                if begun.is_some_and(|t| t > KEEP_BEGUN) {
                     return Some("never finished");
                 }
                 self.note(id, &mut past);
                 past.ended = 0;
             }
-            // Of no use to anybody, or of no offer this host knows of.
-            State::Ended if waiting.is_some() || before.is_none() => return Some("not named"),
+            State::Ended if begun.is_some() || before.is_none() => return Some("not named"),
             State::Ended if past.ended == 0 => past.ended = now().max(1),
             State::Ended => {
                 if now().saturating_sub(past.ended) > KEEP_ENDED {
@@ -203,11 +226,8 @@ impl FileGate {
                 }
             }
         }
-        let noted = past.to_bytes();
-        if self.store.remark(id).as_ref() != Some(&noted) {
-            if let Err(e) = self.store.set_remark(id, &noted) {
-                tracing::warn!("a file was not noted: {e}");
-            }
+        if self.store.remark(id) != Some(past.to_bytes()) {
+            self.write(id, &past);
         }
         self.past().insert(*id, past);
         None
@@ -247,7 +267,14 @@ impl FileGate {
         }
     }
 
-    /// The files offers name that are not whole here.
+    /// Whether a file of ended offers was whole here and is not any more.
+    fn mends(&self, id: &FileId, past: Option<&Past>) -> bool {
+        past.is_some_and(|p| p.whole)
+            && self.store.held(id).is_some_and(|h| !h.is_full())
+            && self.state(id, past) == State::Ended
+    }
+
+    /// The files offers name that are not whole here, and those to mend.
     #[must_use]
     pub fn missing(&self) -> Vec<(FileId, u64)> {
         let Some(market) = &self.market else {
@@ -264,6 +291,9 @@ impl FileGate {
                 out.extend(sizes.into_iter().map(|b| (id, u64::from(b))));
             }
         }
+        let past = self.past().clone();
+        let mend = past.iter().filter(|(id, p)| self.mends(id, Some(p)));
+        out.extend(mend.filter_map(|(id, _)| Some((*id, self.store.bytes_of(id)?))));
         out
     }
 }
@@ -283,7 +313,8 @@ impl Gate for FileGate {
         }
         let past = self.past().get(id).cloned();
         let State::Named(sizes, sellers) = self.state(id, past.as_ref()) else {
-            return false;
+            return self.mends(id, past.as_ref())
+                && bytes.is_none_or(|b| self.store.bytes_of(id) == Some(b));
         };
         let Some(bytes) = bytes else {
             return true;

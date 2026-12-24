@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use capita_chat::reach::Hop;
 use capita_chat_net::files::fetch::{fetch, Asking, Came, Wish};
 use capita_chat_net::files::folder::FolderFiles;
 use capita_chat_net::files::locked::{lock, locked_size, FileKey, OPEN_PIECE};
@@ -26,6 +27,7 @@ use capita_chat_net::files::store::{FileStore, MemoryFiles};
 use capita_chat_net::files::{FileId, Held, PieceList, MAX_PIECES, PIECE};
 use capita_chat_net::iroh_net::{IrohConfig, IrohTransport};
 use capita_chat_net::memory::{MemoryNet, MemoryTransport};
+use capita_chat_net::transport::{Admit, NetKey, Public, Topic};
 use capita_chat_net::{NetError, Refusal, Transport};
 use iroh::RelayMode;
 
@@ -284,6 +286,75 @@ async fn a_liar_is_left_for_good_and_the_file_still_arrives() {
     assert_eq!((came.from_hosts, came.from_devices), (9, 0));
     assert!(*liar.asked.lock().unwrap() <= 2);
     assert_eq!(whole(&*here, &list.id()), f);
+}
+
+/// A device that notes whom it dials for something public.
+#[derive(Clone)]
+struct Watched {
+    net: MemoryTransport,
+    dialled: Arc<Mutex<Vec<Hop>>>,
+}
+
+impl Transport for Watched {
+    type Conn = <MemoryTransport as Transport>::Conn;
+    fn hop(&self) -> Hop {
+        self.net.hop()
+    }
+    fn learn(&self, hop: &Hop) {
+        self.net.learn(hop);
+    }
+    async fn dial(&self, to: &Hop) -> Result<Self::Conn, NetError> {
+        self.net.dial(to).await
+    }
+    async fn incoming(&self) -> Option<Self::Conn> {
+        self.net.incoming().await
+    }
+    async fn dial_public(&self, to: &Hop, what: Public) -> Result<Self::Conn, NetError> {
+        self.dialled.lock().unwrap().push(to.clone());
+        self.net.dial_public(to, what).await
+    }
+    async fn incoming_public(&self, what: Public) -> Option<Self::Conn> {
+        self.net.incoming_public(what).await
+    }
+    async fn join(&self, topic: [u8; 32], peers: Vec<Hop>) -> Result<Topic, NetError> {
+        self.net.join(topic, peers).await
+    }
+    fn allow(&self, key: NetKey, allowed: bool) {
+        self.net.allow(key, allowed);
+    }
+    fn set_admit(&self, admit: Admit) {
+        self.net.set_admit(admit);
+    }
+    async fn shutdown(&self) {
+        self.net.shutdown().await;
+    }
+}
+
+/// Whoever passes a file on names its relay itself, and a host may add
+/// addresses: only relays the reader or its hosts use are tried, and no
+/// address, from the first question on.
+#[tokio::test]
+async fn strangers_addresses_are_not_dialled() {
+    let net = MemoryNet::new();
+    let (there, empty) = (store(), store());
+    let list = put(&*there, &file(32, 3 * PIECE));
+    let (h, _) = host(&net, 1, &empty, Limits::default());
+    let (friend, _) = host(&net, 2, &there, Limits::default());
+    let me = Watched {
+        net: net.transport([3; 32]),
+        dialled: Arc::default(),
+    };
+    let mut hop = friend.hop();
+    hop.relays = vec!["https://attacker.example/".into()];
+    hop.direct = vec!["192.168.0.1:80".into()];
+    let mut wish = Wish::whole(list.id(), list.bytes(), vec![h.hop()]);
+    wish.devices = vec![hop];
+    fetch(&me, &wish, &store()).await.unwrap();
+    let dialled = me.dialled.lock().unwrap();
+    assert!(dialled.iter().any(|d| d.key == friend.hop().key));
+    assert!(dialled
+        .iter()
+        .all(|d| d.relays.is_empty() && d.direct.is_empty()));
 }
 
 /// Half pieces a second.

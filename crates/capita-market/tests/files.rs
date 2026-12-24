@@ -230,7 +230,7 @@ async fn hosts_give_the_locked_work_to_all_and_only_the_buyer_opens_it() {
     chain.register(second.id, seller.account);
     publish(&sells, &seller, vec![second], &[offer.id]).await;
     h.gate.tidy();
-    let gate = FileGate::new(h.files.clone(), Some(h.host.clone()), BTreeSet::new());
+    let mut gate = FileGate::new(h.files.clone(), Some(h.host.clone()), BTreeSet::new());
     assert!(gate.gives(&file.id));
     let at = (seller.account, offer.id);
     let note = Notice::sign(&guard(), &AUDIENCE, at, true, Reason::Copies, NOW);
@@ -238,8 +238,14 @@ async fn hosts_give_the_locked_work_to_all_and_only_the_buyer_opens_it() {
     assert!(!gate.gives(&file.id) && !gate.wants(&file.id, None));
     let late = Arc::new(MemoryFiles::new(1 << 30));
     assert!(fetch(&anybody, &wish, &late).await.is_err());
-    gate.tidy();
-    assert!(h.files.held(&file.id).is_none());
+    // Nor does it come back: not with the second offer, not after a start.
+    for _ in 0..2 {
+        gate.tidy();
+        assert!(h.files.held(&file.id).is_none());
+        assert!(!gate.wants(&file.id, None));
+        assert!(gate.missing().iter().all(|(id, _)| *id != file.id));
+        gate = FileGate::new(h.files.clone(), Some(h.host.clone()), BTreeSet::new());
+    }
     assert!(h.files.held(&sample.id).is_some());
 }
 
@@ -293,13 +299,22 @@ async fn files_of_ended_offers_count_as_their_sellers() {
     assert_eq!(all.iter().filter(|id| kept(id)).count(), 2);
     assert!(kept(&all[4]) && kept(&all[3]) && kept(&first.work.unwrap().id));
 
+    // A piece of an ended file spoilt: it stays and is mended, by anybody.
+    let id = first.work.unwrap().id;
+    h.files.lose(&id, 0);
+    h.gate.tidy();
+    assert!(kept(&id));
+    assert_eq!(h.gate.missing(), [(id, 1000)]);
+    to.give(&mine, &id).await.unwrap();
+    assert!(h.files.held(&id).unwrap().is_full());
+    assert!(h.gate.missing().is_empty() && !h.gate.wants(&id, None));
+
     // Begun, never finished, and its offer ended: gone at once.
     let half = PieceList::of(&[9; PIECE + 1][..]).unwrap();
     h.files.begin(&half).unwrap();
     h.gate.tidy();
     assert!(!kept(&half.id()));
     // Thirty days after the end the rest goes too, on the clock noted.
-    let id = first.work.unwrap().id;
     let mut noted = h.files.remark(&id).unwrap();
     let at = u64::from_le_bytes(noted[..8].try_into().unwrap()) - 31 * 86_400;
     noted[..8].copy_from_slice(&at.to_le_bytes());

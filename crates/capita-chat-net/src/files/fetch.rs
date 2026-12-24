@@ -32,23 +32,28 @@ const DIAL_TIME: Duration = Duration::from_secs(15);
 /// How long it waits for an answer or the next piece: longer than the other
 /// side may take, and its queue.
 const ANSWER_TIME: Duration = Duration::from_secs(90);
-/// Pieces asked for at first; then as many as came in [`RUN_TIME`].
-const FIRST_RUN: u32 = 4;
+/// Pieces asked for at first; then as many as would come in [`RUN_TIME`].
+const FIRST_RUN: u32 = 1;
 /// Most pieces asked of a host at once (8 MiB).
 const HOST_RUN: u32 = 32;
 /// Most pieces asked of a device at once: it may go any moment.
 const DEVICE_RUN: u32 = 4;
 /// How long the pieces asked for at once should take.
 const RUN_TIME: Duration = Duration::from_secs(4);
-/// A piece asked of somebody this long ago is asked of somebody else too.
-const SLOW: Duration = Duration::from_secs(10);
+/// A piece asked of somebody this long ago is asked of somebody else too:
+/// much longer than a run should take, or slow lines would load it twice.
+const SLOW: Duration = Duration::from_secs(20);
+/// At the end, when every piece is asked of somebody, a second one is asked
+/// after this time.
+const HURRY: Duration = Duration::from_secs(5);
 /// Devices asked at the same time.
 const DEVICES: usize = 4;
 /// How often it is looked how fast the pieces come.
 const WINDOW: Duration = Duration::from_secs(4);
 /// Fewer pieces than these in a [`WINDOW`] (2 Mbit/s): the next host is
-/// asked too. On a slow line that changes nothing; a slow host, or one that
-/// holds back on purpose, cannot stop the file.
+/// asked too, so a slow host, or one that holds back on purpose, cannot stop
+/// the file. It may be the reader's own line that is slow: each time twice
+/// as long passes before one more is asked.
 const TOO_FEW: u32 = 4;
 /// When devices bring this many in a [`WINDOW`] (4 Mbit/s), the hosts are
 /// left alone.
@@ -304,7 +309,7 @@ impl Plan {
             return Next::Nothing;
         }
         let Some(first) = there.find(|(_, m)| free(m)).map(|(i, _)| *i) else {
-            return Next::Wait;
+            return self.hurry(held);
         };
         let mut count = 0u32;
         for index in first..first.saturating_add(most) {
@@ -318,6 +323,19 @@ impl Plan {
             count = count.saturating_add(1);
         }
         Next::Ask(first, count)
+    }
+
+    /// Everything is asked for: one piece that only one place is asked for,
+    /// and that takes a while.
+    fn hurry(&mut self, held: &Held) -> Next {
+        let late = |m: &Missing| m.asked < 2 && m.since.is_none_or(|at| at.elapsed() > HURRY);
+        let mut there = self.missing.iter_mut().filter(|(i, _)| held.has(**i));
+        let Some((index, m)) = there.find(|(_, m)| late(m)) else {
+            return Next::Wait;
+        };
+        m.asked = m.asked.saturating_add(1);
+        m.since = Some(Instant::now());
+        Next::Ask(*index, 1)
     }
 
     fn give_back(&mut self, run: Range<u32>) {
@@ -524,6 +542,7 @@ impl Wish {
 async fn begin<T: Transport, S: FileStore>(
     transport: &T,
     wish: &Wish,
+    devices: &[Hop],
     store: &Arc<S>,
 ) -> Result<PieceList, NetError> {
     let (here, id) = (store.clone(), wish.id);
@@ -531,7 +550,7 @@ async fn begin<T: Transport, S: FileStore>(
         return Ok(list);
     }
     let mut why = NetError::Unreachable("nobody to ask".into());
-    let mut places = wish.hosts.iter().chain(&wish.devices);
+    let mut places = wish.hosts.iter().chain(devices);
     let mut all = JoinSet::new();
     loop {
         // One after the other, but nobody waits long for a slow one.
@@ -573,12 +592,13 @@ pub async fn fetch<T: Transport, S: FileStore>(
     wish: &Wish,
     store: &Arc<S>,
 ) -> Result<Came, NetError> {
-    let list = begin(transport, wish, store).await?;
+    // Only these, from the first question on: a stranger may have named them.
+    let devices = devices(transport, wish);
+    let list = begin(transport, wish, &devices, store).await?;
     let (here, id) = (store.clone(), wish.id);
     let held = aside(move || here.held(&id)).await?;
     let held = held.unwrap_or_else(|| Held::none(list.count()));
     let missing = held.missing().filter(|i| wish.pieces.contains(i));
-    let devices = devices(transport, wish);
     let job = Arc::new(Job {
         id: wish.id,
         store: store.clone(),
@@ -606,6 +626,7 @@ pub async fn fetch<T: Transport, S: FileStore>(
     let (mut window, mut before) = (Instant::now(), Came::default());
     // The next host comes in when the ones before fail or are slow.
     let mut more = true;
+    let (mut added, mut patience) = (Instant::now(), WINDOW);
     let mut quiet = Instant::now();
     while !job.done() {
         let next = (more || all.is_empty()).then(|| hosts.next()).flatten();
@@ -623,7 +644,7 @@ pub async fn fetch<T: Transport, S: FileStore>(
                 drop(plan);
                 done
             });
-            window = Instant::now();
+            added = Instant::now();
         } else if all.is_empty() {
             break;
         }
@@ -636,7 +657,10 @@ pub async fn fetch<T: Transport, S: FileStore>(
             let devices = plan.came.from_devices.saturating_sub(before.from_devices);
             let hosts = plan.came.from_hosts.saturating_sub(before.from_hosts);
             plan.carried = devices >= ENOUGH;
-            more |= devices.saturating_add(hosts) < TOO_FEW;
+            if devices.saturating_add(hosts) < TOO_FEW && added.elapsed() >= patience {
+                more = true;
+                patience = patience.saturating_mul(2);
+            }
             if plan.hosts > 0 || devices > 0 {
                 quiet = Instant::now();
             }

@@ -250,7 +250,19 @@ impl FolderFiles {
         read_small(&self.path(id, ".for"), MAX_LIST)
     }
 
-    /// Notes something beside a file; it goes when the file goes.
+    /// Every file something was noted about, also ones that are gone.
+    #[must_use]
+    pub fn remarked(&self) -> BTreeSet<FileId> {
+        self.on_disk(".for")
+    }
+
+    /// Deletes a note.
+    pub fn forget_remark(&self, id: &FileId) {
+        let _ = fs::remove_file(self.path(id, ".for"));
+    }
+
+    /// Notes something beside a file; it goes when the file goes. May be
+    /// noted again after that.
     ///
     /// # Errors
     /// It cannot be written.
