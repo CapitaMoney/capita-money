@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 [package]
 name = "pallet-capita-petition"
-description = "FRAME pallet: the petition door of Capita Money (rule 22, ADR 0130) – petitions opened and signed without a name, then discussion, research, proposal and a secret poll, each with its shortest time and a public record."
+description = "FRAME pallet: the petition door of Capita Money (rule 22, ADR 0131) – petitions opened and signed without a name, then discussion, research, proposal and a secret poll, each with its shortest time and a public record."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -34,7 +34,7 @@ std = [
     "sp-io/std",
     "sp-runtime/std",
 ]
-# Weights: the ballot's measured proof, and the storage counted by hand (ADR 0130).
+# Weights: the ballot's measured proof, and the storage counted by hand (ADR 0131).
 runtime-benchmarks = [
     "frame-support/runtime-benchmarks",
     "frame-system/runtime-benchmarks",

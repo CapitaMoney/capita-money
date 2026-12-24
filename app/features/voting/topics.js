@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// What a petition may be about (rule 22, ADR 0130): every rule of the
+// What a petition may be about (rule 22, ADR 0131): every rule of the
 // register in rules/alpha.toml by its id, with a short title for people, and
 // "new" for something no rule covers yet. tests/petition.test.mjs fails when
 // a rule is missing here.

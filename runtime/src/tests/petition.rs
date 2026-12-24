@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Capita Money contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! The petition door on the test chain (rule 22, ADR 0130): real proofs from
+//! The petition door on the test chain (rule 22, ADR 0131): real proofs from
 //! a phone's secret, the ballot's own census, a poll the chain opens. The
 //! attack cases stand with the pallet (`pallets/petition/src/tests.rs`).
 

@@ -763,7 +763,7 @@ pub struct VotingRules {
     pub pin_wait: Rule<Span>,
 }
 
-/// The petition door (rule 22, ADR 0130): how a rule comes up for a vote.
+/// The petition door (rule 22, ADR 0131): how a rule comes up for a vote.
 /// Read by the chain (`pallet-capita-petition`) and the app's voting
 /// feature, not by the core.
 #[derive(Clone, Debug, Deserialize)]

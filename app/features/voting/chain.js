@@ -44,7 +44,7 @@ export const at = Object.freeze({
 
 const door = (item, n) => concat(prefix(item, "Petition"), twox64Concat(u32le(n)));
 const marked = (item, n, nullifierHex) => concat(door(item, n), blake2_128Concat(fromHex(nullifierHex)));
-/** Storage addresses of the petition door (pallet-capita-petition, index 32, ADR 0130). */
+/** Storage addresses of the petition door (pallet-capita-petition, index 32, ADR 0131). */
 export const petitionAt = Object.freeze({
   nextRoll: () => prefix("NextRoll", "Petition"),
   roll: (n) => door("Rolls", n),

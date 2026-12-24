@@ -953,7 +953,7 @@ note = "A buyer may sell the licence on. Off in alpha; later the seller opts in 
 
 # ---------------------------------------------------------------- petition
 #
-# The petition door (rule 22, ADR 0130): the one way a rule comes up for a
+# The petition door (rule 22, ADR 0131): the one way a rule comes up for a
 # vote. Read by the chain (pallet-capita-petition) and the app's voting
 # feature. On, with short times: for trying it out.
 
@@ -1062,13 +1062,13 @@ note = "Rules of the register that are not core. Whatever is not named here coun
 [petition.max_title]
 value = 120
 status = "default"
-source = "ADR 0130 (Claude's default)"
+source = "ADR 0131 (Claude's default)"
 note = "Longest title of a petition, in bytes. It is the question of the vote."
 
 [petition.per_block]
 value = 10
 status = "default"
-source = "ADR 0130 (Claude's default)"
+source = "ADR 0131 (Claude's default)"
 note = "Petitions and signatures one block takes. They have no signer and pay no quota: this number keeps them from filling blocks."
 
 # ---------------------------------------------------------------- ondevice

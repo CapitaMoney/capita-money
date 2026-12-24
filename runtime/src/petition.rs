@@ -11,7 +11,7 @@
 // FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
 // for more details: <https://www.gnu.org/licenses/>.
 
-//! The petition door in this runtime (rule 22, ADR 0130): the rules of
+//! The petition door in this runtime (rule 22, ADR 0131): the rules of
 //! `petition.*`, the topics – every rule of the register, and something
 //! new –, and the secret ballot whose census signs and votes.
 

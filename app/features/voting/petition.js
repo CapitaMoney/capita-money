@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The petition door (rule 22, ADR 0130): a member opens a petition, members
+// The petition door (rule 22, ADR 0131): a member opens a petition, members
 // sign it, and with enough signatures it is discussed, checked against law
 // and research, written as a proposal and put to a secret vote.
 //

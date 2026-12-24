@@ -489,7 +489,7 @@ parameter_types! {
     pub storage CouncilStep: u64 = capita_rules::alpha::VOTING_COUNCIL_STEP.secs();
 }
 
-/// The petition door (rule 22, ADR 0130): the values of `petition.*`.
+/// The petition door (rule 22, ADR 0131): the values of `petition.*`.
 impl pallet_capita_petition::Config for Runtime {
     type Rules = PetitionRules;
     type Voting = crate::petition::SecretBallot;

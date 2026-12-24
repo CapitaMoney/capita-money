@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The petition door in the app (rule 22, ADR 0130), against what the
+// The petition door in the app (rule 22, ADR 0131), against what the
 // runtime writes (petition-vectors.json: runtime/src/tests/petition.rs).
 import { test } from "node:test";
 import assert from "node:assert/strict";
