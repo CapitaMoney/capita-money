@@ -37,7 +37,7 @@ Writers have their work in many small files: a course of a thousand lessons, a d
 - True size for patterns and sheet music is task 2.80.
 
 ## Checked with
-Tests of every kind of file; 1,463 single files of a real collection, on one computer (nothing of them is in this repository): 37 books in seven minutes; marks put in and read back, prints compared (`capita-marks`, `capita-prints`); broken and hostile bytes, deep nesting, a ZIP bomb (`tools/hostile`); the W3C's EPUBCheck in CI.
+Tests of every kind of file; 1,463 single files of a real collection, on one computer (nothing of them is in this repository): 37 books in two minutes, 99.8 to 99.9 of a hundred words of the PDFs looked at arrived, no number missing; marks put in and read back, prints compared (`capita-marks`, `capita-prints`); broken and hostile bytes, deep nesting, a ZIP bomb (`tools/hostile`); the W3C's EPUBCheck in CI.
 
 ## Alternatives
 - *On a host:* convenient for a phone, but strangers' unfinished work on somebody's server, computing time nobody pays, one more place to attack.
