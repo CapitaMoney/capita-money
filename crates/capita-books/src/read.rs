@@ -77,7 +77,7 @@ fn one(name: &str, bytes: &[u8], pages: bool) -> Result<Part, String> {
         words(name, bytes, &mut d)?;
     }
     if d.too_long() {
-        return Err("more than ten million letters; split it".into());
+        return Err("more than three million letters; split it".into());
     }
     let part = d.done();
     if marked(&all_words(&part)) {

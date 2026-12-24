@@ -519,7 +519,7 @@ fn nothing_of_a_page_vanishes_without_a_word() {
     );
     assert!(read("a.md", long.as_bytes(), false)
         .unwrap_err()
-        .contains("ten million"));
+        .contains("three million"));
 }
 
 #[test]

@@ -14,8 +14,9 @@ pub type Read = Result<Part, String>;
 /// What the seller should know, file by file.
 pub type Findings = Vec<(String, Finding)>;
 
-/// Most letters of a book, in bytes.
-const LETTERS: usize = 20_000_000;
+/// Most letters of a book, in bytes: some 2,500 pages. Setting them takes
+/// 3 GB of memory, and the process that does it has 4.
+const LETTERS: usize = 5_000_000;
 
 /// The word over the table of contents.
 fn contents(language: &str) -> &'static str {

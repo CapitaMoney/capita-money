@@ -18,9 +18,9 @@ const NESTED: usize = 6;
 const COLUMNS: usize = 12;
 /// Most pictures inside one file.
 const PICTURES: usize = 2_000;
-/// Most letters of one file, in bytes: ten thick novels. A small file can
+/// Most letters of one file, in bytes: three thick novels. A small file can
 /// say the same note a million times.
-const LETTERS: usize = 10_000_000;
+const LETTERS: usize = 3_000_000;
 /// Missing pictures that are named one by one.
 const NAMED: usize = 200;
 
