@@ -31,7 +31,7 @@
 //!   "my fingerprint is a leaf of the poll's census, and this is my one tag
 //!   (nullifier) for this poll" without saying which leaf. The proof is
 //!   bound to the encrypted choices.
-//! - **Petitions** ([`petition`], ADR 0130): opening and signing one with
+//! - **Petitions** ([`petition`], ADR 0131): opening and signing one with
 //!   the same proof, one tag per person and petition.
 //! - **Trustees** ([`trustee`]): the key that opens the count is made by
 //!   Pedersen's distributed key generation; any `threshold` of `n` trustees

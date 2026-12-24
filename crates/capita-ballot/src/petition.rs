@@ -11,7 +11,7 @@
 // FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
 // for more details: <https://www.gnu.org/licenses/>.
 
-//! Petitions (ADR 0130): opening one and signing one, with the same proof
+//! Petitions (ADR 0131): opening one and signing one, with the same proof
 //! of membership as a ballot and nothing encrypted. "I am one of the census,
 //! and this tag is the only one I can have here" – without saying who.
 //!

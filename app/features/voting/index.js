@@ -17,7 +17,7 @@
 // the safe one the ballot leaves the vote as it was. Nothing on the screens
 // differs between the two – no text, no order, no waiting time.
 //
-// Petitions have screens of their own (petition.js, ADR 0130), reached from
+// Petitions have screens of their own (petition.js, ADR 0131), reached from
 // the list of polls where the network has that door open.
 //
 // Trustees have a screen of their own (trustee.js, from Settings): the

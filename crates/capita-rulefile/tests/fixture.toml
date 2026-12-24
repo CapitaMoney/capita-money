@@ -953,7 +953,7 @@ note = "How long the app waits after that many wrong PINs, so that nobody tries 
 
 # ---------------------------------------------------------------- petition
 #
-# The petition door (rule 22, ADR 0130): the one way a rule comes up for a
+# The petition door (rule 22, ADR 0131): the one way a rule comes up for a
 # vote. Read by the chain (pallet-capita-petition) and the app's voting
 # feature.
 
@@ -984,25 +984,25 @@ note = "One petition per topic and year: so long a topic rests, counted from the
 [petition.roll_every]
 value = "30 days"
 status = "default"
-source = "ADR 0130 (Claude's default)"
+source = "ADR 0131 (Claude's default)"
 note = "How often the list of who can sign is frozen anew. One person opens one petition per roll; whoever joins later signs from the next one on."
 
 [petition.collect]
 value = "90 days"
 status = "default"
-source = "ADR 0130 (Claude's default)"
+source = "ADR 0131 (Claude's default)"
 note = "How long petitions on a topic collect signatures, side by side. Then the one with the most goes on, if it has enough."
 
 [petition.companions]
 value = "45 days"
 status = "default"
-source = "ADR 0130 (Claude's default)"
+source = "ADR 0131 (Claude's default)"
 note = "How long after the first petition on a topic others may join in: so that a small group cannot take the topic's year with a weak one."
 
 [petition.discussion]
 value = "30 days"
 status = "default"
-source = "ADR 0130 (Claude's default)"
+source = "ADR 0131 (Claude's default)"
 note = "Shortest discussion between the signatures and the research."
 
 [petition.report]
@@ -1014,19 +1014,19 @@ note = "How long the report on law and research is public before a core rule's p
 [petition.report_ordinary]
 value = "14 days"
 status = "default"
-source = "ADR 0130 (Claude's default)"
+source = "ADR 0131 (Claude's default)"
 note = "The same for an ordinary rule."
 
 [petition.proposal]
 value = "14 days"
 status = "default"
-source = "ADR 0130 (Claude's default)"
+source = "ADR 0131 (Claude's default)"
 note = "How long the exact words are public before the vote opens."
 
 [petition.answer_max]
 value = "180 days"
 status = "default"
-source = "ADR 0130 (Claude's default)"
+source = "ADR 0131 (Claude's default)"
 note = "How long the authority may take for its report, and again for its proposal. After that the petition ends as unanswered, for all to see, and its topic is free."
 
 [petition.vote]
@@ -1062,13 +1062,13 @@ note = "Rules of the register that are not core. Whatever is not named here coun
 [petition.max_title]
 value = 120
 status = "default"
-source = "ADR 0130 (Claude's default)"
+source = "ADR 0131 (Claude's default)"
 note = "Longest title of a petition, in bytes. It is the question of the vote."
 
 [petition.per_block]
 value = 10
 status = "default"
-source = "ADR 0130 (Claude's default)"
+source = "ADR 0131 (Claude's default)"
 note = "Petitions and signatures one block takes. They have no signer and pay no quota: this number keeps them from filling blocks."
 
 # ---------------------------------------------------------------- ondevice

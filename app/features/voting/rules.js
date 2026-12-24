@@ -23,6 +23,6 @@ export const RULES = Object.freeze({
   pinDigits: 4,
   pinTries: 5,
   pinWait: 900,
-  /** The petition door (`petition.*`, ADR 0130): so long others may join a round, seconds; longest title and text, bytes. */
+  /** The petition door (`petition.*`, ADR 0131): so long others may join a round, seconds; longest title and text, bytes. */
   petition: Object.freeze({ companions: 45 * 86400, maxTitle: 120, maxText: 1000 }),
 });

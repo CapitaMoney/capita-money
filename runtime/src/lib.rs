@@ -375,7 +375,7 @@ mod runtime {
     #[runtime::pallet_index(31)]
     pub type Works = pallet_capita_works;
 
-    /// The petition door (rule 22, ADR 0130): petitions opened and signed
+    /// The petition door (rule 22, ADR 0131): petitions opened and signed
     /// without a name, then discussion, research, proposal, secret vote.
     /// After the ballot, whose census and polls it uses. Its index is part
     /// of the bytes the app writes (`app/features/voting/petition.js`).

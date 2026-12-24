@@ -28,7 +28,7 @@
 //! | `nullifier` | `scope`, `secret` | `nullifier` |
 //! | `ballot` | `poll`, `context`, `leaves`, `secret`, `chosen`, `keep`, `round`, `previous`, `random` (32 bytes) | `ballot`, `call` (bytes of `ballot.cast`); `keep`: leave the vote as it was (the safe PIN, ADR 0054); `previous`: the choices of the ballot before, as cast |
 //! | `cast` | `poll`, `ballot` | `call` |
-//! | `tag` | `genesis`, `kind`, `number`, `secret` | `nullifier`: this person's tag as opener on roll `number` (`kind` `open`) or signer of petition `number` (`sign`), ADR 0130 |
+//! | `tag` | `genesis`, `kind`, `number`, `secret` | `nullifier`: this person's tag as opener on roll `number` (`kind` `open`) or signer of petition `number` (`sign`), ADR 0131 |
 //! | `petition` | the same, and `root`, `leaves`, `topic`, `title`, `text` (to open), `random` (32 bytes) | `nullifier`, `call` (bytes of `petition.open` or `petition.sign`) |
 //! | `verify` | `context`, `ballot`, `previous`, `key` | `true` |
 //! | `trustee` | `step`, `genesis`, `store`, `secrets`, `council`, `index`, `poll`, `random` (32 bytes) | `secrets`, `call`, `complaints`, `counts` |

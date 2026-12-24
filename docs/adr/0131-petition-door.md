@@ -1,6 +1,6 @@
-# ADR 0130 – The petition door
+# ADR 0131 – The petition door
 
-Status: built 2026-12-24 (task 2.87), **switched off** (`petition.on = false`) until the owner has seen it.
+Status: built 2026-12-24 (task 2.88), **switched off** (`petition.on = false`) until the owner has seen it.
 
 ## Context
 Rule 22 (owner, O116): a petition of the members opens a discussion, the discussion leads to research, the research to a proposal, the proposal to a secret vote. Numbers by C117; core rules keep the three hurdles of O102 (law, research, 75 % of the votes). In the alpha the owner decides: nothing here changes a rule by itself.

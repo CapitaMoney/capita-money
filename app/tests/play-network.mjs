@@ -17,7 +17,7 @@
 //   /play/sell?cents=66500               members sold each other this much (market revenue, no money moves)
 //   …&who=<account>                      that account instead of the newest (tests/phones: several phones, one network)
 //   /play/name?name=Ada+Example&who=…    a signed name card for the chat (hex; tests/phones/chat.mjs)
-//   /play/petitions                      the network has the petition door open (ADR 0130), with a poll and three petitions
+//   /play/petitions                      the network has the petition door open (ADR 0131), with a poll and three petitions
 //   /play/code                           the payment code of "Ben", an account that can be paid
 
 import { createServer } from "node:http";

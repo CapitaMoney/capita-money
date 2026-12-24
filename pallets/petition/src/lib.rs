@@ -13,7 +13,7 @@
 
 //! # pallet-capita-petition
 //!
-//! The petition door of rule 22 (`docs/adr/0130-petition-door.md`): the one
+//! The petition door of rule 22 (`docs/adr/0131-petition-door.md`): the one
 //! way a rule may come up for a vote.
 //!
 //! **petition → discussion → research → proposal → vote**
