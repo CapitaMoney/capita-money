@@ -86,6 +86,13 @@ pub enum CoreError {
     UnknownTier,
     /// The verification level does not reach the step asked for.
     LevelTooLow,
+    /// The verification step is not offered, or brings nothing here (ADR
+    /// 0120).
+    StepNotOpen,
+    /// The verification step was proven before: each counts once.
+    StepProven,
+    /// The next year of life is not over yet.
+    YearNotOver,
     /// The step is not unlocked yet (market-size gate, B3).
     TierGated,
     /// The attestation belongs to another person than the account.
@@ -144,6 +151,9 @@ impl fmt::Display for CoreError {
             Self::DemurrageNotSettled => f.write_str("demurrage not settled"),
             Self::UnknownTier => f.write_str("unknown ladder step"),
             Self::LevelTooLow => f.write_str("verification level too low"),
+            Self::StepNotOpen => f.write_str("verification step not offered"),
+            Self::StepProven => f.write_str("verification step proven before"),
+            Self::YearNotOver => f.write_str("the year of life is not over yet"),
             Self::TierGated => f.write_str("ladder step not unlocked"),
             Self::PersonMismatch => f.write_str("attestation is for another person"),
             Self::DuplicatePerson => f.write_str("person already holds an account"),

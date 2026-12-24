@@ -43,7 +43,8 @@ pub struct Totals {
     pub purchased: u128,
     /// Money burnt as demurrage, in cents.
     pub demurrage: u128,
-    /// Money burnt from closed accounts, in cents.
+    /// Money burnt from closed accounts, and what one person claimed under
+    /// two keys, in cents.
     pub closed: u128,
     /// Payments between accounts, in cents.
     pub paid: u128,
@@ -79,7 +80,11 @@ impl Totals {
             },
             Event::Burnt { amount, reason, .. } => match reason {
                 BurnReason::Demurrage => add(&mut self.demurrage, amount)?,
-                BurnReason::AccountClosed => add(&mut self.closed, amount)?,
+                // The second key ends where the first goes on: counted with
+                // the accounts closed.
+                BurnReason::AccountClosed | BurnReason::PaidTwice => {
+                    add(&mut self.closed, amount)?;
+                }
             },
             Event::StatusChanged { .. }
             | Event::AccountMoved { .. }

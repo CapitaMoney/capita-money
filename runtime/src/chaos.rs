@@ -894,6 +894,20 @@ const EVERYTHING: &[&str] = &[
     "Works(Call::sanction",
 ];
 
+/// Writes the whole state, as `upgrade.rs` reads it: what a later runtime
+/// has to take over (ADR 0082). To be made before a stored record changes
+/// its form: `CAPITA_SAVE_STATES=<dir> CAPITA_CHAOS_SEEDS=2 cargo test … chaos`.
+fn save(path: &std::path::Path) {
+    let mut pairs = Vec::<(Vec<u8>, Vec<u8>)>::new();
+    let mut key = Vec::new();
+    while let Some(next) = sp_io::storage::next_key(&key) {
+        let value = sp_io::storage::get(&next).unwrap_or_default();
+        pairs.push((next.clone(), value.to_vec()));
+        key = next;
+    }
+    std::fs::write(path, pairs.encode()).unwrap();
+}
+
 /// One storm. Returns how many calls went through, by name.
 fn storm(seed: u64, steps: u32) -> std::collections::BTreeMap<String, u32> {
     let mut done = std::collections::BTreeMap::<String, u32>::new();
@@ -952,6 +966,9 @@ fn storm(seed: u64, steps: u32) -> std::collections::BTreeMap<String, u32> {
                     chaos.log.join("\n")
                 );
             }
+        }
+        if let Some(dir) = std::env::var_os("CAPITA_SAVE_STATES") {
+            save(&std::path::Path::new(&dir).join(format!("storm-{seed}.state")));
         }
         if let Err(stuck) = nothing_is_stuck(&mut chaos) {
             panic!("seed {seed}, after the storm: {stuck}");

@@ -117,6 +117,7 @@ pub fn plan_catch_up(
             if current.claim_window.is_zero() {
                 let accrued = accrue_span(&next, next.issuance, list, days, target)?;
                 next.issuance = accrued.issuance;
+                next.years = accrued.years;
                 set_aside(&mut next, current, accrued.amount, target)?;
             } else if let Ok(gone) = horizon.checked_sub(current.claim_window) {
                 let start = target.min(gone);

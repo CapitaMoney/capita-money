@@ -28,6 +28,7 @@ use capita_core::issuance::schedule::{
     paid_per_weighted_year, payout_ceiling, total_age_weight, uncovered_room, welcome_gift,
     yearly_cap, BaselineChange, DayCounts, LiveNumbers, REVENUE_DAYS,
 };
+use capita_core::issuance::years::YearsParams;
 use capita_core::params::{
     AgeGroup, AgeGroups, BackingParams, BaselineParams, CountryGni, DoseParams, GniParams,
     IssuanceParams, PayoutCeilingParams, WelcomeParams, YearlyCap,
@@ -106,7 +107,9 @@ fn alpha() -> IssuanceParams {
             empty_below: Share::from_ppm(100_000).unwrap(),
             working_age_lid: false,
             elderly_factor: Factor::ONE,
+            signals: true,
         },
+        years: YearsParams::off(),
     }
 }
 

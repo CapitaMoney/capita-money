@@ -706,6 +706,7 @@ fn the_age_ladder_pays_without_sales_and_rises_when_wallets_run_empty() {
         empty_below: Share::from_ppm(100_000).unwrap(),
         working_age_lid: false,
         elderly_factor: Factor::ONE,
+        signals: true,
     };
     new_test_ext(rules).execute_with(|| {
         let at = |year, month, day| {

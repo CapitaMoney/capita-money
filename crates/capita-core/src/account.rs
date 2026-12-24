@@ -18,6 +18,7 @@
 //! by age, the date of birth (ADR 0026).
 
 use crate::attributes::{Residence, VerificationLevel};
+use crate::issuance::years::YearsOfLife;
 use crate::types::{AccountId, Amount, Date, PersonId, Rate, TierId, Timestamp};
 
 /// Life cycle of an account.
@@ -255,4 +256,7 @@ pub struct AccountState {
     pub next_op_seq: u64,
     /// Incremented on every save; stores reject a stale revision.
     pub revision: u64,
+    /// The steps of verification proven and the years of life paid (ADR
+    /// 0120). They follow the person to a new key.
+    pub years: YearsOfLife,
 }
