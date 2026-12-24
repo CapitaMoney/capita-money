@@ -9,12 +9,13 @@ repository.workspace = true
 homepage.workspace = true
 authors.workspace = true
 publish = false
+workspace = "../../tools/book"
 
 [lints]
 workspace = true
 
 [dependencies]
-capita-marks = { workspace = true }
+capita-marks = { path = "../capita-marks" }
 base64 = "0.22"
 encoding_rs = "0.8"
 hayro = "0.7"
@@ -36,7 +37,7 @@ url = "2"
 zip = { version = "9.6", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
-capita-goods = { workspace = true }
-capita-hostile = { workspace = true }
-capita-prints = { workspace = true }
-capita-rules = { workspace = true }
+capita-goods = { path = "../capita-goods" }
+capita-hostile = { path = "../../tools/hostile" }
+capita-prints = { path = "../capita-prints" }
+capita-rules = { path = "../capita-rules" }

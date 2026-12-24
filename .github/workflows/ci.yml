@@ -188,12 +188,13 @@ jobs:
       - run: cargo test -p capita-marks
       # the W3C's checker looks at the e-books the tests make
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends epubcheck
-      - run: cargo clippy -p capita-books -p capita-book --all-targets -- -D warnings
-      - run: cargo test -p capita-books -p capita-book
+      - run: cargo fmt --manifest-path tools/book/Cargo.toml --all -- --check
+      - run: cargo clippy --locked --manifest-path tools/book/Cargo.toml --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --manifest-path tools/book/Cargo.toml --workspace
         env:
           CAPITA_EPUBCHECK: "1"
       # the app will run it on the phone
-      - run: cargo clippy -p capita-books --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo clippy --locked --manifest-path tools/book/Cargo.toml -p capita-books --target wasm32-unknown-unknown -- -D warnings
   # The verified chat (ADR 0032): chat certificates, MLS groups, posts; its
   # network (ADR 0039): transport on iroh, mailbox and relay services, a
   # NAT lab in network namespaces, the browser build.

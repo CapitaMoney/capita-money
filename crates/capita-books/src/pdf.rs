@@ -6,7 +6,7 @@
 //! A PDF knows no words and no paragraphs, only where each letter stands.
 //! They are put together again from their places: letters on one height are
 //! a line, lines close to each other a paragraph, greater letters a
-//! heading. What repeats at the head and foot of the pages is left out, and told.
+//! heading. What repeats in the margins of the pages stands there once.
 //! A page whose letters cannot be read (a scan, letters without meaning,
 //! writing from right to left, whose order is lost) stays a picture. The
 //! pages are drawn, never run: a script in a PDF is not even read.
@@ -29,7 +29,7 @@ use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::vello_cpu::kurbo::{Affine, BezPath, Point, Rect};
 use hayro::{render, RenderCache, RenderSettings};
 use image::{DynamicImage, GrayImage, RgbImage};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Most pages of one file.
 const PAGES: usize = 3_000;
@@ -38,6 +38,8 @@ const DOTS: f64 = 200.0 / 72.0;
 /// Fewer readable letters than this beside a picture, and the page is a
 /// scan with a number on it.
 const FEW: usize = 25;
+/// Part of the page's height that is margin, above and below.
+const MARGIN: f64 = 0.08;
 /// Pieces of lines on a page from which on they are a drawing.
 const DRAWING: usize = 300;
 
@@ -210,8 +212,15 @@ fn lines(letters: &[Letter]) -> Vec<Line> {
 /// A page that was looked at.
 enum Seen {
     Empty,
-    /// Lines, places of pictures between them, and what has no place.
-    Text(Vec<Line>, Vec<Rect>, Vec<Lost>),
+    Text {
+        lines: Vec<Line>,
+        /// Places of pictures between them.
+        shown: Vec<Rect>,
+        /// What has no place in a book.
+        lost: Vec<Lost>,
+        /// Height of the page.
+        high: f64,
+    },
     Scan,
 }
 
@@ -297,7 +306,12 @@ fn look<'a>(page: &'a Page<'a>, cache: &InterpreterCache<'a>) -> Seen {
             lost.push(what);
         }
     }
-    Seen::Text(lines(&look.letters), shown, lost)
+    Seen::Text {
+        lines: lines(&look.letters),
+        shown,
+        lost,
+        high: h,
+    }
 }
 
 /// A page as a picture, or the parts of it in `parts`.
@@ -376,80 +390,104 @@ fn half_points(size: f64) -> u64 {
 
 fn all_lines(pages: &[(u32, Seen)]) -> impl Iterator<Item = &Line> {
     pages.iter().flat_map(|(_, s)| match s {
-        Seen::Text(lines, ..) => lines.as_slice(),
+        Seen::Text { lines, .. } => lines.as_slice(),
         _ => &[],
     })
 }
 
-/// A line without its numbers: "Page 7 of 90" is the same on every page.
-fn without_numbers(text: &str) -> String {
-    text.chars()
-        .filter(|c| c.is_alphabetic())
-        .flat_map(char::to_lowercase)
-        .collect()
+/// What a line at the head or foot says, in all the ways in which it can
+/// repeat: word for word, or with one number that goes along with the pages
+/// (`Page # of 90`, and how far it is ahead of them).
+fn repeats(text: &str, page: u32) -> Vec<(String, Option<i64>)> {
+    let text = line(text);
+    let mut out = vec![(text.clone(), None)];
+    let mut from = 0usize;
+    while let Some(rest) = text.get(from..) {
+        let Some(begin) = rest.find(|c: char| c.is_ascii_digit()) else {
+            break;
+        };
+        let begin = from.saturating_add(begin);
+        let rest = text.get(begin..).unwrap_or("");
+        let long = rest
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        from = begin.saturating_add(long);
+        let (Some(number), Some(before), Some(after)) = (
+            text.get(begin..from).and_then(|n| n.parse::<i64>().ok()),
+            text.get(..begin),
+            text.get(from..),
+        ) else {
+            continue;
+        };
+        let ahead = number.saturating_sub(i64::from(page));
+        out.push((format!("{before}#{after}"), Some(ahead)));
+    }
+    out
 }
 
-/// Takes the lines out that repeat at the head and the foot of the pages,
-/// and names some of them. `body`: the size of most letters.
-fn drop_heads(pages: &mut [(u32, Seen)], body: f64) -> Vec<String> {
-    let mut named: Vec<String> = Vec::new();
-    /// Places of the highest and the lowest line.
-    fn ends(lines: &[Line]) -> Vec<usize> {
+/// Takes out what repeats at the head and the foot of the pages: numbers
+/// that go along with the pages, and in the margin the same words, which
+/// stay where they stand first. In doubt a line stays: a dose at the end of
+/// each page is no foot. Names some of what went.
+fn drop_heads(pages: &mut [(u32, Seen)]) -> Vec<String> {
+    /// Places of the highest and the lowest line; `true` in the margin.
+    fn ends(lines: &[Line], high: f64) -> Vec<(usize, bool)> {
         let by = |a: &(usize, &Line), b: &(usize, &Line)| a.1.y.total_cmp(&b.1.y);
-        let top = lines.iter().enumerate().min_by(by).map(|(i, _)| i);
-        let foot = lines.iter().enumerate().max_by(by).map(|(i, _)| i);
-        let mut out: Vec<usize> = top.into_iter().chain(foot).collect();
+        let top = lines.iter().enumerate().min_by(by);
+        let foot = lines.iter().enumerate().max_by(by);
+        let mut out: Vec<(usize, bool)> = top
+            .into_iter()
+            .chain(foot)
+            .map(|(i, l)| (i, l.y < high * MARGIN || l.y > high * (1.0 - MARGIN)))
+            .collect();
         out.dedup();
         out
     }
+    let mut named: Vec<String> = Vec::new();
     // twice: a page has often two such lines, a title and a number
     for _ in 0..2 {
-        let mut seen: BTreeMap<String, usize> = BTreeMap::new();
-        let mut same: BTreeMap<String, usize> = BTreeMap::new();
-        let mut with_text = 0usize;
-        for (_, page) in pages.iter() {
-            let Seen::Text(lines, ..) = page else {
+        let mut seen: BTreeMap<(String, Option<i64>), usize> = BTreeMap::new();
+        for (page, look) in pages.iter() {
+            let Seen::Text { lines, high, .. } = look else {
                 continue;
             };
-            with_text = with_text.saturating_add(1);
-            for text in ends(lines).iter().filter_map(|i| lines.get(*i)) {
-                let n = seen.entry(without_numbers(&text.text)).or_default();
-                *n = n.saturating_add(1);
-                let n = same.entry(text.text.clone()).or_default();
-                *n = n.saturating_add(1);
+            for l in ends(lines, *high).iter().filter_map(|e| lines.get(e.0)) {
+                for way in repeats(&l.text, *page) {
+                    let n = seen.entry(way).or_default();
+                    *n = n.saturating_add(1);
+                }
             }
         }
-        for (_, page) in pages.iter_mut() {
-            let Seen::Text(lines, ..) = page else {
+        let mut stands: BTreeSet<String> = BTreeSet::new();
+        for (page, look) in pages.iter_mut() {
+            let Seen::Text { lines, high, .. } = look else {
                 continue;
             };
-            let mut gone: Vec<usize> = ends(lines)
-                .into_iter()
-                .filter(|i| {
-                    lines.get(*i).is_some_and(|l| {
-                        let key = without_numbers(&l.text);
-                        // "Lesson 1", "Lesson 2" in great letters are headings
-                        let counted = if l.size > body * 1.15 {
-                            same.get(&l.text)
-                        } else {
-                            seen.get(&key)
-                        };
-                        let times = counted.copied().unwrap_or(0);
-                        let number = key.is_empty() && l.text.trim().len() < 12;
-                        times >= 3 && (number || times.saturating_mul(3) > with_text)
-                    })
-                })
-                .collect();
+            let mut gone: Vec<usize> = Vec::new();
+            for (i, margin) in ends(lines, *high) {
+                let Some(l) = lines.get(i) else { continue };
+                let often = |way: &(String, Option<i64>)| seen.get(way).is_some_and(|n| *n >= 3);
+                let ways = repeats(&l.text, *page);
+                let words = l.text.chars().any(char::is_alphabetic);
+                let number = ways.iter().any(|w| w.1.is_some() && often(w));
+                let same = ways.iter().any(|w| w.1.is_none() && often(w));
+                if number && (margin || !words) {
+                    gone.push(i);
+                } else if same && margin && words {
+                    let text = line(&l.text);
+                    if stands.contains(&text) {
+                        gone.push(i);
+                        if !named.contains(&text) && named.len() < 10 {
+                            named.push(text);
+                        }
+                    } else {
+                        stands.insert(text);
+                    }
+                }
+            }
             gone.sort_unstable();
             for i in gone.into_iter().rev() {
-                let text = line(&lines.remove(i).text);
-                let new = !without_numbers(&text).is_empty()
-                    && named
-                        .iter()
-                        .all(|n| without_numbers(n) != without_numbers(&text));
-                if new && named.len() < 10 {
-                    named.push(text);
-                }
+                lines.remove(i);
             }
         }
     }
@@ -460,7 +498,7 @@ fn drop_heads(pages: &mut [(u32, Seen)], body: f64) -> Vec<String> {
 fn step(pages: &[(u32, Seen)], body: f64) -> f64 {
     let mut steps: Vec<f64> = Vec::new();
     for (_, page) in pages {
-        let Seen::Text(lines, ..) = page else {
+        let Seen::Text { lines, .. } = page else {
             continue;
         };
         for pair in lines.windows(2) {
@@ -593,8 +631,7 @@ pub(crate) fn read(bytes: &[u8], pages: bool, name: &str, draft: &mut Draft) -> 
             (n, seen)
         })
         .collect();
-    let size = usual(&seen);
-    let heads = drop_heads(&mut seen, size);
+    let heads = drop_heads(&mut seen);
     let body = usual(&seen);
     let step = step(&seen, body);
     let mut greater: Vec<u64> = all_lines(&seen)
@@ -631,7 +668,12 @@ pub(crate) fn read(bytes: &[u8], pages: bool, name: &str, draft: &mut Draft) -> 
                     Err(why) => writing.draft.no_picture(&format!("page {n}"), &why),
                 }
             }
-            Seen::Text(lines, places, gone) => {
+            Seen::Text {
+                lines,
+                shown: places,
+                lost: gone,
+                ..
+            } => {
                 texts = texts.saturating_add(1);
                 for what in gone {
                     match lost.iter_mut().find(|(w, _)| w == what) {
@@ -685,4 +727,70 @@ pub(crate) fn read(bytes: &[u8], pages: bool, name: &str, draft: &mut Draft) -> 
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    fn page(n: u32, lines: &[(&str, f64)]) -> (u32, Seen) {
+        let lines = lines
+            .iter()
+            .map(|(text, y)| Line {
+                text: (*text).to_owned(),
+                x: 60.0,
+                end: 300.0,
+                y: *y,
+                size: 11.0,
+            })
+            .collect();
+        let (shown, lost, high) = (Vec::new(), Vec::new(), 842.0);
+        (
+            n,
+            Seen::Text {
+                lines,
+                shown,
+                lost,
+                high,
+            },
+        )
+    }
+
+    /// Heads and page numbers go; what the text says at the top or the end
+    /// of each page stays, above all a dose.
+    #[test]
+    fn only_heads_and_numbers_of_pages_go() {
+        let mut pages: Vec<(u32, Seen)> = (1u32..=6)
+            .map(|n| {
+                let foot = format!("Page {} of 40", n.saturating_add(10));
+                let dose = format!("DOSE - 1-{}c.", if n < 3 { 3 } else { 5 });
+                let lesson = format!("Lesson {n}");
+                page(
+                    n,
+                    &[
+                        ("© A SCHOOL", 40.0),
+                        (&lesson, 90.0),
+                        ("words", 300.0),
+                        (&dose, 700.0),
+                        (&foot, 810.0),
+                    ],
+                )
+            })
+            .collect();
+        let named = drop_heads(&mut pages);
+        assert_eq!(named, ["© A SCHOOL"]);
+        let left: Vec<&str> = all_lines(&pages).map(|l| l.text.as_str()).collect();
+        let count = |w: &str| left.iter().filter(|l| l.starts_with(w)).count();
+        assert_eq!(
+            ["©", "Lesson", "words", "DOSE", "Page"].map(count),
+            [1, 6, 6, 6, 0]
+        );
+        // a bare number goes wherever it stands, one that means something not
+        let mut pages: Vec<(u32, Seen)> = [(1, "- 1 -"), (2, "- 2 -"), (3, "- 3 -"), (4, "1994")]
+            .map(|(n, t)| page(n, &[("words", 300.0), (t, 600.0)]))
+            .into();
+        drop_heads(&mut pages);
+        assert_eq!(all_lines(&pages).count(), 5);
+    }
 }

@@ -231,7 +231,7 @@ pub enum Finding {
         /// The pages it stands on, if the file has any.
         pages: Vec<u32>,
     },
-    /// Lines that repeat at the head or the foot of the pages were left out.
+    /// Lines that repeat in the margin of the pages stand there only once.
     HeadsLeftOut {
         /// Some of them.
         lines: Vec<String>,
@@ -309,7 +309,7 @@ impl std::fmt::Display for Finding {
             }
             Self::HeadsLeftOut { lines } => write!(
                 f,
-                "left out, for they repeat at the head or foot of the pages: {}",
+                "written only once, for it repeats in the margin of the pages: {}",
                 lines.join(" | ")
             ),
             Self::MoreMissing { count } => write!(f, "{count} more pictures are missing"),

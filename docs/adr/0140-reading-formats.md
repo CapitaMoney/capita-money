@@ -14,7 +14,7 @@ Writers have their work in many small files: a course of a thousand lessons, a d
 | text (UTF-8, UTF-16, old Windows) | paragraphs; short lines stay lines (poems) | |
 | Markdown, HTML | headings, lists, tables, notes, pictures, links | scripts, styles, buttons, menus, hidden parts, SVG |
 | DOCX, ODT | the same, footnotes, text boxes | page layout, headers, comments, deleted text, lists of page numbers; drawings and diagrams – reported; formulas become plain text – reported |
-| PDF with text | paragraphs, headings, pictures, put together from where the letters stand | the layout, larger drawings made of lines, lines that repeat at the head and foot, words that run up the page – all reported |
+| PDF with text | paragraphs, headings, pictures, put together from where the letters stand | the layout, larger drawings made of lines, the repeating of a line in the margin, words that run up the page – all reported |
 | PDF without readable text | the page as a picture (200 dots an inch) – reported page by page | |
 | JPEG, PNG, GIF, WebP | drawn anew, upright, at most 2,339 dots | camera, place, time |
 
@@ -25,6 +25,8 @@ Writers have their work in many small files: a course of a thousand lessons, a d
 6. **Files of strangers.** Each file is read in a process of its own that can open no file and no connection, with 2 minutes and 4 GB; a book is set in another one with 15 minutes. A file made to harm ends its process and is named in the report; the others make the book. Limits: 100 MB and 3 million letters a file, 5 million letters (some 2,500 pages) and 3,000 files a book, 3,000 pages a PDF, 128 MB for one unpacked piece, 512 MB for a picture. Nothing a stranger wrote can steer the seller's screen: signs without a shape are replaced in every report. Links on the disk are not followed. Windows limits time only, macOS time and files, not memory.
 7. **A file with macros is refused. So is somebody's personal copy** (the mark of ADR 0019, in a PDF or in the words of any other file; an EPUB is no material at all): making it into a new book would wash the mark off. A PDF too damaged to look for a mark is refused too. Whoever wants to take a mark out by hand still can; this tool is no help with it.
 8. **Losses are told** (`report.txt`, and as data for a screen): files left out and why, pages that stay pictures, missing pictures, what the table above calls reported, letters no font has, hosts that links lead to. Not told is what no reader sees on a page: scripts, comments, hidden parts. With more than one letter in a hundred without a font no PDF is made.
+
+9. **A workspace and a lock file of its own** (`tools/book/Cargo.toml`). The typesetter and the readers bring some 160 packages and newer versions of two that the chain and the secret ballot use as well: in the common lock file they would have changed the bytes of the shipped ballot module. A tool for books must not touch either.
 
 ## What this does not do
 - No recognition of letters in scans (OCR). Such pages can be read, not enlarged like text, not searched, and have no text print: a stolen scan is found by its exact file only.

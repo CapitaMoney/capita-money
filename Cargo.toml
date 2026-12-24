@@ -6,7 +6,6 @@ members = [
     "crates/capita-attest",
     "crates/capita-ballot",
     "crates/capita-ballot-wasm",
-    "crates/capita-books",
     "crates/capita-chat",
     "crates/capita-chat-app",
     "crates/capita-chat-net",
@@ -50,7 +49,6 @@ members = [
     "services/keyshare",
     "services/works",
     "tools/ballot-trustee",
-    "tools/book",
     "tools/economy",
     "tools/holder",
     "tools/host",
@@ -60,10 +58,12 @@ members = [
 # Plain `cargo test` covers the crates without the Polkadot SDK only; the
 # pallets pull in all of it: `cargo test -p pallet-capita`,
 # `-p pallet-capita-credential`, `-p capita-runtime`, `-p capita-node`.
+# The book maker has a workspace and a lock file of its own: what it needs
+# must not change what the chain and the ballot are built from (ADR 0140).
+exclude = ["crates/capita-books", "tools/book"]
 default-members = [
     "crates/capita-attest",
     "crates/capita-ballot",
-    "crates/capita-books",
     "crates/capita-chat",
     "crates/capita-chat-app",
     "crates/capita-chat-net",
@@ -98,7 +98,6 @@ authors = ["Capita Money contributors"]
 # One place for every outside source of the chain side (docs/adr/0010).
 [workspace.dependencies]
 capita-attest = { path = "crates/capita-attest" }
-capita-books = { path = "crates/capita-books" }
 capita-core = { path = "crates/capita-core", default-features = false }
 capita-credential = { path = "crates/capita-credential", default-features = false }
 capita-hostile = { path = "tools/hostile" }
@@ -253,23 +252,6 @@ opt-level = 3
 [profile.dev.package.salsa20]
 opt-level = 3
 [profile.dev.package.pbkdf2]
-opt-level = 3
-# Pages of a PDF drawn as pictures (ADR 0121): seconds each unoptimised.
-[profile.dev.package.capita-books]
-opt-level = 2
-[profile.dev.package.vello_cpu]
-opt-level = 3
-[profile.dev.package.vello_common]
-opt-level = 3
-[profile.dev.package.hayro]
-opt-level = 3
-[profile.dev.package.image]
-opt-level = 3
-[profile.dev.package.png]
-opt-level = 3
-[profile.dev.package.fdeflate]
-opt-level = 3
-[profile.dev.package.miniz_oxide]
 opt-level = 3
 
 # The app's WebAssembly module of the secret ballot (app/scripts/build-ballot-wasm.sh).

@@ -98,7 +98,7 @@ Euros → Capita, never back (diary 3). A door takes a payment through GNU Taler
 - **Limits** come from the rules file: `door.capita_per_euro`, `door.max_payment_eur`, `verification.price_eur`.
 ```
 cargo test -p capita-door -p capita-door-service
-cargo test -p capita-books -p capita-book
+cargo test --manifest-path tools/book/Cargo.toml --workspace   # books: a workspace of its own
 cargo test -p capita-goods -p capita-marks -p capita-prints -p capita-works-service -p pallet-capita-works
 cargo test -p pallet-capita-door
 services/door/demo/run-demo.sh                 # test chain + door + GNU Taler demo money (KUDOS)
