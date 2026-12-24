@@ -156,7 +156,10 @@ pub fn plan_attest(
         (_, None) => false,
     };
     let born_changed = att.born.is_some_and(|born| state.born != Some(born));
-    if moved || born_changed || level_at(state, now) != att.level {
+    // The full payout may begin now (ADR 0120): birthdays before it are
+    // accounted as what they were.
+    let begins = state.years.until.is_none();
+    if moved || born_changed || begins || level_at(state, now) != att.level {
         carry_forward(&mut next, list, days, now)?;
     }
     if state.residence.is_some() && moved {

@@ -34,7 +34,7 @@ use sp_runtime::DispatchError::{self, BadOrigin};
 use crate::mock::*;
 use crate::{
     Call, Credentials, DropReason, Error, Event, HostCrypto, Issuers, MoveOf, Moves, NextIssuer,
-    SerialState, Serials, StepsOf, StopReason,
+    SerialState, Serials, StepHolders, StepsOf, StopReason,
 };
 
 /// Account `n` presents `claim`, signed by issuer key 1.
@@ -1225,6 +1225,13 @@ fn one_address_or_face_proves_a_step_for_one_account() {
         let old = step_claim(2, 101, 8, StepKind::Email);
         assert_noop!(prove(2, &old), Error::<Test>::StepUsedElsewhere);
         assert_eq!(StepsOf::<Test>::iter_prefix(acct(1)).count(), 0);
+        check();
+        // What the next key proved itself gives way to what comes along, and
+        // is free again.
+        assert_ok!(prove(3, &step_claim(3, 103, 9, StepKind::Email)));
+        assert_ok!(request_move(3, 1, 10));
+        assert_eq!(StepHolders::<Test>::iter_prefix(StepKind::Email).count(), 1);
+        assert_ok!(prove(2, &step_claim(2, 103, 11, StepKind::Email)));
         check();
     });
 }

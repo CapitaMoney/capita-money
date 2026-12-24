@@ -160,7 +160,7 @@ export function birthdaysDue(view, now) {
     const rules = rulesAt(view.rules, day).issuance;
     if (levelAt(view.account, day) < rules.minLevel) continue; // not verified on that day
     const years = yearsOf(view.account);
-    if (age <= years.birthday || age <= years.claimed || (rules.years?.on && years.until === null)) continue; // paid before
+    if (age <= years.birthday || age <= years.claimed || (years.until === null ? rules.years?.on : age <= years.until)) continue; // paid before, or childhood
     const paid = paidOf(numbersOf(view, dayOf(day))) ?? 0;
     cents += birthdayPayout(rules, age, view.account.country, paid);
   }
@@ -191,13 +191,22 @@ export function pastDue(view, now) {
   const { claimed } = yearsOf(a);
   let { since } = yearsOf(a);
   let cents = 0;
-  for (let year = claimed + 1, left = yearsLeft(view); left > 0; year++, left--) {
-    const rules = rulesAt(view.rules, since).issuance;
-    if (!rules.years?.on || !rules.years.backPayDays) break;
-    const day = Math.max(since + rules.years.backPayDays * DAY, a.paidUntil);
-    if (day > upto || levelAt(a, day) < rules.minLevel) break;
+  let t = a.paidUntil;
+  for (let year = claimed + 1, left = yearsLeft(view); left > 0; ) {
+    const rules = rulesAt(view.rules, t).issuance;
+    const span = rules.years?.on ? rules.years.backPayDays * DAY : 0;
+    const day = span ? Math.max(since + span, t) : Infinity;
+    const change = view.rules.find((v) => v.validFrom > t)?.validFrom ?? Infinity;
+    if (Math.min(day, change) > upto) break;
+    if (change <= day) {
+      t = change;
+      continue;
+    }
+    if (levelAt(a, day) < rules.minLevel) break;
     cents += birthdayPayout(rules, year, a.country, paidOf(numbersOf(view, dayOf(day))) ?? 0);
-    since = day;
+    since = t = day;
+    year++;
+    left--;
   }
   return cents;
 }
@@ -210,7 +219,10 @@ export function nextPast(view, now) {
   if (!issuance.years.backPayDays) return null;
   const { claimed, since } = yearsOf(a);
   const year = claimed + 1;
-  return { year, t: (since + issuance.years.backPayDays * DAY) * 1000, cents: birthdayPayout(issuance, year, a.country, paidOf(view.today) ?? 0) };
+  // Members of a chain on which the years began later: not before that.
+  let began = 0;
+  for (const v of view.rules) if (v.validFrom * 1000 <= now) began = v.issuance.years?.on ? began || v.validFrom : 0;
+  return { year, t: Math.max(since + issuance.years.backPayDays * DAY, began) * 1000, cents: birthdayPayout(issuance, year, a.country, paidOf(view.today) ?? 0) };
 }
 
 /**

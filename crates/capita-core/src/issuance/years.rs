@@ -252,6 +252,11 @@ impl YearsParams {
     }
 }
 
+/// Beside the steps in [`YearsOfLife::proven`]: the welcome gift was paid to
+/// a baby not yet one year old, whose first birthday pays as well. Should
+/// the date of birth turn out to be an earlier one, the gift was year 1.
+const GIFT_TO_BABY: u8 = 1 << 7;
+
 /// Which years of life an account was paid.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -266,7 +271,8 @@ impl YearsParams {
     )
 )]
 pub struct YearsOfLife {
-    /// The steps proven, one bit each.
+    /// The steps proven, one bit each (the highest: the welcome gift came
+    /// before the first birthday).
     pub proven: u8,
     /// The years 1 … `claimed` were accounted: by steps, by the flow of the
     /// past, or year 1 as the welcome gift.
@@ -298,10 +304,27 @@ impl YearsOfLife {
     }
 
     /// Whether a birthday that completes `age` years pays: not a year paid
-    /// before – the date of birth may have been corrected since – and none
-    /// before the step with the full payout.
+    /// before – the date of birth may have been corrected since –, not one
+    /// of childhood, and none before the step with the full payout.
     pub(crate) const fn birthday_pays(&self, rules: &YearsParams, age: u16) -> bool {
-        age > self.birthday && age > self.claimed && (self.until.is_some() || !rules.on)
+        age > self.birthday
+            && age > self.claimed
+            && match self.until {
+                Some(until) => age > until,
+                None => !rules.on,
+            }
+    }
+
+    /// The birthday of `age` was paid on `day`. If the years were not in
+    /// force and childhood had no end yet, it ended just before: so that no
+    /// later rule lets the past reach a year a birthday paid.
+    pub(crate) fn birthday_paid(&mut self, age: u16, day: Timestamp) {
+        self.birthday = age;
+        if self.until.is_none() {
+            self.until = Some(age.saturating_sub(1));
+            self.since = day;
+            self.locked = Amount::ZERO;
+        }
     }
 
     /// The years of an account that was a member before years were counted:
@@ -316,8 +339,9 @@ impl YearsOfLife {
     ) -> Result<Self, CoreError> {
         let until = born.age_on(Date::of(opened)?);
         let reached = born.age_on(Date::of(accounted)?);
+        let baby = if until == 0 { GIFT_TO_BABY } else { 0 };
         Ok(Self {
-            proven: StepKind::Document.bit(),
+            proven: StepKind::Document.bit() | baby,
             claimed: until.min(1),
             until: Some(until),
             birthday: if reached > until { reached } else { 0 },
@@ -360,18 +384,18 @@ fn year_pays(
     params.issuance.birthday_payout(year, residence, paid)
 }
 
-/// The years of childhood that flow in after `from` and not after `upto`,
-/// and what they bring. One every `back_pay_days` days while the rules are
+/// The years of childhood of `years` that flow in after `from` and not after
+/// `upto`, and what they bring. One every `back_pay_days` days while the rules are
 /// in force and the verification holds; time without one moves the rest
 /// back, nothing lapses.
 pub(crate) fn flow(
     state: &AccountState,
+    mut years: YearsOfLife,
     list: &[Params],
     payouts: &dyn PayoutDays,
     from: Timestamp,
     upto: Timestamp,
 ) -> Result<(Amount, YearsOfLife), CoreError> {
-    let mut years = state.years;
     let mut total = Amount::ZERO;
     let mut t = from;
     let mut paid: u32 = 0;
@@ -478,9 +502,7 @@ pub(crate) fn document(
     let Some(born) = state.born else {
         return Ok(());
     };
-    if level_at(state, now) < params.issuance.min_level {
-        return Ok(());
-    }
+    // Whatever the level: `state` holds the new date from now on.
     if let (Some(until), Some(before)) = (state.years.until, corrected) {
         let today = Date::of(now)?;
         let (old, new) = (before.age_on(today), born.age_on(today));
@@ -491,6 +513,13 @@ pub(crate) fn document(
         } else {
             until.saturating_add(new).saturating_sub(old)
         });
+        let reached = state.years.until.unwrap_or(0).min(1);
+        if state.years.proven & GIFT_TO_BABY != 0 && state.years.birthday == 0 {
+            state.years.claimed = state.years.claimed.max(reached);
+        }
+    }
+    if level_at(state, now) < params.issuance.min_level {
+        return Ok(());
     }
     let first = !state.years.has(StepKind::Document);
     state.years.proven |= StepKind::Document.bit();
@@ -499,6 +528,9 @@ pub(crate) fn document(
         // The welcome gift is the first year of life.
         let lived = state.years.until.unwrap_or(0);
         state.years.claimed = state.years.claimed.max(lived.min(1));
+        if lived == 0 {
+            state.years.proven |= GIFT_TO_BABY;
+        }
     }
     let rules = &params.issuance.years;
     match rules.open_step(StepKind::Document) {

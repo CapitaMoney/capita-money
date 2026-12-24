@@ -765,8 +765,7 @@ pub mod pallet {
                 Error::<T>::StepUsedElsewhere
             );
             T::Rules::prove(&who, step)?;
-            StepHolders::<T>::insert(step, stated.person, &who);
-            StepsOf::<T>::insert(&who, step, stated.person);
+            Self::hold_step(&who, step, stated.person);
             Serials::<T>::insert(
                 claim.issuer,
                 claim.serial,
@@ -1133,6 +1132,17 @@ pub mod pallet {
             Audience(out)
         }
 
+        /// `who` proved `step` with `person`. What proved it before – the
+        /// new key's own, before the account moved there – counts for nobody
+        /// any more: its year was given back.
+        fn hold_step(who: &T::AccountId, step: StepKind, person: PersonId) {
+            if let Some(before) = StepsOf::<T>::get(who, step) {
+                StepHolders::<T>::remove(step, before);
+            }
+            StepHolders::<T>::insert(step, person, who);
+            StepsOf::<T>::insert(who, step, person);
+        }
+
         /// For the identity pallets of the runtime: the membership of `who`
         /// ended. The account counts as unverified until a claim is
         /// presented or the membership renewed.
@@ -1263,8 +1273,7 @@ pub mod pallet {
             T::Rules::move_account(from, &to, &stated)?;
             // At most one entry per step.
             for (step, person) in StepsOf::<T>::drain_prefix(from) {
-                StepHolders::<T>::insert(step, person, &to);
-                StepsOf::<T>::insert(&to, step, person);
+                Self::hold_step(&to, step, person);
             }
             // A name taken meanwhile, or the person's own from before, does
             // not hold the account up: the chain then derives one.
@@ -1339,6 +1348,14 @@ pub mod pallet {
                 {
                     return Err("claim held without its number being recorded");
                 }
+            }
+            for (account, step, person) in StepsOf::<T>::iter() {
+                if StepHolders::<T>::get(step, person) != Some(account) {
+                    return Err("a step of an account held by another");
+                }
+            }
+            if StepHolders::<T>::iter().count() != StepsOf::<T>::iter().count() {
+                return Err("a proven step nobody has");
             }
             let mut targets: u32 = 0;
             for (from, pending) in Moves::<T>::iter() {

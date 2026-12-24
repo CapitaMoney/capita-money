@@ -701,6 +701,11 @@ impl Params {
             }
         }
         self.issuance.validate()?;
+        if self.issuance.years.on && self.ladder.iter().any(|s| !s.rate.amount().is_zero()) {
+            return Err(CoreError::InvalidParams(
+                "years of life besides a rate of the ladder",
+            ));
+        }
         if self.caps.period.is_zero() {
             return Err(CoreError::InvalidParams("cap period is zero"));
         }
@@ -776,6 +781,14 @@ impl Params {
         if self.valid_from <= prev.valid_from {
             return Err(CoreError::InvalidParams(
                 "start time not after the previous version",
+            ));
+        }
+        // The numbers of a day follow the rules at its beginning: the first
+        // past year, due at once, would be paid by the formula before.
+        let begins = self.issuance.years.on && !prev.issuance.years.on;
+        if begins && !self.valid_from.secs().is_multiple_of(Duration::DAY.secs()) {
+            return Err(CoreError::InvalidParams(
+                "years of life begin at the beginning of a day (UTC)",
             ));
         }
         Ok(())

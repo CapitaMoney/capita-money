@@ -192,17 +192,17 @@ pub fn birthdays_due(
     Ok(birthdays(state, list, days, from, upto)?.0)
 }
 
-/// [`birthdays_due`], and the highest year of life a birthday paid by then.
+/// [`birthdays_due`], and the years of life after it.
 fn birthdays(
     state: &AccountState,
     list: &[Params],
     days: &dyn PayoutDays,
     from: Timestamp,
     upto: Timestamp,
-) -> Result<(Amount, u16), CoreError> {
+) -> Result<(Amount, YearsOfLife), CoreError> {
     let mut years = state.years;
     let Some(born) = state.born else {
-        return Ok((Amount::ZERO, years.birthday));
+        return Ok((Amount::ZERO, years));
     };
     let mut total = Amount::ZERO;
     let mut age = born.age_on(Date::of(from)?);
@@ -239,9 +239,9 @@ fn birthdays(
         let residence = state.residence.map(|r| r.country);
         let payout = rules.birthday_payout(age, residence, paid)?;
         total = total.checked_add(payout)?;
-        years.birthday = age;
+        years.birthday_paid(age, day);
     }
-    Ok((total, years.birthday))
+    Ok((total, years))
 }
 
 /// Result of [`accrue`].
@@ -343,11 +343,10 @@ pub(crate) fn accrue_span(
     }
     let due = iss.rate.accrued(upto.duration_since(iss.anchor)?)?;
     total = total.checked_add(due.checked_sub(iss.paid_since_anchor)?)?;
-    // The past years of life that flow in, and the birthdays: never the same
-    // year twice.
-    let (flowed, mut years) = years::flow(state, list, days, from, upto)?;
-    let (paid, birthday) = birthdays(state, list, days, from, upto)?;
-    years.birthday = birthday;
+    // The birthdays, and the past years of life that flow in: never the same
+    // year twice. A birthday can end childhood, so it comes first.
+    let (paid, years) = birthdays(state, list, days, from, upto)?;
+    let (flowed, years) = years::flow(state, years, list, days, from, upto)?;
     total = total.checked_add(flowed)?.checked_add(paid)?;
     iss.paid_since_anchor = due;
     iss.paid_until = upto;
@@ -435,7 +434,8 @@ pub(crate) fn take_birth(
     let rules = &params.issuance;
     let mut gift = Amount::ZERO;
     if state.born.is_some() && !state.welcome_gift_made && level_at(state, now) >= rules.min_level {
-        if !rules.years.on {
+        // Nor one for whom a step claimed the first year already.
+        if !rules.years.on && state.years.claimed == 0 {
             let paid = days
                 .paid_on(Date::of(now)?)
                 .ok_or(CoreError::DayNotClosed)?;
@@ -534,7 +534,8 @@ pub fn plan_claim(
         kind: MintKind::Issued,
     }];
     let mut repaid = Amount::ZERO;
-    if !state.loan.outstanding.is_zero() {
+    // Nothing that cannot leave the account goes to the lender.
+    if !state.loan.outstanding.is_zero() && next.years.locked.is_zero() {
         let lender = state
             .loan
             .lender

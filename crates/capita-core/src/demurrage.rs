@@ -137,6 +137,9 @@ pub(crate) fn burn(plan: &mut Plan, total: Amount, now: Timestamp) -> Result<(),
         return Ok(());
     }
     let account = plan.state.id;
+    // What may not leave the account is never more than what is there.
+    let locked = plan.state.years.locked;
+    plan.state.years.locked = locked.checked_sub(total).unwrap_or(Amount::ZERO);
     plan.ops.push(LedgerOp::Burn {
         id: next_op(&mut plan.state)?,
         from: account,

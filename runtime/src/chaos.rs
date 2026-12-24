@@ -932,7 +932,7 @@ fn save(path: &std::path::Path) {
 fn years_of_life(seed: u64) {
     pallet_capita::ParamsVersions::<Runtime>::mutate(0, |rules| {
         let rules = &mut rules.as_mut().unwrap().issuance;
-        if seed % 3 == 0 {
+        if seed.is_multiple_of(3) {
             return;
         }
         rules.policy.payout = PayoutPolicy::AgeLadder;
