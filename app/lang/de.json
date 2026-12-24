@@ -721,6 +721,8 @@
  "Sent. You get the {units} when the buyer says all is fine, on {day} at the latest.": "Verschickt. Sie bekommen die {units}, sobald alles bestätigt ist, spätestens am {day}.",
  "The buyer says something is wrong. Talk to each other; else the team decides.": "Es gibt eine Beschwerde. Sprechen Sie miteinander, sonst entscheidet das Team.",
  "Accepted. The {units} come to you on {day}.": "Angenommen. Die {units} kommen am {day} zu Ihnen.",
+ "Ask for the payment again": "Zahlung erneut anfordern",
+ "The {units} are held for you, but the buyer’s account is locked or no longer verified. You are paid once it is in order and you ask again.": "Die {units} sind für Sie zurückgelegt, aber das Konto des Käufers ist gesperrt oder nicht mehr geprüft. Sie bekommen sie, sobald es in Ordnung ist und Sie erneut anfordern.",
  "Done: the {units} are yours.": "Fertig: Die {units} gehören Ihnen.",
  "The buyer has the {units} back.": "Die {units} sind zurückgegeben.",
  "Paid. The {units} are held for {name} until you have your goods.": "Bezahlt. Die {units} sind für {name} zurückgelegt, bis Sie Ihre Ware haben.",

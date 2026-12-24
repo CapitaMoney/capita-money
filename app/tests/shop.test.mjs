@@ -116,6 +116,11 @@ test("each side is offered what the ledger would do now, and no more", () => {
   assert.deepEqual(choices("seller", sale("waiting", "pick-up"), T0), ["giveBack"]);
   assert.deepEqual(choices("seller", sale("complained"), T0), ["giveBack"]);
   for (const stage of ["accepted", "paid", "refunded"]) for (const role of ["buyer", "seller"]) assert.deepEqual(choices(role, sale(stage), T0), []);
+  // The ledger could not pay for months and rests: the seller may ask again.
+  const due = { ...sale("accepted"), due: T0 };
+  assert.deepEqual(choices("seller", due, T0 + DAY), []);
+  assert.deepEqual(choices("seller", due, T0 + 3 * DAY), ["ask"]);
+  assert.deepEqual(choices("buyer", due, T0 + 3 * DAY), []);
   assert.deepEqual(choices("taken", sale("sent"), T0), []);
   assert.deepEqual(choices("seller", null, T0), []);
   for (const { done } of Object.values(ACTS)) for (const s of done) assert.ok(M.STAGES.includes(s));

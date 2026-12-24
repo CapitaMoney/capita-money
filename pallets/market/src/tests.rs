@@ -452,7 +452,8 @@ fn a_sale_nobody_can_pay_comes_to_rest_and_is_paid_when_asked() {
                 tried.push(d);
             }
         }
-        assert_eq!(tried, [7, 8, 10, 14, 22, 38, 70]);
+        // Due times fall on 8 in the morning here, tries on the midnight after.
+        assert_eq!(tried, [8, 10, 13, 18, 27, 44, 61, 78, 95, 112, 129]);
         System::assert_has_event(Event::Resting { number: n }.into());
         assert_eq!(DueOn::<Test>::iter().count(), 0, "no block looks at it");
         assert_eq!((stage(n), held(BUYER)), (Some(Stage::Accepted), 100));
@@ -466,7 +467,9 @@ fn a_sale_nobody_can_pay_comes_to_rest_and_is_paid_when_asked() {
         assert_eq!((balance(SELLER), held(BUYER)), (100, 0));
         assert_eq!(crate::Unpaid::<Test>::iter().count(), 0);
         day(431);
-        block();
+        for _ in 0..5 {
+            block();
+        }
         assert_eq!(stage(n), None);
 
         // Between two tries of the ledger one may ask as well; a seller can
@@ -510,8 +513,10 @@ fn a_buyer_who_locks_the_account_pays_all_the_same() {
         }
         assert_eq!((stage(n), held(BUYER)), (Some(Stage::Accepted), 100));
         with(|l| l.frozen.clear());
-        day(72);
-        block();
+        for d in 71..=88 {
+            day(d);
+            block();
+        }
         assert_eq!((stage(n), balance(SELLER)), (Some(Stage::Paid), 100));
     });
 }

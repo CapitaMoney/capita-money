@@ -115,16 +115,19 @@ const DAY: u64 = 86_400;
 /// Sales one block settles by itself.
 pub const SETTLED_PER_BLOCK: u32 = 5;
 /// How often the ledger tries by itself to pay a sale it could not pay (an
-/// account is locked, a verification ran out), after 1, 2, 4 … days: for
-/// two months. Then the sale rests until somebody asks for it
+/// account is locked or banned, a verification ran out): after 1, 2, 4, 8
+/// and then every [`LONGEST_WAIT`] days, for almost four months – longer
+/// than a ban of three. Then the sale rests until somebody asks for it
 /// ([`Pallet::settle`]).
-pub const TRIES: u8 = 6;
+pub const TRIES: u8 = 10;
+/// The most days between two tries.
+const LONGEST_WAIT: u64 = 16;
 /// Empty days one block looks through at most (after a standstill).
 const DAYS_PER_BLOCK: u32 = 10;
 
 #[frame_support::pallet]
 pub mod pallet {
-    use super::{Goods, Ledger, DAY, DAYS_PER_BLOCK, SETTLED_PER_BLOCK, TRIES};
+    use super::{Goods, Ledger, DAY, DAYS_PER_BLOCK, LONGEST_WAIT, SETTLED_PER_BLOCK, TRIES};
     use capita_core::escrow::{Delivery, EscrowError, EscrowRules, Purchase, Stage, Step, Verdict};
     use capita_core::types::{AccountId as CoreId, Amount, Duration, Timestamp};
     use capita_goods::sanction::{Action, Ladder, Offence, Record, Sanction};
@@ -238,7 +241,7 @@ pub mod pallet {
         Sanctioned { seller: CoreId, sanction: Sanction },
         /// The decider took the last violation back.
         Forgiven { seller: CoreId },
-        /// The sale could not be paid for two months: it stays held, and is
+        /// The sale could not be paid for almost four months: it stays held, and is
         /// tried again when somebody asks for it (`settle`).
         Resting { number: u64 },
     }
@@ -576,7 +579,7 @@ pub mod pallet {
         }
 
         /// `next` could not be settled now. The ledger tries again after 1,
-        /// 2, 4 … days, [`TRIES`] times; then the sale rests, due at any
+        /// 2, 4 … days, [`TRIES`] times in all; then the sale rests, due at any
         /// time, until somebody asks ([`Pallet::settle`]). A buyer who never
         /// verifies again costs no block any time. The Capita stay held.
         fn again(number: u64, old: &Purchase, next: Purchase) -> DispatchResult {
@@ -586,7 +589,8 @@ pub mod pallet {
             let wait = if rests {
                 0
             } else {
-                DAY.saturating_mul(1_u64.checked_shl(tries.into()).unwrap_or(u64::MAX))
+                let days = 1_u64.checked_shl(tries.into()).unwrap_or(LONGEST_WAIT);
+                DAY.saturating_mul(days.min(LONGEST_WAIT))
             };
             let due = now
                 .checked_add(Duration::from_secs(wait))

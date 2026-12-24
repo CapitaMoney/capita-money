@@ -80,6 +80,7 @@ export function choices(role, sale, now) {
   if (!sale) return [];
   if (role === "seller") {
     if (sale.stage === "waiting") return sale.delivery === "pick-up" ? ["giveBack"] : ["sent", "giveBack"];
+    if (rests(sale, now)) return ["ask"];
     return sale.stage === "sent" || sale.stage === "complained" ? ["giveBack"] : [];
   }
   if (role !== "buyer") return [];
@@ -91,6 +92,13 @@ export function choices(role, sale, now) {
   }
 }
 
+/**
+ * Whether the ledger gave up paying this sale by itself: the buyer's account
+ * is locked or not verified (ADR 0057). Its day is long over, and nothing
+ * happens until somebody asks.
+ */
+export const rests = (sale, now) => sale.stage === "accepted" && now > sale.due + 2 * DAY;
+
 /** Each step: the call, and the stages that show it was done. */
 export const ACTS = Object.freeze({
   sent: { call: M.sent, done: ["sent"] },
@@ -98,6 +106,7 @@ export const ACTS = Object.freeze({
   received: { call: M.confirm, done: ["accepted", "paid"] },
   cancel: { call: M.cancel, done: ["refunded"] },
   complain: { call: M.complain, done: ["complained"] },
+  ask: { call: M.settle, done: ["paid"] },
 });
 
 /** SHA-256 of what a complaint says; only this goes on the ledger. */
