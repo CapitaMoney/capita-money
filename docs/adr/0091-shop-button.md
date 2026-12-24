@@ -35,7 +35,7 @@ Status: built 2026-12-22 (task 2.63), works once the market is open (`market.ope
 - A page of a dishonest shop can show the code of another shop's order. The app then names that other shop and its order number; who pays without reading pays the wrong order. Only the other shop's owner can give it back.
 - A code does not run out. A payment later than 120 days after the order is not noticed by the shop; the buyer takes it back after 7 days.
 - Whoever controls all nodes a shop asks can tell it that an order is paid. A shop should name its own node or several independent ones. Checking the chain's own proofs in PHP would remove this; not built.
-- The plugin is tested against a stand-in for WooCommerce, not yet in a real one, and is published nowhere.
+- The plugin is published nowhere. It is tested against a stand-in for WooCommerce (CI) and in a real one, WordPress 7.2 with WooCommerce 11.4.1 (2026-12-24, `integrations/wordpress/tests/woocommerce/check.mjs`, run by hand): both ways of keeping orders, block checkout and old checkout, download mail, second code, refund, variations. Nothing in the plugin had to change. The node was made up; a payment from the app on a running chain is still to be tried.
 
 ## Open questions (owner)
 - Must a digital work sold on a shop's own site be registered first (rules 27, 28)? The ledger refuses only works it knows as somebody else's; the plugin asks nothing.
