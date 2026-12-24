@@ -55,8 +55,10 @@ fn code<R: core::fmt::Debug>(r: Result<R, capita_market::door::Problem>) -> (Str
 
 #[tokio::test]
 async fn sell_find_order_and_answer_in_text() {
-    let (rules_, read) = read_rules(&text_of_rules()).unwrap();
-    assert_eq!((&rules_, fresh, stale), (&rules(), 60, 600));
+    let (rules_, ledger) = read_rules(&text_of_rules()).unwrap();
+    assert_eq!(rules_, rules());
+    assert_eq!((ledger.fresh_secs, ledger.stale_secs), (60, 600));
+    assert_eq!(ledger.document_level, 2);
     assert!(read_rules("{}").is_err());
     let host_key = [101u8; 32];
     let place = json!([{ "key": hex(&host_key), "relays": [] }]).to_string();

@@ -129,6 +129,7 @@ fn make(dir: &Path, relay: &str, ca: &str, names: &[String]) -> Result<(), Strin
             keys: vec![format!("ed25519:{}", hex(&key.verifying_key().to_bytes()))],
             person: Some(m.person.clone()),
             active: true,
+            minor: false,
             posting_ban_until: None,
             social_ban_until: None,
         });
