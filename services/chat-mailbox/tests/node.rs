@@ -9,7 +9,7 @@ use std::net::TcpListener;
 
 use capita_chat::chain::{ChainView as _, Trusted};
 use capita_chat_mailbox::{Members, NodeSource};
-use capita_chat_net::live::{read_trusted, LiveChain, Source as _};
+use capita_chat_net::live::{read_trusted, LiveChain, ReadRules, Source as _};
 
 /// A node that knows one value and refuses one address; answers `n` times.
 fn node(n: usize) -> String {
@@ -78,8 +78,12 @@ async fn a_node_that_is_gone_is_no_no() {
     let chain = LiveChain::new(
         std::sync::Arc::new(NodeSource::new(&node(0))),
         std::sync::Arc::new(|| 1_000),
-        60,
-        3600,
+        ReadRules {
+            fresh_secs: 60,
+            stale_secs: 3600,
+            document_level: 2,
+            adult_age: 18,
+        },
     );
     let members = Members::Chain(chain);
     members.refresh([1; 32]).await;

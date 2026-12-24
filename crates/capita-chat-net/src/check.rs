@@ -7,10 +7,10 @@
 
 use std::sync::Arc;
 
-use capita_chat::chain::{ChainView, Person, Trusted};
+use capita_chat::chain::{ChainView, Trusted};
 use capita_chat::check::{Checked, Identity};
 use capita_chat::reach::SignedReach;
-use capita_chat::rights::{may_post, may_receive};
+use capita_chat::rights::{may_meet, may_receive, Writer};
 use capita_chat::{ChatError, Context};
 use capita_keys::types::{AccountBytes, Audience};
 
@@ -166,16 +166,26 @@ impl<C: ChainView> Checker<C> {
         reach.verify(chat_key, self.today(), self.cert_days)
     }
 
-    /// Whether a checked member may write today.
+    /// Whether a checked member may write in chats today.
     ///
     /// # Errors
     /// [`ChatError::Denied`].
-    pub fn writer(&self, member: &Member) -> Result<Person, ChatError> {
-        Ok(may_post(
-            &*self.chain,
-            &member.checked.account,
-            self.today(),
-        )?)
+    pub fn writer(&self, member: &Member) -> Result<Writer, ChatError> {
+        self.with(|ctx| ctx.writer(&member.checked))
+    }
+
+    /// Whether `writer` may write to `account`: unverified people do not
+    /// reach minors ([`may_meet`]). Asks the chain only if it matters.
+    ///
+    /// # Errors
+    /// [`Refusal::Denied`]; [`Refusal::NotNow`]: the chain cannot be read.
+    pub async fn reaches(&self, writer: &Writer, account: &AccountBytes) -> Result<(), Refusal> {
+        if writer.verified {
+            return Ok(());
+        }
+        self.refresh(account).await?;
+        let to = may_receive(&*self.chain, account, self.today()).map_err(|_| Refusal::Denied)?;
+        may_meet(writer, &to).map_err(|_| Refusal::Denied)
     }
 
     /// Whether a checked member may receive private chats today (keep a
@@ -183,7 +193,7 @@ impl<C: ChainView> Checker<C> {
     ///
     /// # Errors
     /// [`ChatError::Denied`].
-    pub fn receiver(&self, member: &Member) -> Result<Person, ChatError> {
+    pub fn receiver(&self, member: &Member) -> Result<Writer, ChatError> {
         Ok(may_receive(
             &*self.chain,
             &member.checked.account,

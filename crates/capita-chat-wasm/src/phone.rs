@@ -9,15 +9,18 @@ use capita_chat::cert::ChatCert;
 use capita_chat::chain::Trusted;
 use capita_chat::message::CallStep;
 use capita_chat::name::NameCard;
+use capita_chat::quota::Limits;
 use capita_chat::reach::Hop;
+use capita_chat::room::RoomKind;
 use capita_chat::Denied;
-use capita_chat_app::book::Entries;
+use capita_chat_app::book::{Entries, InRoom};
 use capita_chat_app::chat::{Keep, News, Refused, Save, Stands, Status};
 use capita_chat_app::code::{hex, key};
-use capita_chat_app::{Chat, Code};
+use capita_chat_app::rooms::Guest;
+use capita_chat_app::{Chat, ChatRules, Code, RoomCode};
 use capita_chat_net::check::{system_clock, Checker};
 use capita_chat_net::iroh_net::{IrohConfig, IrohTransport};
-use capita_chat_net::live::{read_trusted, LiveChain, Source};
+use capita_chat_net::live::{read_trusted, LiveChain, ReadRules, Source};
 use capita_chat_net::node::NodeConfig;
 use capita_chat_net::transport::{BoxFuture, Transport as _};
 use capita_keys::types::{Audience, DeviceKey, Proof};
@@ -47,6 +50,8 @@ fn error(code: &str, more: &str) -> JsValue {
 pub(crate) fn refused(why: Refused) -> JsValue {
     let denied = |d: &Denied| match d {
         Denied::UnknownAccount | Denied::NotVerified => "not-verified",
+        Denied::Verified => "verified",
+        Denied::Minor => "minor",
         Denied::Inactive => "inactive",
         Denied::SecondAccount => "second",
         Denied::PostingBan { .. } | Denied::SocialBan { .. } => "banned",
@@ -63,6 +68,9 @@ pub(crate) fn refused(why: Refused) -> JsValue {
         Refused::Unknown => "unknown",
         Refused::TooOld => "too-old",
         Refused::Text => "text",
+        Refused::Full => "full",
+        Refused::Stranger => "stranger",
+        Refused::Over => "over",
         Refused::NotKept => "not-kept",
         Refused::Other(more) => return error("other", more),
     };
@@ -183,6 +191,12 @@ fn news(n: &News) -> Value {
         News::Message(m) => json!({
             "message": {
                 "chat": hex(&m.chat),
+                "from": m.from.as_ref().map(|f| json!({
+                    "phone": hex(&f.phone),
+                    "name": f.name,
+                    "named": f.named,
+                    "verified": f.verified,
+                })),
                 "id": hex(&m.id),
                 "mine": m.mine,
                 "at": m.at,
@@ -264,11 +278,16 @@ pub async fn trusted(read: Function) -> Result<String, JsValue> {
 struct Rules {
     cert_days: u32,
     messages_per_day: u32,
+    unverified_messages_per_day: u32,
+    unverified_asking: usize,
+    room_members: usize,
     posts_per_day: u32,
     mailbox_item_bytes: u32,
     forum_keep_days: u32,
     chain_fresh_secs: u32,
     chain_stale_secs: u32,
+    document_level: u8,
+    adult_age: u8,
 }
 
 /// Where the network is (`GET /v1/info` of the identity service, `chat`).
@@ -318,8 +337,12 @@ impl ChatPhone {
             chain: Arc::new(LiveChain::new(
                 Arc::new(JsChain::new(read)),
                 clock.clone(),
-                rules.chain_fresh_secs,
-                rules.chain_stale_secs,
+                ReadRules {
+                    fresh_secs: rules.chain_fresh_secs,
+                    stale_secs: rules.chain_stale_secs,
+                    document_level: rules.document_level,
+                    adult_age: rules.adult_age,
+                },
             )),
             audience: Audience(id(audience.trim_start_matches("0x"))?),
             // Until the chain is read; from then on what it says.
@@ -337,8 +360,11 @@ impl ChatPhone {
         };
         let mut config = NodeConfig::new(
             rules.mailbox_item_bytes,
-            rules.messages_per_day,
-            rules.posts_per_day,
+            Limits {
+                messages_per_day: rules.messages_per_day,
+                unverified_messages_per_day: rules.unverified_messages_per_day,
+                posts_per_day: rules.posts_per_day,
+            },
         );
         config.forum_keep_days = rules.forum_keep_days;
         let mut kept = Entries::new();
@@ -347,7 +373,12 @@ impl ChatPhone {
             let k = pair.get(0).as_string().ok_or_else(|| bad("entries"))?;
             kept.insert(unhex(&k)?, Uint8Array::new(&pair.get(1)).to_vec());
         }
-        let chat = Chat::open(kept, checker, config, Box::new(JsStore::new(keep)))
+        let on_phone = ChatRules {
+            unverified_asking: rules.unverified_asking,
+            room_members: rules.room_members,
+        };
+        let store = Box::new(JsStore::new(keep));
+        let chat = Chat::open(kept, checker, config, on_phone, store)
             .await
             .map_err(refused)?;
         Ok(Self {
@@ -374,12 +405,18 @@ impl ChatPhone {
     }
 
     /// Signs in with the proof over [`ChatPhone::draft`] (`keys.js`
-    /// `proofBytes`) and the name card (hex), if there is one.
+    /// `proofBytes`), the name card (hex), if there is one, and what the
+    /// owner calls themselves (without it, what they said before stays).
     ///
     /// # Errors
     /// `me-…`: the account may not write; `later`: the chain cannot be read.
     #[wasm_bindgen(js_name = signIn)]
-    pub async fn sign_in(&self, proof: Vec<u8>, name: Option<String>) -> Result<(), JsValue> {
+    pub async fn sign_in(
+        &self,
+        proof: Vec<u8>,
+        name: Option<String>,
+        chosen: Option<String>,
+    ) -> Result<(), JsValue> {
         let cert = self
             .draft
             .borrow_mut()
@@ -390,7 +427,27 @@ impl ChatPhone {
             Some(n) => NameCard::from_bytes(&unhex(&n)?).ok(),
             None => None,
         };
-        self.chat.sign_in(cert, proof, name).await.map_err(refused)
+        self.chat
+            .sign_in(cert, proof, name, chosen)
+            .await
+            .map_err(refused)
+    }
+
+    /// Changes what the owner calls themselves.
+    ///
+    /// # Errors
+    /// `text`, `sign-in`.
+    pub async fn rename(&self, name: String) -> Result<(), JsValue> {
+        self.chat.rename(&name).await.map_err(refused)
+    }
+
+    /// Whether only verified people may ask for a chat.
+    ///
+    /// # Errors
+    /// `not-kept`.
+    #[wasm_bindgen(js_name = onlyVerified)]
+    pub async fn only_verified(&self, only: bool) -> Result<(), JsValue> {
+        self.chat.only_verified(only).await.map_err(refused)
     }
 
     /// Goes on the network. `place`: JSON `{ relays, mailbox: { key, relays } }`.
@@ -442,7 +499,8 @@ impl ChatPhone {
         self.chat.go_offline().await;
     }
 
-    /// This phone, as JSON: `{ account, name, untilDay, today, code }`.
+    /// This phone, as JSON: `{ account, name, chosen, verified,
+    /// onlyVerified, untilDay, today, code }`.
     ///
     /// # Errors
     /// Never in practice.
@@ -451,6 +509,9 @@ impl ChatPhone {
         Ok(json!({
             "account": me.account.map(|a| hex(&a)),
             "name": me.name,
+            "chosen": me.chosen,
+            "verified": me.verified,
+            "onlyVerified": me.only_verified,
             "untilDay": me.until_day,
             "today": me.today,
             "code": me.code.map(|c| c.text()),
@@ -459,7 +520,7 @@ impl ChatPhone {
     }
 
     /// Whom the phone knows, as JSON: `[{ chat, account, name, named,
-    /// stands: "asked" | "asking" | "open", again }]`.
+    /// verified, stands: "asked" | "asking" | "open", again }]`.
     pub async fn people(&self) -> String {
         let list: Value = self
             .chat
@@ -472,6 +533,7 @@ impl ChatPhone {
                     "account": hex(&p.account),
                     "name": p.name,
                     "named": p.named,
+                    "verified": p.verified,
                     "stands": match p.stands {
                         Stands::Asked => "asked",
                         Stands::Asking => "asking",
@@ -491,6 +553,107 @@ impl ChatPhone {
     pub async fn ask(&self, code: String) -> Result<(), JsValue> {
         let code = Code::parse(&code).ok_or_else(|| error("not-a-code", ""))?;
         self.chat.ask(&code).await.map_err(refused)
+    }
+
+    /// The rooms this phone knows, as JSON: `[{ chat, title, kind: "all" |
+    /// "verified" | "unverified", mine, stands: "asked" | "open" | "over",
+    /// code, guests: [{ phone, account, name, named, verified }], asking }]`.
+    pub async fn rooms(&self) -> String {
+        let guests = |list: &[Guest]| -> Value {
+            let one = |g: &Guest| {
+                json!({
+                    "phone": hex(&g.phone),
+                    "account": hex(&g.account),
+                    "name": g.name,
+                    "named": g.named,
+                    "verified": g.verified,
+                })
+            };
+            list.iter().map(one).collect()
+        };
+        let list: Value = self
+            .chat
+            .rooms()
+            .await
+            .into_iter()
+            .map(|r| {
+                json!({
+                    "chat": hex(&r.id),
+                    "title": r.title,
+                    "kind": match r.kind {
+                        RoomKind::All => "all",
+                        RoomKind::Verified => "verified",
+                        RoomKind::Unverified => "unverified",
+                    },
+                    "mine": r.mine,
+                    "stands": match r.state {
+                        InRoom::Asked => "asked",
+                        InRoom::Open => "open",
+                        InRoom::Over => "over",
+                    },
+                    "code": r.code.map(|c| c.text()),
+                    "guests": guests(&r.guests),
+                    "asking": guests(&r.asking),
+                })
+            })
+            .collect();
+        list.to_string()
+    }
+
+    /// Opens a room; `kind` as in [`ChatPhone::rooms`]. Answers its id.
+    ///
+    /// # Errors
+    /// `text`: no title; `me-…`: the room is not for this account.
+    #[wasm_bindgen(js_name = openRoom)]
+    pub async fn open_room(&self, kind: String, title: String) -> Result<String, JsValue> {
+        let kind = match kind.as_str() {
+            "all" => RoomKind::All,
+            "verified" => RoomKind::Verified,
+            "unverified" => RoomKind::Unverified,
+            _ => return Err(bad("not a kind of room")),
+        };
+        let opened = self.chat.open_room(kind, &title).await;
+        opened.map(|r| hex(&r)).map_err(refused)
+    }
+
+    /// Asks to come into the room of a code. Answers its id.
+    ///
+    /// # Errors
+    /// `not-a-code`, `known`, `me-…`, as [`ChatPhone::ask`].
+    #[wasm_bindgen(js_name = askRoom)]
+    pub async fn ask_room(&self, code: String) -> Result<String, JsValue> {
+        let code = RoomCode::parse(&code).ok_or_else(|| error("not-a-code", ""))?;
+        let asked = self.chat.ask_room(&code).await;
+        asked.map(|r| hex(&r)).map_err(refused)
+    }
+
+    /// Lets the phone in that asked (opener only).
+    ///
+    /// # Errors
+    /// `full`, `too-old`, `them-…`, `unknown`.
+    #[wasm_bindgen(js_name = letIn)]
+    pub async fn let_in(&self, room: String, phone: String) -> Result<(), JsValue> {
+        let done = self.chat.let_in(&id(&room)?, &id(&phone)?).await;
+        done.map_err(refused)
+    }
+
+    /// Does not let somebody in, or takes them out (opener only).
+    ///
+    /// # Errors
+    /// `unknown`.
+    #[wasm_bindgen(js_name = shutOut)]
+    pub async fn shut_out(&self, room: String, phone: String) -> Result<(), JsValue> {
+        let done = self.chat.shut_out(&id(&room)?, &id(&phone)?).await;
+        done.map_err(refused)
+    }
+
+    /// Leaves a room and forgets it; the opener ends it for everybody.
+    ///
+    /// # Errors
+    /// `unknown`.
+    #[wasm_bindgen(js_name = leaveRoom)]
+    pub async fn leave_room(&self, room: String) -> Result<(), JsValue> {
+        self.chat.leave_room(&id(&room)?).await.map_err(refused)
     }
 
     /// Says yes to a request.
@@ -558,6 +721,13 @@ impl ChatPhone {
         let sent = self.chat.call(&id(&chat)?, step).await;
         sent.map(|m| hex(&m)).map_err(refused)
     }
+}
+
+/// Whether a scanned text is the code of a chat room.
+#[wasm_bindgen(js_name = isRoomCode)]
+#[must_use]
+pub fn is_room_code(text: &str) -> bool {
+    RoomCode::parse(text).is_some()
 }
 
 /// Whether a scanned text is a chat code.

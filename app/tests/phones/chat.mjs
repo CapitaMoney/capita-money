@@ -2,7 +2,8 @@
 // Two people chat (ADR 0070): two browsers of different makers with the built
 // app, a real relay and a real mailbox (services/chat-relay, chat-mailbox) on
 // this computer, the play network as the chain. They meet by scanning the
-// code on the screen, write, one goes away and gets the letters later.
+// code on the screen, write, one goes away and gets the letters later. A third, who is not
+// verified, comes into a room by its code (ADR 0110).
 //   cargo build -p capita-chat-relay -p capita-chat-mailbox
 //   npm run web (with app/scripts/build-chat-wasm.sh before) && cd tests/phones && npm run chat
 import playwright from "playwright";
@@ -41,8 +42,8 @@ const CAMERA = {
   firefox: { firefoxUserPrefs: { "media.navigator.streams.fake": true, "media.navigator.permission.disabled": true } },
 };
 
-/** A person with a verified account and a signed name, in a browser of their own. */
-async function person(engine, name, faults) {
+/** A person in a browser of their own: with a verified account and a signed name, or neither. */
+async function person(engine, name, faults, verified = true) {
   const browser = await playwright[engine].launch(CAMERA[engine] ?? {});
   const context = await browser.newContext({ locale: "en-GB", viewport: { width: 360, height: 740 } });
   // No web space gives texts here: help comes from the mailbox host (ADR 0055).
@@ -68,11 +69,11 @@ async function person(engine, name, faults) {
   await phone.type("#name-input", name);
   await phone.tap(`.screen.on button[type="submit"]`);
   await until(() => phone.js(`!!JSON.parse(localStorage.getItem("core.device") ?? "{}").opened`), `${name}: the account`, 60);
-  await phone.play("verify?born=1990-05-17&ago=3");
+  if (verified) await phone.play("verify?born=1990-05-17&ago=3");
   // The name comes with a verification (core/device.js, present): here from the play network.
   const who = await phone.js(`JSON.parse(localStorage.getItem("core.device")).account`);
   const card = (await (await fetch(`${net.address}/play/name?name=${name}+Example&who=${who}`)).text()).trim();
-  await phone.js(`(localStorage.setItem("core.device", JSON.stringify({ ...JSON.parse(localStorage.getItem("core.device")), nameCard: "${card}" })), true)`);
+  if (verified) await phone.js(`(localStorage.setItem("core.device", JSON.stringify({ ...JSON.parse(localStorage.getItem("core.device")), nameCard: "${card}" })), true)`);
   await page.reload();
   await go("chats");
   const p = { engine, name, page, phone, context, browser, at, go, faults,
@@ -88,12 +89,13 @@ async function person(engine, name, faults) {
   return p;
 }
 
-/** Holds the code on A's screen into B's camera. */
-async function scan(a, b) {
-  await a.go("chatcode");
-  await until(() => a.phone.js(`!!document.querySelector("#chatcode-qr svg")`), `${a.name}: a code`);
-  await a.phone.shot("02-code");
-  const svg = await a.phone.js(`document.querySelector("#chatcode-qr").innerHTML`);
+/** Holds the code on A's screen into B's camera; `qr`: where it is, A's own chat code if not said. */
+async function scan(a, b, qr = null) {
+  if (!qr) await a.go("chatcode");
+  const box = qr ?? "#chatcode-qr";
+  await until(() => a.phone.js(`!!document.querySelector("${box} svg")`), `${a.name}: a code`);
+  await a.phone.shot(qr ? "10-room" : "02-code");
+  const svg = await a.phone.js(`document.querySelector("${box}").innerHTML`);
   await b.go("chatcode");
   await b.page.evaluate((markup) => {
     const image = new Image();
@@ -127,6 +129,7 @@ async function talk([first, second]) {
       await ada.phone.shot("03-asked");
       await ada.phone.tap("#chats-asking button");
       await ada.shows("#chats-list", "Ben Example");
+      await until(() => ada.phone.js(`!!document.querySelector("#chats-list .chat-tick")`), "Ada: Ben's tick");
       await until(async () => !(await ben.text("#chats-list")).includes("Asked"), "Ben: the yes came", 40);
       await ben.shows("#chats-list", "Ada Example");
     });
@@ -191,6 +194,42 @@ async function talk([first, second]) {
       await ben.phone.tap("#chat-end");
       await ben.phone.tap("#chat-end");
       await ben.shows("#chats-state", "Nobody here yet");
+    });
+    await step("a room with somebody who is not verified", async () => {
+      const dora = await person(first, "Dora", faults, false);
+      people.push(dora);
+      await ada.go("chats");
+      await ada.phone.tap("#chats-room");
+      await ada.phone.shot("09-new-room");
+      await ada.phone.type("#room-title", "Garden");
+      await ada.phone.tap(`#room-form button[type="submit"]`);
+      await ada.at("chatroom");
+      for (const [guest, says] of [[ben, "Ben Example"], [dora, "Dora"]]) {
+        await scan(ada, guest, "#room-qr");
+        await ada.shows("#room-asking", `${says} asks to come in`);
+        await ada.phone.shot(`11-asks-${guest.name}`);
+        await ada.phone.tap("#room-asking button");
+        await ada.shows("#room-guests", says);
+        await until(async () => !(await guest.text("#chats-list")).includes("Asked"), `${guest.name}: the yes came`, 40);
+      }
+      await ada.shows("#room-guests", "not verified, self-chosen name");
+      await ada.phone.shot("12-who-is-here");
+      await dora.phone.tap(list);
+      await dora.shows("#chat-who", "Garden");
+      await write(dora, "Hello garden");
+      await ben.phone.tap(list);
+      await ben.shows(lines, "Hello garden");
+      await ben.shows(lines, "Dora · not verified, self-chosen name");
+      await write(ben, "Welcome Dora");
+      await dora.shows(lines, "Welcome Dora");
+      await until(() => dora.phone.js(`!!document.querySelector("#chat-lines .chat-tick")`), "Dora: Ben's tick");
+      await dora.phone.shot("13-room");
+      await dora.phone.tap("#chat-room");
+      await dora.at("chatroom");
+      await dora.phone.tap("#room-leave");
+      await dora.phone.tap("#room-leave");
+      await dora.shows("#chats-state", "Nobody here yet");
+      await until(async () => !(await ada.text("#room-guests")).includes("Dora"), "Ada: Dora is gone", 40);
     });
   } catch (e) {
     faults.push(`stopped: ${e.message}`);

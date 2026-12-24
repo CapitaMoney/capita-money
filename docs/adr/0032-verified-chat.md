@@ -1,6 +1,6 @@
 # ADR 0032 – Verified chat: Capita key, one account per person, MLS
 
-Status: prototype built (`crates/capita-chat`), test data only. The network – iroh transport, mailboxes, forum gossip, relays – is built and decided in ADR 0039 (2026-12-04). Not built: the device store, chat sanctions as a field on the chain, screens, video chat. Concept with the comparison of bases and the owner's open choices: `P04.7_technical-building-details/verified-chat.md` of the project.
+Status: prototype built (`crates/capita-chat`), test data only. The network – iroh transport, mailboxes, forum gossip, relays – is built and decided in ADR 0039 (2026-12-04). Not built: the device store, chat sanctions as a field on the chain, screens, video chat. Concept with the comparison of bases and the owner's open choices: `P04.7_technical-building-details/verified-chat.md` of the project. Who may write was opened by [ADR 0110](0110-open-chat.md).
 
 ## Context
 The owner wants a chat among verified members (rules diary 2discuss AB, 2026-11-14 to 16): open source, no bots, real names – „politeness because the name is published and nobody can walk away and open a new account“ –, comments under each chat, forums inspired by diaspora*, the data with the members (diary 24). Unverified members read but do not take part (diary 5, 32). The sanction ladder of diary 27 already takes social interaction away from step 3.

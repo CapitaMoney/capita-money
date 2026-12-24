@@ -24,7 +24,7 @@ Rules as code with tests (M1): `capita-core`. The same rules inside a Substrate 
 - [`crates/capita-goods`](crates/capita-goods) – sold digital goods: sanction ladder, compensation, work registry, text print (Rust, `no_std`)
 - [`crates/capita-prints`](crates/capita-prints) – what is left of a file to find it again: prints of texts, pictures and sounds
 - [`crates/capita-marks`](crates/capita-marks) – personal copies of EPUB, PDF and text with a hidden mark, the mark reader, fingerprints; command line `capita-marks`
-- [`crates/capita-chat`](crates/capita-chat) – the verified chat: chat certificates signed by the Capita key, one account per person, end-to-end encrypted groups on MLS (OpenMLS), signed forum posts ([ADR 0032](docs/adr/0032-verified-chat.md))
+- [`crates/capita-chat`](crates/capita-chat) – the chat: a tick from the chain for verified people, rooms ([ADR 0110](docs/adr/0110-open-chat.md)), chat certificates signed by the Capita key, one account per person, end-to-end encrypted groups on MLS (OpenMLS), signed forum posts ([ADR 0032](docs/adr/0032-verified-chat.md))
 - [`crates/capita-chat-net`](crates/capita-chat-net) – the chat's network: one swappable transport (iroh), devices showing their Capita identity on every connection, sealed letters directly or through mailboxes, forum gossip among members ([ADR 0039](docs/adr/0039-chat-network.md))
 - [`services/chat-mailbox`](services/chat-mailbox) – mailbox and forum keeper of the chat: keeps sealed letters for devices that are offline; test devices `capita-chat-try`
 - [`services/chat-relay`](services/chat-relay) – a relay of the chat any member can run (iroh relay with own certificate or Let's Encrypt)

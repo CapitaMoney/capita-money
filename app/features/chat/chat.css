@@ -7,6 +7,13 @@
 .chat-lines li .when { display: block; font-size: .75rem; color: var(--leise); }
 .chat-quote { display: block; border-inline-start: 3px solid var(--linie-stark); padding-inline-start: 8px; margin-bottom: 4px;
   font-size: .85rem; color: var(--leise); }
+.chat-by { display: block; font-size: .8rem; color: var(--leise); }
+.chat-tick { color: var(--akzent); margin-inline-start: 4px; font-weight: 700; }
+/* Who asks, then what is known of them, then yes and no: below each other, for narrow screens and large letters. */
+#chats-asking li, #room-asking li { flex-direction: column; align-items: stretch; gap: 6px; }
+#chats-asking li p, #room-asking li p { margin: 0; text-align: start; }
+#room-guests .btn { flex: none; }
+.chat-choice { display: flex; align-items: center; gap: 10px; padding: 10px 2px; text-align: start; }
 #chat-form { flex: none; }
 #chat-text { font: 400 1.05rem/1.4 var(--schrift); min-height: 3.2em; margin-top: 0; resize: vertical; }
 .call-view { position: relative; width: 100%; aspect-ratio: 3 / 4; background: #000; border-radius: var(--rund); overflow: hidden; }

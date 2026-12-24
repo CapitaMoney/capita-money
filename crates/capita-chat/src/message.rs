@@ -100,17 +100,30 @@ pub struct CallSignal {
     pub step: CallStep,
 }
 
-/// What a letter of a chat of two holds.
+/// A step in a room that is not a message (ADR 0110).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoomStep {
+    /// To the opener: takes themselves out of the room.
+    Leave,
+    /// From the opener: the room is over.
+    End,
+}
+
+/// What a letter of a chat holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Body {
     /// Something written.
     Text(ChatMessage),
     /// A step of a call.
     Call(CallSignal),
+    /// A step in a room.
+    Room(RoomStep),
 }
 
 /// First byte of a call's step; a [`ChatMessage`] begins with 1.
 const CALL: u8 = 2;
+/// First byte of a step in a room.
+const ROOM: u8 = 3;
 
 impl Body {
     /// As bytes.
@@ -121,6 +134,8 @@ impl Body {
         let CallSignal { at, step } = match self {
             Self::Text(m) => return m.to_bytes(),
             Self::Call(c) => c,
+            Self::Room(RoomStep::Leave) => return Ok(vec![ROOM, 0]),
+            Self::Room(RoomStep::End) => return Ok(vec![ROOM, 1]),
         };
         let (kind, ring, text) = match step {
             CallStep::Ring(text) => (0, None, text.as_str()),
@@ -140,6 +155,11 @@ impl Body {
     /// # Errors
     /// Bytes that are neither.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ChatError> {
+        match bytes {
+            [ROOM, 0] => return Ok(Self::Room(RoomStep::Leave)),
+            [ROOM, 1] => return Ok(Self::Room(RoomStep::End)),
+            _ => {}
+        }
         if bytes.first() != Some(&CALL) {
             return ChatMessage::from_bytes(bytes).map(Self::Text);
         }

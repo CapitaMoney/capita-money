@@ -11,245 +11,23 @@
     missing_docs
 )]
 
-#[path = "../../capita-chat-net/tests/common/mod.rs"]
-mod common;
+mod phones;
 
-use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::Duration;
 
 use capita_chat::chain::Trusted;
 use capita_chat::message::CallStep;
-use capita_chat::name::NameCard;
 use capita_chat::reach::SignedReach;
 use capita_chat::seal::{BoxKey, Letter, LetterKind};
 use capita_chat::Denied;
-use capita_chat_app::book::{Book, Entries};
-use capita_chat_app::chat::{Keep, Message, News, Refused, Save, Stands, Status};
-use capita_chat_app::{Chat, Code};
-use capita_chat_net::host::{Host, MemoryStore, Store as _};
-use capita_chat_net::memory::{MemoryNet, MemoryTransport};
-use capita_chat_net::transport::BoxFuture;
+use capita_chat_app::book::Book;
+use capita_chat_app::chat::{Refused, Stands, Status};
+use capita_chat_net::host::Store as _;
 use capita_chat_net::wire::Item;
-use capita_chat_net::Transport as _;
-use capita_keys::encoding::account_of;
-use capita_keys::types::{AccountBytes, DeviceKey, Proof};
-use common::{host_config, memory_store, node_config, SharedChain, World, DAY, DAYS};
-use ed25519_dalek::{Signer as _, SigningKey};
-
-/// What a phone's store holds.
-#[derive(Default)]
-struct Disk {
-    entries: Mutex<Entries>,
-    messages: Mutex<Vec<Message>>,
-    broken: AtomicBool,
-    /// Steps of calls that came: the call, its age, the step.
-    calls: Mutex<Vec<([u8; 32], u64, CallStep)>>,
-}
-
-struct OnDisk(Arc<Disk>);
-
-impl Keep for OnDisk {
-    fn keep(&self, save: Save) -> BoxFuture<bool> {
-        let disk = self.0.clone();
-        Box::pin(async move {
-            tokio::task::yield_now().await;
-            if disk.broken.load(Ordering::SeqCst) {
-                return false;
-            }
-            let mut entries = disk.entries.lock().unwrap();
-            for k in save.drop {
-                entries.remove(&k);
-            }
-            entries.extend(save.put);
-            let mut messages = disk.messages.lock().unwrap();
-            for n in save.news {
-                match n {
-                    News::Message(m) => {
-                        assert!(!messages.iter().any(|x| x.id == m.id), "shown twice");
-                        messages.push(m);
-                    }
-                    News::Mark { id, status } => {
-                        for m in messages.iter_mut().filter(|m| m.id == id) {
-                            m.status = status;
-                        }
-                    }
-                    News::Gone(chat) => messages.retain(|m| m.chat != chat),
-                    News::Call {
-                        ring, age, step, ..
-                    } => disk.calls.lock().unwrap().push((ring, age, step)),
-                }
-            }
-            true
-        })
-    }
-}
-
-type App = Chat<MemoryTransport, SharedChain>;
-
-struct Phone {
-    seed: u8,
-    key: SigningKey,
-    account: AccountBytes,
-    disk: Arc<Disk>,
-    app: App,
-}
-
-struct Net {
-    w: World,
-    net: MemoryNet,
-    host: Host<MemoryTransport, SharedChain, MemoryStore>,
-}
-
-impl Net {
-    async fn new() -> Self {
-        let w = World::new();
-        // MLS dates key packages by the real clock.
-        let real = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        w.now.store(real, Ordering::SeqCst);
-        let net = MemoryNet::new();
-        let host = w
-            .host(net.transport([99; 32]), memory_store(), host_config())
-            .await;
-        Self { w, net, host }
-    }
-
-    async fn open(&self, disk: &Arc<Disk>) -> App {
-        let kept = disk.entries.lock().unwrap().clone();
-        Chat::open(
-            kept,
-            self.w.checker(),
-            node_config(),
-            Box::new(OnDisk(disk.clone())),
-        )
-        .await
-        .unwrap()
-    }
-
-    async fn sign_in(&self, p: &Phone) -> Result<(), Refused> {
-        let signer = DeviceKey::Ed25519(p.key.verifying_key().to_bytes());
-        let (cert, challenge) = p.app.draft(p.account, signer).await.unwrap();
-        let proof = Proof::Ed25519(p.key.sign(&challenge).to_bytes());
-        let name = NameCard::sign(
-            &self.w.issuer,
-            p.account,
-            &format!("Member {}", p.seed),
-            self.w.today(),
-        )
-        .unwrap();
-        p.app.sign_in(cert, proof, Some(name)).await
-    }
-
-    async fn connect(&self, p: &Phone) {
-        // The memory network's key is the one the phone keeps.
-        let secret = p.app.network_secret().await;
-        let transport = self.net.transport(secret);
-        let hop = transport.hop();
-        p.app
-            .go_online(transport, hop, self.host.hop())
-            .await
-            .unwrap();
-        p.app.tick().await.unwrap();
-    }
-
-    /// A phone, signed in and on the network.
-    async fn phone(&self, seed: u8) -> Phone {
-        let p = self.new_phone(seed).await;
-        self.sign_in(&p).await.unwrap();
-        self.connect(&p).await;
-        p
-    }
-
-    async fn new_phone(&self, seed: u8) -> Phone {
-        let key = SigningKey::from_bytes(&[seed; 32]);
-        let device_key = DeviceKey::Ed25519(key.verifying_key().to_bytes());
-        let account = account_of(&device_key);
-        {
-            let mut chain = self.w.chain.0.write().unwrap();
-            chain.open(account, device_key);
-            chain.verify(&account, [seed; 32]);
-        }
-        let disk = Arc::new(Disk::default());
-        let app = self.open(&disk).await;
-        Phone {
-            seed,
-            key,
-            account,
-            disk,
-            app,
-        }
-    }
-
-    async fn off(&self, p: &Phone, off: bool) {
-        self.net.set_online(&p.app.network_secret().await, !off);
-    }
-
-    /// Two phones with an open chat.
-    async fn friends(&self, a: u8, b: u8) -> (Phone, Phone) {
-        let (alice, bob) = (self.phone(a).await, self.phone(b).await);
-        alice.app.ask(&bob.code().await).await.unwrap();
-        until(|| async { bob.stands(&alice).await == Some(Stands::Asking) }).await;
-        bob.app.accept(&alice.chat().await).await.unwrap();
-        until(|| async { alice.stands(&bob).await == Some(Stands::Open) }).await;
-        (alice, bob)
-    }
-}
-
-impl Phone {
-    async fn code(&self) -> Code {
-        let code = self.app.myself().await.unwrap().code.unwrap();
-        Code::parse(&code.text()).unwrap()
-    }
-    async fn chat(&self) -> [u8; 32] {
-        self.code().await.chat_key
-    }
-    async fn stands(&self, other: &Phone) -> Option<Stands> {
-        self.app
-            .people()
-            .await
-            .into_iter()
-            .find(|p| p.account == other.account)
-            .map(|p| p.stands)
-    }
-    async fn say(&self, to: &Phone, text: &str) -> [u8; 32] {
-        self.app.write(&to.chat().await, None, text).await.unwrap()
-    }
-    fn texts(&self) -> Vec<String> {
-        self.disk
-            .messages
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|m| m.text.clone())
-            .collect()
-    }
-    fn status(&self, id: &[u8; 32]) -> Status {
-        let list = self.disk.messages.lock().unwrap();
-        list.iter().find(|m| m.id == *id).unwrap().status
-    }
-}
-
-#[track_caller]
-fn until<F: Future<Output = bool>>(f: impl FnMut() -> F) -> impl Future<Output = ()> {
-    until_at(f, std::panic::Location::caller())
-}
-
-async fn until_at<F: Future<Output = bool>>(
-    mut f: impl FnMut() -> F,
-    at: &'static std::panic::Location<'static>,
-) {
-    for _ in 0..500 {
-        if f().await {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("it never happened: {at}");
-}
+use phones::common::{node_config, DAY, DAYS};
+use phones::{until, Net, Phone};
 
 #[tokio::test]
 async fn ask_accept_write_and_comment() {
@@ -440,7 +218,7 @@ async fn a_strangers_message_or_welcome_is_never_shown() {
 }
 
 #[tokio::test]
-async fn a_banned_account_stops_at_once_and_unverified_ones_never_start() {
+async fn a_banned_account_stops_at_once() {
     let n = Net::new().await;
     let (alice, bob) = n.friends(1, 2).await;
     n.w.update(&alice.account, |i| i.active = false);
@@ -450,13 +228,6 @@ async fn a_banned_account_stops_at_once_and_unverified_ones_never_start() {
     );
     assert_eq!(bob.app.ask(&alice.code().await).await, Err(Refused::Known));
     n.w.update(&alice.account, |i| i.active = true);
-    let dora = n.new_phone(4).await;
-    n.w.update(&dora.account, |i| i.person = None);
-    assert_eq!(
-        n.sign_in(&dora).await,
-        Err(Refused::Me(Denied::NotVerified))
-    );
-    assert_eq!(dora.app.tick().await, Err(Refused::Offline));
     assert_eq!(
         alice.app.ask(&alice.code().await).await,
         Err(Refused::Myself)

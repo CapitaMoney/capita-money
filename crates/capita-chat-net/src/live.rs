@@ -19,6 +19,7 @@ use blake2::digest::consts::U16;
 use blake2::{Blake2b, Digest as _};
 use capita_chat::chain::{AccountInfo, ChainView, Person, Refreshing, Trusted};
 use capita_core::account::{AccountState, AccountStatus};
+use capita_core::types::{Date, Timestamp};
 use capita_credential::types::{Issuer, IssuerStatus, PublicKey};
 use capita_keys::types::{AccountBytes, DeviceKey};
 use codec::Decode;
@@ -152,6 +153,10 @@ struct Known {
 struct Entry {
     keys: Vec<DeviceKey>,
     person: Option<Person>,
+    /// Verified by document, or higher.
+    verified: bool,
+    /// The birth date, if the chain knows it.
+    born: Option<Date>,
     /// The account the chain names for this person: one person, one account.
     account_of_person: Option<AccountBytes>,
     /// In normal operation (a locked, frozen, moving or closed one is not).
@@ -161,11 +166,17 @@ struct Entry {
 }
 
 impl Entry {
-    fn info(&self, now: u64) -> AccountInfo {
+    fn info(&self, now: u64, adult_age: u8) -> AccountInfo {
+        let adult = self
+            .born
+            .zip(Date::of(Timestamp::from_secs(now)).ok())
+            .is_some_and(|(born, today)| born.age_on(today) >= u16::from(adult_age));
         AccountInfo {
             keys: self.keys.clone(),
             person: self.person,
-            active: self.open && self.verified_until.is_none_or(|end| now < end),
+            verified: self.verified && self.verified_until.is_none_or(|end| now < end),
+            minor: self.person.is_some() && !adult,
+            active: self.open,
             // Offene Frage: bans of the chat as a field on the chain (ADR
             // 0032). Until then a frozen account is the only ban there is.
             posting_ban_until: None,
@@ -207,12 +218,28 @@ impl Memory {
     }
 }
 
+/// What the rules file says about reading the chain (`chat.*`,
+/// `verification.*`).
+#[derive(Clone, Copy, Debug)]
+pub struct ReadRules {
+    /// `chat.chain_fresh_secs`.
+    pub fresh_secs: u32,
+    /// `chat.chain_stale_secs`.
+    pub stale_secs: u32,
+    /// `verification.document_level`: from here on a person is verified.
+    pub document_level: u8,
+    /// `chat.adult_age`.
+    pub adult_age: u8,
+}
+
 /// The chain, read as it is needed.
 pub struct LiveChain {
     source: Arc<dyn Source>,
     clock: Clock,
     fresh_secs: u64,
     stale_secs: u64,
+    document_level: u8,
+    adult_age: u8,
     known: Mutex<Memory>,
     /// Whose signatures count, and when that was asked last.
     trusted: Mutex<(u64, Option<Arc<Trusted>>)>,
@@ -225,14 +252,16 @@ impl core::fmt::Debug for LiveChain {
 }
 
 impl LiveChain {
-    /// A view on `source`; the seconds are the rules' (`chat.chain_*`).
+    /// A view on `source`.
     #[must_use]
-    pub fn new(source: Arc<dyn Source>, clock: Clock, fresh_secs: u32, stale_secs: u32) -> Self {
+    pub fn new(source: Arc<dyn Source>, clock: Clock, rules: ReadRules) -> Self {
         Self {
             source,
             clock,
-            fresh_secs: u64::from(fresh_secs),
-            stale_secs: u64::from(stale_secs.max(fresh_secs)),
+            fresh_secs: u64::from(rules.fresh_secs),
+            stale_secs: u64::from(rules.stale_secs.max(rules.fresh_secs)),
+            document_level: rules.document_level,
+            adult_age: rules.adult_age,
             known: Mutex::new(Memory::default()),
             trusted: Mutex::new((0, None)),
         }
@@ -273,8 +302,9 @@ impl LiveChain {
         };
         Ok(Some(Entry {
             keys: keys.unwrap_or_default(),
-            // Level 0 is „not verified“, whoever it was before.
-            person: person.filter(|_| state.level.0 > 0),
+            person,
+            verified: state.level.0 >= self.document_level.max(1),
+            born: state.born,
             account_of_person,
             open: state.status == AccountStatus::Active,
             verified_until: state.level_until.map(|t| t.secs()),
@@ -317,7 +347,7 @@ impl ChainView for LiveChain {
 
     fn account(&self, account: &AccountBytes) -> Option<AccountInfo> {
         let entry = self.read_lately(account)?.account?;
-        Some(entry.info((self.clock)()))
+        Some(entry.info((self.clock)(), self.adult_age))
     }
 
     fn first_account_of(&self, person: &Person) -> Option<AccountBytes> {

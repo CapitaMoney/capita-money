@@ -77,6 +77,11 @@ pub enum LetterKind {
     Request,
     /// The sender's renewed identity and reach card.
     Card,
+    /// The way into a room: the MLS welcome and the cards of everybody in
+    /// it (ADR 0110).
+    RoomWelcome,
+    /// A change of who is in a room: the MLS commit and the new one's card.
+    RoomChange,
     /// A kind this version does not know. Kept, not read.
     Other(u8),
 }
@@ -92,6 +97,8 @@ impl LetterKind {
             Self::KeyPackage => 4,
             Self::Request => 5,
             Self::Card => 6,
+            Self::RoomWelcome => 7,
+            Self::RoomChange => 8,
             Self::Other(b) => b,
         }
     }
@@ -106,6 +113,8 @@ impl LetterKind {
             4 => Self::KeyPackage,
             5 => Self::Request,
             6 => Self::Card,
+            7 => Self::RoomWelcome,
+            8 => Self::RoomChange,
             b => Self::Other(b),
         }
     }

@@ -21,13 +21,15 @@
 //! 2. **Unknown is not no.** Can the chain not be read, a letter waits; it is
 //!    neither shown nor dropped.
 //! 3. **Nobody writes to somebody who did not say yes.** A stranger can only
-//!    ask, once; the answer „no" is not told to them.
+//!    ask, once; the answer „no" is not told to them. Who is not verified
+//!    asks only with an invitation (ADR 0110).
 
 #![forbid(unsafe_code)]
 
 pub mod book;
 pub mod chat;
 pub mod code;
+pub mod rooms;
 
-pub use chat::{Chat, Keep, Refused, Save};
-pub use code::Code;
+pub use chat::{Chat, ChatRules, Keep, Refused, Save};
+pub use code::{Code, RoomCode};

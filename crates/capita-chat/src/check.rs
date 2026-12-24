@@ -9,8 +9,8 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use crate::cert::{Kind, SignedCert};
 use crate::chain::{ChainView, Person, Trusted};
 use crate::codec::Reader;
-use crate::name::NameCard;
-use crate::rights::may_post;
+use crate::name::{ChosenName, NameCard};
+use crate::rights::{may_chat, may_post, Writer};
 use crate::ChatError;
 
 /// Ed25519 for `capita-keys`, from `ed25519-dalek` (strict check).
@@ -27,8 +27,8 @@ impl Verify for Dalek {
     }
 }
 
-/// What a member shows: the certificate and, after verification, the name
-/// card. This is the content of the member's MLS credential and travels
+/// What a member shows: the certificate, after verification the name card,
+/// and what they call themselves. This is the content of the member's MLS credential and travels
 /// with every forum post.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Identity {
@@ -36,22 +36,25 @@ pub struct Identity {
     pub cert: SignedCert,
     /// The name card, if the member has one.
     pub name: Option<NameCard>,
+    /// What the member calls themselves, if they said so.
+    pub chosen: Option<ChosenName>,
 }
 
 impl Identity {
-    /// The identity as bytes: certificate, then `0` or `1 ‖ name card`.
+    /// The identity as bytes: certificate, then `0`, `1 ‖ name card`,
+    /// `2 ‖ self-chosen name` or `3 ‖ both`.
     ///
     /// # Errors
     /// Fields too long for the format.
     pub fn to_bytes(&self) -> Result<Vec<u8>, ChatError> {
         let mut out = Vec::with_capacity(320);
         self.cert.write(&mut out)?;
-        match &self.name {
-            None => out.push(0),
-            Some(card) => {
-                out.push(1);
-                card.write(&mut out)?;
-            }
+        out.push(u8::from(self.name.is_some()) | (u8::from(self.chosen.is_some()) << 1));
+        if let Some(card) = &self.name {
+            card.write(&mut out)?;
+        }
+        if let Some(chosen) = &self.chosen {
+            chosen.write(&mut out)?;
         }
         Ok(out)
     }
@@ -63,13 +66,18 @@ impl Identity {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ChatError> {
         let mut r = Reader::new(bytes);
         let cert = SignedCert::read(&mut r)?;
-        let name = match r.u8("name flag")? {
-            0 => None,
-            1 => Some(NameCard::read(&mut r)?),
-            _ => return Err(ChatError::Malformed("name flag")),
-        };
+        let flag = r.u8("name flag")?;
+        if flag > 3 {
+            return Err(ChatError::Malformed("name flag"));
+        }
+        let name = (flag & 1 != 0)
+            .then(|| NameCard::read(&mut r))
+            .transpose()?;
+        let chosen = (flag & 2 != 0)
+            .then(|| ChosenName::read(&mut r))
+            .transpose()?;
         r.end("identity")?;
-        Ok(Self { cert, name })
+        Ok(Self { cert, name, chosen })
     }
 }
 
@@ -78,8 +86,21 @@ impl Identity {
 pub struct Checked {
     /// The Capita account.
     pub account: AccountBytes,
-    /// The shown name, if a valid name card came along.
+    /// The name an identity service signed, if a valid name card came along.
     pub name: Option<String>,
+    /// What the member calls themselves. Nobody checked it.
+    pub chosen: Option<String>,
+}
+
+impl Checked {
+    /// The name to show, and whether an identity service signed it.
+    #[must_use]
+    pub fn shown(&self) -> (Option<&str>, bool) {
+        match &self.name {
+            Some(name) => (Some(name), true),
+            None => (self.chosen.as_deref(), false),
+        }
+    }
 }
 
 /// Everything a check needs: the chain, the trusted parties, today.
@@ -105,6 +126,25 @@ impl<C: ChainView> Context<'_, C> {
     /// # Errors
     /// Why the identity does not hold.
     pub fn identity(&self, identity: &Identity, chat_key: &[u8]) -> Result<Checked, ChatError> {
+        self.on(self.today, identity, chat_key)
+    }
+
+    /// [`Self::identity`], whether or not its days are over: who somebody
+    /// is does not change when their phone was off for a while. For who is
+    /// in a room – not for who writes.
+    ///
+    /// # Errors
+    /// Why the identity does not hold.
+    pub fn who(&self, identity: &Identity, chat_key: &[u8]) -> Result<Checked, ChatError> {
+        let c = &identity.cert.cert;
+        self.on(
+            self.today.clamp(c.from_day, c.until_day.max(c.from_day)),
+            identity,
+            chat_key,
+        )
+    }
+
+    fn on(&self, day: u32, identity: &Identity, chat_key: &[u8]) -> Result<Checked, ChatError> {
         let c = &identity.cert.cert;
         if c.kind != Kind::Person {
             return Err(ChatError::KindNotAllowed);
@@ -113,7 +153,7 @@ impl<C: ChainView> Context<'_, C> {
             .until_day
             .checked_sub(c.from_day)
             .ok_or(ChatError::Expired)?;
-        if span >= self.cert_days || self.today < c.from_day || self.today > c.until_day {
+        if span >= self.cert_days || day < c.from_day || day > c.until_day {
             return Err(ChatError::Expired);
         }
         if c.chat_key.as_slice() != chat_key {
@@ -143,9 +183,13 @@ impl<C: ChainView> Context<'_, C> {
             }
             _ => None,
         };
+        if let Some(chosen) = &identity.chosen {
+            chosen.verify(&c.account, &c.chat_key)?;
+        }
         Ok(Checked {
             account: c.account,
             name,
+            chosen: identity.chosen.as_ref().map(|n| n.name.clone()),
         })
     }
 
@@ -157,11 +201,20 @@ impl<C: ChainView> Context<'_, C> {
         self.identity(&Identity::from_bytes(bytes)?, chat_key)
     }
 
-    /// Whether a checked member may write today; the person on success.
+    /// Whether a checked member may write in chats today.
     ///
     /// # Errors
     /// [`ChatError::Denied`].
-    pub fn writer(&self, member: &Checked) -> Result<Person, ChatError> {
+    pub fn writer(&self, member: &Checked) -> Result<Writer, ChatError> {
+        Ok(may_chat(self.chain, &member.account, self.today)?)
+    }
+
+    /// Whether a checked member may write in public today; the verified
+    /// person on success.
+    ///
+    /// # Errors
+    /// [`ChatError::Denied`].
+    pub fn poster(&self, member: &Checked) -> Result<Person, ChatError> {
         Ok(may_post(self.chain, &member.account, self.today)?)
     }
 }

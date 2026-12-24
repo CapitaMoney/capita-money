@@ -18,10 +18,16 @@ pub type Person = [u8; 32];
 pub struct AccountInfo {
     /// The keys that act for the account (keys pallet, ADR 0020).
     pub keys: Vec<DeviceKey>,
-    /// The verified person, if any (credential pallet; rule 30: document
-    /// check only).
+    /// The person the account was verified for, if any (credential pallet)
+    /// – also once the verification ran out: who the chain knows cannot
+    /// start again as somebody new.
     pub person: Option<Person>,
-    /// Active: verified in time, not closed (rules 9, 20).
+    /// Verified today: by document (rule 30), and not run out (rule 9).
+    pub verified: bool,
+    /// The person is a minor, or the chain does not say how old they are.
+    /// Of an account without a person nobody knows it: `false`.
+    pub minor: bool,
+    /// Not frozen, locked, moving or closed (rule 20).
     pub active: bool,
     /// No posting until this day (exclusive): ladder step 2 for chat
     /// violations (concept default).
@@ -105,6 +111,7 @@ impl MemoryChain {
     pub fn verify(&mut self, account: &AccountBytes, person: Person) {
         if let Some(info) = self.accounts.get_mut(account) {
             info.person = Some(person);
+            info.verified = true;
             let list = self.persons.entry(person).or_default();
             if !list.contains(account) {
                 list.push(*account);
