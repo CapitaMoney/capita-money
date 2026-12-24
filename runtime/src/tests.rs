@@ -1750,9 +1750,8 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
                     .filter(|step| state.years.has(*step))
                     .map(StepKind::name)
                     .collect::<Vec<_>>(),
-                "claimed": state.years.claimed,
+                "paid": (0..=127).filter(|y| state.years.paid >> y & 1 == 1).collect::<Vec<u16>>(),
                 "until": state.years.until,
-                "birthday": state.years.birthday,
                 "since": state.years.since.secs(),
                 "lockedCents": state.years.locked.cents(),
             },
@@ -2078,7 +2077,7 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
         // A resident of Germany under the second version: the cap of 10.00.
         state.status = AccountStatus::Active;
         // That birthday was paid above: once more, for the vector.
-        state.years.birthday = 0;
+        state.years.paid = 1 << 1;
         state.issuance.paid_until = Timestamp::from_secs(birthday - 86_400);
         let capped = due(&state, &two, birthday + 5);
         assert_eq!(capped, 1_000);
@@ -2102,9 +2101,8 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
         let three = vec![third];
         let first = u64::from(birthday_day) * 86_400;
         let flowing = YearsOfLife {
-            claimed: 1,
+            paid: 1 << 1,
             until: Some(3),
-            birthday: 0,
             since: Timestamp::from_secs(first),
             ..state.years
         };

@@ -267,8 +267,9 @@ const EVERY = ["email", "selfie", "document", "bank-cent", "address-letter", "fa
 const FLOW = { on: true, steps: [step("email", 0), step("document", 0), step("bank-cent", 1, false)], fullFrom: "document", backPayDays: 7, nextYearDays: 365 };
 /** Owner O149: every step claims a year. */
 const STEPS = { ...FLOW, steps: EVERY.map((k) => step(k, k === "email" ? 0 : 1)), backPayDays: 0 };
+const upTo = (n) => Array.from({ length: n }, (_, i) => i + 1);
 const withYears = (yearRules, mine, over = {}, cents = 0) => {
-  const v = view({ welcomed: false, ...over, years: { proven: [], claimed: 0, until: null, birthday: 0, since: T0, lockedCents: 0, ...mine } }, cents);
+  const v = view({ welcomed: false, ...over, years: { proven: [], paid: [], until: null, since: T0, lockedCents: 0, ...mine } }, cents);
   const dose = { workingAgeLid: false, elderlyFactorPpm: 1000000 };
   v.rules = [{ ...rules[0], claimWindow: 0, issuance: { ...issuance, policy: { payout: "age-ladder" }, dose, years: yearRules } }];
   return v;
@@ -285,12 +286,12 @@ test("the past flows in, a year of life a week, while the check holds", () => {
   const short = withYears(FLOW, { proven: ["document"], until: 36 }, { levelUntil: T0 + 10 * DAY });
   assert.equal(M.pastDue(short, ms(T0 + 100 * DAY)), 100);
   // All of childhood is paid, or the rules have it off: nothing flows.
-  assert.equal(M.pastDue(withYears(FLOW, { claimed: 36, until: 36 }), ms(T0 + 100 * DAY)), 0);
+  assert.equal(M.pastDue(withYears(FLOW, { paid: upTo(36), until: 36 }), ms(T0 + 100 * DAY)), 0);
   assert.equal(M.pastDue(withYears({ ...FLOW, on: false }, { until: 36 }), ms(T0 + 100 * DAY)), 0);
   assert.equal(M.nextPast(withYears({ ...FLOW, on: false }, { until: 36 }), ms(T0)), null);
   // The years began on the chain long after this member came: the first is
   // due at once, as on the ledger, then one a week.
-  const member = withYears(FLOW, { until: 36, claimed: 1 });
+  const member = withYears(FLOW, { until: 36, paid: upTo(1) });
   const [on] = member.rules;
   const began = T0 + 50 * DAY;
   member.rules = [{ ...on, issuance: { ...on.issuance, years: { ...FLOW, on: false } } }, { ...on, validFrom: began }];
@@ -303,17 +304,17 @@ test("the past flows in, a year of life a week, while the check holds", () => {
 test("a birthday paid before does not pay again, and none pays before the document", () => {
   const due = (mine) => M.birthdaysDue(withYears(FLOW, mine), ms(BIRTHDAY + 5));
   assert.equal(due({ until: 36 }), 3700);
-  assert.equal(due({ until: 36, birthday: 37 }), 0);
-  assert.equal(due({ until: 40, claimed: 38 }), 0);
+  assert.equal(due({ until: 36, paid: [37] }), 0);
+  assert.equal(due({ until: 40, paid: upTo(38) }), 0);
   assert.equal(due({ until: null }), 0);
 });
 
 test("what came before the document stays in the account", () => {
-  const v = withYears(STEPS, { proven: ["selfie"], claimed: 1, lockedCents: 100 }, {}, 150);
+  const v = withYears(STEPS, { proven: ["selfie"], paid: upTo(1), lockedCents: 100 }, {}, 150);
   assert.equal(M.lockedCents(v), 100);
   assert.equal(M.spendableCents(v), 50, "what somebody sent is free");
   // Still waiting for the hold: not in the balance yet, nothing to subtract.
-  assert.equal(M.spendableCents(withYears(STEPS, { claimed: 1, lockedCents: 100 }, { carriedCents: 100 }, 50)), 50);
+  assert.equal(M.spendableCents(withYears(STEPS, { paid: upTo(1), lockedCents: 100 }, { carriedCents: 100 }, 50)), 50);
 });
 
 test("one card at a time: the next step, in the order of the rules", () => {
@@ -323,11 +324,11 @@ test("one card at a time: the next step, in the order of the rules", () => {
   assert.equal(next(FLOW, { proven: ["document"], until: 36 }), null, "a closed step has no card");
   // O149: year by year.
   assert.deepEqual(next(STEPS, {}), { kind: "selfie", year: 1, cents: 100, t: ms(T0) });
-  assert.deepEqual(next(STEPS, { proven: ["selfie"], claimed: 1 }), { kind: "document", year: 2, cents: 200, t: ms(T0) });
-  assert.equal(next(STEPS, { proven: ["selfie", "document"], claimed: 2, until: 36 }).kind, "bank-cent");
-  assert.equal(next(STEPS, { proven: ["selfie", "document"], claimed: 2, until: 2 }), null, "a child of two has no third year");
+  assert.deepEqual(next(STEPS, { proven: ["selfie"], paid: upTo(1) }), { kind: "document", year: 2, cents: 200, t: ms(T0) });
+  assert.equal(next(STEPS, { proven: ["selfie", "document"], paid: upTo(2), until: 36 }).kind, "bank-cent");
+  assert.equal(next(STEPS, { proven: ["selfie", "document"], paid: upTo(2), until: 2 }), null, "a child of two has no third year");
   // Who stops: the yearly look into the camera, when the year is over.
-  const stopped = { proven: ["selfie"], claimed: 1 };
+  const stopped = { proven: ["selfie"], paid: upTo(1) };
   assert.deepEqual(next(STEPS, stopped, {}, ["face-check"]), { kind: "face-check", year: 2, cents: 200, t: ms(T0 + 365 * DAY) });
   // Only what the identity service can check; nothing while off or locked.
   assert.equal(next(STEPS, {}, {}, []), null);

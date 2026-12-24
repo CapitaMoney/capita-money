@@ -731,7 +731,7 @@ pub mod pallet {
         #[pallet::call_index(8)]
         #[pallet::weight(T::WeightInfo::present()
             .saturating_add(T::Rules::prove_weight())
-            .saturating_add(T::DbWeight::get().reads_writes(1, 2)))]
+            .saturating_add(T::DbWeight::get().reads_writes(2, 3)))]
         pub fn prove(origin: OriginFor<T>, claim: Claim, signature: Signature) -> DispatchResult {
             let who = ensure_signed(origin)?;
             ensure!(
@@ -1302,7 +1302,8 @@ pub mod pallet {
         /// What it costs that the proven steps go along with a move.
         fn steps_weight() -> Weight {
             let steps = StepKind::ALL.len() as u64;
-            T::DbWeight::get().reads_writes(steps.saturating_add(1), steps.saturating_mul(3))
+            let reads = steps.saturating_mul(2).saturating_add(1);
+            T::DbWeight::get().reads_writes(reads, steps.saturating_mul(4))
         }
 
         fn refused(error: CredentialError) -> DispatchError {

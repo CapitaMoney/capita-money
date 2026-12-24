@@ -8,13 +8,13 @@ The owner first (O149) wanted a stair: e-mail = newborn, 0 Givens; each further 
 Both are one engine with other rule values. The rules file holds O150; every step of O149 is in the table, those not in use closed.
 
 ## Decision
-- **One counter per account** (`capita_core::issuance::years`): how many years of life have been paid from below, and up to which year the past goes. Birthdays pay the years above. A year is never on both sides, so whatever comes in whatever order, no year pays twice – also when the rules change in between: a birthday paid while the years were off ends the past just below it.
+- **One bit per year and account** (`capita_core::issuance::years`): which years of life were paid, whoever paid them – a step, the flow of the past, a birthday, the welcome gift (year 1). Nothing pays a year whose bit is set. So no year pays twice, in whatever order steps, documents and new rules come, and no year is lost for another one. Beside it stands where the past ends (`until`): up to there years flow in, above it birthdays pay.
 - **What a year pays** = what its birthday would pay. With the age ladder on its first step that is 1 Given per year of age; with the use signals off (`issuance.dose.signals = false`) the step stays where it is, on a new chain the first. While the years are on there is no separate welcome gift.
 - **Ways to a past year:** a step of the table that is open (each once, `credential.prove`) · the flow after the step `full_from`, one year every `back_pay_days`, only while the verification holds · for who stopped before `full_from`, one year every `next_year_days`, each with a face check.
 - **What stays:** seven days before new Givens can be used; before `full_from` nothing leaves the account (paid, given, lent, moved away). What is still locked when an account closes is gone.
 - **The document begins the hold anew.** Only now can it show that this person has another account.
 - **Payday = the birthday**, once a document proves the date. Nothing before it is paid by date.
-- **A corrected date of birth** pays no year again: until a birthday was paid, the end of the past moves with the date; after that only down. A birthday at or below the highest one paid pays nothing.
+- **A corrected date of birth** moves the end of the past by as many years. Years paid stay paid, whatever date they were paid under; all others can still come.
 - **A step is a claim** of an identity service with one attribute (number 1000 + step), without name and date of birth. Its reference is the keyed hash of what was proven (a bank account, an address). The chain gives each reference to one person per step. When an account moves, its steps go along. What the new key proved before is given back with its year; the person may prove it again. The document is never such a claim: it makes a member.
 - **Bank cent and address letter:** an interface with stand-ins in the tests (`services/issuer/src/steps.rs`). No bank, no post, no way to reach it from outside, and both steps are closed in the rules.
 - **App:** plain cards on the home screen, one at a time, German and English: the document, the next step ("to claim your 3rd year …"), how much of the past has come and when the next year does. A card for a step appears only when the rules offer it and the app has a screen for it; today that is the document.
@@ -31,7 +31,7 @@ Both are one engine with other rule values. The rules file holds O150; every ste
 Accounts and rule versions carry new fields. `ToV2` (`pallets/capita/src/migrations.rs`) converts them in the block of the update; the rehearsal runs it on states of runtime 32 (`runtime/states/32/`). Nobody's balance changes. When the years are switched on later, members get what everybody gets: the years they were paid as birthdays do not come again, the past before them flows in, less the welcome gift.
 - **Limit:** one block converts about 10 000 accounts. More need a migration over several blocks, before such a chain exists.
 - App and chain go together: the new app reads the new form only. `transaction_version` rises to 7, for the form of the rules in `enact_params` changed.
-- Whose date of birth was corrected before this update may get one birthday again: the old records do not say which were paid.
+- The old records do not say which birthdays were paid. Those between the opening of the account and today count as paid, also one missed because the check had run out: it matters only if the date of birth is corrected later. Whose date was corrected before this update may get one birthday again.
 
 **Switching it on:** at the beginning of a day (UTC; anything else is refused, for the numbers of a day follow the rules at its beginning), with no rate on the ladder: `on = true`, `payout.policy = "age-ladder"`, `params_version` + 1, `enact_params`; and `update_issuer` with the step attributes if steps besides the document are opened.
 
@@ -71,15 +71,17 @@ Accounts and rule versions carry new fields. `ToV2` (`pallets/capita/src/migrati
 `no_year_of_life_pays_twice` mixes steps, documents with two dates and claims at random. The storms ([ADR 0081](0081-red-team.md)) run with the years on in two of three.
 
 ## Consequences
-- **With the years off one thing changes:** after a corrected date of birth a birthday that was paid already does not pay again. Before, it did.
+- **With the years off one thing changes:** after a corrected date of birth a birthday that was paid already does not pay again. Before, it did. (And nobody is paid for a year of life above 127.)
 - Weights of all calls that account an account rise by 70 reads, on or off.
 - If more than 70 past years are due in one call (only with a year a day), or `min_level` falls while an account sleeps, the rest comes later than for somebody who claims often. Nothing is lost.
 
 ## Review
-A review with fresh eyes before the merge (2026-12-24) found no way to be paid twice or to spend what is locked under the rules in the file, and ten faults that would show once rules change on a running chain. All are repaired, each money fault with a test: a birthday paid while the years were off flowed in again; the welcome gift came on top of a claimed first year; a date corrected by a check too weak to count was forgotten; switching on in the middle of a day priced the first year by the old formula; the app did not offer the past to members from before; a lender or the holding fee could reach locked Givens; uncounted work when a membership ends; the call version; a step held by a key that no longer counts. The random test that now changes the rules as well (200 000 histories) found one more: a gift to a baby whose date of birth was wrong.
+Two rounds with fresh eyes before the merge (2026-12-24) found no way to be paid twice or to spend what is locked under the rules in the file, but faults that would show once rules change on a running chain: a birthday paid while the years were off flowed in again; the welcome gift came on top of a claimed first year; a date corrected by a check too weak to count was forgotten; switching on in the middle of a day priced the first year by the old formula; a lender or the holding fee could reach locked Givens; the app did not offer the past to members from before; uncounted work; the call version; a step held by a key that no longer counts. Repaired, the money faults each with a test. Left as it is, for it only delays: the third point of the consequences.
+
+The random test `no_change_of_the_rules_pays_a_year_twice` now changes the rules as well and compares to the cent what was created with the years marked as paid. It ran once with 200 000 histories; in the checks it runs with 4 000.
 
 ## Alternatives
-- *A list of the years paid:* a bit for each year instead of a counter. Bigger, and it allows gaps no rule asks for.
+- *A counter from below and the highest birthday paid from above* instead of a bit per year, as built first: 12 bytes less per account. The review showed that a misread date of birth then costs years that were never paid, and that every change of rules needs its own special case.
 - *The whole past at once with the document:* one stolen document would bring up to 1 830 Givens on one day; the flow stops when the account does.
 - *A pot from which the past is paid:* would need a stock; every Given is made for one person (rule 4).
 
