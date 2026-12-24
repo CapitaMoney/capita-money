@@ -3341,7 +3341,7 @@ fn a_secret_poll_on_the_test_chain() {
                 "min": counted.min, "max": counted.max,
                 "opens": counted.opens, "closes": counted.closes,
                 "root": counted.root, "censusSize": counted.census_size, "censusVersion": counted.census_version,
-                "scope": counted.scope, "key": counted.key, "voters": counted.voters,
+                "scope": counted.scope, "key": counted.key, "voters": counted.voters, "eligible": counted.eligible,
                 "result": [1, 0],
             },
             "pollText": {

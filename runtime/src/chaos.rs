@@ -746,7 +746,9 @@ pub(crate) fn holds() -> Result<(), String> {
         }
     }
     // One place in the census for one person, and each place somebody's.
-    let mut places: Vec<u32> = pallet_capita_ballot::LeafOf::<Runtime>::iter_values().collect();
+    let mut places: Vec<u32> = pallet_capita_ballot::LeafOf::<Runtime>::iter_values()
+        .map(|place| place.leaf)
+        .collect();
     places.sort_unstable();
     let mut living: Vec<u32> = Vec::new();
     for page in 0..=pallet_capita_ballot::LeafCount::<Runtime>::get() / pallet_capita_ballot::PAGE {
@@ -760,6 +762,16 @@ pub(crate) fn holds() -> Result<(), String> {
         return Err(format!(
             "places of voters {places:?}, but living {living:?}"
         ));
+    }
+    // Every other place waits to be filled again.
+    let (first, end) = pallet_capita_ballot::EmptiedEnds::<Runtime>::get();
+    let count = |n: usize| u32::try_from(n).unwrap();
+    let voters = pallet_capita_ballot::Voters::<Runtime>::get();
+    if count(living.len()) != voters
+        || pallet_capita_ballot::LeafCount::<Runtime>::get() - voters != end - first
+        || count(pallet_capita_ballot::Emptied::<Runtime>::iter_keys().count()) != end - first
+    {
+        return Err(format!("{voters} voters, but living {living:?}"));
     }
     for (child, (family, _)) in pallet_capita_family::Children::<Runtime>::iter() {
         if !pallet_capita_family::OfFamily::<Runtime>::contains_key(&family, &child) {

@@ -232,16 +232,24 @@ export function install(core) {
     return leaf === null || leaf.removed !== null;
   }
   const placeEnded = () => t("Your place in the polls ended when your verification did, or with a new phone. Take part again on the list of polls: you can vote in the next one.");
+  /** Whether the node has seen the census this phone joined. */
+  async function knowsMyPlace() {
+    const placed = store.get("placed");
+    if (placed === null) return false; // joined before this was kept
+    const raw = await D.read(V.at.censusVersion());
+    return !!raw && new DataView(raw.buffer, raw.byteOffset).getUint32(0, true) >= Number(placed);
+  }
   /** Once each time the app runs: better learnt here than in a poll that opened meanwhile. */
   let placeSeen = false;
   async function lookForPlace() {
     if (placeSeen || !secret() || !D.ready()) return;
     placeSeen = true;
     const mine = secret();
-    // Only what the chain says it emptied: a node that is behind shows no
-    // leaf at all.
     const leaf = await leafOf((await keys())[0].commitment);
-    if (!leaf || leaf.removed === null || secret() !== mine) return;
+    // No leaf at all: emptied and filled by somebody else since – or the node
+    // is behind, and does not know of this phone yet.
+    if (!leaf && !(await knowsMyPlace())) return;
+    if ((leaf && leaf.removed === null) || secret() !== mine) return;
     retire();
     toast(placeEnded());
     $("#polls-join").hidden = false;
@@ -273,6 +281,7 @@ export function install(core) {
   function words(e) {
     const m = String(e?.message ?? e);
     if (/NotAPerson|not.*person/i.test(m)) return t("Only verified persons take part in polls. Verify first.");
+    if (/not taken in/i.test(m)) return t("The network did not take this phone in. Only verified persons take part, and with a new phone you can join a day after the last time.");
     if (/not in the census/i.test(m)) return t("This poll opened before this phone took part. You can vote in the next one.");
     return t("That did not work. Try again.");
   }
@@ -316,8 +325,9 @@ export function install(core) {
       const { call } = m.run("register", { commitment: made.commitment });
       await D.act(Uint8Array.from(call.match(/../g), (h) => parseInt(h, 16)), t("Take part in polls"));
       // The chain counts the call even when it refuses to do it.
-      if (!await D.waitFor(async () => !!(await leafOf(made.commitment)), 20)) throw new Error("NotAPerson");
+      if (!await D.waitFor(async () => !!(await leafOf(made.commitment)), 20)) throw new Error("not taken in");
       store.set("secret", made.secret);
+      store.set("placed", String((await leafOf(made.commitment)).placed));
       toast(t("You take part in polls from now on."));
       // now, not at the first vote: then somebody may stand beside the voter
       if (RULES.safePin && !stored("pins")) { backTo = "polls"; return go("pins"); }
@@ -428,7 +438,7 @@ export function install(core) {
       row.append(c, document.createTextNode(text), bar);
       box.append(row);
     });
-    box.append(Object.assign(document.createElement("p"), { className: "fine", textContent: t("{voters} of {census} took part.", { voters: p.voters, census: p.censusSize }) }));
+    box.append(Object.assign(document.createElement("p"), { className: "fine", textContent: t("{voters} of {census} took part.", { voters: p.voters, census: p.eligible }) }));
   }
 
   // ------------------------------------------------------------ the look into the camera
@@ -568,7 +578,7 @@ export function install(core) {
   // Whoever leaves the network leaves the right to vote behind: a new account
   // on this phone must not find the voter's secret, nor choose its PINs.
   bus.on("core.network.left", () => {
-    for (const name of ["secret", "pins", "wrong", "hints", "secrets.before"]) store.del(name);
+    for (const name of ["secret", "pins", "wrong", "hints", "secrets.before", "placed"]) store.del(name);
     forgotten = false;
   });
 

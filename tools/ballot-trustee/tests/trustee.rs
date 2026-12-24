@@ -377,6 +377,7 @@ fn closed_poll(chain: &Memory, number: u32, counts: &[u64], rng: &mut StdRng) ->
         key,
         voters: u32::try_from(counts.iter().sum::<u64>()).unwrap(),
         result: None,
+        eligible: 3,
     };
     chain.put(at::poll(number), &poll);
     chain.put(at::tally(number), &tally);

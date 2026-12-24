@@ -91,6 +91,7 @@ impl pallet_capita_ballot::Config for Test {
     type Membership = capita_ballot::Groth16Poseidon;
     type Count = capita_ballot::HomomorphicElGamal;
     type CensusDepth = ConstU8<DEPTH>;
+    type JoinAgain = ConstU64<DAY>;
     type Trustees = ConstU32<5>;
     type Threshold = ConstU32<3>;
     type MaxOptions = ConstU32<8>;

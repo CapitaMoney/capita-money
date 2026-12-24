@@ -371,6 +371,8 @@ pub struct Poll {
     pub voters: u32,
     /// The count.
     pub result: Option<Vec<u64>>,
+    /// Voters in the census at the opening.
+    pub eligible: u32,
 }
 
 // ------------------------------------------------------------ the trustee's folder

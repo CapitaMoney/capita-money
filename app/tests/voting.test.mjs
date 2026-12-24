@@ -59,7 +59,7 @@ test("stored values decode to what the runtime says they mean", () => {
   const p = V.decodePoll(fromHex(vectors.poll.value));
   assert.equal(p.question, vectors.poll.question);
   assert.deepEqual(p.options, vectors.poll.options);
-  for (const k of ["min", "max", "opens", "closes", "censusSize", "censusVersion", "voters"]) assert.equal(p[k], vectors.poll[k], k);
+  for (const k of ["min", "max", "opens", "closes", "censusSize", "censusVersion", "voters", "eligible"]) assert.equal(p[k], vectors.poll[k], k);
   for (const k of ["root", "scope", "key"]) assert.equal(p[k], vectors.poll[k], k);
   assert.deepEqual(p.result, vectors.poll.result);
   assert.equal(V.decodeStoredBallot(fromHex(vectors.storedBallot.value)).round, vectors.storedBallot.round);

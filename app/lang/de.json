@@ -263,6 +263,7 @@
  "Closed {day} · counted": "Geschlossen am {day} · ausgezählt",
  "Closed {day} · being counted": "Geschlossen am {day} · wird ausgezählt",
  "Closed {day} · not counted in time": "Geschlossen am {day} · nicht rechtzeitig ausgezählt",
+ "The network did not take this phone in. Only verified persons take part, and with a new phone you can join a day after the last time.": "Das Netz hat dieses Telefon nicht aufgenommen. Nur verifizierte Personen nehmen teil, und mit einem neuen Telefon geht das frühestens einen Tag nach dem letzten Mal.",
  "Only verified persons take part in polls. Verify first.": "Nur verifizierte Personen nehmen an Abstimmungen teil. Verifizieren Sie sich zuerst.",
  "Your place in the polls ended when your verification did, or with a new phone. Take part again on the list of polls: you can vote in the next one.": "Ihr Platz in den Abstimmungen endete mit Ihrer Prüfung oder mit einem neuen Telefon. Nehmen Sie in der Liste der Abstimmungen erneut teil: Bei der nächsten können Sie abstimmen.",
  "This poll opened before this phone took part. You can vote in the next one.": "Diese Abstimmung begann, bevor dieses Telefon teilnahm. Bei der nächsten können Sie abstimmen.",

@@ -464,6 +464,7 @@ fn the_overview_lists_every_rule_with_its_status() {
     assert_eq!(line("voting.pin_tries").value, "5");
     assert_eq!(line("voting.pin_wait").value, "15 minutes");
     assert_eq!(line("voting.council_step").value, "3 days");
+    assert_eq!(line("voting.join_again").value, "1 day");
     assert_eq!(line("ondevice.policy").value, "phone");
     assert_eq!(line("ondevice.same_person").value, "36.3 %");
     assert_eq!(line("ondevice.blink").value, "true");
