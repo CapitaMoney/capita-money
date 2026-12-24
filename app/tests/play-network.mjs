@@ -17,6 +17,7 @@
 //   /play/sell?cents=66500               members sold each other this much (market revenue, no money moves)
 //   …&who=<account>                      that account instead of the newest (tests/phones: several phones, one network)
 //   /play/name?name=Ada+Example&who=…    a signed name card for the chat (hex; tests/phones/chat.mjs)
+//   /play/petitions                      the network has the petition door open (ADR 0130), with a poll and three petitions
 //   /play/code                           the payment code of "Ben", an account that can be paid
 
 import { createServer } from "node:http";
@@ -29,6 +30,7 @@ import * as K from "../chain/keys.js";
 import * as C from "../chain/calls.js";
 import { twox64, twox128 } from "../chain/xxhash.js";
 import * as M from "../features/wallet/money.js";
+import * as V from "../features/voting/chain.js";
 import { ageAt } from "../features/wallet/logic.js";
 
 const port = Number(process.argv[2] ?? 8000);
@@ -149,9 +151,18 @@ function nameCard(account, name) {
   return K.hex(K.concat(card, Uint8Array.from(sign(null, K.concat(utf8("capita/name-card/v1"), card), service.privateKey))));
 }
 
+/** Bytes of a proof of membership; its length stands before it in two bytes. */
+const PROOF = 128;
 /** One transaction: `keys.open` or `keys.act` around a call of the money screens. */
 function submit(bytes) {
   let i = [1, 2, 4][bytes[0] & 3] ?? 1; // the compact length
+  // An opening (0) or a signature (1) of a petition: only the mark is kept.
+  if (bytes[i] === 4 && bytes[i + 1] === 32) {
+    const [call, number] = [bytes[i + 2], new DataView(bytes.buffer, bytes.byteOffset + i + 3, 4).getUint32(0, true)];
+    const mark = bytes.slice(bytes.length - 32 - 2 - PROOF, bytes.length - 2 - PROOF);
+    storage.set(K.hex(V.petitionAt[call ? "signer" : "opener"](number, K.hex(mark))), () => new Uint8Array([1]));
+    return;
+  }
   if (bytes[i++] !== 4 || bytes[i++] !== C.PALLETS.keys) throw new Error("not a call this play network knows");
   const kind = bytes[i++];
   let id = null;
@@ -177,8 +188,30 @@ function submit(bytes) {
   }
 }
 
+// ---------------------------------------------------------------- polls and petitions
+/** The runtime's own values (vectors), with times of today: one collects signatures, one is over, one was taken down. */
+function petitions() {
+  const vectors = (name) => JSON.parse(readFileSync(new URL(`../features/voting/${name}`, import.meta.url), "utf8"));
+  const X = vectors("petition-vectors.json"), P = vectors("vectors.json");
+  const put = (key, bytes) => storage.set(K.hex(key), () => bytes);
+  const until = (v, at, days) => { const b = K.fromHex(v); new DataView(b.buffer, b.byteOffset).setBigUint64(at < 0 ? b.length + at : at, BigInt(secs() + days * 86400), true); return b; };
+  for (const v of [P.nextPoll, P.poll, P.leaves, X.report, X.proposal]) put(K.fromHex(v.at), K.fromHex(v.value));
+  const at = V.petitionAt, words = K.fromHex(X.words.value);
+  put(at.nextRoll(), K.u32le(1));
+  put(at.roll(0), until(X.roll.value, -16, 20)); // the last field but one
+  put(at.next(), K.u32le(3));
+  put(at.petition(0), K.fromHex(X.done.value));
+  put(at.petition(1), until(X.collecting.value, X.topic.length + 15, 60)); // after topic, core, roll, needed, signatures, stage
+  put(at.petition(2), K.fromHex(X.done.value));
+  put(at.words(0), words);
+  put(at.words(1), words);
+  put(at.removed(2), K.fromHex(X.removed.value));
+  return "The petition door is open: a poll and three petitions.";
+}
+
 // ---------------------------------------------------------------- the play buttons
 function play(path, q) {
+  if (path === "petitions") return petitions();
   if (path === "code") return `capita:pay?a=${K.hex(ben.id)}&s=${encodeURIComponent(origin + "/svc/")}&n=Ben`;
   const who = q.get("who") ? accounts.get(q.get("who")) : newest;
   if (!who) return q.get("who") ? null : "Open the app first and give a name: there is no account yet.";

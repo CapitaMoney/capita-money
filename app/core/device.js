@@ -95,7 +95,7 @@ async function rpc(method, params = []) {
     });
     j = await r.json();
   }
-  if (j.error) throw new Error(t(C.refusalWords(j.error)));
+  if (j.error) throw Object.assign(new Error(t(C.refusalWords(j.error))), { data: j.error.data });
   return j.result;
 }
 /** Whether this device checks the chain itself (light client). */

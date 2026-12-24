@@ -763,6 +763,56 @@ pub struct VotingRules {
     pub pin_wait: Rule<Span>,
 }
 
+/// The petition door (rule 22, ADR 0130): how a rule comes up for a vote.
+/// Read by the chain (`pallet-capita-petition`) and the app's voting
+/// feature, not by the core.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PetitionRules {
+    /// Whether the door is there at all.
+    pub on: Rule<bool>,
+    /// Signatures needed, as a share of the verified members …
+    pub signatures: Rule<Percent>,
+    /// … and at least so many.
+    pub fewest_signatures: Rule<u32>,
+    /// How long a topic rests once a petition on it got through.
+    pub topic_pause: Rule<Span>,
+    /// How often the list of who can sign is frozen anew.
+    pub roll_every: Rule<Span>,
+    /// How long the petitions of a topic collect.
+    pub collect: Rule<Span>,
+    /// How long after the first one others may join in.
+    pub companions: Rule<Span>,
+    /// Shortest discussion.
+    pub discussion: Rule<Span>,
+    /// How long the report on a core rule is public before the proposal.
+    pub report: Rule<Span>,
+    /// The same for an ordinary rule.
+    pub report_ordinary: Rule<Span>,
+    /// How long the proposal is public before the vote.
+    pub proposal: Rule<Span>,
+    /// How long the authority may take for each of its answers.
+    pub answer_max: Rule<Span>,
+    /// How long the vote is open.
+    pub vote: Rule<Span>,
+    /// Votes needed, as a share of the verified members …
+    pub quorum: Rule<Percent>,
+    /// … and at least so many; a core rule needs twice as many.
+    pub fewest_votes: Rule<u32>,
+    /// Share of the votes a change of a core rule needs.
+    pub core_majority: Rule<Percent>,
+    /// Rules of the register that are not core.
+    pub ordinary: Rule<Vec<String>>,
+    /// Longest title, in bytes.
+    pub max_title: Rule<u32>,
+    /// Petitions and signatures one block takes.
+    pub per_block: Rule<u32>,
+}
+
+/// The topic of a petition that is about no rule of the register: something
+/// new. It counts as core.
+pub const TOPIC_NEW: &str = "new";
+
 /// Names of the membership proofs `capita-ballot` implements.
 pub const PROOF_SYSTEMS: &[&str] = &["groth16-bn254-poseidon"];
 /// Names of the count methods `capita-ballot` implements.
@@ -1148,6 +1198,8 @@ pub struct RuleSet {
     pub chat: ChatRules,
     /// The secret ballot.
     pub voting: VotingRules,
+    /// The petition door.
+    pub petition: PetitionRules,
     /// The face check and liveness of a document verification.
     pub ondevice: OndeviceRules,
     /// The shared secret of the person key.
@@ -1600,6 +1652,7 @@ impl RuleSet {
             ));
         }
         self.check_voting()?;
+        self.check_petition()?;
         self.check_ondevice()?;
         self.check_content()?;
         self.check_funnel()?;
@@ -1737,6 +1790,112 @@ impl RuleSet {
         }
         if !(1..=4000).contains(&v.max_text.value) {
             return Err(Error::at("voting.max_text", "between 1 and 4000"));
+        }
+        Ok(())
+    }
+
+    /// What a petition may be about, and whether it is a core rule: every
+    /// rule of the register, and something new.
+    pub fn topics(&self) -> impl Iterator<Item = (&str, bool)> {
+        self.register
+            .iter()
+            .map(|e| {
+                let id = e.id.as_str();
+                (id, !self.petition.ordinary.value.iter().any(|o| o == id))
+            })
+            .chain(core::iter::once((TOPIC_NEW, true)))
+    }
+
+    fn check_petition(&self) -> Result<(), Error> {
+        let p = &self.petition;
+        for (path, span) in [
+            ("petition.topic_pause", &p.topic_pause),
+            ("petition.roll_every", &p.roll_every),
+            ("petition.collect", &p.collect),
+            ("petition.companions", &p.companions),
+            ("petition.discussion", &p.discussion),
+            ("petition.report", &p.report),
+            ("petition.report_ordinary", &p.report_ordinary),
+            ("petition.proposal", &p.proposal),
+            ("petition.answer_max", &p.answer_max),
+        ] {
+            if !(10..=10 * 365 * 86_400).contains(&span.value.0.secs()) {
+                return Err(Error::at(path, "between 10 seconds and ten years"));
+            }
+        }
+        for (path, share) in [
+            ("petition.signatures", &p.signatures),
+            ("petition.quorum", &p.quorum),
+        ] {
+            if !(1..=500_000).contains(&share.value.0.ppm()) {
+                return Err(Error::at(path, "above 0 % and at most 50 %"));
+            }
+        }
+        if !(500_001..=1_000_000).contains(&p.core_majority.value.0.ppm()) {
+            return Err(Error::at(
+                "petition.core_majority",
+                "more than 50 % and at most 100 %",
+            ));
+        }
+        if p.fewest_signatures.value == 0 || p.fewest_votes.value == 0 || p.per_block.value == 0 {
+            return Err(Error::at(
+                "petition.fewest_signatures",
+                "fewest_signatures, fewest_votes and per_block must be above zero",
+            ));
+        }
+        if p.companions.value.0 > p.collect.value.0 {
+            return Err(Error::at(
+                "petition.companions",
+                "not longer than petition.collect",
+            ));
+        }
+        // A roll is kept for its petitions: the ballot has room for 64
+        // versions of the census in use, and the polls need most of it.
+        let kept = p
+            .collect
+            .value
+            .0
+            .secs()
+            .div_ceil(p.roll_every.value.0.secs());
+        if kept > 8 {
+            return Err(Error::at(
+                "petition.roll_every",
+                "at least one eighth of petition.collect",
+            ));
+        }
+        let vote = p.vote.value.0;
+        if vote < self.voting.min_duration.value.0 || vote > self.voting.max_duration.value.0 {
+            return Err(Error::at(
+                "petition.vote",
+                "between voting.min_duration and voting.max_duration",
+            ));
+        }
+        if !(1..=self.voting.max_text.value / 2).contains(&p.max_title.value) {
+            return Err(Error::at(
+                "petition.max_title",
+                "between 1 and half of voting.max_text",
+            ));
+        }
+        if let Some(unknown) = p
+            .ordinary
+            .value
+            .iter()
+            .find(|id| !self.register.iter().any(|e| &e.id == *id))
+        {
+            return Err(Error::at(
+                "petition.ordinary",
+                format!("\"{unknown}\" is no rule of the register"),
+            ));
+        }
+        if self
+            .register
+            .iter()
+            .any(|e| e.id.len() > 63 || e.id == TOPIC_NEW)
+        {
+            return Err(Error::at(
+                "register",
+                "an id has at most 63 letters and is not \"new\": it is a topic of petitions",
+            ));
         }
         Ok(())
     }
@@ -2710,6 +2869,84 @@ impl RuleSet {
                 v.pin_tries.value.to_string(),
             ),
             value("voting.pin_wait", &v.pin_wait, v.pin_wait.value.to_string()),
+        ]);
+        let p = &self.petition;
+        lines.extend([
+            value("petition.on", &p.on, p.on.value.to_string()),
+            value(
+                "petition.signatures",
+                &p.signatures,
+                p.signatures.value.to_string(),
+            ),
+            value(
+                "petition.fewest_signatures",
+                &p.fewest_signatures,
+                p.fewest_signatures.value.to_string(),
+            ),
+            value(
+                "petition.topic_pause",
+                &p.topic_pause,
+                p.topic_pause.value.to_string(),
+            ),
+            value(
+                "petition.roll_every",
+                &p.roll_every,
+                p.roll_every.value.to_string(),
+            ),
+            value("petition.collect", &p.collect, p.collect.value.to_string()),
+            value(
+                "petition.companions",
+                &p.companions,
+                p.companions.value.to_string(),
+            ),
+            value(
+                "petition.discussion",
+                &p.discussion,
+                p.discussion.value.to_string(),
+            ),
+            value("petition.report", &p.report, p.report.value.to_string()),
+            value(
+                "petition.report_ordinary",
+                &p.report_ordinary,
+                p.report_ordinary.value.to_string(),
+            ),
+            value(
+                "petition.proposal",
+                &p.proposal,
+                p.proposal.value.to_string(),
+            ),
+            value(
+                "petition.answer_max",
+                &p.answer_max,
+                p.answer_max.value.to_string(),
+            ),
+            value("petition.vote", &p.vote, p.vote.value.to_string()),
+            value("petition.quorum", &p.quorum, p.quorum.value.to_string()),
+            value(
+                "petition.fewest_votes",
+                &p.fewest_votes,
+                p.fewest_votes.value.to_string(),
+            ),
+            value(
+                "petition.core_majority",
+                &p.core_majority,
+                p.core_majority.value.to_string(),
+            ),
+            value(
+                "petition.ordinary",
+                &p.ordinary,
+                format!("{:?}", p.ordinary.value),
+            ),
+            value(
+                "petition.max_title",
+                &p.max_title,
+                p.max_title.value.to_string(),
+            ),
+            value(
+                "petition.per_block",
+                &p.per_block,
+                p.per_block.value.to_string(),
+            ),
         ]);
         let o = &self.ondevice;
         lines.extend([

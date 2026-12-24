@@ -422,6 +422,72 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
          \x20   /// (`voting.send_delay`).\n\
          \x20   pub const VOTING_SEND_DELAY: capita_core::types::Duration =\n\
          \x20       capita_core::types::Duration::from_secs({v_delay});\n\
+         \x20   /// Whether the petition door is there\n\
+         \x20   /// (`petition.on`).\n\
+         \x20   pub const PETITION_ON: bool = {p_on};\n\
+         \x20   /// Signatures needed, in parts per million of the members\n\
+         \x20   /// (`petition.signatures`).\n\
+         \x20   pub const PETITION_SHARE_PPM: u32 = {p_share};\n\
+         \x20   /// And at least so many\n\
+         \x20   /// (`petition.fewest_signatures`).\n\
+         \x20   pub const PETITION_FEWEST: u32 = {p_fewest};\n\
+         \x20   /// How long a topic rests\n\
+         \x20   /// (`petition.topic_pause`).\n\
+         \x20   pub const PETITION_TOPIC_PAUSE: capita_core::types::Duration =\n\
+         \x20       capita_core::types::Duration::from_secs({p_pause});\n\
+         \x20   /// How often who can sign is frozen anew\n\
+         \x20   /// (`petition.roll_every`).\n\
+         \x20   pub const PETITION_ROLL_EVERY: capita_core::types::Duration =\n\
+         \x20       capita_core::types::Duration::from_secs({p_roll});\n\
+         \x20   /// How long petitions collect\n\
+         \x20   /// (`petition.collect`).\n\
+         \x20   pub const PETITION_COLLECT: capita_core::types::Duration =\n\
+         \x20       capita_core::types::Duration::from_secs({p_collect});\n\
+         \x20   /// How long others may join in\n\
+         \x20   /// (`petition.companions`).\n\
+         \x20   pub const PETITION_COMPANIONS: capita_core::types::Duration =\n\
+         \x20       capita_core::types::Duration::from_secs({p_companions});\n\
+         \x20   /// Shortest discussion\n\
+         \x20   /// (`petition.discussion`).\n\
+         \x20   pub const PETITION_DISCUSSION: capita_core::types::Duration =\n\
+         \x20       capita_core::types::Duration::from_secs({p_discussion});\n\
+         \x20   /// How long a core rule's report is public\n\
+         \x20   /// (`petition.report`).\n\
+         \x20   pub const PETITION_REPORT: capita_core::types::Duration =\n\
+         \x20       capita_core::types::Duration::from_secs({p_report});\n\
+         \x20   /// The same for an ordinary rule\n\
+         \x20   /// (`petition.report_ordinary`).\n\
+         \x20   pub const PETITION_REPORT_ORDINARY: capita_core::types::Duration =\n\
+         \x20       capita_core::types::Duration::from_secs({p_ordinary_report});\n\
+         \x20   /// How long the proposal is public\n\
+         \x20   /// (`petition.proposal`).\n\
+         \x20   pub const PETITION_PROPOSAL: capita_core::types::Duration =\n\
+         \x20       capita_core::types::Duration::from_secs({p_proposal});\n\
+         \x20   /// How long the authority may take\n\
+         \x20   /// (`petition.answer_max`).\n\
+         \x20   pub const PETITION_ANSWER_MAX: capita_core::types::Duration =\n\
+         \x20       capita_core::types::Duration::from_secs({p_answer});\n\
+         \x20   /// How long the vote is open\n\
+         \x20   /// (`petition.vote`).\n\
+         \x20   pub const PETITION_VOTE: capita_core::types::Duration =\n\
+         \x20       capita_core::types::Duration::from_secs({p_vote});\n\
+         \x20   /// Votes needed, in parts per million of the members\n\
+         \x20   /// (`petition.quorum`).\n\
+         \x20   pub const PETITION_QUORUM_PPM: u32 = {p_quorum};\n\
+         \x20   /// And at least so many\n\
+         \x20   /// (`petition.fewest_votes`).\n\
+         \x20   pub const PETITION_FEWEST_VOTES: u32 = {p_votes};\n\
+         \x20   /// Share of the votes for a core rule, in parts per million\n\
+         \x20   /// (`petition.core_majority`).\n\
+         \x20   pub const PETITION_CORE_MAJORITY_PPM: u32 = {p_majority};\n\
+         \x20   /// Longest title, in bytes\n\
+         \x20   /// (`petition.max_title`).\n\
+         \x20   pub const PETITION_MAX_TITLE: u32 = {p_title};\n\
+         \x20   /// Petitions and signatures one block takes\n\
+         \x20   /// (`petition.per_block`).\n\
+         \x20   pub const PETITION_PER_BLOCK: u32 = {p_per_block};\n\
+         \x20   /// What a petition may be about, and whether it is a core rule.\n\
+         \x20   pub const PETITION_TOPICS: &[(&str, bool)] = &[{p_topics}];\n\
          \x20   /// The part of a payout that, sent to one receiver, passes it\n\
          \x20   /// on (`funnel.pass_share`), in parts per million.\n\
          \x20   pub const FUNNEL_PASS_SHARE_PPM: u32 = {f_share};\n\
@@ -550,6 +616,29 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
         v_reencrypt = set.voting.reencrypt_per_block.value,
         v_text = set.voting.max_text.value,
         v_delay = set.voting.send_delay.value.0.secs(),
+        p_on = set.petition.on.value,
+        p_share = set.petition.signatures.value.0.ppm(),
+        p_fewest = set.petition.fewest_signatures.value,
+        p_pause = set.petition.topic_pause.value.0.secs(),
+        p_roll = set.petition.roll_every.value.0.secs(),
+        p_collect = set.petition.collect.value.0.secs(),
+        p_companions = set.petition.companions.value.0.secs(),
+        p_discussion = set.petition.discussion.value.0.secs(),
+        p_report = set.petition.report.value.0.secs(),
+        p_ordinary_report = set.petition.report_ordinary.value.0.secs(),
+        p_proposal = set.petition.proposal.value.0.secs(),
+        p_answer = set.petition.answer_max.value.0.secs(),
+        p_vote = set.petition.vote.value.0.secs(),
+        p_quorum = set.petition.quorum.value.0.ppm(),
+        p_votes = set.petition.fewest_votes.value,
+        p_majority = set.petition.core_majority.value.0.ppm(),
+        p_title = set.petition.max_title.value,
+        p_per_block = set.petition.per_block.value,
+        p_topics = set
+            .topics()
+            .map(|(id, core)| format!("({id:?}, {core})"))
+            .collect::<Vec<_>>()
+            .join(", "),
         f_share = set.funnel.pass_share.value.0.ppm(),
         f_within = set.funnel.pass_within.value.0.secs(),
         f_notice = set.funnel.notice_from.value,

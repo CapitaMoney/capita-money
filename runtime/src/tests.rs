@@ -16,6 +16,7 @@
 //! Duniter pallets.
 
 mod market;
+mod petition;
 
 use crate::{
     configs::MembershipPeriod,

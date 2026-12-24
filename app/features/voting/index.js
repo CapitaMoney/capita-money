@@ -17,6 +17,9 @@
 // the safe one the ballot leaves the vote as it was. Nothing on the screens
 // differs between the two – no text, no order, no waiting time.
 //
+// Petitions have screens of their own (petition.js, ADR 0130), reached from
+// the list of polls where the network has that door open.
+//
 // Trustees have a screen of their own (trustee.js, from Settings): the
 // steps of making the election key and of counting.
 //
@@ -33,16 +36,17 @@ import { Left, lookIntoCamera } from "../../native/unlock.js";
 import { phoneCheckPossible } from "../../native/phone.js";
 import { openCamera, close as closeCamera } from "../../native/film.js";
 import { html as trusteeHtml, installTrustee } from "./trustee.js";
+import { html as petitionHtml, installPetition } from "./petition.js";
 
 export const manifest = Object.freeze({
   id: "voting",
   title: "Polls",
-  screens: ["polls", "poll", "votes", "pins", "trustee"],
+  screens: ["polls", "poll", "votes", "pins", "trustee", "petitions", "petition", "petition-new"],
   entries: [{ place: "home", label: "Polls", go: "polls" }],
   settings: [{ label: "Voting PINs", go: "pins" }, { label: "Trustee of polls", go: "trustee" }],
   parts: ["home.top"],
   rules: ["voting"],
-  uses: ["go", "toast", "store", "words", "bus", "task", "device.face", "device.checkedWithin", "device.useCheck", "device.ready", "device.read", "device.act", "device.submitBare", "device.waitFor", "device.account", "device.current"],
+  uses: ["go", "toast", "store", "words", "bus", "task", "ui.row", "device.face", "device.checkedWithin", "device.useCheck", "device.ready", "device.read", "device.act", "device.submitBare", "device.waitFor", "device.account", "device.current"],
   events: { on: ["core.screen.home", "core.network.left"], emit: ["verify.for"] },
   styles: ["voting.css"],
 });
@@ -65,8 +69,9 @@ export const html = `
       <p>To vote you need two PINs. Choose them now, while you are alone.</p>
       <button class="btn primary" id="polls-pins-btn">Choose my PINs</button>
     </div>
-    <ul class="list" id="polls-list"></ul>
+    <ul class="list pick" id="polls-list"></ul>
     <button class="link" data-go="votes">Vote history</button>
+    <button class="link" id="polls-petitions" data-go="petitions" hidden>Petitions</button>
   </section>
   <!-- task 2.42 (O102): every poll, its proposal, research basis and count; never who voted -->
   <section class="screen" data-screen="votes">
@@ -75,6 +80,7 @@ export const html = `
     <p class="fine">Every closed poll with its proposal, the research it rests on and the count – kept for good. Never who voted.</p>
     <ul class="list pick" id="votes-list"></ul>
     <button class="link" id="votes-more" hidden>Older polls</button>
+    <button class="link" id="votes-petitions" data-go="petitions" hidden>Petitions</button>
   </section>
   <section class="screen" data-screen="poll">
     <button class="back" data-back aria-label="Back">‹</button>
@@ -122,7 +128,7 @@ export const html = `
       <button class="btn primary">Set my PINs</button>
     </form>
     <button class="link" id="pins-forgot">I forgot my PINs</button>
-  </section>` + trusteeHtml;
+  </section>` + trusteeHtml + petitionHtml;
 
 export const parts = {
   "home.top": `
@@ -138,7 +144,7 @@ export const parts = {
 
 /** Installs the feature into the core (its html is in place). Answers its screens and entries. */
 export function install(core) {
-  const { go, toast, store, bus, task, words: W, device: D } = core;
+  const { go, toast, store, bus, task, ui, words: W, device: D } = core;
   const t = W.t;
   const base = new URL(".", import.meta.url);
   const $ = (sel) => document.querySelector(sel);
@@ -186,14 +192,16 @@ export function install(core) {
     }
     return out;
   }
-  async function census(p) {
-    const pages = [];
-    for (let page = 0; page * V.PAGE < p.censusSize; page++) {
+  /** The census' pages up to leaf `size`. */
+  async function pages(size) {
+    const out = [];
+    for (let page = 0; page * V.PAGE < size; page++) {
       const raw = await D.read(V.at.leaves(page));
-      pages.push(raw ? V.decodeLeaves(raw) : []);
+      out.push(raw ? V.decodeLeaves(raw) : []);
     }
-    return V.censusOf(p, pages);
+    return out;
   }
+  const census = async (p) => V.censusOf(p, await pages(p.censusSize));
   const secret = () => store.get("secret");
   const anyKey = () => secret() || store.get("secrets.before");
   /**
@@ -269,6 +277,8 @@ export function install(core) {
   const myRound = async (p) => (await myLast(p)).round;
 
   // ------------------------------------------------------------ words
+  /** The question of a poll; it is gone when the words of its petition were taken down. */
+  const questionOf = (p) => p.question || t("The words of this petition were taken down");
   const now = () => Math.floor(Date.now() / 1000);
   const date = (secs) => new Date(secs * 1000).toLocaleDateString(W.locale, { day: "numeric", month: "long" });
   function when(p) {
@@ -287,7 +297,10 @@ export function install(core) {
   }
 
   // ------------------------------------------------------------ polls
+  /** The way to the petitions, where there is one. */
+  const showDoor = (id) => { $(id).hidden = true; door.there().then((yes) => { $(id).hidden = !yes; }, () => {}); };
   async function paintPolls() {
+    showDoor("#polls-petitions");
     const ul = $("#polls-list");
     $("#polls-join").hidden = !!secret() || !D.ready();
     $("#polls-join-btn").onclick = join;
@@ -307,7 +320,7 @@ export function install(core) {
     }
     for (const p of list) {
       const left = document.createElement("span");
-      left.textContent = p.question;
+      left.textContent = questionOf(p);
       const sub = Object.assign(document.createElement("span"), { className: "when", textContent: when(p) });
       left.append(sub);
       const right = Object.assign(document.createElement("span"), { className: "c" });
@@ -343,7 +356,7 @@ export function install(core) {
   async function paintPoll() {
     const p = chosenPoll === null ? null : await readPoll(chosenPoll).catch(() => null);
     if (!p) return go("polls", true);
-    $("#poll-question").textContent = p.question;
+    $("#poll-question").textContent = questionOf(p);
     $("#poll-when").textContent = when(p);
     paintText(await readText(p.n).catch(() => null));
     $("#poll-status").textContent = "";
@@ -363,7 +376,7 @@ export function install(core) {
     p.options.forEach((text, i) => {
       const label = Object.assign(document.createElement("label"), { className: "vote-choice" });
       const input = Object.assign(document.createElement("input"), { type, name: "poll-choice", value: String(i) });
-      label.append(input, document.createTextNode(text));
+      label.append(input, document.createTextNode(optionWords(text)));
       box.append(label);
     });
     if (p.max > 1) $("#poll-when").textContent += " · " + (p.min === p.max ? t("choose {n}", { n: p.max }) : t("choose {min} to {max}", { min: p.min, max: p.max }));
@@ -379,20 +392,24 @@ export function install(core) {
     $("#poll-vote").onclick = () => vote(p, round);
   }
 
+  /** The answers of a petition's vote are the chain's own words: they follow the language. */
+  const optionWords = (text) => (text === "Yes" ? t("Yes") : text === "No" ? t("No") : text);
+
   // The proposal and its research basis, if the poll has them. Text nodes
   // only; a web address becomes a link that opens outside the app.
   function paintText(text) {
     $("#poll-proposal").hidden = !text;
     if (!text) return;
     $("#poll-proposal-text").textContent = text.proposal || t("No proposal text: a plain question.");
-    const basis = $("#poll-basis");
-    basis.replaceChildren();
-    if (!text.basis) return;
-    const href = V.basisLink(text.basis);
-    basis.append(t("Research:") + " ");
-    if (!href) return basis.append(text.basis);
-    const a = Object.assign(document.createElement("a"), { href, textContent: text.basis, target: "_blank", rel: "noopener noreferrer" });
-    basis.append(a);
+    paintBasis($("#poll-basis"), text.basis);
+  }
+  function paintBasis(el, basis) {
+    el.replaceChildren();
+    if (!basis) return;
+    const href = V.basisLink(basis);
+    el.append(t("Research:") + " ");
+    if (!href) return el.append(basis);
+    el.append(Object.assign(document.createElement("a"), { href, textContent: basis, target: "_blank", rel: "noopener noreferrer" }));
   }
 
   // ------------------------------------------------------------ vote history
@@ -400,6 +417,7 @@ export function install(core) {
   async function paintVotes(more = false) {
     const ul = $("#votes-list");
     const btn = $("#votes-more");
+    if (!more) showDoor("#votes-petitions");
     btn.onclick = () => paintVotes(true);
     if (!more) { ul.replaceChildren(); older = null; }
     btn.hidden = true;
@@ -413,7 +431,7 @@ export function install(core) {
     } catch { /* shown as empty */ }
     for (const p of list.filter((x) => now() >= x.closes)) {
       const left = document.createElement("span");
-      left.textContent = p.question;
+      left.textContent = questionOf(p);
       left.append(Object.assign(document.createElement("span"), { className: "when", textContent: historyLine(p) }));
       ul.append(ui.row(() => { chosenPoll = p.n; go("poll"); }, left));
     }
@@ -423,7 +441,7 @@ export function install(core) {
   function historyLine(p) {
     const o = V.outcome(p);
     if (!o) return when(p);
-    const most = o.leader === null ? t("no single option ahead") : t("most votes: {option}", { option: p.options[o.leader] });
+    const most = o.leader === null ? t("no single option ahead") : t("most votes: {option}", { option: optionWords(p.options[o.leader]) });
     return t("Closed {day} · {voters} of {census} took part · {most}", { day: date(p.closes), voters: o.voters, census: o.census, most });
   }
 
@@ -435,7 +453,7 @@ export function install(core) {
       const c = Object.assign(document.createElement("span"), { className: "c", textContent: String(p.result[i]) });
       const bar = Object.assign(document.createElement("div"), { className: "vote-bar" });
       bar.style.width = `${total ? Math.round((100 * p.result[i]) / total) : 0}%`;
-      row.append(c, document.createTextNode(text), bar);
+      row.append(c, document.createTextNode(optionWords(text)), bar);
       box.append(row);
     });
     box.append(Object.assign(document.createElement("p"), { className: "fine", textContent: t("{voters} of {census} took part.", { voters: p.voters, census: p.eligible }) }));
@@ -445,34 +463,36 @@ export function install(core) {
   // Asked for where the network checks documents, and wherever this phone
   // holds a face print; a network with the test check only has no faces.
   const lookNeeded = () => RULES.faceCheck && (!!D.current().documents || (D.current().checks ?? []).includes("document") || !!D.face());
-  async function look(say) {
-    const video = $("#poll-video");
+  // `at`: the screen it happens on; its picture is #<at>-cam, its way to the
+  // check of the passport #<at>-passport.
+  async function look(say, at) {
+    const video = $(`#${at}-video`);
     let stream = null;
-    const signal = task.run("poll", () => closeCamera(stream));
+    const signal = task.run(at, () => closeCamera(stream));
     try {
       return await lookIntoCamera({
         kept: D.face(), rules: RULES.look, service: D.current().service, video, say, signal,
         camera: async () => {
           stream = await openCamera(video);
           if (signal.aborted) return closeCamera(stream);
-          $("#poll-cam").hidden = false;
+          $(`#${at}-cam`).hidden = false;
         },
       });
     } catch (e) {
       throw signal.aborted ? new Left() : e;
     } finally {
       closeCamera(stream);
-      $("#poll-cam").hidden = true;
+      $(`#${at}-cam`).hidden = true;
       if (!signal.aborted) task.stop();
     }
   }
   /** Whether the voter may vote now; says what to do if not. */
-  async function opened(say) {
+  async function opened(say, at = "poll") {
     const { open, why, passport } = await gate({
-      t, needed: lookNeeded(), onPhone: phoneCheckPossible(), checked: D.checkedWithin(RULES.faceFresh), kept: D.face(), look: () => look(say),
+      t, needed: lookNeeded(), onPhone: phoneCheckPossible(), checked: D.checkedWithin(RULES.faceFresh), kept: D.face(), look: () => look(say, at),
     });
     if (!open) say(why);
-    $("#poll-passport").hidden = !passport;
+    $(`#${at}-passport`).hidden = !passport;
     return open;
   }
   const passport = () => bus.emit("verify.for", { account: D.account(), name: null, box: null });
@@ -578,7 +598,7 @@ export function install(core) {
   // Whoever leaves the network leaves the right to vote behind: a new account
   // on this phone must not find the voter's secret, nor choose its PINs.
   bus.on("core.network.left", () => {
-    for (const name of ["secret", "pins", "wrong", "hints", "secrets.before", "placed"]) store.del(name);
+    for (const name of ["secret", "pins", "wrong", "hints", "secrets.before", "placed", "petitions"]) store.del(name);
     forgotten = false;
   });
 
@@ -611,6 +631,19 @@ export function install(core) {
   const hintDone = () => { hinted = null; $("#vote-hint").hidden = true; };
   $("#vote-hint-ok").addEventListener("click", hintDone);
   $("#vote-hint-go").addEventListener("click", () => { chosenPoll = hinted.poll; hintDone(); go("poll"); });
+
+  /** The random wait before something goes out; `btn`, or leaving the app, ends it. */
+  async function wait(btn) {
+    btn.hidden = false;
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, Math.random() * RULES.sendDelay * 1000);
+      const sendNow = () => { clearTimeout(timer); document.removeEventListener("visibilitychange", hidden); resolve(); };
+      const hidden = () => { if (document.hidden) sendNow(); };
+      document.addEventListener("visibilitychange", hidden);
+      btn.onclick = sendNow;
+    });
+    btn.hidden = true;
+  }
 
   async function vote(p, round) {
     const chosen = Array.from(document.querySelectorAll('input[name="poll-choice"]'), (i) => i.checked);
@@ -646,15 +679,7 @@ export function install(core) {
       // A random wait, so that the moment does not point to this phone.
       // Leaving the app sends at once: a vote never stays behind.
       status.textContent = t("Your vote is sealed. It goes out within minutes – keep this screen open.");
-      $("#poll-now").hidden = false;
-      await new Promise((resolve) => {
-        const timer = setTimeout(resolve, Math.random() * RULES.sendDelay * 1000);
-        const sendNow = () => { clearTimeout(timer); document.removeEventListener("visibilitychange", hidden); resolve(); };
-        const hidden = () => { if (document.hidden) sendNow(); };
-        document.addEventListener("visibilitychange", hidden);
-        $("#poll-now").onclick = sendNow;
-      });
-      $("#poll-now").hidden = true;
+      await wait($("#poll-now"));
       status.textContent = t("Sending…");
       await D.submitBare(Uint8Array.from(made.call.match(/../g), (h) => parseInt(h, 16)));
       // Only while the vote can still be changed.
@@ -677,9 +702,13 @@ export function install(core) {
   }
 
   const paintTrustee = installTrustee(core, wasm);
+  const door = installPetition(core, {
+    withKey, keys, pages, opened, passport, wait, paintBasis,
+    showPoll: (n) => { chosenPoll = n; go("poll"); },
+  });
 
   return {
-    render: { polls: paintPolls, poll: paintPoll, votes: () => paintVotes(), pins: paintPins, trustee: paintTrustee },
+    render: { polls: paintPolls, poll: paintPoll, votes: () => paintVotes(), pins: paintPins, trustee: paintTrustee, ...door.screens },
     entries: manifest.entries.map((e) => ({ ...e, visible: () => D.ready() })),
   };
 }

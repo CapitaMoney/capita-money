@@ -489,6 +489,28 @@ parameter_types! {
     pub storage CouncilStep: u64 = capita_rules::alpha::VOTING_COUNCIL_STEP.secs();
 }
 
+/// The petition door (rule 22, ADR 0130): the values of `petition.*`.
+impl pallet_capita_petition::Config for Runtime {
+    type Rules = PetitionRules;
+    type Voting = crate::petition::SecretBallot;
+    type Topics = crate::petition::Topics;
+    type Members = crate::petition::Members;
+    type Time = Timestamp;
+    type Authority = EnsureRoot<AccountId>;
+    type MaxTitle = ConstU32<{ capita_rules::alpha::PETITION_MAX_TITLE }>;
+    type MaxText = ConstU32<{ capita_rules::alpha::VOTING_MAX_TEXT }>;
+    type UnsignedPriority = PetitionPriority;
+}
+
+parameter_types! {
+    /// Below a ballot's: signatures never keep a vote out.
+    pub const PetitionPriority: u64 = 1 << 19;
+    /// The rules of `petition.*`. Kept in storage like `PollMinDuration`
+    /// (key `:PetitionRules:`), so that a test chain can try the door, and
+    /// without waiting months.
+    pub storage PetitionRules: pallet_capita_petition::Rules = crate::petition::rules();
+}
+
 parameter_types! {
     /// `funnel.pass_share` of `rules/alpha.toml`, in parts per million.
     pub const FunnelPassShare: u32 = capita_rules::alpha::FUNNEL_PASS_SHARE_PPM;
