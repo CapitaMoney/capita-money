@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use blake2::digest::consts::U16;
 use blake2::{Blake2b, Digest as _};
-use capita_chat::chain::{AccountInfo, ChainView, Person, Refreshing};
+use capita_chat::chain::{AccountInfo, ChainView, Person, Refreshing, Trusted};
 use capita_core::account::{AccountState, AccountStatus};
 use capita_credential::types::{Issuer, IssuerStatus, PublicKey};
 use capita_keys::types::{AccountBytes, DeviceKey};
@@ -106,52 +106,38 @@ pub async fn read<T: Decode>(source: &dyn Source, address: Vec<u8>) -> Result<Op
 
 // ------------------------------------------------------------ what is the same for all
 
-/// What the chain says about whose signatures count.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Trusted {
-    /// SHA-256 of the relying party ids of passkeys (`Keys::RelyingParties`).
-    pub relying_parties: Vec<[u8; 32]>,
-    /// Origins of passkeys (`Keys::Origins`).
-    pub origins: Vec<Vec<u8>>,
-    /// Ed25519 keys of the identity services that are active
-    /// (`Credential::Issuers`): theirs are the name cards that count.
-    pub issuers: Vec<[u8; 32]>,
-}
-
-impl Trusted {
-    /// Reads it.
-    ///
-    /// # Errors
-    /// The chain cannot be asked, or a value is laid out differently.
-    pub async fn read(source: &dyn Source) -> Result<Self, String> {
-        let relying_parties = read(source, value("Keys", "RelyingParties")).await?;
-        let origins = read(source, value("Keys", "Origins")).await?;
-        let count: u32 = read(source, value("Credential", "NextIssuer"))
-            .await?
-            .unwrap_or(0);
-        let mut issuers = Vec::new();
-        for n in 0..count {
-            let Some(issuer) = read::<Issuer>(
-                source,
-                twox64_entry("Credential", "Issuers", &n.to_le_bytes()),
-            )
-            .await?
-            else {
-                continue;
-            };
-            if issuer.status == IssuerStatus::Active {
-                issuers.extend(issuer.keys.iter().filter_map(|k| match k {
-                    PublicKey::Ed25519(key) => Some(*key),
-                    PublicKey::Sr25519(_) => None,
-                }));
-            }
+/// Reads whose signatures count.
+///
+/// # Errors
+/// The chain cannot be asked, or a value is laid out differently.
+pub async fn read_trusted(source: &dyn Source) -> Result<Trusted, String> {
+    let relying_parties = read(source, value("Keys", "RelyingParties")).await?;
+    let origins = read(source, value("Keys", "Origins")).await?;
+    let count: u32 = read(source, value("Credential", "NextIssuer"))
+        .await?
+        .unwrap_or(0);
+    let mut issuers = Vec::new();
+    for n in 0..count {
+        let Some(issuer) = read::<Issuer>(
+            source,
+            twox64_entry("Credential", "Issuers", &n.to_le_bytes()),
+        )
+        .await?
+        else {
+            continue;
+        };
+        if issuer.status == IssuerStatus::Active {
+            issuers.extend(issuer.keys.iter().filter_map(|k| match k {
+                PublicKey::Ed25519(key) => Some(*key),
+                PublicKey::Sr25519(_) => None,
+            }));
         }
-        Ok(Self {
-            relying_parties: relying_parties.unwrap_or_default(),
-            origins: origins.unwrap_or_default(),
-            issuers,
-        })
     }
+    Ok(Trusted {
+        relying_parties: relying_parties.unwrap_or_default(),
+        origins: origins.unwrap_or_default(),
+        issuers,
+    })
 }
 
 // ------------------------------------------------------------ the members
@@ -228,6 +214,8 @@ pub struct LiveChain {
     fresh_secs: u64,
     stale_secs: u64,
     known: Mutex<Memory>,
+    /// Whose signatures count, and when that was asked last.
+    trusted: Mutex<(u64, Option<Arc<Trusted>>)>,
 }
 
 impl core::fmt::Debug for LiveChain {
@@ -246,6 +234,28 @@ impl LiveChain {
             fresh_secs: u64::from(fresh_secs),
             stale_secs: u64::from(stale_secs.max(fresh_secs)),
             known: Mutex::new(Memory::default()),
+            trusted: Mutex::new((0, None)),
+        }
+    }
+
+    /// Reads again whose signatures count, if that was long ago. While the
+    /// chain cannot be asked, what it said last counts: the accounts
+    /// themselves run out then ([`LiveChain::knows`]).
+    async fn refresh_trusted(&self, now: u64) {
+        let before = {
+            let mut t = lock(&self.trusted);
+            if t.1.is_some() && now.saturating_sub(t.0) < self.fresh_secs {
+                return;
+            }
+            // Whoever comes meanwhile does not ask as well.
+            core::mem::replace(&mut t.0, now)
+        };
+        match read_trusted(&*self.source).await {
+            Ok(said) => lock(&self.trusted).1 = Some(Arc::new(said)),
+            Err(e) => {
+                lock(&self.trusted).0 = before;
+                tracing::warn!("whose signatures count was not read: {e}");
+            }
         }
     }
 
@@ -286,6 +296,7 @@ impl ChainView for LiveChain {
     fn refresh(&self, account: AccountBytes) -> Refreshing<'_> {
         Box::pin(async move {
             let now = (self.clock)();
+            self.refresh_trusted(now).await;
             let fresh = lock(&self.known)
                 .accounts
                 .get(&account)
@@ -312,5 +323,9 @@ impl ChainView for LiveChain {
     fn first_account_of(&self, person: &Person) -> Option<AccountBytes> {
         // Only asked about the person of an account read just before.
         lock(&self.known).persons.get(person).copied()
+    }
+
+    fn trusted(&self) -> Option<Arc<Trusted>> {
+        lock(&self.trusted).1.clone()
     }
 }

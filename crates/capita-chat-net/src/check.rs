@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use capita_chat::chain::{ChainView, Person};
+use capita_chat::chain::{ChainView, Person, Trusted};
 use capita_chat::check::{Checked, Identity};
 use capita_chat::reach::SignedReach;
 use capita_chat::rights::{may_post, may_receive};
@@ -59,12 +59,9 @@ pub struct Checker<C> {
     pub chain: Arc<C>,
     /// The chain's audience (ADR 0020).
     pub audience: Audience,
-    /// SHA-256 of the allowed passkey relying party ids.
-    pub relying_parties: Vec<[u8; 32]>,
-    /// Allowed passkey origins.
-    pub origins: Vec<Vec<u8>>,
-    /// Ed25519 keys of the trusted identity services (name cards).
-    pub issuers: Vec<[u8; 32]>,
+    /// Whose signatures count until the chain view says it
+    /// ([`ChainView::trusted`]).
+    pub trusted: Arc<Trusted>,
     /// Days a certificate and a reach card may hold at most
     /// (`chat.cert_days`).
     pub cert_days: u32,
@@ -77,9 +74,7 @@ impl<C> Clone for Checker<C> {
         Self {
             chain: self.chain.clone(),
             audience: self.audience,
-            relying_parties: self.relying_parties.clone(),
-            origins: self.origins.clone(),
-            issuers: self.issuers.clone(),
+            trusted: self.trusted.clone(),
             cert_days: self.cert_days,
             clock: self.clock.clone(),
         }
@@ -124,13 +119,11 @@ impl<C: ChainView> Checker<C> {
 
     /// Runs `f` with a check context for today.
     pub fn with<R>(&self, f: impl FnOnce(&Context<'_, C>) -> R) -> R {
-        let origins: Vec<&[u8]> = self.origins.iter().map(Vec::as_slice).collect();
+        let said = self.chain.trusted();
         let ctx = Context {
             chain: &*self.chain,
             audience: self.audience,
-            relying_parties: &self.relying_parties,
-            origins: &origins,
-            issuers: &self.issuers,
+            trusted: said.as_deref().unwrap_or(&self.trusted),
             today: self.today(),
             cert_days: self.cert_days,
         };

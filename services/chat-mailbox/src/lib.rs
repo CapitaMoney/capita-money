@@ -29,14 +29,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime};
 
-use capita_chat::chain::{AccountInfo, ChainView, Person, Refreshing};
+use capita_chat::chain::{AccountInfo, ChainView, Person, Refreshing, Trusted};
 use capita_chat::quota::Limits;
 use capita_chat::reach::Hop;
 use capita_chat_net::check::{system_clock, Checker};
 use capita_chat_net::content::{copy_from, serve, ContentRules, FolderShelf};
 use capita_chat_net::host::{Host, HostConfig};
 use capita_chat_net::iroh_net::{IrohConfig, IrohTransport};
-use capita_chat_net::live::{LiveChain, Source, Trusted};
+use capita_chat_net::live::{read_trusted, LiveChain, Source};
 use capita_chat_net::store_fs::FsStore;
 use capita_chat_net::transport::BoxFuture;
 use capita_keys::types::{AccountBytes, Audience, DeviceKey};
@@ -305,6 +305,9 @@ impl ChainView for FileChain {
     fn first_account_of(&self, person: &Person) -> Option<AccountBytes> {
         self.read().1.persons.get(person).copied()
     }
+    fn trusted(&self) -> Option<Arc<Trusted>> {
+        None
+    }
 }
 
 /// A node, asked over JSON-RPC (HTTP): the one that runs beside the
@@ -421,6 +424,9 @@ impl ChainView for Members {
     }
     fn first_account_of(&self, person: &Person) -> Option<AccountBytes> {
         self.view().first_account_of(person)
+    }
+    fn trusted(&self) -> Option<Arc<Trusted>> {
+        self.view().trusted()
     }
 }
 
@@ -553,7 +559,7 @@ impl ChainSettings {
                 if named.is_some_and(|a| a != genesis) {
                     return Err(format!("the node at {url} belongs to another chain"));
                 }
-                let trusted = Trusted::read(&node).await?;
+                let trusted = read_trusted(&node).await?;
                 let live = LiveChain::new(
                     Arc::new(node),
                     system_clock(),
@@ -799,15 +805,11 @@ pub async fn transport(s: &Settings) -> Result<IrohTransport, String> {
 /// node does not answer; the store cannot be opened; the socket cannot be bound.
 pub async fn start(s: &Settings) -> Result<Running, String> {
     let values = ChatValues::read(&s.rules)?;
-    // Whose signatures count is read once: a new identity service or
-    // passkey site counts here after a restart.
     let (chain, audience, trusted) = s.chain.open(&values).await?;
     let checker = Checker {
         chain: chain.clone(),
         audience,
-        relying_parties: trusted.relying_parties,
-        origins: trusted.origins,
-        issuers: trusted.issuers,
+        trusted: Arc::new(trusted),
         cert_days: values.cert_days,
         clock: system_clock(),
     };

@@ -3,12 +3,12 @@
 //! phones their own light client; both decide for themselves, so a host
 //! that lets anything through changes nothing for a buyer.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use capita_chat::chain::ChainView as _;
 use capita_chat::check::Dalek;
 use capita_chat::Denied;
-use capita_chat_net::live::{entry, entry2, read, twox64_entry, LiveChain, Source, Trusted};
+use capita_chat_net::live::{entry, entry2, read, twox64_entry, LiveChain, Source};
 use capita_chat_net::Clock;
 use capita_core::escrow::Purchase;
 use capita_core::types::Timestamp;
@@ -21,9 +21,6 @@ use crate::offer::{Kind, Offer};
 use crate::rules::MarketRules;
 use crate::shelf::SignedShelf;
 use crate::{Account, Fault};
-
-/// How long the relying parties and origins of passkeys are remembered.
-const TRUST_SECS: u64 = 600;
 
 /// A work in the registry, as `pallet-capita-works` writes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Decode, Encode)]
@@ -43,7 +40,6 @@ pub struct Ledger {
     source: Arc<dyn Source>,
     chain: LiveChain,
     clock: Clock,
-    trusted: Mutex<Option<(u64, Trusted)>>,
 }
 
 impl core::fmt::Debug for Ledger {
@@ -68,7 +64,6 @@ impl Ledger {
             chain: LiveChain::new(source.clone(), clock.clone(), fresh_secs, stale_secs),
             source,
             clock,
-            trusted: Mutex::new(None),
         }
     }
 
@@ -76,23 +71,6 @@ impl Ledger {
     #[must_use]
     pub fn now(&self) -> u64 {
         (self.clock)()
-    }
-
-    async fn trusted(&self) -> Result<Trusted, Fault> {
-        let now = self.now();
-        let known = self
-            .trusted
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        if let Some((at, trusted)) = known {
-            if now.saturating_sub(at) < TRUST_SECS {
-                return Ok(trusted);
-            }
-        }
-        let fresh = asked(Trusted::read(&*self.source).await)?;
-        *self.trusted.lock().unwrap_or_else(PoisonError::into_inner) = Some((now, fresh.clone()));
-        Ok(fresh)
     }
 
     /// The first key an account ever had: paid orders, violations and works
@@ -146,7 +124,8 @@ impl Ledger {
         if !info.keys.contains(&s.signer) {
             return Err(Fault::KeyNotOnAccount);
         }
-        let trusted = self.trusted().await?;
+        // Read with the account just before.
+        let trusted = self.chain.trusted().ok_or(Fault::NotNow)?;
         verify_proof::<Dalek>(
             &s.signer,
             &s.challenge(audience)?,

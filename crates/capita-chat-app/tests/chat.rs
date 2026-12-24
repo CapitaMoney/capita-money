@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use capita_chat::chain::Trusted;
 use capita_chat::message::CallStep;
 use capita_chat::name::NameCard;
 use capita_chat::reach::SignedReach;
@@ -691,4 +692,27 @@ async fn a_call_is_one_line_in_the_chat_and_a_late_one_says_so() {
         .call(&to_bob, CallStep::Ring("x".into()))
         .await
         .is_err());
+}
+
+#[tokio::test]
+async fn an_identity_service_comes_or_goes_while_the_chat_runs() {
+    let n = Net::new().await;
+    let (alice, bob) = n.friends(1, 2).await;
+    let says = |issuers: Vec<[u8; 32]>| {
+        *n.w.chain.1.write().unwrap() = Some(Arc::new(Trusted {
+            issuers,
+            ..Trusted::default()
+        }));
+    };
+    let named = || async { alice.app.people().await[0].named };
+    assert!(named().await);
+    // Withdrawn: the name is not confirmed any more, the chat goes on.
+    says(Vec::new());
+    assert!(!named().await);
+    bob.say(&alice, "still me").await;
+    until(|| async { alice.texts() == ["still me"] }).await;
+    assert!(!named().await);
+    // Counts (again), without a restart.
+    says(n.w.issuers.clone());
+    assert!(named().await);
 }

@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use capita_chat::cert::{ChatCert, Kind, SignedCert};
-use capita_chat::chain::MemoryChain;
+use capita_chat::chain::{MemoryChain, Trusted};
 use capita_chat::check::Identity;
 use capita_chat::group::ChatDevice;
 use capita_chat::name::NameCard;
@@ -90,9 +90,10 @@ impl World {
         Checker {
             chain: self.chain.clone(),
             audience: AUDIENCE,
-            relying_parties: Vec::new(),
-            origins: Vec::new(),
-            issuers: vec![self.issuer.verifying_key().to_bytes()],
+            trusted: Arc::new(Trusted {
+                issuers: vec![self.issuer.verifying_key().to_bytes()],
+                ..Trusted::default()
+            }),
             cert_days: DAYS,
             clock: Arc::new(move || now.load(Ordering::SeqCst)),
         }

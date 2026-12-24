@@ -16,7 +16,7 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use capita_chat::cert::{ChatCert, Kind, SignedCert};
-use capita_chat::chain::{AccountInfo, ChainView, MemoryChain, Person};
+use capita_chat::chain::{AccountInfo, ChainView, MemoryChain, Person, Trusted};
 use capita_chat::check::Identity;
 use capita_chat::group::ChatDevice;
 use capita_chat::name::NameCard;
@@ -40,7 +40,7 @@ pub const AUDIENCE: Audience = Audience([7; 32]);
 
 /// A chain view tests may change while nodes read it.
 #[derive(Default)]
-pub struct SharedChain(pub RwLock<MemoryChain>);
+pub struct SharedChain(pub RwLock<MemoryChain>, pub RwLock<Option<Arc<Trusted>>>);
 
 impl ChainView for SharedChain {
     fn knows(&self, account: &AccountBytes) -> bool {
@@ -51,6 +51,9 @@ impl ChainView for SharedChain {
     }
     fn first_account_of(&self, person: &Person) -> Option<AccountBytes> {
         self.0.read().unwrap().first_account_of(person)
+    }
+    fn trusted(&self) -> Option<Arc<Trusted>> {
+        self.1.read().unwrap().clone()
     }
 }
 
@@ -108,9 +111,10 @@ impl World {
         Checker {
             chain: self.chain.clone(),
             audience: AUDIENCE,
-            relying_parties: Vec::new(),
-            origins: Vec::new(),
-            issuers: self.issuers.clone(),
+            trusted: Arc::new(Trusted {
+                issuers: self.issuers.clone(),
+                ..Trusted::default()
+            }),
             cert_days: DAYS,
             clock: Arc::new(move || now.load(Ordering::SeqCst)),
         }

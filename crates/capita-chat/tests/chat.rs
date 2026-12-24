@@ -11,7 +11,7 @@
 )]
 
 use capita_chat::cert::{ChatCert, Kind, SignedCert};
-use capita_chat::chain::{ChainView, MemoryChain};
+use capita_chat::chain::{ChainView, MemoryChain, Trusted};
 use capita_chat::check::Identity;
 use capita_chat::group::{ChatDevice, ChatGroup, Received};
 use capita_chat::message::ChatMessage;
@@ -30,17 +30,11 @@ const TODAY: u32 = 20_500;
 const DAYS: u32 = 30;
 const AUDIENCE: Audience = Audience([7; 32]);
 
-fn ctx<'a>(
-    chain: &'a MemoryChain,
-    issuers: &'a [[u8; 32]],
-    today: u32,
-) -> Context<'a, MemoryChain> {
+fn ctx<'a>(chain: &'a MemoryChain, trusted: &'a Trusted, today: u32) -> Context<'a, MemoryChain> {
     Context {
         chain,
         audience: AUDIENCE,
-        relying_parties: &[],
-        origins: &[],
-        issuers,
+        trusted,
         today,
         cert_days: DAYS,
     }
@@ -75,17 +69,20 @@ struct Member {
 struct World {
     chain: MemoryChain,
     issuer: SigningKey,
-    issuers: Vec<[u8; 32]>,
+    trusted: Trusted,
 }
 
 impl World {
     fn new() -> Self {
         let issuer = SigningKey::from_bytes(&[200; 32]);
-        let issuers = vec![issuer.verifying_key().to_bytes()];
+        let trusted = Trusted {
+            issuers: vec![issuer.verifying_key().to_bytes()],
+            ..Trusted::default()
+        };
         Self {
             chain: MemoryChain::new(),
             issuer,
-            issuers,
+            trusted,
         }
     }
 
@@ -117,7 +114,7 @@ impl World {
     }
 
     fn ctx(&self) -> Context<'_, MemoryChain> {
-        ctx(&self.chain, &self.issuers, TODAY)
+        ctx(&self.chain, &self.trusted, TODAY)
     }
 }
 
@@ -225,7 +222,7 @@ fn a_ban_takes_effect_at_once_in_every_app() {
     let out = b
         .send(
             &bob.device,
-            &ctx(&before, &w.issuers, TODAY),
+            &ctx(&before, &w.trusted, TODAY),
             &ChatMessage::new("tip"),
         )
         .unwrap();
@@ -257,7 +254,7 @@ fn a_posting_ban_ends_on_its_day() {
         SignedPost::write(&alice.device, &w.ctx(), post(TODAY)).unwrap_err(),
         ChatError::Denied(Denied::PostingBan { until: TODAY + 3 })
     );
-    let later = ctx(&w.chain, &w.issuers, TODAY + 3);
+    let later = ctx(&w.chain, &w.trusted, TODAY + 3);
     assert!(SignedPost::write(&alice.device, &later, post(TODAY + 3)).is_ok());
 }
 
@@ -286,7 +283,7 @@ fn a_commit_that_adds_someone_who_may_not_write_is_not_taken() {
     let added = b
         .add(
             &bob.device,
-            &ctx(&wrong, &w.issuers, TODAY),
+            &ctx(&wrong, &w.trusted, TODAY),
             &carol.device.key_package().unwrap(),
         )
         .unwrap();
@@ -389,7 +386,7 @@ fn certificates_that_do_not_hold_are_refused() {
     let copied = bob.device.identity().unwrap().cert.clone();
     assert_eq!(try_add(&mut a, copied, None, None), ChatError::KeyMismatch);
 
-    // A name card from a service that is not trusted.
+    // A name card from a service that is not trusted: the name is missing.
     let d = fresh();
     let ok = cert(
         &bob.key,
@@ -406,8 +403,27 @@ fn certificates_that_do_not_hold_are_refused() {
         TODAY,
     )
     .unwrap();
+    let nameless = Identity {
+        cert: ok,
+        name: Some(fake),
+    };
+    let checked = w.ctx().identity(&nameless, &d.chat_key().unwrap()).unwrap();
+    assert_eq!((checked.account, checked.name), (bob.account, None));
+
+    // One that says it is from the trusted service, but is not signed by it.
+    let d = fresh();
+    let ok = cert(
+        &bob.key,
+        bob.account,
+        d.chat_key().unwrap(),
+        Kind::Person,
+        TODAY,
+        TODAY + 1,
+    );
+    let mut forged = nameless.name.unwrap();
+    forged.issuer = w.trusted.issuers[0];
     assert_eq!(
-        try_add(&mut a, ok, Some(fake), Some(d)),
+        try_add(&mut a, ok, Some(forged), Some(d)),
         ChatError::BadNameCard
     );
 
