@@ -166,7 +166,11 @@ impl List {
     pub fn plan(&self, files: &[String]) -> Result<Plan, String> {
         let mut sorted: Vec<&String> = files.iter().collect();
         sorted.sort_by(|a, b| counted(a, b));
-        let mut taken: BTreeSet<&str> = self.book.iter().filter_map(|b| b.cover.as_deref()).collect();
+        let mut taken: BTreeSet<&str> = self
+            .book
+            .iter()
+            .filter_map(|b| b.cover.as_deref())
+            .collect();
         for cover in &taken {
             if !files.iter().any(|f| f == cover) {
                 return Err(format!("there is no file {cover} (cover)"));
@@ -201,7 +205,11 @@ impl List {
                         .copied()
                         .collect()
                 } else {
-                    sorted.iter().filter(|f| ***f == with.file).copied().collect()
+                    sorted
+                        .iter()
+                        .filter(|f| ***f == with.file)
+                        .copied()
+                        .collect()
                 };
                 if hits.is_empty() {
                     return Err(format!("{}: no file fits {}", b.title, with.file));

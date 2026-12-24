@@ -45,10 +45,7 @@ pub fn clean(bytes: &[u8]) -> Result<Picture, String> {
     limits.max_image_height = Some(READABLE);
     limits.max_alloc = Some(MEMORY);
     reader.limits(limits);
-    let photo = matches!(
-        reader.format(),
-        Some(ImageFormat::Jpeg | ImageFormat::WebP)
-    );
+    let photo = matches!(reader.format(), Some(ImageFormat::Jpeg | ImageFormat::WebP));
     let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
     let upright = decoder.orientation().map_err(|e| e.to_string())?;
     let mut picture = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;

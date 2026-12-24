@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Files a seller could have, all written for these tests.
-#![allow(dead_code, clippy::unwrap_used)]
+#![allow(dead_code, clippy::unwrap_used, clippy::arithmetic_side_effects)]
 
 use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
 use std::io::{Cursor, Write};
@@ -88,7 +88,9 @@ pub fn drawing() -> Vec<u8> {
 
 fn encoded(p: RgbImage, format: ImageFormat) -> Vec<u8> {
     let mut out = Cursor::new(Vec::new());
-    DynamicImage::ImageRgb8(p).write_to(&mut out, format).unwrap();
+    DynamicImage::ImageRgb8(p)
+        .write_to(&mut out, format)
+        .unwrap();
     out.into_inner()
 }
 
@@ -129,7 +131,9 @@ pub fn docx(macros: bool) -> Vec<u8> {
     .concat();
     let body = format!("<w:document {w}><w:body>{body}</w:body></w:document>");
     let style = |id: &str, name: &str| {
-        format!("<w:style w:type=\"paragraph\" w:styleId=\"{id}\"><w:name w:val=\"{name}\"/></w:style>")
+        format!(
+            "<w:style w:type=\"paragraph\" w:styleId=\"{id}\"><w:name w:val=\"{name}\"/></w:style>"
+        )
     };
     let styles = format!(
         "<w:styles {w}>{}{}</w:styles>",
@@ -137,7 +141,10 @@ pub fn docx(macros: bool) -> Vec<u8> {
         style("Heading2", "heading 2")
     );
     let numbers = format!("<w:numbering {w}><w:abstractNum w:abstractNumId=\"0\"><w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/><w:numFmt w:val=\"decimal\"/></w:lvl><w:lvl w:ilvl=\"1\"><w:numFmt w:val=\"bullet\"/></w:lvl></w:abstractNum><w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num></w:numbering>");
-    let notes = format!("<w:footnotes {w}><w:footnote w:id=\"2\">{}</w:footnote></w:footnotes>", p("", &r("", "So the sailors say.")));
+    let notes = format!(
+        "<w:footnotes {w}><w:footnote w:id=\"2\">{}</w:footnote></w:footnotes>",
+        p("", &r("", "So the sailors say."))
+    );
     let links = "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"r7\" Target=\"media/image1.png\"/><Relationship Id=\"r9\" Target=\"https://example.org/harbour\" TargetMode=\"External\"/></Relationships>";
     let picture = drawing();
     let mut files: Vec<(&str, &[u8])> = vec![

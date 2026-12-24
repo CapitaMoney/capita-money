@@ -20,8 +20,8 @@ use crate::picture;
 use hayro::hayro_interpret::font::Glyph;
 use hayro::hayro_interpret::hayro_cmap::BfString;
 use hayro::hayro_interpret::{
-    interpret_page, BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image,
-    InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask, TransformExt,
+    interpret_page, BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache,
+    InterpreterSettings, Paint, PathDrawMode, SoftMask, TransformExt,
 };
 use hayro::hayro_syntax::page::Page;
 use hayro::hayro_syntax::Pdf;
@@ -261,10 +261,7 @@ fn look<'a>(page: &'a Page<'a>, cache: &InterpreterCache<'a>) -> Seen {
         }
         // one picture is often cut into strips: put them together
         let mut r = r;
-        while let Some(at) = shown
-            .iter()
-            .position(|s| s.inflate(1.0, 1.0).overlaps(r))
-        {
+        while let Some(at) = shown.iter().position(|s| s.inflate(1.0, 1.0).overlaps(r)) {
             r = r.union(shown.swap_remove(at));
         }
         shown.push(r);
@@ -334,7 +331,10 @@ fn usual(pages: &[(u32, Seen)]) -> f64 {
         let n = sizes.entry(half_points(l.size)).or_default();
         *n = n.saturating_add(l.text.len());
     }
-    let most = sizes.iter().max_by_key(|(_, n)| **n).map_or(20, |(s, _)| *s);
+    let most = sizes
+        .iter()
+        .max_by_key(|(_, n)| **n)
+        .map_or(20, |(s, _)| *s);
     #[allow(clippy::cast_precision_loss)] // a size of letters
     let most = most as f64;
     most / 2.0
@@ -450,9 +450,8 @@ fn join(text: &mut String, next: &str) {
     let small = next.chars().next().is_some_and(char::is_lowercase);
     let cut = text.trim_end().len();
     text.truncate(cut);
-    let divided = small
-        && text.ends_with('-')
-        && text.chars().rev().nth(1).is_some_and(char::is_alphabetic);
+    let divided =
+        small && text.ends_with('-') && text.chars().rev().nth(1).is_some_and(char::is_alphabetic);
     if divided || text.ends_with('\u{ad}') {
         text.pop();
     } else {
@@ -538,7 +537,11 @@ pub(crate) fn read(bytes: &[u8], pages: bool, name: &str, draft: &mut Draft) -> 
     let mut seen: Vec<(u32, Seen)> = (1u32..)
         .zip(all.iter())
         .map(|(n, page)| {
-            let seen = if pages { Seen::Scan } else { look(page, &cache) };
+            let seen = if pages {
+                Seen::Scan
+            } else {
+                look(page, &cache)
+            };
             (n, seen)
         })
         .collect();

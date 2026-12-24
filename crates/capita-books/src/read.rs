@@ -125,9 +125,9 @@ fn words(name: &str, bytes: &[u8], d: &mut Draft) -> Result<(), String> {
     let ending = ending(name);
     let text = text(bytes)?;
     match ending.as_str() {
-        "md" | "markdown" => html::markdown(&text, d),
-        "html" | "htm" | "xhtml" => html::read(&text, d),
-        "txt" | "text" | "" if html::is_page(&text) => html::read(&text, d),
+        "md" | "markdown" => html::markdown(&text, d)?,
+        "html" | "htm" | "xhtml" => html::read(&text, d)?,
+        "txt" | "text" | "" if html::is_page(&text) => html::read(&text, d)?,
         "txt" | "text" | "" => plain(&text, d),
         other => return Err(format!("no reader for .{other} files")),
     }

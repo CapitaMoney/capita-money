@@ -36,7 +36,10 @@ impl<'a> Archive<'a> {
     }
 
     fn get(&mut self, name: &str) -> Result<Vec<u8>, String> {
-        let file = self.0.by_name(name).map_err(|_| format!("{name} is missing"))?;
+        let file = self
+            .0
+            .by_name(name)
+            .map_err(|_| format!("{name} is missing"))?;
         let mut out = Vec::new();
         file.take(PIECE.saturating_add(1))
             .read_to_end(&mut out)
@@ -81,7 +84,9 @@ fn child<'a>(n: El<'a>, key: &str) -> Option<El<'a>> {
 }
 
 fn text_of(n: El<'_>) -> String {
-    n.descendants().filter_map(|d| d.text().filter(|_| d.is_text())).collect()
+    n.descendants()
+        .filter_map(|d| d.text().filter(|_| d.is_text()))
+        .collect()
 }
 
 // ---------------------------------------------------------------- DOCX
@@ -123,7 +128,11 @@ fn level(text: &str) -> Option<u8> {
 
 fn word_styles(doc: &Document<'_>) -> BTreeMap<String, Style> {
     let mut out = BTreeMap::new();
-    for s in doc.root_element().children().filter(|n| name(*n) == "style") {
+    for s in doc
+        .root_element()
+        .children()
+        .filter(|n| name(*n) == "style")
+    {
         let Some(id) = attr(s, "styleId") else {
             continue;
         };
@@ -380,7 +389,11 @@ impl Word<'_> {
                     self.runs(n, draft, &dress, deeper);
                 }
                 kind @ ("footnoteReference" | "endnoteReference") => {
-                    let kind = if kind.starts_with('f') { "footnote" } else { "endnote" };
+                    let kind = if kind.starts_with('f') {
+                        "footnote"
+                    } else {
+                        "endnote"
+                    };
                     let id = attr(n, "id").unwrap_or("").to_owned();
                     // taken out: a note is written once, never inside itself
                     if let Some(note) = self.notes.remove(&(kind, id)) {
@@ -492,7 +505,9 @@ pub(crate) fn odt(mut archive: Archive<'_>, draft: &mut Draft) -> Result<(), Str
     }
     let content = archive.text("content.xml")?;
     let content = xml(&content)?;
-    let common = archive.text("styles.xml").unwrap_or_else(|_| "<none/>".into());
+    let common = archive
+        .text("styles.xml")
+        .unwrap_or_else(|_| "<none/>".into());
     let common = xml(&common)?;
     let mut writer = Writer {
         looks: BTreeMap::new(),
@@ -521,7 +536,10 @@ pub(crate) fn odt(mut archive: Archive<'_>, draft: &mut Draft) -> Result<(), Str
             }
         }
     }
-    if let Some(body) = content.descendants().find(|n| name(*n) == "text" && !n.is_text()) {
+    if let Some(body) = content
+        .descendants()
+        .find(|n| name(*n) == "text" && !n.is_text())
+    {
         writer.blocks(body, draft, None, 0);
     }
     Ok(())
@@ -562,8 +580,8 @@ impl Writer<'_> {
         for n in parent.children().filter(Node::is_element) {
             match name(n) {
                 what @ ("p" | "h") => {
-                    let title = attr(n, "style-name")
-                        .is_some_and(|s| self.titles.iter().any(|t| t == s));
+                    let title =
+                        attr(n, "style-name").is_some_and(|s| self.titles.iter().any(|t| t == s));
                     draft.end();
                     self.runs(n, draft, &Dress::default(), deeper);
                     if what == "h" {

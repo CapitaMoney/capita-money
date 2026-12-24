@@ -13,7 +13,7 @@
 
 //! # capita-books
 //!
-//! Many single files become one book (`docs/adr/0121-reading-formats.md`):
+//! Many single files become one book (`docs/adr/0140-reading-formats.md`):
 //! an EPUB to read on a phone and a PDF to print, on A4 and Letter.
 //!
 //! ```text

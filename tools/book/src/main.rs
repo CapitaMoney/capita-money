@@ -81,7 +81,10 @@ fn files(folder: &Path) -> Result<Vec<String>, String> {
             let entry = entry.map_err(at(&path))?;
             let kind = entry.file_type().map_err(at(&path))?;
             let Ok(name) = entry.file_name().into_string() else {
-                eprintln!("left out, its name is not readable: {}", entry.path().display());
+                eprintln!(
+                    "left out, its name is not readable: {}",
+                    entry.path().display()
+                );
                 continue;
             };
             if name.starts_with('.') {
@@ -188,7 +191,9 @@ fn make(folder: &Path, list: &Path, out: &Path, fonts: Option<&Path>) -> Result<
             .iter()
             .filter(|n| {
                 let n = n.to_lowercase();
-                [".ttf", ".otf", ".ttc", ".otc"].iter().any(|e| n.ends_with(e))
+                [".ttf", ".otf", ".ttc", ".otc"]
+                    .iter()
+                    .any(|e| n.ends_with(e))
             })
             .map(|n| load(folder, n, &mut so_far).map_err(|e| format!("{n}: {e}")))
             .collect::<Result<_, _>>()?,
@@ -201,14 +206,18 @@ fn make(folder: &Path, list: &Path, out: &Path, fonts: Option<&Path>) -> Result<
     };
     let covers = list.book.iter().filter_map(|b| b.cover.as_deref());
     let mut all: BTreeSet<(&str, bool)> = covers.map(|c| (c, false)).collect();
-    all.extend(plan.books.iter().flatten().map(|p| (p.file.as_str(), p.pages)));
+    all.extend(
+        plan.books
+            .iter()
+            .flatten()
+            .map(|p| (p.file.as_str(), p.pages)),
+    );
     for (n, (name, pages)) in (1usize..).zip(&all) {
         eprintln!("reading {n} of {}: {name}", all.len());
         let part = read_one(name, *pages);
-        if let [text, kept] = &mut read_as {
-            let place = if *pages { kept } else { text };
-            place.insert((*name).to_owned(), part);
-        }
+        let [text, kept] = &mut read_as;
+        let place = if *pages { kept } else { text };
+        place.insert((*name).to_owned(), part);
     }
     for parts in &mut read_as {
         for name in wanted(parts) {
@@ -226,11 +235,10 @@ fn make(folder: &Path, list: &Path, out: &Path, fonts: Option<&Path>) -> Result<
     for (entry, places) in list.book.iter().zip(&plan.books) {
         let mut parts = BTreeMap::new();
         for p in places {
-            if let [text, kept] = &read_as {
-                let from = if p.pages { kept } else { text };
-                if let Some(part) = from.get(&p.file) {
-                    parts.insert(p.file.clone(), part.clone());
-                }
+            let [text, kept] = &read_as;
+            let from = if p.pages { kept } else { text };
+            if let Some(part) = from.get(&p.file) {
+                parts.insert(p.file.clone(), part.clone());
             }
         }
         for from in &read_as {

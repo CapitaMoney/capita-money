@@ -74,7 +74,10 @@ fn only_pictures(part: &Part) -> bool {
 /// Files whose picture another file of the book shows in its text.
 fn shown_elsewhere(places: &[Place], parts: &BTreeMap<String, Read>) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    for part in places.iter().filter_map(|p| parts.get(&p.file)?.as_ref().ok()) {
+    for part in places
+        .iter()
+        .filter_map(|p| parts.get(&p.file)?.as_ref().ok())
+    {
         visit(&mut part.blocks.clone(), &mut |_| {}, &mut |shown| {
             if let Shown::File(name) = shown {
                 out.insert(name.clone());
@@ -232,7 +235,8 @@ pub fn bind(
             &mut c.blocks,
             &mut |runs| {
                 let notes = runs.iter_mut().flat_map(|r| {
-                    std::iter::once(&mut r.dress.to).chain(r.note.iter_mut().map(|n| &mut n.dress.to))
+                    std::iter::once(&mut r.dress.to)
+                        .chain(r.note.iter_mut().map(|n| &mut n.dress.to))
                 });
                 for to in notes {
                     let outside = to

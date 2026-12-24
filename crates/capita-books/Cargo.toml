@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 [package]
 name = "capita-books"
-description = "Many single files (text, Markdown, HTML, DOCX, ODT, PDF, pictures) become one book: EPUB to read on a phone, PDF to print on A4 and Letter (ADR 0121). Runs on the seller's own device."
+description = "Many single files (text, Markdown, HTML, DOCX, ODT, PDF, pictures) become one book: EPUB to read on a phone, PDF to print on A4 and Letter (ADR 0140). Runs on the seller's own device."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -17,7 +17,7 @@ workspace = true
 capita-marks = { workspace = true }
 base64 = "0.22"
 encoding_rs = "0.8"
-hayro = { version = "0.7", default-features = false }
+hayro = "0.7"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 roxmltree = "0.21"

@@ -124,6 +124,7 @@
 #outline(title: book.contents, depth: 1)
 #for (i, c) in book.chapters.enumerate() {
   pagebreak(weak: true)
+  counter(footnote).update(0)
   [#heading(level: 1, c.title) #label("c" + str(i))]
   blocks(c.blocks)
 }

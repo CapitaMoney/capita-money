@@ -10,6 +10,7 @@
 
 use crate::draft::{strip_word, Draft, DEEPEST};
 use crate::model::{Block, Dress, Run};
+use capita_marks::xml::{scan, Tok};
 use ego_tree::NodeRef;
 use pulldown_cmark::{html::push_html, Options, Parser};
 use scraper::node::{Element, Node};
@@ -17,8 +18,40 @@ use scraper::Html;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+/// Most elements open at once. A page of people has some dozens; the rules
+/// of browsers take the square of the time for each more.
+const OPEN: usize = 1_000;
+
+/// `true` if more than [`OPEN`] elements lie in each other. Those that
+/// people leave open without harm do not count.
+fn too_deep(page: &str) -> bool {
+    let mut open = 0usize;
+    scan(page).into_iter().any(|piece| {
+        match piece.tok {
+            Tok::Open { name, .. } if !left_open(name) => open = open.saturating_add(1),
+            Tok::Close { name, .. } if !left_open(name) => open = open.saturating_sub(1),
+            _ => {}
+        }
+        open > OPEN
+    })
+}
+
+fn left_open(name: &str) -> bool {
+    const NAMES: [&str; 24] = [
+        "p", "li", "dt", "dd", "tr", "td", "th", "thead", "tbody", "tfoot", "option", "br", "hr",
+        "img", "input", "meta", "link", "col", "area", "base", "wbr", "source", "param", "embed",
+    ];
+    NAMES.iter().any(|n| n.eq_ignore_ascii_case(name))
+}
+
 /// Reads a page into `draft`.
-pub(crate) fn read(page: &str, draft: &mut Draft) {
+///
+/// # Errors
+/// If its elements lie too deep in each other.
+pub(crate) fn read(page: &str, draft: &mut Draft) -> Result<(), String> {
+    if too_deep(page) {
+        return Err("its parts lie too deep in each other".into());
+    }
     let page = Html::parse_document(page);
     let mut notes = BTreeMap::new();
     // Markdown's footnotes stand somewhere in the text, each under its name.
@@ -41,17 +74,21 @@ pub(crate) fn read(page: &str, draft: &mut Draft) {
     }
     let notes = Rc::new(notes);
     Walk { draft, notes }.children(page.tree.root(), &Dress::default(), 0);
+    Ok(())
 }
 
 /// Reads Markdown into `draft`.
-pub(crate) fn markdown(text: &str, draft: &mut Draft) {
+///
+/// # Errors
+/// As [`read`].
+pub(crate) fn markdown(text: &str, draft: &mut Draft) -> Result<(), String> {
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
     let mut page = String::new();
     push_html(&mut page, Parser::new_ext(text, options));
-    read(&page, draft);
+    read(&page, draft)
 }
 
 struct Walk<'a> {
@@ -128,8 +165,8 @@ impl Walk<'_> {
         match e.name() {
             // not for readers, or nothing a book can show
             "head" | "script" | "style" | "template" | "noscript" | "iframe" | "frame"
-            | "object" | "embed" | "applet" | "nav" | "form" | "button" | "select"
-            | "textarea" | "input" | "dialog" | "link" | "meta" => {}
+            | "object" | "embed" | "applet" | "nav" | "form" | "button" | "select" | "textarea"
+            | "input" | "dialog" | "link" | "meta" => {}
             what @ ("svg" | "canvas" | "video" | "audio") => {
                 self.draft
                     .no_picture(what, "only JPEG, PNG, GIF and WebP go into a book");
@@ -212,9 +249,7 @@ impl Walk<'_> {
             }
             "pre" => {
                 let text = text_of(node);
-                self.draft.add(Block::Code {
-                    text: code(&text),
-                });
+                self.draft.add(Block::Code { text: code(&text) });
             }
             "table" => self.table(node, &dress, depth),
             "p" | "div" | "section" | "article" | "main" | "header" | "footer" | "aside"

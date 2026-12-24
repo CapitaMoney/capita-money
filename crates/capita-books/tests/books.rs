@@ -47,22 +47,33 @@ fn markdown_keeps_its_shape() {
     let p = part("baking/introduction.md", MARKDOWN.as_bytes());
     assert_eq!(p.title.as_deref(), Some("Bread for beginners"));
     let json = text(&p);
-    assert!(!json.contains("alert") && !json.contains("nobody"), "{json}");
+    assert!(
+        !json.contains("alert") && !json.contains("nobody"),
+        "{json}"
+    );
     assert!(matches!(&p.blocks[1], Block::Heading { level: 2, .. }));
     let Block::Paragraph { runs } = &p.blocks[0] else {
         panic!("{json}")
     };
     assert!(runs.iter().any(|r| r.text == "four" && r.dress.bold));
-    assert!(runs.iter().any(|r| words(&r.note) == "Time is the cheapest thing in the kitchen."));
-    let Block::List { from: Some(1), items } = &p.blocks[2] else {
+    assert!(runs
+        .iter()
+        .any(|r| words(&r.note) == "Time is the cheapest thing in the kitchen."));
+    let Block::List {
+        from: Some(1),
+        items,
+    } = &p.blocks[2]
+    else {
         panic!("{json}")
     };
     assert_eq!(items.len(), 3);
     assert!(matches!(&items[1][1], Block::List { from: None, items } if items.len() == 2));
     assert!(matches!(&p.blocks[3], Block::Table { header: true, rows } if rows.len() == 3));
     assert!(matches!(&p.blocks[4], Block::Quote { .. }));
-    assert!(matches!(&p.blocks[5], Block::Picture { picture: Shown::File(f), alt }
-        if f == "baking/pictures/oven.jpg" && alt == "The oven of the village"));
+    assert!(
+        matches!(&p.blocks[5], Block::Picture { picture: Shown::File(f), alt }
+        if f == "baking/pictures/oven.jpg" && alt == "The oven of the village")
+    );
     assert!(matches!(&p.blocks[6], Block::Code { text } if text == "flour + water = dough"));
 }
 
@@ -71,12 +82,23 @@ fn a_web_page_gives_words_and_nothing_else() {
     let p = part("baking/lesson 2.html", HTML.as_bytes());
     let json = text(&p);
     assert_eq!(p.title.as_deref(), Some("Kneading"));
-    for never in ["steal", "evil", "secret", "Home", "iframe", "color", "javascript"] {
+    for never in [
+        "steal",
+        "evil",
+        "secret",
+        "Home",
+        "iframe",
+        "color",
+        "javascript",
+    ] {
         assert!(!json.contains(never), "{never} in {json}");
     }
     assert!(json.contains("enough & good") && json.contains("Resting"));
     // the outside picture is not fetched, and the seller is told
-    assert!(p.findings.iter().any(|f| matches!(f, Finding::PictureMissing { name, .. } if name.contains("count.gif"))));
+    assert!(p
+        .findings
+        .iter()
+        .any(|f| matches!(f, Finding::PictureMissing { name, .. } if name.contains("count.gif"))));
 }
 
 #[test]
@@ -87,10 +109,18 @@ fn plain_text_knows_a_poem_from_a_broken_line() {
         panic!()
     };
     assert!(!runs[0].text.contains('\n') && runs[0].text.contains("any more and because"));
-    assert_eq!(p.blocks[1], Block::Paragraph { runs: vec![Run::plain("flour\nwater\nsalt")] });
+    assert_eq!(
+        p.blocks[1],
+        Block::Paragraph {
+            runs: vec![Run::plain("flour\nwater\nsalt")]
+        }
+    );
     // what old Windows programs wrote
     let p = part("alt.txt", b"Gr\xfc\xdfe aus K\xf6ln, sagte sie.");
-    assert_eq!(text(&p), text(&part("neu.txt", "Grüße aus Köln, sagte sie.".as_bytes())));
+    assert_eq!(
+        text(&p),
+        text(&part("neu.txt", "Grüße aus Köln, sagte sie.".as_bytes()))
+    );
 }
 
 #[test]
@@ -98,10 +128,20 @@ fn letters_of_word_and_libreoffice() {
     let p = part("knots/introduction.docx", &docx(false));
     let json = text(&p);
     assert_eq!(p.title.as_deref(), Some("Rope and patience"));
-    assert!(json.contains("So the sailors say.") && !json.contains("deleted"), "{json}");
-    assert!(json.contains(r#""text":"that can be undone","bold":true"#), "{json}");
+    assert!(
+        json.contains("So the sailors say.") && !json.contains("deleted"),
+        "{json}"
+    );
+    assert!(
+        json.contains(r#""text":"that can be undone","bold":true"#),
+        "{json}"
+    );
     assert!(json.contains("https://example.org/harbour"));
-    let Block::List { from: Some(1), items } = &p.blocks[2] else {
+    let Block::List {
+        from: Some(1),
+        items,
+    } = &p.blocks[2]
+    else {
         panic!("{json}")
     };
     assert_eq!(items.len(), 2);
@@ -112,10 +152,22 @@ fn letters_of_word_and_libreoffice() {
     let p = part("knots/lesson 1.odt", &odt(false));
     let json = text(&p);
     assert_eq!(p.title.as_deref(), Some("The bowline"));
-    assert!(json.contains("The tree is the rope.") && !json.contains("old words"), "{json}");
-    assert!(json.contains(r#""text":"round the tree","bold":true"#), "{json}");
-    assert!(p.blocks.iter().any(|b| matches!(b, Block::List { from: Some(1), items } if items.len() == 2)));
-    assert!(p.blocks.iter().any(|b| matches!(b, Block::Picture { alt, .. } if alt == "Another pattern")));
+    assert!(
+        json.contains("The tree is the rope.") && !json.contains("old words"),
+        "{json}"
+    );
+    assert!(
+        json.contains(r#""text":"round the tree","bold":true"#),
+        "{json}"
+    );
+    assert!(p
+        .blocks
+        .iter()
+        .any(|b| matches!(b, Block::List { from: Some(1), items } if items.len() == 2)));
+    assert!(p
+        .blocks
+        .iter()
+        .any(|b| matches!(b, Block::Picture { alt, .. } if alt == "Another pattern")));
 }
 
 #[test]
@@ -146,36 +198,57 @@ fn photos_lose_their_notes() {
 #[test]
 fn a_list_makes_two_books_in_the_order_people_count() {
     let books = books();
-    let titles = |b: &Book| b.chapters.iter().map(|c| c.title.clone()).collect::<Vec<_>>();
+    let titles = |b: &Book| {
+        b.chapters
+            .iter()
+            .map(|c| c.title.clone())
+            .collect::<Vec<_>>()
+    };
     let (one, told) = &books[0];
     assert_eq!(titles(one), ["Bread for beginners", "Rope and patience"]);
     assert_eq!(one.cover, Some(0));
-    assert!(told.iter().any(|(_, f)| matches!(f, Finding::LinksOutside { hosts } if hosts == &["example.org"])));
+    assert!(told
+        .iter()
+        .any(|(_, f)| matches!(f, Finding::LinksOutside { hosts } if hosts == &["example.org"])));
     // the second lesson is in the other book: no link that leads nowhere
-    assert!(!serde_json::to_string(&one.chapters).unwrap().contains("lesson 2"));
+    assert!(!serde_json::to_string(&one.chapters)
+        .unwrap()
+        .contains("lesson 2"));
     let (two, _) = &books[1];
     // the drawing joins the chapter before it
-    assert_eq!(titles(two), ["Kneading", "The evening loaf", "The first knot"]);
-    assert!(matches!(two.chapters[2].blocks.last(), Some(Block::Picture { .. })));
+    assert_eq!(
+        titles(two),
+        ["Kneading", "The evening loaf", "The first knot"]
+    );
+    assert!(matches!(
+        two.chapters[2].blocks.last(),
+        Some(Block::Picture { .. })
+    ));
 
     let mut names = vec!["b 10".to_owned(), "b 9".into(), "a".into(), "B 1".into()];
     names.sort_by(|a, b| counted(a, b));
     assert_eq!(names, ["a", "B 1", "b 9", "b 10"]);
     // the first list is a list
     let list = first(&names, 3).replace("\"\"", "\"en\"");
-    assert_eq!(List::read(&list).unwrap().plan(&names).unwrap().books[0].len(), 3);
+    assert_eq!(
+        List::read(&list).unwrap().plan(&names).unwrap().books[0].len(),
+        3
+    );
 }
 
 #[test]
 fn a_list_with_a_mistake_says_which() {
     let names = vec!["a.txt".to_owned()];
     let plan = |chapters: &str| {
-        let list = format!("[[book]]\ntitle=\"T\"\nauthor=\"A\"\nlanguage=\"en\"\nchapters=[{chapters}]");
+        let list =
+            format!("[[book]]\ntitle=\"T\"\nauthor=\"A\"\nlanguage=\"en\"\nchapters=[{chapters}]");
         List::read(&list).and_then(|l| l.plan(&names)).unwrap_err()
     };
     assert!(plan("\"b.txt\"").contains("no file fits b.txt"));
     assert!(plan("\"*.md\"").contains("no file fits *.md"));
-    assert!(List::read("[[book]]\ntitle=\"T\"\nchapters=[]").unwrap_err().contains("no author"));
+    assert!(List::read("[[book]]\ntitle=\"T\"\nchapters=[]")
+        .unwrap_err()
+        .contains("no author"));
 }
 
 /// Everything an e-book has to keep, as far as this test can tell; CI has
@@ -191,15 +264,33 @@ fn the_e_book_is_sound() {
             .map(|i| zip.by_index(i).unwrap().name().unwrap().into_owned())
             .collect();
         let mut opf = String::new();
-        zip.by_name("book/book.opf").unwrap().read_to_string(&mut opf).unwrap();
-        for name in names.iter().filter(|n| n.starts_with("book/") && *n != "book/book.opf") {
+        zip.by_name("book/book.opf")
+            .unwrap()
+            .read_to_string(&mut opf)
+            .unwrap();
+        for name in names
+            .iter()
+            .filter(|n| n.starts_with("book/") && *n != "book/book.opf")
+        {
             let short = name.strip_prefix("book/").unwrap();
-            assert!(opf.contains(&format!("href=\"{short}\"")), "{name} is not listed");
+            assert!(
+                opf.contains(&format!("href=\"{short}\"")),
+                "{name} is not listed"
+            );
         }
-        for name in names.iter().filter(|n| n.ends_with("html") || n.ends_with("opf") || n.ends_with("ncx")) {
+        for name in names
+            .iter()
+            .filter(|n| n.ends_with("html") || n.ends_with("opf") || n.ends_with("ncx"))
+        {
             let mut text = String::new();
-            zip.by_name(name).unwrap().read_to_string(&mut text).unwrap();
-            let options = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
+            zip.by_name(name)
+                .unwrap()
+                .read_to_string(&mut text)
+                .unwrap();
+            let options = roxmltree::ParsingOptions {
+                allow_dtd: true,
+                ..Default::default()
+            };
             let doc = roxmltree::Document::parse_with_options(&text, options).unwrap();
             assert!(!text.contains("<script") && !text.contains("onload"));
             for n in doc.descendants() {
@@ -207,8 +298,13 @@ fn the_e_book_is_sound() {
                     let to = n.attribute(a).unwrap_or("#");
                     let (to, id) = to.split_once('#').unwrap_or((to, ""));
                     let outside = to.starts_with("https://");
-                    assert!(to.is_empty() || outside || names.contains(&format!("book/{to}")), "{name}: {to}");
-                    assert!(id.is_empty() || doc.descendants().any(|d| d.attribute("id") == Some(id)));
+                    assert!(
+                        to.is_empty() || outside || names.contains(&format!("book/{to}")),
+                        "{name}: {to}"
+                    );
+                    assert!(
+                        id.is_empty() || doc.descendants().any(|d| d.attribute("id") == Some(id))
+                    );
                 }
             }
         }
@@ -222,18 +318,31 @@ fn marks_and_prints_work_on_both_forms() {
         .map(|i| format!("Paragraph {i} tells of the {} baker who sold {} loaves before noon, and of the {} children waiting at door {}.",
             ["old", "young", "tired", "merry"][i % 4], i * 7 + 3, i % 9 + 2, i * 13 % 101))
         .collect();
-    let parts: BTreeMap<String, Read> =
-        [("tale.txt".to_owned(), read("tale.txt", long.join("\n\n").as_bytes(), false))].into();
-    let list = List::read("author=\"A. Name\"\nlanguage=\"en\"\n[[book]]\ntitle=\"Tales\"\nchapters=[\"tale.txt\"]").unwrap();
+    let parts: BTreeMap<String, Read> = [(
+        "tale.txt".to_owned(),
+        read("tale.txt", long.join("\n\n").as_bytes(), false),
+    )]
+    .into();
+    let list = List::read(
+        "author=\"A. Name\"\nlanguage=\"en\"\n[[book]]\ntitle=\"Tales\"\nchapters=[\"tale.txt\"]",
+    )
+    .unwrap();
     let plan = list.plan(&["tale.txt".into()]).unwrap();
     let (tales, _) = bind(&list, &list.book[0], &plan.books[0], &parts, "2026-12-24").unwrap();
     let rules = capita_rules::alpha::goods().unwrap();
-    let payload = Payload::for_sale(b"a secret of the market service, 32+ bytes long", "SALE-1", 0).unwrap();
-    let forms = |b: &Book| [
-        epub(b).unwrap(),
-        pdf(b, Paper::A4, &[]).unwrap().0,
-        pdf(b, Paper::Letter, &[]).unwrap().0,
-    ];
+    let payload = Payload::for_sale(
+        b"a secret of the market service, 32+ bytes long",
+        "SALE-1",
+        0,
+    )
+    .unwrap();
+    let forms = |b: &Book| {
+        [
+            epub(b).unwrap(),
+            pdf(b, Paper::A4, &[]).unwrap().0,
+            pdf(b, Paper::Letter, &[]).unwrap().0,
+        ]
+    };
     let mut all: Vec<Vec<u8>> = forms(&tales).to_vec();
     for (book, _) in books() {
         for file in forms(&book) {
@@ -242,7 +351,9 @@ fn marks_and_prints_work_on_both_forms() {
             assert_eq!((found.payload, found.mixed), (Some(payload), false));
             assert!(found.found.len() > 2, "more than one layer");
             let before = Prints::of(&file).unwrap();
-            assert!(matches!(Prints::of(&copy).unwrap().matches(&before, &rules), Some(Match::Similar(s)) if s.ppm() > 900_000));
+            assert!(
+                matches!(Prints::of(&copy).unwrap().matches(&before, &rules), Some(Match::Similar(s)) if s.ppm() > 900_000)
+            );
         }
     }
     // a text sold as a file, the e-book, A4 and Letter: one work
@@ -259,7 +370,11 @@ fn marks_and_prints_work_on_both_forms() {
     // a marked copy is no material for a new book, whatever its form
     for file in &all {
         let copy = capita_marks::personalise(file, &payload).unwrap();
-        let name = if copy.starts_with(b"%PDF") { "x.pdf" } else { "x.txt" };
+        let name = if copy.starts_with(b"%PDF") {
+            "x.pdf"
+        } else {
+            "x.txt"
+        };
         assert!(read(name, &copy, false).is_err(), "washed the mark off");
     }
 }
@@ -271,14 +386,45 @@ fn a_pdf_with_text_becomes_text_again() {
     assert_eq!(gone, "");
     let p = part("old book.pdf", &file);
     let json = text(&p);
-    assert!(json.contains("You may sit down") || json.contains("you may sit down"), "{json}");
-    assert!(p.blocks.iter().any(|b| matches!(b, Block::Heading { runs, .. } if words(runs) == "What you need")), "{json}");
-    assert!(json.contains("Whoever hurries eats stones, said the baker of the village."), "{json}");
+    assert!(
+        json.contains("You may sit down") || json.contains("you may sit down"),
+        "{json}"
+    );
+    assert!(
+        p.blocks
+            .iter()
+            .any(|b| matches!(b, Block::Heading { runs, .. } if words(runs) == "What you need")),
+        "{json}"
+    );
+    assert!(
+        json.contains("Whoever hurries eats stones, said the baker of the village."),
+        "{json}"
+    );
     assert!(!p.pictures.is_empty());
-    assert!(p.findings.iter().any(|f| matches!(f, Finding::TextFromPages { .. })));
+    assert!(p
+        .findings
+        .iter()
+        .any(|f| matches!(f, Finding::TextFromPages { .. })));
     // the same file with its pages kept
     let kept = read("old book.pdf", &file, true).unwrap();
     assert!(kept.blocks.iter().all(|b| matches!(b, Block::Page { .. })));
+}
+
+/// A PDF of an old program: lines, a divided word, a picture, then a scan.
+#[test]
+fn an_old_pdf_becomes_paragraphs() {
+    let p = part("old.pdf", include_bytes!("samples/page.pdf"));
+    assert_eq!(p.title.as_deref(), Some("The old harbour"));
+    let Block::Paragraph { runs } = &p.blocks[0] else {
+        panic!("{:?}", p.blocks)
+    };
+    assert_eq!(words(runs), "The boats came in late that evening, and the men who had waited on the pier since noon went home without a word, because the sea had been kind.");
+    assert!(matches!(p.blocks[1], Block::Picture { .. }));
+    assert!(matches!(p.blocks[2], Block::Page { .. }));
+    assert!(p.findings.contains(&Finding::PagesAsPictures {
+        pages: vec![2],
+        of: 2
+    }));
 }
 
 #[test]
@@ -292,16 +438,37 @@ fn scans_stay_pages_and_the_seller_is_told() {
     };
     // a book whose chapters are nothing but pictures of pages
     let part_of = part("page.jpg", &photo(800, 1100));
-    let page = Block::Page { picture: Shown::Here(0), alt: String::new() };
-    let chapters = vec![Chapter { title: "Pages".into(), blocks: vec![page.clone(), page] }];
-    let (file, _) = pdf(&Book { chapters, pictures: part_of.pictures, ..scan }, Paper::A4, &[]).unwrap();
+    let page = Block::Page {
+        picture: Shown::Here(0),
+        alt: String::new(),
+    };
+    let chapters = vec![Chapter {
+        title: "Pages".into(),
+        blocks: vec![page.clone(), page],
+    }];
+    let (file, _) = pdf(
+        &Book {
+            chapters,
+            pictures: part_of.pictures,
+            ..scan
+        },
+        Paper::A4,
+        &[],
+    )
+    .unwrap();
     let p = part("scan.pdf", &file);
     let pages = p.findings.iter().find_map(|f| match f {
         Finding::PagesAsPictures { pages, .. } => Some(pages.len()),
         _ => None,
     });
     assert_eq!(pages, Some(2), "{:?}", p.findings);
-    assert_eq!(p.blocks.iter().filter(|b| matches!(b, Block::Page { .. })).count(), 2);
+    assert_eq!(
+        p.blocks
+            .iter()
+            .filter(|b| matches!(b, Block::Page { .. }))
+            .count(),
+        2
+    );
 }
 
 #[test]
@@ -310,6 +477,11 @@ fn letters_without_a_font_are_told() {
     book.chapters[0].title.push('語');
     let (_, gone) = pdf(&book, Paper::A4, &[]).unwrap();
     assert_eq!(gone, "語");
-    book.chapters[0].blocks.push(Block::Paragraph { runs: vec![Run::plain("語".repeat(500))] });
-    assert!(pdf(&book, Paper::A4, &[]).unwrap_err().0.contains("no font"));
+    book.chapters[0].blocks.push(Block::Paragraph {
+        runs: vec![Run::plain("語".repeat(500))],
+    });
+    assert!(pdf(&book, Paper::A4, &[])
+        .unwrap_err()
+        .0
+        .contains("no font"));
 }

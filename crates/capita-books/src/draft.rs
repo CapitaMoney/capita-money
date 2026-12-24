@@ -156,11 +156,7 @@ impl Draft {
 
     /// A list or a quote made of what `write` writes; too deep, its
     /// contents stand by themselves.
-    pub fn nest(
-        &mut self,
-        write: impl FnOnce(&mut Self),
-        wrap: impl FnOnce(Vec<Block>) -> Block,
-    ) {
+    pub fn nest(&mut self, write: impl FnOnce(&mut Self), wrap: impl FnOnce(Vec<Block>) -> Block) {
         self.nested = self.nested.saturating_add(1);
         let blocks = self.apart(write);
         self.nested = self.nested.saturating_sub(1);
@@ -213,8 +209,10 @@ impl Draft {
         let rows = rows
             .into_iter()
             .map(|row| {
-                let mut cells: Vec<Vec<Run>> =
-                    row.into_iter().map(|c| flat(c).unwrap_or_default()).collect();
+                let mut cells: Vec<Vec<Run>> = row
+                    .into_iter()
+                    .map(|c| flat(c).unwrap_or_default())
+                    .collect();
                 cells.resize(wide, Vec::new());
                 cells
             })

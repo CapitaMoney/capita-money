@@ -154,7 +154,8 @@ impl Apart {
     pub fn epub(&self, book: &Book) -> Result<Vec<u8>, String> {
         let files: Vec<&[u8]> = book.pictures.iter().map(|p| p.bytes.as_slice()).collect();
         let book = book.clone();
-        self.make(&Task::Epub { book }, &files).map(|(file, _)| file)
+        self.make(&Task::Epub { book }, &files)
+            .map(|(file, _)| file)
     }
 
     /// Makes the PDF; says which letters no font had.

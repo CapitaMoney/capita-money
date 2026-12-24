@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 [package]
 name = "capita-book"
-description = "Makes books of a folder of single files on the seller's own computer: EPUB for the phone, PDF for the printer (ADR 0121). Every file is read in a process of its own."
+description = "Makes books of a folder of single files on the seller's own computer: EPUB for the phone, PDF for the printer (ADR 0140). Every file is read in a process of its own."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -29,3 +29,5 @@ rustix = { version = "1", features = ["process"] }
 
 [dev-dependencies]
 capita-marks = { workspace = true }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+zip = { version = "9.6", default-features = false, features = ["deflate"] }

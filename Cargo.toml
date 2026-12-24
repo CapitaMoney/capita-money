@@ -254,6 +254,23 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.pbkdf2]
 opt-level = 3
+# Pages of a PDF drawn as pictures (ADR 0121): seconds each unoptimised.
+[profile.dev.package.capita-books]
+opt-level = 2
+[profile.dev.package.vello_cpu]
+opt-level = 3
+[profile.dev.package.vello_common]
+opt-level = 3
+[profile.dev.package.hayro]
+opt-level = 3
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
 
 # The app's WebAssembly module of the secret ballot (app/scripts/build-ballot-wasm.sh).
 [profile.wasm]

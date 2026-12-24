@@ -123,7 +123,10 @@ fn missing(book: &Book, fonts: &[Font]) -> (BTreeSet<char>, usize) {
     // joiners, direction marks and the like have no shape and need none
     let shapeless = |c: char| matches!(u32::from(c), 0xad | 0x200b..=0x200f | 0x202a..=0x202e | 0x2060..=0x2069 | 0xfe00..=0xfe0f | 0xfeff);
     seen.retain(|c, _| {
-        !shapeless(*c) && !fonts.iter().any(|f| f.info().coverage.contains(u32::from(*c)))
+        !shapeless(*c)
+            && !fonts
+                .iter()
+                .any(|f| f.info().coverage.contains(u32::from(*c)))
     });
     let gone: usize = seen.values().sum();
     let share = gone.saturating_mul(1000).checked_div(all).unwrap_or(0);
