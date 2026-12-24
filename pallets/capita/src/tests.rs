@@ -27,7 +27,7 @@ use sp_runtime::DispatchError::BadOrigin;
 use crate::mock::*;
 use crate::{
     Accounts, Backed, Call, CapitaInCirculation, ClosedUntil, DayRecords, DistributionBaseline,
-    DistributionBaselineChange, Error, Event, ExpectedNewMembers, LoanOffers,
+    DistributionBaselineChange, Error, Event, ExpectedNewMembers, LapsedMembers, LoanOffers,
     MarketRevenueLast365Days, Members, MovedTo, ParamsCount, PayoutCeiling, PersonAccount,
     PublicTotals, TotalAgeWeight, TotalSupply, UncoveredRoom, UseOf, UseOn, VerifiedMembers,
 };
@@ -996,6 +996,116 @@ fn days_without_any_call_are_closed_in_order_and_sales_leave_after_365_days() {
         // window, as always.
         assert_ok!(call(signed(2), Call::claim {}));
         assert_eq!(balance(2), 100);
+        check();
+    });
+}
+
+#[test]
+fn who_never_verifies_again_is_no_longer_counted() {
+    new_test_ext(params_schedule()).execute_with(|| {
+        let born = Date::new(1990, 5, 17).unwrap();
+        let verify = |n: u8, days: u64| {
+            let stated = Attestation {
+                born: Some(born),
+                expires_at: Some(ts(Capita::now().secs() + days * DAY - T0)),
+                ..attestation(n, 1)
+            };
+            assert_ok!(call(
+                root(),
+                Call::attest {
+                    account: acct(n),
+                    attestation: Some(stated)
+                }
+            ));
+        };
+        let counted = || {
+            check();
+            (
+                VerifiedMembers::<Test>::get(),
+                LapsedMembers::<Test>::iter().count(),
+                ExpectedNewMembers::<Test>::get(),
+            )
+        };
+        for n in 1..=5 {
+            open(n);
+        }
+        // Four verify for 100 days, one of them is dead soon after; the
+        // fifth never does.
+        for n in 1..=4 {
+            verify(n, 100);
+        }
+        assert_eq!(counted(), (4, 0, 1));
+        // One renews early, and is counted for as long as that holds.
+        set_time(50 * DAY);
+        verify(1, 100);
+        // The day the time is up is still theirs.
+        set_time(100 * DAY);
+        assert_eq!(counted(), (4, 0, 1));
+        set_time(101 * DAY);
+        assert_eq!(counted(), (1, 3, 1), "three ran out");
+        assert_eq!(TotalAgeWeight::<Test>::get(), years(18 + 18));
+        assert_eq!(
+            System::events()
+                .iter()
+                .filter(|e| matches!(e.event, RuntimeEvent::Capita(Event::MemberLapsed { .. })))
+                .count(),
+            3
+        );
+        // Back again: counted once more, and nobody else's place among the
+        // expected members is taken.
+        verify(2, 100);
+        assert_eq!(counted(), (2, 2, 1));
+        // A new key takes the lapsed count along.
+        open(6);
+        assert_eq!(counted(), (2, 2, 2));
+        let stated = Attestation {
+            born: Some(born),
+            ..attestation(3, 1)
+        };
+        assert_ok!(Capita::do_move(cid(3), cid(6), &stated));
+        assert_eq!(counted(), (3, 1, 1));
+        // Closed while it was not counted: nothing is counted off twice.
+        assert_ok!(Capita::do_set_status(cid(4), AccountStatus::Closed));
+        assert_eq!(counted(), (3, 0, 1));
+        // Taken back: at once.
+        assert_ok!(call(
+            root(),
+            Call::attest {
+                account: acct(2),
+                attestation: None
+            }
+        ));
+        assert_eq!(counted(), (2, 1, 1));
+        // No end is stated for the sixth, the first ends on day 150.
+        set_time(160 * DAY);
+        assert_eq!(counted(), (1, 2, 1));
+        // A birthday passes; who comes back is a year older.
+        set_time(250 * DAY);
+        verify(1, 100);
+        assert_eq!(counted(), (2, 1, 1));
+    });
+}
+
+#[test]
+fn many_verifications_that_end_on_one_day_leave_over_several_blocks() {
+    new_test_ext(params_schedule()).execute_with(|| {
+        let born = Date::new(1990, 5, 17).unwrap();
+        let many = u8::try_from(crate::days::LAPSES_PER_BLOCK).unwrap() + 10;
+        for n in 1..=many {
+            open(n);
+            let stated = Attestation {
+                born: Some(born),
+                expires_at: Some(ts(10 * DAY)),
+                ..attestation(n, 1)
+            };
+            assert_ok!(Capita::do_attest(cid(n), Some(stated)));
+        }
+        check();
+        Timestamp::set_timestamp((T0 + 11 * DAY) * 1_000);
+        assert_eq!(VerifiedMembers::<Test>::get(), 10);
+        check();
+        Capita::close_due_days();
+        assert_eq!(VerifiedMembers::<Test>::get(), 0);
         check();
     });
 }

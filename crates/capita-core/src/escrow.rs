@@ -306,7 +306,7 @@ impl Purchase {
 
     /// The purchase when it should be paid now and the ledger refuses (the
     /// buyer or the seller is locked): the seller's word stands, and it is
-    /// tried again after `wait`. Whoever locks an account wins nothing.
+    /// tried again, first after `wait`. Whoever locks an account wins nothing.
     ///
     /// # Errors
     /// Only on times beyond the calendar.

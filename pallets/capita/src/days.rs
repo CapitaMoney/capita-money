@@ -37,6 +37,7 @@ use capita_core::account::AccountState;
 use capita_core::errors::CoreError;
 use capita_core::history::MAX_VERSIONS_PER_CALL;
 use capita_core::issuance::dose::{self, DoseStep, UseCounts, UseRecord};
+use capita_core::issuance::level_at;
 use capita_core::issuance::schedule::{
     live_numbers, DayCounts, EXPECTED_MEMBER_DAYS, REVENUE_DAYS,
 };
@@ -49,10 +50,11 @@ use frame_support::traits::OnTimestampSet;
 
 use crate::pallet::{
     AgeCounts, Balances, BirthdayCohorts, CapitaInCirculation, ClosedUntil, Config, CountedSales,
-    CurrentDoseStep, DayRecords, DayRules, DistributionBaseline, DistributionBaselineChange, Error,
-    Event, ExpectedNewMembers, MarketRevenueLast365Days, Members, OpenedOn, Pallet, ParamsCount,
-    ParamsVersions, PayoutCeiling, RecentBaselines, SalesOn, TotalAgeWeight, TotalSupply,
-    UncoveredRoom, UseOf, UseOn, VerifiedMembers, WeightOfVerifiedMembers,
+    CurrentDoseStep, DayRecords, DayRules, DistributionBaseline, DistributionBaselineChange,
+    EndsAt, EndsFrom, EndsOn, Error, Event, ExpectedNewMembers, LapsedMembers,
+    MarketRevenueLast365Days, Members, OpenedOn, Pallet, ParamsCount, ParamsVersions,
+    PayoutCeiling, RecentBaselines, SalesOn, TotalAgeWeight, TotalSupply, UncoveredRoom, UseOf,
+    UseOn, VerifiedMembers, WeightOfVerifiedMembers,
 };
 use crate::WeightInfo;
 
@@ -61,6 +63,16 @@ use crate::WeightInfo;
 /// its room for calls; after a halt of a year the chain has caught up
 /// within 46 blocks (under 5 minutes).
 pub const DAYS_PER_BLOCK: u32 = 8;
+
+/// Seconds of a day.
+const DAY_SECONDS: u64 = 86_400;
+
+/// Most members one block stops counting because their verification ran
+/// out: 700 000 a day. Each costs some ten reads and ten writes.
+pub const LAPSES_PER_BLOCK: u32 = 50;
+
+/// What one of them may cost, in reads and in writes.
+const LAPSE_COST: u64 = 10;
 
 /// Setting the clock of a block closes the days it reached (ADR 0042). The
 /// runtime names the pallet in `pallet_timestamp::Config::OnTimestampSet`.
@@ -142,8 +154,86 @@ impl<T: Config> Pallet<T> {
     /// whole or not at all: a day that cannot close (an overflow – a bug)
     /// stays open and is tried again with the next block, and the calls
     /// that need it fail until then.
+    ///
+    /// Before that, whose verification ran out is no longer counted, so
+    /// that a day is closed without them.
     pub fn close_due_days() -> Weight {
-        Self::close_due().0
+        let lapsed = Self::lapse_due(LAPSES_PER_BLOCK);
+        lapsed.saturating_add(Self::close_due().0)
+    }
+
+    /// Stops counting members whose verification ran out, at most `most`;
+    /// answers the weight used.
+    fn lapse_due(most: u32) -> Weight {
+        let db = T::DbWeight::get();
+        let mut weight = db.reads(3);
+        let (Ok(today), Some(start)) = (day_of(Self::now()), EndsFrom::<T>::get()) else {
+            return weight;
+        };
+        // No day closed yet: nobody can be counted.
+        if ClosedUntil::<T>::get().is_none() {
+            return weight;
+        }
+        let (mut day, mut left, mut days) = (start, most, DAYS_PER_BLOCK);
+        while day <= today && left > 0 && days > 0 {
+            weight.saturating_accrue(db.reads(1));
+            let Some(account) = EndsOn::<T>::iter_key_prefix(day).next() else {
+                day = day.saturating_add(1);
+                days = days.saturating_sub(1);
+                continue;
+            };
+            left = left.saturating_sub(1);
+            weight.saturating_accrue(db.reads_writes(LAPSE_COST, LAPSE_COST));
+            let result = with_transaction(|| match Self::lapse(account) {
+                Ok(()) => TransactionOutcome::Commit(Ok(())),
+                Err(error) => TransactionOutcome::Rollback(Err::<(), DispatchError>(error)),
+            });
+            if result.is_err() {
+                frame_support::defensive!("a member could not be uncounted");
+                break;
+            }
+        }
+        if day != start {
+            EndsFrom::<T>::put(day);
+            weight.saturating_accrue(db.writes(1));
+        }
+        weight
+    }
+
+    /// The verification of a member ran out.
+    pub(crate) fn lapse(account: CoreId) -> DispatchResult {
+        Self::uncount_member(account)?;
+        LapsedMembers::<T>::insert(account, ());
+        Self::deposit_event(Event::MemberLapsed { account });
+        Ok(())
+    }
+
+    /// Whether `account` is a member, counted or with a verification that
+    /// ran out: no longer an expected new one.
+    pub(crate) fn was_member(account: &CoreId) -> bool {
+        Members::<T>::contains_key(account) || LapsedMembers::<T>::contains_key(account)
+    }
+
+    /// Notes when the verification of the counted member `account` ends.
+    pub(crate) fn note_end(account: CoreId, until: Option<Timestamp>) -> DispatchResult {
+        Self::forget_end(account);
+        let Some(until) = until else {
+            return Ok(());
+        };
+        let day =
+            u32::try_from(until.secs().div_ceil(DAY_SECONDS)).map_err(|_| Error::<T>::Overflow)?;
+        EndsAt::<T>::insert(account, day);
+        EndsOn::<T>::insert(day, account, ());
+        if EndsFrom::<T>::get().is_none_or(|from| from > day) {
+            EndsFrom::<T>::put(day);
+        }
+        Ok(())
+    }
+
+    fn forget_end(account: CoreId) {
+        if let Some(day) = EndsAt::<T>::take(account) {
+            EndsOn::<T>::remove(day, account);
+        }
     }
 
     /// Closes every day the clock has reached, as the blocks after a jump
@@ -152,9 +242,18 @@ impl<T: Config> Pallet<T> {
     #[cfg(any(feature = "std", feature = "runtime-benchmarks"))]
     pub fn catch_up_days() {
         loop {
-            let before = (ClosedUntil::<T>::get(), DayRules::<T>::get());
-            Self::close_due();
-            if (ClosedUntil::<T>::get(), DayRules::<T>::get()) == before {
+            let at = || {
+                let counted = VerifiedMembers::<T>::get();
+                (
+                    ClosedUntil::<T>::get(),
+                    DayRules::<T>::get(),
+                    EndsFrom::<T>::get(),
+                    counted,
+                )
+            };
+            let before = at();
+            Self::close_due_days();
+            if at() == before {
                 break;
             }
         }
@@ -503,22 +602,42 @@ impl<T: Config> Pallet<T> {
     /// the date of birth and by the age on the last closed day; the age
     /// weights count it from the next close.
     ///
+    /// Counted while the verification holds: whose ran out comes back with
+    /// the next one; whose was taken back leaves at once.
+    ///
     /// No recruit commission (owner O93, rules v0.66): a new member
     /// brings the recruiter nothing.
-    pub(crate) fn count_member(state: &AccountState, born: Date) -> DispatchResult {
-        if Members::<T>::contains_key(state.id) {
+    pub(crate) fn count_member(state: &AccountState, born: Date, now: Timestamp) -> DispatchResult {
+        let counted = Members::<T>::contains_key(state.id);
+        if level_at(state, now).0 == 0 {
+            if counted {
+                return Self::lapse(state.id);
+            }
+            if !LapsedMembers::<T>::contains_key(state.id) {
+                Self::forget_opened(state);
+                LapsedMembers::<T>::insert(state.id, ());
+            }
+            return Ok(());
+        }
+        Self::note_end(state.id, state.level_until)?;
+        if counted {
             return Self::redate_member(state.id, born);
         }
         Self::add_born(born)?;
         Members::<T>::insert(state.id, born);
         VerifiedMembers::<T>::mutate(|n| *n = n.saturating_add(1));
-        Self::forget_opened(state);
+        if LapsedMembers::<T>::take(state.id).is_none() {
+            Self::forget_opened(state);
+        }
         Self::deposit_event(Event::MemberCounted { account: state.id });
         Ok(())
     }
 
-    /// A member leaves (the account is closed for good).
+    /// A member leaves: the account is closed for good, or the
+    /// verification ran out ([`Self::lapse`]).
     pub(crate) fn uncount_member(account: CoreId) -> DispatchResult {
+        Self::forget_end(account);
+        LapsedMembers::<T>::remove(account);
         let Some(born) = Members::<T>::take(account) else {
             return Ok(());
         };
@@ -570,6 +689,14 @@ impl<T: Config> Pallet<T> {
         if let Some(born) = Members::<T>::take(from) {
             Members::<T>::insert(to, born);
         }
+        if LapsedMembers::<T>::take(from).is_some() {
+            LapsedMembers::<T>::insert(to, ());
+        }
+        if let Some(day) = EndsAt::<T>::take(from) {
+            EndsOn::<T>::remove(day, from);
+            EndsAt::<T>::insert(to, day);
+            EndsOn::<T>::insert(day, to, ());
+        }
     }
 
     /// Records a paid sale between two members for the market revenue: for
@@ -619,6 +746,39 @@ impl<T: Config> Pallet<T> {
         let members = u64::try_from(Members::<T>::iter().count()).map_err(|_| "overflow")?;
         if members != VerifiedMembers::<T>::get() {
             return Err("verified members differ from the members counted");
+        }
+        let (mut ending, today) = (0_usize, day_of(Self::now()).map_err(|_| "clock")?);
+        let from = EndsFrom::<T>::get();
+        for (day, account, ()) in EndsOn::<T>::iter() {
+            ending = ending.saturating_add(1);
+            if EndsAt::<T>::get(account) != Some(day) || from.is_none_or(|from| from > day) {
+                return Err("the end of a verification is noted wrongly");
+            }
+            if !Members::<T>::contains_key(account) {
+                return Err("the end of a verification of nobody counted");
+            }
+        }
+        if EndsAt::<T>::iter().count() != ending {
+            return Err("the ends of verifications differ from their days");
+        }
+        for account in Members::<T>::iter_keys() {
+            let state = crate::pallet::Accounts::<T>::get(account).ok_or("a member's account")?;
+            let day = match state.level_until {
+                Some(until) => Some(
+                    u32::try_from(until.secs().div_ceil(DAY_SECONDS)).map_err(|_| "overflow")?,
+                ),
+                None => None,
+            };
+            if EndsAt::<T>::get(account) != day {
+                return Err("a member counted without the end of the verification");
+            }
+            // Worked off up to here: whoever ended before is not counted.
+            if day.is_some_and(|day| day < today && from.is_some_and(|from| from > day)) {
+                return Err("a member counted after the verification ran out");
+            }
+            if LapsedMembers::<T>::contains_key(account) {
+                return Err("a member counted and lapsed");
+            }
         }
         let in_cohorts: u64 = BirthdayCohorts::<T>::iter()
             .map(|(_, _, n)| u64::from(n))
