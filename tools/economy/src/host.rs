@@ -37,9 +37,7 @@ use capita_core::params::{in_force_at, Params};
 use capita_core::plan::Plan;
 use capita_core::ports::{LedgerOp, PayoutDays};
 use capita_core::totals::Totals;
-use capita_core::types::{
-    AccountId, Amount, Balance, Date, Duration, PersonId, Timestamp, WeightedYears,
-};
+use capita_core::types::{AccountId, Amount, Balance, Date, PersonId, Timestamp, WeightedYears};
 
 /// A member of the simulation: the number of the account.
 pub type Who = u32;
