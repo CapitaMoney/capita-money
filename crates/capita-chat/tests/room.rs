@@ -465,8 +465,7 @@ fn a_new_account_key_is_no_reason_to_leave() {
     let _ = let_in(&w, &r, (&a, &mut ga), &b, &mut []);
     let new = SigningKey::from_bytes(&[77; 32]);
     let signer = DeviceKey::Ed25519(new.verifying_key().to_bytes());
-    w.chain
-        .update(&b.account, |i| i.keys = vec![signer]);
+    w.chain.update(&b.account, |i| i.keys = vec![signer]);
     assert_eq!(ga.misfits(&w.ctx(), &r, |_| None), vec![key(&b)]);
 
     let mut shown = identity(2, b.account, &b.device);
