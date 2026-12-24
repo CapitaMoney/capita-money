@@ -18,10 +18,12 @@
 use capita_chat::seal::{BoxKey, Letter, LetterKind};
 use capita_chat_net::content::{hex, unhex};
 use capita_chat_net::files::locked::FileKey;
+use capita_chat_net::files::store::{good_piece, FileStore};
 use capita_core::escrow::{Delivery, Purchase};
 use capita_keys::encoding::blake2_256;
 use capita_keys::types::Audience;
 use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
+use sha2::{Digest as _, Sha256};
 
 use crate::bytes::{put_long, put_text, text_of, u64_of, Reader};
 use crate::offer::{FileRef, Kind, Offer, Ways};
@@ -402,6 +404,38 @@ impl WorkKey {
         format!("{} {bytes} {}", hex(id), hex(&self.key.0))
     }
 
+    /// Opens the work this buyer paid for: a file of `store`, fetched
+    /// whole, written to `out`. It counts only if this says so: then it is
+    /// the very work the registry names.
+    ///
+    /// # Errors
+    /// The key is of another file than the offer's, does not open it, or
+    /// what comes out is another work; or a piece is missing.
+    pub fn open<S: FileStore>(
+        &self,
+        offer: &Offer,
+        store: &S,
+        out: &mut impl std::io::Write,
+    ) -> Result<(), Fault> {
+        if offer.work != Some(self.file) {
+            return Err(Fault::Field("work"));
+        }
+        let missing = || Fault::Malformed("a piece is missing");
+        let list = store.list(&self.file.id).ok_or_else(missing)?;
+        let mut hash = Sha256::new();
+        for index in 0..list.count() {
+            let piece = good_piece(store, &self.file.id, &list, index).ok_or_else(missing)?;
+            let open = self.key.open(index, &piece);
+            let open = open.map_err(|_| Fault::Malformed("work key"))?;
+            hash.update(&open);
+            out.write_all(&open).map_err(|_| Fault::NotNow)?;
+        }
+        if <[u8; 32]>::from(hash.finalize()) != offer.id {
+            return Err(Fault::Malformed("another work"));
+        }
+        Ok(())
+    }
+
     /// Reads [`WorkKey::text`].
     ///
     /// # Errors
@@ -427,7 +461,7 @@ impl WorkKey {
 }
 
 /// What a seller answers to an order.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Reply {
     /// About what.
     pub about: About,
@@ -435,6 +469,16 @@ pub struct Reply {
     pub at: u64,
     /// The words, the number or the address.
     pub text: String,
+}
+
+// The text may be a key.
+impl core::fmt::Debug for Reply {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Reply")
+            .field("about", &self.about)
+            .field("at", &self.at)
+            .finish_non_exhaustive()
+    }
 }
 
 /// An answer, as hosts keep it.

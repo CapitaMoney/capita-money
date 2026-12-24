@@ -19,9 +19,9 @@ use std::sync::Arc;
 
 use capita_chat::reach::Hop;
 use capita_chat_net::files::fetch::{fetch, Asking, Wish};
-use capita_chat_net::files::folder::{FolderFiles, Mark};
+use capita_chat_net::files::folder::FolderFiles;
 use capita_chat_net::files::locked::{lock, FileKey};
-use capita_chat_net::files::serve::{serve, Limits};
+use capita_chat_net::files::serve::{serve, Gate as _, Limits};
 use capita_chat_net::files::store::{FileStore, MemoryFiles};
 use capita_chat_net::files::{FileId, PieceList, PIECE};
 use capita_chat_net::memory::{MemoryNet, MemoryTransport};
@@ -38,7 +38,7 @@ use capita_market::order::{About, Reply, WorkKey};
 use capita_market::phone::{Choice, Phone};
 use capita_market::search::Query;
 use capita_market::shelf::{Desk, Head, Listed, Shelf, SignedShelf};
-use capita_market::Fault;
+use capita_market::{Fault, MarketRules};
 use common::*;
 
 type P = Phone<MemoryTransport, MemoryKeep>;
@@ -51,10 +51,20 @@ struct Kept {
 }
 
 fn host(net: &MemoryNet, chain: &Arc<Chain>, key: u8, blocked: BTreeSet<FileId>) -> Kept {
+    host_with(net, chain, key, blocked, rules())
+}
+
+fn host_with(
+    net: &MemoryNet,
+    chain: &Arc<Chain>,
+    key: u8,
+    blocked: BTreeSet<FileId>,
+    rules: MarketRules,
+) -> Kept {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("market-files-{key}"));
     let _ = std::fs::remove_dir_all(&dir);
     let keep = Arc::new(FolderKeep::open(dir.join("market")).unwrap());
-    let host = capita_market::net::Host::new(keep, rules(), AUDIENCE, chain.ledger(), 100);
+    let host = capita_market::net::Host::new(keep, rules, AUDIENCE, chain.ledger(), 100);
     let host = Arc::new(host);
     let files = Arc::new(FolderFiles::open(dir.join("files"), 1 << 30).unwrap());
     let gate = Arc::new(FileGate::new(files.clone(), Some(host.clone()), blocked));
@@ -182,41 +192,120 @@ async fn hosts_give_the_locked_work_to_all_and_only_the_buyer_opens_it() {
     let here = Arc::new(MemoryFiles::new(1 << 30));
     let wish = Wish::whole(bought.file.id, u64::from(bought.file.bytes), from);
     fetch(&bt, &wish, &here).await.unwrap();
-    let count = here.list(&file.id).unwrap().count();
-    let opened: Vec<u8> = (0..count)
-        .flat_map(|i| {
-            let piece = here.piece(&file.id, i).unwrap();
-            bought.key.open(i, &piece).unwrap()
-        })
-        .collect();
-    // The very file that stands in the registry.
-    assert_eq!(sha256(&opened), offer.id);
+    let mut opened = Vec::new();
+    bought.open(&offer, &*here, &mut opened).unwrap();
+    assert!(opened == work);
+    // Another file, another key, another work than the registry names.
+    let mut other = bought.clone();
+    other.file = sample;
+    let no = |key: &WorkKey, offer: &Offer| key.open(offer, &*here, &mut std::io::sink());
+    assert_eq!(no(&other, &offer), Err(Fault::Field("work")));
+    other = bought.clone();
+    other.key.0[0] ^= 1;
+    assert_eq!(no(&other, &offer), Err(Fault::Malformed("work key")));
+    let mut false_work = offer.clone();
+    false_work.id = [6; 32];
+    let wrong = Err(Fault::Malformed("another work"));
+    assert_eq!(no(&bought, &false_work), wrong);
 
     // The offer ends: buyers can still fetch it, new hosts do not want it.
     publish(&sells, &seller, vec![], &[offer.id]).await;
     h.gate.tidy();
     assert!(h.files.held(&file.id).unwrap().is_full());
-    assert!(h.files.marked(&file.id, Mark::Ended).is_some());
+    assert!(ended(&h.files, &file.id));
     let again = Arc::new(MemoryFiles::new(1 << 30));
     fetch(&bt, &wish, &again).await.unwrap();
     // Offered again: it stays.
     publish(&sells, &seller, vec![offer.clone()], &[]).await;
     h.gate.tidy();
-    assert!(h.files.marked(&file.id, Mark::Ended).is_none());
+    assert!(!ended(&h.files, &file.id));
 
-    // Taken down by the team: given to nobody from now on, then deleted,
-    // also when the seller ends the offer quickly.
+    // The operator's own files stay, whatever becomes of offers.
+    h.files.set_own(&sample.id, true).unwrap();
+    // Taken down by the team: given to nobody from now on, then deleted;
+    // also when the seller ended the offer quickly, has another one with
+    // the same file, and the host was started anew meanwhile.
+    let mut second = offer.clone();
+    second.id = [8; 32];
+    chain.register(second.id, seller.account);
+    publish(&sells, &seller, vec![second], &[offer.id]).await;
+    h.gate.tidy();
+    let gate = FileGate::new(h.files.clone(), Some(h.host.clone()), BTreeSet::new());
+    assert!(gate.gives(&file.id));
     let at = (seller.account, offer.id);
     let note = Notice::sign(&guard(), &AUDIENCE, at, true, Reason::Copies, NOW);
     h.host.catalog().note(note, NOW).unwrap();
-    publish(&sells, &seller, vec![bike(3)], &[offer.id]).await;
+    assert!(!gate.gives(&file.id) && !gate.wants(&file.id, None));
     let late = Arc::new(MemoryFiles::new(1 << 30));
     assert!(fetch(&anybody, &wish, &late).await.is_err());
-    // The operator's own files stay, whatever becomes of offers.
-    h.files.mark(&sample.id, Mark::Own, true).unwrap();
-    h.gate.tidy();
+    gate.tidy();
     assert!(h.files.held(&file.id).is_none());
     assert!(h.files.held(&sample.id).is_some());
+}
+
+/// Whether the host noted that no offer names a file any more.
+fn ended(files: &FolderFiles, id: &FileId) -> bool {
+    files.remark(id).unwrap()[..8] != [0; 8]
+}
+
+/// Changing offers again and again fills no host.
+#[tokio::test]
+async fn files_of_ended_offers_count_as_their_sellers() {
+    let (net, chain) = (MemoryNet::new(), Chain::new());
+    let mut rules = rules();
+    rules.seller_file_bytes = 2500;
+    let h = host_with(&net, &chain, 103, BTreeSet::new(), rules);
+    let (seller, honest) = (chain.member(1, true), chain.member(2, true));
+    let (sells, t) = phone(&net, &chain, 1, &h.hop);
+    let (honestly, ht) = phone(&net, &chain, 2, &h.hop);
+    let mine = Arc::new(MemoryFiles::new(1 << 30));
+    let offer = |n: u8, seller: &Member| {
+        let mut o = song([n; 32]);
+        o.title = "Winterlied".into();
+        o.work = Some(put(&mine, &[n; 1000]));
+        chain.register(o.id, seller.account);
+        o
+    };
+    let first = offer(100, &honest);
+    publish(&honestly, &honest, vec![first.clone()], &[]).await;
+    let to = Asking::from(&ht, &h.hop).await.unwrap();
+    to.give(&mine, &first.work.unwrap().id).await.unwrap();
+    publish(&honestly, &honest, vec![], &[first.id]).await;
+    h.gate.tidy();
+
+    let to = Asking::from(&t, &h.hop).await.unwrap();
+    let mut last: Option<Offer> = None;
+    let mut all = Vec::new();
+    for n in 1..6 {
+        let o = offer(n, &seller);
+        let ends: Vec<_> = last.iter().map(|o| o.id).collect();
+        publish(&sells, &seller, vec![o.clone()], &ends).await;
+        to.give(&mine, &o.work.unwrap().id).await.unwrap();
+        all.push(o.work.unwrap().id);
+        last = Some(o);
+        if n % 2 == 0 {
+            h.gate.tidy();
+        }
+    }
+    h.gate.tidy();
+    // The newest two of this seller; the other seller's is not touched.
+    let kept = |id: &FileId| h.files.held(id).is_some();
+    assert_eq!(all.iter().filter(|id| kept(id)).count(), 2);
+    assert!(kept(&all[4]) && kept(&all[3]) && kept(&first.work.unwrap().id));
+
+    // Begun, never finished, and its offer ended: gone at once.
+    let half = PieceList::of(&[9; PIECE + 1][..]).unwrap();
+    h.files.begin(&half).unwrap();
+    h.gate.tidy();
+    assert!(!kept(&half.id()));
+    // Thirty days after the end the rest goes too, on the clock noted.
+    let id = first.work.unwrap().id;
+    let mut noted = h.files.remark(&id).unwrap();
+    let at = u64::from_le_bytes(noted[..8].try_into().unwrap()) - 31 * 86_400;
+    noted[..8].copy_from_slice(&at.to_le_bytes());
+    h.files.set_remark(&id, &noted).unwrap();
+    FileGate::new(h.files.clone(), Some(h.host.clone()), BTreeSet::new()).tidy();
+    assert!(!kept(&id) && kept(&all[4]) && kept(&all[3]));
 }
 
 #[tokio::test]

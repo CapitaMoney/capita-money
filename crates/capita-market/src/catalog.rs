@@ -200,28 +200,11 @@ struct State {
     notices: BTreeMap<(Account, [u8; 32]), Notice>,
     /// Which offers name a photo (seller, id); without any it is dropped.
     photos: BTreeMap<Hash, BTreeSet<(Account, [u8; 32])>>,
-    /// Which offers name a large file (seller, id), also ones that ended
-    /// since: buyers fetch what they paid for a while longer.
-    files: BTreeMap<Hash, BTreeMap<(Account, [u8; 32]), Naming>>,
+    /// Which offers name a large file (seller, id), and how large they say
+    /// it is.
+    files: BTreeMap<Hash, BTreeMap<(Account, [u8; 32]), u32>>,
     /// Heads of dropped shelves.
     floors: BTreeMap<Account, Head>,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Naming {
-    bytes: u32,
-    ended: bool,
-}
-
-/// What the offers held here say about a large file ([`crate::offer::FileRef`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum FileState {
-    /// Named by offers that stand: how large they say it is.
-    Named(BTreeSet<u32>),
-    /// No offer names it (any more).
-    Unnamed,
-    /// Named only by offers a guard took down.
-    TakenDown,
 }
 
 /// An offer as it is found: whose, and which.
@@ -489,7 +472,6 @@ impl<K: Keep> Catalog<K> {
         }
         let (mut held, mut ids, mut photos) = (BTreeMap::new(), BTreeSet::new(), BTreeMap::new());
         let mut bytes: usize = 0;
-        let mut files: BTreeMap<Hash, u32> = BTreeMap::new();
         for listed in &signed.shelf.offers {
             let known = old.as_ref().and_then(|s| s.offers.get(&listed.offer));
             let found = match known {
@@ -518,15 +500,15 @@ impl<K: Keep> Catalog<K> {
                     bytes = bytes.saturating_add(size);
                 }
             }
-            for f in offer.files() {
-                let size = files.entry(f.id).or_default();
-                *size = f.bytes.max(*size);
-            }
-            let large: u64 = files.values().map(|b| u64::from(*b)).sum();
-            if bytes > self.rules.seller_bytes || large > self.rules.seller_file_bytes {
+            if bytes > self.rules.seller_bytes {
                 return Err(Fault::TooMuch);
             }
             held.insert(listed.offer, offer);
+        }
+        let files = sizes(held.values().map(Arc::as_ref));
+        let large = files.values().map(|b| u64::from(*b));
+        if large.fold(0, u64::saturating_add) > self.rules.seller_file_bytes {
+            return Err(Fault::TooMuch);
         }
         // Written before it counts, the shelf last: whoever is cut off in
         // between has the old one.
@@ -747,54 +729,27 @@ impl<K: Keep> Catalog<K> {
             .collect()
     }
 
-    /// What the offers say about a large file.
+    /// Which offers (seller, id) name a large file, and how large they say
+    /// it is; also those a guard took down ([`Catalog::removed`]).
     #[must_use]
-    pub fn file(&self, id: &Hash) -> FileState {
+    pub fn naming(&self, file: &Hash) -> BTreeMap<(Account, [u8; 32]), u32> {
         let state = lock(&self.state);
-        let Some(named) = state.files.get(id) else {
-            return FileState::Unnamed;
-        };
-        let mut standing = named
-            .iter()
-            .filter(|((who, offer), _)| state.removed(who, offer).is_none())
-            .peekable();
-        if standing.peek().is_none() {
-            return FileState::TakenDown;
-        }
-        let sizes: BTreeSet<u32> = standing
-            .filter(|(_, n)| !n.ended)
-            .map(|(_, n)| n.bytes)
-            .collect();
-        if sizes.is_empty() {
-            return FileState::Unnamed;
-        }
-        FileState::Named(sizes)
+        state.files.get(file).cloned().unwrap_or_default()
     }
 
-    /// The large files named by offers that stand, and their sizes.
+    /// The large files offers name.
     #[must_use]
-    pub fn files(&self) -> Vec<(Hash, u32)> {
-        let state = lock(&self.state);
-        let mut out = Vec::new();
-        for (id, named) in &state.files {
-            let standing = named
-                .iter()
-                .filter(|((who, offer), n)| !n.ended && state.removed(who, offer).is_none());
-            out.extend(standing.map(|(_, n)| (*id, n.bytes)));
-        }
-        out.dedup();
-        out
+    pub fn files(&self) -> Vec<Hash> {
+        lock(&self.state).files.keys().copied().collect()
     }
 
-    /// Forgets who once named a file: it is not kept any more.
-    pub fn forget_file(&self, id: &Hash) {
-        let mut state = lock(&self.state);
-        if let Some(named) = state.files.get_mut(id) {
-            named.retain(|_, n| !n.ended);
-            if named.is_empty() {
-                state.files.remove(id);
-            }
-        }
+    /// The large files of one seller, and their sizes.
+    #[must_use]
+    pub fn files_of(&self, seller: &Account) -> BTreeMap<Hash, u32> {
+        let state = lock(&self.state);
+        let stand = state.stands.get(seller);
+        let offers = stand.into_iter().flat_map(|s| s.offers.values());
+        sizes(offers.map(Arc::as_ref))
     }
 
     /// A photo a shown offer names.
@@ -840,6 +795,17 @@ impl<K: Keep> Catalog<K> {
     }
 }
 
+/// The large files of some offers; one that several name counts once, with
+/// the largest size.
+fn sizes<'a>(offers: impl Iterator<Item = &'a Offer>) -> BTreeMap<Hash, u32> {
+    let mut out = BTreeMap::new();
+    for f in offers.flat_map(Offer::files) {
+        let size = out.entry(f.id).or_default();
+        *size = f.bytes.max(*size);
+    }
+    out
+}
+
 impl State {
     fn removed(&self, seller: &Account, offer: &[u8; 32]) -> Option<&Notice> {
         self.notices.get(&(*seller, *offer)).filter(|n| n.removed)
@@ -870,12 +836,15 @@ impl State {
                 }
             }
             for f in offer.files() {
-                let naming = Naming {
-                    bytes: f.bytes,
-                    ended: !add,
-                };
                 let named = self.files.entry(f.id).or_default();
-                named.insert((account, offer.id), naming);
+                if add {
+                    named.insert((account, offer.id), f.bytes);
+                } else {
+                    named.remove(&(account, offer.id));
+                }
+                if named.is_empty() {
+                    self.files.remove(&f.id);
+                }
             }
         }
     }

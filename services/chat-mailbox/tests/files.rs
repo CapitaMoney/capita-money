@@ -82,5 +82,9 @@ async fn a_file_of_the_operator_is_given_at_the_speed_allowed() {
         Err(NetError::Unreachable(_))
     ));
     program("drop", name.trim());
+    let again = Command::new(env!("CARGO_BIN_EXE_capita-chat-mailbox"))
+        .args([config.to_str().unwrap(), "drop", name.trim()])
+        .output();
+    assert!(!again.unwrap().status.success());
     running.host.shutdown().await;
 }

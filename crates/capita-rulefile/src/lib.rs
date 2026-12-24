@@ -1912,6 +1912,13 @@ impl RuleSet {
                 return Err(Error::at(path, format!("between {least} and {most}")));
             }
         }
+        let (file, seller) = (o.file_bytes.value, o.seller_file_bytes.value);
+        if o.sample_bytes.value > file || file > seller {
+            return Err(Error::at(
+                "market.offers.file_bytes",
+                "at least sample_bytes, at most seller_file_bytes",
+            ));
+        }
         if !o.guards.value.iter().all(|k| is_hex32(k)) {
             return Err(Error::at(
                 "market.offers.guards",

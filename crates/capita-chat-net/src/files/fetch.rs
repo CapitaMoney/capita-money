@@ -32,17 +32,34 @@ const DIAL_TIME: Duration = Duration::from_secs(15);
 /// How long it waits for an answer or the next piece: longer than the other
 /// side may take, and its queue.
 const ANSWER_TIME: Duration = Duration::from_secs(90);
-/// Pieces asked of a host at once (8 MiB).
+/// Pieces asked for at first; then as many as came in [`RUN_TIME`].
+const FIRST_RUN: u32 = 4;
+/// Most pieces asked of a host at once (8 MiB).
 const HOST_RUN: u32 = 32;
-/// Pieces asked of a device at once: it may go any moment.
+/// Most pieces asked of a device at once: it may go any moment.
 const DEVICE_RUN: u32 = 4;
+/// How long the pieces asked for at once should take.
+const RUN_TIME: Duration = Duration::from_secs(4);
+/// A piece asked of somebody this long ago is asked of somebody else too.
+const SLOW: Duration = Duration::from_secs(10);
 /// Devices asked at the same time.
 const DEVICES: usize = 4;
-/// While devices deliver, the host is left alone; it is asked again once
-/// they have been silent this long.
+/// How often it is looked how fast the pieces come.
+const WINDOW: Duration = Duration::from_secs(4);
+/// Fewer pieces than these in a [`WINDOW`] (2 Mbit/s): the next host is
+/// asked too. On a slow line that changes nothing; a slow host, or one that
+/// holds back on purpose, cannot stop the file.
+const TOO_FEW: u32 = 4;
+/// When devices bring this many in a [`WINDOW`] (4 Mbit/s), the hosts are
+/// left alone.
+const ENOUGH: u32 = 8;
+/// A place not asked for this long is left; it would close the connection
+/// soon itself.
+const IDLE: Duration = Duration::from_secs(20);
+/// How often one host is asked again after it broke off.
+const RETRIES: usize = 5;
+/// The pause before that, and before a device is asked for more.
 const PATIENCE: Duration = Duration::from_secs(2);
-/// A piece asked of somebody this long ago is asked of somebody else too.
-const SLOW: Duration = Duration::from_secs(5);
 /// When only devices are left and none delivered this long, it is over.
 const GIVE_UP: Duration = Duration::from_secs(30);
 /// How often it is looked whether anything can be done.
@@ -260,13 +277,17 @@ enum Next {
 }
 
 /// What is still to be had, and who is at it.
+#[derive(Default)]
 struct Plan {
     missing: BTreeMap<u32, Missing>,
     came: Came,
-    /// When a device last delivered.
-    device_at: Option<Instant>,
-    /// Devices still asked.
+    /// Hosts and devices being asked just now.
+    hosts: usize,
     devices: usize,
+    /// The devices bring enough: hosts pause.
+    carried: bool,
+    /// A host broke off.
+    broke: bool,
 }
 
 impl Plan {
@@ -310,18 +331,20 @@ impl Plan {
             return;
         }
         let count = match device {
-            true => {
-                self.device_at = Some(Instant::now());
-                &mut self.came.from_devices
-            }
+            true => &mut self.came.from_devices,
             false => &mut self.came.from_hosts,
         };
         *count = count.saturating_add(1);
     }
+}
 
-    fn devices_deliver(&self) -> bool {
-        self.devices > 0 && self.device_at.is_some_and(|at| at.elapsed() < PATIENCE)
-    }
+/// One place, and what is known about it.
+struct Place<C> {
+    from: Asking<C>,
+    held: Held,
+    /// Pieces to ask for at once.
+    run: u32,
+    device: bool,
 }
 
 struct Job<S> {
@@ -336,102 +359,132 @@ impl<S: FileStore> Job<S> {
         lock(&self.plan).missing.is_empty()
     }
 
-    /// Asks one place for one run.
-    async fn run<C: Connection>(
+    async fn reach<T: Transport>(
         &self,
-        from: &Asking<C>,
-        held: &mut Held,
-        most: u32,
-    ) -> Result<Next, NetError> {
-        let next = lock(&self.plan).next(held, most);
+        transport: &T,
+        hop: &Hop,
+        device: bool,
+    ) -> Result<Place<T::Conn>, NetError> {
+        let from = Asking::from(transport, hop).await?;
+        if device && !is_direct(&from.conn).await {
+            from.close();
+            return Err(NetError::Unreachable("only through a relay".into()));
+        }
+        let held = from.held(&self.id, &self.list).await?;
+        let run = FIRST_RUN;
+        Ok(Place {
+            from,
+            held,
+            run,
+            device,
+        })
+    }
+
+    /// Asks one place for one run.
+    async fn run<C: Connection>(&self, place: &mut Place<C>) -> Result<Next, NetError> {
+        let next = lock(&self.plan).next(&place.held, place.run);
         let Next::Ask(first, count) = next else {
             return Ok(next);
         };
-        let device = most == DEVICE_RUN;
-        let came = from
-            .pieces(
-                &self.id,
-                &self.list,
-                first,
-                count,
-                |index, bytes| async move {
-                    let (store, id) = (self.store.clone(), self.id);
-                    aside(move || store.put(&id, index, &bytes))
-                        .await?
-                        .map_err(|e| NetError::Transport(e.to_string()))?;
-                    lock(&self.plan).arrived(index, device);
-                    Ok(())
-                },
-            )
-            .await;
+        let (device, begin) = (place.device, Instant::now());
+        let take = |index, bytes: Vec<u8>| async move {
+            let (store, id) = (self.store.clone(), self.id);
+            aside(move || store.put(&id, index, &bytes))
+                .await?
+                .map_err(|e| NetError::Transport(e.to_string()))?;
+            lock(&self.plan).arrived(index, device);
+            Ok(())
+        };
+        let (id, list) = (&self.id, &self.list);
+        let came = place.from.pieces(id, list, first, count, take).await;
         lock(&self.plan).give_back(first..first.saturating_add(count));
         let came = came?;
         if came < count {
             // It does not have the next one after all.
-            held.set(first.saturating_add(came), false);
+            place.held.set(first.saturating_add(came), false);
         }
+        let most = if device { DEVICE_RUN } else { HOST_RUN };
+        let took = begin.elapsed().as_millis().max(1);
+        let run = u128::from(came)
+            .saturating_mul(RUN_TIME.as_millis())
+            .checked_div(took)
+            .unwrap_or(0);
+        place.run = u32::try_from(run).unwrap_or(most).clamp(1, most);
         Ok(next)
     }
 
     /// Takes pieces from one host until none is missing, or it has none of
-    /// the missing ones.
-    async fn ask_host<T: Transport>(&self, transport: &T, host: &Hop) -> Result<(), NetError> {
-        let from = Asking::from(transport, host).await?;
-        let mut held = from.held(&self.id, &self.list).await?;
+    /// the missing ones. Counts in `runs` how often it delivered.
+    async fn ask_host<T: Transport>(
+        &self,
+        transport: &T,
+        host: &Hop,
+        runs: &mut usize,
+    ) -> Result<(), NetError> {
+        let mut place = None;
+        let mut asked = Instant::now();
         while !self.done() {
-            if lock(&self.plan).devices_deliver() {
-                sleep(TICK).await;
-                continue;
+            if !lock(&self.plan).carried {
+                if place.is_none() {
+                    place = Some(self.reach(transport, host, false).await?);
+                    asked = Instant::now();
+                }
+                let next = match &mut place {
+                    Some(p) => self.run(p).await?,
+                    None => Next::Wait,
+                };
+                match next {
+                    Next::Ask(..) => {
+                        *runs = runs.saturating_add(1);
+                        asked = Instant::now();
+                        continue;
+                    }
+                    Next::Wait => {}
+                    Next::Nothing => break,
+                }
             }
-            match self.run(&from, &mut held, HOST_RUN).await? {
-                Next::Ask(..) => {}
-                Next::Wait => sleep(TICK).await,
-                Next::Nothing => break,
+            if asked.elapsed() > IDLE {
+                if let Some(p) = place.take() {
+                    p.from.close();
+                }
             }
+            sleep(TICK).await;
         }
-        from.close();
+        if let Some(p) = place {
+            p.from.close();
+        }
         Ok(())
     }
 
-    /// The hosts one after the other; one that breaks off after it brought
-    /// something is asked again.
-    async fn ask_hosts<T: Transport>(&self, transport: &T, hosts: &[Hop]) -> Result<(), NetError> {
-        let mut why = Ok(());
-        for host in hosts {
-            loop {
-                let before = lock(&self.plan).came.from_hosts;
-                let done = self.ask_host(transport, host).await;
-                if self.done() {
-                    return Ok(());
-                }
-                let Err(e) = done else { break };
-                let again = e.is_unreachable() && lock(&self.plan).came.from_hosts > before;
-                why = Err(e);
-                if !again {
-                    break;
-                }
-                sleep(PATIENCE).await;
+    /// The same, a few times over if the host breaks off after it brought
+    /// something.
+    async fn stay_with<T: Transport>(&self, transport: &T, host: &Hop) -> Result<(), NetError> {
+        let mut tries = 0..RETRIES;
+        loop {
+            let mut runs = 0;
+            let Err(e) = self.ask_host(transport, host, &mut runs).await else {
+                return Ok(());
+            };
+            lock(&self.plan).broke = true;
+            if !e.is_unreachable() || runs == 0 || tries.next().is_none() {
+                return Err(e);
             }
+            sleep(PATIENCE).await;
         }
-        why
     }
 
     /// Takes pieces from one device, over a direct way only.
     async fn ask_device<T: Transport>(&self, transport: &T, device: &Hop) -> Result<(), NetError> {
-        let from = Asking::from(transport, device).await?;
-        if !is_direct(&from.conn).await {
-            from.close();
-            return Err(NetError::Unreachable("only through a relay".into()));
-        }
+        let mut place = self.reach(transport, device, true).await?;
         while !self.done() {
-            // Asked again each time round: it may be fetching the file too.
-            let mut held = from.held(&self.id, &self.list).await?;
-            while let Next::Ask(..) = self.run(&from, &mut held, DEVICE_RUN).await? {}
+            while let Next::Ask(..) = self.run(&mut place).await? {}
             if !self.done() {
                 sleep(PATIENCE).await;
+                // It may be fetching the file too.
+                place.held = place.from.held(&self.id, &self.list).await?;
             }
         }
-        from.close();
+        place.from.close();
         Ok(())
     }
 }
@@ -478,27 +531,35 @@ async fn begin<T: Transport, S: FileStore>(
         return Ok(list);
     }
     let mut why = NetError::Unreachable("nobody to ask".into());
-    for hop in wish.hosts.iter().chain(&wish.devices) {
-        let asked = async {
-            let from = Asking::from(transport, hop).await?;
-            let list = from.list(&wish.id).await;
-            from.close();
-            list
-        };
-        match asked.await {
-            Ok(Some(list)) if list.bytes() == wish.bytes => {
+    let mut places = wish.hosts.iter().chain(&wish.devices);
+    let mut all = JoinSet::new();
+    loop {
+        // One after the other, but nobody waits long for a slow one.
+        if let Some(hop) = places.next() {
+            let (hop, transport) = (hop.clone(), transport.clone());
+            all.spawn(async move {
+                let from = Asking::from(&transport, &hop).await?;
+                let list = from.list(&id).await;
+                from.close();
+                list
+            });
+        } else if all.is_empty() {
+            return Err(why);
+        }
+        match timeout(WINDOW, all.join_next()).await {
+            Ok(Some(Ok(Ok(Some(list))))) if list.bytes() == wish.bytes => {
                 let (here, new) = (store.clone(), list.clone());
                 aside(move || here.begin(&new))
                     .await?
                     .map_err(|e| NetError::Transport(e.to_string()))?;
                 return Ok(list);
             }
-            Ok(Some(_)) => return Err(NetError::Malformed("size of the file")),
-            Ok(None) => why = NetError::Unreachable("no host has the file".into()),
-            Err(e) => why = e,
+            Ok(Some(Ok(Ok(Some(_))))) => return Err(NetError::Malformed("size of the file")),
+            Ok(Some(Ok(Ok(None)))) => why = NetError::Unreachable("no host has the file".into()),
+            Ok(Some(Ok(Err(e)))) => why = e,
+            Ok(Some(Err(_)) | None) | Err(_) => {}
         }
     }
-    Err(why)
 }
 
 /// Fetches a file into `store`, or the pieces of it that are wished. Devices
@@ -523,9 +584,8 @@ pub async fn fetch<T: Transport, S: FileStore>(
         store: store.clone(),
         plan: Mutex::new(Plan {
             missing: missing.map(|i| (i, Missing::default())).collect(),
-            came: Came::default(),
-            device_at: None,
             devices: devices.len(),
+            ..Plan::default()
         }),
         list,
     });
@@ -541,23 +601,49 @@ pub async fn fetch<T: Transport, S: FileStore>(
             done.or(Ok(()))
         });
     }
-    let (hosts, mine, net) = (wish.hosts.clone(), job.clone(), transport.clone());
-    all.spawn(async move { mine.ask_hosts(&net, &hosts).await });
+    let mut hosts = wish.hosts.iter();
     let mut why = Ok(());
+    let (mut window, mut before) = (Instant::now(), Came::default());
+    // The next host comes in when the ones before fail or are slow.
+    let mut more = true;
     let mut quiet = Instant::now();
     while !job.done() {
-        match timeout(TICK, all.join_next()).await {
-            Ok(Some(Ok(Err(e)))) => why = Err(e),
-            Ok(Some(_)) => {}
-            Ok(None) => break,
-            Err(_) => {
-                let plan = lock(&job.plan);
-                if all.len() > plan.devices || plan.devices_deliver() {
-                    quiet = Instant::now();
-                } else if quiet.elapsed() > GIVE_UP {
-                    break;
-                }
+        let next = (more || all.is_empty()).then(|| hosts.next()).flatten();
+        if let Some(host) = next {
+            let (job, transport, host) = (job.clone(), transport.clone(), host.clone());
+            {
+                let mut plan = lock(&job.plan);
+                plan.hosts = plan.hosts.saturating_add(1);
             }
+            all.spawn(async move {
+                let done = job.stay_with(&transport, &host).await;
+                let mut plan = lock(&job.plan);
+                plan.hosts = plan.hosts.saturating_sub(1);
+                plan.broke = true;
+                drop(plan);
+                done
+            });
+            window = Instant::now();
+        } else if all.is_empty() {
+            break;
+        }
+        if let Ok(Some(Ok(Err(e)))) = timeout(TICK, all.join_next()).await {
+            why = Err(e);
+        }
+        let mut plan = lock(&job.plan);
+        more = core::mem::take(&mut plan.broke);
+        if window.elapsed() >= WINDOW {
+            let devices = plan.came.from_devices.saturating_sub(before.from_devices);
+            let hosts = plan.came.from_hosts.saturating_sub(before.from_hosts);
+            plan.carried = devices >= ENOUGH;
+            more |= devices.saturating_add(hosts) < TOO_FEW;
+            if plan.hosts > 0 || devices > 0 {
+                quiet = Instant::now();
+            }
+            (window, before) = (Instant::now(), plan.came);
+        }
+        if quiet.elapsed() > GIVE_UP {
+            break;
         }
     }
     all.abort_all();

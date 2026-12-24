@@ -250,6 +250,14 @@ impl Held {
         }
     }
 
+    /// Adds those another note of the same file has.
+    pub fn add(&mut self, other: &Self) {
+        if self.count == other.count {
+            let pairs = self.bits.iter_mut().zip(&other.bits);
+            pairs.for_each(|(mine, theirs)| *mine |= theirs);
+        }
+    }
+
     /// Whether all are there.
     #[must_use]
     pub fn is_full(&self) -> bool {

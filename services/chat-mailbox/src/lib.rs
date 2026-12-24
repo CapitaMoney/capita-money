@@ -38,9 +38,9 @@ use capita_chat::quota::Limits as Quota;
 use capita_chat::reach::Hop;
 use capita_chat_net::check::{system_clock, Checker};
 use capita_chat_net::content::{copy_from, serve, ContentRules, FolderShelf};
-use capita_chat_net::files::fetch::{fetch, Wish};
+use capita_chat_net::files::fetch::{fetch, Asking, Wish};
 use capita_chat_net::files::folder::FolderFiles;
-use capita_chat_net::files::serve::{serve as serve_files, Limits};
+use capita_chat_net::files::serve::{serve as serve_files, Gate as _, Limits};
 use capita_chat_net::files::FileId;
 use capita_chat_net::host::{Host, HostConfig};
 use capita_chat_net::iroh_net::{IrohConfig, IrohTransport};
@@ -59,6 +59,8 @@ use serde::{Deserialize, Serialize};
 
 /// How often the folder of files is compared with the offers.
 const LOOK_AGAIN: Duration = Duration::from_secs(60);
+/// How long one file may hold up the others while it is copied.
+const COPY_TIME: Duration = Duration::from_secs(600);
 
 /// The market's part of a host.
 type Market = capita_market::net::Host<FolderKeep>;
@@ -499,7 +501,8 @@ pub struct FileSettings {
     /// Room for this many gigabytes.
     pub max_gb: u64,
     /// Speed for all readers together, in megabits a second. 100 all day
-    /// long are 32 terabytes a month.
+    /// long are 32 terabytes a month. What the host itself copies from
+    /// others comes on top.
     pub max_mbit: Option<u64>,
     /// Readers at the same time.
     pub max_readers: Option<usize>,
@@ -1036,6 +1039,49 @@ fn start_market(
     Ok(host)
 }
 
+/// Copies the files offers name from the hosts that are there now.
+async fn copy_files(
+    transport: &IrohTransport,
+    peers: &[Hop],
+    gate: &Arc<FileGate>,
+    store: &Arc<FolderFiles>,
+) {
+    let ask = gate.clone();
+    let missing = tokio::task::spawn_blocking(move || ask.missing());
+    let missing = missing.await.unwrap_or_default();
+    if missing.is_empty() {
+        return;
+    }
+    let mut there = Vec::new();
+    for peer in peers {
+        match Asking::from(transport, peer).await {
+            Ok(from) => {
+                from.close();
+                there.push(peer.clone());
+            }
+            Err(e) => tracing::warn!("no files from {}: {e}", hex(&peer.key)),
+        }
+    }
+    if there.is_empty() {
+        return;
+    }
+    for (id, bytes) in missing {
+        // The same room for its seller as if the seller brought it.
+        let ask = gate.clone();
+        let wanted = tokio::task::spawn_blocking(move || ask.wants(&id, Some(bytes)));
+        if !wanted.await.unwrap_or(false) {
+            continue;
+        }
+        let wish = Wish::whole(id, bytes, there.clone());
+        // What is not whole by then goes on in the next round.
+        match tokio::time::timeout(COPY_TIME, fetch(transport, &wish, store)).await {
+            Ok(Ok(_)) => tracing::info!("file {} copied", hex(&id)),
+            Ok(Err(e)) => tracing::debug!("file {} not copied: {e}", hex(&id)),
+            Err(_) => tracing::debug!("file {} takes long", hex(&id)),
+        }
+    }
+}
+
 /// Gives the files of the folder, takes the ones offers name, and copies
 /// those from other hosts. Ends with the program.
 fn start_files(
@@ -1058,22 +1104,21 @@ fn start_files(
         gate.clone(),
         limits,
     ));
+    let tidy = gate.clone();
+    tokio::spawn(async move {
+        loop {
+            let tidy = tidy.clone();
+            let _ = tokio::task::spawn_blocking(move || tidy.tidy()).await;
+            tokio::time::sleep(LOOK_AGAIN).await;
+        }
+    });
+    if peers.is_empty() {
+        return Ok(());
+    }
     let transport = transport.clone();
     tokio::spawn(async move {
         loop {
-            let tidy = gate.clone();
-            let missing = tokio::task::spawn_blocking(move || {
-                tidy.tidy();
-                tidy.missing()
-            });
-            let missing = missing.await.unwrap_or_default();
-            for (id, bytes) in missing.into_iter().filter(|_| !peers.is_empty()) {
-                let wish = Wish::whole(id, bytes, peers.clone());
-                match fetch(&transport, &wish, &store).await {
-                    Ok(_) => tracing::info!("file {} copied", hex(&id)),
-                    Err(e) => tracing::debug!("file {} not copied: {e}", hex(&id)),
-                }
-            }
+            copy_files(&transport, &peers, &gate, &store).await;
             tokio::time::sleep(LOOK_AGAIN).await;
         }
     });

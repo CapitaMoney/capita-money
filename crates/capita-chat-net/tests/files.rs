@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use capita_chat_net::files::fetch::{fetch, Asking, Came, Wish};
-use capita_chat_net::files::folder::{FolderFiles, Mark};
+use capita_chat_net::files::folder::FolderFiles;
 use capita_chat_net::files::locked::{lock, locked_size, FileKey, OPEN_PIECE};
 use capita_chat_net::files::serve::{serve, Gate, Limits};
 use capita_chat_net::files::share::{pass_on, Switch};
@@ -286,6 +286,66 @@ async fn a_liar_is_left_for_good_and_the_file_still_arrives() {
     assert_eq!(whole(&*here, &list.id()), f);
 }
 
+/// Half pieces a second.
+fn at(half_pieces: u64) -> Limits {
+    Limits {
+        speed: Some(half_pieces * PIECE as u64 / 2),
+        ..Limits::default()
+    }
+}
+
+/// On the clock of the test: nobody waits.
+#[tokio::test(start_paused = true)]
+async fn a_slow_host_or_device_does_not_hold_the_file_up() {
+    let net = MemoryNet::new();
+    let there = store();
+    let f = file(30, 60 * PIECE);
+    let list = put(&*there, &f);
+    let (slow, _) = host(&net, 1, &there, at(1));
+    let (good, _) = host(&net, 2, &there, at(40));
+    let me = net.transport([3; 32]);
+    let begin = tokio::time::Instant::now();
+    let mut wish = Wish::whole(list.id(), list.bytes(), vec![slow.hop(), good.hop()]);
+    let here = store();
+    fetch(&me, &wish, &here).await.unwrap();
+    assert_eq!(whole(&*here, &list.id()), f);
+    // alone the slow one takes two minutes
+    let took = begin.elapsed().as_secs();
+    assert!(took < 20, "{took}");
+
+    let begin = tokio::time::Instant::now();
+    wish.hosts = vec![good.hop()];
+    wish.devices = vec![slow.hop()];
+    let came = fetch(&me, &wish, &store()).await.unwrap();
+    let took = begin.elapsed().as_secs();
+    assert!(took < 20, "{took}");
+    assert!(came.from_hosts > 40, "{came:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn hosts_rest_while_devices_deliver_and_help_when_they_go() {
+    let net = MemoryNet::new();
+    let there = store();
+    let f = file(31, 300 * PIECE);
+    let list = put(&*there, &f);
+    let (h, _) = host(&net, 1, &there, at(16));
+    let (friend, _) = host(&net, 2, &there, at(8));
+    let me = net.transport([3; 32]);
+    let mut wish = Wish::whole(list.id(), list.bytes(), vec![h.hop()]);
+    wish.devices = vec![friend.hop()];
+    // Longer than a host keeps an idle connection.
+    let (gone, key) = (net.clone(), friend.hop().key);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(50)).await;
+        gone.set_online(&key, false);
+    });
+    let here = store();
+    let came = fetch(&me, &wish, &here).await.unwrap();
+    assert_eq!(whole(&*here, &list.id()), f);
+    assert!(came.from_devices > 120, "{came:?}");
+    assert_eq!(came.from_hosts + came.from_devices, 300);
+}
+
 #[tokio::test]
 async fn a_host_takes_only_what_it_wants_and_has_room_for() {
     let net = MemoryNet::new();
@@ -414,7 +474,9 @@ fn a_folder_survives_a_restart_and_finds_spoilt_pieces() {
     assert_eq!(s.used(), f.len() as u64);
     s.remove(&id);
     assert!(s.put(&id, 0, piece(0)).is_err());
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    let left = std::fs::read_dir(&dir).unwrap();
+    let left: Vec<_> = left.map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(left, [".lock"]);
     let small = FolderFiles::open(dir, 10).unwrap();
     assert!(small.begin(&list).is_err());
 }
@@ -428,11 +490,51 @@ fn another_program_can_add_a_file_while_the_host_runs() {
     std::fs::write(&from, &f).unwrap();
     let other = FolderFiles::open(dir, GB).unwrap();
     let id = other.add(&from).unwrap();
-    other.mark(&id, Mark::Own, true).unwrap();
     assert!(running.held(&id).unwrap().is_full());
-    assert!(running.marked(&id, Mark::Own).is_some());
-    assert!(running.marked(&id, Mark::Ended).is_none());
+    assert!(running.is_own(&id));
     assert_eq!(whole(&running, &id), f);
+}
+
+#[test]
+fn two_programs_do_not_undo_each_others_work() {
+    let dir = folder("both");
+    let f = file(21, 6 * PIECE);
+    let list = PieceList::of(&f[..]).unwrap();
+    let id = list.id();
+    let piece = |i: usize| &f[i * PIECE..(i + 1) * PIECE];
+    // The host has half of it when the operator adds the whole file.
+    let running = FolderFiles::open(dir.clone(), GB).unwrap();
+    running.begin(&list).unwrap();
+    running.put(&id, 0, piece(0)).unwrap();
+    running.put(&id, 3, piece(3)).unwrap();
+    assert!(running.waiting(&id).is_some());
+    let from = folder("both-from");
+    std::fs::create_dir_all(&from).unwrap();
+    std::fs::write(from.join("song"), &f).unwrap();
+    let other = FolderFiles::open(dir.clone(), GB).unwrap();
+    assert_eq!(other.add(&from.join("song")).unwrap(), id);
+    // It does not know yet, and its next piece takes nothing back.
+    assert!(!running.held(&id).unwrap().is_full());
+    running.put(&id, 1, piece(1)).unwrap();
+    assert!(running.held(&id).unwrap().is_full());
+    assert!(running.waiting(&id).is_none());
+    assert!(FolderFiles::open(dir.clone(), GB)
+        .unwrap()
+        .held(&id)
+        .unwrap()
+        .is_full());
+    // What the other one brings or removes counts here after a look.
+    std::fs::write(from.join("song"), b"another").unwrap();
+    let new = other.add(&from.join("song")).unwrap();
+    other.remove(&id);
+    running.refresh();
+    assert_eq!(running.ids(), [new]);
+    assert_eq!(running.used(), 7);
+    // What a power cut left without its list is swept away at the start.
+    let crumb = dir.join("ab".repeat(32));
+    std::fs::write(&crumb, b"half").unwrap();
+    assert_eq!(FolderFiles::open(dir, GB).unwrap().ids(), [new]);
+    assert!(!crumb.exists());
 }
 
 #[test]
@@ -513,8 +615,10 @@ async fn devices_pass_on_only_when_switched_on_with_wifi_and_power() {
     wish.hosts.clear();
     let came = fetch(&me, &wish, &store()).await.unwrap();
     assert_eq!(came.from_devices, 40);
-    // switched off: at once
+    // switched off: at once, and soon no host names it any more
     switch.want(false);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(ask.sharers(&id).await.unwrap().is_empty());
     assert!(
         Asking::from(&me, &devices[0]).await.is_err() || {
             let from = Asking::from(&me, &devices[0]).await.unwrap();

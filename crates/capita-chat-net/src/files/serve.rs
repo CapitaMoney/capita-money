@@ -48,8 +48,9 @@ const MAX_ASKS: usize = 4096;
 const ASK_TIME: Duration = Duration::from_secs(30);
 /// How long one piece may take: whoever is slower than 35 kbit/s is let go.
 pub(super) const PIECE_TIME: Duration = Duration::from_secs(60);
-/// Lists and pieces read into memory at the same time.
-const MAX_BODIES: usize = 32;
+/// How long a piece may wait for its turn. With a small speed fewer readers
+/// get a place: better a few who hear something than many who wait.
+const TURN: u64 = 30;
 /// How long a way through a relay may take to become a direct one.
 const DIRECT_TIME: Duration = Duration::from_secs(5);
 
@@ -76,7 +77,7 @@ pub trait Gate: Send + Sync + 'static {
     /// Whether it gives this file.
     fn gives(&self, id: &FileId) -> bool;
     /// Whether it wants to keep this file; with `bytes`, whether a file of
-    /// this size is the one.
+    /// this size is the one; what has to go for it goes then.
     fn wants(&self, _id: &FileId, _bytes: Option<u64>) -> bool {
         false
     }
@@ -208,7 +209,6 @@ struct Here<S, G> {
     gate: Arc<G>,
     limits: Limits,
     pace: Pace,
-    bodies: Semaphore,
     board: Mutex<Board>,
 }
 
@@ -244,7 +244,13 @@ pub async fn serve<T: Transport, S: FileStore, G: Gate>(
     gate: Arc<G>,
     limits: Limits,
 ) {
-    let places = Arc::new(Semaphore::new(limits.readers));
+    let piece = u64::try_from(PIECE).unwrap_or(u64::MAX);
+    let turns = limits.speed.map(|s| {
+        let pieces = s.saturating_mul(TURN).checked_div(piece).unwrap_or(0);
+        usize::try_from(pieces).unwrap_or(usize::MAX).max(1)
+    });
+    let readers = turns.map_or(limits.readers, |t| t.min(limits.readers));
+    let places = Arc::new(Semaphore::new(readers));
     let here = Arc::new(Here {
         store,
         gate,
@@ -252,7 +258,6 @@ pub async fn serve<T: Transport, S: FileStore, G: Gate>(
             speed: limits.speed.map(|s| s.max(1)),
             free_at: tokio::sync::Mutex::default(),
         },
-        bodies: Semaphore::new(MAX_BODIES),
         board: Mutex::default(),
         limits,
     });
@@ -361,7 +366,7 @@ async fn one<C: Connection, S: FileStore, G: Gate>(
     q.end("question")?;
     let answer = match kind {
         ASK_LIST | ASK_HELD => Ok(look(here, kind, id).await?),
-        PUT_LIST => take_list(here, &mut r, id).await?,
+        PUT_LIST => take_list(conn, here, &mut r, id).await?,
         PUT_PIECE => take_piece(conn, here, &mut r, id, index).await?,
         ASK_SHARED => {
             let mut out = Vec::new();
@@ -399,7 +404,8 @@ async fn look<S: FileStore, G: Gate>(
 }
 
 /// The list of a file this side wants; the answer: which pieces are here.
-async fn take_list<S: FileStore, G: Gate>(
+async fn take_list<C: Connection, S: FileStore, G: Gate>(
+    conn: &C,
     here: &Here<S, G>,
     r: &mut Reader,
     id: FileId,
@@ -407,17 +413,18 @@ async fn take_list<S: FileStore, G: Gate>(
     if !here.gate.wants(&id, None) {
         return Ok(Err(Refusal::Denied));
     }
-    let _room = here.bodies.acquire().await.map_err(|_| NetError::Closed)?;
-    let list = PieceList::named(&id, &body(r, MAX_LIST).await?)?;
-    if !here.gate.wants(&id, Some(list.bytes())) {
-        return Ok(Err(Refusal::TooLarge));
-    }
-    let store = here.store.clone();
+    let bytes = body(r, MAX_LIST).await?;
+    here.pace.wait(conn, bytes.len()).await?;
+    let list = PieceList::named(&id, &bytes)?;
+    let (store, gate) = (here.store.clone(), here.gate.clone());
     let begun = aside(move || {
-        store.begin(&list)?;
+        if !gate.wants(&id, Some(list.bytes())) {
+            return Err(Refusal::TooLarge);
+        }
+        store.begin(&list).map_err(|e| refusal(&e))?;
         Ok(store.held(&id).map(|h| h.to_bytes().to_vec()))
     });
-    Ok(begun.await?.map_err(|e| refusal(&e)))
+    begun.await
 }
 
 /// A piece of a file that was begun.
@@ -429,13 +436,17 @@ async fn take_piece<C: Connection, S: FileStore, G: Gate>(
     index: u32,
 ) -> Result<Answer, NetError> {
     let store = here.store.clone();
-    let list = aside(move || store.list(&id)).await?;
-    let Some(list) = list.filter(|_| here.gate.wants(&id, None)) else {
+    let begun = aside(move || Some((store.list(&id)?, store.held(&id)?)));
+    let begun = begun.await?.filter(|_| here.gate.wants(&id, None));
+    let Some((list, held)) = begun else {
         return Ok(Err(Refusal::Denied));
     };
-    here.pace.wait(conn, list.len_of(index)).await?;
-    let _room = here.bodies.acquire().await.map_err(|_| NetError::Closed)?;
+    if held.has(index) {
+        return Ok(Ok(Some(Vec::new())));
+    }
     let bytes = body(r, PIECE).await?;
+    // Counted once it came: a promise costs the others nothing.
+    here.pace.wait(conn, bytes.len()).await?;
     if !list.holds(index, &bytes) {
         return Err(NetError::Malformed("another piece"));
     }

@@ -7,13 +7,17 @@
 //! While pieces are missing, `.have` says which are there. It is written
 //! after the piece; what a power cut leaves behind is found when the piece
 //! is read ([`super::store::good_piece`]).
+//!
+//! Two programs may use one folder: the running host, and the operator's
+//! `keep` and `drop`. Whoever changes what is there holds `.lock`, and adds
+//! to what the other one wrote; [`FolderFiles::refresh`] sees the rest.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::SystemTime;
+use std::time::Duration;
 
 use super::store::{FileStore, StoreError};
 use super::{start_of, FileId, Held, PieceList, MAX_LIST, PIECE};
@@ -26,30 +30,23 @@ struct Entry {
     held: Held,
 }
 
-/// What the operator's program notes beside a file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mark {
-    /// The operator's own: kept and given whatever the market says.
-    Own,
-    /// Nobody names it any more, since then.
-    Ended,
-}
-
-impl Mark {
-    fn end(self) -> &'static str {
-        match self {
-            Self::Own => ".own",
-            Self::Ended => ".ended",
-        }
-    }
-}
-
 /// See the module.
 #[derive(Debug)]
 pub struct FolderFiles {
     dir: PathBuf,
     most: u64,
+    /// Locked, after `files`, while the folder is changed.
+    lock: File,
     files: Mutex<BTreeMap<FileId, Entry>>,
+}
+
+/// The folder is this program's alone until this is dropped.
+struct Alone<'a>(&'a File);
+
+impl Drop for Alone<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 fn broken(path: &Path, e: &std::io::Error) -> StoreError {
@@ -77,20 +74,71 @@ impl FolderFiles {
     pub fn open(dir: PathBuf, most: u64) -> Result<Self, String> {
         let bad = |e: std::io::Error| format!("{}: {e}", dir.display());
         fs::create_dir_all(&dir).map_err(bad)?;
-        let names: Vec<FileId> = fs::read_dir(&dir)
-            .map_err(bad)?
-            .filter_map(|e| e.ok()?.file_name().into_string().ok())
-            .filter_map(|n| unhex(n.strip_suffix(".list")?))
-            .collect();
+        let lock = File::create(dir.join(".lock")).map_err(bad)?;
         let store = Self {
             dir,
             most,
+            lock,
             files: Mutex::default(),
         };
-        for id in names {
-            store.look(&id);
-        }
+        store.sweep();
+        store.refresh();
         Ok(store)
+    }
+
+    /// Where the file system knows no locks, two programs may ask for a
+    /// piece twice; nothing false comes of it.
+    fn alone(&self) -> Alone<'_> {
+        let _ = self.lock.lock();
+        Alone(&self.lock)
+    }
+
+    /// The files here whose names end like this.
+    fn on_disk(&self, end: &str) -> BTreeSet<FileId> {
+        let Ok(dir) = fs::read_dir(&self.dir) else {
+            return BTreeSet::new();
+        };
+        dir.filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter_map(|n| unhex(n.strip_suffix(end)?))
+            .collect()
+    }
+
+    /// Deletes what a power cut left: a file without its list is nothing.
+    fn sweep(&self) {
+        let _files = lock(&self.files);
+        let _alone = self.alone();
+        let whole = self.on_disk(".list");
+        for end in ["", ".have", ".new"] {
+            for id in self.on_disk(end).difference(&whole) {
+                let _ = fs::remove_file(self.path(id, end));
+            }
+        }
+    }
+
+    /// Looks what another program changed in the folder meanwhile.
+    pub fn refresh(&self) {
+        let mut files = lock(&self.files);
+        let _alone = self.alone();
+        let there = self.on_disk(".list");
+        files.retain(|id, _| there.contains(id));
+        for id in there {
+            match files.get_mut(&id) {
+                None => {
+                    if let Some(entry) = self.read_entry(&id) {
+                        files.insert(id, entry);
+                    }
+                }
+                Some(e) if !e.held.is_full() => self.catch_up(&id, &mut e.held),
+                Some(_) => {}
+            }
+        }
+    }
+
+    /// Adds the pieces another program noted.
+    fn catch_up(&self, id: &FileId, held: &mut Held) {
+        if let Some(there) = self.read_entry(id) {
+            held.add(&there.held);
+        }
     }
 
     fn path(&self, id: &FileId, end: &str) -> PathBuf {
@@ -146,7 +194,7 @@ impl FolderFiles {
         fs::write(path, held.to_bytes())
     }
 
-    /// Takes a file of this computer into the folder.
+    /// Takes a file of this computer into the folder, as the operator's own.
     ///
     /// # Errors
     /// It cannot be read, there is no room, or it cannot be written.
@@ -154,8 +202,13 @@ impl FolderFiles {
         let bad = |e: std::io::Error| broken(file, &e);
         let mut from = File::open(file).map_err(bad)?;
         let list = PieceList::of(&mut from).map_err(bad)?;
-        self.begin(&list)?;
         let id = list.id();
+        // Before the file: the running host lets go what is nobody's.
+        self.set_own(&id, true)?;
+        if let Err(e) = self.begin(&list) {
+            self.set_own(&id, false)?;
+            return Err(e);
+        }
         from.rewind().map_err(bad)?;
         let mut buf = Vec::with_capacity(PIECE);
         for index in 0..list.count() {
@@ -170,14 +223,20 @@ impl FolderFiles {
         Ok(id)
     }
 
-    /// Puts a mark beside a file, or takes it away. One that is there stays
-    /// as old as it is.
+    /// Whether a file is the operator's own: kept and given whatever the
+    /// market says.
+    #[must_use]
+    pub fn is_own(&self, id: &FileId) -> bool {
+        self.path(id, ".own").exists()
+    }
+
+    /// Makes a file the operator's own, or not any more.
     ///
     /// # Errors
     /// It cannot be written.
-    pub fn mark(&self, id: &FileId, mark: Mark, on: bool) -> Result<(), StoreError> {
-        let path = self.path(id, mark.end());
-        let done = match (on, path.exists()) {
+    pub fn set_own(&self, id: &FileId, own: bool) -> Result<(), StoreError> {
+        let path = self.path(id, ".own");
+        let done = match (own, path.exists()) {
             (true, false) => fs::write(&path, []),
             (false, true) => fs::remove_file(&path),
             _ => Ok(()),
@@ -185,11 +244,35 @@ impl FolderFiles {
         done.map_err(|e| broken(&path, &e))
     }
 
-    /// Since when a file has this mark.
+    /// What was noted beside a file with [`FolderFiles::set_remark`].
     #[must_use]
-    pub fn marked(&self, id: &FileId, mark: Mark) -> Option<SystemTime> {
-        let path = self.path(id, mark.end());
-        fs::metadata(path).ok()?.modified().ok()
+    pub fn remark(&self, id: &FileId) -> Option<Vec<u8>> {
+        read_small(&self.path(id, ".for"), MAX_LIST)
+    }
+
+    /// Notes something beside a file; it goes when the file goes.
+    ///
+    /// # Errors
+    /// It cannot be written.
+    pub fn set_remark(&self, id: &FileId, bytes: &[u8]) -> Result<(), StoreError> {
+        let path = self.path(id, ".for");
+        let beside = self.path(id, ".new");
+        let done = fs::write(&beside, bytes).and_then(|()| fs::rename(&beside, &path));
+        done.map_err(|e| broken(&path, &e))
+    }
+
+    /// How long a file that is not whole has been waiting for its next
+    /// piece.
+    #[must_use]
+    pub fn waiting(&self, id: &FileId) -> Option<Duration> {
+        let at = fs::metadata(self.path(id, ".have")).ok()?.modified().ok()?;
+        Some(at.elapsed().unwrap_or_default())
+    }
+
+    /// How large a file is.
+    #[must_use]
+    pub fn bytes_of(&self, id: &FileId) -> Option<u64> {
+        lock(&self.files).get(id).map(|e| e.bytes)
     }
 
     /// Bytes of all files, whole ones and begun ones.
@@ -221,7 +304,13 @@ impl FileStore for FolderFiles {
             return Ok(());
         }
         let mut files = lock(&self.files);
+        let _alone = self.alone();
+        // Begun meanwhile, here or by the other program?
         if files.contains_key(&id) {
+            return Ok(());
+        }
+        if let Some(entry) = self.read_entry(&id) {
+            files.insert(id, entry);
             return Ok(());
         }
         let used = files.values().map(|e| e.bytes);
@@ -271,6 +360,8 @@ impl FileStore for FolderFiles {
         let gone = || StoreError::Broken("the file is gone".into());
         let entry = files.get_mut(id).ok_or_else(gone)?;
         if !entry.held.has(index) {
+            let _alone = self.alone();
+            self.catch_up(id, &mut entry.held);
             entry.held.set(index, true);
             self.note(id, &entry.held).map_err(bad)?;
         }
@@ -279,6 +370,7 @@ impl FileStore for FolderFiles {
 
     fn lose(&self, id: &FileId, index: u32) {
         if let Some(entry) = lock(&self.files).get_mut(id) {
+            let _alone = self.alone();
             entry.held.set(index, false);
             if let Err(e) = self.note(id, &entry.held) {
                 tracing::warn!("a spoilt piece was not noted: {e}");
@@ -289,8 +381,9 @@ impl FileStore for FolderFiles {
     fn remove(&self, id: &FileId) {
         let mut files = lock(&self.files);
         files.remove(id);
+        let _alone = self.alone();
         // The list first: what stays behind after a power cut is nothing.
-        for end in [".list", "", ".have", ".own", ".ended", ".new"] {
+        for end in [".list", "", ".have", ".own", ".for", ".new"] {
             let _ = fs::remove_file(self.path(id, end));
         }
     }

@@ -22,7 +22,6 @@ use capita_chat_mailbox::{
     content_rules, hex, planned_hop, start, unhex, write_private, ChatValues, HopFile, Members,
     Settings,
 };
-use capita_chat_net::files::folder::Mark;
 
 const USAGE: &str =
     "usage: capita-chat-mailbox <configuration file> [key | check | keep <file> | drop <name>]";
@@ -58,17 +57,15 @@ async fn run() -> Result<(), String> {
             let store = files.open()?;
             if what == "keep" {
                 let id = store.add(Path::new(&which)).map_err(|e| e.to_string())?;
-                store
-                    .mark(&id, Mark::Own, true)
-                    .map_err(|e| e.to_string())?;
                 println!("{}", hex(&id));
             } else {
-                // The running host lets it go after 30 days, unless an offer
-                // names it.
+                // The running host deletes it at its next look, unless an
+                // offer names it.
                 let id = unhex(&which)?;
-                store
-                    .mark(&id, Mark::Own, false)
-                    .map_err(|e| e.to_string())?;
+                if !store.is_own(&id) {
+                    return Err("no file of yours has this name".into());
+                }
+                store.set_own(&id, false).map_err(|e| e.to_string())?;
             }
             return Ok(());
         }

@@ -4,15 +4,18 @@
 //!
 //! Off until somebody switches it on, and then only on Wi-Fi and power. It
 //! gives what lies in the store of files for passing on, and nothing else;
-//! hosts are told which files these are, with a network key made for this
-//! alone ([`crate::iroh_net::IrohConfig::secret`]) and no internet address.
+//! hosts are told which files these are, and no internet address. So the
+//! list says something about its owner: `transport` has to be one with a
+//! network key made for this alone ([`crate::iroh_net::IrohConfig::secret`]),
+//! and only locked works and samples belong into the store, never an opened
+//! work.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use capita_chat::reach::Hop;
-use n0_future::time::sleep;
+use n0_future::time::{sleep, Instant};
 
 use super::fetch::Asking;
 use super::serve::{aside, serve, Gate, Limits, MAX_SHARED};
@@ -88,16 +91,24 @@ pub async fn pass_on<T: Transport, S: FileStore>(
     let gate = Arc::new(WhileOn(switch.clone()));
     let giving = serve(transport.clone(), store.clone(), gate, limits);
     let telling = async {
+        let mut told: Option<Instant> = None;
         loop {
-            while !switch.is_on() {
-                sleep(LOOK).await;
-            }
-            for host in &hosts {
-                if let Err(e) = tell(&transport, host, &store).await {
-                    tracing::debug!("a host was not told what is passed on: {e}");
+            let on = switch.is_on();
+            let due = match told {
+                Some(at) => !on || at.elapsed() > TELL_AGAIN,
+                None => on,
+            };
+            if due {
+                told = on.then(Instant::now);
+                for host in &hosts {
+                    // Off: the hosts forget this device at once.
+                    let store = switch.is_on().then_some(&store);
+                    if let Err(e) = tell(&transport, host, store).await {
+                        tracing::debug!("a host was not told what is passed on: {e}");
+                    }
                 }
             }
-            sleep(TELL_AGAIN).await;
+            sleep(LOOK).await;
         }
     };
     tokio::select! {
@@ -109,14 +120,13 @@ pub async fn pass_on<T: Transport, S: FileStore>(
 async fn tell<T: Transport, S: FileStore>(
     transport: &T,
     host: &Hop,
-    store: &Arc<S>,
+    store: Option<&Arc<S>>,
 ) -> Result<(), NetError> {
-    let store = store.clone();
-    let mut ids = aside(move || store.ids()).await?;
-    ids.truncate(MAX_SHARED);
-    if ids.is_empty() {
-        return Ok(());
+    let mut ids = Vec::new();
+    if let Some(store) = store.cloned() {
+        ids = aside(move || store.ids()).await?;
     }
+    ids.truncate(MAX_SHARED);
     let from = Asking::from(transport, host).await?;
     let told = from.tell_shared(&transport.hop().relays, &ids).await;
     from.close();
