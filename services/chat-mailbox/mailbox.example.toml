@@ -46,6 +46,20 @@ copy_from = []
 # Each seller may bring market.offers.seller_bytes of photos.
 # max_sellers = 1000
 
+# Large files: works (locked, only a buyer has the key) and free samples the
+# market's offers name, and files of your own (`capita-chat-mailbox
+# mailbox.toml keep song.mp3`). Given to whoever asks (ADR 0130). Leave the
+# section out to keep none.
+# [files]
+# dir = "files"
+# Room, and speed for all readers together: 100 Mbit/s all day long are 32
+# terabytes a month.
+# max_gb = 50
+# max_mbit = 100
+# max_readers = 256
+# Hosts to copy files from that offers name: their hop.toml files.
+# copy_from = []
+
 [chain]
 # The node beside the mailbox. Who is a member, which keys an account has,
 # which identity services sign name cards: all read from its chain as the

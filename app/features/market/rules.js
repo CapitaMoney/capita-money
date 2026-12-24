@@ -17,6 +17,10 @@ export const RULES = Object.freeze({
   photos: 8,
   photoBytes: 200000,
   sellerBytes: 40000000,
+  /** Largest work and largest free sample, all files of a seller (bytes). */
+  fileBytes: 105000000,
+  sampleBytes: 5000000,
+  sellerFileBytes: 2000000000,
   /** Changed lists a host takes from one seller a day. */
   changesPerDay: 50,
   /** Whose signed note takes an offer down (`market.offers.guards`). */

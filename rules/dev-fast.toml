@@ -1256,6 +1256,24 @@ status = "example"
 source = "Claude's default, ADR 0090"
 note = "All photos of one seller together, in bytes: what every host has to keep for one person."
 
+[market.offers.file_bytes]
+value = 105000000
+status = "example"
+source = "Claude's default, ADR 0130"
+note = "Largest file of a digital work in bytes, locked: 100 MiB, the most the comparison service reads (ADR 0058)."
+
+[market.offers.sample_bytes]
+value = 5000000
+status = "example"
+source = "Claude's default, ADR 0130"
+note = "Largest free sample of a work in bytes: five minutes of sound at 128 kbit/s, or some pages."
+
+[market.offers.seller_file_bytes]
+value = 2000000000
+status = "example"
+source = "Claude's default, ADR 0130"
+note = "All works and samples of one seller together, in bytes: what a host that keeps files has to keep for one person."
+
 [market.offers.changes_per_day]
 value = 50
 status = "example"

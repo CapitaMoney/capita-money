@@ -16,6 +16,10 @@
 //! - The market: with a `[market]` section it also keeps the sellers'
 //!   signed lists of offers, their photos and the sealed order letters
 //!   (ADR 0090). It needs a chain: who may sell is asked there.
+//! - Large files: with a `[files]` section it also keeps the works and
+//!   samples the market's offers name, and files of the operator, and gives
+//!   them in pieces to whoever asks (ADR 0130). Works are locked: only a
+//!   buyer has the key.
 //! - The values come from the rules file (`chat.*`); what is the
 //!   operator's own (ports, store, how many boxes) from the configuration.
 //!
@@ -23,17 +27,21 @@
 //! (`chain.node`), as it meets people; a trial without a chain gives the
 //! members in a file (`chain.accounts_file`, test data only).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime};
 
 use capita_chat::chain::{AccountInfo, ChainView, Person, Refreshing, Trusted};
-use capita_chat::quota::Limits;
+use capita_chat::quota::Limits as Quota;
 use capita_chat::reach::Hop;
 use capita_chat_net::check::{system_clock, Checker};
 use capita_chat_net::content::{copy_from, serve, ContentRules, FolderShelf};
+use capita_chat_net::files::fetch::{fetch, Wish};
+use capita_chat_net::files::folder::FolderFiles;
+use capita_chat_net::files::serve::{serve as serve_files, Limits};
+use capita_chat_net::files::FileId;
 use capita_chat_net::host::{Host, HostConfig};
 use capita_chat_net::iroh_net::{IrohConfig, IrohTransport};
 use capita_chat_net::live::{read_trusted, LiveChain, ReadRules, Source};
@@ -42,11 +50,18 @@ use capita_chat_net::transport::BoxFuture;
 use capita_keys::types::{AccountBytes, Audience, DeviceKey};
 use capita_market::catalog::FolderKeep;
 use capita_market::chain::Ledger;
+use capita_market::files::FileGate;
 use capita_market::MarketRules;
 use capita_rulefile::RuleSet;
 use rustls_pki_types::pem::PemObject as _;
 use rustls_pki_types::CertificateDer;
 use serde::{Deserialize, Serialize};
+
+/// How often the folder of files is compared with the offers.
+const LOOK_AGAIN: Duration = Duration::from_secs(60);
+
+/// The market's part of a host.
+type Market = capita_market::net::Host<FolderKeep>;
 
 /// How often the accounts file is checked for changes.
 pub const ACCOUNTS_RELOAD: Duration = Duration::from_secs(30);
@@ -469,8 +484,49 @@ pub struct Settings {
     pub content: Option<ContentSettings>,
     /// Offers to keep and give, if this host does (ADR 0090).
     pub market: Option<MarketSettings>,
+    /// Large files to keep and give, if this host does (ADR 0130).
+    pub files: Option<FileSettings>,
     /// Who the members are.
     pub chain: ChainSettings,
+}
+
+/// The large files of a host (`[files]`).
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct FileSettings {
+    /// The folder: each file under its name, beside its list of pieces.
+    pub dir: PathBuf,
+    /// Room for this many gigabytes.
+    pub max_gb: u64,
+    /// Speed for all readers together, in megabits a second. 100 all day
+    /// long are 32 terabytes a month.
+    pub max_mbit: Option<u64>,
+    /// Readers at the same time.
+    pub max_readers: Option<usize>,
+    /// Hosts to copy files from that offers name (their `hop.toml` files).
+    #[serde(default)]
+    pub copy_from: Vec<PathBuf>,
+}
+
+impl FileSettings {
+    /// The folder.
+    ///
+    /// # Errors
+    /// It cannot be made or read.
+    pub fn open(&self) -> Result<FolderFiles, String> {
+        FolderFiles::open(self.dir.clone(), self.max_gb.saturating_mul(1_000_000_000))
+    }
+
+    fn limits(&self) -> Limits {
+        let all = Limits::default();
+        Limits {
+            readers: self.max_readers.unwrap_or(all.readers),
+            speed: self
+                .max_mbit
+                .map(|m| m.saturating_mul(1_000_000).div_ceil(8)),
+            ..all
+        }
+    }
 }
 
 /// The texts of a host (ADR 0055).
@@ -612,6 +668,10 @@ impl Settings {
         if let Some(c) = &mut s.content {
             fix(&mut c.dir);
             c.copy_from.iter_mut().for_each(fix);
+        }
+        if let Some(f) = &mut s.files {
+            fix(&mut f.dir);
+            f.copy_from.iter_mut().for_each(fix);
         }
         s.chain.audience.as_deref().map(unhex::<32>).transpose()?;
         for i in &s.chain.issuers {
@@ -769,7 +829,7 @@ impl ChatValues {
             self.item_bytes,
             self.box_bytes,
             self.forum_keep_days,
-            Limits {
+            Quota {
                 messages_per_day: self.messages_per_day,
                 unverified_messages_per_day: self.unverified_messages_per_day,
                 posts_per_day: self.posts_per_day,
@@ -845,11 +905,16 @@ pub async fn start(s: &Settings) -> Result<Running, String> {
     let store = FsStore::open(&s.data_dir).map_err(|e| e.0)?;
     let transport = transport(s).await?;
     let online = s.relays.is_empty() || transport.online(Duration::from_secs(10)).await;
+    let blocked = content_rules(&s.rules)?.blocked;
     if let Some(c) = &s.content {
         start_content(&transport, c, content_rules(&s.rules)?)?;
     }
-    if let Some(m) = &s.market {
-        start_market(&transport, m, s, &values, audience)?;
+    let market = match &s.market {
+        Some(m) => Some(start_market(&transport, m, s, &values, audience)?),
+        None => None,
+    };
+    if let Some(f) = &s.files {
+        start_files(&transport, f, market, blocked)?;
     }
     let host = Host::start(transport, checker, store, values.host_config(s)).await;
     if let Members::File(file) = &*chain {
@@ -917,7 +982,7 @@ fn start_market(
     s: &Settings,
     values: &ChatValues,
     audience: Audience,
-) -> Result<(), String> {
+) -> Result<Arc<Market>, String> {
     let node = s
         .chain
         .node
@@ -952,20 +1017,64 @@ fn start_market(
         .map(|f| HopFile::read(f))
         .collect::<Result<Vec<_>, _>>()?;
     if peers.is_empty() {
-        return Ok(());
+        return Ok(host);
     }
     let minutes = m.copy_minutes.unwrap_or(COPY_MINUTES).max(1);
-    let transport = transport.clone();
+    let (transport, copying) = (transport.clone(), host.clone());
     tokio::spawn(async move {
         loop {
             for peer in &peers {
-                match host.copy_from(&transport, peer).await {
+                match copying.copy_from(&transport, peer).await {
                     Ok(0) => {}
                     Ok(n) => tracing::info!("{n} lists newer from {}", hex(&peer.key)),
                     Err(e) => tracing::warn!("no offers from {}: {e}", hex(&peer.key)),
                 }
             }
             tokio::time::sleep(Duration::from_secs(minutes.saturating_mul(60))).await;
+        }
+    });
+    Ok(host)
+}
+
+/// Gives the files of the folder, takes the ones offers name, and copies
+/// those from other hosts. Ends with the program.
+fn start_files(
+    transport: &IrohTransport,
+    settings: &FileSettings,
+    market: Option<Arc<Market>>,
+    blocked: BTreeSet<FileId>,
+) -> Result<(), String> {
+    let store = Arc::new(settings.open()?);
+    let gate = Arc::new(FileGate::new(store.clone(), market, blocked));
+    let peers = settings
+        .copy_from
+        .iter()
+        .map(|f| HopFile::read(f))
+        .collect::<Result<Vec<Hop>, _>>()?;
+    let limits = settings.limits();
+    tokio::spawn(serve_files(
+        transport.clone(),
+        store.clone(),
+        gate.clone(),
+        limits,
+    ));
+    let transport = transport.clone();
+    tokio::spawn(async move {
+        loop {
+            let tidy = gate.clone();
+            let missing = tokio::task::spawn_blocking(move || {
+                tidy.tidy();
+                tidy.missing()
+            });
+            let missing = missing.await.unwrap_or_default();
+            for (id, bytes) in missing.into_iter().filter(|_| !peers.is_empty()) {
+                let wish = Wish::whole(id, bytes, peers.clone());
+                match fetch(&transport, &wish, &store).await {
+                    Ok(_) => tracing::info!("file {} copied", hex(&id)),
+                    Err(e) => tracing::debug!("file {} not copied: {e}", hex(&id)),
+                }
+            }
+            tokio::time::sleep(LOOK_AGAIN).await;
         }
     });
     Ok(())

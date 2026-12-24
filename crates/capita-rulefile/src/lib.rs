@@ -974,6 +974,12 @@ pub struct OfferRules {
     pub photo_bytes: Rule<u32>,
     /// All photos of one seller together, in bytes.
     pub seller_bytes: Rule<u32>,
+    /// Largest file of a digital work in bytes, locked.
+    pub file_bytes: Rule<u32>,
+    /// Largest free sample in bytes.
+    pub sample_bytes: Rule<u32>,
+    /// All files of one seller together, in bytes.
+    pub seller_file_bytes: Rule<u32>,
     /// Changed lists of one seller a host takes per day.
     pub changes_per_day: Rule<u32>,
     /// Keys whose note takes an offer down (Ed25519, hex).
@@ -1876,6 +1882,24 @@ impl RuleSet {
                 &o.seller_bytes,
                 10_000,
                 1_000_000_000,
+            ),
+            (
+                "market.offers.file_bytes",
+                &o.file_bytes,
+                1_000_000,
+                4_000_000_000,
+            ),
+            (
+                "market.offers.sample_bytes",
+                &o.sample_bytes,
+                100_000,
+                100_000_000,
+            ),
+            (
+                "market.offers.seller_file_bytes",
+                &o.seller_file_bytes,
+                1_000_000,
+                4_000_000_000,
             ),
             (
                 "market.offers.changes_per_day",
@@ -2830,6 +2854,9 @@ impl RuleSet {
             ("market.offers.photos", &o.photos),
             ("market.offers.photo_bytes", &o.photo_bytes),
             ("market.offers.seller_bytes", &o.seller_bytes),
+            ("market.offers.file_bytes", &o.file_bytes),
+            ("market.offers.sample_bytes", &o.sample_bytes),
+            ("market.offers.seller_file_bytes", &o.seller_file_bytes),
             ("market.offers.changes_per_day", &o.changes_per_day),
         ] {
             lines.push(value(path, number, number.value.to_string()));

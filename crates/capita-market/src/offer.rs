@@ -10,7 +10,7 @@ use crate::rules::MarketRules;
 use crate::{Fault, Hash};
 
 /// Version byte of the encoding.
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 /// The highest price: beyond every wallet, below every overflow.
 pub const MAX_PRICE: u64 = 100_000_000_000;
 /// Most zones a seller names for the cash postage.
@@ -90,6 +90,16 @@ pub struct Photo {
     pub bytes: u32,
 }
 
+/// A large file of a digital work, as hosts of files keep it
+/// ([`capita_chat_net::files`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileRef {
+    /// Its name: the hash of its piece list.
+    pub id: Hash,
+    /// How many bytes.
+    pub bytes: u32,
+}
+
 /// Where the cash for the postage goes: a country, or everywhere else.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Zone {
@@ -142,6 +152,12 @@ pub struct Offer {
     pub price: u64,
     /// Photos, the best first.
     pub photos: Vec<Photo>,
+    /// The work itself, **locked** ([`capita_chat_net::files::locked`]):
+    /// everybody may have this file, only a buyer gets the key
+    /// ([`crate::order::WorkKey`]). Empty: the seller sends it another way.
+    pub work: Option<FileRef>,
+    /// A piece of it to hear, read or see before buying, open to everybody.
+    pub sample: Option<FileRef>,
     /// The country the thing is in (two capital letters), if it is one.
     pub country: Option<[u8; 2]>,
     /// The town, as the seller writes it; public.
@@ -195,6 +211,13 @@ impl Offer {
             out.extend_from_slice(&p.sha256);
             out.extend_from_slice(&p.bytes.to_le_bytes());
         }
+        for f in [&self.work, &self.sample] {
+            out.push(u8::from(f.is_some()));
+            if let Some(f) = f {
+                out.extend_from_slice(&f.id);
+                out.extend_from_slice(&f.bytes.to_le_bytes());
+            }
+        }
         out.extend_from_slice(&self.country.unwrap_or_default());
         put_text(&mut out, &self.place, "place")?;
         out.push(u8::from(self.ways.online));
@@ -246,6 +269,16 @@ impl Offer {
                 bytes: r.u32("photo")?,
             });
         }
+        let mut file = || {
+            Ok::<_, Fault>(match flag(&mut r, "file")? {
+                false => None,
+                true => Some(FileRef {
+                    id: r.array("file")?,
+                    bytes: r.u32("file")?,
+                }),
+            })
+        };
+        let (work, sample) = (file()?, file()?);
         let country: [u8; 2] = r.array("country")?;
         let place = text_of(&mut r, "place")?;
         let online = flag(&mut r, "online")?;
@@ -276,6 +309,8 @@ impl Offer {
             lang,
             price,
             photos,
+            work,
+            sample,
             country: (country != [0, 0]).then_some(country),
             place,
             ways: Ways {
@@ -327,6 +362,17 @@ impl Offer {
                 && self.photos.iter().all(|p| (1..=largest).contains(&p.bytes)),
             "photos",
         )?;
+        for (file, most, name) in [
+            (&self.work, rules.file_bytes, "work"),
+            (&self.sample, rules.sample_bytes, "sample"),
+        ] {
+            let fits = |f: &FileRef| self.kind == Kind::Work && (1..=most).contains(&f.bytes);
+            field(file.as_ref().is_none_or(fits), name)?;
+        }
+        field(
+            self.work.is_none() || self.work.map(|f| f.id) != self.sample.map(|f| f.id),
+            "sample",
+        )?;
         field(
             self.place.chars().count() <= MAX_PLACE && is_readable(&self.place, false),
             "place",
@@ -370,6 +416,11 @@ impl Offer {
                 }),
             "postage",
         )
+    }
+
+    /// Its large files.
+    pub fn files(&self) -> impl Iterator<Item = &FileRef> {
+        self.work.iter().chain(&self.sample)
     }
 
     /// The cash postage to a country, if the seller sends there.

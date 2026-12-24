@@ -205,6 +205,8 @@ pub fn bike(id: u8) -> Offer {
         lang: "de".into(),
         price: 10_000,
         photos: vec![],
+        work: None,
+        sample: None,
         country: Some(*b"DE"),
         place: "79098 Freiburg".into(),
         ways: Ways {
@@ -238,6 +240,8 @@ pub fn song(id: [u8; 32]) -> Offer {
         lang: "de".into(),
         price: 1,
         photos: vec![],
+        work: None,
+        sample: None,
         country: None,
         place: String::new(),
         ways: Ways {

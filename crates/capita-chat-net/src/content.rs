@@ -124,7 +124,8 @@ struct ManifestPage {
 }
 
 /// `N` bytes from lower-case hex, else nothing (as the app reads it).
-fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
+#[must_use]
+pub fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
     let digit = |c: u8| match c {
         b'0'..=b'9' => c.checked_sub(b'0'),
         b'a'..=b'f' => c.checked_sub(b'a').and_then(|d| d.checked_add(10)),

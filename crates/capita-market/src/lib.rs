@@ -32,6 +32,7 @@
 //!   sell, whose a work is, whether an order is paid.
 //! - [`order`]: what travels between buyer and seller about one purchase,
 //!   sealed, bound to the 32 bytes the purchase carries on the ledger.
+//! - `files`: which large files a host keeps for the offers (ADR 0130).
 //! - [`net`]: hosts and phones exchanging all this.
 //! - [`phone`]: one phone's market, for the screens.
 //! - `door`: the same with text in and out, for the app.
@@ -47,6 +48,8 @@ pub mod catalog;
 pub mod chain;
 #[cfg(feature = "door")]
 pub mod door;
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+pub mod files;
 pub mod net;
 pub mod notice;
 pub mod offer;

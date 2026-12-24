@@ -1,6 +1,6 @@
 # ADR 0055 – Texts from device to device over the chat network
 
-Status: built 2026-12-22 (task 2.65): the network part – hosts and devices give and copy content packages (`crates/capita-chat-net/src/content.rs`, `services/chat-mailbox`). The app asks peers since the chat is in it (`app/features/chat/texts.js`). Extends [ADR 0041](0041-content-packages.md) and [0039](0039-chat-network.md).
+Status: built 2026-12-22 (task 2.65): the network part – hosts and devices give and copy content packages (`crates/capita-chat-net/src/content.rs`, `services/chat-mailbox`). The app asks peers since the chat is in it (`app/features/chat/texts.js`). Extends [ADR 0041](0041-content-packages.md) and [0039](0039-chat-network.md). Large files (music, video, books): [ADR 0130](0130-large-files.md).
 
 ## Context
 - Rule 43 (owner O117, O119): texts load peer to peer, „truly independent from any centralism“; a web space is at most one more mirror.

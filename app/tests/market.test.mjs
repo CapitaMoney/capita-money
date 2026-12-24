@@ -26,7 +26,7 @@ test("the rules are those of rules/alpha.toml; the market is off and on no list"
   assert.equal(String(RULES.open), value("market.open"));
   assert.equal(RULES.open, false);
   assert.ok(!FEATURES.includes("market"), "no screens yet");
-  for (const key of ["days", "most", "titleChars", "textChars", "photos", "photoBytes", "sellerBytes", "changesPerDay"]) {
+  for (const key of ["days", "most", "titleChars", "textChars", "photos", "photoBytes", "sellerBytes", "fileBytes", "sampleBytes", "sellerFileBytes", "changesPerDay"]) {
     const name = key.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
     assert.equal(RULES[key], Number(value(`market.offers.${name}`)), name);
   }

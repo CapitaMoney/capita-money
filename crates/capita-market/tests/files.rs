@@ -1,0 +1,353 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! A work sold as a file (ADR 0130): hosts keep it locked and give it to
+//! everybody, only who paid can open it, and what no offer names any more
+//! or was taken down does not stay.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::panic,
+    missing_docs
+)]
+
+mod common;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use capita_chat::reach::Hop;
+use capita_chat_net::files::fetch::{fetch, Asking, Wish};
+use capita_chat_net::files::folder::{FolderFiles, Mark};
+use capita_chat_net::files::locked::{lock, FileKey};
+use capita_chat_net::files::serve::{serve, Limits};
+use capita_chat_net::files::store::{FileStore, MemoryFiles};
+use capita_chat_net::files::{FileId, PieceList, PIECE};
+use capita_chat_net::memory::{MemoryNet, MemoryTransport};
+use capita_chat_net::{NetError, Refusal, Transport as _};
+use capita_core::escrow::{Blame, Delivery, Purchase, Stage};
+use capita_core::types::{AccountId, Amount, Timestamp};
+use capita_keys::encoding::sha256;
+use capita_market::banned::Reason;
+use capita_market::catalog::{Catalog, FolderKeep, MemoryKeep};
+use capita_market::files::FileGate;
+use capita_market::notice::Notice;
+use capita_market::offer::{FileRef, Offer};
+use capita_market::order::{About, Reply, WorkKey};
+use capita_market::phone::{Choice, Phone};
+use capita_market::search::Query;
+use capita_market::shelf::{Desk, Head, Listed, Shelf, SignedShelf};
+use capita_market::Fault;
+use common::*;
+
+type P = Phone<MemoryTransport, MemoryKeep>;
+
+struct Kept {
+    host: Arc<capita_market::net::Host<FolderKeep>>,
+    files: Arc<FolderFiles>,
+    gate: Arc<FileGate>,
+    hop: Hop,
+}
+
+fn host(net: &MemoryNet, chain: &Arc<Chain>, key: u8, blocked: BTreeSet<FileId>) -> Kept {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("market-files-{key}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    let keep = Arc::new(FolderKeep::open(dir.join("market")).unwrap());
+    let host = capita_market::net::Host::new(keep, rules(), AUDIENCE, chain.ledger(), 100);
+    let host = Arc::new(host);
+    let files = Arc::new(FolderFiles::open(dir.join("files"), 1 << 30).unwrap());
+    let gate = Arc::new(FileGate::new(files.clone(), Some(host.clone()), blocked));
+    let t = net.transport([key; 32]);
+    tokio::spawn(capita_market::net::serve(t.clone(), host.clone()));
+    let hop = t.hop();
+    tokio::spawn(serve(t, files.clone(), gate.clone(), Limits::default()));
+    Kept {
+        host,
+        files,
+        gate,
+        hop,
+    }
+}
+
+fn phone(net: &MemoryNet, chain: &Arc<Chain>, key: u8, host: &Hop) -> (P, MemoryTransport) {
+    let t = net.transport([key; 32]);
+    let keep = Arc::new(MemoryKeep::default());
+    let hosts = vec![host.clone()];
+    let phone = Phone::new(t.clone(), hosts, keep, rules(), AUDIENCE, chain.ledger());
+    (phone, t)
+}
+
+fn put(store: &MemoryFiles, bytes: &[u8]) -> FileRef {
+    let list = PieceList::of(bytes).unwrap();
+    store.begin(&list).unwrap();
+    for (i, piece) in (0u32..).zip(bytes.chunks(PIECE)) {
+        store.put(&list.id(), i, piece).unwrap();
+    }
+    FileRef {
+        id: list.id(),
+        bytes: u32::try_from(bytes.len()).unwrap(),
+    }
+}
+
+async fn publish(phone: &P, who: &Member, offers: Vec<Offer>, end: &[[u8; 32]]) {
+    let (shelf, offers) = phone.draft(who.account, who.device(), offers, end).unwrap();
+    let proof = who.sign(&shelf.challenge(&AUDIENCE).unwrap());
+    let done = phone.publish(shelf, &offers, &[], proof).await.unwrap();
+    assert!(done.iter().all(|(_, r)| r.is_ok()), "{done:?}");
+}
+
+#[tokio::test]
+async fn hosts_give_the_locked_work_to_all_and_only_the_buyer_opens_it() {
+    let (net, chain) = (MemoryNet::new(), Chain::new());
+    let h = host(&net, &chain, 101, BTreeSet::new());
+    let (seller, buyer) = (chain.member(1, true), chain.member(2, false));
+    let (sells, st) = phone(&net, &chain, 1, &h.hop);
+    let (buys, bt) = phone(&net, &chain, 2, &h.hop);
+
+    let work: Vec<u8> = (0..3 * PIECE + 77)
+        .map(|i| u8::try_from(i % 251).unwrap())
+        .collect();
+    let mut locked = Vec::new();
+    let key = lock(&work[..], &mut locked).unwrap();
+    let mine = Arc::new(MemoryFiles::new(1 << 30));
+    let mut offer = song(sha256(&work));
+    offer.title = "Winterlied".into();
+    offer.work = Some(put(&mine, &locked));
+    offer.sample = Some(put(&mine, &work[..PIECE]));
+    let (file, sample) = (offer.work.unwrap(), offer.sample.unwrap());
+    chain.register(offer.id, seller.account);
+
+    // Before an offer names it, the host does not want the file.
+    let to = Asking::from(&st, &h.hop).await.unwrap();
+    let denied = Err(NetError::Refused(Refusal::Denied));
+    assert_eq!(to.give(&mine, &file.id).await, denied);
+    publish(&sells, &seller, vec![offer.clone()], &[]).await;
+    assert_eq!(h.gate.missing().len(), 2);
+    to.give(&mine, &file.id).await.unwrap();
+    to.give(&mine, &sample.id).await.unwrap();
+    assert!(h.gate.missing().is_empty());
+
+    // Everybody gets both, and can use the sample only.
+    let anybody = net.transport([9; 32]);
+    let theirs = Arc::new(MemoryFiles::new(1 << 30));
+    let from = vec![h.hop.clone()];
+    for f in [&file, &sample] {
+        let wish = Wish::whole(f.id, u64::from(f.bytes), from.clone());
+        fetch(&anybody, &wish, &theirs).await.unwrap();
+    }
+    assert_eq!(theirs.piece(&sample.id, 0).unwrap(), work[..PIECE]);
+    let first = theirs.piece(&file.id, 0).unwrap();
+    assert!(FileKey([0; 32]).open(0, &first).is_err());
+    assert_ne!(first[..64], work[..64]);
+
+    // Bought: the key comes sealed, and opens it.
+    buys.sync().await;
+    let hash = buys.find(&Query::default())[0].hash;
+    let choice = Choice {
+        delivery: Delivery::Digital,
+        country: None,
+        address: String::new(),
+        note: String::new(),
+        buyer: buyer.account,
+    };
+    let p = buys.order(&seller.account, &hash, choice).await.unwrap();
+    let sale = Purchase {
+        buyer: AccountId(buyer.account),
+        seller: AccountId(p.seller),
+        item: p.item,
+        order: p.order,
+        amount: Amount::from_cents(p.amount),
+        delivery: p.delivery,
+        stage: Stage::Waiting,
+        blame: Blame::None,
+        bought: Timestamp::from_secs(NOW),
+        due: Timestamp::from_secs(NOW + 100),
+    };
+    chain.buy(7, &sale);
+    buys.deliver(&p.order).await.unwrap();
+    let got = sells.ordered(&seller.account, &p.order).await.unwrap();
+    assert_eq!(got.fits, Ok(()));
+    let reply = Reply {
+        about: About::Key,
+        at: NOW + 5,
+        text: WorkKey { file, key }.text(),
+    };
+    sells
+        .answer(&seller.account, &p.order, &reply)
+        .await
+        .unwrap();
+    let answers = buys.answers(&p.order).await.unwrap();
+    let bought = WorkKey::read(&answers[0].text).unwrap();
+    let here = Arc::new(MemoryFiles::new(1 << 30));
+    let wish = Wish::whole(bought.file.id, u64::from(bought.file.bytes), from);
+    fetch(&bt, &wish, &here).await.unwrap();
+    let count = here.list(&file.id).unwrap().count();
+    let opened: Vec<u8> = (0..count)
+        .flat_map(|i| {
+            let piece = here.piece(&file.id, i).unwrap();
+            bought.key.open(i, &piece).unwrap()
+        })
+        .collect();
+    // The very file that stands in the registry.
+    assert_eq!(sha256(&opened), offer.id);
+
+    // The offer ends: buyers can still fetch it, new hosts do not want it.
+    publish(&sells, &seller, vec![], &[offer.id]).await;
+    h.gate.tidy();
+    assert!(h.files.held(&file.id).unwrap().is_full());
+    assert!(h.files.marked(&file.id, Mark::Ended).is_some());
+    let again = Arc::new(MemoryFiles::new(1 << 30));
+    fetch(&bt, &wish, &again).await.unwrap();
+    // Offered again: it stays.
+    publish(&sells, &seller, vec![offer.clone()], &[]).await;
+    h.gate.tidy();
+    assert!(h.files.marked(&file.id, Mark::Ended).is_none());
+
+    // Taken down by the team: given to nobody from now on, then deleted,
+    // also when the seller ends the offer quickly.
+    let at = (seller.account, offer.id);
+    let note = Notice::sign(&guard(), &AUDIENCE, at, true, Reason::Copies, NOW);
+    h.host.catalog().note(note, NOW).unwrap();
+    publish(&sells, &seller, vec![bike(3)], &[offer.id]).await;
+    let late = Arc::new(MemoryFiles::new(1 << 30));
+    assert!(fetch(&anybody, &wish, &late).await.is_err());
+    // The operator's own files stay, whatever becomes of offers.
+    h.files.mark(&sample.id, Mark::Own, true).unwrap();
+    h.gate.tidy();
+    assert!(h.files.held(&file.id).is_none());
+    assert!(h.files.held(&sample.id).is_some());
+}
+
+#[tokio::test]
+async fn a_blocked_file_is_neither_taken_nor_given() {
+    let (net, chain) = (MemoryNet::new(), Chain::new());
+    let mine = Arc::new(MemoryFiles::new(1 << 30));
+    let f = put(&mine, b"not this one");
+    let h = host(&net, &chain, 102, BTreeSet::from([f.id]));
+    let seller = chain.member(1, true);
+    let (sells, t) = phone(&net, &chain, 1, &h.hop);
+    let mut offer = song([5; 32]);
+    offer.title = "Winterlied".into();
+    offer.work = Some(f);
+    chain.register(offer.id, seller.account);
+    publish(&sells, &seller, vec![offer], &[]).await;
+    assert!(h.gate.missing().is_empty());
+    let to = Asking::from(&t, &h.hop).await.unwrap();
+    let denied = Err(NetError::Refused(Refusal::Denied));
+    assert_eq!(to.give(&mine, &f.id).await, denied);
+    let list = mine.list(&f.id).unwrap();
+    h.files.begin(&list).unwrap();
+    assert_eq!(to.list(&f.id).await, Ok(None));
+    h.gate.tidy();
+    assert!(h.files.ids().is_empty());
+}
+
+#[test]
+fn files_belong_to_works_and_within_the_rules() {
+    let rules = rules();
+    let file = |n: u8, bytes| Some(FileRef { id: [n; 32], bytes });
+    let mut o = song([1; 32]);
+    o.title = "Winterlied".into();
+    o.work = file(2, rules.file_bytes);
+    o.sample = file(3, rules.sample_bytes);
+    assert_eq!(o.check(&rules), Ok(()));
+    assert_eq!(Offer::from_bytes(&o.to_bytes().unwrap()).unwrap(), o);
+    for (work, sample, wrong) in [
+        (file(2, rules.file_bytes + 1), None, "work"),
+        (file(2, 0), None, "work"),
+        (None, file(3, rules.sample_bytes + 1), "sample"),
+        // the work itself as its own free sample
+        (file(2, 9), file(2, 9), "sample"),
+    ] {
+        (o.work, o.sample) = (work, sample);
+        assert_eq!(o.check(&rules), Err(Fault::Field(wrong)));
+    }
+    let mut thing = bike(1);
+    thing.sample = file(3, 9);
+    assert_eq!(thing.check(&rules), Err(Fault::Field("sample")));
+}
+
+#[test]
+fn a_seller_brings_only_so_much() {
+    let chain = Chain::new();
+    let seller = chain.member(1, true);
+    let mut rules = rules();
+    rules.seller_file_bytes = 300;
+    let catalog = Catalog::open(Arc::new(MemoryKeep::default()), rules, AUDIENCE);
+    let offer = |n: u8, file: u8| {
+        let mut o = song([n; 32]);
+        o.title = "Winterlied".into();
+        o.work = Some(FileRef {
+            id: [file; 32],
+            bytes: 150,
+        });
+        o
+    };
+    let put = |version: u64, offers: &[Offer]| {
+        let listed = |o: &Offer| Listed {
+            category: o.category,
+            offer: o.hash().unwrap(),
+        };
+        let shelf = Shelf {
+            account: seller.account,
+            signer: seller.device(),
+            version: NOW + version,
+            after: Head::default(),
+            trail: vec![],
+            from_day: TODAY - 1,
+            until_day: TODAY + 59,
+            desks: vec![Desk {
+                box_key: [1; 32],
+                answer_key: [2; 32],
+            }],
+            offers: offers.iter().map(listed).collect(),
+        };
+        let proof = seller.sign(&shelf.challenge(&AUDIENCE).unwrap());
+        let signed = SignedShelf { shelf, proof };
+        let bytes: BTreeMap<_, _> = offers
+            .iter()
+            .map(|o| (o.hash().unwrap(), o.to_bytes().unwrap()))
+            .collect();
+        catalog.put(signed, &bytes, true, NOW)
+    };
+    // the same file at two offers counts once
+    assert_eq!(put(1, &[offer(1, 1), offer(2, 2), offer(3, 2)]), Ok(()));
+    assert_eq!(catalog.files().len(), 2);
+    assert_eq!(
+        put(2, &[offer(1, 1), offer(2, 2), offer(3, 3)]),
+        Err(Fault::TooMuch)
+    );
+}
+
+#[test]
+fn hostile_work_keys_and_offers() {
+    use capita_hostile::{feed, rounds};
+    let key = WorkKey {
+        file: FileRef {
+            id: [7; 32],
+            bytes: 12_345,
+        },
+        key: FileKey([8; 32]),
+    };
+    assert_eq!(WorkKey::read(&key.text()), Ok(key.clone()));
+    feed(
+        "work key",
+        &[key.text().into_bytes()],
+        rounds(40_000),
+        |b| {
+            let text = String::from_utf8_lossy(b);
+            if let Ok(k) = WorkKey::read(&text) {
+                assert_eq!(k.text(), text);
+            }
+        },
+    );
+    let mut o = song([1; 32]);
+    o.work = Some(key.file);
+    let good = [o.to_bytes().unwrap(), bike(1).to_bytes().unwrap()];
+    feed("offer with files", &good, rounds(40_000), |bytes| {
+        if let Ok(offer) = Offer::from_bytes(bytes) {
+            assert_eq!(offer.to_bytes().unwrap(), bytes);
+        }
+    });
+}

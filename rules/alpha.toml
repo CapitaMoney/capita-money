@@ -1318,6 +1318,24 @@ status = "default"
 source = "Claude's default, ADR 0090"
 note = "All photos of one seller together, in bytes: what every host has to keep for one person."
 
+[market.offers.file_bytes]
+value = 105000000
+status = "default"
+source = "Claude's default, ADR 0130"
+note = "Largest file of a digital work in bytes, locked: 100 MiB, the most the comparison service reads (ADR 0058)."
+
+[market.offers.sample_bytes]
+value = 5000000
+status = "default"
+source = "Claude's default, ADR 0130"
+note = "Largest free sample of a work in bytes: five minutes of sound at 128 kbit/s, or some pages."
+
+[market.offers.seller_file_bytes]
+value = 2000000000
+status = "default"
+source = "Claude's default, ADR 0130"
+note = "All works and samples of one seller together, in bytes: what a host that keeps files has to keep for one person."
+
 [market.offers.changes_per_day]
 value = 50
 status = "default"
@@ -1805,6 +1823,13 @@ rule = "What was ordered and where it goes only the seller can read: the letter 
 status = "default"
 source = "rule 42, ADR 0057, ADR 0090 (Claude's design)"
 code = ["crates/capita-market/src/order.rs", "crates/capita-market/src/phone.rs"]
+
+[[register]]
+id = "large-files"
+rule = "Large files (sound, pictures, video, books) are named by the hash of their list of pieces; every piece is checked on arrival, so whoever hands a file on cannot change it, and a transfer goes on after a break. Hosts keep the files the market's offers name, within market.offers.file_bytes, sample_bytes and seller_file_bytes, and within the space, readers and speed their owner sets. A paid work lies there locked: anybody may load it, only who paid gets the key, sealed, from the seller; a host learns nothing about buyers. Devices pass files on only if their owner switched it on, on Wi-Fi and power."
+status = "default"
+source = "rules 7, 36, 43; owner 2026-12-24 (shop for digital goods); ADR 0130 (Claude's design)"
+code = ["crates/capita-chat-net/src/files/mod.rs", "crates/capita-chat-net/src/files/locked.rs", "crates/capita-market/src/files.rs", "services/chat-mailbox/src/lib.rs"]
 
 [[register]]
 id = "double-account"
