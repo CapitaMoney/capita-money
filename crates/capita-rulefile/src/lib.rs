@@ -718,6 +718,8 @@ pub struct VotingRules {
     pub count_method: Rule<String>,
     /// Depth of the census tree: room for 2^depth persons.
     pub census_depth: Rule<u8>,
+    /// Time before a person in the census may join anew.
+    pub join_again: Rule<Span>,
     /// Trustees of a council.
     pub trustees: Rule<u16>,
     /// Trustees needed to count.
@@ -2623,6 +2625,11 @@ impl RuleSet {
                 "voting.census_depth",
                 &v.census_depth,
                 v.census_depth.value.to_string(),
+            ),
+            value(
+                "voting.join_again",
+                &v.join_again,
+                v.join_again.value.to_string(),
             ),
             value("voting.trustees", &v.trustees, v.trustees.value.to_string()),
             value(

@@ -207,6 +207,7 @@ fn poll<T: Config>(council: u32, key: Point, options: u32, opens: u64, closes: u
         key,
         voters: 0,
         result: None,
+        eligible: 1,
     };
     Polls::<T>::insert(id, p);
     NextPoll::<T>::put(id + 1);
@@ -234,11 +235,17 @@ mod benchmarks {
         let mut first = [0u8; 32];
         first[0] = 1;
         Pallet::<T>::register(RawOrigin::Signed(who.clone()).into(), Field32(first)).unwrap();
+        LeafOf::<T>::mutate(T::Persons::person(&who).expect("made"), |place| {
+            if let Some(place) = place {
+                place.since = 0;
+            }
+        });
         let mut second = [0u8; 32];
         second[0] = 2;
         #[extrinsic_call]
         register(RawOrigin::Signed(who), Field32(second));
-        assert_eq!(LeafCount::<T>::get(), 2);
+        assert_eq!(Voters::<T>::get(), 1);
+        assert_eq!(LeafCount::<T>::get(), 1); // the emptied leaf filled again
     }
 
     /// The verifying key of the test chains.

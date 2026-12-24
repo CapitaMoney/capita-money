@@ -26,6 +26,7 @@ export const at = Object.freeze({
   nextPoll: () => prefix("NextPoll"),
   poll: (n) => concat(prefix("Polls"), twox64Concat(u32le(n))),
   pollText: (n) => concat(prefix("PollTexts"), twox64Concat(u32le(n))),
+  censusVersion: () => prefix("CensusVersion"),
   leaves: (page) => concat(prefix("Leaves"), twox64Concat(u32le(page))),
   ballot: (poll, nullifierHex) => concat(prefix("Ballots"), twox64Concat(u32le(poll)), blake2_128Concat(fromHex(nullifierHex))),
   lastCast: (poll, nullifierHex) => concat(prefix("LastCast"), twox64Concat(u32le(poll)), blake2_128Concat(fromHex(nullifierHex))),
@@ -88,6 +89,7 @@ export function decodePoll(bytes) {
     key: r.bytes32(),
     voters: r.u32(),
     result: r.option(() => r.vec(r.u64)),
+    eligible: r.u32(),
   };
   if (!r.done()) throw new Error("poll: bytes left over");
   return p;
@@ -109,7 +111,7 @@ export function outcome(p) {
   if (!p.result) return null;
   const top = Math.max(...p.result);
   const leaders = p.result.flatMap((c, i) => (c === top ? [i] : []));
-  return { leader: top > 0 && leaders.length === 1 ? leaders[0] : null, voters: p.voters, census: p.censusSize };
+  return { leader: top > 0 && leaders.length === 1 ? leaders[0] : null, voters: p.voters, census: p.eligible };
 }
 
 /** A research basis that is a web address becomes a link; anything else stays text. */
@@ -122,10 +124,10 @@ export function basisLink(text) {
   }
 }
 
-/** A page of the census: commitment and the version that emptied it. */
+/** A page of the census: commitment, the version that put it there and the one that emptied it. */
 export function decodeLeaves(bytes) {
   const r = reader(bytes);
-  const out = r.vec(() => ({ commitment: r.bytes32(), removed: r.option(r.u32) }));
+  const out = r.vec(() => ({ commitment: r.bytes32(), placed: r.u32(), removed: r.option(r.u32) }));
   if (!r.done()) throw new Error("leaves: bytes left over");
   return out;
 }
@@ -197,7 +199,7 @@ export function censusOf(poll, pages) {
   const out = [];
   for (const page of pages) for (const leaf of page) {
     if (out.length >= poll.censusSize) break;
-    const live = leaf.removed === null || leaf.removed > poll.censusVersion;
+    const live = leaf.placed <= poll.censusVersion && (leaf.removed === null || leaf.removed > poll.censusVersion);
     out.push(live ? leaf.commitment : "0".repeat(64));
   }
   return out;

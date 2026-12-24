@@ -22,7 +22,7 @@ use sp_runtime::AccountId32;
 use crate::mock::*;
 use crate::{
     Ballots, Call, Complaints, CouncilState, Councils, Error, Fault, LeafCount, Polls, Root,
-    ShareKeys, Tally,
+    ShareKeys, Tally, Voters,
 };
 
 struct Keys {
@@ -130,6 +130,10 @@ fn ready_council(r: &mut ChaCha20Rng) -> Vec<Scalar> {
 }
 
 fn open_poll(options: usize) -> u32 {
+    open_poll_for(options, DAY)
+}
+
+fn open_poll_for(options: usize, duration: u64) -> u32 {
     let poll = crate::NextPoll::<Test>::get();
     let names: Vec<Vec<u8>> = (0..options)
         .map(|i| format!("option {i}").into_bytes())
@@ -141,7 +145,7 @@ fn open_poll(options: usize) -> u32 {
         names,
         1,
         1,
-        DAY,
+        duration,
         Vec::new(),
         Vec::new()
     ));
@@ -245,21 +249,22 @@ fn census_one_leaf_per_person() {
         register(1);
         register(2);
         let who = register(3);
-        // a new phone: a new leaf, the old one empty
-        let fresh = commitment(&poseidon(), &secret(33));
-        assert_ok!(Ballot::register(signed(&who), Field32::of(&fresh)));
-        assert_eq!(LeafCount::<Test>::get(), 4);
+        // a new phone, a day later at the earliest: the old leaf emptied, and
+        // filled again, for nothing open rests on it
+        let fresh = Field32::of(&commitment(&poseidon(), &secret(33)));
+        advance(DAY - 1);
+        assert_noop!(
+            Ballot::register(signed(&who), fresh),
+            Error::<Test>::TooSoon
+        );
+        advance(1);
+        assert_ok!(Ballot::register(signed(&who), fresh));
+        assert_eq!(LeafCount::<Test>::get(), 3);
+        assert_eq!(Voters::<Test>::get(), 3);
         // the root equals the tree rebuilt from the leaves as they stand
-        let leaves = [secret(1), secret(2), Fr::from(0u64), secret(33)]
+        let leaves = [secret(1), secret(2), secret(33)]
             .iter()
-            .enumerate()
-            .map(|(i, s)| {
-                if i == 2 {
-                    Fr::from(0u64)
-                } else {
-                    commitment(&poseidon(), s)
-                }
-            })
+            .map(|s| commitment(&poseidon(), s))
             .collect::<Vec<_>>();
         let (_, rebuilt) = path_and_root(&poseidon(), DEPTH, &leaves, 0).unwrap();
         assert_eq!(Root::<Test>::get(), Field32::of(&rebuilt));
@@ -293,18 +298,137 @@ fn who_votes_no_longer_leaves_the_census() {
         assert_eq!(crate::Leaving::<Test>::iter().count(), 0);
         assert_eq!(crate::CensusVersion::<Test>::get(), version + 2);
         let none = Fr::from(0u64);
-        let mut leaves = vec![none; 6];
+        let mut leaves = vec![none; 5];
+        leaves[2] = fresh; // moved: joined at once, in the place just emptied
         leaves[4] = commitment(&poseidon(), &secret(5));
-        leaves[5] = fresh;
-        let (_, rebuilt) = path_and_root(&poseidon(), DEPTH, &leaves, 5).unwrap();
+        let (_, rebuilt) = path_and_root(&poseidon(), DEPTH, &leaves, 2).unwrap();
         assert_eq!(Root::<Test>::get(), Field32::of(&rebuilt));
         for (n, joined) in [(1, false), (2, false), (3, true), (4, false), (5, true)] {
             let leaf = crate::LeafOf::<Test>::get(of(&person(n)));
             assert_eq!(leaf.is_some(), joined, "{n}");
         }
-        // verified again, joined again
+        assert_eq!(Voters::<Test>::get(), 2);
+        // verified again, joined again, in a place somebody left
         register(1);
-        assert_eq!(crate::LeafOf::<Test>::get(of(&person(1))), Some(6));
+        let place = crate::LeafOf::<Test>::get(of(&person(1))).unwrap();
+        assert!([0, 1, 3].contains(&place.leaf));
+        assert_eq!(LeafCount::<Test>::get(), 5);
+        assert_eq!(Voters::<Test>::get(), 3);
+    });
+}
+
+/// One person who joins anew day after day while a poll is open: a place a
+/// day until it closes, then none any more. The poll keeps its census, and
+/// its turnout counts voters, not places.
+#[test]
+fn joining_again_and_again_uses_up_no_places() {
+    use frame_support::traits::Hooks as _;
+    let k = keys();
+    new_test_ext(k.verifying.clone()).execute_with(|| {
+        let mut r = rng(17);
+        ready_council(&mut r);
+        for n in 1..=3 {
+            register(n);
+        }
+        advance(DAY);
+        let who = person(3);
+        let again = |n: u64| {
+            let c = commitment(&poseidon(), &Fr::from(1_000 + n));
+            Ballot::register(signed(&who), Field32::of(&c))
+        };
+        assert_ok!(again(0));
+        let poll = open_poll_for(2, 5 * DAY);
+        let p = Polls::<Test>::get(poll).unwrap();
+        assert_eq!((p.census_size, p.eligible), (3, 3));
+        let census = Ballot::census_of(&p);
+        let mut n = 0;
+        while Ballot::now() + DAY < p.closes {
+            advance(DAY);
+            n += 1;
+            assert_ok!(again(n));
+            assert_noop!(again(n), Error::<Test>::TooSoon);
+            assert_eq!(Ballot::census_of(&p), census, "day {n}");
+        }
+        assert_eq!(n, 4);
+        let places = LeafCount::<Test>::get();
+        assert_eq!(places, 3 + 4);
+        assert_eq!(Voters::<Test>::get(), 3);
+        // Another poll, opened now, counts the voters and not the places.
+        let later = Polls::<Test>::get(open_poll_for(2, 20 * DAY)).unwrap();
+        assert_eq!((later.census_size, later.eligible), (places, 3));
+        // An old voter still votes in the first poll.
+        let vote = make(&k, poll, 1, 0, 1, &mut r);
+        assert_ok!(Ballot::cast(RuntimeOrigin::none(), poll, vote));
+
+        // Closed: the emptied places are filled again, the oldest first, as
+        // far as the later poll does not rest on them.
+        NOW.with(|now| *now.borrow_mut() = p.closes);
+        Ballot::on_initialize(9);
+        let census = Ballot::census_of(&later);
+        for _ in 0..n {
+            assert_ok!(again(n + 100));
+            assert_eq!(Ballot::census_of(&later), census);
+            advance(DAY);
+        }
+        assert_eq!(LeafCount::<Test>::get(), places);
+        assert_eq!(Voters::<Test>::get(), 3);
+    });
+}
+
+/// Records of a runtime whose census only grew: the voters are counted, the
+/// emptied places wait to be filled, the polls keep their census.
+#[test]
+fn a_census_that_only_grew_is_taken_over() {
+    use codec::Encode as _;
+    use frame_support::storage::unhashed::put_raw;
+    use frame_support::traits::{OnRuntimeUpgrade as _, StorageVersion};
+    let k = keys();
+    new_test_ext(k.verifying).execute_with(|| {
+        let mut r = rng(18);
+        ready_council(&mut r);
+        let leaf = |n: u8| Field32([n; 32]);
+        let old = vec![
+            (leaf(1), Some(6u32)),
+            (leaf(2), None),
+            (leaf(3), Some(4)),
+            (leaf(4), None),
+        ];
+        put_raw(&crate::Leaves::<Test>::hashed_key_for(0), &old.encode());
+        LeafCount::<Test>::put(4);
+        crate::CensusVersion::<Test>::put(6);
+        put_raw(
+            &crate::LeafOf::<Test>::hashed_key_for([8; 32]),
+            &1u32.encode(),
+        );
+        let poll = open_poll(2);
+        // As written then: without the last field, opened after version 5.
+        let mut p = Polls::<Test>::get(poll).unwrap();
+        (p.census_size, p.census_version) = (3, 5);
+        let mut bytes = p.encode();
+        bytes.truncate(bytes.len() - 4);
+        put_raw(&Polls::<Test>::hashed_key_for(poll), &bytes);
+        crate::InUse::<Test>::kill();
+        StorageVersion::new(1).put::<Ballot>();
+
+        crate::migrations::Migrations::<Test>::on_runtime_upgrade();
+
+        assert_eq!(StorageVersion::get::<Ballot>(), 2);
+        assert_eq!(Voters::<Test>::get(), 2);
+        assert_eq!(crate::EmptiedEnds::<Test>::get(), (0, 2));
+        assert_eq!(crate::Emptied::<Test>::get(0), Some((2, 4)));
+        assert_eq!(crate::Emptied::<Test>::get(1), Some((0, 6)));
+        let place = crate::LeafOf::<Test>::get([8; 32]).unwrap();
+        assert_eq!((place.leaf, place.since), (1, 0));
+        let p = Polls::<Test>::get(poll).unwrap();
+        assert_eq!(p.eligible, 2);
+        assert_eq!(Ballot::census_of(&p), [leaf(1), leaf(2), Field32([0; 32])]);
+        assert_eq!(crate::InUse::<Test>::get().to_vec(), [(5, p.closes)]);
+        // Place 2 was empty when the poll opened: filled again at once.
+        // Place 0 was not: it waits.
+        register(1);
+        register(2);
+        assert_eq!(LeafCount::<Test>::get(), 5);
+        assert_eq!(Ballot::census_of(&p), [leaf(1), leaf(2), Field32([0; 32])]);
     });
 }
 

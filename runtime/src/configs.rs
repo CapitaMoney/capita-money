@@ -458,6 +458,7 @@ impl pallet_capita_ballot::Config for Runtime {
     type Membership = capita_ballot::Groth16Poseidon;
     type Count = capita_ballot::HomomorphicElGamal;
     type CensusDepth = ConstU8<{ capita_rules::alpha::VOTING_CENSUS_DEPTH }>;
+    type JoinAgain = ConstU64<{ capita_rules::alpha::VOTING_JOIN_AGAIN.secs() }>;
     type Trustees = ConstU32<{ capita_rules::alpha::VOTING_TRUSTEES as u32 }>;
     type Threshold = ConstU32<{ capita_rules::alpha::VOTING_THRESHOLD as u32 }>;
     type MaxOptions = ConstU32<{ capita_rules::alpha::VOTING_MAX_OPTIONS as u32 }>;

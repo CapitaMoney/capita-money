@@ -19,7 +19,9 @@
 //!
 //! 1. **Census** ([`Pallet::register`]): a verified person's phone sends the
 //!    fingerprint of its voting secret. One leaf per person; a new one
-//!    (new phone) empties the old leaf. The tree is kept node by node.
+//!    (new phone) empties the old leaf, once per `voting.join_again` at
+//!    most. An emptied leaf is filled again as soon as nothing open rests on
+//!    what it held. The tree is kept node by node.
 //! 2. **Council** ([`Pallet::open_council`] → [`Pallet::join`] →
 //!    [`Pallet::deal`] → [`Pallet::check`] → [`Pallet::answer`]):
 //!    `voting.trustees` trustees make the election key together;
@@ -87,6 +89,9 @@ pub const MAX_KEY_LEN: u32 = 1024;
 /// half of a `register`).
 const LEAVING_PER_BLOCK: usize = 2;
 
+/// Most polls open at a time.
+pub const MAX_OPEN: u32 = 64;
+
 /// Who stands behind an account: the runtime asks the identity pallets.
 pub trait Persons<AccountId> {
     /// The verified person behind `who`, as 32 bytes; `None`: nobody.
@@ -134,11 +139,11 @@ pub mod pallet {
     use frame_system::pallet_prelude::*;
     use sp_runtime::traits::Zero;
 
-    use super::{refusal, Persons, WeightInfo, INHERENT_IDENTIFIER, MAX_KEY_LEN, PAGE};
+    use super::{refusal, Persons, WeightInfo, INHERENT_IDENTIFIER, MAX_KEY_LEN, MAX_OPEN, PAGE};
 
     /// The form of the stored records; [`crate::migrations`] brings older
     /// ones up to it.
-    pub const STORAGE_VERSION: StorageVersion = StorageVersion::new(1);
+    pub const STORAGE_VERSION: StorageVersion = StorageVersion::new(2);
 
     #[pallet::pallet]
     #[pallet::storage_version(STORAGE_VERSION)]
@@ -161,6 +166,10 @@ pub mod pallet {
         /// Depth of the census tree (`voting.census_depth`).
         #[pallet::constant]
         type CensusDepth: Get<u8>;
+        /// Seconds after which a person in the census may join anew with
+        /// another secret (`voting.join_again`).
+        #[pallet::constant]
+        type JoinAgain: Get<u64>;
         /// Trustees of a council (`voting.trustees`).
         #[pallet::constant]
         type Trustees: Get<u32>;
@@ -219,9 +228,39 @@ pub mod pallet {
     pub struct Leaf {
         /// The fingerprint of a voting secret.
         pub commitment: Field32,
+        /// The census version that put it here.
+        pub placed: u32,
         /// The census version that emptied this leaf (a new phone); `None`:
         /// in force.
         pub removed: Option<u32>,
+    }
+
+    impl Leaf {
+        /// Whether the leaf was in force in that version of the census.
+        #[must_use]
+        pub fn in_force(&self, version: u32) -> bool {
+            self.placed <= version && self.removed.is_none_or(|v| v > version)
+        }
+    }
+
+    /// A person's place in the census.
+    #[derive(
+        Clone,
+        Copy,
+        Debug,
+        PartialEq,
+        Eq,
+        Encode,
+        Decode,
+        DecodeWithMemTracking,
+        MaxEncodedLen,
+        TypeInfo,
+    )]
+    pub struct Place {
+        /// The leaf.
+        pub leaf: u32,
+        /// When the person took it, in seconds of the chain's clock.
+        pub since: u64,
     }
 
     /// Where a council stands.
@@ -361,7 +400,8 @@ pub mod pallet {
         pub closes: u64,
         /// Census: root, number of leaves and version at the opening.
         pub root: Field32,
-        /// Leaves of the census at the opening.
+        /// Leaves of the census at the opening, the emptied ones too: how far
+        /// a phone reads to rebuild the tree.
         pub census_size: u32,
         /// Version of the census at the opening.
         pub census_version: u32,
@@ -373,6 +413,9 @@ pub mod pallet {
         pub voters: u32,
         /// The count, once published.
         pub result: Option<BoundedVec<u64, T::MaxOptions>>,
+        /// Voters in the census at the opening: what the turnout is measured
+        /// by.
+        pub eligible: u32,
     }
 
     /// What a poll puts to the vote, fixed at its opening: the proposal
@@ -416,17 +459,37 @@ pub mod pallet {
     pub type Leaves<T: Config> =
         StorageMap<_, Twox64Concat, u32, BoundedVec<Leaf, ConstU32<PAGE>>, ValueQuery>;
 
-    /// Number of leaves ever placed.
+    /// Number of leaves the census has, the emptied ones too.
     #[pallet::storage]
     pub type LeafCount<T: Config> = StorageValue<_, u32, ValueQuery>;
+
+    /// Leaves in force: the voters.
+    #[pallet::storage]
+    pub type Voters<T: Config> = StorageValue<_, u32, ValueQuery>;
+
+    /// Emptied leaves in the order they were emptied, each with the version
+    /// of the census that did it.
+    #[pallet::storage]
+    pub type Emptied<T: Config> = StorageMap<_, Twox64Concat, u32, (u32, u32)>;
+
+    /// The first number in [`Emptied`], and the one after the last.
+    #[pallet::storage]
+    pub type EmptiedEnds<T: Config> = StorageValue<_, (u32, u32), ValueQuery>;
+
+    /// Versions of the census something open rests on, and until when
+    /// (seconds): what they hold stays readable, for the phones rebuild the
+    /// tree from it.
+    #[pallet::storage]
+    pub type InUse<T: Config> =
+        StorageValue<_, BoundedVec<(u32, u64), ConstU32<MAX_OPEN>>, ValueQuery>;
 
     /// Version of the census: +1 at every change.
     #[pallet::storage]
     pub type CensusVersion<T: Config> = StorageValue<_, u32, ValueQuery>;
 
-    /// The leaf of a person.
+    /// The place of a person.
     #[pallet::storage]
-    pub type LeafOf<T: Config> = StorageMap<_, Blake2_128Concat, [u8; 32], u32>;
+    pub type LeafOf<T: Config> = StorageMap<_, Blake2_128Concat, [u8; 32], Place>;
 
     /// Persons who stopped being voters, and their leaf then: emptied by the
     /// next blocks, a few in each. `true`: whatever happens (the account
@@ -504,7 +567,8 @@ pub mod pallet {
 
     /// Polls not yet closed, for the re-encryption.
     #[pallet::storage]
-    pub type OpenPolls<T: Config> = StorageValue<_, BoundedVec<u32, ConstU32<64>>, ValueQuery>;
+    pub type OpenPolls<T: Config> =
+        StorageValue<_, BoundedVec<u32, ConstU32<MAX_OPEN>>, ValueQuery>;
 
     /// The last ballot of each voter, by nullifier.
     #[pallet::storage]
@@ -593,8 +657,8 @@ pub mod pallet {
     pub enum Event<T: Config> {
         /// The census changed: so many leaves.
         CensusChanged {
-            /// Leaves ever placed.
-            leaves: u32,
+            /// Leaves in force.
+            voters: u32,
         },
         /// A council was opened.
         CouncilOpened {
@@ -736,6 +800,8 @@ pub mod pallet {
         /// The decryption names another sum than the poll's: made before
         /// the closing, perhaps. Not judged; decrypt the sum as it stands.
         StaleTally,
+        /// The person joined less than `voting.join_again` ago.
+        TooSoon,
     }
 
     /// A length as a component of a weight, at most `most`.
@@ -755,7 +821,14 @@ pub mod pallet {
             if open.len() != before {
                 OpenPolls::<T>::put(open);
             }
-            T::WeightInfo::on_initialize(part(before, 64))
+            let mut in_use = InUse::<T>::get();
+            let used = in_use.len();
+            in_use.retain(|(_, until)| now < *until);
+            if in_use.len() != used {
+                InUse::<T>::put(in_use);
+            }
+            T::WeightInfo::on_initialize(part(before, MAX_OPEN))
+                .saturating_add(T::DbWeight::get().reads_writes(1, 1))
                 .saturating_add(Self::look_again(now))
                 .saturating_add(Self::empty_leaves())
         }
@@ -765,40 +838,53 @@ pub mod pallet {
     impl<T: Config> Pallet<T> {
         /// Puts the fingerprint of this person's voting secret into the
         /// census. A person has one leaf: a new one (new phone) empties the
-        /// old one. Polls already open keep the census of their opening.
+        /// old one, `voting.join_again` after the last time at the earliest.
+        /// Polls already open keep the census of their opening.
         #[pallet::call_index(0)]
-        #[pallet::weight(T::WeightInfo::register().saturating_add(Pallet::<T>::leaving_weight()))]
+        // The search for a free leaf is not in the benchmark yet.
+        #[pallet::weight(T::WeightInfo::register()
+            .saturating_add(Pallet::<T>::leaving_weight())
+            .saturating_add(T::DbWeight::get().reads_writes(4, 4)))]
         pub fn register(origin: OriginFor<T>, commitment: Field32) -> DispatchResult {
             let who = ensure_signed(origin)?;
             let person = T::Persons::person(&who).ok_or(Error::<T>::NotAPerson)?;
             let value = commitment.decode().map_err(|_| Error::<T>::Encoding)?;
             ensure!(commitment != Field32::default(), Error::<T>::Encoding);
-            let depth = T::CensusDepth::get();
-            let index = LeafCount::<T>::get();
-            ensure!(
-                depth >= 32 || u64::from(index) < (1u64 << depth),
-                Error::<T>::CensusFull
-            );
+            let now = Self::now();
             let version = CensusVersion::<T>::get().saturating_add(1);
             let p = census::poseidon();
             let zeros = Self::zeros();
-            if let Some(old) = LeafOf::<T>::get(person) {
-                Self::set_leaf(old, None, Some(version))?;
-                Self::set_node_path(&p, &zeros, old, census::empty())?;
+            let old = LeafOf::<T>::get(person);
+            if let Some(old) = old {
+                // An account that moved leaves for good anyway: no waiting.
+                let moved = Leaving::<T>::get(person).is_some_and(|(_, for_good)| for_good);
+                ensure!(
+                    moved || now >= old.since.saturating_add(T::JoinAgain::get()),
+                    Error::<T>::TooSoon
+                );
+                Self::empty(&p, &zeros, old.leaf, version)?;
             }
             Leaving::<T>::remove(person);
-            Self::set_leaf(index, Some(commitment), None)?;
+            let index = Self::free_leaf()?;
+            Self::fill(index, commitment, version)?;
             let root = Self::set_node_path(&p, &zeros, index, value)?;
             Root::<T>::put(Field32::of(&root));
-            LeafOf::<T>::insert(person, index);
+            LeafOf::<T>::insert(
+                person,
+                Place {
+                    leaf: index,
+                    since: now,
+                },
+            );
             if let Some(until) = T::Persons::until(&person) {
                 LookAgain::<T>::insert(until.to_be_bytes(), person, ());
             }
-            LeafCount::<T>::put(index.saturating_add(1));
-            CensusVersion::<T>::put(version);
-            Self::deposit_event(Event::CensusChanged {
-                leaves: index.saturating_add(1),
+            let voters = Voters::<T>::mutate(|n| {
+                *n = n.saturating_add(1);
+                *n
             });
+            CensusVersion::<T>::put(version);
+            Self::deposit_event(Event::CensusChanged { voters });
             Ok(())
         }
 
@@ -1110,9 +1196,9 @@ pub mod pallet {
         /// proposal and its research basis may be empty (a plain question);
         /// each holds at most `voting.max_text` bytes.
         #[pallet::call_index(6)]
-        // The texts' one write is not in the benchmark yet (task 2.42).
+        // The texts and the version in use are not in the benchmark yet.
         #[pallet::weight(T::WeightInfo::create_poll(part(options.len(), T::MaxOptions::get()))
-            .saturating_add(T::DbWeight::get().writes(1)))]
+            .saturating_add(T::DbWeight::get().reads_writes(2, 2)))]
         pub fn create_poll(
             origin: OriginFor<T>,
             council: u32,
@@ -1171,7 +1257,9 @@ pub mod pallet {
                 key,
                 voters: 0,
                 result: None,
+                eligible: Voters::<T>::get(),
             };
+            Self::keep(poll.census_version, poll.closes)?;
             OpenPolls::<T>::try_mutate(|open| open.try_push(id))
                 .map_err(|_| Error::<T>::TooManyPolls)?;
             Polls::<T>::insert(id, poll);
@@ -1512,8 +1600,7 @@ pub mod pallet {
                     if u32::try_from(out.len()).is_ok_and(|n| n >= poll.census_size) {
                         break;
                     }
-                    let live = leaf.removed.is_none_or(|v| v > poll.census_version);
-                    out.push(if live {
+                    out.push(if leaf.in_force(poll.census_version) {
                         leaf.commitment
                     } else {
                         Field32::default()
@@ -1663,27 +1750,75 @@ pub mod pallet {
             Ok(())
         }
 
-        fn set_leaf(
-            index: u32,
-            commitment: Option<Field32>,
-            removed: Option<u32>,
-        ) -> DispatchResult {
-            let page = index / PAGE;
-            let at = usize::try_from(index % PAGE).map_err(|_| Error::<T>::CensusFull)?;
-            Leaves::<T>::try_mutate(page, |leaves| {
-                if let Some(c) = commitment {
-                    ensure!(leaves.len() == at, Error::<T>::CensusFull);
-                    leaves
-                        .try_push(Leaf {
-                            commitment: c,
-                            removed: None,
-                        })
-                        .map_err(|_| Error::<T>::CensusFull)?;
-                } else if let Some(leaf) = leaves.get_mut(at) {
-                    leaf.removed = removed;
+        /// The version of the census something open rests on until `until`
+        /// (seconds) stays readable so long.
+        pub fn keep(version: u32, until: u64) -> DispatchResult {
+            InUse::<T>::try_mutate(|kept| kept.try_push((version, until)))
+                .map_err(|_| Error::<T>::TooManyPolls.into())
+        }
+
+        /// The leaf for a new voter: the one emptied longest ago, once
+        /// nothing open rests on what it held; otherwise a new one.
+        fn free_leaf() -> Result<u32, DispatchError> {
+            let (first, end) = EmptiedEnds::<T>::get();
+            if let Some((leaf, emptied)) = Emptied::<T>::get(first) {
+                // Whoever was emptied later is held by the same versions.
+                if InUse::<T>::get().iter().all(|(v, _)| *v >= emptied) {
+                    Emptied::<T>::remove(first);
+                    EmptiedEnds::<T>::put((first.wrapping_add(1), end));
+                    return Ok(leaf);
                 }
-                Ok(())
+            }
+            let index = LeafCount::<T>::get();
+            let depth = T::CensusDepth::get();
+            ensure!(
+                depth >= 32 || u64::from(index) < (1u64 << depth),
+                Error::<T>::CensusFull
+            );
+            LeafCount::<T>::put(index.saturating_add(1));
+            Ok(index)
+        }
+
+        /// Puts a fingerprint into the free leaf `index`.
+        fn fill(index: u32, commitment: Field32, version: u32) -> DispatchResult {
+            let at = usize::try_from(index % PAGE).map_err(|_| Error::<T>::CensusFull)?;
+            Leaves::<T>::try_mutate(index / PAGE, |leaves| {
+                let leaf = Leaf {
+                    commitment,
+                    placed: version,
+                    removed: None,
+                };
+                if let Some(held) = leaves.get_mut(at) {
+                    ensure!(held.removed.is_some(), Error::<T>::CensusFull);
+                    *held = leaf;
+                    return Ok(());
+                }
+                ensure!(leaves.len() == at, Error::<T>::CensusFull);
+                leaves
+                    .try_push(leaf)
+                    .map_err(|_| Error::<T>::CensusFull.into())
             })
+        }
+
+        /// Empties leaf `index` and answers the new root of the tree.
+        fn empty(
+            p: &census::Poseidon,
+            zeros: &[census::Fr],
+            index: u32,
+            version: u32,
+        ) -> Result<census::Fr, DispatchError> {
+            let at = usize::try_from(index % PAGE).map_err(|_| Error::<T>::CensusFull)?;
+            Leaves::<T>::mutate(index / PAGE, |leaves| {
+                if let Some(leaf) = leaves.get_mut(at) {
+                    leaf.removed = Some(version);
+                }
+            });
+            EmptiedEnds::<T>::mutate(|(_, end)| {
+                Emptied::<T>::insert(*end, (index, version));
+                *end = end.wrapping_add(1);
+            });
+            Voters::<T>::mutate(|n| *n = n.saturating_sub(1));
+            Self::set_node_path(p, zeros, index, census::empty())
         }
 
         fn zeros() -> Vec<census::Fr> {
@@ -1699,7 +1834,7 @@ pub mod pallet {
         /// fell below what voters need – unless they are a voter again by
         /// then. Polls already open keep the census of their opening.
         pub fn leaves(person: [u8; 32], for_good: bool) {
-            if let Some(leaf) = LeafOf::<T>::get(person) {
+            if let Some(Place { leaf, .. }) = LeafOf::<T>::get(person) {
                 let for_good = for_good || Leaving::<T>::get(person).is_some_and(|(_, was)| was);
                 Leaving::<T>::insert(person, (leaf, for_good));
             }
@@ -1783,10 +1918,7 @@ pub mod pallet {
                 }
                 // As much as joining anew costs, which empties one and fills one.
                 spent = spent.saturating_add(T::WeightInfo::register());
-                let emptied = with_storage_layer(|| {
-                    Self::set_leaf(leaf, None, Some(version))?;
-                    Self::set_node_path(&p, &zeros, leaf, census::empty())
-                });
+                let emptied = with_storage_layer(|| Self::empty(&p, &zeros, leaf, version));
                 if let Ok(root) = emptied {
                     LeafOf::<T>::remove(person);
                     Root::<T>::put(Field32::of(&root));
@@ -1798,7 +1930,7 @@ pub mod pallet {
             }
             CensusVersion::<T>::put(version);
             Self::deposit_event(Event::CensusChanged {
-                leaves: LeafCount::<T>::get(),
+                voters: Voters::<T>::get(),
             });
             spent
         }

@@ -831,6 +831,12 @@ status = "default"
 source = "ADR 0035 (Claude's default)"
 note = "Depth of the census tree: room for 2^20 (about one million) persons. Changing it needs new proving keys."
 
+[voting.join_again]
+value = "1 day"
+status = "default"
+source = "ADR 0035 (red team 2.70, Claude's default)"
+note = "Whoever is in the census can join anew with another secret (a new phone, the app set up again) this long after the last time. Until then the place they have stands. So nobody uses up the places of the census by joining again and again. An account that moved to a new key joins at once."
+
 [voting.trustees]
 value = 5
 status = "default"

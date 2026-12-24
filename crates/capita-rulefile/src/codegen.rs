@@ -387,6 +387,10 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
          \x20   pub const VOTING_COUNT_METHOD: &str = {v_count:?};\n\
          \x20   /// Depth of the census tree (`voting.census_depth`).\n\
          \x20   pub const VOTING_CENSUS_DEPTH: u8 = {v_depth};\n\
+         \x20   /// Time before a person in the census may join anew\n\
+         \x20   /// (`voting.join_again`).\n\
+         \x20   pub const VOTING_JOIN_AGAIN: capita_core::types::Duration =\n\
+         \x20       capita_core::types::Duration::from_secs({v_again});\n\
          \x20   /// Trustees of a council (`voting.trustees`).\n\
          \x20   pub const VOTING_TRUSTEES: u16 = {v_trustees};\n\
          \x20   /// Trustees needed to count (`voting.threshold`).\n\
@@ -533,6 +537,7 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
         v_proof = set.voting.proof_system.value,
         v_count = set.voting.count_method.value,
         v_depth = set.voting.census_depth.value,
+        v_again = set.voting.join_again.value.0.secs(),
         v_trustees = set.voting.trustees.value,
         v_threshold = set.voting.threshold.value,
         v_options = set.voting.max_options.value,
