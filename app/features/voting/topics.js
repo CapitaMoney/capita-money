@@ -87,6 +87,7 @@ export const TOPICS = Object.freeze({
   "chat-mailbox": "Mailboxes of the chat",
   "chat-forum-gossip": "How forum posts spread",
   "signed-content": "Texts in the app",
+  "large-files": "Large files",
   "funnel-notice": "Notice about collected payouts",
   "holders": "Several key holders",
   "signed-releases": "New versions of the software",
