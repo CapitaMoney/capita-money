@@ -14,7 +14,7 @@ Both are one engine with other rule values. The rules file holds O150; every ste
 - **What stays:** seven days before new Givens can be used; before `full_from` nothing leaves the account (paid, given, lent, moved away). What is still locked when an account closes is gone.
 - **The document begins the hold anew.** Only now can it show that this person has another account.
 - **Payday = the birthday**, once a document proves the date. Nothing before it is paid by date.
-- **A corrected date of birth** moves the end of the past by as many years. Years paid stay paid, whatever date they were paid under; all others can still come.
+- **A corrected date of birth** sets the end of the past anew: the age of today, less the birthdays that passed unpaid because the check had run out. Years paid stay paid, whatever date they were paid under; all others still come.
 - **A step is a claim** of an identity service with one attribute (number 1000 + step), without name and date of birth. Its reference is the keyed hash of what was proven (a bank account, an address). The chain gives each reference to one person per step. When an account moves, its steps go along. What the new key proved before is given back with its year; the person may prove it again. The document is never such a claim: it makes a member.
 - **Bank cent and address letter:** an interface with stand-ins in the tests (`services/issuer/src/steps.rs`). No bank, no post, no way to reach it from outside, and both steps are closed in the rules.
 - **App:** plain cards on the home screen, one at a time, German and English: the document, the next step ("to claim your 3rd year …"), how much of the past has come and when the next year does. A card for a step appears only when the rules offer it and the app has a screen for it; today that is the document.
@@ -71,7 +71,7 @@ Accounts and rule versions carry new fields. `ToV2` (`pallets/capita/src/migrati
 `no_year_of_life_pays_twice` mixes steps, documents with two dates and claims at random. The storms ([ADR 0081](0081-red-team.md)) run with the years on in two of three.
 
 ## Consequences
-- **With the years off one thing changes:** after a corrected date of birth a birthday that was paid already does not pay again. Before, it did. (And nobody is paid for a year of life above 127.)
+- **With the years off one thing changes:** after a corrected date of birth a birthday that was paid already does not pay again. Before, it did. (And nobody is paid for a year of life above 127.) One small loss: whoever got the welcome gift as an adult and is then corrected to a newborn, or a baby misread as older and corrected back, gets no Given for the first birthday, for the gift counted as year 1. For members from before the update see also above: birthdays missed then.
 - Weights of all calls that account an account rise by 70 reads, on or off.
 - If more than 70 past years are due in one call (only with a year a day), or `min_level` falls while an account sleeps, the rest comes later than for somebody who claims often. Nothing is lost.
 

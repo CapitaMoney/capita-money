@@ -723,6 +723,27 @@ fn a_misread_date_costs_no_birthday_that_was_never_paid() {
 }
 
 #[test]
+fn a_date_corrected_after_a_birthday_loses_no_year() {
+    // Born, corrected to, and the years paid once everything has flowed in.
+    for (born, corrected, age) in [
+        (date(1987, 3, 1), date(1987, 9, 1), 40),
+        (date(1997, 3, 1), date(1986, 3, 1), 41),
+        (date(1987, 3, 1), date(1997, 3, 1), 30),
+    ] {
+        let start = at(2027, 1, 4);
+        let mut l = Life::begin(&past_flows(), start);
+        l.verify(born, start, 20 * YEAR).unwrap();
+        // A birthday under the wrong date.
+        l.claim(at(2027, 3, 2)).unwrap();
+        l.verify(corrected, at(2027, 4, 1), 20 * YEAR).unwrap();
+        l.claim(at(2028, 2, 1)).unwrap();
+        for year in 1..=age {
+            assert!(l.state.years.is_paid(year), "{born:?}, year {year}");
+        }
+    }
+}
+
+#[test]
 fn who_claimed_the_first_year_gets_no_welcome_gift_for_it() {
     let start = at(2027, 1, 4);
     let mut l = Life::begin(&step_by_step(), start);
@@ -860,5 +881,39 @@ proptest! {
         let gift = u64::from(paid(0));
         prop_assert_eq!(l.created, (years + gift) * 100);
         prop_assert!(years * 100 <= sum(lived), "{} > {}", years, sum(lived));
+    }
+
+    /// Who stays verified loses no year, however often the date of birth is
+    /// corrected and the years are switched off and on.
+    #[test]
+    fn who_stays_verified_gets_every_year(
+        dates in proptest::collection::vec((1967_u16..2024, 1_u8..13), 4),
+        days in proptest::collection::vec((0_usize..8, 1_u64..200), 1..30),
+    ) {
+        let mut now = at(2027, 1, 4);
+        let dates: Vec<Date> = dates.into_iter().map(|(y, m)| date(y, m, 10)).collect();
+        let mut l = Life::begin(&past_flows(), now);
+        l.verify(dates[0], now, 40 * YEAR).unwrap();
+        for (what, wait) in days {
+            now = plus(now, wait * DAY);
+            match what {
+                0..=3 => l.verify(dates[what], now, 40 * YEAR).unwrap(),
+                4 => l.change(now, |i| i.years.on = !i.years.on),
+                _ => { let _ = l.claim(now); }
+            }
+        }
+        now = plus(now, DAY);
+        l.change(now, |i| {
+            i.years.on = true;
+            i.years.back_pay_days = 1;
+        });
+        l.verify(dates[0], now, 40 * YEAR).unwrap();
+        now = plus(now, 100 * DAY);
+        let _ = l.claim(plus(now, 0));
+        l.claim(plus(now, 100 * DAY)).unwrap();
+        let age = dates[0].age_on(Date::of(plus(now, 100 * DAY)).unwrap());
+        for year in 1..=age {
+            prop_assert!(l.state.years.is_paid(year), "year {} of {}", year, age);
+        }
     }
 }
