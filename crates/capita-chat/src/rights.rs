@@ -126,11 +126,11 @@ pub fn may_post(
     account: &AccountBytes,
     today: u32,
 ) -> Result<Person, Denied> {
-    let writer = may_chat(chain, account, today)?;
-    if writer.verified {
-        Ok(writer.counted)
-    } else {
-        Err(Denied::NotVerified)
+    // Not verified comes before a ban: the market passes over the ban.
+    match standing(chain, account, today)? {
+        (writer, _) if !writer.verified => Err(Denied::NotVerified),
+        (_, Some(until)) => Err(Denied::PostingBan { until }),
+        (writer, None) => Ok(writer.counted),
     }
 }
 

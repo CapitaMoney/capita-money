@@ -11,7 +11,7 @@
     missing_docs
 )]
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -40,13 +40,21 @@ pub const AUDIENCE: Audience = Audience([7; 32]);
 
 /// A chain view tests may change while nodes read it.
 #[derive(Default)]
-pub struct SharedChain(pub RwLock<MemoryChain>, pub RwLock<Option<Arc<Trusted>>>);
+pub struct SharedChain(
+    pub RwLock<MemoryChain>,
+    pub RwLock<Option<Arc<Trusted>>>,
+    /// Nothing is known just now.
+    pub AtomicBool,
+);
 
 impl ChainView for SharedChain {
     fn knows(&self, account: &AccountBytes) -> bool {
-        self.0.read().unwrap().knows(account)
+        !self.2.load(Ordering::SeqCst) && self.0.read().unwrap().knows(account)
     }
     fn account(&self, account: &AccountBytes) -> Option<AccountInfo> {
+        if !self.knows(account) {
+            return None;
+        }
         self.0.read().unwrap().account(account)
     }
     fn first_account_of(&self, person: &Person) -> Option<AccountBytes> {

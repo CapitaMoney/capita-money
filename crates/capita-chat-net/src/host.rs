@@ -18,8 +18,9 @@
 //!   of the host's boxes;
 //! - a **letter** only from a member who may write today, within the daily
 //!   quota (`chat.messages_per_day`, `chat.unverified_messages_per_day`; one
-//!   letter id counted once however many boxes it goes to), at most `chat.mailbox_item_bytes`, while the box
-//!   holds less than `chat.mailbox_box_bytes`, and one sender fills at
+//!   letter id counts once for as many boxes as a room has phones, and once
+//!   more whenever it is put into the same box again), at most
+//!   `chat.mailbox_item_bytes`, while the box holds less than `chat.mailbox_box_bytes`, and one sender fills at
 //!   most a quarter of a box a day ([`SENDER_SHARE`]). What unverified
 //!   people send goes into the first half of a box only, a sixteenth each
 //!   ([`UNVERIFIED_SHARE`]), and never to a minor;
@@ -126,8 +127,40 @@ pub trait Store: Send + Sync + 'static {
     fn expire_posts(&self, before_day: u32) -> usize;
 }
 
-/// Letters counted already: (sender, day, letter id).
-type Counted = BTreeSet<([u8; 32], u32, [u8; 32])>;
+/// What was counted for a letter id. The host cannot see whether two sealed
+/// letters are the same one: the id is what the sender says.
+#[derive(Default)]
+struct Spent {
+    /// Times it was counted.
+    paid: usize,
+    /// The boxes it was put into.
+    boxes: BTreeSet<[u8; 32]>,
+    /// Times it was put into a box it had been in before.
+    again: usize,
+}
+
+impl Spent {
+    /// How often it has to be counted for this and what it did before, when
+    /// it is now put into `boxes`.
+    fn due(&self, boxes: &[[u8; 32]], room: usize) -> usize {
+        let new: BTreeSet<_> = boxes.iter().filter(|b| !self.boxes.contains(*b)).collect();
+        let again = boxes.len().saturating_sub(new.len());
+        let all = self.boxes.len().saturating_add(new.len());
+        all.div_ceil(room.max(1))
+            .max(1)
+            .saturating_add(self.again)
+            .saturating_add(again)
+    }
+
+    fn put(&mut self, id: [u8; 32]) {
+        if !self.boxes.insert(id) {
+            self.again = self.again.saturating_add(1);
+        }
+    }
+}
+
+/// By (sender, day, letter id).
+type Counted = BTreeMap<([u8; 32], u32, [u8; 32]), Spent>;
 
 /// Bytes per (sender, day, box).
 type Shares = BTreeMap<([u8; 32], u32, [u8; 32]), u64>;
@@ -286,6 +319,8 @@ pub struct HostConfig {
     pub boxes_per_account: usize,
     /// `chat.unverified_boxes_per_person`.
     pub unverified_boxes: usize,
+    /// `chat.room_members`.
+    pub room_members: usize,
     /// `chat.forum_keep_days`.
     pub forum_keep_days: u32,
     /// `chat.messages_per_day`, `chat.unverified_messages_per_day`,
@@ -318,6 +353,7 @@ impl HostConfig {
             box_bytes: u64::from(box_bytes),
             boxes_per_account: 8,
             unverified_boxes: 2,
+            room_members: 30,
             forum_keep_days,
             limits,
             max_boxes: 10_000,
@@ -379,7 +415,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static, S: Store> Host<T, C, S>
                 store,
                 config,
                 quota: Mutex::new(Quota::new()),
-                counted: Mutex::new(BTreeSet::new()),
+                counted: Mutex::new(BTreeMap::new()),
                 shares: Mutex::new(BTreeMap::new()),
                 peers: Mutex::new(BTreeMap::new()),
                 topics: Mutex::new(BTreeMap::new()),
@@ -442,7 +478,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static, S: Store> Host<T, C, S>
             .inner
             .store
             .expire_posts(today.saturating_sub(c.forum_keep_days));
-        lock(&self.inner.counted).retain(|(_, d, _)| *d >= today);
+        lock(&self.inner.counted).retain(|(_, d, _), _| *d >= today);
         lock(&self.inner.shares).retain(|(_, d, _), _| *d >= today);
         (letters, posts)
     }
@@ -616,25 +652,31 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static, S: Store> Host<T, C, S>
         for (box_id, _) in items {
             reaches.push(match self.inner.store.registration(box_id) {
                 Some(reg) => self.inner.checker.reaches(&writer, &reg.account).await,
-                None => Ok(()),
+                // Somebody may register while the others are looked up: whom
+                // it belongs to was not asked, so nothing goes in.
+                None => Err(Refusal::UnknownBox),
             });
         }
         let who = writer.counted;
         let today = self.inner.checker.today();
-        {
-            let mut counted = lock(&self.inner.counted);
-            if !counted.contains(&(who, today, id)) {
-                if lock(&self.inner.quota)
-                    .message(&self.inner.config.limits, &writer, today)
-                    .is_err()
-                {
-                    return Reply::Refused(Refusal::Quota);
-                }
-                counted.insert((who, today, id));
+        let c = &self.inner.config;
+        let mut counted = lock(&self.inner.counted);
+        let spent = counted.entry((who, today, id)).or_default();
+        let new: Vec<_> = items
+            .iter()
+            .map(|(box_id, _)| *box_id)
+            .filter(|b| !self.inner.store.has(b, &id))
+            .collect();
+        while !new.is_empty() && spent.paid < spent.due(&new, c.room_members) {
+            if lock(&self.inner.quota)
+                .message(&c.limits, &writer, today)
+                .is_err()
+            {
+                return Reply::Refused(Refusal::Quota);
             }
+            spent.paid = spent.paid.saturating_add(1);
         }
         let now = self.inner.checker.now();
-        let c = &self.inner.config;
         let (share, room) = if writer.verified {
             (c.box_bytes / SENDER_SHARE, c.box_bytes)
         } else {
@@ -674,6 +716,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static, S: Store> Host<T, C, S>
                 match self.inner.store.put(box_id, &item) {
                     Ok(()) => {
                         *mine = mine.saturating_add(size);
+                        spent.put(*box_id);
                         None
                     }
                     Err(e) => {

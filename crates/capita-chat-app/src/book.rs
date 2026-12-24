@@ -10,7 +10,7 @@ use capita_chat::check::Identity;
 use capita_chat::codec::{put_long, put_short, Reader};
 use capita_chat::group::chat_of;
 use capita_chat::reach::{Hop, SignedReach};
-use capita_chat::request::invitation;
+use capita_chat::request::{invitation, Door, SignedRequest};
 use capita_chat::room::Room;
 use capita_chat::seal::{seed, Letter, LetterKind};
 use capita_chat::ChatError;
@@ -533,6 +533,26 @@ impl Book {
         };
         let id = <[u8; 32]>::try_from(chat_of(wire).ok()?).ok()?;
         self.rooms.contains_key(&id).then_some(id)
+    }
+
+    /// The letters of the chat of two with this phone are not sent any more.
+    /// What is about a room both are in stays: a change that never comes
+    /// would leave the phone behind, and somebody who was taken out reading.
+    pub fn drop_pair(&mut self, phone: &[u8; 32]) {
+        let guest = self.mates.contains_key(phone);
+        self.out.retain(|_, o| {
+            let l = &o.letter;
+            o.to != *phone
+                || match l.kind {
+                    LetterKind::RoomChange | LetterKind::RoomWelcome => true,
+                    // A room's id has 32 bytes, a chat of two never has.
+                    LetterKind::Mls => chat_of(&l.body).is_ok_and(|id| id.len() == 32),
+                    LetterKind::Request => SignedRequest::from_bytes(&l.body)
+                        .is_ok_and(|r| matches!(r.door, Door::Room(_))),
+                    LetterKind::Card => guest,
+                    _ => false,
+                }
+        });
     }
 
     /// The invitation in this phone's code.

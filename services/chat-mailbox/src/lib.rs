@@ -707,6 +707,8 @@ pub struct ChatValues {
     pub boxes_per_account: usize,
     /// `chat.unverified_boxes_per_person`.
     pub unverified_boxes: usize,
+    /// `chat.room_members`.
+    pub room_members: usize,
     /// `chat.mailbox_box_bytes`.
     pub box_bytes: u32,
     /// `chat.forum_keep_days`.
@@ -739,6 +741,7 @@ impl ChatValues {
             box_bytes: c.mailbox_box_bytes.value,
             boxes_per_account: usize::from(c.mailbox_boxes_per_person.value),
             unverified_boxes: usize::from(c.unverified_boxes_per_person.value),
+            room_members: usize::from(c.room_members.value),
             forum_keep_days: c.forum_keep_days.value,
             chain_fresh_secs: c.chain_fresh_secs.value,
             chain_stale_secs: c.chain_stale_secs.value,
@@ -774,6 +777,7 @@ impl ChatValues {
         );
         c.boxes_per_account = self.boxes_per_account;
         c.unverified_boxes = self.unverified_boxes;
+        c.room_members = self.room_members;
         if let Some(n) = s.max_boxes {
             c.max_boxes = n;
         }

@@ -246,7 +246,7 @@ fn a_changed_opener_lets_somebody_in_who_does_not_belong() {
     // Bob's takes the change, and says who does not belong: he writes
     // nothing for them.
     gb.take_change(&b.device, &r, &added.commit, MAX).unwrap();
-    assert_eq!(gb.misfits(&w.ctx(), &r), vec![key(&u)]);
+    assert_eq!(gb.misfits(&w.ctx(), &r, |_| None), vec![key(&u)]);
     // A guest shown under a verified account they have no key of.
     let mut forged = w.member(4, false);
     let mut shown = forged.device.identity().unwrap().clone();
@@ -256,10 +256,10 @@ fn a_changed_opener_lets_somebody_in_who_does_not_belong() {
     let kp = forged.device.key_package().unwrap();
     assert!(ga.add(&a.device, &w.ctx(), &kp).is_err());
     // A phone that was off for long is no stranger.
-    assert_eq!(ga.misfits(&w.on(TODAY + 400), &r), vec![key(&u)]);
+    assert_eq!(ga.misfits(&w.on(TODAY + 400), &r, |_| None), vec![key(&u)]);
     // One who loses the verification is one, from that day.
     w.chain.update(&b.account, |i| i.verified = false);
-    assert_eq!(ga.misfits(&w.ctx(), &r).len(), 2);
+    assert_eq!(ga.misfits(&w.ctx(), &r, |_| None).len(), 2);
 }
 
 #[test]
@@ -436,4 +436,73 @@ fn a_name_never_looks_like_a_tick() {
     }
     assert_eq!(c(" ✓ .. "), None);
     assert_eq!(c(&"ä".repeat(99)).unwrap().chars().count(), MAX_CHOSEN);
+}
+
+/// Review of task 2.72: a key package that ends soon would leave behind
+/// everybody who hears of its owner later.
+#[test]
+fn how_long_a_guest_holds_can_be_asked() {
+    let mut w = World::default();
+    let a = w.member(1, false);
+    let kp = a.device.key_package().unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    assert_eq!(a.device.lasts(&kp, now + 30 * 86_400), Ok(true));
+    assert_eq!(a.device.lasts(&kp, now + 100 * 86_400), Ok(false));
+    assert!(a.device.lasts(&kp[1..], now).is_err());
+}
+
+/// Review of task 2.72: who changes the key of their account stays in, once
+/// they show their phone signed with the new one.
+#[test]
+fn a_new_account_key_is_no_reason_to_leave() {
+    let mut w = World::default();
+    let (a, b) = (w.member(1, true), w.member(2, true));
+    let r = room(RoomKind::All, &a);
+    let mut ga = a.device.create_room(&w.ctx(), &r).unwrap();
+    let _ = let_in(&w, &r, (&a, &mut ga), &b, &mut []);
+    let new = SigningKey::from_bytes(&[77; 32]);
+    let signer = DeviceKey::Ed25519(new.verifying_key().to_bytes());
+    w.chain
+        .update(&b.account, |i| i.keys = vec![signer.clone()]);
+    assert_eq!(ga.misfits(&w.ctx(), &r, |_| None), vec![key(&b)]);
+
+    let mut shown = identity(2, b.account, &b.device);
+    shown.cert.cert.signer = signer;
+    let challenge = shown.cert.cert.challenge(&AUDIENCE);
+    let mut forged = shown.clone();
+    shown.cert.proof = Proof::Ed25519(new.sign(&challenge).to_bytes());
+    assert!(ga.misfits(&w.ctx(), &r, |_| Some(shown.clone())).is_empty());
+    // Not with a signature that is none, nor as somebody else.
+    forged.cert.proof = Proof::Ed25519([1; 64]);
+    assert_eq!(
+        ga.misfits(&w.ctx(), &r, |_| Some(forged.clone())),
+        vec![key(&b)]
+    );
+    let other = identity(1, a.account, &b.device);
+    assert_eq!(
+        ga.misfits(&w.ctx(), &r, |_| Some(other.clone())),
+        vec![key(&b)]
+    );
+}
+
+/// Review of task 2.72: the market passes over a ban of the chat, so the ban
+/// must not stand before the missing check.
+#[test]
+fn a_ban_does_not_hide_that_somebody_is_not_verified() {
+    let mut w = World::default();
+    let a = w.member(1, false);
+    let until = TODAY + 3;
+    w.chain
+        .update(&a.account, |i| i.posting_ban_until = Some(until));
+    assert_eq!(
+        may_post(&w.chain, &a.account, TODAY),
+        Err(Denied::NotVerified)
+    );
+    assert_eq!(
+        may_chat(&w.chain, &a.account, TODAY),
+        Err(Denied::PostingBan { until })
+    );
 }

@@ -723,3 +723,53 @@ async fn after_unfollow_no_post_of_the_forum_comes_in() {
     assert!(quiet(&mut brx, 300).await, "bob left the forum");
     assert!(b.publish(&w.post(&bob, forum, "x")).await.is_err());
 }
+
+/// Review of task 2.72: the letter id is only what the sender says. New
+/// letters under an old id, or one id for ever more boxes, count as new ones.
+#[tokio::test]
+async fn an_old_letter_id_is_no_way_past_the_quota() {
+    let w = World::new();
+    let net = MemoryNet::new();
+    let mut hc = host_config();
+    hc.limits.unverified_messages_per_day = 3;
+    hc.room_members = 2;
+    let host = w.host(net.transport(key(9)), memory_store(), hc).await;
+    let dora = w.member(1, None);
+    let (d, _drx) = w.node(&dora, net.transport(key(1)), None, node_config());
+    let mut nodes = Vec::new();
+    let mut boxes = Vec::new();
+    for seed in 2..7 {
+        let m = w.member(seed, Some(seed));
+        let (b, rx) = w.node(
+            &m,
+            net.transport(key(seed)),
+            Some(host.hop()),
+            node_config(),
+        );
+        b.register().await.unwrap();
+        boxes.push(m);
+        nodes.push((b, rx));
+    }
+    let l = letter("room");
+    let hop = host.hop();
+    let put = async |m: &common::Member| {
+        let sealed = l.seal(&m.box_key.public()).unwrap();
+        d.deposit(&hop, l.id(), vec![(m.chat_key(), sealed)])
+            .await
+            .map(|s| s[0])
+    };
+    // A room's message to two counts once; still lying there it is free.
+    for m in [&boxes[0], &boxes[1], &boxes[0]] {
+        assert_eq!(put(m).await, Ok(None));
+    }
+    // Fetched, and the same id again: counted again.
+    let (b, rx) = &mut nodes[0];
+    b.fetch().await.unwrap();
+    assert!(next(rx, 5).await.is_some());
+    assert_eq!(host.store().box_bytes(&boxes[0].chat_key()), 0);
+    assert_eq!(put(&boxes[0]).await, Ok(None));
+    // More boxes than a room has phones: once more.
+    assert_eq!(put(&boxes[2]).await, Ok(None));
+    assert_eq!(put(&boxes[3]).await, Ok(None));
+    assert_eq!(put(&boxes[4]).await, Err(NetError::Refused(Refusal::Quota)));
+}

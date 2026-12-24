@@ -27,7 +27,7 @@ use capita_chat::message::{Body, RoomStep};
 use capita_chat::name::clean;
 use capita_chat::reach::{Hop, SignedReach};
 use capita_chat::request::Door;
-use capita_chat::rights::{may_chat, Writer};
+use capita_chat::rights::{may_chat, may_receive, Writer};
 use capita_chat::room::{Room, RoomKind, MAX_TITLE};
 use capita_chat::seal::{seed, Letter, LetterKind};
 use capita_chat::{ChatError, Context};
@@ -36,10 +36,14 @@ use capita_keys::types::AccountBytes;
 
 use crate::book::{call_them, Book, InRoom, Mate, RoomEntry};
 use crate::chat::{
-    card, put_card, request, take_card_of, theirs, Chat, ChatRules, Fate, From, Live, Message,
-    News, Refused, Status, MAX_ASKING,
+    card, newer, put_card, request, take_card_of, theirs, Chat, ChatRules, Fate, From, Live,
+    Message, News, Refused, Status, MAX_ASKING,
 };
 use crate::code::RoomCode;
+
+/// So long the key package of a guest has to hold yet (30 days): longer than
+/// a mailbox keeps a letter, so that every phone gets their coming in time.
+const ROOM_STAY_SECS: u64 = 30 * 86_400;
 
 /// How the screens see somebody in a room, or at its door.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,7 +133,8 @@ fn chat_key(identity: &Identity) -> [u8; 32] {
 
 /// Somebody in the room whose leaf says `pinned`, from the card the opener
 /// handed on: it has to be theirs, whether or not its days are over.
-/// `None`: it is not.
+/// `None`: it is not. An identity that does not hold is the opener's word
+/// only, so the one in the leaf, signed by the phone itself, stays.
 fn mate<C: ChainView>(ctx: &Context<'_, C>, pinned: &Identity, cards: &[Card]) -> Option<Mate> {
     let key = chat_key(pinned);
     let account = pinned.cert.cert.account;
@@ -149,25 +154,68 @@ fn mate<C: ChainView>(ctx: &Context<'_, C>, pinned: &Identity, cards: &[Card]) -
         mailbox: reach.reach.mailbox.clone()?,
         card_day: 0,
     };
-    // Is the identity no good, they are there without a name.
+    // Is no identity any good, they are there without a name.
     if let Ok(who) = ctx.who(identity, &key) {
         known(ctx, &mut mate, &who);
+    } else {
+        mate.identity = Some(pinned.clone());
+        if let Ok(who) = ctx.who(pinned, &key) {
+            known(ctx, &mut mate, &who);
+        }
     }
     Some(mate)
 }
 
-/// Remembers somebody of a room. The card came by the opener: an older one
-/// than the phone has already changes nothing.
-fn meet(live: &mut Live, key: [u8; 32], new: Mate) {
-    let old = live.book.mates.get(&key);
-    let older = |old: &Mate| {
-        old.identity.is_some()
-            && old.account == new.account
-            && old.reach.reach.until_day >= new.reach.reach.until_day
-    };
-    if !old.is_some_and(older) {
-        live.book.mates.insert(key, new);
+/// Remembers somebody of a room. The card came by the opener, and the phone
+/// may know them from other rooms: the newer way to them stays, and the
+/// newer identity – but never one that does not hold instead of one that
+/// does.
+fn meet<C: ChainView>(live: &mut Live, ctx: &Context<'_, C>, key: [u8; 32], mut new: Mate) {
+    if let Some(old) = live.book.mates.get(&key) {
+        let holds = |m: &Mate| {
+            m.identity
+                .as_ref()
+                .is_some_and(|i| ctx.who(i, &key).is_ok())
+        };
+        if old.account == new.account {
+            if old.reach.reach.until_day >= new.reach.reach.until_day {
+                (new.reach, new.mailbox) = (old.reach.clone(), old.mailbox.clone());
+            }
+            let newer = new
+                .identity
+                .as_ref()
+                .is_some_and(|n| newer(old.identity.as_ref(), n));
+            if holds(old) && !(newer && holds(&new)) {
+                new.identity = old.identity.clone();
+                new.name = old.name.clone();
+                (new.named, new.verified) = (old.named, old.verified);
+            }
+            new.card_day = old.card_day;
+        }
     }
+    live.book.mates.insert(key, new);
+}
+
+/// The newest identity this phone knows of a chat key, its own too.
+fn newest(live: &Live) -> impl Fn(&[u8; 32]) -> Option<Identity> + '_ {
+    |key| {
+        let mine = live.book.identity.as_ref();
+        mine.filter(|i| chat_key(i) == *key)
+            .or_else(|| live.book.mates.get(key)?.identity.as_ref())
+            .cloned()
+    }
+}
+
+/// Whether a way in or a change of a room is still for the phone `to`: it is
+/// in a room this phone is in.
+pub(crate) fn still_for(live: &Live, letter: &Letter, to: &[u8; 32]) -> bool {
+    let id = match letter.kind {
+        LetterKind::RoomWelcome => read_way_in(&letter.body).ok().map(|(id, ..)| id),
+        LetterKind::RoomChange => live.book.room_of(letter),
+        _ => None,
+    };
+    id.and_then(|id| group(live, &id).ok())
+        .is_some_and(|g| g.identities().iter().any(|i| chat_key(i) == *to))
 }
 
 fn known<C: ChainView>(ctx: &Context<'_, C>, mate: &mut Mate, who: &Checked) {
@@ -268,7 +316,12 @@ fn sweep<C: ChainView>(
         .ok_or(Refused::Unknown)?
         .room
         .clone();
-    let out = group(live, id)?.misfits(ctx, &room);
+    let group = group(live, id)?;
+    // Whom the chain did not say anything about just now is no misfit.
+    if !group.members().iter().all(|a| ctx.chain.knows(a)) {
+        return Err(Refused::Later);
+    }
+    let out = group.misfits(ctx, &room, newest(live));
     put_out(live, id, &out)
 }
 
@@ -279,7 +332,10 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
         let mine = |e: &RoomEntry| e.room.opener == me && e.state == InRoom::Open;
         let rooms = live.book.rooms.iter().filter(|(_, e)| mine(e));
         for id in rooms.map(|(id, _)| *id).collect::<Vec<_>>() {
-            sweep(live, ctx, &id)?;
+            match sweep(live, ctx, &id) {
+                Ok(()) | Err(Refused::Later) => {}
+                Err(e) => return Err(e),
+            }
         }
         Ok(())
     }
@@ -301,7 +357,20 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
             .map(|(id, e)| {
                 let inside = live.device.chat(id).ok().flatten();
                 let inside = inside.map(|g| g.identities()).unwrap_or_default();
-                let guests = inside.iter().map(chat_key).filter(|k| *k != me);
+                // Everybody in it is shown, also whom the opener sent no
+                // card of.
+                let guests = inside.iter().filter(|i| chat_key(i) != me).map(|i| {
+                    let key = chat_key(i);
+                    let nobody = || Guest {
+                        phone: key,
+                        account: i.cert.cert.account,
+                        name: String::new(),
+                        named: false,
+                        verified: false,
+                    };
+                    let known = live.book.mates.get(&key);
+                    known.map_or_else(nobody, |m| see(&key, m))
+                });
                 let mine = e.room.opener == me;
                 let mailbox = if mine {
                     mailbox.clone()
@@ -318,9 +387,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
                     mine,
                     opener: e.room.opener,
                     state: e.state,
-                    guests: guests
-                        .filter_map(|k| Some(see(&k, live.book.mates.get(&k)?)))
-                        .collect(),
+                    guests: guests.collect(),
                     asking: e.asking.iter().map(|(k, (m, _))| see(k, m)).collect(),
                     code: mailbox
                         .filter(|_| e.state == InRoom::Open)
@@ -395,11 +462,15 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
         self.refresh(&asks).await?;
         let mine = self.node().ok_or(Refused::Offline)?.reach();
         let max = self.inner.rules.room_members;
+        let stays = self.inner.checker.now().saturating_add(ROOM_STAY_SECS);
         let mut live = self.inner.live.lock().await;
         self.step(&mut live, |live, ctx, _| {
             let entry = live.book.rooms.get_mut(id).ok_or(Refused::Unknown)?;
             let (new, key_package) = entry.asking.remove(phone).ok_or(Refused::Unknown)?;
             let room = entry.room.clone();
+            if !live.device.lasts(&key_package, stays)? {
+                return Err(Refused::TooOld);
+            }
             // Who may not be here any more goes first – and this very phone,
             // if it was in the room before.
             sweep(live, ctx, id)?;
@@ -466,9 +537,14 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
         reach: SignedReach,
         mailbox: Hop,
         key_package: Vec<u8>,
+        now: u64,
         rules: &ChatRules,
     ) -> Result<Fate, Refused> {
         let me = live.device.chat_key()?;
+        let stays = now.saturating_add(ROOM_STAY_SECS);
+        if !live.device.lasts(&key_package, stays)? {
+            return Ok(Fate::Done);
+        }
         let Some(entry) = live.book.rooms.get_mut(id) else {
             return Ok(Fate::Done);
         };
@@ -657,7 +733,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
                 }
                 let mut group = group(live, id)?;
                 // Nothing is written for somebody who may not be here.
-                if !group.misfits(ctx, &room).is_empty() {
+                if !group.misfits(ctx, &room, newest(live)).is_empty() {
                     return Err(Refused::Stranger);
                 }
                 let out = group.send(&live.device, ctx, &message)?;
@@ -735,7 +811,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
             // Without a card nobody could be written to, or told apart.
             let mate = mate(ctx, pinned, &cards)
                 .ok_or_else(|| Refused::Other("a room without cards".into()))?;
-            meet(live, chat_key(pinned), mate);
+            meet(live, ctx, chat_key(pinned), mate);
         }
         let entry = live.book.rooms.get_mut(&id).ok_or(Refused::Unknown)?;
         entry.state = InRoom::Open;
@@ -766,7 +842,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
             Ok(Change::Members(came)) => {
                 for pinned in came {
                     if let Some(mate) = mate(ctx, &pinned, &cards) {
-                        meet(live, chat_key(&pinned), mate);
+                        meet(live, ctx, chat_key(&pinned), mate);
                     }
                 }
                 tidy(live)?;
@@ -806,6 +882,9 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
         };
         let who = ctx.writer(&got.from).map_err(theirs)?;
         room.kind.fits(&who).map_err(Refused::Them)?;
+        let me = live.book.identity.as_ref().ok_or(Refused::SignIn)?;
+        let own = may_receive(ctx.chain, &me.cert.cert.account, ctx.today)
+            .and_then(|me| room.kind.fits(&me));
         let mut from = From {
             phone: got.chat_key,
             name: String::new(),
@@ -819,6 +898,9 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
         let opener = got.chat_key == room.opener;
         let mine = room.opener == live.device.chat_key()?;
         match got.message {
+            // A room this phone's owner may not be in (any more) shows
+            // nothing new, whoever still writes there.
+            Body::Text(_) if own.is_err() => own.map_err(Refused::Me)?,
             Body::Text(m) => news.push(News::Message(Message {
                 chat,
                 from: Some(from),

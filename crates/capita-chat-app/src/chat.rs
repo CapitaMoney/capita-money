@@ -56,6 +56,9 @@ pub(crate) const MAX_ASKING: usize = 50;
 /// Rounds a letter of a room waits in the mailbox for the one before it:
 /// the opener's phone may be off for a while.
 const ROOM_WAITS: u64 = 200;
+/// So many letters stay longer than a round, and so many bytes together.
+const WAITING: usize = 64;
+const WAITING_BYTES: usize = 1 << 20;
 /// Accounts read from the chain at a time.
 const AT_ONCE: usize = 10;
 /// Most fetches in one [`Chat::tick`].
@@ -334,8 +337,8 @@ pub(crate) struct Inner<T: Transport, C> {
 #[derive(Default)]
 struct Waits {
     round: u64,
-    /// The rounds a letter was seen in: the first and the last.
-    seen: BTreeMap<[u8; 32], (u64, u64)>,
+    /// The rounds a letter was seen in, the first and the last, and its size.
+    seen: BTreeMap<[u8; 32], (u64, u64, usize)>,
     /// A welcome could not be dealt with in this round, or the one before.
     welcome: (bool, bool),
 }
@@ -345,15 +348,27 @@ impl Waits {
         let last = self.round;
         self.round = last.saturating_add(1);
         self.welcome = (false, self.welcome.0);
-        self.seen.retain(|_, (_, seen)| *seen >= last);
+        self.seen.retain(|_, (_, seen, _)| *seen >= last);
     }
 
     /// Whether the letter `id` may stay in the mailbox, for `rounds` rounds.
-    fn may_wait(&mut self, id: [u8; 32], rounds: u64) -> bool {
+    /// Anybody who knows a room can send letters that look like its next
+    /// ones, so only so many of all stay longer than a round.
+    fn may_wait(&mut self, id: [u8; 32], size: usize, rounds: u64) -> bool {
         let round = self.round;
-        let (first, last) = self.seen.entry(id).or_insert((round, round));
+        let (first, last, _) = self.seen.entry(id).or_insert((round, round, size));
         *last = round;
-        round.saturating_sub(*first) < rounds || self.welcome.0 || self.welcome.1
+        let first = *first;
+        let age = |first: u64| round.saturating_sub(first);
+        let long = self
+            .seen
+            .iter()
+            .filter(|(other, (f, l, _))| **other != id && age(*f) >= 1 && *l == round);
+        let (n, bytes) = long.fold((0usize, size), |(n, b), (_, (_, _, s))| {
+            (n.saturating_add(1), b.saturating_add(*s))
+        });
+        let room = n < WAITING && bytes <= WAITING_BYTES;
+        (age(first) < 1 || (room && age(first) < rounds)) || self.welcome.0 || self.welcome.1
     }
 }
 
@@ -437,8 +452,19 @@ fn meets<C: ChainView>(live: &Live, ctx: &Context<'_, C>, them: &Writer) -> Resu
 
 /// Whether an identity is not older than the one known: an older card that
 /// comes late changes nothing.
-fn newer(old: Option<&Identity>, new: &Identity) -> bool {
+pub(crate) fn newer(old: Option<&Identity>, new: &Identity) -> bool {
     old.is_none_or(|old| new.cert.cert.until_day >= old.cert.cert.until_day)
+}
+
+/// Why a letter did not go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stuck {
+    /// Not now.
+    Waits(Status),
+    /// One of the two may not (today).
+    Denied,
+    /// It cannot go.
+    Never,
 }
 
 /// What happens to a letter that came.
@@ -1045,7 +1071,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
                     card_day: 0,
                 },
             );
-            live.book.out.retain(|_, o| o.to != code.chat_key);
+            live.book.drop_pair(&code.chat_key);
             live.book.post(code.chat_key, request, false);
             Ok(())
         })
@@ -1088,7 +1114,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
         };
         Self::end(live, old)?;
         // What waited was written for the old chat.
-        live.book.out.retain(|_, o| o.to != *chat);
+        live.book.drop_pair(chat);
         let contact = live.book.contacts.get_mut(chat).ok_or(Refused::Unknown)?;
         contact.again = None;
         contact.since = now;
@@ -1141,7 +1167,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
         self.step(&mut live, |live, _, news| {
             let c = live.book.contacts.remove(chat).ok_or(Refused::Unknown)?;
             Self::end(live, &c)?;
-            live.book.out.retain(|_, o| o.to != *chat);
+            live.book.drop_pair(chat);
             news.push(News::Gone(*chat));
             Ok(())
         })
@@ -1289,10 +1315,14 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
     }
 
     async fn flush_to(&self, node: &Node<T, C>, to: &[u8; 32]) {
+        // Ways in and changes of a room that are refused for now: without
+        // them a phone would stay behind for good, so they are kept.
+        let mut held = BTreeSet::new();
         loop {
             let next = {
                 let live = self.inner.live.lock().await;
-                let first = live.book.out.iter().find(|(_, o)| o.to == *to);
+                let mut waits = live.book.out.iter();
+                let first = waits.find(|(n, o)| o.to == *to && !held.contains(*n));
                 first.map(|(n, o)| (*n, o.clone(), live.book.way_to(to)))
             };
             let Some((n, out, way)) = next else {
@@ -1300,13 +1330,20 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
             };
             let result = match way {
                 Some((reach, mailbox)) => self.send(node, to, reach, &mailbox, &out.letter).await,
-                None => Err(Status::Refused),
+                None => Err(Stuck::Never),
             };
+            if result == Err(Stuck::Denied) {
+                let live = self.inner.live.lock().await;
+                if crate::rooms::still_for(&live, &out.letter, to) {
+                    held.insert(n);
+                    continue;
+                }
+            }
             let (status, gone) = match result {
                 Ok(Delivery::Direct) => (Status::Delivered, true),
                 Ok(Delivery::Mailbox(_)) => (Status::Left, true),
-                Err(Status::Refused) => (Status::Refused, true),
-                Err(waits) => (waits, false),
+                Err(Stuck::Denied | Stuck::Never) => (Status::Refused, true),
+                Err(Stuck::Waits(status)) => (status, false),
             };
             let mut live = self.inner.live.lock().await;
             let kept = self
@@ -1356,8 +1393,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
         }
     }
 
-    /// Sends one letter; the error says how it waits, or
-    /// [`Status::Refused`].
+    /// Sends one letter.
     async fn send(
         &self,
         node: &Node<T, C>,
@@ -1365,7 +1401,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
         reach: Option<SignedReach>,
         mailbox: &Hop,
         letter: &Letter,
-    ) -> Result<Delivery, Status> {
+    ) -> Result<Delivery, Stuck> {
         let known = reach.filter(|r| self.inner.checker.reach(to, r).is_ok());
         let fresh = known.is_none();
         let reach = match known {
@@ -1373,7 +1409,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
             None => self
                 .look_up(node, to, mailbox)
                 .await
-                .ok_or(Status::Waiting)?,
+                .ok_or(Stuck::Waits(Status::Waiting))?,
         };
         let mut result = node.send(&reach, letter).await;
         // An old card: they moved since. Once more with the new one.
@@ -1391,13 +1427,12 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
         }
         match result {
             Ok(d) => Ok(d),
-            Err(NetError::Refused(Refusal::Quota)) => Err(Status::Quota),
-            Err(NetError::Refused(Refusal::Denied | Refusal::TooLarge) | NetError::TooLarge) => {
-                Err(Status::Refused)
-            }
+            Err(NetError::Refused(Refusal::Quota)) => Err(Stuck::Waits(Status::Quota)),
+            Err(NetError::Refused(Refusal::Denied)) => Err(Stuck::Denied),
+            Err(NetError::Refused(Refusal::TooLarge) | NetError::TooLarge) => Err(Stuck::Never),
             Err(e) => {
                 tracing::debug!("a letter waits: {e}");
-                Err(Status::Waiting)
+                Err(Stuck::Waits(Status::Waiting))
             }
         }
     }
@@ -1494,7 +1529,8 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
                 // No chat known here, or a room's letter before its time. A
                 // phone that sends directly keeps the letter itself.
                 let rounds = if room { ROOM_WAITS } else { 1 };
-                matches!(via, Via::Mailbox(_)) && !self.waits().may_wait(id, rounds)
+                matches!(via, Via::Mailbox(_))
+                    && !self.waits().may_wait(id, letter.body.len(), rounds)
             }
             Err(Refused::Later | Refused::NotKept) => self.stays(&letter),
             Err(why) => {
@@ -1595,7 +1631,17 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
             .ok_or_else(|| Refused::Other("a request without a mailbox".into()))?;
         let invitation = match door {
             Door::Room(id) => {
-                return Self::take_knock(live, &id, asks, &who, reach, mailbox, key_package, rules)
+                return Self::take_knock(
+                    live,
+                    &id,
+                    asks,
+                    &who,
+                    reach,
+                    mailbox,
+                    key_package,
+                    now,
+                    rules,
+                )
             }
             Door::Phone(invitation) => invitation,
         };
@@ -1701,7 +1747,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
             // The request showed this phone's identity today or earlier.
             c.card_day = 0;
         }
-        live.book.out.retain(|_, o| o.to != partner.chat_key);
+        live.book.drop_pair(&partner.chat_key);
         Ok(Fate::Done)
     }
 
@@ -1842,5 +1888,38 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
         }
         news.push(News::Message(message));
         Ok(Fate::Done)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Letters that only look like a room's next ones fill no phone's time.
+    #[test]
+    fn only_so_many_letters_wait_for_long() {
+        let id = |n: usize| {
+            let mut id = [0; 32];
+            id.iter_mut().zip(n.to_be_bytes()).for_each(|(a, b)| *a = b);
+            id
+        };
+        let round = |w: &mut Waits, size: usize| {
+            w.next_round();
+            (0..100).filter(|n| w.may_wait(id(*n), size, 200)).count()
+        };
+        let mut w = Waits::default();
+        assert_eq!(round(&mut w, 100), 100);
+        assert!((WAITING..=WAITING.saturating_add(1)).contains(&round(&mut w, 100)));
+        let mut w = Waits::default();
+        assert_eq!(round(&mut w, WAITING_BYTES / 4), 100);
+        assert!(round(&mut w, WAITING_BYTES / 4) <= 4);
+        // A single one stays as long as before.
+        let mut w = Waits::default();
+        for _ in 0..200 {
+            w.next_round();
+            assert!(w.may_wait(id(1), 100, 200));
+        }
+        w.next_round();
+        assert!(!w.may_wait(id(1), 100, 200));
     }
 }

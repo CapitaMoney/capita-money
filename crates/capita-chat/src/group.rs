@@ -310,7 +310,14 @@ impl ChatDevice {
             .sender_ratchet_configuration(ratchet())
             .max_past_epochs(past)
             .build();
-        StagedWelcome::new_from_welcome(&self.provider, &config, welcome, None).map_err(mls)
+        // How long somebody's key package holds was checked when they came
+        // in. A room lives longer than that: whoever comes later must not
+        // be stopped by it.
+        StagedWelcome::build_from_welcome(&self.provider, &config, welcome)
+            .map_err(mls)?
+            .skip_lifetime_validation()
+            .build()
+            .map_err(mls)
     }
 
     /// Starts a chat of two with the member whose key package this is, and
@@ -408,6 +415,16 @@ impl ChatDevice {
             .life_time()
             .not_before()
             .saturating_add(3600))
+    }
+
+    /// Whether a key package still holds at `then` (seconds since
+    /// 1970-01-01). Every member checks it on the day the change reaches
+    /// them: one that ends sooner would leave them behind for good.
+    ///
+    /// # Errors
+    /// No valid key package.
+    pub fn lasts(&self, key_package: &[u8], then: u64) -> Result<bool, ChatError> {
+        Ok(self.package(key_package)?.life_time().not_after() >= then)
     }
 
     fn package(&self, key_package: &[u8]) -> Result<KeyPackage, ChatError> {
@@ -578,13 +595,25 @@ impl ChatGroup {
     /// chain says: the chat keys of those who may not. A certificate that
     /// ran out does not count here (a phone that was off is no stranger);
     /// an account that is frozen or banned writes nothing, but may read.
+    /// `newest` gives the newest identity known of a chat key: somebody who
+    /// changed the key of their account since they came in vouches for the
+    /// same phone with the new one.
     #[must_use]
-    pub fn misfits<C: ChainView>(&self, ctx: &Context<'_, C>, room: &Room) -> Vec<[u8; 32]> {
+    pub fn misfits<C: ChainView>(
+        &self,
+        ctx: &Context<'_, C>,
+        room: &Room,
+        newest: impl Fn(&[u8; 32]) -> Option<Identity>,
+    ) -> Vec<[u8; 32]> {
         self.identities()
             .iter()
             .map(|i| (i, i.cert.cert.chat_key))
             .filter(|(i, key)| {
-                let fits = ctx.who(i, key).and_then(|who| {
+                let who = ctx.who(i, key).or_else(|e| {
+                    let account = |n: &Identity| n.cert.cert.account == i.cert.cert.account;
+                    ctx.who(&newest(key).filter(account).ok_or(e)?, key)
+                });
+                let fits = who.and_then(|who| {
                     let info = ctx.chain.account(&who.account);
                     let info = info.ok_or(crate::Denied::UnknownAccount)?;
                     let writer = Writer {

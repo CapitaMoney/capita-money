@@ -12,11 +12,12 @@
 
 mod phones;
 
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use capita_chat::room::RoomKind;
 use capita_chat::Denied;
-use capita_chat_app::book::InRoom;
+use capita_chat_app::book::{Book, InRoom};
 use capita_chat_app::chat::{Refused, Status};
 use capita_chat_app::rooms::RoomView;
 use capita_chat_app::RoomCode;
@@ -317,4 +318,126 @@ async fn only_the_opener_lets_in_and_puts_out() {
     let _ = bob.app.tick().await;
     assert!(view(&bob, &id).await.unwrap().asking.is_empty());
     assert_eq!(guests(&bob, &id).await, 2);
+}
+
+/// Review of task 2.72: an opener who hands on a forged identity of somebody
+/// silences them on no phone.
+#[tokio::test]
+async fn a_forged_card_silences_nobody() {
+    let n = Net::new().await;
+    let (mut mallory, bob, alice) = (n.phone(1).await, n.phone(2).await, n.phone(3).await);
+    let id = mallory
+        .app
+        .open_room(RoomKind::All, "Garden")
+        .await
+        .unwrap();
+    come_in(&mallory, &mallory, &bob, &id).await;
+    // Bob's own card, but another certificate, for ever and signed by nobody.
+    let bobs = bob.chat().await;
+    {
+        let mut kept = mallory.disk.entries.lock().unwrap();
+        let mut book = Book::read(&kept).unwrap().unwrap();
+        let shown = book.mates.get_mut(&bobs).unwrap().identity.as_mut();
+        let cert = &mut shown.unwrap().cert;
+        cert.cert.until_day = u32::MAX;
+        cert.proof = capita_keys::types::Proof::Ed25519([1; 64]);
+        kept.extend(book.entries().unwrap());
+    }
+    mallory.app = n.open(&mallory.disk.clone()).await;
+    n.connect(&mallory).await;
+    come_in(&mallory, &mallory, &alice, &id).await;
+
+    let seen = view(&alice, &id).await.unwrap().guests;
+    let seen = seen.iter().find(|g| g.phone == bobs).unwrap();
+    assert_eq!((seen.name.as_str(), seen.verified), ("Member 2", true));
+    until(|| async { guests(&bob, &id).await == 2 }).await;
+    bob.app.write(&id, None, "still here").await.unwrap();
+    until(|| async { alice.texts() == ["still here"] }).await;
+}
+
+/// Review of task 2.72: what the two do in their own chat does not lose a
+/// change of the room.
+#[tokio::test]
+async fn a_change_is_not_lost_with_the_letters_of_a_chat_of_two() {
+    let n = Net::new().await;
+    let (alice, bob, carol) = (n.phone(1).await, n.phone(2).await, n.phone(3).await);
+    let id = three(&n, RoomKind::All, [&alice, &bob, &carol]).await;
+    n.befriend(&alice, &carol).await;
+    // Neither Carol nor any mailbox can be reached.
+    n.off(&carol, true).await;
+    n.net.set_online(&[99; 32], false);
+    alice.app.shut_out(&id, &bob.chat().await).await.unwrap();
+    alice.app.forget(&carol.chat().await).await.unwrap();
+    n.net.set_online(&[99; 32], true);
+    n.off(&carol, false).await;
+    until(|| async {
+        both(&alice, &carol).await;
+        guests(&carol, &id).await == 1
+    })
+    .await;
+}
+
+/// Review of task 2.72: an opener who may not write for a while does not
+/// lose the changes; everybody hears of them once they may again.
+#[tokio::test]
+async fn a_change_refused_for_now_comes_later() {
+    let n = Net::new().await;
+    let (alice, bob, carol) = (n.phone(1).await, n.phone(2).await, n.phone(3).await);
+    let id = three(&n, RoomKind::All, [&alice, &bob, &carol]).await;
+    n.w.update(&alice.account, |i| i.active = false);
+    alice.app.shut_out(&id, &bob.chat().await).await.unwrap();
+    for _ in 0..3 {
+        alice.app.flush().await;
+    }
+    assert_eq!(guests(&carol, &id).await, 2);
+    n.w.update(&alice.account, |i| i.active = true);
+    until(|| async {
+        both(&alice, &carol).await;
+        guests(&carol, &id).await == 1
+    })
+    .await;
+}
+
+/// Review of task 2.72: whoever turns out to be a minor is shown nothing of
+/// unverified people any more, though it was sent before.
+#[tokio::test]
+async fn a_minor_reads_nothing_more_in_a_room_for_all() {
+    let n = Net::new().await;
+    let (alice, dora, kim) = (
+        n.phone(1).await,
+        n.unverified(4).await,
+        n.unverified(5).await,
+    );
+    let id = three(&n, RoomKind::All, [&alice, &dora, &kim]).await;
+    let kims = kim.chat().await;
+    n.off(&kim, true).await;
+    dora.app.write(&id, None, "psst").await.unwrap();
+    until(|| async { n.host.store().box_bytes(&kims) > 0 }).await;
+    n.verified(&kim, true);
+    n.w.update(&kim.account, |i| i.minor = true);
+    n.off(&kim, false).await;
+    until(|| async {
+        let _ = kim.app.tick().await;
+        n.host.store().box_bytes(&kims) == 0
+    })
+    .await;
+    assert!(kim.texts().is_empty());
+}
+
+/// Review of task 2.72: a chain that cannot be asked empties no room.
+#[tokio::test]
+async fn not_knowing_takes_nobody_out() {
+    let n = Net::new().await;
+    let (alice, bob, carol) = (n.phone(1).await, n.phone(2).await, n.phone(3).await);
+    let id = three(&n, RoomKind::All, [&alice, &bob, &carol]).await;
+    n.w.chain.2.store(true, Ordering::SeqCst);
+    for _ in 0..3 {
+        n.w.now.fetch_add(3700, Ordering::SeqCst);
+        let _ = alice.app.tick().await;
+    }
+    assert!(alice.app.write(&id, None, "x").await.is_err());
+    n.w.chain.2.store(false, Ordering::SeqCst);
+    assert_eq!(guests(&alice, &id).await, 2);
+    alice.app.write(&id, None, "all here").await.unwrap();
+    until(|| async { bob.texts() == ["all here"] && carol.texts() == ["all here"] }).await;
 }

@@ -171,6 +171,8 @@ export function install(core) {
   const nameOf = (p) => (p.name ?? "").replace(/[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, "") || t("Somebody without a name");
   /** The name with what it is worth: the tick, or in words that they chose it. */
   const worth = (p) => (p.verified ? (p.name && !p.named ? t("self-chosen name") : "") : p.named ? t("not verified at the moment") : p.name ? t("not verified, self-chosen name") : t("Not verified"));
+  /** The same in full, where one says yes or no. */
+  const standing = (p) => (p.verified ? [t("Verified"), worth(p)].filter(Boolean).join(", ") : t("Not verified. They chose this name themselves."));
   function named(p, into = document.createElement("span")) {
     into.textContent = nameOf(p);
     if (p.verified) {
@@ -288,7 +290,7 @@ export function install(core) {
         button(t("No"), false, () => answer(p, phone.decline)),
       );
       for (const b of row.children) b.classList.add("small");
-      li.append(para(p.again ? t("{name} has a new phone and asks to go on.", { name: nameOf(p) }) : t("{name} wants to chat with you.", { name: nameOf(p) })), para(p.verified ? t("Verified") : t("Not verified. They chose this name themselves."), "fine"), row);
+      li.append(para(p.again ? t("{name} has a new phone and asks to go on.", { name: nameOf(p) }) : t("{name} wants to chat with you.", { name: nameOf(p) })), para(standing(p), "fine"), row);
       return li;
     }));
     const unreadWords = (n) => (n === 1 ? t("1 new message") : n ? t("{n} new messages", { n }) : "");
@@ -407,7 +409,7 @@ export function install(core) {
       const li = document.createElement("li"), row = document.createElement("div");
       row.className = "row";
       row.append(small(button(t("Yes"), true, then(phone.letIn, p))), small(button(t("No"), false, then(phone.shutOut, p))));
-      li.append(para(t("{name} asks to come in.", { name: nameOf(p) })), para(p.verified ? t("Verified") : t("Not verified. They chose this name themselves."), "fine"), row);
+      li.append(para(t("{name} asks to come in.", { name: nameOf(p) })), para(standing(p), "fine"), row);
       return li;
     }));
     const self = { name: me.name ?? me.chosen, named: !!me.name, verified: me.verified };
