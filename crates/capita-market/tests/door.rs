@@ -55,7 +55,7 @@ fn code<R: core::fmt::Debug>(r: Result<R, capita_market::door::Problem>) -> (Str
 
 #[tokio::test]
 async fn sell_find_order_and_answer_in_text() {
-    let (rules_, fresh, stale) = read_rules(&text_of_rules()).unwrap();
+    let (rules_, read) = read_rules(&text_of_rules()).unwrap();
     assert_eq!((&rules_, fresh, stale), (&rules(), 60, 600));
     assert!(read_rules("{}").is_err());
     let host_key = [101u8; 32];
