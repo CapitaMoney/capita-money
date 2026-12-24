@@ -6,7 +6,7 @@
 //! A PDF knows no words and no paragraphs, only where each letter stands.
 //! They are put together again from their places: letters on one height are
 //! a line, lines close to each other a paragraph, greater letters a
-//! heading. What repeats at the head and foot of the pages is left out.
+//! heading. What repeats at the head and foot of the pages is left out, and told.
 //! A page whose letters cannot be read (a scan, letters without meaning,
 //! writing from right to left, whose order is lost) stays a picture. The
 //! pages are drawn, never run: a script in a PDF is not even read.
@@ -15,7 +15,7 @@
 #![allow(clippy::float_arithmetic)]
 
 use crate::draft::{line, Draft};
-use crate::model::{Block, Finding, Picture, Run};
+use crate::model::{Block, Finding, Lost, Picture, Run};
 use crate::picture;
 use hayro::hayro_interpret::font::Glyph;
 use hayro::hayro_interpret::hayro_cmap::BfString;
@@ -55,6 +55,8 @@ struct Look {
     letters: Vec<Letter>,
     /// letters nobody can tell
     unread: usize,
+    /// letters that run up or down
+    sideways: usize,
     pictures: Vec<Rect>,
     strokes: usize,
 }
@@ -81,6 +83,8 @@ impl<'a> Device<'a> for Look {
             return;
         }
         let text = match glyph.as_unicode() {
+            // the dots of Word's lists, in its fonts Symbol and Wingdings
+            Some(BfString::Char('\u{f0b7}' | '\u{f0a7}')) => "•".into(),
             Some(BfString::Char(c)) => c.to_string(),
             Some(BfString::String(s)) => s,
             None => String::new(),
@@ -103,9 +107,14 @@ impl<'a> Device<'a> for Look {
         let wide = f64::from(outline.advance_width().unwrap_or(500.0));
         let end = at * Point::new(wide, 0.0);
         let size = start.distance(up);
-        // letters that run up or down are the margin's, not the text's
+        if !size.is_finite() || size <= 0.0 {
+            return;
+        }
         let level = (end.y - start.y).abs() <= (end.x - start.x).abs() * 0.2;
-        if !level && wide > 0.0 || !size.is_finite() || size <= 0.0 {
+        if !level && wide > 0.0 {
+            if !text.trim().is_empty() {
+                self.sideways = self.sideways.saturating_add(1);
+            }
             return;
         }
         self.letters.push(Letter {
@@ -201,8 +210,8 @@ fn lines(letters: &[Letter]) -> Vec<Line> {
 /// A page that was looked at.
 enum Seen {
     Empty,
-    /// Lines, places of pictures between them, `true` for a drawing.
-    Text(Vec<Line>, Vec<Rect>, bool),
+    /// Lines, places of pictures between them, and what has no place.
+    Text(Vec<Line>, Vec<Rect>, Vec<Lost>),
     Scan,
 }
 
@@ -241,12 +250,18 @@ fn look<'a>(page: &'a Page<'a>, cache: &InterpreterCache<'a>) -> Seen {
         .iter()
         .filter(|l| l.text.chars().any(from_right))
         .count();
-    if told == 0 && look.unread == 0 && pictures.is_empty() && look.strokes < 8 {
+    if told == 0
+        && look.unread == 0
+        && look.sideways == 0
+        && pictures.is_empty()
+        && look.strokes < 8
+    {
         return Seen::Empty;
     }
     if told == 0
         || look.unread.saturating_mul(10) > told
         || backwards.saturating_mul(3) > told
+        || look.sideways.saturating_mul(3) > told
         || (told < FEW && covered > area * 0.3)
     {
         return Seen::Scan;
@@ -266,9 +281,23 @@ fn look<'a>(page: &'a Page<'a>, cache: &InterpreterCache<'a>) -> Seen {
         }
         shown.push(r);
     }
+    let mut lost = Vec::new();
+    // dots and thin lines are ornaments, not pictures
+    shown.retain(|r| r.width() > 8.0 && r.height() > 8.0);
+    let all = shown.len();
     shown.retain(|r| r.area() > area * 0.01);
     shown.truncate(40);
-    Seen::Text(lines(&look.letters), shown, drawing)
+    for (what, there) in [
+        (Lost::Drawing, drawing),
+        (Lost::Letters, look.unread > 0),
+        (Lost::Sideways, look.sideways > 0),
+        (Lost::SmallPictures, shown.len() < all),
+    ] {
+        if there {
+            lost.push(what);
+        }
+    }
+    Seen::Text(lines(&look.letters), shown, lost)
 }
 
 /// A page as a picture, or the parts of it in `parts`.
@@ -360,8 +389,10 @@ fn without_numbers(text: &str) -> String {
         .collect()
 }
 
-/// Takes the lines out that repeat at the head and the foot of the pages.
-fn drop_heads(pages: &mut [(u32, Seen)]) {
+/// Takes the lines out that repeat at the head and the foot of the pages,
+/// and names some of them. `body`: the size of most letters.
+fn drop_heads(pages: &mut [(u32, Seen)], body: f64) -> Vec<String> {
+    let mut named: Vec<String> = Vec::new();
     /// Places of the highest and the lowest line.
     fn ends(lines: &[Line]) -> Vec<usize> {
         let by = |a: &(usize, &Line), b: &(usize, &Line)| a.1.y.total_cmp(&b.1.y);
@@ -374,6 +405,7 @@ fn drop_heads(pages: &mut [(u32, Seen)]) {
     // twice: a page has often two such lines, a title and a number
     for _ in 0..2 {
         let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+        let mut same: BTreeMap<String, usize> = BTreeMap::new();
         let mut with_text = 0usize;
         for (_, page) in pages.iter() {
             let Seen::Text(lines, ..) = page else {
@@ -382,6 +414,8 @@ fn drop_heads(pages: &mut [(u32, Seen)]) {
             with_text = with_text.saturating_add(1);
             for text in ends(lines).iter().filter_map(|i| lines.get(*i)) {
                 let n = seen.entry(without_numbers(&text.text)).or_default();
+                *n = n.saturating_add(1);
+                let n = same.entry(text.text.clone()).or_default();
                 *n = n.saturating_add(1);
             }
         }
@@ -394,7 +428,13 @@ fn drop_heads(pages: &mut [(u32, Seen)]) {
                 .filter(|i| {
                     lines.get(*i).is_some_and(|l| {
                         let key = without_numbers(&l.text);
-                        let times = seen.get(&key).copied().unwrap_or(0);
+                        // "Lesson 1", "Lesson 2" in great letters are headings
+                        let counted = if l.size > body * 1.15 {
+                            same.get(&l.text)
+                        } else {
+                            seen.get(&key)
+                        };
+                        let times = counted.copied().unwrap_or(0);
                         let number = key.is_empty() && l.text.trim().len() < 12;
                         times >= 3 && (number || times.saturating_mul(3) > with_text)
                     })
@@ -402,10 +442,18 @@ fn drop_heads(pages: &mut [(u32, Seen)]) {
                 .collect();
             gone.sort_unstable();
             for i in gone.into_iter().rev() {
-                lines.remove(i);
+                let text = line(&lines.remove(i).text);
+                let new = !without_numbers(&text).is_empty()
+                    && named
+                        .iter()
+                        .all(|n| without_numbers(n) != without_numbers(&text));
+                if new && named.len() < 10 {
+                    named.push(text);
+                }
             }
         }
     }
+    named
 }
 
 /// How far two lines of a paragraph stand apart, usually.
@@ -545,7 +593,8 @@ pub(crate) fn read(bytes: &[u8], pages: bool, name: &str, draft: &mut Draft) -> 
             (n, seen)
         })
         .collect();
-    drop_heads(&mut seen);
+    let size = usual(&seen);
+    let heads = drop_heads(&mut seen, size);
     let body = usual(&seen);
     let step = step(&seen, body);
     let mut greater: Vec<u64> = all_lines(&seen)
@@ -557,7 +606,8 @@ pub(crate) fn read(bytes: &[u8], pages: bool, name: &str, draft: &mut Draft) -> 
     greater.reverse();
 
     let drawing = RenderCache::new();
-    let (mut scans, mut drawn, mut texts) = (Vec::new(), Vec::new(), 0u32);
+    let (mut scans, mut texts) = (Vec::new(), 0u32);
+    let mut lost: Vec<(Lost, Vec<u32>)> = Vec::new();
     let mut writing = Writing {
         draft,
         text: String::new(),
@@ -581,17 +631,23 @@ pub(crate) fn read(bytes: &[u8], pages: bool, name: &str, draft: &mut Draft) -> 
                     Err(why) => writing.draft.no_picture(&format!("page {n}"), &why),
                 }
             }
-            Seen::Text(lines, places, drawing_there) => {
+            Seen::Text(lines, places, gone) => {
                 texts = texts.saturating_add(1);
-                if *drawing_there {
-                    drawn.push(*n);
+                for what in gone {
+                    match lost.iter_mut().find(|(w, _)| w == what) {
+                        Some((_, pages)) => pages.push(*n),
+                        None => lost.push((*what, vec![*n])),
+                    }
                 }
                 let mut places: Vec<Rect> = places.clone();
                 places.sort_unstable_by(|a, b| a.y0.total_cmp(&b.y0));
                 let pictures = if places.is_empty() {
                     Vec::new()
                 } else {
-                    draw(page, &drawing, Some(&places)).unwrap_or_default()
+                    draw(page, &drawing, Some(&places)).unwrap_or_else(|why| {
+                        writing.draft.no_picture(&format!("page {n}"), &why);
+                        Vec::new()
+                    })
                 };
                 let mut waiting = places.iter().zip(pictures).peekable();
                 let right = lines.iter().map(|l| l.end).fold(0.0, f64::max);
@@ -619,8 +675,14 @@ pub(crate) fn read(bytes: &[u8], pages: bool, name: &str, draft: &mut Draft) -> 
     if texts > 0 {
         draft.find(Finding::TextFromPages { pages: texts });
     }
-    if !drawn.is_empty() {
-        draft.find(Finding::DrawingsMissing { pages: drawn });
+    if !heads.is_empty() {
+        draft.find(Finding::HeadsLeftOut { lines: heads });
+    }
+    for (what, pages) in lost {
+        draft.find(match what {
+            Lost::Drawing => Finding::DrawingsMissing { pages },
+            _ => Finding::NotTaken { what, pages },
+        });
     }
     Ok(())
 }

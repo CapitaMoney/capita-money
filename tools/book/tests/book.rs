@@ -66,7 +66,9 @@ fn a_folder_becomes_books() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(told.contains("in no book:\n  notes.css"), "{told}");
-    assert!(!told.contains("lesson 99"));
+    assert!(told.contains("left out, a link or something else: baking/lesson 99.txt"));
+    let whole = std::fs::read_to_string(base.join("out/report.txt")).unwrap();
+    assert!(whole.contains("notes.css") && whole.contains("lesson 99"));
     for name in ["first-steps", "all-lessons"] {
         let of = |end: &str| base.join("out").join(name).join(format!("{name}{end}"));
         for end in ["-a4.pdf", "-letter.pdf"] {
@@ -93,6 +95,76 @@ fn a_bad_file_does_not_stop_the_book() {
     );
     assert!(told.contains("lesson 12.pdf: NOT IN THE BOOK"), "{told}");
     epubcheck(&base.join("out/all-lessons/all-lessons.epub"));
+}
+
+/// Names and addresses cannot write on the seller's screen as they like,
+/// and books made before are no material for new ones.
+#[test]
+fn reports_are_plain_and_books_no_material() {
+    let page = "# One\n\nWords.\n\n<img src=\"%1b]0;evil%07%0aFAKE LINE%e2%80%ae.png\">\n";
+    let list = "author=\"A\"\nlanguage=\"en\"\n[[book]]\ntitle=\"T\"\nchapters=[\"*\"]";
+    let base = folder("plain", &[("a.md".into(), page.into())], list);
+    let files = base.join("files");
+    std::fs::copy(base.join("books.toml"), files.join("books.toml")).unwrap();
+    for _ in 0..2 {
+        let out = Command::new(env!("CARGO_BIN_EXE_capita-book"))
+            .arg("make")
+            .args([&files, &files.join("books.toml"), &files.join("out")])
+            .output()
+            .unwrap();
+        let told = String::from_utf8(out.stdout).unwrap();
+        assert!(out.status.success(), "{told}");
+        assert!(
+            told.contains("1 chapters") && told.contains("FAKE LINE"),
+            "{told}"
+        );
+        assert!(!told.lines().any(|l| l.starts_with("FAKE")), "{told}");
+        assert!(!told.contains(['\u{1b}', '\u{7}', '\u{202e}']), "{told}");
+    }
+    let itself = Command::new(env!("CARGO_BIN_EXE_capita-book"))
+        .arg("make")
+        .args([&files, &files.join("books.toml"), &files])
+        .output()
+        .unwrap();
+    assert!(!itself.status.success());
+}
+
+/// The kernel says what the reading process may do.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_reading_process_is_shut_in() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_capita-book"))
+        .arg("work-on-one-thing")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let place = format!("/proc/{}/limits", child.id());
+    let shut = |limits: &str| {
+        let most = |what: &str| {
+            let line = limits.lines().find_map(|l| l.strip_prefix(what));
+            line.and_then(|l| l.split_whitespace().nth(1).map(str::to_owned))
+        };
+        [
+            "Max open files",
+            "Max file size",
+            "Max core file size",
+            "Max address space",
+        ]
+        .map(most)
+    };
+    let wanted = ["3", "0", "0", "4294967296"].map(|n| Some(n.to_owned()));
+    let mut seen = Default::default();
+    for _ in 0..500 {
+        seen = shut(&std::fs::read_to_string(&place).unwrap());
+        if seen == wanted {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(seen, wanted);
 }
 
 /// The reading process answers nonsense with an end, not with a wait.

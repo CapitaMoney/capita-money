@@ -272,3 +272,30 @@ pub fn work() -> Result<(), String> {
     let along: Vec<&[u8]> = along.iter().map(Vec::as_slice).collect();
     send(&mut out, &answer, &along).map_err(|e| e.to_string())
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// A process that never answers is ended in time.
+    #[test]
+    fn nobody_waits_for_ever() {
+        let program = std::env::temp_dir().join(format!("capita-book-{}", std::process::id()));
+        std::fs::write(&program, "#!/bin/sh\nexec /bin/sleep 60\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let apart = Apart {
+            program: program.clone(),
+        };
+        let task = Task::Read {
+            name: "x".into(),
+            pages: false,
+        };
+        let begun = Instant::now();
+        let answer = apart.ask(&task, &[b"x"], Duration::from_millis(300));
+        std::fs::remove_file(program).unwrap();
+        assert!(answer.unwrap_err().contains("too long"));
+        assert!(begun.elapsed() < Duration::from_secs(20));
+    }
+}

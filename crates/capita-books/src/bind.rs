@@ -4,7 +4,7 @@
 //! Parts become a book.
 
 use crate::list::{Entry, List, Place};
-use crate::model::{visit, Block, Book, Chapter, Finding, Part, Picture, Shown};
+use crate::model::{letters, visit, Block, Book, Chapter, Finding, Part, Picture, Run, Shown};
 use crate::{draft, MakeError};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,6 +13,9 @@ pub type Read = Result<Part, String>;
 
 /// What the seller should know, file by file.
 pub type Findings = Vec<(String, Finding)>;
+
+/// Most letters of a book, in bytes.
+const LETTERS: usize = 20_000_000;
 
 /// The word over the table of contents.
 fn contents(language: &str) -> &'static str {
@@ -140,16 +143,29 @@ impl Pictures {
 /// Puts one book of the list together. `parts`: every file that was read,
 /// by its name; `today`: used if the list names no day.
 ///
-/// # Errors
-/// [`MakeError`] if nothing is left to read in the book.
+/// The findings come with the book and without it. A book that is there may
+/// miss files: they are in the findings.
 pub fn bind(
     list: &List,
     entry: &Entry,
     places: &[Place],
     parts: &BTreeMap<String, Read>,
     today: &str,
-) -> Result<(Book, Findings), MakeError> {
+) -> (Result<Book, MakeError>, Findings) {
     let mut findings = Findings::new();
+    let book = put_together(list, entry, places, parts, today, &mut findings);
+    (book, findings)
+}
+
+fn put_together(
+    list: &List,
+    entry: &Entry,
+    places: &[Place],
+    parts: &BTreeMap<String, Read>,
+    today: &str,
+    findings: &mut Findings,
+) -> Result<Book, MakeError> {
+    let mut said = 0usize;
     let mut pictures = Pictures {
         all: Vec::new(),
         files: BTreeMap::new(),
@@ -184,6 +200,14 @@ pub fn bind(
         for f in &part.findings {
             findings.push((place.file.clone(), f.clone()));
         }
+        let mut long = said;
+        letters(&part.blocks, &mut |t| long = long.saturating_add(t.len()));
+        if long > LETTERS {
+            let why = "too many letters for one book; put it into another one".into();
+            findings.push((place.file.clone(), Finding::LeftOut { why }));
+            continue;
+        }
+        said = long;
         let mut blocks = part.blocks.clone();
         let mut missing: Vec<Finding> = Vec::new();
         let mut here: BTreeMap<usize, usize> = BTreeMap::new();
@@ -221,6 +245,12 @@ pub fn bind(
                     .or_else(|| part.title.clone())
                     .filter(|t| !t.is_empty())
                     .unwrap_or_else(|| title_of(&place.file));
+                if let Some(own) = part.title.as_ref().filter(|t| **t != title) {
+                    if part.title_is_line {
+                        let runs = vec![Run::plain(own)];
+                        blocks.insert(0, Block::Paragraph { runs });
+                    }
+                }
                 numbers.insert(place.file.clone(), chapters.len());
                 chapters.push(Chapter { title, blocks });
             }
@@ -239,9 +269,10 @@ pub fn bind(
                         .chain(r.note.iter_mut().map(|n| &mut n.dress.to))
                 });
                 for to in notes {
-                    let outside = to
-                        .as_deref()
-                        .is_some_and(|t| t.starts_with("http") || t.starts_with("mailto:"));
+                    let outside = to.as_deref().is_some_and(|t| {
+                        let begins = |s| t.starts_with(s);
+                        ["http://", "https://", "mailto:"].into_iter().any(begins)
+                    });
                     if !outside {
                         *to = to
                             .as_ref()
@@ -276,7 +307,7 @@ pub fn bind(
         chapters,
         pictures: pictures.all,
     };
-    Ok((book, findings))
+    Ok(book)
 }
 
 /// Takes out pictures that are not there.

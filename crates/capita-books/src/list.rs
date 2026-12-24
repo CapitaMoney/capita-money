@@ -24,7 +24,7 @@
 
 use serde::Deserialize;
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Most files in one book.
 pub const FILES: usize = 3_000;
@@ -230,6 +230,15 @@ impl List {
                         pages: with.pages,
                         found,
                     });
+                }
+            }
+            let mut as_pages: BTreeMap<&str, bool> = BTreeMap::new();
+            for p in &places {
+                if as_pages
+                    .insert(&p.file, p.pages)
+                    .is_some_and(|b| b != p.pages)
+                {
+                    return Err(format!("{}: {} both as text and as pages", b.title, p.file));
                 }
             }
             if places.len() > FILES {

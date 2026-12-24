@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! What the readers write into while they go through a file.
 
-use crate::model::{visit, words, Block, Dress, Finding, Part, Picture, Run, Shown};
+use crate::model::{letters, words, Block, Dress, Finding, Lost, Part, Picture, Run, Shown};
 use crate::picture;
 use base64::Engine;
 use std::collections::BTreeSet;
@@ -18,6 +18,11 @@ const NESTED: usize = 6;
 const COLUMNS: usize = 12;
 /// Most pictures inside one file.
 const PICTURES: usize = 2_000;
+/// Most letters of one file, in bytes: ten thick novels. A small file can
+/// say the same note a million times.
+const LETTERS: usize = 10_000_000;
+/// Missing pictures that are named one by one.
+const NAMED: usize = 200;
 
 /// A part that is being written.
 #[derive(Default)]
@@ -33,6 +38,12 @@ pub(crate) struct Draft {
     findings: Vec<Finding>,
     hosts: BTreeSet<String>,
     formulas: u32,
+    /// The title is a line of the text.
+    pub title_is_line: bool,
+    /// missing pictures that are not named any more
+    more: u32,
+    /// bytes of all letters so far
+    said: usize,
 }
 
 impl Draft {
@@ -74,7 +85,7 @@ impl Draft {
     }
 
     fn put(&mut self, text: &str, dress: &Dress) {
-        if text.is_empty() {
+        if text.is_empty() || !self.room(text.len()) {
             return;
         }
         match self.runs.last_mut() {
@@ -87,9 +98,26 @@ impl Draft {
         }
     }
 
+    /// Counts letters; `false` if there are too many ([`Self::too_long`]).
+    fn room(&mut self, more: usize) -> bool {
+        self.said = self.said.saturating_add(more);
+        !self.too_long()
+    }
+
+    /// `true` if the file holds more letters than a book can take.
+    pub fn too_long(&self) -> bool {
+        self.said > LETTERS
+    }
+
+    /// `true` if nothing was written yet.
+    pub fn is_empty(&self) -> bool {
+        self.blocks.is_empty() && self.runs.is_empty()
+    }
+
     /// A footnote at this place.
     pub fn note(&mut self, note: Vec<Run>) {
-        if !words(&note).is_empty() {
+        let long = note.iter().map(|r| r.text.len()).sum();
+        if self.room(long) && !words(&note).is_empty() {
             self.runs.push(Run {
                 note,
                 ..Run::default()
@@ -122,7 +150,16 @@ impl Draft {
     /// Something that is no paragraph.
     pub fn add(&mut self, block: Block) {
         self.end();
-        self.blocks.push(block);
+        let long = match &block {
+            Block::Code { text } => text.len(),
+            Block::Paragraph { runs } | Block::Heading { runs, .. } => {
+                runs.iter().map(|r| r.text.len()).sum()
+            }
+            _ => 0,
+        };
+        if self.room(long) {
+            self.blocks.push(block);
+        }
     }
 
     /// Blocks written by another reader.
@@ -145,12 +182,39 @@ impl Draft {
         let runs = std::mem::take(&mut self.runs);
         let blocks = self.apart(write);
         self.runs = runs;
+        let mut out = self.flat(blocks);
         // a note inside a note is only its words
-        let mut out = flat(blocks).unwrap_or_default();
         for r in &mut out {
             r.text.push_str(&words(&std::mem::take(&mut r.note)));
         }
         out.retain(|r| !r.text.is_empty());
+        out
+    }
+
+    /// The words of `blocks`, a new line between two.
+    fn flat(&mut self, blocks: Vec<Block>) -> Vec<Run> {
+        let mut out: Vec<Run> = Vec::new();
+        for block in blocks {
+            let more = match block {
+                Block::Paragraph { runs } | Block::Heading { runs, .. } => runs,
+                Block::Quote { blocks } => self.flat(blocks),
+                Block::List { items, .. } => self.flat(items.into_iter().flatten().collect()),
+                Block::Table { rows, .. } => {
+                    let cells = rows.into_iter().flatten();
+                    self.flat(cells.map(|runs| Block::Paragraph { runs }).collect())
+                }
+                Block::Code { text } => vec![Run::plain(text)],
+                Block::Picture { alt, .. } | Block::Page { alt, .. } => {
+                    self.no_picture(&alt, "a note has no place for it");
+                    Vec::new()
+                }
+                Block::Rule => Vec::new(),
+            };
+            if !out.is_empty() && !more.is_empty() {
+                out.push(Run::plain("\n"));
+            }
+            out.extend(more);
+        }
         out
     }
 
@@ -182,8 +246,10 @@ impl Draft {
             .filter(|blocks| !blocks.is_empty())
             .collect();
         self.nested = self.nested.saturating_sub(1);
+        // LibreOffice numbers its chapters with a list of headings
+        let heading = |b: &Block| matches!(b, Block::Heading { .. });
         if items.is_empty() {
-        } else if self.nested < NESTED {
+        } else if self.nested < NESTED && !items.iter().flatten().all(heading) {
             self.blocks.push(Block::List { from, items });
         } else {
             self.blocks.extend(items.into_iter().flatten());
@@ -209,10 +275,7 @@ impl Draft {
         let rows = rows
             .into_iter()
             .map(|row| {
-                let mut cells: Vec<Vec<Run>> = row
-                    .into_iter()
-                    .map(|c| flat(c).unwrap_or_default())
-                    .collect();
+                let mut cells: Vec<Vec<Run>> = row.into_iter().map(|c| self.flat(c)).collect();
                 cells.resize(wide, Vec::new());
                 cells
             })
@@ -293,9 +356,19 @@ impl Draft {
 
     /// Something the seller should know.
     pub fn find(&mut self, finding: Finding) {
-        if self.findings.len() < 200 && !self.findings.contains(&finding) {
+        if self.findings.contains(&finding) {
+        } else if self.findings.len() >= NAMED && matches!(finding, Finding::PictureMissing { .. })
+        {
+            self.more = self.more.saturating_add(1);
+        } else {
             self.findings.push(finding);
         }
+    }
+
+    /// Something in a file without pages has no place in the book.
+    pub fn lose(&mut self, what: Lost) {
+        let pages = Vec::new();
+        self.find(Finding::NotTaken { what, pages });
     }
 
     /// A formula became words.
@@ -334,6 +407,10 @@ impl Draft {
             let count = self.formulas;
             self.find(Finding::FormulasAsText { count });
         }
+        if self.more > 0 {
+            let count = self.more;
+            self.find(Finding::MoreMissing { count });
+        }
         let mut blocks = self.blocks;
         // The first heading, if the text begins with it, is the title.
         let mut title = self.title.map(|t| line(&t)).filter(|t| !t.is_empty());
@@ -347,6 +424,7 @@ impl Draft {
         levels(&mut blocks);
         Part {
             title,
+            title_is_line: self.title_is_line,
             blocks,
             pictures: self.pictures,
             findings: self.findings,
@@ -387,22 +465,6 @@ fn tidy(runs: &mut Vec<Run>) {
         }
         runs.pop();
     }
-}
-
-/// The words of blocks that are nothing but paragraphs, a new line between
-/// two; `None` if there is something else.
-fn flat(blocks: Vec<Block>) -> Option<Vec<Run>> {
-    let mut out: Vec<Run> = Vec::new();
-    for block in blocks {
-        let (Block::Paragraph { runs } | Block::Heading { runs, .. }) = block else {
-            return None;
-        };
-        if !out.is_empty() {
-            out.push(Run::plain("\n"));
-        }
-        out.extend(runs);
-    }
-    Some(out)
 }
 
 /// The headings that are there become 2, 3, 4 …, without gaps.
@@ -472,18 +534,10 @@ fn percent(s: &str) -> String {
 
 /// Every word of a part, for a look at what is hidden in them.
 pub(crate) fn all_words(part: &Part) -> String {
-    let mut out = String::new();
-    let mut blocks = part.blocks.clone();
-    visit(
-        &mut blocks,
-        &mut |runs| {
-            for r in runs.iter() {
-                out.push_str(&r.text);
-                r.note.iter().for_each(|n| out.push_str(&n.text));
-            }
-            out.push('\n');
-        },
-        &mut |_| {},
-    );
+    let mut out = part.title.clone().unwrap_or_default();
+    letters(&part.blocks, &mut |text| {
+        out.push('\n');
+        out.push_str(text);
+    });
     out
 }

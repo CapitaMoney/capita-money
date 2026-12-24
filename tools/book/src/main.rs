@@ -23,6 +23,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use apart::{Apart, WORK};
 use capita_books::bind::{bind, wanted, Read as ReadPart};
 use capita_books::list::{first, List};
+use capita_books::model::Finding;
 use capita_books::{read, Paper};
 use clap::{Parser, Subcommand};
 
@@ -71,9 +72,33 @@ fn at(path: &Path) -> impl Fn(std::io::Error) -> String + '_ {
     move |e| format!("{}: {e}", path.display())
 }
 
+/// `text` for a screen or a report: names and words of strangers must not
+/// move the cursor, end the line or turn its direction.
+fn plain(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            c if c.is_control() => '\u{fffd}',
+            '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {
+                '\u{fffd}'
+            }
+            c => c,
+        })
+        .collect()
+}
+
+/// Says something while the work goes on.
+fn note(text: &str) {
+    eprintln!("{}", plain(text));
+}
+
 /// The files in `folder` and below, by their names with `/`. Links are not
-/// followed: they could lead anywhere on the disk.
-fn files(folder: &Path) -> Result<Vec<String>, String> {
+/// followed: they could lead anywhere on the disk. What lies at a place of
+/// `without` is left out. `told` hears what cannot be read.
+fn files(folder: &Path, without: &[&Path], told: &mut Vec<String>) -> Result<Vec<String>, String> {
+    let without: Vec<PathBuf> = without
+        .iter()
+        .filter_map(|p| p.canonicalize().ok())
+        .collect();
     let mut out = Vec::new();
     let mut open = vec![(folder.to_path_buf(), String::new(), 0usize)];
     while let Some((path, before, depth)) = open.pop() {
@@ -81,14 +106,20 @@ fn files(folder: &Path) -> Result<Vec<String>, String> {
             let entry = entry.map_err(at(&path))?;
             let kind = entry.file_type().map_err(at(&path))?;
             let Ok(name) = entry.file_name().into_string() else {
-                eprintln!(
+                told.push(format!(
                     "left out, its name is not readable: {}",
                     entry.path().display()
-                );
+                ));
                 continue;
             };
             if name.starts_with('.') {
                 continue;
+            }
+            if !kind.is_symlink() && !without.is_empty() {
+                let place = entry.path().canonicalize().map_err(at(&path))?;
+                if without.contains(&place) {
+                    continue;
+                }
             }
             let name = format!("{before}{name}");
             if kind.is_file() {
@@ -96,7 +127,7 @@ fn files(folder: &Path) -> Result<Vec<String>, String> {
             } else if kind.is_dir() && depth < DEEP {
                 open.push((entry.path(), format!("{name}/"), depth.saturating_add(1)));
             } else {
-                eprintln!("left out, a link or something else: {name}");
+                told.push(format!("left out, a link or something else: {name}"));
             }
         }
         if out.len() > FILES {
@@ -176,10 +207,16 @@ fn name_of(title: &str, used: &mut BTreeSet<String>) -> String {
     name
 }
 
-fn make(folder: &Path, list: &Path, out: &Path, fonts: Option<&Path>) -> Result<bool, String> {
-    let text = std::fs::read_to_string(list).map_err(at(list))?;
+fn make(folder: &Path, list_at: &Path, out: &Path, fonts: Option<&Path>) -> Result<bool, String> {
+    let text = std::fs::read_to_string(list_at).map_err(at(list_at))?;
     let list = List::read(&text)?;
-    let names = files(folder)?;
+    std::fs::create_dir_all(out).map_err(at(out))?;
+    if out.canonicalize().ok() == folder.canonicalize().ok() {
+        return Err("the books need a folder of their own, not the one with the files".into());
+    }
+    let mut told = Vec::new();
+    // books made before are no material, nor is the list
+    let names = files(folder, &[out, list_at], &mut told)?;
     let plan = list.plan(&names)?;
     let apart = Apart {
         program: std::env::current_exe().map_err(|e| e.to_string())?,
@@ -187,7 +224,7 @@ fn make(folder: &Path, list: &Path, out: &Path, fonts: Option<&Path>) -> Result<
     let mut so_far = 0u64;
     let fonts: Vec<Vec<u8>> = match fonts {
         None => Vec::new(),
-        Some(folder) => files(folder)?
+        Some(folder) => files(folder, &[], &mut told)?
             .iter()
             .filter(|n| {
                 let n = n.to_lowercase();
@@ -213,7 +250,7 @@ fn make(folder: &Path, list: &Path, out: &Path, fonts: Option<&Path>) -> Result<
             .map(|p| (p.file.as_str(), p.pages)),
     );
     for (n, (name, pages)) in (1usize..).zip(&all) {
-        eprintln!("reading {n} of {}: {name}", all.len());
+        note(&format!("reading {n} of {}: {name}", all.len()));
         let part = read_one(name, *pages);
         let [text, kept] = &mut read_as;
         let place = if *pages { kept } else { text };
@@ -250,31 +287,42 @@ fn make(folder: &Path, list: &Path, out: &Path, fonts: Option<&Path>) -> Result<
             }
         }
         let name = name_of(&entry.title, &mut used);
-        eprintln!("making {name}");
+        note(&format!("making {name}"));
         let folder = out.join(&name);
         std::fs::create_dir_all(&folder).map_err(at(&folder))?;
-        let mut report = format!("{}\n", entry.title);
+        let mut report = format!("{}\n", plain(&entry.title));
         let mut say = |line: String| {
-            report.push_str(&line);
+            report.push_str(&plain(&line));
             report.push('\n');
         };
-        match bind(&list, entry, places, &parts, &today) {
+        let (book, findings) = bind(&list, entry, places, &parts, &today);
+        whole &= !findings
+            .iter()
+            .any(|(_, f)| matches!(f, Finding::LeftOut { .. }));
+        // the same words for every PDF would hide what else is said
+        let mut taken = Vec::new();
+        for (file, finding) in &findings {
+            if let Finding::TextFromPages { pages } = finding {
+                taken.push(format!("  {file} ({pages})"));
+            } else {
+                say(format!("{file}: {finding}"));
+            }
+        }
+        if !taken.is_empty() {
+            say("text taken from the pages of these files, without their layout – read it once; `pages = true` in the list keeps the pages as they look:".into());
+            taken.into_iter().for_each(&mut say);
+        }
+        match book {
             Err(why) => {
                 say(format!("NO BOOK: {why}"));
                 whole = false;
             }
-            Ok((book, findings)) => {
+            Ok(book) => {
                 say(format!(
                     "{} chapters, {} pictures",
                     book.chapters.len(),
                     book.pictures.len()
                 ));
-                whole &= !findings
-                    .iter()
-                    .any(|(_, f)| matches!(f, capita_books::model::Finding::LeftOut { .. }));
-                for (file, finding) in &findings {
-                    say(format!("{file}: {finding}"));
-                }
                 let mut gone = String::new();
                 let mut pdf = |paper| {
                     let made = apart.pdf(&book, paper, &fonts);
@@ -317,9 +365,13 @@ fn make(folder: &Path, list: &Path, out: &Path, fonts: Option<&Path>) -> Result<
     }
     let left: Vec<&String> = plan.left.iter().filter(|f| !shown.contains(*f)).collect();
     if !left.is_empty() {
-        println!("in no book:");
-        left.iter().for_each(|f| println!("  {f}"));
+        told.push("in no book:".into());
+        told.extend(left.iter().map(|f| format!("  {f}")));
     }
+    let report: String = told.iter().map(|l| plain(l) + "\n").collect();
+    let path = out.join("report.txt");
+    std::fs::write(&path, &report).map_err(at(&path))?;
+    print!("{report}");
     Ok(whole)
 }
 
@@ -329,7 +381,10 @@ fn run() -> Result<bool, String> {
     }
     match Cli::parse().command {
         Command::List { folder, each } => {
-            print!("{}", first(&files(&folder)?, each));
+            let mut told = Vec::new();
+            let names = files(&folder, &[], &mut told)?;
+            told.iter().for_each(|t| note(t));
+            print!("{}", first(&names, each));
             Ok(true)
         }
         Command::Make {
@@ -347,7 +402,8 @@ fn main() -> ExitCode {
         // the books are there, but something is missing in them
         Ok(false) => ExitCode::from(2),
         Err(problem) => {
-            eprintln!("capita-book: {problem}");
+            eprintln!("capita-book:");
+            problem.lines().for_each(note);
             ExitCode::FAILURE
         }
     }

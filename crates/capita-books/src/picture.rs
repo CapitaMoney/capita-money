@@ -47,6 +47,10 @@ pub fn clean(bytes: &[u8]) -> Result<Picture, String> {
     reader.limits(limits);
     let photo = matches!(reader.format(), Some(ImageFormat::Jpeg | ImageFormat::WebP));
     let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
+    // the limits above do not count the finished picture
+    if decoder.total_bytes() > MEMORY {
+        return Err("too many dots".into());
+    }
     let upright = decoder.orientation().map_err(|e| e.to_string())?;
     let mut picture = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
     if picture.width().max(picture.height()) > LONGEST {

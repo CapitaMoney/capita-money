@@ -132,6 +132,10 @@ pub struct Picture {
 pub struct Part {
     /// The title it gives itself.
     pub title: Option<String>,
+    /// The title is the first line of a plain text, perhaps "Dear Anna!":
+    /// it must not get lost if the seller names the chapter otherwise.
+    #[serde(default)]
+    pub title_is_line: bool,
     /// Its text.
     pub blocks: Vec<Block>,
     /// The pictures inside it.
@@ -220,6 +224,39 @@ pub enum Finding {
         /// How many.
         count: u32,
     },
+    /// Something in the file has no place in the book.
+    NotTaken {
+        /// What it is.
+        what: Lost,
+        /// The pages it stands on, if the file has any.
+        pages: Vec<u32>,
+    },
+    /// Lines that repeat at the head or the foot of the pages were left out.
+    HeadsLeftOut {
+        /// Some of them.
+        lines: Vec<String>,
+    },
+    /// So many more pictures are missing.
+    MoreMissing {
+        /// How many.
+        count: u32,
+    },
+}
+
+/// What a book has no place for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Lost {
+    /// A drawing or a diagram.
+    Drawing,
+    /// Letters nobody can tell.
+    Letters,
+    /// Words that run up or down the page.
+    Sideways,
+    /// Pictures smaller than a hundredth of the page, or too many of them.
+    SmallPictures,
+    /// Another document that the file only points to.
+    Inside,
 }
 
 impl std::fmt::Display for Finding {
@@ -241,7 +278,7 @@ impl std::fmt::Display for Finding {
             ),
             Self::TextFromPages { pages } => write!(
                 f,
-                "text taken from {pages} pages, without their layout – read it once; `pages = true` in the list keeps the pages as they look"
+                "text taken from its pages ({pages}), without their layout – read it once; `pages = true` in the list keeps the pages as they look"
             ),
             Self::DrawingsMissing { pages } => write!(
                 f,
@@ -255,6 +292,27 @@ impl std::fmt::Display for Finding {
             Self::FormulasAsText { count } => {
                 write!(f, "{count} formulas became plain text – check them")
             }
+            Self::NotTaken { what, pages } => {
+                let what = match what {
+                    Lost::Drawing => "a drawing or diagram",
+                    Lost::Letters => "letters without a meaning, often signs of a special font",
+                    Lost::Sideways => "words that run up or down the page",
+                    Lost::SmallPictures => "very small or very many pictures",
+                    Lost::Inside => "another document inside this one",
+                };
+                write!(f, "not taken over: {what}")?;
+                if pages.is_empty() {
+                    Ok(())
+                } else {
+                    write!(f, ": page {}", list(pages))
+                }
+            }
+            Self::HeadsLeftOut { lines } => write!(
+                f,
+                "left out, for they repeat at the head or foot of the pages: {}",
+                lines.join(" | ")
+            ),
+            Self::MoreMissing { count } => write!(f, "{count} more pictures are missing"),
         }
     }
 }
@@ -275,6 +333,28 @@ impl Run {
 pub fn words(runs: &[Run]) -> String {
     let all: String = runs.iter().map(|r| r.text.as_str()).collect();
     all.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Hands over every word in `blocks`, one paragraph after the other: the
+/// text, its notes, code and the words for pictures.
+pub fn letters(blocks: &[Block], hear: &mut dyn FnMut(&str)) {
+    fn said(runs: &[Run], hear: &mut dyn FnMut(&str)) {
+        hear(&runs.iter().map(|r| r.text.as_str()).collect::<String>());
+        for r in runs.iter().filter(|r| !r.note.is_empty()) {
+            said(&r.note, hear);
+        }
+    }
+    for block in blocks {
+        match block {
+            Block::Heading { runs, .. } | Block::Paragraph { runs } => said(runs, hear),
+            Block::List { items, .. } => items.iter().for_each(|i| letters(i, hear)),
+            Block::Quote { blocks } => letters(blocks, hear),
+            Block::Table { rows, .. } => rows.iter().flatten().for_each(|c| said(c, hear)),
+            Block::Code { text } => hear(text),
+            Block::Picture { alt, .. } | Block::Page { alt, .. } => hear(alt),
+            Block::Rule => {}
+        }
+    }
 }
 
 /// Everything in `blocks` that can be changed in place: each list of words

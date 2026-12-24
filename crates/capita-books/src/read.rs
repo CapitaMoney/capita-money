@@ -48,8 +48,10 @@ fn one(name: &str, bytes: &[u8], pages: bool) -> Result<Part, String> {
     } else if let Some(at) = start.windows(5).position(|w| w == b"%PDF-") {
         let bytes = bytes.get(at..).unwrap_or(bytes);
         // a mark can lie where no reader of words looks
-        if capita_marks::read(bytes).is_ok_and(|r| r.payload.is_some()) {
-            return Err(SOLD.into());
+        match capita_marks::read(bytes) {
+            Ok(found) if found.payload.is_some() => return Err(SOLD.into()),
+            Ok(_) => {}
+            Err(_) => return Err(UNSURE.into()),
         }
         let file = name.rsplit('/').next().unwrap_or(name);
         pdf::read(bytes, pages, file, &mut d)?;
@@ -74,11 +76,11 @@ fn one(name: &str, bytes: &[u8], pages: bool) -> Result<Part, String> {
     } else {
         words(name, bytes, &mut d)?;
     }
+    if d.too_long() {
+        return Err("more than ten million letters; split it".into());
+    }
     let part = d.done();
-    if capita_marks::text::find_frames(&all_words(&part))
-        .iter()
-        .any(|f| f.payload().is_some())
-    {
+    if marked(&all_words(&part)) {
         return Err(SOLD.into());
     }
     if part.blocks.is_empty() && part.title.is_none() {
@@ -87,9 +89,18 @@ fn one(name: &str, bytes: &[u8], pages: bool) -> Result<Part, String> {
     Ok(part)
 }
 
+/// `true` if there is the mark of a sale in `text`.
+pub(crate) fn marked(text: &str) -> bool {
+    let frames = capita_marks::text::find_frames(text);
+    frames.iter().any(|f| f.payload().is_some())
+}
+
+/// Said of a PDF that some readers open and others do not.
+const UNSURE: &str = "a damaged or locked PDF: nobody can tell if it is somebody's personal copy; print it into a new PDF";
+
 /// Said of a file that carries the mark of a sale (ADR 0019): making it
 /// into a new book would wash the mark off.
-const SOLD: &str = "it is somebody's personal copy, sold on the market";
+pub(crate) const SOLD: &str = "it is somebody's personal copy, sold on the market";
 
 /// A file of letters.
 fn text(bytes: &[u8]) -> Result<String, String> {
@@ -124,6 +135,10 @@ fn text(bytes: &[u8]) -> Result<String, String> {
 fn words(name: &str, bytes: &[u8], d: &mut Draft) -> Result<(), String> {
     let ending = ending(name);
     let text = text(bytes)?;
+    // also in what is not taken over, like the styles of a page
+    if marked(&text) {
+        return Err(SOLD.into());
+    }
     match ending.as_str() {
         "md" | "markdown" => html::markdown(&text, d)?,
         "html" | "htm" | "xhtml" => html::read(&text, d)?,
@@ -151,6 +166,7 @@ fn plain(text: &str, d: &mut Draft) {
         };
         if first && before.is_empty() && last.chars().count() < 80 && !last.ends_with(['.', ',']) {
             d.title = Some(draft::line(last));
+            d.title_is_line = true;
         } else {
             let filled = before.iter().filter(|l| l.chars().count() >= 55).count();
             let wrapped = filled.saturating_mul(2) > before.len();

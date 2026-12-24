@@ -89,6 +89,18 @@ fn deep_and_wide() {
         ),
         ("a.html", page("<b><i><a href=x>".repeat(4_000))),
         ("a.md", page(deep("> ", "", 30_000))),
+        // closed by a wrong name, behind a comment that is none, beside a table
+        ("a.html", page("<div></span>".repeat(60_000))),
+        ("a.html", page(format!("<!-->{}", "<div>".repeat(60_000)))),
+        ("a.html", page("<table><div>".repeat(20_000))),
+        // open letters are opened again in each paragraph
+        (
+            "a.html",
+            page(
+                (0..900).map(|i| format!("<b id={i}>")).collect::<String>()
+                    + &"<p>x".repeat(60_000),
+            ),
+        ),
         ("a.md", page("[".repeat(60_000))),
         ("a.md", page("[^1]: [^1]\n\n[^1]".repeat(3_000))),
         ("a.txt", page("a\n".repeat(30_000))),

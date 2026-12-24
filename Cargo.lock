@@ -1734,6 +1734,7 @@ dependencies = [
  "ego-tree",
  "encoding_rs",
  "hayro",
+ "html5ever",
  "image",
  "pulldown-cmark",
  "roxmltree",

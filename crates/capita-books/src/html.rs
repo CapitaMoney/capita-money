@@ -5,54 +5,70 @@
 //!
 //! A page is read with the rules of browsers (html5ever), so it is as
 //! forgiving as they are. Taken over: words, headings, lists, tables,
-//! pictures, links. Scripts, styles, forms, frames and hidden parts are not
-//! even looked at, and nothing is fetched.
+//! pictures, links. Scripts, styles, buttons, frames and hidden parts are
+//! left aside, and nothing is fetched.
 
 use crate::draft::{strip_word, Draft, DEEPEST};
 use crate::model::{Block, Dress, Run};
-use capita_marks::xml::{scan, Tok};
-use ego_tree::NodeRef;
+use ego_tree::{NodeId, NodeRef};
+use html5ever::driver::{parse_document, ParseOpts};
+use html5ever::tendril::TendrilSink;
 use pulldown_cmark::{html::push_html, Options, Parser};
 use scraper::node::{Element, Node};
-use scraper::Html;
-use std::collections::BTreeMap;
+use scraper::{Html, HtmlTreeSink};
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
-/// Most elements open at once. A page of people has some dozens; the rules
-/// of browsers take the square of the time for each more.
-const OPEN: usize = 1_000;
+/// Deepest that elements lie in each other. In a page of people it is some
+/// dozens; the rules of browsers take the square of the time for each more.
+const DEEP: u32 = 1_000;
+/// Most elements and pieces of text of one page.
+const PIECES: usize = 3_000_000;
+/// The page is read in pieces of this size, in letters; between two of them
+/// is a look at what came out.
+const STEP: usize = 4_096;
 
-/// `true` if more than [`OPEN`] elements lie in each other. Those that
-/// people leave open without harm do not count.
-fn too_deep(page: &str) -> bool {
-    let mut open = 0usize;
-    scan(page).into_iter().any(|piece| {
-        match piece.tok {
-            Tok::Open { name, .. } if !left_open(name) => open = open.saturating_add(1),
-            Tok::Close { name, .. } if !left_open(name) => open = open.saturating_sub(1),
-            _ => {}
+/// The page as browsers understand it.
+fn tree(page: &str) -> Result<Html, String> {
+    let sink = HtmlTreeSink::new(Html::new_document());
+    let mut parser = parse_document(sink, ParseOpts::default());
+    let mut depth: HashMap<NodeId, u32> = HashMap::new();
+    let mut rest = page;
+    while !rest.is_empty() {
+        let end = (STEP..rest.len())
+            .find(|i| rest.is_char_boundary(*i))
+            .unwrap_or(rest.len());
+        let (piece, after) = rest.split_at(end);
+        rest = after;
+        parser.process(piece.into());
+        let html = parser.tokenizer.sink.sink.0.borrow();
+        let new = html.tree.nodes().len().saturating_sub(depth.len());
+        let mut fresh: Vec<_> = html.tree.nodes().rev().take(new).collect();
+        fresh.reverse();
+        for node in fresh {
+            // what lies around was made before, or is looked for
+            let around = node.parent().map_or(0, |p| {
+                let deep = || p.ancestors().count().try_into().unwrap_or(u32::MAX);
+                depth.get(&p.id()).copied().unwrap_or_else(deep)
+            });
+            depth.insert(node.id(), around.saturating_add(1));
+            if around > DEEP {
+                return Err("its parts lie too deep in each other".into());
+            }
         }
-        open > OPEN
-    })
-}
-
-fn left_open(name: &str) -> bool {
-    const NAMES: [&str; 24] = [
-        "p", "li", "dt", "dd", "tr", "td", "th", "thead", "tbody", "tfoot", "option", "br", "hr",
-        "img", "input", "meta", "link", "col", "area", "base", "wbr", "source", "param", "embed",
-    ];
-    NAMES.iter().any(|n| n.eq_ignore_ascii_case(name))
+        if depth.len() > PIECES {
+            return Err("too many pieces in one page; split it".into());
+        }
+    }
+    Ok(parser.finish())
 }
 
 /// Reads a page into `draft`.
 ///
 /// # Errors
-/// If its elements lie too deep in each other.
+/// If its elements lie too deep in each other, or nothing is in it.
 pub(crate) fn read(page: &str, draft: &mut Draft) -> Result<(), String> {
-    if too_deep(page) {
-        return Err("its parts lie too deep in each other".into());
-    }
-    let page = Html::parse_document(page);
+    let page = tree(page)?;
     let mut notes = BTreeMap::new();
     // Markdown's footnotes stand somewhere in the text, each under its name.
     for node in page.tree.root().descendants() {
@@ -73,7 +89,12 @@ pub(crate) fn read(page: &str, draft: &mut Draft) -> Result<(), String> {
         }
     }
     let notes = Rc::new(notes);
-    Walk { draft, notes }.children(page.tree.root(), &Dress::default(), 0);
+    let mut walk = Walk { draft, notes };
+    walk.children(page.tree.root(), &Dress::default(), 0);
+    // the name of a page is not its text
+    if draft.is_empty() {
+        return Err("nothing to read in it".into());
+    }
     Ok(())
 }
 
@@ -165,7 +186,7 @@ impl Walk<'_> {
         match e.name() {
             // not for readers, or nothing a book can show
             "head" | "script" | "style" | "template" | "noscript" | "iframe" | "frame"
-            | "object" | "embed" | "applet" | "nav" | "form" | "button" | "select" | "textarea"
+            | "object" | "embed" | "applet" | "nav" | "button" | "select" | "textarea"
             | "input" | "dialog" | "link" | "meta" => {}
             what @ ("svg" | "canvas" | "video" | "audio") => {
                 self.draft
@@ -173,7 +194,13 @@ impl Walk<'_> {
             }
             "math" => {
                 self.draft.formula();
-                self.draft.say(&text_of(node), &dress);
+                // the same formula often comes along as TeX
+                let named = |n: &NodeRef<'_, Node>| {
+                    let e = n.value().as_element();
+                    e.is_some_and(|e| e.name() == "annotation")
+                };
+                let words = node.descendants().find(named).unwrap_or(node);
+                self.draft.say(&text_of(words), &dress);
             }
             name @ ("h1" | "h2" | "h3" | "h4" | "h5" | "h6") => {
                 let level = name.bytes().last().map_or(1, |b| b.saturating_sub(b'0'));
@@ -221,8 +248,12 @@ impl Walk<'_> {
             }
             "img" => {
                 let alt = e.attr("alt").unwrap_or("");
-                if let Some(src) = e.attr("src") {
-                    self.draft.named_picture(src, alt);
+                // pages that load late keep the address elsewhere
+                match e.attr("src").or_else(|| e.attr("data-src")) {
+                    Some(src) => self.draft.named_picture(src, alt),
+                    None => self
+                        .draft
+                        .no_picture(alt, "the page does not say where it is"),
                 }
             }
             "ul" | "ol" | "menu" => {
@@ -254,7 +285,9 @@ impl Walk<'_> {
             "table" => self.table(node, &dress, depth),
             "p" | "div" | "section" | "article" | "main" | "header" | "footer" | "aside"
             | "address" | "figure" | "figcaption" | "center" | "body" | "li" | "dd" | "dl"
-            | "details" | "summary" | "caption" | "fieldset" => self.block(node, &dress, depth),
+            | "details" | "summary" | "caption" | "form" | "fieldset" => {
+                self.block(node, &dress, depth)
+            }
             _ => self.children(node, &dress, depth),
         }
     }

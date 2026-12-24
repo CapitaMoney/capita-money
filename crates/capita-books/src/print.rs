@@ -9,7 +9,7 @@
 //! a font for and marks headings, lists and tables for screen readers. It
 //! gets one fixed template (`book.typ`) and the book as data.
 
-use crate::model::{visit, Book, Run, Shown};
+use crate::model::{letters, Book};
 use crate::{MakeError, Paper};
 use std::collections::BTreeSet;
 use typst::diag::{FileError, FileResult};
@@ -102,22 +102,12 @@ fn missing(book: &Book, fonts: &[Font]) -> (BTreeSet<char>, usize) {
             *n = n.saturating_add(1);
         }
     };
-    fn runs(list: &[Run], count: &mut dyn FnMut(&str)) {
-        for r in list {
-            count(&r.text);
-            runs(&r.note, count);
-        }
-    }
     for t in [&book.title, &book.subtitle, &book.author, &book.imprint] {
         count(t);
     }
     for c in &book.chapters {
         count(&c.title);
-        visit(
-            &mut c.blocks.clone(),
-            &mut |r| runs(r, &mut count),
-            &mut |_: &mut Shown| {},
-        );
+        letters(&c.blocks, &mut count);
     }
     let all: usize = seen.values().sum();
     // joiners, direction marks and the like have no shape and need none

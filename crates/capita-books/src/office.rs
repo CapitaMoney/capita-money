@@ -9,7 +9,9 @@
 //! (the book gets its own). A file with macros is refused.
 
 use crate::draft::{Draft, DEEPEST};
-use crate::model::{Block, Dress};
+use crate::model::{Block, Dress, Lost};
+use crate::picture;
+use crate::read::{marked, SOLD};
 use roxmltree::{Document, Node, ParsingOptions};
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read};
@@ -19,6 +21,8 @@ use zip::ZipArchive;
 const PIECE: u64 = 128 * 1024 * 1024;
 /// Most pieces of XML in one document.
 const NODES: u32 = 4_000_000;
+/// The main piece of a DOCX.
+const TEXT: &str = "text";
 /// Said of a file with macros.
 const MACROS: &str = "it carries macros (small programs); save it without them";
 
@@ -104,8 +108,12 @@ struct Word<'a> {
     styles: BTreeMap<String, Style>,
     /// list number and level → first number; dots are not in here
     numbers: BTreeMap<(String, u8), u32>,
-    /// id → where it leads
-    links: BTreeMap<String, String>,
+    /// number of the next item, for a list that goes on after a paragraph
+    counts: BTreeMap<(String, u8), u32>,
+    /// piece of the file and id → where it leads
+    links: BTreeMap<(&'static str, String), String>,
+    /// The piece that is being read.
+    piece: &'static str,
     notes: BTreeMap<(&'static str, String), El<'a>>,
     archive: Archive<'a>,
 }
@@ -219,11 +227,27 @@ pub(crate) fn docx(mut archive: Archive<'_>, draft: &mut Draft) -> Result<(), St
         return Err(MACROS.into());
     }
     let body = archive.text("word/document.xml")?;
+    if marked(&body) {
+        return Err(SOLD.into());
+    }
     let body = xml(&body)?;
     let mut optional = |name: &str| archive.text(name).unwrap_or_else(|_| "<none/>".into());
     let styles = optional("word/styles.xml");
     let numbers = optional("word/numbering.xml");
-    let links = optional("word/_rels/document.xml.rels");
+    let mut links = BTreeMap::new();
+    for (piece, rels) in [
+        (TEXT, "word/_rels/document.xml.rels"),
+        ("footnote", "word/_rels/footnotes.xml.rels"),
+        ("endnote", "word/_rels/endnotes.xml.rels"),
+    ] {
+        let rels = optional(rels);
+        let all = xml(&rels)?;
+        for r in all.root_element().children() {
+            if let (Some(id), Some(to)) = (attr(r, "Id"), attr(r, "Target")) {
+                links.insert((piece, id.to_owned()), to.to_owned());
+            }
+        }
+    }
     let feet = optional("word/footnotes.xml");
     let ends = optional("word/endnotes.xml");
     let (feet, ends) = (xml(&feet)?, xml(&ends)?);
@@ -236,15 +260,12 @@ pub(crate) fn docx(mut archive: Archive<'_>, draft: &mut Draft) -> Result<(), St
             }
         }
     }
-    let links = xml(&links)?
-        .root_element()
-        .children()
-        .filter_map(|r| Some((attr(r, "Id")?.to_owned(), attr(r, "Target")?.to_owned())))
-        .collect();
     let mut word = Word {
         styles: word_styles(&xml(&styles)?),
         numbers: word_numbers(&xml(&numbers)?),
+        counts: BTreeMap::new(),
         links,
+        piece: TEXT,
         notes,
         archive,
     };
@@ -272,15 +293,24 @@ impl Word<'_> {
         let deeper = depth.saturating_add(1);
         let mut items: Vec<Item> = Vec::new();
         for n in parent.children().filter(Node::is_element) {
-            if name(n) == "p" {
-                if let Some(item) = self.paragraph(n, draft, deeper) {
-                    items.push(item);
+            match name(n) {
+                "p" => {
+                    match self.paragraph(n, draft, deeper) {
+                        Some(Ok(item)) => items.push(item),
+                        Some(Err(blocks)) => {
+                            write_lists(std::mem::take(&mut items), draft);
+                            draft.extend(blocks);
+                        }
+                        None => {}
+                    }
                     continue;
                 }
-                continue;
+                "tbl" | "sdt" | "body" | "sdtContent" | "ins" | "moveTo" | "customXml"
+                | "smartTag" | "altChunk" => write_lists(std::mem::take(&mut items), draft),
+                _ => {}
             }
-            write_lists(std::mem::take(&mut items), draft);
             match name(n) {
+                "altChunk" => draft.lose(Lost::Inside),
                 "tbl" => {
                     let mut rows = Vec::new();
                     let mut header = false;
@@ -314,8 +344,14 @@ impl Word<'_> {
         write_lists(items, draft);
     }
 
-    /// One paragraph; one of a list comes back instead of being written.
-    fn paragraph(&mut self, p: El<'_>, draft: &mut Draft, depth: usize) -> Option<Item> {
+    /// One paragraph: an item of a list, or what else it holds; `None` if
+    /// that is nothing.
+    fn paragraph(
+        &mut self,
+        p: El<'_>,
+        draft: &mut Draft,
+        depth: usize,
+    ) -> Option<Result<Item, Vec<Block>>> {
         let look = child(p, "pPr");
         let style = look
             .and_then(|l| child(l, "pStyle"))
@@ -333,24 +369,32 @@ impl Word<'_> {
             .and_then(list_of)
             .or_else(|| self.style(style, |s| s.list.clone()))
             .filter(|(id, _)| id != "0");
-        if let Some(level) = heading {
-            draft.end();
-            self.runs(p, draft, &Dress::default(), depth);
-            draft.end_heading(level);
+        let blocks = draft.apart(|d| {
+            self.runs(p, d, &Dress::default(), depth);
+            if let Some(level) = heading {
+                d.end_heading(level);
+            }
+        });
+        if blocks.is_empty() {
             return None;
         }
-        let Some((id, level)) = list else {
-            self.runs(p, draft, &Dress::default(), depth);
-            draft.end();
-            return None;
+        let Some((id, level)) = list.filter(|_| heading.is_none()) else {
+            return Some(Err(blocks));
         };
-        let blocks = draft.apart(|d| self.runs(p, d, &Dress::default(), depth));
-        let from = self.numbers.get(&(id, level)).copied();
-        Some(Item {
+        // what lies deeper is counted anew
+        self.counts.retain(|(i, l), _| *i != id || *l <= level);
+        let key = (id, level);
+        let from = self.numbers.get(&key).map(|first| {
+            let next = self.counts.entry(key).or_insert(*first);
+            let this = *next;
+            *next = this.saturating_add(1);
+            this
+        });
+        Some(Ok(Item {
             level,
             from,
             blocks,
-        })
+        }))
     }
 
     fn runs(&mut self, parent: El<'_>, draft: &mut Draft, dress: &Dress, depth: usize) {
@@ -376,6 +420,11 @@ impl Word<'_> {
                 }
                 "t" => draft.say(&text_of(n), dress),
                 "tab" | "ptab" => draft.say(" ", dress),
+                // a sign of a special font: its lists' dots are known
+                "sym" => match attr(n, "char") {
+                    Some("F0B7" | "F0A7" | "00B7") => draft.say("•", dress),
+                    _ => draft.lose(Lost::Letters),
+                },
                 "noBreakHyphen" => draft.say("\u{2011}", dress),
                 "softHyphen" => draft.say("\u{ad}", dress),
                 "br" | "cr" if attr(n, "type").is_none_or(|t| t == "textWrapping") => {
@@ -384,7 +433,7 @@ impl Word<'_> {
                 "hyperlink" => {
                     let mut dress = dress.clone();
                     dress.to = attr(n, "id")
-                        .and_then(|id| self.links.get(id))
+                        .and_then(|id| self.links.get(&(self.piece, id.to_owned())))
                         .and_then(|to| draft.link(to));
                     self.runs(n, draft, &dress, deeper);
                 }
@@ -397,11 +446,28 @@ impl Word<'_> {
                     let id = attr(n, "id").unwrap_or("").to_owned();
                     // taken out: a note is written once, never inside itself
                     if let Some(note) = self.notes.remove(&(kind, id)) {
+                        let around = std::mem::replace(&mut self.piece, kind);
                         let runs = draft.apart_as_runs(|d| self.blocks(note, d, deeper));
+                        self.piece = around;
                         draft.note(runs);
                     }
                 }
-                "drawing" | "pict" | "object" => self.drawing(n, draft, deeper),
+                "drawing" | "pict" | "object" => {
+                    let alt = n
+                        .descendants()
+                        .find(|d| name(*d) == "docPr")
+                        .and_then(|d| attr(d, "descr"))
+                        .unwrap_or("");
+                    if !self.drawing(n, draft, alt, deeper) {
+                        draft.lose(Lost::Drawing);
+                    }
+                }
+                // how a word is spoken, above it
+                "rt" => {
+                    draft.say(" (", dress);
+                    self.runs(n, draft, dress, deeper);
+                    draft.say(")", dress);
+                }
                 "AlternateContent" => {
                     if let Some(first) = child(n, "Choice") {
                         self.runs(first, draft, dress, deeper);
@@ -420,27 +486,36 @@ impl Word<'_> {
         }
     }
 
-    fn drawing(&mut self, n: El<'_>, draft: &mut Draft, depth: usize) {
-        let alt = n
-            .descendants()
-            .find(|d| name(*d) == "docPr")
-            .and_then(|d| attr(d, "descr"))
-            .unwrap_or("");
-        for d in n.descendants() {
+    /// The pictures and the text in a drawing; `false` if there are none.
+    fn drawing(&mut self, parent: El<'_>, draft: &mut Draft, alt: &str, depth: usize) -> bool {
+        if depth > DEEPEST {
+            return false;
+        }
+        let deeper = depth.saturating_add(1);
+        let mut any = false;
+        for d in parent.children().filter(Node::is_element) {
             let id = match name(d) {
                 "blip" => attr(d, "embed"),
                 "imagedata" => attr(d, "id"),
                 // a box with text of its own
                 "txbxContent" => {
-                    let boxed = draft.apart(|draft| self.blocks(d, draft, depth));
+                    let boxed = draft.apart(|draft| self.blocks(d, draft, deeper));
+                    any |= !boxed.is_empty();
                     draft.extend(boxed);
-                    return;
+                    continue;
                 }
-                _ => None,
+                // the same once more, for old programs
+                "Fallback" => continue,
+                _ => {
+                    any |= self.drawing(d, draft, alt, deeper);
+                    continue;
+                }
             };
-            let Some(target) = id.and_then(|id| self.links.get(id)) else {
+            let id = id.unwrap_or("").to_owned();
+            let Some(target) = self.links.get(&(self.piece, id)) else {
                 continue;
             };
+            any = true;
             let target = target.trim_start_matches('/');
             let inside = match target.strip_prefix("word/") {
                 Some(_) => target.to_owned(),
@@ -451,6 +526,7 @@ impl Word<'_> {
                 Err(_) => draft.no_picture(target, "it is not in the file"),
             }
         }
+        any
     }
 }
 
@@ -460,13 +536,18 @@ fn write_lists(items: Vec<Item>, draft: &mut Draft) {
     while let Some(first) = rest.peek() {
         // one list goes on while its items lie as deep or deeper
         let (level, from) = (first.level, first.from);
+        // and are counted on
+        let mut next = from;
         let mut groups: Vec<(Vec<Block>, Vec<Item>)> = Vec::new();
-        while let Some(item) = rest.next_if(|i| {
-            i.level > level || (i.level == level && i.from.is_some() == from.is_some())
-        }) {
+        while let Some(item) =
+            rest.next_if(|i| i.level > level || (i.level == level && i.from == next))
+        {
             match groups.last_mut() {
                 Some((_, below)) if item.level > level => below.push(item),
-                _ => groups.push((item.blocks, Vec::new())),
+                _ => {
+                    next = item.from.map(|n| n.saturating_add(1));
+                    groups.push((item.blocks, Vec::new()));
+                }
             }
         }
         draft.list(from, groups, |d, (blocks, below)| {
@@ -485,7 +566,29 @@ struct Writer<'a> {
     titles: Vec<String>,
     /// list style → first number of its first level
     numbered: BTreeMap<String, u32>,
+    /// list style → number of the next item, for a list that goes on
+    counts: BTreeMap<String, u32>,
     archive: Archive<'a>,
+}
+
+/// Drawings of LibreOffice; some hold text.
+fn is_drawing(name: &str) -> bool {
+    matches!(
+        name,
+        "custom-shape"
+            | "g"
+            | "rect"
+            | "circle"
+            | "ellipse"
+            | "line"
+            | "polyline"
+            | "polygon"
+            | "regular-polygon"
+            | "path"
+            | "connector"
+            | "caption"
+            | "measure"
+    )
 }
 
 /// Reads an ODT into `draft`.
@@ -504,6 +607,9 @@ pub(crate) fn odt(mut archive: Archive<'_>, draft: &mut Draft) -> Result<(), Str
         return Err("it is locked with a password".into());
     }
     let content = archive.text("content.xml")?;
+    if marked(&content) {
+        return Err(SOLD.into());
+    }
     let content = xml(&content)?;
     let common = archive
         .text("styles.xml")
@@ -513,6 +619,7 @@ pub(crate) fn odt(mut archive: Archive<'_>, draft: &mut Draft) -> Result<(), Str
         looks: BTreeMap::new(),
         titles: vec!["Title".into()],
         numbered: BTreeMap::new(),
+        counts: BTreeMap::new(),
         archive,
     };
     for doc in [&common, &content] {
@@ -536,10 +643,9 @@ pub(crate) fn odt(mut archive: Archive<'_>, draft: &mut Draft) -> Result<(), Str
             }
         }
     }
-    if let Some(body) = content
-        .descendants()
-        .find(|n| name(*n) == "text" && !n.is_text())
-    {
+    // styles for numbers and dates have pieces called "text" too
+    let body = child(content.root_element(), "body").and_then(|b| child(b, "text"));
+    if let Some(body) = body {
         writer.blocks(body, draft, None, 0);
     }
     Ok(())
@@ -595,11 +701,22 @@ impl Writer<'_> {
                 }
                 "list" => {
                     let style = attr(n, "style-name").or(list);
-                    let from = style.and_then(|s| self.numbered.get(s)).copied();
+                    let first = style.and_then(|s| self.numbered.get(s)).copied();
                     let items: Vec<_> = n
                         .children()
                         .filter(|n| matches!(name(*n), "list-item" | "list-header"))
                         .collect();
+                    let goes_on = attr(n, "continue-numbering") == Some("true")
+                        || attr(n, "continue-list").is_some();
+                    let from = first.map(|first| {
+                        let next = self.counts.get(style.unwrap_or("")).copied();
+                        next.filter(|_| goes_on).unwrap_or(first)
+                    });
+                    if let (Some(from), Some(style)) = (from, style) {
+                        let many = u32::try_from(items.len()).unwrap_or(u32::MAX);
+                        self.counts
+                            .insert(style.to_owned(), from.saturating_add(many));
+                    }
                     draft.end();
                     draft.list(from, items, |d, item| self.blocks(item, d, style, deeper));
                 }
@@ -609,7 +726,11 @@ impl Writer<'_> {
                     self.rows(n, draft, &mut rows, &mut header, deeper);
                     draft.table(header, rows);
                 }
-                "section" | "numbered-paragraph" | "index-body" => {
+                "section" | "numbered-paragraph" | "index-body" | "bibliography" => {
+                    self.blocks(n, draft, list, deeper);
+                }
+                shape if is_drawing(shape) => {
+                    draft.lose(Lost::Drawing);
                     self.blocks(n, draft, list, deeper);
                 }
                 "frame" => {
@@ -689,6 +810,11 @@ impl Writer<'_> {
                     }
                 }
                 "frame" => self.frame(n, draft, deeper),
+                shape if is_drawing(shape) => {
+                    draft.lose(Lost::Drawing);
+                    let boxed = draft.apart(|d| self.blocks(n, d, None, deeper));
+                    draft.extend(boxed);
+                }
                 "soft-page-break" | "annotation" | "annotation-end" | "tracked-changes"
                 | "change" | "bookmark" => {}
                 _ => self.runs(n, draft, dress, deeper),
@@ -702,28 +828,49 @@ impl Writer<'_> {
             .find_map(|k| child(n, k))
             .map(text_of)
             .unwrap_or_default();
+        // several forms of one thing: the first that can be read
+        let mut why = None;
         for c in n.children() {
+            let href = attr(c, "href").unwrap_or("").trim_start_matches("./");
             match name(c) {
-                // several forms of one picture: the first that can be read
-                "image" => {
-                    let target = attr(c, "href").unwrap_or("").trim_start_matches("./");
-                    match self.archive.get(target) {
-                        Ok(bytes) => draft.picture(&bytes, target, &alt),
-                        Err(_) => draft.no_picture(target, "it is not in the file"),
-                    }
-                    return;
-                }
+                "image" => match self.archive.get(href).map(|b| picture::clean(&b)) {
+                    Ok(Ok(picture)) => return draft.drawn(picture, &alt),
+                    Ok(Err(no)) => why = Some((href, no)),
+                    Err(_) => why = Some((href, "it is not in the file".into())),
+                },
                 "text-box" => {
                     let boxed = draft.apart(|d| self.blocks(c, d, None, depth));
-                    draft.extend(boxed);
-                    return;
+                    return draft.extend(boxed);
                 }
                 "object" => {
-                    draft.formula();
-                    return;
+                    if let Some(words) = self.formula(c, href) {
+                        draft.formula();
+                        return draft.say(&words, &Dress::default());
+                    }
                 }
                 _ => {}
             }
         }
+        match why {
+            Some((name, why)) => draft.no_picture(name, &why),
+            None => draft.lose(Lost::Drawing),
+        }
+    }
+
+    /// The words of a formula, in the file or in a file inside it; `None`
+    /// if the object is something else, like a diagram.
+    fn formula(&mut self, object: El<'_>, href: &str) -> Option<String> {
+        fn said(math: El<'_>) -> String {
+            // what the writer typed, if it comes along
+            let typed = math.descendants().find(|n| name(*n) == "annotation");
+            text_of(typed.unwrap_or(math))
+        }
+        if let Some(math) = child(object, "math") {
+            return Some(said(math));
+        }
+        let inside = self.archive.text(&format!("{href}/content.xml")).ok()?;
+        let inside = xml(&inside).ok()?;
+        let root = inside.root_element();
+        (name(root) == "math").then(|| said(root))
     }
 }

@@ -5,11 +5,11 @@
 
 mod samples;
 
-use capita_books::bind::{bind, Read};
+use capita_books::bind::{bind, Findings, Read};
 use capita_books::list::{counted, first, List};
-use capita_books::model::{words, Block, Book, Chapter, Finding, Part, Run, Shown};
+use capita_books::model::{words, Block, Book, Chapter, Finding, Lost, Part, Run, Shown};
 use capita_books::read::read;
-use capita_books::{epub::epub, print::pdf, Paper};
+use capita_books::{epub::epub, print::pdf, MakeError, Paper};
 use capita_goods::registry::{Match, Print};
 use capita_marks::payload::Payload;
 use capita_prints::Prints;
@@ -25,6 +25,10 @@ fn text(part: &Part) -> String {
     serde_json::to_string(&part.blocks).unwrap()
 }
 
+fn bound((book, told): (Result<Book, MakeError>, Findings)) -> (Book, Findings) {
+    (book.unwrap(), told)
+}
+
 /// The books of the sample list, and what their seller is told.
 fn books() -> Vec<(Book, Vec<(String, Finding)>)> {
     let files = course();
@@ -38,7 +42,7 @@ fn books() -> Vec<(Book, Vec<(String, Finding)>)> {
     list.book
         .iter()
         .zip(&plan.books)
-        .map(|(b, places)| bind(&list, b, places, &parts, "2026-01-01").unwrap())
+        .map(|(b, places)| bound(bind(&list, b, places, &parts, "2026-01-01")))
         .collect()
 }
 
@@ -328,7 +332,13 @@ fn marks_and_prints_work_on_both_forms() {
     )
     .unwrap();
     let plan = list.plan(&["tale.txt".into()]).unwrap();
-    let (tales, _) = bind(&list, &list.book[0], &plan.books[0], &parts, "2026-12-24").unwrap();
+    let (tales, _) = bound(bind(
+        &list,
+        &list.book[0],
+        &plan.books[0],
+        &parts,
+        "2026-12-24",
+    ));
     let rules = capita_rules::alpha::goods().unwrap();
     let payload = Payload::for_sale(
         b"a secret of the market service, 32+ bytes long",
@@ -370,13 +380,193 @@ fn marks_and_prints_work_on_both_forms() {
     // a marked copy is no material for a new book, whatever its form
     for file in &all {
         let copy = capita_marks::personalise(file, &payload).unwrap();
-        let name = if copy.starts_with(b"%PDF") {
-            "x.pdf"
-        } else {
-            "x.txt"
-        };
-        assert!(read(name, &copy, false).is_err(), "washed the mark off");
+        let why = read("x.txt", &copy, false).unwrap_err();
+        let book = why.contains("e-book already");
+        assert!(book || why.contains("personal copy"), "{why}");
     }
+    // nor are its words, wherever somebody puts them
+    let copy = capita_marks::personalise(all.last().unwrap(), &payload).unwrap();
+    let copy = String::from_utf8(copy).unwrap();
+    let sold = |name: &str, text: String| {
+        let why = read(name, text.as_bytes(), false).unwrap_err();
+        assert!(why.contains("personal copy"), "{name}: {why}");
+    };
+    sold("a.md", format!("# T\n\n```\n{copy}\n```\n"));
+    sold("a.html", format!("<h1>{copy}</h1><p>x</p>"));
+    sold("a.html", format!("<style>/*{copy}*/</style><p>x</p>"));
+    sold("a.txt", format!("{copy}\n\nmore"));
+}
+
+/// The document of a DOCX with `body` in it.
+fn word(body: &str) -> Part {
+    let numbers = "<n><abstractNum abstractNumId=\"0\"><lvl ilvl=\"0\"><numFmt val=\"decimal\"/></lvl></abstractNum><num numId=\"1\"><abstractNumId val=\"0\"/></num></n>";
+    let notes = "<f><footnote id=\"1\"><p><hyperlink id=\"r1\"><r><t>right</t></r></hyperlink></p><tbl><tr><tc><p><r><t>in a table</t></r></p></tc></tr></tbl></footnote></f>";
+    let rels = |to: &str| format!("<R><R Id=\"r1\" Target=\"https://{to}.example/\"/></R>");
+    let body = format!("<d><body>{body}</body></d>");
+    let file = archive(&[
+        ("word/document.xml", body.as_bytes()),
+        ("word/numbering.xml", numbers.as_bytes()),
+        ("word/footnotes.xml", notes.as_bytes()),
+        ("word/_rels/document.xml.rels", rels("wrong").as_bytes()),
+        ("word/_rels/footnotes.xml.rels", rels("right").as_bytes()),
+    ]);
+    part("a.docx", &file)
+}
+
+#[test]
+fn lists_of_word_stay_where_they_are_and_count_on() {
+    let p = |t: &str| format!("<p><r><t>{t}</t></r></p>");
+    let i = |t: &str| {
+        format!(
+            "<p><pPr><numPr><ilvl val=\"0\"/><numId val=\"1\"/></numPr></pPr><r><t>{t}</t></r></p>"
+        )
+    };
+    let body = [p("AAA"), i("one"), i("two"), p("BBB"), i("three"), p("CCC")].concat();
+    let got: Vec<String> = word(&body)
+        .blocks
+        .iter()
+        .map(|b| match b {
+            Block::Paragraph { runs } => words(runs),
+            Block::List { from, items } => format!("{} from {from:?}", items.len()),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        got,
+        ["AAA", "2 from Some(1)", "BBB", "1 from Some(3)", "CCC"]
+    );
+}
+
+#[test]
+fn nothing_of_a_letter_vanishes_without_a_word() {
+    let boxed = "<txbxContent><p><r><t>box</t></r></p></txbxContent>";
+    let p = word(&format!(
+        "<p><r><t>x</t><footnoteReference id=\"1\"/><drawing>{boxed}{boxed}</drawing></r></p>\
+         <p><r><drawing><chart/></drawing><sym char=\"F0B7\"/><sym char=\"F04A\"/></r></p>"
+    ));
+    let json = text(&p);
+    assert_eq!(json.matches("box").count(), 2, "{json}");
+    assert!(json.contains("in a table") && json.contains('•'), "{json}");
+    assert!(json.contains("right.example") && !json.contains("wrong.example"));
+    let gone = |p: &Part, what| {
+        p.findings.contains(&Finding::NotTaken {
+            what,
+            pages: Vec::new(),
+        })
+    };
+    assert!(gone(&p, Lost::Drawing) && gone(&p, Lost::Letters));
+
+    // a letter of LibreOffice with a form of numbers, a formula, a diagram
+    let content = "<c><automatic-styles><number-style name=\"N1\"><text>.</text></number-style>\
+        <list-style name=\"L\"><list-level-style-number num-format=\"1\"/></list-style></automatic-styles>\
+        <body><text><h outline-level=\"1\">Sums</h><p>Look: <frame><object href=\"./Object 1\"/><image href=\"no.svm\"/></frame></p>\
+        <list style-name=\"L\"><list-item><p>a</p></list-item></list><p>between</p>\
+        <list style-name=\"L\" continue-numbering=\"true\"><list-item><p>b</p></list-item></list>\
+        <p><frame><object href=\"./Object 2\"/></frame></p><custom-shape><p>on a star</p></custom-shape></text></body></c>";
+    let file = archive(&[
+        ("mimetype", b"application/vnd.oasis.opendocument.text"),
+        ("content.xml", content.as_bytes()),
+        (
+            "Object 1/content.xml",
+            b"<math><mi>a</mi><annotation>a over b</annotation></math>",
+        ),
+        ("Object 2/content.xml", b"<chart/>"),
+    ]);
+    let p = part("a.odt", &file);
+    let json = text(&p);
+    assert_eq!(p.title.as_deref(), Some("Sums"));
+    assert!(
+        json.contains("Look: a over b") && json.contains("on a star"),
+        "{json}"
+    );
+    assert!(p
+        .blocks
+        .iter()
+        .any(|b| matches!(b, Block::List { from: Some(2), .. })));
+    assert!(gone(&p, Lost::Drawing));
+    assert!(p.findings.contains(&Finding::FormulasAsText { count: 1 }));
+}
+
+#[test]
+fn nothing_of_a_page_vanishes_without_a_word() {
+    // old pages lie in a form as a whole
+    let p = part(
+        "a.html",
+        b"<title>T</title><form><p>words</p><img data-src='b.png'></form>",
+    );
+    assert!(text(&p).contains("words") && text(&p).contains("b.png"));
+    let empty = read("a.html", b"<title>T</title><script>x</script>", false);
+    assert!(empty.unwrap_err().contains("nothing to read"));
+    let p = part("a.md", b"x[^1]\n\n[^1]: note\n\n    - one\n    - two\n");
+    assert!(text(&p).contains("two"));
+    let many: String = (0..300)
+        .map(|i| format!("<img src='https://x.example/{i}'>"))
+        .collect();
+    let p = part(
+        "a.html",
+        format!("<p>x</p>{many}<a href='https://y.example'>y</a>").as_bytes(),
+    );
+    assert!(p.findings.contains(&Finding::MoreMissing { count: 100 }));
+    assert!(p
+        .findings
+        .iter()
+        .any(|f| matches!(f, Finding::LinksOutside { .. })));
+    // a small file that says one note without end
+    let long = format!(
+        "{}\n\n[^1]: {}\n",
+        "x[^1] ".repeat(3_000),
+        "long ".repeat(2_000)
+    );
+    assert!(read("a.md", long.as_bytes(), false)
+        .unwrap_err()
+        .contains("ten million"));
+}
+
+#[test]
+fn a_book_keeps_first_lines_and_links_and_says_why_there_is_none() {
+    let bind_all = |files: &[(&str, &str)], chapters: &str| {
+        let names: Vec<String> = files.iter().map(|(n, _)| (*n).to_owned()).collect();
+        let list = List::read(&format!(
+            "[[book]]\ntitle=\"T\"\nauthor=\"A\"\nlanguage=\"en\"\nchapters=[{chapters}]"
+        ))
+        .unwrap();
+        let parts = files
+            .iter()
+            .map(|(n, t)| ((*n).to_owned(), read(n, t.as_bytes(), false)))
+            .collect();
+        let plan = list.plan(&names)?;
+        Ok::<_, String>(bind(
+            &list,
+            &list.book[0],
+            &plan.books[0],
+            &parts,
+            "2026-12-24",
+        ))
+    };
+    let files = [
+        ("a.txt", "Dear Anna!\n\nThe letter."),
+        ("b.md", "# B\n\n[x](http-basics.md)"),
+        ("http-basics.md", "# H\n\nh"),
+    ];
+    let list = "{ file = \"a.txt\", title = \"First letter\" }, \"b.md\", \"http-basics.md\"";
+    let (book, _) = bound(bind_all(&files, list).unwrap());
+    let json = serde_json::to_string(&book.chapters).unwrap();
+    assert!(
+        json.contains("Dear Anna!") && json.contains("\"#2\""),
+        "{json}"
+    );
+    let (none, told) = bind_all(&[("a.css", "x")], "\"*\"").unwrap();
+    assert!(none.is_err() && matches!(told[0].1, Finding::LeftOut { .. }));
+    let both = bind_all(&files, "\"a.txt\", { file = \"a.txt\", pages = true }");
+    assert!(both.unwrap_err().contains("both"));
+}
+
+/// The same book gives the same PDF.
+#[test]
+fn a_pdf_can_be_made_again() {
+    let (book, _) = &books()[0];
+    let one = pdf(book, Paper::A4, &[]).unwrap().0;
+    assert!(one == pdf(book, Paper::A4, &[]).unwrap().0);
 }
 
 #[test]
