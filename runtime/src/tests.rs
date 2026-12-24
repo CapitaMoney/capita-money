@@ -3856,6 +3856,17 @@ fn a_new_identifier_brings_no_second_vote() {
             ..claim(Charlie, document, 2, 730)
         };
         assert_ok!(run(Charlie, 3, present(again, None)));
+        // The time of the last joining goes with them too.
+        let who = RuntimeOrigin::signed(Charlie.to_account_id());
+        assert_eq!(
+            RuntimeCall::Ballot(join(2))
+                .dispatch(who)
+                .map_err(|e| e.error),
+            Err(pallet_capita_ballot::Error::<Runtime>::TooSoon.into())
+        );
+        let later = Capita::now().secs() + capita_rules::alpha::VOTING_JOIN_AGAIN.secs();
+        pallet_timestamp::Now::<Runtime>::put(later * 1_000);
+        Capita::catch_up_days();
         assert_ok!(run(Charlie, 4, join(2)));
         assert_eq!(LeafOf::<Runtime>::iter().count(), 1);
         // A shorter statement moves the next look forward.
