@@ -32,7 +32,7 @@ use capita_core::issuance::plan_claim;
 use capita_core::issuance::policy::PayoutPolicy;
 use capita_core::issuance::years::{plan_prove, StepKind, StepRule, YearsOfLife, YearsParams};
 use capita_core::lifecycle::{plan_attest, plan_set_status};
-use capita_core::params::{IssuanceParams, Params};
+use capita_core::params::{ClosedBalance, IssuanceParams, Params};
 use capita_core::plan::Plan;
 use capita_core::ports::{BurnReason, FlatPayout, LedgerOp};
 use capita_core::recovery::plan_move;
@@ -285,7 +285,9 @@ fn every_step_claims_the_next_year_at_once() {
 #[test]
 fn who_leaves_before_the_document_leaves_nothing_behind() {
     let start = at(2027, 1, 4);
-    let mut l = Life::begin(&step_by_step(), start);
+    let mut p = step_by_step();
+    p.closed_balance = ClosedBalance::Burn;
+    let mut l = Life::begin(&p, start);
     l.prove(StepKind::Selfie, start).unwrap();
     assert_eq!(l.claim(plus(start, WEEK)), Ok(100));
     let now = plus(start, 2 * WEEK);
