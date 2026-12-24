@@ -19,6 +19,7 @@ The owner: every Capita must stay covered by a year of paid sales between member
 − **Storage layout changed** (Params, AccountState, events, errors, calls): test chains start fresh (`spec_version` 11). No migration – only test data exists (C22).
 − A day close loops over every day missed; a long idle chain pays that weight in one call. A recount of all weights runs when rules change.
 − Lazy claims: birthdays claimed later are minted later; the room of the days between does not see them yet (Vermutung (Claude, ungeprüft): small; with no claim window a claim can come late, the closed day's numbers still decide).
-- Offene Frage: a verified person without a date of birth stays an expected new member, not a member. A lapsed verification stays counted until the account closes.
+- Offene Frage: a verified person without a date of birth stays an expected new member, not a member.
+- **Counted is whose verification holds (2026-12-24).** A check has an end (`credential.valid_days`). On that day the member leaves all live numbers – members, expected new ones, age weight, statistics by group – and comes back with the next check. Before, a lapsed verification stayed counted until the account closed; so did everybody who died, forever, and each of them made the share of the living smaller. The chain keeps the ends by day (`EndsOn`), lets at most 50 lapse per block and closes no day before all of them have (red team, task 2.70). A dead person is counted until the check runs out: the chain learns of no death.
 - Offene Frage: cap counted sales per buyer–seller pair and month (C13) – number open, not built.
 - Not built: the market with escrow that calls `do_record_sale`. The recruit commission (2discuss E) was dropped (owner O93, ADR 0037).
