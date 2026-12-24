@@ -7,7 +7,7 @@ Until now every test chain started afresh. A chain with members cannot: its runt
 
 ## Decision
 ### Updates
-- **Records of older runtimes are converted.** `pallets/capita/src/migrations.rs` holds one step per change of a stored record's form, each run once, guarded by the storage version of the pallet (now 1). A record that has the new form already stays as it is, for the test chains started since.
+- **Records of older runtimes are converted.** `pallets/capita/src/migrations.rs` holds one step per change of a stored record's form, each run once, guarded by the storage version of the pallet. Each step converts everything in the one block of the update; that fits some 10 000 accounts (step 2) or 5 000 members (step 3). A chain with more needs a migration over several blocks first. A record that has the new form already stays as it is, for the test chains started since.
 - **The rehearsal** (`runtime/src/upgrade.rs`): whole states an older runtime wrote (`runtime/states/<spec_version>/`) are taken over by the runtime of today. Every record must decode, every pallet's books must hold, a second update must change nothing, and the chain must live on for a year. It runs in CI.
 - **Found by it:** today's runtime could read none of 70 states from before PR 79. The rule versions had grown by the age ladder and the daily numbers by its step (ADR 0050), without a conversion. On such a chain nobody could have been paid, and no call that reads the rules would have worked. The first step converts both.
 - **Rule for every later change:** whoever changes the form of a stored record adds a step and, before that, saves states of the runtime of the day.

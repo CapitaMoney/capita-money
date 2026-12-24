@@ -37,9 +37,7 @@ use capita_core::params::{in_force_at, Params};
 use capita_core::plan::Plan;
 use capita_core::ports::{LedgerOp, PayoutDays};
 use capita_core::totals::Totals;
-use capita_core::types::{
-    AccountId, Amount, Balance, Date, Duration, PersonId, Timestamp, WeightedYears,
-};
+use capita_core::types::{AccountId, Amount, Balance, Date, PersonId, Timestamp, WeightedYears};
 
 /// A member of the simulation: the number of the account.
 pub type Who = u32;
@@ -169,7 +167,10 @@ struct Entry {
     balance: Balance,
     held: u64,
     used: Option<UseRecord>,
+    /// Counted now, with this date of birth.
     member: Option<Date>,
+    /// Ever counted: no longer an expected new member.
+    known: bool,
 }
 
 /// The ledger in memory.
@@ -186,6 +187,8 @@ pub struct Memory {
     cohorts: BTreeMap<(u8, u8), BTreeMap<u16, u32>>,
     by_age: BTreeMap<u16, u32>,
     members: u64,
+    /// The accounts whose verification ends by the beginning of a day.
+    ends: BTreeMap<u32, Vec<Who>>,
     expected: u64,
     opened_on: BTreeMap<u32, u32>,
     baselines: Vec<Amount>,
@@ -194,6 +197,8 @@ pub struct Memory {
     use_on: BTreeMap<u32, UseCounts>,
     decisions: Vec<Decision>,
     sales: BTreeMap<u64, Purchase>,
+    /// Sales that could not be paid, and how often it was tried.
+    unpaid: BTreeMap<u64, u8>,
     due: BTreeMap<u32, Vec<u64>>,
     next_sale: u64,
 }
@@ -220,6 +225,7 @@ impl Memory {
             cohorts: BTreeMap::new(),
             by_age: BTreeMap::new(),
             members: 0,
+            ends: BTreeMap::new(),
             expected: 0,
             opened_on: BTreeMap::new(),
             baselines: Vec::new(),
@@ -228,6 +234,7 @@ impl Memory {
             use_on: BTreeMap::new(),
             decisions: Vec::new(),
             sales: BTreeMap::new(),
+            unpaid: BTreeMap::new(),
             due: BTreeMap::new(),
             next_sale: 0,
         }
@@ -272,6 +279,7 @@ impl Memory {
         let date = Date::from_day_number(day)?;
         let start = date.start().ok_or(CoreError::OutOfRange("day"))?;
         let rules = in_force_at(&self.rules, start)?.issuance.clone();
+        self.lapse_until(day)?;
         if let Some(old) = day.checked_sub(366) {
             let out = self.opened_on.remove(&old).unwrap_or(0);
             self.expected = self.expected.saturating_sub(u64::from(out));
@@ -361,35 +369,56 @@ impl Memory {
         self.by_age.retain(|_, n| *n > 0);
     }
 
+    /// Counted while the verification holds, as `pallet_capita::days` does.
     fn count_member(&mut self, who: Who, born: Date) -> Result<(), CoreError> {
         let day = self.closed.ok_or(CoreError::DayNotClosed)?;
         let entry = &mut self.accounts[who as usize];
-        if entry.member.is_some() {
-            return Ok(());
+        let opened = (!entry.known).then_some(entry.state.opened_at);
+        entry.known = true;
+        let holds = level_at(&entry.state, self.now).0 > 0;
+        if let (true, Some(end)) = (holds, entry.state.level_until) {
+            self.ends.entry(first_day_after(end)).or_default().push(who);
         }
-        entry.member = Some(born);
-        let opened = day_of(entry.state.opened_at)?;
-        let age = born.age_on(Date::from_day_number(day)?);
-        *self
-            .cohorts
-            .entry((born.month(), born.day()))
-            .or_default()
-            .entry(born.year())
-            .or_default() += 1;
-        *self.by_age.entry(age).or_default() += 1;
-        self.members += 1;
-        self.forget_opened(opened);
+        if holds && entry.member.is_none() {
+            entry.member = Some(born);
+            let age = born.age_on(Date::from_day_number(day)?);
+            *self
+                .cohorts
+                .entry((born.month(), born.day()))
+                .or_default()
+                .entry(born.year())
+                .or_default() += 1;
+            *self.by_age.entry(age).or_default() += 1;
+            self.members += 1;
+        }
+        if let Some(opened) = opened {
+            self.forget_opened(day_of(opened)?);
+        }
+        Ok(())
+    }
+
+    /// Whoever is not verified any more when `day` begins is not counted.
+    fn lapse_until(&mut self, day: u32) -> Result<(), CoreError> {
+        while let Some(entry) = self.ends.first_entry() {
+            if *entry.key() > day {
+                break;
+            }
+            for who in entry.remove() {
+                let end = self.entry(who)?.state.level_until;
+                // Verified again meanwhile: a later day notes the end.
+                if end.is_some_and(|end| first_day_after(end) <= day) {
+                    self.uncount_member(who)?;
+                }
+            }
+        }
         Ok(())
     }
 
     fn uncount_member(&mut self, who: Who) -> Result<(), CoreError> {
-        let day = self.closed.ok_or(CoreError::DayNotClosed)?;
-        let entry = &mut self.accounts[who as usize];
-        let opened = day_of(entry.state.opened_at)?;
-        let Some(born) = entry.member.take() else {
-            self.forget_opened(opened);
+        let Some(born) = self.accounts[who as usize].member.take() else {
             return Ok(());
         };
+        let day = self.closed.ok_or(CoreError::DayNotClosed)?;
         let age = born.age_on(Date::from_day_number(day)?);
         if let Some(years) = self.cohorts.get_mut(&(born.month(), born.day())) {
             if let Some(n) = years.get_mut(&born.year()) {
@@ -522,7 +551,11 @@ impl Memory {
             *held = held.saturating_sub(sale.amount.cents());
             if self.transfer(buyer, seller, sale.amount).is_err() {
                 self.accounts[buyer as usize].held = before;
-                next = sale.unpaid(Duration::DAY, self.now).map_err(refused)?;
+                let tries = self.unpaid.entry(number).or_default();
+                next = sale
+                    .unpaid(Purchase::patience(*tries), self.now)
+                    .map_err(refused)?;
+                *tries = tries.saturating_add(1);
             }
         } else if next.stage == Stage::Refunded {
             let held = &mut self.accounts[buyer as usize].held;
@@ -547,6 +580,7 @@ impl Memory {
         };
         if !sale.stage.open() || gone(&sale.buyer) {
             self.sales.remove(&number);
+            self.unpaid.remove(&number);
             return Ok(());
         }
         let step = if gone(&sale.seller) {
@@ -559,7 +593,12 @@ impl Memory {
 }
 
 fn due_day(sale: &Purchase) -> u32 {
-    u32::try_from(sale.due.secs().div_ceil(DAY)).unwrap_or(u32::MAX)
+    first_day_after(sale.due)
+}
+
+/// The first day that begins at `t` or later.
+fn first_day_after(t: Timestamp) -> u32 {
+    u32::try_from(t.secs().div_ceil(DAY)).unwrap_or(u32::MAX)
 }
 
 impl Host for Memory {
@@ -572,6 +611,8 @@ impl Host for Memory {
         for day in first..=today {
             self.close_day(day)?;
         }
+        // In the course of today, for tomorrow counts without them.
+        self.lapse_until(today + 1)?;
         while let Some(entry) = self.due.first_entry() {
             if *entry.key() > today {
                 break;
@@ -594,6 +635,7 @@ impl Host for Memory {
             held: 0,
             used: None,
             member: None,
+            known: false,
         });
         *self.opened_on.entry(day_of(self.now)?).or_default() += 1;
         self.expected += 1;
@@ -608,8 +650,10 @@ impl Host for Memory {
         let plan = plan_attest(state, &self.rules, &self.days, Some(&said), held, self.now)?;
         let waits = plan.state.held_until.is_some();
         self.apply(plan)?;
-        if first && !waits {
+        if !waits {
             self.count_member(who, born)?;
+        }
+        if first && !waits {
             return self.claim(who);
         }
         Ok(())
@@ -628,10 +672,10 @@ impl Host for Memory {
                 _ => None,
             })
             .unwrap_or(Amount::ZERO);
+        self.apply(plan)?;
         if let (true, Some(born)) = (released, born) {
             self.count_member(who, born)?;
         }
-        self.apply(plan)?;
         if !paid.is_zero() {
             let rules = in_force_at(&self.rules, self.now)?.issuance.dose;
             let day = day_of(self.now)?;
@@ -719,6 +763,10 @@ impl Host for Memory {
             self.now,
         )?;
         if entry.state.status != AccountStatus::Closed {
+            if !self.entry(who)?.known {
+                let opened = day_of(self.entry(who)?.state.opened_at)?;
+                self.forget_opened(opened);
+            }
             self.uncount_member(who)?;
             self.recount(who, None)?;
             self.accounts[who as usize].held = 0;
@@ -767,7 +815,8 @@ impl Host for Memory {
         let mut held = BTreeMap::<Who, u64>::new();
         for sale in self.sales.values() {
             let buyer = who(&sale.buyer);
-            if sale.stage.open() && self.accounts[buyer as usize].member.is_some() {
+            let gone = self.accounts[buyer as usize].state.status == AccountStatus::Closed;
+            if sale.stage.open() && !gone {
                 *held.entry(buyer).or_default() += sale.amount.cents();
             }
         }

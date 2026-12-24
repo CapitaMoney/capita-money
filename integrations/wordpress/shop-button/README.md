@@ -26,4 +26,6 @@ Good to know:
 
 Needs WordPress 6.4, WooCommerce 8.3 (also the checkout made of blocks), PHP 8.1.
 
-Tests: `php integrations/wordpress/tests/shop-button.php` – against a stand-in for WordPress and WooCommerce and a made-up node; the ledger's bytes are the runtime's own (`app/tests/market-vectors.json`). Not yet tried in a real WooCommerce.
+Tests: `php integrations/wordpress/tests/shop-button.php` – against a stand-in for WordPress and WooCommerce and a made-up node; the ledger's bytes are the runtime's own (`app/tests/market-vectors.json`).
+
+In a real WooCommerce: `node integrations/wordpress/tests/woocommerce/check.mjs` sets up two test shops in Docker on this computer (orders in tables of their own, orders as posts), orders with Chrome in the block checkout and the old one, pays on a made-up node and reads the mails. About two minutes; needs Docker, Chrome and Node 22, no account.

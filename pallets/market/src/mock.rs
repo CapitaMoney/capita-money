@@ -95,6 +95,7 @@ pub struct State {
     pub frozen: Vec<CoreId>,
     pub moved: BTreeMap<CoreId, CoreId>,
     pub taken: Vec<[u8; 32]>,
+    pub catching_up: bool,
 }
 
 thread_local! {
@@ -108,6 +109,9 @@ pub fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
 pub struct Book;
 
 impl crate::Ledger for Book {
+    fn ready() -> bool {
+        with(|l| !l.catching_up)
+    }
     fn now() -> Timestamp {
         Timestamp::from_secs(with(|l| l.now))
     }

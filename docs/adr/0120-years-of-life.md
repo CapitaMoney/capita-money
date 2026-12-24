@@ -54,6 +54,7 @@ Accounts and rule versions carry new fields. `ToV2` (`pallets/capita/src/migrati
 | **a past year a week** | 3 327 686 | 6 845 952 | 907 944 | 436 430 | 14 064 652 | 1 305 |
 | a past year a month | 459 121 | 1 627 250 | 2 382 198 | 442 256 | 13 968 337 | 1 294 |
 
+- Run before members were counted only while verified ([ADR 0036](0036-payout-schedule.md), 2026-12-24); since then the numbers differ by up to two percent, which changes nothing below.
 - With the past there is 2.4 to 3.6 times as much money as without. How fast it flows hardly changes the sum, only when it comes.
 - Weekly, a crowd that joins at once gets three quarters of all fifteen years' new money in the first two. There has to be something to buy by then.
 - A year a week is not even: a sixty-year-old gets 1 in the first week and 60 in the last.

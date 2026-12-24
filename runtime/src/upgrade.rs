@@ -113,7 +113,10 @@ fn records_that_are_new_already_stay() {
             pallet_capita::ParamsVersions::<crate::Runtime>::get(0),
             rules
         );
-        assert_eq!(Capita::on_chain_storage_version(), StorageVersion::new(2));
+        assert_eq!(
+            Capita::on_chain_storage_version(),
+            Capita::in_code_storage_version()
+        );
         everything_is_read().unwrap();
     });
 }
