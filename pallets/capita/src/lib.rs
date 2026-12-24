@@ -1589,6 +1589,9 @@ pub mod pallet {
                 if free < 0 {
                     return Err("balance below the credit line");
                 }
+                if balance.positive_part() < state.locked_years() {
+                    return Err("more locked than there is");
+                }
             }
             if i128::try_from(supply) != Ok(sum) {
                 return Err("sum of balances differs from the supply");

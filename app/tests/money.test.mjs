@@ -288,6 +288,16 @@ test("the past flows in, a year of life a week, while the check holds", () => {
   assert.equal(M.pastDue(withYears(FLOW, { claimed: 36, until: 36 }), ms(T0 + 100 * DAY)), 0);
   assert.equal(M.pastDue(withYears({ ...FLOW, on: false }, { until: 36 }), ms(T0 + 100 * DAY)), 0);
   assert.equal(M.nextPast(withYears({ ...FLOW, on: false }, { until: 36 }), ms(T0)), null);
+  // The years began on the chain long after this member came: the first is
+  // due at once, as on the ledger, then one a week.
+  const member = withYears(FLOW, { until: 36, claimed: 1 });
+  const [on] = member.rules;
+  const began = T0 + 50 * DAY;
+  member.rules = [{ ...on, issuance: { ...on.issuance, years: { ...FLOW, on: false } } }, { ...on, validFrom: began }];
+  assert.equal(M.pastDue(member, ms(began - 1)), 0);
+  assert.equal(M.pastDue(member, ms(began)), 200);
+  assert.equal(M.pastDue(member, ms(began + 7 * DAY)), 500);
+  assert.equal(M.nextPast(member, ms(began)).t, ms(began));
 });
 
 test("a birthday paid before does not pay again, and none pays before the document", () => {

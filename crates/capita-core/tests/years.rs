@@ -27,16 +27,17 @@ mod common;
 use capita_core::account::{AccountState, AccountStatus};
 use capita_core::attributes::{Attestation, Attribute, VerificationLevel};
 use capita_core::attributes::{AttrKey, AttrValue};
+use capita_core::demurrage::plan_demurrage;
 use capita_core::errors::CoreError;
 use capita_core::issuance::plan_claim;
 use capita_core::issuance::policy::PayoutPolicy;
 use capita_core::issuance::years::{plan_prove, StepKind, StepRule, YearsOfLife, YearsParams};
 use capita_core::lifecycle::{plan_attest, plan_set_status};
-use capita_core::params::{ClosedBalance, IssuanceParams, Params};
+use capita_core::params::{ClosedBalance, DemurrageParams, IssuanceParams, Params};
 use capita_core::plan::Plan;
 use capita_core::ports::{BurnReason, FlatPayout, LedgerOp};
 use capita_core::recovery::plan_move;
-use capita_core::types::{Amount, Balance, Date, Duration, Timestamp};
+use capita_core::types::{Amount, Balance, Date, Duration, Share, Timestamp};
 use common::{attestation, cents, open, params, secs, successor, DAY};
 use proptest::prelude::*;
 
@@ -642,6 +643,193 @@ proptest! {
         if often.state.born.is_some() {
             let lived = u64::from(born.min(other).age_on(Date::of(now).unwrap()));
             prop_assert!(often.created <= sum(lived), "{} > {}", often.created, sum(lived));
+        }
+    }
+}
+
+// ------------------------------------------------ the rules change underway
+
+impl Life {
+    /// New rules from the beginning of the day of `when` on.
+    fn change(&mut self, when: Timestamp, how: impl FnOnce(&mut IssuanceParams)) {
+        let mut next = successor(self.list.last().unwrap(), when);
+        how(&mut next.issuance);
+        assert_eq!(
+            next.validate_successor(self.list.last().unwrap(), when),
+            Ok(())
+        );
+        self.list.push(next);
+    }
+}
+
+#[test]
+fn a_birthday_paid_while_the_years_were_off_does_not_flow_in_again() {
+    let start = at(2027, 1, 4);
+    let mut p = step_by_step();
+    p.issuance.years.full_from = StepKind::BankCent;
+    p.issuance.years.back_pay_days = 7;
+    let mut l = Life::begin(&p, start);
+    // The document claims year 1; the age is 25, the full payout not there.
+    l.verify(date(2001, 3, 1), start, 2 * YEAR).unwrap();
+    l.change(at(2027, 2, 1), |i| i.years.on = false);
+    assert_eq!(l.claim(at(2027, 3, 2)), Ok(100 + 2_600));
+    assert_eq!(l.state.years.until, Some(25));
+    assert_eq!(l.state.locked_years(), Amount::ZERO);
+    l.change(at(2027, 4, 1), |i| i.years.on = true);
+    l.prove(StepKind::BankCent, at(2027, 4, 2)).unwrap();
+    l.claim(at(2028, 2, 1)).unwrap();
+    assert_eq!(l.created, sum(26), "every year once");
+}
+
+#[test]
+fn a_full_payout_that_begins_with_new_rules_counts_no_birthday_twice() {
+    let start = at(2027, 1, 4);
+    let mut p = step_by_step();
+    p.issuance.years.full_from = StepKind::BankCent;
+    p.issuance.years.back_pay_days = 7;
+    let mut l = Life::begin(&p, start);
+    l.verify(date(2001, 3, 1), start, YEAR).unwrap();
+    l.change(at(2027, 2, 1), |i| i.years.full_from = StepKind::Document);
+    // Nobody claims; the check is renewed at the same level.
+    l.verify(date(2001, 3, 1), at(2027, 6, 1), YEAR).unwrap();
+    l.claim(at(2028, 2, 1)).unwrap();
+    assert_eq!(l.created, sum(26));
+}
+
+#[test]
+fn who_claimed_the_first_year_gets_no_welcome_gift_for_it() {
+    let start = at(2027, 1, 4);
+    let mut l = Life::begin(&step_by_step(), start);
+    l.prove(StepKind::Selfie, start).unwrap();
+    assert_eq!(l.claim(plus(start, WEEK)), Ok(100));
+    l.change(at(2027, 2, 1), |i| i.years.on = false);
+    l.verify(date(1990, 3, 1), at(2027, 2, 2), YEAR).unwrap();
+    assert_eq!(l.claim(at(2027, 2, 20)), Ok(0));
+    assert_eq!(l.state.locked_years(), Amount::ZERO);
+}
+
+#[test]
+fn a_date_corrected_by_a_weak_check_is_not_forgotten() {
+    let start = at(2027, 1, 4);
+    let mut p = past_flows();
+    p.issuance.min_level = capita_core::attributes::VerificationLevel(2);
+    let mut l = Life::begin(&p, start);
+    l.verify(date(1986, 6, 1), start, 5 * YEAR).unwrap();
+    let mut weak = document(1, date(1996, 6, 1), at(2027, 1, 5), 5 * YEAR);
+    weak.level = capita_core::attributes::VerificationLevel(1);
+    let plan = plan_attest(&l.state, &l.list, &ONE, Some(&weak), None, at(2027, 1, 5)).unwrap();
+    l.apply(plan);
+    assert_eq!(l.state.years.until, Some(30));
+    l.verify(date(1996, 6, 1), at(2027, 1, 6), 5 * YEAR)
+        .unwrap();
+    assert_eq!(l.state.years.until, Some(30));
+}
+
+#[test]
+fn neither_a_lender_nor_the_holding_fee_reaches_what_is_locked() {
+    let start = at(2027, 1, 4);
+    let mut p = step_by_step();
+    p.demurrage = DemurrageParams {
+        rate: Share::from_ppm(20_000).unwrap(),
+        period: Duration::MONTH,
+        free_allowance: Amount::ZERO,
+    };
+    let mut l = Life::begin(&p, start);
+    l.prove(StepKind::Selfie, start).unwrap();
+    l.state.loan.outstanding = cents(50);
+    l.state.loan.lender = Some(capita_core::types::AccountId([9; 32]));
+    // `apply` refuses anything but the creation of money.
+    let week = plus(start, WEEK);
+    l.state.demurrage_settled_at = week;
+    assert_eq!(l.claim(week), Ok(100));
+    let later = plus(week, 60 * DAY);
+    let plan = plan_demurrage(&l.state, l.balance, &l.list, later).unwrap();
+    let burnt = match plan.ops[..] {
+        [LedgerOp::Burn { amount, .. }] => amount,
+        _ => panic!("{:?}", plan.ops),
+    };
+    assert!(!burnt.is_zero());
+    let left = cents(100).checked_sub(burnt).unwrap();
+    assert_eq!(plan.state.locked_years(), left);
+}
+
+#[test]
+fn the_years_begin_with_a_day_and_not_besides_a_rate() {
+    let p = past_flows();
+    let mut off = p.clone();
+    off.issuance.years.on = false;
+    let mut next = successor(&off, plus(at(2027, 2, 1), 1));
+    next.issuance.years.on = true;
+    let now = at(2027, 1, 4);
+    assert!(next.validate_successor(&off, now).is_err());
+    next.valid_from = at(2027, 2, 1);
+    assert_eq!(next.validate_successor(&off, now), Ok(()));
+    next.ladder[0].rate = capita_core::types::Rate::new(cents(1), Duration::MONTH).unwrap();
+    assert!(next.validate().is_err());
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(4_000))]
+
+    /// The same while the rules change again and again: on, off, another
+    /// step with the full payout, another pace. The last years are long
+    /// enough for the whole past to flow in, so a year paid twice shows.
+    #[test]
+    fn no_change_of_the_rules_pays_a_year_twice(
+        born in 1967_u16..2027,
+        other in 1967_u16..2027,
+        days in proptest::collection::vec((0_u8..14, 1_u64..120), 1..40),
+    ) {
+        let start = at(2027, 1, 4);
+        let mut p = step_by_step();
+        p.issuance.years.back_pay_days = 7;
+        let born = date(born, 2, 10);
+        let other = date(other, 9, 5).min(date(2027, 1, 1));
+        let mut l = Life::begin(&p, start);
+        let mut now = start;
+        for (what, wait) in days {
+            now = plus(now, wait * DAY);
+            let _ = match what {
+                0 => l.prove(StepKind::Selfie, now),
+                1 => l.prove(StepKind::BankCent, now),
+                2 => l.prove(StepKind::FaceCheck, now),
+                3 | 4 => l.verify(born, now, YEAR),
+                5 => l.verify(other, now, 200 * DAY),
+                6 | 7 => l.claim(now).map(|_| ()),
+                8 | 9 => {
+                    l.change(now, |i| i.years.on = !i.years.on);
+                    Ok(())
+                }
+                10 => {
+                    l.change(now, |i| i.years.full_from = StepKind::BankCent);
+                    Ok(())
+                }
+                11 => {
+                    l.change(now, |i| i.years.full_from = StepKind::Document);
+                    Ok(())
+                }
+                12 => {
+                    l.change(now, |i| i.years.back_pay_days = 7 - i.years.back_pay_days);
+                    Ok(())
+                }
+                _ => Ok(()),
+            };
+            prop_assert!(l.balance.positive_part() >= l.state.locked_years());
+        }
+        now = plus(now, DAY);
+        l.change(now, |i| {
+            i.years.on = true;
+            i.years.back_pay_days = 1;
+            i.years.full_from = StepKind::Document;
+        });
+        l.verify(born, now, YEAR).unwrap();
+        let _ = l.claim(plus(now, 8 * DAY));
+        l.claim(plus(now, 200 * DAY)).unwrap();
+        let end = Date::of(plus(now, 200 * DAY)).unwrap();
+        let lived = u64::from(born.min(other).age_on(end));
+        prop_assert!(l.created <= sum(lived), "{} > {}", l.created, sum(lived));
+        if born == other {
+            prop_assert_eq!(l.state.years.left(), 0);
         }
     }
 }

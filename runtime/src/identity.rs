@@ -256,7 +256,8 @@ impl sp_membership::traits::OnRemoveMembership<IdtyIndex> for CredentialLink {
         if let Some(owner) = owner(*idty_index) {
             Credential::membership_ended(&owner);
         }
-        weight
+        // The past years of life accounted before the verification ends.
+        weight.saturating_add(Capita::years_weight())
     }
 }
 
