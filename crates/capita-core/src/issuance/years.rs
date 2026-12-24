@@ -26,9 +26,10 @@
 //! - **the birthday**, from `full_from` on
 //!   ([`super::birthdays_due`]).
 //!
-//! [`YearsOfLife`] counts the first two from below (`claimed`, at most
-//! `until`) and the birthdays from above (more than `until`), so no year can
-//! pay twice, in whatever order the steps come.
+//! [`YearsOfLife`] keeps the years that were paid, one bit each, and nothing
+//! pays a year whose bit is set. So no year can pay twice, in whatever order
+//! the steps come, however the rules change and whatever date of birth is
+//! corrected – and no year that was never paid is lost for one that was.
 //!
 //! Before `full_from` nobody knows whether two accounts are two people. So
 //! what the steps before it brought cannot leave the account (`locked`),
@@ -252,10 +253,8 @@ impl YearsParams {
     }
 }
 
-/// Beside the steps in [`YearsOfLife::proven`]: the welcome gift was paid to
-/// a baby not yet one year old, whose first birthday pays as well. Should
-/// the date of birth turn out to be an earlier one, the gift was year 1.
-const GIFT_TO_BABY: u8 = 1 << 7;
+/// The highest year of life that can be kept, and paid.
+pub const LAST_YEAR: u16 = 127;
 
 /// Which years of life an account was paid.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -271,17 +270,15 @@ const GIFT_TO_BABY: u8 = 1 << 7;
     )
 )]
 pub struct YearsOfLife {
-    /// The steps proven, one bit each (the highest: the welcome gift came
-    /// before the first birthday).
+    /// The steps proven, one bit each.
     pub proven: u8,
-    /// The years 1 … `claimed` were accounted: by steps, by the flow of the
-    /// past, or year 1 as the welcome gift.
-    pub claimed: u16,
+    /// The years accounted, bit `k` for year `k`: by a step, by the flow of
+    /// the past, by a birthday, or year 1 as the welcome gift. Year 0: the
+    /// welcome gift of a baby, whose first birthday pays as well.
+    pub paid: u128,
     /// The age at the step with the full payout: here childhood ends, later
     /// years are paid by birthdays. `None` before that step.
     pub until: Option<u16>,
-    /// The highest year a birthday paid.
-    pub birthday: u16,
     /// When the last year of childhood was accounted (or `until` set).
     pub since: Timestamp,
     /// What the steps before the full payout brought: it cannot leave the
@@ -296,19 +293,44 @@ impl YearsOfLife {
         self.proven & kind.bit() != 0
     }
 
+    /// Whether year `year` was paid (or cannot be: nobody gets that old).
+    #[must_use]
+    pub fn is_paid(&self, year: u16) -> bool {
+        year > LAST_YEAR || self.paid & bit_of(year) != 0
+    }
+
+    /// Whether no year of life was paid yet.
+    #[must_use]
+    pub const fn none_paid(&self) -> bool {
+        self.paid >> 1 == 0
+    }
+
+    /// The first year not paid yet.
+    #[must_use]
+    pub fn next(&self) -> u16 {
+        // Bit 0 is no year.
+        let years = (self.paid | 1).trailing_ones();
+        u16::try_from(years).unwrap_or(u16::MAX)
+    }
+
     /// The years still to flow in.
     #[must_use]
     pub fn left(&self) -> u16 {
-        self.until
-            .map_or(0, |until| until.saturating_sub(self.claimed))
+        let years = 1..=self.until.unwrap_or(0).min(LAST_YEAR);
+        let left = years.filter(|year| !self.is_paid(*year)).count();
+        u16::try_from(left).unwrap_or(u16::MAX)
+    }
+
+    /// Year `year` is paid.
+    fn pay(&mut self, year: u16) {
+        self.paid |= bit_of(year);
     }
 
     /// Whether a birthday that completes `age` years pays: not a year paid
     /// before – the date of birth may have been corrected since –, not one
     /// of childhood, and none before the step with the full payout.
-    pub(crate) const fn birthday_pays(&self, rules: &YearsParams, age: u16) -> bool {
-        age > self.birthday
-            && age > self.claimed
+    pub(crate) fn birthday_pays(&self, rules: &YearsParams, age: u16) -> bool {
+        !self.is_paid(age)
             && match self.until {
                 Some(until) => age > until,
                 None => !rules.on,
@@ -319,7 +341,7 @@ impl YearsOfLife {
     /// force and childhood had no end yet, it ended just before: so that no
     /// later rule lets the past reach a year a birthday paid.
     pub(crate) fn birthday_paid(&mut self, age: u16, day: Timestamp) {
-        self.birthday = age;
+        self.pay(age);
         if self.until.is_none() {
             self.until = Some(age.saturating_sub(1));
             self.since = day;
@@ -330,7 +352,8 @@ impl YearsOfLife {
     /// The years of an account that was a member before years were counted:
     /// `born`, opened at `opened`, its birthdays accounted up to
     /// `accounted`. The welcome gift was year 1; the age at the opening ends
-    /// childhood, for later birthdays were paid by their day or missed.
+    /// childhood, for later birthdays were paid by their day or missed –
+    /// which of the two is not known any more, so all count as paid.
     pub fn of_member(
         born: Date,
         opened: Timestamp,
@@ -339,15 +362,18 @@ impl YearsOfLife {
     ) -> Result<Self, CoreError> {
         let until = born.age_on(Date::of(opened)?);
         let reached = born.age_on(Date::of(accounted)?);
-        let baby = if until == 0 { GIFT_TO_BABY } else { 0 };
-        Ok(Self {
-            proven: StepKind::Document.bit() | baby,
-            claimed: until.min(1),
+        let mut years = Self {
+            proven: StepKind::Document.bit(),
+            paid: 0,
             until: Some(until),
-            birthday: if reached > until { reached } else { 0 },
             since: now,
             locked: Amount::ZERO,
-        })
+        };
+        years.pay(until.min(1));
+        for year in until.saturating_add(1)..=reached.min(LAST_YEAR) {
+            years.pay(year);
+        }
+        Ok(years)
     }
 }
 
@@ -361,6 +387,11 @@ impl AccountState {
             .checked_sub(self.issuance.carried)
             .unwrap_or(Amount::ZERO)
     }
+}
+
+/// The bit of a year; none beyond [`LAST_YEAR`].
+fn bit_of(year: u16) -> u128 {
+    1_u128.checked_shl(year.into()).unwrap_or(0)
 }
 
 fn days(n: u16) -> Result<Duration, CoreError> {
@@ -417,9 +448,9 @@ pub(crate) fn flow(
                     // ([`resume`]).
                     break;
                 }
-                let year = years.claimed.saturating_add(1);
+                let year = years.next();
                 total = total.checked_add(year_pays(state, params, payouts, year, due)?)?;
-                years.claimed = year;
+                years.pay(year);
                 years.since = due;
                 paid = paid.saturating_add(1);
                 t = due;
@@ -445,20 +476,20 @@ fn claim_years(
         (None, None) => u16::MAX,
     };
     for _ in 0..n {
-        let year = state.years.claimed.saturating_add(1);
-        if year > lived {
+        let year = state.years.next();
+        if year > lived.min(LAST_YEAR) {
             break;
         }
         let amount = year_pays(state, params, payouts, year, now)?;
         if state.years.until.is_none() {
-            if state.years.claimed == 0 && !state.welcome_gift_made {
+            if state.years.none_paid() && !state.welcome_gift_made {
                 // The first Capita of the account wait like a welcome gift.
                 start_hold(state, params, now)?;
             }
             state.years.locked = state.years.locked.checked_add(amount)?;
             state.years.since = now;
         }
-        state.years.claimed = year;
+        state.years.pay(year);
         set_aside(state, params, amount, now)?;
     }
     Ok(())
@@ -506,16 +537,14 @@ pub(crate) fn document(
     if let (Some(until), Some(before)) = (state.years.until, corrected) {
         let today = Date::of(now)?;
         let (old, new) = (before.age_on(today), born.age_on(today));
-        // Childhood ends as many years earlier or later. Once a birthday
-        // paid it ends no later: the years above it may have been paid.
-        state.years.until = Some(if state.years.birthday > 0 {
-            until.min(new)
-        } else {
-            until.saturating_add(new).saturating_sub(old)
-        });
-        let reached = state.years.until.unwrap_or(0).min(1);
-        if state.years.proven & GIFT_TO_BABY != 0 && state.years.birthday == 0 {
-            state.years.claimed = state.years.claimed.max(reached);
+        // Childhood ends as many years earlier or later.
+        let until = until.saturating_add(new).saturating_sub(old);
+        state.years.until = Some(until);
+        // The gift to a baby was year 1 of somebody older, unless a first
+        // birthday came on top already.
+        if until > 0 && state.years.is_paid(0) && !state.years.is_paid(1) {
+            state.years.paid &= !bit_of(0);
+            state.years.pay(1);
         }
     }
     if level_at(state, now) < params.issuance.min_level {
@@ -525,12 +554,9 @@ pub(crate) fn document(
     state.years.proven |= StepKind::Document.bit();
     begin_full_payout(state, params, now)?;
     if !gift.is_zero() {
-        // The welcome gift is the first year of life.
-        let lived = state.years.until.unwrap_or(0);
-        state.years.claimed = state.years.claimed.max(lived.min(1));
-        if lived == 0 {
-            state.years.proven |= GIFT_TO_BABY;
-        }
+        // The welcome gift is the first year of life – or, before the first
+        // birthday, none.
+        state.years.pay(born.age_on(Date::of(now)?).min(1));
     }
     let rules = &params.issuance.years;
     match rules.open_step(StepKind::Document) {
@@ -592,7 +618,7 @@ pub fn plan_prove(
     }
     if kind == StepKind::FaceCheck {
         // From the full payout on the yearly check is a verification.
-        if state.years.until.is_some() || state.years.claimed == 0 {
+        if state.years.until.is_some() || state.years.none_paid() {
             return Err(CoreError::StepNotOpen);
         }
         if now < state.years.since.checked_add(days(rules.next_year_days)?)? {

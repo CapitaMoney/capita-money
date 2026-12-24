@@ -341,13 +341,14 @@ export function decodeAccount(bytes) {
   const moves = r.u64(); // ledger operations of this account so far
   r.take(8); // revision
   // Every year of life pays once (ADR 0120): the steps proven, the years
-  // paid, the age where childhood ends (null before the document), the last
-  // birthday paid, since when the next year is waited for, and what stays in
+  // paid (one bit each), the age where childhood ends (null before the
+  // document), since when the next year is waited for, and what stays in
   // the account until the document.
   const proven = r.u8();
+  const bits = r.take(16);
   const years = {
-    proven: STEPS.filter((_, i) => proven & (1 << i)), claimed: r.u16(), until: r.option(() => r.u16()),
-    birthday: r.u16(), since: r.u64(), lockedCents: r.u64(),
+    proven: STEPS.filter((_, i) => proven & (1 << i)), paid: [...Array(128).keys()].filter((year) => (bits[year >> 3] >> (year & 7)) & 1), until: r.option(() => r.u16()),
+    since: r.u64(), lockedCents: r.u64(),
   };
   r.end("account");
   return { person, status, moveUntil, openedAt, level, levelUntil, country, born, welcomed, heldUntil, paidUntil, lastClaim, carriedCents, carriedRipeAt, demurrageSettledAt, moves, years };

@@ -128,6 +128,13 @@ pub(crate) fn settle_to(
     }
     next.demurrage_settled_at = upto;
     next.demurrage_carry = carry;
+    // What may not leave the account is never more than what is there or
+    // still to be created.
+    let rest = balance.positive_part().checked_sub(total);
+    let there = rest
+        .unwrap_or(Amount::ZERO)
+        .checked_add(next.issuance.carried)?;
+    next.years.locked = next.years.locked.min(there);
     Ok(total)
 }
 
@@ -137,9 +144,6 @@ pub(crate) fn burn(plan: &mut Plan, total: Amount, now: Timestamp) -> Result<(),
         return Ok(());
     }
     let account = plan.state.id;
-    // What may not leave the account is never more than what is there.
-    let locked = plan.state.years.locked;
-    plan.state.years.locked = locked.checked_sub(total).unwrap_or(Amount::ZERO);
     plan.ops.push(LedgerOp::Burn {
         id: next_op(&mut plan.state)?,
         from: account,

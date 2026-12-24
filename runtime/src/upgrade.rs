@@ -149,7 +149,7 @@ fn members_from_before_the_years_of_life_keep_what_they_have() {
                     continue;
                 };
                 assert!(state.born.is_some() && state.welcome_gift_made);
-                assert_eq!(years.claimed, until.min(1));
+                assert!(years.paid >> until.min(1) & 1 == 1);
                 if state.status == AccountStatus::Active {
                     members += 1;
                 }

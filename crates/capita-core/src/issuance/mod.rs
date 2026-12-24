@@ -435,7 +435,7 @@ pub(crate) fn take_birth(
     let mut gift = Amount::ZERO;
     if state.born.is_some() && !state.welcome_gift_made && level_at(state, now) >= rules.min_level {
         // Nor one for whom a step claimed the first year already.
-        if !rules.years.on && state.years.claimed == 0 {
+        if !rules.years.on && state.years.none_paid() {
             let paid = days
                 .paid_on(Date::of(now)?)
                 .ok_or(CoreError::DayNotClosed)?;

@@ -321,7 +321,7 @@ fn a_step_counts_once() {
     l.verify(date(1987, 12, 1), start, YEAR).unwrap();
     // A second document check – the yearly one – claims no year.
     l.verify(date(1987, 12, 1), plus(start, DAY), YEAR).unwrap();
-    assert_eq!(l.state.years.claimed, 2);
+    assert_eq!(l.state.years.next(), 3);
     // The document is no step a step claim can state.
     assert_eq!(
         l.prove(StepKind::Document, plus(start, DAY)),
@@ -357,7 +357,7 @@ fn who_stops_gets_the_next_year_only_when_it_is_over_and_with_a_check() {
     l2.verify(date(1987, 12, 1), plus(start, YEAR + DAY), YEAR)
         .unwrap();
     assert_eq!(l2.state.locked_years(), Amount::ZERO);
-    assert_eq!(l2.state.years.claimed, 3);
+    assert_eq!(l2.state.years.next(), 4);
 }
 
 #[test]
@@ -558,11 +558,12 @@ fn members_of_a_running_chain_get_what_everybody_gets() {
     // The same state, rebuilt for an account of an older runtime.
     let years = YearsOfLife::of_member(born, start, at(2027, 6, 1), at(2027, 6, 1)).unwrap();
     assert_eq!(
-        (years.claimed, years.until, years.birthday),
-        (1, Some(39), 40)
+        (years.paid, years.until),
+        (1 << 1 | 1 << 40, Some(39)),
+        "the gift and one birthday"
     );
     let baby = YearsOfLife::of_member(date(2026, 12, 1), start, start, start).unwrap();
-    assert_eq!((baby.claimed, baby.until, baby.birthday), (0, Some(0), 0));
+    assert_eq!((baby.paid, baby.until), (1, Some(0)), "a gift, no year");
 }
 
 #[test]
@@ -697,6 +698,31 @@ fn a_full_payout_that_begins_with_new_rules_counts_no_birthday_twice() {
 }
 
 #[test]
+fn a_misread_date_costs_no_birthday_that_was_never_paid() {
+    // Read as 39 by mistake, the gift, "birthday 40"; then corrected to 30.
+    for on in [false, true] {
+        let start = at(2027, 1, 4);
+        let mut p = past_flows();
+        p.issuance.years.on = on;
+        p.issuance.years.back_pay_days = 0;
+        let mut l = Life::begin(&p, start);
+        l.verify(date(1987, 3, 1), start, 20 * YEAR).unwrap();
+        l.claim(at(2027, 3, 1)).unwrap();
+        l.verify(date(1997, 3, 1), at(2027, 4, 1), 20 * YEAR)
+            .unwrap();
+        let before = l.created;
+        for age in 31..=41 {
+            let paid = l.claim(at(2027 + age - 30, 3, 1)).unwrap();
+            // Only the fortieth was paid.
+            let due = if age == 40 { 0 } else { u64::from(age) * 100 };
+            assert_eq!(paid, due, "{on}, {age}");
+        }
+        let years = (31..=41).sum::<u64>() - 40;
+        assert_eq!(l.created, before + years * 100);
+    }
+}
+
+#[test]
 fn who_claimed_the_first_year_gets_no_welcome_gift_for_it() {
     let start = at(2027, 1, 4);
     let mut l = Life::begin(&step_by_step(), start);
@@ -827,9 +853,12 @@ proptest! {
         l.claim(plus(now, 200 * DAY)).unwrap();
         let end = Date::of(plus(now, 200 * DAY)).unwrap();
         let lived = u64::from(born.min(other).age_on(end));
-        prop_assert!(l.created <= sum(lived), "{} > {}", l.created, sum(lived));
-        if born == other {
-            prop_assert_eq!(l.state.years.left(), 0);
-        }
+        prop_assert_eq!(l.state.years.left(), 0);
+        // Created is what the years marked as paid bring, to the cent.
+        let paid = |year: u16| l.state.years.paid >> year & 1 == 1;
+        let years: u64 = (1..=127).filter(|y| paid(*y)).map(u64::from).sum();
+        let gift = u64::from(paid(0));
+        prop_assert_eq!(l.created, (years + gift) * 100);
+        prop_assert!(years * 100 <= sum(lived), "{} > {}", years, sum(lived));
     }
 }
