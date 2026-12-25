@@ -18,6 +18,8 @@ use capita_chat_app::chat::{Keep, News, Refused, Save, Stands, Status};
 use capita_chat_app::code::{hex, key};
 use capita_chat_app::rooms::Guest;
 use capita_chat_app::{Chat, ChatRules, Code, RoomCode};
+use capita_chat_net::bridge::app::{BridgeTransport, Line};
+use capita_chat_net::bridge::either::Either;
 use capita_chat_net::check::{system_clock, Checker};
 use capita_chat_net::iroh_net::{IrohConfig, IrohTransport};
 use capita_chat_net::live::{read_trusted, LiveChain, ReadRules, Source};
@@ -303,13 +305,17 @@ struct MailboxText {
     relays: Vec<String>,
 }
 
+/// The native part's network, or the page's own: only through relays.
+type Net = Either<BridgeTransport, IrohTransport>;
+
 // ------------------------------------------------------------ the phone
 
 /// One phone's chat.
 #[wasm_bindgen]
 pub struct ChatPhone {
-    chat: Chat<IrohTransport, LiveChain>,
+    chat: Chat<Net, LiveChain>,
     draft: RefCell<Option<ChatCert>>,
+    native: RefCell<Option<BridgeTransport>>,
 }
 
 #[wasm_bindgen]
@@ -384,6 +390,7 @@ impl ChatPhone {
         Ok(Self {
             chat,
             draft: RefCell::new(None),
+            native: RefCell::new(None),
         })
     }
 
@@ -451,11 +458,13 @@ impl ChatPhone {
     }
 
     /// Goes on the network. `place`: JSON `{ relays, mailbox: { key, relays } }`.
+    /// `line`: the phone's native part, for direct ways (ADR 0150); without
+    /// it the page's own network, only through relays.
     ///
     /// # Errors
     /// `sign-in`; `offline`.
     #[wasm_bindgen(js_name = goOnline)]
-    pub async fn go_online(&self, place: String) -> Result<(), JsValue> {
+    pub async fn go_online(&self, place: String, line: Option<NativeLine>) -> Result<(), JsValue> {
         let place: Place = serde_json::from_str(&place).map_err(|e| bad(&e.to_string()))?;
         let mailbox = Hop {
             key: id(&place.mailbox.key)?,
@@ -463,8 +472,21 @@ impl ChatPhone {
             direct: Vec::new(),
         };
         mailbox.valid().map_err(|e| bad(&e.to_string()))?;
+        let secret = self.chat.network_secret().await;
+        self.native.replace(None);
+        if let Some(line) = line {
+            let native = line.0.open(secret, place.relays).await;
+            let native = native.map_err(|e| refused(e.into()))?;
+            self.native.replace(Some(native.clone()));
+            let hop = native.hop();
+            let online = self.chat.go_online(Either::A(native), hop, mailbox).await;
+            if online.is_err() {
+                self.native.replace(None);
+            }
+            return online.map_err(refused);
+        }
         let transport = IrohTransport::bind(IrohConfig {
-            secret: self.chat.network_secret().await,
+            secret,
             relays: place.relays.clone(),
             direct: false,
             publish_direct: false,
@@ -480,9 +502,26 @@ impl ChatPhone {
             hop.relays = place.relays;
         }
         self.chat
-            .go_online(transport, hop, mailbox)
+            .go_online(Either::B(transport), hop, mailbox)
             .await
             .map_err(refused)
+    }
+
+    /// Whether the native part's network is still there; without one there is
+    /// nothing to lose.
+    #[wasm_bindgen(js_name = isUp)]
+    pub fn is_up(&self) -> bool {
+        (self.native.borrow().as_ref()).is_none_or(BridgeTransport::is_up)
+    }
+
+    /// Waits until the native part turned a stranger away: their letter comes
+    /// to the mailbox next. `false`: there is no native part (any more).
+    pub async fn knocked(&self) -> bool {
+        let native = self.native.borrow().clone();
+        match native {
+            Some(native) => native.knocked().await,
+            None => false,
+        }
     }
 
     /// The regular round: fetches and sends. Answers how many letters came.
@@ -497,6 +536,7 @@ impl ChatPhone {
     #[wasm_bindgen(js_name = goOffline)]
     pub async fn go_offline(&self) {
         self.chat.go_offline().await;
+        self.native.replace(None);
     }
 
     /// This phone, as JSON: `{ account, name, chosen, verified,
@@ -721,6 +761,107 @@ impl ChatPhone {
         let sent = self.chat.call(&id(&chat)?, step).await;
         sent.map(|m| hex(&m)).map_err(refused)
     }
+}
+
+// ------------------------------------------------------------ the native part
+
+/// The line to the native network part of the phone app (ADR 0150). The page
+/// carries batches of bytes both ways and does not look into them.
+#[wasm_bindgen]
+#[derive(Clone)]
+pub struct NativeLine(Arc<Line>);
+
+#[wasm_bindgen]
+impl NativeLine {
+    /// `send(bytes) -> Promise`: hands a batch to the native part. A promise
+    /// that fails is the end of the line.
+    #[wasm_bindgen(constructor)]
+    #[must_use]
+    pub fn new(send: Function) -> Self {
+        let (line, mut outbox) = Line::new();
+        let weak = Arc::downgrade(&line);
+        spawn_local(async move {
+            while let Some(batch) = outbox.next().await {
+                let sent = call(&send, &Uint8Array::from(batch.as_slice()).into()).await;
+                let Some(line) = weak.upgrade() else { break };
+                if sent.is_err() {
+                    line.give_up();
+                }
+                if line.is_broken() {
+                    break;
+                }
+            }
+        });
+        Self(line)
+    }
+
+    /// The same line once more: what takes one keeps it.
+    pub fn share(&self) -> NativeLine {
+        self.clone()
+    }
+
+    /// A batch of the native part.
+    pub fn heard(&self, batch: &[u8]) {
+        self.0.heard(batch);
+    }
+
+    /// The native part is gone.
+    #[wasm_bindgen(js_name = giveUp)]
+    pub fn give_up(&self) {
+        self.0.give_up();
+    }
+
+    /// Whether it is gone.
+    #[wasm_bindgen(js_name = isBroken)]
+    pub fn is_broken(&self) -> bool {
+        self.0.is_broken()
+    }
+
+    /// What the phone said last, as JSON: `{ wifi, power, passing }`.
+    pub fn state(&self) -> String {
+        let s = self.0.state();
+        json!({ "wifi": s.wifi, "power": s.power, "passing": s.passing }).to_string()
+    }
+
+    /// Passes files on while the phone is on Wi-Fi and power, or not any
+    /// more. `hosts`: JSON `[{ key, relays }]`.
+    ///
+    /// # Errors
+    /// Hosts that are none.
+    #[wasm_bindgen(js_name = passOn)]
+    pub fn pass_on(&self, on: bool, hosts: String) -> Result<(), JsValue> {
+        self.0.pass_on(on, hops(&hosts)?);
+        Ok(())
+    }
+
+    /// Loads a file (`file`: its id, `bytes`: its size) from hosts and from
+    /// phones that pass it on into this phone's files for passing on.
+    /// Answers whether all of it is there.
+    ///
+    /// # Errors
+    /// `offline`: the native part is gone.
+    pub async fn load(&self, file: String, bytes: f64, hosts: String) -> Result<bool, JsValue> {
+        // Whole numbers up to 2^53 are exact in JavaScript.
+        if !(bytes.fract() == 0.0 && (1.0..9_007_199_254_740_992.0).contains(&bytes)) {
+            return Err(bad("not a size"));
+        }
+        let come = self.0.load(id(&file)?, bytes as u64, hops(&hosts)?).await;
+        come.map_err(|_| refused(Refused::Offline))
+    }
+}
+
+fn hops(text: &str) -> Result<Vec<Hop>, JsValue> {
+    let list: Vec<MailboxText> = serde_json::from_str(text).map_err(|e| bad(&e.to_string()))?;
+    let one = |m: MailboxText| {
+        let hop = Hop {
+            key: id(&m.key)?,
+            relays: m.relays,
+            direct: Vec::new(),
+        };
+        hop.valid().map_err(|e| bad(&e.to_string()))?;
+        Ok(hop)
+    };
+    list.into_iter().map(one).collect()
 }
 
 /// Whether a scanned text is the code of a chat room.

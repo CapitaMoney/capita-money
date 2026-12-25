@@ -2,6 +2,7 @@
   "appId": "com.capitamoney.app",
   "appName": "SysTr",
   "webDir": "www",
+  "loggingBehavior": "none",
   "server": {
     "hostname": "app.capitamoney.com",
     "androidScheme": "https"

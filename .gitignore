@@ -39,3 +39,6 @@ app/tests/phones/shots/
 app/tests/phones/*.log
 app/features/chat/module/
 /hosting/dist/
+# the native network part (app/scripts/build-phone-net.sh)
+app/android/app/src/main/jniLibs/
+app/plugins/capita-ios/CapitaPhoneNet.xcframework/

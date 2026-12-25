@@ -57,6 +57,8 @@
 	<string>SysTr films your face for a few seconds to compare it with the photo on the chip, and shows you in the video calls you make or take. Nothing is kept on this phone.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>SysTr needs the microphone for the video calls you make or take. The app records nothing.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>SysTr connects your phone directly with the phones of people you chat with, also in your own network. Only if you switch direct connections on.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Face ID confirms each use of your money key.</string>
 	<key>com.apple.developer.nfc.readersession.iso7816.select-identifiers</key>

@@ -22,6 +22,7 @@ members = [
     "crates/capita-marks",
     "crates/capita-mrtd",
     "crates/capita-person-key",
+    "crates/capita-phone-net",
     "crates/capita-prints",
     "crates/capita-rulefile",
     "crates/capita-rules",
@@ -79,6 +80,7 @@ default-members = [
     "crates/capita-marks",
     "crates/capita-mrtd",
     "crates/capita-person-key",
+    "crates/capita-phone-net",
     "crates/capita-prints",
     "crates/capita-rulefile",
     "crates/capita-rules",
@@ -260,6 +262,16 @@ opt-level = 3
 [profile.wasm]
 inherits = "release"
 panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+
+# The network part inside the phone app (app/scripts/build-phone-net.sh). A
+# fault in it unwinds to its door and ends the bridge, not the app.
+[profile.phone]
+inherits = "release"
+panic = "unwind"
 opt-level = "s"
 lto = true
 codegen-units = 1

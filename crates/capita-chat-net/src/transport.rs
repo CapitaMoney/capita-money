@@ -24,6 +24,7 @@
 //! The streams carry **frames**: a `u32` length (little-endian), then the
 //! bytes ([`write_frame`], [`read_frame`]).
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -140,6 +141,25 @@ pub trait Transport: Clone + Send + Sync + 'static {
     /// Lets `key` take part in gossip with this device (it has shown who it
     /// is), or takes the permission away.
     fn allow(&self, key: NetKey, allowed: bool);
+
+    /// Names a host this device asks for things: its mailbox, or another's
+    /// for as long as it leaves something there (`false`: done with it; the
+    /// connection ends). Only a network that keeps to itself needs to know
+    /// ([`Transport::friends`]).
+    fn host(&self, _key: NetKey, _on: bool) {}
+
+    /// Whether it is one that keeps to itself.
+    fn reserved(&self) -> bool {
+        false
+    }
+
+    /// The devices of all people this device chats with; replaces those
+    /// named before. A network with direct ways shows its internet addresses
+    /// to whoever it is connected to; one set up to keep to itself then
+    /// is called only by these, and calls only them and its hosts.
+    /// Everybody else finds the device away and leaves the letter at its
+    /// mailbox.
+    fn friends(&self, _keys: BTreeSet<NetKey>) {}
 
     /// Sets what is asked before a gossip connection to an unknown key.
     fn set_admit(&self, admit: Admit);

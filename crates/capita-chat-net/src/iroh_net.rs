@@ -15,6 +15,12 @@
 //!   asked; an incoming gossip connection from a key that has not shown
 //!   itself is closed right after the handshake. A key taken out
 //!   ([`Transport::allow`] with `false`) loses its gossip connections.
+//! - **Direct ways show addresses.** iroh tells the other side of every
+//!   connection all addresses of this device as soon as the handshake is
+//!   done, before anything here can look at who it is. So a phone with
+//!   direct ways ([`IrohConfig::known_only`]) answers nobody it does not
+//!   know: the relay names the caller, and a stranger is turned away before
+//!   the handshake (ADR 0150).
 //! - **Browsers:** iroh compiles to WebAssembly; there it only has the
 //!   relay path (WebSocket), no UDP. The same code then runs in the web
 //!   app (ADR 0039 "App side").
@@ -30,9 +36,10 @@ use capita_chat::reach::{Hop, MAX_ADDRS};
 use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::{
     presets, AfterHandshakeOutcome, BeforeConnectOutcome, Connection as IrohConnection,
-    EndpointHooks, QuicTransportConfig, VarInt, WeakConnectionHandle,
+    EndpointHooks, Incoming, IncomingAddr, PortmapperConfig, QuicTransportConfig, Side, VarInt,
+    WeakConnectionHandle,
 };
-use iroh::protocol::{AcceptError, ProtocolHandler, Router};
+use iroh::protocol::{AcceptError, IncomingFilterOutcome, ProtocolHandler, Router};
 use iroh::tls::CaTlsConfig;
 use iroh::{
     Endpoint, EndpointAddr, PublicKey, RelayMap, RelayMode, RelayUrl, SecretKey, TransportAddr,
@@ -85,6 +92,12 @@ pub struct IrohConfig {
     /// address says where somebody is; hole punching finds the direct path
     /// through the relay anyway). Always-on hosts: yes.
     pub publish_direct: bool,
+    /// Speaks only with hosts and friends named by [`Transport::host`] and
+    /// [`Transport::friends`]. Phones with direct ways: yes.
+    pub known_only: bool,
+    /// Does not ask the home router for an open port (UPnP, NAT-PMP).
+    /// Phones: it wakes them, and iPhones ask their owner about it.
+    pub no_port_mapping: bool,
     /// More root certificates (DER) to trust for relays, e.g. the alpha's
     /// own CA (mini server).
     pub extra_roots: Vec<Vec<u8>>,
@@ -121,9 +134,97 @@ impl Gate {
     }
 }
 
+/// Whom a device speaks with that keeps to itself.
+#[derive(Default)]
+struct Known {
+    only: bool,
+    hosts: Mutex<BTreeSet<NetKey>>,
+    friends: Mutex<BTreeSet<NetKey>>,
+    /// Connections, to end those of somebody who is no friend any more.
+    open: Mutex<BTreeMap<NetKey, Vec<WeakConnectionHandle>>>,
+    /// A stranger was turned away.
+    knock: tokio::sync::Notify,
+}
+
+impl core::fmt::Debug for Known {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Known")
+    }
+}
+
+impl Known {
+    /// Whom this device calls.
+    fn may(&self, key: &NetKey) -> bool {
+        self.may_call(key) || lock(&self.hosts).contains(key)
+    }
+
+    /// Who may call this device: hosts never need to.
+    fn may_call(&self, key: &NetKey) -> bool {
+        !self.only || lock(&self.friends).contains(key)
+    }
+
+    /// Before the handshake: the relay says who calls. Were that a lie, only
+    /// somebody the relay works with would learn what the relay knows
+    /// anyway. Who comes without a relay knows the address already; the key
+    /// is looked at after the handshake.
+    fn filter(&self, incoming: &Incoming) -> IncomingFilterOutcome {
+        match incoming.remote_addr() {
+            IncomingAddr::Relay { endpoint_id, .. } if !self.may_call(endpoint_id.as_bytes()) => {
+                self.knock.notify_one();
+                IncomingFilterOutcome::Reject
+            }
+            _ => IncomingFilterOutcome::Accept,
+        }
+    }
+
+    fn note(&self, conn: &IrohConnection) {
+        if self.only {
+            let mut open = lock(&self.open);
+            open.retain(|_, list| {
+                list.retain(|w| w.upgrade().is_some_and(|c| c.close_reason().is_none()));
+                !list.is_empty()
+            });
+            open.entry(*conn.remote_id().as_bytes())
+                .or_default()
+                .push(conn.weak_handle());
+        }
+    }
+
+    fn befriend(&self, keys: BTreeSet<NetKey>) {
+        *lock(&self.friends) = keys;
+        self.part();
+    }
+
+    fn host(&self, key: NetKey, on: bool) {
+        if on {
+            lock(&self.hosts).insert(key);
+        } else {
+            lock(&self.hosts).remove(&key);
+            self.part();
+        }
+    }
+
+    /// Ends the connections with everybody who is neither friend nor host.
+    fn part(&self) {
+        let open: Vec<_> = {
+            let mut open = lock(&self.open);
+            let gone: Vec<NetKey> = open.keys().filter(|k| !self.may(k)).copied().collect();
+            gone.iter().filter_map(|k| open.remove(k)).collect()
+        };
+        for conn in open
+            .iter()
+            .flatten()
+            .filter_map(WeakConnectionHandle::upgrade)
+        {
+            conn.close(VarInt::from_u32(0), b"bye");
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Hooks {
     gate: Arc<Gate>,
+    known: Arc<Known>,
 }
 
 impl EndpointHooks for Hooks {
@@ -132,6 +233,9 @@ impl EndpointHooks for Hooks {
         remote: &'a EndpointAddr,
         alpn: &'a [u8],
     ) -> BeforeConnectOutcome {
+        if !self.known.may(remote.id.as_bytes()) {
+            return BeforeConnectOutcome::Reject;
+        }
         if alpn != GOSSIP_ALPN {
             return BeforeConnectOutcome::Accept;
         }
@@ -152,6 +256,19 @@ impl EndpointHooks for Hooks {
     }
 
     async fn after_handshake<'a>(&'a self, conn: &'a IrohConnection) -> AfterHandshakeOutcome {
+        // Noted first: who is unfriended in between is closed by one of both.
+        self.known.note(conn);
+        let key = conn.remote_id();
+        let fine = match conn.side() {
+            Side::Client => self.known.may(key.as_bytes()),
+            Side::Server => self.known.may_call(key.as_bytes()),
+        };
+        if !fine {
+            return AfterHandshakeOutcome::Reject {
+                error_code: VarInt::from_u32(NOT_ADMITTED),
+                reason: b"not admitted".to_vec(),
+            };
+        }
         if conn.alpn() != GOSSIP_ALPN {
             return AfterHandshakeOutcome::Accept;
         }
@@ -225,6 +342,7 @@ pub struct IrohTransport {
     incoming: Arc<tokio::sync::Mutex<mpsc::Receiver<IrohConn>>>,
     public: Arc<BTreeMap<Public, Door>>,
     gate: Arc<Gate>,
+    known: Arc<Known>,
     publish_direct: bool,
 }
 
@@ -294,6 +412,10 @@ impl IrohTransport {
     /// As [`Self::bind`].
     pub async fn bind_with(config: IrohConfig, relay_mode: RelayMode) -> Result<Self, NetError> {
         let gate = Arc::new(Gate::default());
+        let known = Arc::new(Known {
+            only: config.known_only,
+            ..Known::default()
+        });
         let lookup = MemoryLookup::new();
         let mut builder = Endpoint::builder(presets::Minimal)
             .secret_key(SecretKey::from_bytes(&config.secret))
@@ -312,7 +434,13 @@ impl IrohTransport {
             )
             .address_lookup(lookup.clone())
             .relay_mode(relay_mode)
-            .hooks(Hooks { gate: gate.clone() });
+            .hooks(Hooks {
+                gate: gate.clone(),
+                known: known.clone(),
+            });
+        if config.no_port_mapping {
+            builder = builder.portmapper_config(PortmapperConfig::Disabled);
+        }
         let mut tls = tls_config(&config);
         if !config.extra_roots.is_empty() {
             tls = tls.with_extra_roots(
@@ -353,7 +481,9 @@ impl IrohTransport {
             .max_message_size(MAX_GOSSIP)
             .spawn(endpoint.clone());
         let (tx, rx) = mpsc::channel(64);
+        let door = known.clone();
         let mut router = Router::builder(endpoint.clone())
+            .incoming_filter(Arc::new(move |incoming| door.filter(incoming)))
             .accept(CHAT_ALPN, ChatAccept { tx })
             .accept(GOSSIP_ALPN, gossip.clone());
         let mut public = BTreeMap::new();
@@ -377,6 +507,7 @@ impl IrohTransport {
             incoming: Arc::new(tokio::sync::Mutex::new(rx)),
             public: Arc::new(public),
             gate,
+            known,
             publish_direct: config.publish_direct,
         })
     }
@@ -400,6 +531,18 @@ impl IrohTransport {
         n0_future::time::timeout(wait, self.endpoint.online())
             .await
             .is_ok()
+    }
+
+    /// Waits until somebody this device does not know was turned away
+    /// ([`IrohConfig::known_only`]): their letter comes to the mailbox next.
+    pub async fn knocked(&self) {
+        self.known.knock.notified().await;
+    }
+
+    /// The phone has another network now (Wi-Fi, mobile): Android tells only
+    /// apps, not programs.
+    pub async fn network_changed(&self) {
+        self.endpoint.network_change().await;
     }
 
     /// The iroh endpoint (tests, diagnostics).
@@ -595,6 +738,18 @@ impl Transport for IrohTransport {
         }
     }
 
+    fn host(&self, key: NetKey, on: bool) {
+        self.known.host(key, on);
+    }
+
+    fn reserved(&self) -> bool {
+        self.known.only
+    }
+
+    fn friends(&self, keys: BTreeSet<NetKey>) {
+        self.known.befriend(keys);
+    }
+
     fn set_admit(&self, admit: Admit) {
         *self
             .gate
@@ -617,27 +772,20 @@ impl Transport for IrohTransport {
 /// router's names. iroh's own resolver reads only the name servers of
 /// `/etc/resolv.conf` and would miss them. Answers `0.0.0.0` / `::` (some
 /// routers give them for names they do not know) are dropped. TXT records
-/// (not used: no DNS address lookup, ADR 0039) go to iroh's resolver.
+/// are not used (no DNS address lookup, ADR 0039) and not answered: iroh's
+/// own resolver would want Android's Java side for its settings.
 #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 mod system {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-    use std::time::Duration;
 
     use iroh::dns::{BoxIter, DnsError, DnsResolver, Resolver, TxtRecordData};
     use n0_future::boxed::BoxFuture;
 
-    /// TXT lookups through iroh's resolver.
-    const TXT_TIMEOUT: Duration = Duration::from_secs(5);
-
     #[derive(Debug, Clone)]
-    struct System {
-        txt: DnsResolver,
-    }
+    struct System;
 
     pub(super) fn resolver() -> DnsResolver {
-        DnsResolver::custom(System {
-            txt: DnsResolver::new(),
-        })
+        DnsResolver::custom(System)
     }
 
     async fn addrs(host: String) -> Result<Vec<IpAddr>, DnsError> {
@@ -698,20 +846,12 @@ mod system {
         }
 
         fn lookup_txt(&self, host: String) -> BoxFuture<Result<BoxIter<TxtRecordData>, DnsError>> {
-            let txt = self.txt.clone();
-            Box::pin(async move {
-                let found: Vec<TxtRecordData> = txt.lookup_txt(host, TXT_TIMEOUT).await?.collect();
-                let it: BoxIter<TxtRecordData> = Box::new(found.into_iter());
-                Ok(it)
-            })
+            Box::pin(async move { Err(none(&host)) })
         }
 
-        fn clear_cache(&self) {
-            self.txt.clear_cache();
-        }
+        fn clear_cache(&self) {}
 
         fn reset(&self) -> Box<dyn Resolver> {
-            self.txt.reset();
             Box::new(self.clone())
         }
     }
@@ -719,6 +859,8 @@ mod system {
     #[cfg(test)]
     mod tests {
         #![allow(clippy::unwrap_used, clippy::expect_used)]
+        use std::time::Duration;
+
         use super::*;
 
         #[tokio::test]

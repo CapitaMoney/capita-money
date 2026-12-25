@@ -166,6 +166,44 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Hosts the network was told of.
+#[derive(Default)]
+struct Visits {
+    staying: BTreeSet<NetKey>,
+    now: BTreeMap<NetKey, u32>,
+}
+
+/// An errand at somebody else's host, over when dropped.
+struct Visit<T: Transport, C> {
+    node: Node<T, C>,
+    key: NetKey,
+}
+
+impl<T: Transport, C> Drop for Visit<T, C> {
+    fn drop(&mut self) {
+        let inner = &self.node.inner;
+        let mut visits = lock(&inner.visits);
+        if let Some(n) = visits.now.get_mut(&self.key) {
+            *n = n.saturating_sub(1);
+            if *n > 0 {
+                return;
+            }
+        }
+        visits.now.remove(&self.key);
+        if !visits.staying.contains(&self.key) && inner.transport.reserved() {
+            // Somebody may have named a friend's device as their mailbox:
+            // the friend stays.
+            let mut peers = lock(&inner.peers);
+            if let Some((conn, Peer::Host(_))) = peers.get(&self.key) {
+                conn.close();
+                peers.remove(&self.key);
+            }
+            drop(peers);
+            inner.transport.host(self.key, false);
+        }
+    }
+}
+
 pub(crate) struct Inner<T: Transport, C> {
     pub(crate) transport: T,
     pub(crate) checker: Checker<C>,
@@ -173,6 +211,7 @@ pub(crate) struct Inner<T: Transport, C> {
     role: RwLock<(Identity, SignedReach)>,
     box_key: BoxKey,
     pub(crate) hosts: Mutex<BTreeSet<NetKey>>,
+    visits: Mutex<Visits>,
     peers: Mutex<BTreeMap<NetKey, (T::Conn, Peer)>>,
     pub(crate) sink: Sink,
     pub(crate) seen: Mutex<Seen>,
@@ -272,6 +311,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
         let mut hosts = BTreeSet::new();
         if let Some(m) = &reach.reach.mailbox {
             transport.learn(m);
+            transport.host(m.key, true);
             hosts.insert(m.key);
         }
         let node = Self {
@@ -281,6 +321,10 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
                 config,
                 role: RwLock::new((identity, reach)),
                 box_key,
+                visits: Mutex::new(Visits {
+                    staying: hosts.clone(),
+                    now: BTreeMap::new(),
+                }),
                 hosts: Mutex::new(hosts),
                 peers: Mutex::new(BTreeMap::new()),
                 sink,
@@ -363,6 +407,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
         )?;
         if let Some(m) = &reach.reach.mailbox {
             self.inner.transport.learn(m);
+            self.stay(m.key);
             lock(&self.inner.hosts).insert(m.key);
         }
         *self
@@ -376,7 +421,31 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
     /// Trusts a host (a forum keeper) by its network key.
     pub fn trust_host(&self, hop: &Hop) {
         self.inner.transport.learn(hop);
+        self.stay(hop.key);
         lock(&self.inner.hosts).insert(hop.key);
+    }
+
+    /// A host this device goes on using.
+    fn stay(&self, key: NetKey) {
+        let mut visits = lock(&self.inner.visits);
+        visits.staying.insert(key);
+        self.inner.transport.host(key, true);
+    }
+
+    /// Trusts somebody else's host for one errand: the network forgets it
+    /// after the last one.
+    fn visit(&self, hop: &Hop) -> Visit<T, C> {
+        self.inner.transport.learn(hop);
+        lock(&self.inner.hosts).insert(hop.key);
+        let mut visits = lock(&self.inner.visits);
+        let now = visits.now.entry(hop.key).or_default();
+        *now = now.saturating_add(1);
+        self.inner.transport.host(hop.key, true);
+        drop(visits);
+        Visit {
+            node: self.clone(),
+            key: hop.key,
+        }
     }
 
     /// The transport (for its own hop and for tests).
@@ -674,7 +743,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
         items: Vec<([u8; 32], Vec<u8>)>,
     ) -> Result<Vec<Option<Refusal>>, NetError> {
         let n = items.len();
-        self.trust_host(mailbox);
+        let _visit = self.visit(mailbox);
         let (conn, _) = self.connect_host(mailbox).await?;
         match self
             .ask(&conn, &Request::Deposit { id, items }, MAX_SMALL)
@@ -798,7 +867,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
     /// # Errors
     /// Not reached; no such box.
     pub async fn lookup(&self, mailbox: &Hop, chat_key: [u8; 32]) -> Result<SignedReach, NetError> {
-        self.trust_host(mailbox);
+        let _visit = self.visit(mailbox);
         let (conn, _) = self.connect_host(mailbox).await?;
         match self
             .ask(&conn, &Request::Lookup { chat_key }, MAX_SMALL)

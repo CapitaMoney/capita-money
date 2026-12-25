@@ -107,6 +107,19 @@ const result = await walk(phone, { net: net.address, say: (n) => console.log(n) 
   picture("stopped-here");
   return { seen: [], faults: [`stopped: ${e.message}`, ...(await held.problems())] };
 });
+// The native network part answers (ADR 0150): Java → Rust → page and back.
+// With a real friend it is tested in chat.mjs, without the shell.
+step("the native network part");
+await page.evaluate(`(async () => {
+  const net = await import("/native/net.js");
+  if (!(await net.hasNative())) throw new Error("the library is not there");
+  if (!(await net.line())) throw new Error("no line");
+  if (net.state().passing) throw new Error("passes files on unasked");
+  for (let i = 0; !net.state().wifi && i < 100; i++) await new Promise((ok) => setTimeout(ok, 100));
+  const state = JSON.stringify(net.state());
+  if (await net.load("00".repeat(32), 5, []) !== false) throw new Error("a file from nowhere");
+  return state;
+})()`).then((s) => console.log(`native network: ${s}`), (e) => result.faults.push(`native network: ${e.message}`));
 if (!asked) result.faults.push("the money key never asked for the phone's lock");
 // Back leaves a screen, not the app.
 if (result.seen.length) {

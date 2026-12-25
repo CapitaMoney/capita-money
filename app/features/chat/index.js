@@ -55,6 +55,10 @@ export const html = `
     <p class="sub" id="chatcode-state"></p>
     <button class="btn primary" id="chatcode-scan">Scan their code</button>
     <label class="chat-choice"><input type="checkbox" id="chatcode-only"> Only verified people may ask me</label>
+    <div id="chatcode-direct" hidden>
+      <label class="chat-choice"><input type="checkbox" id="chatcode-direct-on" aria-describedby="chatcode-direct-fine"> Direct connections</label>
+      <p class="fine" id="chatcode-direct-fine">Messages then go straight from phone to phone where that is possible, if the other person has this on as well. The people you chat with learn your internet addresses, and so do the computers that keep letters for you and for those you write to or ask. A VPN may not hide them.</p>
+    </div>
     <form id="chatcode-rename" autocomplete="off" hidden>
       <p class="fine">The name others see. You chose it yourself, and they see that.</p>
       <input class="field small" id="chatcode-own" maxlength="40" aria-label="The name others see" autocapitalize="words">
@@ -336,6 +340,8 @@ export function install(core) {
     if (!phone.isOpen()) return go("chats", true);
     me = await phone.me();
     $("#chatcode-only").checked = me.onlyVerified;
+    $("#chatcode-direct").hidden = !(await phone.canDirect());
+    $("#chatcode-direct-on").checked = phone.wantsDirect();
     $("#chatcode-rename").hidden = !!me.name;
     if (document.activeElement !== $("#chatcode-own")) $("#chatcode-own").value = me.chosen ?? "";
     $("#chatcode-state").textContent = me.code ? "" : t("Not connected yet. Your code comes as soon as you are.");
@@ -344,6 +350,10 @@ export function install(core) {
   }
   $("#chatcode-only").addEventListener("change", async (e) => {
     try { await phone.onlyVerified(e.target.checked); } catch (err) { say(err); code(); }
+  });
+  $("#chatcode-direct-on").addEventListener("change", async (e) => {
+    try { await phone.setDirect(e.target.checked); } catch (err) { say(err); }
+    code();
   });
   $("#chatcode-rename").addEventListener("submit", async (e) => {
     e.preventDefault();

@@ -40,6 +40,8 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- whether the phone is on Wi-Fi, and when its network changes (ADR 0150) -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- reading the chip of a passport or ID card (ADR 0021) -->
     <uses-permission android:name="android.permission.NFC" />
     <uses-feature android:name="android.hardware.nfc" android:required="false" />
