@@ -84,6 +84,8 @@ export function upload({ D, rules, ready, db, read, lookOver, act, change, first
 
   // ------------------------------------------------------------ the queue
 
+  /** Nothing is to be done with its files any more. */
+  const isOver = (r) => r.state === "done" || (r.state === "refused" && !WORDS.includes(r.why));
   const nameOf = (n) => PREFIX + String(n).padStart(9, "0");
   async function load() {
     await ready();
@@ -99,6 +101,10 @@ export function upload({ D, rules, ready, db, read, lookOver, act, change, first
       if (["done", "refused"].includes(r.state) || (r.made && has(r, "work"))) continue;
       if (!r.src.every((s) => has(r, s.as))) r.why = "file";
     }
+    // What a break left lying about.
+    const wanted = new Set(kept.filter((r) => !isOver(r)).map((r) => nameOf(r.n)));
+    const rest = [...there].filter((name) => !wanted.has(name.split("/")[0]));
+    if (!rows && rest.length) await db().keepFiles({ drop: rest }).catch(() => {});
     rows ??= kept.sort((a, b) => a.n - b.n);
     return rows;
   }
@@ -112,8 +118,8 @@ export function upload({ D, rules, ready, db, read, lookOver, act, change, first
   async function to(r, state, more = {}) {
     Object.assign(r, { why: null, about: "" }, more, { state });
     moved++;
-    if (state === "done" || (state === "refused" && !WORDS.includes(r.why))) await letGo(r);
     await save(r);
+    if (isOver(r)) await letGo(r);
   }
   const refuse = (r, code, about = "") => to(r, "refused", { why: code, about: String(about).slice(0, 300) });
   /** Stays where it is, and says why. */
@@ -175,13 +181,22 @@ export function upload({ D, rules, ready, db, read, lookOver, act, change, first
       }));
       if (sample.bytes > rules.sampleBytes) throw fail("sample", "too-large");
     } else if (r.sample === "auto") sample = good.files.find((f) => FREE.includes(f.role)) ?? null;
-    return { good, work: main(good), sample };
+    const work = main(good);
+    if (sample?.sha256 === work.sha256) {
+      // All of it for nothing: the seller's own choice is refused, a work
+      // too short for a piece of it goes without.
+      if (src.own) throw fail("sample", "the work itself");
+      sample = null;
+    }
+    return { good, work, sample };
   }
   const about = (f) => f && { ending: f.ending, mime: f.mime, bytes: f.bytes, sha256: f.sha256 };
   async function keepMade(r, { work, sample }) {
     const blob = (f) => new Blob([f.data], { type: f.mime });
     await keepFile(r, "work", blob(work));
     if (sample) await keepFile(r, "sample", blob(sample));
+    // Written down before the original goes: a break in between finds one of them.
+    await save(r);
     await letGo(r, r.src.map((s) => s.as));
   }
   /**
@@ -275,7 +290,6 @@ export function upload({ D, rules, ready, db, read, lookOver, act, change, first
         others: good.files.filter((f) => f !== work && f !== sample).map(({ role, ending, bytes }) => ({ role, ending, bytes })),
       });
       if (twin()) { await refuse(r, "twice", twin().name); continue; }
-      if (sample?.sha256 === item) { await refuse(r, "sample", "the work itself"); continue; }
       if (!await stands(r)) continue;
       // Somebody else's: handing it in would count against the seller (rule 28).
       const known = await registered(item);
@@ -294,7 +308,12 @@ export function upload({ D, rules, ready, db, read, lookOver, act, change, first
     // No place at the ledger: works of another phone, or held ones, wait.
     if (!round.length) { for (const r of open) await note(r, "no-place"); return; }
     const look = () => Promise.all(round.map((r) => registered(r.item)));
-    await act(M.registerMany(round.map((r) => fromHex(r.item))), "Offer your works", async () => ((await look()).some((s) => s !== "no") ? true : null));
+    try {
+      await act(M.registerMany(round.map((r) => fromHex(r.item))), "Offer your works", async () => ((await look()).some((s) => s !== "no") ? true : null));
+    } catch (e) {
+      // None was taken: the seller's trouble, unless these alone were left over before.
+      if (e.code !== "refused" || !round.every((r) => r.tries)) throw e;
+    }
     for (const r of round) {
       r.handed = Date.now();
       if (await settle(r) !== "ready") continue;

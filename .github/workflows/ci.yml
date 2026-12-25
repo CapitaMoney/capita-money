@@ -201,7 +201,10 @@ jobs:
         env:
           CAPITA_EPUBCHECK: "1"
       # the app will run it on the phone
-      - run: cargo clippy --locked --manifest-path tools/book/Cargo.toml -p capita-books -p capita-formats --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo clippy --locked --manifest-path tools/book/Cargo.toml -p capita-books -p capita-formats -p capita-goods-wasm --target wasm32-unknown-unknown -- -D warnings
+      # … as this module, and what the upload tool does with it (ADR 0151)
+      - run: app/scripts/build-goods-wasm.sh
+      - run: node --test app/tests/upload.test.mjs app/tests/upload-browser.test.mjs
   # The verified chat (ADR 0032): chat certificates, MLS groups, posts; its
   # network (ADR 0039): transport on iroh, mailbox and relay services, a
   # NAT lab in network namespaces, the browser build.

@@ -4,7 +4,7 @@
 // else. goods.js starts one per file. Message: { head, files: [Blob] } →
 // { begun } once the module is there, then { head, files: [Uint8Array] } or
 // { stopped }; { missing } without the module.
-import init from "./module/goods.js";
+import init from "./goods-module.js";
 import { run } from "./goods.js";
 
 self.onmessage = async ({ data: { head, files } }) => {
