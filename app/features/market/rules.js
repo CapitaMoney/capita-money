@@ -36,6 +36,21 @@ export const RULES = Object.freeze({
   ages: Object.freeze([0, 6, 12, 16, 18]),
   /** Paid on top of the price for packing and posting, in cents (`market.postage.effort_fee`). */
   effortFee: 300,
+  /** The 1-cent corner (`market.corner.*`, ADR 0153): place n costs at most n steps. */
+  corner: Object.freeze({
+    /** Whether somebody who has not shown an ID may sell there. */
+    withoutId: false,
+    /** Places to begin with, places at most, cents per place. */
+    places: 10,
+    most: 100,
+    step: 1,
+    /** Days the earnings of a seller without an ID wait, from each purchase. */
+    showIdWithinDays: 60,
+    /** Whether such a seller needs a proven e-mail address. */
+    needsEmail: true,
+    /** All files of such a seller (bytes). */
+    sellerFileBytes: 500000000,
+  }),
   /** Seconds an account read from the ledger counts (`chat.chain_fresh_secs`, `chat.chain_stale_secs`). */
   chainFreshSecs: 60,
   chainStaleSecs: 3600,

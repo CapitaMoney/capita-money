@@ -86,11 +86,12 @@ export function worksAt(text) {
 /**
  * `ready()`: opens the market; `db()`: its store; `read(what, …)`: asks the
  * module, answers JSON; `act`, `change`, `told`, `first`, `standing`: as in
- * market.js; `same()`: whether the market open here is the one of the
+ * market.js, and so `selling`, `shop`, `placeOf`, `inCorner` (the 1-cent
+ * corner); `same()`: whether the market open here is the one of the
  * device's account; `goods`: goods.js; `room(bytes)`: whether the phone has that
  * much to spare.
  */
-export function upload({ D, rules, ready, db, read, lookOver, act, change, told, first, standing, goods, me, same = () => true, send = (...a) => fetch(...a), wait, room = roomy }) {
+export function upload({ D, rules, ready, db, read, lookOver, act, change, told, first, standing, goods, me, selling, shop, placeOf, inCorner, same = () => true, send = (...a) => fetch(...a), wait, room = roomy }) {
   let rows = null, busy = null, halted = false, watcher = null, moved = 0;
   /** Files of the queue in memory: a picked one, or one the store had no room for. */
   const held = new Map();
@@ -280,7 +281,7 @@ export function upload({ D, rules, ready, db, read, lookOver, act, change, told,
 
   const offerOf = (r) => ({
     id: r.item ?? "00".repeat(32), kind: "work", category: r.category ?? HOME[r.kind] ?? HOME.practical, label: r.label,
-    title: r.title, text: r.text, lang: r.lang, price: r.price, age: r.age, declared: r.declared, ...r.locked,
+    title: r.title, text: r.text, lang: r.lang, price: r.price, age: r.age, declared: r.declared, corner: r.corner ?? null, ...r.locked,
   });
   /** What a work's offer is refused for goes to the work; the rest is the run's trouble. */
   const OFFER = ["field", "banned", "not-declared", "malformed", "app"];
@@ -361,8 +362,14 @@ export function upload({ D, rules, ready, db, read, lookOver, act, change, told,
     for (const r of at("ready")) await settle(r);
     const open = at("ready");
     if (halted || !open.length) return;
+    // Not before the seller has shown what the ledger asks for.
+    const how = await selling();
+    if (how.startsWith("no-")) throw fail(how);
+    // Without an ID each work takes a place in the 1-cent corner.
+    const { places: most, taken } = how === "corner" ? await shop() : { places: Infinity, taken: 0 };
+    if (most <= taken) { for (const r of open) await note(r, "corner-full"); return; }
     const waiting = (await D.under(M.at.casesOf(await first()))).length;
-    const places = Math.max(0, Math.min(rules.openOffers - waiting, M.MOST_AT_ONCE));
+    const places = Math.max(0, Math.min(rules.openOffers - waiting, most - taken, M.MOST_AT_ONCE));
     // No place at the ledger: works of another phone, or held ones, wait.
     // And no confirmation after the other for a place or two each.
     if (!places || (handed && places < Math.min(open.length, rules.openOffers / 4))) { for (const r of open) await note(r, "no-place"); return; }
@@ -455,10 +462,25 @@ export function upload({ D, rules, ready, db, read, lookOver, act, change, told,
     for (const r of sent) if (isOpen(r)) await putOff(r, "later");
   }
 
+  /**
+   * A work that has a place in the 1-cent corner is offered there, for at
+   * most what the place allows: `lowered` is what the seller had asked. One
+   * without a place that needs one is put off: the node may be behind.
+   */
+  async function corner(r) {
+    const place = await placeOf(r.item);
+    if (!place && await selling() !== "freely") { await putOff(r, "later"); return false; }
+    const { price } = place ? inCorner(place, r.price) : r;
+    if (price !== r.price) Object.assign(r, { lowered: r.price, price });
+    r.corner = place;
+    return true;
+  }
+
   async function lock() {
     const large = (o) => (o.work?.bytes ?? 0) + (o.sample?.bytes ?? 0);
     const others = (ids) => own.filter((o) => !ids.has(o.offer.id));
     const own = at("registered", "locked").length ? await read("own", me()) : [];
+    const room = own.length || at("registered").length ? (await selling() === "freely" ? rules.sellerFileBytes : rules.corner.sellerFileBytes) : 0;
     for (const r of at("registered")) {
       if (halted) return;
       if (await settle(r) !== "registered") continue;
@@ -471,19 +493,20 @@ export function upload({ D, rules, ready, db, read, lookOver, act, change, told,
         continue;
       }
       r.locked = { work: locked.work, sample: locked.sample };
+      if (!await corner(r)) continue;
       if (!await stands(r)) continue;
       const beside = rows.filter((o) => o !== r && o.state === "locked");
       const rest = others(new Set([r, ...beside].map((o) => o.item)));
       if (rest.length + beside.length + 1 > rules.most) { await refuse(r, "too-many", rules.most); continue; }
       const sum = [...rest.map((o) => o.offer), ...beside.map((o) => o.locked), r.locked].reduce((n, o) => n + large(o), 0);
-      if (sum > rules.sellerFileBytes) { await refuse(r, "too-much", rules.sellerFileBytes); continue; }
+      if (sum > room) { await refuse(r, "too-much", room); continue; }
       await to(r, "locked");
     }
   }
 
   async function publish() {
     // Taken out of the registry since it was locked: hosts would refuse it.
-    for (const r of at("locked")) if ((await standing(r.item)).where !== "yours") await settle(r);
+    for (const r of at("locked")) if ((await standing(r.item)).where !== "yours") await settle(r); else await corner(r);
     const now = at("locked");
     if (halted || !now.length) return;
     const own = await read("own", me());
@@ -554,6 +577,8 @@ export function upload({ D, rules, ready, db, read, lookOver, act, change, told,
     sample: r.made?.sample ? r.made.sample.bytes : null, found: r.found ?? null,
     /** Held at the ledger: „same-file" or „alike" – until `due` (seconds) the seller may `object` –, or „objected". */
     held: r.held ?? null, due: r.held ? r.due ?? null : null,
+    /** Its place in the 1-cent corner, and what was asked before the place set the price; else null. */
+    corner: r.corner ?? null, lowered: r.lowered ?? null,
     /** The seller has to pick the file again (`again`). */
     needsFile: ["file", "other-file"].includes(r.why) && r.state !== "refused",
   });
@@ -638,7 +663,7 @@ export function upload({ D, rules, ready, db, read, lookOver, act, change, told,
         await keepFile(r, "source", f);
       }
       clean(r, given);
-      if (given.price !== undefined) r.price = priceAt(given.price, 0);
+      if (given.price !== undefined) Object.assign(r, { price: priceAt(given.price, 0), lowered: null });
       if (r.price === null) { await refuse(r, "field", "price"); return view(r); }
       if (r.state === "refused" || r.state === "locked") await to(r, r.state === "locked" ? "registered" : "waiting");
       if (await stands(r)) await save(r);

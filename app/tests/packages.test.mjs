@@ -10,6 +10,8 @@ import { RULES } from "../features/market/rules.js";
 import { market } from "../features/market/market.js";
 import { ageFor, mostly, suggest } from "../features/market/packages.js";
 import * as M from "../chain/market.js";
+import { verified, withoutId } from "./sellers.mjs";
+import * as C from "../chain/calls.js";
 import { concat, fromHex, hex } from "../chain/keys.js";
 
 const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
@@ -68,7 +70,7 @@ const work = (n, more = {}) => ({ hash: id(200 + n), removed: null, offer: { id:
 
 function phone({ own = [], keys = [], answers = {} } = {}) {
   for (const [k, v] of [["isSecureContext", true], ["indexedDB", {}], ["navigator", { locks: {} }]]) Object.defineProperty(globalThis, k, { configurable: true, value: v });
-  const w = { state: new Map(), acts: [], asked: [], own, keys: new Set(keys), onAct: () => {} }, box = new Map();
+  const w = { state: new Map([[h(C.at.capitaAccount(fromHex(ME))), verified()]]), acts: [], asked: [], own, keys: new Set(keys), onAct: () => {} }, box = new Map();
   const D = {
     current: () => ({ account: ME, audience: "0x" + "ee".repeat(32) }), keyRaw: () => Uint8Array.of(0, 1),
     serviceInfo: async () => ({ chat: { mailbox: { key: "aa".repeat(32), relays: ["https://r"] } } }),
@@ -121,7 +123,7 @@ test("a package: registered once, then on the shelf in the seller's order", asyn
   const { id: name } = await w.engine.pack(given);
   assert.equal(name, hex(M.packageName(fromHex(ME), given.works.map(fromHex))));
   assert.equal(hex(w.acts.at(-1)), hex(M.pack([1, 2, 3].map((n) => fromHex(id(n))))));
-  assert.deepEqual(w.draft, { end: [], put: [{ kind: "work", category: 1, lang: "de", age: 12, title: "All three", price: 5, declared: true, id: name, parts: given.works, work: null, sample: null }] });
+  assert.deepEqual(w.draft, { end: [], put: [{ kind: "work", category: 1, lang: "de", age: 12, title: "All three", price: 5, declared: true, id: name, parts: given.works, work: null, sample: null, corner: null }] });
   // Once more (after a break, or with another price): nothing to register.
   const before = w.acts.length;
   await w.engine.pack({ ...given, price: 4 });

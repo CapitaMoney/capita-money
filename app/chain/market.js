@@ -11,7 +11,7 @@ import { concat, fromHex, hex } from "./keys.js";
 
 const enc = new TextEncoder();
 export const MARKET = 30, WORKS = 31;
-export const CALLS = Object.freeze({ buy: 0, sent: 1, confirm: 2, complain: 3, cancel: 4, giveBack: 5, settle: 8 });
+export const CALLS = Object.freeze({ buy: 0, sent: 1, confirm: 2, complain: 3, cancel: 4, giveBack: 5, settle: 8, settleMany: 10 });
 /** In the order of `capita_core::escrow`. */
 export const DELIVERY = Object.freeze(["digital", "pick-up", "shipping"]);
 export const STAGES = Object.freeze(["waiting", "sent", "complained", "accepted", "paid", "refunded"]);
@@ -59,6 +59,11 @@ export const cancel = step(CALLS.cancel);
 export const giveBack = step(CALLS.giveBack);
 /** Anybody: the time of this sale is over. */
 export const settle = step(CALLS.settle);
+/** Several sales whose time is over, or whose seller has shown the ID by now (`pallet_capita_market::MOST_AT_ONCE`: 1 to 20). */
+export function settleMany(numbers) {
+  if (!numbers.length || numbers.length > MOST_AT_ONCE) throw new TypeError("numbers: 1 to 20");
+  return concat(Uint8Array.of(MARKET, CALLS.settleMany, numbers.length << 2), ...numbers.map((n) => u64le(whole(n, "number"))));
+}
 /** The buyer: something is wrong; `reason` is the hash of what. */
 export const complain = (number, reason) => concat(step(CALLS.complain)(number), bytes32(reason, "reason"));
 /** `works.offer(item)`: the seller's work (SHA-256 of the file) goes to the check for the registry. */
@@ -67,9 +72,14 @@ export const register = (item) => concat(Uint8Array.of(WORKS, 0), bytes32(item, 
 /** Works one call takes (`pallet_capita_works::MOST_AT_ONCE`). */
 export const MOST_AT_ONCE = 20;
 /** `works.offer_many(items)`: many works with one signature; one that is refused stops none of the others. */
-export function registerMany(items) {
+export const registerMany = (items) => several(9, items);
+/** `works.enter(works)`: a verified seller's works into the 1-cent corner (ADR 0153), each on the lowest free place; all or none. */
+export const enter = (items) => several(11, items);
+/** `works.leave(works)`: out of it again; the places are free. */
+export const leave = (items) => several(12, items);
+function several(call, items) {
   if (!items.length || items.length > MOST_AT_ONCE) throw new TypeError("items: 1 to 20");
-  return concat(Uint8Array.of(WORKS, 9, items.length << 2), ...items.map((i) => bytes32(i, "item")));
+  return concat(Uint8Array.of(WORKS, call, items.length << 2), ...items.map((i) => bytes32(i, "item")));
 }
 
 /** Works one package takes (`pallet_capita_works::MOST_IN_PACKAGE`). */
@@ -113,6 +123,9 @@ export const at = Object.freeze({
   works: (number) => concat(prefix("Works", "Cases"), twox(u64le(whole(number, "number")))),
   /** A package by its name (`decodePackage`). */
   packed: (name) => concat(prefix("Works", "Packages"), blake(bytes32(name, "package"))),
+  /** The places of a seller in the 1-cent corner (`decodeShop`), and the one of a work (`decodePlace`); `first`: the seller's first key. */
+  shop: (first) => concat(prefix("Works", "Shops"), blake(bytes32(first, "account"))),
+  place: (first, item) => concat(prefix("Works", "Places"), blake(bytes32(first, "account")), blake(bytes32(item, "item"))),
   work: (item) => concat(prefix("Works", "Works"), blake(bytes32(item, "item"))),
   caseOf: (first, item) => concat(prefix("Works", "CaseOf"), blake(bytes32(first, "account")), blake(bytes32(item, "item"))),
 });
@@ -156,6 +169,21 @@ export function decodePackage(b) {
   const n = b[32] >> 2;
   if (b[32] & 3 || n < 2 || b.length !== 33 + 32 * n) throw new RangeError("package: not the bytes this app knows");
   return { seller: hex(b.slice(0, 32)), works: Array.from({ length: n }, (_, i) => hex(b.slice(33 + 32 * i, 65 + 32 * i))) };
+}
+
+/** The places of a seller { taken: how many, free: the lowest free one, buyers }. Nothing there: a shop with no work and no buyer. */
+export function decodeShop(b) {
+  if (!b) return { taken: 0, free: 1, buyers: 0 };
+  if (b.length !== 18) throw new RangeError("shop: not the bytes this app knows");
+  const places = Array.from({ length: 128 }, (_, i) => (b[i >> 3] >> (i & 7)) & 1);
+  const free = places.indexOf(0);
+  return { taken: places.filter(Boolean).length, free: free < 0 ? 129 : free + 1, buyers: b[16] | (b[17] << 8) };
+}
+/** The place of a work, or null. */
+export function decodePlace(b) {
+  if (!b) return null;
+  if (b.length !== 2) throw new RangeError("place: not the bytes this app knows");
+  return b[0] | (b[1] << 8);
 }
 
 /** A work in the registry { seller (first key, hex), registered, stolen }, or null. */

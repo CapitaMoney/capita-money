@@ -13,6 +13,8 @@ import { market } from "../features/market/market.js";
 import { goods, run } from "../features/market/goods.js";
 import { MAX_WORK, priceAt, titleOf, worksAt } from "../features/market/upload.js";
 import * as M from "../chain/market.js";
+import { verified, withoutId } from "./sellers.mjs";
+import * as C from "../chain/calls.js";
 import { concat, fromHex, hex } from "../chain/keys.js";
 
 const ME = "0a".repeat(32), OTHER = "0b".repeat(32), PLACE = "https://works.test", DUE = 1_801_209_600;
@@ -33,6 +35,8 @@ function world() {
     /** By title or text of a file: what goes wrong with it. */
     refuses: new Set(), answer: () => null, onAct: () => {}, onPublish: () => {}, host: () => null,
   };
+  w.seller = (account) => w.ledger.set(h(C.at.capitaAccount(fromHex(ME))), account);
+  w.seller(verified());
   const waiting = () => w.cases.size;
   /** How the ledger holds a case: a stage and, for „alike", the other work. */
   w.stage = (item, stage, like) => {
@@ -250,6 +254,56 @@ test("two works made of one file: picked again once, both have it", async () => 
   assert.deepEqual((await up.run()).map((r) => r.needsFile), [true, true]);
   assert.equal(await up.again([pattern]), 1);
   assert.deepEqual(states(await up.run()), ["done", "done"]);
+});
+
+test("without an ID: each work gets its place, and costs no more than that allows", async () => {
+  const corner = { ...RULES.corner, withoutId: true, places: 3 }, me = fromHex(ME);
+  const w = world(), { up } = app(w, { rules: { corner } });
+  const two = (n) => Uint8Array.of(n, 0);
+  let taken = 0, buyers = 0;
+  const shop = () => { const b = new Uint8Array(18); b[0] = (1 << taken) - 1; b[16] = buyers; w.ledger.set(h(M.at.shop(me)), b); };
+  const offer = w.offer;
+  w.offer = (item) => { offer(item); w.ledger.set(h(M.at.place(me, fromHex(item))), two(++taken)); shop(); };
+  // Nothing is handed in before the address is proven; the files are ready.
+  w.seller(withoutId(false));
+  await up.add(many(5), { ...all, price: { from: 2, by: 0 } });
+  await assert.rejects(up.run(), { code: "no-email" });
+  assert.deepEqual([w.acts.length, states(await up.list())], [0, Array(5).fill("ready")]);
+  w.seller(withoutId());
+  let list = await up.run();
+  assert.deepEqual(states(list), ["done", "done", "done", "ready", "ready"]);
+  assert.deepEqual(w.acts, [3]);
+  assert.deepEqual(list.map((r) => [r.price, r.corner, r.lowered, r.why]), [[1, 1, 2, null], [2, 2, null, null], [2, 3, null, null], [2, null, null, "corner-full"], [2, null, null, "corner-full"]]);
+  assert.deepEqual([...w.shelf.values()].map((o) => [o.price, o.corner]), [[1, 1], [2, 2], [2, 3]]);
+  // One more person bought: one more place.
+  buyers = 1; shop();
+  list = await up.run();
+  assert.deepEqual([states(list).at(-2), states(list).at(-1), list[3].corner], ["done", "ready", 4]);
+  // The ID is shown: the next one is a work like any other, the others stay where they are.
+  w.seller(verified());
+  w.offer = offer;
+  list = await up.run();
+  assert.deepEqual([list[4].state, list[4].corner, w.shelf.get(list[4].item).corner], ["done", null, null]);
+});
+
+test("less room for the files of a seller without an ID", async () => {
+  const corner = { ...RULES.corner, withoutId: true, sellerFileBytes: 30 };
+  const w = world(), { up } = app(w, { rules: { corner } });
+  w.seller(withoutId());
+  w.ledger.set(h(M.at.place(fromHex(ME), fromHex(sha("LA LA 1")))), Uint8Array.of(1, 0));
+  await up.add(many(1), all);
+  assert.deepEqual((await up.run()).map((r) => [r.state, r.why, r.about]), [["done", null, ""]]);
+  w.ledger.set(h(M.at.place(fromHex(ME), fromHex(sha("LA LA 2")))), Uint8Array.of(2, 0));
+  await up.add(many(1, 2), all);
+  assert.deepEqual((await up.run()).slice(1).map((r) => [r.state, r.why, r.about]), [["refused", "too-much", "30"]]);
+});
+
+test("an account that may not sell hands nothing in", async () => {
+  const w = world(), { up } = app(w);
+  w.seller(withoutId());
+  await up.add(many(2), all);
+  await assert.rejects(up.run(), { code: "no-id" });
+  assert.equal(w.acts.length, 0);
 });
 
 test("bad files stop none of the others, and each says why", async () => {
