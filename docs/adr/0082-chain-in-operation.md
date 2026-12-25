@@ -7,7 +7,7 @@ Until now every test chain started afresh. A chain with members cannot: its runt
 
 ## Decision
 ### Updates
-- **Records of older runtimes are converted.** `pallets/capita/src/migrations.rs` holds one step per change of a stored record's form, each run once, guarded by the storage version of the pallet. Each step converts everything in the one block of the update; that fits some 10 000 accounts (step 2) or 5 000 members (step 3). A chain with more needs a migration over several blocks first. A record that has the new form already stays as it is, for the test chains started since.
+- **Records of older runtimes are converted.** `pallets/capita/src/migrations.rs` holds one step per change of a stored record's form, each run once, guarded by the storage version of the pallet. Each step converts everything in the one block of the update; that fits some 10 000 accounts (step 2) or 5 000 members (step 3). (Since ADR 0170 both take as many blocks as they need.) A record that has the new form already stays as it is, for the test chains started since.
 - **The rehearsal** (`runtime/src/upgrade.rs`): whole states an older runtime wrote (`runtime/states/<spec_version>/`) are taken over by the runtime of today. Every record must decode, every pallet's books must hold, a second update must change nothing, and the chain must live on for a year. It runs in CI.
 - **Found by it:** today's runtime could read none of 70 states from before PR 79. The rule versions had grown by the age ladder and the daily numbers by its step (ADR 0050), without a conversion. On such a chain nobody could have been paid, and no call that reads the rules would have worked. The first step converts both.
 - **Rule for every later change:** whoever changes the form of a stored record adds a step and, before that, saves states of the runtime of the day.
@@ -27,7 +27,7 @@ Until now every test chain started afresh. A chain with members cannot: its runt
 - **All calls measured again** (`scripts/benchmark-pallet.sh`), on a computer faster than the reference machine of ADR 0035, a small server. Calls whose code did not change since they were measured there took it 0.32 to 0.43 of the time. So `scripts/scale-weights.py` takes the measured times by 3. It never claims less than before – no time, no read, no write –, for a benchmark need not meet every case.
 - **What had grown unseen:** on the reference machine the calls of the ledger and of the identity checks may take up to 2.8 times the time they claimed, `close`, `set_status` and `close_day` most. A move of an account read three times as many entries as claimed.
 - **Market, works, kudos, family, holders** say by hand what a call costs. `runtime/src/costs.rs` measures them on the real runtime, for accounts that slept 400 days and with full lists. `runtime/src/measured.rs` holds the numbers, and a test fails if one of the estimates is below them. Whoever makes such a call dearer measures again.
-- **Not measured, estimated as before:** what a writer's misbehaviour costs (`report_block_equivocation`, `note_finality`, `punish`: they need a real finality proof), and the 15 further versions of the rules an account may have slept through (15 reads, 250 µs).
+- Not measured then, and since in ADR 0171: what a writer's misbehaviour costs, and the 15 further versions of the rules an account may have slept through.
 
 ## Consequences
 - A block now takes fewer of the dear calls. 18 payments a second are far more than the test chains need.

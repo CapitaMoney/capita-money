@@ -16,6 +16,10 @@
 //! runtime, with the ledger, the claims and the holds they really work
 //! with. A pallet of its own would have to imitate all of that.
 //!
+//! Also what a writer's misbehaviour costs, in the largest shift and with
+//! real proofs, and what 15 more versions of the rules do (task 2.89, ADR
+//! 0171).
+//!
 //! `scripts/benchmark-pallet.sh costs runtime/src/measured.rs` writes the
 //! numbers, and a test holds every estimate against them
 //! (`tests::what_was_estimated_by_hand_is_enough`).
@@ -32,15 +36,19 @@ use capita_goods::case::{Check, Finding, Verdict};
 use capita_goods::fingerprint::ContentHash;
 use frame_benchmarking::v2::*;
 use frame_support::dispatch::DispatchResult;
-use frame_support::traits::Hooks;
+use frame_support::traits::{Get, Hooks, KeyOwnerProofSystem as _};
+use frame_support::BoundedVec;
 use pallet_capita::benchmarking::{later, member, setup};
+use pallet_capita::migrations::{Ends, Years};
+use pallet_capita::walk::Convert;
 use pallet_capita_credential::benchmarking::{claim, listed, sign};
 use sp_core::crypto::KeyTypeId;
 use sp_runtime::traits::Dispatchable;
+use sp_runtime::RuntimeAppPublic as _;
 
 use crate::{
-    AccountId, Capita, Credential, Family, Holders, Kudos, Market, Runtime, RuntimeCall,
-    RuntimeOrigin, Works,
+    AccountId, Capita, Credential, Family, Historical, Holders, Identity, Kudos, Market, Runtime,
+    RuntimeCall, RuntimeOrigin, System, Works, Writers,
 };
 
 /// Not a pallet of the chain: the place of these benchmarks.
@@ -196,6 +204,114 @@ fn plans(people: &[AccountId]) {
         );
     }
     pallet_capita_holders::NextPlan::<Runtime>::put(numbers.end);
+}
+
+/// The slot of the block now, in the present shift.
+const SLOT: u64 = 1_000;
+
+/// The largest shift there is: every anchor and as many people as write in
+/// one, each with a node and its keys, all on duty. The keys of the last.
+fn full_shift() -> Result<(Vec<AccountId>, crate::SessionKeys), BenchmarkError> {
+    use pallet_capita_writers::{BenchmarkHelper as _, Config as Shifts};
+    use sp_consensus_aura::{Slot, AURA_ENGINE_ID};
+
+    setup::<Runtime>();
+    pallet_capita_writers::Anchors::<Runtime>::kill();
+    let anchors: u32 = <Runtime as Shifts>::MaxAnchors::get();
+    let people: u32 = <Runtime as Shifts>::PerShift::get();
+    let mut writers = Vec::new();
+    let mut nodes = Vec::new();
+    for n in 0..anchors + people {
+        let who: AccountId = account("writer", n, 0);
+        if n < anchors {
+            Writers::add_anchor(RuntimeOrigin::root(), who.clone())?;
+        } else {
+            crate::benchmarks::Bench::person(&who);
+        }
+        let (keys, proof) = crate::benchmarks::Bench::node_keys(&who);
+        Writers::join(by(&who), keys.clone(), proof)?;
+        writers.push(who);
+        nodes.push(keys);
+    }
+    let shift = 5;
+    let aura: Vec<_> = nodes.iter().map(|keys| keys.aura.clone()).collect();
+    pallet_aura::Authorities::<Runtime>::put(BoundedVec::truncate_from(aura));
+    pallet_session::Validators::<Runtime>::put(&writers);
+    pallet_session::CurrentIndex::<Runtime>::put(shift);
+    pallet_grandpa::CurrentSetId::<Runtime>::put(1);
+    pallet_grandpa::SetIdSession::<Runtime>::insert(1, shift);
+    pallet_grandpa::SetIdSession::<Runtime>::insert(0, shift - 1);
+    pallet_capita_writers::CurrentShift::<Runtime>::put(shift);
+    pallet_capita_writers::ShiftStarts::<Runtime>::insert(shift, Slot::from(SLOT - 10));
+    let digest = sp_runtime::Digest {
+        logs: alloc::vec![sp_runtime::DigestItem::PreRuntime(
+            AURA_ENGINE_ID,
+            Slot::from(SLOT).encode()
+        )],
+    };
+    System::set_block_number(19);
+    System::initialize(&20, &Default::default(), &digest);
+    let last = nodes.pop().ok_or("nobody writes")?;
+    Ok((writers, last))
+}
+
+/// A header for [`SLOT`] with `state` as its state root, sealed by `key`.
+fn sealed(state: u8, key: &sp_consensus_aura::sr25519::AuthorityId) -> Option<crate::Header> {
+    use sp_consensus_aura::{Slot, AURA_ENGINE_ID};
+    use sp_runtime::traits::Header as _;
+    let mut header = crate::Header::new(
+        19,
+        Default::default(),
+        crate::Hash::repeat_byte(state),
+        Default::default(),
+        sp_runtime::Digest {
+            logs: alloc::vec![sp_runtime::DigestItem::PreRuntime(
+                AURA_ENGINE_ID,
+                Slot::from(SLOT).encode()
+            )],
+        },
+    );
+    let signature = key.sign(&header.hash())?;
+    let seal = sp_runtime::DigestItem::Seal(AURA_ENGINE_ID, signature.encode());
+    header.digest_mut().push(seal);
+    Some(header)
+}
+
+/// A vote of `key` for the block `hash` in round 7 of the present writers.
+fn vote(
+    hash: u8,
+    key: &sp_consensus_grandpa::AuthorityId,
+) -> Option<(
+    finality_grandpa::Prevote<crate::Hash, crate::BlockNumber>,
+    sp_consensus_grandpa::AuthoritySignature,
+)> {
+    let vote = finality_grandpa::Prevote {
+        target_hash: crate::Hash::repeat_byte(hash),
+        target_number: 19,
+    };
+    let said = sp_consensus_grandpa::localized_payload(
+        7,
+        1,
+        &finality_grandpa::Message::Prevote(vote.clone()),
+    );
+    Some((vote, key.sign(&said)?))
+}
+
+/// The barred one is off the list, without keys.
+fn is_barred(who: &AccountId) -> bool {
+    !pallet_session::NextKeys::<Runtime>::contains_key(who)
+        && Identity::identity_index_of(who).is_some_and(|person| {
+            pallet_capita_writers::Blacklist::<Runtime>::contains_key(person)
+                && !pallet_capita_writers::Candidates::<Runtime>::contains_key(person)
+        })
+}
+
+/// What a report costs a block: looked at before the block takes it, and
+/// once more when it runs.
+fn report(call: RuntimeCall) -> DispatchResult {
+    use sp_runtime::traits::ValidateUnsigned as _;
+    Runtime::pre_dispatch(&call).map_err(|_| sp_runtime::DispatchError::Other("refused"))?;
+    done(call, RuntimeOrigin::none())
 }
 
 fn done(call: impl Into<RuntimeCall>, origin: RuntimeOrigin) -> DispatchResult {
@@ -547,6 +663,166 @@ mod benchmarks {
             ended,
             Err(pallet_capita_credential::Error::<Runtime>::NoMove.into())
         );
+        Ok(())
+    }
+
+    /// An update converts one account ...
+    #[benchmark]
+    fn update_account() -> Result<(), BenchmarkError> {
+        setup::<Runtime>();
+        let who = id(&member::<Runtime>("member", 1));
+        let state = pallet_capita::Accounts::<Runtime>::get(who).ok_or("no account")?;
+        let key = pallet_capita::Accounts::<Runtime>::hashed_key_for(who);
+        // The form before ADR 0120: the same without its last field.
+        let mut old = state.encode();
+        old.truncate(old.len() - state.years.encode().len());
+        frame_support::storage::unhashed::put_raw(&key, &old);
+        #[block]
+        {
+            <Years<Runtime> as Convert>::convert(&key);
+        }
+        assert!(pallet_capita::Accounts::<Runtime>::contains_key(who));
+        Ok(())
+    }
+
+    /// ... and takes one member off the counts, whose verification was taken
+    /// back: more work than noting the day it ends.
+    #[benchmark]
+    fn update_member() -> Result<(), BenchmarkError> {
+        setup::<Runtime>();
+        let who = id(&member::<Runtime>("member", 1));
+        pallet_capita::Accounts::<Runtime>::mutate(who, |state| {
+            if let Some(state) = state {
+                state.level = capita_core::attributes::VerificationLevel(0);
+            }
+        });
+        let key = pallet_capita::Members::<Runtime>::hashed_key_for(who);
+        #[block]
+        {
+            <Ends<Runtime> as Convert>::convert(&key);
+        }
+        assert!(!pallet_capita::Members::<Runtime>::contains_key(who));
+        Ok(())
+    }
+
+    /// ... or notes the day it ends.
+    #[benchmark]
+    fn update_member_end() -> Result<(), BenchmarkError> {
+        setup::<Runtime>();
+        let who = id(&member::<Runtime>("member", 1));
+        let key = pallet_capita::Members::<Runtime>::hashed_key_for(who);
+        #[block]
+        {
+            <Ends<Runtime> as Convert>::convert(&key);
+        }
+        assert!(pallet_capita::Members::<Runtime>::contains_key(who));
+        Ok(())
+    }
+
+    /// Two blocks of one writer for one slot, reported in the shift they were
+    /// written in: the keys of all its writers are read.
+    #[benchmark]
+    fn writers_two_blocks() -> Result<(), BenchmarkError> {
+        let (writers, keys) = full_shift()?;
+        let proof = pallet_capita_writers::BlockEquivocationProof {
+            offender: keys.aura.clone(),
+            slot: SLOT.into(),
+            first_header: sealed(1, &keys.aura).ok_or("no key in the keystore")?,
+            second_header: sealed(2, &keys.aura).ok_or("no key in the keystore")?,
+        };
+        let key_owner_proof =
+            Historical::prove((sp_consensus_aura::sr25519::AuthorityId::ID, keys.aura))
+                .ok_or("the key writes in this shift")?;
+        let call = pallet_capita_writers::Call::report_block_equivocation {
+            proof: alloc::boxed::Box::new(proof),
+            key_owner_proof,
+        };
+        #[block]
+        {
+            report(call.into())?;
+        }
+        assert!(writers.last().is_some_and(is_barred));
+        Ok(())
+    }
+
+    /// Two votes of one writer in one round about what is final.
+    #[benchmark]
+    fn writers_two_votes() -> Result<(), BenchmarkError> {
+        let (writers, keys) = full_shift()?;
+        let proof = sp_consensus_grandpa::EquivocationProof::new(
+            1,
+            sp_consensus_grandpa::Equivocation::Prevote(finality_grandpa::Equivocation {
+                round_number: 7,
+                identity: keys.grandpa.clone(),
+                first: vote(1, &keys.grandpa).ok_or("no key in the keystore")?,
+                second: vote(2, &keys.grandpa).ok_or("no key in the keystore")?,
+            }),
+        );
+        let key_owner_proof = Historical::prove((sp_consensus_grandpa::KEY_TYPE, keys.grandpa))
+            .ok_or("the key votes in this shift")?;
+        let call = pallet_grandpa::Call::report_equivocation_unsigned {
+            equivocation_proof: alloc::boxed::Box::new(proof),
+            key_owner_proof,
+        };
+        #[block]
+        {
+            report(call.into())?;
+        }
+        assert!(writers.last().is_some_and(is_barred));
+        Ok(())
+    }
+
+    /// What follows from either: barred, off the list, the keys gone.
+    #[benchmark]
+    fn writers_punish() -> Result<(), BenchmarkError> {
+        let (writers, _) = full_shift()?;
+        let writer = writers.last().ok_or("nobody writes")?;
+        #[block]
+        {
+            Writers::punish(writer);
+        }
+        assert!(is_barred(writer));
+        Ok(())
+    }
+
+    /// The last final block a writer saw, after all others of the shift said
+    /// it for theirs.
+    #[benchmark]
+    fn writers_note_finality() -> Result<(), BenchmarkError> {
+        let (writers, _) = full_shift()?;
+        let reports: Vec<_> = writers.iter().map(|who| (who.clone(), 1, 1)).collect();
+        pallet_capita_writers::FinalityReports::<Runtime>::put(BoundedVec::truncate_from(reports));
+        #[block]
+        {
+            Writers::note_finality(RuntimeOrigin::none(), 18)?;
+        }
+        assert!(pallet_capita_writers::FinalityReports::<Runtime>::get()
+            .iter()
+            .any(|(_, _, seen)| *seen == 18));
+        Ok(())
+    }
+
+    /// The ledger's part of a renewed claim, for somebody who slept 400 days
+    /// while the rules stayed the same …
+    #[benchmark]
+    fn rules_1_version() -> Result<(), BenchmarkError> {
+        let (account, statement) = pallet_capita::benchmarking::slept::<Runtime>(1);
+        #[block]
+        {
+            Capita::do_attest(account, Some(statement))?;
+        }
+        Ok(())
+    }
+
+    /// … and while they changed as often as a call can look back on.
+    #[benchmark]
+    fn rules_16_versions() -> Result<(), BenchmarkError> {
+        let most = capita_core::history::MAX_VERSIONS_PER_CALL;
+        let (account, statement) = pallet_capita::benchmarking::slept::<Runtime>(most);
+        #[block]
+        {
+            Capita::do_attest(account, Some(statement))?;
+        }
         Ok(())
     }
 

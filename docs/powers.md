@@ -14,6 +14,7 @@ One key, on the test chains the public one of "Alice". It can do everything on t
 |---|---|---|
 | the chain itself | `authorize_upgrade`, `set_code`, `set_storage` | a new program; changes any entry. The widest power of all |
 | `pallet_capita_holders` | `appoint`, `hand_over` | names a (new) circle; takes the one key away for good |
+| `pallet_capita_versions` | `forget` | takes back the number of the newest version; who names it signs versions (part 4) |
 | `pallet_capita_writers` | `AuthorityOrigin` | lets somebody write blocks again who was barred, or bars them |
 | `pallet_capita` | `GovernanceOrigin` | puts a new version of the money rules into force, announced ahead |
 | `pallet_capita` | `IdentityOrigin` | attests a person, freezes, reopens or closes an account |
@@ -31,7 +32,7 @@ One key, on the test chains the public one of "Alice". It can do everything on t
 | `pallet_capita_works` | `DeciderOrigin` | decides about a work claimed by two people |
 | `pallet_capita_works` | `RegistryOrigin` | lists the services that check works |
 
-Built into the parts taken from others, all only for the master key or the circle: `sudo.*` (make another master key, act as any account – **no plan of the circle can hold these**; `remove_key` before a circle is in office leaves nobody in charge), `system.set_code_without_checks`, `authorize_upgrade_without_checks`, `kill_storage`, `kill_prefix`, `set_heap_pages`, `grandpa.note_stalled`, `identity.prune_item_identities_names`, `identity.fix_sufficients` (repairs of the register of persons). As long as the master key exists, it can accept and agree in the name of others. Only `hand_over` ends that.
+Built into the parts taken from others, all only for the master key or the circle: `sudo.*` (make another master key, act as any account – **no plan of the circle can hold these**; `remove_key` before a circle is in office leaves nobody in charge), `system.set_code_without_checks`, `authorize_upgrade_without_checks`, `kill_storage`, `kill_prefix`, `set_heap_pages`, `grandpa.note_stalled`, `updates.*` (repairs of an update that converts records over many blocks, [ADR 0170](adr/0170-updates-over-many-blocks.md)), `identity.prune_item_identities_names`, `identity.fix_sufficients` (repairs of the register of persons). As long as the master key exists, it can accept and agree in the name of others. Only `hand_over` ends that.
 
 Everyday decisions (disputes, accounts, credit) are too many for a circle with a week's notice. They go to bodies of their own later (stewards, board); what the circle keeps is naming them.
 
@@ -58,7 +59,7 @@ Writing blocks is open to every verified person with a computer; more than a thi
 | What | One key or place | Built |
 |---|---|---|
 | texts of the app (help, rules) | a key in `content.publishers` | **several must sign** (`content.needed`, [ADR 0102](adr/0102-signed-by-several.md)); one is enough until it is raised |
-| hosting packages and the chain's program | the hash on the project's page | **a list signed by several people who each built it themselves** (`release.signers`, `release.needed`, ADR 0102); empty until somebody is named |
+| hosting packages and the chain's program | the hash on the project's page | **a list signed by several people who each built it themselves** (`release.signers`, `release.needed`, ADR 0102); empty until somebody is named. The same people name the newest number on the chain, so that a place holding a version back is found out ([ADR 0172](adr/0172-newest-version-on-the-chain.md)) |
 | Android app | one signing key (the one in the code is public, for tests only) | Android knows one key per app. Several people can build the same app and compare; splitting the key itself needs a ceremony with special programs: not built |
 | iPhone app | the account of one legal person at Apple | cannot be shared; Apple decides. The web app runs without it |
 | web app | whoever controls the web space and the domain | **partly:** every host can serve the app's texts, not yet the app itself. An installed app checks nobody's signature on its own program: not built |

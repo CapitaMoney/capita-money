@@ -10,8 +10,8 @@ use std::fs::{self, File};
 use std::io;
 use std::path::Path;
 
-use capita_signers::hex;
 use capita_signers::release::{List, SignedList, FILE};
+use capita_signers::{hex, unhex};
 use sha2::{Digest as _, Sha256};
 
 /// The list in `folder` (`hosting/dist/<version>`), after checking every
@@ -51,6 +51,7 @@ fn checked(folder: &Path, theirs: Option<&Path>) -> Result<(List, SignedList), S
             );
         }
         signed.signatures.extend(other.signatures);
+        signed.newest.extend(other.newest);
     }
     signed.keep_valid();
     Ok((list, signed))
@@ -68,7 +69,7 @@ pub fn sign(
 ) -> Result<(List, usize), String> {
     let mine = folder.join(FILE);
     let (list, mut signed) = checked(folder, theirs)?;
-    signed.add(seed);
+    signed.add(seed)?;
     let text = serde_json::to_string_pretty(&signed).map_err(|e| e.to_string())?;
     // Beside it first, then in its place: never half a list.
     let beside = folder.join(format!("{FILE}.new"));
@@ -76,6 +77,30 @@ pub fn sign(
         .and_then(|()| fs::rename(&beside, &mine))
         .map_err(|e| format!("{}: {e}", mine.display()))?;
     Ok((list, signed.signatures.len()))
+}
+
+/// The transaction that names the version of `folder` on the chain. Everybody
+/// can send it: the signatures in the list decide.
+///
+/// # Errors
+/// No such list, the rules name nobody who signs, or too few have signed.
+pub fn naming(folder: &Path, rules: &capita_rulefile::RuleSet) -> Result<(u64, Vec<u8>), String> {
+    let signed = read(&folder.join(FILE))?;
+    let trusted: Vec<[u8; 32]> = rules
+        .release
+        .signers
+        .value
+        .iter()
+        .filter_map(|k| unhex(k))
+        .collect();
+    if trusted.is_empty() {
+        return Err("the rules name nobody yet who signs versions".into());
+    }
+    let (number, signatures) = signed.naming(&trusted, rules.release.needed.value)?;
+    Ok((
+        number,
+        crate::chain::name_version(number, &signed.hash(), &signatures),
+    ))
 }
 
 fn read(path: &Path) -> Result<SignedList, String> {

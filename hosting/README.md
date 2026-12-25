@@ -66,4 +66,4 @@ git clone https://github.com/CapitaMoney/capita-money && cd capita-money
 hosting/build.sh --fresh    # needs git and docker; --arch arm64 for one processor
 ```
 
-The same commit gives the same bytes on every computer: compare `SHA256SUMS` with the published one. This is how nobody has to trust whoever built the package. `capita-runtime-….wasm` is the chain's own program: who votes on or signs an upgrade builds it again and compares.
+The same commit gives the same bytes on every computer: compare `SHA256SUMS` with the published one. This is how nobody has to trust whoever built the package. Whoever signs versions does it with `capita-holder sign`; `capita-holder newest` then names the version on the chain, so that every host with a node hears of it. `capita-runtime-….wasm` is the chain's own program: who votes on or signs an upgrade builds it again and compares.

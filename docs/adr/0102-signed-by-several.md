@@ -19,7 +19,7 @@ Status: built 2026-12-23 (task 2.33, technical half). Off: no signers of version
 ## Limits
 - Chat mailboxes from before this change refuse a package of texts with more than one signature. Update all mailboxes first, then add second signatures.
 - A host that is offline for long knows only old signers. If all of them have changed meanwhile, it needs a hash by hand once.
-- A place that holds a version back is not noticed as long as the other places do the same. The chain could carry the newest number: not built.
+- ~~A place that holds a version back is not noticed as long as the other places do the same.~~ The chain carries the newest number since [ADR 0172](0172-newest-version-on-the-chain.md).
 - `capita-host update` is started by a person. Updating by itself is a decision of its own: whoever signs could then change all hosts at once.
 - The apps of the stores are not covered: their signatures are made by one key each (`docs/powers.md`).
 

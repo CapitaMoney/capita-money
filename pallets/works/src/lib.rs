@@ -82,6 +82,9 @@ pub mod pallet {
     {
         /// The ledger: who somebody is.
         type Accounts: Accounts;
+        /// Whether the chain stands still while an update converts its records
+        /// (ADR 0170): then what falls due waits.
+        type Paused: Get<bool>;
         /// Who decides objections and proven violations: the board of the
         /// Verein, later a jury (rule 27, Q4).
         type DeciderOrigin: EnsureOrigin<Self::RuntimeOrigin>;
@@ -630,6 +633,9 @@ pub mod pallet {
     impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
         /// Settles what is due: at most [`SETTLED_PER_BLOCK`] cases.
         fn on_initialize(_: BlockNumberFor<T>) -> Weight {
+            if T::Paused::get() {
+                return T::DbWeight::get().reads(2);
+            }
             let look = T::DbWeight::get().reads(2);
             let now = T::Accounts::now();
             let Ok(today) = u32::try_from(now.secs() / DAY) else {

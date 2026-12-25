@@ -976,7 +976,8 @@ pub struct HoldersRules {
 }
 
 /// New versions of what members run, signed by several people (rule 43, ADR
-/// 0102). Read by the hosting kit, not by the ledger.
+/// 0102). Read by the hosting kit; the ledger reads who signs, to name the
+/// newest version (ADR 0172).
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReleaseRules {
@@ -2075,6 +2076,12 @@ impl RuleSet {
             ));
         }
         let named = u32::try_from(once.len()).unwrap_or(u32::MAX);
+        if named > MOST_HOLDERS {
+            return Err(Error::at(
+                "release.signers",
+                format!("at most {MOST_HOLDERS}"),
+            ));
+        }
         if r.needed.value == 0 || (named > 0 && r.needed.value > named) {
             return Err(Error::at(
                 "release.needed",

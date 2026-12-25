@@ -56,12 +56,15 @@ function dateBytes(text) {
  * is no fee; in its place every verified person has a number of free
  * transactions per day, and an account that is not verified can only verify
  * (ADR 0029). The node names the two cases by number (`pallet-capita-quota`:
- * `USED_UP` 32, `NOT_FOR_NEW_KEYS` 33); anything else keeps the node's words.
+ * `USED_UP` 32, `NOT_FOR_NEW_KEYS` 33). While an update converts the records
+ * the chain takes nothing for some minutes (`UPDATING` 34, ADR 0170).
+ * Anything else keeps the node's words.
  */
 export function refusalWords(error) {
   const custom = /Custom error: (\d+)/.exec(String(error?.data ?? ""));
   if (custom?.[1] === "32") return "That was enough for today. Tomorrow it works again.";
   if (custom?.[1] === "33") return "Verify yourself first – then this works.";
+  if (custom?.[1] === "34") return "The network is being updated. Try again in a few minutes.";
   return String(error?.message ?? "The network did not take it.");
 }
 

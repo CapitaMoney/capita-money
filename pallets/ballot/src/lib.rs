@@ -162,6 +162,9 @@ pub mod pallet {
         type Persons: Persons<Self::AccountId>;
         /// The chain's clock.
         type Time: UnixTime;
+        /// Whether the chain stands still while an update converts its records
+        /// (ADR 0170): then what falls due waits.
+        type Paused: Get<bool>;
         /// Who opens councils, polls, and sets the verifying key: the
         /// authority (root on the test chains). It cannot read ballots.
         type PollOrigin: EnsureOrigin<Self::RuntimeOrigin>;
@@ -820,6 +823,9 @@ pub mod pallet {
         /// Closed polls leave the list of the re-encryption, and who votes no
         /// longer the census.
         fn on_initialize(_n: BlockNumberFor<T>) -> Weight {
+            if T::Paused::get() {
+                return T::DbWeight::get().reads(2);
+            }
             let now = Self::now();
             let mut open = OpenPolls::<T>::get();
             let before = open.len();

@@ -37,9 +37,10 @@ use sp_runtime::{traits::Verify, Perbill};
 use sp_version::RuntimeVersion;
 
 use super::ballot::VerifiedPersons;
+use super::updates::{Allowed, Halt, OverBlocks, Paused, PerBlock};
 use super::writers::{
-    AuraSlot, DuniterPersons, GrandpaStall, Identified, NoDeposit, NoDirectSessionCalls,
-    SessionNodeKeys, Shifts, KEEP_SHIFTS,
+    AuraSlot, DuniterPersons, GrandpaStall, Identified, NoDeposit, SessionNodeKeys, Shifts,
+    KEEP_SHIFTS,
 };
 use super::{
     blocks,
@@ -47,7 +48,8 @@ use super::{
     quota::{KeysGate, WhoSends},
     AccountId, Aura, Block, BlockNumber, Capita, Hash, Historical, Identity, IdtyIndex, Nonce,
     Offences, PalletInfo, Runtime, RuntimeCall, RuntimeEvent, RuntimeOrigin, RuntimeTask,
-    SessionKeys, Signature, Timestamp, Writers, DAYS, HOURS, MINUTES, SLOT_DURATION, VERSION,
+    SessionKeys, Signature, Timestamp, Updates, Writers, DAYS, HOURS, MINUTES, SLOT_DURATION,
+    VERSION,
 };
 
 const NORMAL_DISPATCH_RATIO: Perbill = Perbill::from_percent(75);
@@ -86,8 +88,22 @@ impl frame_system::Config for Runtime {
     type SS58Prefix = SS58Prefix;
     type MaxConsumers = ConstU32<16>;
     /// Every call but the session pallet's own: node keys are set through
-    /// `writers.join` (ADR 0033).
-    type BaseCallFilter = NoDirectSessionCalls;
+    /// `writers.join` (ADR 0033). Few while an update converts records.
+    type BaseCallFilter = Allowed;
+    type MultiBlockMigrator = Updates;
+}
+
+/// Conversions that take more than one block (ADR 0170).
+impl pallet_migrations::Config for Runtime {
+    type RuntimeEvent = RuntimeEvent;
+    type Migrations = OverBlocks;
+    /// The key of the record converted last.
+    type CursorMaxLen = ConstU32<{ pallet_capita::walk::KEY_LEN + 2 }>;
+    type IdentifierMaxLen = ConstU32<32>;
+    type MigrationStatusHandler = Halt;
+    type FailedMigrationHandler = Halt;
+    type MaxServiceWeight = PerBlock;
+    type WeightInfo = pallet_migrations::weights::SubstrateWeight<Runtime>;
 }
 
 /// The writers come from the session pallet, shift by shift (ADR 0033).
@@ -99,9 +115,24 @@ impl pallet_aura::Config for Runtime {
     type SlotDuration = pallet_aura::MinimumPeriodTimesTwo<Runtime>;
 }
 
+/// What a report about two votes of one writer costs, measured with a real
+/// proof and a full shift (`writers_two_votes` in `costs.rs`, ADR 0171). The
+/// SDK's own number is far too small here: every key of the shift is read.
+pub struct FinalityCost;
+impl pallet_grandpa::WeightInfo for FinalityCost {
+    fn report_equivocation(_: u32, _: u32) -> Weight {
+        Weight::from_parts(3_000_000_000, 80_847)
+            .saturating_add(<Runtime as frame_system::Config>::DbWeight::get().reads_writes(41, 10))
+    }
+
+    fn note_stalled() -> Weight {
+        <() as pallet_grandpa::WeightInfo>::note_stalled()
+    }
+}
+
 impl pallet_grandpa::Config for Runtime {
     type RuntimeEvent = RuntimeEvent;
-    type WeightInfo = ();
+    type WeightInfo = FinalityCost;
     type MaxAuthorities = ConstU32<32>;
     type MaxNominators = ConstU32<0>;
     /// Set ids of the shifts still provable: equivocation reports of
@@ -244,6 +275,28 @@ parameter_types! {
     pub const HoldersPlanOpen: u64 = capita_rules::alpha::HOLDERS_PLAN_OPEN.secs();
 }
 
+parameter_types! {
+    /// Like the other transactions without an account.
+    pub const VersionsPriority: u64 = 1 << 20;
+}
+
+/// Who signs versions, as the rules this chain runs on name them.
+pub struct VersionSigners;
+impl frame_support::traits::Get<&'static [[u8; 32]]> for VersionSigners {
+    fn get() -> &'static [[u8; 32]] {
+        capita_rules::alpha::RELEASE_SIGNERS
+    }
+}
+
+/// The number of the newest version of the programs (ADR 0172): off while the
+/// rules name nobody who signs versions.
+impl pallet_capita_versions::Config for Runtime {
+    type Signers = VersionSigners;
+    type Needed = ConstU32<{ capita_rules::alpha::RELEASE_NEEDED }>;
+    type Time = Timestamp;
+    type UnsignedPriority = VersionsPriority;
+}
+
 /// Several people instead of the sudo key (rule 43, ADR 0101): off until root
 /// appoints a circle; both then act as root until the key is handed over.
 impl pallet_capita_holders::Config for Runtime {
@@ -280,6 +333,7 @@ impl pallet_capita::Config for Runtime {
     type Holds = crate::kudos::Holders;
     type Dependants = crate::family::Dependants;
     type Moves = crate::identity::WaitingMoves;
+    type Paused = Paused;
     type WeightInfo = pallet_capita::weights::SubstrateWeight<Runtime>;
     #[cfg(feature = "runtime-benchmarks")]
     type BenchmarkHelper = crate::benchmarks::Bench;
@@ -454,6 +508,7 @@ impl pallet_membership::Config for Runtime {
 impl pallet_capita_ballot::Config for Runtime {
     type Persons = VerifiedPersons;
     type Time = Timestamp;
+    type Paused = Paused;
     type PollOrigin = EnsureRoot<AccountId>;
     type Membership = capita_ballot::Groth16Poseidon;
     type Count = capita_ballot::HomomorphicElGamal;
@@ -496,6 +551,7 @@ impl pallet_capita_petition::Config for Runtime {
     type Topics = crate::petition::Topics;
     type Members = crate::petition::Members;
     type Time = Timestamp;
+    type Paused = Paused;
     type Authority = EnsureRoot<AccountId>;
     type MaxTitle = ConstU32<{ capita_rules::alpha::PETITION_MAX_TITLE }>;
     type MaxText = ConstU32<{ capita_rules::alpha::VOTING_MAX_TEXT }>;
@@ -579,6 +635,7 @@ parameter_types! {
 /// market.
 impl pallet_capita_works::Config for Runtime {
     type Accounts = crate::market::Sellers;
+    type Paused = Paused;
     type DeciderOrigin = EnsureRoot<AccountId>;
     type RegistryOrigin = EnsureRoot<AccountId>;
     type Rules = GoodsRules;

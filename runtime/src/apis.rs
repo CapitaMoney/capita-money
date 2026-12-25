@@ -102,6 +102,10 @@ impl_runtime_apis! {
             tx: <Block as BlockT>::Extrinsic,
             block_hash: <Block as BlockT>::Hash,
         ) -> TransactionValidity {
+            // While an update converts the records (ADR 0170).
+            if let Some(why) = super::updates::refused(&tx) {
+                return Err(why.into());
+            }
             Executive::validate_transaction(source, tx, block_hash)
         }
     }

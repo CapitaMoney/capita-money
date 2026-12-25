@@ -87,6 +87,7 @@ impl crate::Persons<AccountId32> for Lists {
 impl pallet_capita_ballot::Config for Test {
     type Persons = Lists;
     type Time = Clock;
+    type Paused = frame_support::traits::ConstBool<false>;
     type PollOrigin = EnsureRoot<AccountId32>;
     type Membership = capita_ballot::Groth16Poseidon;
     type Count = capita_ballot::HomomorphicElGamal;

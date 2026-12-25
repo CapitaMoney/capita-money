@@ -340,6 +340,9 @@ pub mod pallet {
         type Members: Get<u64>;
         /// The chain's clock.
         type Time: UnixTime;
+        /// Whether the chain stands still while an update converts its records
+        /// (ADR 0170): then what falls due waits.
+        type Paused: Get<bool>;
         /// Who answers petitions: the authority.
         type Authority: EnsureOrigin<Self::RuntimeOrigin>;
         /// Longest title, in bytes (`petition.max_title`).
@@ -572,6 +575,9 @@ pub mod pallet {
     #[pallet::hooks]
     impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
         fn on_initialize(_n: BlockNumberFor<T>) -> Weight {
+            if T::Paused::get() {
+                return T::DbWeight::get().reads(2);
+            }
             let look = T::DbWeight::get().reads(1);
             let rules = T::Rules::get();
             if !rules.on {

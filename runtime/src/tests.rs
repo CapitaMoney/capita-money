@@ -4002,7 +4002,12 @@ fn what_was_estimated_by_hand_is_enough() {
     use crate::{Kudos, Market, Works};
     use frame_support::dispatch::GetDispatchInfo as _;
     use frame_support::weights::Weight;
+    use pallet_capita::migrations::{Ends, Years};
+    use pallet_capita::walk::Convert;
+    use pallet_capita_writers::weights::WeightInfo as _;
+    use pallet_grandpa::WeightInfo as _;
     type Measured = SubstrateWeight<Runtime>;
+    type WritersCost = <Runtime as pallet_capita_writers::Config>::WeightInfo;
 
     dev().execute_with(|| {
         let claimed = |call: RuntimeCall| call.get_dispatch_info().call_weight;
@@ -4129,6 +4134,52 @@ fn what_was_estimated_by_hand_is_enough() {
                 )
                 .saturating_sub(inner),
                 Measured::family_act_for(),
+            ),
+            // What a writer's misbehaviour costs (ADR 0171).
+            (
+                "writers.reportBlock",
+                WritersCost::report_block_equivocation(),
+                Measured::writers_two_blocks(),
+            ),
+            (
+                "grandpa.reportEquivocation",
+                <Runtime as pallet_grandpa::Config>::WeightInfo::report_equivocation(32, 0),
+                Measured::writers_two_votes(),
+            ),
+            (
+                "writers, a punishment",
+                WritersCost::punish(),
+                Measured::writers_punish(),
+            ),
+            (
+                "writers.noteFinality",
+                WritersCost::note_finality(),
+                Measured::writers_note_finality(),
+            ),
+            // Records an update converts step by step (ADR 0170).
+            (
+                "update, an account",
+                <Years<Runtime> as Convert>::cost(),
+                Measured::update_account(),
+            ),
+            (
+                "update, a member who goes",
+                <Ends<Runtime> as Convert>::cost(),
+                Measured::update_member(),
+            ),
+            (
+                "update, a member",
+                <Ends<Runtime> as Convert>::cost(),
+                Measured::update_member_end(),
+            ),
+            // What `scripts/scale-weights.py --versions` adds for somebody
+            // who slept through 15 more versions of the rules.
+            (
+                "15 versions of the rules",
+                <Runtime as frame_system::Config>::DbWeight::get()
+                    .reads(15)
+                    .saturating_add(Weight::from_parts(320_000_000, 0)),
+                Measured::rules_16_versions().saturating_sub(Measured::rules_1_version()),
             ),
         ] {
             println!(
@@ -4269,6 +4320,50 @@ fn the_holders_tool_speaks_the_language_of_the_chain() {
         assert!(valid(&program));
         assert!(!valid(b"\0asm another one"));
         end_block();
+    });
+}
+
+/// The newest version of the programs: what the holders' tool sends and what
+/// the hosting kit asks for are what the chain has (ADR 0172).
+#[test]
+fn the_newest_version_is_where_the_tools_look_for_it() {
+    use capita_signers::release::{Newest, NEWEST_PLACE};
+    use pallet_capita_versions::{Call, Current};
+    let key = |n: u8| capita_signers::sign_bytes(&[n; 32], b"");
+    let mut signatures = vec![key(1), key(2)];
+    signatures.sort_unstable();
+    let bytes = capita_holder::chain::name_version(300, &[5; 32], &signatures);
+    let read = UncheckedExtrinsic::decode(&mut &bytes[..]).expect("the chain can read it");
+    assert_eq!(read.encode(), bytes);
+    assert_eq!(
+        read.function,
+        RuntimeCall::Versions(Call::announce {
+            number: 300,
+            list: [5; 32],
+            signatures: signatures.try_into().unwrap(),
+        })
+    );
+    dev().execute_with(|| {
+        start_block(1, 0);
+        // The rules name nobody yet.
+        assert!(capita_rules::alpha::RELEASE_SIGNERS.is_empty());
+        assert!(Executive::apply_extrinsic(read).is_err());
+        let place = Current::<Runtime>::hashed_key();
+        assert_eq!(format!("0x{}", capita_signers::hex(&place)), NEWEST_PLACE);
+        Current::<Runtime>::put(pallet_capita_versions::Newest {
+            number: 300,
+            list: [5; 32],
+            since: 7,
+        });
+        let answer = sp_io::storage::get(&place).unwrap();
+        assert_eq!(
+            Newest::read(&format!("0x{}", capita_signers::hex(&answer))),
+            Some(Newest {
+                number: 300,
+                list: [5; 32],
+                since: 7,
+            })
+        );
     });
 }
 

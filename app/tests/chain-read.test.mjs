@@ -122,6 +122,7 @@ test("a refusal of the free quota is said in words", () => {
   const invalid = (data) => ({ code: 1010, message: "Invalid Transaction", data });
   assert.match(C.refusalWords(invalid("Custom error: 32")), /enough for today/);
   assert.match(C.refusalWords(invalid("Custom error: 33")), /Verify yourself first/);
+  assert.match(C.refusalWords(invalid("Custom error: 34")), /being updated/);
   // anything else keeps the node's own words
   assert.equal(C.refusalWords(invalid("Custom error: 3")), "Invalid Transaction");
   assert.equal(C.refusalWords(invalid("Transaction has a bad signature")), "Invalid Transaction");

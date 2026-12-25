@@ -9,7 +9,7 @@ use std::os::unix::fs::PermissionsExt as _;
 
 use capita_holder::chain::{bytes, in_words};
 use capita_holder::{keys, release};
-use capita_signers::release::{SignedList, FILE};
+use capita_signers::release::{newest_text, SignedList, FILE};
 use sha2::{Digest as _, Sha256};
 
 #[test]
@@ -48,6 +48,18 @@ fn signs_only_what_lies_there_and_what_the_others_signed() {
     let read = |f: &std::path::Path| SignedList::parse(&fs::read_to_string(f).unwrap()).unwrap();
     assert!(read(&mine.join(FILE)).proven(&trusted, 2).is_ok());
     assert!(read(&with).proven(&trusted, 2).is_err());
+    // with the same act they name it for the chain
+    let hash = read(&mine.join(FILE)).hash();
+    let (number, names) = read(&mine.join(FILE)).naming(&trusted, 2).unwrap();
+    assert_eq!((number, names.len()), (1, 2));
+    assert!(names.is_sorted());
+    let text = newest_text(1, &hash);
+    assert!(names.iter().all(|(key, sig)| {
+        let seed = [1u8, 2].map(|n| [n; 32]);
+        seed.iter()
+            .any(|s| capita_signers::sign_bytes(s, text.as_bytes()) == (*key, *sig))
+    }));
+    assert!(read(&with).naming(&trusted, 2).is_err());
     // rubbish somebody put beside the real signatures is dropped
     let mut padded = read(&with);
     for n in 0..70 {

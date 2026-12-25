@@ -56,6 +56,7 @@ pub mod petition;
 pub mod quota;
 #[cfg(test)]
 mod tests;
+pub mod updates;
 #[cfg(all(test, feature = "try-runtime"))]
 mod upgrade;
 pub mod writers;
@@ -137,7 +138,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     spec_name: alloc::borrow::Cow::Borrowed("capita-test"),
     impl_name: alloc::borrow::Cow::Borrowed("capita-test"),
     authoring_version: 1,
-    spec_version: 36,
+    spec_version: 37,
     impl_version: 1,
     apis: apis::RUNTIME_API_VERSIONS,
     transaction_version: 7,
@@ -242,7 +243,8 @@ pub type Executive = frame_executive::Executive<
     Migrations,
 >;
 
-/// What an update does with the records of the runtimes before it (ADR 0082).
+/// What an update does with the records of the runtimes before it, in its
+/// first block (ADR 0082). [`updates::OverBlocks`] follow over several.
 pub type Migrations = (
     pallet_capita::migrations::Migrations<Runtime>,
     pallet_capita_ballot::migrations::Migrations<Runtime>,
@@ -301,6 +303,10 @@ mod runtime {
     /// reports.
     #[runtime::pallet_index(9)]
     pub type Authorship = pallet_authorship;
+
+    /// Conversions of records that take more than one block (ADR 0170).
+    #[runtime::pallet_index(11)]
+    pub type Updates = pallet_migrations;
 
     /// The rules of Capita Money.
     #[runtime::pallet_index(10)]
@@ -387,4 +393,11 @@ mod runtime {
     /// tool writes (`tools/holder`).
     #[runtime::pallet_index(40)]
     pub type Holders = pallet_capita_holders;
+
+    /// The number of the newest version of the programs, named by the people
+    /// who sign versions (ADR 0172): off until the rules name them. Its name
+    /// and index are part of what the hosting kit asks and the holders' tool
+    /// writes (`tools/host`, `tools/holder`).
+    #[runtime::pallet_index(41)]
+    pub type Versions = pallet_capita_versions;
 }

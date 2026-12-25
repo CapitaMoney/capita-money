@@ -512,6 +512,10 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
          \x20   /// How long a plan stays open (`holders.plan_open`).\n\
          \x20   pub const HOLDERS_PLAN_OPEN: capita_core::types::Duration =\n\
          \x20       capita_core::types::Duration::from_secs({h_open});\n\
+         \x20   /// Who signs new versions (`release.signers`): Ed25519 keys.\n\
+         \x20   pub const RELEASE_SIGNERS: &[[u8; 32]] = &[{r_signers}];\n\
+         \x20   /// How many of them must have signed (`release.needed`).\n\
+         \x20   pub const RELEASE_NEEDED: u32 = {r_needed};\n\
          \x20   /// Whether anything can be bought (`market.open`).\n\
          \x20   pub const MARKET_OPEN: bool = {m_open};\n\
          \x20   /// Whether a paid sale counts for the payout schedule\n\
@@ -647,6 +651,23 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
         h_fewest = set.holders.fewest.value,
         h_notice = set.holders.notice.value.0.secs(),
         h_open = set.holders.plan_open.value.0.secs(),
+        r_signers = set
+            .release
+            .signers
+            .value
+            .iter()
+            .map(|key| {
+                // Checked with the rules: 64 hexadecimal digits.
+                let bytes: Vec<String> = key
+                    .as_bytes()
+                    .chunks(2)
+                    .map(|b| format!("0x{}", String::from_utf8_lossy(b)))
+                    .collect();
+                format!("[{}]", bytes.join(", "))
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+        r_needed = set.release.needed.value,
         m_open = set.market.open.value,
         m_count = set.market.count_sales.value,
         m_send = set.market.escrow.send_within.value.0.secs(),

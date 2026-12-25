@@ -56,7 +56,7 @@ export async function allKeys() {
     // Lists the screens put into the language as they show them.
     ...Object.values(KINDS).map((k) => k.line), OTHER,
     ...Object.values(STEP), ...Object.values(FAULT), ...Object.values(TOPICS), ...Object.values(ASK), DIDIT, ...Object.values(WHY),
-    refusalWords({ data: "Custom error: 32" }), refusalWords({ data: "Custom error: 33" }), refusalWords({}),
+    refusalWords({ data: "Custom error: 32" }), refusalWords({ data: "Custom error: 33" }), refusalWords({ data: "Custom error: 34" }), refusalWords({}),
   ];
   return [...new Set(keys)];
 }

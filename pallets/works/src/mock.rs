@@ -51,6 +51,7 @@ parameter_types! {
 
 impl pallet_capita_works::Config for Test {
     type Accounts = Book;
+    type Paused = frame_support::traits::ConstBool<false>;
     type DeciderOrigin = frame_system::EnsureRoot<AccountId32>;
     type RegistryOrigin = frame_system::EnsureRoot<AccountId32>;
     type Rules = Rules;

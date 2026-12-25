@@ -8,6 +8,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use capita_signers::release::{Newest, NEWEST_PLACE};
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -115,6 +116,21 @@ pub fn all(machine: &Machine) -> Result<Vec<Finding>, String> {
             format!("programs: {e}"),
             "somebody or a failing disk changed them; install the package again on a clean system",
         )),
+    }
+    if let (Ok(have), Some(says)) = (
+        List::read(&machine.at(format!("{PROGRAMS}/now"))),
+        ask_newest(machine),
+    ) {
+        if says.number > have.number {
+            found.push(finding(
+                State::Look,
+                format!(
+                    "a newer version of the programs is out: number {}, here is {}",
+                    says.number, have.number
+                ),
+                "sudo capita-host update",
+            ));
+        }
     }
     if memory.pending.is_some() {
         found.push(finding(
@@ -291,6 +307,19 @@ pub fn ask_first_block(machine: &Machine) -> Option<String> {
         .as_str()
         .filter(|h| is_hash(h))
         .map(str::to_owned)
+}
+
+/// The newest version of the programs, as the chain names it (ADR 0172): from
+/// the node here, in its last block that is final. None: no node, or nobody
+/// has named one.
+#[must_use]
+pub fn ask_newest(machine: &Machine) -> Option<Newest> {
+    if !machine.active("capita-node") {
+        return None;
+    }
+    let last = ask_node("chain_getFinalizedHead", &json!([]))?;
+    let place = json!([NEWEST_PLACE, last]);
+    Newest::read(ask_node("state_getStorage", &place)?.as_str()?)
 }
 
 fn number(header: &Value) -> Option<u64> {
