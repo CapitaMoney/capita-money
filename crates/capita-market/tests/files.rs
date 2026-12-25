@@ -478,7 +478,9 @@ async fn a_work_is_locked_offered_given_and_its_key_goes_to_who_paid() {
     };
     let sells = open(&keep);
     let (buys, bt) = phone(&net, &chain, 2, &h.hop);
-    let work: Vec<u8> = (0..2 * PIECE + 5).map(|i| (i % 251) as u8).collect();
+    let work: Vec<u8> = (0..2 * PIECE + 5)
+        .map(|i| u8::try_from(i % 251).unwrap())
+        .collect();
     let (item, taste) = (sha256(&work), work[..1000].to_vec());
 
     // Another work under this name, nothing at all, or all of it for free.
