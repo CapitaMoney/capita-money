@@ -55,6 +55,41 @@ impl Payload {
     }
 }
 
+/// The mark of one sale: the payload that books carry in clear, and beside
+/// it a secret for the coins of sound and pictures. Whoever reads the payload
+/// in a book cannot make the pattern of a picture from it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Mark {
+    /// What the copies of books carry.
+    pub payload: Payload,
+    pub(crate) seed: [u8; 32],
+}
+
+impl Mark {
+    /// The mark of one sale; see [`Payload::for_sale`].
+    ///
+    /// # Errors
+    /// A secret of less than 32 bytes.
+    pub fn for_sale(secret: &[u8], sale: &str, generation: u8) -> Result<Self, String> {
+        let payload = Payload::for_sale(secret, sale, generation)?;
+        let mut mac = Hmac::<Sha256>::new_from_slice(secret).map_err(|e| e.to_string())?;
+        mac.update(b"capita-coins-v1\0");
+        mac.update(sale.as_bytes());
+        mac.update(&[0, generation]);
+        Ok(Self {
+            payload,
+            seed: mac.finalize().into_bytes().into(),
+        })
+    }
+}
+
+/// Without the secret, so that no log gives it away.
+impl fmt::Debug for Mark {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Mark({})", self.payload)
+    }
+}
+
 impl fmt::Display for Payload {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.iter().try_for_each(|b| write!(f, "{b:02x}"))
