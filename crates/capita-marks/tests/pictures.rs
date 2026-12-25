@@ -127,6 +127,15 @@ fn a_changed_copy_names_its_sale_and_nobody_else() {
     assert_eq!(named, meant);
 }
 
+/// The sum behind each piece of a PNG.
+fn crc(bytes: &[u8]) -> u32 {
+    !bytes.iter().fold(!0u32, |sum, byte| {
+        (0..8).fold(sum ^ u32::from(*byte), |s, _| {
+            s >> 1 ^ if s & 1 == 1 { 0xedb8_8320 } else { 0 }
+        })
+    })
+}
+
 #[test]
 fn what_carries_no_mark_says_so() {
     let little = png(&picture(100, 100));
@@ -134,12 +143,33 @@ fn what_carries_no_mark_says_so() {
     assert!(why.contains("smaller"), "{why}");
     // it is known before the first sale
     for work in [&little, &png(&RgbImage::new(900, 900).into())] {
-        assert_eq!(handover("small-part", work).unwrap().name(), "none");
+        assert_eq!(
+            handover("small-part", "a.png", work).unwrap().name(),
+            "none"
+        );
     }
     // colours that would come out as others
     let fine = png(&picture(400, 300).to_rgb16().into());
     let why = personalise(&fine, &sale(1)).unwrap_err().to_string();
     assert!(why.contains("colours"), "{why}");
+    let usual = png(&picture(400, 300));
+    let with = |pieces: &[(&[u8; 4], &[u8])]| {
+        let mut out = usual[..33].to_vec();
+        for (name, inside) in pieces {
+            let named = [&name[..], inside].concat();
+            out.extend((inside.len() as u32).to_be_bytes());
+            out.extend(&named);
+            out.extend(crc(&named).to_be_bytes());
+        }
+        out.extend(&usual[33..]);
+        personalise(&out, &sale(1))
+    };
+    let bright = |v: u32| v.to_be_bytes();
+    assert!(with(&[(b"gAMA", &bright(45_000))]).is_ok());
+    assert!(with(&[(b"gAMA", &bright(100_000))]).is_err());
+    assert!(with(&[(b"gAMA", &bright(100_000)), (b"sRGB", &[0])]).is_ok());
+    assert!(with(&[(b"cHRM", &[1; 32])]).is_err());
+    assert!(with(&[(b"cICP", &[12, 13, 0, 1])]).is_err());
     // clear dots stay clear, colours keep their meaning
     let mut glass = picture(400, 300).to_rgba8();
     glass.pixels_mut().take(9_000).for_each(|p| p.0[3] = 0);
@@ -169,7 +199,7 @@ fn the_sound_of_a_film_is_taken_away() {
 #[test]
 fn a_picture_goes_as_a_whole_copy() {
     let work = png(&picture(400, 300));
-    let way = handover("small-part", &work).unwrap();
+    let way = handover("small-part", "a.png", &work).unwrap();
     assert_eq!(way.name(), "whole-copy");
     assert!(way.everybody(&work).unwrap().is_empty());
     let one = way.one(&work, &sale(3)).unwrap();
@@ -178,9 +208,11 @@ fn a_picture_goes_as_a_whole_copy() {
         personalise(&work, &sale(3)).unwrap()
     );
     assert!(way.open(vec![1], &one).is_err());
-    let way = handover("none", &work).unwrap();
+    let way = handover("none", "a.png", &work).unwrap();
     assert_eq!(way.open(way.everybody(&work).unwrap(), &[]).unwrap(), work);
-    assert!(handover("by-post", &work).is_err());
+    assert!(handover("by-post", "a.png", &work).is_err());
+    // what no buyer could open is not offered
+    assert!(handover("small-part", "a.mp3", &work).is_err());
 }
 
 #[test]

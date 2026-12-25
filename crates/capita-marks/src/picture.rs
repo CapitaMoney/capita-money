@@ -146,9 +146,13 @@ fn threshold(x: u32, y: u32) -> f32 {
     (out as f32 + 0.5) / 64.0
 }
 
-/// Pictures that would come out with other colours: four inks, more than
-/// eight bits, a brightness of their own.
+/// `false` for pictures that would come out with other colours: four inks,
+/// more than eight bits, a brightness or colours of their own.
 fn keeps_colours(bytes: &[u8]) -> bool {
+    /// White, red, green and blue of sRGB as PNG writes them.
+    const USUAL: [u32; 8] = [
+        31_270, 32_900, 64_000, 33_000, 30_000, 60_000, 15_000, 6_000,
+    ];
     let four = |at: usize| {
         let four = bytes.get(at..at.checked_add(4)?)?;
         four.try_into().ok().map(u32::from_be_bytes)
@@ -156,19 +160,28 @@ fn keeps_colours(bytes: &[u8]) -> bool {
     if bytes.starts_with(b"\x89PNG") {
         // each piece: length, name, what is in it, a sum
         let mut at = 8usize;
+        // the first two say it better than brightness and the four colours
+        let (mut named, mut odd) = (false, false);
         while let (Some(long), Some(name)) = (four(at), at.checked_add(4).and_then(four)) {
             let inside = at.saturating_add(8);
+            let near = |n: usize, usual: u32, by: u32| {
+                let v = four(inside.saturating_add(n.saturating_mul(4)));
+                v.is_some_and(|v| v.abs_diff(usual) <= by)
+            };
             match &name.to_be_bytes() {
                 b"IHDR" if bytes.get(inside.saturating_add(8)).is_none_or(|b| *b > 8) => {
                     return false;
                 }
-                b"gAMA" if four(inside) != Some(45_455) => return false,
+                b"cICP" => return false,
+                b"sRGB" | b"iCCP" => named = true,
+                b"gAMA" => odd |= !near(0, 45_455, 2_300),
+                b"cHRM" => odd |= !(0..).zip(USUAL).all(|(n, usual)| near(n, usual, 1_000)),
                 b"IDAT" => break,
                 _ => {}
             }
             at = inside.saturating_add(long as usize).saturating_add(4);
         }
-        return true;
+        return named || !odd;
     }
     // each piece of a JPEG: ff, its kind, length
     let mut at = 2usize;
@@ -187,15 +200,19 @@ fn keeps_colours(bytes: &[u8]) -> bool {
 pub(crate) fn personalise(bytes: &[u8], mark: &Mark) -> Result<Vec<u8>, MarksError> {
     let (mut picture, format, colours) = open(bytes)?;
     // a profile says for which colours it is
+    let is_for = |space: &[u8]| {
+        colours
+            .as_ref()
+            .is_some_and(|c| c.get(16..20) == Some(space))
+    };
+    if matches!(picture, DynamicImage::ImageLuma8(_)) && is_for(b"RGB ") {
+        picture = picture.into_rgb8().into();
+    }
     let meant: &[u8] = match picture {
         DynamicImage::ImageLuma8(_) => b"GRAY",
         _ => b"RGB ",
     };
-    if !keeps_colours(bytes)
-        || colours
-            .as_ref()
-            .is_some_and(|c| c.get(16..20) != Some(meant))
-    {
+    if !keeps_colours(bytes) || (colours.is_some() && !is_for(meant)) {
         return Err(MarksError::NotSupported("a picture in these colours"));
     }
     let net = Net::over(picture.width(), picture.height());

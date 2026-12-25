@@ -190,8 +190,8 @@ pub(crate) fn personalise(bytes: &[u8], sold: &Mark) -> Result<Vec<u8>, MarksErr
     }
     let mut out = bytes.to_vec();
     let work = crate::hash(bytes);
-    let mut marked = Vec::new();
-    for (n, (track, loud)) in tracks.iter().zip(&loud).enumerate() {
+    let mut marked = false;
+    for (track, loud) in tracks.iter().zip(&loud) {
         let ends = cells(loud);
         let heard = track.pieces.iter().filter(|p| p.is_read()).count();
         // a kind of AAC whose numbers are not found
@@ -199,50 +199,27 @@ pub(crate) fn personalise(bytes: &[u8], sold: &Mark) -> Result<Vec<u8>, MarksErr
             continue;
         }
         mark(&mut out, track, &ends, &mut Coins::new(sold, KIND, &work));
-        marked.push((n, ends));
+        marked = true;
     }
-    if marked.is_empty() {
+    if !marked {
         return Err(MarksError::NotSupported("a sound shorter than 25 seconds"));
     }
-    // What comes out has to sound like the original. One step is a factor of
-    // 1.41; near silence it matters less, and a few moments in ten thousand
-    // may fall out of line.
-    let (before, after) = (loud, loudness(&out)?);
-    let alike = before.len() == after.len()
+    Ok(out)
+}
+
+/// `true` if `copy` sounds like the original, but for its mark: one step is a
+/// factor of 1.41. Before a hit after silence a moment may fall out of line,
+/// a hundredth of them at most; numbers written in wrong places change all.
+pub(crate) fn is_alike(original: &[u8], copy: &[u8]) -> Result<bool, MarksError> {
+    let (before, after) = (loudness(original)?, loudness(copy)?);
+    Ok(before.len() == after.len()
         && before.iter().zip(&after).all(|(a, b)| {
             let other = a.iter().zip(b).filter(|(a, b)| {
                 let (a, b) = (a.max(FLOOR) * 1.01, b.max(FLOOR));
                 b > a * 1.6 + 1e-5 || (a > b * 2.5 && a >= 1e-5)
             });
-            a.len() == b.len() && other.count() <= a.len() / 10_000
-        });
-    // and each mark has to lie where it is looked for: a player may count the
-    // time of a film in another way
-    let found = marked.iter().all(|(n, ends)| {
-        let (Some(a), Some(b)) = (before.get(*n), after.get(*n)) else {
-            return false;
-        };
-        let mut from = 0;
-        let differ: Vec<_> = ends
-            .iter()
-            .map(|end| {
-                let cell = inside(from..*end);
-                from = *end;
-                louder(a.get(cell.clone())?, b.get(cell)?)
-            })
-            .collect();
-        let cells = Cells {
-            kind: KIND,
-            work,
-            differ: sharpened(&differ, 6, 2.0),
-        };
-        cells.is_clear(sold)
-    });
-    if alike && found {
-        Ok(out)
-    } else {
-        Err(MarksError::NotSupported("sound written in this way"))
-    }
+            a.len() == b.len() && other.count() <= a.len() / 100
+        }))
 }
 
 /// A cell without its edges: they are soft.

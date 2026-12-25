@@ -235,6 +235,22 @@ pub fn personalise(bytes: &[u8], mark: &Mark) -> Result<Vec<u8>, MarksError> {
     }
 }
 
+/// `true` if the mark in `copy` would be found, and nothing else has changed
+/// that one could hear. [`handover::handover`] asks this before an offer:
+/// there are films whose sound does not lie where they say.
+///
+/// # Errors
+/// Files that cannot be read.
+pub fn carries(original: &[u8], copy: &[u8], mark: &Mark) -> Result<bool, MarksError> {
+    Ok(match Kind::of(original) {
+        Kind::Sound | Kind::Film => {
+            sound::is_alike(original, copy)? && differences(original, copy)?.is_clear(mark)
+        }
+        Kind::Picture => differences(original, copy)?.is_clear(mark),
+        _ => read(copy)?.payload == Some(mark.payload),
+    })
+}
+
 /// Reads the marks of a (leaked) file.
 pub fn read(bytes: &[u8]) -> Result<Reading, MarksError> {
     let found = match Kind::of(bytes) {

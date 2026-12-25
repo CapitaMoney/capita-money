@@ -14,7 +14,7 @@
 
 use capita_goods::fingerprint::Fingerprint;
 use capita_marks::payload::Mark;
-use capita_marks::{differences, fingerprint, personalise, read, Kind};
+use capita_marks::{carries, differences, fingerprint, personalise, read, Kind};
 use clap::{Parser, Subcommand};
 use serde_json::json;
 use std::path::PathBuf;
@@ -134,7 +134,11 @@ fn run(cli: Cli) -> Result<serde_json::Value, String> {
             output,
         } => {
             let mark = sale.mark()?;
-            let copy = personalise(&load(&input)?, &mark).map_err(|e| e.to_string())?;
+            let original = load(&input)?;
+            let copy = personalise(&original, &mark).map_err(|e| e.to_string())?;
+            if !carries(&original, &copy, &mark).map_err(|e| e.to_string())? {
+                return Err("the mark would not be found in this file".into());
+            }
             std::fs::write(&output, copy).map_err(|e| format!("{}: {e}", output.display()))?;
             Ok(json!({ "payload": mark.payload.to_string(), "output": output }))
         }

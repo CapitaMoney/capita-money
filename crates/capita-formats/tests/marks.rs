@@ -15,7 +15,7 @@ use capita_formats::{make, Beside, Role, Rules};
 use capita_hostile::{feed, rounds, Dice};
 use capita_marks::handover::handover;
 use capita_marks::payload::{Mark, Payload};
-use capita_marks::{differences, personalise, Kind};
+use capita_marks::{carries, differences, personalise, Kind};
 use std::io::Cursor;
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::DecoderOptions;
@@ -144,7 +144,10 @@ fn a_changed_copy_names_its_sale_and_nobody_else() {
     }
     let short = mp3(&music(12));
     assert!(personalise(&short, &sales[7]).is_err());
-    assert_eq!(handover("small-part", &short).unwrap().name(), "none");
+    assert_eq!(
+        handover("small-part", "a.mp3", &short).unwrap().name(),
+        "none"
+    );
     // somebody who knows the payload from a book, but not the secret
     let forged = Mark::for_sale(&[8; 32], "7", 0).unwrap();
     let copy = personalise(&copy, &forged).unwrap();
@@ -155,7 +158,7 @@ fn a_changed_copy_names_its_sale_and_nobody_else() {
 #[test]
 fn a_small_part_completes_and_marks_the_file_for_everybody() {
     let work = mp3(&music(60));
-    let way = handover("small-part", &work).unwrap();
+    let way = handover("small-part", "a.mp3", &work).unwrap();
     assert_eq!(way.name(), "small-part");
     let all = way.everybody(&work).unwrap();
     assert_eq!(all.len(), work.len());
@@ -191,10 +194,36 @@ fn a_small_part_completes_and_marks_the_file_for_everybody() {
     }
 }
 
+/// Hits after silence, where the sound before a hit depends on the coins: what
+/// passed the trial never fails at a sale.
+#[test]
+fn no_sale_fails_after_the_trial() {
+    let mut sound = vec![0f32; RATE as usize * 40];
+    let mut dice = Dice::new(5);
+    let mut at = 0;
+    while at < sound.len() {
+        for n in 0..6_000 {
+            if let Some(s) = sound.get_mut(at + n) {
+                let fades = (-(n as f32) / 900.0).exp();
+                *s = (dice.below(2_000) as f32 / 1_000.0 - 1.0) * 0.9 * fades;
+            }
+        }
+        at += 12_000 + dice.below(9_000);
+    }
+    let work = mp3(&sound);
+    let way = handover("small-part", "a.mp3", &work).unwrap();
+    assert_eq!(way.name(), "small-part");
+    let all = way.everybody(&work).unwrap();
+    for n in 0..60 {
+        let copy = way.open(all.clone(), &way.one(&work, &sale(n)).unwrap());
+        assert!(carries(&work, &copy.unwrap(), &sale(n)).unwrap(), "{n}");
+    }
+}
+
 #[test]
 fn hostile_sound() {
     let work = mp3(&music(30));
-    let part = handover("small-part", &work).unwrap();
+    let part = handover("small-part", "a.mp3", &work).unwrap();
     let one = part.one(&work, &sale(1)).unwrap();
     let all = part.everybody(&work).unwrap();
     feed("sound", &[work.clone(), all.clone()], rounds(60), |bytes| {

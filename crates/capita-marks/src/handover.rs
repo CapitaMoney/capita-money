@@ -5,7 +5,7 @@
 //! only the buyer gets.
 
 use crate::payload::Mark;
-use crate::{differences, hash, levels, personalise, sound, Kind, MarksError};
+use crate::{carries, hash, levels, personalise, sound, Kind, MarksError};
 
 /// A way to hand over personal copies, picked by its name
 /// (`marks.handover` in the rules file).
@@ -52,22 +52,28 @@ pub struct SmallPart;
 /// The ways there are.
 pub const NAMES: [&str; 3] = ["none", "whole-copy", "small-part"];
 
-/// The way of a name in the rules file for one work, tried out, so that no
-/// sale fails later. What a small part cannot carry goes as a whole copy, and
-/// what carries no mark at all as it is ([`NoMark`]): its name says which it
-/// is.
+/// The way of a name in the rules file (`way`) for one work (`name` with its
+/// ending, and its bytes), tried out, so that no sale fails later. What a
+/// small part cannot carry goes as a whole copy, and what carries no mark at
+/// all as it is ([`NoMark`]): its name says which it is.
 ///
 /// # Errors
-/// A name nobody knows; a file that cannot be read.
-pub fn handover(name: &str, work: &[u8]) -> Result<Box<dyn Handover + Send + Sync>, MarksError> {
-    let ways: Vec<Box<dyn Handover + Send + Sync>> = match name {
+/// A way nobody knows; a work the buyer's device would not open
+/// (`capita_safe::gate`).
+pub fn handover(
+    way: &str,
+    name: &str,
+    work: &[u8],
+) -> Result<Box<dyn Handover + Send + Sync>, MarksError> {
+    let ways: Vec<Box<dyn Handover + Send + Sync>> = match way {
         "none" => vec![],
         "whole-copy" => vec![Box::new(WholeCopy)],
         "small-part" => vec![Box::new(SmallPart), Box::new(WholeCopy)],
         _ => return Err(MarksError::NotSupported("this way to hand over copies")),
     };
+    passes(name, work)?;
     for way in ways {
-        match works(way.as_ref(), work) {
+        match works(way.as_ref(), name, work) {
             Ok(true) => return Ok(way),
             Ok(false) | Err(MarksError::NotSupported(_)) => {}
             Err(e) => return Err(e),
@@ -76,14 +82,22 @@ pub fn handover(name: &str, work: &[u8]) -> Result<Box<dyn Handover + Send + Syn
     Ok(Box::new(NoMark))
 }
 
-/// `true` if a copy handed over this way names its sale.
-fn works(way: &dyn Handover, work: &[u8]) -> Result<bool, MarksError> {
+fn passes(name: &str, bytes: &[u8]) -> Result<(), MarksError> {
+    let seen = capita_safe::gate::look(name, bytes);
+    seen.map(drop)
+        .map_err(|no| MarksError::Broken(no.words.into()))
+}
+
+/// `true` if a copy handed over this way passes and names its sale.
+fn works(way: &dyn Handover, name: &str, work: &[u8]) -> Result<bool, MarksError> {
     let mark = Mark::for_sale(&[0; 32], "a sale to try", 0).map_err(MarksError::Broken)?;
-    let copy = way.open(way.everybody(work)?, &way.one(work, &mark)?)?;
-    Ok(match Kind::of(work) {
-        Kind::Picture | Kind::Sound | Kind::Film => differences(work, &copy)?.is_clear(&mark),
-        _ => crate::read(&copy)?.payload == Some(mark.payload),
-    })
+    let everybody = way.everybody(work)?;
+    if way.name() == SmallPart.name() && !sound::is_silent(&everybody) {
+        return Ok(false);
+    }
+    let copy = way.open(everybody, &way.one(work, &mark)?)?;
+    passes(name, &copy)?;
+    carries(work, &copy, &mark)
 }
 
 impl Handover for NoMark {
@@ -162,11 +176,7 @@ impl Handover for SmallPart {
         for piece in levels::tracks(work)?.iter().flat_map(|t| &t.pieces) {
             piece.hush(&mut out);
         }
-        if sound::is_silent(&out) {
-            Ok(out)
-        } else {
-            Err(MarksError::NotSupported("sound written in this way"))
-        }
+        Ok(out)
     }
 
     fn one(&self, work: &[u8], mark: &Mark) -> Result<Vec<u8>, MarksError> {
