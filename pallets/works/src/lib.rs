@@ -762,7 +762,7 @@ pub mod pallet {
             let each = u64::from(MOST_IN_PACKAGE).saturating_mul(2);
             T::DbWeight::get()
                 .reads(each.saturating_add(3))
-                .saturating_add(Weight::from_parts(150_000_000, 0))
+                .saturating_add(Weight::from_parts(1_300_000_000, 0))
         }
 
         /// A full package asked for, the name made and two entries written.

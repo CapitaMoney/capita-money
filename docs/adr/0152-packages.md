@@ -64,7 +64,15 @@ Show the buyer: how many works, each with its sample, and the sum of the single 
 - everything at random with everything else (`runtime/src/chaos.rs`).
 
 ## Measured
-Cost claimed against measured: `runtime/src/tests.rs` (`market.buy, a package`, `market, a block of packages`, `works.pack`).
+Cost claimed against measured (`runtime/src/tests.rs`; measured with real proofs on this project's laptop, times 3 as ADR 0082 asks, 50 works each):
+
+| | claimed | measured |
+|---|---|---|
+| buying a full package | 3.3 ms | 2.8 ms |
+| a block that settles five full packages | 44.6 ms | 18.8 ms |
+| registering a full package | 2.9 ms | 2.4 ms |
+
+Asking for 50 works took longer than first claimed (0.15 ms beside the reads, now 1.3 ms). Only market and works were measured again; the other calls did not change.
 
 ## What the review found
 Two fresh readers, one for ledger, money and keys, one for shelf and app, tried to break it before the merge. On the ledger they found no way to be paid for a work that is not the seller's, and no refund that misses a package. Changed because of them, each with a test:
