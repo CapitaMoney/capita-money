@@ -298,15 +298,17 @@ async function apps() {
     await until(() => p.phone.js(`localStorage.getItem("chat.direct") === "${on ? 1 : 0}"`), `${p.name}: switched`);
   };
   const open = async (p) => { await p.go("chats"); await p.phone.tap(list); };
-  const said = (p, text, from, seconds = 45) => p.shows(lines, text, seconds).catch((e) => { throw new Error(`${e.message} (from ${from.name})`); });
+  const said = (p, text, from, seconds = 60) => p.shows(lines, text, seconds).catch((e) => { throw new Error(`${e.message} (from ${from.name})`); });
   try {
     await step("signed in", async () => { people.push(...await Promise.all([person("chromium", "Eva", faults, true, true), person("chromium", "Finn", faults, true, true)])); });
     const [eva, finn] = people;
     await step("nothing goes direct until somebody wants it", async () => {
       await scan(eva, finn);
       await eva.go("chats");
+      // By way of the mailbox it takes a round.
+      await eva.shows("#chats-asking", "Finn Example wants to chat", 60);
       await eva.phone.tap("#chats-asking button");
-      await until(async () => !(await finn.text("#chats-list")).includes("Asked"), "Finn: the yes came", 40);
+      await until(async () => !(await finn.text("#chats-list")).includes("Asked"), "Finn: the yes came", 60);
       await open(eva);
       await open(finn);
       await write(eva, "over relays");

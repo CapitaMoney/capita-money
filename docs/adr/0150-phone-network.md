@@ -26,7 +26,19 @@ The app is a web page inside a web view, also on phones. A web view cannot send 
 An internet address gives the provider and roughly the town. What is written stays encrypted end to end either way.
 
 ## Measured
-MEASURED
+Two phones behind two simulated home routers (50 Mbit/s and 8 ms to the provider each, 15 ms more to the relay in a data centre), on this project's laptop (`tests/lab.rs`, debug build):
+
+| | through the relay | from phone to phone |
+|---|---|---|
+| there and back | 95 ms | 35 ms |
+| 12 MB in one go | 34 Mbit/s | 43 Mbit/s |
+| connected after | 98 ms, a network that is up already | 152 ms, straight after 294 ms |
+
+The page's end is in these figures, but as a program and not as WebAssembly in a web view. The gain grows with the distance to the relay, and with a relay that limits its users.
+
+Letters: a stranger's letter lies in the mailbox after 20 ms where the relay is near. After half a second without network a connection goes on by itself.
+
+What it costs a phone: the native part of a chatting app as a program on the laptop takes 11 to 16 MB of memory and less than one second of computing in a minute. SIZES Battery was not measured.
 
 ## Limits
 - **Simulated only.** No real phone was used: not for battery, not for mobile networks, not for how long iOS leaves the app its sockets. The test on two real phones is an owner step (P04 `2do.md`).
