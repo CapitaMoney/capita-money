@@ -128,7 +128,8 @@ fn every_rules_file_of_the_repository_is_valid_and_named_after_its_set() {
     let mut seen = 0;
     for entry in std::fs::read_dir(root().join("rules")).unwrap() {
         let path = entry.unwrap().path();
-        if path.extension().is_some_and(|ext| ext == "toml") {
+        // app.toml is no rule set: it says how the app is laid out (ADR 0180).
+        if path.extension().is_some_and(|ext| ext == "toml") && !path.ends_with("app.toml") {
             let set = RuleSet::from_toml(&std::fs::read_to_string(&path).unwrap())
                 .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
             assert_eq!(
