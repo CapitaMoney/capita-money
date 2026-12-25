@@ -227,6 +227,7 @@ pub fn bike(id: u8) -> Offer {
         },
         since: 0,
         declared: true,
+        age: None,
     }
 }
 
@@ -250,5 +251,6 @@ pub fn song(id: [u8; 32]) -> Offer {
         },
         since: 0,
         declared: true,
+        age: None,
     }
 }

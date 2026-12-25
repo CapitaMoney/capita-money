@@ -7,6 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use capita_core::types::Timestamp;
 use capita_rulefile::RuleSet;
+use capita_safe::forbidden::{Forbidden, HashList, NoList};
 use serde::Deserialize;
 
 use crate::chain::Node;
@@ -33,6 +34,11 @@ pub struct Config {
     pub signing_seed_file: PathBuf,
     /// JSON-RPC address of a node.
     pub rpc_url: String,
+    /// The list of forbidden files, if the rules name one
+    /// (`safety.forbidden_list = "sha256"`): a hash of 64 hexadecimal signs
+    /// a line.
+    #[serde(default)]
+    pub forbidden: Option<PathBuf>,
 }
 
 fn read(path: &Path) -> Result<String, String> {
@@ -57,11 +63,29 @@ impl Config {
                 &mut config.rules,
                 &mut config.store,
                 &mut config.signing_seed_file,
-            ] {
+            ]
+            .into_iter()
+            .chain(&mut config.forbidden)
+            {
                 *file = dir.join(&*file);
             }
         }
         Ok(config)
+    }
+
+    /// The list the rules ask for. A service that should have one and has
+    /// none does not start: nobody would notice.
+    fn list(&self, set: &RuleSet) -> Result<Box<dyn Forbidden + Send + Sync>, String> {
+        match (set.safety.forbidden_list.value.as_str(), &self.forbidden) {
+            ("none", None) => Ok(Box::new(NoList)),
+            ("sha256", Some(path)) => HashList::read(&read(path)?)
+                .map(|list| Box::new(list) as Box<dyn Forbidden + Send + Sync>)
+                .map_err(|line| format!("{}: line {line} is no hash", path.display())),
+            ("sha256", None) => Err("the rules ask for a list: forbidden = \"file\"".into()),
+            (name, _) => Err(format!(
+                "a list of forbidden files is given, but safety.forbidden_list is {name}"
+            )),
+        }
     }
 
     /// The service it describes.
@@ -75,12 +99,14 @@ impl Config {
             audience: unhex_n(&self.audience).ok_or("audience: 32 bytes in hexadecimal")?,
             service: self.service,
             rules: set.goods.params().map_err(|e| e.to_string())?,
+            forbidden: self.list(&set)?,
         };
         let seed = unhex_n(&read(&self.signing_seed_file)?)
             .ok_or("signing_seed_file: exactly 32 bytes in hexadecimal")?;
         let reader = Apart {
             program: std::env::current_exe().map_err(|e| e.to_string())?,
             time: TIME,
+            checked: set.safety.check_works.value,
         };
         Ok(Checker::new(
             settings,

@@ -16,6 +16,7 @@ workspace = true
 [dependencies]
 lopdf = { version = "0.47", default-features = false }
 quick-xml = "0.42"
+sha2 = "0.10.9"
 zip = { version = "9.6", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]

@@ -38,6 +38,8 @@ pub struct MarketRules {
     pub banned: Vec<Pattern>,
     /// `market.offers.guards`: keys whose word takes an offer down.
     pub guards: Vec<[u8; 32]>,
+    /// `safety.ages`: the age marks there are.
+    pub ages: Vec<u8>,
     /// `market.postage.effort_fee`: what a seller gets on top for packing
     /// and posting, in Capita cents (rule 7).
     pub effort_fee: u64,
@@ -85,6 +87,7 @@ impl MarketRules {
                 .iter()
                 .map(|k| key(k).ok_or(format!("market.offers.guards: {k}")))
                 .collect::<Result<_, _>>()?,
+            ages: set.safety.ages.value.clone(),
             effort_fee: m.postage.effort_fee.value.0.cents(),
         })
     }

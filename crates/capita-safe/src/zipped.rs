@@ -6,7 +6,7 @@
 //! An archive says of itself how large its pieces are and may lie; here the
 //! bytes are counted while they come.
 
-use crate::{count, quoted, Refusal};
+use crate::{count, le16, le32, quoted, Refusal};
 use std::collections::BTreeSet;
 use std::io::{Cursor, Read, Write};
 use zip::write::SimpleFileOptions;
@@ -155,4 +155,90 @@ pub fn zip(pieces: &[Piece]) -> Result<Vec<u8>, Refusal> {
         out.write_all(&piece.bytes).map_err(Refusal::damaged)?;
     }
     Ok(out.finish().map_err(Refusal::damaged)?.into_inner())
+}
+
+/// Looks at the seams of an archive: it begins with its first piece, each
+/// piece follows the one before, the list stands at the end and says of
+/// each piece what the piece says of itself. Between them could lie a
+/// second file that only another program sees.
+///
+/// # Errors
+/// A gap, something before or behind, two names for one piece.
+pub fn seamless(bytes: &[u8]) -> Result<(), Refusal> {
+    let two = || {
+        Refusal::new(
+            "two-faced",
+            "the file is two files at once: something lies between the pieces of the archive",
+        )
+    };
+    let broken = || Refusal::damaged("the list of the archive");
+    let long = |at: usize| {
+        le32(bytes, at)
+            .map(|n| crate::index(n.into()))
+            .ok_or_else(broken)
+    };
+    let short = |at: usize| le16(bytes, at).map(usize::from).ok_or_else(broken);
+    let plus = |sum: &[usize]| sum.iter().fold(0usize, |a, b| a.saturating_add(*b));
+
+    // the last list that ends where the file ends
+    let end = bytes
+        .get(bytes.len().saturating_sub(65_557)..)
+        .unwrap_or_default()
+        .windows(4)
+        .rposition(|w| w == b"PK\x05\x06")
+        .map(|at| plus(&[at, bytes.len().saturating_sub(65_557)]))
+        .ok_or_else(broken)?;
+    let (count, size, mut at) = (
+        short(plus(&[end, 10]))?,
+        long(plus(&[end, 12]))?,
+        long(plus(&[end, 16]))?,
+    );
+    if short(plus(&[end, 20]))? != 0 || plus(&[end, 22]) != bytes.len() || plus(&[at, size]) != end
+    {
+        return Err(two());
+    }
+    let list = at;
+    let mut pieces = Vec::with_capacity(count);
+    for _ in 0..count {
+        if bytes.get(at..plus(&[at, 4])) != Some(b"PK\x01\x02") {
+            return Err(broken());
+        }
+        let (name, extra, note) = (
+            short(plus(&[at, 28]))?,
+            short(plus(&[at, 30]))?,
+            short(plus(&[at, 32]))?,
+        );
+        let from = plus(&[at, 46]);
+        pieces.push((
+            long(plus(&[at, 42]))?,
+            long(plus(&[at, 20]))?,
+            bytes.get(from..plus(&[from, name])).ok_or_else(broken)?,
+        ));
+        at = plus(&[from, name, extra, note]);
+    }
+    if at != end {
+        return Err(two());
+    }
+    pieces.sort_unstable_by_key(|p| p.0);
+    let mut next = 0;
+    for (from, packed, name) in pieces {
+        if from != next || bytes.get(from..plus(&[from, 4])) != Some(b"PK\x03\x04") {
+            return Err(two());
+        }
+        let (own, extra) = (short(plus(&[from, 26]))?, short(plus(&[from, 28]))?);
+        let begins = plus(&[from, 30]);
+        if bytes.get(begins..plus(&[begins, own])) != Some(name) {
+            return Err(two());
+        }
+        next = plus(&[begins, own, extra, packed]);
+        // the size once more, behind the piece
+        if short(plus(&[from, 6]))? & 8 != 0 {
+            let sign = bytes.get(next..plus(&[next, 4])) == Some(b"PK\x07\x08");
+            next = plus(&[next, if sign { 16 } else { 12 }]);
+        }
+    }
+    if next != list {
+        return Err(two());
+    }
+    Ok(())
 }

@@ -105,6 +105,7 @@ struct RulesText {
     changes_per_day: u32,
     guards: Vec<String>,
     banned_words: Vec<String>,
+    ages: Vec<u8>,
     effort_fee: u64,
     chain_fresh_secs: u32,
     chain_stale_secs: u32,
@@ -137,6 +138,7 @@ pub fn rules(text: &str) -> Result<(MarketRules, u32, u32), Problem> {
             .iter()
             .map(|g| bytes(g))
             .collect::<Result<_, _>>()?,
+        ages: r.ages,
         effort_fee: r.effort_fee,
     };
     Ok((rules, r.chain_fresh_secs, r.chain_stale_secs))
@@ -236,6 +238,8 @@ struct OfferText {
     #[serde(default)]
     since: u32,
     declared: bool,
+    #[serde(default)]
+    age: Option<u8>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -316,6 +320,7 @@ impl OfferText {
                 .collect(),
             since: o.since,
             declared: o.declared,
+            age: o.age,
         }
     }
 
@@ -364,6 +369,7 @@ impl OfferText {
             },
             since: self.since,
             declared: self.declared,
+            age: self.age,
         })
     }
 }

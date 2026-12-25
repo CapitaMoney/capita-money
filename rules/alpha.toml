@@ -1631,6 +1631,62 @@ status = "default"
 source = "Claude's default, ADR 0160"
 note = "Millimetres by which the sheets of a pattern lie over each other, to glue them."
 
+# Safety of files and offers (ADR 0161): the check of files, reports, age
+# marks. Read by hosts, services and the app, not by the ledger.
+[safety.check_works]
+value = true
+status = "default"
+source = "Claude's default, ADR 0161"
+note = "Every file offered as a work passes the check of ADR 0161 before the copyright check compares it: what its name says, no macros, no scripts, nothing loaded from outside, no unpacking bomb. A kind without a reader does not pass. Hosts can do the same with free tastes; works are locked for them."
+
+[safety.forbidden_list]
+value = "none"
+status = "default"
+source = "Claude's default, ADR 0161"
+note = "Known forbidden files: none, or sha256 = a list of hashes beside the service. Finds only the very same file. Lists for pictures of abuse are given to checked organisations only; none is included."
+
+[safety.deciders]
+value = "none"
+status = "default"
+source = "Claude's default, ADR 0161"
+note = "Who decides about reported offers: none = reports are taken and wait; guards = the keys of market.offers.guards. Open: a role chosen by the members."
+
+[safety.report_chars]
+value = 1000
+status = "default"
+source = "Claude's default, ADR 0161"
+note = "Longest explanation in a report."
+
+[safety.reports_per_day]
+value = 5
+status = "default"
+source = "Claude's default, ADR 0161"
+note = "Reports one person may send a day: enough for an honest finder, too few to bury the people who decide."
+
+[safety.reports_waiting]
+value = 10000
+status = "default"
+source = "Claude's default, ADR 0161"
+note = "Offers that may wait for a decision in one line. When it is full, an urgent report of a verified person (harm to a child, malware) takes the place of the last one nobody verified stands behind."
+
+[safety.ages]
+value = [0, 6, 12, 16, 18]
+status = "default"
+source = "Claude's default, ADR 0161"
+note = "Age marks a seller can give an offer, in years; 0 = for everybody. The steps many parents know from films."
+
+[safety.unmarked_hidden]
+value = true
+status = "default"
+source = "Claude's default, ADR 0161"
+note = "Minors (under chat.adult_age) do not see an offer without an age mark."
+
+[safety.unknown_is_minor]
+value = true
+status = "default"
+source = "Claude's default, ADR 0161"
+note = "Whose age is not known sees only what is marked for everybody (0)."
+
 # ---------------------------------------------------------------- register
 #
 # Rules that are behaviour, not numbers. They live in code; this list says

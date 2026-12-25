@@ -2221,6 +2221,7 @@ dependencies = [
  "capita-hostile",
  "lopdf",
  "quick-xml",
+ "sha2 0.10.9",
  "zip",
 ]
 
@@ -2262,6 +2263,7 @@ dependencies = [
  "capita-prints",
  "capita-rulefile",
  "capita-rules",
+ "capita-safe",
  "ed25519-dalek 2.2.0",
  "parity-scale-codec",
  "rustix",

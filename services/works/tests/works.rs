@@ -16,6 +16,7 @@ use std::time::{Duration as Wait, Instant};
 use capita_core::types::{AccountId, Timestamp};
 use capita_goods::case::{Case, Check, Finding, Stage};
 use capita_goods::fingerprint::ContentHash;
+use capita_safe::forbidden::{HashList, NoList};
 use capita_works_service::chain::{case_key, transaction_hex, work_key, Entry, Ledger};
 use capita_works_service::check::{Checker, Refusal, Settings};
 use capita_works_service::hex;
@@ -95,8 +96,9 @@ fn checker(book: &Book, clock: fn() -> Timestamp, store: Store) -> Checker<&Book
         audience: AUDIENCE,
         service: 3,
         rules: capita_rules::alpha::goods().unwrap(),
+        forbidden: Box::new(NoList),
     };
-    Checker::new(settings, &[5; 32], book, Here, store, clock)
+    Checker::new(settings, &[5; 32], book, Here::default(), store, clock)
 }
 fn copy() -> String {
     BOOK.replace("one lamp", "a candle")
@@ -283,18 +285,31 @@ fn a_file_is_read_in_a_process_of_its_own() {
     let apart = |time| Apart {
         program: env!("CARGO_BIN_EXE_capita-works").into(),
         time,
+        checked: true,
     };
+    let here = Here { checked: true };
     let patient = apart(Wait::from_secs(60));
     // more than a pipe holds
     let long = (0..40_000).map(|n| format!("word{n} ")).collect::<String>();
     for file in [BOOK.as_bytes().to_vec(), long.into_bytes()] {
-        assert_eq!(patient.prints(file.clone()), Here.prints(file));
+        assert_eq!(patient.read(file.clone()), here.read(file));
     }
     let broken = b"%PDF-1.7 and nothing more".to_vec();
-    assert_eq!(patient.prints(broken.clone()), Here.prints(broken));
+    assert_eq!(patient.read(broken.clone()), here.read(broken));
+    // a page that would run something is not passed on, unless nobody asks
+    let page = "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>x()</script><rect width=\"1\" height=\"1\"/></svg>";
+    let page = page.as_bytes().to_vec();
+    let no = patient.read(page.clone()).unwrap_err();
+    assert!(no.0.contains("script"), "{no}");
+    assert_eq!(Err(no), here.read(page.clone()));
+    let open = Apart {
+        checked: false,
+        ..apart(Wait::from_secs(60))
+    };
+    assert_eq!(open.read(page.clone()), Here::default().read(page));
     // out of time: ended, and an answer all the same
     let begun = Instant::now();
-    let slow = apart(Wait::ZERO).prints(vec![b'a'; 50_000_000]);
+    let slow = apart(Wait::ZERO).read(vec![b'a'; 50_000_000]);
     assert!(slow.is_err() && begun.elapsed() < Wait::from_secs(20));
 }
 
@@ -318,4 +333,31 @@ fn the_bytes_are_those_of_the_chain() {
         transaction_hex(&check, &[7; 64]).trim_start_matches("0x"),
         include_str!("found.extrinsic").trim()
     );
+}
+
+/// The list of this test holds a harmless story.
+#[test]
+fn a_forbidden_file_is_no_work() {
+    let hex: String = capita_safe::forbidden::hash(BOOK.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let settings = Settings {
+        audience: AUDIENCE,
+        service: 3,
+        rules: capita_rules::alpha::goods().unwrap(),
+        forbidden: Box::new(HashList::read(&hex).unwrap()),
+    };
+    let book = Book::default();
+    let path = std::env::temp_dir().join(format!("works-forbidden-{}", std::process::id()));
+    let store = Store::open(&path).unwrap();
+    let checker = Checker::new(settings, &[5; 32], &book, Here::default(), store, now);
+    let case = book.offer(1, BOOK);
+    let (status, answer) = checker.handle("POST", &format!("/v1/check/{case}"), BOOK.into());
+    assert_eq!((status, &answer["error"]), (451, &"forbidden".into()));
+    let other = copy();
+    let case = book.offer(1, &other);
+    let (status, _) = checker.handle("POST", &format!("/v1/check/{case}"), other.into());
+    assert_eq!(status, 200);
+    std::fs::remove_file(path).unwrap();
 }

@@ -10,6 +10,7 @@ use capita_goods::fingerprint::ContentHash;
 use capita_goods::registry::{judge, Decision, Match, Print, Work};
 use capita_goods::GoodsParams;
 use capita_prints::Prints;
+use capita_safe::forbidden::Forbidden;
 use ed25519_dalek::{Signer, SigningKey};
 
 use crate::chain::{transaction_hex, Ledger};
@@ -31,7 +32,9 @@ pub enum Refusal {
     NoCase,
     /// Not the file that was offered.
     OtherFile,
-    /// The file cannot be read.
+    /// A file on the list of forbidden ones, or one is packed in it.
+    Forbidden,
+    /// The file cannot be read, or is not safe to pass on.
     Unreadable(String),
     /// The ledger or the memory of the service cannot be reached.
     Later(String),
@@ -60,6 +63,8 @@ pub struct Settings {
     pub service: u32,
     /// The goods rules.
     pub rules: GoodsParams,
+    /// Files nobody may pass on (ADR 0161).
+    pub forbidden: Box<dyn Forbidden + Send + Sync>,
 }
 
 /// The checking service.
@@ -124,6 +129,10 @@ impl<L: Ledger, R: Reader> Checker<L, R> {
             .ok_or(Refusal::NoCase)?;
         if capita_prints::hash(&file) != case.item {
             return Err(Refusal::OtherFile);
+        }
+        // also a file read before: the list grows
+        if self.settings.forbidden.holds(&case.item.0) {
+            return Err(Refusal::Forbidden);
         }
         let prints = self.read(&case, file)?;
         if prints.hash != case.item {
@@ -237,12 +246,16 @@ impl<L: Ledger, R: Reader> Checker<L, R> {
                 ));
             }
         }
-        self.reader.prints(file).map_err(|e| {
+        let read = self.reader.read(file).map_err(|e| {
             let mut failures = failures();
             let count = failures.entry(case.seller).or_insert((today, 0));
             count.1 = count.1.saturating_add(1);
             Refusal::Unreadable(e.0)
-        })
+        })?;
+        if read.inside.iter().any(|h| self.settings.forbidden.holds(h)) {
+            return Err(Refusal::Forbidden);
+        }
+        Ok(read.prints)
     }
 
     /// Whose a remembered work is now, says the ledger, and whether it was

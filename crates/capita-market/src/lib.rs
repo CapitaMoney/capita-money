@@ -23,6 +23,8 @@
 //!   a new version of the shelf.
 //! - [`banned`]: what may not be sold (rule 13), as far as words show it.
 //! - [`notice`]: an offer taken down by the team after a report.
+//! - [`report`]: somebody reports an offer; the line in which reports wait.
+//! - [`age`]: from what age an offer is fit to be seen.
 //! - [`photo`]: what counts as a photo, and that it says nothing about where
 //!   it was taken.
 //! - [`catalog`]: the shelves a host or a phone holds.
@@ -42,6 +44,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod age;
 pub mod banned;
 mod bytes;
 pub mod catalog;
@@ -56,6 +59,7 @@ pub mod offer;
 pub mod order;
 pub mod phone;
 pub mod photo;
+pub mod report;
 pub mod rules;
 pub mod search;
 pub mod shelf;
