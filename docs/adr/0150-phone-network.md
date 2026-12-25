@@ -38,10 +38,10 @@ The page's end is in these figures, but as a program and not as WebAssembly in a
 
 Letters: a stranger's letter lies in the mailbox after 20 ms where the relay is near. After half a second without network a connection goes on by itself.
 
-What it costs a phone: the native part of a chatting app as a program on the laptop takes 11 to 16 MB of memory and less than one second of computing in a minute. SIZES Battery was not measured.
+What it costs a phone: the native part of a chatting app as a program on the laptop takes 11 to 16 MB of memory and less than one second of computing in a minute. The Android library is 7.0 MB (64-bit) and 4.9 MB (32-bit); the alpha's single APK holds both and grows from 16.0 to 27.9 MB, a store sends each phone only its own. Without use nothing runs. In the emulator (Android 15) the library starts, answers the page and knows Wi-Fi and power. Battery was not measured.
 
 ## Limits
-- **Simulated only.** No real phone was used: not for battery, not for mobile networks, not for how long iOS leaves the app its sockets. The test on two real phones is an owner step (P04 `2do.md`).
+- **Simulated only.** Two phones in one test are programs on a computer, or browsers with the native part beside them; the Android emulator shows one phone alone; the iPhone build is made and linked, not run. No real phone was used: not for battery, not for mobile networks, not for how long iOS leaves the app its sockets. The test on two real phones is an owner step (P04 `2do.md`).
 - **People choose their own mailbox.** A contact, somebody in a room, or whoever shows a code may name a computer of their own as the place for their letters, even their phone. Who writes to them or asks them with direct connections on shows that computer an address, once for each errand.
 - **A lying relay** can name a wrong caller. The handshake then fails, because the caller lacks the key; the relay knows the phone's address anyway.
 - **Somebody who already knows address and port** can come to the handshake without a relay. They are turned away after it, and may have been sent the phone's other addresses. The port is a new one at each start. Whoever tries the ports of an address, or sits in the same Wi-Fi, also sees the phone's network key there and can tell that this address uses the chat.
