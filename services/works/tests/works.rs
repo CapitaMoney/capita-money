@@ -151,12 +151,17 @@ fn whose_a_work_is_the_ledger_says() {
             let path = std::env::temp_dir().join(format!("works-{:?}", Instant::now()));
             let mut store = Store::open(&path).unwrap();
             store
-                .remember(capita_works_service::store::Line {
-                    seller: AccountId([1; 32]),
-                    offered: Timestamp::from_secs(T0),
-                    compared: now(),
-                    prints: capita_prints::Prints::of(BOOK.as_bytes()).unwrap(),
-                })
+                .remember(
+                    capita_works_service::store::Line {
+                        seller: AccountId([1; 32]),
+                        offered: Timestamp::from_secs(T0),
+                        compared: now(),
+                        prints: capita_prints::Prints::of(BOOK.as_bytes()).unwrap(),
+                        held: false,
+                        outside: Vec::new(),
+                    },
+                    capita_core::types::Duration::from_secs(600),
+                )
                 .unwrap();
             let store = Store::open(&path).unwrap();
             std::fs::remove_file(path).unwrap();
@@ -382,10 +387,6 @@ impl Reader for Packed {
         let mut read = Here::default().read(file)?;
         read.inside.push(self.0);
         Ok(read)
-    }
-
-    fn wants_sound(&self) -> bool {
-        false
     }
 }
 

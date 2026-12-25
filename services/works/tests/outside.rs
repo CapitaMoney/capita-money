@@ -9,21 +9,23 @@
     clippy::indexing_slicing
 )]
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read as _, Write};
 use std::net::TcpListener;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use capita_core::types::{AccountId, Share, Timestamp};
 use capita_goods::case::{After, Case, Finding, Stage, Step};
 use capita_goods::fingerprint::ContentHash;
-use capita_prints::AcoustPrint;
+use capita_prints::{AcoustPrint, Unreadable};
 use capita_safe::forbidden::NoList;
 use capita_works_service::chain::{Entry, Ledger};
 use capita_works_service::check::{Checker, Refusal, Settings};
 use capita_works_service::config::Config;
 use capita_works_service::outside::{AcoustId, Asked, Hit, Outside};
-use capita_works_service::reader::{Here, Wanted};
+use capita_works_service::reader::{Here, Read as Seen, Reader, Wanted};
 use capita_works_service::store::Store;
 
 const T0: u64 = 1_800_000_000;
@@ -104,6 +106,7 @@ fn acoustid(url: &str) -> AcoustId {
         100,
     )
     .unwrap()
+    .with_times(Duration::from_secs(5), Duration::ZERO)
 }
 fn print() -> AcoustPrint {
     AcoustPrint {
@@ -137,6 +140,78 @@ fn tune(seed: u32) -> Vec<u8> {
 
 /// One case that waits for its check; nothing is registered.
 struct Book(Case);
+
+/// A ledger whose cases and works the test changes.
+#[derive(Default)]
+struct Pages {
+    cases: Mutex<Vec<Case>>,
+    works: Mutex<BTreeMap<[u8; 32], Entry>>,
+}
+
+impl Pages {
+    fn offer(&self, seller: u8, file: &[u8]) -> u64 {
+        let mut cases = self.cases.lock().unwrap();
+        cases.push(Case {
+            seller: AccountId([seller; 32]),
+            ..service_case(file)
+        });
+        u64::try_from(cases.len()).unwrap() - 1
+    }
+    fn stage(&self, number: usize, stage: Stage) {
+        self.cases.lock().unwrap()[number].stage = stage;
+    }
+}
+
+impl Ledger for &Pages {
+    fn case(&self, number: u64) -> Result<Option<Case>, String> {
+        let at = usize::try_from(number).unwrap();
+        Ok(self.cases.lock().unwrap().get(at).copied())
+    }
+    fn work(&self, item: &ContentHash) -> Result<Option<Entry>, String> {
+        Ok(self.works.lock().unwrap().get(&item.0).cloned())
+    }
+    fn bring(&self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// Reads like [`Here`] and counts.
+struct Counted(AtomicUsize);
+
+impl Reader for &Counted {
+    fn read(&self, file: Vec<u8>) -> Result<Seen, Unreadable> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        let wanted = Wanted {
+            checked: true,
+            sound: true,
+        };
+        Here { wanted }.read(file)
+    }
+}
+
+/// A clock the test sets, one for each test.
+macro_rules! clock {
+    ($name:ident) => {
+        static $name: AtomicU64 = AtomicU64::new(T0 + 100);
+    };
+}
+
+fn on<'a>(
+    pages: &'a Pages,
+    reader: &'a Counted,
+    url: &str,
+    store: Store,
+    clock: fn() -> Timestamp,
+) -> Checker<&'a Pages, &'a Counted> {
+    let settings = Settings {
+        audience: [8; 32],
+        service: 3,
+        rules: capita_rules::alpha::goods().unwrap(),
+        forbidden: Box::new(NoList),
+        outside: vec![Box::new(acoustid(url))],
+    };
+    Checker::new(settings, &[5; 32], pages, reader, store, clock)
+}
 
 impl Ledger for Book {
     fn case(&self, _: u64) -> Result<Option<Case>, String> {
@@ -302,6 +377,7 @@ fn while_it_cannot_be_asked_the_work_waits() {
         ),
         (200, "[".repeat(200_000)),
         (200, " ".repeat(3_000_000) + &nothing()),
+        (200, r#"{"status":"ok"}"#.into()),
         (200, hit("0.95")),
     ];
     let (url, script) = made_up(&bad);
@@ -352,11 +428,13 @@ fn it_never_asks_faster_than_allowed() {
     });
     assert!(begun.elapsed() >= Duration::from_millis(500));
     assert_eq!(script.lock().unwrap().asked.len(), 6);
-    // told „too many", it is quiet for a while and says so at once
+    // told „too many", or without an answer, it is quiet for a while and
+    // says so at once
     let told = r#"{"status":"error","error":{"code":14}}"#;
-    for status in [429, 200] {
+    for (status, told) in [(429, told), (200, told), (503, "down")] {
         let (url, script) = made_up(&[(status, told.into())]);
-        let service = acoustid(&url);
+        let minute = Duration::from_secs(60);
+        let service = acoustid(&url).with_times(minute, minute);
         assert!(service.ask(Asked::Sound(&print())).is_err());
         assert!(service.ask(Asked::Sound(&print())).is_err());
         assert_eq!(script.lock().unwrap().asked.len(), 1);
@@ -372,6 +450,10 @@ fn keys_go_only_over_a_locked_line() {
         "http://api.acoustid.org/v2/lookup",
         "http://127.0.0.1.example.org/",
         "ftp://127.0.0.1:1/",
+        "http://127.0.0.1:x@127.0.0.2/",
+        "http://127.0.0.1:80@example.org/",
+        "https://api.acoustid.org@example.org/",
+        "https:///v2/lookup",
         "",
     ] {
         assert!(new(url, "abc").is_err(), "{url}");
@@ -383,8 +465,8 @@ fn keys_go_only_over_a_locked_line() {
 
 #[test]
 fn a_mark_names_its_collection() {
-    let hit = |source, id: &str| Hit {
-        source,
+    let hit = |source: &str, id: &str| Hit {
+        source: source.into(),
         id: id.into(),
         alike: Share::ONE,
         links: Vec::new(),
@@ -423,4 +505,171 @@ fn it_is_off_and_one_who_should_ask_and_cannot_does_not_start() {
     assert!(starts("off", way).unwrap_err().contains("outside_sound"));
     assert!(starts("on", "[acoustid]\nclient_key_file = \"gone\"\n").is_err());
     std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// Midnight, a restart, an answer that got lost: a hit stays a hit.
+#[test]
+fn a_hit_is_not_forgotten() {
+    clock!(NOW);
+    let now = || Timestamp::from_secs(NOW.load(Ordering::SeqCst));
+    let path = std::env::temp_dir().join(format!("works-hits-{}", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let (url, script) = made_up(&[(200, hit("0.97"))]);
+    let (pages, reader, file) = (Pages::default(), Counted(AtomicUsize::new(0)), tune(7));
+    let case = pages.offer(1, &file);
+    let service = on(&pages, &reader, &url, Store::open(&path).unwrap(), now);
+    let found = service.check(case, file.clone()).unwrap();
+    let Finding::Alike(mark) = found.check.finding else {
+        panic!("not held");
+    };
+    // the next day the same file is asked about again, not read again
+    NOW.fetch_add(86_400, Ordering::SeqCst);
+    assert_eq!(service.check(case, file.clone()).unwrap(), found);
+    assert_eq!(script.lock().unwrap().asked.len(), 2);
+    assert_eq!(reader.0.load(Ordering::SeqCst), 1);
+    // the ledger has it; a service that started anew still knows what it was
+    let service = on(&pages, &reader, &url, Store::open(&path).unwrap(), now);
+    for stage in [Stage::Alike(mark), Stage::Objected] {
+        pages.stage(0, stage);
+        let again = service.check(case, file.clone()).unwrap();
+        assert_eq!(
+            (again.outside, again.check),
+            (found.outside.clone(), found.check)
+        );
+        assert_eq!(service.check(case, tune(8)), Err(Refusal::OtherFile));
+    }
+    assert_eq!(reader.0.load(Ordering::SeqCst), 1);
+    // held for something else: that is not the answer
+    for stage in [Stage::Alike(ContentHash([1; 32])), Stage::SameFile] {
+        pages.stage(0, stage);
+        assert_eq!(service.check(case, file.clone()), Err(Refusal::NoCase));
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+/// While nobody answers, the file is read once and two alike do not both
+/// become new, however long it takes.
+#[test]
+fn waiting_costs_nothing_and_changes_nothing() {
+    clock!(NOW);
+    let now = || Timestamp::from_secs(NOW.load(Ordering::SeqCst));
+    let (url, script) = made_up(&[(500, "oops".into())]);
+    let (pages, reader, file) = (Pages::default(), Counted(AtomicUsize::new(0)), tune(7));
+    // the same tune, one sample another
+    let mut other = file.clone();
+    let end = other.len() - 2;
+    other[end] ^= 1;
+    let (a, b) = (pages.offer(1, &file), pages.offer(2, &other));
+    let service = on(&pages, &reader, &url, Store::in_memory(), now);
+    for _ in 0..5 {
+        assert!(matches!(
+            service.check(a, file.clone()),
+            Err(Refusal::Later(_))
+        ));
+        NOW.fetch_add(1_000, Ordering::SeqCst);
+    }
+    assert_eq!(reader.0.load(Ordering::SeqCst), 1);
+    let held = service.check(b, other.clone()).unwrap();
+    assert!(matches!(held.check.finding, Finding::Alike(_)));
+    assert!(held.outside.is_empty());
+    script.lock().unwrap().says = vec![(200, nothing())];
+    // the one held for its likeness does not hold the first one
+    assert_eq!(service.check(a, file).unwrap().check.finding, Finding::New);
+    assert_eq!(
+        service.check(b, other).unwrap().check.finding,
+        held.check.finding
+    );
+}
+
+/// Both waited longer than a finding may be on its way.
+#[test]
+fn two_that_waited_long_are_not_both_new() {
+    clock!(NOW);
+    let now = || Timestamp::from_secs(NOW.load(Ordering::SeqCst));
+    let (url, script) = made_up(&[(500, "oops".into())]);
+    let (pages, reader, file) = (Pages::default(), Counted(AtomicUsize::new(0)), tune(7));
+    let mut other = file.clone();
+    let end = other.len() - 2;
+    other[end] ^= 1;
+    let (a, b) = (pages.offer(1, &file), pages.offer(2, &other));
+    let service = on(&pages, &reader, &url, Store::in_memory(), now);
+    for (case, file) in [(a, &file), (b, &other)] {
+        assert!(matches!(
+            service.check(case, file.clone()),
+            Err(Refusal::Later(_))
+        ));
+        NOW.fetch_add(7_200, Ordering::SeqCst);
+    }
+    script.lock().unwrap().says = vec![(200, nothing())];
+    let first = service.check(a, file).unwrap().check.finding;
+    let second = service.check(b, other).unwrap().check.finding;
+    assert_eq!(first, Finding::New);
+    assert!(matches!(second, Finding::Alike(_)));
+}
+
+#[test]
+fn the_next_edition_of_a_cleared_song_is_not_asked_about_again() {
+    let (url, _) = made_up(&[(200, hit("0.97"))]);
+    let (pages, reader) = (Pages::default(), Counted(AtomicUsize::new(0)));
+    let (first, next) = (tune(7), tune(8));
+    let service = on(&pages, &reader, &url, Store::in_memory(), now);
+    let alike = |seller, file: &Vec<u8>| {
+        let case = pages.offer(seller, file);
+        let found = service.check(case, file.clone()).unwrap();
+        matches!(found.check.finding, Finding::Alike(_))
+    };
+    assert!(alike(1, &first));
+    // nobody has decided yet
+    assert!(alike(1, &next));
+    let entry = |seller, stolen| Entry {
+        seller: AccountId([seller; 32]),
+        registered: now(),
+        stolen,
+        prints: [0; 32],
+    };
+    let is = |entry| {
+        let item = capita_prints::hash(&first).0;
+        pages.works.lock().unwrap().insert(item, entry);
+    };
+    is(entry(1, true));
+    assert!(alike(1, &next));
+    is(entry(1, false));
+    assert!(!alike(1, &next));
+    // that clears it for this seller only
+    assert!(alike(2, &tune(9)));
+}
+
+/// An error about one sound is the end of its question, not of all others;
+/// an odd entry takes nothing from a good one.
+#[test]
+fn one_sound_that_cannot_be_compared() {
+    for code in [3, 8] {
+        let told = format!(r#"{{"status":"error","error":{{"code":{code}}}}}"#);
+        let (url, _) = made_up(&[(400, told)]);
+        assert_eq!(acoustid(&url).ask(Asked::Sound(&print())), Ok(Vec::new()));
+    }
+    let entries = format!(
+        r#"{{"status":"ok","results":[{{"id":"x","score":0.1}},{{"id":"..","score":0.9}},{{"id":"{TRACK}","score":0.9,"recordings":[{{"id":"?"}},{{"id":"{SONG}"}}]}}]}}"#
+    );
+    let (url, _) = made_up(&[(200, entries)]);
+    let hits = acoustid(&url).ask(Asked::Sound(&print())).unwrap();
+    assert_eq!((hits.len(), hits[0].links.len()), (1, 2));
+}
+
+/// Whoever takes the call and says nothing does not hold the service.
+#[test]
+fn a_silent_other_side_does_not_hold_us() {
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    // a locked line that is never agreed on
+    let url = format!("https://{}/v2/lookup", silent.local_addr().unwrap());
+    let service = acoustid(&url).with_times(Duration::from_millis(300), Duration::ZERO);
+    let begun = Instant::now();
+    for _ in 0..8 {
+        assert!(service.ask(Asked::Sound(&print())).is_err());
+    }
+    assert!(
+        begun.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        begun.elapsed()
+    );
 }

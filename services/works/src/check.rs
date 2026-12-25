@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The check itself: which case, which file, what it is like.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use capita_core::types::{AccountId, Duration, Share, Timestamp};
 use capita_goods::case::{Case, Check, Finding, Stage};
@@ -22,10 +22,16 @@ use crate::store::{Line, Store};
 /// ledger does not have yet counts as its seller's.
 const ON_ITS_WAY: Duration = Duration::from_secs(3_600);
 
+/// A work that waits longer for its finding, because somebody could not be
+/// asked, is written down again: it is still on its way.
+const FRESH: Duration = Duration::from_secs(600);
+
 const DAY: u64 = 86_400;
 /// Answers from outside that are kept for the rest of the day, so that the
 /// same question gets the same answer.
 const ANSWERS: usize = 10_000;
+/// Files whose prints for outside are kept; then it starts anew.
+const KEPT: usize = 10_000;
 /// Files of one seller a day that may turn out unreadable.
 pub const FAILURES_PER_DAY: u8 = 5;
 
@@ -84,8 +90,9 @@ pub struct Checker<L, R> {
     reader: R,
     store: Mutex<Store>,
     /// Files read since the service started, thus with the list and the
-    /// rules of now. What was remembered under others is read again.
-    passed: Mutex<BTreeSet<ContentHash>>,
+    /// rules of now, and their print for outside. What was remembered under
+    /// others is read again.
+    passed: Mutex<BTreeMap<ContentHash, Option<AcoustPrint>>>,
     /// Per seller: the day and the files that could not be read on it.
     failures: Mutex<BTreeMap<AccountId, (u64, u8)>>,
     /// Per file: the day and what is alike outside.
@@ -141,8 +148,12 @@ impl<L: Ledger, R: Reader> Checker<L, R> {
             .ledger
             .case(number)
             .map_err(Refusal::Later)?
-            .filter(|c| c.stage == Stage::Checking)
             .ok_or(Refusal::NoCase)?;
+        let waits = case.stage == Stage::Checking;
+        let held = if waits { None } else { self.held(&case) };
+        if !waits && held.is_none() {
+            return Err(Refusal::NoCase);
+        }
         if capita_prints::hash(&file) != case.item {
             return Err(Refusal::OtherFile);
         }
@@ -150,32 +161,47 @@ impl<L: Ledger, R: Reader> Checker<L, R> {
         if self.settings.forbidden.holds(&case.item.0) {
             return Err(Refusal::Forbidden);
         }
+        // the answer once more, for whoever has the file: the app that lost
+        // it, or the person who decides
+        if let Some(line) = held {
+            let alike = line.outside.first().map(|h| (h.mark(), h.alike));
+            let (mark, alike) = alike.ok_or(Refusal::NoCase)?;
+            let finding = Finding::Alike(mark);
+            let (check, signature, transaction) =
+                self.signed(number, &case, line.prints.digest(), finding);
+            return Ok(Found {
+                check,
+                signature,
+                alike: Some(alike),
+                outside: line.outside.clone(),
+                transaction,
+                brought: true,
+            });
+        }
         let (prints, sound) = self.read(&case, file)?;
         if prints.hash != case.item {
             return Err(Refusal::OtherFile);
         }
         let digest = prints.digest();
-        let (mut finding, mut alike) = self.compare(&case, prints.clone())?;
+        let answered = self.answered(&prints.hash);
+        let known = self.uncleared(&case, answered.clone().unwrap_or_default())?;
+        let (mut finding, mut alike) = self.compare(&case, prints.clone(), known.clone())?;
         let mut outside = Vec::new();
         if finding == Finding::New {
-            outside = self.outside(&prints, sound.as_ref())?;
+            outside = known;
+            if answered.is_none() {
+                outside = self.ask(&prints, sound.as_ref())?;
+                outside = self.uncleared(&case, outside)?;
+                if !outside.is_empty() {
+                    self.remember(&case, prints, true, outside.clone())?;
+                }
+            }
             if let Some(first) = outside.first() {
                 finding = Finding::Alike(first.mark());
                 alike = Some(first.alike);
             }
         }
-        let check = Check {
-            service: self.settings.service,
-            case: number,
-            item: case.item,
-            prints: digest,
-            finding,
-        };
-        let signature = self
-            .key
-            .sign(&check.bytes(&self.settings.audience))
-            .to_bytes();
-        let transaction = transaction_hex(&check, &signature);
+        let (check, signature, transaction) = self.signed(number, &case, digest, finding);
         let brought = match self.ledger.bring(&transaction) {
             Ok(()) => true,
             Err(e) => {
@@ -193,13 +219,50 @@ impl<L: Ledger, R: Reader> Checker<L, R> {
         })
     }
 
-    /// Asks the collections of others about a work that is new here.
-    fn outside(&self, prints: &Prints, sound: Option<&AcoustPrint>) -> Result<Vec<Hit>, Refusal> {
+    fn signed(
+        &self,
+        number: u64,
+        case: &Case,
+        prints: [u8; 32],
+        finding: Finding,
+    ) -> (Check, [u8; 64], String) {
+        let check = Check {
+            service: self.settings.service,
+            case: number,
+            item: case.item,
+            prints,
+            finding,
+        };
+        let bytes = check.bytes(&self.settings.audience);
+        let signature = self.key.sign(&bytes).to_bytes();
+        let transaction = transaction_hex(&check, &signature);
+        (check, signature, transaction)
+    }
+
+    /// What was written down about a work that is held for its likeness to
+    /// one in a collection of others.
+    fn held(&self, case: &Case) -> Option<Arc<Line>> {
+        let store = self.store();
+        let line = store.last(&case.seller, &case.item)?;
+        let mark = line.outside.first()?.mark();
+        let its = match case.stage {
+            Stage::Alike(earlier) => earlier == mark,
+            Stage::Objected => true,
+            Stage::Checking | Stage::SameFile => false,
+        };
+        its.then(|| Arc::clone(line))
+    }
+
+    /// What the collections of others said about a file today.
+    fn answered(&self, item: &ContentHash) -> Option<Vec<Hit>> {
         let today = (self.clock)().secs() / DAY;
-        let answers = || self.answers.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((_, hits)) = answers().get(&prints.hash).filter(|(d, _)| *d == today) {
-            return Ok(hits.clone());
-        }
+        let answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner);
+        let (_, hits) = answers.get(item).filter(|(d, _)| *d == today)?;
+        Some(hits.clone())
+    }
+
+    /// Asks the collections of others about a work that is new here.
+    fn ask(&self, prints: &Prints, sound: Option<&AcoustPrint>) -> Result<Vec<Hit>, Refusal> {
         let questions = [
             sound.map(Asked::Sound),
             prints.image.as_ref().map(Asked::Picture),
@@ -214,7 +277,8 @@ impl<L: Ledger, R: Reader> Checker<L, R> {
         }
         if asked {
             hits.sort_by_key(|h| std::cmp::Reverse(h.alike));
-            let mut answers = answers();
+            let today = (self.clock)().secs() / DAY;
+            let mut answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner);
             answers.retain(|_, (day, _)| *day == today);
             if answers.len() < ANSWERS {
                 answers.insert(prints.hash, (today, hits.clone()));
@@ -223,14 +287,66 @@ impl<L: Ledger, R: Reader> Checker<L, R> {
         Ok(hits)
     }
 
+    /// Without the recordings this seller was asked about before and may
+    /// sell: a work held for the same one stands in the registry now. The
+    /// next edition of one's own song is not asked about again.
+    fn uncleared(&self, case: &Case, mut hits: Vec<Hit>) -> Result<Vec<Hit>, Refusal> {
+        if hits.is_empty() {
+            return Ok(hits);
+        }
+        let before: Vec<Arc<Line>> = self
+            .store()
+            .of(case.seller)
+            .filter(|l| l.item() != case.item && !l.outside.is_empty())
+            .map(Arc::clone)
+            .collect();
+        for line in before {
+            let same = |h: &Hit| {
+                let one = |o: &Hit| o.source == h.source && o.id == h.id;
+                line.outside.iter().any(one)
+            };
+            if hits.iter().any(same) {
+                let entry = self.ledger.work(&line.item()).map_err(Refusal::Later)?;
+                if entry.is_some_and(|e| e.seller == case.seller && !e.stolen) {
+                    hits.retain(|h| !same(h));
+                }
+            }
+        }
+        Ok(hits)
+    }
+
+    fn remember(
+        &self,
+        case: &Case,
+        prints: Prints,
+        held: bool,
+        outside: Vec<Hit>,
+    ) -> Result<(), Refusal> {
+        let line = Line {
+            seller: case.seller,
+            offered: case.offered,
+            compared: (self.clock)(),
+            prints,
+            held,
+            outside,
+        };
+        self.store().remember(line, FRESH).map_err(Refusal::Later)
+    }
+
     /// Compares, and remembers the prints before anything signed leaves the
     /// house. Comparing goes on beside other checks; it counts only if no
     /// work was remembered meanwhile, so that two alike sent at once do not
-    /// both count as new.
-    fn compare(&self, case: &Case, prints: Prints) -> Result<(Finding, Option<Share>), Refusal> {
+    /// both count as new. `known`: what is alike outside, as far as it is
+    /// known already.
+    fn compare(
+        &self,
+        case: &Case,
+        prints: Prints,
+        known: Vec<Hit>,
+    ) -> Result<(Finding, Option<Share>), Refusal> {
         let now = (self.clock)();
         let rules = &self.settings.rules;
-        let mut works = Vec::new();
+        let mut near = Vec::new();
         let mut seen = 0;
         loop {
             let new: Vec<_> = self
@@ -239,12 +355,20 @@ impl<L: Ledger, R: Reader> Checker<L, R> {
                 .get(seen..)
                 .unwrap_or_default()
                 .to_vec();
-            for line in &new {
-                if prints.matches(&line.prints, rules).is_some() {
-                    works.extend(self.whose(line, now)?);
-                }
-            }
             seen = seen.saturating_add(new.len());
+            near.extend(
+                new.into_iter()
+                    .filter(|line| prints.matches(&line.prints, rules).is_some()),
+            );
+            near.retain(|line| {
+                let store = self.store();
+                let last = store.last(&line.seller, &line.item());
+                last.is_some_and(|last| Arc::ptr_eq(last, line))
+            });
+            let mut works = Vec::new();
+            for line in &near {
+                works.extend(self.whose(line, now)?);
+            }
             let (finding, alike) = match judge(rules, &prints, &case.seller, &works) {
                 Decision::Register | Decision::AlreadyYours(_) => (Finding::New, None),
                 Decision::Hold { earlier, why } => (
@@ -259,14 +383,16 @@ impl<L: Ledger, R: Reader> Checker<L, R> {
             if store.lines().len() != seen {
                 continue;
             }
-            store
-                .remember(Line {
-                    seller: case.seller,
-                    offered: case.offered,
-                    compared: now,
-                    prints,
-                })
-                .map_err(Refusal::Later)?;
+            let new = finding == Finding::New;
+            let line = Line {
+                seller: case.seller,
+                offered: case.offered,
+                compared: now,
+                prints,
+                held: !new || !known.is_empty(),
+                outside: if new { known } else { Vec::new() },
+            };
+            store.remember(line, FRESH).map_err(Refusal::Later)?;
             return Ok((finding, alike));
         }
     }
@@ -280,25 +406,16 @@ impl<L: Ledger, R: Reader> Checker<L, R> {
     /// [`FAILURES_PER_DAY`].
     fn read(&self, case: &Case, file: Vec<u8>) -> Result<(Prints, Option<AcoustPrint>), Refusal> {
         let passed = || self.passed.lock().unwrap_or_else(PoisonError::into_inner);
-        let before = passed().contains(&case.item);
-        let known = self
-            .store()
-            .lines()
-            .iter()
-            .find(|line| before && line.item() == case.item)
-            .map(|line| line.prints.clone());
-        let today = (self.clock)().secs() / DAY;
-        if let Some(prints) = known {
-            // the print for outside is not kept: a sound whose answer is
-            // not there yet is read again
-            let answered = || {
-                let answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner);
-                answers.get(&prints.hash).is_some_and(|(d, _)| *d == today)
-            };
-            if prints.sound.is_none() || !self.reader.wants_sound() || answered() {
-                return Ok((prints, None));
-            }
+        let before = passed().get(&case.item).cloned();
+        let known = before.and_then(|sound| {
+            let store = self.store();
+            let line = store.lines().iter().find(|l| l.item() == case.item)?;
+            Some((line.prints.clone(), sound))
+        });
+        if let Some(known) = known {
+            return Ok(known);
         }
+        let today = (self.clock)().secs() / DAY;
         let failures = || self.failures.lock().unwrap_or_else(PoisonError::into_inner);
         {
             let mut failures = failures();
@@ -325,7 +442,11 @@ impl<L: Ledger, R: Reader> Checker<L, R> {
         if read.inside.iter().any(|h| self.settings.forbidden.holds(h)) {
             return Err(failed(Refusal::Forbidden));
         }
-        passed().insert(case.item);
+        let mut passed = passed();
+        if passed.len() >= KEPT {
+            passed.clear();
+        }
+        passed.insert(case.item, read.sound.clone());
         Ok((read.prints, read.sound))
     }
 
@@ -335,10 +456,11 @@ impl<L: Ledger, R: Reader> Checker<L, R> {
         let item: ContentHash = line.item();
         Ok(match self.ledger.work(&item).map_err(Refusal::Later)? {
             Some(entry) => Some(line.work(entry.seller, entry.registered, entry.stolen)),
-            None if line
-                .compared
-                .checked_add(ON_ITS_WAY)
-                .is_ok_and(|until| now < until) =>
+            None if !line.held
+                && line
+                    .compared
+                    .checked_add(ON_ITS_WAY)
+                    .is_ok_and(|until| now < until) =>
             {
                 Some(line.work(line.seller, line.offered, false))
             }

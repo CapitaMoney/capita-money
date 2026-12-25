@@ -109,9 +109,6 @@ pub trait Reader {
     /// # Errors
     /// [`Unreadable`] if it cannot be read, or is not safe to pass on.
     fn read(&self, file: Vec<u8>) -> Result<Read, Unreadable>;
-
-    /// Whether it makes the print AcoustID knows.
-    fn wants_sound(&self) -> bool;
 }
 
 /// Reads in the same process: tests.
@@ -124,10 +121,6 @@ pub struct Here {
 impl Reader for Here {
     fn read(&self, file: Vec<u8>) -> Result<Read, Unreadable> {
         Read::of(&file, self.wanted)
-    }
-
-    fn wants_sound(&self) -> bool {
-        self.wanted.sound
     }
 }
 
@@ -142,10 +135,6 @@ pub struct Apart {
 }
 
 impl Reader for Apart {
-    fn wants_sound(&self) -> bool {
-        self.wanted.sound
-    }
-
     fn read(&self, file: Vec<u8>) -> Result<Read, Unreadable> {
         let failed = |e: std::io::Error| Unreadable(format!("no process to read it: {e}"));
         let mut child = Command::new(&self.program)
