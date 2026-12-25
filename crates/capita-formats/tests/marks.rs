@@ -13,9 +13,15 @@
 
 use capita_formats::{make, Beside, Role, Rules};
 use capita_hostile::{feed, rounds, Dice};
-use capita_marks::handover::{handover, Handover};
+use capita_marks::handover::handover;
 use capita_marks::payload::Payload;
 use capita_marks::{differences, personalise, Kind};
+use std::io::Cursor;
+use symphonia::core::audio::SampleBuffer;
+use symphonia::core::codecs::DecoderOptions;
+use symphonia::core::formats::FormatOptions;
+use symphonia::core::io::MediaSourceStream;
+use symphonia::core::probe::Hint;
 
 const RATE: u32 = 44_100;
 
@@ -74,7 +80,28 @@ fn mp3(sound: &[f32]) -> Vec<u8> {
 
 /// What a player gives to the loudspeaker.
 fn played(mp3: &[u8]) -> Vec<f32> {
-    capita_formats::sound::heard(mp3).unwrap()
+    let source = MediaSourceStream::new(Box::new(Cursor::new(mp3.to_vec())), Default::default());
+    let gapless = FormatOptions {
+        enable_gapless: true,
+        ..FormatOptions::default()
+    };
+    let mut probed = symphonia::default::get_probe()
+        .format(&Hint::new(), source, &gapless, &Default::default())
+        .unwrap();
+    let params = probed.format.tracks()[0].codec_params.clone();
+    let mut decoder = symphonia::default::get_codecs()
+        .make(&params, &DecoderOptions::default())
+        .unwrap();
+    let mut out = Vec::new();
+    while let Ok(packet) = probed.format.next_packet() {
+        let Ok(heard) = decoder.decode(&packet) else {
+            continue;
+        };
+        let mut buffer = SampleBuffer::<f32>::new(heard.capacity() as u64, *heard.spec());
+        buffer.copy_interleaved_ref(heard);
+        out.extend_from_slice(buffer.samples());
+    }
+    out
 }
 
 #[test]

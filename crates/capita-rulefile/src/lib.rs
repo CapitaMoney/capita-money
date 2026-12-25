@@ -3342,6 +3342,7 @@ impl RuleSet {
             lines.push(value(path, switch, switch.value.to_string()));
         }
         for (path, name) in [
+            ("marks.handover", &self.marks.handover),
             ("safety.forbidden_list", &s.forbidden_list),
             ("safety.outside_sound", &s.outside_sound),
             ("safety.outside_pictures", &s.outside_pictures),

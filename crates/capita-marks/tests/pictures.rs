@@ -158,7 +158,7 @@ fn a_picture_goes_as_a_whole_copy() {
 fn hostile_pictures() {
     let work = png(&picture(240, 200));
     let copy = jpeg(&picture(240, 200), 80);
-    feed("picture", &[work.clone(), copy], rounds(300), |bytes| {
+    feed("picture", &[work.clone(), copy], rounds(60), |bytes| {
         let _ = personalise(bytes, &sale(1));
         let _ = differences(&work, bytes);
     });

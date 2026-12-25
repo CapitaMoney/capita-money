@@ -52,6 +52,8 @@ opt-level = 3
 # Sound and film: every sample is calculated.
 [profile.dev.package.capita-formats]
 opt-level = 2
+[profile.dev.package.capita-marks]
+opt-level = 2
 [profile.dev.package.rusty_mp3]
 opt-level = 3
 [profile.dev.package.symphonia-core]

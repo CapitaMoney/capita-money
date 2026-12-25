@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Marks in pictures (ADR 0163): a net of small squares lies over the
 //! picture, and in each the picture is a touch lighter or darker – half a
-//! step of 255 where it is smooth, one and a half where much happens. Nobody sees it;
-//! whoever has the original beside it can add thousands of squares together.
+//! step of 255 where it is smooth, one and a half where much happens. Nobody
+//! sees it; whoever has the original beside it can add thousands of squares
+//! together.
 
 // Light is measured, not counted: nothing here is money. Numbers of dots fit
 // into every kind of number used here (pictures have at most 40,000 a side).
@@ -32,6 +33,10 @@ const SEEN: usize = 8;
 const FEWEST: usize = 400;
 /// How well a copy has to fit on the original.
 const FITS: f32 = 0.9;
+/// Seen from afar it fits at least so well, or looking closer is no use.
+const FITS_FROM_AFAR: f32 = 0.7;
+/// The long side of a copy while its place is looked for.
+const LONG: f32 = 24.0;
 /// The quality of a marked JPEG.
 const QUALITY: u8 = 93;
 /// Most dots of a picture that is opened.
@@ -323,16 +328,49 @@ fn fit(original: &Grey, copy: &Grey, place: Place) -> f32 {
     alike.fit()
 }
 
+/// How well `little`, whose values have the mean 0 and the size 1, fits on
+/// the corner `x`, `y` of `there`; eight dots at a time.
+fn fit_at(there: &Grey, little: &[f32], wide: usize, x: usize, y: usize) -> f32 {
+    const LANES: usize = 8;
+    let (mut a, mut aa, mut ab) = ([0f32; LANES], [0f32; LANES], [0f32; LANES]);
+    let across = there.width() as usize;
+    let rows = there.as_raw().chunks_exact(across.max(1)).skip(y);
+    for (row, own) in rows.zip(little.chunks_exact(wide.max(1))) {
+        let row = row.get(x..).unwrap_or_default();
+        for (os, vs) in row.chunks(LANES).zip(own.chunks(LANES)) {
+            let sums = a.iter_mut().zip(&mut aa).zip(&mut ab);
+            for (((a, aa), ab), (o, v)) in sums.zip(os.iter().zip(vs)) {
+                *a += o;
+                *aa += o * o;
+                *ab += o * v;
+            }
+        }
+    }
+    let sum = |lanes: [f32; LANES]| lanes.iter().sum::<f32>();
+    let size = sum(aa) - sum(a).powi(2) / little.len().max(1) as f32;
+    if size <= 1e-6 {
+        return 0.0;
+    }
+    sum(ab) / size.sqrt()
+}
+
 /// Looks for the copy everywhere on the original, at every size; the best
 /// places.
 fn search(original: &Grey, copy: &Grey) -> Vec<(f32, Place)> {
-    /// The long side of the copy in this search.
-    const LONG: f32 = 32.0;
     let (ow, oh) = (original.width() as f32, original.height() as f32);
     let (cw, ch) = (copy.width() as f32, copy.height() as f32);
     let by = LONG / cw.max(ch);
     let little = sized(copy, cw * by, ch * by);
     let (w, h) = (little.width(), little.height());
+    let mut little = little.into_raw();
+    let mean = little.iter().sum::<f32>() / little.len().max(1) as f32;
+    let size = little.iter().map(|v| (v - mean).powi(2)).sum::<f32>();
+    if size <= 1e-6 {
+        return Vec::new();
+    }
+    for v in &mut little {
+        *v = (*v - mean) / size.sqrt();
+    }
     let mut found: Vec<(f32, Place)> = Vec::new();
     // the largest size at which it still lies on the original
     let largest = (ow / cw).min(oh / ch);
@@ -343,14 +381,7 @@ fn search(original: &Grey, copy: &Grey) -> Vec<(f32, Place)> {
         let mut best: Option<(f32, Place)> = None;
         for y in 0..=there.height().saturating_sub(h) {
             for x in 0..=there.width().saturating_sub(w) {
-                let mut alike = Alike::default();
-                for (cx, cy, Luma([v])) in little.enumerate_pixels() {
-                    let (ox, oy) = (x.saturating_add(cx), y.saturating_add(cy));
-                    if let Some(Luma([o])) = there.get_pixel_checked(ox, oy) {
-                        alike.put(*o, *v);
-                    }
-                }
-                let fit = alike.fit();
+                let fit = fit_at(&there, &little, w as usize, x as usize, y as usize);
                 if best.is_none_or(|(b, _)| fit > b) {
                     let part = |v: u32, of: u32| v as f32 / of as f32;
                     let place = Place {
@@ -442,7 +473,7 @@ fn settled(original: &Grey, copy: &Grey, mut place: Place) -> (f32, Place) {
                 _ => step /= 2.0,
             }
         }
-        if now >= finest {
+        if now >= finest || best < FITS_FROM_AFAR {
             return (best, place);
         }
         now *= 2.0;
@@ -450,34 +481,44 @@ fn settled(original: &Grey, copy: &Grey, mut place: Place) -> (f32, Place) {
 }
 
 /// Where the copy lies on the original, and the copy turned that way.
-fn placed(original: &Grey, copy: Grey) -> Option<(Grey, Place)> {
+fn placed(original: &Grey, copy: &Grey) -> Option<(Grey, Place)> {
+    /// Places that are looked at closely.
+    const CLOSE: usize = 8;
     let whole = Place {
         x: 0.0,
         y: 0.0,
         wide: 1.0,
         high: 1.0,
     };
-    // turned, mirrored; first as it is
-    for turn in 0..8u8 {
-        let mut turned = match turn % 4 {
-            0 => copy.clone(),
-            1 => imageops::rotate90(&copy),
-            2 => imageops::rotate180(&copy),
-            _ => imageops::rotate270(&copy),
-        };
-        if turn >= 4 {
-            turned = imageops::flip_horizontal(&turned);
-        }
-        let mut starts = vec![whole];
-        starts.extend(search(original, &turned).into_iter().map(|(_, p)| p));
-        for start in starts {
-            let (fits, place) = settled(original, &turned, start);
-            if fits >= FITS {
-                return Some((turned, place));
+    // turned and mirrored in every way
+    let turned: Vec<Grey> = (0..8u8)
+        .map(|turn| {
+            let turned = match turn % 4 {
+                0 => copy.clone(),
+                1 => imageops::rotate90(copy),
+                2 => imageops::rotate180(copy),
+                _ => imageops::rotate270(copy),
+            };
+            if turn < 4 {
+                turned
+            } else {
+                imageops::flip_horizontal(&turned)
             }
-        }
+        })
+        .collect();
+    let mut starts: Vec<(f32, &Grey, Place)> = Vec::new();
+    for copy in &turned {
+        let stretched = sized(copy, LONG, LONG);
+        let there = sized(original, LONG, LONG);
+        starts.push((fit(&there, &stretched, whole), copy, whole));
+        let found = search(original, copy);
+        starts.extend(found.into_iter().map(|(fits, place)| (fits, copy, place)));
     }
-    None
+    starts.sort_by(|a, b| b.0.total_cmp(&a.0));
+    starts.into_iter().take(CLOSE).find_map(|(_, copy, start)| {
+        let (fits, place) = settled(original, copy, start);
+        (fits >= FITS).then(|| (copy.clone(), place))
+    })
 }
 
 /// What each grey of the original has become in the copy: lighter, darker,
@@ -521,7 +562,7 @@ pub(crate) fn compare(original: &[u8], copy: &[u8]) -> Result<Cells, MarksError>
         differ: vec![None; seen],
     };
     let all = net.columns.saturating_mul(net.rows);
-    let Some((copy, place)) = placed(&original, copy) else {
+    let Some((copy, place)) = placed(&original, &copy) else {
         return Ok(nothing(all));
     };
     // the copy as large as the original is here

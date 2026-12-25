@@ -150,7 +150,11 @@ pub(crate) fn sharpened(values: &[Option<f32>], near: usize, most: f32) -> Vec<O
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
 mod tests {
     use super::*;
 
