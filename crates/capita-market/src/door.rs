@@ -929,7 +929,9 @@ impl<T: Transport, K: Keep> Door<T, K> {
         let l = self.phone.listening(&bytes(order)?).await?;
         let song = |s: &crate::phone::Song| {
             let mut one = found(&s.found);
-            one["pieces"] = s.pieces.into();
+            if let Some(one) = one.as_object_mut() {
+                one.insert("pieces".into(), s.pieces.into());
+            }
             one
         };
         Ok(json!({

@@ -564,7 +564,7 @@ async fn what_the_buyers_app_would_not_do_is_found_by_the_seller() {
     };
     let (of_ticket, of_song) = (number(&ticket), number(&good.order));
     let as_if = |change: &dyn Fn(&mut Purchase)| {
-        let mut sale = paid.clone();
+        let mut sale = paid;
         change(&mut sale);
         c.chain.buy(of_ticket, &sale);
     };

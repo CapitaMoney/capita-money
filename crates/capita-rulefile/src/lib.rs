@@ -2280,10 +2280,11 @@ impl RuleSet {
     }
 
     fn check_tickets(&self) -> Result<(), Error> {
-        let (t, minute, day) = (&self.market.tickets, 60, 86_400);
+        const MOST: u64 = 31 * 86_400;
+        let (t, minute) = (&self.market.tickets, 60);
         let (length, longest) = (t.length.value.0.secs(), t.longest.value.0.secs());
         let whole = |secs: u64| secs.is_multiple_of(minute);
-        if !(minute..=31 * day).contains(&longest) || !whole(longest) {
+        if !(minute..=MOST).contains(&longest) || !whole(longest) {
             return Err(Error::at(
                 "market.tickets.longest",
                 "whole minutes, at most 31 days",

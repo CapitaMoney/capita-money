@@ -318,7 +318,7 @@ impl<T: Transport, K: Keep> Phone<T, K> {
                 let here = Arc::new(MemoryFiles::new(bytes));
                 let wish = Wish::whole(key.file.id, bytes, self.hosts.clone());
                 fetch(&self.transport, &wish, &here).await?;
-                Ok::<_, MarketError>(Ring::from_bytes(&key.pieces(&*here, 0..1)?)?)
+                Ok::<_, MarketError>(Ring::from_bytes(&key.pieces(&here, 0..1)?)?)
             };
             match opened.await {
                 Ok(ring) => return Ok(Ear::new(ring, minutes)),
@@ -423,7 +423,7 @@ impl<T: Transport, K: Keep> Phone<T, K> {
             devices: self.sharers(&id).await,
         };
         fetch(&self.transport, &wish, &self.heard).await?;
-        let out = key.pieces(&*self.heard, from..to)?;
+        let out = key.pieces(&self.heard, from..to)?;
         // Another piece may have come meanwhile: what is kept now counts.
         let mut ear = self.ear(order).ok_or_else(closed)?;
         ear.plays(item, self.ledger.now());
