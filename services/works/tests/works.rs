@@ -419,6 +419,7 @@ fn a_longer_list_counts_for_works_known_already() {
         service: 3,
         rules: capita_rules::alpha::goods().unwrap(),
         forbidden: list(),
+        outside: Vec::new(),
     };
     let store = Store::in_memory();
     let service = Checker::new(settings, &[5; 32], &book, Packed([0xab; 32]), store, now);

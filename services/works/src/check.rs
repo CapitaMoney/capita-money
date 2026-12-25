@@ -429,13 +429,13 @@ impl<L: Ledger, R: Reader> Checker<L, R> {
                 ));
             }
         }
-        let read: Read = self.reader.read(file).map_err(|e| {
+        let failed = |why: Refusal| {
             let mut failures = failures();
             let count = failures.entry(case.seller).or_insert((today, 0));
             count.1 = count.1.saturating_add(1);
             why
         };
-        let read = self
+        let read: Read = self
             .reader
             .read(file)
             .map_err(|e| failed(Refusal::Unreadable(e.0)))?;
