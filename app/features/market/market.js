@@ -195,10 +195,14 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
   /** The own works a package can hold: on sale alone, with their file, not taken down. */
   const single = async () => (await read("own", me())).filter((o) => !o.removed && o.offer.kind === "work" && o.offer.work && !o.offer.parts?.length && !o.offer.ticket).map((o) => o.offer);
 
-  /** What the account can pay with: the balance less what purchases hold. */
+  /** What the account can pay with, as the ledger counts it (`Capita::spendable`), but for a ban. */
   const free = async () => {
-    const [has, held] = await Promise.all([D.read(C.at.balance(fromHex(me()))), D.read(M.at.held(fromHex(me())))]);
-    return C.decodeBalance(has) - C.decodeBalance(held);
+    const own = fromHex(me()), now = Math.floor(Date.now() / 1000);
+    const [a, has, held, reserved] = await Promise.all([account(), ...[C.at.balance, M.at.held, C.at.reserved].map((at) => D.read(at(own)))]);
+    const lapsed = a?.person && (!a.level || (a.levelUntil !== null && now >= a.levelUntil));
+    if (a?.status !== "active" || a.heldUntil !== null || lapsed) return 0;
+    const locked = Math.max(0, a.years.lockedCents - a.carriedCents);
+    return C.decodeBalance(has) - C.decodeBalance(held) - C.decodeReserved(reserved, now) - locked;
   };
   const listen = tickets({ rules, ask, read, lookOver, change, single, kept, keep, goods: copies, me, selling, free, engine: () => engine });
 

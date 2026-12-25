@@ -255,13 +255,14 @@ impl Secret {
         Self(tagged(b"capita/market-secret/kept/v1", &[&self.0]))
     }
 
-    /// What the answers to a kept purchase are sealed to. Its key is always
-    /// the same; if it is given back and another one made, the old answers
-    /// must not open for the new one. `made`: [`OrderLetter::kept`].
+    /// What the answers to a kept purchase are sealed to ([`Kept`]). Its key
+    /// is always the same; if it is given back and another one made, the old
+    /// answers must not open for the new one. `bought`: when the ledger took
+    /// it.
     #[must_use]
-    pub fn at(&self, made: u64) -> Self {
-        let made = made.to_le_bytes();
-        Self(tagged(b"capita/market-secret/at/v1", &[&self.0, &made]))
+    pub fn at(&self, bought: u64) -> Self {
+        let bought = bought.to_le_bytes();
+        Self(tagged(b"capita/market-secret/at/v1", &[&self.0, &bought]))
     }
 
     /// The key of the letter ([`OrderLetter::key`]).
@@ -290,6 +291,20 @@ pub fn kept_order(audience: &Audience, key: &[u8; 32]) -> [u8; 32] {
     tagged(KEPT_TAG, &[&audience.0, key])
 }
 
+/// To which purchase a letter under a [`kept_order`] belongs. Such a number is
+/// used again after a refund, and says nothing about the slip: so the letter
+/// says, signed, when the ledger took its purchase. No clock of a phone is
+/// asked, and an old letter brought again is seen to be one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Kept {
+    /// When the ledger took the purchase (seconds since 1970-01-01); 0 until
+    /// it did.
+    pub bought: u64,
+    /// The box the answers to this one arrive in ([`Secret::at`]), instead of
+    /// the slip's.
+    pub answer_box: [u8; 32],
+}
+
 /// The buyer's letter, as hosts keep it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OrderLetter {
@@ -299,11 +314,8 @@ pub struct OrderLetter {
     pub key: [u8; 32],
     /// The digest of salt and slip.
     pub commit: [u8; 32],
-    /// It takes a ticket's price off, and was written then (seconds since
-    /// 1970-01-01). The number of such a purchase says nothing about the
-    /// slip ([`kept_order`]), and may be used again after a refund: of
-    /// several letters the newest counts.
-    pub kept: Option<u64>,
+    /// Of a purchase that takes a ticket's price off.
+    pub kept: Option<Kept>,
     /// The slip, sealed to each desk of the seller.
     pub sealed: Vec<Vec<u8>>,
     /// The signature of `key` over everything.
@@ -322,7 +334,7 @@ impl OrderLetter {
         seller: Account,
         desks: &[Desk],
         slip: &Slip,
-        kept: Option<u64>,
+        kept: bool,
     ) -> Result<Self, Fault> {
         if desks.is_empty() || desks.len() > MAX_DESKS {
             return Err(Fault::Field("desks"));
@@ -340,12 +352,37 @@ impl OrderLetter {
             seller,
             key: key.verifying_key().to_bytes(),
             commit,
-            kept,
+            kept: kept.then(Kept::default),
             sealed,
             signature: [0; 64],
         };
         out.signature = key.sign(&out.signed(audience)?).to_bytes();
         Ok(out)
+    }
+
+    /// The letter of a kept purchase the ledger took at `bought`: signed
+    /// anew. Any other letter stays as it is.
+    ///
+    /// # Errors
+    /// The key of the answers could not be derived.
+    pub fn taken(
+        mut self,
+        secret: &Secret,
+        audience: &Audience,
+        bought: u64,
+    ) -> Result<Self, Fault> {
+        if self.kept.is_some() {
+            let answer_box = secret.at(bought).answers()?.public();
+            self.kept = Some(Kept { bought, answer_box });
+            self.signature = secret.key().sign(&self.signed(audience)?).to_bytes();
+        }
+        Ok(self)
+    }
+
+    /// Whether it is the letter of the purchase the ledger took at `bought`.
+    #[must_use]
+    pub fn is_of(&self, bought: u64) -> bool {
+        self.kept.is_none_or(|k| k.bought == bought)
     }
 
     /// The 32 bytes the purchase carries on the ledger.
@@ -366,7 +403,10 @@ impl OrderLetter {
         out.extend_from_slice(&self.key);
         out.extend_from_slice(&self.commit);
         out.push(u8::from(self.kept.is_some()));
-        out.extend(self.kept.iter().flat_map(|made| made.to_le_bytes()));
+        if let Some(k) = &self.kept {
+            out.extend_from_slice(&k.bought.to_le_bytes());
+            out.extend_from_slice(&k.answer_box);
+        }
         out.push(u8::try_from(self.sealed.len()).map_err(|_| Fault::Field("desks"))?);
         for s in &self.sealed {
             put_long(&mut out, s, "sealed slip")?;
@@ -405,7 +445,10 @@ impl OrderLetter {
         }
         let (seller, key, commit) = (r.array("seller")?, r.array("key")?, r.array("commit")?);
         let kept = match flag(&mut r, "kept")? {
-            true => Some(u64_of(&mut r, "kept")?),
+            true => Some(Kept {
+                bought: u64_of(&mut r, "kept")?,
+                answer_box: r.array("answer box")?,
+            }),
             false => None,
         };
         let count = r.u8("desks")?;

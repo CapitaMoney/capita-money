@@ -423,25 +423,20 @@ impl<K: Keep> Host<K> {
         let audience = self.catalog.audience();
         let letter = OrderLetter::from_bytes(body, audience)?;
         let order = letter.order(audience);
-        if self
-            .ledger
-            .purchase(&letter.seller, &order)
-            .await?
-            .is_none()
-        {
-            return Err(Fault::NotBought);
+        let sale = self.ledger.purchase(&letter.seller, &order).await?;
+        let (_, sale) = sale.ok_or(Fault::NotBought)?;
+        // The number was used before and given back: anybody can bring the
+        // old letter again.
+        if !letter.is_of(sale.bought.secs()) {
+            return Err(Fault::Outdated);
         }
         let mut letters = lock(&self.letters);
         let name = letter_name(&order);
         let there = self.keep.get(&name);
         if there.as_deref() != Some(body) {
             let there = there.and_then(|b| OrderLetter::from_bytes(&b, audience).ok());
-            if let Some(there) = there.filter(|l| l.kept.is_some()) {
-                // The number was used before and given back: anybody can
-                // bring the old letter again, only the buyer a newer one.
-                if there.kept > letter.kept {
-                    return Err(Fault::Outdated);
-                }
+            if there.is_some_and(|l| l.kept != letter.kept) {
+                // So were the answers to it.
                 let old = letters.entry(order).or_default();
                 for n in 0..core::mem::take(&mut old.answers) {
                     self.keep.remove(&answer_name(&order, n));

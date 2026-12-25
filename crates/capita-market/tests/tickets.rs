@@ -578,6 +578,38 @@ async fn keep_this_song_takes_the_ticket_off_once() {
     assert_eq!(answers.len(), 1);
 }
 
+/// The same song again after a refund: the old letter fits in everything, but
+/// it is not this purchase's. Phones' clocks count for nothing.
+#[tokio::test]
+async fn an_old_letter_for_the_same_song_is_not_taken() {
+    let c = Club::new(18).await;
+    let me = &c.seller.account;
+    let (ticket, _) = c.settled().await;
+    let p = c.order(&c.item(0), Some(ticket)).await.unwrap();
+    c.pays(&p, Stage::Sent);
+    c.buys.deliver(&p.order).await.unwrap();
+    c.sells.send_key(me, &p.order).await.unwrap();
+    let asking = capita_market::net::Asking::from(&c.bt, &c.hop).await;
+    let asking = asking.unwrap();
+    let old = asking.letter(&p.order).await.unwrap().unwrap();
+    c.pays(&p, Stage::Refunded);
+    c.later(60);
+    let again = c.order(&c.item(0), Some(ticket)).await.unwrap();
+    assert_eq!(again, p);
+    c.pays(&again, Stage::Sent);
+    // The host still has the first letter; brought again it is refused.
+    assert_eq!(c.fits(&p.order).await, Err(Fault::Gone));
+    assert!(c.sells.send_key(me, &p.order).await.is_err());
+    assert!(asking.put_letter(&old).await.is_err());
+    c.buys.deliver(&p.order).await.unwrap();
+    assert!(c.buys.answers(&p.order).await.unwrap().is_empty());
+    c.sells.send_key(me, &p.order).await.unwrap();
+    assert_eq!(c.buys.answers(&p.order).await.unwrap().len(), 1);
+    // Brought again by the buyer's phone: nothing is lost.
+    c.buys.deliver(&p.order).await.unwrap();
+    assert_eq!(c.buys.answers(&p.order).await.unwrap().len(), 1);
+}
+
 /// Asked before the ticket is confirmed: all that could be in the way is
 /// said while the buyer can still complain, and nothing is kept.
 #[tokio::test]
@@ -676,6 +708,16 @@ async fn time_left_outlives_the_ledgers_memory() {
     let at = capita_chat_net::live::entry2("Market", "Orders", &c.seller.account, &order);
     c.chain.values.lock().unwrap().remove(&at).unwrap();
     assert_eq!(c.buys.listening(&order).await.unwrap().left, 3_600);
+    // Nor does a stranger end it who buys something under the free number.
+    let theirs = Payment {
+        seller: c.seller.account,
+        item: c.item(1),
+        order,
+        amount: 1,
+        delivery: Delivery::Digital,
+    };
+    c.pays(&theirs, Stage::Waiting);
+    c.later(601);
     c.buys.hear(&order, &c.item(0), 0, 1).await.unwrap();
 }
 
@@ -754,12 +796,16 @@ async fn what_the_buyers_app_would_not_do_is_found_by_the_seller() {
         Err(Fault::OtherPurchase("price"))
     );
     song_as(&|s| s.bought = Timestamp::from_secs(NOW + 14 * DAY));
+    c.buys.deliver(&good.order).await.unwrap();
     assert_eq!(c.fits(&good.order).await, Ok(()));
     song_as(&|s| s.bought = Timestamp::from_secs(NOW + 14 * DAY + 1));
+    c.buys.deliver(&good.order).await.unwrap();
     assert_eq!(c.fits(&good.order).await, no("late"));
     song_as(&|s| s.bought = Timestamp::from_secs(NOW - 1));
+    c.buys.deliver(&good.order).await.unwrap();
     assert_eq!(c.fits(&good.order).await, no("late"));
     song_as(&|_| {});
+    c.buys.deliver(&good.order).await.unwrap();
     assert_eq!(c.fits(&good.order).await, Ok(()));
     // The ledger does not know the ticket (any more): neither yes nor no.
     c.chain.forget(of_ticket, &paid);

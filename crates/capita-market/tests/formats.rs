@@ -328,7 +328,7 @@ fn only_the_sellers_desk_opens_the_letter_and_only_the_buyer_the_answer() {
         ticket: None,
     };
     let seller = [4; 32];
-    let letter = OrderLetter::write(&secret, &AUDIENCE, seller, &public, &slip, None).unwrap();
+    let letter = OrderLetter::write(&secret, &AUDIENCE, seller, &public, &slip, false).unwrap();
     let bytes = letter.to_bytes().unwrap();
     let read = OrderLetter::from_bytes(&bytes, &AUDIENCE).unwrap();
     assert_eq!(read, letter);
@@ -352,7 +352,7 @@ fn only_the_sellers_desk_opens_the_letter_and_only_the_buyer_the_answer() {
     // Sent needs an address, picked up has none.
     let mut nowhere = slip.clone();
     nowhere.address = String::new();
-    assert!(OrderLetter::write(&secret, &AUDIENCE, seller, &public, &nowhere, None).is_err());
+    assert!(OrderLetter::write(&secret, &AUDIENCE, seller, &public, &nowhere, false).is_err());
 
     let reply = Reply {
         about: About::Sent,

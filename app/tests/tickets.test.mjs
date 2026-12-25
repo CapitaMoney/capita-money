@@ -222,6 +222,21 @@ test("keep this song: the ticket is paid out first, then its price comes off", a
   w.state.set(h(M.at.held(fromHex(ME))), Uint8Array.of(11, 0, 0, 0, 0, 0, 0, 0));
   await assert.rejects(w.engine.keep(TICKET, found, { cost: 40 }), { code: "funds" });
   w.state.set(h(M.at.held(fromHex(ME))), Uint8Array.of(10, 0, 0, 0, 0, 0, 0, 0));
+  // What waits for the document, is reserved for kudos, or lies in an
+  // account that may not pay, the ledger does not count either.
+  const cents = (n) => Uint8Array.of(n, 0, 0, 0, 0, 0, 0, 0), own = h(C.at.capitaAccount(fromHex(ME)));
+  const waits = verified();
+  waits.set(cents(1), waits.length - 8);
+  const kudos = h(C.at.reserved(fromHex(ME)));
+  for (const a of [waits, inHold()]) {
+    w.state.set(own, a);
+    await assert.rejects(w.engine.keep(TICKET, found, { cost: 40 }), { code: "funds" });
+  }
+  w.state.set(own, verified());
+  const reserved = (until) => Uint8Array.of(4, ...new Uint8Array(32), ...cents(1), ...new Uint8Array(new BigUint64Array([BigInt(until)]).buffer));
+  w.state.set(kudos, reserved(Math.floor(Date.now() / 1000) + 60));
+  await assert.rejects(w.engine.keep(TICKET, found, { cost: 40 }), { code: "funds" });
+  w.state.set(kudos, reserved(1));
   assert.deepEqual(w.acts, []);
   const got = await w.engine.keep(TICKET, found, { cost: 40 });
   assert.deepEqual([w.acts, got.order, got.told], [["Received", "Buy"], KEPT, true]);

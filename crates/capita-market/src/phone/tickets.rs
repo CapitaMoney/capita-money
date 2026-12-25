@@ -34,7 +34,7 @@ const RUN: u32 = 16;
 const FRESH: u64 = 600;
 /// A prepared purchase nobody sees on the ledger after so many seconds never
 /// came there.
-pub(super) const LOST: u64 = 3_600;
+const LOST: u64 = 3_600;
 
 /// A song a ticket is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -365,8 +365,9 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         let within = self.catalog.rules().tickets.off_within;
         match self.paid(b).await {
             Ok((_, sale)) if sale.stage != Stage::Refunded => Ok(()),
-            Err(Fault::NotBought) if !opened => Err(Fault::NotBought),
-            Ok(_) | Err(Fault::NotBought) => {
+            Err(no @ (Fault::NotBought | Fault::OtherPurchase(_))) if !opened => Err(no),
+            // Another purchase under the number: it was free before.
+            Ok(_) | Err(Fault::NotBought | Fault::OtherPurchase(_)) => {
                 if self.ledger.now() < b.at.saturating_add(within) {
                     Err(Fault::Ticket("refunded"))
                 } else {
@@ -689,7 +690,7 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         };
         let paid = self.ledger.purchase(me, ticket).await?;
         let (_, paid) = paid.ok_or(Fault::Ticket("forgotten"))?;
-        let (first, wanted) = self.letter_of(me, ticket).await?;
+        let (first, wanted) = self.letter_of(me, ticket, paid.bought.secs()).await?;
         // The ticket names the one key that may take it off.
         let named = first.kept.is_none() && wanted.keep == letter.key;
         if !named || !self.same_person(&paid.buyer.0, &sale.buyer.0).await? {

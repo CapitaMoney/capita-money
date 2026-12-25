@@ -146,6 +146,8 @@ fn bike() -> Offer {
         photos: vec![],
         work: None,
         sample: None,
+        listen: None,
+        ticket: None,
         country: Some(*b"DE"),
         place: "Freiburg".into(),
         ways: Ways {
@@ -213,6 +215,7 @@ async fn choose(phone: &P, title: &str, delivery: Delivery) -> Result<Payment, F
         },
         note: String::new(),
         buyer: raw(BUYER),
+        ticket: None,
     };
     phone.order(&one.seller, &one.hash, choice).await
 }
