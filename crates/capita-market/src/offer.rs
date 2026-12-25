@@ -461,19 +461,29 @@ impl Offer {
 
     /// Whether a package fits the other offers of its seller: each of its
     /// works is on sale alone as well, with its file, and the package is
-    /// marked for no younger people than any of them. Every other offer
-    /// fits.
+    /// marked for no younger people than any of them. An unmarked work may
+    /// be for adults only (`safety.unmarked_hidden`), so a marked package
+    /// takes it only with the highest mark; it may also be shown to all, so
+    /// an unmarked package takes none that is marked for some. `ages`: the
+    /// marks there are. Every other offer fits.
     ///
     /// # Errors
     /// [`Fault::Field`]: „parts" or „age".
     pub fn goes_with<'a>(
         &self,
+        ages: &[u8],
         alone: impl Fn(&[u8; 32]) -> Option<&'a Self>,
     ) -> Result<(), Fault> {
         for part in &self.parts {
             let work = alone(part).filter(|o| !o.is_package() && o.work.is_some());
             let work = work.ok_or(Fault::Field("parts"))?;
-            if work.age > self.age {
+            let fits = match (self.age, work.age) {
+                (Some(package), Some(work)) => work <= package,
+                (package @ Some(_), None) => package == ages.iter().max().copied(),
+                (None, work @ Some(_)) => work == ages.iter().min().copied(),
+                (None, None) => true,
+            };
+            if !fits {
                 return Err(Fault::Field("age"));
             }
         }

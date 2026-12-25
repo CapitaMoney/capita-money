@@ -222,8 +222,8 @@ async fn a_work_is_locked_given_and_its_key_sent_in_text() {
     let work = b"Es war einmal ein Lied.".to_vec();
     let item: [u8; 32] = sha2::Sha256::digest(&work).into();
     let id = hex(&item);
-    assert!(!sells.has_key(&id).unwrap());
-    assert_eq!(code(sells.has_key("ab")).0, "app");
+    assert!(!sells.has_keys(&me, &id).unwrap());
+    assert_eq!(code(sells.has_keys(&me, "ab")).0, "app");
     assert_eq!(code(sells.lock("xyz", &work, None)).0, "app");
     assert_eq!(code(sells.lock(&id, b"other", None)).0, "malformed");
     assert_eq!(
@@ -232,7 +232,8 @@ async fn a_work_is_locked_given_and_its_key_sent_in_text() {
     );
     assert_eq!(code(sells.give(&id, &work, None).await).0, "gone");
     let files = read(&sells.lock(&id, &work, Some(b"Es war")).unwrap());
-    assert!(sells.has_key(&id).unwrap());
+    // Nothing on sale yet: nothing to send.
+    assert!(!sells.has_keys(&me, &id).unwrap());
     // As the app puts it into an offer.
     let mut offer = json!({
         "id": id, "kind": "work", "category": 1, "title": "Ein Lied", "lang": "de",
@@ -252,4 +253,17 @@ async fn a_work_is_locked_given_and_its_key_sent_in_text() {
     let no = code(sells.send_key(&me, &order).await);
     assert_eq!(no.0, "not-bought", "{no:?} {}", buyer.account[0]);
     assert_eq!(code(sells.send_key("x", &order).await).0, "app");
+    assert_eq!(code(sells.can_send(&me, &order).await).0, "not-bought");
+    // A package as the app writes it.
+    offer["label"] = 1.into();
+    offer["id"] = hex(&[8; 32]).into();
+    offer["parts"] = json!([id, hex(&[9; 32])]);
+    assert_eq!(
+        code(sells.look_over(&offer.to_string())),
+        ("field".into(), "parts".into()),
+        "no file of its own"
+    );
+    offer["work"] = Value::Null;
+    offer["sample"] = Value::Null;
+    assert_eq!(sells.look_over(&offer.to_string()).unwrap(), None);
 }

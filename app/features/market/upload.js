@@ -677,6 +677,8 @@ export function upload({ D, rules, ready, db, read, lookOver, act, change, told,
       let fitted = 0;
       for (const f of files) {
         const mark = await markOf(f).catch(() => null);
+        let fits = false;
+        // Several works may be made of one file (`take`).
         for (const r of rows) {
           if (["done", "refused"].includes(r.state)) continue;
           const lost = [];
@@ -684,9 +686,9 @@ export function upload({ D, rules, ready, db, read, lookOver, act, change, told,
           if (!lost.length || (r.made && await file(r, "work"))) continue;
           await keepFile(r, lost[0].as, f);
           if (["file", "other-file"].includes(r.why) && await source(r)) await note(r, null);
-          fitted++;
-          break;
+          fits = true;
         }
+        if (fits) fitted++;
       }
       return fitted;
     }),

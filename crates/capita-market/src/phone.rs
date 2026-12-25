@@ -634,7 +634,7 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         offers.retain(|id, _| !end.contains(id));
         let mut alone = Vec::new();
         for offer in offers.values().filter(|o| o.is_package()) {
-            match offer.goes_with(|id| offers.get(id)) {
+            match offer.goes_with(&rules.ages, |id| offers.get(id)) {
                 Err(e) if new.contains(&offer.id) => return Err(e),
                 Err(_) => alone.push(offer.id),
                 Ok(()) => {}
@@ -917,6 +917,22 @@ impl<T: Transport, K: Keep> Phone<T, K> {
             return Err(Fault::OtherPurchase("stage"));
         }
         let offer = ordered.offer.ok_or(Fault::Gone)?;
+        let keys = self.keys_for(me, &offer)?;
+        let reply = Reply {
+            about: About::Key,
+            at: self.ledger.now(),
+            text: keys_text(&keys),
+        };
+        self.answer(me, order, &reply).await
+    }
+
+    /// The keys of everything an own offer sells. To be asked before the
+    /// ledger gets the sale as sent: from then on the buyer cannot cancel.
+    ///
+    /// # Errors
+    /// [`Fault::Gone`]: this phone lacks one, or has the key of another file
+    /// than the one a buyer can fetch.
+    pub fn keys_for(&self, me: &Account, offer: &Offer) -> Result<Vec<WorkKey>, Fault> {
         // The file a buyer can fetch: the one the offer names. For a work out
         // of a package that is its own offer as it stands now; ended since,
         // hosts still have the last one.
@@ -942,12 +958,7 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         if keys.is_empty() {
             return Err(Fault::Gone);
         }
-        let reply = Reply {
-            about: About::Key,
-            at: self.ledger.now(),
-            text: keys_text(&keys),
-        };
-        self.answer(me, order, &reply).await
+        Ok(keys)
     }
 
     /// Gives every host the own shelf as it stands, with what is missing
@@ -1024,6 +1035,10 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         self.ledger
             .ready(&signed, &found, rules, self.catalog.audience())
             .await?;
+        // What the ledger would refuse in a package is said before paying.
+        let shelf = self.catalog.own(seller);
+        let parts = shelf.iter().filter(|o| found.parts.contains(&o.id));
+        self.ledger.works(seller, parts.map(AsRef::as_ref)).await?;
         if choice.delivery == Delivery::Shipping
             && choice.country.and_then(|c| found.postage_to(c)).is_none()
         {

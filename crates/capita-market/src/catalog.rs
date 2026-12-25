@@ -199,7 +199,7 @@ struct State {
     stands: BTreeMap<Account, Stand>,
     notices: BTreeMap<(Account, [u8; 32]), Notice>,
     /// Which offers name a photo (seller, id); without any it is dropped.
-    photos: BTreeMap<Hash, BTreeSet<(Account, [u8; 32])>>,
+    photos: BTreeMap<Hash, BTreeMap<(Account, [u8; 32]), Arc<Offer>>>,
     /// Which offers name a large file (seller, id), and how large they say
     /// it is.
     files: BTreeMap<Hash, BTreeMap<(Account, [u8; 32]), u32>>,
@@ -249,7 +249,7 @@ impl<K: Keep> Catalog<K> {
                 keep.remove(name);
                 continue;
             };
-            let offers = signed
+            let mut offers = signed
                 .shelf
                 .offers
                 .iter()
@@ -261,6 +261,7 @@ impl<K: Keep> Catalog<K> {
                     (sha256(&bytes) == l.offer).then_some((l.offer, Arc::new(offer)))
                 })
                 .collect();
+            let _ = together(&mut offers, &rules);
             let stand = Stand {
                 signed,
                 head,
@@ -507,12 +508,10 @@ impl<K: Keep> Catalog<K> {
         }
         // What belongs together stands on one shelf. A package without one of
         // its works goes the way of an offer that does not hold.
-        let alone: BTreeMap<_, _> = held.values().map(|o| (o.id, o.clone())).collect();
-        let fits = |o: &Offer| o.goes_with(|id| alone.get(id).map(Arc::as_ref));
+        let whole = together(&mut held, &self.rules);
         if strict {
-            held.values().try_for_each(|o| fits(o))?;
+            whole?;
         }
-        held.retain(|_, o| fits(o).is_ok());
         let files = sizes(held.values().map(Arc::as_ref));
         let large = files.values().map(|b| u64::from(*b));
         if large.fold(0, u64::saturating_add) > self.rules.seller_file_bytes {
@@ -576,7 +575,7 @@ impl<K: Keep> Catalog<K> {
                 self.keep.remove(&offer_name(hash));
             }
             for p in &offer.photos {
-                if state.photos.get(&p.sha256).is_some_and(BTreeSet::is_empty) {
+                if state.photos.get(&p.sha256).is_some_and(BTreeMap::is_empty) {
                     state.photos.remove(&p.sha256);
                     self.keep.remove(&photo_name(&p.sha256));
                 }
@@ -810,6 +809,22 @@ impl<K: Keep> Catalog<K> {
     }
 }
 
+/// Leaves out the packages that do not fit the other offers of their shelf,
+/// and says why the first of them does not.
+fn together(offers: &mut BTreeMap<Hash, Arc<Offer>>, rules: &MarketRules) -> Result<(), Fault> {
+    let alone: BTreeMap<_, _> = offers.values().map(|o| (o.id, o.clone())).collect();
+    let mut whole = Ok(());
+    offers.retain(|_, o| {
+        let fits = o.goes_with(&rules.ages, |id| alone.get(id).map(Arc::as_ref));
+        let stays = fits.is_ok();
+        if whole.is_ok() {
+            whole = fits;
+        }
+        stays
+    });
+    whole
+}
+
 /// The large files of some offers; one that several name counts once, with
 /// the largest size.
 fn sizes<'a>(offers: impl Iterator<Item = &'a Offer>) -> BTreeMap<Hash, u32> {
@@ -842,7 +857,7 @@ impl State {
     /// Whether an offer that was not taken down names this photo.
     fn shows(&self, photo: &Hash) -> bool {
         let named = self.photos.get(photo);
-        named.is_some_and(|n| n.iter().any(|(who, id)| self.removed(who, id).is_none()))
+        named.is_some_and(|n| n.iter().any(|((who, _), o)| self.down(who, o).is_none()))
     }
 
     /// Notes the photos and files of a stand, or strikes them out again.
@@ -852,7 +867,7 @@ impl State {
             for p in &offer.photos {
                 let named = self.photos.entry(p.sha256).or_default();
                 if add {
-                    named.insert((account, offer.id));
+                    named.insert((account, offer.id), offer.clone());
                 } else {
                     named.remove(&(account, offer.id));
                 }

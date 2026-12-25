@@ -96,7 +96,7 @@ function app(w, { rules = {}, make, who = () => ME } = {}) {
       w.keys.add(item);
       return JSON.stringify({ work: { id: sha("locked" + item), bytes: work.length + 16 }, sample: sample ? { id: sha("s" + h(sample)), bytes: sample.length } : null });
     },
-    hasKey: (item) => w.keys.has(item),
+    hasKeys: (me, item) => w.keys.has(item), canSend: () => w.keys.has(w.order.offer.id),
     draft: (me, key, change) => { draft = JSON.parse(change); return new Uint8Array(32); },
     publish: () => {
       w.onPublish(draft);
@@ -235,6 +235,21 @@ test("another of the files made of a source becomes a work of its own", async ()
   assert.deepEqual([a4.item, letter.item], [sha("PATTERN"), sha("PATTE")]);
   assert.deepEqual([a4.others.map((o) => o.take), letter.others.map((o) => o.take)], [[1], [0]]);
   assert.equal(w.shelf.size, 2);
+});
+
+test("two works made of one file: picked again once, both have it", async () => {
+  const twice = async (f) => {
+    const data = new TextEncoder().encode((await f.text()).toUpperCase());
+    const one = (role, d) => ({ role, ending: "pdf", mime: "application/pdf", bytes: d.length, sha256: sha(d), data: d });
+    return { kind: "practical", facts: [], notes: [], files: [one({ paper: "a4" }, data), one({ paper: "letter" }, data.slice(0, 5))] };
+  };
+  const w = world(), pattern = file("bag.svg", "pattern");
+  w.full = true;
+  await app(w, { make: twice }).up.add([pattern, { file: pattern, take: 1 }], all);
+  const { up } = app(w, { make: twice });
+  assert.deepEqual((await up.run()).map((r) => r.needsFile), [true, true]);
+  assert.equal(await up.again([pattern]), 1);
+  assert.deepEqual(states(await up.run()), ["done", "done"]);
 });
 
 test("bad files stop none of the others, and each says why", async () => {

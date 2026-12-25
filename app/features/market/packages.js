@@ -47,9 +47,20 @@ export function suggest(works, there = [], sizes = SIZES) {
   const known = new Set(there.map(key)), kinds = new Map();
   for (const w of works) kinds.set(w.category, [...(kinds.get(w.category) ?? []), w]);
   return [...kinds].flatMap(([category, all]) => {
-    const up = [...all].sort((a, b) => a.price - b.price);
+    const up = [...all].sort((a, b) => a.price - b.price || (a.id < b.id ? -1 : 1));
     return sizes.flatMap((size) => runs(up, size)).map((p) => ({ ...p, category }));
   }).filter((p) => !known.has(key(p.works)));
+}
+
+/**
+ * The lowest age mark a package of works with these marks can have, as
+ * `Offer::goes_with` asks (crates/capita-market): that of the work for the
+ * oldest; an unmarked work may be for adults only.
+ */
+export function ageFor(marks, ages) {
+  const marked = marks.filter((a) => a != null);
+  if (marked.length === marks.length) return Math.max(...marked);
+  return marked.every((a) => a === Math.min(...ages)) ? null : Math.max(...ages);
 }
 
 /** The category most works have, the first of them if several do. */

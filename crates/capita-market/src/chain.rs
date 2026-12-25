@@ -199,6 +199,20 @@ impl Ledger {
         }
     }
 
+    /// The same for several offers of one seller, all asked at once.
+    ///
+    /// # Errors
+    /// As [`Ledger::work`].
+    pub async fn works(
+        &self,
+        seller: &Account,
+        offers: impl Iterator<Item = &Offer>,
+    ) -> Result<(), Fault> {
+        let first = self.first(seller).await?;
+        let asked = offers.map(|o| self.work(o, &first));
+        n0_future::try_join_all(asked).await.map(|_| ())
+    }
+
     /// The purchase that pays an order, if it is on the ledger.
     ///
     /// # Errors

@@ -890,10 +890,13 @@ async fn a_package_lacks_no_key() {
     let p = s.order("Alle Lieder").await.unwrap();
     s.pays(&p, Stage::Sent, 105);
     s.buys.deliver(&p.order).await.unwrap();
+    let can = || s.sells.keys_for(&s.seller.account, &pack).is_ok();
+    assert!(can());
     // One key of three is on another phone of the seller: no key is sent.
     let name = format!("w-{}", capita_chat_net::content::hex(&s.songs[1].id));
     let kept = s.keep.get(&name).unwrap();
     s.keep.remove(&name);
+    assert!(!can(), "known before the sale counts as sent");
     let me = &s.seller.account;
     assert_eq!(
         s.sells.send_key(me, &p.order).await.unwrap_err(),
@@ -903,6 +906,7 @@ async fn a_package_lacks_no_key() {
     s.sells
         .lock_work(&s.songs[1].id, &s.works[1], None)
         .unwrap();
+    assert!(!can());
     assert_eq!(
         s.sells.send_key(me, &p.order).await.unwrap_err(),
         Fault::Gone
@@ -967,65 +971,158 @@ async fn a_package_stands_only_beside_its_works() {
     assert_eq!(s.draft(vec![adult], &[]).unwrap().len(), 3);
 }
 
+/// A catalog that was handed a shelf with these offers of member 1.
+fn stood(
+    keep: &Arc<MemoryKeep>,
+    offers: &[Offer],
+    strict: bool,
+) -> Result<Catalog<MemoryKeep>, Fault> {
+    let seller = Chain::new().member(1, true);
+    let catalog = Catalog::open(keep.clone(), rules(), AUDIENCE);
+    let shelf = Shelf {
+        account: seller.account,
+        signer: seller.device(),
+        version: 1,
+        after: Head::default(),
+        trail: vec![],
+        from_day: TODAY,
+        until_day: TODAY + 1,
+        desks: vec![Desk {
+            box_key: [1; 32],
+            answer_key: [2; 32],
+        }],
+        offers: offers
+            .iter()
+            .map(|o| Listed {
+                category: o.category,
+                offer: o.hash().unwrap(),
+            })
+            .collect(),
+    };
+    let bytes: BTreeMap<_, _> = offers
+        .iter()
+        .map(|o| (o.hash().unwrap(), o.to_bytes().unwrap()))
+        .collect();
+    let proof = seller.sign(&[0; 32]);
+    catalog.put(SignedShelf { shelf, proof }, &bytes, strict, NOW)?;
+    Ok(catalog)
+}
+
+fn alone(n: u8, age: Option<u8>) -> Offer {
+    let mut o = song([n; 32]);
+    o.work = Some(FileRef {
+        id: [n + 100; 32],
+        bytes: 9,
+    });
+    o.age = age;
+    o
+}
+
 /// A host or a phone that is handed such a shelf leaves the package out.
 #[test]
 fn a_shelf_without_a_work_of_the_package_does_not_show_it() {
-    let chain = Chain::new();
-    let seller = chain.member(1, true);
-    let work = |n: u8| {
-        let mut o = song([n; 32]);
-        o.work = Some(FileRef {
-            id: [n + 100; 32],
-            bytes: 9,
-        });
-        o
-    };
     let pack = package([50; 32], vec![[1; 32], [2; 32]]);
     let put = |offers: Vec<Offer>, strict| {
-        let catalog = Catalog::open(Arc::new(MemoryKeep::default()), rules(), AUDIENCE);
-        let shelf = Shelf {
-            account: seller.account,
-            signer: seller.device(),
-            version: 1,
-            after: Head::default(),
-            trail: vec![],
-            from_day: TODAY,
-            until_day: TODAY + 1,
-            desks: vec![Desk {
-                box_key: [1; 32],
-                answer_key: [2; 32],
-            }],
-            offers: offers
-                .iter()
-                .map(|o| Listed {
-                    category: o.category,
-                    offer: o.hash().unwrap(),
-                })
-                .collect(),
-        };
-        let bytes: BTreeMap<_, _> = offers
-            .iter()
-            .map(|o| (o.hash().unwrap(), o.to_bytes().unwrap()))
-            .collect();
-        let proof = seller.sign(&[0; 32]);
-        catalog
-            .put(SignedShelf { shelf, proof }, &bytes, strict, NOW)
-            .map(|()| catalog.all(NOW).len())
+        stood(&Arc::default(), &offers, strict).map(|c| c.all(NOW).len())
     };
-    assert_eq!(put(vec![work(1), work(2), pack.clone()], true), Ok(3));
+    let (one, two) = (alone(1, None), alone(2, None));
     assert_eq!(
-        put(vec![work(1), pack.clone()], true),
+        put(vec![one.clone(), two.clone(), pack.clone()], true),
+        Ok(3)
+    );
+    assert_eq!(
+        put(vec![one.clone(), pack.clone()], true),
         Err(Fault::Field("parts"))
     );
-    assert_eq!(put(vec![work(1), pack.clone()], false), Ok(1));
+    assert_eq!(put(vec![one.clone(), pack.clone()], false), Ok(1));
     // Beside a work whose file the seller sends another way there is no
     // package: not all keys would come.
-    let mut bare = work(2);
+    let mut bare = two;
     bare.work = None;
-    assert_eq!(put(vec![work(1), bare, pack.clone()], false), Ok(2));
-    let mut adult = work(2);
-    adult.age = Some(18);
-    assert_eq!(put(vec![work(1), adult, pack], false), Ok(2));
+    assert_eq!(put(vec![one, bare, pack.clone()], false), Ok(2));
+    // Who may see the package may see all in it, also what has no mark.
+    for (ages, mark, fits) in [
+        ([None, Some(18)], None, false),
+        ([None, Some(0)], None, true),
+        ([None, Some(12)], Some(12), false),
+        ([None, Some(12)], Some(18), true),
+        ([Some(6), Some(12)], Some(6), false),
+        ([Some(6), Some(12)], Some(12), true),
+    ] {
+        let mut pack = pack.clone();
+        pack.age = mark;
+        let shelf = vec![alone(1, ages[0]), alone(2, ages[1]), pack];
+        assert_eq!(
+            put(shelf, false),
+            Ok(2 + usize::from(fits)),
+            "{ages:?} {mark:?}"
+        );
+    }
+}
+
+/// The rules allow smaller files since: after a restart its package is gone too.
+#[test]
+fn a_restart_leaves_no_package_without_its_work() {
+    let keep = Arc::new(MemoryKeep::default());
+    let mut second = alone(2, None);
+    second.work = Some(FileRef {
+        id: [102; 32],
+        bytes: 99,
+    });
+    let pack = package([50; 32], vec![[1; 32], [2; 32]]);
+    stood(&keep, &[alone(1, None), second, pack], true).unwrap();
+    let open = |rules| Catalog::open(keep.clone(), rules, AUDIENCE).all(NOW).len();
+    assert_eq!(open(rules()), 3);
+    let mut stricter = rules();
+    stricter.file_bytes = 50;
+    assert_eq!(open(stricter), 1);
+}
+
+/// The cover of a work taken down does not live on as that of a package.
+#[test]
+fn a_picture_taken_down_does_not_stay_with_the_package() {
+    let cover = photo(1);
+    let mut second = alone(2, None);
+    second.photos = vec![photo_of(&cover)];
+    let mut pack = package([50; 32], vec![[1; 32], [2; 32]]);
+    pack.photos.clone_from(&second.photos);
+    let me = Chain::new().member(1, true).account;
+    let catalog = stood(&Arc::default(), &[alone(1, None), second, pack], true).unwrap();
+    assert_eq!(catalog.missing_photos(&me).len(), 1);
+    catalog.put_photo(&photo_of(&cover).sha256, &cover).unwrap();
+    let note = Notice::sign(
+        &guard(),
+        &AUDIENCE,
+        (me, [2; 32]),
+        true,
+        Reason::Copies,
+        NOW,
+    );
+    catalog.note(note, NOW).unwrap();
+    catalog.clear_removed();
+    assert!(catalog.photo(&photo_of(&cover).sha256).is_none());
+    assert!(catalog.missing_photos(&me).is_empty());
+    assert_eq!(
+        catalog.put_photo(&photo_of(&cover).sha256, &cover),
+        Err(Fault::Gone)
+    );
+}
+
+/// The registry took a song from the seller, and the buyer's phone does not
+/// know: it asks for every work before anybody pays.
+#[tokio::test]
+async fn a_package_with_a_stolen_work_is_not_ordered() {
+    let net = MemoryNet::new();
+    let s = Shop::new(&net, 115).await;
+    let pack = s.pack(s.ids());
+    publish(&s.sells, &s.seller, vec![pack], &[]).await;
+    s.buys.sync().await;
+    s.order("Alle Lieder").await.unwrap();
+    s.chain.register(s.songs[1].id, [66; 32]);
+    assert_eq!(
+        s.order("Alle Lieder").await.unwrap_err(),
+        Fault::NotRegistered
+    );
 }
 
 #[tokio::test]

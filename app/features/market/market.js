@@ -18,7 +18,7 @@ import { dropMarkets, openStore } from "./store.js";
 import { small } from "./photo.js";
 import { goods as makeGoods } from "./goods.js";
 import { PREFIX, upload } from "./upload.js";
-import { mostly, suggest } from "./packages.js";
+import { ageFor, mostly, suggest } from "./packages.js";
 
 const enc = new TextEncoder();
 const fail = (code, about = "") => Object.assign(new Error(`market: ${code}`), { code, about });
@@ -140,13 +140,8 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
   }
   const queue = upload({ D, rules, ready, db: () => db, read, lookOver, act, change, told, first, standing, goods, me, same: () => whose === me(), send, wait, room });
 
-  /** The works whose keys a buyer of this offer gets: those of a package, or the work itself. */
-  const keysFor = (offer) => (offer?.parts?.length ? offer.parts : offer?.work ? [offer.id] : []);
-  async function hasKeys(offer) {
-    const works = keysFor(offer);
-    const all = await Promise.all(works.map((id) => ask("hasKey", id)));
-    return works.length > 0 && all.every(Boolean);
-  }
+  /** Whether a buyer of this offer needs keys: of the work, or of all works of a package. */
+  const isLocked = (offer) => !!(offer?.work || offer?.parts?.length);
   /** The own works a package can hold: on sale alone, with their file, not taken down. */
   const single = async () => (await read("own", me())).filter((o) => !o.removed && o.offer.kind === "work" && o.offer.work && !o.offer.parts?.length).map((o) => o.offer);
 
@@ -296,7 +291,7 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
     async onSale() {
       await queue.list();
       const works = (await read("own", me())).filter((o) => o.offer.kind === "work");
-      return Promise.all(works.map(async (o) => ({ ...o, key: await hasKeys(o.offer), queue: queue.stateOf(o.offer.id) })));
+      return Promise.all(works.map(async (o) => ({ ...o, key: isLocked(o.offer) && await ask("hasKeys", me(), o.offer.id), queue: queue.stateOf(o.offer.id) })));
     },
 
     /**
@@ -313,23 +308,25 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
      * lang, category, age, photos; `photos`: the `data` of new ones. The
      * ledger registers the package once (first confirmation), then it goes on
      * the shelf (second). After a break the same call goes on. Answers { id,
-     * hosts }. The works stay on sale alone.
+     * hosts }. The works stay on sale alone. On a package that is on sale
+     * already: changes what `given` names, and nothing else.
      */
-    async pack({ works, ...given }, photos = []) {
-      const all = new Map((await single()).map((o) => [o.id, o]));
-      const parts = works.map((id) => all.get(id));
+    async pack({ works, sure = false, ...given }, photos = []) {
+      const all = new Map((await single()).map((o) => [o.id, o])), parts = works.map((id) => all.get(id));
       if (parts.length < 2 || parts.length > M.MOST_IN_PACKAGE || parts.some((p) => !p) || new Set(works).size !== works.length) throw fail("field", "parts");
       const mine = await first(), ids = works.map(fromHex), name = M.packageName(mine, ids), id = hex(name);
-      // For no younger people than the work for the oldest.
-      const ages = parts.map((p) => p.age).filter((a) => a != null);
-      const offer = {
-        kind: "work", category: mostly(parts.map((p) => p.category)), lang: parts[0].lang, age: ages.length ? Math.max(...ages) : null,
-        ...given, id, parts: works, work: null, sample: null,
-      };
-      // Words that do not hold cost no place in the registry.
+      const own = await read("own", me()), old = own.find((o) => o.offer.id === id)?.offer;
+      const least = ageFor(parts.map((p) => p.age), rules.ages);
+      const offer = { kind: "work", category: mostly(parts.map((p) => p.category)), lang: parts[0].lang, age: least, ...old, ...given, id, parts: works, work: null, sample: null };
+      // The registry never forgets a package: first all that could keep it
+      // off the shelf, or its buyers from their keys.
+      if (offer.age !== least && !(least !== null && offer.age > least) && !(least === null && offer.age === Math.max(...rules.ages))) throw fail("field", "age");
+      if (!old) {
+        if (own.length >= rules.most) throw fail("too-many", rules.most);
+        for (const p of parts) if (!await ask("hasKeys", me(), p.id)) throw fail("no-key", p.title);
+      }
       const doubt = await lookOver(offer);
-      if (doubt && !given.sure) throw fail("doubt", `${doubt.reason}/${doubt.words}`);
-      delete offer.sure;
+      if (doubt && !sure) throw fail("doubt", `${doubt.reason}/${doubt.words}`);
       const there = async () => M.decodePackage(await D.read(M.at.packed(name)));
       if (!await there()) await act(M.pack(ids), "Sell works together", there);
       return { id, hosts: await change({ put: [offer] }, photos) };
@@ -381,7 +378,8 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
       if (fits !== true) throw fail("other-purchase", String(fits));
       if (sale.stage === "refunded") throw fail("other-purchase", "stage");
       // A package has its keys in one answer: all of them, or it is no delivery.
-      const locked = keysFor(offer).length > 0, key = locked && await hasKeys(offer);
+      // Asked before the ledger has it as sent: then the buyer cannot cancel any more.
+      const locked = isLocked(offer), key = locked && await ask("canSend", me(), order);
       if (locked && !key && (!text || offer.parts?.length)) throw fail("no-key");
       const there = until(sale.number, ["sent", "complained", "accepted", "paid"]);
       const now = await there() ?? await act(M.sent(sale.number), "Mark as sent", there);

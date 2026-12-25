@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { RULES } from "../features/market/rules.js";
 import { market } from "../features/market/market.js";
-import { mostly, suggest } from "../features/market/packages.js";
+import { ageFor, mostly, suggest } from "../features/market/packages.js";
 import * as M from "../chain/market.js";
 import { concat, fromHex, hex } from "../chain/keys.js";
 
@@ -37,6 +37,8 @@ test("proposals: never too many works, one category each, none twice", () => {
   assert.deepEqual(suggest([...ladder(14), { id: id(99), price: 9_000, category: 1 }]).map((p) => p.works.length), [14]);
   const mixed = suggest([...ladder(14, 1), ...ladder(14, 2).map((w) => ({ ...w, id: id(100 + w.price) }))]);
   assert.deepEqual(mixed.map((p) => [p.category, p.works.length]), [[1, 14], [2, 14]]);
+  // Works of one price come in any order: the proposals stay the same.
+  assert.deepEqual(suggest([...cheap].reverse()), suggest(cheap));
   // What is a package already, in whatever order, is not proposed.
   const first = suggest(ladder(20))[0];
   assert.equal(suggest(ladder(20), [[...first.works].reverse()]).length, suggest(ladder(20)).length - 1);
@@ -61,6 +63,7 @@ test("name, place and bytes of a package are the runtime's", () => {
 // ---------------------------------------------------------------- the engine
 
 const ME = "0a".repeat(32), ORDER = "0c".repeat(32);
+const FIELDS = read("../../crates/capita-market/src/door.rs").match(/struct OfferText \{([^}]*)\}/)[1].match(/^ {4}(\w+):/gm).map((l) => l.trim().slice(0, -1).replace(/_(\w)/g, (_, c) => c.toUpperCase()));
 const work = (n, more = {}) => ({ hash: id(200 + n), removed: null, offer: { id: id(n), kind: "work", category: 1, title: `Song ${n}`, lang: "de", price: n, age: 0, work: { id: id(100 + n), bytes: 9 }, parts: [], ...more } });
 
 function phone({ own = [], keys = [], answers = {} } = {}) {
@@ -73,8 +76,16 @@ function phone({ own = [], keys = [], answers = {} } = {}) {
     prove: async () => ({ kind: "ed25519", signature: new Uint8Array(64) }),
     act: async (call) => { w.acts.push(call); await w.onAct(call); },
   };
+  const locked = (offer) => (offer.parts.length ? offer.parts : [offer.id]).every((i) => w.keys.has(i));
   const module = {
-    own: () => w.own, hasKey: (item) => w.keys.has(item), lookOver: (text) => (/doubt/.test(JSON.parse(text).title) ? { reason: "money", words: "doubt" } : undefined),
+    own: () => w.own, hasKeys: (me, item) => locked(w.own.find((o) => o.offer.id === item).offer),
+    canSend: () => locked(module.ordered.offer),
+    lookOver: (text) => {
+      const o = JSON.parse(text);
+      // As the real one: no field it does not know.
+      for (const k of Object.keys(o)) assert.ok(FIELDS.includes(k), `unknown field ${k}`);
+      return /doubt/.test(o.title) ? { reason: "money", words: "doubt" } : undefined;
+    },
     draft: (me, key, change) => { w.draft = JSON.parse(change); return new Uint8Array(32); }, publish: () => [{ host: "a", changed: null }],
     find: () => ({ found: w.own }), sendKey: () => [{ host: "a", changed: null }], answer: () => [{ host: "a", changed: null }], stands: { number: 7 }, ...answers,
   };
@@ -101,7 +112,7 @@ const takes = (w) => () => {
 };
 
 test("a package: registered once, then on the shelf in the seller's order", async () => {
-  const w = phone({ own: [work(1), work(2, { age: 12 }), work(3, { category: 2 })] });
+  const w = phone({ own: [work(1), work(2, { age: 12 }), work(3, { category: 2 })], keys: [1, 2, 3].map(id) });
   const given = { works: [id(3), id(1), id(2)], title: "All three", price: 5, declared: true };
   // The ledger did not take it: nothing goes on the shelf.
   await assert.rejects(w.engine.pack(given), { code: "refused" });
@@ -115,15 +126,35 @@ test("a package: registered once, then on the shelf in the seller's order", asyn
   const before = w.acts.length;
   await w.engine.pack({ ...given, price: 4 });
   assert.deepEqual([w.acts.length, w.draft.put[0].price], [before, 4]);
+  // One on sale already keeps what is not named: words, pictures, category.
+  const old = { ...w.draft.put[0], text: "Words", category: 2, age: 16, photos: [{ sha256: id(77), bytes: 5 }], since: 9 };
+  w.own.push({ hash: id(78), removed: null, offer: old });
+  w.keys.clear();
+  await w.engine.pack({ works: given.works, price: 3, declared: true });
+  assert.deepEqual(w.draft.put[0], { ...old, price: 3 });
+  await assert.rejects(w.engine.pack({ works: given.works, price: 3, age: 6 }), { code: "field", about: "age" });
+});
+
+test("the age mark of a package: for no younger people than the work for the oldest", () => {
+  const { ages } = RULES;
+  for (const [marks, want] of [[[0, 0], 0], [[0, 12, 6], 12], [[null, null], null], [[null, 0], null], [[null, 12], 18], [[undefined, 18], 18]]) {
+    assert.equal(ageFor(marks, ages), want, String(marks));
+  }
 });
 
 test("a package that cannot stand asks for no confirmation", async () => {
-  const w = phone({ own: [work(1), work(2), work(3, { work: null }), { ...work(4), removed: "guard" }, work(5, { work: null, parts: [id(1), id(2)] })] });
+  const w = phone({ own: [work(1), work(2), work(3, { work: null }), { ...work(4), removed: "guard" }, work(5, { work: null, parts: [id(1), id(2)] }), work(6)], keys: [id(1), id(2)] });
   const base = { title: "x", price: 5, declared: true };
   for (const works of [[], [1], [1, 1], [1, 9], [1, 3], [1, 4], [1, 5]]) {
     await assert.rejects(w.engine.pack({ ...base, works: works.map(id) }), { code: "field", about: "parts" }, String(works));
   }
   await assert.rejects(w.engine.pack({ ...base, title: "doubt", works: [id(1), id(2)] }), { code: "doubt" });
+  await assert.rejects(w.engine.pack({ ...base, age: null, works: [id(1), id(2)] }), { code: "field", about: "age" });
+  // A work whose key is on another phone: this one could never deliver.
+  await assert.rejects(w.engine.pack({ ...base, works: [id(1), id(6)] }), { code: "no-key", about: "Song 6" });
+  const full = phone({ own: Array.from({ length: RULES.most }, () => work(1)).concat(work(2)), keys: [id(1), id(2)] });
+  await assert.rejects(full.engine.pack({ ...base, works: [id(1), id(2)] }), { code: "too-many" });
+  assert.equal(full.acts.length, 0);
   assert.equal(w.acts.length, 0);
   w.onAct = takes(w);
   await w.engine.pack({ ...base, title: "doubt", sure: true, works: [id(1), id(2)] });

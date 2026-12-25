@@ -298,10 +298,16 @@ impl MarketPhone {
         self.done(done).await
     }
 
-    /// [`Door::has_key`]
-    #[wasm_bindgen(js_name = hasKey)]
-    pub fn has_key(&self, item: &str) -> Result<bool, JsValue> {
-        self.door.has_key(item).map_err(problem)
+    /// [`Door::has_keys`]
+    #[wasm_bindgen(js_name = hasKeys)]
+    pub fn has_keys(&self, me: &str, item: &str) -> Result<bool, JsValue> {
+        self.door.has_keys(me, item).map_err(problem)
+    }
+
+    /// [`Door::can_send`]
+    #[wasm_bindgen(js_name = canSend)]
+    pub async fn can_send(&self, me: String, order: String) -> Result<bool, JsValue> {
+        self.door.can_send(&me, &order).await.map_err(problem)
     }
 
     /// [`Door::send_key`]
