@@ -34,7 +34,7 @@ use capita_market::catalog::{Catalog, FolderKeep, Keep as _, MemoryKeep};
 use capita_market::files::FileGate;
 use capita_market::notice::Notice;
 use capita_market::offer::{FileRef, Offer};
-use capita_market::order::{About, Reply, WorkKey};
+use capita_market::order::{keys_of, keys_text, About, Answer, Reply, Secret, WorkKey};
 use capita_market::phone::{Choice, Phone};
 use capita_market::search::Query;
 use capita_market::shelf::{Desk, Head, Listed, Shelf, SignedShelf};
@@ -679,4 +679,465 @@ fn a_label_is_one_of_the_list_and_for_works_only() {
     let mut bike = bike(1);
     bike.label = Some(1);
     assert_eq!(bike.check(&rules()), Err(Fault::Field("label")));
+}
+
+// ------------------------------------------------------------- packages
+
+/// A seller with works on sale and a package of them.
+struct Shop {
+    h: Kept,
+    chain: Arc<Chain>,
+    seller: Member,
+    buyer: Member,
+    sells: P,
+    keep: Arc<MemoryKeep>,
+    buys: P,
+    bt: MemoryTransport,
+    works: Vec<Vec<u8>>,
+    /// Their offers, in the order of `works`.
+    songs: Vec<Offer>,
+}
+
+fn package(id: [u8; 32], parts: Vec<[u8; 32]>) -> Offer {
+    let mut offer = song(id);
+    (offer.title, offer.price, offer.parts) = ("Alle Lieder".into(), 105, parts);
+    offer
+}
+
+impl Shop {
+    /// Three songs, each on sale alone and with a host.
+    async fn new(net: &MemoryNet, key: u8) -> Self {
+        let chain = Chain::new();
+        let h = host(net, &chain, key, BTreeSet::new());
+        let (seller, buyer) = (chain.member(1, true), chain.member(2, false));
+        let keep = Arc::new(MemoryKeep::default());
+        let sells = Phone::new(
+            net.transport([1; 32]),
+            vec![h.hop.clone()],
+            keep.clone(),
+            rules(),
+            AUDIENCE,
+            chain.ledger(),
+        );
+        let (buys, bt) = phone(net, &chain, 2, &h.hop);
+        let works: Vec<Vec<u8>> = (1..=3u8).map(|n| vec![n; PIECE + usize::from(n)]).collect();
+        let mut songs = Vec::new();
+        for work in &works {
+            let item = sha256(work);
+            chain.register(item, seller.account);
+            let mut offer = song(item);
+            offer.work = Some(sells.lock_work(&item, work, None).unwrap().file);
+            songs.push(offer);
+        }
+        publish(&sells, &seller, songs.clone(), &[]).await;
+        for (work, song) in works.iter().zip(&songs) {
+            sells.give_work(&song.id, work, None).await.unwrap();
+        }
+        Self {
+            h,
+            chain,
+            seller,
+            buyer,
+            sells,
+            keep,
+            buys,
+            bt,
+            works,
+            songs,
+        }
+    }
+
+    fn ids(&self) -> Vec<[u8; 32]> {
+        self.songs.iter().map(|s| s.id).collect()
+    }
+
+    /// Registered on the ledger, not on the shelf yet.
+    fn pack(&self, parts: Vec<[u8; 32]>) -> Offer {
+        package(self.chain.pack(&parts, self.seller.account), parts)
+    }
+
+    fn draft(&self, put: Vec<Offer>, end: &[[u8; 32]]) -> Result<Vec<Offer>, Fault> {
+        let me = &self.seller;
+        let drafted = self.sells.draft(me.account, me.device(), put, end);
+        drafted.map(|(_, offers)| offers)
+    }
+
+    /// Signs and publishes just these offers, whatever a draft would say.
+    async fn force(&self, offers: Vec<Offer>) -> Result<(), Fault> {
+        let me = &self.seller;
+        let (mut shelf, _) = self
+            .sells
+            .draft(me.account, me.device(), vec![], &[])
+            .unwrap();
+        shelf.offers = offers
+            .iter()
+            .map(|o| Listed {
+                category: o.category,
+                offer: o.hash().unwrap(),
+            })
+            .collect();
+        let proof = me.sign(&shelf.challenge(&AUDIENCE).unwrap());
+        self.sells
+            .publish(shelf, &offers, &[], proof)
+            .await
+            .map(|_| ())
+    }
+
+    fn found(&self) -> Vec<String> {
+        let mut all: Vec<_> = self
+            .buys
+            .find(&Query::default())
+            .iter()
+            .map(|f| f.offer.title.clone())
+            .collect();
+        all.dedup();
+        all
+    }
+
+    async fn order(&self, title: &str) -> Result<capita_market::phone::Payment, Fault> {
+        let all = self.buys.find(&Query::default());
+        let hash = all.iter().find(|f| f.offer.title == title).unwrap().hash;
+        let choice = Choice {
+            delivery: Delivery::Digital,
+            country: None,
+            address: String::new(),
+            note: String::new(),
+            buyer: self.buyer.account,
+        };
+        self.buys.order(&self.seller.account, &hash, choice).await
+    }
+
+    fn pays(&self, p: &capita_market::phone::Payment, stage: Stage, cents: u64) {
+        let sale = Purchase {
+            buyer: AccountId(self.buyer.account),
+            seller: AccountId(p.seller),
+            item: p.item,
+            order: p.order,
+            amount: Amount::from_cents(cents),
+            delivery: p.delivery,
+            stage,
+            blame: Blame::None,
+            bought: Timestamp::from_secs(NOW),
+            due: Timestamp::from_secs(NOW + 100),
+        };
+        self.chain.buy(7, &sale);
+    }
+}
+
+#[tokio::test]
+async fn a_package_is_one_payment_and_one_answer_with_all_keys() {
+    let net = MemoryNet::new();
+    let s = Shop::new(&net, 110).await;
+    // The seller's order, not the ledger's.
+    let mut parts = s.ids();
+    parts.sort_unstable();
+    parts.reverse();
+    let pack = s.pack(parts.clone());
+    publish(&s.sells, &s.seller, vec![pack.clone()], &[]).await;
+    s.buys.sync().await;
+    assert_eq!(s.buys.find(&Query::default()).len(), 4, "songs stay alone");
+    let p = s.order("Alle Lieder").await.unwrap();
+    assert_eq!((p.item, p.amount), (pack.id, 105));
+
+    let me = &s.seller.account;
+    // Paid too little, or not marked as sent: not a single key.
+    s.pays(&p, Stage::Sent, 1);
+    s.buys.deliver(&p.order).await.unwrap_err();
+    s.pays(&p, Stage::Waiting, 105);
+    s.buys.deliver(&p.order).await.unwrap();
+    let early = s.sells.send_key(me, &p.order).await.unwrap_err();
+    assert_eq!(early, Fault::OtherPurchase("stage"));
+    assert!(s.buys.answers(&p.order).await.unwrap().is_empty());
+
+    s.pays(&p, Stage::Sent, 105);
+    s.sells.send_key(me, &p.order).await.unwrap();
+    let answers = s.buys.answers(&p.order).await.unwrap();
+    assert_eq!((answers.len(), answers[0].about), (1, About::Key));
+    let keys = keys_of(&pack, &answers[0].text).unwrap();
+    assert_eq!(keys.iter().map(|(id, _)| *id).collect::<Vec<_>>(), parts);
+    for (item, key) in &keys {
+        let here = Arc::new(MemoryFiles::new(1 << 30));
+        let wish = Wish::whole(
+            key.file.id,
+            u64::from(key.file.bytes),
+            vec![s.h.hop.clone()],
+        );
+        fetch(&s.bt, &wish, &here).await.unwrap();
+        let mut opened = Vec::new();
+        key.open_work(item, &*here, &mut opened).unwrap();
+        assert_eq!(sha256(&opened), *item);
+        assert!(s.works.contains(&opened));
+        // The key of one work does not pass for another one of the package.
+        let next = parts.iter().find(|p| *p != item).unwrap();
+        let wrong = key.open_work(next, &*here, &mut std::io::sink());
+        assert_eq!(wrong, Err(Fault::Malformed("another work")));
+    }
+    // A song alone has one key, and as many keys as works count.
+    assert_eq!(
+        keys_of(&s.songs[0], &answers[0].text),
+        Err(Fault::Malformed("work key"))
+    );
+    assert!(keys_of(&s.songs[0], &keys[0].1.text()).is_ok());
+}
+
+#[tokio::test]
+async fn a_package_lacks_no_key() {
+    let net = MemoryNet::new();
+    let s = Shop::new(&net, 111).await;
+    let pack = s.pack(s.ids());
+    publish(&s.sells, &s.seller, vec![pack.clone()], &[]).await;
+    s.buys.sync().await;
+    let p = s.order("Alle Lieder").await.unwrap();
+    s.pays(&p, Stage::Sent, 105);
+    s.buys.deliver(&p.order).await.unwrap();
+    // One key of three is on another phone of the seller: no key is sent.
+    let name = format!("w-{}", capita_chat_net::content::hex(&s.songs[1].id));
+    let kept = s.keep.get(&name).unwrap();
+    s.keep.remove(&name);
+    let me = &s.seller.account;
+    assert_eq!(
+        s.sells.send_key(me, &p.order).await.unwrap_err(),
+        Fault::Gone
+    );
+    // Locked anew here: a file no offer names, so no host has it.
+    s.sells
+        .lock_work(&s.songs[1].id, &s.works[1], None)
+        .unwrap();
+    assert_eq!(
+        s.sells.send_key(me, &p.order).await.unwrap_err(),
+        Fault::Gone
+    );
+    assert!(s.buys.answers(&p.order).await.unwrap().is_empty());
+    s.keep.put(&name, &kept).unwrap();
+    // A work ended alone after the sale: the buyer still gets all keys.
+    publish(&s.sells, &s.seller, vec![], &[s.songs[0].id]).await;
+    let left = s.sells.catalog().own(&s.seller.account).len();
+    assert_eq!(left, 2, "the package ended with it");
+    s.sells.send_key(&s.seller.account, &p.order).await.unwrap();
+    let answers = s.buys.answers(&p.order).await.unwrap();
+    assert_eq!(keys_of(&pack, &answers[0].text).unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn a_package_stands_only_beside_its_works() {
+    let net = MemoryNet::new();
+    let s = Shop::new(&net, 112).await;
+    let ids = s.ids();
+    let no = |put: Vec<Offer>, why| assert_eq!(s.draft(put, &[]), Err(Fault::Field(why)));
+    // A work that is not on sale alone; a package in a package.
+    let strange = [6; 32];
+    no(vec![s.pack(vec![ids[0], strange])], "parts");
+    let two = s.pack(ids[..2].to_vec());
+    no(vec![two.clone(), s.pack(vec![two.id, ids[2]])], "parts");
+    // For adults alone, for everybody in the package.
+    let mut adult = s.songs[1].clone();
+    adult.age = Some(18);
+    no(vec![adult.clone(), two.clone()], "age");
+    let mut marked = two.clone();
+    marked.age = Some(16);
+    no(vec![adult.clone(), marked.clone()], "age");
+    marked.age = Some(18);
+    assert!(s.draft(vec![adult.clone(), marked], &[]).is_ok());
+
+    // Not registered, or with other works than the registry has.
+    let unknown = package([5; 32], ids[..2].to_vec());
+    assert_eq!(
+        s.force([s.songs.clone(), vec![unknown]].concat()).await,
+        Err(Fault::NotRegistered)
+    );
+    let mut more = two.clone();
+    more.parts = ids.clone();
+    assert_eq!(
+        s.force([s.songs.clone(), vec![more]].concat()).await,
+        Err(Fault::NotRegistered)
+    );
+    // A service that carries the name of a package.
+    let mut service = song(two.id);
+    (service.kind, service.category) = (capita_market::offer::Kind::Service, 40);
+    assert_eq!(
+        s.force([s.songs.clone(), vec![service]].concat()).await,
+        Err(Fault::NotRegistered)
+    );
+
+    // On the shelf it goes with a work that ends, and does not come back
+    // by itself.
+    publish(&s.sells, &s.seller, vec![two.clone()], &[]).await;
+    assert_eq!(s.draft(vec![], &[ids[2]]).unwrap().len(), 3);
+    assert_eq!(s.draft(vec![], &[ids[0]]).unwrap().len(), 2);
+    assert_eq!(s.draft(vec![adult], &[]).unwrap().len(), 3);
+}
+
+/// A host or a phone that is handed such a shelf leaves the package out.
+#[test]
+fn a_shelf_without_a_work_of_the_package_does_not_show_it() {
+    let chain = Chain::new();
+    let seller = chain.member(1, true);
+    let work = |n: u8| {
+        let mut o = song([n; 32]);
+        o.work = Some(FileRef {
+            id: [n + 100; 32],
+            bytes: 9,
+        });
+        o
+    };
+    let pack = package([50; 32], vec![[1; 32], [2; 32]]);
+    let put = |offers: Vec<Offer>, strict| {
+        let catalog = Catalog::open(Arc::new(MemoryKeep::default()), rules(), AUDIENCE);
+        let shelf = Shelf {
+            account: seller.account,
+            signer: seller.device(),
+            version: 1,
+            after: Head::default(),
+            trail: vec![],
+            from_day: TODAY,
+            until_day: TODAY + 1,
+            desks: vec![Desk {
+                box_key: [1; 32],
+                answer_key: [2; 32],
+            }],
+            offers: offers
+                .iter()
+                .map(|o| Listed {
+                    category: o.category,
+                    offer: o.hash().unwrap(),
+                })
+                .collect(),
+        };
+        let bytes: BTreeMap<_, _> = offers
+            .iter()
+            .map(|o| (o.hash().unwrap(), o.to_bytes().unwrap()))
+            .collect();
+        let proof = seller.sign(&[0; 32]);
+        catalog
+            .put(SignedShelf { shelf, proof }, &bytes, strict, NOW)
+            .map(|()| catalog.all(NOW).len())
+    };
+    assert_eq!(put(vec![work(1), work(2), pack.clone()], true), Ok(3));
+    assert_eq!(
+        put(vec![work(1), pack.clone()], true),
+        Err(Fault::Field("parts"))
+    );
+    assert_eq!(put(vec![work(1), pack.clone()], false), Ok(1));
+    // Beside a work whose file the seller sends another way there is no
+    // package: not all keys would come.
+    let mut bare = work(2);
+    bare.work = None;
+    assert_eq!(put(vec![work(1), bare, pack.clone()], false), Ok(2));
+    let mut adult = work(2);
+    adult.age = Some(18);
+    assert_eq!(put(vec![work(1), adult, pack], false), Ok(2));
+}
+
+#[tokio::test]
+async fn a_work_taken_down_takes_the_package_off_and_nothing_else() {
+    let net = MemoryNet::new();
+    let s = Shop::new(&net, 113).await;
+    let pack = s.pack(s.ids());
+    publish(&s.sells, &s.seller, vec![pack.clone()], &[]).await;
+    s.buys.sync().await;
+    let me = s.seller.account;
+    let note = |id, down| Notice::sign(&guard(), &AUDIENCE, (me, id), down, Reason::Copies, NOW);
+    let host = || s.h.host.catalog().all(NOW).len();
+    assert_eq!(host(), 4);
+    s.h.host
+        .catalog()
+        .note(note(s.songs[1].id, true), NOW)
+        .unwrap();
+    assert_eq!(host(), 2);
+    let hash = pack.hash().unwrap();
+    assert!(s.h.host.catalog().offer(&me, &hash, NOW).is_none());
+    assert!(s.h.host.catalog().down(&me, &pack).is_some());
+    // The file of that song goes, those of the others stay.
+    s.h.gate.tidy();
+    let there = |o: &Offer| s.h.files.held(&o.work.unwrap().id).is_some();
+    assert!(there(&s.songs[0]) && !there(&s.songs[1]) && there(&s.songs[2]));
+    // A phone that knows of it orders nothing any more.
+    s.buys.sync().await;
+    assert_eq!(s.found(), ["Bitcoin Blues"]);
+
+    // The package itself taken down (its title, its picture): the songs stay.
+    let net = MemoryNet::new();
+    let s = Shop::new(&net, 114).await;
+    let pack = s.pack(s.ids());
+    publish(&s.sells, &s.seller, vec![pack.clone()], &[]).await;
+    s.h.host.catalog().note(note(pack.id, true), NOW).unwrap();
+    s.h.gate.tidy();
+    assert_eq!(s.h.host.catalog().all(NOW).len(), 3);
+    assert!(s
+        .songs
+        .iter()
+        .all(|o| s.h.files.held(&o.work.unwrap().id).is_some()));
+}
+
+#[test]
+fn hostile_packages() {
+    let rules = rules();
+    let parts = |n: u8| (1..=n).map(|i| [i; 32]).collect::<Vec<_>>();
+    let good = package([200; 32], parts(50));
+    good.check(&rules).unwrap();
+    assert_eq!(
+        Offer::from_bytes(&good.to_bytes().unwrap()),
+        Ok(good.clone())
+    );
+    let mut bad = Vec::new();
+    let mut with = |change: &dyn Fn(&mut Offer)| {
+        let mut o = good.clone();
+        change(&mut o);
+        bad.push(o);
+    };
+    let file = FileRef {
+        id: [9; 32],
+        bytes: 9,
+    };
+    with(&|o| o.parts = parts(1));
+    with(&|o| o.parts = parts(51));
+    with(&|o| o.parts = vec![[1; 32], [1; 32]]);
+    with(&|o| o.parts = vec![[1; 32], o.id]);
+    with(&|o| o.work = Some(file));
+    with(&|o| o.sample = Some(file));
+    for o in bad {
+        assert_eq!(
+            o.check(&rules),
+            Err(Fault::Field("parts")),
+            "{:?}",
+            o.parts.len()
+        );
+    }
+    let mut thing = bike(3);
+    thing.parts = parts(2);
+    assert_eq!(thing.check(&rules), Err(Fault::Field("parts")));
+
+    // The keys of a full package fit into one sealed answer; more do not.
+    let key = WorkKey {
+        file: FileRef {
+            id: [7; 32],
+            bytes: u32::MAX,
+        },
+        key: FileKey([8; 32]),
+    };
+    let write = |n: usize| {
+        let text = keys_text(&vec![key.clone(); n]);
+        let reply = Reply {
+            about: About::Key,
+            at: 1,
+            text,
+        };
+        let signer = ed25519_dalek::SigningKey::from_bytes(&[4; 32]);
+        let secret = Secret::new().unwrap();
+        let to = secret.answers().unwrap().public();
+        let answer = Answer::write(&signer, &AUDIENCE, [1; 32], [2; 32], &to, &reply)?;
+        let bytes = answer.to_bytes().unwrap();
+        let read = Answer::from_bytes(&bytes, &AUDIENCE)?.open(&secret)?;
+        keys_of(&good, &read.text).map(|k| k.len())
+    };
+    assert_eq!(write(50), Ok(50));
+    assert_eq!(write(49), Err(Fault::Malformed("work key")));
+    assert_eq!(write(51), Err(Fault::Field("text")));
+    assert_eq!(write(0), Err(Fault::Malformed("work key")));
+    let seed = [good.to_bytes().unwrap()];
+    capita_hostile::feed("package", &seed, capita_hostile::rounds(40_000), |bytes| {
+        if let Ok(o) = Offer::from_bytes(bytes) {
+            assert_eq!(o.to_bytes().unwrap(), bytes);
+        }
+    });
 }

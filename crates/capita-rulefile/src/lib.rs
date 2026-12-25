@@ -1239,6 +1239,8 @@ pub struct GoodsRules {
     pub check_within: Rule<Span>,
     /// Works of one seller waiting for the check or a decision, at most.
     pub open_offers: Rule<u32>,
+    /// Packages one seller may register, at most (0: none).
+    pub packages: Rule<u32>,
     /// A buyer may give the licence away.
     pub gift: Rule<bool>,
     /// A buyer may sell the licence on.
@@ -1260,6 +1262,7 @@ impl GoodsRules {
             image_threshold: self.image_threshold.value.0,
             check_within: self.check_within.value.0,
             open_offers: self.open_offers.value,
+            packages: self.packages.value,
             gift: self.gift.value,
             resale: self.resale.value,
         };
@@ -3065,6 +3068,7 @@ impl RuleSet {
                 &g.open_offers,
                 g.open_offers.value.to_string(),
             ),
+            value("goods.packages", &g.packages, g.packages.value.to_string()),
             value("goods.gift", &g.gift, g.gift.value.to_string()),
             value("goods.resale", &g.resale, g.resale.value.to_string()),
         ]);

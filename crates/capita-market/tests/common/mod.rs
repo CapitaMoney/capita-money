@@ -13,7 +13,7 @@ use capita_core::escrow::Purchase;
 use capita_core::types::{AccountId, PersonId, Timestamp};
 use capita_goods::sanction::Record;
 use capita_keys::types::{Audience, DeviceKey, Proof};
-use capita_market::chain::{Ledger, Work};
+use capita_market::chain::{Ledger, Package, Work};
 use capita_market::offer::{Kind, Offer, Photo, Postage, Ways, Zone};
 use capita_market::{Account, MarketRules};
 use codec::{Decode as _, Encode as _};
@@ -154,6 +154,16 @@ impl Chain {
         self.put(entry("Works", "Works", &item), work.encode());
     }
 
+    /// Registers a package of these works; its name.
+    pub fn pack(&self, works: &[[u8; 32]], seller: Account) -> [u8; 32] {
+        let mut works = works.to_vec();
+        works.sort_unstable();
+        let name = capita_keys::encoding::blake2_256(&[&seller[..], &works.concat()].concat());
+        let package = Package { seller, works };
+        self.put(entry("Works", "Packages", &name), package.encode());
+        name
+    }
+
     pub fn ban(&self, seller: &Account, until: u64) {
         let mut r = Record::CLEAN;
         r.selling_until = Some(Timestamp::from_secs(until));
@@ -229,6 +239,7 @@ pub fn bike(id: u8) -> Offer {
         declared: true,
         age: None,
         label: None,
+        parts: vec![],
     }
 }
 
@@ -254,5 +265,6 @@ pub fn song(id: [u8; 32]) -> Offer {
         declared: true,
         age: None,
         label: None,
+        parts: vec![],
     }
 }

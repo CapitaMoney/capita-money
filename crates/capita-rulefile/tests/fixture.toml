@@ -862,6 +862,12 @@ status = "default"
 source = "Claude default, ADR 0058"
 note = "Works one seller can have waiting for the copyright check or for a decision at a time. The check itself takes seconds; a flood of offers would bury the people who decide."
 
+[goods.packages]
+value = 500
+status = "default"
+source = "Claude default, ADR 0152"
+note = "Packages of works (one price, one payment) one seller may register on the ledger, for good: open sales ask for them, so none is taken away again. 0: no packages. As many as a shelf has offers (market.offers.most)."
+
 [goods.gift]
 value = false
 status = "default"

@@ -505,6 +505,14 @@ impl<K: Keep> Catalog<K> {
             }
             held.insert(listed.offer, offer);
         }
+        // What belongs together stands on one shelf. A package without one of
+        // its works goes the way of an offer that does not hold.
+        let alone: BTreeMap<_, _> = held.values().map(|o| (o.id, o.clone())).collect();
+        let fits = |o: &Offer| o.goes_with(|id| alone.get(id).map(Arc::as_ref));
+        if strict {
+            held.values().try_for_each(|o| fits(o))?;
+        }
+        held.retain(|_, o| fits(o).is_ok());
         let files = sizes(held.values().map(Arc::as_ref));
         let large = files.values().map(|b| u64::from(*b));
         if large.fold(0, u64::saturating_add) > self.rules.seller_file_bytes {
@@ -650,6 +658,13 @@ impl<K: Keep> Catalog<K> {
             .collect()
     }
 
+    /// The note that takes an own offer down, or for a package one of the
+    /// works in it.
+    #[must_use]
+    pub fn down(&self, seller: &Account, offer: &Offer) -> Option<Notice> {
+        lock(&self.state).down(seller, offer).copied()
+    }
+
     /// The note that takes an offer down, if there is one.
     #[must_use]
     pub fn removed(&self, seller: &Account, offer: &[u8; 32]) -> Option<Notice> {
@@ -677,7 +692,7 @@ impl<K: Keep> Catalog<K> {
         let stand = state.stands.get(seller)?;
         stand.signed.shelf.check(&self.rules, now).ok()?;
         let offer = stand.offers.get(hash)?;
-        (state.removed(seller, &offer.id).is_none()).then(|| Found {
+        (state.down(seller, offer).is_none()).then(|| Found {
             seller: *seller,
             hash: *hash,
             offer: offer.clone(),
@@ -701,7 +716,7 @@ impl<K: Keep> Catalog<K> {
             .iter()
             .filter(|(_, s)| s.signed.shelf.check(&self.rules, now).is_ok())
             .flat_map(|(seller, s)| s.offers.iter().map(move |(h, o)| (seller, h, o)))
-            .filter(|(seller, _, o)| state.removed(seller, &o.id).is_none())
+            .filter(|(seller, _, o)| state.down(seller, o).is_none())
             .map(|(seller, hash, offer)| Found {
                 seller: *seller,
                 hash: *hash,
@@ -809,6 +824,13 @@ fn sizes<'a>(offers: impl Iterator<Item = &'a Offer>) -> BTreeMap<Hash, u32> {
 impl State {
     fn removed(&self, seller: &Account, offer: &[u8; 32]) -> Option<&Notice> {
         self.notices.get(&(*seller, *offer)).filter(|n| n.removed)
+    }
+
+    /// A package goes with any of its works: nobody gets around a note by
+    /// selling the same work in a package.
+    fn down(&self, seller: &Account, offer: &Offer) -> Option<&Notice> {
+        let ids = core::iter::once(&offer.id).chain(&offer.parts);
+        ids.into_iter().find_map(|id| self.removed(seller, id))
     }
 
     /// The newest shelf there ever was here.

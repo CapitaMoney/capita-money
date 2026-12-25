@@ -63,10 +63,19 @@ pub const SETTLED_PER_BLOCK: u32 = 5;
 pub const MOST_AT_ONCE: u32 = 20;
 /// Empty days one block looks through at most (after a standstill).
 const DAYS_PER_BLOCK: u32 = 10;
+/// The most works in one package ([`pallet::Pallet::pack`]). The ledger asks
+/// for each of them at every sale and every payment of the package, and all
+/// their keys have to fit into one sealed answer (`crates/capita-market`).
+pub const MOST_IN_PACKAGE: u32 = 50;
+/// What a package's name is made of, before the seller and the works.
+const PACKAGE_TAG: &[u8] = b"capita/package/v1";
 
 #[frame_support::pallet]
 pub mod pallet {
-    use super::{Accounts, DAY, DAYS_PER_BLOCK, MOST_AT_ONCE, SETTLED_PER_BLOCK};
+    use super::{
+        Accounts, DAY, DAYS_PER_BLOCK, MOST_AT_ONCE, MOST_IN_PACKAGE, PACKAGE_TAG,
+        SETTLED_PER_BLOCK,
+    };
     use capita_core::types::{AccountId as CoreId, Timestamp};
     use capita_goods::case::{After, Case, Check, Finding, Stage, Step, Verdict};
     use capita_goods::fingerprint::ContentHash;
@@ -116,9 +125,30 @@ pub mod pallet {
         pub stolen: bool,
     }
 
+    /// Works sold together at one price (ADR 0152). Never changed and never
+    /// taken away: a sale names it, and other works are another package.
+    #[derive(
+        Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, MaxEncodedLen, TypeInfo,
+    )]
+    pub struct Package {
+        /// Whose, by the first key of the account.
+        pub seller: CoreId,
+        /// The works, in ascending order.
+        pub works: BoundedVec<ContentHash, ConstU32<MOST_IN_PACKAGE>>,
+    }
+
     /// The registry: works by the SHA-256 of their file.
     #[pallet::storage]
     pub type Works<T: Config> = StorageMap<_, Blake2_128Concat, ContentHash, Work>;
+
+    /// Packages by their name ([`Pallet::package_name`]), which is the item
+    /// a sale names.
+    #[pallet::storage]
+    pub type Packages<T: Config> = StorageMap<_, Blake2_128Concat, [u8; 32], Package>;
+
+    /// Per seller (first key): how many packages they registered.
+    #[pallet::storage]
+    pub type PackagesOf<T: Config> = StorageMap<_, Blake2_128Concat, CoreId, u32, ValueQuery>;
 
     /// Works on their way into it, by number.
     #[pallet::storage]
@@ -183,6 +213,8 @@ pub mod pallet {
             item: ContentHash,
             why: DispatchError,
         },
+        /// Works are sold together from now on.
+        Packed { package: [u8; 32], seller: CoreId },
         /// The list of checking services changed.
         Checker { service: u32, key: Option<[u8; 32]> },
     }
@@ -217,6 +249,12 @@ pub mod pallet {
         NoRecord,
         /// A number or time beyond all bounds.
         Overflow,
+        /// Not two works or more, or not each once in ascending order.
+        NotAPackage,
+        /// A work of the package is not the seller's to sell.
+        NotYourWork,
+        /// This seller registered as many packages as the rules allow.
+        TooManyPackages,
     }
 
     impl<T> From<GoodsError> for Error<T> {
@@ -403,6 +441,38 @@ pub mod pallet {
                     Self::deposit_event(Event::NotOffered { item, why });
                 }
             }
+            Ok(())
+        }
+
+        /// The seller sells works of theirs together: one item at the market,
+        /// one price, one payment. All of them are registered as theirs; from
+        /// then on the ledger asks for every one of them whenever the package
+        /// is bought or paid. Each stays on sale alone.
+        #[pallet::call_index(10)]
+        #[pallet::weight(Pallet::<T>::pack_weight())]
+        pub fn pack(
+            origin: OriginFor<T>,
+            works: BoundedVec<ContentHash, ConstU32<MOST_IN_PACKAGE>>,
+        ) -> DispatchResult {
+            let seller = Self::seller(origin)?;
+            ensure!(
+                works.len() >= 2 && works.is_sorted_by(|a, b| a.0 < b.0),
+                Error::<T>::NotAPackage
+            );
+            let package = Self::package_name(&seller, &works);
+            ensure!(
+                !Packages::<T>::contains_key(package),
+                Error::<T>::AlreadyYours
+            );
+            let many = PackagesOf::<T>::get(seller);
+            ensure!(many < T::Rules::get().packages, Error::<T>::TooManyPackages);
+            ensure!(
+                works.iter().all(|w| Self::registered_to(*w, &seller)),
+                Error::<T>::NotYourWork
+            );
+            PackagesOf::<T>::insert(seller, many.checked_add(1).ok_or(Error::<T>::Overflow)?);
+            Packages::<T>::insert(package, Package { seller, works });
+            Self::deposit_event(Event::Packed { package, seller });
             Ok(())
         }
     }
@@ -623,32 +693,81 @@ pub mod pallet {
             Records::<T>::get(member).is_none_or(|record| record.allows(action, now))
         }
 
+        /// The name of a package of `seller` (first key): a hash over both,
+        /// so that nobody has another one's, and no file has such a name (a
+        /// file's is its SHA-256).
+        pub fn package_name(seller: &CoreId, works: &[ContentHash]) -> [u8; 32] {
+            let mut said = PACKAGE_TAG.to_vec();
+            said.extend_from_slice(&seller.0);
+            for work in works {
+                said.extend_from_slice(&work.0);
+            }
+            sp_io::hashing::blake2_256(&said)
+        }
+
+        /// Whether the registry has `item` as this seller's (first key), and
+        /// nothing is open about it.
+        fn registered_to(item: ContentHash, seller: &CoreId) -> bool {
+            !CaseOf::<T>::contains_key(seller, item)
+                && Works::<T>::get(item).is_some_and(|w| w.seller == *seller && !w.stolen)
+        }
+
         /// Whether `seller` (first key) can sell `item`: what the registry
-        /// knows is theirs alone, and nothing that is held. What it does not
-        /// know is no file sold here.
+        /// knows is theirs alone, and nothing that is held; a package only
+        /// if that is so for every work in it. What it does not know is no
+        /// file sold here.
         pub fn for_sale(item: &[u8; 32], seller: &CoreId) -> bool {
+            if let Some(package) = Packages::<T>::get(item) {
+                return package.seller == *seller
+                    && package
+                        .works
+                        .iter()
+                        .all(|w| Self::registered_to(*w, seller));
+            }
             let item = ContentHash(*item);
             !CaseOf::<T>::contains_key(seller, item)
                 && Works::<T>::get(item).is_none_or(|w| w.seller == *seller && !w.stolen)
         }
 
-        /// Whether the decider took `item` from `seller` (first key).
+        /// Whether the decider took `item` from `seller` (first key), or one
+        /// of the works in it: it was sold at one price, so all of it goes
+        /// back (ADR 0152).
         pub fn taken(item: &[u8; 32], seller: &CoreId) -> bool {
-            Taken::<T>::contains_key(ContentHash(*item), seller)
+            let taken = |work: &ContentHash| Taken::<T>::contains_key(work, seller);
+            Packages::<T>::get(item).map_or_else(
+                || taken(&ContentHash(*item)),
+                |package| package.works.iter().any(taken),
+            )
         }
 
-        /// Until when the earnings of `item` are held (rule 28).
+        /// Until when the earnings of `item` are held (rule 28); those of a
+        /// package as long as the ones of the newest work in it.
         pub fn free_from(item: &[u8; 32]) -> Option<Timestamp> {
-            let work = Works::<T>::get(ContentHash(*item))?;
-            work.registered
-                .checked_add(T::Rules::get().earnings_hold)
-                .ok()
+            let since = |work: &ContentHash| Works::<T>::get(work).map(|w| w.registered);
+            let newest = match Packages::<T>::get(item) {
+                Some(package) => package.works.iter().filter_map(since).max(),
+                None => since(&ContentHash(*item)),
+            };
+            newest?.checked_add(T::Rules::get().earnings_hold).ok()
         }
 
-        /// The most [`Pallet::allows`], [`Pallet::for_sale`] or
-        /// [`Pallet::free_from`] costs.
+        /// The most [`Pallet::allows`] costs.
         pub fn weight() -> Weight {
             T::DbWeight::get().reads(2)
+        }
+
+        /// The most [`Pallet::for_sale`] costs, or [`Pallet::taken`] and
+        /// [`Pallet::free_from`] together: a full package.
+        pub fn item_weight() -> Weight {
+            let each = u64::from(MOST_IN_PACKAGE).saturating_mul(2);
+            T::DbWeight::get()
+                .reads(each.saturating_add(3))
+                .saturating_add(Weight::from_parts(150_000_000, 0))
+        }
+
+        /// A full package asked for, the name made and two entries written.
+        pub fn pack_weight() -> Weight {
+            Self::step_weight().saturating_add(Self::item_weight())
         }
 
         /// Rounded up from what was measured on the runtime
@@ -743,6 +862,17 @@ pub mod pallet {
                         return Err("a case not found under its due day");
                     }
                 }
+            }
+            let mut packages = alloc::collections::BTreeMap::<CoreId, u32>::new();
+            for (name, package) in Packages::<T>::iter() {
+                if name != Self::package_name(&package.seller, &package.works) {
+                    return Err("a package under another name");
+                }
+                let many = packages.entry(package.seller).or_default();
+                *many = many.saturating_add(1);
+            }
+            if packages != PackagesOf::<T>::iter().collect() {
+                return Err("a seller with another number of packages");
             }
             if CaseOf::<T>::iter().count() != cases || DueOn::<T>::iter().count() != due {
                 return Err("a seller or a due day without its case");

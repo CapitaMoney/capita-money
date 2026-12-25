@@ -7,7 +7,7 @@
 // market and the payment of a shop's order use it.
 import { twox64, twox128 } from "./xxhash.js";
 import { blake2b } from "./blake2b.js";
-import { concat, hex } from "./keys.js";
+import { concat, fromHex, hex } from "./keys.js";
 
 const enc = new TextEncoder();
 export const MARKET = 30, WORKS = 31;
@@ -32,6 +32,8 @@ function u64(b, i = 0) {
   if (v > BigInt(Number.MAX_SAFE_INTEGER)) throw new RangeError("a number this app cannot count");
   return Number(v);
 }
+/** SCALE's short number, below 16384. */
+const compact = (n) => (n < 64 ? Uint8Array.of(n << 2) : Uint8Array.of(((n << 2) | 1) & 255, n >> 6));
 const whole = (n, what) => {
   if (!Number.isSafeInteger(n) || n < 0) throw new TypeError(`${what}: a whole number`);
   return n;
@@ -70,6 +72,19 @@ export function registerMany(items) {
   return concat(Uint8Array.of(WORKS, 9, items.length << 2), ...items.map((i) => bytes32(i, "item")));
 }
 
+/** Works one package takes (`pallet_capita_works::MOST_IN_PACKAGE`). */
+export const MOST_IN_PACKAGE = 50;
+/** The ledger wants each work once, in ascending order. */
+const inOrder = (works) => {
+  const ids = [...new Set(works.map((w) => hex(bytes32(w, "work"))))].sort();
+  if (ids.length !== works.length || ids.length < 2 || ids.length > MOST_IN_PACKAGE) throw new TypeError("works: 2 to 50, each once");
+  return ids.map(fromHex);
+};
+/** `works.pack(works)`: works of the seller sold together, one item at the market. */
+export const pack = (works) => { const all = inOrder(works); return concat(Uint8Array.of(WORKS, 10), compact(all.length), ...all); };
+/** The name of a package, the item its purchases name; `first`: the seller's first key. */
+export const packageName = (first, works) => blake2b(concat(enc.encode("capita/package/v1"), bytes32(first, "account"), ...inOrder(works)), 32);
+
 /** `works.object(number, reason)`: the seller objects in a held case; `reason`: hash of the words. */
 export const object = (number, reason) => concat(Uint8Array.of(WORKS, 2), u64le(whole(number, "number")), bytes32(reason, "reason"));
 
@@ -96,6 +111,8 @@ export const at = Object.freeze({
   casesOf: (first) => concat(prefix("Works", "CaseOf"), blake(bytes32(first, "account"))),
   /** A case by its number (`decodeCase`). */
   works: (number) => concat(prefix("Works", "Cases"), twox(u64le(whole(number, "number")))),
+  /** A package by its name (`decodePackage`). */
+  packed: (name) => concat(prefix("Works", "Packages"), blake(bytes32(name, "package"))),
   work: (item) => concat(prefix("Works", "Works"), blake(bytes32(item, "item"))),
   caseOf: (first, item) => concat(prefix("Works", "CaseOf"), blake(bytes32(first, "account")), blake(bytes32(item, "item"))),
 });
@@ -131,6 +148,14 @@ export function decodeCase(b) {
     seller: hex(b.slice(0, 32)), item: hex(b.slice(32, 64)), offered: u64(b, 64), stage,
     like: stage === "alike" ? hex(b.slice(73, 105)) : null, due: timed ? u64(b, end + 1) : null,
   };
+}
+
+/** A package { seller (first key, hex), works (hex, in ascending order) }, or null. */
+export function decodePackage(b) {
+  if (!b) return null;
+  const n = b[32] >> 2;
+  if (b[32] & 3 || n < 2 || b.length !== 33 + 32 * n) throw new RangeError("package: not the bytes this app knows");
+  return { seller: hex(b.slice(0, 32)), works: Array.from({ length: n }, (_, i) => hex(b.slice(33 + 32 * i, 65 + 32 * i))) };
 }
 
 /** A work in the registry { seller (first key, hex), registered, stolen }, or null. */

@@ -43,6 +43,9 @@ pub struct GoodsParams {
     pub check_within: Duration,
     /// Works of one seller waiting for the check or a decision, at most.
     pub open_offers: u32,
+    /// Packages one seller may register, at most. They stay for good: open
+    /// sales ask for them.
+    pub packages: u32,
     /// A buyer may give the licence away.
     pub gift: bool,
     /// A buyer may sell the licence on.
@@ -90,6 +93,9 @@ impl GoodsParams {
         }
         if self.open_offers == 0 {
             return Err(GoodsError::InvalidParams("open_offers: at least one"));
+        }
+        if self.packages > 10_000 {
+            return Err(GoodsError::InvalidParams("packages: at most 10000"));
         }
         if self.resale && !self.gift {
             return Err(GoodsError::InvalidParams(

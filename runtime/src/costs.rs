@@ -93,6 +93,37 @@ fn traders(n: u8) -> (AccountId, AccountId, [u8; 32]) {
     (buyer, seller, item)
 }
 
+/// A full package of `seller`'s works, which begin with `n`: its name.
+fn packed(n: u8, seller: &AccountId) -> Result<[u8; 32], BenchmarkError> {
+    let works = many(n, seller)?;
+    let package = Works::package_name(&id(seller), &works);
+    Works::pack(by(seller), works)?;
+    Ok(package)
+}
+
+/// As many works of `seller` as a package takes.
+fn many(
+    n: u8,
+    seller: &AccountId,
+) -> Result<
+    frame_support::BoundedVec<
+        ContentHash,
+        frame_support::traits::ConstU32<{ pallet_capita_works::MOST_IN_PACKAGE }>,
+    >,
+    BenchmarkError,
+> {
+    let mut works = Vec::new();
+    for w in 0..pallet_capita_works::MOST_IN_PACKAGE {
+        let mut item = [n; 32];
+        item[1..5].copy_from_slice(&w.to_be_bytes());
+        registered(ContentHash(item), id(seller));
+        works.push(ContentHash(item));
+    }
+    works
+        .try_into()
+        .map_err(|_| BenchmarkError::Stop("too many"))
+}
+
 fn registered(item: ContentHash, seller: CoreId) {
     pallet_capita_works::Works::<Runtime>::insert(
         item,
@@ -360,6 +391,75 @@ mod benchmarks {
             Market::buy(by(&buyer), seller, item, [0; 32], PRICE, Delivery::Digital)?;
         }
         assert!(stage(0).is_some());
+        Ok(())
+    }
+
+    /// A purchase of a full package: every work in it is asked for.
+    #[benchmark]
+    fn market_buy_package() -> Result<(), BenchmarkError> {
+        first_day();
+        let (buyer, seller, _) = traders(0);
+        let item = packed(0, &seller)?;
+        later::<Runtime>();
+        #[block]
+        {
+            Market::buy(by(&buyer), seller, item, [0; 32], PRICE, Delivery::Digital)?;
+        }
+        assert!(stage(0).is_some());
+        Ok(())
+    }
+
+    /// A block in which full packages are due, each paid.
+    #[benchmark]
+    fn market_block_of_packages() -> Result<(), BenchmarkError> {
+        first_day();
+        let mut sales = Vec::new();
+        for n in 0..5 {
+            let (buyer, seller, _) = traders(n);
+            let item = packed(n, &seller)?;
+            let number = pallet_capita_market::NextNumber::<Runtime>::get();
+            let way = Delivery::Digital;
+            Market::buy(by(&buyer), seller.clone(), item, [n; 32], PRICE, way)?;
+            Market::sent(by(&seller), number)?;
+            sales.push(number);
+        }
+        // Later than the hold on the earnings of new works.
+        for number in &sales {
+            let sale = pallet_capita_market::Purchases::<Runtime>::get(number);
+            let mut sale = sale.ok_or(BenchmarkError::Stop("no sale"))?;
+            sale.stage = capita_core::escrow::Stage::Accepted;
+            pallet_capita_market::Purchases::<Runtime>::insert(number, sale);
+        }
+        let due = pallet_capita_market::DueOn::<Runtime>::iter_keys()
+            .map(|(day, _)| day)
+            .min();
+        later::<Runtime>();
+        pallet_capita_market::DueFrom::<Runtime>::set(due);
+        #[block]
+        {
+            Market::on_initialize(1);
+        }
+        for number in sales {
+            assert_eq!(stage(number), Some(capita_core::escrow::Stage::Paid));
+        }
+        Ok(())
+    }
+
+    /// A seller registers a full package.
+    #[benchmark]
+    fn works_pack() -> Result<(), BenchmarkError> {
+        first_day();
+        let seller = member::<Runtime>("seller", 1);
+        let works = many(1, &seller)?;
+        let package = Works::package_name(&id(&seller), &works);
+        later::<Runtime>();
+        #[block]
+        {
+            Works::pack(by(&seller), works)?;
+        }
+        assert!(pallet_capita_works::Packages::<Runtime>::contains_key(
+            package
+        ));
         Ok(())
     }
 

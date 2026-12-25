@@ -108,6 +108,10 @@ impl pallet_capita_market::Goods for Goods {
     fn weight() -> Weight {
         Works::weight()
     }
+
+    fn item_weight() -> Weight {
+        Works::item_weight()
+    }
 }
 
 /// The accounts as the registry of works sees them.

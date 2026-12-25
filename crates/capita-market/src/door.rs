@@ -251,6 +251,8 @@ struct OfferText {
     age: Option<u8>,
     #[serde(default)]
     label: Option<u8>,
+    #[serde(default)]
+    parts: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -333,6 +335,7 @@ impl OfferText {
             declared: o.declared,
             age: o.age,
             label: o.label,
+            parts: o.parts.iter().map(|p| hex(p)).collect(),
         }
     }
 
@@ -383,6 +386,11 @@ impl OfferText {
             declared: self.declared,
             age: self.age,
             label: self.label,
+            parts: self
+                .parts
+                .iter()
+                .map(|p| bytes(p))
+                .collect::<Result<_, _>>()?,
         })
     }
 }
@@ -602,7 +610,7 @@ impl<T: Transport, K: Keep> Door<T, K> {
     pub fn own(&self, me: &str) -> Result<String, Problem> {
         let me: Account = bytes(me)?;
         let one = |o: &Arc<Offer>| {
-            let removed = self.phone.catalog().removed(&me, &o.id);
+            let removed = self.phone.catalog().down(&me, o);
             json!({
                 "hash": o.hash().map(|h| hex(&h)).ok(),
                 "offer": offer(o),
@@ -830,7 +838,8 @@ impl<T: Transport, K: Keep> Door<T, K> {
         Ok(self.phone.own_work(&bytes(item)?).is_some())
     }
 
-    /// Sends the buyer the key of the work an order paid for.
+    /// Sends the buyer the key of the work an order paid for, or the keys of
+    /// a package.
     ///
     /// # Errors
     /// `other-purchase`: not paid as offered; `gone`: the key is not on
@@ -841,7 +850,7 @@ impl<T: Transport, K: Keep> Door<T, K> {
     }
 
     /// Answers an order; `kind`: „note", „sent", „download" or „key"
-    /// ([`crate::order::WorkKey`] as text).
+    /// ([`crate::order::keys_text`]).
     ///
     /// # Errors
     /// No letter to answer.

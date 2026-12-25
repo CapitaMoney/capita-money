@@ -28,7 +28,7 @@ use crate::catalog::{Catalog, Found, Keep};
 use crate::chain::Ledger;
 use crate::net::{checked_offers, copy_all, copy_shelf, Asking, MarketError};
 use crate::offer::{FileRef, Offer};
-use crate::order::{amount, About, Answer, OrderLetter, Reply, Secret, Slip, WorkKey};
+use crate::order::{amount, keys_text, About, Answer, OrderLetter, Reply, Secret, Slip, WorkKey};
 use crate::rules::MarketRules;
 use crate::search::Query;
 use crate::shelf::{Desk, Head, Listed, Shelf, SignedShelf, MAX_DESKS, MAX_TRAIL};
@@ -586,7 +586,9 @@ impl<T: Transport, K: Keep> Phone<T, K> {
     /// [`Shelf::challenge`]. No change at all renews it.
     ///
     /// # Errors
-    /// An offer that does not hold, or more than the rules allow.
+    /// An offer that does not hold, or more than the rules allow; a new
+    /// package without the offers of its works ([`Offer::goes_with`]). One
+    /// that stood before and has lost a work ends with it.
     pub fn draft(
         &self,
         me: Account,
@@ -623,12 +625,22 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         }
         let extra = trail.len().saturating_sub(MAX_TRAIL);
         trail.drain(..extra);
+        let new: BTreeSet<[u8; 32]> = put.iter().map(|o| o.id).collect();
         for mut offer in put {
             offer.since = offers.get(&offer.id).map_or(today, |old| old.since);
             offer.check(rules)?;
             offers.insert(offer.id, offer);
         }
         offers.retain(|id, _| !end.contains(id));
+        let mut alone = Vec::new();
+        for offer in offers.values().filter(|o| o.is_package()) {
+            match offer.goes_with(|id| offers.get(id)) {
+                Err(e) if new.contains(&offer.id) => return Err(e),
+                Err(_) => alone.push(offer.id),
+                Ok(()) => {}
+            }
+        }
+        offers.retain(|id, _| !alone.contains(id));
         let offers: Vec<Offer> = offers.into_values().collect();
         let listed = offers
             .iter()
@@ -889,7 +901,8 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         Ok(out)
     }
 
-    /// Sends the buyer the key of the work an order paid for. Nothing is
+    /// Sends the buyer the key of the work an order paid for; for a package
+    /// the keys of all its works, in one answer, or none. Nothing is
     /// sent for a payment that does not fit the offer, and nothing before
     /// the ledger has the sale as sent: until then the buyer can still
     /// cancel, and a key cannot be taken back.
@@ -904,18 +917,35 @@ impl<T: Transport, K: Keep> Phone<T, K> {
             return Err(Fault::OtherPurchase("stage"));
         }
         let offer = ordered.offer.ok_or(Fault::Gone)?;
-        let own = self.own_work(&offer.id).ok_or(Fault::Gone)?;
-        if offer.work != Some(own.file) {
+        // The file a buyer can fetch: the one the offer names. For a work out
+        // of a package that is its own offer as it stands now; ended since,
+        // hosts still have the last one.
+        let shelf = self.catalog.own(me);
+        let named = |item: &[u8; 32]| {
+            if offer.is_package() {
+                shelf.iter().find(|o| o.id == *item).and_then(|o| o.work)
+            } else {
+                offer.work
+            }
+        };
+        let mut keys = Vec::new();
+        for item in offer.works() {
+            let own = self.own_work(&item).ok_or(Fault::Gone)?;
+            if named(&item).is_some_and(|file| file != own.file) {
+                return Err(Fault::Gone);
+            }
+            keys.push(WorkKey {
+                file: own.file,
+                key: own.key,
+            });
+        }
+        if keys.is_empty() {
             return Err(Fault::Gone);
         }
         let reply = Reply {
             about: About::Key,
             at: self.ledger.now(),
-            text: WorkKey {
-                file: own.file,
-                key: own.key,
-            }
-            .text(),
+            text: keys_text(&keys),
         };
         self.answer(me, order, &reply).await
     }

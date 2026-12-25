@@ -91,8 +91,11 @@ pub trait Goods {
     /// `account` is the first key it had: one person, one account, so a ban
     /// survives a new key and a new verification.
     fn allows(account: &CoreId, action: capita_goods::sanction::Action, now: Timestamp) -> bool;
-    /// The most one of them costs.
+    /// The most [`Goods::allows`] costs.
     fn weight() -> Weight;
+    /// The most [`Goods::for_sale`] costs, or [`Goods::taken`] and
+    /// [`Goods::free_from`] together: one item may stand for many works.
+    fn item_weight() -> Weight;
 }
 
 impl Goods for () {
@@ -109,6 +112,9 @@ impl Goods for () {
         true
     }
     fn weight() -> Weight {
+        Weight::zero()
+    }
+    fn item_weight() -> Weight {
         Weight::zero()
     }
 }
@@ -706,7 +712,8 @@ pub mod pallet {
         pub fn buy_weight() -> Weight {
             T::DbWeight::get()
                 .reads_writes(14, 8)
-                .saturating_add(T::Goods::weight().saturating_mul(3))
+                .saturating_add(T::Goods::weight().saturating_mul(2))
+                .saturating_add(T::Goods::item_weight())
                 .saturating_add(Weight::from_parts(620_000_000, 6_656))
         }
 
@@ -716,7 +723,7 @@ pub mod pallet {
         pub fn step_weight() -> Weight {
             T::DbWeight::get()
                 .reads_writes(13, 10)
-                .saturating_add(T::Goods::weight())
+                .saturating_add(T::Goods::item_weight())
                 .saturating_add(Weight::from_parts(300_000_000, 3_648))
                 .saturating_add(T::Ledger::pay_weight())
         }
