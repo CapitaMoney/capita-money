@@ -20,7 +20,6 @@ use image::imageops::FilterType;
 use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
 use std::io::Cursor;
 
-#[allow(dead_code)]
 #[path = "../../capita-safe/tests/samples/mod.rs"]
 mod samples;
 
