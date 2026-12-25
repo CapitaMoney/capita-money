@@ -13,7 +13,7 @@ Rules as code with tests (M1): `capita-core`. The same rules inside a Substrate 
 - [`docs/architecture.md`](docs/architecture.md) – components, data flows, trust boundaries, threat model
 - [`docs/adr/`](docs/adr/) – design decisions
 - [`docs/upstream-mapping.md`](docs/upstream-mapping.md) – what is reused from which project
-- [`rules/`](rules) – the rules as values: `alpha.toml` (the rules), `dev-fast.toml` (fast numbers for developers)
+- [`rules/`](rules) – the rules as values: `alpha.toml` (the rules), `dev-fast.toml` (fast numbers for developers), `app.toml` (how the app is laid out; no money rules, not read by the ledger)
 - [`crates/capita-core`](crates/capita-core) – the rules library (Rust, `no_std`)
 - [`crates/capita-credential`](crates/capita-credential) – claims of identity services: format, signed bytes, check (Rust, `no_std`)
 - [`crates/capita-person-key`](crates/capita-person-key) – the person key: canonical form of checked data, keyed function (Rust, `no_std`)

@@ -69,10 +69,13 @@ export async function walk(phone, { net = null, say = () => {} } = {}) {
   await step(on(`[data-go="name"]`), "name");
   await phone.type("#name-input", "Ada");
   await step(on(`button[type="submit"]`), "gift");
-  await step(on(`[data-go="home"]`), "home");
+  await step(on(`[data-go="first"]`), "home"); // the demo has nothing in the other rooms
   await step(on(`[data-go="verify"]`), "verify");
   await step(on("#verify-ways button"), "verified");
-  await step(on(`[data-go="home"]`), "home");
+  await step(on(`[data-go="onward"]`), "home");
+  for (const [room, front] of [["market", "market"], ["talk", "chats"], ["vote", "polls"], ["you", "you"], ["money", "home"]]) {
+    await step(`#rooms [data-room="${room}"]`, front);
+  }
   await step(on(`[data-go="receive"]`), "receive");
   if (!(await has("#qr svg, #qr canvas, #qr img"))) faults.push("receive: no code to scan");
   await step("#bar-back", "home");

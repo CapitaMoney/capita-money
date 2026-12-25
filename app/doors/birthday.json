@@ -1,0 +1,10 @@
+{
+  "id": "birthday",
+  "on": false,
+  "name": "A birthday gift",
+  "sentence": "Every birthday brings {units} by your age.",
+  "picture": "gift",
+  "first": "home",
+  "tour": ["home", "market", "chats"],
+  "hidden": []
+}

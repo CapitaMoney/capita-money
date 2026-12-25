@@ -17,6 +17,15 @@ const NAMES = { app: APP, unit: "Given", units: "Givens", initial: APP[0],
   // Where the web app lives: kudos links (features/kudos) lead there.
   web: "https://systr.app/" };
 
+/** The names of the rooms (core/rooms.js, ADR 0180), one line each; their German stands in lang/de.json. */
+export const ROOMS = Object.freeze({
+  money: "Money",
+  market: "Market",
+  talk: "Talk",
+  vote: "Vote",
+  you: "You",
+});
+
 /** The languages the app speaks, English first (the texts are written in it). */
 export const LANGUAGES = Object.freeze(["en", "de"]);
 /** Per language: how dates are written and the mark between whole and cents. */

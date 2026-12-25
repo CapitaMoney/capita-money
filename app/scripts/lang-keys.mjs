@@ -7,6 +7,9 @@
 // and what it has too much).
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { key, hasWords, SAID } from "../core/lang.js";
+import { ROOMS } from "../core/words.js";
+import { SAYS } from "../core/lock.js";
+import { DOORS } from "../doors/list.js";
 import { FEATURES } from "../features/list.js";
 import { KINDS, OTHER } from "../features/wallet/logic.js";
 import { STEP, FAULT } from "../features/voting/trustee.js";
@@ -46,7 +49,9 @@ export async function allKeys() {
   const keys = [
     ...markupKeys(read("index.html")),
     ...modules.flatMap((m) => [m.html ?? "", ...Object.values(m.parts ?? {})].flatMap(markupKeys)),
-    ...modules.flatMap((m) => [...(m.manifest.settings ?? []), ...(m.manifest.entries ?? [])].map((e) => e.label)),
+    ...modules.flatMap((m) => (m.manifest.entries ?? []).map((e) => e.label)),
+    ...Object.values(ROOMS), ...Object.values(SAYS).flat().filter(Boolean),
+    ...DOORS.map((id) => JSON.parse(read(`doors/${id}.json`))).flatMap((d) => [d.name, d.sentence]),
     ...["core", "native", "features"].flatMap(filesOf).flatMap((f) => codeKeys(read(f))),
     // Lists the screens put into the language as they show them.
     ...Object.values(KINDS).map((k) => k.line), OTHER,

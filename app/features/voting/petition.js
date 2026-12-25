@@ -23,7 +23,7 @@ export const html = `
     <p class="fine">With enough signatures a petition is discussed, checked against law and research, and put to a secret vote. Nobody sees who opened or signed it.</p>
     <ul class="list pick" id="petitions-list"></ul>
     <button class="link" id="petitions-more" hidden>Older petitions</button>
-    <button class="btn" id="petitions-new" data-go="petition-new" hidden>Start a petition</button>
+    <button class="btn" id="petitions-new" data-go="petition-new" data-lock="petition" hidden>Start a petition</button>
   </section>
   <section class="screen" data-screen="petition">
     <button class="back" data-back aria-label="Back">‹</button>
@@ -32,7 +32,7 @@ export const html = `
     <p id="petition-text"></p>
     <p class="card" id="petition-stage"></p>
     <div class="cam" id="petition-cam" hidden><video id="petition-video" playsinline muted></video></div>
-    <button class="btn primary" id="petition-sign" hidden>Sign</button>
+    <button class="btn primary" id="petition-sign" data-lock="petition" hidden>Sign</button>
     <p class="sub" id="petition-status" role="status"></p>
     <button class="btn" id="petition-passport" hidden>Check my passport</button>
     <button class="link fine" id="petition-now" hidden>Send now</button>

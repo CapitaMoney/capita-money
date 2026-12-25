@@ -6,6 +6,9 @@ const VERSION = "capita-dev";
 const FILES = ["./", "index.html", "app.js", "opening.js",
   // the core (ADR 0034 point 5)
   "core/index.js", "core/device.js", "core/store.js", "core/bus.js", "core/loader.js", "core/ui.js", "core/scan.js", "core/theme.js", "core/words.js", "core/lang.js", "core/content.js", "core/md.js",
+  // the rooms, the news, the lock and the doors (ADR 0180)
+  "core/rules.js", "core/rooms.js", "core/notes.js", "core/lock.js", "core/doors.js",
+  "doors/list.js", "doors/oneness.json", "doors/merchants.json", "doors/birthday.json", "doors/research.json", "doors/revolution.json",
   // the language tables (ADR 0047): read at start when the phone speaks one
   "lang/de.json",
   "chain/keys.js", "chain/ed25519.js", "chain/blake2b.js", "chain/calls.js", "chain/xxhash.js", "chain/light.js", "chain/price.js", "chain/prices.json", "chain/market.js", "chain/peers.js",

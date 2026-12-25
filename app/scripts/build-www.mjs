@@ -15,7 +15,9 @@ const SHIP = ["index.html", "app.js", "opening.js", "core", "sw.js", "manifest.w
   // the signed content packages (ADR 0041): this copy is the first mirror
   "content",
   // the language tables (ADR 0047)
-  "lang"];
+  "lang",
+  // the doors into the app (ADR 0180)
+  "doors"];
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out);
 for (const f of SHIP) {

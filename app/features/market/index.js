@@ -11,7 +11,6 @@ export const manifest = Object.freeze({
   title: "Market",
   screens: [],
   entries: [],
-  settings: [],
   parts: [],
   rules: ["market"],
   uses: [

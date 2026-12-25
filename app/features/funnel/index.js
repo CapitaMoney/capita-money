@@ -19,12 +19,12 @@ export const manifest = Object.freeze({
   id: "funnel",
   title: "Funnel notice",
   screens: ["funnel"],
+  room: "you",
   entries: [],
-  settings: [],
-  parts: ["home.top"],
+  parts: [],
   rules: ["funnel"],
-  uses: ["store", "bus", "words", "device.on", "device.hasKey", "device.account", "device.read"],
-  events: { on: ["core.screen.home"], emit: [] },
+  uses: ["store", "bus", "news", "words", "device.on", "device.hasKey", "device.account", "device.read"],
+  events: { on: ["core.look"], emit: [] },
 });
 
 export const html = `
@@ -45,37 +45,26 @@ export const html = `
     <p class="fine">{units} already sent stay where they went.</p>
   </section>`;
 
-export const parts = {
-  "home.top": `
-    <div class="card" id="funnel-notice" hidden>
-      <p class="label">Only you see this</p>
-      <p id="funnel-text"></p>
-      <div class="row">
-        <button class="btn small primary" data-go="funnel">Take back my account</button>
-        <button class="btn small" id="funnel-fine">All is well</button>
-      </div>
-    </div>`,
-};
+export const parts = {};
 
-/** How often the home screen asks the chain at most. */
+/** How often the chain is asked at most. */
 const EVERY_MS = 10 * 60 * 1000;
 
 export function install(core) {
   const { store, bus, words: W, device: D } = core;
   const t = W.t;
-  const $ = (sel) => document.querySelector(sel);
   let shown = null;
   let asked = 0;
   let asking = false;
 
   function paint() {
-    const show = shown && store.get("fine") !== shown.key;
-    $("#funnel-notice").hidden = !show;
-    if (show) {
-      $("#funnel-text").textContent = shown.others === 1
+    core.news("notice", shown && store.get("fine") !== shown.key ? {
+      kind: "safety", tag: shown.key, quiet: true, title: t("Only you see this"),
+      text: shown.others === 1
         ? t("Almost all of your last payout went to one address. 1 other person passes almost all of theirs to the same address.")
-        : t("Almost all of your last payout went to one address. {n} other people pass almost all of theirs to the same address.", { n: shown.others });
-    }
+        : t("Almost all of your last payout went to one address. {n} other people pass almost all of theirs to the same address.", { n: shown.others }),
+      do: [{ label: t("Take back my account"), go: "funnel" }, { label: t("All is well"), run: () => { store.set("fine", shown.key); paint(); } }],
+    } : null);
   }
 
   async function look() {
@@ -88,17 +77,13 @@ export function install(core) {
       shown = notice(pass, senders, RULES.noticeFrom);
       asked = Date.now();
     } catch {
-      // No network now: the home screen keeps what it saw last.
+      // No network now: what was seen last stays.
     } finally {
       asking = false;
     }
     paint();
   }
-  bus.on("core.screen.home", look);
-  $("#funnel-fine").addEventListener("click", () => {
-    if (shown) store.set("fine", shown.key);
-    paint();
-  });
+  bus.on("core.look", look);
 
   return { render: {} };
 }

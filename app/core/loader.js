@@ -5,12 +5,19 @@
 //   manifest  – what it is and what it needs (checked here):
 //     id        its folder's name; the prefix of its storage and its events
 //     title     a name for people
-//     screens   its screens: "name", or { id, account } where account is
-//               "need" (default: only with an account), "none" (only before
-//               one, like the first-minute screens) or "any"
+//     room      the room its screens are in (rooms.js, ADR 0180)
+//     screens   its screens: "name", or { id, account, room, front, alone } where
+//               account is "need" (default: only with an account), "none"
+//               (only before one, like the first-minute screens) or "any";
+//               room only if it is another one than the feature's; front:
+//               this is the room's front screen, where the bar leads;
+//               alone: the bar steps aside, a slip of the thumb must not
+//               end what runs there (a call, a check, the camera)
 //     start     a screen of its own shown once, right after a new account
-//     entries   buttons on the home screen: { place: "home", label, go }
-//     settings  buttons on the settings screen: { label, go }
+//     entries   rows on the front screens of the rooms: { room, label, go,
+//               lock? } (a room that is not there: the row stands in You)
+//     steps     { step: screen }: where a step that opens something is done
+//               (lock.js: "email", "id")
 //     parts     the slots of core screens it fills (SLOTS)
 //     rules     the namespaces of rules/alpha.toml whose values it follows
 //     uses      the core services it gets (SERVICES; "ui" = every "ui.*")
@@ -18,37 +25,47 @@
 //     styles    its own style sheets, next to index.js
 //   html      its screens (<section class="screen" data-screen="…">)
 //   parts     { slot: html } for the slots named in the manifest
-//   install(core) – called once its html is in place; answers
-//               { render: { screen: fn }, entries?, settings? } where an
-//               entry may carry visible() – the core shows it only then.
+//   install(core) – called once its html is in place; answers { render:
+//               { screen: fn }, entries?, steps?, filled? }: an
+//               entry may carry visible() – the core shows it only then;
+//               steps { id: () => whether this person has done it }; filled
+//               { room: () => whether there is something in it }.
 // The core loads the features named in features/list.js, in that order.
 // A feature that does not pass is left out and the rest still load.
 
 import { ID } from "./store.js";
 import { CORE_EVENTS, EVENT } from "./bus.js";
+import { STAY, isRoom } from "./rooms.js";
+import { STEPS } from "./lock.js";
+import { RULES } from "./rules.js";
 
 /** The core's own screens. */
 export const CORE_SCREENS = Object.freeze([
-  { id: "welcome", account: "none" },
-  { id: "name", account: "none" },
-  { id: "home", account: "need" },
-  { id: "settings", account: "need" },
-  { id: "scan", account: "need" },
+  { id: "welcome", account: "none", room: null },
+  { id: "name", account: "none", room: null },
+  { id: "home", account: "need", room: "money", front: true },
+  { id: "you", account: "need", room: "you", front: true },
+  { id: "settings", account: "need", room: "you" },
+  { id: "door", account: "need", room: "you" },
+  { id: "news", account: "need", room: STAY },
+  { id: "locked", account: "need", room: STAY },
+  { id: "scan", account: "need", room: STAY, alone: true },
 ]);
 
 /** Places on core screens that features fill (data-slot in index.html), in screen order. */
 export const SLOTS = Object.freeze([
   "welcome.join", "welcome.end",
   "home.top", "home.bottom",
+  "you.top",
   "settings.cards", "settings.about", "settings.more", "settings.end",
 ]);
 
 /** The core's services, by name; "device.*" are the exports of core/device.js plus "device.ready". */
 export const SERVICES = Object.freeze([
-  "go", "toast", "need", "scan", "store", "bus",
+  "go", "toast", "need", "scan", "store", "bus", "news", "shows",
   "task.run", "task.stop", "task.running",
   "account.name", "account.exists", "account.create", "account.reset",
-  "ui.plain", "ui.button", "ui.row", "ui.para", "ui.drawQr",
+  "ui.plain", "ui.button", "ui.row", "ui.para", "ui.drawQr", "ui.lock",
   "words",
   "content.book", "content.page", "content.render", "content.offerPeers",
   "device.ready",
@@ -56,9 +73,9 @@ export const SERVICES = Object.freeze([
 
 const ACCOUNT = ["need", "none", "any"];
 
-/** A feature's screens as { id, account }. */
+/** A feature's screens as { id, account, room, front }. */
 export function screensOf(m) {
-  return (m.screens ?? []).map((s) => (typeof s === "string" ? { id: s, account: "need" } : { account: "need", ...s }));
+  return (m.screens ?? []).map((s) => ({ account: "need", room: m.room ?? null, front: false, ...(typeof s === "string" ? { id: s } : s) }));
 }
 
 /** Throws with a plain reason if the manifest is not one the core can load as `id`. */
@@ -71,15 +88,22 @@ export function checkManifest(m, id) {
   for (const s of own) {
     if (!ID.test(s.id)) no(`screen "${s.id}" is not a name`);
     if (!ACCOUNT.includes(s.account)) no(`screen "${s.id}": account must be one of ${ACCOUNT.join(", ")}`);
+    if (!isRoom(s.room)) no(`screen "${s.id}": no room "${s.room}"`);
+    if (s.room === null && s.account === "need" && s.id !== m.start) no(`screen "${s.id}" is in no room`);
+    if (s.front && !RULES.rooms.includes(s.room)) no(`screen "${s.id}" is the front of no room`);
   }
   const mine = new Set(own.map((s) => s.id));
   if (mine.size !== own.length) no("a screen is named twice");
   if (m.start !== undefined && !mine.has(m.start)) no(`start "${m.start}" is not its own screen`);
   for (const e of m.entries ?? []) {
-    if (e.place !== "home") no(`entry "${e.label}": place must be "home"`);
+    if (!RULES.rooms.includes(e.room)) no(`entry "${e.label}": no room "${e.room}"`);
     if (!mine.has(e.go)) no(`entry "${e.label}" leads to "${e.go}", not its own screen`);
+    if (e.lock !== undefined && !(e.lock in RULES.unlock)) no(`entry "${e.label}": no lock "${e.lock}"`);
   }
-  for (const e of m.settings ?? []) if (!mine.has(e.go)) no(`setting "${e.label}" leads to "${e.go}", not its own screen`);
+  for (const [step, screen] of Object.entries(m.steps ?? {})) {
+    if (!STEPS.includes(step)) no(`no step "${step}"`);
+    if (!mine.has(screen)) no(`step "${step}" is done on "${screen}", not its own screen`);
+  }
   for (const p of m.parts ?? []) if (!SLOTS.includes(p)) no(`no slot "${p}"`);
   for (const r of m.rules ?? []) if (!/^[a-z][a-z0-9_]*$/.test(r)) no(`rule namespace "${r}" is not a name`);
   for (const u of m.uses ?? []) {
@@ -103,7 +127,7 @@ export function checkManifest(m, id) {
  * those left out with the reason.
  */
 export function assemble(list, modules) {
-  const screens = new Map(CORE_SCREENS.map((s) => [s.id, { ...s, owner: "core" }]));
+  const screens = new Map(CORE_SCREENS.map((s) => [s.id, { front: false, ...s, owner: "core" }]));
   const features = [];
   const skipped = [];
   const seen = new Set();
@@ -119,6 +143,8 @@ export function assemble(list, modules) {
       const own = screensOf(m);
       const taken = own.find((s) => screens.has(s.id));
       if (taken) throw new Error(`${id}: screen "${taken.id}" belongs to ${screens.get(taken.id).owner}`);
+      const front = own.find((s) => s.front && [...screens.values()].some((o) => o.front && o.room === s.room));
+      if (front) throw new Error(`${id}: the room "${front.room}" has its front screen`);
       const html = mod.html ?? "";
       for (const s of own) if (!html.includes(`data-screen="${s.id}"`)) throw new Error(`${id}: no html for screen "${s.id}"`);
       for (const p of m.parts ?? []) if (typeof mod.parts?.[p] !== "string") throw new Error(`${id}: no html for slot "${p}"`);

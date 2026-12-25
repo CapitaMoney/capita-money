@@ -42,7 +42,7 @@ After one minute the person has: the app, a name, 1.00 Capita, and one clear nex
 | Amount | how much | keypad; "Available: …"; Send button carries the amount; refuses more than is there |
 | Sent | confirmation | tick, amount, name |
 | History | all lines | "Welcome gift", "Verification", "Your Capita", "From Anna", "To Ben" with day and amount |
-| Settings | the rest | name; lost phone; about the experiment; days left of the verification |
+| Settings (in the room You; rooms: [ADR 0180](adr/0180-app-shell.md)) | the rest | name; lost phone; about the experiment; days left of the verification |
 
 Later, not in the alpha: buy Capita with euros (GNU Taler, ADR 0004, 2discuss N); market for digital goods; chat.
 
