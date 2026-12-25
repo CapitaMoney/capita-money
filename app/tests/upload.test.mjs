@@ -208,7 +208,7 @@ test("a hundred files: five rounds, two confirmations each, a price step", async
   const o = w.shelf.get(sha("LA LA 7"));
   assert.deepEqual([o.price, o.label, o.category, o.title, o.lang, o.sample.bytes, o.photos], [7, 2, 1, "song 7", "de", 4, []]);
   assert.equal(w.files.size, 0, "nothing is left lying about");
-  assert.deepEqual(list[0].others, [{ role: { size: 1080 }, ending: "mp3", bytes: 7 }]);
+  assert.deepEqual(list[0].others, [{ role: { size: 1080 }, ending: "mp3", bytes: 7, take: 1 }]);
   // The market's module never sees the queue's entries.
   assert.deepEqual(opened()[3].map(([n]) => n), ["s-1"]);
   const sale = await engine.onSale();
@@ -218,6 +218,23 @@ test("a hundred files: five rounds, two confirmations each, a price step", async
   assert.equal(w.acts.length, 5);
   // `changes_per_day`: a full shelf fits into one day.
   assert.ok(Math.ceil(RULES.most / RULES.openOffers) <= RULES.changesPerDay);
+});
+
+test("another of the files made of a source becomes a work of its own", async () => {
+  // Two papers of one pattern: the same file picked twice, `take` says which.
+  const papers = async (f) => {
+    const data = new TextEncoder().encode((await f.text()).toUpperCase()), letter = data.slice(0, 5);
+    const one = (role, d) => ({ role, ending: "pdf", mime: "application/pdf", bytes: d.length, sha256: sha(d), data: d });
+    return { kind: "practical", facts: [], notes: [], files: [one({ paper: "a4" }, data), one({ paper: "letter" }, letter), one("preview", data.slice(0, 4))] };
+  };
+  const w = world(), { up } = app(w, { make: papers }), pattern = file("bag.svg", "pattern");
+  const list = async () => up.run();
+  await up.add([pattern, { file: pattern, title: "bag, letter", take: 1 }, { file: pattern, take: 2 }], all);
+  const [a4, letter, none] = await list();
+  assert.deepEqual([a4.state, letter.state, none.state, none.why, none.about], ["done", "done", "refused", "field", "take"]);
+  assert.deepEqual([a4.item, letter.item], [sha("PATTERN"), sha("PATTE")]);
+  assert.deepEqual([a4.others.map((o) => o.take), letter.others.map((o) => o.take)], [[1], [0]]);
+  assert.equal(w.shelf.size, 2);
 });
 
 test("bad files stop none of the others, and each says why", async () => {

@@ -208,13 +208,15 @@ export function upload({ D, rules, ready, db, read, lookOver, act, change, told,
     return all;
   }
   /** What the seller chose and the made file contains. */
-  const choice = (r) => ({ title: r.title, beside: r.beside, sample: r.sample });
+  const choice = (r) => ({ title: r.title, beside: r.beside, sample: r.sample, take: r.take ?? 0 });
+  /** The files a source gives that can be sold, the best first. */
+  const mains = (good) => good.files.filter((f) => !FREE.includes(f.role));
   /** Made ready: { good, work, sample } – throws what the file is refused for. */
-  async function make(r, { title, beside, sample: wanted } = choice(r)) {
+  async function make(r, { title, beside, sample: wanted, take = 0 } = choice(r)) {
     const src = await source(r);
     if (!src) return null;
     const how = { ...rules.formats, file_bytes: MAX_WORK, sample_bytes: rules.sampleBytes };
-    const main = (good) => good.files.find((f) => !FREE.includes(f.role));
+    const main = (good, n = 0) => mains(good)[n];
     const good = await goods.ready(src.source, r.name, {
       beside: { ...beside, title },
       subtitles: r.src.filter((s) => s.as.startsWith("sub-")).map((s) => src[s.as]),
@@ -227,7 +229,8 @@ export function upload({ D, rules, ready, db, read, lookOver, act, change, told,
       }));
       if (sample.bytes > rules.sampleBytes) throw fail("sample", "too-large");
     } else if (wanted === "auto") sample = good.files.find((f) => FREE.includes(f.role)) ?? null;
-    const work = main(good);
+    const work = main(good, take);
+    if (!work) throw fail("field", "take");
     if (sample?.sha256 === work.sha256) {
       // All of it for nothing: the seller's own choice is refused, a work
       // too short for a piece of it goes without.
@@ -343,7 +346,7 @@ export function upload({ D, rules, ready, db, read, lookOver, act, change, told,
       const { good, work, sample } = got, item = work.sha256;
       Object.assign(r, {
         item, how: choice(r), kind: good.kind, facts: good.facts, notes: good.notes, made: { work: about(work), sample: about(sample) },
-        others: good.files.filter((f) => f !== work && f !== sample).map(({ role, ending, bytes }) => ({ role, ending, bytes })),
+        others: good.files.filter((f) => f !== work && f !== sample).map((f) => ({ role: f.role, ending: f.ending, bytes: f.bytes, take: FREE.includes(f.role) ? null : mains(good).indexOf(f) })),
       });
       if (twin()) { await refuse(r, "twice", twin().name); continue; }
       if (!await stands(r)) continue;
@@ -545,7 +548,9 @@ export function upload({ D, rules, ready, db, read, lookOver, act, change, told,
 
   const view = (r) => ({
     n: r.n, name: r.name, size: r.size, title: r.title, text: r.text, category: r.category, label: r.label, lang: r.lang, price: r.price, age: r.age,
-    state: r.state, why: r.why, about: r.about, item: r.item, kind: r.kind, facts: r.facts, notes: r.notes, others: r.others ?? [],
+    state: r.state, why: r.why, about: r.about, item: r.item, kind: r.kind, facts: r.facts, notes: r.notes,
+    /** Made besides (another paper, the lossless sound …): not sold, unless the same file is picked again with this `take`. */
+    others: r.others ?? [], take: r.take ?? 0,
     sample: r.made?.sample ? r.made.sample.bytes : null, found: r.found ?? null,
     /** Held at the ledger: „same-file" or „alike" – until `due` (seconds) the seller may `object` –, or „objected". */
     held: r.held ?? null, due: r.held ? r.due ?? null : null,
@@ -554,7 +559,7 @@ export function upload({ D, rules, ready, db, read, lookOver, act, change, told,
   });
   const list = () => (rows ?? []).map(view);
 
-  const FIELDS = ["title", "text", "category", "label", "lang", "price", "age", "declared", "sample", "beside", "sure"];
+  const FIELDS = ["title", "text", "category", "label", "lang", "price", "age", "declared", "sample", "beside", "take", "sure"];
   function clean(r, given) {
     for (const k of FIELDS) if (given[k] !== undefined && k !== "price" && !(k === "sample" && isBlob(given.sample))) r[k] = given[k];
     if ((given.title ?? given.text) !== undefined) r.sure = given.sure === true;
@@ -570,9 +575,11 @@ export function upload({ D, rules, ready, db, read, lookOver, act, change, told,
     /**
      * Puts files into the queue. `files`: a File each, or { file, title,
      * text, category, label, lang, price, age, sample, subtitles, beside,
-     * sure }; `all`: the same for all of them. `price`: cents, or { from,
+     * take, sure }; `all`: the same for all of them. `price`: cents, or { from,
      * by }: a step per file. `sample`: "auto" (a short piece or a small
-     * picture, where the kind has one), "none", or a file. `declared`: the
+     * picture, where the kind has one), "none", or a file. `take`: which
+     * of the files made of it is this work (0: the first; see `others`), so
+     * the same file picked twice gives two works for one package. `declared`: the
      * seller says that nothing banned is offered. Answers the new entries;
      * what cannot stand is refused at once and says why.
      */
@@ -620,7 +627,7 @@ export function upload({ D, rules, ready, db, read, lookOver, act, change, told,
       if (isBlob(given.sample)) throw fail("field", "sample");
       // They are in the made file, whose hash the ledger may know.
       const isMade = UNDER_WAY.includes(r.state) || (r.made && !!await file(r, "work"));
-      for (const k of ["sample", "beside"]) if (given[k] !== undefined && isMade && given.file === undefined) throw fail("on-the-way", k);
+      for (const k of ["sample", "beside", "take"]) if (given[k] !== undefined && isMade && given.file === undefined) throw fail("on-the-way", k);
       if (given.file !== undefined) {
         if (!isBlob(given.file) || !given.file.size) throw fail("empty");
         if (!["waiting", "refused"].includes(r.state)) throw fail("on-the-way");

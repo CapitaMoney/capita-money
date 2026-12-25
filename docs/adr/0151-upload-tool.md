@@ -38,7 +38,7 @@ All of it hangs on `engine` of the market feature (`app/features/market/market.j
 | `engine.onSale()` | the own works on the shelf: offer, whether taken down, whether this phone has the key, what the upload still does |
 | `engine.sent(order)` | sends the key and marks the order; `no-key`: the phone that put the work on sale has it |
 
-Show before the seller publishes: `notes` (what was left out of a file), `others` (papers and sizes made besides; packages, task 2.77, will hold them), the price of each file.
+Show before the seller publishes: `notes` (what was left out of a file), `others` (papers and sizes made besides; picked once more with `take` they are works of their own and go into a package, [ADR 0152](0152-packages.md)), the price of each file.
 
 Reasons (`why`): those of the formats and the safety check (`damaged`, `program`, `too-large` …), of an offer (`field`, `banned`, `doubt`, `not-declared`), and of the queue: `empty`, `twice`, `taken`, `sample`, `too-many`, `too-much`, `ledger`, `lapsed`, `unreadable`, `forbidden`; waiting: `file`, `other-file`, `no-place`, `no-check`, `tomorrow` (too many unreadable files today), `same-file` and `alike` (held: `due`, `found.earlier`, `found.percent`), `objected`, `later`, or the code of a host.
 
@@ -67,7 +67,7 @@ Two fresh readers, one for the money and keys, one for the queue, tried to break
 
 ## What this does not do
 - **No screen, no words** for the reasons yet.
-- **One work per offer.** The second paper size of a pattern, the lossless original, the big and the small picture are made and named, not sold: packages (2.77).
+- **One work per offer.** The second paper size of a pattern, the lossless original, the big and the small picture are made and named, not sold by themselves; since [ADR 0152](0152-packages.md) the seller can pick the file once more for another of them, and sell both as a package.
 - **Many files into one book** stay a job for the computer (`tools/book`).
 - **Personal marks** (ADR 0163) are not connected: hosts keep the work without a mark. How the marked copy reaches the buyer is decided with the screens (`marks.handover`).
 - **The key lives on the phone that locked the work.** Another phone of the seller sells by uploading the file once more: a new key, and the offer names a new file. Buyers of the old one still need the first phone.
