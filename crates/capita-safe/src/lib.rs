@@ -23,6 +23,7 @@
 //! | [`zipped`] | archives with limits: size, count, names |
 //! | [`xml`] | XML without its dangers, read and written anew |
 //! | [`office`] | letters and tables (DOCX, XLSX, ODT, ODS): no macros, nothing from outside |
+//! | [`drawn`] | what the pages of a PDF are drawn with |
 //! | [`svg`] | drawings that only draw |
 //! | [`music`] | sheet music that only plays |
 //! | [`mp3`] | the frames of an MP3 |
@@ -33,7 +34,9 @@
 #![forbid(unsafe_code)]
 
 pub mod boxes;
+pub mod drawn;
 pub mod film;
+mod formula;
 pub mod mp3;
 pub mod music;
 pub mod office;

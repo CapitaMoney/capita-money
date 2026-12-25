@@ -2219,6 +2219,7 @@ name = "capita-safe"
 version = "0.1.0"
 dependencies = [
  "capita-hostile",
+ "lopdf",
  "quick-xml",
  "zip",
 ]

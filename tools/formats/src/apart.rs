@@ -41,6 +41,17 @@ impl Apart {
             .next()
             .and_then(|a| serde_json::from_slice::<Result<Good, Said>>(&a).ok())
             .ok_or_else(|| lost("its reader gave no answer".into()))??;
+        // the process that read a stranger's file may be in its hands: what it
+        // says becomes the name of a file here
+        let named = good.files.iter().all(|f| {
+            let plain = |t: &str, most: usize| {
+                t.len() <= most && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            };
+            plain(&f.ending, 8) && plain(f.role.suffix().trim_start_matches('.'), 60)
+        });
+        if !named {
+            return Err(lost("its reader gave a name that is none".into()));
+        }
         for f in &mut good.files {
             f.bytes = answer
                 .next()

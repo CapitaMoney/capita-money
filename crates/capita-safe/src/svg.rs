@@ -75,6 +75,9 @@ const ELEMENTS: &[&str] = &[
 const SILENT: &[&str] = &["metadata", "namedview", "view", "cursor"];
 
 /// Words before a bracket that calculate, colour or place, but never load.
+/// Most rules of a style that lead to shapes.
+const RULES: usize = 2_000;
+
 const FUNCTIONS: &[&str] = &[
     "rgb",
     "rgba",
@@ -261,25 +264,34 @@ fn styles(bytes: &[u8]) -> Result<(), Refusal> {
     walk(bytes, &mut |part| {
         match part {
             Part::Open(tag) => {
+                // a style is letters alone: something between them could
+                // hide them from this look
+                if path.last() == Some(&true) {
+                    return Err(bad_style());
+                }
                 path.push(tag.local().eq_ignore_ascii_case("style"));
-                style.clear();
             }
             Part::Text(t) if path.last() == Some(&true) => style.push_str(t),
             Part::Text(_) => {}
             Part::Close => {
-                if path.pop() == Some(true)
-                    && !stays_inside(&style.replace("<!--", "").replace("-->", ""))
-                {
-                    return Err(Refusal::new(
-                        "style",
-                        "the style of the drawing loads something or holds more than colours and lines; save it as plain SVG",
-                    ));
+                if path.pop() == Some(true) {
+                    let style = std::mem::take(&mut style);
+                    let style = style.replace("<!--", "").replace("-->", "");
+                    if !stays_inside(&style) {
+                        return Err(bad_style());
+                    }
                 }
-                style.clear();
             }
         }
         Ok(())
     })
+}
+
+fn bad_style() -> Refusal {
+    Refusal::new(
+        "style",
+        "the style of the drawing loads something or holds more than colours and lines; save it as plain SVG",
+    )
 }
 
 fn attributes(tag: &mut Tag, left_out: &mut BTreeSet<String>) {
@@ -397,27 +409,124 @@ struct Node {
     refs: Vec<String>,
 }
 
+/// A name as browsers look for it: empty signs gone, `%61` as `a`.
+fn names(after: &str) -> [String; 2] {
+    let raw: String = after.chars().filter(|c| !c.is_control()).collect();
+    let raw = raw.trim().to_owned();
+    let mut bytes = Vec::with_capacity(raw.len());
+    let mut rest = raw.as_bytes();
+    while let Some((first, more)) = rest.split_first() {
+        let sign = more
+            .get(..2)
+            .filter(|_| *first == b'%')
+            .and_then(|two| std::str::from_utf8(two).ok())
+            .and_then(|two| u8::from_str_radix(two, 16).ok());
+        bytes.push(sign.unwrap_or(*first));
+        rest = more.get(sign.map_or(0, |_| 2)..).unwrap_or_default();
+    }
+    let read = String::from_utf8_lossy(&bytes).into_owned();
+    [raw, read]
+}
+
 /// `#names` a value leads to.
 fn targets(value: &str, href: bool) -> Vec<String> {
     if href {
-        return value
-            .strip_prefix('#')
-            .map(str::to_owned)
-            .into_iter()
-            .collect();
+        let after = value.trim_start().strip_prefix('#');
+        return after.into_iter().flat_map(names).collect();
     }
-    value
-        .split("url(")
-        .skip(1)
+    let small = value.to_ascii_lowercase();
+    small
+        .match_indices("url(")
+        .filter_map(|(at, word)| value.get(at.saturating_add(word.len())..))
         .filter_map(|after| {
-            let name = after
-                .trim_start()
-                .trim_start_matches(['"', '\''])
-                .strip_prefix('#')?;
-            let end = name.find(['"', '\'', ')', ' '])?;
-            name.get(..end).map(str::to_owned)
+            let after = after.trim_start();
+            let quote = after.chars().next().filter(|c| matches!(c, '"' | '\''));
+            let after = after.trim_start_matches(['"', '\'']);
+            let name = after.trim_start().strip_prefix('#')?;
+            // without an end it goes on to the end of the value
+            let end = name.find(quote.unwrap_or(')')).unwrap_or(name.len());
+            name.get(..end)
         })
+        .flat_map(names)
         .collect()
+}
+
+/// A rule of a style sheet that leads to shapes: whom it concerns, where to.
+struct Rule {
+    /// Each: classes, names and elements that all have to fit.
+    whom: Vec<Vec<String>>,
+    to: Vec<String>,
+}
+
+impl Rule {
+    fn fits(&self, tag: &Tag) -> bool {
+        let classes: Vec<&str> = tag
+            .get("class")
+            .unwrap_or_default()
+            .split_whitespace()
+            .collect();
+        self.whom.iter().any(|all| {
+            all.iter().all(|one| match one.split_at_checked(1) {
+                Some((".", class)) => classes.contains(&class),
+                Some(("#", id)) => tag.get("id") == Some(id),
+                _ => tag.name.eq_ignore_ascii_case(one),
+            })
+        })
+    }
+}
+
+/// The rules of a style sheet that lead to shapes. What this look does not
+/// understand of a selector it leaves away: then it fits more than it would.
+fn rules(sheet: &str) -> Result<Vec<Rule>, Refusal> {
+    let mut out = Vec::new();
+    let mut rest = sheet;
+    while let Some((whom, after)) = rest.split_once('{') {
+        // a rule without an end goes on to the end of the sheet
+        let (what, after) = after.split_once('}').unwrap_or((after, ""));
+        if what.contains('{') {
+            return Err(bad_style());
+        }
+        rest = after;
+        let to = targets(what, false);
+        if to.is_empty() {
+            continue;
+        }
+        if out.len() >= RULES {
+            return Err(Refusal::too_much("rules in a style"));
+        }
+        // what stands in brackets narrows further
+        let (mut deep, mut bare) = (0u32, String::new());
+        for c in whom.chars() {
+            match c {
+                '(' | '[' => deep = deep.saturating_add(1),
+                ')' | ']' => deep = deep.saturating_sub(1),
+                c if deep == 0 => bare.push(c),
+                _ => {}
+            }
+        }
+        let whom = bare.split(',').map(one_selector).collect();
+        out.push(Rule { whom, to });
+    }
+    Ok(out)
+}
+
+/// `g.a > path.b:hover` as `path`, `.b`.
+fn one_selector(selector: &str) -> Vec<String> {
+    let last = selector
+        .split(|c: char| c.is_whitespace() || matches!(c, '>' | '+' | '~'))
+        .rfind(|s| !s.is_empty())
+        .unwrap_or_default();
+    let mut parts: Vec<String> = vec![String::new()];
+    for c in last.chars() {
+        if matches!(c, '.' | '#' | ':') {
+            parts.push(String::new());
+        }
+        if let Some(part) = parts.last_mut() {
+            part.push(c);
+        }
+    }
+    parts.retain(|p| !p.is_empty() && !p.starts_with(':') && p != "*");
+    parts
 }
 
 /// A shape may be shown many times by its name, inside others that are shown
@@ -426,6 +535,18 @@ fn grows(bytes: &[u8]) -> Result<(), Refusal> {
     let mut nodes: Vec<Node> = Vec::new();
     let mut names: HashMap<String, usize> = HashMap::new();
     let mut path: Vec<usize> = Vec::new();
+    let mut sheet = String::new();
+    let mut in_style = false;
+    walk(bytes, &mut |part| {
+        match part {
+            Part::Open(tag) => in_style = tag.name == "style",
+            Part::Text(t) if in_style => sheet.push_str(t),
+            Part::Text(_) => {}
+            Part::Close => in_style = false,
+        }
+        Ok(())
+    })?;
+    let rules = rules(&sheet)?;
     walk(bytes, &mut |part| {
         match part {
             Part::Open(tag) => {
@@ -437,6 +558,12 @@ fn grows(bytes: &[u8]) -> Result<(), Refusal> {
                     .attributes
                     .iter()
                     .flat_map(|(n, v)| targets(v, local(n) == "href"))
+                    .chain(
+                        rules
+                            .iter()
+                            .filter(|r| r.fits(tag))
+                            .flat_map(|r| r.to.iter().cloned()),
+                    )
                     .collect();
                 if let Some(id) = tag.get("id") {
                     names.entry(id.to_owned()).or_insert(me);
@@ -556,6 +683,66 @@ mod tests {
             let no = cleaned(&format!("<style>{bad}</style>")).unwrap_err();
             assert_eq!(no.code, "style", "{bad}");
         }
+    }
+
+    #[test]
+    fn nothing_hides_in_a_style() {
+        for bad in [
+            "@import url(http://x)<title/>",
+            "rect{fill:url(http://x)}<style>a{}</style>",
+        ] {
+            let no = cleaned(&format!("<style>{bad}</style>")).unwrap_err();
+            assert_eq!(no.code, "style", "{bad}");
+        }
+    }
+
+    /// Forty times twice the one before, by every way to a name.
+    #[test]
+    fn what_grows_by_other_ways_is_refused() {
+        let grown = |one: &dyn Fn(u32) -> String, style: &str| {
+            let mut all = format!("{style}<pattern id='a0'><rect/></pattern>");
+            for n in 1..40 {
+                all.push_str(&format!("<pattern id='a{n}'>{0}{0}</pattern>", one(n)));
+            }
+            cleaned(&all).map_err(|e| e.code)
+        };
+        let before = |n: u32| n.saturating_sub(1);
+        for one in [
+            (&|n| format!("<use href='#%61{}'/>", before(n))) as &dyn Fn(u32) -> String,
+            &|n| format!("<use href='#a{}&#10; '/>", before(n)),
+            &|n| format!("<rect fill='URL(#a{})'/>", before(n)),
+            &|n| format!("<rect fill='url( \"#%61{}\")'/>", before(n)),
+            &|n| format!("<rect fill='url(#a{}'/>", before(n)),
+        ] {
+            assert_eq!(grown(one, "").unwrap_err(), "bomb", "{}", one(1));
+        }
+        let sheet = |whom: &dyn Fn(u32) -> String| {
+            let all: String = (1..40)
+                .map(|n| format!("{}{{fill:Url(#a{})}}", whom(n), before(n)))
+                .collect();
+            format!("<style>{all}</style>")
+        };
+        let class = |n| format!("<rect class='x c{n}' id='i{n}'/>");
+        for whom in [
+            (&|n| format!(".c{n}")) as &dyn Fn(u32) -> String,
+            &|n| format!("b, svg > rect.c{n}:not(.q)"),
+            &|n| format!("#i{n}"),
+        ] {
+            assert_eq!(
+                grown(&class, &sheet(whom)).unwrap_err(),
+                "bomb",
+                "{}",
+                whom(1)
+            );
+        }
+        assert_eq!(
+            cleaned("<style>.a{.b{fill:url(#c)}}</style>")
+                .unwrap_err()
+                .code,
+            "style"
+        );
+        // as drawing programs write it
+        assert!(cleaned("<style>.c1{fill:url(#g)}.c2{clip-path:url(#k)}</style><clipPath id='k'><rect class='c1'/></clipPath><g class='c2'><path class='c1'/></g>").is_ok());
     }
 
     #[test]

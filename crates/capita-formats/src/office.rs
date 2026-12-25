@@ -9,7 +9,7 @@
 
 use crate::{many, picture, Good, Kind, Made, Role, Said};
 use capita_safe::office::{check, is_private_relation, kind, Kind as Office};
-use capita_safe::xml::{rewrite, Fate, Tag, Writer};
+use capita_safe::xml::{local, rewrite, Fate, Tag, Writer};
 use capita_safe::zipped::{zip, Piece};
 use capita_safe::Refusal;
 use std::collections::BTreeSet;
@@ -24,6 +24,8 @@ fn is_private(name: &str) -> bool {
         || small.starts_with("meta-inf/documentsignatures")
         || small.starts_with("_xmlsignatures/")
         || small == "layout-cache"
+        // names and accounts of those who wrote comments
+        || small == "word/people.xml"
         // what Office draws from an SVG lies beside it as PNG
         || small.ends_with(".svg")
         || (small.starts_with("customxml/") && !small.contains("/_rels/"))
@@ -45,14 +47,14 @@ fn leads_to_private(target: &str) -> bool {
 }
 
 fn microsoft(piece: &Piece, gone: &mut BTreeSet<String>) -> Result<Vec<u8>, Refusal> {
-    let relations = piece.name.ends_with(".rels");
+    let relations = piece.name.to_lowercase().ends_with(".rels");
     let types = piece.name == "[Content_Types].xml";
     let mut judge = |tag: &mut Tag| {
         let name = tag.local().to_owned();
         if relations && name == "Relationship" {
-            let private = tag.get("Type").is_some_and(is_private_relation)
-                || (tag.get("TargetMode") != Some("External")
-                    && tag.get("Target").is_some_and(leads_to_private));
+            let private = tag.only("Type")?.is_some_and(is_private_relation)
+                || (tag.only("TargetMode")? != Some("External")
+                    && tag.only("Target")?.is_some_and(leads_to_private));
             if private {
                 gone.insert(format!(
                     "{}#{}",
@@ -62,7 +64,7 @@ fn microsoft(piece: &Piece, gone: &mut BTreeSet<String>) -> Result<Vec<u8>, Refu
                 return Ok(Fate::Drop);
             }
         }
-        if types && name == "Override" && tag.get("PartName").is_some_and(leads_to_private) {
+        if types && name == "Override" && tag.only("PartName")?.is_some_and(leads_to_private) {
             return Ok(Fate::Drop);
         }
         Ok(match name.as_str() {
@@ -75,8 +77,15 @@ fn microsoft(piece: &Piece, gone: &mut BTreeSet<String>) -> Result<Vec<u8>, Refu
                 Fate::Keep
             }
             _ => {
-                // numbers of single sittings of the writer
-                tag.attributes.retain(|(n, _)| !n.starts_with("w:rsid"));
+                // numbers of single sittings of the writer; who counted last;
+                // the accounts of those who wrote comments
+                let person = name == "person";
+                tag.attributes.retain(|(n, _)| {
+                    let n = local(n);
+                    !n.starts_with("rsid")
+                        && n != "refreshedBy"
+                        && !(person && matches!(n, "userId" | "providerId"))
+                });
                 Fate::Keep
             }
         })

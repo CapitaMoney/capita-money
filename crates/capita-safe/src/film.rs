@@ -357,9 +357,7 @@ fn pictures(sample: &mut Sample<'_>, len: usize) -> Result<(), Refusal> {
         let end = from.saturating_add(size);
         let unit = sample.bytes.get(from..end).ok_or_else(wrong)?;
         let kind = unit.first().map_or(0, |b| b & 31);
-        // 5: words of any kind, in them the settings of the program or the
-        // place where the film was made
-        let note = kind == 6 && unit.get(1) == Some(&5);
+        let note = kind == 6 && !only_timing(unit.get(1..).unwrap_or_default());
         if matches!(kind, 1..=11 | 13..=15 | 19 | 20) && !note {
             kept.push(at..end);
         }
@@ -379,6 +377,52 @@ fn pictures(sample: &mut Sample<'_>, len: usize) -> Result<(), Refusal> {
         sample.bytes = Cow::Owned(new);
     }
     Ok(())
+}
+
+/// `true` if the messages beside a picture say only when and how to show it.
+/// Others hold words of any kind: the settings of a program, the place where
+/// the film was made.
+fn only_timing(unit: &[u8]) -> bool {
+    // a 3 stands behind two zeros that are none of a beginning
+    let mut plain = Vec::with_capacity(unit.len());
+    let mut zeros = 0u8;
+    for b in unit {
+        if zeros >= 2 && *b == 3 {
+            zeros = 0;
+            continue;
+        }
+        zeros = if *b == 0 { zeros.saturating_add(1) } else { 0 };
+        plain.push(*b);
+    }
+    let mut rest = plain.as_slice();
+    let mut any = false;
+    // the last byte ends the unit
+    while rest.len() > 1 {
+        let mut number = || {
+            let mut sum = 0usize;
+            loop {
+                let (first, more) = rest.split_first()?;
+                rest = more;
+                sum = sum.checked_add(usize::from(*first))?;
+                if *first != 0xff {
+                    return Some(sum);
+                }
+            }
+        };
+        let (Some(kind), Some(size)) = (number(), number()) else {
+            return false;
+        };
+        // buffering, clock, where to begin; how it lies; colours of light
+        if !matches!(kind, 0 | 1 | 6 | 45 | 47 | 137 | 144 | 147) {
+            return false;
+        }
+        let Some(more) = rest.get(size..) else {
+            return false;
+        };
+        rest = more;
+        any = true;
+    }
+    any && rest == [0x80]
 }
 
 /// How H.264 pictures are to be read, written anew: the length of a length,
@@ -1349,4 +1393,26 @@ fn lay(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::only_timing;
+
+    #[test]
+    fn notes_beside_a_picture() {
+        assert!(only_timing(&[6, 1, 9, 0x80]));
+        // a 3 that belongs to no message
+        assert!(only_timing(&[1, 4, 0, 0, 3, 1, 7, 6, 1, 9, 0x80]));
+        for bad in [
+            &[5, 3, b'G', b'P', b'S', 0x80][..],
+            &[6, 1, 9, 5, 3, b'G', b'P', b'S', 0x80],
+            &[6, 1, 9, 0x80, b'G', b'P', b'S'],
+            &[0xff, 0xff],
+            &[6, 9, 1],
+            &[],
+        ] {
+            assert!(!only_timing(bad), "{bad:?}");
+        }
+    }
 }

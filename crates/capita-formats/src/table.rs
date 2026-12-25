@@ -78,6 +78,15 @@ fn calculates(cell: &str) -> bool {
     }
 }
 
+/// The same, also if the program parts cells with another sign than this
+/// file does: Excel in German takes `;`, and a quote in the middle of a cell
+/// means nothing to it.
+fn calculates_anywhere(cell: &str) -> bool {
+    cell.split([';', '\t', '|', '\n', '\r'])
+        .any(|part| calculates(part.trim_start_matches(['"', ' '])))
+        || calculates(cell)
+}
+
 /// The sign between the cells: the one that parts the first lines most evenly.
 fn between(text: &str) -> char {
     let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).take(20).collect();
@@ -128,12 +137,16 @@ pub(crate) fn make(bytes: &[u8]) -> Result<Good, Said> {
     if rows.is_empty() {
         return Err(Said::new("empty", "it is empty"));
     }
+    let first = rows.first().and_then(|r| r.first());
+    if first.is_some_and(|c| c.trim_start().to_lowercase().starts_with("sep=")) {
+        return Err(Refusal::damaged("two lines that say how its cells are parted").into());
+    }
     let mut out = String::new();
     let mut widest = 0;
     for (n, row) in rows.iter().enumerate() {
         widest = widest.max(row.len());
         for (m, cell) in row.iter().enumerate() {
-            if calculates(cell) {
+            if calculates_anywhere(cell) {
                 return Err(Said::new(
                     "calculates",
                     format!(

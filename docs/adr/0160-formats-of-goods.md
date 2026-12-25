@@ -27,7 +27,7 @@ A seller has a file; a buyer wants one that works on an old phone, prints in the
 
 4. **A PDF is never made smaller to fit.** A page goes on the other paper only if everything on it fits in true size (5 mm edge); else that version is missing and the seller reads why.
 5. **Films are not converted.** The pictures and the sound stay bit by bit; the container is written anew, beginning with the table, so a film starts while it still loads. Frames before a cut made on the phone are dropped as far back as the last whole picture allows.
-6. **Each file in a process of its own** that can open no file and no connection (`crates/capita-apart`, now shared with `tools/book`): 4 GB, 15 minutes. Limits per kind: 1 GB for sound and film, 200 MB for the rest.
+6. **Each file in a process of its own** that can open no file and no connection (`crates/capita-apart`, now shared with `tools/book`): 4 GB, 15 minutes. Limits per kind: 1 GB for sound and film, 200 MB for the rest. On Windows only the process is its own: memory and files are not limited there yet, only the time.
 7. **`crates/capita-safe` stands alone**, in the common workspace and with two small dependencies, so that hosts and phones can use the same readers to check a file (task 2.85).
 
 Values: `formats.*` in the rules file; the largest work and taste come from `market.offers`.
@@ -59,11 +59,22 @@ Films written by ffmpeg, with B-frames and with a cut: every picture is the same
 - `Refusal { code, words }`: `words` for the seller, `code` to translate.
 - On a phone it belongs in a worker of its own: a stranger's file must not stop the app.
 
+## What a review found
+A second look with fresh eyes (2026-12-25) wrote files to get round the checks: 20 findings, 7 of them grave, all closed and in the tests. What they teach:
+
+- **Two readings of one file** were the root of most: an attribute with two prefixes, a child inside letters that are judged, a quote in the name of a sheet, `%61` for `a`. Now anything said twice is refused (`two-faced`), letters that are judged stand alone, and names are read as browsers read them.
+- **Lists of what is forbidden grow old.** Functions of tables are allowed by name (about 480); a new one that loads from the web is unknown until somebody looks at it.
+- **Too much was thrown away without a word:** letters of a font called `A`, empty pages, parts of a model that cut a hole. Now they stay, or the seller is told.
+
+Real papers go through: 60 templates of LibreOffice, the same as Word files, tables with 60 usual functions. Refused of them were those with macros, old Windows drawings, addresses from outside.
+
 ## What this does not do
 - **No judgement of content**, no search for forbidden pictures or viruses (task 2.85).
 - **Old files stay old:** no DOC, no HEVC; the seller saves them anew.
 - **Large lessons:** a work may have 105 MB (`market.offers.file_bytes`), some 10 to 20 minutes of film. Longer courses have to be cut into lessons.
 - Colour profiles beyond sRGB are not carried along.
+- Remarks among the orders of a PDF page go only as far as the first picture that stands among them: its dots may look like a remark.
+- INDIRECT in a table may put an address together from cells. Excel and LibreOffice load nothing from there without asking.
 - An SVG with letters needs the font on the buyer's device; the seller is told.
 - How a printer lays the sheets can only be checked on paper: the lines to measure are there for that.
 

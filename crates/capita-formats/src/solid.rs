@@ -251,6 +251,8 @@ struct Object {
     /// Objects it is put together from, and where they lie.
     parts: Vec<(Name, Option<[f32; 12]>)>,
     colour: Option<Colour>,
+    /// What it is for, as 3MF calls it.
+    what: &'static str,
 }
 
 /// Which piece of the archive, which number in it.
@@ -267,6 +269,12 @@ struct Model {
     items: Vec<(Name, Option<[f32; 12]>)>,
     unit: String,
     title: Option<String>,
+    /// Parts that are not to be printed.
+    beside: u64,
+    /// Something was painted on it.
+    painted: bool,
+    /// A program for printing left its settings.
+    settings: bool,
 }
 
 fn whole(tag: &Tag, name: &str) -> Result<u32, Refusal> {
@@ -358,6 +366,7 @@ fn read_model(
         let above = path.last().map(String::as_str).unwrap_or_default();
         match name.as_str() {
             "model" => {
+                extensions(tag)?;
                 let unit = tag.get("unit").unwrap_or("millimeter");
                 if main {
                     model.unit = unit.to_owned();
@@ -369,7 +378,10 @@ fn read_model(
                 title = Some(String::new());
             }
             "object" if object.is_none() => {
-                let mut o = Object::default();
+                let mut o = Object {
+                    what: what_for(tag)?,
+                    ..Object::default()
+                };
                 if let Some(list) = whole_or(tag, "pid")? {
                     o.colour = Some(((at, list), whole_or(tag, "pindex")?.unwrap_or(0)));
                 }
@@ -390,6 +402,10 @@ fn read_model(
                 }
             }
             "triangle" => {
+                // painted by hand in the program that prints
+                model.painted |= tag.plain().any(|(n, _)| {
+                    n.starts_with("paint") || n.contains("segmentation") || n.starts_with("custom_")
+                });
                 if let Some((_, o)) = &mut object {
                     let corners = [whole(tag, "v1")?, whole(tag, "v2")?, whole(tag, "v3")?];
                     let list = whole_or(tag, "pid")?.map(|l| (at, l));
@@ -414,7 +430,9 @@ fn read_model(
                 if model.items.len() >= 10_000 {
                     return Err(Refusal::too_much("parts of a model"));
                 }
-                if tag.get("printable") != Some("0") {
+                if matches!(tag.get("printable"), Some("0" | "false")) {
+                    model.beside = model.beside.saturating_add(1);
+                } else {
                     let item = (name_of(tag, whole(tag, "objectid")?)?, place(tag)?);
                     model.items.push(item);
                 }
@@ -448,6 +466,61 @@ fn read_model(
         }
         path.push(name);
         Ok(())
+    })
+}
+
+/// What an object is for: the thing itself, or something that holds it up.
+fn what_for(tag: &Tag) -> Result<&'static str, Refusal> {
+    let said = tag.get("type").unwrap_or("model");
+    ["model", "solidsupport", "support", "surface", "other"]
+        .into_iter()
+        .find(|k| *k == said)
+        .ok_or_else(|| Refusal::damaged("a part that is nothing known"))
+}
+
+/// Refuses a model that says it cannot be read without something that is not
+/// known here: it would become another thing.
+fn extensions(tag: &Tag) -> Result<(), Refusal> {
+    let known = [
+        "http://schemas.microsoft.com/3dmanufacturing/production/2015/06",
+        "http://schemas.microsoft.com/3dmanufacturing/material/2015/02",
+    ];
+    let needed = tag.get("requiredextensions").unwrap_or_default();
+    for prefix in needed.split_whitespace() {
+        let name = format!("xmlns:{prefix}");
+        let means = tag.attributes.iter().find(|(n, _)| *n == name);
+        if !means.is_some_and(|(_, v)| known.contains(&v.as_str())) {
+            return Err(Refusal::new(
+                "extension",
+                format!(
+                    "the model needs something that is not known here: {}; export it as a plain 3MF or STL",
+                    quoted(means.map_or(prefix, |(_, v)| v.as_str()))
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Refuses parts that cut a hole or only change how something is printed:
+/// programs for printing say so beside the model, and without their word the
+/// hole becomes solid.
+fn whole_parts(settings: &Piece) -> Result<(), Refusal> {
+    walk(&settings.bytes, &mut |part| {
+        let Part::Open(tag) = part else { return Ok(()) };
+        let kind = match (tag.local(), tag.get("key")) {
+            ("part", _) => tag.get("subtype"),
+            ("metadata", Some("volume_type" | "subtype")) => tag.get("value"),
+            ("metadata", Some("modifier")) if tag.get("value") == Some("1") => Some("modifier"),
+            _ => None,
+        };
+        match kind {
+            None | Some("normal_part" | "ModelPart") => Ok(()),
+            Some(_) => Err(Refusal::new(
+                "cut-outs",
+                "the model has parts that cut a hole or only change how others are printed; they would become solid. Cut them out in your program (\u{201e}Mesh boolean\u{201c}), or export it as STL",
+            )),
+        }
     })
 }
 
@@ -558,6 +631,13 @@ pub(crate) fn three_mf(pieces: &[Piece]) -> Result<Good, Said> {
     {
         read_model(at, &piece.bytes, at == main, &find, &mut model)?;
     }
+    for p in pieces {
+        let small = p.name.to_ascii_lowercase();
+        if small.ends_with("model_settings.config") || small.ends_with("slic3r_pe_model.config") {
+            whole_parts(p)?;
+        }
+        model.settings |= small.ends_with(".config");
+    }
     if model.items.is_empty() {
         return Err(Refusal::damaged("nothing lies on the plate").into());
     }
@@ -629,7 +709,7 @@ fn write_3mf(model: &Model, order: &[Name]) -> Result<Good, Said> {
         let id = number();
         let colour = known(o.colour);
         lost_colours |= o.colour.is_some() && colour.is_none();
-        let mut attributes = vec![("id", id.as_str()), ("type", "model")];
+        let mut attributes = vec![("id", id.as_str()), ("type", o.what)];
         if let Some((list, at)) = &colour {
             attributes.extend([("pid", *list), ("pindex", at.as_str())]);
         }
@@ -724,6 +804,27 @@ fn write_3mf(model: &Model, order: &[Name]) -> Result<Good, Said> {
         good.note(
             "colours",
             "pictures and mixtures of colours on the surface are not kept",
+        );
+    }
+    if model.painted {
+        good.note(
+            "paint",
+            "what was painted on it in a program for printing (colours, supports, seams) is gone",
+        );
+    }
+    if model.settings {
+        good.note(
+            "settings",
+            "the settings of the program for printing are gone; say in the description how to print it",
+        );
+    }
+    if model.beside > 0 {
+        good.note(
+            "beside",
+            format!(
+                "{} marked as not to be printed left out",
+                many(capita_safe::index(model.beside), "part")
+            ),
         );
     }
     good.files

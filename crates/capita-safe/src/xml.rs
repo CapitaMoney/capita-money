@@ -50,6 +50,26 @@ impl Tag {
             .map(|(_, v)| v.as_str())
     }
 
+    /// The attribute of this name, whatever its prefix.
+    ///
+    /// # Errors
+    /// Two of them, with other prefixes: this look and the program that
+    /// opens the file could take different ones.
+    pub fn only(&self, name: &str) -> Result<Option<&str>, Refusal> {
+        let mut all = self.plain().filter(|(n, _)| *n == name);
+        let first = all.next().map(|(_, v)| v);
+        if all.next().is_some() {
+            return Err(Refusal::new(
+                "two-faced",
+                format!(
+                    "something in the file is said twice, in two ways: {}",
+                    quoted(name)
+                ),
+            ));
+        }
+        Ok(first)
+    }
+
     /// Attributes that are no names of namespaces: name without prefix,
     /// value.
     pub fn plain(&self) -> impl Iterator<Item = (&str, &str)> {

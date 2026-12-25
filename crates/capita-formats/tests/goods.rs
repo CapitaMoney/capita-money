@@ -18,6 +18,7 @@ use capita_hostile::{feed, rounds};
 use capita_safe::zipped::{unzip, zip, Piece, USUAL};
 use image::{DynamicImage, GenericImageView, ImageFormat, Rgb, RgbImage};
 use lopdf::{dictionary, Document, Object, Stream};
+use samples::{docx, packed, xlsx};
 use std::io::Cursor;
 
 fn rules() -> Rules {
@@ -50,6 +51,34 @@ fn says(all: &[Said], code: &str) -> bool {
 
 fn holds(bytes: &[u8], what: &str) -> bool {
     bytes.windows(what.len()).any(|w| w == what.as_bytes())
+}
+
+/// What a review found going through, or getting lost without a word.
+#[test]
+fn letters_and_tables_by_other_ways() {
+    let mut letter = docx("<w:p w:rsidP=\"1\" xmlns:q=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" q:rsidR=\"2\"/>", "<Relationship Id=\"rId7\" Type=\"http://schemas.microsoft.com/office/2011/relationships/people\" Target=\"people.xml\"/>");
+    letter.push(("word/people.xml", "<w15:people xmlns:w15=\"urn:p\"><w15:person w15:author=\"Secret Anna\"><w15:presenceInfo w15:userId=\"S::secret\"/></w15:person></w15:people>".into()));
+    let good = done("a.docx", &packed(&letter));
+    for p in unzip(file(&good, Role::Work), &USUAL).unwrap() {
+        for word in ["Secret", "people", "rsid"] {
+            assert!(!holds(&p.bytes, word), "{word} in {}", p.name);
+        }
+    }
+    let good = done("a.xlsx", &packed(&xlsx("<x refreshedBy=\"Secret Anna\"/>")));
+    let table = unzip(file(&good, Role::Work), &USUAL).unwrap();
+    assert!(!table.iter().any(|p| holds(&p.bytes, "Secret")));
+
+    for bad in [
+        "x,\"a;=1+cmd|' /C MARKER'!A0\"\n",
+        "x,\"a\n=1+1\"\n",
+        "x,\"a;\"\"=1+1\"\"\"\n",
+        "x,a;+SUM(1)\n",
+    ] {
+        assert_eq!(refused("a.csv", bad.as_bytes()), "calculates", "{bad}");
+    }
+    assert_eq!(refused("a.csv", b"sep=,\nsep=|\na|=1\n"), "damaged");
+    let plain = done("a.csv", b"size,\"M; 38 (small), -5\"\nb,c\n");
+    assert!(holds(file(&plain, Role::Work), "38 (small)"));
 }
 
 /// A tone as WAV, with a note of its maker behind the sound.
@@ -285,6 +314,11 @@ fn sheets(bytes: &[u8]) -> Vec<(i64, i64)> {
         }
     }
     assert!(!holds(bytes, "Secret") && !holds(bytes, "secret"));
+    sizes(bytes)
+}
+
+fn sizes(bytes: &[u8]) -> Vec<(i64, i64)> {
+    let doc = Document::load_mem(bytes).unwrap();
     doc.page_iter()
         .map(|p| {
             let page = doc.get_dictionary(p).unwrap();
@@ -629,4 +663,125 @@ fn hostile_papers_and_films() {
     ];
     strangers("a.csv", &good, 800);
     strangers("a.mp4", &[samples::film(&samples::Shape::default())], 1_000);
+}
+
+/// A page with a letter and a photo that are both called `A`, a remark, and
+/// a page with nothing on it.
+#[test]
+fn names_in_a_page_are_free() {
+    let mut doc = Document::with_version("1.4");
+    let photo = phone_photo();
+    let size = image::load_from_memory(&photo).unwrap();
+    let image = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Image", "Filter" => "DCTDecode",
+            "Width" => i64::from(size.width()), "Height" => i64::from(size.height()),
+            "ColorSpace" => "DeviceRGB", "BitsPerComponent" => 8,
+        },
+        photo,
+    ));
+    let letter = doc.add_object(Stream::new(
+        dictionary! {},
+        b"1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f".to_vec(),
+    ));
+    let font = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type3", "FontBBox" => vec![0.into(), 0.into(), 1000.into(), 1000.into()],
+        "FontMatrix" => vec![Object::Real(0.001), 0.into(), 0.into(), Object::Real(0.001), 0.into(), 0.into()],
+        "CharProcs" => dictionary! { "A" => letter },
+        "Encoding" => dictionary! { "Differences" => vec![65.into(), "A".into()] },
+        "FirstChar" => 65, "LastChar" => 65, "Widths" => vec![1000.into()],
+    });
+    let names = doc.add_object(dictionary! { "A" => image });
+    let tree = doc.new_object_id();
+    let mut kids: Vec<Object> = Vec::new();
+    for orders in [
+        "% Secret Anna\nq 100 0 0 100 100 300 cm /A Do Q BT /A 40 Tf 300 300 Td (A) Tj ET",
+        "",
+        "0 0 0 rg 200 200 20 20 re f",
+    ] {
+        let orders = doc.add_object(Stream::new(dictionary! {}, orders.as_bytes().to_vec()));
+        let page = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => tree, "Contents" => orders,
+            "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+            "Resources" => dictionary! {
+                "XObject" => names, "Font" => dictionary! { "A" => font },
+            },
+        });
+        kids.push(page.into());
+    }
+    doc.set_object(
+        tree,
+        dictionary! { "Type" => "Pages", "Count" => 3, "Kids" => kids },
+    );
+    let root = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => tree });
+    doc.trailer.set("Root", root);
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+
+    let good = done("a.pdf", &bytes);
+    // the empty page stays, in every size
+    for f in &good.files {
+        assert_eq!(sizes(&f.bytes).len(), 3, "{:?}", f.role);
+    }
+    let new = Document::load_mem(file(&good, Role::Work)).unwrap();
+    let streams: Vec<&Stream> = new
+        .objects
+        .values()
+        .filter_map(|o| o.as_stream().ok())
+        .collect();
+    let photo = streams
+        .iter()
+        .find(|s| s.dict.has(b"BitsPerComponent"))
+        .unwrap();
+    assert!(!holds(&photo.content, "Exif") && !holds(&photo.content, "Secret"));
+    assert!(image::load_from_memory(&photo.content).is_ok());
+    let plain = |s: &Stream| s.decompressed_content().unwrap_or_default();
+    assert!(
+        streams.iter().any(|s| holds(&plain(s), "1000 1000 d1")),
+        "the letter A"
+    );
+    assert!(!streams.iter().any(|s| holds(&plain(s), "Secret")));
+}
+
+#[test]
+fn models_that_are_more_than_their_shape() {
+    let with = |name: &str, text: &str, from: &str, to: &str| {
+        let mut pieces = unzip(&model(""), &USUAL).unwrap();
+        for p in &mut pieces {
+            let old = String::from_utf8(p.bytes.clone()).unwrap();
+            if p.name.ends_with(".model") {
+                p.bytes = old.replacen(from, to, 1).into_bytes();
+            }
+        }
+        if !name.is_empty() {
+            pieces.push(Piece {
+                name: name.into(),
+                bytes: text.as_bytes().to_vec(),
+            });
+        }
+        zip(&pieces).unwrap()
+    };
+    for (name, text) in [
+        ("Metadata/model_settings.config", "<config><object id=\"1\"><part id=\"1\" subtype=\"negative_part\"/></object></config>"),
+        ("Metadata/Slic3r_PE_model.config", "<config><metadata type=\"volume\" key=\"volume_type\" value=\"ParameterModifier\"/></config>"),
+        ("Metadata/Slic3r_PE_model.config", "<config><metadata type=\"volume\" key=\"modifier\" value=\"1\"/></config>"),
+    ] {
+        assert_eq!(refused("a.3mf", &with(name, text, "", "")), "cut-outs", "{text}");
+    }
+    let plain = "<config><part subtype=\"normal_part\"/></config>";
+    let good = done(
+        "a.3mf",
+        &with(
+            "Metadata/model_settings.config",
+            plain,
+            "<triangle ",
+            "<triangle paint_color=\"4\" ",
+        ),
+    );
+    assert!(says(&good.notes, "settings") && says(&good.notes, "paint"));
+    let needs = "<model xmlns:b=\"http://schemas.microsoft.com/3dmanufacturing/beamlattice/2017/02\" requiredextensions=\"b\" ";
+    assert_eq!(
+        refused("a.3mf", &with("", "", "<model ", needs)),
+        "extension"
+    );
 }

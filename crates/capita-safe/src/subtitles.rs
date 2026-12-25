@@ -46,14 +46,27 @@ fn time(text: &str) -> Option<u64> {
 /// Letters without tags (`<i>`, `<font …>`, `{\an8}`) and signs that steer.
 fn plain(line: &str, out: &mut String) {
     let mut rest = line;
+    // behind the last end no tag begins: else a line of beginnings alone
+    // would be searched to its end for each of them
+    let last = |sign: char| {
+        line.rfind(sign)
+            .map_or(0, |at| line.len().saturating_sub(at))
+    };
+    let (tags, orders) = (last('>'), last('}'));
     while let Some(c) = rest.chars().next() {
-        let tag = rest.strip_prefix('<').and_then(|r| {
-            let begins = r.starts_with(|c: char| c.is_ascii_alphabetic() || c == '/');
-            // a time inside a line, for karaoke
-            let begins = begins || r.starts_with(|c: char| c.is_ascii_digit());
-            begins.then(|| r.split_once('>')).flatten()
-        });
-        let order = rest.strip_prefix("{\\").and_then(|r| r.split_once('}'));
+        let tag = rest
+            .strip_prefix('<')
+            .filter(|r| r.len() >= tags && tags > 0)
+            .and_then(|r| {
+                let begins = r.starts_with(|c: char| c.is_ascii_alphabetic() || c == '/');
+                // a time inside a line, for karaoke
+                let begins = begins || r.starts_with(|c: char| c.is_ascii_digit());
+                begins.then(|| r.split_once('>')).flatten()
+            });
+        let order = rest
+            .strip_prefix("{\\")
+            .filter(|r| r.len() >= orders && orders > 0)
+            .and_then(|r| r.split_once('}'));
         if let Some((_, after)) = tag.or(order) {
             rest = after;
             continue;

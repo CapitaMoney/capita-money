@@ -254,3 +254,82 @@ fn piece_of(name: &str, bytes: Vec<u8>) -> Piece {
         bytes,
     }
 }
+
+/// Ways round the look that a review found: each reads differently here and
+/// in the program that opens the file.
+#[test]
+fn what_is_said_in_two_ways() {
+    let mc = "xmlns:x=\"urn:x\" xmlns:a=\"urn:a\"";
+    let two = format!("<Relationship {mc} Id=\"rId9\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" x:Target=\"media/a.png\" Target=\"http://x.example/a.png\" x:TargetMode=\"Internal\" TargetMode=\"External\"/>");
+    let link = relation("hyperlink", "https://example.org/a", OUT);
+    let begin = "<w:fldChar w:fldCharType=\"begin\"/>";
+    let end = "<w:fldChar w:fldCharType=\"end\"/>";
+    for (body, relations, name) in [
+        (String::new(), two, "two-faced"),
+        (format!("<w:fldSimple {mc} x:instr=\"PAGE\" w:instr=\"INCLUDEPICTURE http://x\"/>"), String::new(), "two-faced"),
+        // a link that waits for a click, used by a picture
+        (format!("<a:blip {mc} r:link=\"rId9\"/>"), link.clone(), "outside"),
+        (format!("<a:blip {mc} r:embed=\" rId9\"/>"), link.clone(), "outside"),
+        (format!("<w:hyperlink {mc} r:id=\"rId9\"/>"), link, "taken"),
+        // letters that matter, with something between them
+        (format!("<w:r>{begin}<w:instrText> DDEAUTO a \"b\" <x:n {mc}/></w:instrText>{end}</w:r>"), String::new(), "unknown-part"),
+        // the code of a field as letters of the page
+        (format!("<w:r>{begin}<w:t>INCLUDEPICTURE \"http://x\"</w:t>{end}</w:r>"), String::new(), "outside"),
+        (format!("<w:r>{begin}<w:instrText>PAGE</w:instrText><w:fldChar w:fldCharType=\"separate\"/><w:t>http://x</w:t>{end}<w:t>DDE</w:t></w:r>"), String::new(), "taken"),
+        ("<w:instrText>DDEAUTO</w:instrText><w:t>a</w:t>".into(), String::new(), "starts-programs"),
+        ("<w:fldSimple w:instr=\"HYPERLINK \\o &quot;tip&quot; &quot;file://x/a.exe&quot;\"/>".into(), String::new(), "odd-link"),
+        ("<w:fldSimple w:instr=\"HYPERLINK \\l &quot;place&quot; \\o &quot;a tip&quot; &quot;https://example.org&quot;\"/>".into(), String::new(), "taken"),
+        ("<w:fldSimple w:instr=\"HYPERLINK \\l place\"/>".into(), String::new(), "taken"),
+        (format!("<wp15:webVideoPr {mc} xmlns:wp15=\"urn:v\" embeddedHtml=\"x\"/>"), String::new(), "outside"),
+        (String::new(), relation("officeDocument", "fonts/a.odttf", ""), "unknown-part"),
+    ] {
+        assert_eq!(code(&docx(&body, &relations)), name, "{body}{relations}");
+    }
+    let large = "word/_rels/document.xml.RELS";
+    let mut pieces = docx("", "");
+    pieces.retain(|(n, _)| !n.starts_with("word/_rels"));
+    let image = relation("image", "http://x.example/a.png", OUT);
+    assert_eq!(code(&with(pieces, large, &image)), "outside");
+    // a font that is said to be a letter
+    let mut lies = docx("", "");
+    let types = &mut lies.first_mut().unwrap().1;
+    *types = types.replace("/word/document.xml", "/word/fonts/a.odttf");
+    assert_eq!(code(&lies), "unknown-part");
+    // two files in one
+    let word = docx("", "");
+    let (name, types) = word.first().unwrap();
+    assert_eq!(code(&with(odt(""), name, types)), "two-faced");
+
+    for (cell, name) in [
+        (
+            "<f>_xlfn.WEBSERVICE(A1)<x:n xmlns:x=\"urn:x\"/></f>",
+            "unknown-part",
+        ),
+        (
+            "<f>'a\"'!A1&amp;_xlfn.WEBSERVICE(\"http:\"&amp;\"//x\")</f>",
+            "outside",
+        ),
+        ("<f>_xlfn.IMPORTCSV(A1)</f>", "outside"),
+        ("<cacheField formula=\"WEBSERVICE(A1)\"/>", "outside"),
+    ] {
+        assert_eq!(code(&xlsx(cell)), name, "{cell}");
+    }
+    for (body, name) in [
+        ("<x:model xmlns:x=\"http://www.w3.org/2002/xforms\"><x:instance src=\"http://x\"/></x:model>", "outside"),
+        ("<draw:image src=\"http://x\"/>", "outside"),
+        ("<draw:image xlink:href=\"../a.png\"/>", "outside"),
+        ("<draw:image xml:base=\"http://x\" xlink:href=\"a.png\"/>", "outside"),
+        ("<table:a table:condition=\"of:cell-content-is-in-list(&quot;a&quot;;&quot;b&quot;)\"/>", "taken"),
+        ("<c:condition xmlns:c=\"urn:c\" c:value=\"formula-is(WEBSERVICE([.A1]))\"/>", "outside"),
+    ] {
+        assert_eq!(code(&odt(body)), name, "{body}");
+    }
+}
+
+#[test]
+fn every_change_with_a_name_is_counted() {
+    let body = "<w:rPrChange w:author=\"Anna\"/><w:pPrChange w:author=\"Anna\"/><w:ins/>";
+    assert_eq!(look(&docx(body, "")).unwrap().changes, 3);
+    let body = "<table:tracked-changes><table:cell-content-change><office:change-info/></table:cell-content-change></table:tracked-changes>";
+    assert_eq!(look(&odt(body)).unwrap().changes, 1);
+}

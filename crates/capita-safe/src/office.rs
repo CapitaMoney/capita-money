@@ -11,10 +11,11 @@
 //! a piece nobody here knows is refused. Links that wait for a click stay,
 //! to the web and to a mail address only.
 
+use crate::formula::{self, By};
 use crate::xml::{local, walk, Part, Tag};
 use crate::zipped::{Limits, Piece};
 use crate::{quoted, Refusal};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 /// What the file is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,7 +118,7 @@ fn macros() -> Refusal {
     )
 }
 
-fn outside(what: &str) -> Refusal {
+pub(crate) fn outside(what: &str) -> Refusal {
     Refusal::new(
         "outside",
         format!(
@@ -137,7 +138,7 @@ fn unknown(what: &str) -> Refusal {
     )
 }
 
-fn starts(what: &str) -> Refusal {
+pub(crate) fn starts(what: &str) -> Refusal {
     Refusal::new(
         "starts-programs",
         format!(
@@ -151,6 +152,13 @@ fn piece<'a>(pieces: &'a [Piece], name: &str) -> Option<&'a Piece> {
     pieces.iter().find(|p| p.name == name)
 }
 
+/// Endings of pieces that are looked at as XML.
+fn is_xml(ending: &str) -> bool {
+    ["xml", "rels", "vml"]
+        .iter()
+        .any(|e| ending.eq_ignore_ascii_case(e))
+}
+
 /// What an archive is, by what it says of itself; `None` if it is no letter
 /// and no table.
 ///
@@ -159,6 +167,15 @@ fn piece<'a>(pieces: &'a [Piece], name: &str) -> Option<&'a Piece> {
 /// be read.
 pub fn kind(pieces: &[Piece]) -> Result<Option<Kind>, Refusal> {
     if let Some(mime) = piece(pieces, "mimetype") {
+        if pieces
+            .iter()
+            .any(|p| p.name.eq_ignore_ascii_case("[Content_Types].xml"))
+        {
+            return Err(Refusal::new(
+                "two-faced",
+                "the file is two files in one: for one program a letter, for another something else",
+            ));
+        }
         let mime = String::from_utf8_lossy(&mime.bytes);
         let mime = mime.trim();
         return Ok(Kind::ALL
@@ -171,10 +188,19 @@ pub fn kind(pieces: &[Piece]) -> Result<Option<Kind>, Refusal> {
     };
     let mut found = None;
     let mut programs = false;
+    let mut lies: Option<String> = None;
     walk(&types.bytes, &mut |part| {
         let Part::Open(tag) = part else { return Ok(()) };
-        let said = tag.get("ContentType").unwrap_or_default();
+        let said = tag.only("ContentType")?.unwrap_or_default();
         let small = said.to_ascii_lowercase();
+        // what is read as XML must be called so: else nobody here looks at it
+        let named = match tag.only("PartName")? {
+            Some(name) => name.rsplit('.').next(),
+            None => tag.only("Extension")?,
+        };
+        if small.ends_with("xml") && !named.is_some_and(is_xml) {
+            lies.get_or_insert_with(|| said.to_owned());
+        }
         programs |= ["macro", "vba", "activex"]
             .iter()
             .any(|w| small.contains(w));
@@ -187,12 +213,15 @@ pub fn kind(pieces: &[Piece]) -> Result<Option<Kind>, Refusal> {
     if programs {
         return Err(macros());
     }
+    if let (Some(_), Some(said)) = (found, lies) {
+        return Err(unknown(&said));
+    }
     Ok(found)
 }
 
 /// Where a link may lead that somebody has to click: the web, a mail
 /// address, a place in the file itself.
-fn link(to: &str, hosts: &mut BTreeSet<String>) -> Result<(), Refusal> {
+pub(crate) fn link(to: &str, hosts: &mut BTreeSet<String>) -> Result<(), Refusal> {
     let to = to.trim();
     if to.is_empty() || to.starts_with('#') {
         return Ok(());
@@ -224,140 +253,50 @@ fn inside(to: &str) -> bool {
     !to.contains([':', '\\']) && !to.starts_with("//") && !to.contains('\0')
 }
 
-/// Words no table needs that is only calculated: they load, send or start
-/// something.
-const REACHING: [&str; 12] = [
-    "WEBSERVICE",
-    "IMAGE",
-    "RTD",
-    "DDE",
-    "CALL",
-    "REGISTER",
-    "REGISTER.ID",
-    "EXEC",
-    "IMPORTDATA",
-    "IMPORTXML",
-    "IMPORTHTML",
-    "SQL.REQUEST",
-];
+/// Fields of Word that only show what is in the file or whose computer it
+/// is, or ask the reader; and those of lists of contents.
+const FIELDS: &str = "
+ADDRESSBLOCK ADVANCE ASK AUTHOR AUTONUM AUTONUMLGL AUTONUMOUT AUTOTEXT AUTOTEXTLIST BARCODE
+BIBLIOGRAPHY CITATION COMMENTS COMPARE CREATEDATE DATE DISPLAYBARCODE DOCPROPERTY DOCVARIABLE EDITTIME EQ
+FILENAME FILESIZE FILLIN FORMCHECKBOX FORMDROPDOWN FORMTEXT GOTOBUTTON GREETINGLINE HYPERLINK IF INDEX
+INFO KEYWORDS LASTSAVEDBY LISTNUM MERGEBARCODE MERGEFIELD MERGEREC MERGESEQ NEXT NEXTIF NOTEREF NUMCHARS
+NUMPAGES NUMWORDS PAGE PAGEREF PRINTDATE QUOTE REF REVNUM SAVEDATE SECTION SECTIONPAGES SEQ SET SHAPE
+SKIPIF STYLEREF SUBJECT SYMBOL TEMPLATE TIME TITLE USERADDRESS USERINITIALS USERNAME
+TA TC TOA TOC XE";
 
-/// `true` if every HYPERLINK of a calculation leads to one address that
-/// stands there in quotes: one put together by the table could carry its
-/// numbers away.
-fn plain_links(text: &str, hosts: &mut BTreeSet<String>) -> Result<bool, Refusal> {
-    let mut rest = text;
-    while let Some(at) = rest.to_ascii_uppercase().find("HYPERLINK") {
-        rest = rest.get(at..).and_then(|r| r.get(9..)).unwrap_or_default();
-        let Some((to, after)) = rest
-            .trim_start()
-            .strip_prefix('(')
-            .and_then(|r| r.trim_start().strip_prefix('"'))
-            .and_then(|r| r.split_once('"'))
-        else {
-            return Ok(false);
-        };
-        if !after.trim_start().starts_with([',', ';', ')']) {
-            return Ok(false);
-        }
-        link(to, hosts)?;
-    }
-    Ok(true)
-}
-
-/// Looks at a calculation: only numbers and names in this file.
-fn formula(text: &str, open: bool, hosts: &mut BTreeSet<String>) -> Result<(), Refusal> {
-    // words outside of double quotes, and what stands between them
-    let (mut word, mut bare) = (String::new(), String::new());
-    let mut words: Vec<String> = Vec::new();
-    let mut in_quotes = false;
-    for c in text.chars().chain(['\n']) {
-        if c == '"' {
-            in_quotes = !in_quotes;
-        } else if in_quotes {
+/// What a HYPERLINK field leads to: all its words that do not belong to a
+/// switch. `HYPERLINK "address" \l "place" \o "words" \t "window"`
+fn addresses(code: &str) -> Vec<String> {
+    let is_quote = |c: char| matches!(c, '"' | '\u{201c}' | '\u{201d}' | '\u{201e}');
+    let mut found = Vec::new();
+    let mut signs = code.chars().peekable();
+    let mut of_switch = false;
+    while let Some(c) = signs.next() {
+        if c.is_whitespace() {
             continue;
         }
-        bare.push(c);
-        if c.is_alphanumeric() || matches!(c, '.' | '_') {
-            word.extend(c.to_uppercase());
-        } else if !word.is_empty() {
-            words.push(std::mem::take(&mut word));
+        if c == '\\' && signs.peek() != Some(&'\\') {
+            let switch = signs.next().unwrap_or(' ');
+            of_switch = matches!(switch.to_ascii_lowercase(), 'l' | 'o' | 't');
+            continue;
+        }
+        let mut word = String::new();
+        let quoted = is_quote(c);
+        if !quoted {
+            word.push(c);
+        }
+        while let Some(next) = signs.next_if(|n| quoted || !(n.is_whitespace() || is_quote(*n))) {
+            if quoted && is_quote(next) {
+                break;
+            }
+            word.push(next);
+        }
+        if !std::mem::take(&mut of_switch) {
+            found.push(word);
         }
     }
-    // program|topic!item starts a program; in LibreOffice the sign parts rows
-    if !open && bare.contains('|') {
-        return Err(starts(text));
-    }
-    // newer functions are written with a prefix: _xlfn.WEBSERVICE,
-    // COM.MICROSOFT.WEBSERVICE
-    let calls = |name: &str| {
-        words.iter().any(|w| {
-            w.strip_suffix(name)
-                .is_some_and(|before| before.is_empty() || before.ends_with('.'))
-        })
-    };
-    if REACHING.iter().any(|r| calls(r)) {
-        return Err(outside(text));
-    }
-    let small = text.to_ascii_lowercase();
-    let elsewhere = bare.contains("://")
-        || small.contains("\\\\")
-        || small.contains("file:")
-        || (calls("INDIRECT") && small.contains("://"));
-    if elsewhere || (calls("HYPERLINK") && !plain_links(text, hosts)?) {
-        return Err(outside(text));
-    }
-    Ok(())
+    found
 }
-
-/// Fields of Word that only show what is in the file, or ask the reader.
-const FIELDS: [&str; 44] = [
-    "ADDRESSBLOCK",
-    "ADVANCE",
-    "ASK",
-    "AUTHOR",
-    "AUTONUM",
-    "AUTOTEXT",
-    "BIBLIOGRAPHY",
-    "CITATION",
-    "COMMENTS",
-    "COMPARE",
-    "CREATEDATE",
-    "DATE",
-    "DOCPROPERTY",
-    "DOCVARIABLE",
-    "EDITTIME",
-    "EQ",
-    "FILENAME",
-    "FILLIN",
-    "FORMCHECKBOX",
-    "FORMDROPDOWN",
-    "FORMTEXT",
-    "HYPERLINK",
-    "IF",
-    "INDEX",
-    "KEYWORDS",
-    "LISTNUM",
-    "MERGEFIELD",
-    "NEXT",
-    "NOTEREF",
-    "NUMPAGES",
-    "NUMWORDS",
-    "PAGE",
-    "PAGEREF",
-    "PRINTDATE",
-    "REF",
-    "SAVEDATE",
-    "SECTION",
-    "SECTIONPAGES",
-    "SEQ",
-    "STYLEREF",
-    "SUBJECT",
-    "SYMBOL",
-    "TIME",
-    "TITLE",
-];
-/// The same for lists of contents.
-const LISTS: [&str; 5] = ["TOC", "TC", "TOA", "TA", "XE"];
 
 fn field(code: &str, hosts: &mut BTreeSet<String>) -> Result<(), Refusal> {
     let code = code.trim();
@@ -369,8 +308,7 @@ fn field(code: &str, hosts: &mut BTreeSet<String>) -> Result<(), Refusal> {
         .next()
         .unwrap_or_default()
         .to_uppercase();
-    let shows =
-        name.starts_with('=') || FIELDS.contains(&name.as_str()) || LISTS.contains(&name.as_str());
+    let shows = name.starts_with('=') || FIELDS.split_ascii_whitespace().any(|f| f == name);
     if !shows {
         return Err(match name.as_str() {
             "DDE" | "DDEAUTO" | "MACROBUTTON" | "EMBED" | "LINK" => starts(code),
@@ -378,18 +316,8 @@ fn field(code: &str, hosts: &mut BTreeSet<String>) -> Result<(), Refusal> {
         });
     }
     if name == "HYPERLINK" {
-        // HYPERLINK "address" \l "place" \o "words"
-        let mut rest = code.get(name.len()..).unwrap_or_default().trim_start();
-        if !rest.starts_with('\\') {
-            rest = rest.trim_start_matches(['"', '\u{201c}']);
-            let to = rest
-                .split(['"', '\u{201d}'])
-                .next()
-                .unwrap_or_default()
-                .split_whitespace()
-                .next()
-                .unwrap_or_default();
-            link(to, hosts)?;
+        for to in addresses(code.get(name.len()..).unwrap_or_default()) {
+            link(&to, hosts)?;
         }
     } else if code.contains("://") || code.contains("\\\\") {
         return Err(outside(code));
@@ -403,15 +331,22 @@ fn field(code: &str, hosts: &mut BTreeSet<String>) -> Result<(), Refusal> {
 struct Fields {
     /// Codes of the fields open now; `None` once the result begins.
     open: Vec<Option<String>>,
+    /// Code outside of a field: some programs take it all the same.
+    stray: String,
 }
 
 impl Fields {
     fn say(&mut self, text: &str) {
         match self.open.iter_mut().rev().find_map(Option::as_mut) {
             Some(code) => code.push_str(text),
-            // code outside of a field: some programs take it all the same
-            None if !text.trim().is_empty() => self.open.push(Some(text.to_owned())),
-            None => {}
+            None => self.stray.push_str(text),
+        }
+    }
+
+    /// Letters of the page: part of the code while a field waits for it.
+    fn show(&mut self, text: &str) {
+        if let Some(Some(code)) = self.open.last_mut() {
+            code.push_str(text);
         }
     }
 
@@ -446,6 +381,7 @@ impl Fields {
         self.open
             .into_iter()
             .flatten()
+            .chain([self.stray])
             .try_for_each(|code| field(&code, hosts))
     }
 }
@@ -512,14 +448,14 @@ const MORE: [&str; 12] = [
 const REST: [&str; 4] = ["themeOverride", "vmlDrawing", "webSettings", "worksheet"];
 
 fn relation(tag: &Tag, hosts: &mut BTreeSet<String>) -> Result<(), Refusal> {
-    let kind = tag.get("Type").unwrap_or_default();
+    let kind = tag.only("Type")?.unwrap_or_default();
     let name = kind.rsplit('/').next().unwrap_or_default();
-    let to = tag.get("Target").unwrap_or_default();
+    let to = tag.only("Target")?.unwrap_or_default();
     let small = name.to_ascii_lowercase();
     if small.contains("vba") || small.contains("macro") {
         return Err(macros());
     }
-    if tag.get("TargetMode").is_some_and(|m| m != "Internal") {
+    if is_outward(tag)? {
         return if name == "hyperlink" {
             link(to, hosts)
         } else {
@@ -535,12 +471,52 @@ fn relation(tag: &Tag, hosts: &mut BTreeSet<String>) -> Result<(), Refusal> {
     if !(RELATIONS.contains(&name) || MORE.contains(&name) || REST.contains(&name)) {
         return Err(unknown(name));
     }
-    if inside(to) {
+    if !inside(to) {
+        return Err(outside(to));
+    }
+    // all but these are read as XML
+    let other = matches!(name, "font" | "hyperlink" | "image" | "package");
+    if other || to.rsplit('.').next().is_some_and(is_xml) {
         Ok(())
     } else {
-        Err(outside(to))
+        Err(unknown(to))
     }
 }
+
+/// `true` if a relation leads out of the file.
+fn is_outward(tag: &Tag) -> Result<bool, Refusal> {
+    Ok(tag.only("TargetMode")?.is_some_and(|m| m != "Internal"))
+}
+
+/// Names of the relations that lead out of the file, by the piece they
+/// belong to, in small letters.
+type Outward = HashMap<String, BTreeSet<String>>;
+
+fn outward(pieces: &[Piece]) -> Result<Outward, Refusal> {
+    let mut out = Outward::new();
+    for p in pieces {
+        let small = p.name.to_lowercase();
+        let Some(of) = small.strip_suffix(".rels") else {
+            continue;
+        };
+        let mut ids = BTreeSet::new();
+        walk(&p.bytes, &mut |part| {
+            if let Part::Open(tag) = part {
+                if is_outward(tag)? {
+                    ids.insert(tag.only("Id")?.unwrap_or_default().trim().to_owned());
+                }
+            }
+            Ok(())
+        })?;
+        if !ids.is_empty() {
+            out.insert(of.replacen("_rels/", "", 1), ids);
+        }
+    }
+    Ok(out)
+}
+
+/// Elements that wait for a click before they lead out of the file.
+const WAIT: [&str; 4] = ["hyperlink", "hlinkClick", "hlinkHover", "hlinkMouseOver"];
 
 /// Old drawings that lead somewhere when somebody clicks them.
 const CLICKED: [&str; 11] = [
@@ -557,8 +533,18 @@ const CLICKED: [&str; 11] = [
     "shapetype",
 ];
 
+/// Elements that do something when somebody clicks them.
+const ACTS: [&str; 6] = [
+    "docPr",
+    "cNvPr",
+    "shape",
+    "rect",
+    "hlinkClick",
+    "hlinkHover",
+];
+
 /// Elements of Word and Excel that load, send or start something.
-const FORBIDDEN: [&str; 23] = [
+const FORBIDDEN: [&str; 24] = [
     "altchunk",
     "attachedtemplate",
     "connection",
@@ -582,10 +568,13 @@ const FORBIDDEN: [&str; 23] = [
     "savethroughxslt",
     "script",
     "webpublishitem",
+    "webvideopr",
 ];
 
-fn microsoft(piece: &Piece, out: &mut Office) -> Result<(), Refusal> {
-    if piece.name.ends_with(".rels") {
+fn microsoft(piece: &Piece, outward: &Outward, out: &mut Office) -> Result<(), Refusal> {
+    let small = piece.name.to_lowercase();
+    let outward = outward.get(&small);
+    if small.ends_with(".rels") {
         return walk(&piece.bytes, &mut |part| match part {
             Part::Open(tag) if tag.local() == "Relationship" => relation(tag, &mut out.hosts),
             _ => Ok(()),
@@ -600,6 +589,11 @@ fn microsoft(piece: &Piece, out: &mut Office) -> Result<(), Refusal> {
             Part::Open(tag) => {
                 let name = tag.local();
                 let small = name.to_ascii_lowercase();
+                // letters that matter stand alone: something between them
+                // could hide them from this look
+                if path.last().is_some_and(|l| *l != Listen::No) {
+                    return Err(unknown(name));
+                }
                 if FORBIDDEN.contains(&small.as_str()) {
                     return Err(if small.contains("ole") || small.contains("control") {
                         starts(name)
@@ -609,6 +603,7 @@ fn microsoft(piece: &Piece, out: &mut Office) -> Result<(), Refusal> {
                 }
                 let listen = match name {
                     "instrText" | "delInstrText" => Listen::Code,
+                    "t" | "delText" => Listen::Words,
                     "f"
                     | "formula"
                     | "formula1"
@@ -622,26 +617,31 @@ fn microsoft(piece: &Piece, out: &mut Office) -> Result<(), Refusal> {
                     "comment" | "threadedComment" => {
                         out.comments = out.comments.saturating_add(1);
                     }
-                    "ins" | "del" | "moveFrom" | "moveTo" => {
+                    "ins" | "del" | "moveFrom" | "moveTo" | "cellIns" | "cellDel" | "cellMerge"
+                    | "numberingChange" => {
                         out.changes = out.changes.saturating_add(1);
                     }
-                    "fldSimple" => field(tag.get("instr").unwrap_or_default(), &mut out.hosts)?,
+                    _ if name.ends_with("PrChange") => {
+                        out.changes = out.changes.saturating_add(1);
+                    }
+                    "fldSimple" => {
+                        field(tag.only("instr")?.unwrap_or_default(), &mut out.hosts)?;
+                    }
                     "fldChar" => {
-                        fields.mark(tag.get("fldCharType").unwrap_or_default(), &mut out.hosts)?
+                        fields.mark(tag.only("fldCharType")?.unwrap_or_default(), &mut out.hosts)?
                     }
                     "definedName" => {
-                        let name = tag.get("name").unwrap_or_default().to_ascii_lowercase();
+                        let name = tag.only("name")?.unwrap_or_default().to_ascii_lowercase();
                         if name.contains("auto_") || tag.get("macro").is_some() {
                             return Err(macros());
                         }
                     }
-                    // the one place where a script stands in a letter
-                    "docPr" | "cNvPr" | "shape" | "rect" | "hlinkClick" | "hlinkHover"
-                        if tag.get("action").is_some_and(|a| !a.is_empty()) =>
-                    {
-                        return Err(starts(tag.get("action").unwrap_or_default()));
-                    }
                     _ => {}
+                }
+                if let Some(ids) = outward.filter(|_| !WAIT.contains(&name)) {
+                    if tag.plain().any(|(_, v)| ids.contains(v.trim())) {
+                        return Err(outside(name));
+                    }
                 }
                 for (key, value) in tag.plain() {
                     let key = key.to_ascii_lowercase();
@@ -653,16 +653,19 @@ fn microsoft(piece: &Piece, out: &mut Office) -> Result<(), Refusal> {
                             return Err(outside(value))
                         }
                         "macro" if !value.trim().is_empty() => return Err(macros()),
+                        // the one place where a script stands in a letter
+                        "action" if !value.trim().is_empty() && ACTS.contains(&name) => {
+                            return Err(starts(value));
+                        }
+                        // of a pivot table
+                        "formula" => formula::check(value, By::Microsoft, &mut out.hosts)?,
                         k if k.starts_with("on") && value.contains('(') => {
                             return Err(macros());
                         }
                         _ => {}
                     }
                 }
-                if path.len() < 256 {
-                    path.push(listen);
-                }
-                heard.clear();
+                path.push(listen);
             }
             Part::Text(text) => {
                 if path.last().is_some_and(|l| *l != Listen::No) {
@@ -672,8 +675,10 @@ fn microsoft(piece: &Piece, out: &mut Office) -> Result<(), Refusal> {
             Part::Close => match path.pop() {
                 Some(Listen::Code) => fields.say(&std::mem::take(&mut heard)),
                 Some(Listen::Formula) => {
-                    formula(&std::mem::take(&mut heard), false, &mut out.hosts)?;
+                    let heard = std::mem::take(&mut heard);
+                    formula::check(&heard, By::Microsoft, &mut out.hosts)?;
                 }
+                Some(Listen::Words) => fields.show(&std::mem::take(&mut heard)),
                 _ => {}
             },
         }
@@ -686,13 +691,19 @@ fn microsoft(piece: &Piece, out: &mut Office) -> Result<(), Refusal> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Listen {
     No,
+    /// The code of a field.
     Code,
+    /// A calculation.
     Formula,
+    /// Letters of the page.
+    Words,
 }
 
 /// Elements of LibreOffice that load, send or start something.
-const CLOSED: [&str; 23] = [
+const CLOSED: [&str; 26] = [
     "applet",
+    // forms that fetch and send (XForms)
+    "bind",
     "cell-range-source",
     "connection-data-source",
     "connection-resource",
@@ -708,6 +719,8 @@ const CLOSED: [&str; 23] = [
     "execute-macro",
     "filter-options",
     "floating-frame",
+    "instance",
+    "model",
     "object-ole",
     "param",
     "plugin",
@@ -739,15 +752,29 @@ fn open_document(piece: &Piece, out: &mut Office) -> Result<(), Refusal> {
         }
         match name {
             "annotation" => out.comments = out.comments.saturating_add(1),
-            "changed-region" => out.changes = out.changes.saturating_add(1),
+            // each change, of letters or of cells, says by whom
+            "change-info" => out.changes = out.changes.saturating_add(1),
             _ => {}
+        }
+        if tag.attributes.iter().any(|(n, _)| n == "xml:base") {
+            return Err(outside("xml:base"));
         }
         for (key, value) in tag.plain() {
             match key {
                 "href" if name == "a" => link(value, &mut out.hosts)?,
-                "href" | "image-data" if !inside(value) => return Err(outside(value)),
-                "formula" | "condition" | "expression" | "content-validation-condition" => {
-                    formula(value, true, &mut out.hosts)?;
+                "href" | "image-data" | "src" | "schema" | "resource" | "action"
+                    if !inside(value)
+                        || value.trim_start().starts_with(['/', '.'])
+                            && !value.trim_start().starts_with("./") =>
+                {
+                    return Err(outside(value));
+                }
+                "formula" => formula::check(value, By::Open, &mut out.hosts)?,
+                "condition" | "expression" => {
+                    formula::check(value, By::OpenCondition, &mut out.hosts)?;
+                }
+                "value" if name == "condition" => {
+                    formula::check(value, By::OpenCondition, &mut out.hosts)?;
                 }
                 "macro-name" | "script-name" => return Err(macros()),
                 _ => {}
@@ -814,6 +841,11 @@ fn check_at(pieces: &[Piece], depth: u8) -> Result<Office, Refusal> {
         comments: 0,
         changes: 0,
     };
+    let outward = if kind.is_open() {
+        Outward::new()
+    } else {
+        outward(pieces)?
+    };
     for p in pieces {
         let (folder, file) = p.name.rsplit_once('/').unwrap_or(("", &p.name));
         let ending = file.rsplit_once('.').map_or("", |(_, e)| e);
@@ -826,7 +858,7 @@ fn check_at(pieces: &[Piece], depth: u8) -> Result<Office, Refusal> {
                 if kind.is_open() {
                     open_document(p, &mut out)?;
                 } else {
-                    microsoft(p, &mut out)?;
+                    microsoft(p, &outward, &mut out)?;
                 }
             }
             // which pieces are pages, for programs that read the web's way
@@ -875,6 +907,7 @@ pub fn is_private_relation(kind: &str) -> bool {
             | "core-properties"
             | "custom-properties"
             | "extended-properties"
+            | "people"
             | "printerSettings"
             | "thumbnail"
     )

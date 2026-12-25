@@ -63,9 +63,18 @@ pub(crate) fn make(
     if voices == 0 {
         good.note("silent", "the film has no sound");
     }
-    if !film.subtitles.is_empty() {
-        let names: Vec<&str> = film.subtitles.iter().map(|(n, _)| n.as_str()).collect();
-        good.fact("subtitles", names.join(", "));
+    // two of one language, one of them for the deaf: two files
+    let mut words: Vec<String> = Vec::new();
+    for (at, (name, _)) in film.subtitles.iter().enumerate() {
+        let before = film.subtitles.iter().take(at);
+        let same = before.filter(|(n, _)| n.eq_ignore_ascii_case(name));
+        words.push(match same.count() {
+            0 => name.clone(),
+            n => format!("{name}-{}", n.saturating_add(1)),
+        });
+    }
+    if !words.is_empty() {
+        good.fact("subtitles", words.join(", "));
     }
     if !film.left_out.is_empty() {
         good.note(
@@ -80,9 +89,9 @@ pub(crate) fn make(
     };
     good.files
         .push(Made::new(Role::Work, ending, mime, film.write()?));
-    for (name, cues) in &film.subtitles {
+    for (name, (_, cues)) in words.into_iter().zip(&film.subtitles) {
         good.files.push(Made::new(
-            Role::Subtitles(name.clone()),
+            Role::Subtitles(name),
             "vtt",
             "text/vtt",
             vtt(cues),

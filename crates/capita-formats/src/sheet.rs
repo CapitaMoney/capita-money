@@ -14,6 +14,7 @@
 #![allow(clippy::float_arithmetic)] // places on paper are decimal numbers
 
 use crate::{many, Beside, Good, Kind, Made, Role, Rules, Said};
+use capita_safe::drawn::{jpeg, jpeg_2000, without_remarks};
 use capita_safe::{count, Refusal};
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::page::Page;
@@ -66,6 +67,19 @@ const SILENT_KEYS: &[&[u8]] = &[
     b"Usage",
 ];
 
+/// Lists whose keys are names somebody chose: a letter may be called `A`.
+const LISTS_OF_NAMES: &[&[u8]] = &[
+    b"CharProcs",
+    b"ColorSpace",
+    b"Colorants",
+    b"ExtGState",
+    b"Font",
+    b"Pattern",
+    b"Properties",
+    b"Shading",
+    b"XObject",
+];
+
 fn broken(why: impl std::fmt::Display) -> Refusal {
     Refusal::damaged(why)
 }
@@ -91,7 +105,8 @@ struct Copier<'a> {
     from: &'a Document,
     to: Document,
     new_ids: HashMap<ObjectId, ObjectId>,
-    waiting: Vec<(ObjectId, ObjectId)>,
+    /// Old and new number; `true` for a list of names.
+    waiting: Vec<(ObjectId, ObjectId, bool)>,
     unpacked: u64,
 }
 
@@ -103,7 +118,7 @@ impl<'a> Copier<'a> {
             .map_err(broken)
     }
 
-    fn copy(&mut self, object: &Object, deep: usize) -> Result<Object, Refusal> {
+    fn copy(&mut self, object: &Object, deep: usize, names: bool) -> Result<Object, Refusal> {
         if deep > 100 {
             return Err(Refusal::too_much("lists inside each other"));
         }
@@ -118,22 +133,22 @@ impl<'a> Copier<'a> {
                 }
                 let new = self.to.new_object_id();
                 self.new_ids.insert(*id, new);
-                self.waiting.push((*id, new));
+                self.waiting.push((*id, new, names));
                 Object::Reference(new)
             }
             Object::Array(all) => Object::Array(
                 all.iter()
-                    .map(|o| self.copy(o, deeper))
+                    .map(|o| self.copy(o, deeper, false))
                     .collect::<Result<_, _>>()?,
             ),
-            Object::Dictionary(d) => self.dictionary(d, deeper)?,
+            Object::Dictionary(d) => self.dictionary(d, deeper, names)?,
             // only a numbered object is a stream
             Object::Stream(_) => Object::Null,
             other => other.clone(),
         })
     }
 
-    fn dictionary(&mut self, d: &Dictionary, deep: usize) -> Result<Object, Refusal> {
+    fn dictionary(&mut self, d: &Dictionary, deep: usize, names: bool) -> Result<Object, Refusal> {
         let kind = d.get(b"Type").and_then(Object::as_name).unwrap_or(b"");
         if [
             &b"Page"[..],
@@ -150,16 +165,61 @@ impl<'a> Copier<'a> {
         }
         let mut new = Dictionary::new();
         for (key, value) in d.iter() {
-            if !SILENT_KEYS.contains(&key.as_slice()) {
-                new.set(key.clone(), self.copy(value, deep)?);
+            if names || !SILENT_KEYS.contains(&key.as_slice()) {
+                let list = !names && LISTS_OF_NAMES.contains(&key.as_slice());
+                new.set(key.clone(), self.copy(value, deep, list)?);
             }
         }
         Ok(Object::Dictionary(new))
     }
 
-    /// What a packed stream unpacks to; `None` for pictures packed in their
-    /// own way.
-    fn unpack(&mut self, stream: &Stream) -> Result<Option<Vec<u8>>, Refusal> {
+    /// A stream with these words about it, packed anew: what lies behind its
+    /// end or was noted in it does not come along.
+    fn anew(&mut self, old: &Stream, mut dict: Dictionary) -> Result<Stream, Refusal> {
+        let content = match self.unpack(old)? {
+            Unpacked::Photo(bytes, kind) => {
+                let clean = match kind.as_slice() {
+                    b"DCTDecode" | b"DCT" => jpeg(&bytes)?,
+                    b"JPXDecode" => jpeg_2000(&bytes)?,
+                    _ => bytes,
+                };
+                // the last way of packing is the photo's own
+                dict.set("Filter", Object::Name(kind));
+                let last = match dict.get(b"DecodeParms").or_else(|_| dict.get(b"DP")) {
+                    Ok(Object::Array(all)) => all.last().cloned(),
+                    Ok(one) => Some(one.clone()),
+                    Err(_) => None,
+                };
+                dict.remove(b"DP");
+                dict.remove(b"DecodeParms");
+                if let Some(last @ (Object::Dictionary(_) | Object::Reference(_))) = last {
+                    dict.set("DecodeParms", last);
+                }
+                return Ok(Stream::new(dict, clean).with_compression(false));
+            }
+            Unpacked::Plain(bytes) => bytes,
+        };
+        // dots packed as differences stay as they are: unpacked they would
+        // need more room
+        if dict.has(b"DecodeParms") || dict.has(b"DP") {
+            return Ok(Stream::new(dict, old.content.clone()));
+        }
+        let orders = dict.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Form")
+            || dict.has(b"PatternType");
+        dict.remove(b"Filter");
+        dict.remove(b"F");
+        let content = if orders {
+            without_remarks(&content)
+        } else {
+            content
+        };
+        let mut new = Stream::new(dict, content);
+        new.compress().map_err(broken)?;
+        Ok(new)
+    }
+
+    /// What a packed stream unpacks to.
+    fn unpack(&mut self, stream: &Stream) -> Result<Unpacked, Refusal> {
         let own = [
             &b"FlateDecode"[..],
             b"Fl",
@@ -192,7 +252,8 @@ impl<'a> Copier<'a> {
         if filters.iter().take(packed).any(|f| !own.contains(f)) {
             return Err(broken("packed in a way nobody knows"));
         }
-        if ends_as_picture {
+        if let Some(kind) = filters.last().filter(|_| ends_as_picture) {
+            let mut content = stream.content.clone();
             if packed > 0 {
                 // a picture in a wrapping: unwrap to see how much it is
                 let mut wrapping = stream.clone();
@@ -203,11 +264,11 @@ impl<'a> Copier<'a> {
                     .collect();
                 wrapping.dict.set("Filter", only);
                 wrapping.dict.remove(b"DecodeParms");
-                self.count(&wrapping)?;
+                content = self.count(&wrapping)?;
             }
-            return Ok(None);
+            return Ok(Unpacked::Photo(content, kind.to_vec()));
         }
-        self.count(stream).map(Some)
+        self.count(stream).map(Unpacked::Plain)
     }
 
     fn count(&mut self, stream: &Stream) -> Result<Vec<u8>, Refusal> {
@@ -234,7 +295,7 @@ impl<'a> Copier<'a> {
 
     /// Copies all that was asked for.
     fn finish(&mut self) -> Result<(), Refusal> {
-        while let Some((old, new)) = self.waiting.pop() {
+        while let Some((old, new, names)) = self.waiting.pop() {
             // a piece that is missing draws nothing
             let Ok(object) = self.from.get_object(old) else {
                 self.to.set_object(new, Object::Null);
@@ -248,14 +309,13 @@ impl<'a> Copier<'a> {
                         self.to.set_object(new, Object::Null);
                         continue;
                     }
-                    self.unpack(s)?;
-                    let Object::Dictionary(d) = self.dictionary(&s.dict, 0)? else {
+                    let Object::Dictionary(d) = self.dictionary(&s.dict, 0, false)? else {
                         self.to.set_object(new, Object::Null);
                         continue;
                     };
-                    Object::Stream(Stream::new(d, s.content.clone()))
+                    Object::Stream(self.anew(s, d)?)
                 }
-                other => self.copy(other, 0)?,
+                other => self.copy(other, 0, names)?,
             };
             self.to.set_object(new, object);
         }
@@ -333,15 +393,15 @@ impl<'a> Copier<'a> {
         }
         for piece in pieces {
             if let Object::Stream(s) = self.follow(piece)? {
-                let more = self
-                    .unpack(s)?
-                    .ok_or_else(|| broken("a page that is no drawing"))?;
+                let Unpacked::Plain(more) = self.unpack(s)? else {
+                    return Err(broken("a page that is no drawing"));
+                };
                 drawing.extend_from_slice(&more);
                 drawing.push(b'\n');
             }
         }
         let resources = match self.of_page(page, b"Resources") {
-            Some(Object::Dictionary(d)) => self.dictionary(d, 0)?,
+            Some(Object::Dictionary(d)) => self.dictionary(d, 0, false)?,
             _ => Object::Dictionary(Dictionary::new()),
         };
         let mut form = dictionary! {
@@ -352,9 +412,9 @@ impl<'a> Copier<'a> {
             "Resources" => resources,
         };
         if let Some(group @ Object::Dictionary(_)) = self.of_page(page, b"Group") {
-            form.set("Group", self.copy(group, 0)?);
+            form.set("Group", self.copy(group, 0, false)?);
         }
-        let mut form = Stream::new(form, drawing);
+        let mut form = Stream::new(form, without_remarks(&drawing));
         form.compress().map_err(broken)?;
         Ok(Drawn {
             form: self.to.add_object(form),
@@ -363,6 +423,13 @@ impl<'a> Copier<'a> {
             matrix,
         })
     }
+}
+
+/// What is in a stream.
+enum Unpacked {
+    Plain(Vec<u8>),
+    /// A picture packed in a way of its own, and the name of that way.
+    Photo(Vec<u8>, Vec<u8>),
 }
 
 /// A page as a picture.
@@ -894,9 +961,10 @@ pub(crate) fn make(
         .catalog()
         .ok()
         .and_then(|c| c.get(b"OCProperties").ok())
-        .map(|l| copier.copy(l, 0))
+        .map(|l| copier.copy(l, 0, false))
         .transpose()?;
     copier.finish()?;
+    capita_safe::drawn::check(&copier.to)?;
     let clicks = clicks(&copier, &pages, &drawn);
     let base = copier.to;
     let layers = layers.as_ref();
@@ -951,10 +1019,16 @@ pub(crate) fn make(
         if covered && !measured {
             continue;
         }
+        // where nothing is seen the page counts all the same: it is the back
+        // of another, or so pale that only a printer shows it
+        let middle = |d: &Drawn| {
+            let (x, y) = (d.wide / 2.0, d.high / 2.0);
+            [x, y, x, y]
+        };
         let all: Vec<(&Drawn, [f64; 4])> = drawn
             .iter()
             .zip(&inks)
-            .filter_map(|(d, i)| i.map(|i| (d, i)))
+            .map(|(d, i)| (d, i.unwrap_or_else(|| middle(d))))
             .collect();
         let fits = |area: &[f64; 4]| on(paper, area[2] - area[0], area[3] - area[1], 2.0 * EDGE);
         if !measured && !all.iter().all(|(_, a)| fits(a)) {
@@ -968,7 +1042,7 @@ pub(crate) fn make(
             continue;
         }
         let mut sheets = Vec::new();
-        if measured && all.iter().any(|(_, a)| fits(a)) {
+        if measured && inks.iter().flatten().any(fits) {
             let mut draw = String::new();
             lines_to_measure(&mut draw, MARGIN, paper.high - MARGIN);
             sheets.push(Sheet {
