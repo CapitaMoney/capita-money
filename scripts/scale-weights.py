@@ -11,7 +11,7 @@ OLD   the file it replaces ("-": none): no call claims less than before –
 --by  how much slower the reference machine is: compare calls whose code did
       not change since they were measured there, and take the slowest
 --versions  calls measured with one version of the rules in force, which meet
-      an account that slept across 16: 15 more reads, 250 µs more. A call
+      an account that slept across 16: 15 more reads, 320 µs more. A call
       named twice brings two such accounts.
 """
 import argparse
@@ -71,7 +71,7 @@ def scaled(call):
     claim = Counter()
     for (what, per), value in measured[call].items():
         claim[what, per] = round(value * args.by) if what == "time" else value
-    claim["time", None] += sleepers[call] * 250_000_000
+    claim["time", None] += sleepers[call] * 320_000_000
     claim["reads", None] += sleepers[call] * 15
     for key, value in before.get(call, {}).items():
         if value > claim[key]:
