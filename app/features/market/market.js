@@ -30,7 +30,7 @@ const sha256 = async (bytes) => new Uint8Array(await crypto.subtle.digest("SHA-2
  * `D`: the device services of the core; `store`: the feature's small storage.
  * The rest is for tests.
  */
-export function market({ D, store, module = load, db: openDb = openStore, lock = alone, rules = RULES, draw, wait = D.waitFor, goods = makeGoods(), send, room }) {
+export function market({ D, store, module = load, db: openDb = openStore, lock = alone, rules = RULES, draw, wait = D.waitFor, goods = makeGoods(), copies = makeGoods(), send, room }) {
   let opening = null, whose = null, phone = null, db = null, release = null;
 
   const kept = (k, other) => { try { return JSON.parse(store.get(k) ?? "null") ?? other; } catch { return other; } };
@@ -107,7 +107,7 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
     const hosts = told(await read("publish", proofBytes(proof), photos));
     // Listening tickets open what is on the shelf now. The list stands
     // without it; `round` tries again.
-    await listen.giveRing().catch(() => {});
+    await listen.giveRings().catch(() => {});
     return hosts;
   }
   /** One host is enough: they hand offers on to each other, and `renew` repeats it. */
@@ -195,7 +195,12 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
   /** The own works a package can hold: on sale alone, with their file, not taken down. */
   const single = async () => (await read("own", me())).filter((o) => !o.removed && o.offer.kind === "work" && o.offer.work && !o.offer.parts?.length && !o.offer.ticket).map((o) => o.offer);
 
-  const listen = tickets({ rules, ask, read, lookOver, change, single, kept, keep, goods, me, selling, engine: () => engine });
+  /** What the account can pay with: the balance less what purchases hold. */
+  const free = async () => {
+    const [has, held] = await Promise.all([D.read(C.at.balance(fromHex(me()))), D.read(M.at.held(fromHex(me())))]);
+    return C.decodeBalance(has) - C.decodeBalance(held);
+  };
+  const listen = tickets({ rules, ask, read, lookOver, change, single, kept, keep, goods: copies, me, selling, free, engine: () => engine });
 
   // ---------------------------------------------------------------- buying
 
@@ -642,7 +647,8 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
         try { await letter(order); } catch { /* not paid (yet), or no host: the next round */ }
       }
       await this.sync();
-      if (listen.ringIsOwed()) await listen.giveRing().catch(() => {});
+      if (listen.ringIsOwed()) await listen.giveRings().catch(() => {});
+      await listen.open().catch(() => {});
       return untold();
     },
 

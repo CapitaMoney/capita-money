@@ -510,6 +510,19 @@ struct OrderText {
     ticket: Option<String>,
 }
 
+fn wanted(order: &str) -> Result<(Account, crate::Hash, Choice), Problem> {
+    let o: OrderText = serde_json::from_str(order)?;
+    let choice = Choice {
+        delivery: delivery_of(&o.delivery)?,
+        country: o.country.map(|c| letters(&c, "country")).transpose()?,
+        address: o.address,
+        note: o.note,
+        buyer: bytes(&o.buyer)?,
+        ticket: o.ticket.map(|t| bytes(&t)).transpose()?,
+    };
+    Ok((bytes(&o.seller)?, bytes(&o.hash)?, choice))
+}
+
 /// How each host took it: `[{ host, code?, about? }]`; a number too where
 /// something was counted.
 fn per_host<R>(done: PerHost<R>, count: impl Fn(R) -> Option<usize>) -> String {
@@ -772,19 +785,8 @@ impl<T: Transport, K: Keep> Door<T, K> {
     /// # Errors
     /// What is in the way of buying.
     pub async fn order(&self, order: &str) -> Result<String, Problem> {
-        let o: OrderText = serde_json::from_str(order)?;
-        let choice = Choice {
-            delivery: delivery_of(&o.delivery)?,
-            country: o.country.map(|c| letters(&c, "country")).transpose()?,
-            address: o.address,
-            note: o.note,
-            buyer: bytes(&o.buyer)?,
-            ticket: o.ticket.map(|t| bytes(&t)).transpose()?,
-        };
-        let p = self
-            .phone
-            .order(&bytes(&o.seller)?, &bytes(&o.hash)?, choice)
-            .await?;
+        let (seller, offer, choice) = wanted(order)?;
+        let p = self.phone.order(&seller, &offer, choice).await?;
         Ok(json!({
             "seller": hex(&p.seller),
             "item": hex(&p.item),
@@ -793,6 +795,17 @@ impl<T: Transport, K: Keep> Door<T, K> {
             "delivery": delivery(p.delivery),
         })
         .to_string())
+    }
+
+    /// What [`Door::order`] would cost now, in cents; nothing is kept. All
+    /// that can be in the way is said here: to be asked before a ticket is
+    /// confirmed for „keep this song".
+    ///
+    /// # Errors
+    /// As [`Phone::try_order`].
+    pub async fn try_order(&self, order: &str) -> Result<u64, Problem> {
+        let (seller, offer, choice) = wanted(order)?;
+        Ok(self.phone.try_order(&seller, &offer, choice).await?)
     }
 
     /// The purchases prepared on this phone, the newest first.
@@ -902,13 +915,13 @@ impl<T: Transport, K: Keep> Door<T, K> {
         Ok(per_host(done, |()| None))
     }
 
-    /// Brings the ring of the own listening tickets to every host, after a
+    /// Brings the rings of the own listening tickets to every host, after a
     /// list with a ticket was published.
     ///
     /// # Errors
-    /// As [`Phone::give_ring`].
-    pub async fn give_ring(&self, me: &str) -> Result<String, Problem> {
-        let done = self.phone.give_ring(&bytes(me)?).await?;
+    /// As [`Phone::give_rings`].
+    pub async fn give_rings(&self, me: &str) -> Result<String, Problem> {
+        let done = self.phone.give_rings(&bytes(me)?).await?;
         Ok(per_host(done, |()| None))
     }
 
@@ -974,11 +987,9 @@ impl<T: Transport, K: Keep> Door<T, K> {
     /// of the offer. To be asked before the sale counts as sent.
     ///
     /// # Errors
-    /// As [`Phone::ordered`].
+    /// As [`Phone::can_send`].
     pub async fn can_send(&self, me: &str, order: &str) -> Result<bool, Problem> {
-        let me = bytes(me)?;
-        let offer = self.phone.ordered(&me, &bytes(order)?).await?.offer;
-        Ok(offer.is_some_and(|o| self.phone.keys_for(&me, &o).is_ok()))
+        Ok(self.phone.can_send(&bytes(me)?, &bytes(order)?).await?)
     }
 
     /// Sends the buyer the key of the work an order paid for, or the keys of

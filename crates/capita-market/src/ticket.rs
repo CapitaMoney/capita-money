@@ -6,7 +6,8 @@
 //!   ([`crate::offer::Offer::listen`]), locked with a key of its own. A
 //!   ticket never opens a work that is on sale.
 //! - **The ring** ([`Ring`]) has the keys of all these copies. It is a
-//!   locked file of its own, and what a ticket sells is its key. New songs
+//!   locked file, one for each ticket on sale, and what the ticket sells is
+//!   its key. New songs
 //!   make a new ring with a new key, so an old ticket does not open them.
 //! - **The time** ([`Ear`]) begins with the first song that plays and runs
 //!   by the clock. The listener's app keeps to it; nothing else does.
@@ -36,36 +37,42 @@ pub struct Copy {
 }
 
 /// The keys of all songs a ticket is for.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Ring(Vec<Copy>);
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ring {
+    /// The ticket's offer. Two tickets never share a file: one that is
+    /// taken down takes nothing from the other.
+    ticket: [u8; 32],
+    copies: Vec<Copy>,
+}
 
 impl Ring {
     /// A ring, in the order of the works: the same keys are the same bytes.
     #[must_use]
-    pub fn new(mut copies: Vec<Copy>) -> Self {
+    pub fn new(ticket: [u8; 32], mut copies: Vec<Copy>) -> Self {
         copies.sort_unstable_by_key(|c| c.item);
         copies.dedup_by_key(|c| c.item);
-        Self(copies)
+        Self { ticket, copies }
+    }
+
+    /// The ticket it belongs to.
+    #[must_use]
+    pub fn ticket(&self) -> &[u8; 32] {
+        &self.ticket
     }
 
     /// The key of the copy of a work.
     #[must_use]
     pub fn copy(&self, item: &[u8; 32]) -> Option<&WorkKey> {
-        let at = self.0.binary_search_by_key(item, |c| c.item).ok()?;
-        self.0.get(at).map(|c| &c.key)
-    }
-
-    /// Whether there is nothing to hear.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        let at = self.copies.binary_search_by_key(item, |c| c.item).ok()?;
+        self.copies.get(at).map(|c| &c.key)
     }
 
     /// The ring as bytes.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = TAG.to_vec();
-        for c in &self.0 {
+        out.extend_from_slice(&self.ticket);
+        for c in &self.copies {
             out.extend_from_slice(&c.item);
             out.extend_from_slice(&c.key.file.id);
             out.extend_from_slice(&c.key.file.bytes.to_le_bytes());
@@ -84,6 +91,7 @@ impl Ring {
             return Err(BAD);
         }
         let mut r = Reader::new(bytes.strip_prefix(TAG).ok_or(BAD)?);
+        let ticket = r.array("ring")?;
         let mut out: Vec<Copy> = Vec::new();
         while r.remaining() > 0 {
             let copy = Copy {
@@ -101,7 +109,10 @@ impl Ring {
             }
             out.push(copy);
         }
-        Ok(Self(out))
+        Ok(Self {
+            ticket,
+            copies: out,
+        })
     }
 }
 
@@ -137,14 +148,17 @@ impl Ear {
         self.seen.is_some()
     }
 
-    /// Seconds left at `now`. A clock that was put back gives none back.
+    /// Seconds left at `now`. `ran`: how long the app has been running since
+    /// a song played last, if it has; nobody can set that back as they can
+    /// the clock. The longer one of the two counts.
     #[must_use]
-    pub fn left(&self, now: u64) -> u32 {
-        u32::try_from(self.rest(now)).unwrap_or(0)
+    pub fn left(&self, now: u64, ran: u64) -> u32 {
+        u32::try_from(self.rest(now, ran)).unwrap_or(0)
     }
 
-    fn rest(&self, now: u64) -> i64 {
-        let passed = self.seen.map_or(0, |seen| now.saturating_sub(seen));
+    fn rest(&self, now: u64, ran: u64) -> i64 {
+        let passed = |seen| now.saturating_sub(seen).max(ran);
+        let passed = self.seen.map_or(0, passed);
         self.left
             .saturating_sub(i64::try_from(passed).unwrap_or(i64::MAX))
     }
@@ -154,8 +168,8 @@ impl Ear {
     ///
     /// # Errors
     /// [`Fault::Ticket`] („over").
-    pub fn may_play(&self, item: &Hash, from: u32, now: u64) -> Result<(), Fault> {
-        let rest = self.rest(now);
+    pub fn may_play(&self, item: &Hash, from: u32, now: u64, ran: u64) -> Result<(), Fault> {
+        let rest = self.rest(now, ran);
         let plays_out = from > 0 && self.last == *item && rest > PLAY_OUT.saturating_neg();
         if rest > 0 || plays_out {
             Ok(())
@@ -165,8 +179,8 @@ impl Ear {
     }
 
     /// Notes that this song plays at `now`: the first one begins the time.
-    pub fn plays(&mut self, item: &Hash, now: u64) {
-        self.left = self.rest(now);
+    pub fn plays(&mut self, item: &Hash, now: u64, ran: u64) {
+        self.left = self.rest(now, ran);
         self.seen = Some(now);
         self.last = *item;
     }

@@ -544,8 +544,9 @@ impl Offer {
     /// an unmarked package takes none that is marked for some. `ages`: the
     /// marks there are. A package stands in the 1-cent corner only with works
     /// that do, for what they may cost together. A ticket stands only where
-    /// there is something to hear (`heard`: some offer of the shelf has a
-    /// copy for listening). Every other offer fits.
+    /// there is something to hear, and is marked for no younger people than
+    /// that (`heard`: the age marks of the offers with a copy for
+    /// listening). Every other offer fits.
     ///
     /// # Errors
     /// [`Fault::Field`]: „parts", „age", „corner" or „ticket".
@@ -553,23 +554,22 @@ impl Offer {
         &self,
         ages: &[u8],
         alone: impl Fn(&[u8; 32]) -> Option<&'a Self>,
-        heard: bool,
+        heard: &[Option<u8>],
     ) -> Result<(), Fault> {
-        if self.is_ticket() && !heard {
-            return Err(Fault::Field("ticket"));
+        if self.is_ticket() {
+            if heard.is_empty() {
+                return Err(Fault::Field("ticket"));
+            }
+            if !heard.iter().all(|song| self.fits_age(*song, ages)) {
+                return Err(Fault::Field("age"));
+            }
         }
         let mut steps = Some(0_u16);
         for part in &self.parts {
             let sold = |o: &&Self| !o.is_package() && !o.is_ticket() && o.work.is_some();
             let work = alone(part).filter(sold);
             let work = work.ok_or(Fault::Field("parts"))?;
-            let fits = match (self.age, work.age) {
-                (Some(package), Some(work)) => work <= package,
-                (package @ Some(_), None) => package == ages.iter().max().copied(),
-                (None, work @ Some(_)) => work == ages.iter().min().copied(),
-                (None, None) => true,
-            };
-            if !fits {
+            if !self.fits_age(work.age, ages) {
                 return Err(Fault::Field("age"));
             }
             steps = steps.zip(work.corner).and_then(|(a, b)| a.checked_add(b));
@@ -578,6 +578,17 @@ impl Offer {
             return Err(Fault::Field("corner"));
         }
         Ok(())
+    }
+
+    /// Whether who may see this offer may see something with that mark, too;
+    /// what has none may be for adults.
+    pub(crate) fn fits_age(&self, of: Option<u8>, ages: &[u8]) -> bool {
+        match (self.age, of) {
+            (Some(own), Some(of)) => of <= own,
+            (own @ Some(_), None) => own == ages.iter().max().copied(),
+            (None, of @ Some(_)) => of == ages.iter().min().copied(),
+            (None, None) => true,
+        }
     }
 
     /// The works a buyer gets the keys of: the parts of a package, or the

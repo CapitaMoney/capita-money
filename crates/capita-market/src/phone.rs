@@ -23,6 +23,7 @@ use capita_core::escrow::{Delivery, Purchase, Stage};
 use capita_keys::encoding::{blake2_256, sha256};
 use capita_keys::types::{Audience, DeviceKey, Proof};
 use ed25519_dalek::SigningKey;
+use n0_future::time::Instant;
 
 use crate::banned::{self, Doubt};
 use crate::bytes::{put_long, u64_of, Reader};
@@ -31,7 +32,7 @@ use crate::chain::Ledger;
 use crate::net::{checked_offers, copy_all, copy_shelf, Asking, MarketError};
 use crate::offer::{FileRef, Offer};
 use crate::order::{
-    amount, keys_text, less, About, Answer, OrderLetter, Reply, Secret, Slip, WorkKey,
+    amount, kept_order, keys_text, less, About, Answer, OrderLetter, Reply, Secret, Slip, WorkKey,
 };
 use crate::rules::MarketRules;
 use crate::search::Query;
@@ -65,6 +66,8 @@ pub struct Phone<T, K> {
     played: Mutex<Vec<FileId>>,
     /// Purchases and songs the ledger said yes to, and when.
     sure: Mutex<BTreeMap<(Account, [u8; 32]), u64>>,
+    /// When a song played last with each ticket, by a clock nobody can set.
+    ran: Mutex<BTreeMap<[u8; 32], Instant>>,
     /// Whether other devices are asked for songs.
     devices: AtomicBool,
 }
@@ -391,6 +394,7 @@ impl<T: Transport, K: Keep> Phone<T, K> {
             heard: Arc::new(MemoryFiles::new(rules.file_bytes.into())),
             played: Mutex::default(),
             sure: Mutex::default(),
+            ran: Mutex::default(),
             devices: AtomicBool::new(false),
             transport,
             hosts,
@@ -667,7 +671,7 @@ impl<T: Transport, K: Keep> Phone<T, K> {
             offers.insert(offer.id, offer);
         }
         offers.retain(|id, _| !end.contains(id));
-        self.hang_ring(&me, &mut offers)?;
+        self.hang_rings(&me, &mut offers)?;
         for id in &new {
             match offers.get(id) {
                 Some(offer) => offer.check(rules)?,
@@ -675,10 +679,9 @@ impl<T: Transport, K: Keep> Phone<T, K> {
                 None => return Err(Fault::Ticket("nothing")),
             }
         }
-        let heard = offers.values().any(|o| o.listen.is_some());
         let mut alone = Vec::new();
         for offer in offers.values().filter(|o| o.is_package()) {
-            match offer.goes_with(&rules.ages, |id| offers.get(id), heard) {
+            match offer.goes_with(&rules.ages, |id| offers.get(id), &[]) {
                 Err(e) if new.contains(&offer.id) => return Err(e),
                 Err(_) => alone.push(offer.id),
                 Ok(()) => {}
@@ -1064,14 +1067,47 @@ impl<T: Transport, K: Keep> Phone<T, K> {
     /// ([`Fault::Gone`]), the seller may not sell …; about a ticket whose
     /// price is to come off, [`Fault::Ticket`]: „open" (it is not settled
     /// yet: „received" first), „late", „used", „another" (seller or buyer),
-    /// „refunded", „none", „pending" (another purchase with it may still be on
-    /// its way); for a ticket itself „nothing" (no song can be heard).
+    /// „none" (no ticket, or nothing it comes off), „pending" (another
+    /// purchase with it may still be on its way), „taken" (a stranger has its
+    /// number, until that is given back); for a ticket itself „nothing" (no
+    /// song can be heard) and „no-ring" (no host has its keys).
     pub async fn order(
         &self,
         seller: &Account,
         offer: &Hash,
         choice: Choice,
     ) -> Result<Payment, Fault> {
+        let bought = self.prepare(seller, offer, choice, false).await?;
+        self.keep
+            .put(&bought_name(&bought.payment.order), &bought.to_bytes()?)
+            .map_err(|_| Fault::NotNow)?;
+        Ok(bought.payment)
+    }
+
+    /// All that [`Phone::order`] asks, and nothing is kept: what would be
+    /// paid. A ticket that the seller has sent and the buyer has not
+    /// confirmed is fine here: to be asked before that is confirmed for
+    /// „keep this song", because it cannot be taken back.
+    ///
+    /// # Errors
+    /// As [`Phone::order`].
+    pub async fn try_order(
+        &self,
+        seller: &Account,
+        offer: &Hash,
+        choice: Choice,
+    ) -> Result<u64, Fault> {
+        let bought = self.prepare(seller, offer, choice, true).await?;
+        Ok(bought.payment.amount)
+    }
+
+    async fn prepare(
+        &self,
+        seller: &Account,
+        offer: &Hash,
+        choice: Choice,
+        early: bool,
+    ) -> Result<Bought, Fault> {
         for host in &self.hosts {
             if let Ok(from) = Asking::from(&self.transport, host).await {
                 let _ = copy_shelf(&from, &self.catalog, &self.ledger, seller).await;
@@ -1095,11 +1131,11 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         let parts = shelf.iter().filter(|o| found.parts.contains(&o.id));
         self.ledger.works(&who, parts.map(AsRef::as_ref)).await?;
         if found.is_ticket() {
-            self.something_to_hear(&who, &shelf).await?;
+            self.something_to_hear(seller, &found, &who, &shelf).await?;
         }
         let off = match &choice.ticket {
             Some(ticket) => {
-                let taken = self.takes_off(seller, &found, &choice.buyer, ticket);
+                let taken = self.takes_off(seller, &found, &choice, ticket, early);
                 Some(taken.await?)
             }
             None => None,
@@ -1110,26 +1146,27 @@ impl<T: Transport, K: Keep> Phone<T, K> {
             return Err(Fault::Field("country"));
         }
         let secret = match &off {
-            Some((ticket, ..)) => ticket.secret.kept(),
+            Some((ticket, _)) => ticket.secret.kept(),
             None => Secret::new()?,
         };
+        let made = off.as_ref().map(|_| now);
+        let box_of = made.map_or_else(|| secret.clone(), |made| secret.at(made));
         let price = amount(&found, choice.delivery, rules)?;
         let slip = Slip {
             offer: *offer,
             item: found.id,
             buyer: choice.buyer,
-            amount: off.as_ref().map_or(price, |(.., off)| less(price, *off)),
+            amount: off.as_ref().map_or(price, |(_, off)| less(price, *off)),
             delivery: choice.delivery,
             address: choice.address,
             note: choice.note,
-            answer_box: secret.answers()?.public(),
+            answer_box: box_of.answers()?.public(),
             keep: secret.kept().public(),
             ticket: choice.ticket,
         };
         let audience = self.catalog.audience();
         let desks = signed.shelf.desks;
-        let again = off.map(|(_, again, _)| again);
-        let letter = OrderLetter::write(&secret, audience, *seller, &desks, &slip, again)?;
+        let letter = OrderLetter::write(&secret, audience, *seller, &desks, &slip, made)?;
         let payment = Payment {
             seller: *seller,
             item: slip.item,
@@ -1140,7 +1177,7 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         if !self.may_prepare(&payment) {
             return Err(Fault::Ticket("pending"));
         }
-        let bought = Bought {
+        Ok(Bought {
             secret,
             buyer: choice.buyer,
             payment,
@@ -1148,11 +1185,7 @@ impl<T: Transport, K: Keep> Phone<T, K> {
             offer: (*found).clone(),
             desks,
             letter: letter.to_bytes()?,
-        };
-        self.keep
-            .put(&bought_name(&payment.order), &bought.to_bytes()?)
-            .map_err(|_| Fault::NotNow)?;
-        Ok(payment)
+        })
     }
 
     /// The purchases this phone prepared, the newest first.
@@ -1235,6 +1268,14 @@ impl<T: Transport, K: Keep> Phone<T, K> {
     /// Not ordered on this phone.
     pub async fn answers(&self, order: &[u8; 32]) -> Result<Vec<Reply>, Fault> {
         let bought = self.one_bought(order)?;
+        let audience = self.catalog.audience();
+        let kept = kept_order(audience, &bought.secret.public()) == *order;
+        let secret = &bought.secret;
+        let secret = if kept {
+            secret.at(bought.at)
+        } else {
+            secret.clone()
+        };
         let mut desks = bought.desks.clone();
         desks.extend(self.catalog.desks(&bought.payment.seller));
         let mut out: Vec<Reply> = Vec::new();
@@ -1247,7 +1288,7 @@ impl<T: Transport, K: Keep> Phone<T, K> {
                 .filter(|a| {
                     a.seller == bought.payment.seller && a.order == *order && a.is_from(&desks)
                 })
-                .and_then(|a| a.open(&bought.secret).ok());
+                .and_then(|a| a.open(&secret).ok());
             out.extend(reply.filter(|r| !out.contains(r)));
         }
         out.sort_by_key(|r| r.at);
@@ -1303,6 +1344,14 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         if fits.is_ok() && over.is_some_and(late) {
             fits = Err(Fault::OtherPurchase("time"));
         }
+        // Written long before this purchase, and it does not fit: the letter
+        // of an earlier one with the same number, which was given back. This
+        // one's is still to come.
+        let bought = sale.bought.secs();
+        let earlier = |made: u64| made.saturating_add(tickets::LOST) < bought;
+        if letter.kept.is_some_and(earlier) && matches!(fits, Err(Fault::OtherPurchase(_))) {
+            return Err(Fault::Gone);
+        }
         Ok(Ordered {
             number,
             sale,
@@ -1327,7 +1376,7 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         let ask = |from: Arc<Asking<T::Conn>>| async move {
             Ok(from.letter(order).await?.into_iter().collect())
         };
-        let mut last = Fault::Gone;
+        let (mut last, mut newest) = (Fault::Gone, None::<(OrderLetter, Slip)>);
         for bytes in self.ask_all(ask).await {
             let slip = OrderLetter::from_bytes(&bytes, audience).and_then(|l| {
                 if l.seller == *me && l.order(audience) == *order {
@@ -1338,11 +1387,16 @@ impl<T: Transport, K: Keep> Phone<T, K> {
                 }
             });
             match slip {
-                Ok(found) => return Ok(found),
+                Ok(found) if found.0.kept.is_none() => return Ok(found),
+                Ok(found) => {
+                    if newest.as_ref().is_none_or(|n| n.0.kept < found.0.kept) {
+                        newest = Some(found);
+                    }
+                }
                 Err(e) => last = e,
             }
         }
-        Err(last)
+        newest.ok_or(last)
     }
 
     /// Answers an order: the number of the parcel, where the download is, a

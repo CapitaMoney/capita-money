@@ -10,18 +10,19 @@ use std::sync::{Arc, PoisonError};
 
 use capita_chat_net::content::hex;
 use capita_chat_net::files::fetch::{fetch, Asking as FilesOf, Wish};
-use capita_chat_net::files::locked::{lock, lock_again, FileKey};
+use capita_chat_net::files::locked::{lock, lock_again, locked_size, FileKey};
 use capita_chat_net::files::store::{good_piece, FileStore as _, MemoryFiles, Whole};
 use capita_chat_net::files::{FileId, PIECE};
 use capita_chat_net::Transport;
-use capita_core::escrow::{Purchase, Stage};
+use capita_core::escrow::{Delivery, Purchase, Stage};
+use n0_future::time::Instant;
 
-use super::{Bought, Payment, Phone, DAY, REMEMBER_DAYS};
+use super::{Bought, Choice, Payment, Phone, DAY, REMEMBER_DAYS};
 use crate::bytes::{u64_of, Reader};
 use crate::catalog::{Found, Keep};
 use crate::chain::Seller;
 use crate::net::MarketError;
-use crate::offer::{FileRef, Offer};
+use crate::offer::{FileRef, Kind, Offer};
 use crate::order::{kept_order, keys_of, About, OrderLetter, Slip, WorkKey};
 use crate::phone::{shows, PerHost};
 use crate::ticket::{Copy, Ear, Ring, MAX_RING};
@@ -31,12 +32,9 @@ use crate::{Account, Fault};
 const RUN: u32 = 16;
 /// How long the ledger's word that a song may be heard counts, in seconds.
 const FRESH: u64 = 600;
-/// Purchases with one ticket's price taken off that may be given back; then
-/// it is not taken off any more.
-const TRIES: u8 = 8;
 /// A prepared purchase nobody sees on the ledger after so many seconds never
 /// came there.
-const LOST: u64 = 3_600;
+pub(super) const LOST: u64 = 3_600;
 
 /// A song a ticket is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,26 +63,41 @@ fn ear_name(order: &[u8; 32]) -> String {
     format!("e-{}", hex(order))
 }
 
-/// Locks a ring; one that is locked again has to give the file it was.
-fn whole(bytes: &[u8], key: Option<&FileKey>) -> Result<(Whole, FileRef, FileKey), Fault> {
-    let mut out = Vec::new();
-    let key = match key {
-        Some(key) => {
-            lock_again(key, bytes, &mut out).map_err(|_| Fault::NotNow)?;
-            key.clone()
-        }
-        None => lock(bytes, &mut out).map_err(|_| Fault::NotNow)?,
-    };
-    if out.len() > MAX_RING {
-        return Err(Fault::TooMuch);
+/// A ring as the phone of its seller keeps it: whole, so that it can be given
+/// to a host at any time, whatever became of the songs since.
+struct Hung {
+    made: u64,
+    key: FileKey,
+    ring: Vec<u8>,
+}
+
+impl Hung {
+    fn read(bytes: &[u8]) -> Option<Self> {
+        let mut r = Reader::new(bytes);
+        let (made, key) = (u64_of(&mut r, "made").ok()?, r.array("key").ok()?);
+        Some(Self {
+            made,
+            key: FileKey(key),
+            ring: bytes.get(8 + 32..)?.to_vec(),
+        })
     }
-    let size = u32::try_from(out.len()).map_err(|_| Fault::TooMuch)?;
-    let file = Whole::new(out).map_err(|_| Fault::NotNow)?;
-    let named = FileRef {
-        id: file.id(),
-        bytes: size,
-    };
-    Ok((file, named, key))
+
+    /// The locked file, the same each time.
+    fn file(&self) -> Result<Whole, Fault> {
+        let mut out = Vec::new();
+        lock_again(&self.key, &self.ring[..], &mut out).map_err(|_| Fault::NotNow)?;
+        Whole::new(out).map_err(|_| Fault::NotNow)
+    }
+}
+
+fn ref_of(id: FileId, ring: &[u8]) -> Result<FileRef, Fault> {
+    let size = locked_size(u64::try_from(ring.len()).unwrap_or(u64::MAX));
+    let bytes = u32::try_from(size).map_err(|_| Fault::TooMuch)?;
+    if usize::try_from(size).is_ok_and(|n| n <= MAX_RING) {
+        Ok(FileRef { id, bytes })
+    } else {
+        Err(Fault::TooMuch)
+    }
 }
 
 fn settled(sale: &Purchase) -> bool {
@@ -94,18 +107,18 @@ fn settled(sale: &Purchase) -> bool {
 impl<T: Transport, K: Keep> Phone<T, K> {
     // -------------------------------------------------------- the seller
 
-    /// The key of an own ring.
-    pub(super) fn ring_key(&self, file: &FileId) -> Option<FileKey> {
-        let kept = self.keep.get(&ring_name(file))?;
-        let mut r = Reader::new(&kept);
-        let _made = u64_of(&mut r, "made").ok()?;
-        Some(FileKey(r.array("key").ok()?))
+    fn hung(&self, file: &FileId) -> Option<Hung> {
+        Hung::read(&self.keep.get(&ring_name(file))?)
     }
 
-    /// The ring for these own offers: a key for each song with a copy for
-    /// listening that was not taken down. `None`: another phone has one of
-    /// the keys.
-    fn ring<'a>(&self, me: &Account, offers: impl Iterator<Item = &'a Offer>) -> Option<Ring> {
+    /// The key of an own ring.
+    pub(super) fn ring_key(&self, file: &FileId) -> Option<FileKey> {
+        Some(self.hung(file)?.key)
+    }
+
+    /// The keys of the copies of these offers. `None`: another phone has
+    /// one of them.
+    fn copies(&self, songs: &[&Offer]) -> Option<Vec<Copy>> {
         let names = self.keep.names();
         let own = names.iter().filter(|n| n.starts_with("w-"));
         let keys: BTreeMap<FileRef, FileKey> = own
@@ -115,26 +128,47 @@ impl<T: Transport, K: Keep> Phone<T, K> {
                 Some((key.file, key.key))
             })
             .collect();
-        let mut copies = Vec::new();
-        for offer in offers.filter(|o| self.catalog.down(me, o).is_none()) {
-            let Some(file) = offer.listen else { continue };
-            copies.push(Copy {
-                item: offer.id,
-                key: WorkKey {
-                    file,
-                    key: keys.get(&file)?.clone(),
-                },
-            });
-        }
-        Some(Ring::new(copies))
+        let copy = |song: &&Offer| {
+            let file = song.listen?;
+            let key = keys.get(&file)?.clone();
+            Some(Copy {
+                item: song.id,
+                key: WorkKey { file, key },
+            })
+        };
+        songs.iter().map(copy).collect()
     }
 
-    /// Gives every ticket of a new list the ring that fits its songs. With
-    /// the same songs the ring stays. A phone that lacks a key leaves the
-    /// ring as it is: then the ticket does not have the newest songs until
-    /// the phone that has all keys publishes again. Tickets end with the last
-    /// song.
-    pub(super) fn hang_ring(
+    /// The file of a ring: the one this phone has made for the same ticket
+    /// and songs, or a new one with a new key.
+    fn hang(&self, ring: &Ring) -> Result<FileRef, Fault> {
+        let bytes = ring.to_bytes();
+        for name in self.keep.names().iter().filter(|n| n.starts_with("r-")) {
+            let kept = self.keep.get(name).and_then(|b| Hung::read(&b));
+            if let Some(kept) = kept.filter(|k| k.ring == bytes) {
+                return ref_of(kept.file()?.id(), &bytes);
+            }
+        }
+        let key = lock(&bytes[..], &mut std::io::sink()).map_err(|_| Fault::NotNow)?;
+        let hung = Hung {
+            made: self.ledger.now(),
+            key,
+            ring: bytes,
+        };
+        let file = ref_of(hung.file()?.id(), &hung.ring)?;
+        let kept = [&hung.made.to_le_bytes()[..], &hung.key.0, &hung.ring].concat();
+        self.keep
+            .put(&ring_name(&file.id), &kept)
+            .map_err(|_| Fault::NotNow)?;
+        Ok(file)
+    }
+
+    /// Gives every ticket of a new list the ring that fits its songs, and
+    /// marks it for no younger people than they are. With the same songs the
+    /// ring stays. A phone that lacks a key leaves the rings as they are:
+    /// then the tickets do not have the newest songs until the phone that has
+    /// all keys publishes. Tickets end with the last song.
+    pub(super) fn hang_rings(
         &self,
         me: &Account,
         offers: &mut BTreeMap<[u8; 32], Offer>,
@@ -142,106 +176,140 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         if !offers.values().any(Offer::is_ticket) {
             return Ok(());
         }
-        let ring = self.ring(me, offers.values());
-        let Some(ring) = ring else {
-            // A new ticket hangs on the ring the others have.
-            let there = offers.values().filter(|o| o.is_ticket());
-            let there = there.filter_map(|o| o.work).next();
-            let there = there.ok_or(Fault::Ticket("no-key"))?;
-            for ticket in offers.values_mut().filter(|o| o.is_ticket()) {
-                ticket.work.get_or_insert(there);
-            }
-            return Ok(());
-        };
-        if ring.is_empty() {
+        let listed: Vec<&Offer> = offers.values().filter(|o| o.listen.is_some()).collect();
+        let marks: Vec<Option<u8>> = listed.iter().map(|o| o.age).collect();
+        let songs = listed.into_iter();
+        let songs: Vec<&Offer> = songs
+            .filter(|o| self.catalog.down(me, o).is_none())
+            .collect();
+        if songs.is_empty() {
             offers.retain(|_, o| !o.is_ticket());
             return Ok(());
         }
-        let bytes = ring.to_bytes();
-        let same = |file: &FileRef| {
-            let key = self.ring_key(&file.id)?;
-            let (_, again, _) = whole(&bytes, Some(&key)).ok()?;
-            (again == *file).then_some(again)
-        };
-        let mut hung = offers.values().filter(|o| o.is_ticket());
-        let file = match hung.find_map(|o| same(&o.work?)) {
-            Some(file) => file,
-            None => {
-                let (_, file, key) = whole(&bytes, None)?;
-                let kept = [&self.ledger.now().to_le_bytes()[..], &key.0].concat();
-                self.keep
-                    .put(&ring_name(&file.id), &kept)
-                    .map_err(|_| Fault::NotNow)?;
-                file
-            }
-        };
+        let copies = self.copies(&songs);
+        let mut ages = self.catalog.rules().ages.clone();
+        ages.sort_unstable();
         for ticket in offers.values_mut().filter(|o| o.is_ticket()) {
-            ticket.work = Some(file);
+            match &copies {
+                Some(copies) => {
+                    ticket.work = Some(self.hang(&Ring::new(ticket.id, copies.clone()))?);
+                }
+                None if ticket.work.is_none() => return Err(Fault::Ticket("no-key")),
+                None => {}
+            }
+            let fits = |o: &Offer| marks.iter().all(|m| o.fits_age(*m, &ages));
+            if !fits(ticket) {
+                let mut tried = ticket.clone();
+                let mark = ages.iter().copied().map(Some).find(|age| {
+                    tried.age = *age;
+                    fits(&tried)
+                });
+                ticket.age = mark.flatten();
+            }
         }
         Ok(())
     }
 
-    /// Forgets the keys of rings that hang nowhere any more, once no order
-    /// can name them.
+    /// Forgets the rings that hang nowhere any more, once no order can name
+    /// them.
     pub(super) fn drop_rings(&self, own: &[Arc<Offer>], now: u64) {
-        let hung = |name: &str| {
-            let mut files = own.iter().filter(|o| o.is_ticket()).filter_map(|o| o.work);
-            files.any(|f| ring_name(&f.id) == name)
-        };
-        let long = REMEMBER_DAYS.saturating_mul(DAY).saturating_mul(2);
+        let versions = self.keep.names();
+        let versions = versions.iter().filter(|n| n.starts_with("v-"));
+        let versions = versions
+            .filter_map(|n| super::version_of(&self.keep.get(n)?))
+            .filter_map(|(_, b)| Offer::from_bytes(&b).ok());
+        let own = own.iter().map(|o| o.as_ref().clone());
+        let named = versions.chain(own).filter(Offer::is_ticket);
+        let named: Vec<String> = named.filter_map(|o| Some(ring_name(&o.work?.id))).collect();
+        let long = REMEMBER_DAYS.saturating_mul(DAY);
         for name in self.keep.names().iter().filter(|n| n.starts_with("r-")) {
-            let made = self.keep.get(name);
-            let made = made.and_then(|b| b.first_chunk().map(|b| u64::from_le_bytes(*b)));
-            let named = || {
-                let versions = self.keep.names();
-                let kept = versions.iter().filter(|n| n.starts_with("v-"));
-                kept.filter_map(|n| super::version_of(&self.keep.get(n)?))
-                    .filter_map(|(_, b)| Offer::from_bytes(&b).ok())
-                    .filter(Offer::is_ticket)
-                    .any(|o| o.work.is_some_and(|f| ring_name(&f.id) == *name))
-            };
-            let old = made.is_none_or(|at| at.saturating_add(long) < now);
-            if old && !hung(name) && !named() {
+            let made = self.keep.get(name).and_then(|b| Hung::read(&b));
+            let old = made.is_none_or(|h| h.made.saturating_add(long) < now);
+            if old && !named.contains(name) {
                 self.keep.remove(name);
             }
         }
     }
 
-    /// Brings the ring of the own tickets to every host. To be done after
+    /// Brings the rings of the own tickets to every host. To be done after
     /// each [`Phone::publish`] that has a ticket on the list; what a host has
-    /// already it does not get again.
+    /// already it does not get again. Rings another phone made are left to
+    /// it.
     ///
     /// # Errors
     /// [`Fault::Gone`]: no ticket is on sale; [`Fault::Ticket`] („no-key"):
-    /// another phone made the ring.
-    pub async fn give_ring(&self, me: &Account) -> Result<PerHost<()>, Fault> {
+    /// another phone made all rings.
+    pub async fn give_rings(&self, me: &Account) -> Result<PerHost<()>, Fault> {
         let own = self.catalog.own(me);
-        let mut tickets = own.iter().filter(|o| o.is_ticket());
-        let file = tickets.find_map(|o| o.work).ok_or(Fault::Gone)?;
-        let other = || Fault::Ticket("no-key");
-        let key = self.ring_key(&file.id).ok_or_else(other)?;
-        let ring = self.ring(me, own.iter().map(AsRef::as_ref));
-        let bytes = ring.ok_or_else(other)?.to_bytes();
-        let (ready, again, _) = whole(&bytes, Some(&key))?;
-        if again != file {
-            // A song was taken down since: the next list has another ring.
-            return Err(Fault::Outdated);
+        let on_sale = |o: &&Arc<Offer>| o.is_ticket() && self.catalog.down(me, o).is_none();
+        let hung: Vec<FileRef> = own.iter().filter(on_sale).filter_map(|o| o.work).collect();
+        if hung.is_empty() {
+            return Err(Fault::Gone);
         }
-        let ready = Arc::new(ready);
+        let ready = hung.iter().filter_map(|f| self.hung(&f.id));
+        let ready = ready.map(|h| h.file().map(Arc::new));
+        let ready = ready.collect::<Result<Vec<_>, _>>()?;
+        if ready.is_empty() {
+            return Err(Fault::Ticket("no-key"));
+        }
         let mut out = Vec::new();
         for host in &self.hosts {
             let done = async {
                 let to = FilesOf::from(&self.transport, host).await?;
-                let done = match to.give(&ready, &file.id).await {
-                    Ok(()) => shows(&to, &ready).await,
-                    no => no,
-                };
+                let mut done = Ok(());
+                for file in &ready {
+                    done = match to.give(file, &file.id()).await {
+                        Ok(()) => shows(&to, file).await,
+                        no => no,
+                    };
+                    if done.is_err() {
+                        break;
+                    }
+                }
                 to.close();
                 Ok(done?)
             };
             out.push((host.key, done.await));
         }
         Ok(out)
+    }
+
+    /// Whether this phone can send what an order paid for, asked before the
+    /// ledger gets the sale as sent.
+    ///
+    /// # Errors
+    /// As [`Phone::ordered`]; [`Fault::Ticket`] („no-ring"): the key would
+    /// be of a file no host has.
+    pub async fn can_send(&self, me: &Account, order: &[u8; 32]) -> Result<bool, Fault> {
+        let Some(offer) = self.ordered(me, order).await?.offer else {
+            return Ok(false);
+        };
+        if self.keys_for(me, &offer).is_err() {
+            return Ok(false);
+        }
+        if offer.is_ticket() {
+            self.at_a_host(&offer).await?;
+        }
+        Ok(true)
+    }
+
+    /// A host has the ring of this ticket.
+    async fn at_a_host(&self, ticket: &Offer) -> Result<(), Fault> {
+        let file = ticket.work.ok_or(Fault::Ticket("no-ring"))?;
+        let mut no = Fault::NotNow;
+        for host in &self.hosts {
+            let Ok(from) = FilesOf::from(&self.transport, host).await else {
+                continue;
+            };
+            let there = from.list(&file.id).await;
+            from.close();
+            match there {
+                Ok(Some(_)) => return Ok(()),
+                Ok(None) => no = Fault::Ticket("no-ring"),
+                Err(_) => {}
+            }
+        }
+        Err(no)
     }
 
     /// An own work that is on sale, fetched from the hosts and opened: to
@@ -288,13 +356,32 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         Ok(())
     }
 
-    /// The ticket stands on the ledger and was not given back.
-    async fn holds(&self, b: &Bought) -> Result<(), Fault> {
-        let (_, sale) = self.paid(b).await?;
-        if sale.stage == Stage::Refunded {
-            return Err(Fault::Ticket("refunded"));
+    /// The ticket stands on the ledger and was not given back. The ledger
+    /// forgets a sale some time after its end, and one that was given back
+    /// at once. So one it does not know was given back, if it could not have
+    /// forgotten it yet; later the listener has the benefit of the doubt:
+    /// time that was paid for does not run out by waiting.
+    async fn holds(&self, b: &Bought, opened: bool) -> Result<(), Fault> {
+        let within = self.catalog.rules().tickets.off_within;
+        match self.paid(b).await {
+            Ok((_, sale)) if sale.stage != Stage::Refunded => Ok(()),
+            Err(Fault::NotBought) if !opened => Err(Fault::NotBought),
+            Ok(_) | Err(Fault::NotBought) => {
+                if self.ledger.now() < b.at.saturating_add(within) {
+                    Err(Fault::Ticket("refunded"))
+                } else {
+                    Ok(())
+                }
+            }
+            Err(e) => Err(e),
         }
-        Ok(())
+    }
+
+    /// Seconds since a song played last with this ticket, while the app was
+    /// running.
+    fn ran(&self, order: &[u8; 32]) -> u64 {
+        let ran = self.ran.lock().unwrap_or_else(PoisonError::into_inner);
+        ran.get(order).map_or(0, |at| at.elapsed().as_secs())
     }
 
     /// The key of the ring, from the seller's answers, and the ring from a
@@ -318,7 +405,11 @@ impl<T: Transport, K: Keep> Phone<T, K> {
                 let here = Arc::new(MemoryFiles::new(bytes));
                 let wish = Wish::whole(key.file.id, bytes, self.hosts.clone());
                 fetch(&self.transport, &wish, &here).await?;
-                Ok::<_, MarketError>(Ring::from_bytes(&key.pieces(&here, 0..1)?)?)
+                let ring = Ring::from_bytes(&key.pieces(&here, 0..1)?)?;
+                if ring.ticket() != &offer.id {
+                    return Err(Fault::Malformed("ring").into());
+                }
+                Ok::<_, MarketError>(ring)
             };
             match opened.await {
                 Ok(ring) => return Ok(Ear::new(ring, minutes)),
@@ -353,7 +444,7 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         let bought = self.one_bought(order)?;
         let ear = match self.ear(order) {
             Some(ear) => {
-                let still = self.holds(&bought);
+                let still = self.holds(&bought, true);
                 let still = self.fresh((bought.payment.seller, *order), still).await;
                 if let Err(no @ Fault::Ticket(_)) = still {
                     return Err(no.into());
@@ -361,19 +452,27 @@ impl<T: Transport, K: Keep> Phone<T, K> {
                 ear
             }
             None => {
-                self.holds(&bought).await?;
+                self.holds(&bought, false).await?;
                 let ear = self.open_ring(&bought).await?;
+                // Asked twice at once: the other one may be playing already.
+                if let Some(ear) = self.ear(order) {
+                    return Ok(self.is_heard(order, &bought, &ear));
+                }
                 self.keep
                     .put(&ear_name(order), &ear.to_bytes()?)
                     .map_err(|_| Fault::NotNow)?;
                 ear
             }
         };
-        Ok(Listening {
-            left: ear.left(self.ledger.now()),
+        Ok(self.is_heard(order, &bought, &ear))
+    }
+
+    fn is_heard(&self, order: &[u8; 32], bought: &Bought, ear: &Ear) -> Listening {
+        Listening {
+            left: ear.left(self.ledger.now(), self.ran(order)),
             begun: ear.begun(),
             songs: self.songs(&bought.payment.seller, &ear.ring),
-        })
+        }
     }
 
     /// Pieces of a song, opened, for the player: from `from` on, at most
@@ -396,12 +495,13 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         let seller = bought.payment.seller;
         let closed = || Fault::Ticket("closed");
         let ear = self.ear(order).ok_or_else(closed)?;
-        ear.may_play(item, from, self.ledger.now())?;
+        ear.may_play(item, from, self.ledger.now(), self.ran(order))?;
         let song = self.songs(&seller, &ear.ring);
         let song = song.into_iter().find(|s| s.found.offer.id == *item);
         let song = song.ok_or(Fault::Gone)?;
         let key = ear.ring.copy(item).ok_or(Fault::Gone)?;
-        self.fresh((seller, *order), self.holds(&bought)).await?;
+        self.fresh((seller, *order), self.holds(&bought, true))
+            .await?;
         self.fresh((seller, *item), async {
             let rules = self.catalog.rules();
             let who = self.ledger.seller(&seller, rules).await?;
@@ -426,23 +526,29 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         let out = key.pieces(&self.heard, from..to)?;
         // Another piece may have come meanwhile: what is kept now counts.
         let mut ear = self.ear(order).ok_or_else(closed)?;
-        ear.plays(item, self.ledger.now());
+        ear.plays(item, self.ledger.now(), self.ran(order));
         self.keep
             .put(&ear_name(order), &ear.to_bytes()?)
             .map_err(|_| Fault::NotNow)?;
+        let mut ran = self.ran.lock().unwrap_or_else(PoisonError::into_inner);
+        ran.insert(*order, Instant::now());
         Ok(out)
     }
 
-    /// Whether a ticket is worth its price: at least one song can be heard.
+    /// Whether a ticket is worth its price: at least one song can be heard,
+    /// and a host has the ring.
     pub(super) async fn something_to_hear(
         &self,
-        seller: &Seller,
+        seller: &Account,
+        ticket: &Offer,
+        who: &Seller,
         shelf: &[Arc<Offer>],
     ) -> Result<(), Fault> {
         let hold = self.catalog.rules().tickets.hold;
-        for offer in shelf.iter().filter(|o| o.listen.is_some()) {
-            match self.ledger.heard(offer, seller, hold).await {
-                Ok(()) => return Ok(()),
+        let songs = shelf.iter().filter(|o| o.listen.is_some());
+        for offer in songs.filter(|o| self.catalog.down(seller, o).is_none()) {
+            match self.ledger.heard(offer, who, hold).await {
+                Ok(()) => return self.at_a_host(ticket).await,
                 Err(Fault::NotNow) => return Err(Fault::NotNow),
                 Err(_) => {}
             }
@@ -498,40 +604,42 @@ impl<T: Transport, K: Keep> Phone<T, K> {
 
     // -------------------------------------------------------- off the price
 
-    /// For a purchase that takes a ticket's price off: the number of such a
-    /// purchase, and how much comes off.
+    /// For a purchase that takes a ticket's price off: the ticket, and how
+    /// much comes off. `early`: it need not be settled yet.
     pub(super) async fn takes_off(
         &self,
         seller: &Account,
         found: &Offer,
-        buyer: &Account,
+        choice: &Choice,
         ticket: &[u8; 32],
-    ) -> Result<(Bought, u8, u64), Fault> {
+        early: bool,
+    ) -> Result<(Bought, u64), Fault> {
         let b = self.one_bought(ticket)?;
-        if !b.offer.is_ticket() || found.is_ticket() {
+        if !b.offer.is_ticket() || !comes_off(found, choice.delivery) {
             return Err(Fault::Ticket("none"));
         }
-        if !self.same_person(&b.payment.seller, seller).await?
-            || !self.same_person(&b.buyer, buyer).await?
-        {
+        // With a new key a seller cannot read the ticket's letter any more.
+        let theirs = b.payment.seller == *seller;
+        if !theirs || !self.same_person(&b.buyer, &choice.buyer).await? {
             return Err(Fault::Ticket("another"));
         }
         let (_, sale) = self.paid(&b).await?;
-        self.may_come_off(&sale, self.ledger.now())?;
-        let key = b.secret.kept().public();
-        let again = self.free_number(seller, &key, &sale).await?;
-        Ok((b, again, sale.amount.cents()))
+        let settled = settled(&sale) || (early && sale.stage == Stage::Sent);
+        self.may_come_off(&sale, settled, self.ledger.now())?;
+        let order = kept_order(self.catalog.audience(), &b.secret.kept().public());
+        if let Some((_, there)) = self.ledger.purchase(seller, &order).await? {
+            // Who saw it on its way to the ledger could be quicker.
+            let own = self.same_person(&there.buyer.0, &b.buyer).await?;
+            return Err(Fault::Ticket(if own { "used" } else { "taken" }));
+        }
+        Ok((b, sale.amount.cents()))
     }
 
     /// Only a ticket the seller has the money of for good, and only for a
     /// while ([`crate::rules::TicketRules::off_within`]).
-    fn may_come_off(&self, ticket: &Purchase, at: u64) -> Result<(), Fault> {
-        if !settled(ticket) {
-            return Err(Fault::Ticket(if ticket.stage == Stage::Refunded {
-                "refunded"
-            } else {
-                "open"
-            }));
+    fn may_come_off(&self, ticket: &Purchase, settled: bool, at: u64) -> Result<(), Fault> {
+        if !settled {
+            return Err(Fault::Ticket("open"));
         }
         let bought = ticket.bought.secs();
         let until = bought.saturating_add(self.catalog.rules().tickets.off_within);
@@ -540,31 +648,6 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         } else {
             Err(Fault::Ticket("late"))
         }
-    }
-
-    /// The first number no purchase has: each before was given back, or is a
-    /// stranger's, who saw it in a letter.
-    async fn free_number(
-        &self,
-        seller: &Account,
-        key: &[u8; 32],
-        ticket: &Purchase,
-    ) -> Result<u8, Fault> {
-        for again in 0..TRIES {
-            let order = kept_order(self.catalog.audience(), key, again);
-            let there = self.ledger.purchase(seller, &order).await?;
-            match there {
-                None => return Ok(again),
-                Some((_, sale)) if self.is_over(&sale, ticket).await? => {}
-                Some(_) => return Err(Fault::Ticket("used")),
-            }
-        }
-        Err(Fault::Ticket("used"))
-    }
-
-    async fn is_over(&self, sale: &Purchase, ticket: &Purchase) -> Result<bool, Fault> {
-        Ok(sale.stage == Stage::Refunded
-            || !self.same_person(&sale.buyer.0, &ticket.buyer.0).await?)
     }
 
     async fn same_person(&self, a: &Account, b: &Account) -> Result<bool, Fault> {
@@ -581,13 +664,15 @@ impl<T: Transport, K: Keep> Phone<T, K> {
     }
 
     /// The seller's look at a purchase that takes a ticket's price off: how
-    /// much may be missing, or why nothing may. All is read from the ledger
-    /// and the ticket's own letter, nothing from this phone's memory: so each
-    /// phone of the seller finds the same.
+    /// much may be missing, or why nothing may. That it is the only one, the
+    /// ledger has seen to: they all have the same number ([`kept_order`]).
+    /// The rest is read from the ledger and the ticket's own letter, nothing
+    /// from this phone's memory: so each phone of the seller finds the same.
     ///
     /// # Errors
     /// Neither yes nor no: the ledger or the ticket's letter cannot be read
-    /// just now.
+    /// just now; [`Fault::Ticket`] („forgotten"): the ledger does not know
+    /// the ticket (any more).
     pub(super) async fn came_off(
         &self,
         me: &Account,
@@ -596,15 +681,14 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         sale: &Purchase,
     ) -> Result<Result<u64, Fault>, Fault> {
         let no = |why| Ok(Err(Fault::Ticket(why)));
-        let (ticket, again) = match (&slip.ticket, letter.kept) {
+        let ticket = match (&slip.ticket, letter.kept) {
             (None, None) => return Ok(Ok(0)),
-            (Some(ticket), Some(again)) => (ticket, again),
+            (Some(ticket), Some(_)) => ticket,
             // One without the other is no purchase the app makes.
             _ => return no("none"),
         };
-        let Some((_, paid)) = self.ledger.purchase(me, ticket).await? else {
-            return no("unknown");
-        };
+        let paid = self.ledger.purchase(me, ticket).await?;
+        let (_, paid) = paid.ok_or(Fault::Ticket("forgotten"))?;
         let (first, wanted) = self.letter_of(me, ticket).await?;
         // The ticket names the one key that may take it off.
         let named = first.kept.is_none() && wanted.keep == letter.key;
@@ -616,31 +700,23 @@ impl<T: Transport, K: Keep> Phone<T, K> {
             return Ok(Err(Fault::Gone));
         };
         let bought = self.own_version(&slip.offer).map(|(_, o)| o);
-        if !version.is_ticket() || bought.is_some_and(|o| o.is_ticket()) {
+        let bought = bought.is_none_or(|o| comes_off(&o, sale.delivery));
+        if !version.is_ticket() || !bought {
             return no("none");
         }
         let rules = self.catalog.rules();
         if wanted.check(&paid, Some(&version), rules, 0).is_err() {
             return no("unpaid");
         }
-        if let Err(why) = self.may_come_off(&paid, sale.bought.secs()) {
-            return Ok(Err(why));
-        }
-        if again >= TRIES {
-            return no("used");
-        }
-        for before in 0..again {
-            let order = kept_order(self.catalog.audience(), &letter.key, before);
-            // One the ledger does not know (any more) may have been paid.
-            let Some((_, there)) = self.ledger.purchase(me, &order).await? else {
-                return no("used");
-            };
-            if !self.is_over(&there, &paid).await? {
-                return no("used");
-            }
-        }
-        Ok(Ok(paid.amount.cents()))
+        let may = self.may_come_off(&paid, settled(&paid), sale.bought.secs());
+        Ok(may.map(|()| paid.amount.cents()))
     }
+}
+
+/// A ticket's price comes off works and packages, sent as files: not off
+/// another ticket, nor off a thing that needs an address.
+fn comes_off(offer: &Offer, delivery: Delivery) -> bool {
+    offer.kind == Kind::Work && !offer.is_ticket() && delivery == Delivery::Digital
 }
 
 impl WorkKey {

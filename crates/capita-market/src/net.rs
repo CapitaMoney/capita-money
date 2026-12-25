@@ -433,7 +433,20 @@ impl<K: Keep> Host<K> {
         }
         let mut letters = lock(&self.letters);
         let name = letter_name(&order);
-        if self.keep.get(&name).as_deref() != Some(body) {
+        let there = self.keep.get(&name);
+        if there.as_deref() != Some(body) {
+            let there = there.and_then(|b| OrderLetter::from_bytes(&b, audience).ok());
+            if let Some(there) = there.filter(|l| l.kept.is_some()) {
+                // The number was used before and given back: anybody can
+                // bring the old letter again, only the buyer a newer one.
+                if there.kept > letter.kept {
+                    return Err(Fault::Outdated);
+                }
+                let old = letters.entry(order).or_default();
+                for n in 0..core::mem::take(&mut old.answers) {
+                    self.keep.remove(&answer_name(&order, n));
+                }
+            }
             self.keep.put(&name, body).map_err(|_| Fault::NotNow)?;
         }
         letters.entry(order).or_default().seller = Some(letter.seller);

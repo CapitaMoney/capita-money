@@ -276,7 +276,8 @@ async fn a_work_is_locked_given_and_its_key_sent_in_text() {
 }
 
 /// What the app calls for listening tickets (ADR 0154).
-#[tokio::test]
+/// The host here has no files: the wait for them is not waited for.
+#[tokio::test(start_paused = true)]
 async fn a_ticket_in_text() {
     let (rules_, ..) = read_rules(&text_of_rules()).unwrap();
     let (net, chain) = (MemoryNet::new(), Chain::new());
@@ -308,13 +309,13 @@ async fn a_ticket_in_text() {
     let draft = |put: Vec<&Value>| json!({ "put": put }).to_string();
     let alone = sells.draft(&me, &signer, &draft(vec![&ticket])).await;
     assert_eq!(code(alone), ("ticket".into(), "nothing".into()));
-    assert_eq!(code(sells.give_ring(&me).await).0, "gone");
+    assert_eq!(code(sells.give_rings(&me).await).0, "gone");
     let both = draft(vec![&ticket, &song]);
     let challenge = sells.draft(&me, &signer, &both).await.unwrap();
     let proof = seller.sign(&challenge).encode();
     sells.publish(&proof, &[]).await.unwrap();
     // This host keeps no files: said per host.
-    let hosts = read(&sells.give_ring(&me).await.unwrap());
+    let hosts = read(&sells.give_rings(&me).await.unwrap());
     assert!(hosts[0]["code"].is_string(), "{hosts}");
     assert!(sells.has_keys(&me, &"05".repeat(32)).unwrap());
     let got = read(&sells.find(r#"{"tickets":true}"#).unwrap());

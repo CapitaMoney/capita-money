@@ -250,6 +250,16 @@ impl MarketPhone {
         self.done(done).await
     }
 
+    /// [`Door::try_order`]
+    #[wasm_bindgen(js_name = tryOrder)]
+    pub async fn try_order(&self, order: String) -> Result<f64, JsValue> {
+        let cents = self.door.try_order(&order).await.map_err(problem)?;
+        // Below 2^53: `offer::MAX_PRICE`.
+        #[allow(clippy::cast_precision_loss)]
+        let cents = cents as f64;
+        Ok(cents)
+    }
+
     /// [`Door::bought`]
     #[must_use]
     pub fn bought(&self) -> String {
@@ -305,10 +315,10 @@ impl MarketPhone {
         self.done(done).await
     }
 
-    /// [`Door::give_ring`]
-    #[wasm_bindgen(js_name = giveRing)]
-    pub async fn give_ring(&self, me: String) -> Result<String, JsValue> {
-        self.door.give_ring(&me).await.map_err(problem)
+    /// [`Door::give_rings`]
+    #[wasm_bindgen(js_name = giveRings)]
+    pub async fn give_rings(&self, me: String) -> Result<String, JsValue> {
+        self.door.give_rings(&me).await.map_err(problem)
     }
 
     /// [`Door::own_file`]

@@ -28,7 +28,7 @@ const song = (n, more = {}) => ({ hash: id(200 + n), removed: null, offer: { id:
 const hour = (more = {}) => ({ hash: id(99), removed: null, offer: { id: id(98), kind: "work", category: 1, title: "An hour", lang: "de", price: 10, ticket: 60, work: { id: id(97), bytes: 9 }, parts: [], ...more } });
 
 /** An own shelf that a change changes, hosts that can be away, a ledger with one sale. */
-function phone({ own = [], answers = {}, account = verified(), box = new Map() } = {}) {
+function phone({ own = [], answers = {}, account = verified(), box = new Map(), rules = {} } = {}) {
   for (const [k, v] of [["isSecureContext", true], ["indexedDB", {}], ["navigator", { locks: {} }]]) Object.defineProperty(globalThis, k, { configurable: true, value: v });
   const w = { state: new Map([[h(C.at.capitaAccount(fromHex(ME))), account]]), acts: [], asked: [], own, given: [], rings: 0, away: false, onAct: () => {}, box };
   const D = {
@@ -47,12 +47,13 @@ function phone({ own = [], answers = {}, account = verified(), box = new Map() }
       const put = draft.put.map((offer) => ({ hash: id(1), removed: null, offer: offer.ticket ? { ...offer, work: { id: id(97), bytes: 9 } } : offer }));
       w.own = [...w.own.filter((o) => !draft.end.includes(o.offer.id) && !put.some((p) => p.offer.id === o.offer.id)), ...put];
       w.draft = draft;
+      w.onPublish?.(draft);
       return [{ host: "a", changed: null }];
     },
     ownFile: (item) => { if (w.lost?.includes(item)) throw oops("gone"); return new TextEncoder().encode(`mp3 ${item}`); },
     lock: (item, data) => { assert.equal(sha(data), item); return { work: { id: sha(`locked ${item}`), bytes: data.length } }; },
     give: (item) => { if (!w.away) w.given.push(item); return at(); },
-    giveRing: () => { w.rings++; return at(); },
+    giveRings: () => { w.rings++; if (w.keyless) throw oops("ticket", "no-key"); return at(); },
     sync: [], ...answers,
   };
   const MarketPhone = { open: async () => new Proxy({}, { get: (_, name) => (name === "then" ? undefined : async (...a) => {
@@ -62,11 +63,12 @@ function phone({ own = [], answers = {}, account = verified(), box = new Map() }
     return typeof v !== "object" || v instanceof Uint8Array ? v : JSON.stringify(v);
   }) }) };
   w.engine = market({
-    D, store: { get: (k) => box.get(k) ?? null, set: (k, v) => box.set(k, v) }, rules: { ...RULES, open: true },
+    D, store: { get: (k) => box.get(k) ?? null, set: (k, v) => box.set(k, v) }, rules: { ...RULES, open: true, ...rules },
     module: async () => ({ MarketPhone, marketCategories: () => "[]", marketLabels: () => "[]" }),
     db: async () => ({ close() {}, entries: async () => [], step: async () => {}, file: async () => null, files: async () => [], keepFiles: async () => {} }),
-    lock: async () => () => {}, goods: { stop() {}, listen: async (f) => {
+    lock: async () => () => {}, copies: { stop() {}, listen: async (f) => {
       const text = await f.text();
+      if (text.includes(id(4))) w.onCopy?.();
       if (text.includes(id(6))) throw oops("weak-sound");
       const data = new TextEncoder().encode(text.toUpperCase());
       return { files: [{ role: "listening", sha256: sha(data), data }] };
@@ -103,6 +105,46 @@ test("copies for listening: made from the works at the hosts, one confirmation f
   // Off again.
   await w.engine.endListening([id(1)]);
   assert.deepEqual(w.draft.put.map((o) => [o.id, o.listen]), [[id(1), null]]);
+});
+
+test("what the seller changed while the copies were made stays changed", async () => {
+  const w = phone({ own: [song(1), song(2), song(3), song(4)] });
+  w.onCopy = () => {
+    // Another price; ended; another file.
+    w.own = [song(1, { price: 70, title: "New" }), song(3, { work: { id: id(77), bytes: 9 } }), song(4)];
+  };
+  const got = await w.engine.prepareListening();
+  assert.deepEqual(got.done, [id(1), id(4)]);
+  assert.deepEqual(got.left.map((l) => [l.id, l.code]), [[id(2), "gone"], [id(3), "gone"]]);
+  assert.deepEqual(w.draft.put.map((o) => [o.id, o.price, !!o.listen]), [[id(1), 70, true], [id(4), 50, true]]);
+});
+
+test("long works do not pile up in the phone's memory: fewer in one go", async () => {
+  const w = phone({ own: [song(1), song(2), song(3)], rules: { fileBytes: 130 } }), put = [];
+  w.onPublish = (d) => put.push(d.put.map((o) => o.id));
+  assert.deepEqual((await w.engine.prepareListening()).done, [id(1), id(2), id(3)]);
+  assert.deepEqual(put, [[id(1), id(2)], [id(3)]]);
+});
+
+test("a phone without the keys leaves the rings to the one that made them", async () => {
+  const w = phone({ own: [song(1, { listen: { id: id(50), bytes: 5 } }), hour()] });
+  w.keyless = true;
+  assert.equal((await w.engine.offerTicket({ id: id(98), price: 20 })).ring, true);
+  const before = w.rings;
+  await w.engine.round();
+  assert.equal(w.rings, before);
+});
+
+test("the keys of a ticket are fetched once they are there, before anybody listens", async () => {
+  const at = Date.now() / 1000, DAY = 86_400;
+  const bought = [{ order: TICKET, seller: OTHER, at, offer: hour().offer }, { order: id(60), seller: OTHER, at, offer: song(1).offer }, { order: id(61), seller: OTHER, at: at - 80 * DAY, offer: hour().offer }];
+  const w = phone({ answers: { bought: () => bought, listening: () => { if (!w.answered) throw oops("ticket", "waiting"); return { left: 3600, begun: false, songs: [] }; } } });
+  const asked = () => w.asked.filter(([n]) => n === "listening").map(([, o]) => o);
+  await w.engine.round();
+  w.answered = true;
+  await w.engine.round();
+  await w.engine.round();
+  assert.deepEqual(asked(), [TICKET, TICKET]);
 });
 
 test("no host for the copies: a later call brings them without another confirmation", async () => {
@@ -155,11 +197,15 @@ function listener(stage) {
   const w = phone({ answers: {
     cost: (seller, hash, way, ticket) => (ticket ? 40 : 50), bought: () => bought, forget: (o) => { bought.splice(bought.findIndex((b) => b.order === o), 1); },
     order: (t) => { const o = JSON.parse(t); if (w.no) throw oops("ticket", w.no); if (!bought.some((b) => b.order === KEPT)) bought.push({ order: KEPT, seller: OTHER, offer: found.offer }); return { seller: OTHER, item: id(1), order: KEPT, amount: o.ticket ? 40 : 50, delivery: "digital" }; },
+    tryOrder: (t) => { if (w.no) throw oops("ticket", w.no); return JSON.parse(t).ticket ? 40 : 50; },
     stands: (o) => { if (o === TICKET) return { number: 7, stage: w.stage, order: o }; if (!there.has(o)) throw oops("not-bought"); return { number: 8, stage: "waiting", order: o }; },
     deliver: [{ host: "a", changed: null }],
   } });
   w.stage = stage;
   w.state.set(h(M.at.purchase(7)), sale(stage));
+  // The ticket's 10 cents are held as long as it is not settled.
+  w.state.set(h(C.at.balance(fromHex(ME))), Uint8Array.of(50, 0, 0, 0, 0, 0, 0, 0));
+  w.state.set(h(M.at.held(fromHex(ME))), Uint8Array.of(10, 0, 0, 0, 0, 0, 0, 0));
   w.onAct = (_, title) => { if (title === "Received") w.state.set(h(M.at.purchase(7)), sale("paid")); else if (!w.lost) there.add(KEPT); };
   return { w, there, found, KEPT, bought };
 }
@@ -169,6 +215,13 @@ test("keep this song: the ticket is paid out first, then its price comes off", a
   assert.equal(await w.engine.keepCost(found, TICKET), 40);
   // Another price than shown: nothing is confirmed, the ticket can still be given back.
   await assert.rejects(w.engine.keep(TICKET, found, { cost: 50 }), { code: "price", about: "40" });
+  // Nor when the phone finds something else in the way, or too few Capita.
+  w.no = "late";
+  await assert.rejects(w.engine.keep(TICKET, found, { cost: 40 }), { code: "ticket", about: "late" });
+  w.no = null;
+  w.state.set(h(M.at.held(fromHex(ME))), Uint8Array.of(11, 0, 0, 0, 0, 0, 0, 0));
+  await assert.rejects(w.engine.keep(TICKET, found, { cost: 40 }), { code: "funds" });
+  w.state.set(h(M.at.held(fromHex(ME))), Uint8Array.of(10, 0, 0, 0, 0, 0, 0, 0));
   assert.deepEqual(w.acts, []);
   const got = await w.engine.keep(TICKET, found, { cost: 40 });
   assert.deepEqual([w.acts, got.order, got.told], [["Received", "Buy"], KEPT, true]);

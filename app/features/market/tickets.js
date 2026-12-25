@@ -12,13 +12,18 @@ const fail = (code, about = "") => Object.assign(new Error(`market: ${code}`), {
 const HEARD = Object.freeze([1, 2]);
 /** Refused for the file: the next one may do. The rest is this phone's or the hosts' trouble. */
 const TROUBLE = ["no-module", "not-kept", "aborted", "closed"];
+/** A ticket whose key has not come after so many days is not waited for any more: the ledger ended the sale before (`market.escrow`). */
+const WAITED_DAYS = 75;
+const same = (a, b) => !!a && !!b && a.id === b.id && a.bytes === b.bytes;
 
 /**
  * `ask`, `read`, `lookOver`, `change`: as in market.js; `single()`: the own
  * works on sale alone; `kept`, `keep`: the feature's small storage;
- * `goods`: goods.js; `buy`, `received`, `stands`: the engine's own calls.
+ * `goods`: a goods.js of its own – that of the uploads is stopped with them;
+ * `free()`: the Capita that can be spent (cents); `engine`: `buy`,
+ * `received`, `stands`, `bought` of the engine.
  */
-export function tickets({ rules, ask, read, lookOver, change, single, kept, keep, goods, me, selling, engine }) {
+export function tickets({ rules, ask, read, lookOver, change, single, kept, keep, goods, me, selling, free, engine }) {
   const own = async () => (await read("own", me())).filter((o) => o.offer.ticket);
   /** Works whose copy is on the shelf and was not brought to a host yet. */
   const owed = () => kept("copies", []);
@@ -37,18 +42,38 @@ export function tickets({ rules, ask, read, lookOver, change, single, kept, keep
     owe(item, false);
   }
 
-  /** After every change of the list: the hosts get the ring that fits it. What fails is done again with the next `round`. */
-  async function giveRing() {
+  /**
+   * After every change of the list: the hosts get the rings that fit it, one
+   * for each ticket. What fails is done again with the next `round`; rings
+   * another phone of the seller made are that one's to bring.
+   */
+  async function giveRings() {
     if (!(await own()).some((o) => !o.removed)) { keep("ring", false); return true; }
     keep("ring", true);
-    const hosts = await read("giveRing", me());
-    if (hosts.every((h) => h.code)) return false;
+    try {
+      if ((await read("giveRings", me())).every((h) => h.code)) return false;
+    } catch (e) { if (e.about !== "no-key") throw e; }
     keep("ring", false);
     return true;
   }
 
+  /**
+   * Fetches key and ring of the tickets bought here as soon as they are
+   * there, not only when somebody wants to listen: hosts drop the letters of
+   * a sale some time after its end. No time begins.
+   */
+  async function open() {
+    const waits = (b) => b.offer?.ticket && b.at > Date.now() / 1000 - WAITED_DAYS * 86_400;
+    const mine = (await engine().bought()).filter(waits).map((b) => b.order), had = kept("opened", []).filter((o) => mine.includes(o));
+    for (const order of mine.filter((o) => !had.includes(o))) {
+      try { await read("listening", order); had.push(order); } catch { /* not answered yet, or no host: the next round */ }
+    }
+    if (had.length || kept("opened", []).length) keep("opened", had);
+  }
+
   return {
-    giveRing,
+    giveRings,
+    open,
     ringIsOwed: () => kept("ring", false),
 
     calls: {
@@ -62,10 +87,11 @@ export function tickets({ rules, ask, read, lookOver, change, single, kept, keep
        * Makes copies for listening (`ids`: own works, else all that lack
        * one) and puts them beside their works on the shelf: each work is
        * loaded from a host, made smaller here, locked with a key of its own
-       * and brought to the hosts. One confirmation for every 20 works. Songs that
+       * and brought to the hosts. One confirmation for every 20 works, or
+       * for fewer long ones. Songs that
        * are no sound, or whose key is on another phone, are left out:
        * answers { done: [id], left: [{ id, code, about }] }. After a break
-       * the same call goes on.
+       * the same call goes on; `stopPreparing` makes one.
        */
       async prepareListening(ids = null) {
         const works = new Map((await single()).map((o) => [o.id, o]));
@@ -77,25 +103,34 @@ export function tickets({ rules, ask, read, lookOver, change, single, kept, keep
           if (!e.code || TROUBLE.includes(e.code)) throw e;
           left.push({ id, code: e.code, about: e.about ?? "" });
         };
-        for (let i = 0; i < open.length; i += rules.openOffers) {
-          const copies = [], put = [];
-          for (const id of open.slice(i, i + rules.openOffers)) {
-            try {
-              const copy = await copyOf(id), offer = works.get(id);
-              const { work: listen } = await read("lock", copy.name, copy.data, undefined);
-              copies.push(copy);
-              // On the shelf already, it only has to be brought.
-              if (JSON.stringify(offer.listen) !== JSON.stringify(listen)) put.push({ ...offer, listen });
-            } catch (e) { no(id, e); }
+        let copies = [], size = 0;
+        const hang = async () => {
+          // Making them took a while: the shelf as it is now, not as it was.
+          const now = new Map((await single()).map((o) => [o.id, o])), was = copies, put = [];
+          [copies, size] = [[], 0];
+          const good = was.filter(({ item, work }) => same(now.get(item)?.work, work) || !left.push({ id: item, code: "gone", about: "" }));
+          for (const { item, listen } of good) {
+            owe(item, true);
+            // On the shelf already, it only has to be brought.
+            if (!same(now.get(item).listen, listen)) put.push({ ...now.get(item), listen });
           }
-          copies.forEach((c) => owe(c.item, true));
           if (put.length) await change({ put });
-          for (const c of copies) {
+          for (const c of good) {
             try { await bring(c); done.push(c.item); } catch (e) { no(c.item, e); }
           }
+        };
+        for (const id of open) {
+          try {
+            const copy = await copyOf(id), { work: listen } = await read("lock", copy.name, copy.data, undefined);
+            copies.push({ ...copy, listen, work: works.get(id).work });
+            size += copy.data.length;
+          } catch (e) { no(id, e); }
+          if (copies.length === rules.openOffers || size >= rules.fileBytes) await hang();
         }
+        if (copies.length) await hang();
         return { done, left };
       },
+      stopPreparing: () => goods.stop(),
       /** Takes the copies of own works off the shelf again; without any the tickets end. */
       async endListening(ids) {
         const off = new Set([].concat(ids)), put = (await single()).filter((o) => off.has(o.id) && o.listen).map((o) => ({ ...o, listen: null }));
@@ -109,7 +144,10 @@ export function tickets({ rules, ask, read, lookOver, change, single, kept, keep
        * that have a copy for listening, also those that get one later –
        * bought before that, it does not have them. Only for who has shown an
        * ID. Answers { id, hosts, ring }; `ring: false`: the keys reached no
-       * host yet, `round` brings them.
+       * host yet, `round` brings them. The mark for the age is raised to
+       * that of the songs. On a phone that lacks the key of a copy: throws
+       * „ticket" with `about` „no-key" – only the phone that made the
+       * copies can put up a new ticket.
        */
       async offerTicket({ id = null, minutes, sure = false, ...given }, photos = []) {
         const how = await selling();
@@ -149,14 +187,21 @@ export function tickets({ rules, ask, read, lookOver, change, single, kept, keep
        * `rules.tickets.offWithinDays`. `cost`: what the screen showed
        * (`keepCost`). The ticket has to be paid out for good first: if it is not, this
        * is confirmed before (two confirmations) – the screen says that
-       * the ticket cannot be given back then. Throws „ticket": „open" (the seller
-       * has not sent the key), „used", „late", „another", „pending".
+       * the ticket cannot be given back then –, and only after all else was
+       * found in order. Throws „price", „funds", or „ticket": „open" (the
+       * seller has not sent the key), „used", „late", „another", „pending",
+       * „taken" (a stranger holds its number, until they get their money back).
        */
       async keep(order, found, { cost, note = "" }) {
-        if (await this.keepCost(found, order) !== cost) throw fail("price", String(await this.keepCost(found, order)));
         const { stage } = await engine().stands(order);
-        if (stage === "sent") await engine().received(order);
-        else if (!["accepted", "paid"].includes(stage)) throw fail("ticket", stage === "refunded" ? "refunded" : "open");
+        if (stage === "sent") {
+          // What is confirmed cannot be taken back: first all that could be
+          // in the way of the purchase.
+          const would = await ask("tryOrder", JSON.stringify({ buyer: me(), seller: found.seller, hash: found.hash, delivery: "digital", note, ticket: order }));
+          if (would !== cost) throw fail("price", String(would));
+          if (await free() < cost) throw fail("funds");
+          await engine().received(order);
+        } else if (!["accepted", "paid"].includes(stage)) throw fail("ticket", stage === "refunded" ? "refunded" : "open");
         return engine().buy(found, { delivery: "digital", cost, note, ticket: order });
       },
     },

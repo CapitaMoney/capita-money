@@ -849,14 +849,15 @@ impl<K: Keep> Catalog<K> {
     }
 }
 
-/// Leaves out the packages that do not fit the other offers of their shelf,
+/// Leaves out the packages and tickets that do not fit the other offers of their shelf,
 /// and says why the first of them does not.
 fn together(offers: &mut BTreeMap<Hash, Arc<Offer>>, rules: &MarketRules) -> Result<(), Fault> {
     let alone: BTreeMap<_, _> = offers.values().map(|o| (o.id, o.clone())).collect();
-    let heard = offers.values().any(|o| o.listen.is_some());
+    let songs = offers.values().filter(|o| o.listen.is_some());
+    let heard: Vec<_> = songs.map(|o| o.age).collect();
     let mut whole = Ok(());
     offers.retain(|_, o| {
-        let fits = o.goes_with(&rules.ages, |id| alone.get(id).map(Arc::as_ref), heard);
+        let fits = o.goes_with(&rules.ages, |id| alone.get(id).map(Arc::as_ref), &heard);
         let stays = fits.is_ok();
         if whole.is_ok() {
             whole = fits;

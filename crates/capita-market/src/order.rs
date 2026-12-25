@@ -255,6 +255,15 @@ impl Secret {
         Self(tagged(b"capita/market-secret/kept/v1", &[&self.0]))
     }
 
+    /// What the answers to a kept purchase are sealed to. Its key is always
+    /// the same; if it is given back and another one made, the old answers
+    /// must not open for the new one. `made`: [`OrderLetter::kept`].
+    #[must_use]
+    pub fn at(&self, made: u64) -> Self {
+        let made = made.to_le_bytes();
+        Self(tagged(b"capita/market-secret/at/v1", &[&self.0, &made]))
+    }
+
     /// The key of the letter ([`OrderLetter::key`]).
     #[must_use]
     pub fn public(&self) -> [u8; 32] {
@@ -274,12 +283,11 @@ impl Secret {
 /// The number of the purchase that takes a ticket's price off. It depends
 /// on nothing but the key the ticket names, so the ledger, which takes no
 /// number of one seller twice, takes no second one: whichever phone of the
-/// seller looks, and whatever the buyer's does. The seller's account is left
-/// out: it changes with a new key, the person on the ledger stays. `again`:
-/// 0, or how many such purchases before were given back.
+/// seller looks, and whatever the buyer's does. A purchase that was given
+/// back frees its number, and the ticket counts again.
 #[must_use]
-pub fn kept_order(audience: &Audience, key: &[u8; 32], again: u8) -> [u8; 32] {
-    tagged(KEPT_TAG, &[&audience.0, key, &[again]])
+pub fn kept_order(audience: &Audience, key: &[u8; 32]) -> [u8; 32] {
+    tagged(KEPT_TAG, &[&audience.0, key])
 }
 
 /// The buyer's letter, as hosts keep it.
@@ -291,10 +299,11 @@ pub struct OrderLetter {
     pub key: [u8; 32],
     /// The digest of salt and slip.
     pub commit: [u8; 32],
-    /// It takes a ticket's price off: how many such purchases of the same
-    /// ticket were given back before ([`kept_order`]). The slip is bound to
-    /// the purchase by the signature alone then.
-    pub kept: Option<u8>,
+    /// It takes a ticket's price off, and was written then (seconds since
+    /// 1970-01-01). The number of such a purchase says nothing about the
+    /// slip ([`kept_order`]), and may be used again after a refund: of
+    /// several letters the newest counts.
+    pub kept: Option<u64>,
     /// The slip, sealed to each desk of the seller.
     pub sealed: Vec<Vec<u8>>,
     /// The signature of `key` over everything.
@@ -313,7 +322,7 @@ impl OrderLetter {
         seller: Account,
         desks: &[Desk],
         slip: &Slip,
-        kept: Option<u8>,
+        kept: Option<u64>,
     ) -> Result<Self, Fault> {
         if desks.is_empty() || desks.len() > MAX_DESKS {
             return Err(Fault::Field("desks"));
@@ -342,8 +351,8 @@ impl OrderLetter {
     /// The 32 bytes the purchase carries on the ledger.
     #[must_use]
     pub fn order(&self, audience: &Audience) -> [u8; 32] {
-        if let Some(again) = self.kept {
-            return kept_order(audience, &self.key, again);
+        if self.kept.is_some() {
+            return kept_order(audience, &self.key);
         }
         tagged(
             ORDER_TAG,
@@ -357,7 +366,7 @@ impl OrderLetter {
         out.extend_from_slice(&self.key);
         out.extend_from_slice(&self.commit);
         out.push(u8::from(self.kept.is_some()));
-        out.extend(self.kept);
+        out.extend(self.kept.iter().flat_map(|made| made.to_le_bytes()));
         out.push(u8::try_from(self.sealed.len()).map_err(|_| Fault::Field("desks"))?);
         for s in &self.sealed {
             put_long(&mut out, s, "sealed slip")?;
@@ -396,7 +405,7 @@ impl OrderLetter {
         }
         let (seller, key, commit) = (r.array("seller")?, r.array("key")?, r.array("commit")?);
         let kept = match flag(&mut r, "kept")? {
-            true => Some(r.u8("kept")?),
+            true => Some(u64_of(&mut r, "kept")?),
             false => None,
         };
         let count = r.u8("desks")?;
