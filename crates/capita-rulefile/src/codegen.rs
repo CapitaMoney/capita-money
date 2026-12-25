@@ -549,6 +549,18 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
          \x20           ban_months: {m_months},\n\
          \x20           reset_after: capita_core::types::Duration::from_secs({m_reset}),\n\
          \x20       }};\n\
+         \x20   /// Whether somebody without an ID may sell in the 1-cent corner\n\
+         \x20   /// (`market.corner.without_id`).\n\
+         \x20   pub const MARKET_CORNER_WITHOUT_ID: bool = {c_without};\n\
+         \x20   /// The 1-cent corner (`market.corner.*`).\n\
+         \x20   pub const MARKET_CORNER: capita_goods::corner::CornerParams =\n\
+         \x20       capita_goods::corner::CornerParams {{\n\
+         \x20           places: {c_places},\n\
+         \x20           most: {c_most},\n\
+         \x20           step: capita_core::types::Amount::from_cents({c_step}),\n\
+         \x20           show_id_within: capita_core::types::Duration::from_secs({c_within}),\n\
+         \x20           needs_email: {c_email},\n\
+         \x20       }};\n\
          \n\
          \x20   /// The goods rules (`[goods]`) as parameters of `capita-goods`.\n\
          \x20   /// Checked when this crate was built: never `None`.\n\
@@ -696,6 +708,12 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
         m_shipping = set.market.escrow.release_shipping.value.0.secs(),
         m_hold = set.market.escrow.max_hold.value.0.secs(),
         m_keep = set.market.escrow.keep_ended.value.0.secs(),
+        c_without = set.market.corner.without_id.value,
+        c_places = set.market.corner.places.value,
+        c_most = set.market.corner.most.value,
+        c_step = set.market.corner.step.value.0.cents(),
+        c_within = set.market.corner.show_id_within.value.0.secs(),
+        c_email = set.market.corner.needs_email.value,
         m_months = set.market.seller.ban_months.value,
         m_reset = set.market.seller.reset_after.value.0.secs(),
     );

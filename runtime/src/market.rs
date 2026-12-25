@@ -18,12 +18,14 @@
 //! ledger; the ledger asks what is held (`crate::kudos::Holders`).
 
 use capita_core::account::AccountStatus;
+use capita_core::issuance::years::StepKind;
 use capita_core::types::{AccountId as CoreId, Amount, Timestamp};
 use frame_support::dispatch::DispatchResult;
 use frame_support::storage::with_storage_layer;
 
 use frame_support::weights::Weight;
 use pallet_capita::WeightInfo as _;
+use pallet_capita_works::Selling;
 
 use capita_goods::sanction::Action;
 
@@ -59,6 +61,10 @@ impl pallet_capita_market::Ledger for Ledger {
 
     fn verified(account: &CoreId) -> bool {
         Capita::person_of(account).is_some()
+    }
+
+    fn known(account: &CoreId) -> bool {
+        Capita::has_person(account)
     }
 
     fn pay(from: CoreId, to: CoreId, amount: Amount) -> DispatchResult {
@@ -101,6 +107,14 @@ impl pallet_capita_market::Goods for Goods {
         Works::free_from(item)
     }
 
+    fn corner(item: &[u8; 32], seller: &CoreId) -> Option<Amount> {
+        Works::corner(item, seller)
+    }
+
+    fn bought(item: &[u8; 32], seller: &CoreId, buyer: &CoreId, amount: Amount) {
+        Works::bought(item, seller, buyer, amount);
+    }
+
     fn allows(first: &CoreId, action: Action, now: Timestamp) -> bool {
         Works::allows(first, action, now)
     }
@@ -112,6 +126,17 @@ impl pallet_capita_market::Goods for Goods {
     fn item_weight() -> Weight {
         Works::item_weight()
     }
+}
+
+/// Whether somebody who has not shown an ID may offer works in the 1-cent
+/// corner (rule 36, ADR 0153). Whoever waits to take over an account with
+/// this key does not: a shop would stand in the way of that.
+fn without_id(account: &CoreId) -> bool {
+    let who = crate::AccountId::from(account.0);
+    crate::configs::MarketWithoutId::get()
+        && (!crate::configs::MarketCorner::get().needs_email
+            || pallet_capita_credential::StepsOf::<Runtime>::contains_key(&who, StepKind::Email))
+        && !pallet_capita_credential::MoveOf::<Runtime>::contains_key(&who)
 }
 
 /// The accounts as the registry of works sees them.
@@ -126,15 +151,21 @@ impl pallet_capita_works::Accounts for Sellers {
         Market::first(account)
     }
 
-    fn may_sell(account: &CoreId) -> bool {
-        Capita::status_of(account) == Some(AccountStatus::Active)
-            && Capita::person_of(account).is_some()
-            && Market::allows(&Market::first(account), Action::Sell, Capita::now())
+    fn selling(account: &CoreId) -> Option<Selling> {
+        let may = Capita::status_of(account) == Some(AccountStatus::Active)
+            && Market::allows(&Market::first(account), Action::Sell, Capita::now());
+        if !may {
+            None
+        } else if Capita::person_of(account).is_some() {
+            Some(Selling::Freely)
+        } else {
+            without_id(account).then_some(Selling::InCorner)
+        }
     }
 
     fn weight() -> Weight {
         <Runtime as frame_system::Config>::DbWeight::get()
-            .reads(5)
+            .reads(8)
             .saturating_add(Works::weight())
     }
 }

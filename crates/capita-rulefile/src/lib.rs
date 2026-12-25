@@ -1036,6 +1036,8 @@ pub struct MarketRules {
     pub escrow: EscrowRules,
     /// Sellers of what is not as described.
     pub seller: SellerRules,
+    /// The 1-cent corner, and selling without an ID.
+    pub corner: CornerRules,
     /// The offers, which are on no ledger.
     pub offers: OfferRules,
     /// Sending things by post.
@@ -1198,6 +1200,41 @@ pub struct SellerRules {
     pub ban_months: Rule<u8>,
     /// Time without a violation after which the ladder starts again.
     pub reset_after: Rule<Span>,
+}
+
+/// The 1-cent corner (`[market.corner]`, rules 36 and 37, ADR 0153).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CornerRules {
+    /// Whether somebody without an ID may sell there.
+    pub without_id: Rule<bool>,
+    /// Places everybody begins with.
+    pub places: Rule<u16>,
+    /// Places at most.
+    pub most: Rule<u16>,
+    /// What one place higher adds to the highest price, in Capita.
+    pub step: Rule<Money>,
+    /// How long earnings wait for the ID.
+    pub show_id_within: Rule<Span>,
+    /// Whether an e-mail address must be proven to sell without an ID.
+    pub needs_email: Rule<bool>,
+}
+
+impl CornerRules {
+    /// The values as the parameters of `capita-goods`, checked.
+    pub fn params(&self) -> Result<capita_goods::corner::CornerParams, Error> {
+        let params = capita_goods::corner::CornerParams {
+            places: self.places.value,
+            most: self.most.value,
+            step: self.step.value.0,
+            show_id_within: self.show_id_within.value.0,
+            needs_email: self.needs_email.value,
+        };
+        params
+            .validate()
+            .map_err(|e| Error::at("market.corner", e))?;
+        Ok(params)
+    }
 }
 
 /// Most people of a circle of holders: a list that is read with every step.
@@ -2216,7 +2253,22 @@ impl RuleSet {
         }
         self.check_offers()?;
         self.check_formats()?;
-        self.check_safety()
+        self.check_safety()?;
+        self.check_corner()
+    }
+
+    fn check_corner(&self) -> Result<(), Error> {
+        let c = &self.market.corner;
+        c.params()?;
+        // Rule 36 (owner O150): first the comparison with music known
+        // elsewhere, then selling without an ID.
+        if c.without_id.value && self.safety.outside_sound.value == "none" {
+            return Err(Error::at(
+                "market.corner.without_id",
+                "needs safety.outside_sound: else whoever uploads a known song first counts as its owner",
+            ));
+        }
+        Ok(())
     }
 
     fn check_safety(&self) -> Result<(), Error> {
@@ -3421,9 +3473,28 @@ impl RuleSet {
             ("market.escrow.max_hold", &e.max_hold),
             ("market.escrow.keep_ended", &e.keep_ended),
             ("market.seller.reset_after", &m.seller.reset_after),
+            ("market.corner.show_id_within", &m.corner.show_id_within),
         ] {
             lines.push(value(path, time, time.value.to_string()));
         }
+        let c = &m.corner;
+        for (path, on) in [
+            ("market.corner.without_id", &c.without_id),
+            ("market.corner.needs_email", &c.needs_email),
+        ] {
+            lines.push(value(path, on, on.value.to_string()));
+        }
+        for (path, number) in [
+            ("market.corner.places", &c.places),
+            ("market.corner.most", &c.most),
+        ] {
+            lines.push(value(path, number, number.value.to_string()));
+        }
+        lines.push(value(
+            "market.corner.step",
+            &c.step,
+            c.step.value.to_string(),
+        ));
         lines.push(value(
             "market.seller.ban_months",
             &m.seller.ban_months,

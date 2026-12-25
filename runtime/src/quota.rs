@@ -33,7 +33,9 @@ impl pallet_capita_quota::Senders<AccountId, RuntimeCall> for WhoSends {
     /// - The key of the authority (sudo on the test chains) is the one
     ///   service: it keeps the lists and the rules, and is not counted.
     /// - A holder (ADR 0101), or somebody appointed to be one, counts as a
-    ///   person for the calls of that duty and for nothing else.
+    ///   person for the calls of that duty and for nothing else. So does a
+    ///   seller without an ID who answers a purchase (ADR 0153): as often as
+    ///   people buy.
     /// - An account bound to a person – verified once by a document check –
     ///   is that person, also while its claim has lapsed or it is locked:
     ///   one person, one quota.
@@ -51,7 +53,10 @@ impl pallet_capita_quota::Senders<AccountId, RuntimeCall> for WhoSends {
         );
         if pallet_sudo::Key::<Runtime>::get().as_ref() == Some(who) {
             Sender::Service
-        } else if (duty && Holders::is_known(who)) || Capita::has_person(&Capita::id(who.clone())) {
+        } else if (duty && Holders::is_known(who))
+            || call.is_some_and(|call| answers_a_buyer(who, call))
+            || Capita::has_person(&Capita::id(who.clone()))
+        {
             Sender::Person
         } else {
             Sender::NewKey
@@ -62,8 +67,22 @@ impl pallet_capita_quota::Senders<AccountId, RuntimeCall> for WhoSends {
     /// the claim or prove a verification step (ADR 0120), and – a lost key – ask for the move of the account,
     /// withdraw that, complete it after the waiting time. Nothing else: no
     /// payment, no second device, no remark. (Verification is no longer
-    /// paid in Capita: rule 5 v0.33, ADR 0036.)
+    /// paid in Capita: rule 5 v0.33, ADR 0036.) While
+    /// `market.corner.without_id` is on: also hand in works for the 1-cent
+    /// corner, say whose they are, and sell them together.
     fn open_to_new_keys(call: &RuntimeCall) -> bool {
+        let sells = matches!(
+            call,
+            RuntimeCall::Works(
+                pallet_capita_works::Call::offer { .. }
+                    | pallet_capita_works::Call::offer_many { .. }
+                    | pallet_capita_works::Call::object { .. }
+                    | pallet_capita_works::Call::pack { .. }
+            )
+        );
+        if sells {
+            return crate::configs::MarketWithoutId::get();
+        }
         matches!(
             call,
             RuntimeCall::Capita(pallet_capita::Call::open { .. })
@@ -76,6 +95,26 @@ impl pallet_capita_quota::Senders<AccountId, RuntimeCall> for WhoSends {
                 )
         )
     }
+}
+
+/// Whether `call` is the seller's part of a running sale of `who`: once
+/// „sent", or giving the Capita back. Each needs a buyer first.
+fn answers_a_buyer(who: &AccountId, call: &RuntimeCall) -> bool {
+    use capita_core::escrow::Stage;
+    use pallet_capita_market::{Call, Purchases};
+    let (number, sent) = match call {
+        RuntimeCall::Market(Call::sent { number }) => (number, true),
+        RuntimeCall::Market(Call::give_back { number }) => (number, false),
+        _ => return false,
+    };
+    Purchases::<Runtime>::get(number).is_some_and(|sale| {
+        let waits = if sent {
+            sale.stage == Stage::Waiting
+        } else {
+            sale.stage.open()
+        };
+        waits && Capita::resolve(sale.seller) == Capita::id(who.clone())
+    })
 }
 
 /// The quota at the actions of device keys.

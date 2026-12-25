@@ -620,6 +620,14 @@ parameter_types! {
     pub storage MarketOpen: bool = capita_rules::alpha::MARKET_OPEN;
     /// `market.count_sales` of `rules/alpha.toml`, in storage likewise.
     pub storage MarketCountSales: bool = capita_rules::alpha::MARKET_COUNT_SALES;
+    /// `market.corner.without_id` of `rules/alpha.toml`, in storage
+    /// likewise. On a real chain only after `safety.outside_sound`.
+    pub storage MarketWithoutId: bool = capita_rules::alpha::MARKET_CORNER_WITHOUT_ID;
+    /// The rest of `market.corner.*`.
+    pub const MarketCorner: capita_goods::corner::CornerParams =
+        capita_rules::alpha::MARKET_CORNER;
+    pub const MarketShowIdWithin: capita_core::types::Duration =
+        capita_rules::alpha::MARKET_CORNER.show_id_within;
     /// `market.escrow.*` of `rules/alpha.toml`.
     pub const MarketEscrow: capita_core::escrow::EscrowRules =
         capita_rules::alpha::MARKET_ESCROW;
@@ -636,6 +644,8 @@ impl pallet_capita_market::Config for Runtime {
     type DeciderOrigin = EnsureRoot<AccountId>;
     type Open = MarketOpen;
     type CountSales = MarketCountSales;
+    type WithoutId = MarketWithoutId;
+    type ShowIdWithin = MarketShowIdWithin;
     type Escrow = MarketEscrow;
     type Seller = MarketSeller;
 }
@@ -657,6 +667,7 @@ impl pallet_capita_works::Config for Runtime {
     type DeciderOrigin = EnsureRoot<AccountId>;
     type RegistryOrigin = EnsureRoot<AccountId>;
     type Rules = GoodsRules;
+    type Corner = MarketCorner;
     type UnsignedPriority = WorksPriority;
 }
 

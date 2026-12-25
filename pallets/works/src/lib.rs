@@ -46,11 +46,21 @@ pub trait Accounts {
     /// The first key `account` ever had: its name in the registry, the same
     /// after every new key.
     fn first(account: &CoreId) -> CoreId;
-    /// Whether a verified person in normal operation stands behind
-    /// `account`, and no other ladder keeps it from selling.
-    fn may_sell(account: &CoreId) -> bool;
+    /// What `account` may sell: `None` if it is not in normal operation, or
+    /// another ladder keeps it from selling.
+    fn selling(account: &CoreId) -> Option<Selling>;
     /// The most one of them costs.
     fn weight() -> Weight;
+}
+
+/// How somebody may sell (rule 36).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Selling {
+    /// A verified person: whatever they like, at any price.
+    Freely,
+    /// Nobody has shown an ID: works of the 1-cent corner, and every work
+    /// offered takes a place there (ADR 0153).
+    InCorner,
 }
 
 /// Seconds of a day: what is due is sorted by day.
@@ -73,11 +83,12 @@ const PACKAGE_TAG: &[u8] = b"capita/package/v1";
 #[frame_support::pallet]
 pub mod pallet {
     use super::{
-        Accounts, DAY, DAYS_PER_BLOCK, MOST_AT_ONCE, MOST_IN_PACKAGE, PACKAGE_TAG,
+        Accounts, Selling, DAY, DAYS_PER_BLOCK, MOST_AT_ONCE, MOST_IN_PACKAGE, PACKAGE_TAG,
         SETTLED_PER_BLOCK,
     };
-    use capita_core::types::{AccountId as CoreId, Timestamp};
+    use capita_core::types::{AccountId as CoreId, Amount, Timestamp};
     use capita_goods::case::{After, Case, Check, Finding, Stage, Step, Verdict};
+    use capita_goods::corner::{CornerParams, Shop};
     use capita_goods::fingerprint::ContentHash;
     use capita_goods::sanction::{Action, Offence, Record, Sanction};
     use capita_goods::{GoodsError, GoodsParams};
@@ -105,6 +116,8 @@ pub mod pallet {
         type RegistryOrigin: EnsureOrigin<Self::RuntimeOrigin>;
         /// The values of rule namespace `goods` (`rules/alpha.toml`).
         type Rules: Get<GoodsParams>;
+        /// The 1-cent corner (`market.corner.*`).
+        type Corner: Get<CornerParams>;
         /// Priority of a finding in the pool.
         #[pallet::constant]
         type UnsignedPriority: Get<TransactionPriority>;
@@ -149,6 +162,22 @@ pub mod pallet {
     /// Per seller (first key): how many packages they registered.
     #[pallet::storage]
     pub type PackagesOf<T: Config> = StorageMap<_, Blake2_128Concat, CoreId, u32, ValueQuery>;
+
+    /// Per seller (first key): their places in the 1-cent corner (ADR 0153).
+    #[pallet::storage]
+    pub type Shops<T: Config> = StorageMap<_, Blake2_128Concat, CoreId, Shop>;
+
+    /// Per seller (first key) and work: its place there, from 1. It may cost
+    /// so many steps at most.
+    #[pallet::storage]
+    pub type Places<T: Config> =
+        StorageDoubleMap<_, Blake2_128Concat, CoreId, Blake2_128Concat, ContentHash, u16>;
+
+    /// Per seller and buyer (first keys): who opened a place by buying. Ends
+    /// where the ladder does.
+    #[pallet::storage]
+    pub type Buyers<T: Config> =
+        StorageDoubleMap<_, Blake2_128Concat, CoreId, Blake2_128Concat, CoreId, ()>;
 
     /// Works on their way into it, by number.
     #[pallet::storage]
@@ -215,6 +244,16 @@ pub mod pallet {
         },
         /// Works are sold together from now on.
         Packed { package: [u8; 32], seller: CoreId },
+        /// A work stands in the 1-cent corner, on this place.
+        Entered {
+            item: ContentHash,
+            seller: CoreId,
+            place: u16,
+        },
+        /// It does no longer, and its place is free.
+        Left { item: ContentHash, seller: CoreId },
+        /// Another verified person bought there: one more place is open.
+        Grown { seller: CoreId, open: u16 },
         /// The list of checking services changed.
         Checker { service: u32, key: Option<[u8; 32]> },
     }
@@ -255,6 +294,13 @@ pub mod pallet {
         NotYourWork,
         /// This seller registered as many packages as the rules allow.
         TooManyPackages,
+        /// No place of the 1-cent corner is free: the next one opens when
+        /// somebody else buys there.
+        NoPlace,
+        /// The work has a place there already.
+        HasPlace,
+        /// The work has no place there.
+        NotInCorner,
     }
 
     impl<T> From<GoodsError> for Error<T> {
@@ -274,8 +320,8 @@ pub mod pallet {
         #[pallet::call_index(0)]
         #[pallet::weight(Pallet::<T>::offer_weight())]
         pub fn offer(origin: OriginFor<T>, item: ContentHash) -> DispatchResult {
-            let seller = Self::seller(origin)?;
-            Self::offer_one(seller, item)
+            let (seller, selling) = Self::seller(origin)?;
+            Self::offer_one(seller, selling, item)
         }
 
         /// The finding of a checking service, on the strength of its
@@ -435,9 +481,9 @@ pub mod pallet {
             origin: OriginFor<T>,
             items: BoundedVec<ContentHash, ConstU32<MOST_AT_ONCE>>,
         ) -> DispatchResult {
-            let seller = Self::seller(origin)?;
+            let (seller, selling) = Self::seller(origin)?;
             for item in items {
-                if let Err(why) = with_storage_layer(|| Self::offer_one(seller, item)) {
+                if let Err(why) = with_storage_layer(|| Self::offer_one(seller, selling, item)) {
                     Self::deposit_event(Event::NotOffered { item, why });
                 }
             }
@@ -454,7 +500,7 @@ pub mod pallet {
             origin: OriginFor<T>,
             works: BoundedVec<ContentHash, ConstU32<MOST_IN_PACKAGE>>,
         ) -> DispatchResult {
-            let seller = Self::seller(origin)?;
+            let (seller, selling) = Self::seller(origin)?;
             ensure!(
                 works.len() >= 2 && works.is_sorted_by(|a, b| a.0 < b.0),
                 Error::<T>::NotAPackage
@@ -465,7 +511,19 @@ pub mod pallet {
                 Error::<T>::AlreadyYours
             );
             let many = PackagesOf::<T>::get(seller);
-            ensure!(many < T::Rules::get().packages, Error::<T>::TooManyPackages);
+            // They stay for good, and whoever has shown no ID can come again
+            // under another address: no more packages than places.
+            let most = match selling {
+                Selling::Freely => u32::MAX,
+                Selling::InCorner => Shops::<T>::get(seller)
+                    .unwrap_or_default()
+                    .open(&T::Corner::get())
+                    .into(),
+            };
+            ensure!(
+                many < T::Rules::get().packages.min(most),
+                Error::<T>::TooManyPackages
+            );
             ensure!(
                 works.iter().all(|w| Self::registered_to(*w, &seller)),
                 Error::<T>::NotYourWork
@@ -473,6 +531,48 @@ pub mod pallet {
             PackagesOf::<T>::insert(seller, many.checked_add(1).ok_or(Error::<T>::Overflow)?);
             Packages::<T>::insert(package, Package { seller, works });
             Self::deposit_event(Event::Packed { package, seller });
+            Ok(())
+        }
+
+        /// The seller puts registered works into the 1-cent corner, each on
+        /// the lowest free place: all of them or none. For who is verified;
+        /// what others offer stands there from the start.
+        #[pallet::call_index(11)]
+        #[pallet::weight(Pallet::<T>::places_weight(works.len()))]
+        pub fn enter(
+            origin: OriginFor<T>,
+            works: BoundedVec<ContentHash, ConstU32<MOST_AT_ONCE>>,
+        ) -> DispatchResult {
+            let (seller, _) = Self::seller(origin)?;
+            for item in works {
+                ensure!(Self::registered_to(item, &seller), Error::<T>::NotYourWork);
+                ensure!(
+                    !Places::<T>::contains_key(seller, item),
+                    Error::<T>::HasPlace
+                );
+                Self::take_place(seller, item)?;
+            }
+            Ok(())
+        }
+
+        /// The seller takes works out of it again; their places are free.
+        /// Only who is verified: for everybody else a place is what limits
+        /// how many works they hand in.
+        #[pallet::call_index(12)]
+        #[pallet::weight(Pallet::<T>::places_weight(works.len()))]
+        pub fn leave(
+            origin: OriginFor<T>,
+            works: BoundedVec<ContentHash, ConstU32<MOST_AT_ONCE>>,
+        ) -> DispatchResult {
+            let (seller, selling) = Self::seller(origin)?;
+            ensure!(selling == Selling::Freely, Error::<T>::MayNotSell);
+            for item in works {
+                ensure!(
+                    Places::<T>::contains_key(seller, item),
+                    Error::<T>::NotInCorner
+                );
+                Self::free_place(seller, item);
+            }
             Ok(())
         }
     }
@@ -514,20 +614,46 @@ pub mod pallet {
             out
         }
 
-        /// Who signed, by the first key, if they may sell.
-        fn seller(origin: OriginFor<T>) -> Result<CoreId, DispatchError> {
+        /// Who signed, by the first key, and how they may sell.
+        fn seller(origin: OriginFor<T>) -> Result<(CoreId, Selling), DispatchError> {
             let who = CoreId(ensure_signed(origin)?.into());
             let seller = T::Accounts::first(&who);
-            ensure!(
-                T::Accounts::may_sell(&who)
-                    && Self::allows(&seller, Action::Sell, T::Accounts::now()),
-                Error::<T>::MayNotSell
-            );
-            Ok(seller)
+            let selling = T::Accounts::selling(&who)
+                .filter(|_| Self::allows(&seller, Action::Sell, T::Accounts::now()));
+            Ok((seller, selling.ok_or(Error::<T>::MayNotSell)?))
+        }
+
+        /// The lowest free place of the corner for a work.
+        fn take_place(seller: CoreId, item: ContentHash) -> DispatchResult {
+            let mut shop = Shops::<T>::get(seller).unwrap_or_default();
+            let place = shop.take(&T::Corner::get()).ok_or(Error::<T>::NoPlace)?;
+            Shops::<T>::insert(seller, shop);
+            Places::<T>::insert(seller, item, place);
+            Self::deposit_event(Event::Entered {
+                item,
+                seller,
+                place,
+            });
+            Ok(())
+        }
+
+        /// A work leaves its place, if it has one.
+        fn free_place(seller: CoreId, item: ContentHash) {
+            let Some(place) = Places::<T>::take(seller, item) else {
+                return;
+            };
+            let mut shop = Shops::<T>::get(seller).unwrap_or_default();
+            shop.give_back(place);
+            if shop == Shop::default() {
+                Shops::<T>::remove(seller);
+            } else {
+                Shops::<T>::insert(seller, shop);
+            }
+            Self::deposit_event(Event::Left { item, seller });
         }
 
         /// Opens the case of a work this seller (first key) offers.
-        fn offer_one(seller: CoreId, item: ContentHash) -> DispatchResult {
+        fn offer_one(seller: CoreId, selling: Selling, item: ContentHash) -> DispatchResult {
             let now = T::Accounts::now();
             ensure!(
                 !CaseOf::<T>::contains_key(seller, item),
@@ -551,6 +677,10 @@ pub mod pallet {
             let stolen = known.as_ref().is_some_and(|w| w.stolen);
             let case = Case::new(seller, item, known.is_some(), stolen, &rules, now)
                 .map_err(Error::<T>::from)?;
+            // A place kept from an earlier try (a violation) serves again.
+            if selling == Selling::InCorner && !Places::<T>::contains_key(seller, item) {
+                Self::take_place(seller, item)?;
+            }
             let number = NextCase::<T>::get();
             NextCase::<T>::put(number.checked_add(1).ok_or(Error::<T>::Overflow)?);
             CaseOf::<T>::insert(seller, item, number);
@@ -607,10 +737,15 @@ pub mod pallet {
                         seller: case.seller,
                     });
                 }
-                After::Dropped => Self::deposit_event(Event::Dropped {
-                    number,
-                    item: case.item,
-                }),
+                After::Dropped => {
+                    // Nothing came of it, and nobody is to blame.
+                    Self::free_place(case.seller, case.item);
+                    Self::deposit_event(Event::Dropped {
+                        number,
+                        item: case.item,
+                    });
+                }
+                // The place stays taken.
                 After::Violation => {
                     Self::deposit_event(Event::Dropped {
                         number,
@@ -751,17 +886,112 @@ pub mod pallet {
             newest?.checked_add(T::Rules::get().earnings_hold).ok()
         }
 
+        /// The most `item` of `seller` (first key) may cost in the 1-cent
+        /// corner; `None` if it does not stand there. A package costs at most
+        /// what its works may cost together, and stands there if all of them
+        /// do.
+        pub fn corner(item: &[u8; 32], seller: &CoreId) -> Option<Amount> {
+            let rules = T::Corner::get();
+            let price = |work: &ContentHash| Places::<T>::get(seller, work).map(|n| rules.price(n));
+            match Packages::<T>::get(item) {
+                Some(package) => package
+                    .works
+                    .iter()
+                    .try_fold(Amount::ZERO, |sum, work| sum.checked_add(price(work)?).ok()),
+                None => price(&ContentHash(*item)),
+            }
+        }
+
+        /// `buyer`, a verified person, has `item` of `seller` (first keys)
+        /// for `amount`, and it will not be cancelled any more. If it was a
+        /// sale of the corner and the first one to this buyer, the seller's
+        /// next place opens.
+        pub fn bought(item: &[u8; 32], seller: &CoreId, buyer: &CoreId, amount: Amount) {
+            let rules = T::Corner::get();
+            let Some(shop) = Shops::<T>::get(seller).filter(|shop| shop.grows(&rules)) else {
+                return;
+            };
+            if Buyers::<T>::contains_key(seller, buyer)
+                || Self::corner(item, seller).is_none_or(|most| amount > most)
+            {
+                return;
+            }
+            let shop = Shop {
+                buyers: shop.buyers.saturating_add(1),
+                ..shop
+            };
+            Shops::<T>::insert(seller, shop);
+            Buyers::<T>::insert(seller, buyer, ());
+            Self::deposit_event(Event::Grown {
+                seller: *seller,
+                open: shop.open(&rules),
+            });
+        }
+
+        /// Whether `account` (first key) has a shop in the corner. Works,
+        /// sales and packages name it by this key, so it cannot become the
+        /// new key of another account.
+        pub fn has_shop(account: &CoreId) -> bool {
+            Shops::<T>::contains_key(account)
+        }
+
+        /// `account` (first key) has shown an ID: violations of the time
+        /// before are the person's now, and their bans begin.
+        pub fn known(account: &CoreId) {
+            let Some(record) = Records::<T>::get(account) else {
+                return;
+            };
+            let from = record.known_from(T::Rules::get().ladder(), T::Accounts::now());
+            if let Ok(record) = from {
+                Records::<T>::insert(account, record);
+            }
+        }
+
+        /// The person behind `account` moves here from another one, `person`
+        /// (first keys): one person, one record.
+        pub fn joined(person: &CoreId, account: &CoreId) {
+            Self::known(account);
+            let Some(more) = Records::<T>::take(account) else {
+                return;
+            };
+            Records::<T>::mutate(person, |record| {
+                *record = Some(record.unwrap_or(Record::CLEAN).with(&more));
+            });
+        }
+
+        /// The most [`Pallet::known`] or [`Pallet::joined`] costs.
+        pub fn known_weight() -> Weight {
+            T::DbWeight::get().reads_writes(3, 3)
+        }
+
+        /// What [`Pallet::bought`] costs beside [`Pallet::item_weight`].
+        pub fn bought_weight() -> Weight {
+            T::DbWeight::get().reads_writes(2, 2)
+        }
+
+        /// The seller asked for, and each work's registration and place.
+        pub fn places_weight(works: usize) -> Weight {
+            let works = u64::try_from(works).unwrap_or(u64::MAX);
+            Self::step_weight().saturating_add(
+                T::DbWeight::get()
+                    .reads_writes(4, 2)
+                    .saturating_add(Weight::from_parts(30_000_000, 0))
+                    .saturating_mul(works),
+            )
+        }
+
         /// The most [`Pallet::allows`] costs.
         pub fn weight() -> Weight {
             T::DbWeight::get().reads(2)
         }
 
-        /// The most [`Pallet::for_sale`] costs, or [`Pallet::taken`] and
-        /// [`Pallet::free_from`] together: a full package.
+        /// The most [`Pallet::for_sale`] and [`Pallet::corner`] cost
+        /// together, or [`Pallet::taken`], [`Pallet::free_from`] and
+        /// [`Pallet::corner`]: a full package.
         pub fn item_weight() -> Weight {
-            let each = u64::from(MOST_IN_PACKAGE).saturating_mul(2);
+            let each = u64::from(MOST_IN_PACKAGE).saturating_mul(3);
             T::DbWeight::get()
-                .reads(each.saturating_add(3))
+                .reads(each.saturating_add(4))
                 .saturating_add(Weight::from_parts(1_300_000_000, 0))
         }
 
@@ -775,7 +1005,7 @@ pub mod pallet {
         /// and the number read, up to six entries written.
         pub fn step_weight() -> Weight {
             T::DbWeight::get()
-                .reads_writes(8, 9)
+                .reads_writes(10, 11)
                 .saturating_add(T::Accounts::weight().saturating_mul(2))
                 .saturating_add(Weight::from_parts(150_000_000, 3_648))
         }
@@ -843,6 +1073,29 @@ pub mod pallet {
     }
 
     impl<T: Config> Pallet<T> {
+        /// Every place taken holds one work, and every buyer counted is
+        /// known.
+        fn try_places() -> Result<(), &'static str> {
+            let mut shops = alloc::collections::BTreeMap::<CoreId, Shop>::new();
+            for (seller, _, place) in Places::<T>::iter() {
+                let shop = shops.entry(seller).or_default();
+                if place == 0 || shop.has(place) {
+                    return Err("two works on one place, or a work on none");
+                }
+                shop.taken |= 1_u128
+                    .checked_shl(u32::from(place).saturating_sub(1))
+                    .unwrap_or(0);
+            }
+            for (seller, _, ()) in Buyers::<T>::iter() {
+                let shop = shops.entry(seller).or_default();
+                shop.buyers = shop.buyers.saturating_add(1);
+            }
+            if shops != Shops::<T>::iter().collect() {
+                return Err("a shop with other places or buyers than it says");
+            }
+            Ok(())
+        }
+
         /// Every case is sorted under its seller and file and under its due
         /// day, and nothing else is.
         pub fn do_try_state() -> Result<(), &'static str> {
@@ -874,6 +1127,7 @@ pub mod pallet {
             if packages != PackagesOf::<T>::iter().collect() {
                 return Err("a seller with another number of packages");
             }
+            Self::try_places()?;
             if CaseOf::<T>::iter().count() != cases || DueOn::<T>::iter().count() != due {
                 return Err("a seller or a due day without its case");
             }

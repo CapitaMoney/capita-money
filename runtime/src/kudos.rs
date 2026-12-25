@@ -39,6 +39,8 @@ impl pallet_capita::Holds for Holders {
 
     fn moved(from: &CoreId, to: &CoreId, now: Timestamp) {
         Kudos::moved(from, to, now);
+        // Violations under the new key, from before: the person's.
+        Works::joined(&Market::first(from), &Market::first(to));
         Market::moved(from, to);
     }
 
@@ -63,6 +65,7 @@ impl pallet_capita::Holds for Holders {
         Kudos::weight()
             .saturating_add(Market::weight())
             .saturating_add(Works::weight().saturating_mul(2))
+            .saturating_add(Works::known_weight())
     }
 }
 

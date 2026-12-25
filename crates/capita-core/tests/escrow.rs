@@ -118,3 +118,20 @@ fn the_earnings_of_a_new_work_wait() {
     let late = bought(Delivery::Digital).after(Step::Confirm, &rules(), free, day(20));
     assert_eq!(late.unwrap().stage, Stage::Paid);
 }
+
+/// Rule 36: everyone can sell, only the verified receive.
+#[test]
+fn without_an_id_the_capita_wait_and_go_back() {
+    let within = Duration::from_secs(60 * DAY);
+    let p = go(bought(Delivery::Digital), Step::Send, 2).unwrap();
+    let waits = p.without_id(within, &rules(), day(9)).unwrap();
+    assert_eq!((waits.stage, waits.due), (Stage::Accepted, day(60)));
+    assert_eq!(waits.without_id(within, &rules(), day(59)).unwrap(), waits);
+    // The seller can still give them back, the decider as well.
+    for step in [Step::GiveBack, Step::Decide(Verdict::Refund)] {
+        assert_eq!(go(waits, step, 10).unwrap().stage, Stage::Refunded);
+    }
+    assert_eq!(go(waits, Step::Complain, 10), Err(E::WrongStage));
+    let back = waits.without_id(within, &rules(), day(60)).unwrap();
+    assert_eq!((back.stage, back.due), (Stage::Refunded, day(90)));
+}

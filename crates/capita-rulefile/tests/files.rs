@@ -493,6 +493,8 @@ fn the_overview_lists_every_rule_with_its_status() {
     assert_eq!(line("market.open").value, "false");
     assert_eq!(line("market.escrow.max_hold").value, "60 days");
     assert_eq!(line("market.seller.ban_months").value, "3");
+    assert_eq!(line("market.corner.without_id").value, "false");
+    assert_eq!(line("market.corner.show_id_within").value, "60 days");
 }
 
 #[test]
@@ -687,6 +689,16 @@ fn rules_that_do_not_fit_together_are_refused() {
             "[market.escrow.max_hold]\nvalue = \"60 days\"",
             "[market.escrow.max_hold]\nvalue = \"7 days\"",
             "market.escrow.max_hold",
+        ),
+        (
+            "[market.corner.without_id]\nvalue = false",
+            "[market.corner.without_id]\nvalue = true",
+            "market.corner.without_id",
+        ),
+        (
+            "[market.corner.most]\nvalue = 100",
+            "[market.corner.most]\nvalue = 129",
+            "market.corner",
         ),
         (
             "[kudos.max_open]\nvalue = 20",
