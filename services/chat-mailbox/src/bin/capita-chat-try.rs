@@ -201,6 +201,8 @@ async fn device(
         bind: Vec::new(),
         direct: t.direct,
         publish_direct: false,
+        known_only: false,
+        no_port_mapping: false,
         extra_roots: roots,
         insecure_relay_tls: false,
     })

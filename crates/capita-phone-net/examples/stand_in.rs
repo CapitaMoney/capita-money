@@ -4,7 +4,8 @@
 //! the phone app (`app/tests/phones/chat.mjs`). Bytes as hex.
 //!
 //! In: `heard <hex>`, `state <wifi 0|1> <power 0|1>`. Out: `data <hex>`, and
-//! for people `direct` when a connection goes straight, `knock` when a
+//! for people `open` and `shut` when the page wants a network or not any
+//! more, `direct` when a connection goes straight, `knock` when a
 //! stranger was turned away. The end of the input ends the line.
 #![allow(clippy::unwrap_used, clippy::print_stdout, missing_docs)]
 
@@ -56,7 +57,17 @@ fn main() {
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         match line.split_once(' ') {
-            Some(("heard", batch)) => net.heard(&unhex(batch).unwrap()),
+            Some(("heard", batch)) => {
+                let batch = unhex(batch).unwrap();
+                for frame in read_batch(&batch).unwrap().1 {
+                    match frame {
+                        Frame::Open { .. } => println!("open"),
+                        Frame::Shut { .. } => println!("shut"),
+                        _ => {}
+                    }
+                }
+                net.heard(&batch);
+            }
             Some(("state", s)) => net.state(s.starts_with('1'), s.ends_with('1')),
             _ => {}
         }

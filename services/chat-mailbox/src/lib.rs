@@ -883,6 +883,8 @@ pub async fn transport(s: &Settings) -> Result<IrohTransport, String> {
         bind: s.bind.clone(),
         direct: true,
         publish_direct: s.publish_direct,
+        known_only: false,
+        no_port_mapping: false,
         extra_roots: s.roots()?,
         insecure_relay_tls: false,
     })
