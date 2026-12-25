@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The shell itself (check.mjs; task 2.90, ADR 0180), clicked through in
+// Chrome: the bar leads to every room, a tap on something grey says why and
+// brings the person back afterwards, the card and the bell show the news,
+// a door changes the first sentence and the first screen, and a wide screen
+// shows the list beside the open item.
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+const J = JSON.stringify;
+
+export async function rooms(browser, net, found) {
+  const tab = await browser.tab({ languages: "en-GB" }), where = "the rooms";
+  const js = (source) => tab.js(source);
+  const wrong = (...text) => found(where, text);
+  const until = async (source, what, seconds = 15) => {
+    for (const end = Date.now() + seconds * 1000; Date.now() < end; await pause(50)) if (await js(source).catch(() => false)) return true;
+    wrong(`${what}: not within ${seconds} s (on "${await js(`document.querySelector(".screen.on")?.dataset.screen`)}")`);
+    return false;
+  };
+  const at = (name) => until(`document.querySelector(".screen.on")?.dataset.screen === ${J(name)}`, `screen "${name}"`);
+  const tap = (sel) => js(`document.querySelector(${J(sel)}).click()`);
+  const see = (sel) => js(`!!document.querySelector(${J(sel)})?.checkVisibility({ visibilityProperty: true })`);
+  const text = (sel) => js(`document.querySelector(${J(sel)})?.innerText ?? ""`);
+
+  // A link of a website: its door stands on the first screen, and the address is clean again.
+  await tab.resize([375, 812]);
+  await tab.open(`${net.address}/?door=research`);
+  await at("welcome");
+  if (!(await text("#welcome-lead")).includes("Read the numbers yourself")) wrong("the door of the link does not say its sentence");
+  if ((await js("location.search")) !== "") wrong("the door stays in the address");
+  if (await see("#rooms")) wrong("the bar is there before there is an account");
+  await tap('.screen.on [data-go="name"]');
+  await at("name");
+  await js(`document.querySelector("#name-input").value = "Ada", document.querySelector('.screen.on button[type="submit"]').click()`);
+  await at("gift");
+  if (await see("#rooms")) wrong("the bar is there in the first minute");
+  // The demo has nothing to count and nobody to talk to: a new person lands on Money.
+  await tap(".screen.on .btn.primary");
+  await at("home");
+
+  // Every place of the bar leads to its room and is marked there.
+  const places = await js(`[...document.querySelectorAll("#rooms button")].map((b) => [b.dataset.room, b.dataset.go])`);
+  if (places.length !== 5) wrong(`${places.length} rooms instead of 5`);
+  for (const [id, front] of places) {
+    await tap(`#rooms [data-room="${id}"]`);
+    await at(front);
+    const marked = await js(`[...document.querySelectorAll("#rooms [aria-current]")].map((b) => b.dataset.room).join()`);
+    if (marked !== id) wrong(`in "${id}" the bar marks "${marked}"`);
+    if (await see("#bar-back")) wrong(`the front of "${id}" has an arrow back`);
+  }
+
+  // One card, and the bell shows the same news.
+  await tap('#rooms [data-room="money"]');
+  await at("home");
+  await until(`document.querySelector("#card")?.dataset.note === "wallet.step"`, "the card with the next step");
+  if ((await js(`document.querySelectorAll('.screen.on .note:not([hidden])').length`)) !== 1) wrong("more than one card on Money");
+  await tap("#bar-news");
+  await at("news");
+  if (!(await see('#news-list [data-note="wallet.step"]'))) wrong("the news do not show what the card shows");
+
+  // Grey: a tap says why, the step is done, and the person is back where they were.
+  await tap('#rooms [data-room="money"]');
+  await at("home");
+  if (!(await js(`document.querySelector('.screen.on [data-go="send"]').classList.contains("locked")`))) wrong("Send is not grey before the verification");
+  await tap('.screen.on [data-go="send"]');
+  await at("locked");
+  await tap("#locked-go");
+  await at("verify");
+  await tap("#verify-ways button"); // the demo verifies at a tap
+  await at("verified");
+  await tap(".screen.on .btn.primary");
+  await at("home");
+  if (await see(".screen.on .locked")) wrong("something on Money is still grey after the verification");
+  if (await see("#card")) wrong("the card asks to verify after the verification");
+  await tap('.screen.on [data-go="send"]');
+  await at("send");
+
+  // Another way in: everything stays, the first screen changes.
+  await js(`location.hash = "door"`);
+  await until(`document.querySelectorAll("#door-list button").length === 3`, "the doors that are open");
+  await tap("#door-list button");
+  await at("home");
+
+  // Wide: the list stays beside the open item; the front screen alone has nothing beside it.
+  await tab.resize([1280, 800]);
+  await js(`location.hash = "history"`);
+  await at("history");
+  const box = (sel) => js(`(({ left, right, top, width }) => ({ left, right, top, width }))(document.querySelector(${J(sel)}).getBoundingClientRect())`);
+  if (!(await see('.screen.beside[data-screen="home"]'))) wrong("no list beside the open item on a wide screen");
+  else {
+    const [bar, list, item] = [await box("#rooms"), await box(".screen.beside"), await box(".screen.on")];
+    if (!(bar.right <= list.left && list.right <= item.left)) wrong("bar, list and open item do not stand side by side");
+  }
+  await tap('.screen.beside [data-go="receive"]');
+  await at("receive");
+  await tap('#rooms [data-room="you"]');
+  await at("you");
+  if (await see(".screen.beside")) wrong("a front screen has something beside it");
+  await tap('.screen.on [data-go="settings"]');
+  await at("settings");
+  if (!(await see('.screen.beside[data-screen="you"]'))) wrong("You does not stand beside the settings");
+  await tab.resize([375, 812]);
+  if (await see(".screen.beside")) wrong("two screens on a phone");
+
+  // A door that is closed, or that nobody knows, is the standard one.
+  await tab.open(`${net.address}/?door=revolution`);
+  await at("home");
+  if ((await js("location.search")) !== "") wrong("a closed door stays in the address");
+  found(where, tab.errors.map((e) => `error: ${e.split("\n")[0]}`));
+  await tab.close();
+  return "the rooms clicked through";
+}

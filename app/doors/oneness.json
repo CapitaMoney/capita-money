@@ -1,0 +1,10 @@
+{
+  "id": "oneness",
+  "on": true,
+  "name": "For everybody",
+  "sentence": "Money everyone receives, equally.",
+  "picture": null,
+  "first": null,
+  "tour": ["market", "chats", "polls"],
+  "hidden": []
+}

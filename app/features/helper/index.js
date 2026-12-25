@@ -10,8 +10,8 @@ export const manifest = Object.freeze({
   id: "helper",
   title: "Help someone verify",
   screens: ["helper"],
-  entries: [],
-  settings: [{ label: "Help someone verify", go: "helper" }],
+  room: "you",
+  entries: [{ room: "you", label: "Help someone verify", go: "helper" }],
   parts: [],
   rules: ["identity"],
   uses: ["go", "toast", "words", "scan", "bus", "device.on", "device.fromHexAccount"],
@@ -62,6 +62,6 @@ export function install(core) {
         $("#helper-scan").disabled = !phoneCheckPossible() || !D.on();
       },
     },
-    settings: manifest.settings.map((e) => ({ ...e, visible: () => D.on() })),
+    entries: manifest.entries.map((e) => ({ ...e, visible: () => D.on() })),
   };
 }

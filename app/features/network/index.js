@@ -6,9 +6,9 @@
 export const manifest = Object.freeze({
   id: "network",
   title: "Test network",
+  room: "you",
   screens: [{ id: "network", account: "any" }],
   entries: [],
-  settings: [],
   parts: ["welcome.end", "settings.end"],
   rules: [],
   uses: [

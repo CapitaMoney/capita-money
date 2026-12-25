@@ -22,19 +22,19 @@ import * as R from "../../native/reminder.js";
 export const manifest = Object.freeze({
   id: "wallet",
   title: "Wallet",
-  screens: ["gift", "verified", "receive", "send", "amount", "sent", "history"],
+  room: "money",
+  screens: [{ id: "gift", room: null }, "verified", "receive", "send", "amount", "sent", "history"],
   start: "gift",
   entries: [],
-  settings: [],
-  parts: ["home.top", "home.bottom", "settings.about", "settings.more"],
+  parts: ["home.top", "home.bottom", "you.top", "settings.about", "settings.more"],
   rules: ["issuance", "verification"],
   uses: [
-    "go", "toast", "words", "store", "bus", "scan", "task.run", "account.name", "account.exists", "account.reset", "ui.plain", "ui.row", "ui.drawQr",
+    "go", "toast", "words", "store", "bus", "news", "shows", "scan", "task.run", "account.name", "account.exists", "account.reset", "ui.plain", "ui.row", "ui.drawQr",
     "device.on", "device.hasKey", "device.current", "device.money", "device.claimDue", "device.waitFor",
     "device.canReceive", "device.pay", "device.payCode", "device.wantDays", "device.stopMove",
   ],
   events: {
-    on: ["core.account.created", "core.account.renamed", "core.key.ready", "core.screen.home", "core.screen.settings", "verify.done", "wallet.give"],
+    on: ["core.account.created", "core.account.renamed", "core.key.ready", "core.look", "core.screen.home", "core.screen.you", "core.screen.settings", "verify.done", "wallet.give"],
     emit: ["wallet.order"],
   },
 });
@@ -48,7 +48,7 @@ export const html = `
     <p class="lead">Your welcome gift – everyone gets one, once verified.</p>
     <p>Verify once, free. Then every birthday brings {units} by your age – as many as sales between members cover.</p>
     <div class="grow"></div>
-    <button class="btn primary" data-go="home">Open {app}</button>
+    <button class="btn primary" data-go="first">Open {app}</button>
   </section>
 
   <!-- the moment after a verification: the welcome gift, at once (ADR 0036) -->
@@ -61,7 +61,7 @@ export const html = `
     <div class="grow"></div>
     <button class="btn" id="verified-notify" hidden>Allow notifications</button>
     <p class="sub" id="verified-notify-note" hidden>So {app} can tell you when your birthday {units} arrive.</p>
-    <button class="btn primary" data-go="home">Done</button>
+    <button class="btn primary" data-go="onward">Done</button>
   </section>
 
   <section class="screen center" data-screen="receive">
@@ -132,17 +132,23 @@ export const parts = {
       <!-- rule 2: what one unit is worth today where the person lives -->
       <button class="link value-today" id="value-today" data-go="settings" hidden></button>
     </div>
-    <div class="card next" id="next-card"></div>
     <div class="row">
       <button class="btn" data-go="receive">Receive</button>
-      <button class="btn" data-go="send">Send</button>
+      <button class="btn" data-go="send" data-lock="pay">Send</button>
+    </div>
+    <!-- the next {units}: what is coming, nothing to do -->
+    <div id="next" hidden>
+      <h3 class="section" id="next-title"></h3>
+      <p class="sub start" id="next-text"></p>
     </div>`,
   "home.bottom": `
     <h3 class="section">Recent</h3>
     <ul class="list" id="recent"></ul>
     <button class="link" data-go="history">See all</button>`,
+  "you.top": `
+    <p class="sub start" id="verified-until"></p>
+    <button class="btn primary" id="you-verify" data-go="verify" hidden>Verify</button>`,
   "settings.about": `
-      <p class="fine" id="verified-until"></p>
       <label class="label" for="home-country">Where you live</label>
       <select id="home-country" class="field small price-country"></select>
       <p class="fine">Shows prices in your own currency too. Until you choose, the country
@@ -261,13 +267,23 @@ export function install(core) {
   bus.on("core.screen.settings", fillCountries);
   bus.on("core.screen.home", () => {
     if (!mine()) return;
-    if (real()) refreshHome(); else collectNow();
     paintHome();
     paintValue();
   });
-  bus.on("core.screen.settings", () => {
+  // Time to look what is new (core/index.js): the money is read, and what
+  // there is to say goes to the news – the core picks the card.
+  bus.on("core.look", () => {
     if (!mine()) return;
-    $("#settings-demo").hidden = real();
+    if (real()) refreshHome(); else collectNow();
+    paintHome();
+  });
+  bus.on("core.screen.settings", () => {
+    if (mine()) $("#settings-demo").hidden = real();
+  });
+  bus.on("core.screen.you", () => {
+    if (!mine()) return;
+    const f = face();
+    $("#you-verify").hidden = f.verified || !!f.held;
     const d = real() ? M.daysLeft(view(), now()) : L.daysLeft(state, now());
     $("#verified-until").textContent = d === null ? t("Not verified yet.") : d > 0 ? t("Verified – {days} days left.", { days: d }) : t("Verification has run out.");
   });
@@ -406,7 +422,9 @@ export function install(core) {
       cents: v?.cents ?? 0, spendable: M.isLapsed(v, at) ? 0 : M.spendableCents(v), lapsed: M.isLapsed(v, at),
       verified: M.isVerified(v, at), renew: M.wasVerified(v), next: M.nextBirthday(v, at),
       missed: M.missed(v, at).cents, waits: M.missed(v, at).gift,
-      history: theBook().history, due: waiting ? M.claimableCents(v, at - CLOCK_SLACK) : 0,
+      history: theBook().history,
+      // On Money they are claimed by themselves (birthdays); elsewhere the news says that they are here.
+      due: waiting || !onHome() ? M.claimableCents(v, at - CLOCK_SLACK) : 0,
       // a key move (ADR 0028): this account leaves for a new key, or one comes to it
       leaving: v?.account?.status === "moving" ? v.account.moveUntil : null, arriving: v?.incoming ?? null,
       // the new-member hold (ADR 0044): the welcome gift waits until then
@@ -417,118 +435,96 @@ export function install(core) {
     };
   }
 
+  /** What the next {units} are and when they come; nothing to do for it. */
+  function comes(f) {
+    // The new-member hold (text M7, verification §9.4c): nothing created yet.
+    if (f.held) return { title: f.years ? t("Your first {units} are on their way") : t("Your welcome gift is on its way"), text: heldText(f) };
+    if (f.past) return pastCard(f.past, f.left, { t, money, day: birthdayText });
+    if (!f.next) return { title: t("You are verified"), text: t("{units} arrive on your birthdays once your date of birth is known: verify with your passport.") };
+    // No promise: sales between members decide what the day pays (ADR 0036).
+    return f.next.cents > 0 ? {
+      title: t("{amount} {units} on your birthday", { amount: money(f.next.cents) }),
+      text: t("By your age, at today's numbers, all at once, on {day}. Sales between members decide the day's amount. They stay yours until you receive them.", { day: birthdayText(f.next.t) }),
+    } : {
+      title: t("{units} on your birthdays"),
+      text: t("By your age, as soon as sales between members cover them. Next birthday: {day}.", { day: birthdayText(f.next.t) }),
+    };
+  }
+  /** The account moves to another phone, or one comes to this phone (texts M17, M16; owner O53). */
+  function moving(f) {
+    if (f.leaving) {
+      return {
+        kind: "safety", tag: f.leaving,
+        title: t("Your account is moving to a new phone"),
+        text: t("It moves on {day}. Your money is locked until then. Not you? Tap “This was not me” – then a person of the association checks who it belongs to.", { day: moveText(f.leaving) }),
+        do: [{ label: t("This was not me"), run: async () => {
+          try { await D.stopMove(); toast(t("The move is stopped. A person of the association will check.")); } catch (e) { toast(ui.plain(e) || t("Not stopped.")); }
+          await refreshHome();
+        } }],
+      };
+    }
+    return f.arriving ? {
+      kind: "safety", tag: f.arriving,
+      title: t("Welcome back!"),
+      text: t("Your account is moving to this phone. For your safety your money is held for 7 days and arrives on {day}. Nothing is lost: birthdays keep counting.", { day: moveText(f.arriving) }),
+    } : null;
+  }
+  /** Birthday {units} wait for a confirmation with this device's key. */
+  function arrived(f) {
+    if (!(f.due > 0) || !f.verified || (f.step && !f.renew)) return null;
+    return {
+      kind: "arrived",
+      ...(f.years ? { title: t("{amount} {units} for the years of your life", { amount: money(f.due) }), text: t("Confirm on this device to receive them.") }
+        : f.release ? { title: t("Your welcome gift is here"), text: t("Confirm on this device to receive it.") }
+          : { title: t("{amount} {units} for your birthday", { amount: money(f.due) }), text: t("Happy birthday! Confirm on this device to receive them.") }),
+      do: [{ label: t("Receive"), run: async () => { await birthdays(true); paintHome(); } }],
+    };
+  }
+  /** The next step: to verify, to verify again, the next year of life. */
+  function stepNews(f) {
+    const verify = (label) => [{ label, go: "verify" }];
+    if (f.step && !f.renew) {
+      // One card at a time: the next step and the year of life it claims.
+      return {
+        kind: "step", tag: f.step.kind, ...stepCard(f.step, { t, money, day: birthdayText }, now()),
+        more: f.locked > 0 ? [t("{amount} {units} stay in your account until you verify with your passport.", { amount: money(f.locked) })] : [],
+        do: verify(t("Verify")),
+      };
+    }
+    if (!f.verified) {
+      // The counter of the missed (rule 5): said once, calmly, no deadline (owner O142).
+      // Before the first verification no date of birth is known: only the gift counts.
+      const counted = f.missed > 0 ? t("By now your birthdays could have brought {amount} {units}.", { amount: money(f.missed) })
+        : f.waits > 0 ? t("{amount} {units} are waiting for you.", { amount: money(f.waits) }) : "";
+      return {
+        kind: "step", tag: f.renew ? "again" : "first",
+        title: f.renew ? t("Verify again") : t("Receive your welcome gift"),
+        text: f.renew
+          ? t("Your year is over. Verify again to receive {units} on your next birthday.")
+          : t("Verify once – about two minutes, free. Then every birthday brings {units} by your age."),
+        more: [counted], do: verify(t("Verify")),
+      };
+    }
+    // The month before its end: the next verification (ADR 0051).
+    const left = real() ? M.daysLeft(view(), now()) : null;
+    return left !== null && left * 86400 <= (D.current().renewSeconds ?? 0) ? {
+      kind: "step", tag: "renew", title: t("Verify again"),
+      text: t("Your verification ends in {days} days. Verify again so that your birthdays keep counting.", { days: left }),
+      do: verify(t("Verify again")),
+    } : null;
+  }
+  /** The balance, what comes next, and the news: words only, never read as markup. */
   function paintHome() {
     const f = face();
     remind(f);
     $("#balance").textContent = money(f.cents);
-    const card = $("#next-card");
     $("#balance-sub").textContent = f.note;
-    // Built from text nodes: nothing of a person's data is ever read as markup.
-    const title = document.createElement("p");
-    title.className = "title";
-    const text = document.createElement("p");
-    const items = [title, text];
-    if (f.leaving) {
-      // Old phone (text M17, owner O53): money locked, the move, "This was not me".
-      title.textContent = t("Your account is moving to a new phone");
-      text.textContent = t("It moves on {day}. Your money is locked until then. Not you? Tap “This was not me” – then a person of the association checks who it belongs to.", { day: moveText(f.leaving) });
-      const b = document.createElement("button");
-      b.className = "btn";
-      b.textContent = t("This was not me");
-      b.addEventListener("click", async () => {
-        b.disabled = true;
-        try { await D.stopMove(); toast(t("The move is stopped. A person of the association will check.")); } catch (e) { toast(ui.plain(e) || t("Not stopped.")); }
-        refreshHome();
-      });
-      items.push(b);
-    } else if (f.arriving) {
-      // New phone (text M16, owner O53): held for a week, with the date.
-      title.textContent = t("Welcome back!");
-      text.textContent = t("Your account is moving to this phone. For your safety your money is held for 7 days and arrives on {day}. Nothing is lost: birthdays keep counting.", { day: moveText(f.arriving) });
-    } else if (f.held) {
-      // The new-member hold (text M7, verification §9.4c): nothing created yet.
-      title.textContent = f.years ? t("Your first {units} are on their way") : t("Your welcome gift is on its way");
-      text.textContent = heldText(f);
-    } else if (f.step && !f.renew) {
-      // One card at a time: the next step and the year of life it claims.
-      const card = stepCard(f.step, { t, money, day: birthdayText }, now());
-      title.textContent = card.title;
-      text.textContent = card.text;
-      if (f.locked > 0) {
-        const p = document.createElement("p");
-        p.className = "fine";
-        p.textContent = t("{amount} {units} stay in your account until you verify with your passport.", { amount: money(f.locked) });
-        items.push(p);
-      }
-      const b = document.createElement("button");
-      b.className = "btn primary";
-      b.dataset.go = "verify";
-      b.textContent = t("Verify");
-      items.push(b);
-    } else if (!f.verified) {
-      title.textContent = f.renew ? t("Verify again") : t("Receive your welcome gift");
-      text.textContent = f.renew
-        ? t("Your year is over. Verify again to receive {units} on your next birthday.")
-        : t("Verify once – about two minutes, free. Then every birthday brings {units} by your age.");
-      const b = document.createElement("button");
-      b.className = "btn primary";
-      b.dataset.go = "verify";
-      b.textContent = t("Verify");
-      // The missed-Capita counter (rule 5): said once, calmly, no deadline (owner O142).
-      // Before the first verification no date of birth is known: only the gift counts.
-      const counted = f.missed > 0 ? t("By now your birthdays could have brought {amount} {units}.", { amount: money(f.missed) })
-        : f.waits > 0 ? t("{amount} {units} are waiting for you.", { amount: money(f.waits) }) : "";
-      if (counted) {
-        const p = document.createElement("p");
-        p.className = "fine";
-        p.id = "missed";
-        p.textContent = counted;
-        items.push(p);
-      }
-      items.push(b);
-    } else if (f.due > 0) {
-      // The birthday Capita wait for a confirmation with this device's key.
-      if (f.years) {
-        title.textContent = t("{amount} {units} for the years of your life", { amount: money(f.due) });
-        text.textContent = t("Confirm on this device to receive them.");
-      } else {
-        title.textContent = f.release ? t("Your welcome gift is here") : t("{amount} {units} for your birthday", { amount: money(f.due) });
-        text.textContent = f.release ? t("Confirm on this device to receive it.") : t("Happy birthday! Confirm on this device to receive them.");
-      }
-      const b = document.createElement("button");
-      b.className = "btn primary";
-      b.textContent = t("Receive");
-      b.addEventListener("click", async () => { b.disabled = true; await birthdays(true); paintHome(); });
-      items.push(b);
-    } else if (f.past) {
-      const card = pastCard(f.past, f.left, { t, money, day: birthdayText });
-      title.textContent = card.title;
-      text.textContent = card.text;
-    } else if (f.next) {
-      // No promise: sales between members decide what the day pays (ADR 0036).
-      if (f.next.cents > 0) {
-        title.textContent = t("{amount} {units} on your birthday", { amount: money(f.next.cents) });
-        text.textContent = t("By your age, at today's numbers, all at once, on {day}. Sales between members decide the day's amount. They stay yours until you receive them.", { day: birthdayText(f.next.t) });
-      } else {
-        title.textContent = t("{units} on your birthdays");
-        text.textContent = t("By your age, as soon as sales between members cover them. Next birthday: {day}.", { day: birthdayText(f.next.t) });
-      }
-    } else {
-      title.textContent = t("You are verified");
-      text.textContent = t("{units} arrive on your birthdays once your date of birth is known: verify with your passport.");
-    }
-    // The month before its end: the next verification (ADR 0051).
-    const left = f.verified && real() ? M.daysLeft(view(), now()) : null;
-    if (left !== null && !f.leaving && left * 86400 <= (D.current().renewSeconds ?? 0)) {
-      const p = document.createElement("p");
-      p.textContent = t("Your verification ends in {days} days. Verify again so that your birthdays keep counting.", { days: left });
-      const b = document.createElement("button");
-      b.className = "btn";
-      b.dataset.go = "verify";
-      b.textContent = t("Verify again");
-      items.push(p, b);
-    }
-    card.replaceChildren(...items);
+    const next = f.leaving || f.arriving || (!f.verified && !f.held) ? null : comes(f);
+    $("#next").hidden = !next;
+    if (next) { $("#next-title").textContent = next.title; $("#next-text").textContent = next.text; }
+    core.news("account", moving(f));
+    core.news("due", f.leaving || f.arriving || f.held ? null : arrived(f));
+    core.news("step", f.leaving || f.arriving || f.held ? null : stepNews(f));
     list($("#recent"), f.history.slice(-4).reverse());
   }
 
@@ -564,7 +560,8 @@ export function install(core) {
     return seen;
   }
 
-  const onHome = () => location.hash === "#home";
+  /** Money is the open screen: only then the key may ask for a finger or a face by itself. */
+  const onHome = () => core.shows("home") === "on";
   let again = false; // asked for while a look was still running
   async function refreshHome() {
     if (busy) { again = true; return; }
@@ -572,19 +569,19 @@ export function install(core) {
     try {
       await sync();
       note = "";
-      if (onHome()) paintHome();
-      await birthdays(false);
+      paintHome();
+      if (onHome()) await birthdays(false);
     } catch (e) {
       note = ui.plain(e) ? t("No connection – this is what {app} saw last.") : "";
     } finally {
       busy = false;
-      if (onHome()) paintHome();
+      paintHome();
       // What that look read may be older than what the last one asked for.
-      if (again) { again = false; if (onHome()) refreshHome(); }
+      if (again) { again = false; refreshHome(); }
     }
   }
   // The core made this device's key after a new account (first minute).
-  bus.on("core.key.ready", () => { if (onHome() && mine()) refreshHome(); });
+  bus.on("core.key.ready", () => { if (mine()) refreshHome(); });
 
   /**
    * Claims the birthdays that fell due – by itself when the app comes to the
@@ -627,7 +624,7 @@ export function install(core) {
     if (r.collected > 0) toast(t("Happy birthday! {got}", { got: `+${money(r.collected)} ${W.units}` }));
   }
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible" && mine() && onHome()) {
+    if (document.visibilityState === "visible" && onHome() && mine()) {
       if (real()) refreshHome(); else collectNow();
       paintHome();
     }
@@ -854,5 +851,5 @@ export function install(core) {
     go("welcome", true);
   });
 
-  return { render };
+  return { render, steps: { id: () => !!mine() && face().verified } };
 }

@@ -31,16 +31,19 @@ import { hex, fromHex } from "../../chain/keys.js";
 export const manifest = Object.freeze({
   id: "kudos",
   title: "Kudos",
+  room: "money",
   screens: ["kudos", "kudos-reserve"],
-  entries: [],
-  settings: [{ label: "Your kudos button", go: "kudos" }, { label: "Kudos for someone not yet here", go: "kudos-reserve" }],
-  parts: ["home.top"],
+  entries: [
+    { room: "money", label: "Your kudos button", go: "kudos" },
+    { room: "money", label: "Kudos for someone not yet here", go: "kudos-reserve", lock: "kudos" },
+  ],
+  parts: [],
   rules: ["kudos"],
   uses: [
-    "go", "toast", "words", "store", "bus", "account.name", "device.on", "device.hasKey", "device.payCode", "device.readCode",
+    "go", "toast", "words", "store", "bus", "news", "account.name", "device.on", "device.hasKey", "device.payCode", "device.readCode",
     "device.act", "device.read", "device.account", "device.current",
   ],
-  events: { on: ["core.screen.home"], emit: ["wallet.give"] },
+  events: { on: ["core.look"], emit: ["wallet.give"] },
   styles: ["kudos.css"],
 });
 
@@ -90,32 +93,7 @@ export const html = `
     </div>
   </section>`;
 
-export const parts = {
-  "home.top": `
-    <div class="card" id="kudos-waiting" hidden>
-      <p class="label">Kudos</p>
-      <p id="kudos-waiting-text"></p>
-      <div class="row">
-        <button class="btn small primary" id="kudos-give">Give kudos</button>
-        <button class="btn small" id="kudos-later">Not now</button>
-      </div>
-    </div>
-    <div class="card" id="kudos-claim" hidden>
-      <p class="label">Kudos for you</p>
-      <p id="kudos-claim-text"></p>
-      <div class="row">
-        <button class="btn small primary" id="kudos-take" hidden>Take them</button>
-      </div>
-    </div>
-    <div class="card" id="kudos-badge" hidden>
-      <p class="label">Kudos</p>
-      <p id="kudos-badge-text"></p>
-      <div class="row">
-        <button class="btn small primary" id="kudos-badge-go">Your kudos button</button>
-        <button class="btn small" id="kudos-badge-later">Not now</button>
-      </div>
-    </div>`,
-};
+export const parts = {};
 
 /** The link of a kudos button: the web app (`web`, core/words.js) with the payment code. */
 export const kudosLink = (web, code) => `${web}?give=${encodeURIComponent(code)}`;
@@ -180,16 +158,16 @@ export function install(core) {
   const waiting = () => json("waiting", null);
   function paintWaiting() {
     const w = waiting();
-    $("#kudos-waiting").hidden = !w;
-    if (w) $("#kudos-waiting-text").textContent = t("{name} has a kudos button. Give them some of your {units}?", { name: w.name });
+    core.news("button", w && {
+      kind: "person", tag: w.account, title: t("Kudos"),
+      text: t("{name} has a kudos button. Give them some of your {units}?", { name: w.name }),
+      do: [{ label: t("Give kudos"), run: () => {
+        store.del("waiting");
+        paintWaiting();
+        return bus.emit("wallet.give", { name: w.name, account: w.account, kind: "kudos" }).catch(() => toast(t("Sending is not possible here.")));
+      } }, { label: t("Not now"), run: () => { store.del("waiting"); paintWaiting(); } }],
+    });
   }
-  $("#kudos-give").addEventListener("click", () => {
-    const w = waiting();
-    store.del("waiting");
-    paintWaiting();
-    if (w) bus.emit("wallet.give", { name: w.name, account: w.account, kind: "kudos" }).catch(() => toast(t("Sending is not possible here.")));
-  });
-  $("#kudos-later").addEventListener("click", () => { store.del("waiting"); paintWaiting(); });
 
   // ------------------------------------------------ reserved kudos waiting for this person
   let claim = null; // { seed, key, cents, until, member } of the first claim kept
@@ -216,8 +194,7 @@ export function install(core) {
     paintClaim();
   }
   function paintClaim() {
-    $("#kudos-claim").hidden = !claim;
-    if (!claim) return;
+    if (!claim) return core.news("claim", null);
     const parts = [];
     parts.push(claim.cents
       ? t("Someone set aside {amount} {units} for you as kudos.", { amount: amount(claim.cents) })
@@ -225,13 +202,13 @@ export function install(core) {
     if (claim.until) parts.push(t("They wait for you until {date}.", { date: day(claim.until) }));
     if (!real()) parts.push(t("Make your account and verify yourself to take them."));
     else if (claim.member === false) parts.push(t("Verify yourself, then take them here."));
-    $("#kudos-claim-text").textContent = parts.join(" ");
-    $("#kudos-take").hidden = !(real() && claim.member && claim.key);
+    core.news("claim", {
+      kind: "arrived", tag: claim.seed.slice(0, 8), title: t("Kudos for you"), text: parts.join(" "),
+      do: real() && claim.member && claim.key ? [{ label: t("Take them"), run: take }] : [],
+    });
   }
-  $("#kudos-take").addEventListener("click", async () => {
+  async function take() {
     if (!claim?.key) return;
-    const button = $("#kudos-take");
-    button.disabled = true;
     try {
       const signature = await claim.sign(claimMessage(claim.key, D.account()));
       await D.act(claimCall(claim.key, signature), t("Take your kudos"));
@@ -243,21 +220,20 @@ export function install(core) {
       paintBadge();
     } catch (e) {
       toast(e?.message || t("That did not work. Try again later."));
-    } finally {
-      button.disabled = false;
     }
-  });
+  }
 
   // ------------------------------------------------ after joining: the badge
   function paintBadge() {
-    const cents = Number(store.get("badge") ?? 0);
-    $("#kudos-badge").hidden = !cents;
-    if (cents) $("#kudos-badge-text").textContent = t("{amount} {units} came to you as kudos. Put your own kudos button on your site: whoever likes what you do can give you {units} too.", { amount: amount(cents) });
+    const cents = Number(store.get("badge") ?? 0), done = () => { store.del("badge"); paintBadge(); };
+    core.news("badge", cents ? {
+      kind: "arrived", tag: cents, title: t("Kudos"),
+      text: t("{amount} {units} came to you as kudos. Put your own kudos button on your site: whoever likes what you do can give you {units} too.", { amount: amount(cents) }),
+      do: [{ label: t("Your kudos button"), run: () => { done(); go("kudos"); } }, { label: t("Not now"), run: done }],
+    } : null);
   }
-  $("#kudos-badge-go").addEventListener("click", () => { store.del("badge"); paintBadge(); go("kudos"); });
-  $("#kudos-badge-later").addEventListener("click", () => { store.del("badge"); paintBadge(); });
 
-  bus.on("core.screen.home", () => { paintWaiting(); paintBadge(); lookClaim(); });
+  bus.on("core.look", () => { paintWaiting(); paintBadge(); return lookClaim(); });
 
   // ------------------------------------------------ the giver: your kudos button and reserved kudos
   const reserved = () => json("reserved", []);

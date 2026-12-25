@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The core of the app (ADR 0034 point 5): the shell and its screens
-// (welcome, name, home, settings, scan), navigation, the account's name,
+// (welcome, name, home, news, you, settings, door, locked, scan), the rooms
+// and their bar (rooms.js), the one card and the news (notes.js), the lock
+// (lock.js), the doors (doors.js), navigation, the account's name,
 // storage, the event bus, words and the language (words.js, lang.js), texts as signed Markdown (content.js,
 // md.js) and the device on the chain (device.js).
 // Everything else is a feature (features/list.js) that gets the core's
@@ -13,7 +15,12 @@ import { CORE_SCREENS, assemble, scope, screensOf } from "./loader.js";
 import { plain, button, row, para, drawQr } from "./ui.js";
 import { scan as readQr } from "./scan.js";
 import { theme, labelSizes } from "./theme.js";
-import { WORDS, fill, t } from "./words.js";
+import { ROOMS, WORDS, fill, t } from "./words.js";
+import { RULES } from "./rules.js";
+import { PICTURES, firstScreen, roomForRow, roomOf, roomsOf } from "./rooms.js";
+import { notes } from "./notes.js";
+import { SAYS, missing } from "./lock.js";
+import { openDoors, theDoor } from "./doors.js";
 import { language, translate } from "./lang.js";
 import { shelf, RULES as TEXT_RULES } from "./content.js";
 import { render as renderMd } from "./md.js";
@@ -56,25 +63,53 @@ const account = {
     return clean;
   },
   /** Forgets the account on this device (the demo's "Start again"). */
-  reset() { coreStore.del("account"); },
+  reset() { coreStore.del("account"); news.clear(); },
 };
 
 // ------------------------------------------------------------ navigation
 // Hash routes, so the phone's back button works.
 const render = {};
-const access = new Map(CORE_SCREENS.map((s) => [s.id, s.account]));
+const screens = new Map(CORE_SCREENS.map((s) => [s.id, s]));
 let startScreen = null;
-let shown = false;
+let door = null; // how this person came in (doors.js)
+let rooms = []; // the places of the bar: { id, front }
+let room = null; // the one the person is in; null = before the rooms
+let on = null, beside = null; // the open screen, and on a wide one the list next to it
+/** Wide enough for the list beside the open item (app.css has the same line). */
+const wide = window.matchMedia(`(min-width:${RULES.wideFrom}px)`);
+
+/** Marks what is open and what stands beside it; answers the front screen that came into sight. */
+function place(name) {
+  const front = rooms.find((r) => r.id === room)?.front ?? null;
+  const was = [on, beside];
+  on = name;
+  beside = wide.matches && account.exists() && front !== name ? front : null;
+  for (const el of document.querySelectorAll(".screen")) {
+    el.classList.toggle("on", el.dataset.screen === on);
+    el.classList.toggle("beside", el.dataset.screen === beside);
+  }
+  return beside && !was.includes(beside) ? beside : null;
+}
+/** "on" when `name` is the open screen, "beside" when it stands next to it, else "". */
+const shows = (name) => (name === on ? "on" : name === beside ? "beside" : "");
+wide.addEventListener("change", () => { if (on) { const came = place(on); if (came) paint(came); } });
+
+/** Runs what paints screen `name`, and the rows of its room when it is a front screen. */
+function paint(name) {
+  render[name]?.();
+  if (screens.get(name)?.front) paintRows(screens.get(name).room);
+}
 function show(name) {
   // A screen reader hears the new screen's heading, not every word on it;
   // what changes there afterwards it hears as before.
   const main = $("main");
   main.setAttribute("aria-live", "off");
-  document.querySelectorAll(".screen").forEach((el) => el.classList.toggle("on", el.dataset.screen === name));
-  // The fixed bar: back where the screen has a way back, settings on home.
-  $("#bar-back").hidden = !$(".screen.on > .back");
-  $("#bar-settings").hidden = name !== "home";
-  render[name]?.();
+  room = roomOf(screens, name, room);
+  const came = place(name);
+  paintBar();
+  if (came) paint(came);
+  paint(name);
+  paintLocks();
   window.scrollTo(0, 0);
   // The keyboard goes on from the top of the new screen.
   const heading = $(".screen.on :is(h1,h2)");
@@ -90,26 +125,188 @@ function show(name) {
   const first = document.querySelector(`.screen.on input`);
   if (first && name === "name") setTimeout(() => first.focus(), 250);
 }
+let shown = false;
 function go(name, replace = false) {
   if (replace) location.replace(`#${name}`); else location.hash = name;
 }
+const memberScreen = () => rooms.find((r) => r.id === RULES.startMember)?.front ?? "home";
 function route() {
   const has = account.exists();
-  const want = location.hash.slice(1) || (has ? "home" : "welcome");
+  const want = location.hash.slice(1) || (has ? memberScreen() : "welcome");
   if (task.screen && task.screen !== want) { task.leave?.(); stopTask(); }
-  const need = access.get(want) ?? "need";
+  const need = screens.get(want)?.account ?? "need";
   if (!has && need === "need") return go("welcome", true);
-  if (has && need === "none") return go("home", true);
-  if (!access.has(want)) return go(has ? "home" : "welcome", true);
+  if (has && need === "none") return go(memberScreen(), true);
+  if (!screens.has(want)) return go(has ? memberScreen() : "welcome", true);
   show(want);
+  if (has && (want === "home" || want === "news" || !looked)) look();
 }
 window.addEventListener("hashchange", route);
 document.addEventListener("click", (e) => {
-  const t = e.target.closest("[data-go],[data-back]");
-  if (!t) return;
-  if (t.hasAttribute("data-back")) history.length > 1 ? history.back() : go("home");
-  else go(t.dataset.go);
+  const to = e.target.closest("[data-go],[data-back]");
+  if (!to) return;
+  if (to.hasAttribute("data-back")) return history.length > 1 ? history.back() : go(rooms.find((r) => r.id === room)?.front ?? "home");
+  if (to.closest(".raeume")) wanted = null; // on the way to something else
+  go(target(to.dataset.go));
 });
+/** "first" = where a new person lands; "onward" = back to what was locked, else Money. */
+function target(name) {
+  if (name === "first") return firstScreen(screens, rooms, door, filled);
+  if (name !== "onward") return name;
+  const back = wanted && !locked(wanted.what) ? wanted.screen : "home";
+  wanted = null;
+  return back;
+}
+
+// ------------------------------------------------------------ the bar with the rooms (rooms.js)
+const SVG = "http://www.w3.org/2000/svg";
+function picture(name) {
+  const svg = document.createElementNS(SVG, "svg"), path = document.createElementNS(SVG, "path");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("class", "bild");
+  path.setAttribute("d", PICTURES[name]);
+  svg.append(path);
+  return svg;
+}
+const rows = []; // { room, label, go, lock?, visible? } of all features, in the order of the list
+const states = { steps: {}, filled: {}, closed: {} }; // what features answer (loader.js)
+const filled = (id) => states.filled[id]?.() ?? true;
+function buildBar() {
+  rooms = roomsOf(screens, door?.hidden);
+  $("#rooms").replaceChildren(...rooms.map(({ id, front }) => {
+    const b = Object.assign(document.createElement("button"), { type: "button" });
+    b.dataset.go = front;
+    b.dataset.room = id;
+    b.append(picture(id), Object.assign(document.createElement("span"), { textContent: t(ROOMS[id]) }));
+    return b;
+  }));
+  if (!$("#bar-news svg")) $("#bar-news").prepend(picture("news"));
+}
+function paintBar() {
+  const there = account.exists() && room !== null;
+  $("#rooms").hidden = !there;
+  document.body.classList.toggle("in-rooms", there);
+  for (const b of $("#rooms").children) {
+    if (b.dataset.room === room) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+  }
+  // The fixed bar: back where the screen has a way back, the news everywhere else.
+  $("#bar-back").hidden = !$(".screen.on > .back");
+  $("#bar-news").hidden = !there;
+  paintBell();
+}
+/** The rows of a room on its front screen: what features offer there. */
+function paintRows(id) {
+  const box = $(`[data-rows="${id}"]`);
+  if (!box) return;
+  const mine = rows.filter((e) => roomForRow(rooms, e.room) === id && (!e.visible || e.visible()));
+  box.replaceChildren(...mine.map((e) => {
+    const li = row(() => {}, t(e.label)), b = li.firstElementChild;
+    b.dataset.go = e.go;
+    if (e.lock) b.dataset.lock = e.lock;
+    return li;
+  }));
+  box.hidden = !mine.length;
+}
+
+// ------------------------------------------------------------ one lock for everything (lock.js)
+let wanted = null; // { what, screen }: what the person wanted when it was locked
+const stepScreens = { email: "name" }; // step → the screen where it is done; features add theirs
+/** Until the e-mail step is built (task 2.14) an account on this phone counts as it. */
+const reached = (step) => states.steps[step]?.() ?? (step === "email" && account.exists());
+const locked = (what) => missing(what, { reached, closed: (w) => states.closed[w]?.() ?? false });
+function paintLocks() {
+  for (const el of document.querySelectorAll("[data-lock]")) lockOn(el, el.dataset.lock);
+}
+/** Puts lock `what` on a button whose meaning changes, or takes it off with null. */
+function lockOn(el, what) {
+  if (what) el.dataset.lock = what; else delete el.dataset.lock;
+  const shut = !!what && !!locked(what);
+  if (el.classList.contains("locked") === shut) return;
+  el.classList.toggle("locked", shut);
+  if (shut) el.setAttribute("aria-describedby", "locked-word"); else el.removeAttribute("aria-describedby");
+}
+// Before anything else hears the tap: what is locked does nothing but say why.
+document.addEventListener("click", (e) => {
+  const el = e.target.closest?.("[data-lock]");
+  if (!el || !locked(el.dataset.lock)) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  wanted = { what: el.dataset.lock, screen: on };
+  go("locked");
+}, true);
+render.locked = () => {
+  if (!wanted) return go("home", true);
+  const step = locked(wanted.what);
+  if (!step) return go(target("onward"), true);
+  const [title, text, button] = SAYS[step];
+  $("#locked-title").textContent = t(title);
+  $("#locked-text").textContent = t(text);
+  $("#locked-go").hidden = !button || !stepScreens[step];
+  $("#locked-go").textContent = button ? t(button) : "";
+  $("#locked-go").dataset.go = stepScreens[step] ?? "home";
+};
+
+// ------------------------------------------------------------ the one card and the news (notes.js)
+const news = notes({ store: coreStore, changed: () => { if (shown) paintNews(); } });
+/** Features look what is new: when the app opens or comes back, on Money and on News. */
+let looked = 0;
+function look() {
+  looked = Date.now();
+  events.emit("core.look").catch(warn("look")).then(paintNews);
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && shown && account.exists() && Date.now() - looked > 60000) look();
+});
+function paintBell() {
+  const n = account.exists() ? news.fresh() : 0;
+  $("#news-count").hidden = !n;
+  $("#news-count").textContent = n > 9 ? "9+" : String(n);
+  $("#bar-news").setAttribute("aria-label", n ? t("News: {n} new", { n }) : t("News"));
+}
+function paintNews() {
+  if (!account.exists()) return paintBell();
+  const card = $("#card"), top = news.card();
+  if (shows("home")) {
+    card.hidden = !top;
+    if (top) drawNote(card, top); else card.replaceChildren();
+    if (top && document.visibilityState === "visible") news.see([top.key]);
+  }
+  if (shows("news")) {
+    const list = news.list();
+    $("#news-none").hidden = list.length > 0;
+    $("#news-list").replaceChildren(...list.map((n) => drawNote(Object.assign(document.createElement("li"), { className: "card note" }), n)));
+    if (document.visibilityState === "visible") news.see(list.map((n) => n.key));
+  }
+  paintBell();
+  paintLocks();
+}
+const running = new Set(); // buttons of notes at work: "<key> <n>"
+/** Built from text nodes: nothing of a person's data is ever read as markup. */
+function drawNote(el, n) {
+  el.dataset.note = n.key;
+  const title = para(n.title, "title");
+  el.replaceChildren(title, ...[n.text, ...(n.more ?? [])].filter(Boolean).map((x, i) => para(x, i ? "fine" : "")));
+  if (!n.do?.length) return el;
+  const box = Object.assign(document.createElement("div"), { className: "row" });
+  n.do.forEach((d, i) => {
+    const id = `${n.key} ${i}`;
+    const b = button(d.label, !i && !d.plain, async () => {
+      if (d.go) return;
+      // What the note does now, not when it was drawn.
+      const now = news.list().find((x) => x.key === n.key)?.do?.[i];
+      if (!now?.run || running.has(id)) return;
+      running.add(id);
+      b.disabled = true;
+      try { await now.run(); } catch (e) { const why = plain(e); if (why) toast(why); } finally { running.delete(id); paintNews(); }
+    });
+    if (d.go) b.dataset.go = d.go;
+    b.disabled = running.has(id);
+    box.append(b);
+  });
+  el.append(box);
+  return el;
+}
 
 // One task at a time runs behind a screen (a check, a wait, the camera);
 // leaving that screen stops it, and calls its `leave` first.
@@ -156,27 +353,35 @@ $("#name-form").addEventListener("submit", (e) => {
 
 // ------------------------------------------------------------ core screens
 // Features paint their parts of these when they hear core.screen.<name>.
-const entries = { home: [], settings: [] };
-function paintEntries(box, list, frame = box) {
-  box.replaceChildren();
-  for (const e of list) {
-    if (e.visible && !e.visible()) continue;
-    const b = Object.assign(document.createElement("button"), { className: "btn small", textContent: t(e.label) });
-    b.dataset.go = e.go;
-    box.append(b);
-  }
-  frame.hidden = !box.children.length;
-}
 const screenEvent = (name) => events.emit(`core.screen.${name}`).catch(warn(name));
-render.welcome = () => screenEvent("welcome");
-render.home = () => {
-  screenEvent("home");
-  paintEntries($("#feature-entries"), entries.home);
+render.welcome = () => {
+  // The door the person came through: its sentence, its picture.
+  if (door) $("#welcome-lead").textContent = t(door.sentence);
+  if (door?.picture) $("#welcome-mark").replaceChildren(picture(door.picture));
+  screenEvent("welcome");
 };
+render.home = () => { screenEvent("home"); paintNews(); };
+render.news = () => paintNews();
+render.you = () => { $("#you-name").textContent = account.name() ?? ""; screenEvent("you"); };
 render.settings = () => {
   $("#rename").value = account.name() ?? "";
-  paintEntries($("#settings-entries"), entries.settings, $("#settings-net"));
   screenEvent("settings");
+};
+rows.push({ room: "you", label: "Settings", go: "settings" }, { room: "you", label: "Other ways in", go: "door" });
+render.door = async () => {
+  const doors = await openDoors();
+  $("#door-list").replaceChildren(...doors.map((d) => {
+    const words = Object.assign(document.createElement("span"), { textContent: t(d.name) });
+    words.append(Object.assign(document.createElement("span"), { className: "when", textContent: t(d.sentence) }));
+    const li = row(() => {
+      coreStore.set("door", d.id);
+      door = d;
+      buildBar();
+      go(target("first"));
+    }, words);
+    if (d.id === door?.id) li.firstElementChild.setAttribute("aria-current", "true");
+    return li;
+  }));
 };
 $("#rename").addEventListener("change", (e) => {
   const n = account.rename(e.target.value);
@@ -212,12 +417,14 @@ render.scan = needNet(scanner);
 function services(id, m, offs) {
   const b = scopedBus(events, id, m.events);
   const all = {
-    go, toast, need: needNet, scan: startScan,
+    go, toast, need: needNet, scan: startScan, shows,
+    /** `news(name, note)`: hands in a piece of news, or takes it back with null (notes.js). */
+    news: (name, note) => news.set(`${id}.${name}`, note),
     store: scoped(id),
     bus: Object.freeze({ on: (name, fn) => { const off = b.on(name, fn); offs.push(off); return off; }, emit: b.emit }),
     "task.run": runTask, "task.stop": stopTask, "task.running": () => task.screen,
     "account.name": account.name, "account.exists": account.exists, "account.create": account.create, "account.reset": account.reset,
-    "ui.plain": plain, "ui.button": button, "ui.row": row, "ui.para": para, "ui.drawQr": drawQr,
+    "ui.plain": plain, "ui.button": button, "ui.row": row, "ui.para": para, "ui.drawQr": drawQr, "ui.lock": lockOn,
     words: WORDS,
     "content.book": books.book, "content.page": books.page,
     "content.render": (el, md, onPage) => renderMd(el, fill(md), onPage),
@@ -227,7 +434,7 @@ function services(id, m, offs) {
   };
   for (const [k, v] of Object.entries(D)) all[`device.${k}`] = v;
   // features drop what belonged to the account before it is gone
-  all["device.forget"] = async () => { await events.emit("core.network.left").catch(warn("leave")); await D.forget(); };
+  all["device.forget"] = async () => { await events.emit("core.network.left").catch(warn("leave")); await D.forget(); news.clear(); };
   return all;
 }
 function insert(html, into) {
@@ -256,10 +463,11 @@ async function loadFeatures() {
       added.push(...insert(mod.html ?? "", $("main")));
       for (const slot of m.parts ?? []) added.push(...insert(mod.parts[slot], $(`[data-slot="${slot}"]`)));
       const f = mod.install(scope(m, services(id, m, offs))) ?? {};
-      for (const s of screensOf(m)) access.set(s.id, s.account);
+      for (const s of screensOf(m)) screens.set(s.id, s);
       Object.assign(render, f.render ?? {});
-      entries.home.push(...(f.entries ?? m.entries ?? []));
-      entries.settings.push(...(f.settings ?? m.settings ?? []));
+      rows.splice(-2, 0, ...(f.entries ?? m.entries ?? [])); // before the core's own, which close the list
+      Object.assign(stepScreens, m.steps ?? {});
+      for (const k of Object.keys(states)) Object.assign(states[k], f[k] ?? {});
       if (m.start && !startScreen) startScreen = m.start;
     } catch (e) {
       added.forEach((n) => n.remove());
@@ -273,7 +481,8 @@ async function loadFeatures() {
 export function start() {
   theme();
   // The language first: no screen shows before the features are placed (route).
-  language().finally(() => { labelSizes(); loadFeatures().finally(route); });
+  const came = theDoor(coreStore).then((d) => { door = d; });
+  language().finally(() => { labelSizes(); Promise.allSettled([came, loadFeatures()]).then(() => { buildBar(); route(); }); });
   if ("serviceWorker" in navigator && location.protocol === "https:") {
     navigator.serviceWorker.register("sw.js").catch(() => {});
     // A new release took over (sw.js): in the first seconds after opening,

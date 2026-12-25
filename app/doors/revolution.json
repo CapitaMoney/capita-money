@@ -1,0 +1,10 @@
+{
+  "id": "revolution",
+  "on": false,
+  "name": "For those who doubt",
+  "sentence": "Find the mistake in this money, and tell everybody.",
+  "picture": "vote",
+  "first": "polls",
+  "tour": ["polls", "statistics", "chats"],
+  "hidden": []
+}

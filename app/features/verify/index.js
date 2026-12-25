@@ -24,27 +24,21 @@ import { openCamera, close as closeCamera } from "../../native/film.js";
 export const manifest = Object.freeze({
   id: "verify",
   title: "Verification",
+  room: "you",
   screens: ["verify", "doc", "check", "handover", "held", "double", "queued"],
-  entries: [],
-  settings: [],
-  parts: ["home.top"],
+  entries: [{ room: "you", label: "Verification", go: "verify" }],
+  steps: { id: "verify" },
+  parts: [],
   rules: ["identity", "verification"],
   uses: [
-    "go", "toast", "words", "store", "need", "bus", "task", "account.name", "ui",
+    "go", "toast", "words", "store", "need", "bus", "news", "task", "account.name", "ui",
     "device.on", "device.current", "device.account", "device.checkFor", "device.put", "device.take",
     "device.present", "device.putFace", "device.takeFace", "device.newBox", "device.verifyCode", "device.waitFor",
   ],
-  events: { on: ["verify.for", "core.screen.home"], emit: ["verify.done"] },
+  events: { on: ["verify.for", "core.look"], emit: ["verify.done"] },
 });
 
-export const parts = {
-  "home.top": `
-    <div class="card" id="queue-card" hidden>
-      <p class="label" id="queue-title"></p>
-      <p id="queue-text"></p>
-      <button class="btn small primary" id="queue-do" hidden></button>
-    </div>`,
-};
+export const parts = {};
 
 export const html = `
   <section class="screen" data-screen="verify">
@@ -155,7 +149,7 @@ export const html = `
   <section class="screen center" data-screen="handover">
     <button class="back" data-back aria-label="Back">‹</button>
     <h2>Verify with a phone</h2>
-    <p>On a phone with {app} – your own or a helper's – open Settings, choose “Help someone verify” and scan this code.</p>
+    <p>On a phone with {app} – your own or a helper's – open You, choose “Help someone verify” and scan this code.</p>
     <div class="qr" id="handover-qr" role="img" aria-label="Code for the phone"></div>
     <p class="sub" id="handover-state">Waiting for the phone …</p>
   </section>`;
@@ -365,7 +359,7 @@ export function install(core) {
   $("#check-done").addEventListener("click", () => go("home", true));
 
   // ------------------------------------------------------------ left at the front desk (ADR 0056)
-  /** How often the home screen asks the desk at most. */
+  /** How often the desk is asked at most. */
   const LOOK_MS = 60 * 1000;
   /** When the phone reminds to look: "usually within a few hours". */
   const REMIND_MS = 4 * 3600 * 1000;
@@ -382,15 +376,14 @@ export function install(core) {
     remind();
   });
   function paintQueue() {
-    const w = waiting();
-    $("#queue-card").hidden = !w;
-    if (!w) return;
-    const verifiedNow = result?.status === 200;
-    $("#queue-title").textContent = t("Your verification");
-    $("#queue-text").textContent = !result ? t("We'll notify you when you're verified – usually within a few hours.")
-      : verifiedNow ? t("Checked. One more tap and you are verified.") : result.body.message;
-    $("#queue-do").hidden = !result;
-    $("#queue-do").textContent = verifiedNow ? t("Finish") : t("Continue");
+    const w = waiting(), verifiedNow = result?.status === 200;
+    core.news("desk", !w ? null : !result
+      ? { kind: "step", tag: "waits", title: t("Your verification"), text: t("We'll notify you when you're verified – usually within a few hours.") }
+      : {
+        kind: "arrived", tag: "done", title: t("Your verification"),
+        text: verifiedNow ? t("Checked. One more tap and you are verified.") : result.body.message,
+        do: [{ label: verifiedNow ? t("Finish") : t("Continue"), run: finish }],
+      });
   }
   async function lookAtDesk() {
     paintQueue();
@@ -413,7 +406,7 @@ export function install(core) {
     if (w) deskAnswer(w.service, w.session, true).catch(() => { /* it deletes the answer by itself later */ });
     paintQueue();
   }
-  $("#queue-do").addEventListener("click", async () => {
+  async function finish() {
     if (!result) return;
     const { status, body } = result;
     if (status !== 200) {
@@ -421,21 +414,13 @@ export function install(core) {
       if (!heldScreen(body.error, body.message)) go("verify");
       return;
     }
-    $("#queue-do").disabled = true;
-    try {
-      // The look into the camera was hours ago: it opens no vote now.
-      await D.present(body, waiting()?.face, true);
-      forgetWaiting();
-      await verified(true);
-      go("verified");
-    } catch (e) {
-      const why = plain(e);
-      if (why) toast(why);
-    } finally {
-      $("#queue-do").disabled = false;
-    }
-  });
-  bus.on("core.screen.home", lookAtDesk);
+    // The look into the camera was hours ago: it opens no vote now.
+    await D.present(body, waiting()?.face, true);
+    forgetWaiting();
+    await verified(true);
+    go("verified");
+  }
+  bus.on("core.look", lookAtDesk);
 
   // ------------------------------------------------------------ hand-over: this device waits for a phone
   async function handover() {

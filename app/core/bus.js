@@ -14,7 +14,9 @@ export const CORE_EVENTS = Object.freeze([
   "core.key.ready", // this device's key was made and its account opened
   "core.screen.welcome", // a core screen is shown: features paint their parts of it
   "core.screen.home",
+  "core.screen.you",
   "core.screen.settings",
+  "core.look", // time to look what is new: the app opens or comes back, Money or the news are shown. No other timer.
 ]);
 
 export const EVENT = /^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/;

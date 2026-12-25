@@ -15,7 +15,9 @@ export const BEFORE = `(() => {
 
 export function tools() {
   const OWN = "button,a[href],input,select,textarea,summary,label,video,audio";
-  const roots = () => [document.querySelector(".kopf"), document.querySelector(".screen.on")];
+  // The bar on top, the open screen, on a wide one the list beside it, and the rooms.
+  const roots = () => [...document.querySelectorAll(".kopf,.screen.on,.screen.beside,.raeume")].filter((e) => getComputedStyle(e).display !== "none");
+  const bar = (e) => e.closest(".kopf,.raeume,.screen");
   const seen = (e) => e.getClientRects().length > 0 && e.checkVisibility() && getComputedStyle(e).visibility !== "hidden" && !e.closest("svg *");
   const all = (sel) => roots().flatMap((r) => [...r.querySelectorAll(sel)]).filter(seen);
   const name = (e) => `${e.tagName.toLowerCase()}${e.id ? `#${e.id}` : ""} "${(e.getAttribute("aria-label") ?? e.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 40)}"`;
@@ -37,17 +39,17 @@ export function tools() {
   /** Nothing sticks out, is cut off, lies on something else, or is too small to hit. */
   function layout() {
     const bad = [], wide = document.documentElement.clientWidth;
-    const sheet = document.querySelector(".screen.on").getBoundingClientRect();
+    const beyond = (e, r) => { const sheet = e.closest(".screen")?.getBoundingClientRect(); return !!sheet && (r.right > sheet.right + 1 || r.left < sheet.left - 1); };
     if (document.documentElement.scrollWidth > wide + 1) bad.push(`the page is wider than the window (${document.documentElement.scrollWidth} > ${wide})`);
     for (const e of all("*:not(.ears)")) {
       const r = e.getBoundingClientRect(), field = e.matches("input,select,textarea,button");
-      if (r.width && (r.right > wide + 1 || r.left < -1 || (field && !e.closest(".kopf") && (r.right > sheet.right + 1 || r.left < sheet.left - 1))) && !scrolls(e)) bad.push(`sticks out: ${name(e)}`);
+      if (r.width && (r.right > wide + 1 || r.left < -1 || (field && beyond(e, r))) && !scrolls(e)) bad.push(`sticks out: ${name(e)}`);
       if (e.matches("button,.btn,.amount,h1,h2,h3") && (e.scrollWidth > e.clientWidth + 2 || e.scrollHeight > e.clientHeight + 6) && e.clientWidth) bad.push(`cut off or running over: ${name(e)}`);
       if (e.matches("button,a[href],input,select,textarea,[role=button]") && !(e.matches("a") && getComputedStyle(e).display === "inline") && (r.width < 24 || r.height < 24) && !e.closest("label")) bad.push(`too small to hit (${Math.round(r.width)} × ${Math.round(r.height)}): ${name(e)}`);
     }
     const t = texts();
     for (let i = 0; i < t.length; i++) for (let j = i + 1; j < t.length; j++) {
-      if (t[i].el.closest(".kopf") !== t[j].el.closest(".kopf")) continue;
+      if (bar(t[i].el) !== bar(t[j].el)) continue; // a fixed bar lies over what scrolls
       const lies = t[i].rects.some((a) => t[j].rects.some((b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 3 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > Math.min(a.height, b.height) * 0.4));
       if (lies) bad.push(`lies on something else: ${name(t[i].el)} and ${name(t[j].el)}`);
     }
@@ -108,6 +110,11 @@ export function tools() {
     }
     return out;
   }
+  /** The bar with the rooms at the end of the page instead of over it: on the picture of a whole page it would lie on what one scrolls to. */
+  function flat(on) {
+    document.getElementById("__flat")?.remove();
+    if (on) document.head.append(Object.assign(document.createElement("style"), { id: "__flat", textContent: ".raeume{position:static!important}" }));
+  }
   /** Takes the letters away and brings them back: what is left is what lies behind them. */
   function letters(on) {
     document.getElementById("__bare")?.remove();
@@ -115,9 +122,9 @@ export function tools() {
   }
   /** As if the words were a third longer (other languages): every second word twice as long. */
   function longer() {
-    for (const { node } of texts()) if (/\p{L}{3}/u.test(node.data) && !node.parentElement.closest(".kopf,textarea")) node.data = node.data.replace(/(\p{L}{3,}\s+)?(\p{L}{3,})/gu, "$1$2$2");
+    for (const { node } of texts()) if (/\p{L}{3}/u.test(node.data) && !node.parentElement.closest(".kopf,.raeume,textarea")) node.data = node.data.replace(/(\p{L}{3,}\s+)?(\p{L}{3,})/gu, "$1$2$2");
   }
-  return { layout, hands, reachable, where, colours, letters, longer };
+  return { layout, hands, reachable, where, colours, flat, letters, longer };
 }
 
 /** Runs in an empty page: the contrast of each text against the picture behind it. Answers what is too weak. */

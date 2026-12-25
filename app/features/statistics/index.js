@@ -12,8 +12,8 @@ export const manifest = Object.freeze({
   id: "statistics",
   title: "Statistics",
   screens: ["statistics"],
-  entries: [],
-  settings: [{ label: "Statistics", go: "statistics" }],
+  room: "vote", // numbers are for deciding
+  entries: [{ room: "vote", label: "Statistics", go: "statistics" }],
   parts: [],
   rules: ["statistics", "issuance"],
   uses: ["words", "device.on", "device.read"],

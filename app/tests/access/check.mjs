@@ -10,6 +10,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { chrome } from "./chrome.mjs";
 import { BEFORE, tools, weigh } from "./look.mjs";
 import { gone, slow } from "./slow.mjs";
+import { rooms } from "./rooms.mjs";
 import { playNetwork, WHO } from "../phones/phone.mjs";
 
 const PORT = Number(process.env.PORT ?? 8140);
@@ -85,6 +86,7 @@ async function look(p, name, blank, lay = true) {
   if (reached.size < count) found(say("keyboard"), await tab.js(`window.__tab.filter((e, i) => e.isConnected && !${JSON.stringify([...reached])}.includes(i)).map((e) => "Tab does not reach it: " + e.tagName.toLowerCase() + "#" + e.id + " " + e.textContent.trim().slice(0, 30))`));
   await tab.js(`document.activeElement?.blur()`);
   // Light and dark: the letters against what lies behind them.
+  await tab.js(call("flat", true));
   for (const [theme, [grund, rahmen, paneel]] of Object.entries(THEMES)) {
     await tab.js(`Object.assign(document.documentElement.dataset, ${JSON.stringify({ grund, rahmen, paneel })}), window.scrollTo(0, 0), new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`);
     const list = await tab.js(call("colours"));
@@ -93,6 +95,7 @@ async function look(p, name, blank, lay = true) {
     await tab.js(call("letters", true));
     found(say(theme), await blank.js(`(${weigh})(${JSON.stringify(png)}, ${JSON.stringify(list)})`));
   }
+  await tab.js(call("flat", false));
   if (!lay) return;
   for (const w of WAYS) {
     await tab.resize(w.size);
@@ -159,6 +162,7 @@ const browser = await chrome();
 let said = [];
 try {
   said = await Promise.all([walk(browser, net, "en-GB", false), walk(browser, net, "en-GB", true), walk(browser, net, "de-DE", true)]);
+  said.push(await rooms(browser, net, found));
   said.push(await slow(browser, net, found));
 } finally {
   await browser.stop();

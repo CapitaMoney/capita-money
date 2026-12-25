@@ -22,7 +22,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
-      - run: for f in app/*.js app/core/*.js app/vendor/*.mjs app/features/*.js app/features/*/*.js; do node --check "$f"; done
+      - run: for f in app/*.js app/core/*.js app/doors/*.js app/vendor/*.mjs app/features/*.js app/features/*/*.js; do node --check "$f"; done
       - run: npm test
         working-directory: app
       # What a phone downloads, module by module; fails past the shell budget (task 2.43).
