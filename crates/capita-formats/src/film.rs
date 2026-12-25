@@ -97,7 +97,9 @@ pub(crate) fn make(
         );
         // a fine film is large: rather a shorter taste than none
         for part in 1..=4 {
-            let taste = film.piece(from, (rules.taste / part).max(5)).write()?;
+            let taste = film
+                .piece(from, rules.taste.checked_div(part).unwrap_or(0).max(5))
+                .write()?;
             if taste.len() <= capita_safe::index(rules.sample_bytes.into()) {
                 good.files.push(Made::new(Role::Taste, ending, mime, taste));
                 break;

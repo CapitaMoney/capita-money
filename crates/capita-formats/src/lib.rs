@@ -461,6 +461,23 @@ fn unwanted(bytes: &[u8]) -> Option<Said> {
             "a picture for further work (TIFF, BMP, PSD, raw); save it as JPG or PNG",
         );
     }
+    // photos of newer phones lie in the same boxes as films
+    let phone = [
+        &b"heic"[..],
+        b"heix",
+        b"hevc",
+        b"heim",
+        b"mif1",
+        b"msf1",
+        b"avif",
+        b"avis",
+    ];
+    if at(4, b"ftyp") && phone.iter().any(|brand| at(8, brand)) {
+        return no(
+            "other-picture",
+            "a photo as HEIC or AVIF, which many computers and old phones cannot show; save or share it as JPG",
+        );
+    }
     if at(0, &[0x1a, 0x45, 0xdf, 0xa3])
         || (at(0, b"RIFF") && at(8, b"AVI "))
         || at(0, b"FLV")

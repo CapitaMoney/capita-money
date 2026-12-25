@@ -178,7 +178,7 @@ pub fn work(answer: impl FnOnce(Vec<Vec<u8>>) -> Vec<Vec<u8>>) -> Result<(), Str
 
 #[cfg(all(test, unix))]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 

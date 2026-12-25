@@ -6,6 +6,7 @@
     clippy::float_arithmetic,
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
     clippy::indexing_slicing
 )]
 
@@ -264,7 +265,7 @@ fn pdf(wide: f32, high: f32, draw: &str) -> Vec<u8> {
 /// starts, leads out or tells.
 fn sheets(bytes: &[u8]) -> Vec<(i64, i64)> {
     let doc = Document::load_mem(bytes).unwrap();
-    for (_, object) in &doc.objects {
+    for object in doc.objects.values() {
         let dict = match object {
             Object::Dictionary(d) => d,
             Object::Stream(s) => &s.dict,
@@ -536,6 +537,7 @@ fn what_is_not_taken_and_why() {
         ("a.html", b"<html><svg><script/></svg>", "writing"),
         ("a.mkv", &[0x1a, 0x45, 0xdf, 0xa3], "other-film"),
         ("a.tif", b"II*\0", "other-picture"),
+        ("a.heic", b"\0\0\0\x18ftypheic\0\0\0\0", "other-picture"),
         ("a.srt", b"1\n00:00:01,000 --> 00:00:02,000\nx", "subtitles"),
         ("a.xyz", b"hello", "unknown"),
         ("a.csv", b"  \n", "empty"),

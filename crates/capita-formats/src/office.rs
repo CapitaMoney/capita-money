@@ -7,7 +7,7 @@
 //! without the names of who wrote it, their computer and printer; pictures
 //! drawn anew; every piece of XML without comments and instructions.
 
-use crate::{picture, Good, Kind, Made, Role, Said};
+use crate::{many, picture, Good, Kind, Made, Role, Said};
 use capita_safe::office::{check, is_private_relation, kind, Kind as Office};
 use capita_safe::xml::{rewrite, Fate, Tag, Writer};
 use capita_safe::zipped::{zip, Piece};
@@ -189,8 +189,8 @@ pub(crate) fn make(pieces: Vec<Piece>) -> Result<Good, Said> {
         good.note(
             "comments",
             format!(
-                "{} comments are still in it, with the names of who wrote them",
-                found.comments
+                "still in it, with the names of who wrote them: {}",
+                many(found.comments, "comment")
             ),
         );
     }
