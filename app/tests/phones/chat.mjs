@@ -330,7 +330,7 @@ async function apps() {
       await said(eva, "straight", finn);
       await write(eva, "straight back");
       await said(finn, "straight back", eva);
-      for (const p of people) await until(() => p.app.said.includes("direct"), `${p.name}: a direct way`, 40);
+      for (const p of people) await until(async () => p.app.said.includes("direct"), `${p.name}: a direct way`, 40);
     });
     await step("on and off faster than the phone connects: off it is", async () => {
       await finn.go("chatcode");
@@ -338,7 +338,7 @@ async function apps() {
       const network = () => finn.app.said.filter((s) => s === "open" || s === "shut").at(-1);
       const before = finn.app.said.length;
       await finn.phone.js(`(${flip}, ${flip}, ${flip}, true)`);
-      await until(() => finn.app.said.slice(before).includes("shut"), "Finn: off");
+      await until(async () => finn.app.said.slice(before).includes("shut"), "Finn: off");
       await new Promise((ok) => setTimeout(ok, 4000));
       if (network() !== "shut") throw new Error("the native network runs on");
       for (const wait of [30, 300]) {
@@ -347,7 +347,7 @@ async function apps() {
         if (network() !== "shut") throw new Error(`the native network runs on, ${wait} ms`);
       }
       await finn.phone.js(`(${flip}, true)`);
-      await until(() => network() === "open", "Finn: on again");
+      await until(async () => network() === "open", "Finn: on again");
       await open(finn);
       await write(eva, "and on");
       await said(finn, "and on", eva, 90);
