@@ -31,6 +31,7 @@ let package = Package(
             ] + (hasNet ? ["CapitaPhoneNet"] : []),
             path: "ios/Sources/CapitaIos",
             linkerSettings: hasNet ? [
+                .linkedLibrary("resolv"),
                 .linkedFramework("CoreFoundation"),
                 .linkedFramework("Network"),
                 .linkedFramework("Security"),

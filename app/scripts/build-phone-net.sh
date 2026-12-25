@@ -17,21 +17,24 @@ commit=$(rustc -vV | sed -n 's/^commit-hash: //p')
 # Paths are written without the builder's folders (as build-chat-wasm.sh).
 remap="--remap-path-prefix=$PWD=/capita --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$sysroot=/rust --remap-path-prefix=$sysroot/lib/rustlib/src/rust=/rustc/$commit"
 
-android() { # Rust's name, the compiler's name, Android's name
+# What runs only on a computer is built fast, not small.
+quick="--config profile.phone.lto=false --config profile.phone.codegen-units=16 --config profile.phone.opt-level=1"
+
+android() { # Rust's name, the compiler's name, Android's name, more for cargo
   local clang="$ndk/$2$api-clang" name=${1//-/_}
   rustup target add "$1" >/dev/null
   # Newer phones have memory pages of 16 KB.
   env "CARGO_TARGET_$(tr a-z A-Z <<<"$name")_LINKER=$clang" "CC_$name=$clang" "AR_$name=$ndk/llvm-ar" \
     RUSTFLAGS="$remap -C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-soname,libcapita_phone_net.so" \
-    cargo rustc -q --locked -p capita-phone-net --lib --crate-type cdylib --profile phone --target "$1"
+    cargo rustc -q --locked -p capita-phone-net --lib --crate-type cdylib --profile phone --target "$1" ${4:-}
   mkdir -p "$out/$3"
   cp "$CARGO_TARGET_DIR/$1/phone/libcapita_phone_net.so" "$out/$3/"
 }
 
-apple() {
+apple() { # Rust's name, more for cargo
   rustup target add "$1" >/dev/null
   IPHONEOS_DEPLOYMENT_TARGET=15.0 RUSTFLAGS="$remap" \
-    cargo rustc -q --locked -p capita-phone-net --lib --crate-type staticlib --profile phone --target "$1"
+    cargo rustc -q --locked -p capita-phone-net --lib --crate-type staticlib --profile phone --target "$1" ${2:-}
 }
 
 case $what in
@@ -43,14 +46,15 @@ case $what in
       android aarch64-linux-android aarch64-linux-android arm64-v8a
       android armv7-linux-androideabi armv7a-linux-androideabi armeabi-v7a
     else
-      android x86_64-linux-android x86_64-linux-android x86_64
+      android x86_64-linux-android x86_64-linux-android x86_64 "$quick"
     fi
     ls -l "$out"/*
     ;;
   ios)
     out=app/plugins/capita-ios/CapitaPhoneNet.xcframework
     lib=libcapita_phone_net.a sim=$CARGO_TARGET_DIR/ios-simulator include=crates/capita-phone-net/include
-    for target in aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios; do apple "$target"; done
+    apple aarch64-apple-ios
+    for target in aarch64-apple-ios-sim x86_64-apple-ios; do apple "$target" "$quick"; done
     mkdir -p "$sim"
     lipo -create "$CARGO_TARGET_DIR/aarch64-apple-ios-sim/phone/$lib" "$CARGO_TARGET_DIR/x86_64-apple-ios/phone/$lib" -output "$sim/$lib"
     rm -rf "$out"
