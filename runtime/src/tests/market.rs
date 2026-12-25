@@ -518,6 +518,10 @@ fn a_package_goes_back_when_one_work_in_it_was_stolen() {
         assert_eq!(sale(good).due, sale(bad).due);
         assert_eq!(spendable(BUYER), start - 200);
 
+        let gone = tokio
+            .block_on(choose(&buys, "Package of 3", Delivery::Digital))
+            .unwrap();
+
         // The ninth is somebody else's: the package of three comes back
         // whole, the one without it is paid.
         assert_ok!(crate::Works::take_down(
@@ -526,9 +530,9 @@ fn a_package_goes_back_when_one_work_in_it_was_stolen() {
             false,
             [0; 32]
         ));
-        let gone = tokio
-            .block_on(choose(&buys, "Package of 3", Delivery::Digital))
-            .unwrap();
+        // The phone says so; a payment prepared before is refused.
+        let late = tokio.block_on(choose(&buys, "Package of 3", Delivery::Digital));
+        assert_eq!(late.unwrap_err(), Fault::NotRegistered);
         assert_eq!(
             act(BUYER, buy(&gone)),
             Err(pallet_capita_market::Error::<Runtime>::NotForSale.into())
