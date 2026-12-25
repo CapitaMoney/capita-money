@@ -836,3 +836,40 @@ fn the_source_of_a_rule_set_names_its_values() {
     let both = codegen::library(&[set.clone(), set]).unwrap_err();
     assert!(both.0.contains("two rule sets"), "{}", both.0);
 }
+
+/// ADR 0161: what looks switched on must be able to work.
+#[test]
+fn safety_rules_fit_together() {
+    let of = |rule: &str, from: &str, to: &str| {
+        fixture_with(
+            &format!("[safety.{rule}]\nvalue = {from}"),
+            &format!("[safety.{rule}]\nvalue = {to}"),
+        )
+    };
+    for (rule, from, to) in [
+        ("ages", "[0, 6, 12, 16, 18]", "[0]"),
+        ("ages", "[0, 6, 12, 16, 18]", "[0, 21]"),
+        ("ages", "[0, 6, 12, 16, 18]", "[6, 18]"),
+        ("ages", "[0, 6, 12, 16, 18]", "[0, 12, 12, 18]"),
+        ("deciders", "\"none\"", "\"guards\""),
+        ("deciders", "\"none\"", "\"everybody\""),
+        ("forbidden_list", "\"none\"", "\"some\""),
+        ("reports_per_day", "5", "0"),
+    ] {
+        let problem = of(rule, from, to).unwrap_err();
+        assert!(problem.contains(&format!("safety.{rule}")), "{problem}");
+    }
+    of("ages", "[0, 6, 12, 16, 18]", "[0, 18]").unwrap();
+    of("check_works", "true", "false").unwrap();
+    let both = FIXTURE
+        .replace(
+            "[safety.check_works]\nvalue = true",
+            "[safety.check_works]\nvalue = false",
+        )
+        .replace(
+            "[safety.forbidden_list]\nvalue = \"none\"",
+            "[safety.forbidden_list]\nvalue = \"sha256\"",
+        );
+    let problem = RuleSet::from_toml(&both).unwrap_err().0;
+    assert!(problem.contains("safety.check_works"), "{problem}");
+}

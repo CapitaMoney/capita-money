@@ -1667,7 +1667,7 @@ note = "Reports one person may send a day: enough for an honest finder, too few 
 value = 10000
 status = "default"
 source = "Claude's default, ADR 0161"
-note = "Offers that may wait for a decision in one line. When it is full, an urgent report of a verified person (harm to a child, malware) takes the place of the last one nobody verified stands behind."
+note = "Offers that may wait for a decision in one line. When it is full, the report of a verified person takes the place of the last one nobody verified stands behind."
 
 [safety.ages]
 value = [0, 6, 12, 16, 18]

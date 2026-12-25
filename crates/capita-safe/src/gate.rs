@@ -261,6 +261,13 @@ fn what(named: &str, bytes: &[u8], seen: &mut Seen) -> Result<What, Refusal> {
     one_face(bytes)?;
     if bytes.get(4..8) == Some(b"ftyp") {
         let film = film::Film::read(bytes)?;
+        // sign for sign what is written here: nothing beside the film
+        if film.write()? != bytes {
+            return Err(Refusal::new(
+                "film",
+                "more lies in it than a film, or it is not written the way finished ones are; make it ready first",
+            ));
+        }
         return Ok(if film.has_pictures() {
             What::Mp4
         } else {
@@ -352,6 +359,11 @@ fn stl(bytes: &[u8]) -> Result<(), Refusal> {
 }
 
 fn sound(bytes: &[u8]) -> Result<(), Refusal> {
+    if !mp3::is_plain_tag(bytes) {
+        return Err(two_faced(
+            "pictures or files lie in its title; make it ready first",
+        ));
+    }
     let found = mp3::frames(bytes);
     if found.frames.is_empty() {
         return Err(Refusal::damaged("no sound in it"));
@@ -391,6 +403,12 @@ fn flac(bytes: &[u8]) -> Result<(), Refusal> {
     let mut at = 4usize;
     loop {
         let head = be32(bytes, at).ok_or_else(|| Refusal::damaged("it ends in the middle"))?;
+        // 2: what some program keeps for itself, 6: a picture
+        if matches!((head >> 24) & 0x7f, 2 | 6..) {
+            return Err(two_faced(
+                "pictures or files lie in its title; make it ready first",
+            ));
+        }
         at = at
             .saturating_add(4)
             .saturating_add(index((head & 0xff_ffff).into()));
@@ -553,7 +571,9 @@ fn archive(bytes: &[u8], seen: &mut Seen) -> Result<What, Refusal> {
         return Ok(What::Epub);
     }
     if let Some(kind) = office::kind(&pieces)? {
-        seen.hosts = office::check(&pieces)?.hosts;
+        let paper = office::check(&pieces)?;
+        seen.hosts = paper.hosts;
+        seen.hashes.extend(paper.hashes);
         return Ok(What::Office(kind));
     }
     if pieces.iter().any(|p| p.name.ends_with(".model")) {

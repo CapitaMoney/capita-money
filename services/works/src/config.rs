@@ -78,9 +78,14 @@ impl Config {
     fn list(&self, set: &RuleSet) -> Result<Box<dyn Forbidden + Send + Sync>, String> {
         match (set.safety.forbidden_list.value.as_str(), &self.forbidden) {
             ("none", None) => Ok(Box::new(NoList)),
-            ("sha256", Some(path)) => HashList::read(&read(path)?)
-                .map(|list| Box::new(list) as Box<dyn Forbidden + Send + Sync>)
-                .map_err(|line| format!("{}: line {line} is no hash", path.display())),
+            ("sha256", Some(path)) => {
+                let list = HashList::read(&read(path)?)
+                    .map_err(|line| format!("{}: line {line} is no hash", path.display()))?;
+                if list.is_empty() {
+                    return Err(format!("{}: the list is empty", path.display()));
+                }
+                Ok(Box::new(list))
+            }
             ("sha256", None) => Err("the rules ask for a list: forbidden = \"file\"".into()),
             (name, _) => Err(format!(
                 "a list of forbidden files is given, but safety.forbidden_list is {name}"

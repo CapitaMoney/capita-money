@@ -9,18 +9,19 @@
 )]
 
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::Write as _;
 use std::sync::Mutex;
 use std::time::{Duration as Wait, Instant};
 
 use capita_core::types::{AccountId, Timestamp};
 use capita_goods::case::{Case, Check, Finding, Stage};
 use capita_goods::fingerprint::ContentHash;
+use capita_prints::Unreadable;
 use capita_safe::forbidden::{HashList, NoList};
 use capita_works_service::chain::{case_key, transaction_hex, work_key, Entry, Ledger};
 use capita_works_service::check::{Checker, Refusal, Settings};
 use capita_works_service::hex;
-use capita_works_service::reader::{Apart, Here, Reader};
+use capita_works_service::reader::{Apart, Here, Read, Reader};
 use capita_works_service::store::Store;
 use ed25519_dalek::{Signature, VerifyingKey};
 
@@ -359,5 +360,41 @@ fn a_forbidden_file_is_no_work() {
     let case = book.offer(1, &other);
     let (status, _) = checker.handle("POST", &format!("/v1/check/{case}"), other.into());
     assert_eq!(status, 200);
+    std::fs::remove_file(path).unwrap();
+}
+
+/// Reads like [`Here`] and says that a piece lies in the file.
+struct Packed([u8; 32]);
+
+impl Reader for Packed {
+    fn read(&self, file: Vec<u8>) -> Result<Read, Unreadable> {
+        let mut read = Here::default().read(file)?;
+        read.inside.push(self.0);
+        Ok(read)
+    }
+}
+
+/// A work remembered before the list grew is looked at again.
+#[test]
+fn a_longer_list_counts_for_works_known_already() {
+    let hex = "ab".repeat(32);
+    let path = std::env::temp_dir().join(format!("works-longer-{}", std::process::id()));
+    let book = Book::default();
+    let case = book.offer(1, BOOK);
+    let service = |list: Box<dyn capita_safe::forbidden::Forbidden + Send + Sync>| {
+        let settings = Settings {
+            audience: AUDIENCE,
+            service: 3,
+            rules: capita_rules::alpha::goods().unwrap(),
+            forbidden: list,
+        };
+        let store = Store::open(&path).unwrap();
+        Checker::new(settings, &[5; 32], &book, Packed([0xab; 32]), store, now)
+            .check(case, BOOK.into())
+            .map(|_| ())
+    };
+    assert_eq!(service(Box::new(NoList)), Ok(()));
+    let list = HashList::read(&hex).unwrap();
+    assert_eq!(service(Box::new(list)), Err(Refusal::Forbidden));
     std::fs::remove_file(path).unwrap();
 }

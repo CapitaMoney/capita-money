@@ -87,7 +87,7 @@ fn letters_and_tables_by_other_ways() {
     ] {
         assert_eq!(refused("a.csv", bad.as_bytes()), "calculates", "{bad}");
     }
-    assert_eq!(refused("a.csv", b"sep=,\nsep=|\na|=1\n"), "damaged");
+    assert_eq!(refused("a.csv", b"sep=,\nsep=|\na|=1\n"), "calculates");
     let plain = done("a.csv", b"size,\"M; 38 (small), -5\"\nb,c\n");
     assert!(holds(file(&plain, Role::Work), "38 (small)"));
 }

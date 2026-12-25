@@ -211,15 +211,20 @@ impl Report {
     /// # Errors
     /// The first thing wrong with it.
     pub fn verify(&self, rules: &ReportRules, audience: &Audience, now: u64) -> Result<(), Fault> {
+        if self.at > now.saturating_add(AHEAD) || self.at.saturating_add(DAY) < now {
+            return Err(Fault::Expired);
+        }
+        self.holds(rules, audience)
+    }
+
+    /// The same without its time, which counted when it came.
+    fn holds(&self, rules: &ReportRules, audience: &Audience) -> Result<(), Fault> {
         let steers = |c: char| {
             (c.is_control() && c != '\n')
                 || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
         };
         if self.words.chars().count() > rules.chars || self.words.chars().any(steers) {
             return Err(Fault::Field("words"));
-        }
-        if self.at > now.saturating_add(AHEAD) || self.at.saturating_add(DAY) < now {
-            return Err(Fault::Expired);
         }
         VerifyingKey::from_bytes(&self.key)
             .and_then(|k| {
@@ -284,6 +289,9 @@ pub fn deciders(name: &str, rules: &MarketRules) -> Option<Box<dyn Deciders + Se
 pub struct Case {
     /// What was said, by whom: one report of each person, the last one.
     pub reports: BTreeMap<Account, Report>,
+    /// When each of them came, by the clock of the line: the time in a
+    /// report is only its writer's word.
+    pub came: BTreeMap<Account, u64>,
     /// Those of them who are verified.
     pub verified: BTreeSet<Account>,
 }
@@ -292,7 +300,23 @@ impl Case {
     /// When it began to wait.
     #[must_use]
     pub fn since(&self) -> u64 {
-        self.reports.values().map(|r| r.at).min().unwrap_or(0)
+        self.came.values().min().copied().unwrap_or(0)
+    }
+
+    /// Puts a report in, unless its person has a newer one here.
+    fn put(&mut self, report: Report, verified: bool, came: u64) {
+        let by = report.by;
+        if verified {
+            self.verified.insert(by);
+        } else {
+            self.verified.remove(&by);
+        }
+        let old = self.reports.get(&by);
+        // the very same one again keeps its place
+        if old.is_none_or(|old| old.at <= report.at && *old != report) {
+            self.reports.insert(by, report);
+            self.came.insert(by, came);
+        }
     }
 
     /// Its place in the line, the smallest first: urgent ones (only the
@@ -312,7 +336,9 @@ impl Case {
 }
 
 /// The reports that wait. A keeper that wants to remember them writes each
-/// report down as it is taken, and takes them again after a restart.
+/// report down as it is taken, with its hour and what the ledger said, and
+/// each decision; after a restart it plays them back in the same order
+/// ([`Line::restore`], [`Line::decide`]).
 #[derive(Clone, Debug, Default)]
 pub struct Line {
     cases: BTreeMap<Name, Case>,
@@ -355,8 +381,9 @@ impl Line {
             return Err(Fault::TooMuch);
         }
         if !self.cases.contains_key(&report.about) && self.cases.len() >= rules.waiting {
-            // an urgent one of a verified person takes the last place
-            if !(report.cause.is_urgent() && standing.verified && self.drop_last()) {
+            // whoever is verified takes the place of the last one nobody
+            // verified stands behind
+            if !(standing.verified && self.drop_last()) {
                 return Err(Fault::Full);
             }
         }
@@ -365,27 +392,36 @@ impl Line {
             .or_insert_with(|| (day, BTreeSet::new()))
             .1
             .insert(content);
+        Ok(self.put(report, standing.verified, now))
+    }
+
+    /// Takes a report again that was taken at the hour `came`. Its age, the
+    /// limit of the day and the length of the line counted then.
+    ///
+    /// # Errors
+    /// A report that was changed since.
+    pub fn restore(
+        &mut self,
+        report: Report,
+        verified: bool,
+        came: u64,
+        rules: &ReportRules,
+        audience: &Audience,
+    ) -> Result<bool, Fault> {
+        report.holds(rules, audience)?;
+        Ok(self.put(report, verified, came))
+    }
+
+    fn put(&mut self, report: Report, verified: bool, came: u64) -> bool {
         let looked_at = self
             .done
             .get(&report.about)
             .is_some_and(|(_, seen)| seen.contains(&report.seen));
-        if looked_at {
-            return Ok(false);
+        if !looked_at {
+            let case = self.cases.entry(report.about).or_default();
+            case.put(report, verified, came);
         }
-        let case = self.cases.entry(report.about).or_default();
-        if standing.verified {
-            case.verified.insert(report.by);
-        } else {
-            case.verified.remove(&report.by);
-        }
-        let newer = case
-            .reports
-            .get(&report.by)
-            .is_none_or(|old| old.at <= report.at);
-        if newer {
-            case.reports.insert(report.by, report);
-        }
-        Ok(true)
+        !looked_at
     }
 
     /// Drops the case at the end of the line if no verified person stands
@@ -412,11 +448,17 @@ impl Line {
     /// looked at and left. The case, for whoever wants to answer the people
     /// who reported.
     ///
+    /// `looked_at` is the offer as those who decide saw it
+    /// ([`crate::offer::Offer::hash`]), not what a report says: whoever
+    /// reports could name a version that comes only later, and nobody could
+    /// report that one any more.
+    ///
     /// # Errors
     /// A notice that does not count, or nothing waits about this offer.
     pub fn decide(
         &mut self,
         notice: &Notice,
+        looked_at: Hash,
         deciders: &dyn Deciders,
         audience: &Audience,
         now: u64,
@@ -429,25 +471,23 @@ impl Line {
             return Err(Fault::Outdated);
         }
         let case = self.cases.remove(&name).ok_or(Fault::Gone)?;
-        let (mut looked_at, mut waits) = (Case::default(), Case::default());
+        let (mut ended, mut waits) = (Case::default(), Case::default());
         for (by, report) in case.reports {
-            let to = if report.at <= notice.at {
-                &mut looked_at
+            let came = case.came.get(&by).copied().unwrap_or(0);
+            let to = if came <= notice.at {
+                &mut ended
             } else {
                 &mut waits
             };
-            if case.verified.contains(&by) {
-                to.verified.insert(by);
-            }
-            to.reports.insert(by, report);
+            to.put(report, case.verified.contains(&by), came);
         }
         let done = self.done.entry(name).or_default();
         done.0 = notice.at;
-        done.1.extend(looked_at.reports.values().map(|r| r.seen));
+        done.1.insert(looked_at);
         if !waits.reports.is_empty() {
             self.cases.insert(name, waits);
         }
-        Ok(looked_at)
+        Ok(ended)
     }
 
     /// Forgets decided cases older than `before`: who reported whom is

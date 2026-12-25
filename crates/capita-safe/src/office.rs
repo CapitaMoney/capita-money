@@ -98,6 +98,8 @@ pub struct Office {
     pub kind: Kind,
     /// Hosts its links lead to.
     pub hosts: BTreeSet<String>,
+    /// Pieces of tables inside it.
+    pub hashes: Vec<crate::forbidden::Hash>,
     /// Notes in the margin, written by people whose names are in them.
     pub comments: usize,
     /// Changes that are neither accepted nor rejected.
@@ -809,6 +811,7 @@ fn check_at(pieces: &[Piece], depth: u8) -> Result<Office, Refusal> {
     let mut out = Office {
         kind,
         hosts: BTreeSet::new(),
+        hashes: Vec::new(),
         comments: 0,
         changes: 0,
     };
@@ -847,10 +850,10 @@ fn check_at(pieces: &[Piece], depth: u8) -> Result<Office, Refusal> {
                     all: 64 * 1024 * 1024,
                     ..LIMITS
                 };
-                let inner = check_at(
-                    &crate::zipped::unzip(&p.bytes, &limits)?,
-                    depth.saturating_add(1),
-                )?;
+                let pieces = crate::zipped::unzip(&p.bytes, &limits)?;
+                let hashes = pieces.iter().map(|p| crate::forbidden::hash(&p.bytes));
+                out.hashes.extend(hashes);
+                let inner = check_at(&pieces, depth.saturating_add(1))?;
                 if inner.kind != Kind::Xlsx {
                     return Err(unknown(&p.name));
                 }

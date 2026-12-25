@@ -134,6 +134,13 @@ fn score_of(text: &str) -> Vec<u8> {
     capita_safe::music::clean(text.as_bytes()).unwrap().bytes
 }
 
+fn made(film: &[u8]) -> Vec<u8> {
+    capita_safe::film::Film::read(film)
+        .unwrap()
+        .write()
+        .unwrap()
+}
+
 /// Bytes put in the place of others, and the list of pieces made right.
 fn renamed(pdf: &[u8], names: &[(&str, &str)]) -> Vec<u8> {
     // one sign for each byte, so that nothing is lost
@@ -199,8 +206,8 @@ fn all() -> Vec<(&'static str, Vec<u8>, What)> {
         ("a.wav", riff(b"WAVE", b"data"), What::Wav),
         ("a.flac", flac(), What::Flac),
         ("a.mp3", mp3(), What::Mp3),
-        ("a.mp4", film(&Shape::default()), What::Mp4),
-        ("a.m4a", film(&voice), What::M4a),
+        ("a.mp4", made(&film(&Shape::default())), What::Mp4),
+        ("a.m4a", made(&film(&voice)), What::M4a),
         ("a.stl", stl(), What::Stl),
         (
             "a.stl",
@@ -594,4 +601,185 @@ fn names_in_a_pdf_are_free_and_drawings_end() {
         dictionary! { "Resources" => names }
     });
     assert_eq!(code("a.pdf", &circle), "bomb");
+}
+
+/// What a second look at the whole found: two programs, two readings.
+#[test]
+fn drawings_and_scores_are_what_is_written_here() {
+    let svg = |inside: &str| {
+        format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\">{inside}</svg>"
+        )
+    };
+    for bad in [
+        svg("<h:script xmlns:h=\"http://www.w3.org/1999/xhtml\">x()</h:script>"),
+        svg("<metadata><script>x()</script></metadata>"),
+        svg("<g xmlns:s=\"http://www.w3.org/2000/svg\"><s:script/></g>"),
+        format!("<?xml-stylesheet href=\"http://x\"?>{}", svg("")),
+        format!("<!--><script>x()</script>-->{}", svg("")),
+        format!(
+            "<!-- <!DOCTYPE --> <!DOCTYPE a [<!ENTITY b \"c\">]>{}",
+            svg("")
+        ),
+    ] {
+        assert_ne!(code("a.svg", bad.as_bytes()), "good", "{bad}");
+        // what our own maker writes from it is harmless and passes
+        if let Ok(clean) = capita_safe::svg::clean(bad.as_bytes(), &mut |p| Ok(p.to_vec())) {
+            assert_eq!(code("a.svg", &clean.bytes), "good", "{bad}");
+            assert!(!String::from_utf8_lossy(&clean.bytes).contains("script"));
+        }
+    }
+    let page = "<img xmlns=\"http://www.w3.org/1999/xhtml\" src=\"x\" onerror=\"x()\"/>";
+    let score = SCORE.replace("<note>", &format!("{page}<note>"));
+    assert_eq!(code("a.musicxml", score.as_bytes()), "music");
+}
+
+#[test]
+fn addresses_and_styles_with_two_readings() {
+    for body in [
+        "<img src=\"http&colon;&sol;&sol;x.example/a\"/>",
+        "<img src=\" //x.example/a\"/>",
+        "<img src=\"/&#9;/x.example/a\"/>",
+        "<img src=\"/&#10;/x.example/a\"/>",
+        "<img src=\"\\\\x.example/a\"/>",
+        "<a href=\"https://good.example\\@bad.example/\">a</a>",
+        "<a href=\"https://good.example@bad.example/\">a</a>",
+        "<a href=\"https:///bad.example/\">a</a>",
+        "<style>@import \"http://x\" supports(background: url(a))</style>",
+        "<style>a{b:'@import/* */'} @import 'http://x';</style>",
+        "<style>a{b:image-set(\"a;b\" 9x, \"http://x\")}</style>",
+        "<style>a{b:url('a\"b' );c:url(\"http://x\")}</style>",
+        "<style>a{b:URL(//x)}</style>",
+        "<style>a{b:\\55 rl(//x)}</style>",
+        "<!-- a --><p>b</p>",
+        "<p><![CDATA[<script>]]></p>",
+    ] {
+        assert_ne!(code("a.epub", &epub_with(body, &[])), "good", "{body}");
+    }
+    let wide: Vec<u8> = "\u{feff}@import 'http://x';"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let mut pieces =
+        capita_safe::zipped::unzip(&epub_with("", &[]), &capita_safe::zipped::USUAL).unwrap();
+    pieces.push(Piece {
+        name: "b.css".into(),
+        bytes: wide,
+    });
+    assert_ne!(code("a.epub", &zip(&pieces).unwrap()), "good");
+    // a name of a letter costs nothing, however many there are
+    let many = "&amp;".repeat(400_000);
+    let begun = std::time::Instant::now();
+    assert_eq!(code("a.epub", &epub_with(&many, &[])), "good");
+    assert!(begun.elapsed().as_secs() < 10);
+}
+
+#[test]
+fn a_pdf_has_one_meaning() {
+    let good = pdf_with(dictionary! {}, dictionary! {});
+    assert_eq!(code("a.pdf", &good), "good");
+    let twice = [good.as_slice(), b"\n", &good].concat();
+    assert_ne!(code("a.pdf", &twice), "good");
+    // a piece this program cannot read
+    let broken = renamed(
+        &good,
+        &[("/Subtype", "/Sub"), ("<</Length 14>>", "<</Length 14>")],
+    );
+    assert_ne!(code("a.pdf", &broken), "good");
+    assert_ne!(
+        code(
+            "a.pdf",
+            &renamed(&good, &[("/Type/Catalog", "/Type/O#62jStm/X/Catalog")])
+        ),
+        "good"
+    );
+    let text = Object::string_literal;
+    let program = || dictionary! { "S" => "Launch", "F" => text("calc") };
+    let web = |next: Object| dictionary! { "S" => "URI", "URI" => text("https://a.example"), "Next" => next };
+    for next in [
+        Object::Array(vec![program().into()]),
+        Object::Array(vec![web(program().into()).into()]),
+    ] {
+        assert_eq!(
+            code("a.pdf", &pdf_with(link(web(next)), dictionary! {})),
+            "starts-programs"
+        );
+    }
+    // an order nobody seems to use
+    assert_eq!(
+        code(
+            "a.pdf",
+            &pdf_with(
+                dictionary! { "Xy" => vec![Object::from(program())] },
+                dictionary! {}
+            )
+        ),
+        "starts-programs"
+    );
+}
+
+#[test]
+fn cells_and_titles() {
+    for (text, no) in [
+        ("sep=x\nax=1+1\n", "calculates"),
+        ("\u{feff}SEP=;\na;b\n", "calculates"),
+        ("a;b\n\"c, =1+1\";d\n", "calculates"),
+        ("+ (plus);- (minus)\n-e (m.);-5\n", "good"),
+        ("a;+HYPERLINK (1)\n", "calculates"),
+    ] {
+        assert_eq!(code("a.csv", text.as_bytes()), no, "{text}");
+    }
+    let tagged = |frame: &[u8]| {
+        let mut out = b"ID3\x03\0\0\0\0\0".to_vec();
+        out.push(u8::try_from(frame.len()).unwrap());
+        [out, frame.to_vec(), mp3()].concat()
+    };
+    assert_eq!(code("a.mp3", &tagged(b"TIT2\0\0\0\x02\0\0\0a")), "good");
+    assert_eq!(
+        code("a.mp3", &tagged(b"APIC\0\0\0\x02\0\0\0a")),
+        "two-faced"
+    );
+    let cover = [
+        &b"fLaC\x06\0\0\x02ab\x80\0\0\x22"[..],
+        &[0; 34],
+        b"\xff\xf8dots",
+    ]
+    .concat();
+    assert_eq!(code("a.flac", &cover), "two-faced");
+    // a film as another program wrote it holds more than the film
+    assert_eq!(code("a.mp4", &film(&Shape::default())), "film");
+}
+
+/// Forbidden pieces, whatever they are called and wherever they lie.
+#[test]
+fn forbidden_pieces_deep_inside() {
+    let photo = jpeg();
+    let hex: String = hash(&photo).iter().map(|b| format!("{b:02x}")).collect();
+    let list = HashList::read(&hex).unwrap();
+    let pdf = {
+        let mut doc = Document::load_mem(&pdf_with(dictionary! {}, dictionary! {})).unwrap();
+        let photo = Stream::new(
+            dictionary! { "Subtype" => "Image", "Filter" => "DCTDecode" },
+            photo.clone(),
+        );
+        doc.add_object(photo);
+        let mut out = Vec::new();
+        doc.save_to(&mut out).unwrap();
+        out
+    };
+    let mut pieces =
+        capita_safe::zipped::unzip(&packed(&docx("", "")), &capita_safe::zipped::USUAL).unwrap();
+    pieces.push(Piece {
+        name: "word/media/a.jpe".into(),
+        bytes: photo,
+    });
+    let letter = zip(&pieces).unwrap();
+    for (name, bytes) in [("a.pdf", pdf), ("a.docx", letter)] {
+        assert_eq!(code(name, &bytes), "good", "{name}");
+        assert_eq!(
+            pass(name, &bytes, &list).unwrap_err().code,
+            "forbidden",
+            "{name}"
+        );
+    }
 }

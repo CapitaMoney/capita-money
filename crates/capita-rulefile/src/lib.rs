@@ -2126,10 +2126,23 @@ impl RuleSet {
         }
         let ages = &s.ages.value;
         let grows = ages.windows(2).all(|w| matches!(w, [a, b] if a < b));
-        if !grows || ages.first() != Some(&0) || ages.iter().any(|a| *a > 21) {
+        let adult = self.chat.adult_age.value;
+        if !grows || ages.first() != Some(&0) || ages.last() != Some(&adult) {
             return Err(Error::at(
                 "safety.ages",
-                "from 0 upwards, each once, at most 21",
+                "from 0 upwards to chat.adult_age, each once",
+            ));
+        }
+        if s.deciders.value == "guards" && self.market.offers.guards.value.is_empty() {
+            return Err(Error::at(
+                "safety.deciders",
+                "guards need keys in market.offers.guards",
+            ));
+        }
+        if s.forbidden_list.value != "none" && !s.check_works.value {
+            return Err(Error::at(
+                "safety.check_works",
+                "true with a list: else what is packed in a file is not compared with it",
             ));
         }
         Ok(())

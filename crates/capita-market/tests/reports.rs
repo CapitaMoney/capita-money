@@ -105,7 +105,7 @@ fn a_report_holds_only_as_signed() {
 #[test]
 fn the_line_is_fair() {
     let mut line = Line::default();
-    let mut take = |line: &mut Line, r: Report, s| line.take(r, s, &RULES, &AUDIENCE, NOW);
+    let take = |line: &mut Line, r: Report, s| line.take(r, s, &RULES, &AUDIENCE, NOW);
     // a crowd without verified people is one old case, not a pressing one
     for by in 10..40 {
         assert_eq!(
@@ -117,19 +117,12 @@ fn the_line_is_fair() {
     take(&mut line, report(2, 3, Cause::Child, NOW - 1), VERIFIED).unwrap();
     let order: Vec<u8> = line.waiting().iter().map(|(name, _)| name.1[0]).collect();
     assert_eq!(order, [3, 2, 1]);
-    // the line is full; an urgent one of a verified person gets in
-    assert_eq!(
-        take(&mut line, report(3, 4, JUNK, NOW), VERIFIED),
-        Err(Fault::Full)
-    );
+    // the line is full; one of a verified person gets in
     assert_eq!(
         take(&mut line, report(3, 4, Cause::Child, NOW), GUEST),
         Err(Fault::Full)
     );
-    assert_eq!(
-        take(&mut line, report(3, 4, Cause::Child, NOW), VERIFIED),
-        Ok(true)
-    );
+    assert_eq!(take(&mut line, report(3, 4, JUNK, NOW), VERIFIED), Ok(true));
     assert!(line.waiting().iter().all(|(name, _)| name.1[0] != 1));
     // now everybody in it is there for a reason
     assert_eq!(
@@ -190,13 +183,13 @@ fn only_those_who_decide_end_a_case() {
         VERIFIED,
         &RULES,
         &AUDIENCE,
-        NOW,
+        NOW - 10,
     )
     .unwrap();
     line.take(report(2, 1, JUNK, NOW), VERIFIED, &RULES, &AUDIENCE, NOW)
         .unwrap();
     let end = |line: &mut Line, n: &Notice, who: &dyn capita_market::report::Deciders| {
-        line.decide(n, who, &AUDIENCE, NOW)
+        line.decide(n, [n.offer[0]; 32], who, &AUDIENCE, NOW)
     };
     let good = notice(1, true, NOW - 5);
     assert!(end(&mut line, &good, nobody.as_ref()).is_err());
@@ -265,4 +258,83 @@ fn no_report_breaks_the_reader() {
             let _ = r.verify(&RULES, &AUDIENCE, NOW);
         }
     });
+}
+
+/// Whoever reports cannot say what was looked at, nor since when it waits;
+/// and the line outlives a restart.
+#[test]
+fn the_line_believes_its_own_clock() {
+    let market = rules();
+    let guards = deciders("guards", &market).unwrap();
+    let mut line = Line::default();
+    // a report that names a version yet to come
+    let mut ahead = report(1, 1, JUNK, NOW);
+    ahead.seen = [77; 32];
+    let ahead = ahead.sign(&person(1), &AUDIENCE).unwrap();
+    line.take(ahead.clone(), VERIFIED, &RULES, &AUDIENCE, NOW)
+        .unwrap();
+    line.decide(
+        &notice(1, false, NOW),
+        [1; 32],
+        guards.as_ref(),
+        &AUDIENCE,
+        NOW,
+    )
+    .unwrap();
+    let mut again = report(2, 1, JUNK, NOW + 5);
+    again.seen = [77; 32];
+    let again = again.sign(&person(2), &AUDIENCE).unwrap();
+    assert_eq!(
+        line.take(again, VERIFIED, &RULES, &AUDIENCE, NOW + 5),
+        Ok(true)
+    );
+
+    // dated back: neither older in the line nor under an earlier decision
+    let mut line = Line::default();
+    line.take(
+        report(1, 1, JUNK, NOW - 50),
+        VERIFIED,
+        &RULES,
+        &AUDIENCE,
+        NOW - 40,
+    )
+    .unwrap();
+    line.take(
+        report(2, 2, JUNK, NOW - 5_000),
+        VERIFIED,
+        &RULES,
+        &AUDIENCE,
+        NOW,
+    )
+    .unwrap();
+    let order: Vec<u8> = line.waiting().iter().map(|(name, _)| name.1[0]).collect();
+    assert_eq!(order, [1, 2]);
+    assert_eq!(
+        line.decide(
+            &notice(2, true, NOW - 1),
+            [2; 32],
+            guards.as_ref(),
+            &AUDIENCE,
+            NOW
+        ),
+        Err(Fault::Outdated)
+    );
+
+    // days later, after a restart
+    let mut restored = Line::default();
+    for (_, case) in line.waiting() {
+        for (by, r) in &case.reports {
+            let verified = case.verified.contains(by);
+            restored
+                .restore(r.clone(), verified, case.came[by], &RULES, &AUDIENCE)
+                .unwrap();
+        }
+    }
+    assert_eq!(restored.waiting(), line.waiting());
+    let mut forged = ahead;
+    forged.cause = Cause::Child;
+    assert_eq!(
+        restored.restore(forged, true, NOW, &RULES, &AUDIENCE),
+        Err(Fault::BadSignature)
+    );
 }
