@@ -121,8 +121,17 @@ async fn enough_writers_make_a_report_that_is_handed_in_once() {
     let next = (now / MONTH + 1) * MONTH;
     n.w.now.store(next + 2 * DAY, Ordering::SeqCst);
     let early = me.app.ratings_due().await.unwrap();
-    n.w.now.store(next + MONTH - 1, Ordering::SeqCst);
-    let due = me.app.ratings_due().await.unwrap().unwrap();
+    // Not at the moment the phone comes back, but some minutes later.
+    n.w.now.store(next + MONTH - 700, Ordering::SeqCst);
+    let mut waited = 0;
+    let due = loop {
+        if let Some(due) = me.app.ratings_due().await.unwrap() {
+            break due;
+        }
+        waited += 1;
+        assert!(waited <= 10);
+        n.w.now.fetch_add(60, Ordering::SeqCst);
+    };
     assert!(early.is_none_or(|early| early == due));
     assert_eq!(u64::from(due.month), now / MONTH);
     assert_eq!(due.report.rows[1].read, 4);

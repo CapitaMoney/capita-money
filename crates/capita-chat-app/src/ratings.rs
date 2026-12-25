@@ -37,6 +37,9 @@ use crate::book::Entries;
 /// Messages that may still be rated. Beyond it new ones cannot be rated and do
 /// not count: nobody can push out what is there by writing more.
 const MOST_OPEN: usize = 2_000;
+/// Of these, of all who are not verified: many accounts of one person must not
+/// take the place of everybody else.
+const MOST_OPEN_UNVERIFIED: usize = 1_000;
 /// And of one writer.
 const MOST_OPEN_OF_ONE: usize = 50;
 /// Writers remembered; beyond it the one silent for longest is forgotten.
@@ -107,7 +110,7 @@ struct Open {
 }
 
 /// What this phone knows of a writer.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Known {
     /// When something of them counted last.
     seen: u64,
@@ -116,9 +119,11 @@ struct Known {
     /// round) that was.
     counted: [(u32, u16); 2],
     /// Only of those who are compared with themselves: what they wrote while
-    /// they were not verified …
-    before: Row,
-    /// … and since.
+    /// they were not verified, the last [`Rules::per_writer`] messages by their
+    /// kind ([`NONE`] too) …
+    before: Vec<u8>,
+    /// … and the first since. So close to each other the time they know each
+    /// other plays the smallest part.
     after: Row,
     /// Not (or no longer) compared with themselves: they count like others.
     done: bool,
@@ -145,6 +150,8 @@ pub struct Ratings {
     due: Option<Due>,
     /// Draws who is compared with themselves ([`Ratings::compared`]).
     salt: [u8; 32],
+    /// [`Rules::per_writer`] and [`Rules::per_row`] the rows were made for.
+    shape: (u16, u16),
 }
 
 fn add(row: &mut Row, kind: Option<u8>) {
@@ -157,7 +164,7 @@ fn add(row: &mut Row, kind: Option<u8>) {
 impl Known {
     /// From now on this writer counts in the rows of all.
     fn like_others(&mut self) {
-        (self.before, self.after) = Default::default();
+        (self.before, self.after) = (Vec::new(), Row::default());
         self.done = true;
     }
 }
@@ -179,6 +186,14 @@ impl Ratings {
             self.salt = salt;
         }
         self.rules = rules;
+        // Rows of another size would never be full.
+        let shape = rules.map_or((0, 0), |r| (r.per_writer, r.per_row));
+        if self.shape != shape {
+            self.shape = shape;
+            self.rows = Default::default();
+            self.writers = BTreeMap::new();
+            self.due = None;
+        }
     }
 
     /// Whether a writer is compared with themselves: a coin that falls the
@@ -193,7 +208,12 @@ impl Ratings {
     /// A message of somebody else came.
     pub fn came(&mut self, id: [u8; 32], writer: AccountBytes, verified: bool, at: u64) {
         let of_one = || self.open.values().filter(|o| o.writer == writer).count();
-        if self.rules.is_none() || self.open.len() >= MOST_OPEN || of_one() >= MOST_OPEN_OF_ONE {
+        let unverified = || self.open.values().filter(|o| !o.verified).count();
+        if self.rules.is_none()
+            || self.open.len() >= MOST_OPEN
+            || of_one() >= MOST_OPEN_OF_ONE
+            || (!verified && unverified() >= MOST_OPEN_UNVERIFIED)
+        {
             return;
         }
         self.open.entry(id).or_insert(Open {
@@ -206,9 +226,17 @@ impl Ratings {
 
     /// The owner of the phone forgot this person: so do the ratings.
     pub fn forget(&mut self, writer: &AccountBytes) {
-        if let Some(who) = self.writers.get_mut(writer) {
-            who.like_others();
+        // Also what they wrote in the last days and what does not count yet.
+        let newest = (self.open.values())
+            .filter(|o| o.writer == *writer)
+            .map(|o| o.at)
+            .max();
+        if newest.is_none() && !self.writers.contains_key(writer) {
+            return;
         }
+        let who = self.writers.entry(*writer).or_default();
+        who.seen = who.seen.max(newest.unwrap_or(0));
+        who.like_others();
     }
 
     /// Rates a message, changes its rating, or takes it back (`None`).
@@ -255,6 +283,14 @@ impl Ratings {
         let Some(rules) = self.rules else {
             return;
         };
+        // The clock ran ahead when these came.
+        let latest = now.saturating_add(DAY);
+        for at in (self.open.values_mut().map(|o| &mut o.at))
+            .chain(self.writers.values_mut().map(|w| &mut w.seen))
+            .filter(|at| **at > latest)
+        {
+            *at = now;
+        }
         let mut over: Vec<_> = self
             .open
             .iter()
@@ -278,19 +314,20 @@ impl Ratings {
         let compared = self.compared(&message.writer);
         let who = self.writers.entry(message.writer).or_default();
         who.seen = who.seen.max(message.at);
-        if !compared || (message.verified && who.before.read < rules.per_writer) {
+        if !compared || (message.verified && who.before.len() < usize::from(rules.per_writer)) {
             // Verified too soon, or from the start: nothing to compare.
             who.like_others();
         }
         if !who.done {
-            let (row, open) = if message.verified {
-                (&mut who.after, true)
-            } else {
-                let since = who.after.read > 0;
-                (&mut who.before, !since)
-            };
-            if open && row.read < rules.per_writer {
-                add(row, message.kind);
+            if message.verified {
+                if who.after.read < rules.per_writer {
+                    add(&mut who.after, message.kind);
+                }
+            } else if who.after.read == 0 {
+                who.before.push(message.kind.unwrap_or(NONE));
+                if who.before.len() > usize::from(rules.per_writer) {
+                    who.before.remove(0);
+                }
             }
         } else {
             let group = if message.verified {
@@ -326,11 +363,13 @@ impl Ratings {
         let [_, _, before, after] = &mut self.rows;
         for who in self.writers.values_mut() {
             if !who.done
-                && who.before.read == rules.per_writer
+                && who.before.len() == usize::from(rules.per_writer)
                 && who.after.read == rules.per_writer
                 && before.row.read.saturating_add(rules.per_writer) <= rules.per_row
             {
-                join(&mut before.row, &who.before);
+                for kind in &who.before {
+                    add(&mut before.row, Some(*kind).filter(|k| *k != NONE));
+                }
                 join(&mut after.row, &who.after);
                 who.like_others();
             }
@@ -428,13 +467,15 @@ impl Ratings {
                 out.extend_from_slice(&round.to_le_bytes());
                 out.extend_from_slice(&count.to_le_bytes());
             }
-            put_row(&mut out, &w.before);
             put_row(&mut out, &w.after);
             out.push(u8::from(w.done));
+            out.extend_from_slice(&w.before);
             all.insert([WRITER, account].concat(), out);
         }
         let mut out = vec![VERSION];
         out.extend_from_slice(&self.salt);
+        out.extend_from_slice(&self.shape.0.to_le_bytes());
+        out.extend_from_slice(&self.shape.1.to_le_bytes());
         for f in &self.rows {
             out.extend_from_slice(&f.round.to_le_bytes());
             put_row(&mut out, &f.row);
@@ -487,18 +528,24 @@ impl Ratings {
                 for c in &mut counted {
                     *c = (r.u32("round")?, r.u16("count")?);
                 }
+                let (after, done) = (take_row(&mut r)?, r.u8("done")? == 1);
+                let mut before = Vec::new();
+                while r.remaining() > 0 {
+                    before.push(r.u8("before")?);
+                }
                 let known = Known {
                     seen,
                     counted,
-                    before: take_row(&mut r)?,
-                    after: take_row(&mut r)?,
-                    done: r.u8("done")? == 1,
+                    before,
+                    after,
+                    done,
                 };
                 r.end("writer")?;
                 it.writers.insert(id(account)?, known);
             } else if key == STATE {
                 let mut r = begin(value)?;
                 it.salt = r.array("salt")?;
+                it.shape = (r.u16("shape")?, r.u16("shape")?);
                 for f in &mut it.rows {
                     *f = Filling {
                         round: r.u32("round")?,
@@ -747,13 +794,14 @@ mod tests {
         assert_eq!(p.report(702, 0), None);
         p.gets(5, true, START + 2 * MONTH, None);
         let report = p.report(703, 0).unwrap();
+        // the last two of each before, [none, bullying]
         assert_eq!(report.rows[2], row(6, [0, 0, 3]));
         assert_eq!(report.rows[3], row(6, [5, 0, 0]));
         assert_eq!((report.rows[0], report.rows[1]), Default::default());
         // Nothing about them is left; from now on they count like others.
-        let known = p.r.writers[&[1; 32]];
-        assert!(known.done);
-        assert_eq!((known.before, known.after), Default::default());
+        let known = &p.r.writers[&[1; 32]];
+        assert!(known.done && known.before.is_empty());
+        assert_eq!(known.after, Row::default());
         for who in [1, 1, 3, 3, 5, 5] {
             p.gets(who, true, START + 3 * MONTH, None);
         }
@@ -774,7 +822,7 @@ mod tests {
         }
         p.r.settle(START + 20 * DAY);
         assert_eq!(p.r.rows[0].row.read, 2);
-        assert_eq!(p.r.writers[&[1; 32]].before, Row::default());
+        assert!(p.r.writers[&[1; 32]].before.is_empty());
     }
 
     #[test]
@@ -784,11 +832,44 @@ mod tests {
             p.gets(1, false, START, Some(2));
         }
         p.r.settle(START + 8 * DAY);
-        assert_eq!(p.r.writers[&[1; 32]].before, row(2, [0, 0, 2]));
+        assert_eq!(p.r.writers[&[1; 32]].before, [2, 2]);
         p.r.forget(&[1; 32]);
         p.r.forget(&[2; 32]);
-        assert_eq!(p.r.writers[&[1; 32]].before, Row::default());
+        assert!(p.r.writers[&[1; 32]].before.is_empty());
         assert_eq!(p.r.writers.len(), 1);
+        // Forgotten before the first message counts, too.
+        for _ in 0..2 {
+            p.gets(3, false, START + 9 * DAY, Some(2));
+        }
+        p.r.forget(&[3; 32]);
+        for days in [10, 20] {
+            p.r.settle(START + days * DAY);
+            assert!(p.r.writers[&[3; 32]].before.is_empty());
+        }
+    }
+
+    #[test]
+    fn other_rule_values_begin_the_rows_anew() {
+        let mut p = Phone::new();
+        for who in [1, 1, 2, 2] {
+            p.gets(who, true, START, None);
+        }
+        p.r.settle(START + 8 * DAY);
+        assert_eq!(p.r.rows[1].row.read, 4);
+        p.r.by(Some(RULES), SALT);
+        assert_eq!(p.r.rows[1].row.read, 4);
+        let smaller = Rules {
+            per_row: 3,
+            per_writer: 1,
+            ..RULES
+        };
+        p.r.by(Some(smaller), SALT);
+        assert_eq!(p.r.rows[1], Filling::default());
+        for who in 1..=3 {
+            p.gets(who, true, START + 9 * DAY, None);
+        }
+        p.r.turn(START + MONTH, 0);
+        assert_eq!(p.r.due().unwrap().report.rows[1].read, 3);
     }
 
     #[test]
@@ -802,6 +883,13 @@ mod tests {
         assert_eq!(p.r.rate(&abuse, Some(2), START + 2), Ok(()));
         // others still get through
         p.gets(2, true, START + 1, Some(0));
+        // Many accounts of one person leave room for the verified.
+        for n in 0..3_000u32 {
+            let mut who = [9; 32];
+            who[..4].copy_from_slice(&n.to_be_bytes());
+            p.r.came(who, who, false, START + 1);
+        }
+        p.gets(4, true, START + 2, Some(0));
     }
 
     fn full() -> Phone {
@@ -848,8 +936,14 @@ mod tests {
         let mut p = full();
         p.r.turn(START + 100 * MONTH, 0);
         assert!(p.r.due().is_some());
+        // What came meanwhile is not from the future.
+        let id = p.gets(5, true, START + 100 * MONTH, None);
         p.r.turn(START, 0);
         assert_eq!(p.r.due(), None);
+        assert_eq!(
+            p.r.rate(&id, Some(0), START + 8 * DAY),
+            Err(NoRating::Unknown)
+        );
         for who in [1, 1, 2, 2, 3, 3] {
             p.gets(who, true, START, None);
         }
@@ -890,7 +984,7 @@ mod tests {
         for n in 0..(MOST_OPEN as u64 + 1_500) {
             let mut id = [0; 32];
             id[..8].copy_from_slice(&n.to_be_bytes());
-            p.r.came(id, id, false, START + n);
+            p.r.came(id, id, n % 3 > 0, START + n);
         }
         assert_eq!(p.r.open.len(), MOST_OPEN);
         p.r.settle(START + 8 * DAY);

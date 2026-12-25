@@ -334,8 +334,9 @@ pub(crate) struct Inner<T: Transport, C> {
     looked: Lock<u64>,
     /// The network keys of the friends, as the transport heard them last.
     friends: Lock<BTreeSet<[u8; 32]>>,
-    /// No report of ratings before: some minutes after the app opened.
-    ratings_from: u64,
+    /// When somebody asked last for the report of ratings, and before when
+    /// none is given ([`Chat::ratings_due`]).
+    asked: Lock<(u64, u64)>,
 }
 
 /// Letters in the mailbox that belong to no chat known here. The welcome that
@@ -502,12 +503,6 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
             None => Book::new()?,
         };
         book.ratings.by(rules.ratings, seed()?);
-        // Not at the moment the app opens: somebody may see that one.
-        let wait = rules
-            .ratings
-            .map_or(1, |r| (r.period_secs / 100).clamp(1, 600));
-        let dice = seed()?.first_chunk().map_or(0, |d| u64::from_le_bytes(*d));
-        let ratings_from = (checker.now()).saturating_add(dice.checked_rem(wait).unwrap_or(0));
         let mut device = ChatDevice::from_seed(&book.seeds.chat)?;
         let fresh = device.kept();
         let mut mls: BTreeMap<Vec<u8>, Vec<u8>> = entries
@@ -538,7 +533,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
                 waits: Lock::new(Waits::default()),
                 looked: Lock::new(0),
                 friends: Lock::default(),
-                ratings_from,
+                asked: Lock::default(),
             }),
         };
         // A new phone's keys are kept before anybody hears of them.
@@ -1370,8 +1365,9 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
     }
 
     /// The report of a month to be handed in now, if there is one: numbers
-    /// without names. Ask whenever the app is open; afterwards
-    /// [`Chat::ratings_handed_in`].
+    /// without names. Ask every minute while the app is open; afterwards
+    /// [`Chat::ratings_handed_in`]. After a pause it takes some minutes until
+    /// there is one: the moment somebody comes back may be seen by others.
     ///
     /// # Errors
     /// [`Refused::NotKept`].
@@ -1379,7 +1375,16 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
         let now = self.inner.checker.now();
         let dice = seed()?;
         let dice = dice.first_chunk().map_or(0, |d| u64::from_le_bytes(*d));
-        let from = self.inner.ratings_from;
+        let wait = (self.inner.rules.ratings).map_or(1, |r| (r.period_secs / 100).clamp(1, 600));
+        let from = {
+            let mut asked = (self.inner.asked.lock()).unwrap_or_else(PoisonError::into_inner);
+            // Nobody asked for a while, or the clock was changed.
+            if now.abs_diff(asked.0) > wait {
+                asked.1 = now.saturating_add(dice.checked_rem(wait).unwrap_or(0));
+            }
+            asked.0 = now;
+            asked.1
+        };
         let mut live = self.inner.live.lock().await;
         self.step(&mut live, |live, _, _| {
             live.book.ratings.turn(now, dice);
