@@ -136,6 +136,13 @@ impl pallet_capita_credential::Rules<AccountId> for CapitaRules {
         Capita::do_attest(id, attestation)?;
         crate::ballot::same_person(before, Capita::known_person(&id));
         crate::ballot::no_voter_any_more(who);
+        // The first ID behind this account: what was sold without one is
+        // the person's now, the violations as well (ADR 0153).
+        if before.is_none() && Capita::has_person(&id) {
+            let first = crate::Market::first(&id);
+            crate::Works::known(&first);
+            crate::Market::known(&first);
+        }
         Ok(())
     }
 
@@ -144,6 +151,8 @@ impl pallet_capita_credential::Rules<AccountId> for CapitaRules {
         crate::Ballot::leaving_weight()
             .saturating_add(Capita::years_weight())
             .saturating_add(Capita::years_weight())
+            .saturating_add(crate::Works::known_weight())
+            .saturating_add(crate::Market::known_weight())
     }
 
     fn prove(who: &AccountId, step: StepKind) -> DispatchResult {
@@ -160,7 +169,12 @@ impl pallet_capita_credential::Rules<AccountId> for CapitaRules {
 
     fn can_take(who: &AccountId) -> bool {
         let id = Capita::id(who.clone());
-        Capita::status_of(&id) == Some(AccountStatus::Active) && !Capita::has_person(&id)
+        // Works and sales of a shop name the key they began with: they would
+        // be nobody's afterwards (ADR 0153). The old account needs a key
+        // without a shop.
+        Capita::status_of(&id) == Some(AccountStatus::Active)
+            && !Capita::has_person(&id)
+            && !crate::Works::has_shop(&crate::Market::first(&id))
     }
 
     fn set_status(who: &AccountId, status: AccountStatus) -> DispatchResult {

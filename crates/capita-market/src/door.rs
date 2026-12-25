@@ -24,6 +24,7 @@ use crate::offer::{
 };
 use crate::order::{amount, only_way, About, Reply};
 use crate::phone::{Choice, PerHost, Phone};
+use crate::rules::CornerRules;
 use crate::search::{tiers, Query, Sort};
 use crate::shelf::Shelf;
 use crate::{Account, Fault, MarketRules};
@@ -109,8 +110,19 @@ struct RulesText {
     banned_words: Vec<String>,
     ages: Vec<u8>,
     effort_fee: u64,
+    corner: CornerText,
     chain_fresh_secs: u32,
     chain_stale_secs: u32,
+}
+
+/// `market.corner.*`; the app has more of it for its screens.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CornerText {
+    without_id: bool,
+    most: u16,
+    step: u64,
+    seller_file_bytes: u64,
 }
 
 /// The rules from the app's text, and how long a look at the ledger counts
@@ -142,6 +154,12 @@ pub fn rules(text: &str) -> Result<(MarketRules, u32, u32), Problem> {
             .collect::<Result<_, _>>()?,
         ages: r.ages,
         effort_fee: r.effort_fee,
+        corner: CornerRules {
+            without_id: r.corner.without_id,
+            most: r.corner.most,
+            step: r.corner.step,
+            seller_file_bytes: r.corner.seller_file_bytes,
+        },
     };
     Ok((rules, r.chain_fresh_secs, r.chain_stale_secs))
 }
@@ -253,6 +271,9 @@ struct OfferText {
     label: Option<u8>,
     #[serde(default)]
     parts: Vec<String>,
+    /// In the 1-cent corner: how many steps it costs at most.
+    #[serde(default)]
+    corner: Option<u16>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -336,6 +357,7 @@ impl OfferText {
             age: o.age,
             label: o.label,
             parts: o.parts.iter().map(|p| hex(p)).collect(),
+            corner: o.corner,
         }
     }
 
@@ -391,6 +413,7 @@ impl OfferText {
                 .iter()
                 .map(|p| bytes(p))
                 .collect::<Result<_, _>>()?,
+            corner: self.corner,
         })
     }
 }
@@ -416,6 +439,7 @@ struct QueryText {
     kind: Option<String>,
     categories: Vec<u8>,
     labels: Vec<u8>,
+    corner: bool,
     lang: Option<String>,
     country: Option<String>,
     near: Option<String>,
@@ -553,6 +577,7 @@ impl<T: Transport, K: Keep> Door<T, K> {
             kind: q.kind.as_deref().map(kind_of).transpose()?,
             categories: q.categories,
             labels: q.labels,
+            corner: q.corner,
             lang: q.lang,
             country: q.country.map(|c| letters(&c, "country")).transpose()?,
             near: q.near,

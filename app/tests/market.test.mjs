@@ -38,6 +38,12 @@ test("the rules are those of rules/alpha.toml; the market is off and on no list"
   assert.deepEqual(RULES.ages, JSON.parse(value("safety.ages")));
   assert.deepEqual(RULES.bannedWords, words("market.offers.banned_words"));
   assert.ok(RULES.bannedWords.length > 50);
+  assert.equal(`"${RULES.earningsHoldDays} days"`, value("goods.earnings_hold"));
+  const c = RULES.corner, corner = (name) => value(`market.corner.${name}`);
+  assert.deepEqual([c.withoutId, c.needsEmail, c.places, c.most, c.sellerFileBytes], ["without_id", "needs_email", "places", "most", "seller_file_bytes"].map((n) => JSON.parse(corner(n))));
+  assert.equal(c.withoutId, false);
+  assert.equal(c.step, Math.round(Number(JSON.parse(corner("step"))) * 100));
+  assert.equal(`"${c.showIdWithinDays} days"`, corner("show_id_within"));
 });
 
 test("purchases, works and their places are read as the runtime wrote them", () => {

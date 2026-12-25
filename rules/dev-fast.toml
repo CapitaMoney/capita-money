@@ -1410,6 +1410,51 @@ status = "example"
 source = "test chain"
 note = "This long without a violation and the ladder of sellers starts again at the warning."
 
+# The 1-cent corner (rule 37, ADR 0153): a ladder of prices, and the one
+# place where somebody without an ID may sell (rule 36). Read by the ledger,
+# the hosts and the app.
+[market.corner.without_id]
+value = false
+status = "default"
+source = "rule 36 (owner O150 2026-12-24: unverified may sell in the 1-cent corner); off: Claude's default, ADR 0153"
+note = "Whether somebody who has not shown an ID may sell, in the corner only. Needs the comparison with recordings known elsewhere (safety.outside_sound) first: else whoever uploads a known song first counts as its owner. false: only verified people sell; they may use the corner as well."
+
+[market.corner.places]
+value = 10
+status = "default"
+source = "owner O150 2026-12-24 (a few places), the number: Claude's default (C143)"
+note = "Works a seller can put into the corner to begin with. Work number n costs at most n steps. Each further verified person who buys there opens the next place."
+
+[market.corner.most]
+value = 100
+status = "default"
+source = "rule 37 (owner O15: 100 items for 1, 2, 3 ... cents), Claude's default"
+note = "Places of one seller at most, however many bought. At most 128."
+
+[market.corner.step]
+value = "0.01"
+status = "decided"
+source = "rule 37 (owner O15, O150): file n costs at most n cents"
+note = "What one place higher adds to the highest price, in Capita."
+
+[market.corner.show_id_within]
+value = "60 days"
+status = "default"
+source = "owner O150 2026-12-24 (after a set time the buyer gets the money back), the time: Claude's default, as market.escrow.max_hold"
+note = "Counted from each purchase: until then the earnings of a seller without an ID wait. Once the ID is shown they are paid; if it never comes, the buyer has the Capita back."
+
+[market.corner.needs_email]
+value = true
+status = "default"
+source = "owner O150 2026-12-24 (anybody with an e-mail may offer)"
+note = "Whether a seller without an ID must have proven an e-mail address to the ledger (credential.prove, ADR 0120). Without it a program could open shops without end. As long as no service states e-mail addresses, nobody without an ID can sell."
+
+[market.corner.seller_file_bytes]
+value = 500000000
+status = "default"
+source = "Claude's default, ADR 0153"
+note = "All works and samples of one seller without an ID together, in bytes: less than market.offers.seller_file_bytes, since such shops cost whoever opens them next to nothing."
+
 # Offers: signed by the seller, kept by any host, checked by every phone
 # (ADR 0090). Read by the hosts and the app, not by the ledger.
 [market.offers.days]

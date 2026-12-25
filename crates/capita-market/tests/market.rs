@@ -24,7 +24,7 @@ use capita_market::banned::Reason;
 use capita_market::catalog::{FolderKeep, Keep, MemoryKeep};
 use capita_market::net::{serve, Asking, Host, MarketError};
 use capita_market::notice::Notice;
-use capita_market::offer::{Kind, Offer};
+use capita_market::offer::{FileRef, Kind, Offer};
 use capita_market::order::{About, Reply};
 use capita_market::phone::{Choice, Payment, PerHost, Phone};
 use capita_market::search::{tiers, Query, Sort};
@@ -1071,4 +1071,224 @@ async fn a_list_that_was_not_built_on_the_own_one_does_not_replace_it() {
     fine(&w.publish(&one, &seller, vec![], &[[3; 32]]).await.unwrap());
     other.sync().await;
     assert_eq!(other.catalog().own(&seller.account).len(), 2);
+}
+
+// ------------------------------------------------- the 1-cent corner
+
+/// A work on place `n` of the corner, sold for `price`.
+fn cheap(id: u8, n: u16, price: u64) -> Offer {
+    Offer {
+        title: format!("Song {id}"),
+        price,
+        corner: Some(n),
+        work: Some(FileRef {
+            id: [id + 100; 32],
+            bytes: 90,
+        }),
+        ..song([id; 32])
+    }
+}
+
+#[tokio::test]
+async fn who_has_shown_no_id_sells_in_the_corner_only_and_only_if_the_rules_say_so() {
+    let mut w = World::new();
+    let new = w.chain.nobody(1);
+    w.chain.place([5; 32], new.account, 1);
+    w.chain.register([6; 32], new.account);
+    let closed = w.phone(1, &[]);
+    assert_eq!(
+        w.publish(&closed, &new, vec![cheap(5, 1, 1)], &[]).await,
+        Err(Fault::MayNotSell)
+    );
+    w.rules.corner.without_id = true;
+    let host = w.host(101);
+    let sells = w.phone(1, &[101]);
+    fine(
+        &w.publish(&sells, &new, vec![cheap(5, 1, 1)], &[])
+            .await
+            .unwrap(),
+    );
+    // Nothing else: no thing, no work outside, no place the ledger does not
+    // name, no price above it.
+    let outside = Offer {
+        id: [6; 32],
+        ..song([6; 32])
+    };
+    for (offer, fault) in [
+        (bike(1), Fault::MayNotSell),
+        (outside, Fault::MayNotSell),
+        (cheap(6, 1, 1), Fault::Field("corner")),
+        (cheap(5, 2, 2), Fault::Field("corner")),
+        (cheap(5, 1, 2), Fault::Field("price")),
+    ] {
+        let got = w.publish(&sells, &new, vec![offer], &[]).await;
+        assert_eq!(got, Err(fault));
+    }
+    // A buyer finds it in the corner and prepares to pay.
+    let buys = w.phone(2, &[101]);
+    buys.sync().await;
+    let corner = Query {
+        corner: true,
+        ..Query::default()
+    };
+    assert_eq!(titles(&buys, &corner), ["Song 5"]);
+    let hash = buys.find(&corner)[0].hash;
+    let choice = Choice {
+        delivery: Delivery::Digital,
+        country: None,
+        address: String::new(),
+        ..post()
+    };
+    let pay = buys.order(&new.account, &hash, choice.clone()).await;
+    assert_eq!(pay.unwrap().amount, 1);
+    // The place is another's meanwhile: said before paying.
+    w.chain.place([5; 32], new.account, 3);
+    assert_eq!(
+        buys.order(&new.account, &hash, choice).await,
+        Err(Fault::Field("corner"))
+    );
+    drop(host);
+}
+
+#[tokio::test]
+async fn who_is_not_verified_any_more_keeps_nothing_outside_the_corner() {
+    let mut w = World::new();
+    w.rules.corner.without_id = true;
+    let host = w.host(101);
+    let sells = w.phone(1, &[101]);
+    let seller = w.chain.member(1, true);
+    w.chain.place([5; 32], seller.account, 1);
+    // Verified: the corner beside everything else.
+    fine(
+        &w.publish(&sells, &seller, vec![bike(1), cheap(5, 1, 1)], &[])
+            .await
+            .unwrap(),
+    );
+    let corner = Query {
+        corner: true,
+        ..Query::default()
+    };
+    let buys = w.phone(2, &[101]);
+    buys.sync().await;
+    assert_eq!(titles(&buys, &corner), ["Song 5"]);
+    assert_eq!(buys.find(&Query::default()).len(), 2);
+    // The verification ran out. Signing the same list again does not help,
+    // and the host drops it.
+    w.chain.member(1, false);
+    assert_eq!(
+        w.publish(&sells, &seller, vec![], &[]).await,
+        Err(Fault::MayNotSell)
+    );
+    host.tend().await;
+    assert!(host.catalog().all(NOW).is_empty());
+    // Without the thing it is a corner like any other.
+    fine(
+        &w.publish(&sells, &seller, vec![], &[[1; 32]])
+            .await
+            .unwrap(),
+    );
+    host.tend().await;
+    assert_eq!(host.catalog().all(NOW).len(), 1);
+}
+
+/// As the ledger does it: known, and still not free to sell.
+#[tokio::test]
+async fn a_new_member_in_the_hold_sells_in_the_corner_until_it_is_over() {
+    let mut w = World::new();
+    let new = w.chain.in_hold(1, NOW - 60);
+    w.chain.place([5; 32], new.account, 1);
+    let got = w.publish(&w.phone(1, &[]), &new, vec![bike(1)], &[]).await;
+    assert_eq!(got, Err(Fault::MayNotSell));
+    w.rules.corner.without_id = true;
+    let sells = w.phone(1, &[]);
+    let got = w.publish(&sells, &new, vec![bike(1)], &[]).await;
+    assert_eq!(got, Err(Fault::MayNotSell));
+    fine(
+        &w.publish(&sells, &new, vec![cheap(5, 1, 1)], &[])
+            .await
+            .unwrap(),
+    );
+    // Its time was over all along; the claim ends it.
+    w.chain.member(1, true);
+    fine(&w.publish(&sells, &new, vec![bike(1)], &[]).await.unwrap());
+}
+
+/// Accounts cost nothing: empty lists of them would fill every host.
+#[tokio::test]
+async fn an_empty_list_without_an_id_takes_no_place_at_a_host() {
+    let mut w = World::new();
+    w.rules.corner.without_id = true;
+    let host = w.host(101);
+    let new = w.chain.nobody(1);
+    let sells = w.phone(1, &[101]);
+    let got = w.publish(&sells, &new, vec![], &[]).await;
+    assert_eq!(got, Err(Fault::MayNotSell));
+    assert!(host.catalog().sellers().is_empty());
+    // Whoever had something there may end it.
+    w.chain.place([5; 32], new.account, 1);
+    fine(
+        &w.publish(&sells, &new, vec![cheap(5, 1, 1)], &[])
+            .await
+            .unwrap(),
+    );
+    fine(&w.publish(&sells, &new, vec![], &[[5; 32]]).await.unwrap());
+    assert!(host.catalog().all(NOW).is_empty());
+}
+
+#[tokio::test]
+async fn files_without_an_id_have_less_room_at_the_hosts() {
+    let mut w = World::new();
+    w.rules.corner.without_id = true;
+    w.rules.corner.seller_file_bytes = 100;
+    let (new, seller) = (w.chain.nobody(1), w.chain.member(3, true));
+    for who in [&new, &seller] {
+        for n in [1, 2] {
+            let id = [n + who.account[0] % 100; 32];
+            w.chain.place(id, who.account, n.into());
+        }
+    }
+    let two = |who: &Member| {
+        [1, 2]
+            .map(|n| cheap(n + who.account[0] % 100, n.into(), 1))
+            .to_vec()
+    };
+    let got = w.publish(&w.phone(1, &[]), &new, two(&new), &[]).await;
+    assert_eq!(got, Err(Fault::TooMuch));
+    let got = w
+        .publish(&w.phone(3, &[]), &seller, two(&seller), &[])
+        .await;
+    fine(&got.unwrap());
+}
+
+#[tokio::test]
+async fn a_package_stands_in_the_corner_with_all_its_works() {
+    let mut w = World::new();
+    w.rules.corner.without_id = true;
+    let new = w.chain.nobody(1);
+    for n in [1, 2] {
+        w.chain.place([n; 32], new.account, n.into());
+    }
+    let id = w.chain.pack(&[[1; 32], [2; 32]], new.account);
+    let package = |steps, price| Offer {
+        price,
+        corner: steps,
+        parts: vec![[1; 32], [2; 32]],
+        ..song(id)
+    };
+    let sells = w.phone(1, &[]);
+    let works = vec![cheap(1, 1, 1), cheap(2, 2, 2)];
+    let with = |p: Offer| [works.clone(), vec![p]].concat();
+    for (p, fault) in [
+        (package(Some(4), 4), Fault::Field("corner")),
+        (package(Some(3), 4), Fault::Field("price")),
+        (package(None, 3), Fault::MayNotSell),
+    ] {
+        let got = w.publish(&sells, &new, with(p), &[]).await;
+        assert_eq!(got, Err(fault));
+    }
+    fine(
+        &w.publish(&sells, &new, with(package(Some(3), 3)), &[])
+            .await
+            .unwrap(),
+    );
 }

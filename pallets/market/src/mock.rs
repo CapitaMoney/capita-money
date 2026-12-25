@@ -37,6 +37,8 @@ pub const T0: u64 = 1_800_000_000;
 parameter_types! {
     pub storage Open: bool = true;
     pub storage CountSales: bool = true;
+    pub storage WithoutId: bool = false;
+    pub const ShowIdWithin: Duration = Duration::from_secs(60 * DAY);
     pub const Escrow: EscrowRules = EscrowRules {
         send_within: Duration::from_secs(7 * DAY),
         release_digital: Duration::from_secs(7 * DAY),
@@ -56,6 +58,8 @@ impl pallet_capita_market::Config for Test {
     type DeciderOrigin = frame_system::EnsureRoot<AccountId32>;
     type Open = Open;
     type CountSales = CountSales;
+    type WithoutId = WithoutId;
+    type ShowIdWithin = ShowIdWithin;
     type Escrow = Escrow;
     type Seller = Seller;
 }
@@ -64,6 +68,8 @@ impl pallet_capita_market::Config for Test {
 pub const NEW_WORK: [u8; 32] = [0xee; 32];
 pub const STOLEN: [u8; 32] = [0xdd; 32];
 pub const FREE_FROM: u64 = T0 + 14 * DAY;
+/// First byte of a work of the 1-cent corner; the second is its place.
+pub const CORNER: u8 = 0xcc;
 pub struct Registry;
 
 impl crate::Goods for Registry {
@@ -75,6 +81,15 @@ impl crate::Goods for Registry {
     }
     fn free_from(item: &[u8; 32]) -> Option<Timestamp> {
         (*item == NEW_WORK).then(|| Timestamp::from_secs(FREE_FROM))
+    }
+    fn corner(item: &[u8; 32], _: &CoreId) -> Option<Amount> {
+        (item[0] == CORNER).then(|| Amount::from_cents(item[1].into()))
+    }
+    fn bought(item: &[u8; 32], seller: &CoreId, buyer: &CoreId, amount: Amount, _: u64) {
+        with(|s| s.bought.push((*item, *seller, *buyer, amount.cents())));
+    }
+    fn returned(_: &CoreId, _: &CoreId, sale: u64) {
+        with(|s| s.returned.push(sale));
     }
     fn allows(account: &CoreId, action: Action, _: Timestamp) -> bool {
         *account != CoreId([66; 32]) || action.banned_from().is_none()
@@ -99,6 +114,10 @@ pub struct State {
     pub moved: BTreeMap<CoreId, CoreId>,
     pub taken: Vec<[u8; 32]>,
     pub catching_up: bool,
+    /// Shown an ID, and in the hold of a new member.
+    pub in_hold: Vec<CoreId>,
+    pub bought: Vec<([u8; 32], CoreId, CoreId, u64)>,
+    pub returned: Vec<u64>,
 }
 
 thread_local! {
@@ -137,6 +156,12 @@ impl crate::Ledger for Book {
     }
     fn verified(account: &CoreId) -> bool {
         with(|l| l.members.contains(account))
+    }
+    fn receives(account: &CoreId) -> bool {
+        Self::verified(account)
+    }
+    fn known(account: &CoreId) -> bool {
+        Self::verified(account) || with(|l| l.in_hold.contains(account))
     }
     fn pay(from: CoreId, to: CoreId, amount: Amount) -> DispatchResult {
         if Self::spendable(&from) < amount || with(|l| l.frozen.contains(&to)) {

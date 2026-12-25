@@ -72,6 +72,23 @@ fn the_fields_have_to_fit_each_other() {
     );
     wrong(|o| o.ways.post[1].zone = o.ways.post[0].zone, "postage");
     wrong(|o| o.ways.post[1].currency = *b"eur", "postage");
+    // In the 1-cent corner: digital works, within the places there are.
+    wrong(|o| o.corner = Some(1), "corner");
+    let corner = |n, price| {
+        let offer = Offer {
+            corner: Some(n),
+            price,
+            ..song([1; 32])
+        };
+        assert_eq!(
+            Offer::from_bytes(&offer.to_bytes().unwrap()).as_ref(),
+            Ok(&offer)
+        );
+        offer.check(&rules)
+    };
+    assert_eq!(corner(100, 100), Ok(()));
+    assert_eq!(corner(3, 4), Err(Fault::Field("price")));
+    assert_eq!(corner(101, 1), Err(Fault::Field("corner")));
     let mut in_person = song([1; 32]);
     in_person.ways.pick_up = true;
     assert_eq!(in_person.check(&rules), Err(Fault::Field("delivery")));

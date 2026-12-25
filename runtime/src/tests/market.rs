@@ -73,21 +73,21 @@ fn phone(net: &MemoryNet, n: u8, open: bool) -> P {
     )
 }
 
-fn raw(n: u8) -> [u8; 32] {
+pub(super) fn raw(n: u8) -> [u8; 32] {
     device(n).2.into()
 }
 
-fn cents_of(n: u8) -> i64 {
+pub(super) fn cents_of(n: u8) -> i64 {
     pallet_capita::Balances::<Runtime>::get(CoreId(raw(n))).cents()
 }
 
-fn spendable(n: u8) -> i64 {
+pub(super) fn spendable(n: u8) -> i64 {
     i64::try_from(Capita::spendable(&CoreId(raw(n))).cents()).unwrap()
 }
 
 /// A member's action. A device key's action always ends well for the chain;
 /// how it went stands in the event, which is where the app looks too.
-fn act(n: u8, call: impl Into<RuntimeCall>) -> sp_runtime::DispatchResult {
+pub(super) fn act(n: u8, call: impl Into<RuntimeCall>) -> sp_runtime::DispatchResult {
     assert_ok!(Executive::apply_extrinsic(device_acts(n, call.into())).expect("the chain takes it"));
     let last = System::events()
         .into_iter()
@@ -113,7 +113,7 @@ fn buy(p: &Payment) -> pallet_capita_market::Call<Runtime> {
 }
 
 /// A verified member with their own device key.
-fn joins(n: u8) {
+pub(super) fn joins(n: u8) {
     let open = device_opens(n, pallet_capita::Call::open {}.into());
     assert_ok!(Executive::apply_extrinsic(open).unwrap());
     let now = Credential::now();
@@ -162,6 +162,7 @@ fn bike() -> Offer {
         age: Some(0),
         label: None,
         parts: vec![],
+        corner: None,
     }
 }
 
@@ -216,7 +217,7 @@ async fn choose(phone: &P, title: &str, delivery: Delivery) -> Result<Payment, F
     phone.order(&one.seller, &one.hash, choice).await
 }
 
-fn sale(number: u64) -> Purchase {
+pub(super) fn sale(number: u64) -> Purchase {
     pallet_capita_market::Purchases::<Runtime>::get(number).unwrap()
 }
 
@@ -626,6 +627,11 @@ fn the_app_reads_purchases_and_works_as_the_runtime_wrote_them() {
         seller: first,
         works: works.to_vec().try_into().unwrap(),
     };
+    // Places 1, 2, 3 and 9; 300 people bought.
+    let shop = capita_goods::corner::Shop {
+        taken: 0b1_0000_0111,
+        buyers: 300,
+    };
     let made = json!({
         "note": "Written by runtime/src/tests/market.rs. Do not edit.",
         "package": {
@@ -633,6 +639,12 @@ fn the_app_reads_purchases_and_works_as_the_runtime_wrote_them() {
             "name": hex(&name),
             "bytes": hex(&package.encode()),
             "at": hex(&pallet_capita_works::Packages::<Runtime>::hashed_key_for(name)),
+        },
+        "corner": {
+            "shop": hex(&shop.encode()),
+            "shopAt": hex(&pallet_capita_works::Shops::<Runtime>::hashed_key_for(first)),
+            "place": hex(&300_u16.encode()),
+            "placeAt": hex(&pallet_capita_works::Places::<Runtime>::hashed_key_for(first, item)),
         },
         "account": hex(&seller.0),
         "first": hex(&first.0),
@@ -677,7 +689,7 @@ fn the_apps_calls_of_the_market_are_the_runtimes() {
     let v = &v["calls"];
     let account: [u8; 32] = core::array::from_fn(|i| u8::try_from(i).unwrap());
     let number = 300;
-    let calls: [(&Value, RuntimeCall); 11] = [
+    let calls: [(&Value, RuntimeCall); 14] = [
         (
             &v["marketBuy"]["call"],
             Call::buy {
@@ -702,6 +714,29 @@ fn the_apps_calls_of_the_market_are_the_runtimes() {
         (&v["marketCancel"], Call::cancel { number }.into()),
         (&v["marketGiveBack"], Call::give_back { number }.into()),
         (&v["marketSettle"], Call::settle { number }.into()),
+        (
+            &v["marketSettleMany"],
+            Call::settle_many {
+                numbers: vec![number, 301].try_into().unwrap(),
+            }
+            .into(),
+        ),
+        (
+            &v["worksEnter"],
+            pallet_capita_works::Call::enter {
+                works: vec![ContentHash([0xaa; 32]), ContentHash([0xbb; 32])]
+                    .try_into()
+                    .unwrap(),
+            }
+            .into(),
+        ),
+        (
+            &v["worksLeave"],
+            pallet_capita_works::Call::leave {
+                works: vec![ContentHash([0xaa; 32])].try_into().unwrap(),
+            }
+            .into(),
+        ),
         (
             &v["worksOffer"]["call"],
             pallet_capita_works::Call::offer {

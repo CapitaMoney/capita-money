@@ -15,6 +15,7 @@
 //! transactions through every check, and identity by credentials on the two
 //! Duniter pallets.
 
+mod corner;
 mod market;
 mod petition;
 mod ratings;
@@ -3701,6 +3702,10 @@ fn the_checking_service_speaks_the_language_of_the_chain() {
     for (file, bytes) in [
         ("case-5.key", Cases::<Runtime>::hashed_key_for(5)),
         ("work-2.key", Works::<Runtime>::hashed_key_for(check.item)),
+        (
+            "place-9-2.key",
+            pallet_capita_works::Places::<Runtime>::hashed_key_for(CoreId([9; 32]), check.item),
+        ),
         ("found.extrinsic", found),
     ] {
         let path = format!(
@@ -4090,6 +4095,21 @@ fn what_was_estimated_by_hand_is_enough() {
                     pallet_capita_market::SETTLED_PER_BLOCK,
                 ),
                 Measured::market_block_of_packages(),
+            ),
+            (
+                "market.buy, a package of the 1-cent corner",
+                Market::buy_weight(),
+                Measured::corner_buy_package(),
+            ),
+            (
+                "market.confirm, a package of the 1-cent corner",
+                Market::step_weight(),
+                Measured::corner_confirm_package(),
+            ),
+            (
+                "works.enter",
+                Works::places_weight(20),
+                Measured::works_enter(),
             ),
             ("works.pack", Works::pack_weight(), Measured::works_pack()),
             (

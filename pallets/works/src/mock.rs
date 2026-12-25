@@ -4,13 +4,15 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use capita_core::types::{AccountId as CoreId, Duration, Share, Timestamp};
+use capita_core::types::{AccountId as CoreId, Amount, Duration, Share, Timestamp};
+use capita_goods::corner::CornerParams;
 use capita_goods::GoodsParams;
 use frame_support::weights::Weight;
 use frame_support::{derive_impl, parameter_types};
 use sp_runtime::{traits::IdentityLookup, AccountId32, BuildStorage};
 
 use crate as pallet_capita_works;
+use crate::Selling;
 
 type Block = frame_system::mocking::MockBlock<Test>;
 
@@ -50,21 +52,33 @@ parameter_types! {
     };
 }
 
+parameter_types! {
+    pub Corner: CornerParams = CornerParams {
+        places: 3,
+        most: 5,
+        step: Amount::from_cents(1),
+        show_id_within: Duration::from_secs(60 * DAY),
+        needs_email: true,
+    };
+}
+
 impl pallet_capita_works::Config for Test {
     type Accounts = Book;
     type Paused = frame_support::traits::ConstBool<false>;
     type DeciderOrigin = frame_system::EnsureRoot<AccountId32>;
     type RegistryOrigin = frame_system::EnsureRoot<AccountId32>;
     type Rules = Rules;
+    type Corner = Corner;
     type UnsignedPriority = frame_support::traits::ConstU64<10>;
 }
 
-/// The accounts of the tests: 1 to 99 are members, a moved one has another
-/// first key.
+/// The accounts of the tests: 1 to 99 are members, 100 to 199 have shown no
+/// ID yet, a moved one has another first key.
 #[derive(Default)]
 pub struct State {
     pub now: u64,
     pub first: BTreeMap<CoreId, CoreId>,
+    pub verified: Vec<CoreId>,
 }
 
 thread_local! {
@@ -84,8 +98,13 @@ impl crate::Accounts for Book {
     fn first(account: &CoreId) -> CoreId {
         with(|s| s.first.get(account).copied().unwrap_or(*account))
     }
-    fn may_sell(account: &CoreId) -> bool {
-        account.0[0] < 100
+    fn selling(account: &CoreId) -> Option<Selling> {
+        match account.0[0] {
+            0..=99 => Some(Selling::Freely),
+            _ if with(|s| s.verified.contains(account)) => Some(Selling::Freely),
+            100..=199 => Some(Selling::InCorner),
+            _ => None,
+        }
     }
     fn weight() -> Weight {
         Weight::zero()

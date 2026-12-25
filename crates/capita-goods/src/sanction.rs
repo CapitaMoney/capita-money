@@ -323,6 +323,49 @@ impl Record {
         }
     }
 
+    /// One record of two for the same person: all violations count that have
+    /// not run out by `now`, and the longer ban of each kind stays.
+    #[must_use]
+    pub fn with(&self, other: &Self, ladder: Ladder, now: Timestamp) -> Self {
+        // A clock that cannot be read forgives nothing.
+        let counts = |r: &Self| r.position_at(ladder, now).unwrap_or(r.position);
+        let position = counts(self).saturating_add(counts(other));
+        Self {
+            position,
+            last: self.last.max(other.last).filter(|_| position > 0),
+            selling_until: self.selling_until.max(other.selling_until),
+            full_until: self.full_until.max(other.full_until),
+        }
+    }
+
+    /// The record of somebody who shows only now who they are. A ban is meant
+    /// for a person, and until `now` nobody was known who could have served
+    /// it: so what was running at the last violation runs from now on, and so
+    /// do the clean years. The violations stay counted as they are, unless
+    /// the clean years are over already.
+    pub fn known_from(&self, ladder: Ladder, now: Timestamp) -> Result<Self, GoodsError> {
+        let Some(last) = self.last else {
+            return Ok(*self);
+        };
+        if self.position_at(ladder, now)? == 0 {
+            return Ok(*self);
+        }
+        let late = now.duration_since(last).map_err(|_| GoodsError::Clock)?;
+        let from_now = |until: Option<Timestamp>| {
+            until
+                .filter(|u| *u > last)
+                .map(|u| u.checked_add(late))
+                .transpose()
+                .map_err(|_| GoodsError::Calendar)
+        };
+        Ok(Self {
+            position: self.position,
+            last: Some(now),
+            selling_until: from_now(self.selling_until)?,
+            full_until: from_now(self.full_until)?,
+        })
+    }
+
     /// What sellers see.
     pub fn trust(&self, ladder: Ladder, now: Timestamp) -> Result<Trust, GoodsError> {
         Ok(if self.position_at(ladder, now)? == 0 {

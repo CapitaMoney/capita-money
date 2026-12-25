@@ -66,8 +66,15 @@ pub trait Ledger {
     fn gone(account: &CoreId) -> bool;
     /// Whether `account` is in normal operation: not locked, not closed.
     fn active(account: &CoreId) -> bool;
-    /// Whether a verified person stands behind `account`.
+    /// Whether a verified person stands behind `account`, a new member after
+    /// the claim that ends the hold: who may sell freely.
     fn verified(account: &CoreId) -> bool;
+    /// Whether `account` may be paid for a sale: its holder has shown an ID,
+    /// and the time of the hold is over, claimed since or not.
+    fn receives(account: &CoreId) -> bool;
+    /// Whether its holder has shown an ID, also while the hold of a new
+    /// member still runs: then the earnings wait for its end.
+    fn known(account: &CoreId) -> bool;
     /// Pays `amount` from `from` to `to`, with the checks of a payment.
     fn pay(from: CoreId, to: CoreId, amount: Amount) -> DispatchResult;
     /// A paid sale, for the market revenue of the payout schedule.
@@ -87,14 +94,24 @@ pub trait Goods {
     fn taken(item: &[u8; 32], seller: &CoreId) -> bool;
     /// Until when the earnings of `item` are held, if it is a new work.
     fn free_from(item: &[u8; 32]) -> Option<Timestamp>;
+    /// The most `item` of `seller` (first key) may cost in the 1-cent corner,
+    /// if it stands there (ADR 0153).
+    fn corner(item: &[u8; 32], seller: &CoreId) -> Option<Amount>;
+    /// `buyer`, a verified person, has `item` of `seller` (first keys) for
+    /// `amount`: that may open the seller's next place there.
+    fn bought(item: &[u8; 32], seller: &CoreId, buyer: &CoreId, amount: Amount, sale: u64);
+    /// The buyer has the Capita of `sale` back after all: the place it opened
+    /// closes again.
+    fn returned(seller: &CoreId, buyer: &CoreId, sale: u64);
     /// Whether another ladder allows `account` to do `action` at `now`.
     /// `account` is the first key it had: one person, one account, so a ban
     /// survives a new key and a new verification.
     fn allows(account: &CoreId, action: capita_goods::sanction::Action, now: Timestamp) -> bool;
     /// The most [`Goods::allows`] costs.
     fn weight() -> Weight;
-    /// The most [`Goods::for_sale`] costs, or [`Goods::taken`] and
-    /// [`Goods::free_from`] together: one item may stand for many works.
+    /// The most [`Goods::for_sale`] and [`Goods::corner`] cost together, or
+    /// [`Goods::taken`], [`Goods::free_from`] and [`Goods::bought`]: one item
+    /// may stand for many works.
     fn item_weight() -> Weight;
 }
 
@@ -108,6 +125,11 @@ impl Goods for () {
     fn free_from(_: &[u8; 32]) -> Option<Timestamp> {
         None
     }
+    fn corner(_: &[u8; 32], _: &CoreId) -> Option<Amount> {
+        None
+    }
+    fn bought(_: &[u8; 32], _: &CoreId, _: &CoreId, _: Amount, _: u64) {}
+    fn returned(_: &CoreId, _: &CoreId, _: u64) {}
     fn allows(_: &CoreId, _: capita_goods::sanction::Action, _: Timestamp) -> bool {
         true
     }
@@ -123,12 +145,14 @@ impl Goods for () {
 const DAY: u64 = 86_400;
 /// Sales one block settles by itself.
 pub const SETTLED_PER_BLOCK: u32 = 5;
+/// Sales one call can settle ([`Pallet::settle_many`]).
+pub const MOST_AT_ONCE: u32 = 20;
 /// Empty days one block looks through at most (after a standstill).
 const DAYS_PER_BLOCK: u32 = 10;
 
 #[frame_support::pallet]
 pub mod pallet {
-    use super::{Goods, Ledger, DAY, DAYS_PER_BLOCK, SETTLED_PER_BLOCK};
+    use super::{Goods, Ledger, DAY, DAYS_PER_BLOCK, MOST_AT_ONCE, SETTLED_PER_BLOCK};
     use capita_core::escrow::{Delivery, EscrowError, EscrowRules, Purchase, Stage, Step, Verdict};
     use capita_core::types::{AccountId as CoreId, Amount, Duration, Timestamp};
     use capita_goods::sanction::{Action, Ladder, Offence, Record, Sanction};
@@ -156,6 +180,12 @@ pub mod pallet {
         /// Whether paid sales count as market revenue
         /// (`market.count_sales`).
         type CountSales: Get<bool>;
+        /// Whether somebody who has not shown an ID may sell in the 1-cent
+        /// corner (`market.corner.without_id`).
+        type WithoutId: Get<bool>;
+        /// How long after a purchase their earnings wait for the ID
+        /// (`market.corner.show_id_within`).
+        type ShowIdWithin: Get<Duration>;
         /// The times of a sale (`market.escrow.*`).
         type Escrow: Get<EscrowRules>;
         /// The ladder of sellers (`market.seller.*`).
@@ -238,6 +268,9 @@ pub mod pallet {
         Postponed { number: u64, due: Timestamp },
         /// The buyer's account was closed under the sale: it ends unpaid.
         BuyerGone { number: u64 },
+        /// One sale of many was not settled; `why` is what
+        /// [`Pallet::settle`] would have said.
+        NotSettled { number: u64, why: DispatchError },
         /// The decider put a violation on the record of a seller.
         Sanctioned { seller: CoreId, sanction: Sanction },
         /// The decider took the last violation back.
@@ -254,8 +287,12 @@ pub mod pallet {
         NotEnough,
         /// Buyer and seller are the same.
         OwnGoods,
-        /// Only a verified person sells.
+        /// Only a verified person sells, or somebody without an ID what stands
+        /// in their 1-cent corner.
         SellerNotVerified,
+        /// The seller has not shown an ID: a download, and for no more than
+        /// its place in the 1-cent corner allows.
+        AboveStep,
         /// The seller may not sell now.
         SellerBanned,
         /// The buyer may not buy now.
@@ -272,7 +309,8 @@ pub mod pallet {
         Ended,
         /// Not possible at this stage.
         WrongStage,
-        /// Buyer or seller are still locked, or not verified.
+        /// Not payable yet: buyer or seller are locked, or not verified, or the
+        /// earnings are still held.
         StillUnpaid,
         /// The caller's account is locked.
         Locked,
@@ -324,7 +362,18 @@ pub mod pallet {
             ensure!(buyer != seller, Error::<T>::OwnGoods);
             let now = T::Ledger::now();
             let shop = Self::first(&seller);
-            ensure!(T::Ledger::verified(&seller), Error::<T>::SellerNotVerified);
+            if !T::Ledger::verified(&seller) {
+                // Rule 36: everyone can sell, in the corner; only the
+                // verified receive (`step`).
+                let most = T::WithoutId::get()
+                    .then(|| T::Goods::corner(&item, &shop))
+                    .flatten()
+                    .ok_or(Error::<T>::SellerNotVerified)?;
+                ensure!(
+                    amount <= most && delivery == Delivery::Digital,
+                    Error::<T>::AboveStep
+                );
+            }
             ensure!(
                 !T::Ledger::gone(&seller) && Self::allows(&shop, Action::Sell, now),
                 Error::<T>::SellerBanned
@@ -460,23 +509,14 @@ pub mod pallet {
         }
 
         /// Settle a sale whose time is over now, instead of waiting for the
-        /// block hook of the next day – also one the ledger could not pay
-        /// and tries again later. Anybody may.
+        /// block hook of the next day – also one that is the seller's already
+        /// and could not be paid: an account was locked, or the seller had
+        /// not shown an ID. Anybody may.
         #[pallet::call_index(8)]
         #[pallet::weight(Pallet::<T>::step_weight())]
         pub fn settle(origin: OriginFor<T>, number: u64) -> DispatchResult {
             ensure_signed(origin)?;
-            if !Unpaid::<T>::contains_key(number) {
-                return Self::time_up(number);
-            }
-            let sale = Purchases::<T>::get(number).ok_or(Error::<T>::UnknownSale)?;
-            // Its time was over long ago: `due` is only the next try.
-            let due = T::Ledger::now();
-            Self::write(number, &sale, Purchase { due, ..sale })?;
-            Self::time_up(number)?;
-            // Refused as a whole: asking uses up none of the ledger's tries.
-            ensure!(!Unpaid::<T>::contains_key(number), Error::<T>::StillUnpaid);
-            Ok(())
+            Self::settle_one(number)
         }
 
         /// The decider finds a violation in a complaint the seller ended by
@@ -487,6 +527,25 @@ pub mod pallet {
         pub fn sanction(origin: OriginFor<T>, number: u64) -> DispatchResult {
             T::DeciderOrigin::ensure_origin(origin)?;
             Self::violation(number)
+        }
+
+        /// Settle many sales, each as [`Pallet::settle`] would: what a seller
+        /// sends who has just shown an ID. One that cannot be settled is
+        /// named in an event and stops none of the others.
+        #[pallet::call_index(10)]
+        #[pallet::weight(Pallet::<T>::step_weight()
+            .saturating_mul(u64::try_from(numbers.len()).unwrap_or(u64::MAX).max(1)))]
+        pub fn settle_many(
+            origin: OriginFor<T>,
+            numbers: BoundedVec<u64, ConstU32<MOST_AT_ONCE>>,
+        ) -> DispatchResult {
+            ensure_signed(origin)?;
+            for number in numbers {
+                if let Err(why) = with_storage_layer(|| Self::settle_one(number)) {
+                    Self::deposit_event(Event::NotSettled { number, why });
+                }
+            }
+            Ok(())
         }
     }
 
@@ -525,6 +584,35 @@ pub mod pallet {
                 && T::Goods::allows(first, action, now)
         }
 
+        /// `account` (first key) has shown an ID: violations of the time
+        /// before are the person's now, and their bans begin (ADR 0153).
+        pub fn known(account: &CoreId) {
+            let Some(record) = Sellers::<T>::get(account) else {
+                return;
+            };
+            if let Ok(record) = record.known_from(T::Seller::get(), T::Ledger::now()) {
+                Sellers::<T>::insert(account, record);
+            }
+        }
+
+        /// The person behind `account` moves here from another one, `person`
+        /// (first keys): one person, one record.
+        pub fn joined(person: &CoreId, account: &CoreId) {
+            Self::known(account);
+            let Some(more) = Sellers::<T>::take(account) else {
+                return;
+            };
+            let (ladder, now) = (T::Seller::get(), T::Ledger::now());
+            Sellers::<T>::mutate(person, |record| {
+                *record = Some(record.unwrap_or(Record::CLEAN).with(&more, ladder, now));
+            });
+        }
+
+        /// The most [`Pallet::known`] or [`Pallet::joined`] costs.
+        pub fn known_weight() -> Weight {
+            T::DbWeight::get().reads_writes(3, 3)
+        }
+
         /// Puts the violation found in a sale on the seller's record.
         fn violation(number: u64) -> DispatchResult {
             let sale = Purchases::<T>::get(number).ok_or(Error::<T>::UnknownSale)?;
@@ -539,19 +627,58 @@ pub mod pallet {
             Ok(())
         }
 
+        /// What is due by its time, or already the seller's.
+        fn settle_one(number: u64) -> DispatchResult {
+            let sale = Purchases::<T>::get(number).ok_or(Error::<T>::UnknownSale)?;
+            if sale.stage != Stage::Accepted {
+                return Self::time_up(number);
+            }
+            // Its time was over long ago: `due` is only the next try.
+            let due = T::Ledger::now();
+            Self::write(number, &sale, Purchase { due, ..sale })?;
+            Self::time_up(number)?;
+            // Refused as a whole: asking uses up none of the ledger's tries.
+            ensure!(
+                Purchases::<T>::get(number).is_none_or(|s| s.stage != Stage::Accepted),
+                Error::<T>::StillUnpaid
+            );
+            Ok(())
+        }
+
         /// One step of a sale, with the money that moves in it.
         fn step(number: u64, sale: Purchase, step: Step) -> DispatchResult {
             let free = T::Goods::free_from(&sale.item);
             let now = T::Ledger::now();
+            let shop = Self::first(&sale.seller);
+            let rules = T::Escrow::get();
             let mut next = sale
-                .after(step, &T::Escrow::get(), free, now)
+                .after(step, &rules, free, now)
                 .map_err(Error::<T>::from)?;
-            // Nobody is paid for somebody else's work.
-            if next.stage == Stage::Paid && T::Goods::taken(&sale.item, &Self::first(&sale.seller))
-            {
-                next = sale
-                    .after(Step::GiveBack, &T::Escrow::get(), None, now)
-                    .map_err(Error::<T>::from)?;
+            if next.stage == Stage::Paid {
+                let seller = T::Ledger::resolve(&sale.seller);
+                if T::Goods::taken(&sale.item, &shop) {
+                    // Nobody is paid for somebody else's work.
+                    next = sale
+                        .after(Step::GiveBack, &rules, None, now)
+                        .map_err(Error::<T>::from)?;
+                } else if !T::Ledger::receives(&seller) {
+                    // Everyone can sell, only the verified receive (rule 36).
+                    next = sale
+                        .without_id(T::ShowIdWithin::get(), &rules, now)
+                        .map_err(Error::<T>::from)?;
+                    // The ID came in time, only the hold of a new member
+                    // still runs: that takes nothing from the seller.
+                    if next.stage == Stage::Refunded && T::Ledger::known(&seller) {
+                        next = sale
+                            .unpaid(Duration::from_secs(0), now)
+                            .map_err(Error::<T>::from)?;
+                        Self::count(number, &sale, &shop);
+                        return Self::again(number, &sale, next);
+                    }
+                }
+            }
+            if matches!(next.stage, Stage::Accepted | Stage::Paid) {
+                Self::count(number, &sale, &shop);
             }
             // No fault of buyer or seller: nothing happens until it can.
             ensure!(
@@ -570,7 +697,11 @@ pub mod pallet {
             if next.stage == Stage::Refunded {
                 Self::release(&T::Ledger::resolve(&sale.buyer), sale.amount);
                 // Nobody paid this order: somebody else may.
-                Orders::<T>::remove(Self::first(&sale.seller), sale.order);
+                Orders::<T>::remove(shop, sale.order);
+                if sale.stage == Stage::Accepted {
+                    let buyer = T::Ledger::resolve(&sale.buyer);
+                    T::Goods::returned(&shop, &Self::first(&buyer), number);
+                }
             }
             Self::write(number, &sale, next)?;
             Self::deposit_event(Event::Changed {
@@ -579,6 +710,15 @@ pub mod pallet {
                 due: next.due,
             });
             Ok(())
+        }
+
+        /// The goods are the buyer's for good: a sale of the corner may open
+        /// the seller's next place, once per verified buyer.
+        fn count(number: u64, sale: &Purchase, shop: &CoreId) {
+            let buyer = T::Ledger::resolve(&sale.buyer);
+            if sale.stage != Stage::Accepted && T::Ledger::verified(&buyer) {
+                T::Goods::bought(&sale.item, shop, &Self::first(&buyer), sale.amount, number);
+            }
         }
 
         /// `next` could not be settled now. The ledger tries again, each time
@@ -711,7 +851,7 @@ pub mod pallet {
         /// read; eight entries written.
         pub fn buy_weight() -> Weight {
             T::DbWeight::get()
-                .reads_writes(14, 8)
+                .reads_writes(16, 8)
                 .saturating_add(T::Goods::weight().saturating_mul(2))
                 .saturating_add(T::Goods::item_weight())
                 .saturating_add(Weight::from_parts(620_000_000, 6_656))
@@ -722,7 +862,7 @@ pub mod pallet {
         /// written, and the payment.
         pub fn step_weight() -> Weight {
             T::DbWeight::get()
-                .reads_writes(13, 10)
+                .reads_writes(19, 12)
                 .saturating_add(T::Goods::item_weight())
                 .saturating_add(Weight::from_parts(300_000_000, 3_648))
                 .saturating_add(T::Ledger::pay_weight())

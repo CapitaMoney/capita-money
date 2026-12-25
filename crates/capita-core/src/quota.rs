@@ -37,6 +37,10 @@ pub enum Sender {
     /// An account a verified person stands behind: one person, one account,
     /// one quota.
     Person,
+    /// A seller without an ID who answers a purchase that waits for them
+    /// (ADR 0153): the number of a person, counted apart, so that many
+    /// buyers use up nothing of what a new key has to show its ID with.
+    Answer,
     /// A key nobody stands behind yet. It may only open an account and
     /// present its claim.
     NewKey,
@@ -59,7 +63,7 @@ impl Limits {
     pub const fn per_day(&self, sender: Sender) -> Option<u32> {
         match sender {
             Sender::Service => None,
-            Sender::Person => Some(self.person_per_day),
+            Sender::Person | Sender::Answer => Some(self.person_per_day),
             Sender::NewKey => Some(self.new_key_per_day),
         }
     }

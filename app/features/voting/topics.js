@@ -89,6 +89,7 @@ export const TOPICS = Object.freeze({
   "chat-ratings": "Ratings of messages",
   "signed-content": "Texts in the app",
   "large-files": "Large files",
+  "one-cent-corner": "The 1-cent corner",
   "funnel-notice": "Notice about collected payouts",
   "holders": "Several key holders",
   "signed-releases": "New versions of the software",

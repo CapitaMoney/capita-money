@@ -1473,6 +1473,51 @@ status = "default"
 source = "Claude's default, as goods.reset_after (rule 27)"
 note = "This long without a violation and the ladder of sellers starts again at the warning."
 
+# The 1-cent corner (rule 37, ADR 0153): a ladder of prices, and the one
+# place where somebody without an ID may sell (rule 36). Read by the ledger,
+# the hosts and the app.
+[market.corner.without_id]
+value = false
+status = "default"
+source = "rule 36 (owner O150 2026-12-24: unverified may sell in the 1-cent corner); off: Claude's default, ADR 0153"
+note = "Whether somebody who has not shown an ID may sell, in the corner only. Needs the comparison with recordings known elsewhere (safety.outside_sound) first: else whoever uploads a known song first counts as its owner. false: only verified people sell; they may use the corner as well."
+
+[market.corner.places]
+value = 10
+status = "default"
+source = "owner O150 2026-12-24 (a few places), the number: Claude's default (C143)"
+note = "Works a seller can put into the corner to begin with. Work number n costs at most n steps. Each further verified person who buys there opens the next place."
+
+[market.corner.most]
+value = 100
+status = "default"
+source = "rule 37 (owner O15: 100 items for 1, 2, 3 ... cents), Claude's default"
+note = "Places of one seller at most, however many bought. At most 128."
+
+[market.corner.step]
+value = "0.01"
+status = "decided"
+source = "rule 37 (owner O15, O150): file n costs at most n cents"
+note = "What one place higher adds to the highest price, in Capita."
+
+[market.corner.show_id_within]
+value = "60 days"
+status = "default"
+source = "owner O150 2026-12-24 (after a set time the buyer gets the money back), the time: Claude's default, as market.escrow.max_hold"
+note = "Counted from each purchase: until then the earnings of a seller without an ID wait. Once the ID is shown they are paid; if it never comes, the buyer has the Capita back."
+
+[market.corner.needs_email]
+value = true
+status = "default"
+source = "owner O150 2026-12-24 (anybody with an e-mail may offer)"
+note = "Whether a seller without an ID must have proven an e-mail address to the ledger (credential.prove, ADR 0120). Without it a program could open shops without end. As long as no service states e-mail addresses, nobody without an ID can sell."
+
+[market.corner.seller_file_bytes]
+value = 500000000
+status = "default"
+source = "Claude's default, ADR 0153"
+note = "All works and samples of one seller without an ID together, in bytes: less than market.offers.seller_file_bytes, since such shops cost whoever opens them next to nothing."
+
 # Offers: signed by the seller, kept by any host, checked by every phone
 # (ADR 0090). Read by the hosts and the app, not by the ledger.
 [market.offers.days]
@@ -2153,6 +2198,13 @@ source = "rules 2, 7, 27, 28, 36, 43; ADR 0090 (Claude's design)"
 code = ["crates/capita-market/src/shelf.rs", "crates/capita-market/src/chain.rs", "crates/capita-market/src/search.rs", "crates/capita-market/src/net.rs"]
 
 [[register]]
+id = "one-cent-corner"
+rule = "The 1-cent corner is a ladder of prices: a seller has market.corner.places places, work number n costs at most n times market.corner.step, and every further verified person who bought there opens the next place, up to market.corner.most. A package costs at most what its works may cost together and takes no place. Whoever has not shown an ID sells here and nowhere else, digital works only, and only if market.corner.without_id is on; the earnings wait for the ID until market.corner.show_id_within after each purchase, then the buyer has the Capita back. Violations are counted one by one while nobody is known and stand on the person's record from the day the ID is shown; a ban begins to run then. An account with a shop does not take over another one; the violations of one without a shop are the person's when it does."
+status = "default"
+source = "rules 36 and 37 (owner O15, O150); ADR 0153 (Claude's design)"
+code = ["crates/capita-goods/src/corner.rs", "crates/capita-core/src/escrow.rs", "pallets/works/src/lib.rs", "pallets/market/src/lib.rs", "runtime/src/market.rs", "crates/capita-market/src/offer.rs"]
+
+[[register]]
 id = "market-orders"
 rule = "What was ordered and where it goes only the seller can read: the letter travels sealed, and the 32 bytes of the order on the ledger are its fingerprint. A host takes a letter only for an order that is paid on the ledger. The seller's phone compares payment, letter and offer before anything is sent."
 status = "default"
@@ -2252,7 +2304,7 @@ planned = "chain spec of the beta (set of block authors)"
 
 [[register]]
 id = "spam-quota"
-rule = "No fees. Every verified person may send a free number of transactions per day (spam.person_per_day); whoever sent less today comes first. A key without a person may only open an account, present its claim and ask for, withdraw or complete the move of a lost account – a few times a day (spam.new_key_per_day), and a block takes only so many such transactions (spam.new_keys_per_block). The key of the authority is not counted. The same at both ways into the chain: signed transactions and the actions of device keys. ADR 0029."
+rule = "No fees. Every verified person may send a free number of transactions per day (spam.person_per_day); whoever sent less today comes first. A key without a person may only open an account, present its claim and ask for, withdraw or complete the move of a lost account, and – while market.corner.without_id is on – offer works in the 1-cent corner – a few times a day (spam.new_key_per_day), and a block takes only so many such transactions (spam.new_keys_per_block). The key of the authority is not counted. The same at both ways into the chain: signed transactions and the actions of device keys. ADR 0029."
 status = "decided"
 source = "owner 2026-11-15, diary 32, diary 12"
 code = ["crates/capita-core/src/quota.rs", "pallets/quota/src/lib.rs", "runtime/src/quota.rs", "runtime/src/nonce.rs", "pallets/keys/src/lib.rs"]

@@ -10,6 +10,7 @@ use capita_chat::check::Dalek;
 use capita_chat::Denied;
 use capita_chat_net::live::{entry, entry2, read, twox64_entry, LiveChain, ReadRules, Source};
 use capita_chat_net::Clock;
+use capita_core::account::AccountState;
 use capita_core::escrow::Purchase;
 use capita_core::types::Timestamp;
 use capita_goods::sanction::{Action, Record};
@@ -42,6 +43,15 @@ pub struct Package {
     pub seller: Account,
     /// The works, in ascending order.
     pub works: Vec<[u8; 32]>,
+}
+
+/// Who sells, as [`Ledger::seller`] answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Seller {
+    /// The first key of the account.
+    pub first: Account,
+    /// Has not shown an ID (rule 36): sells in the 1-cent corner alone.
+    pub without_id: bool,
 }
 
 /// The ledger as the market asks it.
@@ -102,22 +112,34 @@ impl Ledger {
 
     /// Whether the account may sell (rules 21, 27, 36): a verified person,
     /// in their one account, not locked, no selling ban from the market or
-    /// the copyright ladder. Answers the account's first key.
+    /// the copyright ladder. While `rules` let people sell without an ID
+    /// (`market.corner.without_id`), also an account nobody has shown one
+    /// for: in the 1-cent corner.
     ///
     /// # Errors
     /// [`Fault::MayNotSell`], [`Fault::NotNow`].
-    pub async fn seller(&self, account: &Account) -> Result<Account, Fault> {
+    pub async fn seller(&self, account: &Account, rules: &MarketRules) -> Result<Seller, Fault> {
         self.chain.refresh(*account).await;
         if !self.chain.knows(account) {
             return Err(Fault::NotNow);
         }
         let now = self.now();
         let today = u32::try_from(now.checked_div(86_400).unwrap_or(0)).unwrap_or(u32::MAX);
-        match capita_chat::rights::may_post(&self.chain, account, today) {
+        let without_id = match capita_chat::rights::may_post(&self.chain, account, today) {
             // A ban of the chat is none of the market.
-            Ok(_) | Err(Denied::PostingBan { .. }) => {}
+            Ok(_) | Err(Denied::PostingBan { .. }) => false,
+            Err(Denied::NotVerified) if rules.corner.without_id => true,
             Err(_) => return Err(Fault::MayNotSell),
+        };
+        // A new member sells as the ledger lets them: freely from the claim on
+        // that ends the hold.
+        let state: Option<AccountState> =
+            asked(read(&*self.source, entry("Capita", "Accounts", account)).await)?;
+        let in_hold = state.is_some_and(|s| s.held_until.is_some());
+        if in_hold && !rules.corner.without_id {
+            return Err(Fault::MayNotSell);
         }
+        let without_id = without_id || in_hold;
         let first = self.first(account).await?;
         for (pallet, item) in [("Market", "Sellers"), ("Works", "Records")] {
             let record: Option<Record> =
@@ -126,17 +148,22 @@ impl Ledger {
                 return Err(Fault::MayNotSell);
             }
         }
-        Ok(first)
+        Ok(Seller { first, without_id })
     }
 
     /// Whether a shelf is its seller's: signed by a key the account has
-    /// now, and the account may sell. Answers the account's first key.
+    /// now, and the account may sell.
     ///
     /// # Errors
     /// What does not hold.
-    pub async fn shelf(&self, signed: &SignedShelf, audience: &Audience) -> Result<Account, Fault> {
+    pub async fn shelf(
+        &self,
+        signed: &SignedShelf,
+        rules: &MarketRules,
+        audience: &Audience,
+    ) -> Result<Seller, Fault> {
         let s = &signed.shelf;
-        let first = self.seller(&s.account).await?;
+        let seller = self.seller(&s.account, rules).await?;
         let info = self.chain.account(&s.account).ok_or(Fault::NotNow)?;
         if !info.keys.contains(&s.signer) {
             return Err(Fault::KeyNotOnAccount);
@@ -151,10 +178,10 @@ impl Ledger {
             |o| trusted.origins.iter().any(|t| t.as_slice() == o),
         )
         .map_err(|_| Fault::BadSignature)?;
-        Ok(first)
+        Ok(seller)
     }
 
-    /// Whether the registry lets this seller (first key) sell the offer: a
+    /// Whether the registry lets this seller sell the offer: a
     /// digital work has to be registered as theirs (rules 27, 28), and what
     /// is no digital work must not carry the id of one. The ledger itself
     /// takes any id it does not know (ADR 0058), so this check is what keeps
@@ -164,9 +191,24 @@ impl Ledger {
     /// them is still the seller's is asked for its own offer, which is on the
     /// same shelf ([`Offer::goes_with`]), and by the ledger at the purchase.
     ///
+    /// Who has shown no ID offers nothing outside the 1-cent corner, and a
+    /// work stands there on the place the ledger names (ADR 0153).
+    ///
     /// # Errors
-    /// [`Fault::NotRegistered`], [`Fault::NotNow`].
-    pub async fn work(&self, offer: &Offer, first: &Account) -> Result<(), Fault> {
+    /// [`Fault::NotRegistered`], [`Fault::MayNotSell`], [`Fault::Field`]
+    /// („corner"), [`Fault::NotNow`].
+    pub async fn work(&self, offer: &Offer, seller: &Seller) -> Result<(), Fault> {
+        let first = &seller.first;
+        if seller.without_id && offer.corner.is_none() {
+            return Err(Fault::MayNotSell);
+        }
+        if offer.corner.is_some() && !offer.is_package() {
+            let place: Option<u16> =
+                asked(read(&*self.source, entry2("Works", "Places", first, &offer.id)).await)?;
+            if place != offer.corner {
+                return Err(Fault::Field("corner"));
+            }
+        }
         let package: Option<Package> = if offer.kind != Kind::Work || offer.is_package() {
             asked(read(&*self.source, entry("Works", "Packages", &offer.id)).await)?
         } else {
@@ -205,11 +247,10 @@ impl Ledger {
     /// As [`Ledger::work`].
     pub async fn works(
         &self,
-        seller: &Account,
+        seller: &Seller,
         offers: impl Iterator<Item = &Offer>,
     ) -> Result<(), Fault> {
-        let first = self.first(seller).await?;
-        let asked = offers.map(|o| self.work(o, &first));
+        let asked = offers.map(|o| self.work(o, seller));
         n0_future::try_join_all(asked).await.map(|_| ())
     }
 
@@ -235,7 +276,8 @@ impl Ledger {
 
     /// Everything a buyer's phone asks before it offers „buy": the shelf
     /// holds, the seller may sell, the offer holds, the registry agrees.
-    /// (The ledger asks most of it again at the purchase.)
+    /// (The ledger asks most of it again at the purchase.) Answers who
+    /// sells.
     ///
     /// # Errors
     /// What is in the way.
@@ -245,13 +287,14 @@ impl Ledger {
         offer: &Offer,
         rules: &MarketRules,
         audience: &Audience,
-    ) -> Result<(), Fault> {
+    ) -> Result<Seller, Fault> {
         if !rules.open {
             return Err(Fault::Closed);
         }
         signed.shelf.check(rules, self.now())?;
         offer.check(rules)?;
-        let first = self.shelf(signed, audience).await?;
-        self.work(offer, &first).await
+        let seller = self.shelf(signed, rules, audience).await?;
+        self.work(offer, &seller).await?;
+        Ok(seller)
     }
 }

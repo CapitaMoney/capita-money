@@ -14,6 +14,7 @@ use capita_keys::encoding::sha256;
 use capita_keys::types::Audience;
 
 use crate::bytes::{u64_of, Reader};
+use crate::chain::Seller;
 use crate::notice::Notice;
 use crate::offer::Offer;
 use crate::rules::MarketRules;
@@ -451,7 +452,7 @@ impl<K: Keep> Catalog<K> {
 
     /// Puts a shelf in the place of the seller's older one. `offers` are the
     /// ones [`Catalog::missing`] named, as bytes. The caller has asked the
-    /// ledger about signature and seller.
+    /// ledger about signature and seller; `seller` is its answer.
     ///
     /// `strict`: from the seller, everything has to hold, or nothing is
     /// taken and the seller learns why. Otherwise (from another host) an
@@ -464,6 +465,7 @@ impl<K: Keep> Catalog<K> {
         signed: SignedShelf,
         offers: &BTreeMap<Hash, Vec<u8>>,
         strict: bool,
+        seller: &Seller,
         now: u64,
     ) -> Result<(), Fault> {
         signed.shelf.check(&self.rules, now)?;
@@ -482,6 +484,11 @@ impl<K: Keep> Catalog<K> {
                 Some(offer) => Ok(offer.clone()),
                 None => self.read(&listed.offer, offers, now).map(Arc::new),
             };
+            // Also what stood here while its seller was verified. All or
+            // nothing: a part of the list would pass for the whole of it.
+            if seller.without_id && found.as_ref().is_ok_and(|o| o.corner.is_none()) {
+                return Err(Fault::MayNotSell);
+            }
             let found = found.and_then(|offer| {
                 if offer.category != listed.category {
                     return Err(Fault::Field("category"));
@@ -515,9 +522,12 @@ impl<K: Keep> Catalog<K> {
         if strict {
             whole?;
         }
-        let files = sizes(held.values().map(Arc::as_ref));
-        let large = files.values().map(|b| u64::from(*b));
-        if large.fold(0, u64::saturating_add) > self.rules.seller_file_bytes {
+        // An account without a person costs nothing, a work in the registry
+        // does: empty lists would take every place a host has.
+        if seller.without_id && held.is_empty() && old.is_none() {
+            return Err(Fault::MayNotSell);
+        }
+        if file_bytes(held.values()) > self.most_file_bytes(seller) {
             return Err(Fault::TooMuch);
         }
         // Written before it counts, the shelf last: whoever is cut off in
@@ -546,6 +556,33 @@ impl<K: Keep> Catalog<K> {
             self.sweep(&mut state, &old);
         }
         Ok(())
+    }
+
+    /// Whether what is held of `account` is what `seller`, as the ledger
+    /// sees them today, may have here.
+    ///
+    /// # Errors
+    /// [`Fault::MayNotSell`], [`Fault::TooMuch`].
+    pub fn fits(&self, account: &Account, seller: &Seller) -> Result<(), Fault> {
+        let state = lock(&self.state);
+        let Some(stand) = state.stands.get(account) else {
+            return Ok(());
+        };
+        if seller.without_id && stand.offers.values().any(|o| o.corner.is_none()) {
+            return Err(Fault::MayNotSell);
+        }
+        if file_bytes(stand.offers.values()) > self.most_file_bytes(seller) {
+            return Err(Fault::TooMuch);
+        }
+        Ok(())
+    }
+
+    fn most_file_bytes(&self, seller: &Seller) -> u64 {
+        if seller.without_id {
+            self.rules.corner.seller_file_bytes
+        } else {
+            self.rules.seller_file_bytes
+        }
     }
 
     /// An offer among the bytes that came along.
@@ -826,6 +863,13 @@ fn together(offers: &mut BTreeMap<Hash, Arc<Offer>>, rules: &MarketRules) -> Res
         stays
     });
     whole
+}
+
+/// The bytes of all large files of some offers.
+fn file_bytes<'a>(offers: impl Iterator<Item = &'a Arc<Offer>>) -> u64 {
+    let files = sizes(offers.map(Arc::as_ref));
+    let large = files.values().map(|b| u64::from(*b));
+    large.fold(0, u64::saturating_add)
 }
 
 /// The large files of some offers; one that several name counts once, with

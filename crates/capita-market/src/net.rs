@@ -24,7 +24,7 @@ use tokio::sync::Semaphore;
 
 use crate::bytes::{put_long, u64_of, Reader};
 use crate::catalog::{Catalog, Keep};
-use crate::chain::Ledger;
+use crate::chain::{Ledger, Seller};
 use crate::notice::{Notice, NOTICE_BYTES};
 use crate::offer::{Offer, Photo, MAX_OFFER};
 use crate::order::{Answer, OrderLetter, MAX_ANSWER_BYTES, MAX_LETTER};
@@ -388,7 +388,8 @@ impl<K: Keep> Host<K> {
         if known && missing.is_empty() {
             return Ok(());
         }
-        let first = self.ledger.shelf(&signed, self.catalog.audience()).await?;
+        let (rules, audience) = (self.catalog.rules(), self.catalog.audience());
+        let seller = self.ledger.shelf(&signed, rules, audience).await?;
         let account = signed.shelf.account;
         if !known {
             self.count_change(account, now)?;
@@ -400,9 +401,9 @@ impl<K: Keep> Host<K> {
             let offer = Offer::from_bytes(bytes)?;
             // First what costs nothing.
             offer.check(self.catalog.rules())?;
-            self.ledger.work(&offer, &first).await?;
+            self.ledger.work(&offer, &seller).await?;
         }
-        self.catalog.put(signed, &offers, true, now)
+        self.catalog.put(signed, &offers, true, &seller, now)
     }
 
     fn count_change(&self, account: Account, now: u64) -> Result<(), Fault> {
@@ -478,8 +479,12 @@ impl<K: Keep> Host<K> {
             let Some(signed) = self.catalog.shelf(&account, now) else {
                 continue;
             };
-            match self.ledger.shelf(&signed, self.catalog.audience()).await {
-                Ok(_) | Err(Fault::NotNow) => {}
+            let (rules, audience) = (self.catalog.rules(), self.catalog.audience());
+            let holds = self.ledger.shelf(&signed, rules, audience).await;
+            // Who is not verified any more keeps what stands in the corner.
+            let holds = holds.and_then(|seller| self.catalog.fits(&account, &seller));
+            match holds {
+                Ok(()) | Err(Fault::NotNow) => {}
                 Err(e) => {
                     tracing::info!("shelf of {} dropped: {e}", hex(&account));
                     self.catalog.drop_shelf(&account);
@@ -959,22 +964,24 @@ pub async fn copy_shelf<C: Connection, K: Keep>(
     if catalog.head(account) > Some(signed.head()?) {
         return Err(Fault::Outdated.into());
     }
-    let offers = checked_offers(from, catalog, ledger, &signed).await?;
-    Ok(catalog.put(signed, &offers, false, ledger.now())?)
+    let (offers, seller) = checked_offers(from, catalog, ledger, &signed).await?;
+    Ok(catalog.put(signed, &offers, false, &seller, ledger.now())?)
 }
 
 /// Checks a shelf that came from a host against clock, rules and ledger, and
 /// fetches the offers on it that are not held; those the registry refuses
-/// are left out.
+/// are left out. Answers who sells, too.
 pub(crate) async fn checked_offers<C: Connection, K: Keep>(
     from: &Asking<C>,
     catalog: &Catalog<K>,
     ledger: &Ledger,
     signed: &SignedShelf,
-) -> Result<BTreeMap<Hash, Vec<u8>>, MarketError> {
+) -> Result<(BTreeMap<Hash, Vec<u8>>, Seller), MarketError> {
     let account = &signed.shelf.account;
     signed.shelf.check(catalog.rules(), ledger.now())?;
-    let first = ledger.shelf(signed, catalog.audience()).await?;
+    let seller = ledger
+        .shelf(signed, catalog.rules(), catalog.audience())
+        .await?;
     let mut offers = from.offers(account, &catalog.missing(signed)).await?;
     // A digital work that is not in the registry is left out; a thing that
     // carries the id of one too.
@@ -984,14 +991,15 @@ pub(crate) async fn checked_offers<C: Connection, K: Keep>(
             refused.push(*hash);
             continue;
         };
-        match ledger.work(&offer, &first).await {
+        match ledger.work(&offer, &seller).await {
             Ok(()) => {}
-            Err(Fault::NotNow) => return Err(Fault::NotNow.into()),
+            // Something outside the corner without an ID: no part of the list.
+            Err(e @ (Fault::NotNow | Fault::MayNotSell)) => return Err(e.into()),
             Err(_) => refused.push(*hash),
         }
     }
     offers.retain(|h, _| !refused.contains(h));
-    Ok(offers)
+    Ok((offers, seller))
 }
 
 /// Takes the guards' notes from a host, page by page. A host that sends a

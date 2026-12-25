@@ -5,6 +5,7 @@
 use capita_core::types::{AccountId, Amount, Date, Duration, Share, Timestamp};
 use capita_goods::calendar::add_months;
 use capita_goods::compensation::{compensation, finder_reward};
+use capita_goods::corner::{CornerParams, Shop};
 use capita_goods::fingerprint::{word_hashes, ContentHash, Fingerprint, TextPrint, PRINT_LEN};
 use capita_goods::licence::{earnings_free_from, Licence};
 use capita_goods::registry::{judge, Decision, Match, Work};
@@ -39,6 +40,93 @@ fn every_rule_set_has_valid_goods_rules() {
         };
         g.unwrap().validate().unwrap();
     }
+    capita_rules::alpha::MARKET_CORNER.validate().unwrap();
+}
+
+#[test]
+fn the_corner_is_a_ladder_that_grows_with_its_buyers() {
+    let rules = capita_rules::alpha::MARKET_CORNER;
+    let mut shop = Shop::default();
+    for n in 1..=10 {
+        assert_eq!(shop.take(&rules), Some(n));
+        assert_eq!(rules.price(n).cents(), u64::from(n));
+    }
+    assert_eq!(shop.take(&rules), None);
+    shop.buyers = 1;
+    assert_eq!(shop.take(&rules), Some(11));
+    // A place given back is the next one taken: nobody climbs by leaving the
+    // cheap ones empty.
+    shop.give_back(3);
+    shop.give_back(11);
+    assert!(!shop.has(3) && shop.has(4) && shop.used() == 9);
+    assert_eq!(shop.take(&rules), Some(3));
+    assert_eq!(shop.take(&rules), Some(11));
+    // It ends somewhere, whoever buys.
+    shop.buyers = u16::MAX;
+    assert!(!shop.grows(&rules));
+    let mut last = 0;
+    while let Some(n) = shop.take(&rules) {
+        last = n;
+    }
+    assert_eq!((last, shop.used()), (100, 100));
+    for nothing in [0, 129, u16::MAX] {
+        shop.give_back(nothing);
+        assert!(!shop.has(nothing));
+    }
+    assert_eq!(shop.used(), 100);
+    let full = CornerParams { most: 128, ..rules };
+    while shop.take(&full).is_some() {}
+    assert_eq!((shop.used(), shop.take(&full)), (128, None));
+}
+
+#[test]
+fn corner_rules_that_make_no_sense_are_refused() {
+    let good = capita_rules::alpha::MARKET_CORNER;
+    for bad in [
+        CornerParams { most: 0, ..good },
+        CornerParams { most: 129, ..good },
+        CornerParams { places: 0, ..good },
+        CornerParams {
+            places: 101,
+            ..good
+        },
+        CornerParams {
+            step: Amount::ZERO,
+            ..good
+        },
+        CornerParams {
+            show_id_within: Duration::from_secs(0),
+            ..good
+        },
+    ] {
+        assert!(bad.validate().is_err(), "{bad:?}");
+    }
+}
+
+/// A ban is meant for a person: what ran while nobody was known runs again
+/// from the day the ID is shown, as long as it would have.
+#[test]
+fn a_ban_begins_when_the_person_is_known() {
+    let ladder = alpha().ladder();
+    let mut r = Record::CLEAN;
+    assert_eq!(r.known_from(ladder, at(2027, 1, 1)).unwrap(), r);
+    // Three stolen songs in one upload: three violations.
+    for _ in 0..3 {
+        r.apply(ladder, Offence::StolenWork, at(2027, 1, 10))
+            .unwrap();
+    }
+    assert_eq!(r.position, 4);
+    assert!(!r.allows(Action::Receive, at(2027, 3, 9)));
+    assert!(r.allows(Action::Sell, at(2027, 5, 1)));
+    let known = r.known_from(ladder, at(2027, 5, 1)).unwrap();
+    assert_eq!(known.position, 4);
+    assert!(!known.allows(Action::Receive, at(2027, 6, 28)));
+    assert!(known.allows(Action::Sell, at(2027, 7, 1)));
+    // Whoever was clean for as long as the rule asks stays so.
+    let late = r.known_from(ladder, at(2029, 2, 1)).unwrap();
+    assert!(late.allows(Action::Sell, at(2029, 2, 1)));
+    assert_eq!(late.position_at(ladder, at(2029, 2, 1)).unwrap(), 0);
+    assert!(r.known_from(ladder, at(2026, 12, 1)).is_err());
 }
 
 #[test]

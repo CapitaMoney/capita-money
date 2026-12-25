@@ -33,6 +33,7 @@ fn text_of_rules() -> String {
     )
     .unwrap();
     let o = &set.market.offers;
+    let c = &set.market.corner;
     json!({
         "open": true, "days": o.days.value, "most": o.most.value,
         "titleChars": o.title_chars.value, "textChars": o.text_chars.value,
@@ -42,6 +43,10 @@ fn text_of_rules() -> String {
         "changesPerDay": o.changes_per_day.value,
         "guards": [hex(&guard().verifying_key().to_bytes())],
         "bannedWords": o.banned_words.value, "effortFee": 300, "ages": [0, 6, 12, 16, 18],
+        "corner": {
+            "withoutId": c.without_id.value, "places": c.places.value, "most": c.most.value,
+            "step": 1, "sellerFileBytes": c.seller_file_bytes.value, "showIdWithinDays": 60,
+        },
         "chainFreshSecs": 60, "chainStaleSecs": 600,
     })
     .to_string()

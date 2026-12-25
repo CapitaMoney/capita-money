@@ -90,7 +90,8 @@ pub enum Stage {
     /// The buyer complained in time.
     Complained,
     /// Due to the seller, and nobody can complain any more: the earnings
-    /// of a new work are still held, or an account is locked.
+    /// of a new work are still held, the seller has not shown an ID yet, or
+    /// an account is locked.
     Accepted,
     /// The seller has the Capita.
     Paid,
@@ -312,6 +313,30 @@ impl Purchase {
     /// Only on times beyond the calendar.
     pub fn unpaid(&self, wait: Duration, now: Timestamp) -> Result<Self, EscrowError> {
         self.at(Stage::Accepted, now, wait)
+    }
+
+    /// The purchase when it should be paid now and the seller has not shown
+    /// an ID (rule 36: everyone can sell, only the verified receive). The
+    /// Capita wait until `within` after the purchase; then the buyer has them
+    /// back.
+    ///
+    /// # Errors
+    /// Only on times beyond the calendar.
+    pub fn without_id(
+        &self,
+        within: Duration,
+        rules: &EscrowRules,
+        now: Timestamp,
+    ) -> Result<Self, EscrowError> {
+        let until = self.bought.checked_add(within)?;
+        if now < until {
+            return Ok(Self {
+                stage: Stage::Accepted,
+                due: until,
+                ..*self
+            });
+        }
+        self.at(Stage::Refunded, now, rules.keep_ended)
     }
 
     /// How long to wait before the next try, after `tries` in vain: 1, 2,

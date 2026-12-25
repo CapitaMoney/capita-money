@@ -8,7 +8,8 @@
 // An error carries `code` (and `about`): the codes of crates/capita-market
 // (lib.rs `Fault`), "net", "not-kept", and here "no-module", "no-browser",
 // "unknown-offer" (another phone of the seller made it), "no-key" (another phone of the seller has the key of the work), "elsewhere" (another window has the market open), "no-place" (nobody says
-// where the offers are) and "refused" (the ledger did not do it).
+// where the offers are), "no-id" and "no-email" (what the seller has to show first), "in-corner" (only who has shown an ID takes a work out of the corner) and "refused" (the ledger did not do it).
+import * as C from "../../chain/calls.js";
 import { fromHex, hex, proofBytes } from "../../chain/keys.js";
 import * as P from "../../chain/price.js";
 import { alone, module as load } from "../../chain/peers.js";
@@ -138,7 +139,51 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
     const doubt = await ask("lookOver", JSON.stringify(offer));
     return doubt ? JSON.parse(doubt) : null;
   }
-  const queue = upload({ D, rules, ready, db: () => db, read, lookOver, act, change, told, first, standing, goods, me, same: () => whose === me(), send, wait, room });
+
+  // ------------------------------------------------ the 1-cent corner
+
+  /**
+   * How the account may sell (`Sellers::selling`, runtime/src/market.rs):
+   * "freely" – a verified person –, "corner" – in the 1-cent corner alone
+   * (ADR 0153) –, "no-id" or "no-email": not before that is shown, "no-longer":
+   * the verification ran out, and hosts show nothing until it is renewed,
+   * "no-member-yet": the hold of a new member, until the claim that ends it. A ban or a locked account is
+   * another matter; the ledger says so.
+   */
+  async function selling() {
+    const a = await account(), now = Date.now() / 1000;
+    if (a?.person) {
+      if (!a.level || (a.levelUntil !== null && now >= a.levelUntil)) return "no-longer";
+      if (a.heldUntil === null) return "freely";
+      return rules.corner.withoutId ? "corner" : "no-member-yet";
+    }
+    if (!rules.corner.withoutId) return "no-id";
+    return !rules.corner.needsEmail || a?.years.proven.includes("email") ? "corner" : "no-email";
+  }
+  const account = async () => C.decodeAccount(await D.read(C.at.capitaAccount(fromHex(me()))));
+  /** Until when the earnings of a work are held (seconds); of a package as long as those of its newest work. */
+  async function heldUntil(item) {
+    const works = M.decodePackage(await D.read(M.at.packed(fromHex(item))))?.works ?? [item];
+    const all = await Promise.all(works.map(async (w) => M.decodeWork(await D.read(M.at.work(fromHex(w))))?.registered ?? 0));
+    return Math.max(...all) + rules.earningsHoldDays * 86400;
+  }
+  /** Of these sales the ones the ledger would pay now if their seller were known, the oldest first. */
+  async function payable(sales) {
+    const items = new Map(await Promise.all([...new Set(sales.map((s) => s.item))].map(async (i) => [i, await heldUntil(i)])));
+    return sales.filter((s) => items.get(s.item) <= Date.now() / 1000).sort((a, b) => a.number - b.number);
+  }
+  /** The own places: { places (open now), taken, free (the lowest free one, or null), buyers }. */
+  async function shop() {
+    const { taken, free, buyers } = M.decodeShop(await D.read(M.at.shop(await first())));
+    const places = Math.min(rules.corner.places + buyers, rules.corner.most);
+    return { places, taken, free: free <= places ? free : null, buyers };
+  }
+  /** The place of an own work, or null. */
+  const placeOf = async (item) => M.decodePlace(await D.read(M.at.place(await first(), fromHex(item))));
+  /** What a work on `place` costs: what the seller asks, at most what the place allows. */
+  const inCorner = (place, price) => ({ corner: place, price: Math.min(price, place * rules.corner.step) });
+
+  const queue = upload({ D, rules, ready, db: () => db, read, lookOver, act, change, told, first, standing, goods, me, selling, shop, placeOf, inCorner, same: () => whose === me(), send, wait, room });
 
   /** Whether a buyer of this offer needs keys: of the work, or of all works of a package. */
   const isLocked = (offer) => !!(offer?.work || offer?.parts?.length);
@@ -280,6 +325,84 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
     },
     /** "yours", "checking" (or held), "taken" (somebody else's) or "no". */
     registered,
+    /**
+     * The 1-cent corner for a screen: { selling (above), step (cents per
+     * place), places, taken, free, buyers, days, waiting }. The work that
+     * goes there next costs at most `free` steps; `free: null`: no place
+     * until one more person buys. `waiting`: the own earnings that wait for
+     * the ID: { cents, sales: [number], until } – `until` (seconds): when
+     * the first of them goes back to its buyer. Once the ID is shown: those
+     * `collect` brings, and `until` is null.
+     */
+    async corner() {
+      const [how, there, all] = [await selling(), await shop(), await this.sales()];
+      const known = !!(await account())?.person, mine = all.filter((s) => s.mine === "sold" && s.stage === "accepted");
+      const wait = known ? await payable(mine) : mine.reverse(), end = (s) => Math.max(s.due, s.bought + rules.corner.showIdWithinDays * 86400);
+      return {
+        selling: how, step: rules.corner.step, days: rules.corner.showIdWithinDays, ...there,
+        waiting: { cents: wait.reduce((n, s) => n + s.amount, 0), sales: wait.map((s) => s.number), until: known || !wait.length ? null : Math.min(...wait.map(end)) },
+      };
+    },
+    /**
+     * The ID is shown: asks the ledger for the earnings that waited, 20 with
+     * one confirmation, the oldest first. Those of a new work are held a while
+     * for everybody; they are not asked for. Answers { cents: what was paid,
+     * left: the sales that still wait }. What is not collected the ledger
+     * pays by itself, later.
+     */
+    async collect() {
+      const waiting = async () => (await this.sales()).filter((s) => s.mine === "sold" && s.stage === "accepted");
+      const a = await account();
+      if (!a?.person) throw fail("no-id");
+      // By the clock, as the ledger pays (`receives`, runtime/src/market.rs).
+      if (a.heldUntil !== null && Date.now() / 1000 < a.heldUntil) throw fail("no-member-yet");
+      const all = await payable(await waiting());
+      for (let i = 0; i < all.length; i += M.MOST_AT_ONCE) {
+        const some = all.slice(i, i + M.MOST_AT_ONCE);
+        const moved = async () => (await Promise.all(some.map((s) => purchase(s.number)))).some((p) => p?.stage !== "accepted") || null;
+        // Nothing of these: the next ones may be paid all the same.
+        await act(M.settleMany(some.map((s) => s.number)), "Collect your earnings", moved).catch((e) => { if (e.code !== "refused") throw e; });
+      }
+      const [then, left] = [await Promise.all(all.map((s) => purchase(s.number))), (await waiting()).map((s) => s.number)];
+      return { cents: then.reduce((n, p) => n + (p?.stage === "paid" ? p.amount : 0), 0), left };
+    },
+    /**
+     * Own works on sale into the corner, at most 20: the ledger gives each
+     * the lowest free place, in this order, then their offers say so (second
+     * confirmation). A price above what the place allows comes down to it:
+     * the answer names them, [{ id, place, price }]. After a break the same
+     * call goes on.
+     */
+    async enter(ids) {
+      const works = new Map((await single()).map((o) => [o.id, o])), all = [].concat(ids);
+      if (!all.length || all.length > M.MOST_AT_ONCE || new Set(all).size !== all.length || all.some((id) => !works.has(id))) throw fail("field", "works");
+      const places = () => Promise.all(all.map(placeOf));
+      const open = (await places()).flatMap((p, i) => (p === null ? [all[i]] : []));
+      if (open.length) {
+        const { places: most, taken } = await shop();
+        if (most - taken < open.length) throw fail("corner-full", Math.max(0, most - taken));
+        await act(M.enter(open.map(fromHex)), "Into the 1-cent corner", async () => (await places()).every((p) => p !== null) || null);
+      }
+      const put = (await places()).map((place, i) => ({ ...works.get(all[i]), ...inCorner(place, works.get(all[i]).price) }));
+      await change({ put });
+      return put.map((o) => ({ id: o.id, place: o.corner, price: o.price }));
+    },
+    /**
+     * Out of the corner again, at most 20; for who has shown an ID. The
+     * offers first: hosts take none that names a place the ledger does not
+     * have. A package of the corner that holds one of them goes out as well,
+     * and so does what was taken down: it still is on the list.
+     */
+    async outOf(ids) {
+      const all = [].concat(ids);
+      if (!all.length || all.length > M.MOST_AT_ONCE || new Set(all).size !== all.length) throw fail("field", "works");
+      if (await selling() !== "freely") throw fail("in-corner");
+      const own = (await read("own", me())).filter((o) => o.offer.corner && (all.includes(o.offer.id) || o.offer.parts?.some((p) => all.includes(p))));
+      if (own.length) await change({ put: own.map((o) => ({ ...o.offer, corner: null })) });
+      const there = async () => (await Promise.all(all.map(placeOf))).flatMap((p, i) => (p === null ? [] : [all[i]]));
+      const now = await there();
+      if (now.length) await act(M.leave(now.map(fromHex)), "Out of the 1-cent corner", async () => !(await there()).length || null);
+    },
     /** Many files put on sale in one go: the queue of upload.js. */
     upload: queue,
     /**
@@ -308,7 +431,9 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
      * lang, category, age, photos; `photos`: the `data` of new ones. The
      * ledger registers the package once (first confirmation), then it goes on
      * the shelf (second). After a break the same call goes on. Answers { id,
-     * hosts }. The works stay on sale alone. On a package that is on sale
+     * hosts }. The works stay on sale alone. Of works that all stand in the
+     * 1-cent corner it stands there too, for at most what their places allow
+     * together – unless a seller who has shown an ID asks more. On a package that is on sale
      * already: changes what `given` names, and nothing else.
      */
     async pack({ works, sure = false, ...given }, photos = []) {
@@ -318,6 +443,13 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
       const own = await read("own", me()), old = own.find((o) => o.offer.id === id)?.offer;
       const least = ageFor(parts.map((p) => p.age), rules.ages);
       const offer = { kind: "work", category: mostly(parts.map((p) => p.category)), lang: parts[0].lang, age: least, ...old, ...given, id, parts: works, work: null, sample: null };
+      const steps = parts.every((p) => p.corner) ? parts.reduce((n, p) => n + p.corner, 0) : 0;
+      const fits = offer.price <= steps * rules.corner.step;
+      offer.corner = steps && fits ? steps : null;
+      // Who has shown no ID sells nothing outside the corner, and nothing in it for more.
+      const how = await selling();
+      if (how.startsWith("no-")) throw fail(how);
+      if (offer.corner === null && how === "corner") throw steps ? fail("field", "price") : fail("no-id");
       // The registry never forgets a package: first all that could keep it
       // off the shelf, or its buyers from their keys.
       if (offer.age !== least && !(least !== null && offer.age > least) && !(least === null && offer.age === Math.max(...rules.ages))) throw fail("field", "age");

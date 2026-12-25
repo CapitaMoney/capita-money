@@ -5,6 +5,28 @@
 
 use crate::banned::Pattern;
 
+/// The values of the 1-cent corner (`market.corner.*`, ADR 0153).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CornerRules {
+    /// `without_id`: whether somebody without an ID may sell there.
+    pub without_id: bool,
+    /// `most`: places of one seller.
+    pub most: u16,
+    /// `step`: cents one place higher adds to the highest price.
+    pub step: u64,
+    /// `seller_file_bytes`: all works and samples of a seller without an ID.
+    pub seller_file_bytes: u64,
+}
+
+impl CornerRules {
+    /// The most steps an offer of so many works may name; none is a work.
+    #[must_use]
+    pub fn most_steps(&self, parts: usize) -> u16 {
+        let parts = u16::try_from(parts.max(1)).unwrap_or(u16::MAX);
+        self.most.saturating_mul(parts)
+    }
+}
+
 /// See the module.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MarketRules {
@@ -43,6 +65,8 @@ pub struct MarketRules {
     /// `market.postage.effort_fee`: what a seller gets on top for packing
     /// and posting, in Capita cents (rule 7).
     pub effort_fee: u64,
+    /// `market.corner.*`.
+    pub corner: CornerRules,
 }
 
 #[cfg(feature = "rulefile")]
@@ -89,6 +113,12 @@ impl MarketRules {
                 .collect::<Result<_, _>>()?,
             ages: set.safety.ages.value.clone(),
             effort_fee: m.postage.effort_fee.value.0.cents(),
+            corner: CornerRules {
+                without_id: m.corner.without_id.value,
+                most: m.corner.most.value,
+                step: m.corner.step.value.0.cents(),
+                seller_file_bytes: u64::from(m.corner.seller_file_bytes.value),
+            },
         })
     }
 }

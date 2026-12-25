@@ -31,6 +31,7 @@ use capita_core::types::{AccountId, Amount, Timestamp};
 use capita_keys::encoding::sha256;
 use capita_market::banned::Reason;
 use capita_market::catalog::{Catalog, FolderKeep, Keep as _, MemoryKeep};
+use capita_market::chain::Seller;
 use capita_market::files::FileGate;
 use capita_market::notice::Notice;
 use capita_market::offer::{FileRef, Offer};
@@ -413,7 +414,11 @@ fn a_seller_brings_only_so_much() {
             .iter()
             .map(|o| (o.hash().unwrap(), o.to_bytes().unwrap()))
             .collect();
-        catalog.put(signed, &bytes, true, NOW)
+        let who = Seller {
+            first: seller.account,
+            without_id: false,
+        };
+        catalog.put(signed, &bytes, true, &who, NOW)
     };
     // the same file at two offers counts once
     assert_eq!(put(1, &[offer(1, 1), offer(2, 2), offer(3, 2)]), Ok(()));
@@ -1004,7 +1009,11 @@ fn stood(
         .map(|o| (o.hash().unwrap(), o.to_bytes().unwrap()))
         .collect();
     let proof = seller.sign(&[0; 32]);
-    catalog.put(SignedShelf { shelf, proof }, &bytes, strict, NOW)?;
+    let seller = capita_market::chain::Seller {
+        first: shelf.account,
+        without_id: false,
+    };
+    catalog.put(SignedShelf { shelf, proof }, &bytes, strict, &seller, NOW)?;
     Ok(catalog)
 }
 
