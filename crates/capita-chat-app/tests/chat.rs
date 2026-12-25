@@ -26,6 +26,7 @@ use capita_chat_app::book::Book;
 use capita_chat_app::chat::{Refused, Stands, Status};
 use capita_chat_net::host::Store as _;
 use capita_chat_net::wire::Item;
+use capita_chat_net::Transport as _;
 use phones::common::{node_config, DAY, DAYS};
 use phones::{until, Net, Phone};
 
@@ -62,6 +63,37 @@ async fn ask_accept_write_and_comment() {
         })
         .await;
     }
+}
+
+/// With direct ways a phone shows its address, so only friends count: not
+/// who asked, not who was asked, and not who was ended.
+#[tokio::test]
+async fn the_network_hears_who_is_a_friend() {
+    let n = Net::new().await;
+    let (alice, bob) = (n.phone(1).await, n.phone(2).await);
+    let a = alice.app.network_secret().await;
+    let b = bob.app.network_secret().await;
+    let friends = |k: &[u8; 32]| Vec::from_iter(n.net.friends_of(k));
+    alice.app.ask(&bob.code().await).await.unwrap();
+    until(|| async { bob.stands(&alice).await == Some(Stands::Asking) }).await;
+    assert!(friends(&a).is_empty() && friends(&b).is_empty());
+    bob.app.accept(&alice.chat().await).await.unwrap();
+    until(|| async { alice.stands(&bob).await == Some(Stands::Open) }).await;
+    assert_eq!((friends(&a), friends(&b)), (vec![b], vec![a]));
+
+    // after a restart, too
+    alice.app.go_offline().await;
+    let alice = Phone {
+        app: n.open(&alice.disk).await,
+        ..alice
+    };
+    n.net
+        .transport(a)
+        .friends(std::collections::BTreeSet::new());
+    n.connect(&alice).await;
+    assert_eq!(friends(&a), vec![b]);
+    alice.app.forget(&bob.chat().await).await.unwrap();
+    assert!(friends(&a).is_empty());
 }
 
 #[tokio::test]

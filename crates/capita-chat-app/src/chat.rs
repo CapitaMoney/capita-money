@@ -328,6 +328,8 @@ pub(crate) struct Inner<T: Transport, C> {
     waits: Lock<Waits>,
     /// The hour the accounts of everybody known were read last.
     looked: Lock<u64>,
+    /// The network keys of the friends, as the transport heard them last.
+    friends: Lock<BTreeSet<[u8; 32]>>,
 }
 
 /// Letters in the mailbox that belong to no chat known here. The welcome that
@@ -522,6 +524,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
                 ticking: Mutex::new(()),
                 waits: Lock::new(Waits::default()),
                 looked: Lock::new(0),
+                friends: Lock::default(),
             }),
         };
         // A new phone's keys are kept before anybody hears of them.
@@ -584,7 +587,26 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
             return Err(Refused::NotKept);
         }
         live.stored = now;
+        self.introduce(&live.book, false);
         Ok(result)
+    }
+
+    /// Tells the network whom this phone chats with: with direct ways it
+    /// speaks with nobody else (ADR 0150). Somebody who only asked, or was
+    /// asked, is no friend yet, nor is who is only in the same room.
+    /// `anew`: also when nothing changed.
+    fn introduce(&self, book: &Book, anew: bool) {
+        let Some(node) = self.node() else { return };
+        let open = |c: &Contact| match (&c.state, &c.reach) {
+            (State::Open(_), Some(r)) => Some(r.reach.device.key),
+            _ => None,
+        };
+        let now: BTreeSet<_> = book.contacts.values().filter_map(open).collect();
+        let mut before = (self.inner.friends.lock()).unwrap_or_else(PoisonError::into_inner);
+        if anew || *before != now {
+            before.clone_from(&now);
+            node.transport().friends(now);
+        }
     }
 
     pub(crate) async fn refresh(&self, account: &AccountBytes) -> Result<(), Refused> {
@@ -811,6 +833,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
             .node
             .write()
             .unwrap_or_else(PoisonError::into_inner) = Some(node);
+        self.introduce(&self.inner.live.lock().await.book, true);
         Ok(())
     }
 

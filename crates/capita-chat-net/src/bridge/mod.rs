@@ -16,6 +16,7 @@
 //! [`Frame::Credit`] once it takes the stream, and again as it reads.
 
 pub mod app;
+pub mod either;
 pub mod streams;
 
 use std::time::Duration;

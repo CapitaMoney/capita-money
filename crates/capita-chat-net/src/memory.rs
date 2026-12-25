@@ -24,6 +24,7 @@ struct State {
     readers: BTreeMap<(NetKey, Public), mpsc::Sender<MemoryConn>>,
     topics: BTreeMap<[u8; 32], Vec<(NetKey, mpsc::Sender<Gossip>)>>,
     alive: BTreeMap<NetKey, watch::Sender<bool>>,
+    friends: BTreeMap<NetKey, BTreeSet<NetKey>>,
 }
 
 /// The network: create one per test, then one transport per device.
@@ -84,6 +85,12 @@ impl MemoryNet {
             let (fresh, _) = watch::channel(true);
             s.alive.insert(*key, fresh);
         }
+    }
+
+    /// Whom a device named last with [`Transport::friends`].
+    #[must_use]
+    pub fn friends_of(&self, key: &NetKey) -> BTreeSet<NetKey> {
+        self.lock().friends.get(key).cloned().unwrap_or_default()
     }
 
     fn is_online(&self, key: &NetKey) -> bool {
@@ -231,6 +238,10 @@ impl Transport for MemoryTransport {
     }
 
     fn learn(&self, _hop: &Hop) {}
+
+    fn friends(&self, keys: BTreeSet<NetKey>) {
+        self.net.lock().friends.insert(self.key, keys);
+    }
 
     async fn dial(&self, to: &Hop) -> Result<MemoryConn, NetError> {
         let target = self.net.lock().incoming.get(&to.key).cloned();
