@@ -11,7 +11,7 @@
 // Sound is waves; there is no money in here.
 #![allow(clippy::float_arithmetic)]
 
-use crate::{Beside, Good, Kind, Made, Role, Rules, Said};
+use crate::{many, Beside, Good, Kind, Made, Role, Rules, Said};
 use capita_safe::mp3::{frames, is_notes, Head};
 use capita_safe::{count, index, le16, le32, Refusal};
 use std::io::Cursor;
@@ -825,7 +825,7 @@ pub(crate) fn audiobook(
     }
     let long = tracks.iter().map(|t| samples(&t.frames)).sum();
     shown(&mut good, &head, long);
-    good.fact("chapters", format!("{} chapters", parts.len()));
+    good.fact("chapters", many(parts.len(), "chapter"));
     if parts_of > 1 {
         good.note(
             "parts",

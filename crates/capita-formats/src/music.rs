@@ -4,7 +4,8 @@
 //! Sheet music as MusicXML, which every program for notes reads. What may
 //! be in it says `capita_safe::music`.
 
-use crate::{Good, Kind, Made, Role, Said};
+use crate::{many, Good, Kind, Made, Role, Said};
+use capita_safe::index;
 use capita_safe::music::{clean, unpacked};
 use capita_safe::zipped::Piece;
 
@@ -12,7 +13,7 @@ use capita_safe::zipped::Piece;
 pub(crate) fn make(bytes: &[u8]) -> Result<Good, Said> {
     let score = clean(bytes)?;
     let mut good = Good::new(Kind::Things);
-    good.fact("bars", format!("{} bars", score.bars));
+    good.fact("bars", many(index(score.bars), "bar"));
     if !score.parts.is_empty() {
         good.fact("voices", score.parts.join(", "));
     }

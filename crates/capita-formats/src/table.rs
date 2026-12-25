@@ -7,7 +7,7 @@
 //! `=`, and a calculation can start programs or send the table away. So a
 //! cell that would be calculated is refused; numbers with a sign are fine.
 
-use crate::{Good, Kind, Made, Role, Said};
+use crate::{many, Good, Kind, Made, Role, Said};
 use capita_safe::{quoted, Refusal};
 
 /// Most cells.
@@ -166,7 +166,10 @@ pub(crate) fn make(bytes: &[u8]) -> Result<Good, Said> {
         out.push_str("\r\n");
     }
     let mut good = Good::new(Kind::Practical);
-    good.fact("rows", format!("{} rows, {widest} columns", rows.len()));
+    good.fact(
+        "rows",
+        format!("{}, {}", many(rows.len(), "row"), many(widest, "column")),
+    );
     if rows.iter().any(|r| r.len() != widest) {
         good.note("uneven", "not every row has the same number of cells");
     }

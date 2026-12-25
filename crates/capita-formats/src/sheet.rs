@@ -13,7 +13,7 @@
 //! behind.
 #![allow(clippy::float_arithmetic)] // places on paper are decimal numbers
 
-use crate::{Beside, Good, Kind, Made, Role, Rules, Said};
+use crate::{many, Beside, Good, Kind, Made, Role, Rules, Said};
 use capita_safe::{count, Refusal};
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::page::Page;
@@ -468,76 +468,43 @@ fn bind(
     Ok(out)
 }
 
-/// Where on a page there is something to see.
-struct Ink {
-    /// Dots a point.
-    scale: f64,
-    wide: usize,
-    dark: Vec<bool>,
-    /// Left, bottom, right, top in points; nothing on an empty page.
-    whole: Option<[f64; 4]>,
-}
-
+/// Where on a page there is something to see: left, bottom, right, top in
+/// points; nothing on an empty page.
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     clippy::cast_precision_loss
 )] // dots of a page: below 65 536
-impl Ink {
-    fn of<'a>(page: &'a Page<'a>, cache: &RenderCache<'a>, drawn: &Drawn) -> Self {
-        let scale = (6_000.0 / drawn.wide.max(drawn.high)).min(0.5);
-        let settings = RenderSettings {
-            x_scale: scale as f32,
-            y_scale: scale as f32,
-            bg_color: WHITE,
-            ..RenderSettings::default()
-        };
-        let dots = render(page, cache, &InterpreterSettings::default(), &settings);
-        let wide = usize::from(dots.width()).max(1);
-        let dark: Vec<bool> = dots
-            .data()
-            .iter()
-            .map(|p| p.r.min(p.g).min(p.b) < 253)
-            .collect();
-        let (mut x0, mut x1, mut y0, mut y1) = (usize::MAX, 0, usize::MAX, 0);
-        for (y, row) in dark.chunks(wide).enumerate() {
-            if let Some(first) = row.iter().position(|d| *d) {
-                let last = row.iter().rposition(|d| *d).unwrap_or(first);
-                (x0, x1) = (x0.min(first), x1.max(last));
-                (y0, y1) = (y0.min(y), y);
-            }
-        }
-        // a dot more on each side: a fine line may lie between two
-        let low = |v: usize| v.saturating_sub(1) as f64 / scale;
-        let high = |v: usize| v.saturating_add(2) as f64 / scale;
-        let whole = (x0 != usize::MAX).then(|| {
-            [
-                low(x0),
-                (drawn.high - high(y1)).max(0.0),
-                high(x1).min(drawn.wide),
-                drawn.high - low(y0),
-            ]
-        });
-        Self {
-            scale,
-            wide,
-            dark,
-            whole,
+fn ink<'a>(page: &'a Page<'a>, cache: &RenderCache<'a>, drawn: &Drawn) -> Option<[f64; 4]> {
+    let scale = (6_000.0 / drawn.wide.max(drawn.high)).min(0.5);
+    let settings = RenderSettings {
+        x_scale: scale as f32,
+        y_scale: scale as f32,
+        bg_color: WHITE,
+        ..RenderSettings::default()
+    };
+    let dots = render(page, cache, &InterpreterSettings::default(), &settings);
+    let wide = usize::from(dots.width()).max(1);
+    let (mut x0, mut x1, mut y0, mut y1) = (usize::MAX, 0, usize::MAX, 0);
+    for (y, row) in dots.data().chunks(wide).enumerate() {
+        let mut dark = row.iter().map(|p| p.r.min(p.g).min(p.b) < 253);
+        if let Some(first) = dark.clone().position(|d| d) {
+            let last = dark.rposition(|d| d).unwrap_or(first);
+            (x0, x1) = (x0.min(first), x1.max(last));
+            (y0, y1) = (y0.min(y), y);
         }
     }
-
-    /// `true` if there is something to see in this part of the page.
-    fn any(&self, [x0, y0, x1, y1]: [f64; 4], high: f64) -> bool {
-        let dot = |v: f64| (v * self.scale).max(0.0) as usize;
-        let (left, right) = (dot(x0), dot(x1).saturating_add(1).min(self.wide));
-        let (top, bottom) = (dot(high - y1), dot(high - y0).saturating_add(1));
-        (top..=bottom).any(|y| {
-            let from = y.saturating_mul(self.wide);
-            self.dark
-                .get(from.saturating_add(left)..from.saturating_add(right))
-                .is_some_and(|row| row.contains(&true))
-        })
-    }
+    // a dot more on each side: a fine line may lie between two
+    let low = |v: usize| v.saturating_sub(1) as f64 / scale;
+    let high = |v: usize| v.saturating_add(2) as f64 / scale;
+    (x0 != usize::MAX).then(|| {
+        [
+            low(x0),
+            (drawn.high - high(y1)).max(0.0),
+            high(x1).min(drawn.wide),
+            drawn.high - low(y0),
+        ]
+    })
 }
 
 /// A paper size, upright, in points.
@@ -626,22 +593,16 @@ fn centred(paper: Paper, drawn: &Drawn, ink: [f64; 4]) -> Sheet {
 }
 
 /// A page larger than the paper: a plan, then the sheets.
-fn tiled(
-    paper: Paper,
-    drawn: &Drawn,
-    ink: &Ink,
-    area: [f64; 4],
-    overlap: f64,
-    number: usize,
-) -> Result<Vec<Sheet>, Refusal> {
-    let [left, bottom, right, top] = area;
-    let (w, h) = (right - left, top - bottom);
+fn tiled(paper: Paper, drawn: &Drawn, overlap: f64, number: usize) -> Result<Vec<Sheet>, Refusal> {
+    // the whole page, not only where this program saw something: another
+    // may show a line that this one does not
+    let (w, h) = (drawn.wide, drawn.high);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a few hundred
-    let many =
+    let needs =
         |long: f64, sheet: f64| (((long - overlap) / (sheet - overlap)).ceil().max(1.0)) as usize;
     let of = |wide: f64, high: f64| {
         let (pw, ph) = (wide - 2.0 * MARGIN, high - 2.0 * MARGIN);
-        (many(w, pw), many(h, ph), wide, high, pw, ph)
+        (needs(w, pw), needs(h, ph), wide, high, pw, ph)
     };
     let (up, lying) = (of(paper.wide, paper.high), of(paper.high, paper.wide));
     let (cols, rows, wide, high, pw, ph) =
@@ -664,32 +625,23 @@ fn tiled(
     let small = (room.0 / w).min(room.1 / h).min(1.0);
     let _ = writeln!(
         plan,
-        "q {s} 0 0 {s} {} {} cm {} {} {} {} re W n /P0 Do Q",
-        n(MARGIN - left * small),
-        n(MARGIN - bottom * small),
-        n(left),
-        n(bottom),
-        n(w),
-        n(h),
-        s = n(small)
+        "q {s} 0 0 {s} {m} {m} cm /P0 Do Q",
+        s = n(small),
+        m = n(MARGIN)
     );
     let _ = writeln!(plan, "0.8 0 0 RG 0.8 0 0 rg 0.5 w");
     #[allow(clippy::cast_precision_loss)] // below 400
     let nth = |at: usize| at as f64;
     for row in 0..rows {
         for col in 0..cols {
-            let x = left + nth(col) * (pw - overlap);
-            let y = top - nth(row) * (ph - overlap) - ph;
-            let part = [x, y, x + pw, y + ph];
-            if !ink.any(part, drawn.high) {
-                continue;
-            }
+            let x = nth(col) * (pw - overlap);
+            let y = h - nth(row) * (ph - overlap) - ph;
             let name = format!(
                 "{number} / {}-{}",
                 row.saturating_add(1),
                 col.saturating_add(1)
             );
-            let (px, py) = (MARGIN + (x - left) * small, MARGIN + (y - bottom) * small);
+            let (px, py) = (MARGIN + x * small, MARGIN + y * small);
             // the plan ends where the page ends
             let (from, to) = (py.max(MARGIN), (px + pw * small).min(MARGIN + w * small));
             let _ = writeln!(
@@ -962,7 +914,7 @@ pub(crate) fn make(
         .collect();
     let clean = bind(&base, layers, own, title)?;
     // what is looked at from here on is what is sold
-    let inks: Vec<Ink> = {
+    let inks: Vec<Option<[f64; 4]>> = {
         let pdf = Pdf::new(clean.clone()).map_err(|_| broken("it cannot be drawn"))?;
         let cache = RenderCache::new();
         let pages = pdf.pages();
@@ -972,15 +924,15 @@ pub(crate) fn make(
         pages
             .iter()
             .zip(&drawn)
-            .map(|(p, d)| Ink::of(p, &cache, d))
+            .map(|(p, d)| ink(p, &cache, d))
             .collect()
     };
-    if inks.iter().all(|i| i.whole.is_none()) {
+    if inks.iter().all(Option::is_none) {
         return Err(Said::new("empty", "there is nothing to see on its pages"));
     }
 
     let mut good = Good::new(Kind::Things);
-    good.fact("pages", format!("{} pages", drawn.len()));
+    good.fact("pages", many(drawn.len(), "page"));
     let sizes: HashSet<(String, String)> = drawn
         .iter()
         .map(|d| (format!("{:.0}", d.wide / MM), format!("{:.0}", d.high / MM)))
@@ -999,13 +951,13 @@ pub(crate) fn make(
         if covered && !measured {
             continue;
         }
-        let all: Vec<(&Drawn, &Ink, [f64; 4])> = drawn
+        let all: Vec<(&Drawn, [f64; 4])> = drawn
             .iter()
             .zip(&inks)
-            .filter_map(|(d, i)| i.whole.map(|w| (d, i, w)))
+            .filter_map(|(d, i)| i.map(|i| (d, i)))
             .collect();
         let fits = |area: &[f64; 4]| on(paper, area[2] - area[0], area[3] - area[1], 2.0 * EDGE);
-        if !measured && !all.iter().all(|(_, _, a)| fits(a)) {
+        if !measured && !all.iter().all(|(_, a)| fits(a)) {
             good.note(
                 "other-paper",
                 format!(
@@ -1016,7 +968,7 @@ pub(crate) fn make(
             continue;
         }
         let mut sheets = Vec::new();
-        if measured && all.iter().any(|(_, _, a)| fits(a)) {
+        if measured && all.iter().any(|(_, a)| fits(a)) {
             let mut draw = String::new();
             lines_to_measure(&mut draw, MARGIN, paper.high - MARGIN);
             sheets.push(Sheet {
@@ -1027,13 +979,13 @@ pub(crate) fn make(
                 links: Vec::new(),
             });
         }
-        for (at, (d, ink, area)) in all.iter().enumerate() {
+        for (at, (d, area)) in all.iter().enumerate() {
             if fits(area) {
                 sheets.push(centred(paper, d, *area));
             } else {
                 let overlap = f64::from(rules.overlap) * MM;
                 let number = at.saturating_add(1);
-                sheets.extend(tiled(paper, d, ink, *area, overlap, number)?);
+                sheets.extend(tiled(paper, d, overlap, number)?);
             }
             if sheets.len() > SHEETS.saturating_add(PAGES) {
                 return Err(Refusal::too_much("sheets of paper").into());
@@ -1041,7 +993,7 @@ pub(crate) fn make(
         }
         good.fact(
             if paper.a4 { "a4" } else { "letter" },
-            format!("{} sheets of {}", sheets.len(), paper.name),
+            format!("{} of {}", many(sheets.len(), "sheet"), paper.name),
         );
         good.files.push(Made::new(
             if paper.a4 { Role::A4 } else { Role::Letter },
@@ -1061,8 +1013,8 @@ pub(crate) fn make(
         good.note(
             "links",
             format!(
-                "{} links out of the file are gone; links from page to page stay",
-                clicks.outside
+                "{} out of the file gone; links from page to page stay",
+                many(clicks.outside, "link")
             ),
         );
     }

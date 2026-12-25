@@ -246,10 +246,19 @@ fn samples<'a>(bytes: &'a [u8], table: &[Boxed<'a>]) -> Result<Vec<Sample<'a>>, 
         let all = t.inside.get(8..).unwrap_or_default();
         all.chunks_exact(4).filter_map(|c| be32(c, 0)).collect()
     });
+    let mut all = 0u64;
     let mut out = Vec::with_capacity(n);
     for ((nth, (at, size)), (long, later)) in
         (1u32..).zip(places).zip(longs.into_iter().zip(laters))
     {
+        // the same bytes named again and again would make a small file huge
+        all = all.saturating_add(u64::from(size));
+        if all > count(bytes.len()) {
+            return Err(Refusal::new(
+                "bomb",
+                "the film unpacks to far more than it holds",
+            ));
+        }
         let end = at.saturating_add(u64::from(size));
         let piece = bytes
             .get(index(at)..index(end))
@@ -751,9 +760,12 @@ impl<'a> Film<'a> {
         } else {
             sound_entry(entry)?
         };
-        let all = samples
-            .iter()
-            .fold(0u64, |t, s| t.saturating_add(u64::from(s.long)));
+        // the last moment a picture is seen: some are shown later than read
+        let mut now = 0u64;
+        let all = samples.iter().fold(0u64, |last, s| {
+            now = now.saturating_add(u64::from(s.long));
+            last.max(now.saturating_add_signed(s.later.into()))
+        });
         if paced(all, pace, 1) > LONGEST {
             return Err(Refusal::too_much("hours in a film"));
         }

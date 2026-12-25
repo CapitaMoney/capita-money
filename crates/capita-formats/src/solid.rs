@@ -9,7 +9,7 @@
 //! user) goes.
 #![allow(clippy::float_arithmetic)] // corners of a model are decimal numbers
 
-use crate::{Good, Kind, Made, Role, Said};
+use crate::{many, Good, Kind, Made, Role, Said};
 use capita_safe::xml::{walk, Part, Tag, Writer};
 use capita_safe::zipped::{zip, Piece};
 use capita_safe::{count, le32, quoted, Refusal};
@@ -716,7 +716,10 @@ fn write_3mf(model: &Model, order: &[Name]) -> Result<Good, Said> {
     };
     let mut good = Good::new(Kind::Things);
     describe(&mut good, capita_safe::index(triangles), in_mm, open, false);
-    good.fact("parts", format!("{} parts on the plate", model.items.len()));
+    good.fact(
+        "parts",
+        format!("{} on the plate", many(model.items.len(), "part")),
+    );
     if lost_colours {
         good.note(
             "colours",

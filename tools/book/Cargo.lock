@@ -371,6 +371,7 @@ dependencies = [
  "capita-apart",
  "capita-formats",
  "capita-rulefile",
+ "capita-safe",
  "clap",
  "image",
  "serde",
@@ -381,6 +382,7 @@ dependencies = [
 name = "capita-formats"
 version = "0.1.0"
 dependencies = [
+ "capita-core",
  "capita-formats",
  "capita-hostile",
  "capita-marks",

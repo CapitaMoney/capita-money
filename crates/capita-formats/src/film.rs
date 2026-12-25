@@ -95,10 +95,13 @@ pub(crate) fn make(
                 .unwrap_or(u32::MAX)
                 .saturating_sub(rules.taste),
         );
-        let taste = film.piece(from, rules.taste);
-        if !taste.tracks.is_empty() {
-            good.files
-                .push(Made::new(Role::Taste, ending, mime, taste.write()?));
+        // a fine film is large: rather a shorter taste than none
+        for part in 1..=4 {
+            let taste = film.piece(from, (rules.taste / part).max(5)).write()?;
+            if taste.len() <= capita_safe::index(rules.sample_bytes.into()) {
+                good.files.push(Made::new(Role::Taste, ending, mime, taste));
+                break;
+            }
         }
     }
     Ok(good)

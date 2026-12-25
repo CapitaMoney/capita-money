@@ -5,7 +5,8 @@
 //! `capita_safe::svg`.
 #![allow(clippy::float_arithmetic)] // lengths are decimal numbers
 
-use crate::{picture, Good, Kind, Made, Role, Said};
+use crate::{many, picture, Good, Kind, Made, Role, Said};
+use capita_safe::index;
 use capita_safe::svg::clean;
 
 /// A length with a unit of the real world, in millimetres.
@@ -49,7 +50,7 @@ pub(crate) fn make(bytes: &[u8]) -> Result<Good, Said> {
             "the drawing does not say how large it is in millimetres; machines that cut will guess. Set the size of the page in mm and save it again",
         );
     }
-    good.fact("shapes", format!("{} shapes", drawing.shapes));
+    good.fact("shapes", many(index(drawing.shapes), "shape"));
     if drawing.letters {
         good.note(
             "letters",

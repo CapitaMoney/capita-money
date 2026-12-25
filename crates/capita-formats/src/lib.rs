@@ -308,6 +308,15 @@ pub const LARGEST: usize = 1024 * 1024 * 1024;
 /// The same for everything but sound and film.
 const LARGEST_OTHER: usize = 200 * 1024 * 1024;
 
+/// `1 page`, `2 pages`.
+fn many(n: usize, what: &str) -> String {
+    if n == 1 {
+        format!("1 {what}")
+    } else {
+        format!("{n} {what}s")
+    }
+}
+
 /// The name of a file without folders and ending.
 fn stem(name: &str) -> &str {
     let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
@@ -393,7 +402,11 @@ fn fits(mut good: Good, rules: &Rules) -> Result<Good, Said> {
         }
         left_out.push(Said::new(
             "extra-too-large",
-            format!("left out: {}{}: {words}", f.ending, f.role.suffix()),
+            format!(
+                "one file is left out ({}{}): {words}",
+                f.ending,
+                f.role.suffix()
+            ),
         ));
     }
     good.files.retain(|f| {
