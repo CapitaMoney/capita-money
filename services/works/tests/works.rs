@@ -383,6 +383,10 @@ impl Reader for Packed {
         read.inside.push(self.0);
         Ok(read)
     }
+
+    fn wants_sound(&self) -> bool {
+        false
+    }
 }
 
 /// A work remembered before the list grew is looked at again.
@@ -398,6 +402,7 @@ fn a_longer_list_counts_for_works_known_already() {
             service: 3,
             rules: capita_rules::alpha::goods().unwrap(),
             forbidden: list,
+            outside: Vec::new(),
         };
         let store = Store::open(&path).unwrap();
         Checker::new(settings, &[5; 32], &book, Packed([0xab; 32]), store, now)
