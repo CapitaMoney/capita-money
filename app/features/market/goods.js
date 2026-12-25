@@ -43,7 +43,7 @@ export function run(w, head, files) {
 const startWorker = () => new Worker(new URL("./goods-worker.js", import.meta.url), { type: "module" });
 
 /**
- * { ready(file, name, { beside, subtitles, rules }), stop() }.
+ * { ready(file, name, { beside, subtitles, rules }), listen(file, { rules }), stop() }.
  * `ready` answers { kind, facts, notes, files: [{ role, ending, mime,
  * bytes, sha256, data }] }; `stop` ends what runs, which then fails with
  * "aborted".
@@ -83,6 +83,11 @@ export function goods({ worker = startWorker, seconds = MOST_SECONDS } = {}) {
     async ready(file, name, { beside = {}, subtitles = [], rules }) {
       const head = { op: "ready", name, beside: { title: null, author: null, taste_from: 0, true_size: false, subtitles: [], ...beside }, subtitles: subtitles.map((s) => s.size), rules };
       const { head: { good }, files } = await ask(head, [file, ...subtitles]);
+      return { ...good, files: good.files.map((f, i) => ({ ...f, data: files[i] })) };
+    },
+    /** The copy of a sound for listening tickets (ADR 0154), from the MP3 on sale; answers as `ready`. */
+    async listen(file, { rules }) {
+      const { head: { good }, files } = await ask({ op: "listen", rules }, [file]);
       return { ...good, files: good.files.map((f, i) => ({ ...f, data: files[i] })) };
     },
     stop: () => end?.(),

@@ -1455,6 +1455,32 @@ status = "default"
 source = "Claude's default, ADR 0153"
 note = "All works and samples of one seller without an ID together, in bytes: less than market.offers.seller_file_bytes, since such shops cost whoever opens them next to nothing."
 
+# Listening tickets (rule 37, ADR 0154): a time of listening to one seller,
+# paid before. Read by the hosts and the app, not by the ledger.
+[market.tickets.length]
+value = "60 minutes"
+status = "default"
+source = "rule 37, example of the owner (1 hour for 10 cents)"
+note = "What the app proposes to a seller. Any length up to market.tickets.longest may be offered."
+
+[market.tickets.price]
+value = "0.10"
+status = "default"
+source = "rule 37, example of the owner (1 hour for 10 cents)"
+note = "What the app proposes to ask for a ticket of that length, in Capita. The seller asks what they like (rule 2)."
+
+[market.tickets.longest]
+value = "24 hours"
+status = "default"
+source = "Claude's default, ADR 0154"
+note = "The longest ticket a host takes."
+
+[market.tickets.off_within]
+value = "30 minutes"
+status = "example"
+source = "test chain"
+note = "So long after its purchase a ticket's price comes off one other purchase from the same seller. Must be shorter than market.escrow.keep_ended: the ledger refuses the second use only while it remembers the first."
+
 # Offers: signed by the seller, kept by any host, checked by every phone
 # (ADR 0090). Read by the hosts and the app, not by the ledger.
 [market.offers.days]
@@ -1661,6 +1687,12 @@ value = 64
 status = "example"
 source = "Claude's default, ADR 0160"
 note = "The same for an audiobook with one voice in one channel."
+
+[formats.sound.listen_kbps]
+value = 96
+status = "default"
+source = "Claude's default, ADR 0154"
+note = "Kilobits a second of the copy somebody with a listening ticket hears, in two channels; one channel gets half. Never more than half of what the sold work has: keeping a song has to be worth it."
 
 [formats.sound.taste]
 value = "30 seconds"

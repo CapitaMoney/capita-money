@@ -191,6 +191,10 @@ impl Ledger {
     /// them is still the seller's is asked for its own offer, which is on the
     /// same shelf ([`Offer::goes_with`]), and by the ledger at the purchase.
     ///
+    /// A listening ticket is no work: the registry must not know its id, or
+    /// a ticket would sell under the name of one. What can be heard with it is
+    /// asked for each song ([`Ledger::heard`]).
+    ///
     /// Who has shown no ID offers nothing outside the 1-cent corner, and a
     /// work stands there on the place the ledger names (ADR 0153).
     ///
@@ -209,7 +213,8 @@ impl Ledger {
                 return Err(Fault::Field("corner"));
             }
         }
-        let package: Option<Package> = if offer.kind != Kind::Work || offer.is_package() {
+        let no_work = offer.kind != Kind::Work || offer.is_ticket();
+        let package: Option<Package> = if no_work || offer.is_package() {
             asked(read(&*self.source, entry("Works", "Packages", &offer.id)).await)?
         } else {
             None
@@ -225,20 +230,38 @@ impl Ledger {
         }
         let work: Option<Work> =
             asked(read(&*self.source, entry("Works", "Works", &offer.id)).await)?;
-        let fine = match (offer.kind, work) {
-            (Kind::Work, Some(w)) => {
+        let fine = match (no_work, work) {
+            (false, Some(w)) => {
                 let case: Option<u64> =
                     asked(read(&*self.source, entry2("Works", "CaseOf", first, &offer.id)).await)?;
                 w.seller == *first && !w.stolen && case.is_none()
             }
-            (Kind::Work, None) | (_, Some(_)) => false,
-            (_, None) => package.is_none(),
+            (false, None) | (true, Some(_)) => false,
+            (true, None) => package.is_none(),
         };
         if fine {
             Ok(())
         } else {
             Err(Fault::NotRegistered)
         }
+    }
+
+    /// Whether a song can be heard with a ticket: it is for sale, nothing is
+    /// open about it, and it stands in the registry for `hold` seconds. The
+    /// earnings of a new work wait so long, in case it is somebody else's;
+    /// those of a ticket do not wait, so new works are left out.
+    ///
+    /// # Errors
+    /// As [`Ledger::work`]; [`Fault::Ticket`] („new").
+    pub async fn heard(&self, offer: &Offer, seller: &Seller, hold: u64) -> Result<(), Fault> {
+        self.work(offer, seller).await?;
+        let work: Option<Work> =
+            asked(read(&*self.source, entry("Works", "Works", &offer.id)).await)?;
+        let since = work.ok_or(Fault::NotRegistered)?.registered.secs();
+        if since.saturating_add(hold) > self.now() {
+            return Err(Fault::Ticket("new"));
+        }
+        Ok(())
     }
 
     /// The same for several offers of one seller, all asked at once.

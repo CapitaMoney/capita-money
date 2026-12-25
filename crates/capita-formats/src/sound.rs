@@ -543,7 +543,12 @@ pub(crate) fn make(
             ),
         );
     }
-    let slowest = track.frames.iter().map(|(h, _)| h.kbps).max().unwrap_or(0);
+    let slowest = track
+        .frames
+        .iter()
+        .map(|(h, _)| u32::from(h.kbps))
+        .max()
+        .unwrap_or(0);
     if slowest < 96 && track.head.channels == 2 {
         good.note(
             "weak-sound",
@@ -563,6 +568,44 @@ pub(crate) fn make(
         good.files
             .push(Made::new(Role::Original, ending, mime, original));
     }
+    Ok(good)
+}
+
+/// The rates every MP3 may have, whatever its number of samples.
+const RATES: [u32; 10] = [32, 40, 48, 56, 64, 80, 96, 112, 128, 160];
+
+/// The copy for listening tickets: at most half as exact as the work, or
+/// nobody would have a reason to keep the song.
+pub(crate) fn listening(work: &[u8], rules: &Rules) -> Result<Good, Said> {
+    if !is_mp3(work) {
+        return Err(Refusal::new("other-sound", "only an MP3 on sale has a listening copy").into());
+    }
+    let track = track(work)?;
+    let best = track
+        .frames
+        .iter()
+        .map(|(h, _)| u32::from(h.kbps))
+        .max()
+        .unwrap_or(0);
+    let channels = u16::from(track.head.channels);
+    let most = (best / 2).min(rate_for(rules.listen_kbps, channels));
+    let rate = RATES.into_iter().rev().find(|r| *r <= most);
+    let rate = rate.ok_or_else(|| {
+        Refusal::new(
+            "weak-sound",
+            format!("only {best} kbit/s: a copy for listening would be no worse than the work"),
+        )
+    })?;
+    let copy = encode(work, &|_| rate)?;
+    let heard = self::track(&copy)?;
+    let mut good = Good::new(Kind::Sound);
+    shown(&mut good, &heard.head, samples(&heard.frames));
+    good.files.push(Made::new(
+        Role::Listening,
+        "mp3",
+        "audio/mpeg",
+        written(Vec::new(), &heard.frames, heard.trim),
+    ));
     Ok(good)
 }
 

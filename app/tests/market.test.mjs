@@ -186,7 +186,7 @@ test("publishing: one confirmation, and one host that took it is enough", async 
   await p.engine.publish({ id: ITEM }, [data]);
   const [, me, , change] = p.asked.find(([n]) => n === "draft");
   assert.deepEqual([me, JSON.parse(change)], [ME, { put: [{ id: ITEM }], end: [] }]);
-  assert.equal(p.asked.at(-1)[2][0], data);
+  assert.equal(p.asked.find(([n]) => n === "publish")[2][0], data);
   hosts = [{ host: "a", code: "outdated", about: "" }];
   await assert.rejects(p.engine.end(ITEM), (e) => e.code === "outdated");
 });

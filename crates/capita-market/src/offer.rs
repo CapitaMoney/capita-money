@@ -9,16 +9,19 @@ use capita_keys::encoding::sha256;
 
 use crate::bytes::{flag, put_text, text_of, u64_of, Reader};
 use crate::rules::MarketRules;
+use crate::ticket::MAX_RING;
 use crate::{Fault, Hash};
 
 /// Version byte of the encoding.
-const VERSION: u8 = 6;
+const VERSION: u8 = 7;
 /// The byte of an offer without an age mark.
 const NO_AGE: u8 = u8::MAX;
 /// The byte of an offer without a label.
 const NO_LABEL: u8 = 0;
 /// The number of an offer outside the 1-cent corner.
 const NO_CORNER: u16 = 0;
+/// The minutes of an offer that is no ticket.
+const NO_TICKET: u16 = 0;
 /// The highest price: beyond every wallet, below every overflow.
 pub const MAX_PRICE: u64 = 100_000_000_000;
 /// Most zones a seller names for the cash postage.
@@ -116,7 +119,7 @@ pub struct Photo {
 
 /// A large file of a digital work, as hosts of files keep it
 /// ([`capita_chat_net::files`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct FileRef {
     /// Its name: the hash of its piece list.
     pub id: Hash,
@@ -206,6 +209,13 @@ pub struct Offer {
     /// a work its place on the ledger, for a package the sum of its works'.
     /// `None`: not there.
     pub corner: Option<u16>,
+    /// A copy of the work in lesser quality, locked with a key of its own,
+    /// for whoever has a listening ticket of this seller (ADR 0154).
+    pub listen: Option<FileRef>,
+    /// A listening ticket (ADR 0154): so many minutes all works of this
+    /// seller that have such a copy can be heard. Its [`Offer::work`] is the
+    /// locked ring with the keys of the copies ([`crate::ticket::Ring`]).
+    pub ticket: Option<u16>,
 }
 
 fn is_country(c: [u8; 2]) -> bool {
@@ -249,7 +259,7 @@ impl Offer {
             out.extend_from_slice(&p.sha256);
             out.extend_from_slice(&p.bytes.to_le_bytes());
         }
-        for f in [&self.work, &self.sample] {
+        for f in [&self.work, &self.sample, &self.listen] {
             out.push(u8::from(f.is_some()));
             if let Some(f) = f {
                 out.extend_from_slice(&f.id);
@@ -278,6 +288,7 @@ impl Offer {
             out.extend_from_slice(part);
         }
         out.extend_from_slice(&self.corner.unwrap_or(NO_CORNER).to_le_bytes());
+        out.extend_from_slice(&self.ticket.unwrap_or(NO_TICKET).to_le_bytes());
         Ok(out)
     }
 
@@ -323,7 +334,7 @@ impl Offer {
                 }),
             })
         };
-        let (work, sample) = (file()?, file()?);
+        let (work, sample, listen) = (file()?, file()?, file()?);
         let country: [u8; 2] = r.array("country")?;
         let place = text_of(&mut r, "place")?;
         let online = flag(&mut r, "online")?;
@@ -352,6 +363,7 @@ impl Offer {
             parts.push(r.array("part")?);
         }
         let corner = u16::from_le_bytes(r.array("corner")?);
+        let ticket = u16::from_le_bytes(r.array("ticket")?);
         r.end("offer")?;
         Ok(Self {
             id,
@@ -377,6 +389,8 @@ impl Offer {
             label: (label != NO_LABEL).then_some(label),
             parts,
             corner: (corner != NO_CORNER).then_some(corner),
+            listen,
+            ticket: (ticket != NO_TICKET).then_some(ticket),
         })
     }
 
@@ -422,6 +436,7 @@ impl Offer {
         for (file, most, name) in [
             (&self.work, rules.file_bytes, "work"),
             (&self.sample, rules.sample_bytes, "sample"),
+            (&self.listen, rules.file_bytes, "listen"),
         ] {
             let fits = |f: &FileRef| self.kind == Kind::Work && (1..=most).contains(&f.bytes);
             field(file.as_ref().is_none_or(fits), name)?;
@@ -439,6 +454,7 @@ impl Offer {
         let labelled = |l: u8| self.kind == Kind::Work && LABELS.iter().any(|(c, _)| *c == l);
         field(self.label.is_none_or(labelled), "label")?;
         self.check_parts()?;
+        self.check_listening(rules)?;
         self.check_corner(rules)?;
         self.check_ways()?;
         if !self.declared {
@@ -460,6 +476,33 @@ impl Offer {
             Ok(())
         } else {
             Err(Fault::Field("parts"))
+        }
+    }
+
+    /// A copy for listening stands beside the work it is of, and is neither
+    /// that nor the free sample. A ticket has the ring of keys and nothing
+    /// else a work can have.
+    fn check_listening(&self, rules: &MarketRules) -> Result<(), Fault> {
+        if let Some(copy) = &self.listen {
+            let others = [self.work, self.sample];
+            if self.work.is_none() || others.into_iter().flatten().any(|f| f.id == copy.id) {
+                return Err(Fault::Field("listen"));
+            }
+        }
+        let Some(minutes) = self.ticket else {
+            return Ok(());
+        };
+        let bare = self.kind == Kind::Work
+            && self.sample.is_none()
+            && self.listen.is_none()
+            && self.parts.is_empty()
+            && self.corner.is_none()
+            && self.label.is_none();
+        let ring = |f: FileRef| usize::try_from(f.bytes).is_ok_and(|n| n <= MAX_RING);
+        if bare && self.work.is_some_and(ring) && (1..=rules.tickets.longest).contains(&minutes) {
+            Ok(())
+        } else {
+            Err(Fault::Field("ticket"))
         }
     }
 
@@ -487,6 +530,12 @@ impl Offer {
         !self.parts.is_empty()
     }
 
+    /// Whether it is a listening ticket.
+    #[must_use]
+    pub fn is_ticket(&self) -> bool {
+        self.ticket.is_some()
+    }
+
     /// Whether a package fits the other offers of its seller: each of its
     /// works is on sale alone as well, with its file, and the package is
     /// marked for no younger people than any of them. An unmarked work may
@@ -494,26 +543,33 @@ impl Offer {
     /// takes it only with the highest mark; it may also be shown to all, so
     /// an unmarked package takes none that is marked for some. `ages`: the
     /// marks there are. A package stands in the 1-cent corner only with works
-    /// that do, for what they may cost together. Every other offer fits.
+    /// that do, for what they may cost together. A ticket stands only where
+    /// there is something to hear, and is marked for no younger people than
+    /// that (`heard`: the age marks of the offers with a copy for
+    /// listening). Every other offer fits.
     ///
     /// # Errors
-    /// [`Fault::Field`]: „parts", „age" or „corner".
+    /// [`Fault::Field`]: „parts", „age", „corner" or „ticket".
     pub fn goes_with<'a>(
         &self,
         ages: &[u8],
         alone: impl Fn(&[u8; 32]) -> Option<&'a Self>,
+        heard: &[Option<u8>],
     ) -> Result<(), Fault> {
+        if self.is_ticket() {
+            if heard.is_empty() {
+                return Err(Fault::Field("ticket"));
+            }
+            if !heard.iter().all(|song| self.fits_age(*song, ages)) {
+                return Err(Fault::Field("age"));
+            }
+        }
         let mut steps = Some(0_u16);
         for part in &self.parts {
-            let work = alone(part).filter(|o| !o.is_package() && o.work.is_some());
+            let sold = |o: &&Self| !o.is_package() && !o.is_ticket() && o.work.is_some();
+            let work = alone(part).filter(sold);
             let work = work.ok_or(Fault::Field("parts"))?;
-            let fits = match (self.age, work.age) {
-                (Some(package), Some(work)) => work <= package,
-                (package @ Some(_), None) => package == ages.iter().max().copied(),
-                (None, work @ Some(_)) => work == ages.iter().min().copied(),
-                (None, None) => true,
-            };
-            if !fits {
+            if !self.fits_age(work.age, ages) {
                 return Err(Fault::Field("age"));
             }
             steps = steps.zip(work.corner).and_then(|(a, b)| a.checked_add(b));
@@ -524,8 +580,19 @@ impl Offer {
         Ok(())
     }
 
+    /// Whether who may see this offer may see something with that mark, too;
+    /// what has none may be for adults.
+    pub(crate) fn fits_age(&self, of: Option<u8>, ages: &[u8]) -> bool {
+        match (self.age, of) {
+            (Some(own), Some(of)) => of <= own,
+            (own @ Some(_), None) => own == ages.iter().max().copied(),
+            (None, of @ Some(_)) => of == ages.iter().min().copied(),
+            (None, None) => true,
+        }
+    }
+
     /// The works a buyer gets the keys of: the parts of a package, or the
-    /// work itself.
+    /// work itself (for a ticket its ring).
     #[must_use]
     pub fn works(&self) -> Vec<[u8; 32]> {
         if self.is_package() {
@@ -570,7 +637,7 @@ impl Offer {
 
     /// Its large files.
     pub fn files(&self) -> impl Iterator<Item = &FileRef> {
-        self.work.iter().chain(&self.sample)
+        self.work.iter().chain(&self.sample).chain(&self.listen)
     }
 
     /// The cash postage to a country, if the seller sends there.

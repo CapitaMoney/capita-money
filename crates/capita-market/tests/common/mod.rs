@@ -146,9 +146,13 @@ impl Chain {
     }
 
     pub fn register(&self, item: [u8; 32], seller: Account) {
+        self.register_at(item, seller, NOW);
+    }
+
+    pub fn register_at(&self, item: [u8; 32], seller: Account, at: u64) {
         let work = Work {
             seller,
-            registered: Timestamp::from_secs(NOW),
+            registered: Timestamp::from_secs(at),
             prints: [0; 32],
             stolen: false,
         };
@@ -272,6 +276,8 @@ pub fn bike(id: u8) -> Offer {
         label: None,
         parts: vec![],
         corner: None,
+        listen: None,
+        ticket: None,
     }
 }
 
@@ -299,5 +305,7 @@ pub fn song(id: [u8; 32]) -> Offer {
         label: None,
         parts: vec![],
         corner: None,
+        listen: None,
+        ticket: None,
     }
 }

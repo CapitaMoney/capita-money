@@ -1038,6 +1038,8 @@ pub struct MarketRules {
     pub seller: SellerRules,
     /// The 1-cent corner, and selling without an ID.
     pub corner: CornerRules,
+    /// Listening for a time.
+    pub tickets: TicketRules,
     /// The offers, which are on no ledger.
     pub offers: OfferRules,
     /// Sending things by post.
@@ -1113,6 +1115,8 @@ pub struct SoundFormatRules {
     pub kbps: Rule<u32>,
     /// The same for a voice in one channel.
     pub speech_kbps: Rule<u32>,
+    /// The same for the copy somebody with a listening ticket hears.
+    pub listen_kbps: Rule<u32>,
     /// How long the free taste of a sound or a film is.
     pub taste: Rule<Span>,
 }
@@ -1237,6 +1241,21 @@ impl CornerRules {
             .map_err(|e| Error::at("market.corner", e))?;
         Ok(params)
     }
+}
+
+/// Listening tickets (`[market.tickets]`, rule 37, ADR 0154). Read by hosts
+/// and phones; the ledger sees a ticket as any other purchase.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TicketRules {
+    /// How long the app proposes.
+    pub length: Rule<Span>,
+    /// What it proposes to ask for that, in Capita.
+    pub price: Rule<Money>,
+    /// The longest ticket.
+    pub longest: Rule<Span>,
+    /// How long after its purchase a ticket's price comes off another one.
+    pub off_within: Rule<Span>,
 }
 
 /// Most people of a circle of holders: a list that is read with every step.
@@ -2256,7 +2275,40 @@ impl RuleSet {
         self.check_offers()?;
         self.check_formats()?;
         self.check_safety()?;
-        self.check_corner()
+        self.check_corner()?;
+        self.check_tickets()
+    }
+
+    fn check_tickets(&self) -> Result<(), Error> {
+        const MOST: u64 = 31 * 86_400;
+        let (t, minute) = (&self.market.tickets, 60);
+        let (length, longest) = (t.length.value.0.secs(), t.longest.value.0.secs());
+        let whole = |secs: u64| secs.is_multiple_of(minute);
+        if !(minute..=MOST).contains(&longest) || !whole(longest) {
+            return Err(Error::at(
+                "market.tickets.longest",
+                "whole minutes, at most 31 days",
+            ));
+        }
+        if !(minute..=longest).contains(&length) || !whole(length) {
+            return Err(Error::at(
+                "market.tickets.length",
+                "whole minutes, at most market.tickets.longest",
+            ));
+        }
+        if t.price.value.0.cents() == 0 {
+            return Err(Error::at("market.tickets.price", "above zero"));
+        }
+        // The ledger knows an order number only until it forgets the sale;
+        // after that the same ticket could be taken off once more.
+        let off = t.off_within.value.0.secs();
+        if off == 0 || off >= self.market.escrow.keep_ended.value.0.secs() {
+            return Err(Error::at(
+                "market.tickets.off_within",
+                "above zero, shorter than market.escrow.keep_ended",
+            ));
+        }
+        Ok(())
     }
 
     fn check_corner(&self) -> Result<(), Error> {
@@ -2350,6 +2402,12 @@ impl RuleSet {
             (
                 "formats.sound.speech_kbps",
                 f.sound.speech_kbps.value,
+                32,
+                160,
+            ),
+            (
+                "formats.sound.listen_kbps",
+                f.sound.listen_kbps.value,
                 32,
                 160,
             ),
@@ -3476,6 +3534,9 @@ impl RuleSet {
             ("market.escrow.keep_ended", &e.keep_ended),
             ("market.seller.reset_after", &m.seller.reset_after),
             ("market.corner.show_id_within", &m.corner.show_id_within),
+            ("market.tickets.length", &m.tickets.length),
+            ("market.tickets.longest", &m.tickets.longest),
+            ("market.tickets.off_within", &m.tickets.off_within),
         ] {
             lines.push(value(path, time, time.value.to_string()));
         }
@@ -3496,6 +3557,11 @@ impl RuleSet {
             "market.corner.seller_file_bytes",
             &c.seller_file_bytes,
             c.seller_file_bytes.value.to_string(),
+        ));
+        lines.push(value(
+            "market.tickets.price",
+            &m.tickets.price,
+            m.tickets.price.value.to_string(),
         ));
         lines.push(value(
             "market.corner.step",
@@ -3564,6 +3630,7 @@ impl RuleSet {
         for (path, number) in [
             ("formats.sound.kbps", &f.sound.kbps),
             ("formats.sound.speech_kbps", &f.sound.speech_kbps),
+            ("formats.sound.listen_kbps", &f.sound.listen_kbps),
             ("formats.pictures.preview", &f.pictures.preview),
             ("formats.things.overlap", &f.things.overlap),
             ("safety.outside_per_second", &s.outside_per_second),

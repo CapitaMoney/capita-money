@@ -197,6 +197,8 @@ export const at = Object.freeze({
   moveOf: (account) => mapKey("Credential", "MoveOf", account),
   capitaAccount: (account) => mapKey("Capita", "Accounts", account),
   balance: (account) => mapKey("Capita", "Balances", account),
+  /** The Capita an account has reserved for kudos (`decodeReserved`). */
+  reserved: (account) => mapKey("Kudos", "Open", account),
   movedTo: (account) => mapKey("Capita", "MovedTo", account),
   // the versions of the rules: how many, and each by its position (ADR 0043)
   rulesCount: () => prefix("Capita", "ParamsCount"),
@@ -290,6 +292,20 @@ export function decodeCredential(bytes) {
 }
 
 // ---------------------------------------------------------------- money (ADR 0027)
+
+/** `Kudos::Open`: the cents still reserved at `secs` (seconds since 1970-01-01). */
+export function decodeReserved(bytes, secs) {
+  if (!bytes) return 0;
+  const r = new Reader(bytes);
+  let cents = 0;
+  for (let n = r.compact(); n > 0; n--) {
+    r.take(32); // the one-time key
+    const amount = r.u64();
+    if (secs < r.u64()) cents += amount;
+  }
+  r.end("reserved");
+  return cents;
+}
 
 /** `Capita::Balances`: cents (missing = 0). */
 export function decodeBalance(bytes) {

@@ -22,9 +22,9 @@ use crate::net::MarketError;
 use crate::offer::{
     Category, FileRef, Kind, Offer, Photo, Postage, Ways, Zone, CATEGORIES, LABELS,
 };
-use crate::order::{amount, only_way, About, Reply};
+use crate::order::{amount, less, only_way, About, Reply};
 use crate::phone::{Choice, PerHost, Phone};
-use crate::rules::CornerRules;
+use crate::rules::{CornerRules, TicketRules};
 use crate::search::{tiers, Query, Sort};
 use crate::shelf::Shelf;
 use crate::{Account, Fault, MarketRules};
@@ -111,6 +111,8 @@ struct RulesText {
     ages: Vec<u8>,
     effort_fee: u64,
     corner: CornerText,
+    tickets: TicketsText,
+    earnings_hold_days: u32,
     chain_fresh_secs: u32,
     chain_stale_secs: u32,
 }
@@ -123,6 +125,14 @@ struct CornerText {
     most: u16,
     step: u64,
     seller_file_bytes: u64,
+}
+
+/// `market.tickets.*`; the app has more of it for its screens.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TicketsText {
+    longest_minutes: u16,
+    off_within_days: u32,
 }
 
 /// The rules from the app's text, and how long a look at the ledger counts
@@ -159,6 +169,11 @@ pub fn rules(text: &str) -> Result<(MarketRules, u32, u32), Problem> {
             most: r.corner.most,
             step: r.corner.step,
             seller_file_bytes: r.corner.seller_file_bytes,
+        },
+        tickets: TicketRules {
+            longest: r.tickets.longest_minutes,
+            off_within: u64::from(r.tickets.off_within_days).saturating_mul(86_400),
+            hold: u64::from(r.earnings_hold_days).saturating_mul(86_400),
         },
     };
     Ok((rules, r.chain_fresh_secs, r.chain_stale_secs))
@@ -274,6 +289,12 @@ struct OfferText {
     /// In the 1-cent corner: how many steps it costs at most.
     #[serde(default)]
     corner: Option<u16>,
+    /// The locked copy for listening tickets.
+    #[serde(default)]
+    listen: Option<FileText>,
+    /// A listening ticket: its minutes.
+    #[serde(default)]
+    ticket: Option<u16>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -358,6 +379,8 @@ impl OfferText {
             label: o.label,
             parts: o.parts.iter().map(|p| hex(p)).collect(),
             corner: o.corner,
+            listen: o.listen.as_ref().map(FileText::of),
+            ticket: o.ticket,
         }
     }
 
@@ -414,6 +437,8 @@ impl OfferText {
                 .map(|p| bytes(p))
                 .collect::<Result<_, _>>()?,
             corner: self.corner,
+            listen: self.listen.as_ref().map(FileText::file).transpose()?,
+            ticket: self.ticket,
         })
     }
 }
@@ -440,6 +465,7 @@ struct QueryText {
     categories: Vec<u8>,
     labels: Vec<u8>,
     corner: bool,
+    tickets: bool,
     lang: Option<String>,
     country: Option<String>,
     near: Option<String>,
@@ -479,6 +505,22 @@ struct OrderText {
     address: String,
     #[serde(default)]
     note: String,
+    /// The order of the ticket whose price is to come off.
+    #[serde(default)]
+    ticket: Option<String>,
+}
+
+fn wanted(order: &str) -> Result<(Account, crate::Hash, Choice), Problem> {
+    let o: OrderText = serde_json::from_str(order)?;
+    let choice = Choice {
+        delivery: delivery_of(&o.delivery)?,
+        country: o.country.map(|c| letters(&c, "country")).transpose()?,
+        address: o.address,
+        note: o.note,
+        buyer: bytes(&o.buyer)?,
+        ticket: o.ticket.map(|t| bytes(&t)).transpose()?,
+    };
+    Ok((bytes(&o.seller)?, bytes(&o.hash)?, choice))
 }
 
 /// How each host took it: `[{ host, code?, about? }]`; a number too where
@@ -578,6 +620,7 @@ impl<T: Transport, K: Keep> Door<T, K> {
             categories: q.categories,
             labels: q.labels,
             corner: q.corner,
+            tickets: q.tickets,
             lang: q.lang,
             country: q.country.map(|c| letters(&c, "country")).transpose()?,
             near: q.near,
@@ -707,18 +750,33 @@ impl<T: Transport, K: Keep> Door<T, K> {
         Ok(per_host(self.phone.push(&bytes(me)?).await, |()| None))
     }
 
-    /// What an offer costs delivered this way, in cents of a Capita.
+    /// What an offer costs delivered this way, in cents of a Capita; with
+    /// the order of a `ticket`, after its price came off (whether it does,
+    /// says [`Door::order`]).
     ///
     /// # Errors
-    /// It is gone, or not delivered this way.
-    pub fn cost(&self, seller: &str, hash: &str, way: &str) -> Result<u64, Problem> {
+    /// It is gone, or not delivered this way; the ticket was not bought here.
+    pub fn cost(
+        &self,
+        seller: &str,
+        hash: &str,
+        way: &str,
+        ticket: Option<&str>,
+    ) -> Result<u64, Problem> {
         let now = self.ledger.now();
         let found = self
             .phone
             .catalog()
             .offer(&bytes(seller)?, &bytes(hash)?, now)
             .ok_or(Fault::Gone)?;
-        Ok(amount(&found.offer, delivery_of(way)?, self.phone.rules())?)
+        let price = amount(&found.offer, delivery_of(way)?, self.phone.rules())?;
+        let Some(ticket) = ticket.map(bytes).transpose()? else {
+            return Ok(price);
+        };
+        let all = self.phone.bought();
+        let ticket = all.iter().find(|b| b.payment.order == ticket);
+        let ticket = ticket.ok_or(Fault::Gone)?;
+        Ok(less(price, ticket.payment.amount))
     }
 
     /// Prepares a purchase: the words of the ledger's call, `{ seller, item,
@@ -727,18 +785,8 @@ impl<T: Transport, K: Keep> Door<T, K> {
     /// # Errors
     /// What is in the way of buying.
     pub async fn order(&self, order: &str) -> Result<String, Problem> {
-        let o: OrderText = serde_json::from_str(order)?;
-        let choice = Choice {
-            delivery: delivery_of(&o.delivery)?,
-            country: o.country.map(|c| letters(&c, "country")).transpose()?,
-            address: o.address,
-            note: o.note,
-            buyer: bytes(&o.buyer)?,
-        };
-        let p = self
-            .phone
-            .order(&bytes(&o.seller)?, &bytes(&o.hash)?, choice)
-            .await?;
+        let (seller, offer, choice) = wanted(order)?;
+        let p = self.phone.order(&seller, &offer, choice).await?;
         Ok(json!({
             "seller": hex(&p.seller),
             "item": hex(&p.item),
@@ -747,6 +795,17 @@ impl<T: Transport, K: Keep> Door<T, K> {
             "delivery": delivery(p.delivery),
         })
         .to_string())
+    }
+
+    /// What [`Door::order`] would cost now, in cents; nothing is kept. All
+    /// that can be in the way is said here: to be asked before a ticket is
+    /// confirmed for „keep this song".
+    ///
+    /// # Errors
+    /// As [`Phone::try_order`].
+    pub async fn try_order(&self, order: &str) -> Result<u64, Problem> {
+        let (seller, offer, choice) = wanted(order)?;
+        Ok(self.phone.try_order(&seller, &offer, choice).await?)
     }
 
     /// The purchases prepared on this phone, the newest first.
@@ -819,6 +878,7 @@ impl<T: Transport, K: Keep> Door<T, K> {
             "fits": match &o.fits {
                 Ok(()) => Value::Bool(true),
                 Err(Fault::Gone) => "offer".into(),
+                Err(Fault::Ticket(why)) => format!("ticket/{why}").into(),
                 Err(e) => e.about().into(),
             },
         })
@@ -855,6 +915,61 @@ impl<T: Transport, K: Keep> Door<T, K> {
         Ok(per_host(done, |()| None))
     }
 
+    /// Brings the rings of the own listening tickets to every host, after a
+    /// list with a ticket was published.
+    ///
+    /// # Errors
+    /// As [`Phone::give_rings`].
+    pub async fn give_rings(&self, me: &str) -> Result<String, Problem> {
+        let done = self.phone.give_rings(&bytes(me)?).await?;
+        Ok(per_host(done, |()| None))
+    }
+
+    /// An own work that is on sale, opened.
+    ///
+    /// # Errors
+    /// As [`Phone::own_file`].
+    pub async fn own_file(&self, item: &str) -> Result<Vec<u8>, Problem> {
+        Ok(self.phone.own_file(&bytes(item)?).await?)
+    }
+
+    /// A bought listening ticket: `{ left, begun, songs: [{ seller, hash,
+    /// offer, way, pieces }] }`, `left` in seconds.
+    ///
+    /// # Errors
+    /// As [`Phone::listening`].
+    pub async fn listening(&self, order: &str) -> Result<String, Problem> {
+        let l = self.phone.listening(&bytes(order)?).await?;
+        let song = |s: &crate::phone::Song| {
+            let mut one = found(&s.found);
+            if let Some(one) = one.as_object_mut() {
+                one.insert("pieces".into(), s.pieces.into());
+            }
+            one
+        };
+        Ok(json!({
+            "left": l.left,
+            "begun": l.begun,
+            "songs": l.songs.iter().map(song).collect::<Value>(),
+        })
+        .to_string())
+    }
+
+    /// Pieces of a song for the player, opened.
+    ///
+    /// # Errors
+    /// As [`Phone::hear`].
+    pub async fn hear(
+        &self,
+        order: &str,
+        item: &str,
+        from: u32,
+        count: u32,
+    ) -> Result<Vec<u8>, Problem> {
+        let (order, item) = (bytes(order)?, bytes(item)?);
+        Ok(self.phone.hear(&order, &item, from, count).await?)
+    }
+
     /// Whether this phone can send the keys of what an own offer sells: of
     /// the work, or of all works of a package, and of the very files the
     /// offers name. `item`: the id of an own offer.
@@ -872,11 +987,9 @@ impl<T: Transport, K: Keep> Door<T, K> {
     /// of the offer. To be asked before the sale counts as sent.
     ///
     /// # Errors
-    /// As [`Phone::ordered`].
+    /// As [`Phone::can_send`].
     pub async fn can_send(&self, me: &str, order: &str) -> Result<bool, Problem> {
-        let me = bytes(me)?;
-        let offer = self.phone.ordered(&me, &bytes(order)?).await?.offer;
-        Ok(offer.is_some_and(|o| self.phone.keys_for(&me, &o).is_ok()))
+        Ok(self.phone.can_send(&bytes(me)?, &bytes(order)?).await?)
     }
 
     /// Sends the buyer the key of the work an order paid for, or the keys of

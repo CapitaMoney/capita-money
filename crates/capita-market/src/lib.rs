@@ -36,6 +36,8 @@
 //!   sealed, bound to the 32 bytes the purchase carries on the ledger.
 //! - `files`: which large files a host keeps for the offers (ADR 0130).
 //! - [`net`]: hosts and phones exchanging all this.
+//! - [`ticket`]: listening for a time (ADR 0154): the ring of keys a ticket
+//!   opens, and the time that is left.
 //! - [`phone`]: one phone's market, for the screens.
 //! - `door`: the same with text in and out, for the app.
 //!
@@ -63,6 +65,7 @@ pub mod report;
 pub mod rules;
 pub mod search;
 pub mod shelf;
+pub mod ticket;
 
 pub use rules::MarketRules;
 
@@ -106,6 +109,8 @@ pub enum Fault {
     Closed,
     /// The host keeps as many sellers, or as many answers, as it can.
     Full,
+    /// Something about a listening ticket ([`ticket`]), in one word.
+    Ticket(&'static str),
 }
 
 impl Fault {
@@ -130,6 +135,7 @@ impl Fault {
             Self::NotNow => "not-now",
             Self::Closed => "closed",
             Self::Full => "full",
+            Self::Ticket(_) => "ticket",
         }
     }
 
@@ -137,7 +143,9 @@ impl Fault {
     #[must_use]
     pub fn about(&self) -> String {
         match self {
-            Self::Malformed(w) | Self::Field(w) | Self::OtherPurchase(w) => (*w).to_owned(),
+            Self::Malformed(w) | Self::Field(w) | Self::OtherPurchase(w) | Self::Ticket(w) => {
+                (*w).to_owned()
+            }
             Self::Banned(reason, word) => format!("{}/{word}", reason.name()),
             _ => String::new(),
         }

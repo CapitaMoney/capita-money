@@ -25,17 +25,22 @@ use capita_keys::types::Audience;
 use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
 use sha2::{Digest as _, Sha256};
 
-use crate::bytes::{put_long, put_text, text_of, u64_of, Reader};
+use crate::bytes::{flag, put_long, put_text, text_of, u64_of, Reader};
 use crate::offer::{FileRef, Kind, Offer, Ways, MAX_PARTS};
 use crate::rules::MarketRules;
 use crate::shelf::{Desk, MAX_DESKS};
 use crate::{Account, Fault, Hash};
 
+/// The order of a purchase that takes a ticket's price off: apart from
+/// [`ORDER_TAG`], so that neither can be passed for the other.
+const KEPT_TAG: &[u8] = b"capita/market-order/kept/v1";
 const ORDER_TAG: &[u8] = b"capita/market-order/v1";
 const COMMIT_TAG: &[u8] = b"capita/market-slip/v1";
 const LETTER_TAG: &[u8] = b"capita/market-order-letter/v1";
 const ANSWER_TAG: &[u8] = b"capita/market-answer/v1";
 const VERSION: u8 = 1;
+/// Of slips and order letters; 2 since tickets.
+const ORDER_VERSION: u8 = 2;
 /// The longest address and the longest note (characters).
 pub const MAX_NOTE: usize = 1_000;
 /// The longest answer of a seller (characters).
@@ -80,6 +85,18 @@ pub struct Slip {
     pub note: String,
     /// The seller's answers are sealed to this key.
     pub answer_box: [u8; 32],
+    /// The key of the one purchase that may take this one's price off, if
+    /// this one buys a listening ticket ([`Secret::kept`]).
+    pub keep: [u8; 32],
+    /// The order of the ticket whose price is taken off here.
+    pub ticket: Option<[u8; 32]>,
+}
+
+/// What is left to pay after a ticket's price came off: at least one cent,
+/// the ledger takes no purchase for nothing.
+#[must_use]
+pub fn less(amount: u64, off: u64) -> u64 {
+    amount.saturating_sub(off).max(1)
 }
 
 /// What a purchase costs in Capita (rule 7: posting it is paid on top).
@@ -112,7 +129,7 @@ impl Slip {
         if (self.delivery == Delivery::Shipping) == self.address.trim().is_empty() {
             return Err(Fault::Field("address"));
         }
-        let mut out = vec![VERSION];
+        let mut out = vec![ORDER_VERSION];
         out.extend_from_slice(&self.offer);
         out.extend_from_slice(&self.item);
         out.extend_from_slice(&self.buyer);
@@ -125,12 +142,15 @@ impl Slip {
         put_text(&mut out, &self.address, "address")?;
         put_text(&mut out, &self.note, "note")?;
         out.extend_from_slice(&self.answer_box);
+        out.extend_from_slice(&self.keep);
+        out.push(u8::from(self.ticket.is_some()));
+        out.extend_from_slice(self.ticket.as_ref().map_or(&[], |t| t.as_slice()));
         Ok(out)
     }
 
     fn from_bytes(bytes: &[u8]) -> Result<Self, Fault> {
         let mut r = Reader::new(bytes);
-        if r.u8("slip version")? != VERSION {
+        if r.u8("slip version")? != ORDER_VERSION {
             return Err(Fault::Malformed("slip version"));
         }
         let slip = Self {
@@ -147,6 +167,11 @@ impl Slip {
             address: text_of(&mut r, "address")?,
             note: text_of(&mut r, "note")?,
             answer_box: r.array("answer box")?,
+            keep: r.array("keep")?,
+            ticket: match flag(&mut r, "ticket")? {
+                true => Some(r.array("ticket")?),
+                false => None,
+            },
         };
         r.end("slip")?;
         Ok(slip)
@@ -157,6 +182,9 @@ impl Slip {
     /// anything is sent: the ledger knows no prices, so whoever pays one
     /// cent for a bicycle has a purchase, but not this order.
     ///
+    /// `off`: what a listening ticket takes off the price, which the caller
+    /// has made sure of ([`crate::phone::Phone::ordered`]).
+    ///
     /// # Errors
     /// [`Fault::OtherPurchase`] with what differs.
     pub fn check(
@@ -164,6 +192,7 @@ impl Slip {
         sale: &Purchase,
         offer: Option<&Offer>,
         rules: &MarketRules,
+        off: u64,
     ) -> Result<(), Fault> {
         let same = |ok: bool, what| {
             if ok {
@@ -185,7 +214,7 @@ impl Slip {
         };
         same(offer.id == self.item, "item")?;
         same(
-            amount(offer, self.delivery, rules).is_ok_and(|a| a <= self.amount),
+            amount(offer, self.delivery, rules).is_ok_and(|a| less(a, off) <= self.amount),
             "price",
         )
     }
@@ -218,6 +247,30 @@ impl Secret {
         tagged(b"capita/market-secret/salt/v1", &[&self.0])
     }
 
+    /// The secret of the one purchase that takes the price of this one, a
+    /// ticket, off. Made of the ticket's, so there is only one, and its key
+    /// is bound to the ticket by the slip ([`Slip::keep`]).
+    #[must_use]
+    pub fn kept(&self) -> Self {
+        Self(tagged(b"capita/market-secret/kept/v1", &[&self.0]))
+    }
+
+    /// What the answers to a kept purchase are sealed to ([`Kept`]). Its key
+    /// is always the same; if it is given back and another one made, the old
+    /// answers must not open for the new one. `bought`: when the ledger took
+    /// it.
+    #[must_use]
+    pub fn at(&self, bought: u64) -> Self {
+        let bought = bought.to_le_bytes();
+        Self(tagged(b"capita/market-secret/at/v1", &[&self.0, &bought]))
+    }
+
+    /// The key of the letter ([`OrderLetter::key`]).
+    #[must_use]
+    pub fn public(&self) -> [u8; 32] {
+        self.key().verifying_key().to_bytes()
+    }
+
     /// The box the seller's answers arrive in.
     ///
     /// # Errors
@@ -226,6 +279,30 @@ impl Secret {
         let seed = tagged(b"capita/market-secret/box/v1", &[&self.0]);
         Ok(BoxKey::from_seed(seed)?)
     }
+}
+
+/// The number of the purchase that takes a ticket's price off. It depends
+/// on nothing but the key the ticket names, so the ledger, which takes no
+/// number of one seller twice, takes no second one: whichever phone of the
+/// seller looks, and whatever the buyer's does. A purchase that was given
+/// back frees its number, and the ticket counts again.
+#[must_use]
+pub fn kept_order(audience: &Audience, key: &[u8; 32]) -> [u8; 32] {
+    tagged(KEPT_TAG, &[&audience.0, key])
+}
+
+/// To which purchase a letter under a [`kept_order`] belongs. Such a number is
+/// used again after a refund, and says nothing about the slip: so the letter
+/// says, signed, when the ledger took its purchase. No clock of a phone is
+/// asked, and an old letter brought again is seen to be one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Kept {
+    /// When the ledger took the purchase (seconds since 1970-01-01); 0 until
+    /// it did.
+    pub bought: u64,
+    /// The box the answers to this one arrive in ([`Secret::at`]), instead of
+    /// the slip's.
+    pub answer_box: [u8; 32],
 }
 
 /// The buyer's letter, as hosts keep it.
@@ -237,6 +314,8 @@ pub struct OrderLetter {
     pub key: [u8; 32],
     /// The digest of salt and slip.
     pub commit: [u8; 32],
+    /// Of a purchase that takes a ticket's price off.
+    pub kept: Option<Kept>,
     /// The slip, sealed to each desk of the seller.
     pub sealed: Vec<Vec<u8>>,
     /// The signature of `key` over everything.
@@ -255,6 +334,7 @@ impl OrderLetter {
         seller: Account,
         desks: &[Desk],
         slip: &Slip,
+        kept: bool,
     ) -> Result<Self, Fault> {
         if desks.is_empty() || desks.len() > MAX_DESKS {
             return Err(Fault::Field("desks"));
@@ -272,6 +352,7 @@ impl OrderLetter {
             seller,
             key: key.verifying_key().to_bytes(),
             commit,
+            kept: kept.then(Kept::default),
             sealed,
             signature: [0; 64],
         };
@@ -279,9 +360,37 @@ impl OrderLetter {
         Ok(out)
     }
 
+    /// The letter of a kept purchase the ledger took at `bought`: signed
+    /// anew. Any other letter stays as it is.
+    ///
+    /// # Errors
+    /// The key of the answers could not be derived.
+    pub fn taken(
+        mut self,
+        secret: &Secret,
+        audience: &Audience,
+        bought: u64,
+    ) -> Result<Self, Fault> {
+        if self.kept.is_some() {
+            let answer_box = secret.at(bought).answers()?.public();
+            self.kept = Some(Kept { bought, answer_box });
+            self.signature = secret.key().sign(&self.signed(audience)?).to_bytes();
+        }
+        Ok(self)
+    }
+
+    /// Whether it is the letter of the purchase the ledger took at `bought`.
+    #[must_use]
+    pub fn is_of(&self, bought: u64) -> bool {
+        self.kept.is_none_or(|k| k.bought == bought)
+    }
+
     /// The 32 bytes the purchase carries on the ledger.
     #[must_use]
     pub fn order(&self, audience: &Audience) -> [u8; 32] {
+        if self.kept.is_some() {
+            return kept_order(audience, &self.key);
+        }
         tagged(
             ORDER_TAG,
             &[&audience.0, &self.seller, &self.key, &self.commit],
@@ -289,10 +398,15 @@ impl OrderLetter {
     }
 
     fn body(&self) -> Result<Vec<u8>, Fault> {
-        let mut out = vec![VERSION];
+        let mut out = vec![ORDER_VERSION];
         out.extend_from_slice(&self.seller);
         out.extend_from_slice(&self.key);
         out.extend_from_slice(&self.commit);
+        out.push(u8::from(self.kept.is_some()));
+        if let Some(k) = &self.kept {
+            out.extend_from_slice(&k.bought.to_le_bytes());
+            out.extend_from_slice(&k.answer_box);
+        }
         out.push(u8::try_from(self.sealed.len()).map_err(|_| Fault::Field("desks"))?);
         for s in &self.sealed {
             put_long(&mut out, s, "sealed slip")?;
@@ -326,10 +440,17 @@ impl OrderLetter {
             return Err(Fault::TooMuch);
         }
         let mut r = Reader::new(bytes);
-        if r.u8("letter version")? != VERSION {
+        if r.u8("letter version")? != ORDER_VERSION {
             return Err(Fault::Malformed("letter version"));
         }
         let (seller, key, commit) = (r.array("seller")?, r.array("key")?, r.array("commit")?);
+        let kept = match flag(&mut r, "kept")? {
+            true => Some(Kept {
+                bought: u64_of(&mut r, "kept")?,
+                answer_box: r.array("answer box")?,
+            }),
+            false => None,
+        };
         let count = r.u8("desks")?;
         if usize::from(count) > MAX_DESKS {
             return Err(Fault::Field("desks"));
@@ -342,6 +463,7 @@ impl OrderLetter {
             seller,
             key,
             commit,
+            kept,
             sealed,
             signature: r.array("signature")?,
         };

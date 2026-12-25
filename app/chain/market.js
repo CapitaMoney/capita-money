@@ -113,6 +113,8 @@ export const at = Object.freeze({
   open: () => twox128(enc.encode(":MarketOpen:")),
   /** Under it, one entry per sale and purchase of the account. */
   salesOf: (account) => concat(prefix("Market", "SalesOf"), blake(bytes32(account, "account"))),
+  /** The cents an account's purchases hold back (`decodeBalance`). */
+  held: (account) => concat(prefix("Market", "Held"), blake(bytes32(account, "account"))),
   /** The key an account had before it moved. */
   before: (account) => concat(prefix("Market", "Before"), blake(bytes32(account, "account"))),
   /** The first key the account ever had. */

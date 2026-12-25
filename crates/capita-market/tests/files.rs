@@ -161,6 +161,7 @@ async fn hosts_give_the_locked_work_to_all_and_only_the_buyer_opens_it() {
         address: String::new(),
         note: String::new(),
         buyer: buyer.account,
+        ticket: None,
     };
     let p = buys.order(&seller.account, &hash, choice).await.unwrap();
     let sale = Purchase {
@@ -545,6 +546,7 @@ async fn a_work_is_locked_offered_given_and_its_key_goes_to_who_paid() {
         address: String::new(),
         note: String::new(),
         buyer,
+        ticket: None,
     };
     let sale = |p: &capita_market::phone::Payment, cents: u64| Purchase {
         buyer: AccountId(buyer.account),
@@ -808,6 +810,7 @@ impl Shop {
             address: String::new(),
             note: String::new(),
             buyer: self.buyer.account,
+            ticket: None,
         };
         self.buys.order(&self.seller.account, &hash, choice).await
     }

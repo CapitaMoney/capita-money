@@ -230,10 +230,17 @@ impl MarketPhone {
     }
 
     /// [`Door::cost`]
-    pub fn cost(&self, seller: &str, hash: &str, way: &str) -> Result<f64, JsValue> {
+    pub fn cost(
+        &self,
+        seller: &str,
+        hash: &str,
+        way: &str,
+        ticket: Option<String>,
+    ) -> Result<f64, JsValue> {
+        let cents = self.door.cost(seller, hash, way, ticket.as_deref());
         // Below 2^53: `offer::MAX_PRICE`.
         #[allow(clippy::cast_precision_loss)]
-        let cents = self.door.cost(seller, hash, way).map_err(problem)? as f64;
+        let cents = cents.map_err(problem)? as f64;
         Ok(cents)
     }
 
@@ -241,6 +248,16 @@ impl MarketPhone {
     pub async fn order(&self, order: String) -> Result<String, JsValue> {
         let done = self.door.order(&order).await;
         self.done(done).await
+    }
+
+    /// [`Door::try_order`]
+    #[wasm_bindgen(js_name = tryOrder)]
+    pub async fn try_order(&self, order: String) -> Result<f64, JsValue> {
+        let cents = self.door.try_order(&order).await.map_err(problem)?;
+        // Below 2^53: `offer::MAX_PRICE`.
+        #[allow(clippy::cast_precision_loss)]
+        let cents = cents as f64;
+        Ok(cents)
     }
 
     /// [`Door::bought`]
@@ -295,6 +312,36 @@ impl MarketPhone {
         sample: Option<Vec<u8>>,
     ) -> Result<String, JsValue> {
         let done = self.door.give(&item, &work, sample.as_deref()).await;
+        self.done(done).await
+    }
+
+    /// [`Door::give_rings`]
+    #[wasm_bindgen(js_name = giveRings)]
+    pub async fn give_rings(&self, me: String) -> Result<String, JsValue> {
+        self.door.give_rings(&me).await.map_err(problem)
+    }
+
+    /// [`Door::own_file`]
+    #[wasm_bindgen(js_name = ownFile)]
+    pub async fn own_file(&self, item: String) -> Result<Vec<u8>, JsValue> {
+        self.door.own_file(&item).await.map_err(problem)
+    }
+
+    /// [`Door::listening`]. The ring is in the phone's store when it answers.
+    pub async fn listening(&self, order: String) -> Result<String, JsValue> {
+        let done = self.door.listening(&order).await;
+        self.done(done).await
+    }
+
+    /// [`Door::hear`]
+    pub async fn hear(
+        &self,
+        order: String,
+        item: String,
+        from: u32,
+        count: u32,
+    ) -> Result<Vec<u8>, JsValue> {
+        let done = self.door.hear(&order, &item, from, count).await;
         self.done(done).await
     }
 
