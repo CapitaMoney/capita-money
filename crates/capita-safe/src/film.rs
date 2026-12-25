@@ -18,8 +18,8 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-/// Most pictures or pieces of sound of one track.
-const SAMPLES: usize = 10_000_000;
+/// Most pictures and pieces of sound of a film.
+const SAMPLES: usize = 2_000_000;
 /// Longest film in seconds.
 const LONGEST: u64 = 24 * 3_600;
 /// Most tracks that are kept.
@@ -144,13 +144,14 @@ fn spread(table: &[u8], n: usize) -> Result<Vec<u32>, Refusal> {
 }
 
 /// Where each sample lies: place and length.
-fn places(table: &[Boxed<'_>]) -> Result<Vec<(u64, u32)>, Refusal> {
+fn places(table: &[Boxed<'_>], left: &mut Left) -> Result<Vec<(u64, u32)>, Refusal> {
     let sizes = need(table, b"stsz")?;
     let same = number(sizes, 4)?;
     let n = index(u64::from(number(sizes, 8)?));
-    if n > SAMPLES {
+    if n > left.samples {
         return Err(Refusal::too_much("pictures in a film"));
     }
+    left.samples = left.samples.saturating_sub(n);
     if n == 0 {
         return Ok(Vec::new());
     }
@@ -233,8 +234,19 @@ fn as_u32(v: i32) -> u32 {
     u32::from_be_bytes(v.to_be_bytes())
 }
 
-fn samples<'a>(bytes: &'a [u8], table: &[Boxed<'a>]) -> Result<Vec<Sample<'a>>, Refusal> {
-    let places = places(table)?;
+/// What all tracks of a film together may still hold: the same bytes named
+/// again and again would make a small file huge.
+struct Left {
+    bytes: u64,
+    samples: usize,
+}
+
+fn samples<'a>(
+    bytes: &'a [u8],
+    table: &[Boxed<'a>],
+    left: &mut Left,
+) -> Result<Vec<Sample<'a>>, Refusal> {
+    let places = places(table, left)?;
     let n = places.len();
     let longs = spread(need(table, b"stts")?, n)?;
     let laters = match find(table, b"ctts") {
@@ -246,19 +258,14 @@ fn samples<'a>(bytes: &'a [u8], table: &[Boxed<'a>]) -> Result<Vec<Sample<'a>>, 
         let all = t.inside.get(8..).unwrap_or_default();
         all.chunks_exact(4).filter_map(|c| be32(c, 0)).collect()
     });
-    let mut all = 0u64;
     let mut out = Vec::with_capacity(n);
     for ((nth, (at, size)), (long, later)) in
         (1u32..).zip(places).zip(longs.into_iter().zip(laters))
     {
-        // the same bytes named again and again would make a small file huge
-        all = all.saturating_add(u64::from(size));
-        if all > count(bytes.len()) {
-            return Err(Refusal::new(
-                "bomb",
-                "the film unpacks to far more than it holds",
-            ));
-        }
+        left.bytes = left
+            .bytes
+            .checked_sub(u64::from(size))
+            .ok_or_else(|| Refusal::new("bomb", "the film unpacks to far more than it holds"))?;
         let end = at.saturating_add(u64::from(size));
         let piece = bytes
             .get(index(at)..index(end))
@@ -707,11 +714,15 @@ impl<'a> Film<'a> {
         };
         // sound that cannot be read matters only if there is no other
         let mut unread = None;
+        let mut left = Left {
+            bytes: count(bytes.len()),
+            samples: SAMPLES,
+        };
         for t in moov.iter().filter(|b| b.name == *b"trak") {
             if film.tracks.len() >= TRACKS {
                 return Err(Refusal::too_much("tracks in a film"));
             }
-            match film.track(bytes, t.inside, movie) {
+            match film.track(bytes, t.inside, movie, &mut left) {
                 Ok(()) => {}
                 Err(no) if no.code == "codec" => unread = unread.or(Some(no)),
                 Err(no) => return Err(no),
@@ -736,7 +747,13 @@ impl<'a> Film<'a> {
         Ok(film)
     }
 
-    fn track(&mut self, bytes: &'a [u8], inside: &'a [u8], movie: u32) -> Result<(), Refusal> {
+    fn track(
+        &mut self,
+        bytes: &'a [u8],
+        inside: &'a [u8],
+        movie: u32,
+        left: &mut Left,
+    ) -> Result<(), Refusal> {
         let track = row(inside)?;
         let mdia = row(need(&track, b"mdia")?)?;
         let handler = need(&mdia, b"hdlr")?;
@@ -763,7 +780,7 @@ impl<'a> Film<'a> {
         }
         let table = row(need(&minf, b"stbl")?)?;
         let entry = only_entry(&table)?;
-        let mut samples = samples(bytes, &table)?;
+        let mut samples = samples(bytes, &table, left)?;
         if matches!(kind, b"sbtl" | b"text") {
             if entry.name == *b"tx3g" && self.subtitles.len() < TRACKS {
                 let (waits, _) = edits(&track, movie)?;

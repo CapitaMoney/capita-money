@@ -130,6 +130,21 @@ fn a_film_does_not_grow() {
         Film::read(&bad).unwrap_err().code,
         "bomb" | "damaged"
     ));
+    // many tracks that share one sound: each alone would be fine
+    let mut many = film(&Shape {
+        again: 25,
+        ..Shape::default()
+    });
+    assert!(Film::read(&many).is_ok());
+    let thirty = [0, 0, 0, 30].repeat(10);
+    let tables: Vec<usize> = (0..many.len())
+        .filter(|at| many.get(*at..at + 40) == Some(&thirty[..]))
+        .collect();
+    assert_eq!(tables.len(), 26);
+    for at in tables {
+        many.splice(at..at + 40, [0, 0, 0, 200].repeat(10));
+    }
+    assert_eq!(Film::read(&many).unwrap_err().code, "bomb");
 }
 
 #[test]
