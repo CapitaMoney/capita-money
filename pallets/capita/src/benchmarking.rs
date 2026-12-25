@@ -136,6 +136,18 @@ fn rules<T: Config>() {
     put_rules::<T>(versions::<T>(HISTORY));
 }
 
+/// What `present` and its like ask of the ledger ([`Pallet::do_attest`]) for
+/// a member who slept until now, over `count` versions of the rules: the
+/// account, and the renewed statement about its person.
+pub fn slept<T: Config>(count: u32) -> (CoreId, Attestation) {
+    put_rules::<T>(versions::<T>(count));
+    ClosedUntil::<T>::kill();
+    set_time::<T>(START);
+    let who = member::<T>("sleeper", 1);
+    later::<T>();
+    (id::<T>(&who), attestation::<T>(1, NOW))
+}
+
 /// The newest version of the rules.
 fn in_force<T: Config>() -> Params {
     let last = ParamsCount::<T>::get()

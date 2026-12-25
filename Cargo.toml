@@ -35,6 +35,7 @@ members = [
     "pallets/funnel",
     "pallets/family",
     "pallets/holders",
+    "pallets/versions",
     "pallets/petition",
     "pallets/kudos",
     "pallets/market",
@@ -135,6 +136,7 @@ pallet-capita-door = { path = "pallets/door", default-features = false }
 pallet-capita-funnel = { path = "pallets/funnel", default-features = false }
 pallet-capita-family = { path = "pallets/family", default-features = false }
 pallet-capita-holders = { path = "pallets/holders", default-features = false }
+pallet-capita-versions = { path = "pallets/versions", default-features = false }
 pallet-capita-petition = { path = "pallets/petition", default-features = false }
 pallet-capita-kudos = { path = "pallets/kudos", default-features = false }
 pallet-capita-market = { path = "pallets/market", default-features = false }
@@ -171,6 +173,7 @@ frame-try-runtime = { git = "https://github.com/CapitaMoney/capita-polkadot-sdk"
 pallet-aura = { git = "https://github.com/CapitaMoney/capita-polkadot-sdk", rev = "4fd8081b96595ff1341ba4e7754a21dd8a28bfb8", default-features = false }
 pallet-authorship = { git = "https://github.com/CapitaMoney/capita-polkadot-sdk", rev = "4fd8081b96595ff1341ba4e7754a21dd8a28bfb8", default-features = false }
 pallet-grandpa = { git = "https://github.com/CapitaMoney/capita-polkadot-sdk", rev = "4fd8081b96595ff1341ba4e7754a21dd8a28bfb8", default-features = false }
+pallet-migrations = { git = "https://github.com/CapitaMoney/capita-polkadot-sdk", rev = "4fd8081b96595ff1341ba4e7754a21dd8a28bfb8", default-features = false }
 pallet-offences = { git = "https://github.com/CapitaMoney/capita-polkadot-sdk", rev = "4fd8081b96595ff1341ba4e7754a21dd8a28bfb8", default-features = false }
 pallet-session = { git = "https://github.com/CapitaMoney/capita-polkadot-sdk", rev = "4fd8081b96595ff1341ba4e7754a21dd8a28bfb8", default-features = false }
 pallet-sudo = { git = "https://github.com/CapitaMoney/capita-polkadot-sdk", rev = "4fd8081b96595ff1341ba4e7754a21dd8a28bfb8", default-features = false }

@@ -58,6 +58,7 @@ pub mod days;
 pub use days::DAYS_PER_BLOCK;
 pub mod history;
 pub mod migrations;
+pub mod walk;
 pub mod weights;
 pub use weights::WeightInfo;
 
@@ -297,6 +298,9 @@ pub mod pallet {
         type Dependants: crate::Dependants;
         /// The moves to a new key that wait.
         type Moves: crate::Moves;
+        /// Whether the chain stands still while an update converts its records
+        /// (ADR 0170): then the close of a day waits.
+        type Paused: Get<bool>;
         /// Weights of the calls, measured by the benchmarks.
         type WeightInfo: crate::WeightInfo;
         /// Readies the chain for the benchmarks.

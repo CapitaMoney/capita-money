@@ -33,6 +33,8 @@ pub const RUN: u8 = 5;
 pub const AUTHORIZE_UPGRADE: [u8; 2] = [0, 9];
 /// `system.apply_authorized_upgrade`.
 pub const APPLY_UPGRADE: [u8; 2] = [0, 11];
+/// `versions.announce`.
+pub const NAME_VERSION: [u8; 2] = [41, 0];
 
 /// An account: here always the public half of an Ed25519 key.
 pub type Account = [u8; 32];
@@ -218,6 +220,21 @@ pub fn bring_program(program: &[u8]) -> Vec<u8> {
         vec![0x04],
         APPLY_UPGRADE.to_vec(),
         program.to_vec().encode(),
+    ]
+    .concat()
+    .encode()
+}
+
+/// The transaction that names the newest version of the programs (ADR 0172).
+/// It needs no account: the signatures decide.
+#[must_use]
+pub fn name_version(number: u64, list: &[u8; 32], signatures: &[([u8; 32], [u8; 64])]) -> Vec<u8> {
+    [
+        vec![0x04],
+        NAME_VERSION.to_vec(),
+        number.encode(),
+        list.encode(),
+        signatures.to_vec().encode(),
     ]
     .concat()
     .encode()

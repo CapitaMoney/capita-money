@@ -18,7 +18,7 @@ use capita_host::backup::{backup, restore};
 use capita_host::install::{back, current, install, remove, update, Memory, Pending, Wishes};
 use capita_host::machine::Machine;
 use capita_host::package::{hash_file, processor, List};
-use capita_host::release::update_signed;
+use capita_host::release::{update_known, update_signed};
 use capita_host::services::SERVICES;
 
 const RELAY: &str = "https://relay.example.org";
@@ -251,7 +251,7 @@ fn update_keeps_settings_and_back_returns() {
 
 #[test]
 fn a_version_counts_when_enough_people_signed_it() {
-    use capita_signers::release::{SignedList, FILE};
+    use capita_signers::release::{Newest, SignedList, FILE};
     let t = tempfile::tempdir().unwrap();
     let m = Machine::in_folder(t.path().join("pc"));
     install(&m, &package(t.path(), 1), &words(&["node"]), &trial()).unwrap();
@@ -266,8 +266,9 @@ fn a_version_counts_when_enough_people_signed_it() {
         let mut signed = SignedList {
             list: list.to_string(),
             signatures: vec![],
+            newest: vec![],
         };
-        signers.iter().for_each(|n| signed.add(&[*n; 32]));
+        signers.iter().for_each(|n| signed.add(&[*n; 32]).unwrap());
         fs::write(
             place.join(FILE),
             serde_json::to_string_pretty(&signed).unwrap(),
@@ -287,8 +288,31 @@ fn a_version_counts_when_enough_people_signed_it() {
     assert!(look().unwrap()[0].contains("the newest"));
     offer(1, &[1, 2, 3]);
     assert!(look().unwrap()[0].contains("the newest"));
-    // a package that is not the one on the list
+    // the chain names a version no place offers
+    let named = |number: u64, list: [u8; 32]| {
+        let chain = Newest {
+            number,
+            list,
+            since: 0,
+        };
+        update_known(&m, &[place.display().to_string()], Some(chain))
+    };
+    assert!(named(3, [0; 32]).unwrap_err().contains("holds it back"));
+    // it names the one that is here already
+    offer(2, &[1, 3]);
+    assert!(
+        named(2, [0; 32]).is_err(),
+        "another list of the same number"
+    );
+    let here = SignedList::parse(&fs::read_to_string(place.join(FILE)).unwrap()).unwrap();
+    assert!(named(2, here.hash()).unwrap()[0].contains("the newest"));
+    // two lists of one number: only the one the chain names
     offer(3, &[1, 2]);
+    assert!(named(3, [0; 32])
+        .unwrap_err()
+        .contains("not the one the chain names"));
+    assert_eq!(current(&m).as_deref(), Some("0.1.0-2"));
+    // a package that is not the one on the list
     let name = format!("capita-host-0.1.0-3-{}.tar.gz", processor());
     fs::write(place.join(name), "something else").unwrap();
     assert!(look().unwrap_err().contains("not the one that was signed"));

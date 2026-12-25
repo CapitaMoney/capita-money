@@ -13,9 +13,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use capita_rulefile::RuleSet;
-use capita_signers::release::{List, SignedList, FILE};
+use capita_signers::release::{List, Newest, SignedList, FILE};
 use capita_signers::unhex;
 
+use crate::check::ask_newest;
 use crate::install::{current, update, Notes};
 use crate::machine::{said, Machine, PROGRAMS};
 use crate::package::{self, hash_file, processor};
@@ -35,6 +36,20 @@ const MOST_TIME: Duration = Duration::from_secs(2 * 3600);
 /// # Errors
 /// Nobody signs versions yet, no place answers, too few have signed.
 pub fn update_signed(machine: &Machine, from: &[String]) -> Result<Notes, String> {
+    update_known(machine, from, ask_newest(machine))
+}
+
+/// The same; `chain` is what the chain says about the newest version. A place
+/// that keeps quiet about a version is found out by it, and of two lists with
+/// the same number only the one the chain names is taken.
+///
+/// # Errors
+/// As [`update_signed`]; the places offer something else than the chain names.
+pub fn update_known(
+    machine: &Machine,
+    from: &[String],
+    chain: Option<Newest>,
+) -> Result<Notes, String> {
     machine.may_change()?;
     if current(machine).is_none() {
         return Err("nothing is installed yet: capita-host install".into());
@@ -63,15 +78,38 @@ pub fn update_signed(machine: &Machine, from: &[String]) -> Result<Notes, String
     let mut why = Vec::new();
     let mut found: Vec<(List, String)> = Vec::new();
     for place in places {
-        match fetch_list(&place).and_then(|l| l.proven(&trusted, rules.needed.value)) {
+        match fetch_list(&place).and_then(|l| {
+            let list = l.proven(&trusted, rules.needed.value)?;
+            match chain {
+                Some(c) if c.number == list.number && c.list != l.hash() => Err(format!(
+                    "its list of version {} is not the one the chain names",
+                    list.version
+                )),
+                _ => Ok(list),
+            }
+        }) {
             Ok(list) => found.push((list, place)),
             Err(e) => why.push(format!("{place}: {e}")),
         }
     }
-    let Some(newest) = found.iter().map(|(l, _)| l.number).max() else {
+    let newest = found.iter().map(|(l, _)| l.number).max();
+    let held_back = chain
+        .map(|c| c.number)
+        .filter(|n| *n > have.number && newest.is_none_or(|found| found < *n))
+        .map(|n| {
+            format!(
+                "the chain names version number {n}, and none of these places offers it: somebody holds it back, or it is still on its way. If this stays so, get it from other people: capita-host update --from <folder or address>"
+            )
+        });
+    let Some(newest) = newest else {
+        why.extend(held_back);
         return Err(format!("no signed version found.\n  {}", why.join("\n  ")));
     };
     if newest <= have.number {
+        if let Some(note) = held_back {
+            why.insert(0, note);
+            return Err(why.join("\n  "));
+        }
         return Ok(vec![format!(
             "{} is the newest version signed by {} people",
             have.version, rules.needed.value
@@ -85,6 +123,7 @@ pub fn update_signed(machine: &Machine, from: &[String]) -> Result<Notes, String
         match got {
             Ok(mut notes) => {
                 notes.push(format!("built from commit {}", list.commit));
+                notes.extend(held_back);
                 return Ok(notes);
             }
             Err(Left::Place(e)) => why.push(format!("{place}: {e}")),

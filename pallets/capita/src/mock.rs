@@ -53,6 +53,11 @@ impl pallet_timestamp::Config for Test {
     type OnTimestampSet = Capita;
 }
 
+frame_support::parameter_types! {
+    /// Whether an update converts the records.
+    pub static IsPaused: bool = false;
+}
+
 impl pallet_capita::Config for Test {
     type Time = Timestamp;
     type GovernanceOrigin = EnsureRoot<AccountId32>;
@@ -65,6 +70,7 @@ impl pallet_capita::Config for Test {
     type Holds = Held;
     type Dependants = ();
     type Moves = ();
+    type Paused = IsPaused;
     type WeightInfo = ();
     #[cfg(feature = "runtime-benchmarks")]
     type BenchmarkHelper = Clock;

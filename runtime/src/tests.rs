@@ -4272,6 +4272,50 @@ fn the_holders_tool_speaks_the_language_of_the_chain() {
     });
 }
 
+/// The newest version of the programs: what the holders' tool sends and what
+/// the hosting kit asks for are what the chain has (ADR 0172).
+#[test]
+fn the_newest_version_is_where_the_tools_look_for_it() {
+    use capita_signers::release::{Newest, NEWEST_PLACE};
+    use pallet_capita_versions::{Call, Current};
+    let key = |n: u8| capita_signers::sign_bytes(&[n; 32], b"");
+    let mut signatures = vec![key(1), key(2)];
+    signatures.sort_unstable();
+    let bytes = capita_holder::chain::name_version(300, &[5; 32], &signatures);
+    let read = UncheckedExtrinsic::decode(&mut &bytes[..]).expect("the chain can read it");
+    assert_eq!(read.encode(), bytes);
+    assert_eq!(
+        read.function,
+        RuntimeCall::Versions(Call::announce {
+            number: 300,
+            list: [5; 32],
+            signatures: signatures.try_into().unwrap(),
+        })
+    );
+    dev().execute_with(|| {
+        start_block(1, 0);
+        // The rules name nobody yet.
+        assert!(capita_rules::alpha::RELEASE_SIGNERS.is_empty());
+        assert!(Executive::apply_extrinsic(read).is_err());
+        let place = Current::<Runtime>::hashed_key();
+        assert_eq!(format!("0x{}", capita_signers::hex(&place)), NEWEST_PLACE);
+        Current::<Runtime>::put(pallet_capita_versions::Newest {
+            number: 300,
+            list: [5; 32],
+            since: 7,
+        });
+        let answer = sp_io::storage::get(&place).unwrap();
+        assert_eq!(
+            Newest::read(&format!("0x{}", capita_signers::hex(&answer))),
+            Some(Newest {
+                number: 300,
+                list: [5; 32],
+                since: 7,
+            })
+        );
+    });
+}
+
 /// What root may do hangs on one key until the holders have it. Whoever adds
 /// a power of root also writes it into the list of powers (rule 43).
 #[test]

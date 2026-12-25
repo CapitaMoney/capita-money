@@ -35,6 +35,8 @@ On the chain (--node http://127.0.0.1:9944: a node of your own is best):
 New versions of the programs, after building them yourself (hosting/build.sh):
   capita-holder sign <key file> <hosting/dist/version> [--with <list signed by others>]
 
+  capita-holder newest <hosting/dist/version>  name it on the chain, once enough have signed (needs no key)
+
   --yes   do not ask before signing";
 
 struct Words {
@@ -85,10 +87,15 @@ fn from_now(then: u64) -> String {
     )
 }
 
-/// The notice in the rules this program was built with.
+/// The rules this program was built with.
+fn rules() -> Result<capita_rulefile::RuleSet, String> {
+    capita_rulefile::RuleSet::from_toml(include_str!("../../../rules/alpha.toml"))
+        .map_err(|e| e.to_string())
+}
+
+/// The notice in them.
 fn notice() -> Option<u64> {
-    let rules = capita_rulefile::RuleSet::from_toml(include_str!("../../../rules/alpha.toml"));
-    Some(rules.ok()?.holders.notice.value.0.secs())
+    Some(rules().ok()?.holders.notice.value.0.secs())
 }
 
 fn show_plan(id: u32, plan: &Plan, state: &State) {
@@ -271,7 +278,7 @@ fn run() -> Result<(), String> {
             }
             sure(
                 w.yes,
-                "Signing says: I built these files myself from the published code of this commit.",
+                "Signing says: I built these files myself from the published code of this commit, and the chain may name it as the newest version.",
             )?;
             let (list, signatures) = release::sign(&seed, Path::new(folder), with)?;
             println!(
@@ -280,6 +287,11 @@ fn run() -> Result<(), String> {
                 list.commit,
                 capita_signers::release::FILE
             );
+        }
+        ["newest", folder] => {
+            let (number, transaction) = release::naming(Path::new(folder), &rules()?)?;
+            node.submit(&transaction)?;
+            println!("handed to the node: the chain names version number {number}, unless it knows a newer one");
         }
         _ => return Err(USAGE.into()),
     }

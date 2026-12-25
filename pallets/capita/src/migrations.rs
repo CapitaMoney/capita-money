@@ -18,6 +18,12 @@
 //! raises [`STORAGE_VERSION`](crate::pallet::STORAGE_VERSION). A record the
 //! runtime cannot read counts as absent: without its rules a chain pays
 //! nobody and accepts nothing.
+//!
+//! Records there are few of are converted in the block of the update
+//! ([`Migrations`]). Records that grow with the members – accounts, members,
+//! anything there is one of for each of them – go through
+//! [`OverBlocks`](crate::walk): while they are converted, the chain stands
+//! still for everybody (ADR 0170).
 
 use alloc::vec::Vec;
 
@@ -37,15 +43,22 @@ use capita_core::types::{
 };
 use codec::{Decode, DecodeAll as _, Encode};
 use frame_support::migrations::VersionedMigration;
-use frame_support::storage::unhashed;
-use frame_support::traits::{Get as _, UncheckedOnRuntimeUpgrade};
+use frame_support::storage::{unhashed, with_storage_layer, StoragePrefixedMap as _};
+use frame_support::traits::{
+    Get as _, GetStorageVersion as _, OnRuntimeUpgrade, StorageVersion, UncheckedOnRuntimeUpgrade,
+};
 use frame_support::weights::Weight;
 
 use crate::pallet::{Accounts, Config, DayRecords, Members, Pallet, ParamsVersions};
+use crate::walk::{self, Convert};
 
-/// Every step so far, in order. Each runs once, on a chain that has not
-/// done it yet.
-pub type Migrations<T> = (ToV1<T>, ToV2<T>, ToV3<T>);
+/// What an update does in its first block: the few records without which the
+/// chain cannot run at all.
+pub type Migrations<T> = (ToV1<T>, RulesV2<T>);
+
+/// What follows over as many blocks as it takes ([`crate::walk`]): the
+/// records there is one of for every member.
+pub type OverBlocks<T> = (ToV2<T>, ToV3<T>);
 
 /// 0 → 1: the rule versions know the age ladder, the daily numbers its step
 /// (ADR 0050). Writes the form of today; the steps after it leave those as
@@ -53,15 +66,15 @@ pub type Migrations<T> = (ToV1<T>, ToV2<T>, ToV3<T>);
 pub type ToV1<T> =
     VersionedMigration<0, 1, AgeLadder<T>, Pallet<T>, <T as frame_system::Config>::DbWeight>;
 
-/// 1 → 2: the rule versions know the years of life, the accounts which of
-/// them were paid (ADR 0120).
+/// 1 → 2: the accounts know which years of life were paid (ADR 0120). The
+/// rules, which know them too, come first ([`RulesV2`]).
 pub type ToV2<T> =
-    VersionedMigration<1, 2, Years<T>, Pallet<T>, <T as frame_system::Config>::DbWeight>;
+    walk::OverBlocks<1, 2, Years<T>, Pallet<T>, <T as frame_system::Config>::DbWeight>;
 
 /// 2 → 3: the ledger knows when the verification of each member ends, and
 /// stops counting them then (ADR 0036).
 pub type ToV3<T> =
-    VersionedMigration<2, 3, Ends<T>, Pallet<T>, <T as frame_system::Config>::DbWeight>;
+    walk::OverBlocks<2, 3, Ends<T>, Pallet<T>, <T as frame_system::Config>::DbWeight>;
 
 /// `IssuanceParams` before ADR 0050.
 #[derive(Encode, Decode)]
@@ -328,55 +341,87 @@ impl AccountV1 {
     }
 }
 
-/// The work of [`ToV2`]. All accounts in one block: about 10 000 fit, far
-/// more than any test chain has. A chain with more needs a migration over
-/// several blocks.
-pub struct Years<T>(core::marker::PhantomData<T>);
+/// The rule versions of version 1 in the form of today, at once: without its
+/// rules the chain cannot close a day. [`ToV2`] raises the version, once the
+/// accounts are done too.
+pub struct RulesV2<T>(core::marker::PhantomData<T>);
 
-impl<T: Config> UncheckedOnRuntimeUpgrade for Years<T> {
+impl<T: Config> OnRuntimeUpgrade for RulesV2<T> {
     fn on_runtime_upgrade() -> Weight {
+        let db = T::DbWeight::get();
+        if Pallet::<T>::on_chain_storage_version() != StorageVersion::new(1) {
+            return db.reads(1);
+        }
         let rules: Vec<_> = ParamsVersions::<T>::iter_keys().collect();
-        let accounts: Vec<_> = Accounts::<T>::iter_keys().collect();
-        let records = u64::try_from(rules.len().saturating_add(accounts.len())).unwrap_or(u64::MAX);
+        let count = u64::try_from(rules.len()).unwrap_or(u64::MAX);
         for at in rules {
             rewrite::<ParamsV1, Params>(&ParamsVersions::<T>::hashed_key_for(at), Into::into);
         }
+        db.reads_writes(count.saturating_mul(2).saturating_add(1), count)
+    }
+}
+
+/// What converting one record takes beside the database, in picoseconds. A
+/// test holds both against what was measured (`runtime/src/costs.rs`).
+const ACCOUNT_TIME: u64 = 20_000_000;
+const MEMBER_TIME: u64 = 120_000_000;
+
+/// The work of [`ToV2`].
+pub struct Years<T>(core::marker::PhantomData<T>);
+
+impl<T: Config> Convert for Years<T> {
+    fn prefix() -> [u8; 32] {
+        Accounts::<T>::final_prefix()
+    }
+
+    fn cost() -> Weight {
+        T::DbWeight::get()
+            .reads_writes(1, 1)
+            .saturating_add(Weight::from_parts(ACCOUNT_TIME, 0))
+    }
+
+    fn convert(key: &[u8]) -> Weight {
         let now = Pallet::<T>::now();
-        for id in accounts {
-            rewrite::<AccountV1, AccountState>(&Accounts::<T>::hashed_key_for(id), |old| {
-                old.into_new(now)
-            });
-        }
-        T::DbWeight::get().reads_writes(records.saturating_mul(2).saturating_add(3), records)
+        rewrite::<AccountV1, AccountState>(key, |old| old.into_new(now));
+        Self::cost()
     }
 }
 
 /// The work of [`ToV3`]: notes the end of every member's verification. Whose
-/// ran out already leaves the counts before the next day is closed. All
-/// members in one block, like [`Years`]: some 5 000 fit.
+/// ran out already leaves the counts before the next day is closed.
 pub struct Ends<T>(core::marker::PhantomData<T>);
 
-impl<T: Config> UncheckedOnRuntimeUpgrade for Ends<T> {
-    fn on_runtime_upgrade() -> Weight {
-        let members: Vec<_> = Members::<T>::iter_keys().collect();
-        let count = u64::try_from(members.len()).unwrap_or(u64::MAX);
-        for account in members {
-            let Some(state) = Accounts::<T>::get(account) else {
-                continue;
-            };
-            // Taken back: there is no day on which it ends.
-            let done = if state.level.0 == 0 {
-                Pallet::<T>::lapse(account)
-            } else {
-                Pallet::<T>::note_end(account, state.level_until)
-            };
-            if done.is_err() {
-                frame_support::defensive!("the end of a member's verification");
-            }
+impl<T: Config> Convert for Ends<T> {
+    fn prefix() -> [u8; 32] {
+        Members::<T>::final_prefix()
+    }
+
+    fn cost() -> Weight {
+        T::DbWeight::get()
+            .reads_writes(9, 9)
+            .saturating_add(Weight::from_parts(MEMBER_TIME, 0))
+    }
+
+    fn convert(key: &[u8]) -> Weight {
+        // The hash before the account: `Blake2_128Concat`.
+        let Some(account) = key
+            .get(48..)
+            .and_then(|mut id| AccountId::decode_all(&mut id).ok())
+        else {
+            return Self::cost();
+        };
+        let Some(state) = Accounts::<T>::get(account) else {
+            return Self::cost();
+        };
+        // Taken back: there is no day on which it ends.
+        let done = if state.level.0 == 0 {
+            with_storage_layer(|| Pallet::<T>::lapse(account))
+        } else {
+            with_storage_layer(|| Pallet::<T>::note_end(account, state.level_until))
+        };
+        if done.is_err() {
+            frame_support::defensive!("the end of a member's verification");
         }
-        T::DbWeight::get().reads_writes(
-            count.saturating_mul(8).saturating_add(2),
-            count.saturating_mul(7).saturating_add(1),
-        )
+        Self::cost()
     }
 }

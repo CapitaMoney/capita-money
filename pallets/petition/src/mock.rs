@@ -190,6 +190,7 @@ impl pallet_capita_petition::Config for Test {
     type Topics = TheTopics;
     type Members = TheMembers;
     type Time = Clock;
+    type Paused = frame_support::traits::ConstBool<false>;
     type Authority = EnsureRoot<u64>;
     type MaxTitle = ConstU32<120>;
     type MaxText = ConstU32<1000>;

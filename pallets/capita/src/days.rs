@@ -167,7 +167,14 @@ impl<T: Config> Pallet<T> {
     /// begins leaves the counts in the course of today
     /// ([`LAPSES_PER_BLOCK`]). Only who is left over then, as after a halt,
     /// leaves right before the day is closed ([`LAPSES_BEFORE_CLOSE`]).
+    ///
+    /// While an update converts the records (ADR 0170) no day closes, for not
+    /// all of them can be read. The days that end meanwhile close afterwards,
+    /// as after a halt.
     pub fn close_due_days() -> Weight {
+        if T::Paused::get() {
+            return T::DbWeight::get().reads(2);
+        }
         let (weight, _) = Self::close_due();
         let Ok(today) = day_of(Self::now()) else {
             return weight;
@@ -181,10 +188,11 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Whether the clock's day is closed, so that everybody can pay and be
-    /// paid. After a halt it takes a few blocks.
+    /// paid. After a halt it takes a few blocks, and not while an update
+    /// converts the records.
     #[must_use]
     pub fn ready() -> bool {
-        Self::day_closed(Self::now()).unwrap_or(false)
+        !T::Paused::get() && Self::day_closed(Self::now()).unwrap_or(false)
     }
 
     /// Stops counting the members whose verification ran out by the

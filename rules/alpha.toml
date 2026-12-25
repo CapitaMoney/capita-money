@@ -1321,7 +1321,8 @@ note = "How long a plan waits for agreement before it lapses. At least twice the
 
 # ----------------------------------------------------------------- release
 # New versions of what members run, signed by several people (rule 43, ADR
-# 0102). Read by the hosting kit (`tools/host`), not by the ledger.
+# 0102). Read by the hosting kit (`tools/host`); the ledger reads who signs
+# and how many, to name the newest version (`pallet-capita-versions`, ADR 0172).
 
 [release.signers]
 value = []

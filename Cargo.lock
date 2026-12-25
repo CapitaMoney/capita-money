@@ -2180,11 +2180,13 @@ dependencies = [
  "pallet-capita-market",
  "pallet-capita-petition",
  "pallet-capita-quota",
+ "pallet-capita-versions",
  "pallet-capita-works",
  "pallet-capita-writers",
  "pallet-grandpa",
  "pallet-identity",
  "pallet-membership",
+ "pallet-migrations",
  "pallet-offences",
  "pallet-session",
  "pallet-sudo",
@@ -2233,6 +2235,7 @@ dependencies = [
  "ed25519-dalek 2.2.0",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -9866,6 +9869,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "pallet-capita-versions"
+version = "0.1.0"
+dependencies = [
+ "capita-rulefile",
+ "capita-signers",
+ "frame-support",
+ "frame-system",
+ "parity-scale-codec",
+ "scale-info",
+ "serde_json",
+ "sp-core",
+ "sp-io",
+ "sp-runtime",
+]
+
+[[package]]
 name = "pallet-capita-works"
 version = "0.1.0"
 dependencies = [
@@ -9976,6 +9995,25 @@ dependencies = [
  "sp-io",
  "sp-runtime",
  "sp-weights",
+]
+
+[[package]]
+name = "pallet-migrations"
+version = "16.0.0"
+source = "git+https://github.com/CapitaMoney/capita-polkadot-sdk?rev=4fd8081b96595ff1341ba4e7754a21dd8a28bfb8#4fd8081b96595ff1341ba4e7754a21dd8a28bfb8"
+dependencies = [
+ "docify",
+ "frame-benchmarking",
+ "frame-support",
+ "frame-system",
+ "impl-trait-for-tuples",
+ "log",
+ "parity-scale-codec",
+ "polkadot-sdk-frame",
+ "scale-info",
+ "sp-core",
+ "sp-io",
+ "sp-runtime",
 ]
 
 [[package]]
