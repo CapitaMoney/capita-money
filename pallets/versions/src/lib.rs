@@ -102,6 +102,11 @@ pub mod pallet {
     #[pallet::storage]
     pub type Current<T: Config> = StorageValue<_, Newest>;
 
+    /// Lists root took back, by their hash. Their signatures stay public for
+    /// ever: without this anybody could name them again.
+    #[pallet::storage]
+    pub type TakenBack<T: Config> = StorageMap<_, Identity, [u8; 32], ()>;
+
     #[pallet::event]
     #[pallet::generate_deposit(pub(super) fn deposit_event)]
     pub enum Event<T: Config> {
@@ -126,6 +131,8 @@ pub mod pallet {
         /// Too few signatures, one twice, not in order, of somebody the rules
         /// do not name, or not valid.
         BadSignatures,
+        /// Root took this list back.
+        TakenBack,
     }
 
     /// Keys with their signatures, in rising order of the keys.
@@ -140,7 +147,7 @@ pub mod pallet {
         /// 60 microseconds each time.
         #[pallet::call_index(0)]
         #[pallet::weight((
-            T::DbWeight::get().reads_writes(2, 1).saturating_add(Weight::from_parts(
+            T::DbWeight::get().reads_writes(4, 1).saturating_add(Weight::from_parts(
                 120_000_000_u64.saturating_mul(signatures.len() as u64).saturating_add(30_000_000),
                 2_000,
             )),
@@ -165,12 +172,15 @@ pub mod pallet {
         }
 
         /// Takes the number back: for a mistake of the signers, a number far
-        /// too high above all, after which no version could be named.
+        /// too high above all, after which no version could be named. That
+        /// list never counts again; the signers make another one.
         #[pallet::call_index(1)]
-        #[pallet::weight(T::DbWeight::get().writes(1))]
+        #[pallet::weight(T::DbWeight::get().reads_writes(1, 2))]
         pub fn forget(origin: OriginFor<T>) -> DispatchResult {
             ensure_root(origin)?;
-            Current::<T>::kill();
+            if let Some(newest) = Current::<T>::take() {
+                TakenBack::<T>::insert(newest.list, ());
+            }
             Self::deposit_event(Event::Forgotten);
             Ok(())
         }
@@ -197,7 +207,9 @@ pub mod pallet {
                     .longevity(64)
                     .propagate(true)
                     .build(),
-                Err(Error::<T>::NotNewer) => InvalidTransaction::Stale.into(),
+                Err(Error::<T>::NotNewer | Error::<T>::TakenBack) => {
+                    InvalidTransaction::Stale.into()
+                }
                 Err(_) => InvalidTransaction::BadProof.into(),
             }
         }
@@ -213,6 +225,7 @@ pub mod pallet {
                 Current::<T>::get().is_none_or(|have| number > have.number),
                 Error::<T>::NotNewer
             );
+            ensure!(!TakenBack::<T>::contains_key(list), Error::<T>::TakenBack);
             ensure!(
                 signatures.len() as u64 >= u64::from(T::Needed::get())
                     && signatures.is_sorted_by(|(a, _), (b, _)| a < b)

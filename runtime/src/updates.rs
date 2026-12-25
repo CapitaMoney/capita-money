@@ -40,7 +40,9 @@ use crate::{Runtime, RuntimeCall, UncheckedExtrinsic};
 pub const UPDATING: u8 = 34;
 
 /// Every conversion that takes more than one block, in order. One that is
-/// done is never run again, so it may stay here.
+/// done is never run again, so it may stay here. Never leave the list empty
+/// while a chain may still stand at a failed conversion ([`Failed`]): with
+/// nothing to do nothing ends either, and the chain would stay closed.
 #[cfg(not(feature = "runtime-benchmarks"))]
 pub type OverBlocks = pallet_capita::migrations::OverBlocks<Runtime>;
 /// `pallet-migrations` measures itself with these.
@@ -67,7 +69,12 @@ impl Get<bool> for Paused {
 }
 
 /// What the chain takes while [`Paused`]: the block's own entries, what
-/// keeps the writers going, and the authority with its repair.
+/// keeps the writers going, and the authority with its repair. While records
+/// are converted a block holds nothing but its own entries anyway; the rest
+/// counts once a conversion failed.
+///
+/// The circle of holders brings a program in two steps (ADR 0101): its plan
+/// names the hash, then anybody brings the bytes. Only the named ones count.
 #[must_use]
 pub fn open_to(call: &RuntimeCall) -> bool {
     matches!(
@@ -77,6 +84,7 @@ pub fn open_to(call: &RuntimeCall) -> bool {
             | RuntimeCall::Writers(_)
             | RuntimeCall::Sudo(_)
             | RuntimeCall::Holders(_)
+            | RuntimeCall::System(frame_system::Call::apply_authorized_upgrade { .. })
     )
 }
 

@@ -407,7 +407,10 @@ mod many {
             let (mode, used) = block(&mut ext, 6);
             after += 1;
             assert!(mode == ExtrinsicInclusionMode::AllExtrinsics);
-            assert!(used <= limit && after < 100, "{after} blocks, {used}");
+            assert!(
+                used <= limit && after < 50 + people / 400,
+                "{after} blocks, {used}"
+            );
         }
         println!("{after} more until everybody can pay");
         ext.execute_with(|| {
@@ -473,6 +476,30 @@ mod many {
             };
             assert!(
                 crate::updates::refused(&UncheckedExtrinsic::new_bare(repair.into())).is_none()
+            );
+            // Without the master key the circle names the program and anybody
+            // brings it: that has to get in too.
+            let program = vec![1, 2, 3];
+            System::authorize_upgrade(
+                crate::RuntimeOrigin::root(),
+                sp_core::hashing::blake2_256(&program).into(),
+            )
+            .unwrap();
+            let bring =
+                |code| RuntimeCall::from(frame_system::Call::apply_authorized_upgrade { code });
+            let brought = UncheckedExtrinsic::new_bare(bring(program.clone()));
+            assert!(crate::updates::refused(&brought).is_none());
+            let taken = |code| {
+                <System as sp_runtime::traits::ValidateUnsigned>::validate_unsigned(
+                    sp_runtime::transaction_validity::TransactionSource::External,
+                    &frame_system::Call::apply_authorized_upgrade { code },
+                )
+            };
+            assert!(taken(program).is_ok() && taken(vec![4]).is_err());
+            // Another call of the same part of the chain stays out.
+            assert_eq!(
+                sent(frame_system::Call::remark { remark: Vec::new() }.into()),
+                refused
             );
             System::set_block_number(System::block_number() + 1);
             update();

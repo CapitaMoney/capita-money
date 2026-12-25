@@ -64,7 +64,7 @@ export function refusalWords(error) {
   const custom = /Custom error: (\d+)/.exec(String(error?.data ?? ""));
   if (custom?.[1] === "32") return "That was enough for today. Tomorrow it works again.";
   if (custom?.[1] === "33") return "Verify yourself first – then this works.";
-  if (custom?.[1] === "34") return "The network is being updated. In a few minutes this works again.";
+  if (custom?.[1] === "34") return "The network is being updated. Try again in a few minutes.";
   return String(error?.message ?? "The network did not take it.");
 }
 

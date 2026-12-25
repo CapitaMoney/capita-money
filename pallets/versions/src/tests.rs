@@ -141,6 +141,10 @@ fn enough_people_name_the_newest_version_and_it_never_goes_back() {
             DispatchError::BadOrigin
         );
         assert_ok!(Versions::forget(RuntimeOrigin::root()));
+        // The old signatures are public: nobody can bring them again.
+        for signers in [&[1, 2, 3][..], &[1, 2]] {
+            assert_noop!(announce(of(&signed(6, signers))), Error::<Test>::TakenBack);
+        }
         assert_ok!(announce(of(&signed(2, &[1, 2]))));
     });
 }
