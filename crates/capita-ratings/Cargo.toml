@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "capita-ratings"
+description = "Ratings of what somebody wrote in the chat, as numbers without names: one phone's report of a month, its limits, the sums and what may be shown (ADR 0173). Pure, no_std."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+default = []
+std = ["codec?/std", "scale-info?/std"]
+# SCALE encoding, for the ledger (`pallet-capita-ratings`).
+scale = ["dep:codec", "dep:scale-info"]
+
+[dependencies]
+codec = { package = "parity-scale-codec", version = "3.7.4", default-features = false, features = ["derive", "max-encoded-len"], optional = true }
+scale-info = { version = "2.11", default-features = false, features = ["derive"], optional = true }

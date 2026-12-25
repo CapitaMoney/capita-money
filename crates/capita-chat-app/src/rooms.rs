@@ -901,17 +901,20 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
             // A room this phone's owner may not be in (any more) shows
             // nothing new, whoever still writes there.
             Body::Text(_) if own.is_err() => own.map_err(Refused::Me)?,
-            Body::Text(m) => news.push(News::Message(Message {
-                chat,
-                from: Some(from),
-                id,
-                mine: false,
-                at,
-                parent: m.parent,
-                text: m.text,
-                call: false,
-                status: Status::Received,
-            })),
+            Body::Text(m) => {
+                Self::rateable(live, id, &got.from, who.verified, at);
+                news.push(News::Message(Message {
+                    chat,
+                    from: Some(from),
+                    id,
+                    mine: false,
+                    at,
+                    parent: m.parent,
+                    text: m.text,
+                    call: false,
+                    status: Status::Received,
+                }));
+            }
             Body::Room(RoomStep::Leave) if mine => {
                 put_out(live, &chat, core::slice::from_ref(&got.chat_key))?;
             }

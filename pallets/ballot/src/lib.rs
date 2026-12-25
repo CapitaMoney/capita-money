@@ -1802,8 +1802,14 @@ pub mod pallet {
         /// The version of the census something open rests on until `until`
         /// (seconds) stays readable so long.
         pub fn keep(version: u32, until: u64) -> DispatchResult {
-            InUse::<T>::try_mutate(|kept| kept.try_push((version, until)))
-                .map_err(|_| Error::<T>::TooManyPolls.into())
+            InUse::<T>::try_mutate(|kept| {
+                if let Some((_, end)) = kept.iter_mut().find(|(v, _)| *v == version) {
+                    *end = until.max(*end);
+                    return Ok(());
+                }
+                kept.try_push((version, until))
+            })
+            .map_err(|_| Error::<T>::TooManyPolls.into())
         }
 
         /// The leaf for a new voter: the one emptied longest ago, once

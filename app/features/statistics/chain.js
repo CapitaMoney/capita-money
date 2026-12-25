@@ -9,13 +9,19 @@ import { twox128, twox64 } from "../../chain/xxhash.js";
 import { concat } from "../../chain/keys.js";
 
 const enc = new TextEncoder();
-const prefix = (item) => concat(twox128(enc.encode("Capita")), twox128(enc.encode(item)));
+const prefix = (item, pallet) => concat(twox128(enc.encode(pallet ?? "Capita")), twox128(enc.encode(item)));
 
 export const at = Object.freeze({
   totals: () => prefix("PublicTotals"),
   ofAge: (age) => {
     const key = Uint8Array.of(age & 255, age >>> 8);
     return concat(prefix("AgeCounts"), twox64(key), key);
+  },
+  /** The sums of a month of ratings in the chat (ADR 0173); the month is the time divided by `ratings.period`. */
+  ratings: (month) => {
+    const key = new Uint8Array(4);
+    new DataView(key.buffer).setUint32(0, month, true);
+    return concat(prefix("Months", "Ratings"), twox64(key), key);
   },
 });
 
@@ -41,4 +47,22 @@ export function decodeCount(bytes) {
   if (!bytes) return 0;
   if (bytes.length !== 4) throw new RangeError("members by age: not the bytes this app knows");
   return number(bytes, 0, 4);
+}
+
+/** Whose messages a row of the ratings is about, in the ledger's order (`capita_ratings::Group`). */
+const GROUPS = ["unverified", "verified", "before", "after"];
+const MOST_KINDS = 8;
+
+/**
+ * `capita_ratings::Sums`: { unverified: { raters, read, rated: [by kind] }, verified, before, after };
+ * zeros when nothing is stored. Not to be shown as it is: see `ratingRows` in logic.js.
+ */
+export function decodeRatings(bytes) {
+  const row = 12 + 8 * MOST_KINDS;
+  if (bytes && bytes.length !== row * GROUPS.length) throw new RangeError("ratings: not the bytes this app knows");
+  return Object.fromEntries(GROUPS.map((group, g) => [group, {
+    raters: bytes ? number(bytes, g * row, 4) : 0,
+    read: bytes ? number(bytes, g * row + 4, 8) : 0,
+    rated: Array.from({ length: MOST_KINDS }, (_, k) => (bytes ? number(bytes, g * row + 12 + 8 * k, 8) : 0)),
+  }]));
 }

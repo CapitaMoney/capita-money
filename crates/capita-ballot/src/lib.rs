@@ -33,6 +33,8 @@
 //!   bound to the encrypted choices.
 //! - **Petitions** ([`petition`], ADR 0131): opening and signing one with
 //!   the same proof, one tag per person and petition.
+//! - **Ratings** ([`ratings`], ADR 0173): one report of a month with the same
+//!   proof, one tag per person and month.
 //! - **Trustees** ([`trustee`]): the key that opens the count is made by
 //!   Pedersen's distributed key generation; any `threshold` of `n` trustees
 //!   decrypt the sum, each with a proof, nobody alone.
@@ -63,6 +65,7 @@ pub mod count;
 pub mod elgamal;
 pub mod petition;
 pub mod proofs;
+pub mod ratings;
 pub mod snark;
 pub mod transcript;
 pub mod trustee;

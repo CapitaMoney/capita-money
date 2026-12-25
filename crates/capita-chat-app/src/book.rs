@@ -16,6 +16,8 @@ use capita_chat::seal::{seed, Letter, LetterKind};
 use capita_chat::ChatError;
 use capita_keys::types::AccountBytes;
 
+use crate::ratings::Ratings;
+
 /// Entries of the store: key and value.
 pub type Entries = BTreeMap<Vec<u8>, Vec<u8>>;
 
@@ -191,6 +193,8 @@ pub struct Book {
     pub mates: BTreeMap<[u8; 32], Mate>,
     /// Requests of unverified people are dropped, invited or not.
     pub only_verified: bool,
+    /// Ratings of messages.
+    pub ratings: Ratings,
     taken: VecDeque<[u8; 32]>,
 }
 
@@ -415,6 +419,7 @@ impl Book {
             rooms: BTreeMap::new(),
             mates: BTreeMap::new(),
             only_verified: false,
+            ratings: Ratings::default(),
             taken: VecDeque::new(),
         })
     }
@@ -448,6 +453,7 @@ impl Book {
         if self.only_verified {
             all.insert(ONLY.to_vec(), vec![1]);
         }
+        self.ratings.put(&mut all);
         all.insert(DECLINED.to_vec(), ids(self.declined.iter()));
         all.insert(IDS.to_vec(), ids(self.taken.iter()));
         Ok(all)
@@ -496,6 +502,7 @@ impl Book {
             rooms,
             mates,
             only_verified: all.contains_key(ONLY),
+            ratings: Ratings::read(all),
             taken: list(IDS)?.into(),
         }))
     }

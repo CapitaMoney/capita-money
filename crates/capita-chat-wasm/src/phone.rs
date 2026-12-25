@@ -16,6 +16,7 @@ use capita_chat::Denied;
 use capita_chat_app::book::{Entries, InRoom};
 use capita_chat_app::chat::{Keep, News, Refused, Save, Stands, Status};
 use capita_chat_app::code::{hex, key};
+use capita_chat_app::ratings::Rules as Ratings;
 use capita_chat_app::rooms::Guest;
 use capita_chat_app::{Chat, ChatRules, Code, RoomCode};
 use capita_chat_net::bridge::app::{BridgeTransport, Line};
@@ -73,6 +74,7 @@ pub(crate) fn refused(why: Refused) -> JsValue {
         Refused::Full => "full",
         Refused::Stranger => "stranger",
         Refused::Over => "over",
+        Refused::Enough => "enough",
         Refused::NotKept => "not-kept",
         Refused::Other(more) => return error("other", more),
     };
@@ -290,6 +292,37 @@ struct Rules {
     chain_stale_secs: u32,
     document_level: u8,
     adult_age: u8,
+    ratings: RatingRules,
+}
+
+/// `ratings.*` (ADR 0173).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RatingRules {
+    on: bool,
+    kinds: Vec<String>,
+    period_secs: u64,
+    open_secs: u64,
+    per_day: u32,
+    per_writer: u16,
+    per_row: u16,
+}
+
+impl RatingRules {
+    fn on_phone(&self) -> Result<Option<Ratings>, JsValue> {
+        if !self.on {
+            return Ok(None);
+        }
+        let kinds = u8::try_from(self.kinds.len()).map_err(|_| bad("ratings"))?;
+        Ok(Some(Ratings {
+            kinds,
+            period_secs: self.period_secs,
+            open_secs: self.open_secs,
+            per_day: self.per_day,
+            per_writer: self.per_writer,
+            per_row: self.per_row,
+        }))
+    }
 }
 
 /// Where the network is (`GET /v1/info` of the identity service, `chat`).
@@ -382,6 +415,7 @@ impl ChatPhone {
         let on_phone = ChatRules {
             unverified_asking: rules.unverified_asking,
             room_members: rules.room_members,
+            ratings: rules.ratings.on_phone()?,
         };
         let store = Box::new(JsStore::new(keep));
         let chat = Chat::open(kept, checker, config, on_phone, store)
@@ -760,6 +794,47 @@ impl ChatPhone {
         };
         let sent = self.chat.call(&id(&chat)?, step).await;
         sent.map(|m| hex(&m)).map_err(refused)
+    }
+
+    /// Rates a message of somebody else (ADR 0173): `kind` is the place in
+    /// `ratings.kinds`, none takes the rating back. It stays on this phone.
+    ///
+    /// # Errors
+    /// `unknown` (off, no such kind, not or no longer to be rated),
+    /// `enough`, `me-not-verified`, `sign-in`, `later`, `not-kept`.
+    pub async fn rate(&self, message: String, kind: Option<u8>) -> Result<(), JsValue> {
+        self.chat.rate(&id(&message)?, kind).await.map_err(refused)
+    }
+
+    /// The messages that may be rated now, as JSON: `{ id: kind | null }`.
+    pub async fn rated(&self) -> String {
+        let all = self.chat.rated().await;
+        let all: serde_json::Map<String, Value> =
+            all.iter().map(|(m, kind)| (hex(m), json!(kind))).collect();
+        Value::Object(all).to_string()
+    }
+
+    /// The report that is to be handed in now, as JSON `{ month, report }`
+    /// (`report` as hex, for `ballot.wasm`'s `ratings`), or none.
+    ///
+    /// # Errors
+    /// `not-kept`.
+    #[wasm_bindgen(js_name = ratingsDue)]
+    pub async fn ratings_due(&self) -> Result<Option<String>, JsValue> {
+        let due = self.chat.ratings_due().await.map_err(refused)?;
+        Ok(due.map(|due| {
+            json!({ "month": due.month, "report": hex(&due.report.to_bytes()) }).to_string()
+        }))
+    }
+
+    /// The report about `month` is on the ledger, or the ledger refused it
+    /// for good.
+    ///
+    /// # Errors
+    /// `not-kept`.
+    #[wasm_bindgen(js_name = ratingsHandedIn)]
+    pub async fn ratings_handed_in(&self, month: u32) -> Result<(), JsValue> {
+        self.chat.ratings_handed_in(month).await.map_err(refused)
     }
 }
 

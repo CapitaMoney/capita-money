@@ -567,6 +567,24 @@ parameter_types! {
     pub storage PetitionRules: pallet_capita_petition::Rules = crate::petition::rules();
 }
 
+/// Ratings in the chat (ADR 0173): the values of `ratings.*`.
+impl pallet_capita_ratings::Config for Runtime {
+    type Rules = RatingsRules;
+    type Census = crate::ratings::SecretBallot;
+    type Time = Timestamp;
+    type Paused = Paused;
+    type UnsignedPriority = RatingsPriority;
+}
+
+parameter_types! {
+    /// The last of all: reports can wait for weeks, and keep out neither a
+    /// vote nor the first transaction of somebody new.
+    pub const RatingsPriority: u64 = 0;
+    /// The rules of `ratings.*`. Kept in storage like `PetitionRules` (key
+    /// `:RatingsRules:`), so that a test chain can try them.
+    pub storage RatingsRules: pallet_capita_ratings::Rules = crate::ratings::rules();
+}
+
 parameter_types! {
     /// `funnel.pass_share` of `rules/alpha.toml`, in parts per million.
     pub const FunnelPassShare: u32 = capita_rules::alpha::FUNNEL_PASS_SHARE_PPM;

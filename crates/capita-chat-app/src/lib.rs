@@ -12,6 +12,9 @@
 //! - [`chat`]: asking („may we write to each other?"), accepting, writing,
 //!   reading, over a restart and with the phone offline.
 //!
+//! - [`ratings`]: „helpful", „bullying": kept here, handed in as numbers
+//!   without names.
+//!
 //! Three rules hold everywhere here:
 //!
 //! 1. **Keep first, then send or confirm.** A key used once must never be
@@ -29,6 +32,7 @@
 pub mod book;
 pub mod chat;
 pub mod code;
+pub mod ratings;
 pub mod rooms;
 
 pub use chat::{Chat, ChatRules, Keep, Refused, Save};

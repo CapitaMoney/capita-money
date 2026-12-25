@@ -512,6 +512,19 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
          \x20   /// How long a plan stays open (`holders.plan_open`).\n\
          \x20   pub const HOLDERS_PLAN_OPEN: capita_core::types::Duration =\n\
          \x20       capita_core::types::Duration::from_secs({h_open});\n\
+         \x20   /// Whether messages can be rated (`ratings.on`).\n\
+         \x20   pub const RATINGS_ON: bool = {ra_on};\n\
+         \x20   /// How many kinds of ratings there are (`ratings.kinds`).\n\
+         \x20   pub const RATINGS_KINDS: u8 = {ra_kinds};\n\
+         \x20   /// Length of a month of ratings (`ratings.period`).\n\
+         \x20   pub const RATINGS_PERIOD: capita_core::types::Duration =\n\
+         \x20       capita_core::types::Duration::from_secs({ra_period});\n\
+         \x20   /// Messages in a row of a report, no more and no fewer (`ratings.per_row`).\n\
+         \x20   pub const RATINGS_PER_ROW: u16 = {ra_row};\n\
+         \x20   /// Fewest people in the census (`ratings.fewest_people`).\n\
+         \x20   pub const RATINGS_FEWEST_PEOPLE: u32 = {ra_people};\n\
+         \x20   /// Reports one block takes (`ratings.per_block`).\n\
+         \x20   pub const RATINGS_PER_BLOCK: u32 = {ra_block};\n\
          \x20   /// Who signs new versions (`release.signers`): Ed25519 keys.\n\
          \x20   pub const RELEASE_SIGNERS: &[[u8; 32]] = &[{r_signers}];\n\
          \x20   /// How many of them must have signed (`release.needed`).\n\
@@ -651,6 +664,12 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
         h_fewest = set.holders.fewest.value,
         h_notice = set.holders.notice.value.0.secs(),
         h_open = set.holders.plan_open.value.0.secs(),
+        ra_on = set.ratings.on.value,
+        ra_kinds = set.ratings.kinds.value.len(),
+        ra_period = set.ratings.period.value.0.secs(),
+        ra_row = set.ratings.per_row.value,
+        ra_people = set.ratings.fewest_people.value,
+        ra_block = set.ratings.per_block.value,
         r_signers = set
             .release
             .signers

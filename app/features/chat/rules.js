@@ -31,6 +31,23 @@ export const RULES = Object.freeze({
   callRingSecs: 45,
   /** Seconds a chat does not ring after a call was not wanted (`chat.call_quiet_secs`). */
   callQuietSecs: 300,
+  /** Ratings of messages (`ratings.*`, ADR 0173). */
+  ratings: Object.freeze({
+    /** Whether messages can be rated at all (`ratings.on`). */
+    on: false,
+    /** What a message can be rated as, by number (`ratings.kinds`). */
+    kinds: Object.freeze(["helpful", "friendly", "insulting", "bullying", "spam"]),
+    /** Seconds of a month of ratings (`ratings.period`). */
+    periodSecs: 2592000,
+    /** Seconds a message can be rated (`ratings.open_for`). */
+    openSecs: 604800,
+    /** Messages one person may rate a day (`ratings.per_day`). */
+    perDay: 50,
+    /** Messages of one writer in a report (`ratings.per_writer`). */
+    perWriter: 5,
+    /** Messages a report is about, no more and no fewer (`ratings.per_row`). */
+    perRow: 20,
+  }),
 });
 
 /** The level of a check of a document (`verification.document_level`): who has it is verified. */

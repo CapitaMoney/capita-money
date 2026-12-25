@@ -118,6 +118,12 @@ impl Chaos {
         pallet_timestamp::Now::<Runtime>::put(T0 * 1_000);
         crate::configs::MarketOpen::set(&true);
         crate::configs::MarketCountSales::set(&true);
+        // A round of ratings opens and ends with every month (ADR 0173).
+        crate::configs::RatingsRules::set(&pallet_capita_ratings::Rules {
+            on: true,
+            fewest: 1,
+            ..crate::ratings::rules()
+        });
         Capita::catch_up_days();
         assert!(root(pallet_capita_works::Call::set_checker {
             service: 0,
@@ -709,6 +715,7 @@ pub(crate) fn pass(secs: u64) {
         hook("Works hook", || Works::on_initialize(block));
         hook("Ballot hook", || crate::Ballot::on_initialize(block));
         hook("Petition hook", || crate::Petition::on_initialize(block));
+        hook("Ratings hook", || crate::Ratings::on_initialize(block));
     }
 }
 
@@ -725,6 +732,7 @@ pub(crate) fn holds() -> Result<(), String> {
             ("funnel", crate::Funnel::try_state(block)),
             ("kudos", crate::Kudos::try_state(block)),
             ("petition", crate::Petition::try_state(block)),
+            ("ratings", crate::Ratings::try_state(block)),
             ("market", Market::try_state(block)),
             ("works", Works::try_state(block)),
         ] {

@@ -17,6 +17,7 @@ workspace = true
 capita-chat = { path = "../capita-chat" }
 capita-chat-net = { path = "../capita-chat-net", default-features = false }
 capita-keys = { workspace = true, features = ["std"] }
+capita-ratings = { workspace = true }
 n0-future = "0.3"
 tokio = { version = "1.44", default-features = false, features = ["sync"] }
 tracing = "0.1"
