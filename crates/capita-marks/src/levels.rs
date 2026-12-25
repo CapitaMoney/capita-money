@@ -76,7 +76,9 @@ fn mp3(frame: &[u8], head: &Head) -> Option<(Vec<usize>, Option<usize>)> {
         // the length of the piece (12) and of its loud part (9) come first
         at.push(
             n.checked_mul(each)?
-                .checked_add(begins + common + 21)
+                .checked_add(begins)?
+                .checked_add(common)?
+                .checked_add(21)
                 .filter(|a| a.div_ceil(8) < frame.len())?,
         );
     }
@@ -246,6 +248,11 @@ impl Piece {
     /// `true` if its numbers were found.
     pub(crate) const fn is_read(&self) -> bool {
         !self.at.is_empty()
+    }
+
+    /// How many numbers it has.
+    pub(crate) const fn many(&self) -> usize {
+        self.at.len()
     }
 
     /// Its numbers in `bytes`.

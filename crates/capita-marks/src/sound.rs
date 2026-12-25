@@ -25,7 +25,7 @@ const STEPS: u32 = 100;
 /// Longest sound: a day.
 const LONGEST: usize = 24 * 3_600 * 100;
 /// A sound is cut into about so many cells, each within these steps.
-const WANTED: usize = 240;
+const WANTED: usize = 300;
 const CELL: Range<usize> = 25..100;
 /// Fewer cells name nobody, whatever happens.
 const FEWEST: usize = 100;
@@ -129,10 +129,7 @@ fn loudness(bytes: &[u8]) -> Result<Vec<Vec<f32>>, MarksError> {
 }
 
 fn decibel(energy: &[f32]) -> Vec<f32> {
-    energy
-        .iter()
-        .map(|e| 10.0 * e.max(FLOOR).log10())
-        .collect()
+    energy.iter().map(|e| 10.0 * e.max(FLOOR).log10()).collect()
 }
 
 /// Where the cells of a sound end: near an even row, at the strongest rise.
@@ -207,8 +204,8 @@ pub(crate) fn personalise(bytes: &[u8], payload: &Payload) -> Result<Vec<u8>, Ma
             a.len() == b.len()
                 && a.iter().zip(b).all(|(a, b)| {
                     let (a, b) = (a.max(FLOOR) * 1.01, b.max(FLOOR));
-                    // one step is a factor of 1.41
-                    b <= a * 1.6 && (a <= b * 2.5 || a < 1e-5)
+                    // one step is a factor of 1.41; near silence it matters less
+                    b <= a * 1.6 + 1e-5 && (a <= b * 2.5 || a < 1e-5)
                 })
         });
     if alike {
@@ -242,26 +239,40 @@ fn coarse(values: &[f32], n: usize) -> Vec<f32> {
         .collect()
 }
 
-/// Where in `all` (within `range`) `piece` fits best, and how well.
-fn best(all: &[f32], piece: &[f32], range: Range<usize>) -> Option<(usize, f32)> {
+/// Where in `all` (within `range`) `piece` fits, and how well: the best
+/// places, at most `most`. Music repeats itself; which of them it is shows
+/// only a closer look.
+fn best(all: &[f32], piece: &[f32], range: Range<usize>, most: usize) -> Vec<(usize, f32)> {
     let n = piece.len();
-    let many = f32::from(u16::try_from(n).ok()?);
-    let to = range.end.min(all.len().checked_sub(n)?.checked_add(1)?);
-    let mut found: Option<(usize, f32)> = None;
-    for at in range.start..to {
-        let there = all.get(at..at.checked_add(n)?)?;
-        let (mut dot, mut sum, mut square) = (0f32, 0f32, 0f32);
-        // four sums side by side: the machine adds them at once
-        for (p, t) in piece.iter().zip(there) {
-            dot += p * t;
-            sum += t;
-            square += t * t;
-        }
-        let spread = square - sum * sum / many;
-        let fit = if spread > 0.0 { dot / spread.sqrt() } else { 0.0 };
-        if found.is_none_or(|(_, f)| fit > f) {
-            found = Some((at, fit));
-        }
+    let many = f32::from(u16::try_from(n).unwrap_or(u16::MAX));
+    let mut fits: Vec<(usize, f32)> = (range.start..range.end.min(all.len()))
+        .map_while(|at| Some((at, all.get(at..at.checked_add(n)?)?)))
+        .map(|(at, there)| {
+            let (mut dot, mut sum, mut square) = (0f32, 0f32, 0f32);
+            for (p, t) in piece.iter().zip(there) {
+                dot += p * t;
+                sum += t;
+                square += t * t;
+            }
+            let spread = square - sum * sum / many;
+            (
+                at,
+                if spread > 0.0 {
+                    dot / spread.sqrt()
+                } else {
+                    0.0
+                },
+            )
+        })
+        .collect();
+    let mut found = Vec::new();
+    while found.len() < most {
+        let Some(top) = fits.iter().copied().max_by(|a, b| a.1.total_cmp(&b.1)) else {
+            break;
+        };
+        found.push(top);
+        // its neighbours are the same place
+        fits.retain(|f| f.0.abs_diff(top.0) > 2);
     }
     found
 }
@@ -287,51 +298,109 @@ fn at_speed(values: &[f32], speed: f64) -> Vec<f32> {
     out
 }
 
+/// The copy beside the original, both roughly and exactly.
+struct Beside<'a> {
+    original: &'a [f32],
+    copy: &'a [f32],
+    rough: (Vec<f32>, Vec<f32>),
+}
+
+/// Four hundredths of a second are enough to find a place.
+const ROUGH: usize = 4;
+
+impl Beside<'_> {
+    /// The best place in the original for the piece of the copy at `from`,
+    /// within `range` (in rough steps), and how well it fits.
+    fn place(&self, from: usize, range: Range<usize>, most: usize) -> Vec<(usize, f32)> {
+        let (mut rough, mut exact) = (Vec::new(), Vec::new());
+        let at = from / ROUGH;
+        let pieces = (
+            self.rough.1.get(at..at.saturating_add(PIECE / ROUGH)),
+            self.copy.get(from..from.saturating_add(PIECE)),
+        );
+        let (Some(few), Some(all)) = pieces else {
+            return Vec::new();
+        };
+        if !level(few, &mut rough) || !level(all, &mut exact) {
+            return Vec::new();
+        }
+        let found = best(&self.rough.0, &rough, range, most);
+        let exactly = |(there, _): (usize, f32)| {
+            let there = there.saturating_mul(ROUGH);
+            let to = there.saturating_add(ROUGH + 1);
+            best(self.original, &exact, there.saturating_sub(ROUGH)..to, 1).pop()
+        };
+        let mut found: Vec<_> = found.into_iter().filter_map(exactly).collect();
+        found.sort_by(|a, b| b.1.total_cmp(&a.1));
+        found
+    }
+
+    /// The same, a quarter of a second around a place.
+    fn near(&self, from: usize, there: usize) -> Option<(usize, f32)> {
+        let around = (there / ROUGH).saturating_sub(6)..(there / ROUGH).saturating_add(7);
+        self.place(from, around, 2).into_iter().next()
+    }
+}
+
 /// Finds the stretches of the copy in the original: `(where in the copy,
 /// where in the original)`, each [`PIECE`] steps long.
-fn places(original: &[f32], copy: &[f32], most: usize) -> Vec<(usize, usize)> {
-    // four hundredths of a second are enough to find a place
-    const ROUGH: usize = 4;
-    let rough = (coarse(original, ROUGH), coarse(copy, ROUGH));
+fn places(original: &[f32], copy: &[f32]) -> Vec<(usize, usize)> {
+    let beside = Beside {
+        original,
+        copy,
+        rough: (coarse(original, ROUGH), coarse(copy, ROUGH)),
+    };
+    let pieces: Vec<usize> = (0..copy.len() / PIECE)
+        .map(|n| n.saturating_mul(PIECE))
+        .collect();
+    let step = pieces.len().div_ceil(SEARCHES).max(1);
+    let searched: Vec<(usize, Vec<(usize, f32)>)> = pieces
+        .iter()
+        .step_by(step)
+        .map(|from| (*from, beside.place(*from, 0..usize::MAX, 6)))
+        .collect();
+    // Music repeats itself, a copy runs on: the beginning with which most
+    // pieces fit. Counted from the end of the copy, so that it is no
+    // negative number.
+    let shift = |from: usize, there: usize| there.saturating_add(copy.len()).saturating_sub(from);
+    let mut shifts: Vec<usize> = searched
+        .iter()
+        .flat_map(|(from, found)| found.iter().map(|f| shift(*from, f.0)))
+        .collect();
+    shifts.sort_unstable();
+    shifts.dedup_by(|a, b| a.abs_diff(*b) < 4);
+    let there = |from: usize, shift: usize| shift.saturating_add(from).checked_sub(copy.len());
+    let whole = shifts.into_iter().max_by_key(|s| {
+        searched
+            .iter()
+            .filter_map(|(from, _)| beside.near(*from, there(*from, *s)?))
+            .filter(|f| f.1 >= FITS)
+            .fold(0u32, |sum, f| sum.saturating_add(thousandths(f.1)))
+    });
+    let Some(mut now) = whole else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
-    let mut shape = Vec::new();
-    let mut searched = 0usize;
-    let mut before: Option<(usize, usize)> = None;
-    for at in (0..rough.1.len()).step_by(PIECE / ROUGH) {
-        let end = at.saturating_add(PIECE / ROUGH);
-        let Some(piece) = rough.1.get(at..end) else {
-            break;
-        };
-        if !level(piece, &mut shape) {
-            continue;
-        }
-        // where the last one leads, else everywhere
-        let near = before.and_then(|(c, o)| {
-            let from = o.saturating_add(at.saturating_sub(c)).saturating_sub(25);
-            best(&rough.0, &shape, from..from.saturating_add(50))
-        });
-        let mut found = near.filter(|f| f.1 >= FITS);
-        if found.is_none() && searched < most {
-            searched = searched.saturating_add(1);
-            found = best(&rough.0, &shape, 0..usize::MAX).filter(|f| f.1 >= FITS);
-        }
-        let Some((there, _)) = found else {
-            continue;
-        };
-        before = Some((at, there));
-        // exactly
-        let fine = at.saturating_mul(ROUGH);
-        let there = there.saturating_mul(ROUGH);
-        let Some(piece) = copy.get(fine..fine.saturating_add(PIECE)) else {
-            continue;
-        };
-        if level(piece, &mut shape) {
-            let from = there.saturating_sub(2 * ROUGH);
-            let to = there.saturating_add(2 * ROUGH + 1);
-            out.extend(best(original, &shape, from..to).map(|(o, _)| (fine, o)));
+    for from in pieces {
+        let lead = there(from, now).and_then(|t| beside.near(from, t));
+        // cut and put together in another way: where it fits much better
+        let other = searched
+            .iter()
+            .find(|s| s.0 == from)
+            .and_then(|s| s.1.first().copied())
+            .filter(|o| lead.is_none_or(|l| o.1 > l.1 + 0.15));
+        if let Some((there, _)) = other.or(lead).filter(|f| f.1 >= FITS) {
+            now = shift(from, there);
+            out.push((from, there));
         }
     }
     out
+}
+
+fn thousandths(fit: f32) -> u32 {
+    (0..1_000u16)
+        .find(|n| f32::from(*n) >= fit * 1_000.0)
+        .map_or(1_000, u32::from)
 }
 
 /// Speeds a copy may have been changed to; the cinema's 24 pictures a second
@@ -348,7 +417,7 @@ fn differ(original: &[f32], copy: &[f32]) -> Vec<Option<f32>> {
     let probe: Vec<Range<usize>> = [4usize, 2, 1]
         .iter()
         .filter_map(|n| {
-            let from = there.len().saturating_sub(PIECE * 2) / n;
+            let from = there.len().saturating_sub(PIECE * 2).checked_div(*n)?;
             let to = from.saturating_add(PIECE * 2).min(there.len());
             (from < to).then_some(from..to)
         })
@@ -358,13 +427,13 @@ fn differ(original: &[f32], copy: &[f32]) -> Vec<Option<f32>> {
         let found = probe
             .iter()
             .filter_map(|r| there.get(r.clone()))
-            .map(|p| places(&loud, &at_speed(p, 1.0 / s), 1).len())
+            .map(|p| places(&loud, &at_speed(p, 1.0 / s)).len())
             .sum();
         if found > speed.1 {
             speed = (s, found);
         }
         // nothing to search for
-        if s <= 1.0 && s >= 1.0 && found >= probe.len() {
+        if s == 1.0 && found >= probe.len() {
             break;
         }
     }
@@ -372,7 +441,7 @@ fn differ(original: &[f32], copy: &[f32]) -> Vec<Option<f32>> {
     let (there, copy) = (at_speed(&there, 1.0 / speed), at_speed(copy, 1.0 / speed));
     let ends = cells(original);
     let mut sums = vec![(0f32, 0u16); ends.len()];
-    for (from, at) in places(&loud, &there, SEARCHES) {
+    for (from, at) in places(&loud, &there) {
         let mut begin = 0;
         for (sum, end) in sums.iter_mut().zip(&ends) {
             // the edges of a cell are soft

@@ -1,0 +1,607 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Marks in pictures (ADR 0163): a net of small squares lies over the
+//! picture, and in each the picture is a touch lighter or darker – about one
+//! step of 255 where it is smooth, two where much happens. Nobody sees it;
+//! whoever has the original beside it can add thousands of squares together.
+
+// Light is measured, not counted: nothing here is money. Numbers of dots fit
+// into every kind of number used here (pictures have at most 40,000 a side).
+#![allow(
+    clippy::float_arithmetic,
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss
+)]
+
+use crate::payload::Payload;
+use crate::trace::{Cells, Coins};
+use crate::MarksError;
+use image::codecs::{jpeg, png};
+use image::imageops::{self, FilterType};
+use image::{
+    DynamicImage, ImageBuffer, ImageDecoder, ImageEncoder, ImageFormat, ImageReader, Luma,
+};
+use std::io::Cursor;
+
+/// Squares on the long side, and dots a square has at least.
+const SQUARES: u32 = 128;
+const LEAST: u32 = 8;
+/// A square as the comparison sees it, in dots.
+const SEEN: usize = 8;
+/// Fewer squares name nobody, whatever happens.
+const FEWEST: usize = 400;
+/// How well a copy has to fit on the original.
+const FITS: f32 = 0.9;
+/// The quality of a marked JPEG.
+const QUALITY: u8 = 93;
+/// Most dots of a picture that is opened.
+const MOST: u64 = 120_000_000;
+
+const KIND: &str = "picture";
+
+type Grey = ImageBuffer<Luma<f32>, Vec<f32>>;
+
+fn wrong(e: impl std::fmt::Display) -> MarksError {
+    MarksError::Broken(e.to_string())
+}
+
+/// `true` for a JPEG or PNG.
+pub(crate) fn is_picture(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\xff\xd8\xff") || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+}
+
+/// The picture, what it is written in, and what its colours mean.
+fn open(bytes: &[u8]) -> Result<(DynamicImage, ImageFormat, Option<Vec<u8>>), MarksError> {
+    let mut reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(wrong)?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(1 << 30);
+    reader.limits(limits);
+    let format = reader.format().ok_or_else(|| wrong("no picture"))?;
+    let mut decoder = reader.into_decoder().map_err(wrong)?;
+    let (wide, high) = decoder.dimensions();
+    if u64::from(wide).saturating_mul(u64::from(high)) > MOST {
+        return Err(MarksError::NotSupported("a picture of so many dots"));
+    }
+    let colours = decoder.icc_profile().map_err(wrong)?;
+    let turned = decoder.orientation().map_err(wrong)?;
+    let mut picture = DynamicImage::from_decoder(decoder).map_err(wrong)?;
+    picture.apply_orientation(turned);
+    Ok((picture, format, colours))
+}
+
+/// The net over a picture.
+struct Net {
+    /// Dots a side of a square has.
+    square: u32,
+    columns: usize,
+    rows: usize,
+}
+
+impl Net {
+    fn over(wide: u32, high: u32) -> Self {
+        let square = wide.max(high).div_ceil(SQUARES).max(LEAST);
+        Self {
+            square,
+            columns: wide.div_ceil(square) as usize,
+            rows: high.div_ceil(square) as usize,
+        }
+    }
+
+    fn cell(&self, column: usize, row: usize) -> usize {
+        row.saturating_mul(self.columns).saturating_add(column)
+    }
+}
+
+fn grey(picture: &DynamicImage) -> Grey {
+    let mut out = picture.to_luma32f();
+    for v in out.iter_mut() {
+        *v *= 255.0;
+    }
+    out
+}
+
+fn sized(picture: &Grey, wide: f32, high: f32) -> Grey {
+    let side = |v: f32| (v.round() as u32).max(1);
+    imageops::resize(picture, side(wide), side(high), FilterType::Triangle)
+}
+
+/// The original with squares of [`SEEN`] dots.
+fn small(grey: &Grey, net: &Net) -> Grey {
+    let by = SEEN as f32 / net.square as f32;
+    sized(grey, grey.width() as f32 * by, grey.height() as f32 * by)
+}
+
+/// How much happens in each square: how far its dots are from their middle.
+fn rough(small: &Grey, net: &Net) -> Vec<f32> {
+    let mut sums = vec![(0f32, 0f32, 0f32); net.columns.saturating_mul(net.rows)];
+    for (x, y, Luma([v])) in small.enumerate_pixels() {
+        let cell = net.cell(x as usize / SEEN, y as usize / SEEN);
+        if let Some(s) = sums.get_mut(cell) {
+            *s = (s.0 + 1.0, s.1 + v, s.2 + v * v);
+        }
+    }
+    sums.into_iter()
+        .map(|(n, sum, square)| {
+            let n = n.max(1.0);
+            (square / n - (sum / n).powi(2)).max(0.0).sqrt()
+        })
+        .collect()
+}
+
+/// Thresholds that turn parts of a step into a pattern of whole ones.
+fn threshold(x: u32, y: u32) -> f32 {
+    let mut out = 0u32;
+    for bit in 0..3u32 {
+        let (a, b) = (x >> bit & 1, y >> bit & 1);
+        out = out << 2 | (a ^ b) << 1 | b;
+    }
+    (out as f32 + 0.5) / 64.0
+}
+
+/// The copy of `bytes` for `payload`.
+pub(crate) fn personalise(bytes: &[u8], payload: &Payload) -> Result<Vec<u8>, MarksError> {
+    let (mut picture, format, colours) = open(bytes)?;
+    let net = Net::over(picture.width(), picture.height());
+    let rough = rough(&small(&grey(&picture), &net), &net);
+    if rough.len() < FEWEST {
+        return Err(MarksError::NotSupported("a picture smaller than 160 dots"));
+    }
+    let mut coins = Coins::new(payload, KIND);
+    let touch: Vec<f32> = (0..rough.len())
+        .zip(&rough)
+        .map(|(cell, rough)| {
+            let strong = (0.7 + rough / 10.0).min(2.0);
+            if coins.toss(cell) {
+                strong
+            } else {
+                -strong
+            }
+        })
+        .collect();
+    let square = net.square as f32;
+    let at = |column: usize, row: usize| {
+        let (c, r) = (
+            column.min(net.columns.saturating_sub(1)),
+            row.min(net.rows.saturating_sub(1)),
+        );
+        touch.get(net.cell(c, r)).copied().unwrap_or(0.0)
+    };
+    // between the middles of the squares it changes slowly
+    let light = |x: u32, y: u32| {
+        let place = |v: u32| ((v as f32 + 0.5) / square - 0.5).max(0.0);
+        let (px, py) = (place(x), place(y));
+        let (c, r) = (px as usize, py as usize);
+        let (u, v) = (px.fract(), py.fract());
+        let upper = at(c, r) * (1.0 - u) + at(c.saturating_add(1), r) * u;
+        let below = r.saturating_add(1);
+        let lower = at(c, below) * (1.0 - u) + at(c.saturating_add(1), below) * u;
+        upper * (1.0 - v) + lower * v
+    };
+    let new = |old: u8, x: u32, y: u32| {
+        (f32::from(old) + light(x, y) + threshold(x, y)).clamp(0.0, 255.0) as u8
+    };
+    match &mut picture {
+        DynamicImage::ImageLuma8(p) => {
+            for (x, y, dot) in p.enumerate_pixels_mut() {
+                dot.0 = dot.0.map(|v| new(v, x, y));
+            }
+        }
+        DynamicImage::ImageRgb8(p) => {
+            for (x, y, dot) in p.enumerate_pixels_mut() {
+                dot.0 = dot.0.map(|v| new(v, x, y));
+            }
+        }
+        other => {
+            let mut p = other.to_rgba8();
+            for (x, y, dot) in p.enumerate_pixels_mut() {
+                let [r, g, b, seen] = dot.0;
+                dot.0 = [new(r, x, y), new(g, x, y), new(b, x, y), seen];
+            }
+            picture = p.into();
+        }
+    }
+    written(&picture, format, colours)
+}
+
+fn written(
+    picture: &DynamicImage,
+    format: ImageFormat,
+    colours: Option<Vec<u8>>,
+) -> Result<Vec<u8>, MarksError> {
+    fn put(
+        mut encoder: impl ImageEncoder,
+        picture: &DynamicImage,
+        colours: Option<Vec<u8>>,
+    ) -> Result<(), MarksError> {
+        if let Some(colours) = colours {
+            encoder.set_icc_profile(colours).map_err(wrong)?;
+        }
+        picture.write_with_encoder(encoder).map_err(wrong)
+    }
+    let mut out = Vec::new();
+    match format {
+        ImageFormat::Jpeg => {
+            let encoder = jpeg::JpegEncoder::new_with_quality(&mut out, QUALITY);
+            if matches!(picture, DynamicImage::ImageRgba8(_)) {
+                put(encoder, &picture.to_rgb8().into(), colours)?;
+            } else {
+                put(encoder, picture, colours)?;
+            }
+        }
+        ImageFormat::Png => {
+            let encoder = png::PngEncoder::new_with_quality(
+                &mut out,
+                png::CompressionType::Default,
+                png::FilterType::Adaptive,
+            );
+            put(encoder, picture, colours)?;
+        }
+        _ => return Err(MarksError::NotSupported("this kind of picture")),
+    }
+    Ok(out)
+}
+
+/// Where a copy lies on the original, as parts of its width and height.
+#[derive(Clone, Copy, Debug)]
+struct Place {
+    x: f32,
+    y: f32,
+    wide: f32,
+    high: f32,
+}
+
+/// The value between four dots; `None` outside.
+fn between(p: &Grey, x: f32, y: f32) -> Option<f32> {
+    let (x, y) = (x - 0.5, y - 0.5);
+    let (last_x, last_y) = (p.width() as f32 - 1.0, p.height() as f32 - 1.0);
+    if x < -0.5 || y < -0.5 || x > last_x + 0.5 || y > last_y + 0.5 {
+        return None;
+    }
+    let (x, y) = (x.clamp(0.0, last_x), y.clamp(0.0, last_y));
+    let (c, r) = (x as u32, y as u32);
+    let (u, v) = (x.fract(), y.fract());
+    let right = c.saturating_add(1).min(p.width().saturating_sub(1));
+    let below = r.saturating_add(1).min(p.height().saturating_sub(1));
+    let at = |c: u32, r: u32| p.get_pixel(c, r).0[0];
+    let upper = at(c, r) * (1.0 - u) + at(right, r) * u;
+    let lower = at(c, below) * (1.0 - u) + at(right, below) * u;
+    Some(upper * (1.0 - v) + lower * v)
+}
+
+/// Sums of two rows of values, for how alike they run (-1 to 1).
+#[derive(Default)]
+struct Alike {
+    n: f32,
+    a: f32,
+    b: f32,
+    aa: f32,
+    bb: f32,
+    ab: f32,
+}
+
+impl Alike {
+    fn put(&mut self, a: f32, b: f32) {
+        self.n += 1.0;
+        self.a += a;
+        self.b += b;
+        self.aa += a * a;
+        self.bb += b * b;
+        self.ab += a * b;
+    }
+
+    fn fit(&self) -> f32 {
+        let n = self.n.max(1.0);
+        let (aa, bb) = (self.aa - self.a * self.a / n, self.bb - self.b * self.b / n);
+        if aa <= 0.0 || bb <= 0.0 {
+            return 0.0;
+        }
+        (self.ab - self.a * self.b / n) / (aa.sqrt() * bb.sqrt())
+    }
+}
+
+/// How well `copy` fits at `place`, from about 4,000 of its dots.
+fn fit(original: &Grey, copy: &Grey, place: Place) -> f32 {
+    let (w, h) = (copy.width(), copy.height());
+    let step = ((w as f32 * h as f32 / 4_096.0).sqrt() as usize).max(1);
+    let mut alike = Alike::default();
+    let mut all = 0f32;
+    for y in (0..h).step_by(step) {
+        for x in (0..w).step_by(step) {
+            all += 1.0;
+            let part = |v: u32, of: u32| (v as f32 + 0.5) / of as f32;
+            let ox = (place.x + part(x, w) * place.wide) * original.width() as f32;
+            let oy = (place.y + part(y, h) * place.high) * original.height() as f32;
+            if let Some(o) = between(original, ox, oy) {
+                alike.put(o, copy.get_pixel(x, y).0[0]);
+            }
+        }
+    }
+    // what lies beside the original fits nothing
+    if alike.n < all * 0.95 {
+        return 0.0;
+    }
+    alike.fit()
+}
+
+/// Looks for the copy everywhere on the original, at every size; the best
+/// places.
+fn search(original: &Grey, copy: &Grey) -> Vec<(f32, Place)> {
+    /// The long side of the copy in this search.
+    const LONG: f32 = 32.0;
+    let (ow, oh) = (original.width() as f32, original.height() as f32);
+    let (cw, ch) = (copy.width() as f32, copy.height() as f32);
+    let by = LONG / cw.max(ch);
+    let little = sized(copy, cw * by, ch * by);
+    let (w, h) = (little.width(), little.height());
+    let mut found: Vec<(f32, Place)> = Vec::new();
+    // the largest size at which it still lies on the original
+    let largest = (ow / cw).min(oh / ch);
+    let mut size = largest;
+    while size > largest / 6.0 {
+        let scale = by / size;
+        let there = sized(original, ow * scale, oh * scale);
+        let mut best: Option<(f32, Place)> = None;
+        for y in 0..=there.height().saturating_sub(h) {
+            for x in 0..=there.width().saturating_sub(w) {
+                let mut alike = Alike::default();
+                for (cx, cy, Luma([v])) in little.enumerate_pixels() {
+                    let (ox, oy) = (x.saturating_add(cx), y.saturating_add(cy));
+                    if let Some(Luma([o])) = there.get_pixel_checked(ox, oy) {
+                        alike.put(*o, *v);
+                    }
+                }
+                let fit = alike.fit();
+                if best.is_none_or(|(b, _)| fit > b) {
+                    let part = |v: u32, of: u32| v as f32 / of as f32;
+                    let place = Place {
+                        x: part(x, there.width()),
+                        y: part(y, there.height()),
+                        wide: part(w, there.width()),
+                        high: part(h, there.height()),
+                    };
+                    best = Some((fit, place));
+                }
+            }
+        }
+        found.extend(best);
+        size *= 0.96;
+    }
+    found.sort_by(|a, b| b.0.total_cmp(&a.0));
+    found.truncate(6);
+    found
+}
+
+/// Moves and stretches a place until it fits best, from coarse to fine.
+fn settled(original: &Grey, copy: &Grey, mut place: Place) -> (f32, Place) {
+    let long = |p: &Grey| p.width().max(p.height()) as f32;
+    let share = place.wide.max(place.high).max(0.01);
+    // finer than both are nothing is to be seen
+    let finest = long(copy).min(long(original) * share);
+    let mut now = 48f32;
+    loop {
+        now = now.min(finest);
+        let by = now / long(copy);
+        let little = sized(copy, copy.width() as f32 * by, copy.height() as f32 * by);
+        let on = now / (long(original) * share);
+        let there = sized(
+            original,
+            original.width() as f32 * on,
+            original.height() as f32 * on,
+        );
+        let mut best = fit(&there, &little, place);
+        let mut step = 1.0 / now;
+        while step > 0.06 / now {
+            let tries = |p: Place| {
+                let (w, h) = (step * p.wide, step * p.high);
+                [
+                    Place { x: p.x + w, ..p },
+                    Place { x: p.x - w, ..p },
+                    Place { y: p.y + h, ..p },
+                    Place { y: p.y - h, ..p },
+                    // around the middle
+                    Place {
+                        x: p.x - w,
+                        wide: p.wide + 2.0 * w,
+                        ..p
+                    },
+                    Place {
+                        x: p.x + w,
+                        wide: p.wide - 2.0 * w,
+                        ..p
+                    },
+                    Place {
+                        y: p.y - h,
+                        high: p.high + 2.0 * h,
+                        ..p
+                    },
+                    Place {
+                        y: p.y + h,
+                        high: p.high - 2.0 * h,
+                        ..p
+                    },
+                    Place {
+                        x: p.x - w,
+                        y: p.y - h,
+                        wide: p.wide + 2.0 * w,
+                        high: p.high + 2.0 * h,
+                    },
+                    Place {
+                        x: p.x + w,
+                        y: p.y + h,
+                        wide: p.wide - 2.0 * w,
+                        high: p.high - 2.0 * h,
+                    },
+                ]
+            };
+            let next = tries(place)
+                .into_iter()
+                .map(|p| (fit(&there, &little, p), p))
+                .max_by(|a, b| a.0.total_cmp(&b.0));
+            match next {
+                Some((better, p)) if better > best + 1e-6 => (best, place) = (better, p),
+                _ => step /= 2.0,
+            }
+        }
+        if now >= finest {
+            return (best, place);
+        }
+        now *= 2.0;
+    }
+}
+
+/// Where the copy lies on the original, and the copy turned that way.
+fn placed(original: &Grey, copy: Grey) -> Option<(Grey, Place)> {
+    let whole = Place {
+        x: 0.0,
+        y: 0.0,
+        wide: 1.0,
+        high: 1.0,
+    };
+    // turned, mirrored; first as it is
+    for turn in 0..8u8 {
+        let mut turned = match turn % 4 {
+            0 => copy.clone(),
+            1 => imageops::rotate90(&copy),
+            2 => imageops::rotate180(&copy),
+            _ => imageops::rotate270(&copy),
+        };
+        if turn >= 4 {
+            turned = imageops::flip_horizontal(&turned);
+        }
+        let mut starts = vec![whole];
+        starts.extend(search(original, &turned).into_iter().map(|(_, p)| p));
+        for start in starts {
+            let (fits, place) = settled(original, &turned, start);
+            if fits >= FITS {
+                return Some((turned, place));
+            }
+        }
+    }
+    None
+}
+
+/// What each grey of the original has become in the copy: lighter, darker,
+/// more or less contrast is nobody's mark.
+fn become_grey(pairs: &[(f32, f32)]) -> impl Fn(f32) -> f32 {
+    const BINS: usize = 32;
+    let mut sums = [(0f32, 0f32, 0f32); BINS];
+    for (o, c) in pairs {
+        let bin = (*o / 256.0 * BINS as f32) as usize;
+        if let Some(s) = sums.get_mut(bin) {
+            *s = (s.0 + 1.0, s.1 + o, s.2 + c);
+        }
+    }
+    let known: Vec<(f32, f32)> = sums
+        .iter()
+        .filter(|s| s.0 >= 16.0)
+        .map(|(n, o, c)| (o / n, c / n))
+        .collect();
+    move |o| {
+        let next = known.partition_point(|k| k.0 < o);
+        let (a, b) = (
+            known.get(next.saturating_sub(1)).copied(),
+            known.get(next).copied(),
+        );
+        match (a, b) {
+            (Some(a), Some(b)) if b.0 > a.0 => a.1 + (b.1 - a.1) * (o - a.0) / (b.0 - a.0),
+            (Some(k), _) | (_, Some(k)) => k.1 + (o - k.0),
+            _ => o,
+        }
+    }
+}
+
+/// Lays `copy` over the `original`.
+pub(crate) fn compare(original: &[u8], copy: &[u8]) -> Result<Cells, MarksError> {
+    let original = grey(&open(original)?.0);
+    let copy = grey(&open(copy)?.0);
+    let net = Net::over(original.width(), original.height());
+    let original = small(&original, &net);
+    let nothing = |seen: usize| Cells {
+        kind: KIND,
+        differ: vec![None; seen],
+    };
+    let all = net.columns.saturating_mul(net.rows);
+    let Some((copy, place)) = placed(&original, copy) else {
+        return Ok(nothing(all));
+    };
+    // the copy as large as the original is here
+    let (ow, oh) = (original.width() as f32, original.height() as f32);
+    let (cw, ch) = (copy.width() as f32, copy.height() as f32);
+    let (sw, sh) = ((place.wide * ow).max(1.0), (place.high * oh).max(1.0));
+    let copy = if cw > sw || ch > sh {
+        sized(&copy, sw.min(cw), sh.min(ch))
+    } else {
+        copy
+    };
+    let there = |x: u32, y: u32| {
+        let u = ((x as f32 + 0.5) / ow - place.x) / place.wide;
+        let v = ((y as f32 + 0.5) / oh - place.y) / place.high;
+        let inside = (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v);
+        inside
+            .then(|| between(&copy, u * copy.width() as f32, v * copy.height() as f32))
+            .flatten()
+    };
+    let mut dots = Vec::with_capacity(original.len());
+    let mut pairs = Vec::with_capacity(original.len());
+    for (x, y, Luma([o])) in original.enumerate_pixels() {
+        if let Some(c) = there(x, y) {
+            pairs.push((*o, c));
+            dots.push((x, y, *o, c));
+        }
+    }
+    let meant = become_grey(&pairs);
+    let mut sums = vec![(0f32, 0f32); all];
+    for (x, y, o, c) in dots {
+        // the middle of a square shows its own mark, the edge half a stranger's
+        let inner = |v: u32| (1..SEEN.saturating_sub(1)).contains(&(v as usize % SEEN));
+        if inner(x) && inner(y) {
+            let cell = net.cell(x as usize / SEEN, y as usize / SEEN);
+            if let Some(s) = sums.get_mut(cell) {
+                *s = (s.0 + 1.0, s.1 + c - meant(o));
+            }
+        }
+    }
+    let full = SEEN.saturating_sub(2).pow(2) as f32;
+    let rough = rough(&original, &net);
+    let differ: Vec<Option<f32>> = sums
+        .iter()
+        .zip(&rough)
+        // where much happens the copy differs for other reasons as well
+        .map(|((n, sum), rough)| (*n >= full).then(|| sum / n / (1.0 + rough / 10.0)))
+        .collect();
+    Ok(Cells {
+        kind: KIND,
+        differ: smoothed(&differ, &net),
+    })
+}
+
+/// Takes from each square the mean of those around it, and lets none count
+/// for many.
+fn smoothed(differ: &[Option<f32>], net: &Net) -> Vec<Option<f32>> {
+    const NEAR: usize = 2;
+    let out: Vec<Option<f32>> = (0..differ.len())
+        .map(|cell| {
+            let own = differ.get(cell).copied().flatten()?;
+            let column = cell.checked_rem(net.columns)?;
+            let row = cell.checked_div(net.columns)?;
+            let (mut n, mut sum) = (0f32, 0f32);
+            for r in row.saturating_sub(NEAR)..=row.saturating_add(NEAR) {
+                for c in column.saturating_sub(NEAR)..=column.saturating_add(NEAR) {
+                    let near = differ.get(net.cell(c, r)).copied().flatten();
+                    if let Some(d) = near.filter(|_| c < net.columns) {
+                        (n, sum) = (n + 1.0, sum + d);
+                    }
+                }
+            }
+            Some(own - sum / n.max(1.0))
+        })
+        .collect();
+    let mut sizes: Vec<f32> = out.iter().flatten().map(|d| d.abs()).collect();
+    sizes.sort_by(f32::total_cmp);
+    let most = sizes.get(sizes.len() / 2).map_or(1.0, |m| m * 3.0);
+    out.into_iter()
+        .map(|d| d.map(|d| d.clamp(-most, most)))
+        .collect()
+}

@@ -8,12 +8,13 @@
 //! capita-marks payload --secret service.key --sale 7KQF-3MZD
 //! capita-marks mark --secret service.key --sale 7KQF-3MZD book.epub copy.epub
 //! capita-marks read found.epub
+//! capita-marks trace original.mp3 found.m4a payloads.txt
 //! ```
 //! Output is JSON on standard output.
 
 use capita_goods::fingerprint::Fingerprint;
 use capita_marks::payload::Payload;
-use capita_marks::{fingerprint, personalise, read, Kind};
+use capita_marks::{differences, fingerprint, personalise, read, Kind};
 use clap::{Parser, Subcommand};
 use serde_json::json;
 use std::path::PathBuf;
@@ -54,6 +55,15 @@ enum Command {
         input: PathBuf,
         /// Where the personal copy goes.
         output: PathBuf,
+    },
+    /// Whose copy of a picture, a sound or a film it is, beside the original.
+    Trace {
+        /// The original.
+        original: PathBuf,
+        /// The copy that was found.
+        copy: PathBuf,
+        /// The payloads of all sales, one of 16 hexadecimal digits a line.
+        sales: PathBuf,
     },
     /// Reads the marks of a file.
     Read {
@@ -123,6 +133,31 @@ fn run(cli: Cli) -> Result<serde_json::Value, String> {
             let copy = personalise(&load(&input)?, &payload).map_err(|e| e.to_string())?;
             std::fs::write(&output, copy).map_err(|e| format!("{}: {e}", output.display()))?;
             Ok(json!({ "payload": payload.to_string(), "output": output }))
+        }
+        Command::Trace {
+            original,
+            copy,
+            sales,
+        } => {
+            let list =
+                std::fs::read_to_string(&sales).map_err(|e| format!("{}: {e}", sales.display()))?;
+            let sales = (1usize..)
+                .zip(list.lines())
+                .map(|(n, l)| Payload::from_hex(l.trim()).ok_or(format!("line {n} is no payload")))
+                .collect::<Result<Vec<_>, _>>()?;
+            let cells = differences(&load(&original)?, &load(&copy)?).map_err(|e| e.to_string())?;
+            let found = cells.trace(&sales);
+            let named: Vec<_> = found
+                .sales
+                .iter()
+                .map(|(p, score)| json!({ "payload": p.to_string(), "score": score }))
+                .collect();
+            Ok(json!({
+                "cells": found.cells,
+                "needed": found.needed,
+                "best": found.best,
+                "sales": named,
+            }))
         }
         Command::Read { file } => {
             let r = read(&load(&file)?).map_err(|e| e.to_string())?;

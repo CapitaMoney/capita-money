@@ -25,7 +25,12 @@
 //! | EPUB | metadata, hidden element, zero-width frames in every chapter | the chapters in reading order |
 //! | PDF | document information, invisible text on every page | the text of the pages |
 //! | plain text | zero-width frames | the text |
+//! | picture (JPEG, PNG) | thousands of squares a touch lighter or darker | – |
+//! | sound (MP3, M4A), film with sound | hundreds of stretches 1.5 dB quieter | – |
 //! | anything else | – (exact hash only) | – |
+//!
+//! Marks in pictures and sound are read beside the original only
+//! ([`differences`], `docs/adr/0163-marks-in-sound-and-pictures.md`).
 //!
 //! The buyer sees one sentence at download ([`BUYER_NOTICE`]) and one line
 //! in the copy ([`VISIBLE_LINE`]) – no ids, hashes or marks (rule 16).
@@ -35,9 +40,14 @@
 #![forbid(unsafe_code)]
 
 pub mod epub;
+pub mod handover;
+mod levels;
 pub mod payload;
 pub mod pdf;
+mod picture;
+mod sound;
 pub mod text;
+pub mod trace;
 pub mod xml;
 
 use capita_goods::fingerprint::{ContentHash, Fingerprint, TextPrint};
@@ -81,7 +91,13 @@ pub enum Kind {
     Pdf,
     /// Plain text (UTF-8).
     Text,
-    /// Anything else: images, audio, video, software.
+    /// A picture (JPEG, PNG).
+    Picture,
+    /// Sound (MP3, M4A).
+    Sound,
+    /// A film (MP4).
+    Film,
+    /// Anything else: tables, things to print, software.
     Other,
 }
 
@@ -93,6 +109,16 @@ impl Kind {
             Self::Pdf
         } else if epub::is_epub(bytes) {
             Self::Epub
+        } else if picture::is_picture(bytes) {
+            Self::Picture
+        } else if bytes.get(4..8) == Some(b"ftyp") {
+            match capita_safe::film::Film::read(bytes) {
+                Ok(film) if film.has_pictures() => Self::Film,
+                Ok(_) => Self::Sound,
+                Err(_) => Self::Other,
+            }
+        } else if bytes.starts_with(b"ID3") || capita_safe::mp3::Head::read(bytes).is_some() {
+            Self::Sound
         } else if !bytes.is_empty() && !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok() {
             Self::Text
         } else {
@@ -143,7 +169,7 @@ pub fn plain_text(bytes: &[u8]) -> Result<Option<String>, MarksError> {
         Kind::Epub => epub::text(bytes)?,
         Kind::Pdf => pdf::text(bytes)?,
         Kind::Text => String::from_utf8_lossy(bytes).into_owned(),
-        Kind::Other => return Ok(None),
+        Kind::Picture | Kind::Sound | Kind::Film | Kind::Other => return Ok(None),
     };
     Ok(Some(strip_marks(&raw)))
 }
@@ -202,9 +228,9 @@ pub fn personalise(bytes: &[u8], payload: &Payload) -> Result<Vec<u8>, MarksErro
             out.push('\n');
             Ok(out.into_bytes())
         }
-        Kind::Other => Err(MarksError::NotSupported(
-            "images, audio, video and software (step 2 of the market)",
-        )),
+        Kind::Picture => picture::personalise(bytes, payload),
+        Kind::Sound | Kind::Film => sound::personalise(bytes, payload),
+        Kind::Other => Err(MarksError::NotSupported("this kind of file")),
     }
 }
 
@@ -221,7 +247,8 @@ pub fn read(bytes: &[u8]) -> Result<Reading, MarksError> {
                 payload,
             })
             .collect(),
-        Kind::Other => Vec::new(),
+        // their marks show only beside the original: [`differences`]
+        Kind::Picture | Kind::Sound | Kind::Film | Kind::Other => Vec::new(),
     };
     let mut votes: BTreeMap<Payload, usize> = BTreeMap::new();
     for f in &found {
@@ -234,4 +261,19 @@ pub fn read(bytes: &[u8]) -> Result<Reading, MarksError> {
         mixed: votes.len() > 1,
         found,
     })
+}
+
+/// Lays a (leaked) copy of a picture, a sound or a film beside its original.
+/// What comes out says for every sale how well its mark fits
+/// ([`trace::Cells::trace`]).
+///
+/// # Errors
+/// Files that cannot be read, or kinds whose marks are read without the
+/// original ([`read`]).
+pub fn differences(original: &[u8], copy: &[u8]) -> Result<trace::Cells, MarksError> {
+    match Kind::of(original) {
+        Kind::Picture => picture::compare(original, copy),
+        Kind::Sound | Kind::Film => sound::compare(original, copy),
+        _ => Err(MarksError::NotSupported("a comparison with the original")),
+    }
 }

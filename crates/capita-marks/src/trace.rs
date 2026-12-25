@@ -123,9 +123,9 @@ impl Cells {
     }
 }
 
-/// Takes from each value the middle of its neighbours (`near` on each side):
-/// what changes slowly – loudness, brightness – is nobody's mark. Strong
-/// outliers count as `most`.
+/// Takes from each value the mean of its neighbours (`near` on each side):
+/// what changes slowly – loudness, brightness – is nobody's mark. What is
+/// further than `most` from their middle counts as `most`.
 pub(crate) fn sharpened(values: &[Option<f32>], near: usize, most: f32) -> Vec<Option<f32>> {
     let mut around: Vec<f32> = Vec::with_capacity(near.saturating_mul(2).saturating_add(1));
     (0..values.len())
@@ -142,7 +142,9 @@ pub(crate) fn sharpened(values: &[Option<f32>], near: usize, most: f32) -> Vec<O
             );
             around.sort_by(f32::total_cmp);
             let middle = around.get(around.len() / 2).copied()?;
-            Some((own - middle).clamp(-most, most))
+            let held = |v: f32| (v - middle).clamp(-most, most);
+            let many = f32::from(u16::try_from(around.len()).unwrap_or(u16::MAX));
+            Some(held(own) - around.iter().map(|v| held(*v)).sum::<f32>() / many)
         })
         .collect()
 }
