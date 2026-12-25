@@ -10,6 +10,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { chrome } from "./chrome.mjs";
 import { BEFORE, tools, weigh } from "./look.mjs";
 import { gone, slow } from "./slow.mjs";
+import { rooms } from "./rooms.mjs";
 import { playNetwork, WHO } from "../phones/phone.mjs";
 
 const PORT = Number(process.env.PORT ?? 8140);
@@ -36,6 +37,7 @@ const WAYS = [
   { name: "phone on its side", size: [740, 360] },
   { name: "tablet", size: [820, 1180] },
   { name: "computer", size: [1440, 900] },
+  { name: "small computer, largest letters", size: [1024, 768], letters: 1.6 },
   // last: the words stay long
   { name: "longer words", size: [360, 740], longer: true },
 ];
@@ -85,6 +87,7 @@ async function look(p, name, blank, lay = true) {
   if (reached.size < count) found(say("keyboard"), await tab.js(`window.__tab.filter((e, i) => e.isConnected && !${JSON.stringify([...reached])}.includes(i)).map((e) => "Tab does not reach it: " + e.tagName.toLowerCase() + "#" + e.id + " " + e.textContent.trim().slice(0, 30))`));
   await tab.js(`document.activeElement?.blur()`);
   // Light and dark: the letters against what lies behind them.
+  await tab.js(call("flat", true));
   for (const [theme, [grund, rahmen, paneel]] of Object.entries(THEMES)) {
     await tab.js(`Object.assign(document.documentElement.dataset, ${JSON.stringify({ grund, rahmen, paneel })}), window.scrollTo(0, 0), new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`);
     const list = await tab.js(call("colours"));
@@ -93,6 +96,7 @@ async function look(p, name, blank, lay = true) {
     await tab.js(call("letters", true));
     found(say(theme), await blank.js(`(${weigh})(${JSON.stringify(png)}, ${JSON.stringify(list)})`));
   }
+  await tab.js(call("flat", false));
   if (!lay) return;
   for (const w of WAYS) {
     await tab.resize(w.size);
@@ -118,6 +122,8 @@ async function walk(browser, net, languages, connected) {
   }
   await tab.js(`document.querySelector('.screen.on [data-go="name"]').click()`);
   await p.at("name");
+  // The field takes the focus by itself a moment after the screen opened.
+  await until(() => tab.js(`document.activeElement?.id === "name-input"`), "the focus in the field for the name");
   if (!connected) await look(p, "name", blank, false);
   await tab.js(`document.querySelector("#name-input").value = ${JSON.stringify(NAME)}, document.querySelector('.screen.on button[type="submit"]').click()`);
   await p.at("gift");
@@ -159,6 +165,7 @@ const browser = await chrome();
 let said = [];
 try {
   said = await Promise.all([walk(browser, net, "en-GB", false), walk(browser, net, "en-GB", true), walk(browser, net, "de-DE", true)]);
+  said.push(await rooms(browser, net, found));
   said.push(await slow(browser, net, found));
 } finally {
   await browser.stop();

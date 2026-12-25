@@ -30,7 +30,8 @@
   <span class="groesse" id="groesse"></span>
   <!-- light / dark, as on given.money: one button, filled by design/js/designwahl.js -->
   <button type="button" class="bar-theme themenknopf" id="theme"></button>
-  <button class="bar-settings" id="bar-settings" data-go="settings" aria-label="Settings" hidden>⚙</button>
+  <!-- the news and how many nobody looked at yet (core/notes.js) -->
+  <button class="bar-news" id="bar-news" data-go="news" aria-label="News" hidden><span class="count" id="news-count" hidden></span></button>
 </header>
 <!-- until the app is there (opening.js) -->
 <div class="opening" id="opening" role="status" hidden><p></p><button class="btn small" hidden></button></div>
@@ -42,9 +43,10 @@
 
   <!-- 0–10 s: one sentence, one button -->
   <section class="screen center" data-screen="welcome">
-    <div class="mark" aria-hidden="true">{initial}</div>
+    <div class="mark" id="welcome-mark" aria-hidden="true">{initial}</div>
     <h1>{app}</h1>
-    <p class="lead">Money everyone receives, equally.</p>
+    <!-- the sentence of the door (doors/<id>.json) -->
+    <p class="lead" id="welcome-lead">Money everyone receives, equally.</p>
     <div class="grow"></div>
     <button class="btn primary" data-go="name">Start</button>
     <div data-slot="welcome.join"></div>
@@ -64,12 +66,45 @@
     </form>
   </section>
 
-  <!-- 40–60 s and every day after -->
+  <!-- the room Money: exactly one card on top, the most important thing now
+       (core/notes.js); everything else waits under the bell -->
   <section class="screen" data-screen="home">
     <h1 class="ears">Your account</h1>
+    <div class="card next note" id="card" hidden></div>
     <div data-slot="home.top"></div>
-    <div class="row wrap" id="feature-entries" hidden></div>
     <div data-slot="home.bottom"></div>
+    <ul class="list pick" data-rows="money" hidden></ul>
+  </section>
+
+  <section class="screen" data-screen="news">
+    <button class="back" data-back aria-label="Back">‹</button>
+    <h2>News</h2>
+    <p class="sub" id="news-none">Nothing new. All is well.</p>
+    <ul class="notes" id="news-list"></ul>
+  </section>
+
+  <!-- the room You -->
+  <section class="screen" data-screen="you">
+    <h2 id="you-name"></h2>
+    <div data-slot="you.top"></div>
+    <ul class="list pick" data-rows="you" hidden></ul>
+  </section>
+
+  <section class="screen" data-screen="door">
+    <button class="back" data-back aria-label="Back">‹</button>
+    <h2>Other ways in</h2>
+    <p>The same app, shown from another side. Nothing you have changes.</p>
+    <ul class="list pick" id="door-list"></ul>
+  </section>
+
+  <!-- what a tap on something grey says (core/lock.js) -->
+  <section class="screen center" data-screen="locked">
+    <button class="back" data-back aria-label="Back">‹</button>
+    <h2 id="locked-title">Opens later</h2>
+    <p class="lead" id="locked-text"></p>
+    <div class="grow"></div>
+    <button class="btn primary" id="locked-go" data-go="home">Go on</button>
+    <button class="link" data-back>Not now</button>
   </section>
 
   <section class="screen center" data-screen="scan">
@@ -86,9 +121,6 @@
       <label class="label" for="rename">Your name</label>
       <input id="rename" class="field small" maxlength="40">
     </div>
-    <div class="card" id="settings-net" hidden>
-      <div class="row wrap" id="settings-entries"></div>
-    </div>
     <div data-slot="settings.cards"></div>
     <div class="card">
       <p class="label">About {app}</p>
@@ -100,6 +132,10 @@
   </section>
 
 </main>
+<!-- the rooms: the second fixed part, at the bottom where the thumb is, at the
+     side on a wide screen (core/rooms.js) -->
+<nav class="raeume" id="rooms" aria-label="Rooms" hidden></nav>
+<span class="ears" id="locked-word">Not open yet</span>
 <div class="toast fuss" id="toast" role="status" hidden></div>
 <script type="module" src="app.js"></script>
 </body>

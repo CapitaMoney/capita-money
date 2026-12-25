@@ -14,22 +14,22 @@ import { chatPhone } from "./phone.js";
 export const manifest = Object.freeze({
   id: "chat",
   title: "Chat",
-  screens: ["chats", "chat", "chatcode", "chatroom", "roomnew", "call"],
-  entries: [{ place: "home", label: "Chat", go: "chats" }],
-  settings: [],
+  room: "talk",
+  screens: [{ id: "chats", front: true }, "chat", "chatcode", "chatroom", "roomnew", { id: "call", alone: true }],
+  entries: [],
   parts: [],
   rules: ["chat"],
   uses: [
-    "go", "toast", "scan", "store", "bus", "words", "ui", "device.ready", "device.current", "device.read",
+    "go", "toast", "scan", "store", "bus", "shows", "words", "ui", "device.ready", "device.current", "device.read",
     "device.keyRaw", "device.prove", "device.nameCard", "device.serviceInfo", "task.running", "account.name", "device.onForget", "device.on", "content.offerPeers",
   ],
-  events: { on: ["core.screen.home"], emit: [] },
+  events: { on: ["core.look"], emit: [] },
   styles: ["chat.css"],
 });
 
 export const html = `
+  <!-- the room Talk -->
   <section class="screen" data-screen="chats">
-    <button class="back" data-back aria-label="Back">‹</button>
     <h2>Chat</h2>
     <p class="sub" id="chats-state"></p>
     <div class="card" id="chats-start" hidden>
@@ -42,8 +42,9 @@ export const html = `
     <ul class="list" id="chats-asking"></ul>
     <ul class="list pick" id="chats-list"></ul>
     <div class="grow"></div>
-    <button class="btn" data-go="chatcode" id="chats-add" hidden>Meet somebody</button>
-    <button class="btn" data-go="roomnew" id="chats-room" hidden>Open a room</button>
+    <button class="btn" data-go="chatcode" id="chats-add" data-lock="chat" hidden>Meet somebody</button>
+    <button class="btn" data-go="roomnew" id="chats-room" data-lock="room" hidden>Open a room</button>
+    <ul class="list pick" data-rows="talk" hidden></ul>
   </section>
 
   <section class="screen center" data-screen="chatcode">
@@ -214,12 +215,12 @@ export function install(core) {
       if (now === "chat" && open === chat) continue;
       unread(chat, (unread(chat) ?? 0) + fresh.filter((m) => m.chat === chat).length);
       const who = people.find((p) => p.chat === chat), room = rooms.find((r) => r.chat === chat);
-      if (now === "chats") continue;
+      if (core.shows("chats")) continue;
       if (who) toast(t("Message from {name}", { name: nameOf(who) }));
       if (room) toast(t("Message in {name}", { name: room.title }));
     }
     if (news.some((n) => n.gone)) for (const n of news) if (n.gone) unread(n.gone, 0);
-    if (now === "chats") await list();
+    if (core.shows("chats")) await list();
     if (now === "chatcode") await code();
     if (now === "chat") await lines();
     if (now === "chatroom") await about();
@@ -242,7 +243,7 @@ export function install(core) {
     started = true;
     phone.start().catch(() => { started = false; });
   }
-  bus.on("core.screen.home", follow);
+  bus.on("core.look", follow);
 
   // ------------------------------------------------------------ the list
   async function chats() {
@@ -358,7 +359,7 @@ export function install(core) {
       toast(t("Asked. They say yes or no."));
     } catch (e) { say(e); }
     if (phone.isOpen()) await look();
-    if (phone.isOpen() && screen() === "chats") list();
+    if (phone.isOpen() && core.shows("chats")) list();
   }
   $("#chatcode-scan").addEventListener("click", () => scan(t("Scan their chat code"), t("On their phone: Chat → “Meet somebody”."), (c) => {
     if (c.what !== "chat" && c.what !== "room") { toast(t("That is not a chat code.")); return go("chatcode", true); }
@@ -414,7 +415,7 @@ export function install(core) {
     }));
     const self = { name: me.name ?? me.chosen, named: !!me.name, verified: me.verified };
     const mine = line(self);
-    mine.append(Object.assign(document.createElement("span"), { className: "tag", textContent: t("You") }));
+    mine.append(Object.assign(document.createElement("span"), { className: "tag", textContent: t("That is you") }));
     // Two taps, no window in between.
     const out = (p) => {
       const b = small(button(t("Take out"), false, () => {
@@ -543,7 +544,7 @@ export function install(core) {
   };
   const callee = (chat) => { const p = people.find((x) => x.chat === chat); return p ? nameOf(p) : ""; };
   /** Screens a call may come in front of; on others a word at the bottom tells of it. */
-  const CALM = ["home", "chats", "chat", "chatcode", "chatroom", "roomnew"];
+  const CALM = ["home", "news", "you", "market", "polls", "chats", "chat", "chatcode", "chatroom", "roomnew"];
   function callChanged(c, why) {
     if (c.state === "ended") {
       if (!why) return; // the next one is there already
@@ -553,7 +554,7 @@ export function install(core) {
         toast(t("Missed video call from {name}", { name: callee(c.chat) }));
       } else toast(ENDED[why]());
       if (!video.current() && screen() === "call") { shown = false; turnTo(c.chat); go("chat", true); }
-      else if (screen() === "chats") list();
+      if (core.shows("chats")) list();
       return;
     }
     if (screen() !== "call") {
@@ -620,6 +621,6 @@ export function install(core) {
 
   return {
     render: { chats, chatcode: code, chatroom: about, roomnew: newRoom, call: paintCall, chat: () => { $("#chat-lines").replaceChildren(); lines(); } },
-    entries: [{ ...manifest.entries[0], visible: () => D.ready() }],
+    filled: { talk: () => D.ready() },
   };
 }

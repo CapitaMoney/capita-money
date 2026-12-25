@@ -10,6 +10,7 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { FEATURES } from "../features/list.js";
 import { CORE_SCREENS, SLOTS, SERVICES, assemble, checkManifest, scope, screensOf } from "../core/loader.js";
 import { bus, scopedBus, CORE_EVENTS } from "../core/bus.js";
+import { roomsOf } from "../core/rooms.js";
 import { scoped, migrate, MOVES } from "../core/store.js";
 import * as D from "../core/device.js";
 
@@ -22,9 +23,11 @@ const INDEX = read("../index.html");
 /** The screens the app had before it was split: none may go missing. */
 const BEFORE = ["welcome", "name", "gift", "home", "verify", "doc", "check", "verified", "handover", "held", "double", "helper", "scan", "devices",
   "adddevice", "link", "network", "receive", "send", "amount", "sent", "history", "settings", "polls", "poll", "trustee"];
-/** Screens of features added since: kudos (task 2.38), vote history (task 2.42), help (task 2.44), funnel notice (task 2.54), voting PINs (task 2.53), a check left at the front desk (task 2.49), statistics (task 2.16), chat (task 2.12), a shop's order (task 2.63), petitions (task 2.88). */
-const ADDED = ["kudos", "votes", "help", "help-page", "funnel", "kudos-reserve", "pins", "queued", "statistics", "chats", "chat", "chatcode", "chatroom", "roomnew", "call", "shop-order", "shop-orders", "petitions", "petition", "petition-new"];
+/** Screens of features added since: kudos (task 2.38), vote history (task 2.42), help (task 2.44), funnel notice (task 2.54), voting PINs (task 2.53), a check left at the front desk (task 2.49), statistics (task 2.16), chat (task 2.12), a shop's order (task 2.63), petitions (task 2.88), the rooms Market and You, News, the doors, what is not open yet (task 2.90). */
+const ADDED = ["kudos", "votes", "help", "help-page", "funnel", "kudos-reserve", "pins", "queued", "statistics", "chats", "chat", "chatcode", "chatroom", "roomnew", "call", "shop-order", "shop-orders", "petitions", "petition", "petition-new", "market", "you", "news", "door", "locked"];
 const SCREENS = [...BEFORE, ...ADDED];
+/** Where a button may lead besides a screen: where a new person lands, back to what was locked (core/index.js `target`). */
+const WAYS = ["first", "onward"];
 
 /** All markup of an assembled app: the core's page and every feature's screens and parts. */
 function markup(put) {
@@ -56,7 +59,7 @@ test("markup: each screen once, each id once, every slot on the page, every butt
   const ids = all(/\bid="([^"]+)"/g, text);
   assert.deepEqual(ids.filter((id, i) => ids.indexOf(id) !== i), [], "an id used twice");
   assert.deepEqual(all(/data-slot="([^"]+)"/g, INDEX), [...SLOTS]);
-  for (const target of all(/data-go="([^"]+)"/g, text)) assert.ok(put.screens.has(target), `data-go="${target}"`);
+  for (const target of all(/data-go="([^"]+)"/g, text)) assert.ok(put.screens.has(target) || WAYS.includes(target), `data-go="${target}"`);
   for (const f of put.features) {
     for (const s of screensOf(f.manifest)) assert.ok((f.module.html ?? "").includes(`data-screen="${s.id}"`));
     assert.equal(all(/data-screen="([^"]+)"/g, f.module.html ?? "").length, screensOf(f.manifest).length, `${f.id}: a screen not in its manifest`);
@@ -76,16 +79,16 @@ test("turning a feature off = taking it off the list; the rest still make an app
     // A button may still name a screen of the feature that is off: the core
     // then shows home (route). It may not name anything else unknown.
     for (const target of all(/data-go="([^"]+)"/g, markup(put))) {
-      assert.ok(put.screens.has(target) || gone.includes(target), `without ${off}: data-go="${target}"`);
+      assert.ok(put.screens.has(target) || gone.includes(target) || WAYS.includes(target), `without ${off}: data-go="${target}"`);
     }
     // What it put on core screens is gone with it.
     for (const slot of modules[off].manifest.parts ?? []) {
       for (const id of all(/\bid="([^"]+)"/g, modules[off].parts[slot])) assert.ok(!markup(put).includes(`id="${id}"`));
     }
   }
-  // Polls off: no button for them on the home screen.
+  // Polls off: the bar has one place less; the statistics move to You (rooms.test.mjs).
   const noVoting = assemble(FEATURES.filter((id) => id !== "voting"), modules);
-  assert.ok(!noVoting.features.some((f) => (f.manifest.entries ?? []).some((e) => e.go === "polls")));
+  assert.deepEqual(roomsOf(noVoting.screens).map((r) => r.id), ["money", "market", "talk", "you"]);
   // Only the core: still the first minute, home and settings.
   const bare = assemble([], modules);
   assert.deepEqual([...bare.screens.keys()].sort(), CORE_SCREENS.map((s) => s.id).sort());
@@ -103,6 +106,11 @@ test("a feature that does not fit is left out, the others load", () => {
   assert.throws(() => checkManifest({ ...modules.voting.manifest, uses: ["device.read", "wallet.state"] }, "voting"), /no core service "wallet.state"/);
   assert.throws(() => checkManifest({ ...modules.voting.manifest, parts: ["home.middle"] }, "voting"), /no slot/);
   assert.throws(() => checkManifest({ ...modules.wallet.manifest, events: { on: ["core.made.up"], emit: [] } }, "wallet"), /not one the core sends/);
+  assert.throws(() => checkManifest({ ...modules.chat.manifest, room: "cellar" }, "chat"), /no room "cellar"/);
+  assert.throws(() => checkManifest({ ...modules.chat.manifest, room: undefined }, "chat"), /is in no room/);
+  assert.throws(() => checkManifest({ ...modules.verify.manifest, steps: { id: "home" } }, "verify"), /not its own screen/);
+  const second = { ...modules.shop, manifest: { ...modules.shop.manifest, id: "stall", screens: [{ id: "stalls", front: true }], entries: [] }, html: '<section data-screen="stalls">' };
+  assert.match(assemble(["shop", "stall"], { ...modules, stall: second }).skipped[0].why, /the room "market" has its front screen/);
 });
 
 test("a feature takes from the core only what its manifest names (uses)", () => {
@@ -145,7 +153,7 @@ test("a feature gets only the services its manifest names", () => {
   assert.equal(core.account, undefined);
   assert.throws(() => { core.device.pay = D.pay; }, TypeError);
   const verify = scope(modules.verify.manifest, services);
-  assert.deepEqual(Object.keys(verify.ui).sort(), ["button", "drawQr", "para", "plain", "row"], '"ui" gives every ui.*');
+  assert.deepEqual(Object.keys(verify.ui).sort(), ["button", "drawQr", "lock", "para", "plain", "row"], '"ui" gives every ui.*');
   assert.throws(() => scope({ id: "x", uses: ["device.nothing"] }, services), /no core service/);
 });
 
@@ -232,5 +240,5 @@ test("what ships: the offline shell caches every module of the core and the feat
   for (const f of want) assert.ok(cached.has(f), `sw.js does not cache ${f}`);
   for (const f of cached) if (f !== "./") assert.ok(statSync(here(`../${f}`)).isFile(), `sw.js caches ${f}, which is no file`);
   const build = read("../scripts/build-www.mjs");
-  for (const dir of ["core", "features", "chain", "native", "vendor", "design", "content"]) assert.ok(build.includes(`"${dir}"`), `build-www ships ${dir}`);
+  for (const dir of ["core", "features", "chain", "native", "vendor", "design", "content", "doors"]) assert.ok(build.includes(`"${dir}"`), `build-www ships ${dir}`);
 });

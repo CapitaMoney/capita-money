@@ -21,20 +21,32 @@ import { RULES } from "./rules.js";
 export const manifest = Object.freeze({
   id: "shop",
   title: "Orders in shops",
-  screens: ["shop-order", "shop-orders"],
-  entries: [],
-  settings: [{ label: "Orders in shops", go: "shop-orders" }],
-  parts: ["home.top"],
+  room: "market",
+  screens: [{ id: "market", front: true }, "shop-order", "shop-orders"],
+  entries: [{ room: "market", label: "Orders in shops", go: "shop-orders" }],
+  parts: [],
   rules: ["market"],
   uses: [
-    "go", "toast", "words", "store", "bus", "ui.plain", "ui.row", "device.on", "device.hasKey", "device.readCode", "device.account",
+    "go", "toast", "words", "store", "bus", "news", "scan", "ui.plain", "ui.row", "ui.lock", "device.on", "device.hasKey", "device.readCode", "device.account",
     "device.read", "device.act", "device.waitFor",
   ],
-  events: { on: ["core.screen.home", "wallet.order"], emit: [] },
+  events: { on: ["core.look", "wallet.order"], emit: [] },
   styles: [],
 });
 
 export const html = `
+  <!-- the room Market (ADR 0180). Offers of members come with task 2.56;
+       their front screen then takes the place of this one. -->
+  <section class="screen" data-screen="market">
+    <h2>Market</h2>
+    <p>What members make, and what shops sell for {units}.</p>
+    <div class="card muted">
+      <p class="label">Offers of members</p>
+      <p>They open later. Orders in shops that take {units} are here already.</p>
+    </div>
+    <button class="btn primary" id="market-scan" data-lock="buy">Scan the code of an order</button>
+    <ul class="list pick" data-rows="market" hidden></ul>
+  </section>
   <section class="screen" data-screen="shop-order">
     <button class="back" data-back aria-label="Back">‹</button>
     <h2 id="shop-name"></h2>
@@ -54,21 +66,11 @@ export const html = `
   <section class="screen" data-screen="shop-orders">
     <button class="back" data-back aria-label="Back">‹</button>
     <h2>Orders in shops</h2>
-    <p class="sub" id="shop-none">Nothing ordered yet. Shops that take {units} show a code: scan it under “Send”.</p>
+    <p class="sub" id="shop-none">Nothing ordered yet. Shops that take {units} show a code: scan it in the market.</p>
     <ul class="list pick" id="shop-list"></ul>
   </section>`;
 
-export const parts = {
-  "home.top": `
-    <div class="card" id="shop-waiting" hidden>
-      <p class="label">Your order</p>
-      <p id="shop-waiting-text"></p>
-      <div class="row">
-        <button class="btn small primary" id="shop-look">Look at it</button>
-        <button class="btn small" id="shop-later">Not now</button>
-      </div>
-    </div>`,
-};
+export const parts = {};
 
 export function install(core) {
   const { go, toast, store, bus, ui, words: W, device: D } = core;
@@ -91,17 +93,19 @@ export function install(core) {
     history.replaceState(null, "", location.pathname + (rest ? `?${rest}` : "") + location.hash);
   }
   function paintWaiting() {
-    const code = D.readCode(store.get("waiting") ?? "");
-    $("#shop-waiting").hidden = !code || !real();
-    if (code) $("#shop-waiting-text").textContent = t("{name} asks for {amount} {units}.", { name: name(code), amount: amount(code.cents) });
+    const text = store.get("waiting"), code = D.readCode(text ?? "");
+    core.news("order", code && real() ? {
+      kind: "person", tag: code.order, title: t("Your order"),
+      text: t("{name} asks for {amount} {units}.", { name: name(code), amount: amount(code.cents) }),
+      do: [{ label: t("Look at it"), run: () => { store.del("waiting"); paintWaiting(); show(text); } },
+        { label: t("Not now"), run: () => { store.del("waiting"); paintWaiting(); } }],
+    } : null);
   }
-  $("#shop-look").addEventListener("click", () => {
-    const text = store.get("waiting");
-    store.del("waiting");
-    show(text);
-  });
-  $("#shop-later").addEventListener("click", () => { store.del("waiting"); paintWaiting(); });
-  bus.on("core.screen.home", paintWaiting);
+  bus.on("core.look", paintWaiting);
+  $("#market-scan").addEventListener("click", () => core.scan(t("Scan the code of an order"), t("The shop shows it when you pay."), (code) => {
+    if (code.what !== "order") { toast(t("That is not the code of an order.")); return go("market", true); }
+    show(code.text);
+  }, "market"));
   // The wallet's scanner read the code of an order.
   bus.on("wallet.order", ({ text }) => show(text));
 
@@ -174,6 +178,7 @@ export function install(core) {
       el.hidden = !what;
       el.disabled = false;
       el.dataset.does = what ?? "";
+      ui.lock(el, what === "pay" ? "buy" : null);
       if (what) el.textContent = what === "pay" ? t("Pay {amount} {units}", { amount: amount(cents) }) : LABEL[what]();
     }
     $("#shop-words-box").hidden = true;
@@ -197,7 +202,7 @@ export function install(core) {
       if (open.includes(code?.order)) await look(D, code).then((now) => remember(code, now), () => {});
     }
   }
-  bus.on("core.screen.home", catchUp);
+  bus.on("core.look", catchUp);
   /** Reads the ledger; an answer that comes after another order was opened is dropped. */
   async function read() {
     const of = open;
@@ -259,7 +264,7 @@ export function install(core) {
   }
 
   return {
-    settings: manifest.settings.map((e) => ({ ...e, visible: real })),
+    filled: { market: () => RULES.open },
     render: {
       "shop-order": () => {
         if (!open) return go("shop-orders", true);

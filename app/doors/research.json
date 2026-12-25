@@ -1,0 +1,10 @@
+{
+  "id": "research",
+  "on": true,
+  "name": "For the curious",
+  "sentence": "What happens when everyone receives money, equally? Read the numbers yourself.",
+  "picture": "numbers",
+  "first": "statistics",
+  "tour": ["statistics", "polls", "chats"],
+  "hidden": []
+}

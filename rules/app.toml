@@ -1,0 +1,105 @@
+# Capita Money – how the app is laid out
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# No money rules: what the app shows first, in which order, and what is grey
+# until when (task 2.90, docs/adr/0180). Change a value here and in
+# app/core/rules.js (tests/rooms.test.mjs fails while they differ) and the
+# app follows; nothing else has to be touched. The ledger does not read this
+# file: vote and money stay locked there, whatever stands here.
+#
+# Every value has a status and a source as in alpha.toml. The words people
+# read (names of the rooms, sentences of the doors) are texts, not rules:
+# app/core/words.js and app/doors/.
+
+[app.rooms.order]
+value = ["money", "market", "talk", "vote", "you"]
+status = "default"
+source = "interface concept §2 (task 2.1); ADR 0180"
+note = "The places of the bar, in this order. A room without a front screen (its feature is off) is left out."
+
+[app.rooms.wide_from]
+value = 900
+status = "default"
+source = "interface concept §2; ADR 0180"
+note = "Width in CSS pixels from which the bar stands at the side and the list beside the open item. The same number stands in design/css/app.css."
+
+[app.start_room.first]
+value = ["market", "talk", "money"]
+status = "default"
+source = "interface concept §7 (app.start_room); ADR 0180"
+note = "Where a new person lands without a door of their own: the first of these rooms that has something in it. An empty market is a bad first minute."
+
+[app.start_room.member]
+value = "money"
+status = "default"
+source = "interface concept §7; ADR 0180"
+note = "The room the app opens in for somebody who has an account."
+
+[app.card.order]
+value = ["safety", "person", "arrived", "step", "vote", "tour"]
+status = "default"
+source = "interface concept §3; owner O142 (never a loss, never a countdown)"
+note = "Which piece of news is the one card on top of Money: safety of the account, somebody waits, something arrived, the next step, a vote that ends soon, the tour. Within one kind the newest."
+
+[app.card.vote_within]
+value = 2
+status = "default"
+source = "interface concept §3"
+note = "Days before its end from which a poll is news."
+
+[app.door.standard]
+value = "oneness"
+status = "default"
+source = "2discuss AD; interface concept §6"
+note = "The door of everybody who comes without a link of a website (app/doors/<id>.json)."
+
+# What is grey until which step (interface concept §5): "visitor" = free,
+# "email" = with an account, "id" = verified, "later" = nobody yet. Until the
+# e-mail step is built (task 2.14) an account on the phone counts as it.
+[app.unlock.chat]
+value = "email"
+status = "default"
+source = "interface concept §5; C142, ADR 0110"
+note = "Writing to somebody."
+
+[app.unlock.room]
+value = "email"
+status = "default"
+source = "register chat-rooms: anybody opens a chat room (ADR 0110)"
+note = "Opening a chat room."
+
+[app.unlock.pay]
+value = "id"
+status = "default"
+source = "interface concept §5; diary 9"
+note = "Paying somebody."
+
+[app.unlock.kudos]
+value = "id"
+status = "default"
+source = "interface concept §5; diary 38"
+note = "Setting kudos aside for somebody who is not here yet."
+
+[app.unlock.buy]
+value = "id"
+status = "default"
+source = "interface concept §5"
+note = "Buying from members and in shops."
+
+[app.unlock.vote]
+value = "id"
+status = "default"
+source = "interface concept §5; diary 21"
+note = "Taking part in polls."
+
+[app.unlock.petition]
+value = "id"
+status = "default"
+source = "interface concept §5; diary 22"
+note = "Opening and signing petitions."
+
+[app.unlock.device]
+value = "id"
+status = "default"
+source = "interface concept §5"
+note = "Using the account on a second device."

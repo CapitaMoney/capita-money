@@ -30,6 +30,8 @@ fn generate() -> Result<(), String> {
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "toml"))
+        // How the app is laid out, no rule set: read by the app only.
+        .filter(|path| path.file_name().is_some_and(|name| name != "app.toml"))
         .collect();
     files.sort();
     if files.is_empty() {

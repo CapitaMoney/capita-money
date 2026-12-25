@@ -9,9 +9,9 @@
 export const manifest = Object.freeze({
   id: "devices",
   title: "Devices",
-  screens: ["devices", "adddevice", { id: "link", account: "none" }],
-  entries: [],
-  settings: [{ label: "Your devices", go: "devices" }],
+  room: "you",
+  screens: ["devices", "adddevice", { id: "link", account: "none", room: null }],
+  entries: [{ room: "you", label: "Your devices", go: "devices" }],
   parts: ["welcome.join", "settings.cards"],
   rules: ["keys"],
   uses: [
@@ -31,7 +31,7 @@ export const html = `
     <h2>Your devices</h2>
     <ul class="list" id="devices-list"><li class="empty">One moment …</li></ul>
     <div class="card" id="devices-claim" hidden></div>
-    <button class="btn" id="devices-add">Use {app} on another device</button>
+    <button class="btn" id="devices-add" data-lock="device">Use {app} on another device</button>
     <div class="card" id="devices-lost"></div>
     <p class="fine">Up to three devices. Removing {app} from a device removes its key.</p>
   </section>
@@ -49,7 +49,7 @@ export const html = `
   <section class="screen center" data-screen="link">
     <button class="back" data-back aria-label="Back">‹</button>
     <h2>Join your account</h2>
-    <p>On your phone: Settings → Your devices → “Use {app} on another device”. Then scan this code.</p>
+    <p>On your phone: You → Your devices → “Use {app} on another device”. Then scan this code.</p>
     <div class="qr" id="link-qr" role="img" aria-label="Code for your phone"></div>
     <p class="sub" id="link-state">Waiting for your phone …</p>
   </section>`;
@@ -227,6 +227,6 @@ export function install(core) {
       adddevice() { if (task.running() !== "adddevice") go("devices", true); },
       link,
     },
-    settings: manifest.settings.map((e) => ({ ...e, visible: () => D.on() })),
+    entries: manifest.entries.map((e) => ({ ...e, visible: () => D.on() })),
   };
 }

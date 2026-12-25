@@ -1,0 +1,10 @@
+{
+  "id": "merchants",
+  "on": true,
+  "name": "For shops and makers",
+  "sentence": "Sell what you make, for money everyone receives.",
+  "picture": "market",
+  "first": "market",
+  "tour": ["market", "chats", "statistics"],
+  "hidden": []
+}

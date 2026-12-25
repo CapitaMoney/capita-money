@@ -9,7 +9,7 @@ It walks as three people: the demo in English, and on the play network (`tests/p
 | screen reader | Chrome's own accessibility tree: every button, link, field and picture has a name; every screen has a heading; what can be clicked is a button |
 | keyboard | Tab from the top to the end reaches everything, shows where it is, and nothing covers it |
 | contrast | the letters against the picture behind them, light and dark: 4.5, large letters 3 (WCAG AA) |
-| layout | nothing sticks out, is cut off, lies on something else or is smaller than 24 pixels: small phone, smallest phone with the largest letters, on its side, tablet, computer, right to left, words a third longer |
+| layout | nothing sticks out, is cut off, lies on something else or is smaller than 24 pixels: small phone, smallest phone with the largest letters, on its side, tablet, computer (the list beside the open item), right to left, words a third longer |
 | slow phone, slow network | 400 ms for every answer, four times slower: when there is something to read and when the first screen is there; a part that never arrives; the network goes away while the app is open |
 
 Screens that lead elsewhere without what they need (paying without a person to pay) are looked at as they stand in the page, without their content.

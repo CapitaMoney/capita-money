@@ -23,11 +23,11 @@ body{margin:0;min-height:100dvh;display:flex;flex-direction:column;gap:.6rem;
 /* The background is its own fixed layer (no background-attachment:fixed, which stutters on phones). */
 .grund{position:fixed;inset:0;z-index:-1;pointer-events:none;background:var(--grund)}
 
-/* the fixed bar: frame material, rivets (never on what moves) */
-.kopf,#app{width:100%;max-width:30rem;margin:0 auto}
+/* the fixed bars: frame material, rivets (never on what moves) */
+.kopf,#app,.raeume{width:100%;max-width:30rem;margin:0 auto}
 .kopf{position:sticky;top:calc(.5rem + env(safe-area-inset-top));z-index:10;
-  display:flex;align-items:center;gap:6px;min-height:56px;padding:6px 18px;
-  color:var(--text);border:1px solid var(--rand);border-radius:var(--rund);
+  display:flex;align-items:center;gap:6px;min-height:56px;padding:6px 18px}
+.kopf,.raeume{color:var(--text);border:1px solid var(--rand);border-radius:var(--rund);
   background:radial-gradient(circle at 10px 10px,var(--niete-hell) 0 2px,var(--niete-dunkel) 2.6px,transparent 3.4px),
     radial-gradient(circle at calc(100% - 10px) 10px,var(--niete-hell) 0 2px,var(--niete-dunkel) 2.6px,transparent 3.4px),
     radial-gradient(circle at 10px calc(100% - 10px),var(--niete-hell) 0 2px,var(--niete-dunkel) 2.6px,transparent 3.4px),
@@ -36,20 +36,40 @@ body{margin:0;min-height:100dvh;display:flex;flex-direction:column;gap:.6rem;
   box-shadow:var(--kantenglanz),var(--dicke),var(--schatten-paneel)}
 /* sizes in the bar are fixed: it must hold the size control on a narrow phone at 160 % */
 .brand{flex:1;min-width:0;text-align:center;font:600 18px var(--schrift-titel);text-shadow:var(--praegung)}
-.bar-back,.bar-theme,.bar-settings{flex:none;min-width:28px;background:none;border:0;color:var(--text);cursor:pointer;
+.bar-back,.bar-theme,.bar-news{flex:none;min-width:28px;background:none;border:0;color:var(--text);cursor:pointer;
   min-height:44px;padding:0;line-height:1;font-family:var(--schrift);text-shadow:var(--praegung)}
 /* on the narrowest phones the name keeps its place between the buttons */
 @media (max-width:340px){.kopf{padding:6px 10px;gap:4px}.kopf .themenknopf{min-width:28px}}
 /* hidden but keeping its place, so the bar does not jump between screens */
 .kopf>button[hidden]{display:block!important;visibility:hidden}
 .bar-back{font-size:32px}
-.bar-settings{font-size:24px}
+/* the bell, with the number of news nobody looked at yet */
+.bar-news{position:relative;min-width:32px}
+.count{position:absolute;top:4px;inset-inline-end:-4px;min-width:18px;height:18px;padding:0 4px;border-radius:9px;
+  background:var(--akzent);color:var(--akzent-text);font:600 11px/18px var(--schrift);text-shadow:none}
+/* small line drawings (core/rooms.js) */
+.bild{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round}
+.mark .bild{width:52px;height:52px;stroke-width:1.2}
 .bar-theme{font-size:20px}
 .groesse{flex:none;display:flex;gap:3px}
 .groesse button{font:400 13px/1 var(--schrift);min-width:30px;min-height:34px;padding:0 4px;cursor:pointer;
   color:var(--text);background:var(--feld);border:1px solid var(--rand);border-radius:3px}
 .groesse button:nth-child(2){min-width:46px}
 .groesse button:disabled{opacity:.4;cursor:default}
+
+/* The rooms (core/rooms.js): the second fixed part, at the bottom where the
+   thumb is. Its letters are nearly fixed, like those of the bar on top: five
+   words must stand side by side on the narrowest phone. */
+.raeume{position:sticky;bottom:0;z-index:9;display:flex;gap:2px;padding:4px 8px calc(4px + env(safe-area-inset-bottom));border-end-start-radius:0;border-end-end-radius:0}
+.in-rooms{padding-bottom:0} /* the bar stands on the edge: nothing scrolls past below it */
+.raeume button{flex:1 1 auto;min-width:44px;min-height:52px;padding:4px 0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;
+  background:none;border:0;border-radius:3px;color:var(--leise);font:600 clamp(11px,.68rem,13px)/1.2 var(--schrift);cursor:pointer}
+.raeume button span{overflow-wrap:normal}
+.raeume button[aria-current]{color:var(--text);box-shadow:inset 0 3px 0 -1px var(--akzent)}
+.raeume button[aria-current] .bild{stroke-width:2.1}
+/* a low window (the keyboard is open, a phone on its side): the bar stands at the end instead of taking a quarter of it */
+@media (max-height:480px){.raeume{position:static}}
+
 /* A screen's own back button only marks that it has one; the bar shows it. */
 .screen>.back{display:none}
 
@@ -78,6 +98,7 @@ a{color:var(--akzent)}
 .consent{display:flex;gap:10px;align-items:flex-start;font-size:.9rem;cursor:pointer}
 .consent input{margin-top:.3em;flex:none;width:1.2em;height:1.2em}
 .sub{color:var(--leise);font-size:.9rem;text-align:center}
+.sub.start{text-align:start}
 .label{font-size:.8rem;letter-spacing:.08em;text-transform:uppercase;color:var(--leise);margin-bottom:2px}
 .section{font-size:.85rem;letter-spacing:.1em;text-transform:uppercase;color:var(--leise);margin-top:8px}
 .grow{flex:1}
@@ -104,6 +125,13 @@ em{color:var(--warn);font-style:normal}
 .card.next .title{font-family:var(--schrift-titel);font-weight:600;font-size:1.2rem}
 .card.next .btn{margin-top:8px}
 .card.demo{border-style:dashed}
+/* news (core/notes.js): the one card on Money, all of them under the bell */
+.note .title{font-family:var(--schrift-titel);font-weight:600;font-size:1.2rem}
+.note .row{margin-top:8px}
+.notes{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:12px}
+/* what is not open yet (core/lock.js): there, grey, to be tapped; the letters stay readable */
+.locked,.btn.locked,.btn.primary.locked{background:var(--flaeche-ruhig);color:var(--leise);border-color:var(--linie-stark);border-style:dashed;box-shadow:none}
+.pick li>button.locked{background:none}
 
 .btn{appearance:none;border:1px solid var(--linie-stark);background:var(--flaeche-ruhig);color:var(--text);
   font:600 1.05rem/1.2 var(--schrift);min-height:54px;border-radius:var(--rund);padding:6px 18px;cursor:pointer;width:100%;
@@ -121,7 +149,7 @@ em{color:var(--warn);font-style:normal}
 /* a heading gets the focus when its screen opens (core/index.js): for ears, not for eyes */
 :is(h1,h2)[tabindex="-1"]:focus{outline:none}
 /* what gets the focus does not hide under the bar */
-html{scroll-padding-top:5.5rem}
+html{scroll-padding:5.5rem 0 6rem}
 /* only for ears, until the keyboard gets there */
 .ears:not(:focus),h1.ears{position:absolute;width:1px;height:1px;margin:-1px;padding:0;border:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 :focus-visible{outline:2px solid var(--akzent);outline-offset:3px}
@@ -193,12 +221,26 @@ form{display:flex;flex-direction:column;flex:1;gap:14px}
   .keys button{min-height:46px}
 }
 
+/* A wide screen: the bar at the side, the list of the room beside the open
+   item. The same screens, no second design. 900 = app.rooms.wide_from. */
+.screen.beside{display:none}
+@media (min-width:900px){
+  .in-rooms{padding-bottom:.5rem;display:grid;grid-template:auto 1fr / 6rem minmax(0,66rem);justify-content:center;align-items:start}
+  .in-rooms .kopf{grid-area:1/1/2/3;max-width:none}
+  .in-rooms .raeume{grid-area:2/1/3/2;position:sticky;top:5rem;bottom:auto;flex-direction:column;padding:8px 6px;border-radius:var(--rund)}
+  .in-rooms .raeume button{flex:none;min-height:64px}
+  .in-rooms #app{grid-area:2/2/3/3;max-width:none;flex-direction:row;align-items:flex-start;justify-content:center;gap:.6rem}
+  .in-rooms .screen.on{flex:1 1 0;max-width:38rem}
+  .in-rooms .screen.beside{display:flex;flex:0 1 24rem;order:-1} /* only where both have room: core/index.js `roomy` */
+}
+
 /* The calm themes, as on given.money (P06 rules 88-95): an open bar over the
    clouds (no box, no rivets), light large titles, fields stamped in softly.
    Once the page is scrolled (core/theme.js) the bar gets a calm surface,
    because text passes under it. */
 html[data-grund^="ruhig"] .kopf{background:none;box-shadow:none;border:0;border-bottom:1px solid var(--linie);border-radius:0}
 html[data-grund^="ruhig"].rolled .kopf{background:var(--flaeche);border:1px solid var(--rand);border-radius:var(--rund)}
+html[data-grund^="ruhig"] .raeume{background:var(--flaeche);box-shadow:none}
 html[data-grund^="ruhig"] :is(h1,h2,h3){font-weight:500;letter-spacing:0;text-shadow:none}
 html[data-grund^="ruhig"] .kicker{font-weight:600;letter-spacing:.12em}
 html[data-grund^="ruhig"] h1{font-weight:400}

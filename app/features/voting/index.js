@@ -41,24 +41,27 @@ import { html as petitionHtml, installPetition } from "./petition.js";
 export const manifest = Object.freeze({
   id: "voting",
   title: "Polls",
-  screens: ["polls", "poll", "votes", "pins", "trustee", "petitions", "petition", "petition-new"],
-  entries: [{ place: "home", label: "Polls", go: "polls" }],
-  settings: [{ label: "Voting PINs", go: "pins" }, { label: "Trustee of polls", go: "trustee" }],
-  parts: ["home.top"],
+  room: "vote",
+  screens: [{ id: "polls", front: true }, "poll", "votes", "petitions", "petition", "petition-new", { id: "pins", room: "you" }, { id: "trustee", room: "you" }],
+  entries: [
+    { room: "vote", label: "Vote history", go: "votes" },
+    { room: "you", label: "Voting PINs", go: "pins" }, { room: "you", label: "Trustee of polls", go: "trustee" },
+  ],
+  parts: [],
   rules: ["voting"],
-  uses: ["go", "toast", "store", "words", "bus", "task", "ui.row", "device.face", "device.checkedWithin", "device.useCheck", "device.ready", "device.read", "device.act", "device.submitBare", "device.waitFor", "device.account", "device.current"],
-  events: { on: ["core.screen.home", "core.network.left"], emit: ["verify.for"] },
+  uses: ["go", "toast", "store", "words", "bus", "news", "task", "ui.row", "device.face", "device.checkedWithin", "device.useCheck", "device.ready", "device.read", "device.act", "device.submitBare", "device.waitFor", "device.account", "device.current"],
+  events: { on: ["core.look", "core.network.left"], emit: ["verify.for"] },
   styles: ["voting.css"],
 });
 
 export const html = `
+  <!-- the room Vote -->
   <section class="screen" data-screen="polls">
-    <button class="back" data-back aria-label="Back">‹</button>
     <h2>Polls</h2>
     <p class="fine">Your vote is secret. Nobody – not {app}, not the people who count – sees what you chose, or whether you voted.</p>
     <div class="card" id="polls-join" hidden>
       <p>To vote, this phone makes a secret of its own. It never leaves the phone.</p>
-      <button class="btn primary" id="polls-join-btn">Take part in polls</button>
+      <button class="btn primary" id="polls-join-btn" data-lock="vote">Take part in polls</button>
     </div>
     <!-- asked for here, not on the day of a vote: a check is seen, a look is not (ADR 0053) -->
     <div class="card" id="polls-face" hidden>
@@ -70,8 +73,8 @@ export const html = `
       <button class="btn primary" id="polls-pins-btn">Choose my PINs</button>
     </div>
     <ul class="list pick" id="polls-list"></ul>
-    <button class="link" data-go="votes">Vote history</button>
-    <button class="link" id="polls-petitions" data-go="petitions" hidden>Petitions</button>
+    <button class="btn" id="polls-petitions" data-go="petitions" hidden>Petitions</button>
+    <ul class="list pick" data-rows="vote" hidden></ul>
   </section>
   <!-- task 2.42 (O102): every poll, its proposal, research basis and count; never who voted -->
   <section class="screen" data-screen="votes">
@@ -98,7 +101,7 @@ export const html = `
       <input id="poll-pin-in" class="field small" type="password" inputmode="numeric" autocomplete="off" required></div>
       <button class="btn primary">Vote with this PIN</button>
     </form>
-    <button class="btn primary" id="poll-vote" hidden>Vote</button>
+    <button class="btn primary" id="poll-vote" data-lock="vote" hidden>Vote</button>
     <p class="sub" id="poll-status" role="status"></p>
     <button class="btn" id="poll-passport" hidden>Check my passport</button>
     <button class="btn" id="poll-pins" data-go="pins" hidden>Choose my PINs</button>
@@ -130,17 +133,7 @@ export const html = `
     <button class="link" id="pins-forgot">I forgot my PINs</button>
   </section>` + trusteeHtml + petitionHtml;
 
-export const parts = {
-  "home.top": `
-    <div class="card" id="vote-hint" hidden>
-      <p class="label">Only you see this</p>
-      <p>If anyone watched you vote, you can vote again now – nobody can see whether you did.</p>
-      <div class="row">
-        <button class="btn small primary" id="vote-hint-go">See the poll</button>
-        <button class="btn small" id="vote-hint-ok">All is well</button>
-      </div>
-    </div>`,
-};
+export const parts = {};
 
 /** Installs the feature into the core (its html is in place). Answers its screens and entries. */
 export function install(core) {
@@ -586,7 +579,7 @@ export function install(core) {
       if (forgotten) { D.useCheck(); store.del("wrong"); }
       forgotten = false;
       toast(t("Your PINs are set."));
-      const to = backTo ?? "settings";
+      const to = backTo ?? "you";
       backTo = null;
       go(to, true);
     } finally {
@@ -598,11 +591,13 @@ export function install(core) {
   // Whoever leaves the network leaves the right to vote behind: a new account
   // on this phone must not find the voter's secret, nor choose its PINs.
   bus.on("core.network.left", () => {
-    for (const name of ["secret", "pins", "wrong", "hints", "secrets.before", "placed", "petitions"]) store.del(name);
+    for (const name of ["secret", "pins", "wrong", "hints", "secrets.before", "placed", "petitions", "ending"]) store.del(name);
+    asked = 0;
     forgotten = false;
   });
 
   // ------------------------------------------------------------ the hint to vote again
+  let asked = 0; // when the polls were last read for the news
   let started = now();
   let away = null; // since when the app is in the background
   let hinted = null; // the poll whose hint this start of the app shows, and until when
@@ -619,18 +614,38 @@ export function install(core) {
         keepHints(H.without(list, poll, now()));
       }
     }
-    $("#vote-hint").hidden = !hinted;
+    core.news("hint", hinted ? {
+      // Safety: seen at once, on the card; the hint comes only once.
+      kind: "safety", tag: hinted.poll, quiet: true, until: hinted.closes * 1000, title: t("Only you see this"),
+      text: t("If anyone watched you vote, you can vote again now – nobody can see whether you did."),
+      do: [{ label: t("See the poll"), run: () => { chosenPoll = hinted.poll; hintDone(); go("poll"); } }, { label: t("All is well"), run: hintDone }],
+    } : null);
   }
-  bus.on("core.screen.home", paintHint);
+  const hintDone = () => { hinted = null; paintHint(); };
+  bus.on("core.look", paintHint);
+
+  // ------------------------------------------------------------ a poll that ends soon
+  // Said to everybody who may vote, whether they voted or not: the news never
+  // shows what this phone knows about a vote. "Not now" lasts for this poll.
+  async function paintEnding() {
+    if (!D.ready() || !secret()) return core.news("ending", null);
+    if (Date.now() - asked < 600000) return;
+    asked = Date.now();
+    const seen = store.get("ending");
+    const p = (await polls()).filter((p) => now() < p.closes && String(p.n) !== seen).sort((a, b) => a.closes - b.closes)[0];
+    const done = () => { store.set("ending", String(p.n)); core.news("ending", null); };
+    core.news("ending", p ? {
+      kind: "vote", tag: p.n, ends: p.closes * 1000, title: questionOf(p), text: when(p),
+      do: [{ label: t("See the poll"), run: () => { chosenPoll = p.n; go("poll"); } }, { label: t("Not now"), run: done }],
+    } : null);
+  }
+  bus.on("core.look", () => paintEnding().catch(() => { asked = 0; }));
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) { away = now(); return; }
     // Phones keep the app in memory for days: coming back counts as a start.
     if (away !== null && now() - away >= H.AWAY) { started = now(); paintHint(); }
     away = null;
   });
-  const hintDone = () => { hinted = null; $("#vote-hint").hidden = true; };
-  $("#vote-hint-ok").addEventListener("click", hintDone);
-  $("#vote-hint-go").addEventListener("click", () => { chosenPoll = hinted.poll; hintDone(); go("poll"); });
 
   /** The random wait before something goes out; `btn`, or leaving the app, ends it. */
   async function wait(btn) {
@@ -709,6 +724,6 @@ export function install(core) {
 
   return {
     render: { polls: paintPolls, poll: paintPoll, votes: () => paintVotes(), pins: paintPins, trustee: paintTrustee, ...door.screens },
-    entries: manifest.entries.map((e) => ({ ...e, visible: () => D.ready() })),
+    filled: { vote: () => D.ready() },
   };
 }
