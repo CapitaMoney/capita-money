@@ -9,12 +9,13 @@ use capita_goods::case::{Case, Check, Finding, Stage};
 use capita_goods::fingerprint::ContentHash;
 use capita_goods::registry::{judge, Decision, Match, Print, Work};
 use capita_goods::GoodsParams;
-use capita_prints::Prints;
+use capita_prints::{AcoustPrint, Prints};
 use capita_safe::forbidden::Forbidden;
 use ed25519_dalek::{Signer, SigningKey};
 
 use crate::chain::{transaction_hex, Ledger};
-use crate::reader::Reader;
+use crate::outside::{Asked, Hit, Outside};
+use crate::reader::{Read, Reader};
 use crate::store::{Line, Store};
 
 /// So long a finding may be on its way to the ledger: until then a work the
@@ -22,6 +23,9 @@ use crate::store::{Line, Store};
 const ON_ITS_WAY: Duration = Duration::from_secs(3_600);
 
 const DAY: u64 = 86_400;
+/// Answers from outside that are kept for the rest of the day, so that the
+/// same question gets the same answer.
+const ANSWERS: usize = 10_000;
 /// Files of one seller a day that may turn out unreadable.
 pub const FAILURES_PER_DAY: u8 = 5;
 
@@ -49,6 +53,9 @@ pub struct Found {
     pub signature: [u8; 64],
     /// How much alike, for the seller to read.
     pub alike: Option<Share>,
+    /// What it is like in the collections of others. Then the work is held
+    /// as „alike", and `check.finding` names the first of these.
+    pub outside: Vec<Hit>,
     /// The transaction that brings it, for the app to bring as well.
     pub transaction: String,
     /// Whether a node has taken it.
@@ -65,6 +72,8 @@ pub struct Settings {
     pub rules: GoodsParams,
     /// Files nobody may pass on (ADR 0161).
     pub forbidden: Box<dyn Forbidden + Send + Sync>,
+    /// Collections of others that are asked about new works (ADR 0162).
+    pub outside: Vec<Box<dyn Outside + Send + Sync>>,
 }
 
 /// The checking service.
@@ -79,6 +88,8 @@ pub struct Checker<L, R> {
     passed: Mutex<BTreeSet<ContentHash>>,
     /// Per seller: the day and the files that could not be read on it.
     failures: Mutex<BTreeMap<AccountId, (u64, u8)>>,
+    /// Per file: the day and what is alike outside.
+    answers: Mutex<BTreeMap<ContentHash, (u64, Vec<Hit>)>>,
     clock: fn() -> Timestamp,
 }
 
@@ -100,6 +111,7 @@ impl<L: Ledger, R: Reader> Checker<L, R> {
             store: Mutex::new(store),
             passed: Mutex::default(),
             failures: Mutex::default(),
+            answers: Mutex::default(),
             clock,
         }
     }
@@ -138,12 +150,20 @@ impl<L: Ledger, R: Reader> Checker<L, R> {
         if self.settings.forbidden.holds(&case.item.0) {
             return Err(Refusal::Forbidden);
         }
-        let prints = self.read(&case, file)?;
+        let (prints, sound) = self.read(&case, file)?;
         if prints.hash != case.item {
             return Err(Refusal::OtherFile);
         }
         let digest = prints.digest();
-        let (finding, alike) = self.compare(&case, prints)?;
+        let (mut finding, mut alike) = self.compare(&case, prints.clone())?;
+        let mut outside = Vec::new();
+        if finding == Finding::New {
+            outside = self.outside(&prints, sound.as_ref())?;
+            if let Some(first) = outside.first() {
+                finding = Finding::Alike(first.mark());
+                alike = Some(first.alike);
+            }
+        }
         let check = Check {
             service: self.settings.service,
             case: number,
@@ -167,9 +187,40 @@ impl<L: Ledger, R: Reader> Checker<L, R> {
             check,
             signature,
             alike,
+            outside,
             transaction,
             brought,
         })
+    }
+
+    /// Asks the collections of others about a work that is new here.
+    fn outside(&self, prints: &Prints, sound: Option<&AcoustPrint>) -> Result<Vec<Hit>, Refusal> {
+        let today = (self.clock)().secs() / DAY;
+        let answers = || self.answers.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, hits)) = answers().get(&prints.hash).filter(|(d, _)| *d == today) {
+            return Ok(hits.clone());
+        }
+        let questions = [
+            sound.map(Asked::Sound),
+            prints.image.as_ref().map(Asked::Picture),
+            prints.text.as_ref().map(Asked::Text),
+        ];
+        let (mut hits, mut asked) = (Vec::new(), false);
+        for question in questions.into_iter().flatten() {
+            for collection in self.settings.outside.iter().filter(|c| c.knows(question)) {
+                asked = true;
+                hits.extend(collection.ask(question).map_err(Refusal::Later)?);
+            }
+        }
+        if asked {
+            hits.sort_by_key(|h| std::cmp::Reverse(h.alike));
+            let mut answers = answers();
+            answers.retain(|_, (day, _)| *day == today);
+            if answers.len() < ANSWERS {
+                answers.insert(prints.hash, (today, hits.clone()));
+            }
+        }
+        Ok(hits)
     }
 
     /// Compares, and remembers the prints before anything signed leaves the
@@ -224,22 +275,30 @@ impl<L: Ledger, R: Reader> Checker<L, R> {
         self.store.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The prints of a file, read once in the life of the service. A file that cannot be read may cost
-    /// minutes: each seller has [`FAILURES_PER_DAY`].
-    fn read(&self, case: &Case, file: Vec<u8>) -> Result<Prints, Refusal> {
+    /// The prints of a file, read once in the life of the service. A file
+    /// that cannot be read may cost minutes: each seller has
+    /// [`FAILURES_PER_DAY`].
+    fn read(&self, case: &Case, file: Vec<u8>) -> Result<(Prints, Option<AcoustPrint>), Refusal> {
         let passed = || self.passed.lock().unwrap_or_else(PoisonError::into_inner);
-        if passed().contains(&case.item) {
-            let known = self
-                .store()
-                .lines()
-                .iter()
-                .find(|line| line.item() == case.item)
-                .map(|line| line.prints.clone());
-            if let Some(prints) = known {
-                return Ok(prints);
+        let before = passed().contains(&case.item);
+        let known = self
+            .store()
+            .lines()
+            .iter()
+            .find(|line| before && line.item() == case.item)
+            .map(|line| line.prints.clone());
+        let today = (self.clock)().secs() / DAY;
+        if let Some(prints) = known {
+            // the print for outside is not kept: a sound whose answer is
+            // not there yet is read again
+            let answered = || {
+                let answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner);
+                answers.get(&prints.hash).is_some_and(|(d, _)| *d == today)
+            };
+            if prints.sound.is_none() || !self.reader.wants_sound() || answered() {
+                return Ok((prints, None));
             }
         }
-        let today = (self.clock)().secs() / DAY;
         let failures = || self.failures.lock().unwrap_or_else(PoisonError::into_inner);
         {
             let mut failures = failures();
@@ -253,7 +312,7 @@ impl<L: Ledger, R: Reader> Checker<L, R> {
                 ));
             }
         }
-        let failed = |why: Refusal| {
+        let read: Read = self.reader.read(file).map_err(|e| {
             let mut failures = failures();
             let count = failures.entry(case.seller).or_insert((today, 0));
             count.1 = count.1.saturating_add(1);
@@ -267,7 +326,7 @@ impl<L: Ledger, R: Reader> Checker<L, R> {
             return Err(failed(Refusal::Forbidden));
         }
         passed().insert(case.item);
-        Ok(read.prints)
+        Ok((read.prints, read.sound))
     }
 
     /// Whose a remembered work is now, says the ledger, and whether it was

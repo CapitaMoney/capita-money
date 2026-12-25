@@ -18,7 +18,7 @@ use capita_prints::Prints;
 use capita_works_service::config::Config;
 use capita_works_service::hex;
 use capita_works_service::http::serve;
-use capita_works_service::reader::{read_one_file, CHECKED, READ};
+use capita_works_service::reader::{read_one_file, Wanted, READ};
 
 const USAGE: &str =
     "usage: capita-works <configuration file> [key] | capita-works compare <file> <file>";
@@ -44,8 +44,7 @@ fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
-        [READ] => read_one_file(false),
-        [READ, CHECKED] => read_one_file(true),
+        [READ, words @ ..] => read_one_file(Wanted::of(words)?),
         ["compare", a, b] => compare(a, b),
         [config] => {
             let config = Config::load(Path::new(config))?;

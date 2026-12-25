@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use capita_prints::{Prints, Unreadable};
+use capita_prints::{AcoustPrint, Prints, Unreadable};
 use capita_safe::forbidden::Hash;
 use capita_safe::gate;
 use rustix::process::{setrlimit, Resource, Rlimit};
@@ -26,6 +26,41 @@ pub const READ: &str = "read-one-file";
 /// The word behind it: the file must pass the check of `capita-safe`.
 pub const CHECKED: &str = "checked";
 
+/// The word behind that: the print AcoustID knows is wanted as well.
+pub const SOUND: &str = "sound";
+
+/// What is wanted of a file besides its prints.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Wanted {
+    /// It must be safe to pass on (`capita-safe`).
+    pub checked: bool,
+    /// The print AcoustID knows, if it is a sound (ADR 0162).
+    pub sound: bool,
+}
+
+impl Wanted {
+    fn words(self) -> impl Iterator<Item = &'static str> {
+        let checked = self.checked.then_some(CHECKED);
+        checked.into_iter().chain(self.sound.then_some(SOUND))
+    }
+
+    /// What the words behind [`READ`] ask for.
+    ///
+    /// # Errors
+    /// A word nobody knows.
+    pub fn of(words: &[&str]) -> Result<Self, String> {
+        let mut wanted = Self::default();
+        for word in words {
+            match *word {
+                CHECKED => wanted.checked = true,
+                SOUND => wanted.sound = true,
+                _ => return Err(format!("nobody knows {word}")),
+            }
+        }
+        Ok(wanted)
+    }
+}
+
 /// What was read of a file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Read {
@@ -34,15 +69,17 @@ pub struct Read {
     /// The hashes of the pictures, sounds and films packed in it, if it was
     /// checked.
     pub inside: Vec<Hash>,
+    /// For AcoustID, if it was wanted and there is a sound.
+    pub sound: Option<AcoustPrint>,
 }
 
 impl Read {
-    /// Reads `file`; if `checked`, only one that is safe to pass on.
+    /// Reads `file`.
     ///
     /// # Errors
     /// [`Unreadable`] if it cannot be read or does not pass.
-    pub fn of(file: &[u8], checked: bool) -> Result<Self, Unreadable> {
-        let inside = if checked {
+    pub fn of(file: &[u8], wanted: Wanted) -> Result<Self, Unreadable> {
+        let inside = if wanted.checked {
             // nobody says here what the file is called
             gate::nameless(file)
                 .map_err(|no| Unreadable(no.words.into_owned()))?
@@ -51,7 +88,17 @@ impl Read {
             Vec::new()
         };
         let prints = Prints::of(file)?;
-        Ok(Self { prints, inside })
+        // silence and what is too short has no print of its own either
+        let sound = if wanted.sound && prints.sound.is_some() {
+            AcoustPrint::of(file)?
+        } else {
+            None
+        };
+        Ok(Self {
+            prints,
+            inside,
+            sound,
+        })
     }
 }
 
@@ -62,18 +109,25 @@ pub trait Reader {
     /// # Errors
     /// [`Unreadable`] if it cannot be read, or is not safe to pass on.
     fn read(&self, file: Vec<u8>) -> Result<Read, Unreadable>;
+
+    /// Whether it makes the print AcoustID knows.
+    fn wants_sound(&self) -> bool;
 }
 
 /// Reads in the same process: tests.
 #[derive(Default)]
 pub struct Here {
     /// See [`Read::of`].
-    pub checked: bool,
+    pub wanted: Wanted,
 }
 
 impl Reader for Here {
     fn read(&self, file: Vec<u8>) -> Result<Read, Unreadable> {
-        Read::of(&file, self.checked)
+        Read::of(&file, self.wanted)
+    }
+
+    fn wants_sound(&self) -> bool {
+        self.wanted.sound
     }
 }
 
@@ -84,15 +138,19 @@ pub struct Apart {
     /// Longest it may take.
     pub time: Duration,
     /// See [`Read::of`].
-    pub checked: bool,
+    pub wanted: Wanted,
 }
 
 impl Reader for Apart {
+    fn wants_sound(&self) -> bool {
+        self.wanted.sound
+    }
+
     fn read(&self, file: Vec<u8>) -> Result<Read, Unreadable> {
         let failed = |e: std::io::Error| Unreadable(format!("no process to read it: {e}"));
         let mut child = Command::new(&self.program)
             .arg(READ)
-            .args(self.checked.then_some(CHECKED))
+            .args(self.wanted.words())
             .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -139,7 +197,7 @@ impl Reader for Apart {
 ///
 /// # Errors
 /// If it cannot limit itself, read or write.
-pub fn read_one_file(checked: bool) -> Result<(), String> {
+pub fn read_one_file(wanted: Wanted) -> Result<(), String> {
     let most = Rlimit {
         current: Some(MEMORY),
         maximum: Some(MEMORY),
@@ -149,6 +207,6 @@ pub fn read_one_file(checked: bool) -> Result<(), String> {
     std::io::stdin()
         .read_to_end(&mut file)
         .map_err(|e| e.to_string())?;
-    let answer = Read::of(&file, checked).map_err(|e| e.0);
+    let answer = Read::of(&file, wanted).map_err(|e| e.0);
     serde_json::to_writer(std::io::stdout(), &answer).map_err(|e| e.to_string())
 }

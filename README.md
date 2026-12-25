@@ -31,7 +31,7 @@ Rules as code with tests (M1): `capita-core`. The same rules inside a Substrate 
 - [`crates/capita-chat-net`](crates/capita-chat-net) – the chat's network: one swappable transport (iroh), devices showing their Capita identity on every connection, sealed letters directly or through mailboxes, forum gossip among members ([ADR 0039](docs/adr/0039-chat-network.md)); large files in checked pieces, given out by hosts, later by devices ([ADR 0130](docs/adr/0130-large-files.md))
 - [`services/chat-mailbox`](services/chat-mailbox) – mailbox and forum keeper of the chat: keeps sealed letters for devices that are offline; if its owner wants, offers of the market and large files; test devices `capita-chat-try`
 - [`services/chat-relay`](services/chat-relay) – a relay of the chat any member can run (iroh relay with own certificate or Let's Encrypt)
-- [`services/works`](services/works) – the copyright check: compares an offered work with every earlier one, signs what it found, keeps no file
+- [`services/works`](services/works) – the copyright check: compares an offered work with every earlier one, signs what it found, keeps no file; can ask AcoustID about new sounds (switched off)
 - [`services/door`](services/door) – the euro door service: GNU Taler payment in, voucher or tickets out
 - [`services/face`](services/face) – the face check: selfie against document photo, liveness by head movements, keeps nothing
 - [`crates/capita-rulefile`](crates/capita-rulefile) – reads and checks a rules file

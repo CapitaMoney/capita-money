@@ -22,6 +22,7 @@ pub mod chain;
 pub mod check;
 pub mod config;
 pub mod http;
+pub mod outside;
 pub mod reader;
 pub mod store;
 
