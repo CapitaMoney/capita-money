@@ -25,7 +25,7 @@ export const manifest = Object.freeze({
   id: "verify",
   title: "Verification",
   room: "you",
-  screens: ["verify", "doc", "check", "handover", "held", "double", "queued"],
+  screens: ["verify", "doc", { id: "check", alone: true }, "handover", "held", "double", "queued"],
   entries: [{ room: "you", label: "Verification", go: "verify" }],
   steps: { id: "verify" },
   parts: [],

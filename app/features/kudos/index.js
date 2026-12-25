@@ -203,7 +203,7 @@ export function install(core) {
     if (!real()) parts.push(t("Make your account and verify yourself to take them."));
     else if (claim.member === false) parts.push(t("Verify yourself, then take them here."));
     core.news("claim", {
-      kind: "arrived", tag: claim.seed.slice(0, 8), title: t("Kudos for you"), text: parts.join(" "),
+      kind: "arrived", tag: json("claims", []).length, title: t("Kudos for you"), text: parts.join(" "),
       do: real() && claim.member && claim.key ? [{ label: t("Take them"), run: take }] : [],
     });
   }

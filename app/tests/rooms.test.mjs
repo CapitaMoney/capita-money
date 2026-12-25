@@ -176,7 +176,6 @@ test("the lock names the one step that is missing, and nobody is sent to verify 
   assert.equal(missing("vote", who()), "email", "one step after the other");
   assert.equal(missing("vote", who("email")), "id");
   assert.equal(missing("vote", who("email", "id")), null);
-  assert.equal(missing("buy", { ...who("email"), closed: (w) => w === "buy" }), "later");
   assert.equal(missing("x", { ...who("email", "id"), table: { x: "later" } }), "later");
   assert.equal(missing("x", { ...who(), table: { x: "visitor" } }), null);
   assert.throws(() => missing("cellar", who()), /no lock "cellar"/);

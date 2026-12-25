@@ -57,6 +57,15 @@ export async function rooms(browser, net, found) {
   await at("news");
   if (!(await see('#news-list [data-note="wallet.step"]'))) wrong("the news do not show what the card shows");
 
+  // Somebody waits: that goes before the next step, and "Not now" gives the card back.
+  await js(`localStorage.setItem("kudos.waiting", JSON.stringify({ name: "Ben <b>", account: "42".repeat(32) })), location.hash = "home", location.reload(), true`).catch(() => {});
+  await pause(300);
+  await until(`document.querySelector("#card")?.dataset.note === "kudos.button"`, "the card with the kudos button somebody followed");
+  if (!(await text("#card")).includes("Ben <b>")) wrong("a name on the card is not shown as it is written");
+  if (await see("#news-count")) wrong("the bell counts what stands on the card before the person's eyes");
+  await js(`document.querySelectorAll("#card button")[1].click()`);
+  await until(`document.querySelector("#card")?.dataset.note === "wallet.step"`, "the card after Not now");
+
   // Grey: a tap says why, the step is done, and the person is back where they were.
   await tap('#rooms [data-room="money"]');
   await at("home");

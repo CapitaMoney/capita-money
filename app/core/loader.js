@@ -6,11 +6,13 @@
 //     id        its folder's name; the prefix of its storage and its events
 //     title     a name for people
 //     room      the room its screens are in (rooms.js, ADR 0180)
-//     screens   its screens: "name", or { id, account, room, front } where
+//     screens   its screens: "name", or { id, account, room, front, alone } where
 //               account is "need" (default: only with an account), "none"
 //               (only before one, like the first-minute screens) or "any";
 //               room only if it is another one than the feature's; front:
-//               this is the room's front screen, where the bar leads
+//               this is the room's front screen, where the bar leads;
+//               alone: the bar steps aside, a slip of the thumb must not
+//               end what runs there (a call, a check, the camera)
 //     start     a screen of its own shown once, right after a new account
 //     entries   rows on the front screens of the rooms: { room, label, go,
 //               lock? } (a room that is not there: the row stands in You)
@@ -24,11 +26,10 @@
 //   html      its screens (<section class="screen" data-screen="…">)
 //   parts     { slot: html } for the slots named in the manifest
 //   install(core) – called once its html is in place; answers { render:
-//               { screen: fn }, entries?, steps?, filled?, closed? }: an
+//               { screen: fn }, entries?, steps?, filled? }: an
 //               entry may carry visible() – the core shows it only then;
 //               steps { id: () => whether this person has done it }; filled
-//               { room: () => whether there is something in it }; closed
-//               { lock: () => whether nobody can use it yet }.
+//               { room: () => whether there is something in it }.
 // The core loads the features named in features/list.js, in that order.
 // A feature that does not pass is left out and the rest still load.
 
@@ -48,7 +49,7 @@ export const CORE_SCREENS = Object.freeze([
   { id: "door", account: "need", room: "you" },
   { id: "news", account: "need", room: STAY },
   { id: "locked", account: "need", room: STAY },
-  { id: "scan", account: "need", room: STAY },
+  { id: "scan", account: "need", room: STAY, alone: true },
 ]);
 
 /** Places on core screens that features fill (data-slot in index.html), in screen order. */

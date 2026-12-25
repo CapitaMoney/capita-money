@@ -7,7 +7,7 @@ Clickable, installable prototype of the Capita app. On its own it is a demo: not
 cd app
 python3 -m http.server 8000
 ```
-Open http://localhost:8000 – on a phone: same network, the computer's address instead of `localhost`. Settings → Demo has "A friend pays you 2.00", "One week later" and "Start again".
+Open http://localhost:8000 – on a phone: same network, the computer's address instead of `localhost`. You → Settings → Demo has "A friend pays you 2.00", "One week later" and "Start again".
 
 The money screens with a ledger, without building a chain: `node tests/play-network.mjs` and open the address it prints (a stand-in for node and identity service – it checks no signature and forgets everything when stopped). `/play/verify?born=1990-05-17&ago=3` verifies the newest account as if three days ago, `/play/pay?cents=250` pays it.
 
@@ -21,7 +21,9 @@ Tests cover `features/wallet/logic.js` (the demo: start grant, verification, Cap
 The built app on simulated phones and in the engines of Safari, Firefox and Chrome: [`tests/phones/`](tests/phones/README.md).
 
 ## Core and features (ADR 0034 point 5)
-The app is a small core and features it loads from one list, `features/list.js`. A feature is a folder `features/<id>/` whose `index.js` exports a `manifest` (id, screens, start screen, home and settings buttons, the slots of core screens it fills, the rule namespaces it follows, the core services it uses, the events it hears and sends), its screens as `html`, its `parts` for the core's slots and `install(core)`. `core/loader.js` says what each field holds and checks it; the core gives a feature only the services its manifest names. Features never import each other: they talk through the core's services and its event bus (`core/bus.js`) – for example "verify.done" (the wallet books the age in Capita) or "verify.for" (the helper asks the verify feature to check someone else's document). What a feature keeps on the device starts with its id (`wallet.book`, `voting.secret`); the core's keys start with `core.`. Old keys from before the split move once (`core/store.js`), so nobody testing loses anything.
+The app is a small core and features it loads from one list, `features/list.js`. A feature is a folder `features/<id>/` whose `index.js` exports a `manifest` (id, the room of its screens, screens, start screen, rows on the front screens of the rooms, the slots of core screens it fills, the rule namespaces it follows, the core services it uses, the events it hears and sends), its screens as `html`, its `parts` for the core's slots and `install(core)`. `core/loader.js` says what each field holds and checks it; the core gives a feature only the services its manifest names. Features never import each other: they talk through the core's services and its event bus (`core/bus.js`) – for example "verify.done" (the wallet books the age in Capita) or "verify.for" (the helper asks the verify feature to check someone else's document). What a feature keeps on the device starts with its id (`wallet.book`, `voting.secret`); the core's keys start with `core.`. Old keys from before the split move once (`core/store.js`), so nobody testing loses anything.
+
+**Rooms, news, lock, doors (ADR 0180):** every screen is in one of five rooms – Money, Market, Talk, Vote, You (`core/rooms.js`); the bar leads to the front screen of each, from 900 pixels it stands at the side with the list beside the open item. Features write nothing on Money: they hand in news (`core.news(name, note)`, `core/notes.js`); the core shows one as the card on Money and all under the bell. What is not open yet carries `data-lock="vote"` and stands grey; a tap says why and leads to the missing step and back (`core/lock.js`). A door (`doors/<id>.json`, link `?door=<id>`) changes the first sentence and the first screen. All values: `rules/app.toml`, mirrored in `core/rules.js`.
 
 **Texts as content packages (ADR 0041):** help and later rule explanations and translations are Markdown in `texts/<book>/<lang>/`; `npm run content` packs and signs them into `content/` (`texts/README.md`). The `help` feature shows the book "help".
 
@@ -29,8 +31,8 @@ The app is a small core and features it loads from one list, `features/list.js`.
 
 | Feature | Screens | What |
 |---|---|---|
-| `wallet` | gift, verified, receive, send, amount, sent, history (+ balance and recent on home, demo in settings) | the money – the ledger's on a test network (ADR 0027), else the demo (`logic.js`); `money.js`: the ledger's money as the screens show it; `price.js`: the price recommendation (rule 2) by the World Bank's price levels (`prices.json`, rebuilt yearly with `scripts/price-levels.mjs`) and daily exchange rates from cdn.jsdelivr.net, read only once a person has chosen a country |
-| `kudos` | kudos (+ a waiting kudos on home) | the kudos button (rule 38): the link a creator puts on their own site (`integrations/wordpress/kudos-button` makes a button and badge of it); a followed link waits on home, the wallet sends it ("wallet.give") and writes "Kudos to …" |
+| `wallet` | gift, verified, receive, send, amount, sent, history (+ balance and recent on Money, the days left in You, demo in settings) | the money – the ledger's on a test network (ADR 0027), else the demo (`logic.js`); `money.js`: the ledger's money as the screens show it; `price.js`: the price recommendation (rule 2) by the World Bank's price levels (`prices.json`, rebuilt yearly with `scripts/price-levels.mjs`) and daily exchange rates from cdn.jsdelivr.net, read only once a person has chosen a country |
+| `kudos` | kudos, kudos-reserve (+ a waiting kudos in the news) | the kudos button (rule 38): the link a creator puts on their own site (`integrations/wordpress/kudos-button` makes a button and badge of it); a followed link waits in the news, the wallet sends it ("wallet.give") and writes "Kudos to …" |
 | `verify` | verify, doc, check, handover | verification on this phone (chip and face) or handed to a phone (ADR 0021, 0024, 0025) |
 | `devices` | devices, adddevice, link | the devices of one account, linking a new one, the main device (ADR 0020) |
 | `helper` | helper | help someone verify: scan their code, then the verify feature checks their document |
@@ -40,13 +42,14 @@ The app is a small core and features it loads from one list, `features/list.js`.
 ## Files
 | File | What |
 |---|---|
-| `index.html` | the shell and the core's screens (welcome, name, home, settings, scan) with the slots features fill |
+| `index.html` | the shell and the core's screens (welcome, name, home, news, you, settings, door, locked, scan) with the slots features fill, the bar with the rooms |
 | `design/css/app.css` | the app's layout; colours, materials and fonts come from the files beside it |
 | `design/` | the "Kontor" design, the same files as the websites – copied from the shared content base by `scripts/sync-design.mjs`, never edited here (except `css/app.css`) |
 | `core/theme.js` | the words for the letter sizes, the system bar's colour, the calm bar once the page is scrolled |
 | `core/words.js` | the app's name (SysTr) and the unit's (Given/Givens), set once; texts say `{app}`, `{units}` |
 | `core/lang.js`, `lang/de.json` | the app in English and German (ADR 0047): the language follows the phone; every text is written in English and is its own key; `lang/de.json` holds the German beside it; `npm run lang -- de` lists what is missing |
 | `app.js` | starts the core |
+| `core/rooms.js`, `core/notes.js`, `core/lock.js`, `core/doors.js`, `core/rules.js`, `doors/` | the rooms, the news and the one card, what is grey until when, the ways in, the layout values (ADR 0180) |
 | `core/index.js` | navigation, the account's name, toast, settings, the code scanner, loading the features |
 | `core/loader.js`, `core/bus.js`, `core/store.js`, `core/ui.js` | the feature contract, the event bus, storage with prefixes and the move of old keys, words and small pieces of screens |
 | `core/device.js` | this device on a test network: its key, its account, acting on the chain, reading and paying money, the hand-over box (ADR 0025) |
@@ -65,11 +68,11 @@ A new text: write it in English – in markup as it is, in code as `t("…")` wi
 Changing a rule value: change it in `rules/alpha.toml` and in `RULES` in `features/wallet/logic.js` (the demo only – on a test network the app reads the rules from the chain).
 
 ## Test network (build plan step 5)
-Without one the app is the demo above. Settings → *Test network* (or a link `…/?node=http://HOST:9944&service=http://HOST:8787`) joins a test chain (`capita-node --dev --rpc-cors all`) and an identity service (`capita-issuer`, with `[checks.document]` for passports) on a computer in the same network. Then:
+Without one the app is the demo above. You → Settings → *Test network* (or a link `…/?node=http://HOST:9944&service=http://HOST:8787`) joins a test chain (`capita-node --dev --rpc-cors all`) and an identity service (`capita-issuer`, with `[checks.document]` for passports) on a computer in the same network. Then:
 - the device makes its money key (security chip in the phone apps, else a passkey, else a key the browser keeps) and opens its account on the chain;
 - **Verify**: on a checked phone with NFC – passport number, birth and expiry date (or the six digits of an ID card), the chip, the face; elsewhere – a QR code for a phone (own or a helper's);
-- **Help someone verify** (Settings): scan their code, their document, their face; the claim goes back to their device;
-- **Your devices** (Settings): the account's devices, "Use Capita on another device" (the new device chooses "I already use Capita on another device" and shows a code), remove, "Make this the main device" after a lost phone, "Keep this phone as main".
+- **Help someone verify** (You): scan their code, their document, their face; the claim goes back to their device;
+- **Your devices** (You): the account's devices, "Use Capita on another device" (the new device chooses "I already use Capita on another device" and shows a code), remove, "Make this the main device" after a lost phone, "Keep this phone as main".
 - **money** (ADR 0027): the balance is the ledger's; **Send** scans the code on the other person's Receive screen (people paid before are listed) and this device's key signs the payment; **Receive** shows the code and says when the payment has come; birthday Capita are claimed when the app opens. **Birthday reminder** (`native/reminder.js`): in the Android and iPhone shells, after "Allow notifications", the phone itself schedules one local notification for 10:00 on the next birthday (only if the verification still holds then; no push server, no Google service, no age or amount in the text). Browsers cannot schedule one. The history is what this device did and saw.
 `tests/chain-smoke.mjs` runs the device and money calls against the real chain in CI.
 

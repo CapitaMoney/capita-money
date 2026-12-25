@@ -615,7 +615,8 @@ export function install(core) {
       }
     }
     core.news("hint", hinted ? {
-      kind: "vote", tag: hinted.poll, quiet: true, until: hinted.closes * 1000, title: t("Only you see this"),
+      // Safety: seen at once, on the card; the hint comes only once.
+      kind: "safety", tag: hinted.poll, quiet: true, until: hinted.closes * 1000, title: t("Only you see this"),
       text: t("If anyone watched you vote, you can vote again now – nobody can see whether you did."),
       do: [{ label: t("See the poll"), run: () => { chosenPoll = hinted.poll; hintDone(); go("poll"); } }, { label: t("All is well"), run: hintDone }],
     } : null);

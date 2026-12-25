@@ -37,6 +37,7 @@ const WAYS = [
   { name: "phone on its side", size: [740, 360] },
   { name: "tablet", size: [820, 1180] },
   { name: "computer", size: [1440, 900] },
+  { name: "small computer, largest letters", size: [1024, 768], letters: 1.6 },
   // last: the words stay long
   { name: "longer words", size: [360, 740], longer: true },
 ];
@@ -121,6 +122,8 @@ async function walk(browser, net, languages, connected) {
   }
   await tab.js(`document.querySelector('.screen.on [data-go="name"]').click()`);
   await p.at("name");
+  // The field takes the focus by itself a moment after the screen opened.
+  await until(() => tab.js(`document.activeElement?.id === "name-input"`), "the focus in the field for the name");
   if (!connected) await look(p, "name", blank, false);
   await tab.js(`document.querySelector("#name-input").value = ${JSON.stringify(NAME)}, document.querySelector('.screen.on button[type="submit"]').click()`);
   await p.at("gift");

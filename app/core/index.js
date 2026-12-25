@@ -75,15 +75,16 @@ let door = null; // how this person came in (doors.js)
 let rooms = []; // the places of the bar: { id, front }
 let room = null; // the one the person is in; null = before the rooms
 let on = null, beside = null; // the open screen, and on a wide one the list next to it
-/** Wide enough for the list beside the open item (app.css has the same line). */
-const wide = window.matchMedia(`(min-width:${RULES.wideFrom}px)`);
+/** Room for the list beside the open item: a wide window, and letters not so large that the two take each other's place (52 rem: the bar, the list, the item). */
+const roomy = () => innerWidth >= RULES.wideFrom && innerWidth >= 52 * parseFloat(getComputedStyle(document.documentElement).fontSize);
+let wide = false;
 
 /** Marks what is open and what stands beside it; answers the front screen that came into sight. */
 function place(name) {
   const front = rooms.find((r) => r.id === room)?.front ?? null;
   const was = [on, beside];
   on = name;
-  beside = wide.matches && account.exists() && front !== name ? front : null;
+  beside = wide && account.exists() && front !== name && !screens.get(name)?.alone ? front : null;
   for (const el of document.querySelectorAll(".screen")) {
     el.classList.toggle("on", el.dataset.screen === on);
     el.classList.toggle("beside", el.dataset.screen === beside);
@@ -92,7 +93,14 @@ function place(name) {
 }
 /** "on" when `name` is the open screen, "beside" when it stands next to it, else "". */
 const shows = (name) => (name === on ? "on" : name === beside ? "beside" : "");
-wide.addEventListener("change", () => { if (on) { const came = place(on); if (came) paint(came); } });
+/** The window or the letters (A− A+, on <html>) changed their size. */
+function measure() {
+  if (wide === (wide = roomy()) || !on) return;
+  const came = place(on);
+  if (came) paint(came);
+}
+window.addEventListener("resize", measure);
+new MutationObserver(measure).observe(document.documentElement, { attributes: true, attributeFilter: ["style"] });
 
 /** Runs what paints screen `name`, and the rows of its room when it is a front screen. */
 function paint(name) {
@@ -170,7 +178,7 @@ function picture(name) {
   return svg;
 }
 const rows = []; // { room, label, go, lock?, visible? } of all features, in the order of the list
-const states = { steps: {}, filled: {}, closed: {} }; // what features answer (loader.js)
+const states = { steps: {}, filled: {} }; // what features answer (loader.js)
 const filled = (id) => states.filled[id]?.() ?? true;
 function buildBar() {
   rooms = roomsOf(screens, door?.hidden);
@@ -184,7 +192,7 @@ function buildBar() {
   if (!$("#bar-news svg")) $("#bar-news").prepend(picture("news"));
 }
 function paintBar() {
-  const there = account.exists() && room !== null;
+  const there = account.exists() && room !== null && !screens.get(on)?.alone;
   $("#rooms").hidden = !there;
   document.body.classList.toggle("in-rooms", there);
   for (const b of $("#rooms").children) {
@@ -214,7 +222,7 @@ let wanted = null; // { what, screen }: what the person wanted when it was locke
 const stepScreens = { email: "name" }; // step → the screen where it is done; features add theirs
 /** Until the e-mail step is built (task 2.14) an account on this phone counts as it. */
 const reached = (step) => states.steps[step]?.() ?? (step === "email" && account.exists());
-const locked = (what) => missing(what, { reached, closed: (w) => states.closed[w]?.() ?? false });
+const locked = (what) => missing(what, { reached });
 function paintLocks() {
   for (const el of document.querySelectorAll("[data-lock]")) lockOn(el, el.dataset.lock);
 }
@@ -232,7 +240,7 @@ document.addEventListener("click", (e) => {
   if (!el || !locked(el.dataset.lock)) return;
   e.preventDefault();
   e.stopImmediatePropagation();
-  wanted = { what: el.dataset.lock, screen: on };
+  wanted = { what: el.dataset.lock, screen: el.closest(".screen")?.dataset.screen ?? on };
   go("locked");
 }, true);
 render.locked = () => {
@@ -481,8 +489,13 @@ async function loadFeatures() {
 export function start() {
   theme();
   // The language first: no screen shows before the features are placed (route).
-  const came = theDoor(coreStore).then((d) => { door = d; });
-  language().finally(() => { labelSizes(); Promise.allSettled([came, loadFeatures()]).then(() => { buildBar(); route(); }); });
+  // The standard door says what the page says already, so nobody waits for
+  // it; another one is there before the first screen.
+  const came = theDoor(coreStore).then((d) => { door = d; if (shown && d?.hidden.length) { buildBar(); paintBar(); } });
+  const wait = [loadFeatures];
+  if (coreStore.get("door") && coreStore.get("door") !== RULES.door) wait.push(() => came);
+  measure();
+  language().finally(() => { labelSizes(); Promise.allSettled(wait.map((f) => f())).then(() => { buildBar(); route(); }); });
   if ("serviceWorker" in navigator && location.protocol === "https:") {
     navigator.serviceWorker.register("sw.js").catch(() => {});
     // A new release took over (sw.js): in the first seconds after opening,

@@ -14,8 +14,9 @@
 //! # capita-rules
 //!
 //! The rule sets of [Capita Money](https://capitamoney.com) as the hosts of
-//! this repository are built with them: every file of `rules/` as one
+//! this repository are built with them: every rule set of `rules/` as one
 //! module of constants and parameters (`docs/adr/0012-rules-file.md`).
+//! `rules/app.toml` is none: it says how the app is laid out.
 //!
 //! | Module       | File                  | What |
 //! |--------------|-----------------------|------|

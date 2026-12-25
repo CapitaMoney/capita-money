@@ -21,13 +21,12 @@ export const SAYS = Object.freeze({
 /**
  * The step missing for `what`: null (open), "email", "id" or "later" (nobody
  * can use it yet: then nobody is sent to verify for nothing).
- * `reached(step)`: whether this person has done it; `closed(what)`: whether
- * the feature says that it is not open for anybody.
+ * `reached(step)`: whether this person has done it.
  */
-export function missing(what, { reached, closed = () => false, table = RULES.unlock }) {
+export function missing(what, { reached, table = RULES.unlock }) {
   const step = table[what];
   if (step === undefined) throw new Error(`no lock "${what}" in rules/app.toml`);
-  if (step === "later" || closed(what)) return "later";
+  if (step === "later") return "later";
   for (const s of STEPS.slice(1, STEPS.indexOf(step) + 1)) if (!reached(s)) return s;
   return null;
 }
