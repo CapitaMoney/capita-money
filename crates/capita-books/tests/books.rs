@@ -11,7 +11,7 @@ use capita_books::model::{words, Block, Book, Chapter, Finding, Lost, Part, Run,
 use capita_books::read::read;
 use capita_books::{epub::epub, print::pdf, MakeError, Paper};
 use capita_goods::registry::{Match, Print};
-use capita_marks::payload::Payload;
+use capita_marks::payload::Mark;
 use capita_prints::Prints;
 use samples::*;
 use std::collections::BTreeMap;
@@ -340,7 +340,7 @@ fn marks_and_prints_work_on_both_forms() {
         "2026-12-24",
     ));
     let rules = capita_rules::alpha::goods().unwrap();
-    let payload = Payload::for_sale(
+    let mark = Mark::for_sale(
         b"a secret of the market service, 32+ bytes long",
         "SALE-1",
         0,
@@ -366,11 +366,11 @@ fn marks_and_prints_work_on_both_forms() {
     let mut all: Vec<Vec<u8>> = forms(&tales).to_vec();
     for (book, _) in books() {
         for file in forms(&book) {
-            let copy = capita_marks::personalise(&file, &payload).unwrap();
+            let copy = capita_marks::personalise(&file, &mark).unwrap();
             passes(&file);
             passes(&copy);
             let found = capita_marks::read(&copy).unwrap();
-            assert_eq!((found.payload, found.mixed), (Some(payload), false));
+            assert_eq!((found.payload, found.mixed), (Some(mark.payload), false));
             assert!(found.found.len() > 2, "more than one layer");
             let before = Prints::of(&file).unwrap();
             assert!(
@@ -391,13 +391,13 @@ fn marks_and_prints_work_on_both_forms() {
 
     // a marked copy is no material for a new book, whatever its form
     for file in &all {
-        let copy = capita_marks::personalise(file, &payload).unwrap();
+        let copy = capita_marks::personalise(file, &mark).unwrap();
         let why = read("x.txt", &copy, false).unwrap_err();
         let book = why.contains("e-book already");
         assert!(book || why.contains("personal copy"), "{why}");
     }
     // nor are its words, wherever somebody puts them
-    let copy = capita_marks::personalise(all.last().unwrap(), &payload).unwrap();
+    let copy = capita_marks::personalise(all.last().unwrap(), &mark).unwrap();
     let copy = String::from_utf8(copy).unwrap();
     let sold = |name: &str, text: String| {
         let why = read(name, text.as_bytes(), false).unwrap_err();

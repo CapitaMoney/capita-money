@@ -14,7 +14,7 @@
     clippy::cast_sign_loss
 )]
 
-use crate::payload::Payload;
+use crate::payload::Mark;
 use crate::trace::{Cells, Coins};
 use crate::MarksError;
 use image::codecs::{jpeg, png};
@@ -40,7 +40,10 @@ const LONG: f32 = 24.0;
 /// The quality of a marked JPEG.
 const QUALITY: u8 = 93;
 /// Most dots of a picture that is opened.
-const MOST: u64 = 120_000_000;
+const MOST: u64 = 60_000_000;
+/// The long side of a copy while it is compared: as many as the original has
+/// there.
+const ENOUGH: f32 = (SQUARES as usize * SEEN) as f32;
 
 const KIND: &str = "picture";
 
@@ -143,15 +146,64 @@ fn threshold(x: u32, y: u32) -> f32 {
     (out as f32 + 0.5) / 64.0
 }
 
-/// The copy of `bytes` for `payload`.
-pub(crate) fn personalise(bytes: &[u8], payload: &Payload) -> Result<Vec<u8>, MarksError> {
+/// Pictures that would come out with other colours: four inks, more than
+/// eight bits, a brightness of their own.
+fn keeps_colours(bytes: &[u8]) -> bool {
+    let four = |at: usize| {
+        let four = bytes.get(at..at.checked_add(4)?)?;
+        four.try_into().ok().map(u32::from_be_bytes)
+    };
+    if bytes.starts_with(b"\x89PNG") {
+        // each piece: length, name, what is in it, a sum
+        let mut at = 8usize;
+        while let (Some(long), Some(name)) = (four(at), at.checked_add(4).and_then(four)) {
+            let inside = at.saturating_add(8);
+            match &name.to_be_bytes() {
+                b"IHDR" if bytes.get(inside.saturating_add(8)).is_none_or(|b| *b > 8) => {
+                    return false;
+                }
+                b"gAMA" if four(inside) != Some(45_455) => return false,
+                b"IDAT" => break,
+                _ => {}
+            }
+            at = inside.saturating_add(long as usize).saturating_add(4);
+        }
+        return true;
+    }
+    // each piece of a JPEG: ff, its kind, length
+    let mut at = 2usize;
+    while let Some([0xff, kind, high, low]) = four(at).map(u32::to_be_bytes) {
+        if matches!(kind, 0xc0..=0xcf) && !matches!(kind, 0xc4 | 0xc8 | 0xcc) {
+            let (depth, inks) = (at.saturating_add(4), at.saturating_add(9));
+            return bytes.get(depth) == Some(&8) && bytes.get(inks).is_some_and(|n| *n < 4);
+        }
+        let long = usize::from(u16::from_be_bytes([high, low]));
+        at = at.saturating_add(2).saturating_add(long);
+    }
+    false
+}
+
+/// The copy of `bytes` for the sale of `mark`.
+pub(crate) fn personalise(bytes: &[u8], mark: &Mark) -> Result<Vec<u8>, MarksError> {
     let (mut picture, format, colours) = open(bytes)?;
+    // a profile says for which colours it is
+    let meant: &[u8] = match picture {
+        DynamicImage::ImageLuma8(_) => b"GRAY",
+        _ => b"RGB ",
+    };
+    if !keeps_colours(bytes)
+        || colours
+            .as_ref()
+            .is_some_and(|c| c.get(16..20) != Some(meant))
+    {
+        return Err(MarksError::NotSupported("a picture in these colours"));
+    }
     let net = Net::over(picture.width(), picture.height());
     let rough = rough(&small(&grey(&picture), &net), &net);
     if rough.len() < FEWEST {
         return Err(MarksError::NotSupported("a picture smaller than 160 dots"));
     }
-    let mut coins = Coins::new(payload, KIND);
+    let mut coins = Coins::new(mark, KIND, &crate::hash(bytes));
     let touch: Vec<f32> = (0..rough.len())
         .zip(&rough)
         .map(|(cell, rough)| {
@@ -553,12 +605,20 @@ fn become_grey(pairs: &[(f32, f32)]) -> impl Fn(f32) -> f32 {
 
 /// Lays `copy` over the `original`.
 pub(crate) fn compare(original: &[u8], copy: &[u8]) -> Result<Cells, MarksError> {
+    let work = crate::hash(original);
     let original = grey(&open(original)?.0);
     let copy = grey(&open(copy)?.0);
+    let by = ENOUGH / copy.width().max(copy.height()) as f32;
+    let copy = if by < 1.0 {
+        sized(&copy, copy.width() as f32 * by, copy.height() as f32 * by)
+    } else {
+        copy
+    };
     let net = Net::over(original.width(), original.height());
     let original = small(&original, &net);
     let nothing = |seen: usize| Cells {
         kind: KIND,
+        work,
         differ: vec![None; seen],
     };
     let all = net.columns.saturating_mul(net.rows);
@@ -613,6 +673,7 @@ pub(crate) fn compare(original: &[u8], copy: &[u8]) -> Result<Cells, MarksError>
         .collect();
     Ok(Cells {
         kind: KIND,
+        work,
         differ: smoothed(&differ, &net),
     })
 }

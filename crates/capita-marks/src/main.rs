@@ -13,7 +13,7 @@
 //! Output is JSON on standard output.
 
 use capita_goods::fingerprint::Fingerprint;
-use capita_marks::payload::Payload;
+use capita_marks::payload::Mark;
 use capita_marks::{differences, fingerprint, personalise, read, Kind};
 use clap::{Parser, Subcommand};
 use serde_json::json;
@@ -62,8 +62,12 @@ enum Command {
         original: PathBuf,
         /// The copy that was found.
         copy: PathBuf,
-        /// The payloads of all sales, one of 16 hexadecimal digits a line.
+        /// All sales, one a line: the id, and the generation of the licence
+        /// after a blank if it is not 0.
         sales: PathBuf,
+        /// File with the secret of the market service.
+        #[arg(long)]
+        secret: PathBuf,
     },
     /// Reads the marks of a file.
     Read {
@@ -86,10 +90,10 @@ struct Sale {
 }
 
 impl Sale {
-    fn payload(&self) -> Result<Payload, String> {
+    fn mark(&self) -> Result<Mark, String> {
         let secret =
             std::fs::read(&self.secret).map_err(|e| format!("{}: {e}", self.secret.display()))?;
-        Payload::for_sale(&secret, &self.sale, self.generation)
+        Mark::for_sale(&secret, &self.sale, self.generation)
     }
 }
 
@@ -123,28 +127,33 @@ fn run(cli: Cli) -> Result<serde_json::Value, String> {
                 "text_similarity_ppm": similarity,
             }))
         }
-        Command::Payload { sale } => Ok(json!({ "payload": sale.payload()?.to_string() })),
+        Command::Payload { sale } => Ok(json!({ "payload": sale.mark()?.payload.to_string() })),
         Command::Mark {
             sale,
             input,
             output,
         } => {
-            let payload = sale.payload()?;
-            let copy = personalise(&load(&input)?, &payload).map_err(|e| e.to_string())?;
+            let mark = sale.mark()?;
+            let copy = personalise(&load(&input)?, &mark).map_err(|e| e.to_string())?;
             std::fs::write(&output, copy).map_err(|e| format!("{}: {e}", output.display()))?;
-            Ok(json!({ "payload": payload.to_string(), "output": output }))
+            Ok(json!({ "payload": mark.payload.to_string(), "output": output }))
         }
         Command::Trace {
             original,
             copy,
             sales,
+            secret,
         } => {
+            let secret = load(&secret)?;
             let list =
                 std::fs::read_to_string(&sales).map_err(|e| format!("{}: {e}", sales.display()))?;
-            let sales = (1usize..)
-                .zip(list.lines())
-                .map(|(n, l)| Payload::from_hex(l.trim()).ok_or(format!("line {n} is no payload")))
-                .collect::<Result<Vec<_>, _>>()?;
+            let of = |line: &str| {
+                let (sale, generation) = line.rsplit_once(' ').unwrap_or((line, "0"));
+                let generation = generation.parse().map_err(|e| format!("{line}: {e}"))?;
+                Mark::for_sale(&secret, sale, generation)
+            };
+            let list = list.lines().map(str::trim).filter(|l| !l.is_empty());
+            let sales = list.map(of).collect::<Result<Vec<_>, _>>()?;
             let cells = differences(&load(&original)?, &load(&copy)?).map_err(|e| e.to_string())?;
             let found = cells.trace(&sales);
             let named: Vec<_> = found

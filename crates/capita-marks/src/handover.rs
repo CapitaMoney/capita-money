@@ -4,9 +4,8 @@
 //! (`docs/adr/0130-files-of-the-market.md`); the mark has to come with what
 //! only the buyer gets.
 
-use crate::payload::Payload;
-use crate::{levels, personalise, sound, Kind, MarksError};
-use sha2::{Digest, Sha256};
+use crate::payload::Mark;
+use crate::{differences, hash, levels, personalise, sound, Kind, MarksError};
 
 /// A way to hand over personal copies, picked by its name
 /// (`marks.handover` in the rules file).
@@ -25,7 +24,7 @@ pub trait Handover {
     ///
     /// # Errors
     /// A work this way cannot carry.
-    fn one(&self, work: &[u8], payload: &Payload) -> Result<Vec<u8>, MarksError>;
+    fn one(&self, work: &[u8], mark: &Mark) -> Result<Vec<u8>, MarksError>;
 
     /// Puts both together on the buyer's device. The result comes from a
     /// stranger still: `capita_safe::gate::pass` looks at it before it is
@@ -44,30 +43,47 @@ pub struct NoMark;
 #[derive(Clone, Copy, Debug)]
 pub struct WholeCopy;
 
-/// Sound and films: the file for everybody lacks the numbers that say how
-/// loud each moment is; the buyer gets them with the key, and the mark is in
-/// them. About a hundredth of an MP3, a thousandth of a film.
+/// Sound and films: the file for everybody lacks what says how loud each
+/// moment is; the buyer gets that with the key, and the mark is in it. About
+/// a hundredth of an MP3, a kilobyte for each second of a film.
 #[derive(Clone, Copy, Debug)]
 pub struct SmallPart;
 
 /// The ways there are.
 pub const NAMES: [&str; 3] = ["none", "whole-copy", "small-part"];
 
-/// The way of a name in the rules file for one work. What „small-part“
-/// cannot carry goes as a whole copy.
+/// The way of a name in the rules file for one work, tried out, so that no
+/// sale fails later. What a small part cannot carry goes as a whole copy, and
+/// what carries no mark at all as it is ([`NoMark`]): its name says which it
+/// is.
 ///
 /// # Errors
-/// A name nobody knows; a kind of work that carries no mark.
+/// A name nobody knows; a file that cannot be read.
 pub fn handover(name: &str, work: &[u8]) -> Result<Box<dyn Handover + Send + Sync>, MarksError> {
-    match name {
-        "none" => Ok(Box::new(NoMark)),
-        "whole-copy" => Ok(Box::new(WholeCopy)),
-        "small-part" => Ok(match Kind::of(work) {
-            Kind::Sound | Kind::Film => Box::new(SmallPart),
-            _ => Box::new(WholeCopy),
-        }),
-        _ => Err(MarksError::NotSupported("this way to hand over copies")),
+    let ways: Vec<Box<dyn Handover + Send + Sync>> = match name {
+        "none" => vec![],
+        "whole-copy" => vec![Box::new(WholeCopy)],
+        "small-part" => vec![Box::new(SmallPart), Box::new(WholeCopy)],
+        _ => return Err(MarksError::NotSupported("this way to hand over copies")),
+    };
+    for way in ways {
+        match works(way.as_ref(), work) {
+            Ok(true) => return Ok(way),
+            Ok(false) | Err(MarksError::NotSupported(_)) => {}
+            Err(e) => return Err(e),
+        }
     }
+    Ok(Box::new(NoMark))
+}
+
+/// `true` if a copy handed over this way names its sale.
+fn works(way: &dyn Handover, work: &[u8]) -> Result<bool, MarksError> {
+    let mark = Mark::for_sale(&[0; 32], "a sale to try", 0).map_err(MarksError::Broken)?;
+    let copy = way.open(way.everybody(work)?, &way.one(work, &mark)?)?;
+    Ok(match Kind::of(work) {
+        Kind::Picture | Kind::Sound | Kind::Film => differences(work, &copy)?.is_clear(&mark),
+        _ => crate::read(&copy)?.payload == Some(mark.payload),
+    })
 }
 
 impl Handover for NoMark {
@@ -79,7 +95,7 @@ impl Handover for NoMark {
         Ok(work.to_vec())
     }
 
-    fn one(&self, _: &[u8], _: &Payload) -> Result<Vec<u8>, MarksError> {
+    fn one(&self, _: &[u8], _: &Mark) -> Result<Vec<u8>, MarksError> {
         Ok(Vec::new())
     }
 
@@ -101,8 +117,8 @@ impl Handover for WholeCopy {
         Ok(Vec::new())
     }
 
-    fn one(&self, work: &[u8], payload: &Payload) -> Result<Vec<u8>, MarksError> {
-        personalise(work, payload)
+    fn one(&self, work: &[u8], mark: &Mark) -> Result<Vec<u8>, MarksError> {
+        personalise(work, mark)
     }
 
     fn open(&self, everybody: Vec<u8>, one: &[u8]) -> Result<Vec<u8>, MarksError> {
@@ -114,8 +130,8 @@ impl Handover for WholeCopy {
     }
 }
 
-/// The first bytes of a small part; the hash of the file for everybody and
-/// the numbers follow.
+/// The first bytes of a small part. The hash of the file for everybody, the
+/// hash of the finished copy and what was kept follow.
 const TAG: &[u8; 8] = b"CapitaL1";
 
 fn apart() -> MarksError {
@@ -123,26 +139,13 @@ fn apart() -> MarksError {
 }
 
 impl SmallPart {
-    /// The numbers of a file, in their order.
-    fn numbers(bytes: &[u8]) -> Result<Vec<u8>, MarksError> {
-        let tracks = levels::tracks(bytes)?;
-        let pieces = tracks.iter().flat_map(|t| &t.pieces);
-        Ok(pieces.flat_map(|p| p.numbers(bytes)).collect())
-    }
-
-    /// Writes numbers in their places; `None` if there are more or fewer
-    /// places.
-    fn with(mut bytes: Vec<u8>, numbers: &[u8]) -> Result<Vec<u8>, MarksError> {
-        let tracks = levels::tracks(&bytes)?;
-        let pieces = || tracks.iter().flat_map(|t| &t.pieces);
-        if pieces().map(|p| p.many()).sum::<usize>() != numbers.len() {
-            return Err(apart());
+    /// What is kept from everybody, in its order.
+    fn kept(bytes: &[u8]) -> Result<Vec<u8>, MarksError> {
+        let mut out = Vec::new();
+        for piece in levels::tracks(bytes)?.iter().flat_map(|t| &t.pieces) {
+            piece.kept(bytes, &mut out);
         }
-        let mut numbers = numbers.iter().copied();
-        for piece in pieces() {
-            piece.set(&mut bytes, &mut numbers);
-        }
-        Ok(bytes)
+        Ok(out)
     }
 }
 
@@ -152,24 +155,49 @@ impl Handover for SmallPart {
     }
 
     fn everybody(&self, work: &[u8]) -> Result<Vec<u8>, MarksError> {
-        let none = vec![0; Self::numbers(work)?.len()];
-        Self::with(work.to_vec(), &none)
+        if !matches!(Kind::of(work), Kind::Sound | Kind::Film) {
+            return Err(MarksError::NotSupported("a work without sound"));
+        }
+        let mut out = work.to_vec();
+        for piece in levels::tracks(work)?.iter().flat_map(|t| &t.pieces) {
+            piece.hush(&mut out);
+        }
+        if sound::is_silent(&out) {
+            Ok(out)
+        } else {
+            Err(MarksError::NotSupported("sound written in this way"))
+        }
     }
 
-    fn one(&self, work: &[u8], payload: &Payload) -> Result<Vec<u8>, MarksError> {
-        let common = Sha256::digest(self.everybody(work)?);
-        let numbers = Self::numbers(&sound::personalise(work, payload)?)?;
-        Ok([&TAG[..], &common, &numbers].concat())
+    fn one(&self, work: &[u8], mark: &Mark) -> Result<Vec<u8>, MarksError> {
+        let copy = sound::personalise(work, mark)?;
+        let common = hash(&self.everybody(work)?);
+        Ok([&TAG[..], &common, &hash(&copy), &Self::kept(&copy)?].concat())
     }
 
-    fn open(&self, everybody: Vec<u8>, one: &[u8]) -> Result<Vec<u8>, MarksError> {
-        let (hash, numbers) = one
+    fn open(&self, mut everybody: Vec<u8>, one: &[u8]) -> Result<Vec<u8>, MarksError> {
+        let (common, rest) = one
             .strip_prefix(TAG)
             .and_then(|r| r.split_at_checked(32))
             .ok_or_else(apart)?;
-        if Sha256::digest(&everybody)[..] != *hash {
+        let (copy, kept) = rest.split_at_checked(32).ok_or_else(apart)?;
+        if hash(&everybody)[..] != *common {
             return Err(apart());
         }
-        Self::with(everybody, numbers)
+        let tracks = levels::tracks(&everybody)?;
+        let pieces = || tracks.iter().flat_map(|t| &t.pieces);
+        let many = pieces().fold(0usize, |sum, p| sum.saturating_add(p.many()));
+        if many != kept.len() {
+            return Err(apart());
+        }
+        let mut kept = kept.iter().copied();
+        for piece in pieces() {
+            piece.give(&mut everybody, &mut kept);
+        }
+        if hash(&everybody)[..] == *copy {
+            Ok(everybody)
+        } else {
+            Err(apart())
+        }
     }
 }

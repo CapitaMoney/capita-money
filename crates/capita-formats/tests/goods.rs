@@ -385,7 +385,7 @@ fn a_pattern_in_true_size_on_sheets() {
 fn pdfs_that_are_refused() {
     assert_eq!(refused("a.pdf", &pdf(595.0, 842.0, "")), "empty");
     let page = pdf(595.0, 842.0, "BT ET 60 60 475 700 re S");
-    let mark = capita_marks::payload::Payload([0xab; 8]);
+    let mark = capita_marks::payload::Mark::for_sale(&[7; 32], "a sale", 0).unwrap();
     let sold = capita_marks::personalise(&page, &mark).unwrap();
     assert_eq!(refused("a.pdf", &sold), "sold-copy");
     // 300 MB of spaces in a few hundred KB

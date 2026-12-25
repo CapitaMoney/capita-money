@@ -51,7 +51,7 @@ pub mod trace;
 pub mod xml;
 
 use capita_goods::fingerprint::{ContentHash, Fingerprint, TextPrint};
-use payload::{Frame, Payload};
+use payload::{Frame, Mark, Payload};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -191,26 +191,27 @@ pub fn strip_marks(text: &str) -> String {
     out
 }
 
+fn hash(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
 /// The fingerprints of a file: SHA-256 of the bytes and the print of its
 /// text (none for a file without text).
 pub fn fingerprint(bytes: &[u8]) -> Result<(Kind, Fingerprint), MarksError> {
     let kind = Kind::of(bytes);
-    let mut hash = [0u8; 32];
-    for (h, d) in hash.iter_mut().zip(Sha256::digest(bytes).iter()) {
-        *h = *d;
-    }
     let text = plain_text(bytes)?.and_then(|t| TextPrint::of_text(&t));
     Ok((
         kind,
         Fingerprint {
-            hash: ContentHash(hash),
+            hash: ContentHash(hash(bytes)),
             text,
         },
     ))
 }
 
-/// The personal copy of `bytes` for `payload`.
-pub fn personalise(bytes: &[u8], payload: &Payload) -> Result<Vec<u8>, MarksError> {
+/// The personal copy of `bytes` for the sale of `mark`.
+pub fn personalise(bytes: &[u8], mark: &Mark) -> Result<Vec<u8>, MarksError> {
+    let payload = &mark.payload;
     match Kind::of(bytes) {
         Kind::Epub => epub::personalise(bytes, payload),
         Kind::Pdf => pdf::personalise(bytes, payload),
@@ -228,8 +229,8 @@ pub fn personalise(bytes: &[u8], payload: &Payload) -> Result<Vec<u8>, MarksErro
             out.push('\n');
             Ok(out.into_bytes())
         }
-        Kind::Picture => picture::personalise(bytes, payload),
-        Kind::Sound | Kind::Film => sound::personalise(bytes, payload),
+        Kind::Picture => picture::personalise(bytes, mark),
+        Kind::Sound | Kind::Film => sound::personalise(bytes, mark),
         Kind::Other => Err(MarksError::NotSupported("this kind of file")),
     }
 }

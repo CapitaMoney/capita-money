@@ -12,16 +12,20 @@
 )]
 
 use capita_hostile::{feed, rounds};
-use capita_marks::handover::handover;
-use capita_marks::payload::Payload;
+use capita_marks::handover::{handover, Handover as _, SmallPart};
+use capita_marks::payload::{Mark, Payload};
 use capita_marks::{differences, personalise, read, Kind};
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
 use std::io::Cursor;
 
-fn sale(n: usize) -> Payload {
-    Payload::for_sale(&[7; 32], &n.to_string(), 0).unwrap()
+#[allow(dead_code)]
+#[path = "../../capita-safe/tests/samples/mod.rs"]
+mod samples;
+
+fn sale(n: usize) -> Mark {
+    Mark::for_sale(&[7; 32], &n.to_string(), 0).unwrap()
 }
 
 /// Hills under a sky, with stones: smooth and rough places.
@@ -66,7 +70,7 @@ fn png(picture: &DynamicImage) -> Vec<u8> {
 
 #[test]
 fn a_changed_copy_names_its_sale_and_nobody_else() {
-    let sales: Vec<Payload> = (0..500).map(sale).collect();
+    let sales: Vec<Mark> = (0..500).map(sale).collect();
     let original = png(&picture(1_200, 800));
     let copy = personalise(&original, &sales[7]).unwrap();
     assert_eq!(Kind::of(&copy), Kind::Picture);
@@ -99,7 +103,7 @@ fn a_changed_copy_names_its_sale_and_nobody_else() {
     ] {
         let found = differences(&original, &bytes).unwrap().trace(&sales);
         let named: Vec<Payload> = found.sales.iter().map(|s| s.0).collect();
-        assert_eq!(named, [sales[7]], "{name}: {found:?}");
+        assert_eq!(named, [sales[7].payload], "{name}: {found:?}");
     }
     // the original itself, another picture, a stranger's copy: nobody
     let stranger = personalise(&original, &sale(9_999)).unwrap();
@@ -119,7 +123,7 @@ fn a_changed_copy_names_its_sale_and_nobody_else() {
         .trace(&sales);
     let mut named: Vec<Payload> = found.sales.iter().map(|s| s.0).collect();
     named.sort();
-    let mut meant = vec![sales[7], sales[8]];
+    let mut meant = vec![sales[7].payload, sales[8].payload];
     meant.sort();
     assert_eq!(named, meant);
 }
@@ -129,12 +133,38 @@ fn what_carries_no_mark_says_so() {
     let little = png(&picture(100, 100));
     let why = personalise(&little, &sale(1)).unwrap_err().to_string();
     assert!(why.contains("smaller"), "{why}");
+    // it is known before the first sale
+    for work in [&little, &png(&RgbImage::new(900, 900).into())] {
+        assert_eq!(handover("small-part", work).unwrap().name(), "none");
+    }
+    // colours that would come out as others
+    let fine = png(&picture(400, 300).to_rgb16().into());
+    let why = personalise(&fine, &sale(1)).unwrap_err().to_string();
+    assert!(why.contains("colours"), "{why}");
     // clear dots stay clear, colours keep their meaning
     let mut glass = picture(400, 300).to_rgba8();
     glass.pixels_mut().take(9_000).for_each(|p| p.0[3] = 0);
     let copy = personalise(&png(&glass.into()), &sale(1)).unwrap();
     let copy = image::load_from_memory(&copy).unwrap().to_rgba8();
     assert_eq!(copy.pixels().filter(|p| p.0[3] == 0).count(), 9_000);
+}
+
+/// What everybody may keep of a film: no piece of sound says how to read it.
+#[test]
+fn the_sound_of_a_film_is_taken_away() {
+    let film = samples::film(&samples::Shape::default());
+    let all = SmallPart.everybody(&film).unwrap();
+    assert_eq!(all.len(), film.len());
+    let mut taken = [0; 20];
+    taken[0] = 0xe0;
+    for n in 0..10u8 {
+        let whole = [0x20 | n; 30];
+        assert!(film.windows(30).any(|w| w == whole));
+        assert!(!all.windows(30).any(|w| w == whole));
+        let left = [&taken[..], &whole[..10]].concat();
+        assert!(all.windows(30).any(|w| w == left));
+    }
+    assert!(SmallPart.everybody(&png(&picture(400, 300))).is_err());
 }
 
 #[test]

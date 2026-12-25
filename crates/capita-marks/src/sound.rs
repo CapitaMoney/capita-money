@@ -7,7 +7,7 @@
 #![allow(clippy::float_arithmetic)]
 
 use crate::levels::{tracks, Track};
-use crate::payload::Payload;
+use crate::payload::Mark;
 use crate::trace::{sharpened, Cells, Coins};
 use crate::MarksError;
 use std::io::Cursor;
@@ -173,8 +173,14 @@ fn mark(bytes: &mut [u8], track: &Track, ends: &[usize], coins: &mut Coins) {
     }
 }
 
-/// The copy of `bytes` for `payload`. It is as long as the original.
-pub(crate) fn personalise(bytes: &[u8], payload: &Payload) -> Result<Vec<u8>, MarksError> {
+/// `true` if there is nothing to hear in it.
+pub(crate) fn is_silent(bytes: &[u8]) -> bool {
+    // what no player opens is silent as well
+    loudness(bytes).map_or(true, |all| all.iter().flatten().all(|e| *e < 1e-6))
+}
+
+/// The copy of `bytes` for the sale of `sold`. It is as long as the original.
+pub(crate) fn personalise(bytes: &[u8], sold: &Mark) -> Result<Vec<u8>, MarksError> {
     let tracks = tracks(bytes)?;
     let loud = loudness(bytes)?;
     if tracks.len() != loud.len() {
@@ -183,36 +189,71 @@ pub(crate) fn personalise(bytes: &[u8], payload: &Payload) -> Result<Vec<u8>, Ma
         ));
     }
     let mut out = bytes.to_vec();
-    let mut marked = false;
-    for (track, loud) in tracks.iter().zip(&loud) {
+    let work = crate::hash(bytes);
+    let mut marked = Vec::new();
+    for (n, (track, loud)) in tracks.iter().zip(&loud).enumerate() {
         let ends = cells(loud);
         let heard = track.pieces.iter().filter(|p| p.is_read()).count();
         // a kind of AAC whose numbers are not found
         if ends.len() < FEWEST || heard.saturating_mul(10) < track.pieces.len().saturating_mul(9) {
             continue;
         }
-        mark(&mut out, track, &ends, &mut Coins::new(payload, KIND));
-        marked = true;
+        mark(&mut out, track, &ends, &mut Coins::new(sold, KIND, &work));
+        marked.push((n, ends));
     }
-    if !marked {
+    if marked.is_empty() {
         return Err(MarksError::NotSupported("a sound shorter than 25 seconds"));
     }
-    // what comes out has to sound like the original
+    // What comes out has to sound like the original. One step is a factor of
+    // 1.41; near silence it matters less, and a few moments in ten thousand
+    // may fall out of line.
     let (before, after) = (loud, loudness(&out)?);
     let alike = before.len() == after.len()
         && before.iter().zip(&after).all(|(a, b)| {
-            a.len() == b.len()
-                && a.iter().zip(b).all(|(a, b)| {
-                    let (a, b) = (a.max(FLOOR) * 1.01, b.max(FLOOR));
-                    // one step is a factor of 1.41; near silence it matters less
-                    b <= a * 1.6 + 1e-5 && (a <= b * 2.5 || a < 1e-5)
-                })
+            let other = a.iter().zip(b).filter(|(a, b)| {
+                let (a, b) = (a.max(FLOOR) * 1.01, b.max(FLOOR));
+                b > a * 1.6 + 1e-5 || (a > b * 2.5 && a >= 1e-5)
+            });
+            a.len() == b.len() && other.count() <= a.len() / 10_000
         });
-    if alike {
+    // and each mark has to lie where it is looked for: a player may count the
+    // time of a film in another way
+    let found = marked.iter().all(|(n, ends)| {
+        let (Some(a), Some(b)) = (before.get(*n), after.get(*n)) else {
+            return false;
+        };
+        let mut from = 0;
+        let differ: Vec<_> = ends
+            .iter()
+            .map(|end| {
+                let cell = inside(from..*end);
+                from = *end;
+                louder(a.get(cell.clone())?, b.get(cell)?)
+            })
+            .collect();
+        let cells = Cells {
+            kind: KIND,
+            work,
+            differ: sharpened(&differ, 6, 2.0),
+        };
+        cells.is_clear(sold)
+    });
+    if alike && found {
         Ok(out)
     } else {
         Err(MarksError::NotSupported("sound written in this way"))
     }
+}
+
+/// A cell without its edges: they are soft.
+const fn inside(cell: Range<usize>) -> Range<usize> {
+    cell.start.saturating_add(3)..cell.end.saturating_sub(3)
+}
+
+/// How much louder the copy is than the original; `None` near silence.
+fn louder(original: &[f32], copy: &[f32]) -> Option<f32> {
+    let (o, c) = (original.iter().sum::<f32>(), copy.iter().sum::<f32>());
+    (o > FLOOR * 30.0 && c > FLOOR).then(|| 10.0 * (c / o).log10())
 }
 
 /// A stretch of loudness, ready to be compared: middle 0, length 1.
@@ -444,21 +485,17 @@ fn differ(original: &[f32], copy: &[f32]) -> Vec<Option<f32>> {
     for (from, at) in places(&loud, &there) {
         let mut begin = 0;
         for (sum, end) in sums.iter_mut().zip(&ends) {
-            // the edges of a cell are soft
-            let cell = begin..*end;
+            let inner = inside(begin..*end);
             begin = *end;
-            let inner = cell.start.saturating_add(3)..cell.end.saturating_sub(3);
             if inner.start < at || inner.end > at.saturating_add(PIECE) || inner.is_empty() {
                 continue;
             }
             let moved = |o: usize| o.saturating_sub(at).saturating_add(from);
-            let energy = |v: &[f32], r: Range<usize>| v.get(r).map(|v| v.iter().sum::<f32>());
-            let here = energy(&copy, moved(inner.start)..moved(inner.end));
-            if let (Some(o), Some(c)) = (energy(original, inner), here) {
-                if o > FLOOR * 30.0 && c > FLOOR {
-                    sum.0 += 10.0 * (c / o).log10();
-                    sum.1 = sum.1.saturating_add(1);
-                }
+            let here = copy.get(moved(inner.start)..moved(inner.end));
+            let more = original.get(inner).zip(here);
+            if let Some(more) = more.and_then(|(o, c)| louder(o, c)) {
+                sum.0 += more;
+                sum.1 = sum.1.saturating_add(1);
             }
         }
     }
@@ -470,6 +507,7 @@ fn differ(original: &[f32], copy: &[f32]) -> Vec<Option<f32>> {
 /// Lays `copy` beside the `original`. With several tracks of sound: the one
 /// that fits best.
 pub(crate) fn compare(original: &[u8], copy: &[u8]) -> Result<Cells, MarksError> {
+    let work = crate::hash(original);
     let (ours, theirs) = (loudness(original)?, loudness(copy)?);
     let mut most = Vec::new();
     for original in &ours {
@@ -482,6 +520,7 @@ pub(crate) fn compare(original: &[u8], copy: &[u8]) -> Result<Cells, MarksError>
     }
     Ok(Cells {
         kind: KIND,
+        work,
         differ: sharpened(&most, 6, 2.0),
     })
 }

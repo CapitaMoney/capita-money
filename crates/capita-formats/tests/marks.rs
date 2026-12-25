@@ -14,7 +14,7 @@
 use capita_formats::{make, Beside, Role, Rules};
 use capita_hostile::{feed, rounds, Dice};
 use capita_marks::handover::handover;
-use capita_marks::payload::Payload;
+use capita_marks::payload::{Mark, Payload};
 use capita_marks::{differences, personalise, Kind};
 use std::io::Cursor;
 use symphonia::core::audio::SampleBuffer;
@@ -25,8 +25,8 @@ use symphonia::core::probe::Hint;
 
 const RATE: u32 = 44_100;
 
-fn sale(n: usize) -> Payload {
-    Payload::for_sale(&[7; 32], &n.to_string(), 0).unwrap()
+fn sale(n: usize) -> Mark {
+    Mark::for_sale(&[7; 32], &n.to_string(), 0).unwrap()
 }
 
 /// Notes one after another, each a little different.
@@ -106,7 +106,7 @@ fn played(mp3: &[u8]) -> Vec<f32> {
 
 #[test]
 fn a_changed_copy_names_its_sale_and_nobody_else() {
-    let sales: Vec<Payload> = (0..500).map(sale).collect();
+    let sales: Vec<Mark> = (0..500).map(sale).collect();
     let original = mp3(&music(90));
     let copy = personalise(&original, &sales[7]).unwrap();
     assert_eq!(Kind::of(&copy), Kind::Sound);
@@ -135,7 +135,7 @@ fn a_changed_copy_names_its_sale_and_nobody_else() {
     ] {
         let found = differences(&original, &bytes).unwrap().trace(&sales);
         let named: Vec<Payload> = found.sales.iter().map(|s| s.0).collect();
-        assert_eq!(named, [sales[7]], "{name}: {found:?}");
+        assert_eq!(named, [sales[7].payload], "{name}: {found:?}");
     }
     let stranger = personalise(&original, &sale(9_999)).unwrap();
     for bytes in [&original, &stranger] {
@@ -144,6 +144,12 @@ fn a_changed_copy_names_its_sale_and_nobody_else() {
     }
     let short = mp3(&music(12));
     assert!(personalise(&short, &sales[7]).is_err());
+    assert_eq!(handover("small-part", &short).unwrap().name(), "none");
+    // somebody who knows the payload from a book, but not the secret
+    let forged = Mark::for_sale(&[8; 32], "7", 0).unwrap();
+    let copy = personalise(&copy, &forged).unwrap();
+    let found = differences(&original, &copy).unwrap().trace(&sales);
+    assert_eq!(found.sales.first().map(|s| s.0), Some(sales[7].payload));
 }
 
 #[test]
@@ -155,8 +161,16 @@ fn a_small_part_completes_and_marks_the_file_for_everybody() {
     assert_eq!(all.len(), work.len());
     // without the part there is nothing to hear
     let loud = |b: &[u8]| played(b).iter().map(|s| s * s).sum::<f32>();
-    assert!(loud(&all) < loud(&work) / 1_000.0, "{} {}", loud(&all), loud(&work));
-    let (a, b) = (way.one(&work, &sale(1)).unwrap(), way.one(&work, &sale(2)).unwrap());
+    assert!(
+        loud(&all) < loud(&work) / 1_000.0,
+        "{} {}",
+        loud(&all),
+        loud(&work)
+    );
+    let (a, b) = (
+        way.one(&work, &sale(1)).unwrap(),
+        way.one(&work, &sale(2)).unwrap(),
+    );
     assert!(a != b && a.len() < work.len() / 50, "{}", a.len());
     let copy = way.open(all.clone(), &a).unwrap();
     assert_eq!(copy, personalise(&work, &sale(1)).unwrap());
@@ -164,7 +178,15 @@ fn a_small_part_completes_and_marks_the_file_for_everybody() {
     let other = way.everybody(&mp3(&music(50))).unwrap();
     assert!(way.open(other, &a).is_err());
     let short = a[..a.len() - 1].to_vec();
-    for bad in [&short[..], &[], b"CapitaL1", &[a.clone(), vec![0]].concat()] {
+    let mut changed = a.clone();
+    changed[2_000] = 255;
+    for bad in [
+        &short[..],
+        &[],
+        b"CapitaL1",
+        &[a.clone(), vec![0]].concat(),
+        &changed,
+    ] {
         assert!(way.open(all.clone(), bad).is_err());
     }
 }

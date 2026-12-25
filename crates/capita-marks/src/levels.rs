@@ -12,6 +12,13 @@ use std::ops::Range;
 /// Below this number other numbers that build on it could fall under zero.
 const LEAST: u8 = 80;
 
+/// So many bytes at the beginning of a piece of AAC are kept from everybody:
+/// how loud it is and how the rest is to be read. The number of the first
+/// channel always lies in them.
+const FIRST: usize = 20;
+/// What stands there instead: a piece that ends where it begins.
+const ENDS: u8 = 0xe0;
+
 /// A piece of sound (about 25 thousandths of a second) and its numbers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Piece {
@@ -21,6 +28,8 @@ pub(crate) struct Piece {
     at: Vec<usize>,
     /// An MP3 with a checksum over these numbers.
     sum: Option<usize>,
+    /// AAC, not MP3.
+    aac: bool,
 }
 
 /// One track of sound.
@@ -153,7 +162,7 @@ fn aac(piece: &[u8]) -> Option<Vec<usize>> {
     }
     let at = bits.at;
     bits.skip(8)?;
-    Some(vec![at])
+    (bits.at <= FIRST.saturating_mul(8)).then(|| vec![at])
 }
 
 fn piece(bytes: &[u8], range: Range<usize>) -> Option<(Piece, Option<Head>)> {
@@ -164,7 +173,16 @@ fn piece(bytes: &[u8], range: Range<usize>) -> Option<(Piece, Option<Head>)> {
         Some(head) => mp3(own, head)?,
         None => (aac(own)?, None),
     };
-    Some((Piece { range, at, sum }, head))
+    let aac = head.is_none();
+    Some((
+        Piece {
+            range,
+            at,
+            sum,
+            aac,
+        },
+        head,
+    ))
 }
 
 /// The tracks of sound in a file. A piece without numbers has none.
@@ -179,9 +197,10 @@ pub(crate) fn tracks(bytes: &[u8]) -> Result<Vec<Track>, MarksError> {
                     piece
                 }
                 None => Piece {
-                    range,
+                    range: range.clone(),
                     at: Vec::new(),
                     sum: None,
+                    aac: bytes.get(range.clone()).and_then(Head::read).is_none(),
                 },
             })
             .collect();
@@ -250,9 +269,42 @@ impl Piece {
         !self.at.is_empty()
     }
 
-    /// How many numbers it has.
-    pub(crate) const fn many(&self) -> usize {
-        self.at.len()
+    /// How many bytes [`Self::kept`] has.
+    pub(crate) fn many(&self) -> usize {
+        if self.aac {
+            self.range.len().min(FIRST)
+        } else {
+            self.at.len()
+        }
+    }
+
+    /// What is kept from everybody: the numbers of an MP3 piece, the
+    /// beginning of an AAC piece. Without it there is nothing to hear.
+    pub(crate) fn kept(&self, bytes: &[u8], out: &mut Vec<u8>) {
+        if self.aac {
+            let own = bytes.get(self.range.clone()).unwrap_or_default();
+            out.extend(own.iter().take(FIRST));
+        } else {
+            out.extend(self.numbers(bytes));
+        }
+    }
+
+    /// Takes away what is kept.
+    pub(crate) fn hush(&self, bytes: &mut [u8]) {
+        let first = self.aac.then_some(ENDS);
+        self.give(bytes, &mut first.into_iter().chain(std::iter::repeat(0)));
+    }
+
+    /// Puts back what was kept.
+    pub(crate) fn give(&self, bytes: &mut [u8], kept: &mut impl Iterator<Item = u8>) {
+        if self.aac {
+            let own = bytes.get_mut(self.range.clone()).unwrap_or_default();
+            for (byte, kept) in own.iter_mut().take(FIRST).zip(kept) {
+                *byte = kept;
+            }
+        } else {
+            self.set(bytes, kept);
+        }
     }
 
     /// Its numbers in `bytes`.
