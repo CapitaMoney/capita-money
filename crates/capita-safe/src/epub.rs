@@ -5,9 +5,10 @@
 //! read is made of; scripts, forms, frames and anything that loads from the
 //! web while somebody reads (and so tells who reads what, and when) is not.
 
-use crate::xml::{walk, without_types, Part, Tag};
+use crate::forbidden::{hash, Hash};
+use crate::xml::{is_bare, walk, without_types, Part, Tag};
 use crate::zipped::Piece;
-use crate::{gate, is_inside, link, quoted, svg, Refusal};
+use crate::{be16, be32, gate, index, is_inside, link, quoted, svg, Refusal};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
@@ -34,14 +35,83 @@ const CLOSED: &[&str] = &[
     "textarea",
 ];
 
-/// Endings of what is looked at as a page.
-const PAGES: [&str; 7] = ["xhtml", "html", "htm", "xml", "opf", "ncx", "smil"];
+/// Endings of what is looked at as a page. `html` is none: programs read it
+/// by looser rules, and see other things in it than this one.
+const PAGES: [&str; 4] = ["xhtml", "xml", "opf", "ncx"];
+
+/// What a piece may say it is, and the endings that go with it. Whatever
+/// says something else could be opened as something else.
+const KINDS: &[(&str, &[&str])] = &[
+    ("application/xhtml+xml", &["xhtml"]),
+    ("application/oebps-package+xml", &["opf"]),
+    ("application/x-dtbncx+xml", &["ncx"]),
+    ("text/css", &["css"]),
+    ("text/plain", &["txt"]),
+    ("text/vtt", &["vtt"]),
+    ("image/svg+xml", &["svg"]),
+    ("image/png", &["png"]),
+    ("image/jpeg", &["jpg", "jpeg"]),
+    ("image/gif", &["gif"]),
+    ("image/webp", &["webp"]),
+    ("audio/mpeg", &["mp3"]),
+    ("audio/mp4", &["m4a", "mp4"]),
+    ("video/mp4", &["mp4"]),
+    ("font/ttf", &["ttf"]),
+    ("font/otf", &["otf"]),
+    ("font/woff", &["woff"]),
+    ("font/woff2", &["woff2"]),
+    ("application/font-sfnt", &["ttf", "otf"]),
+    ("application/vnd.ms-opentype", &["ttf", "otf"]),
+    ("application/font-woff", &["woff"]),
+];
+
+/// Names of letters HTML knows and XML does not, as far as books use them.
+const LETTERS: &[(&str, char)] = &[
+    ("nbsp", '\u{a0}'),
+    ("shy", '\u{ad}'),
+    ("ensp", '\u{2002}'),
+    ("emsp", '\u{2003}'),
+    ("thinsp", '\u{2009}'),
+    ("zwnj", '\u{200c}'),
+    ("zwj", '\u{200d}'),
+    ("ndash", '\u{2013}'),
+    ("mdash", '\u{2014}'),
+    ("hellip", '\u{2026}'),
+    ("lsquo", '\u{2018}'),
+    ("rsquo", '\u{2019}'),
+    ("sbquo", '\u{201a}'),
+    ("ldquo", '\u{201c}'),
+    ("rdquo", '\u{201d}'),
+    ("bdquo", '\u{201e}'),
+    ("laquo", '\u{ab}'),
+    ("raquo", '\u{bb}'),
+    ("auml", '\u{e4}'),
+    ("ouml", '\u{f6}'),
+    ("uuml", '\u{fc}'),
+    ("Auml", '\u{c4}'),
+    ("Ouml", '\u{d6}'),
+    ("Uuml", '\u{dc}'),
+    ("szlig", '\u{df}'),
+    ("eacute", '\u{e9}'),
+    ("egrave", '\u{e8}'),
+    ("agrave", '\u{e0}'),
+    ("ccedil", '\u{e7}'),
+    ("copy", '\u{a9}'),
+    ("reg", '\u{ae}'),
+    ("trade", '\u{2122}'),
+    ("deg", '\u{b0}'),
+    ("euro", '\u{20ac}'),
+    ("times", '\u{d7}'),
+    ("bull", '\u{2022}'),
+];
 
 /// What was found in a good e-book.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Book {
     /// Hosts its links lead to.
     pub hosts: BTreeSet<String>,
+    /// Pictures inside its drawings.
+    pub hashes: Vec<Hash>,
 }
 
 fn active(what: &str) -> Refusal {
@@ -94,22 +164,17 @@ pub fn check(pieces: &[Piece]) -> Result<Book, Refusal> {
             _ if p.name == "mimetype" => {}
             e if PAGES.contains(&e) => page(p, &mut out)?,
             "svg" => {
-                svg::check(&p.bytes, &mut |b| gate::picture(b).map(|_| ()))?;
+                svg::check(&p.bytes, &mut |b| {
+                    out.hashes.push(hash(b));
+                    gate::picture(b).map(|_| ())
+                })?;
             }
-            "css" => style(&String::from_utf8_lossy(&p.bytes))?,
+            "css" => style(crate::xml::text(&p.bytes)?)?,
             "png" | "jpg" | "jpeg" | "gif" | "webp" => {
                 gate::picture(&p.bytes)?;
             }
             "ttf" | "otf" | "woff" | "woff2" => {
-                let font = [
-                    &b"\0\x01\0\0"[..],
-                    b"true",
-                    b"OTTO",
-                    b"ttcf",
-                    b"wOFF",
-                    b"wOF2",
-                ];
-                if !font.iter().any(|f| p.bytes.starts_with(f)) {
+                if !is_font(&p.bytes) {
                     return Err(unknown(&p.name));
                 }
             }
@@ -126,6 +191,28 @@ pub fn check(pieces: &[Piece]) -> Result<Book, Refusal> {
     Ok(out)
 }
 
+/// `true` for the letters of a font: its pieces fill the file.
+fn is_font(bytes: &[u8]) -> bool {
+    let at = |at: usize| be32(bytes, at).map(|n| index(n.into()));
+    if bytes.starts_with(b"wOFF") || bytes.starts_with(b"wOF2") {
+        return at(8) == Some(bytes.len());
+    }
+    if ![&b"\0\x01\0\0"[..], b"true", b"OTTO"]
+        .iter()
+        .any(|f| bytes.starts_with(f))
+    {
+        return false;
+    }
+    let ends = (0..usize::from(be16(bytes, 4).unwrap_or(0))).map(|n| {
+        let row = n.saturating_mul(16).saturating_add(12);
+        Some(at(row.saturating_add(8))?.saturating_add(at(row.saturating_add(12))?))
+    });
+    let end = ends
+        .collect::<Option<Vec<_>>>()
+        .and_then(|e| e.into_iter().max());
+    end.is_some_and(|end| end <= bytes.len() && bytes.len() <= end.saturating_add(3))
+}
+
 fn unknown(name: &str) -> Refusal {
     Refusal::new(
         "unknown-part",
@@ -136,47 +223,48 @@ fn unknown(name: &str) -> Refusal {
     )
 }
 
-/// HTML has names for letters that XML does not know. For a check any sign
-/// does that is part of no address.
-fn plain_letters(text: &str) -> Cow<'_, str> {
+/// Names of letters that XML does not know, as the letters themselves.
+fn plain_letters(text: &str) -> Result<Cow<'_, str>, Refusal> {
     if !text.contains('&') {
-        return Cow::Borrowed(text);
+        return Ok(Cow::Borrowed(text));
     }
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(at) = rest.find('&') {
-        let (before, after) = rest.split_at(at);
+    while let Some((before, after)) = rest.split_once('&') {
         out.push_str(before);
-        let name: &str = after
-            .get(1..)
-            .and_then(|a| a.split_once(';'))
-            .map_or("", |(n, _)| n);
-        let known = matches!(name, "lt" | "gt" | "amp" | "quot" | "apos");
-        let word =
-            !name.is_empty() && name.len() < 32 && name.bytes().all(|b| b.is_ascii_alphanumeric());
-        if word && !known {
-            out.push('\u{fffd}');
-            let end = name.len().saturating_add(2);
-            rest = after.get(end..).unwrap_or_default();
-        } else {
+        // the longest name has six signs
+        let near = after.as_bytes().iter().take(9).position(|b| *b == b';');
+        let name = near.and_then(|n| after.get(..n)).unwrap_or_default();
+        if let Some((_, letter)) = LETTERS.iter().find(|(n, _)| *n == name) {
+            out.push(*letter);
+            rest = after
+                .get(name.len().saturating_add(1)..)
+                .unwrap_or_default();
+        } else if matches!(name, "lt" | "gt" | "amp" | "quot" | "apos") || after.starts_with('#') {
             out.push('&');
-            rest = after.get(1..).unwrap_or_default();
+            rest = after;
+        } else {
+            return Err(Refusal::damaged(format!(
+                "a sign nobody knows: &{}",
+                quoted(name)
+            )));
         }
     }
     out.push_str(rest);
-    Cow::Owned(out)
+    Ok(Cow::Owned(out))
 }
 
 fn page(piece: &Piece, out: &mut Book) -> Result<(), Refusal> {
-    let text = crate::xml::text(&piece.bytes)?;
-    // a style sheet named before the page begins
-    if text.contains("<?xml-stylesheet") {
-        return Err(outside("a style sheet named in an odd way"));
+    let text = without_types(crate::xml::text(&piece.bytes)?)?;
+    let text = plain_letters(&text)?;
+    // finished pages hold no remarks and no orders to a program, one of
+    // which names a style sheet
+    if !is_bare(&text)? {
+        return Err(active("remarks or orders to a program"));
     }
-    let text = without_types(text)?;
     let mut path: Vec<bool> = Vec::new();
     let mut css = String::new();
-    walk(plain_letters(&text).as_bytes(), &mut |part| {
+    walk(text.as_bytes(), &mut |part| {
         match part {
             Part::Open(tag) => {
                 let name = tag.local().to_ascii_lowercase();
@@ -217,15 +305,12 @@ fn element(tag: &Tag, name: &str, out: &mut Book) -> Result<(), Refusal> {
         let to = tag.only("href")?.or(tag.only("full-path")?);
         let named = to.map(|t| gate::ending(t.split(['#', '?']).next().unwrap_or_default()));
         let named = named.unwrap_or_default();
-        let fits = if kind.contains("script") {
+        if kind.contains("script") {
             return Err(active(&kind));
-        } else if kind.contains("css") {
-            named == "css"
-        } else if kind.contains("ml") {
-            PAGES.contains(&named.as_str()) || named == "svg"
-        } else {
-            true
-        };
+        }
+        let fits = KINDS
+            .iter()
+            .any(|(k, endings)| *k == kind && endings.contains(&named.as_str()));
         if !fits && (name == "item" || name == "rootfile") {
             return Err(unknown(to.unwrap_or_default()));
         }
@@ -278,22 +363,10 @@ fn element(tag: &Tag, name: &str, out: &mut Book) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Looks at a style sheet: addresses in it stay inside the book.
+/// Looks at a style sheet: addresses in it stay inside the book. Other
+/// ways to an address than `url(` are not taken, so that there is one thing
+/// to look for: it stands in one piece, whatever is around it.
 fn style(css: &str) -> Result<(), Refusal> {
-    // notes may part a word; and what looks like one may stand in quotes
-    // and hide what lies between: both readings have to be good
-    let mut without = String::with_capacity(css.len());
-    let mut rest = css;
-    while let Some((before, after)) = rest.split_once("/*") {
-        without.push_str(before);
-        rest = after.split_once("*/").map_or("", |(_, r)| r);
-    }
-    without.push_str(rest);
-    style_as_read(css)?;
-    style_as_read(&without)
-}
-
-fn style_as_read(css: &str) -> Result<(), Refusal> {
     // `\75rl(` is `url(` for a browser; capital letters written as numbers
     // become small ones as well
     let small = unescaped(&css.to_ascii_lowercase());
@@ -308,46 +381,35 @@ fn style_as_read(css: &str) -> Result<(), Refusal> {
             return Err(active(word));
         }
     }
-    let mut rest = small.as_str();
-    while let Some((_, after)) = rest.split_once("url(") {
-        let (to, tail) = after.split_once(')').unwrap_or((after, ""));
-        inside_style(to)?;
-        rest = tail;
-    }
-    // these take an address without `url(`
-    let mut rest = small.as_str();
-    while let Some((_, after)) = rest.split_once("@import") {
-        let (to, tail) = after.split_once(';').unwrap_or((after, ""));
-        if !to.contains("url(") {
-            inside_style(to.split_whitespace().next().unwrap_or_default())?;
+    for word in ["@import", "image-set(", "image(", "src(", "cross-fade("] {
+        if small.contains(word) {
+            return Err(outside(word));
         }
-        rest = tail;
     }
-    for word in ["image-set(", "image(", "src("] {
-        let mut rest = small.as_str();
-        while let Some((_, after)) = rest.split_once(word) {
-            let end = after.find([';', '}']).unwrap_or(after.len());
-            let (all, tail) = after.split_at_checked(end).unwrap_or((after, ""));
-            for quote in ['"', '\''] {
-                // every second piece stands in quotes
-                for said in all.split(quote).skip(1).step_by(2) {
-                    // `type("image/png")`, and addresses in the book
-                    inside_style(said)?;
-                }
-            }
-            rest = tail;
+    // letters in another writing
+    if small.contains("@charset") && !small.starts_with("@charset \"utf-8\";")
+        || small.contains('\0')
+    {
+        return Err(active("@charset"));
+    }
+    for (at, word) in small.match_indices("url(") {
+        let after = small.get(at.saturating_add(word.len())..);
+        let after = after.unwrap_or_default().trim_start();
+        let (quote, after) = match after.chars().next() {
+            Some(q @ ('"' | '\'')) => (Some(q), after.get(1..).unwrap_or_default()),
+            _ => (None, after),
+        };
+        let end = after.find(quote.unwrap_or(')')).unwrap_or(after.len());
+        let to = after.get(..end).unwrap_or_default().trim();
+        let data = to.starts_with("data:image/") || to.starts_with("data:font/");
+        let plain = to.chars().all(|c| {
+            c.is_alphanumeric() || matches!(c, '.' | '/' | '-' | '_' | '#' | '%' | '+' | '=' | ' ')
+        });
+        if !data && !(plain && is_inside(to)) {
+            return Err(outside(to));
         }
     }
     Ok(())
-}
-
-fn inside_style(to: &str) -> Result<(), Refusal> {
-    let to = to.trim().trim_matches(['"', '\'']).trim();
-    if is_inside(to) || to.starts_with("data:image/") || to.starts_with("data:font/") {
-        Ok(())
-    } else {
-        Err(outside(to))
-    }
 }
 
 /// Letters of a style sheet that are written as numbers.

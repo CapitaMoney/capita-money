@@ -157,13 +157,29 @@ pub fn zip(pieces: &[Piece]) -> Result<Vec<u8>, Refusal> {
     Ok(out.finish().map_err(Refusal::damaged)?.into_inner())
 }
 
+/// `true` if unpacking ends with the last byte: behind the end something
+/// could lie that nobody unpacks.
+fn is_whole(packed: &[u8]) -> bool {
+    let mut unpack = flate2::Decompress::new(false);
+    let mut out = vec![0; 64 * 1024];
+    loop {
+        let (read, made) = (unpack.total_in(), unpack.total_out());
+        let left = packed.get(crate::index(read)..).unwrap_or_default();
+        match unpack.decompress(left, &mut out, flate2::FlushDecompress::None) {
+            Ok(flate2::Status::StreamEnd) => return unpack.total_in() == count(packed.len()),
+            Ok(_) if (unpack.total_in(), unpack.total_out()) != (read, made) => {}
+            _ => return false,
+        }
+    }
+}
+
 /// Looks at the seams of an archive: it begins with its first piece, each
 /// piece follows the one before, the list stands at the end and says of
 /// each piece what the piece says of itself. Between them could lie a
 /// second file that only another program sees.
 ///
 /// # Errors
-/// A gap, something before or behind, two names for one piece.
+/// A gap, something before or behind, notes, two names for one piece.
 pub fn seamless(bytes: &[u8]) -> Result<(), Refusal> {
     let two = || {
         Refusal::new(
@@ -188,7 +204,7 @@ pub fn seamless(bytes: &[u8]) -> Result<(), Refusal> {
         .rposition(|w| w == b"PK\x05\x06")
         .map(|at| plus(&[at, bytes.len().saturating_sub(65_557)]))
         .ok_or_else(broken)?;
-    let (count, size, mut at) = (
+    let (pieces_said, size, mut at) = (
         short(plus(&[end, 10]))?,
         long(plus(&[end, 12]))?,
         long(plus(&[end, 16]))?,
@@ -198,8 +214,8 @@ pub fn seamless(bytes: &[u8]) -> Result<(), Refusal> {
         return Err(two());
     }
     let list = at;
-    let mut pieces = Vec::with_capacity(count);
-    for _ in 0..count {
+    let mut pieces = Vec::with_capacity(pieces_said);
+    for _ in 0..pieces_said {
         if bytes.get(at..plus(&[at, 4])) != Some(b"PK\x01\x02") {
             return Err(broken());
         }
@@ -214,7 +230,12 @@ pub fn seamless(bytes: &[u8]) -> Result<(), Refusal> {
             long(plus(&[at, 20]))?,
             bytes.get(from..plus(&[from, name])).ok_or_else(broken)?,
         ));
-        at = plus(&[from, name, extra, note]);
+        // words beside a piece: another program finds a second name, a
+        // second file or a second list in them
+        if extra != 0 || note != 0 {
+            return Err(two());
+        }
+        at = plus(&[from, name]);
     }
     if at != end {
         return Err(two());
@@ -230,7 +251,13 @@ pub fn seamless(bytes: &[u8]) -> Result<(), Refusal> {
         if bytes.get(begins..plus(&[begins, own])) != Some(name) {
             return Err(two());
         }
-        next = plus(&[begins, own, extra, packed]);
+        let inside = plus(&[begins, own]);
+        next = plus(&[inside, packed]);
+        let how = short(plus(&[from, 8]))?;
+        let piece = bytes.get(inside..next).ok_or_else(broken)?;
+        if extra != 0 || (how == 8 && !is_whole(piece)) {
+            return Err(two());
+        }
         // the size once more, behind the piece
         if short(plus(&[from, 6]))? & 8 != 0 {
             let sign = bytes.get(next..plus(&[next, 4])) == Some(b"PK\x07\x08");

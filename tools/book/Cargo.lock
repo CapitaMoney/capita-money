@@ -464,6 +464,7 @@ dependencies = [
 name = "capita-safe"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "lopdf",
  "quick-xml 0.42.0",
  "sha2 0.10.9",

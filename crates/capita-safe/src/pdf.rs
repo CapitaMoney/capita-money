@@ -5,11 +5,14 @@
 //! files and play films. A book, a pattern or sheet music needs none of it.
 
 use crate::{count, quoted, Refusal};
+use lopdf::xref::XrefEntry;
 use lopdf::{Dictionary, Document, LoadOptions, Object};
 use std::collections::BTreeSet;
 
-/// Most unpacked bytes of one part while the file is opened.
+/// Most unpacked bytes of one part.
 const PART: usize = 128 * 1024 * 1024;
+/// The same for the list of pieces, which is unpacked while the file opens.
+const LIST: usize = 16 * 1024 * 1024;
 /// Most unpacked bytes of all parts.
 const ALL: u64 = 1024 * 1024 * 1024;
 /// Most pieces.
@@ -43,6 +46,27 @@ const LISTS_OF_NAMES: &[&[u8]] = &[
     b"XObject",
 ];
 
+/// Everything else a PDF can be told to do.
+const ACTS: &[&[u8]] = &[
+    b"GoTo3DView",
+    b"GoToDp",
+    b"GoToE",
+    b"GoToR",
+    b"Hide",
+    b"ImportData",
+    b"JavaScript",
+    b"Launch",
+    b"Movie",
+    b"Rendition",
+    b"ResetForm",
+    b"RichMediaExecute",
+    b"SetOCGState",
+    b"Sound",
+    b"SubmitForm",
+    b"Thread",
+    b"Trans",
+];
+
 /// What a click or opening the file may do: go to a page, or to the web if
 /// somebody clicks.
 const ACTIONS: &[&[u8]] = &[b"GoTo", b"Named", b"URI"];
@@ -64,6 +88,8 @@ pub struct Pdf {
     pub pages: usize,
     /// Hosts its links lead to.
     pub hosts: BTreeSet<String>,
+    /// Its photos, each as the file it was.
+    pub hashes: Vec<crate::forbidden::Hash>,
 }
 
 /// Looks at every piece of a PDF.
@@ -102,6 +128,11 @@ pub fn check(bytes: &[u8]) -> Result<Pdf, Refusal> {
             // a stream in another file
             if s.dict.has(b"F") {
                 return Err(outside("a part in another file"));
+            }
+            if s.filters()
+                .is_ok_and(|f| matches!(f.as_slice(), [b"DCTDecode" | b"DCT"]))
+            {
+                out.hashes.push(crate::forbidden::hash(&s.content));
             }
             all = all.saturating_add(unpacked(s)?);
             if all > ALL {
@@ -158,21 +189,77 @@ fn open(bytes: &[u8]) -> Result<Document, Refusal> {
     if !bytes.starts_with(b"%PDF-") {
         return Err(Refusal::damaged("it does not begin like a PDF"));
     }
+    // other programs could begin at another list of pieces than this one
+    if bytes.windows(9).filter(|w| *w == b"startxref").count() != 1 {
+        return Err(Refusal::new(
+            "two-faced",
+            "the PDF was changed after it was finished, so that two programs could show two things; save it anew",
+        ));
+    }
+    // packed lists of pieces: a small one becomes a computer's whole memory
+    if names_packed_pieces(bytes) {
+        return Err(Refusal::new(
+            "packed",
+            "the PDF packs its pieces together; make it ready first",
+        ));
+    }
     let options = LoadOptions {
-        max_decompressed_size: Some(PART),
+        max_decompressed_size: Some(LIST),
+        // what this program cannot read is an error, not left out: another
+        // program might read it
+        strict: true,
         ..LoadOptions::default()
     };
     let doc = Document::load_mem_with_options(bytes, options).map_err(|e| match e {
         lopdf::Error::Decompress(lopdf::DecompressError::MemoryLimitExceeded { .. }) => bomb(),
         other => Refusal::damaged(other),
     })?;
-    if doc.is_encrypted() || doc.trailer.has(b"Encrypt") {
+    if doc.is_encrypted() || doc.was_encrypted() || doc.trailer.has(b"Encrypt") {
         return Err(Refusal::new(
             "locked",
             "the PDF is locked; save it without a password",
         ));
     }
+    let all_read = doc
+        .reference_table
+        .entries
+        .iter()
+        .all(|(number, entry)| match entry {
+            XrefEntry::Normal { generation, .. } => {
+                *number == 0 || doc.objects.contains_key(&(*number, *generation))
+            }
+            XrefEntry::Compressed { .. } => false,
+            _ => true,
+        });
+    if !all_read {
+        return Err(Refusal::damaged("a piece of the PDF cannot be read"));
+    }
     Ok(doc)
+}
+
+/// `true` if the word `ObjStm` stands in the file, also with letters written
+/// as numbers.
+fn names_packed_pieces(bytes: &[u8]) -> bool {
+    const WORD: &[u8] = b"ObjStm";
+    bytes
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| **b == b'/')
+        .any(|(at, _)| {
+            let mut rest = bytes.get(at.saturating_add(1)..).unwrap_or_default();
+            WORD.iter().all(|letter| {
+                let number = rest
+                    .strip_prefix(b"#")
+                    .and_then(|r| std::str::from_utf8(r.get(..2)?).ok())
+                    .and_then(|two| u8::from_str_radix(two, 16).ok());
+                let (sign, long) = match number {
+                    Some(sign) => (Some(sign), 3),
+                    None => (rest.first().copied(), 1),
+                };
+                rest = rest.get(long..).unwrap_or_default();
+                sign == Some(*letter)
+            })
+        })
 }
 
 fn bomb() -> Refusal {
@@ -281,42 +368,58 @@ fn dictionary(doc: &Document, d: &Dictionary, out: &mut Pdf, deep: usize) -> Res
     if d.has(b"Ref") && name(b"Subtype") == Some(b"Form") {
         return Err(outside("a page of another file"));
     }
-    // what a click does; and what opening does
-    for key in [&b"A"[..], b"OpenAction", b"Next", b"PA"] {
-        let Some((_, Object::Dictionary(act))) = get(key) else {
-            continue;
-        };
-        action(doc, act, key == b"A" || key == b"PA", out)?;
+    // an order is one wherever it stands, whether anybody seems to use it
+    // or not
+    if let Some(kind) = name(b"S") {
+        if ACTS.contains(&kind) {
+            let other_file = [&b"GoToR"[..], b"GoToE", b"GoToDp", b"Thread"].contains(&kind);
+            return Err(if other_file {
+                outside(&String::from_utf8_lossy(kind))
+            } else {
+                starts(kind)
+            });
+        }
+        if kind == b"URI" {
+            let to = get(b"URI")
+                .and_then(|(_, o)| o.as_str().ok())
+                .unwrap_or_default();
+            out.hosts.extend(crate::link(&String::from_utf8_lossy(to))?);
+        }
     }
-    // an action that nobody seems to use is one all the same
-    if name(b"Type") == Some(b"Action") {
-        action(doc, d, true, out)?;
+    for (key, clicked) in [(&b"A"[..], true), (b"PA", true), (b"OpenAction", false)] {
+        if let Some((_, act)) = get(key) {
+            orders(doc, act, clicked, &mut 0)?;
+        }
     }
     Ok(())
 }
 
-fn action(doc: &Document, d: &Dictionary, clicked: bool, out: &mut Pdf) -> Result<(), Refusal> {
-    let get = |key: &[u8]| d.get(key).ok().and_then(|o| doc.dereference(o).ok());
-    let Some(kind) = get(b"S").and_then(|(_, o)| o.as_name().ok()) else {
-        // `A` has other meanings in a list of looks
-        return Ok(());
-    };
-    if !ACTIONS.contains(&kind) {
-        let other_file = [&b"GoToR"[..], b"GoToE", b"Thread"].contains(&kind);
-        return Err(if other_file {
-            outside(&String::from_utf8_lossy(kind))
-        } else {
-            starts(kind)
-        });
+/// The orders of a click or of opening the file, each with those that
+/// follow it: only known ones, and nothing goes to the web by itself.
+fn orders(doc: &Document, act: &Object, clicked: bool, seen: &mut usize) -> Result<(), Refusal> {
+    *seen = seen.saturating_add(1);
+    if *seen > DEEPEST {
+        return Err(Refusal::too_much("orders behind each other"));
     }
-    if kind == b"URI" {
-        if !clicked {
+    let act = doc.dereference(act).map_or(act, |(_, o)| o);
+    let d = match act {
+        // a place to go to is a list as well: it holds no orders
+        Object::Array(all) => return all.iter().try_for_each(|o| orders(doc, o, clicked, seen)),
+        Object::Dictionary(d) => d,
+        _ => return Ok(()),
+    };
+    let get = |key: &[u8]| d.get(key).ok().and_then(|o| doc.dereference(o).ok());
+    // `A` has other meanings in a list of looks
+    if let Some(kind) = get(b"S").and_then(|(_, o)| o.as_name().ok()) {
+        if !ACTIONS.contains(&kind) {
+            return Err(starts(kind));
+        }
+        if kind == b"URI" && !clicked {
             return Err(outside("a web page that opens by itself"));
         }
-        let to = get(b"URI")
-            .and_then(|(_, o)| o.as_str().ok())
-            .unwrap_or_default();
-        out.hosts.extend(crate::link(&String::from_utf8_lossy(to))?);
     }
-    Ok(())
+    match d.get(b"Next") {
+        Ok(next) => orders(doc, next, clicked, seen),
+        Err(_) => Ok(()),
+    }
 }

@@ -77,6 +77,8 @@ const SILENT: &[&str] = &["metadata", "namedview", "view", "cursor"];
 /// Words before a bracket that calculate, colour or place, but never load.
 /// Most rules of a style that lead to shapes.
 const RULES: usize = 2_000;
+/// Most looks whether a rule concerns an element.
+const LOOKS: usize = 5_000_000;
 
 const FUNCTIONS: &[&str] = &[
     "rgb",
@@ -238,7 +240,9 @@ pub fn clean(bytes: &[u8], picture: Redraw<'_>) -> Result<Drawing, Refusal> {
     Ok(out)
 }
 
-/// Looks at a finished drawing: nothing in it would have to go.
+/// Looks at a finished drawing: it is, sign for sign, what [`clean`] writes.
+/// What a browser would read in another way than this program cannot stand
+/// in it then.
 ///
 /// # Errors
 /// What would have to go.
@@ -247,13 +251,17 @@ pub fn check(
     picture: &mut dyn FnMut(&[u8]) -> Result<(), Refusal>,
 ) -> Result<(), Refusal> {
     let found = clean(bytes, &mut |p| picture(p).map(|()| p.to_vec()))?;
-    if found.left_out.is_empty() {
+    if found.bytes == bytes {
         return Ok(());
     }
     let names: Vec<String> = found.left_out.into_iter().take(5).collect();
     Err(Refusal::new(
         "drawing",
-        format!("the drawing holds more than shapes: {}", names.join(", ")),
+        if names.is_empty() {
+            "the drawing is not written the way finished ones are; make it ready first".into()
+        } else {
+            format!("the drawing holds more than shapes: {}", names.join(", "))
+        },
     ))
 }
 
@@ -547,9 +555,14 @@ fn grows(bytes: &[u8]) -> Result<(), Refusal> {
         Ok(())
     })?;
     let rules = rules(&sheet)?;
+    let mut looks = 0usize;
     walk(bytes, &mut |part| {
         match part {
             Part::Open(tag) => {
+                looks = looks.saturating_add(rules.iter().map(|r| r.whom.len()).sum());
+                if looks > LOOKS {
+                    return Err(Refusal::too_much("rules in a style"));
+                }
                 let me = nodes.len();
                 if let Some(parent) = path.last().and_then(|p| nodes.get_mut(*p)) {
                     parent.children.push(me);

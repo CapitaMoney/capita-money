@@ -7,6 +7,7 @@
 
 use crate::{index, Refusal};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
 /// Most drawings inside each other.
@@ -15,6 +16,8 @@ const DEEPEST: usize = 40;
 const MOST: u64 = 2_000_000;
 /// Most one stream of orders may unpack to.
 const STREAM: usize = 256 * 1024 * 1024;
+/// The same for all looks of one file together.
+const ALL: usize = 128 * 1024 * 1024;
 
 const fn parts(b: u8) -> bool {
     b.is_ascii_whitespace()
@@ -218,9 +221,46 @@ struct Look<'a> {
     /// How many each shows, and how deep they lie in each other.
     sizes: HashMap<ObjectId, (u64, usize)>,
     open: HashSet<ObjectId>,
+    /// Bytes that may still be unpacked for all looks together: a small
+    /// file must not cost a phone minutes.
+    left: Cell<usize>,
 }
 
 impl<'a> Look<'a> {
+    /// A stream unpacked, from the common budget.
+    fn unpack(&self, stream: &Stream) -> Option<Vec<u8>> {
+        let left = self.left.get();
+        match stream.decompressed_content_with_limit(left.min(STREAM)) {
+            Ok(all) => {
+                self.left.set(left.saturating_sub(all.len()));
+                Some(all)
+            }
+            Err(lopdf::Error::Decompress(lopdf::DecompressError::MemoryLimitExceeded {
+                ..
+            })) => {
+                self.left.set(0);
+                None
+            }
+            Err(_) => None,
+        }
+    }
+
+    /// The orders of a page.
+    fn page(&self, page: &Dictionary) -> Option<Vec<u8>> {
+        let (_, contents) = self.doc.dereference(page.get(b"Contents").ok()?).ok()?;
+        let pieces = match contents {
+            Object::Array(all) => all.iter().collect(),
+            one => vec![one],
+        };
+        let mut out = Vec::new();
+        for piece in pieces {
+            let (_, piece) = self.doc.dereference(piece).ok()?;
+            out.extend(self.unpack(piece.as_stream().ok()?)?);
+            out.push(b'\n');
+        }
+        Some(out)
+    }
+
     fn dict(&self, from: &'a Dictionary, key: &[u8]) -> Option<&'a Dictionary> {
         let (_, found) = self.doc.dereference(from.get(key).ok()?).ok()?;
         match found {
@@ -287,11 +327,7 @@ impl<'a> Look<'a> {
             return Err(endless());
         }
         let resources = self.dict(&stream.dict, b"Resources");
-        let size = self.orders(
-            resources,
-            &|| stream.decompressed_content_with_limit(STREAM).ok(),
-            deep,
-        )?;
+        let size = self.orders(resources, &|look| look.unpack(stream), deep)?;
         self.open.remove(&id);
         self.sizes.insert(id, size);
         Ok(size)
@@ -300,7 +336,7 @@ impl<'a> Look<'a> {
     fn orders(
         &mut self,
         resources: Option<&'a Dictionary>,
-        orders: &dyn Fn() -> Option<Vec<u8>>,
+        orders: &dyn Fn(&Self) -> Option<Vec<u8>>,
         deep: usize,
     ) -> Result<(u64, usize), Refusal> {
         let deeper = deep.saturating_add(1);
@@ -310,7 +346,11 @@ impl<'a> Look<'a> {
         };
         let (mut size, mut below) = (1u64, 0usize);
         if !names.is_empty() {
-            for (name, times) in shown(&orders().unwrap_or_default()) {
+            let orders = orders(self).unwrap_or_default();
+            if self.left.get() == 0 {
+                return Err(Refusal::too_much("orders to draw"));
+            }
+            for (name, times) in shown(&orders) {
                 for id in names.get(&name).into_iter().flatten() {
                     let (one, depth) = self.size(*id, deeper)?;
                     below = below.max(depth);
@@ -348,27 +388,6 @@ fn is_form(s: &Stream) -> bool {
     s.dict.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Form")
 }
 
-/// The orders of a page.
-fn page(doc: &Document, page: &Dictionary) -> Option<Vec<u8>> {
-    let (_, contents) = doc.dereference(page.get(b"Contents").ok()?).ok()?;
-    let pieces = match contents {
-        Object::Array(all) => all.iter().collect(),
-        one => vec![one],
-    };
-    let mut out = Vec::new();
-    for piece in pieces {
-        let left = STREAM.saturating_sub(out.len());
-        let (_, piece) = doc.dereference(piece).ok()?;
-        let more = piece
-            .as_stream()
-            .ok()?
-            .decompressed_content_with_limit(left);
-        out.extend(more.ok()?);
-        out.push(b'\n');
-    }
-    Some(out)
-}
-
 /// Looks at the drawings of a file: none holds itself, and none shows others
 /// so many times that a program would never be done.
 ///
@@ -380,6 +399,7 @@ pub fn check(doc: &Document) -> Result<(), Refusal> {
         everywhere: Names::new(),
         sizes: HashMap::new(),
         open: HashSet::new(),
+        left: Cell::new(ALL),
     };
     let mut without = false;
     let mut everywhere = Names::new();
@@ -418,7 +438,7 @@ pub fn check(doc: &Document) -> Result<(), Refusal> {
             {
                 // inherited ones are found by their names
                 let resources = look.dict(d, b"Resources");
-                look.orders(resources, &|| page(doc, d), 0)?;
+                look.orders(resources, &|look| look.page(d), 0)?;
             }
             _ => {}
         }

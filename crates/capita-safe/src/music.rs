@@ -82,17 +82,23 @@ pub fn clean(bytes: &[u8]) -> Result<Score, Refusal> {
     Ok(out)
 }
 
-/// Looks at finished sheet music: nothing in it would have to go.
+/// Looks at finished sheet music: it is, sign for sign, what [`clean`]
+/// writes.
 ///
 /// # Errors
-/// What would have to go.
+/// Something in it would have to go.
 pub fn check(bytes: &[u8]) -> Result<(), Refusal> {
-    if clean(bytes)?.left_out.is_empty() {
+    let found = clean(bytes)?;
+    if found.bytes == bytes {
         return Ok(());
     }
     Err(Refusal::new(
         "music",
-        "the sheet music holds links or pictures from elsewhere",
+        if found.left_out.is_empty() {
+            "the sheet music is not written the way finished files are; make it ready first"
+        } else {
+            "the sheet music holds links or pictures from elsewhere"
+        },
     ))
 }
 

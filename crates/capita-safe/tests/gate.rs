@@ -93,6 +93,7 @@ fn epub_with(body: &str, more: &[(&str, &str)]) -> Vec<u8> {
 
 fn pdf_with(page_has: Dictionary, root_has: Dictionary) -> Vec<u8> {
     let mut doc = Document::with_version("1.7");
+    doc.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
     let pages = doc.new_object_id();
     let draw = doc.add_object(Stream::new(dictionary! {}, b"0 0 10 10 re S".to_vec()));
     let mut page = dictionary! { "Type" => "Page", "Parent" => pages, "Contents" => draw };
@@ -122,6 +123,47 @@ fn link(act: Dictionary) -> Dictionary {
 const SCORE: &str = "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\"><part-name>Flute</part-name></score-part></part-list><part id=\"P1\"><measure number=\"1\"><note><rest/></note></measure></part></score-partwise>";
 const DRAWING: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"><rect width=\"5\" height=\"5\"/></svg>";
 
+/// The way the maker of drawings writes it.
+fn drawing(text: &str) -> Vec<u8> {
+    capita_safe::svg::clean(text.as_bytes(), &mut |p| Ok(p.to_vec()))
+        .unwrap()
+        .bytes
+}
+
+fn score_of(text: &str) -> Vec<u8> {
+    capita_safe::music::clean(text.as_bytes()).unwrap().bytes
+}
+
+/// Bytes put in the place of others, and the list of pieces made right.
+fn renamed(pdf: &[u8], names: &[(&str, &str)]) -> Vec<u8> {
+    // one sign for each byte, so that nothing is lost
+    let mut text: String = pdf.iter().map(|b| char::from(*b)).collect();
+    for (from, to) in names {
+        text = text.replace(from, to);
+    }
+    let table = text.rfind("\nxref").unwrap() + 1;
+    // places are counted in bytes of the file, not of these letters
+    let place = |at: usize| text[..at].chars().count();
+    let old: Vec<String> = text[table..].lines().map(Into::into).collect();
+    let mut out = text[..table].to_owned();
+    let mut number = 0usize;
+    for line in &old {
+        if line.trim_end().ends_with(" n") {
+            number += 1;
+            let at = place(text.find(&format!("\n{number} 0 obj")).unwrap() + 1);
+            out.push_str(&format!("{at:010} 00000 n \n"));
+        } else if line.parse::<usize>().is_ok() {
+            out.push_str(&format!("{}\n", place(table)));
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out.chars()
+        .map(|c| u8::try_from(u32::from(c)).unwrap())
+        .collect()
+}
+
 fn model(target: &str, more: &[(&str, &str)]) -> Vec<u8> {
     let list = format!(
         "<Relationships><Relationship Target=\"{target}\" Type=\"3dmodel\"/></Relationships>"
@@ -136,12 +178,13 @@ fn model(target: &str, more: &[(&str, &str)]) -> Vec<u8> {
 
 fn all() -> Vec<(&'static str, Vec<u8>, What)> {
     use capita_safe::office::Kind;
+    let written = score_of(SCORE);
     let score = archive(&[
         (
             "META-INF/container.xml",
             "<container><rootfiles><rootfile full-path=\"a.musicxml\"/></rootfiles></container>",
         ),
-        ("a.musicxml", SCORE),
+        ("a.musicxml", std::str::from_utf8(&written).unwrap()),
     ]);
     let voice = Shape {
         video: false,
@@ -166,8 +209,8 @@ fn all() -> Vec<(&'static str, Vec<u8>, What)> {
             What::Stl,
         ),
         ("a.3mf", model("/3D/a.model", &[]), What::ThreeMf),
-        ("a.svg", DRAWING.into(), What::Svg),
-        ("a.musicxml", SCORE.into(), What::MusicXml),
+        ("a.svg", drawing(DRAWING), What::Svg),
+        ("a.musicxml", score_of(SCORE), What::MusicXml),
         ("a.mxl", score, What::Mxl),
         ("a.csv", b"a,b\n1,-2\n".to_vec(), What::Csv),
         (
@@ -270,7 +313,7 @@ fn e_books_that_act() {
         ("<form action=\"https://x.example\"/>", "script"),
         ("<svg xmlns=\"http://www.w3.org/2000/svg\"><animate attributeName=\"xlink:href\"/></svg>", "script"),
         ("<a href=\"javascript:x()\">a</a>", "odd-link"),
-        ("<a href=\"java&Tab;script:x()\">a</a>", "odd-link"),
+        ("<a href=\"java&Tab;script:x()\">a</a>", "damaged"),
         ("<a href=\"&#106;avascript:x()\">a</a>", "odd-link"),
         ("<a href=\"file:///etc/passwd\">a</a>", "odd-link"),
         ("<img src=\"https://x.example/a.png\"/>", "outside"),
@@ -282,7 +325,7 @@ fn e_books_that_act() {
         ("<style>@import 'https://x.example/a.css';</style>", "outside"),
         ("<style>@im/* */port url(//x.example/a.css);</style>", "outside"),
         ("<style>@import/**/url(//x.example/a.css);</style>", "outside"),
-        ("<style><![CDATA[p{background:url(http://x.example/a)}]]></style>", "outside"),
+        ("<style><![CDATA[p{background:url(http://x.example/a)}]]></style>", "script"),
         ("<meta http-equiv=\"refresh\" content=\"0;url=https://x.example\"/>", "script"),
         ("<link href=\"https://x.example/a.css\"/>", "outside"),
         ("<img src=\"a.png\"/>", "good"),
@@ -387,14 +430,19 @@ fn pdfs_that_act() {
         let bytes = pdf_with(page.clone(), root.clone());
         assert_eq!(code("a.pdf", &bytes), no, "{page:?} {root:?}");
         // the same with names written as numbers
-        let hidden = String::from_utf8_lossy(&bytes)
-            .replace("/JavaScript", "/J#61vaScript")
-            .replace("/JS", "/#4aS")
-            .replace("/Launch", "/L#61unch");
+        let hidden = renamed(
+            &bytes,
+            &[
+                ("/JavaScript", "/J#61vaScript"),
+                ("/JS", "/#4aS"),
+                ("/Launch", "/L#61unch"),
+            ],
+        );
         assert_ne!(
-            code("a.pdf", hidden.as_bytes()) == "good",
+            code("a.pdf", &hidden) == "good",
             no != "good",
-            "hidden: {page:?} {root:?}"
+            "hidden: {page:?} {root:?} {:?}",
+            look("a.pdf", &hidden)
         );
     }
 }
@@ -465,7 +513,7 @@ fn e_books_that_say_one_thing_and_do_another() {
         ),
         (
             "<style>a{b:image-set('a.png' type('image/png'))}</style>",
-            "good",
+            "outside",
         ),
         (
             "<style>/* from http://x.example */ @namespace e 'http://y'; p{color:red}</style>",
@@ -484,7 +532,8 @@ fn e_books_that_say_one_thing_and_do_another() {
     for (href, kind, name) in [
         ("a.txt", "application/xhtml+xml", "unknown-part"),
         ("a%2Ehtml", "application/xhtml+xml", "unknown-part"),
-        ("a.html#b", "application/xhtml+xml", "good"),
+        ("a.xhtml#b", "application/xhtml+xml", "good"),
+        ("a.html", "application/xhtml+xml", "unknown-part"),
         ("a.svg", "image/svg+xml", "good"),
         ("a.txt", "text/css", "unknown-part"),
         ("a.js", "text/javascript", "script"),

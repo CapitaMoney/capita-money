@@ -188,11 +188,27 @@ pub(crate) fn link(to: &str) -> Result<Option<String>, Refusal> {
             )
         })?;
     let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = host.rsplit('@').next().unwrap_or_default();
+    // what a browser reads in another way: `https://bad\@good/` is „bad"
+    let good = host.starts_with(|c: char| c.is_alphanumeric() || c == '[')
+        && host
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '[' | ']'));
+    if !good || to.contains(|c: char| c.is_control() || c == '\\') {
+        return Err(Refusal::new(
+            "odd-link",
+            format!("a link is written in an odd way: {}", quoted(to)),
+        ));
+    }
     Ok(Some(quoted(host)))
 }
 
-/// `true` if the name leads to another piece of the same file.
+/// `true` if the name leads to another piece of the same file. Browsers pass
+/// over ends of lines and tabs in an address, and over empty signs around it.
 pub(crate) fn is_inside(to: &str) -> bool {
-    !to.contains([':', '\\']) && !to.starts_with("//") && !to.contains('\0')
+    let read: String = to
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect();
+    let read = read.trim_matches(|c: char| c <= ' ');
+    !read.contains([':', '\\', '\0']) && !read.starts_with("//")
 }

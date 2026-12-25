@@ -69,16 +69,31 @@ fn calculates(cell: &str) -> bool {
     };
     match first {
         '=' | '\u{ff1d}' => true,
-        '@' | '+' | '-' | '\u{ff20}' | '\u{ff0b}' | '\u{ff0d}' => bare.contains(['(', '|', '!']),
+        '@' | '+' | '-' | '\u{ff20}' | '\u{ff0b}' | '\u{ff0d}' => {
+            bare.contains(['|', '!']) || calls(bare)
+        }
         _ => false,
     }
+}
+
+/// `true` if a word stands before a bracket: a function. „-e (m.)" and
+/// „+ (plus)" are none.
+fn calls(cell: &str) -> bool {
+    cell.match_indices('(').any(|(at, _)| {
+        let before = cell.get(..at).unwrap_or_default().trim_end();
+        let word = before
+            .chars()
+            .rev()
+            .take_while(|c| c.is_alphanumeric() || matches!(c, '.' | '_'));
+        word.count() > 1
+    })
 }
 
 /// The same, also if the program parts cells with another sign than this
 /// file does: Excel in German takes `;`, and a quote in the middle of a cell
 /// means nothing to it.
 fn calculates_anywhere(cell: &str) -> bool {
-    cell.split([';', '\t', '|', '\n', '\r'])
+    cell.split([',', ';', '\t', '|', ':', '\n', '\r'])
         .any(|part| calculates(part.trim_start_matches(['"', ' '])))
         || calculates(cell)
 }
@@ -132,18 +147,19 @@ pub fn letters(bytes: &[u8]) -> Result<String, Refusal> {
 /// Letters in an old form, too many cells, a cell that calculates.
 pub fn rows(bytes: &[u8]) -> Result<Vec<Vec<String>>, Refusal> {
     let text = letters(bytes)?;
-    // Excel's own first line
-    let text = match text.split_once('\n') {
-        Some((first, rest)) if first.trim_end().to_lowercase().starts_with("sep=") => rest,
-        _ => &text,
-    };
-    let rows = cells(text, between(text))?;
-    let first = rows.first().and_then(|r| r.first());
-    if first.is_some_and(|c| c.trim_start().to_lowercase().starts_with("sep=")) {
-        return Err(Refusal::damaged(
-            "two lines that say how its cells are parted",
+    // Excel's own first line names any sign that parts the cells; then a
+    // cell would begin where nobody looks
+    let first = text.trim_start_matches(|c: char| !c.is_alphanumeric());
+    if first
+        .get(..4)
+        .is_some_and(|w| w.eq_ignore_ascii_case("sep="))
+    {
+        return Err(Refusal::new(
+            "calculates",
+            "its first line (sep=) is meant for Excel alone; take the line out",
         ));
     }
+    let rows = cells(&text, between(&text))?;
     for (n, row) in rows.iter().enumerate() {
         for (m, cell) in row.iter().enumerate() {
             if calculates_anywhere(cell) {

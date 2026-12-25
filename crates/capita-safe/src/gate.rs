@@ -167,6 +167,7 @@ pub fn nameless(bytes: &[u8]) -> Result<Seen, Refusal> {
     let start = bytes.get(..bytes.len().min(4_096)).unwrap_or_default();
     let has = |mark: &[u8]| start.windows(mark.len()).any(|w| w == mark);
     // what would be a drawing or music for its reader is judged as one
+    let page = start.trim_ascii_start().starts_with(b"<");
     let named = if has(b"<svg") || has(b":svg") {
         "svg"
     } else if has(b"<score-") {
@@ -175,6 +176,9 @@ pub fn nameless(bytes: &[u8]) -> Result<Seen, Refusal> {
         "stl"
     } else if has(b"-->") && !has(b"<") {
         "vtt"
+    } else if page {
+        // a page of the web, or a drawing behind a long remark
+        return Err(unknown("html"));
     } else {
         "txt"
     };
@@ -185,7 +189,7 @@ pub fn nameless(bytes: &[u8]) -> Result<Seen, Refusal> {
     };
     seen.what = match what(named, bytes, &mut seen) {
         // a story may begin with „solid"
-        Err(_) if matches!(named, "stl" | "vtt") => words("txt", bytes)?,
+        Err(_) if matches!(named, "stl" | "vtt") => words("txt", bytes, &mut seen)?,
         other => other?,
     };
     Ok(seen)
@@ -210,10 +214,14 @@ fn stowaway() -> Refusal {
 /// another.
 fn one_face(bytes: &[u8]) -> Result<(), Refusal> {
     let start = bytes.get(..bytes.len().min(1_024)).unwrap_or_default();
-    if start.windows(5).skip(1).any(|w| w == b"%PDF-") {
-        return Err(two_faced("a PDF begins inside it"));
-    }
+    no_pdf(start)?;
     let from = bytes.len().saturating_sub(65_557);
+    // the same in its larger form
+    let larger = bytes.len().saturating_sub(42).saturating_sub(65_557);
+    let larger = bytes.get(larger..).unwrap_or_default();
+    if larger.windows(4).any(|w| w == b"PK\x06\x07") {
+        return Err(two_faced("an archive lies behind it"));
+    }
     let tail = bytes.get(from..).unwrap_or_default();
     let list = tail
         .windows(4)
@@ -227,6 +235,15 @@ fn one_face(bytes: &[u8]) -> Result<(), Refusal> {
         if long == 0 || begins.is_some_and(|b| b.starts_with(b"PK\x01\x02")) {
             return Err(two_faced("an archive lies behind it"));
         }
+    }
+    Ok(())
+}
+
+/// A PDF may begin somewhere in the first thousand bytes.
+fn no_pdf(start: &[u8]) -> Result<(), Refusal> {
+    let start = start.get(..start.len().min(1_024)).unwrap_or_default();
+    if start.windows(5).skip(1).any(|w| w == b"%PDF-") {
+        return Err(two_faced("a PDF begins inside it"));
     }
     Ok(())
 }
@@ -253,6 +270,7 @@ fn what(named: &str, bytes: &[u8], seen: &mut Seen) -> Result<What, Refusal> {
     if bytes.starts_with(b"%PDF-") {
         let pdf = pdf::check(bytes)?;
         seen.hosts = pdf.hosts;
+        seen.hashes.extend(pdf.hashes);
         return Ok(What::Pdf);
     }
     if bytes.starts_with(b"\xff\xd8") || bytes.starts_with(b"\x89PNG") || bytes.starts_with(b"GIF8")
@@ -277,7 +295,7 @@ fn what(named: &str, bytes: &[u8], seen: &mut Seen) -> Result<What, Refusal> {
     if bytes.starts_with(b"ID3") || mp3::Head::read(bytes).is_some() {
         return sound(bytes).map(|()| What::Mp3);
     }
-    words(named, bytes)
+    words(named, bytes, seen)
 }
 
 fn unknown(named: &str) -> Refusal {
@@ -289,9 +307,13 @@ fn unknown(named: &str) -> Refusal {
 
 /// Files made of letters. Here the name says how a program will read them,
 /// and the reader for it has to agree.
-fn words(named: &str, bytes: &[u8]) -> Result<What, Refusal> {
+fn words(named: &str, bytes: &[u8], seen: &mut Seen) -> Result<What, Refusal> {
     match named {
-        "svg" => svg::check(bytes, &mut |p| picture(p).map(|_| ())).map(|()| What::Svg),
+        "svg" => svg::check(bytes, &mut |p| {
+            seen.hashes.push(hash(p));
+            picture(p).map(|_| ())
+        })
+        .map(|()| What::Svg),
         "musicxml" | "xml" => music::check(bytes).map(|()| What::MusicXml),
         "csv" => table::rows(bytes).map(|_| What::Csv),
         "vtt" | "srt" => subtitles::read(bytes).map(|_| What::Subtitles),
@@ -518,20 +540,16 @@ fn gif(bytes: &[u8]) -> Result<(), Refusal> {
 }
 
 fn archive(bytes: &[u8], seen: &mut Seen) -> Result<What, Refusal> {
+    no_pdf(bytes)?;
     zipped::seamless(bytes)?;
     let pieces = zipped::unzip(bytes, &zipped::USUAL)?;
-    for p in &pieces {
-        let kind = ending(&p.name);
-        let shown = [
-            "png", "jpg", "jpeg", "gif", "webp", "mp3", "m4a", "mp4", "svg", "",
-        ];
-        if shown.contains(&kind.as_str()) {
-            seen.hashes.push(hash(&p.bytes));
-        }
-    }
+    // whatever a piece is called
+    seen.hashes.extend(pieces.iter().map(|p| hash(&p.bytes)));
     let has = |name: &str| pieces.iter().any(|p| p.name == name);
     if epub::is_epub(&pieces) {
-        seen.hosts = epub::check(&pieces)?.hosts;
+        let book = epub::check(&pieces)?;
+        seen.hosts = book.hosts;
+        seen.hashes.extend(book.hashes);
         return Ok(What::Epub);
     }
     if let Some(kind) = office::kind(&pieces)? {
@@ -582,7 +600,7 @@ fn strange(name: &str) -> Refusal {
 fn model(pieces: &[Piece]) -> Result<(), Refusal> {
     for p in pieces {
         match ending(&p.name).as_str() {
-            "model" | "rels" | "xml" | "config" => {
+            "model" | "rels" | "xml" => {
                 crate::xml::walk(&p.bytes, &mut |part| {
                     let crate::xml::Part::Open(tag) = part else {
                         return Ok(());
