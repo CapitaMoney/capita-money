@@ -3702,6 +3702,10 @@ fn the_checking_service_speaks_the_language_of_the_chain() {
     for (file, bytes) in [
         ("case-5.key", Cases::<Runtime>::hashed_key_for(5)),
         ("work-2.key", Works::<Runtime>::hashed_key_for(check.item)),
+        (
+            "place-9-2.key",
+            pallet_capita_works::Places::<Runtime>::hashed_key_for(CoreId([9; 32]), check.item),
+        ),
         ("found.extrinsic", found),
     ] {
         let path = format!(

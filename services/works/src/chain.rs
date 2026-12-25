@@ -49,6 +49,13 @@ pub trait Ledger {
     /// # Errors
     /// If the ledger cannot be asked.
     fn work(&self, item: &ContentHash) -> Result<Option<Entry>, String>;
+    /// The place of a work in the 1-cent corner of `seller`, their first
+    /// key. While a work waits for its check, only somebody without an ID
+    /// has one (ADR 0153).
+    ///
+    /// # Errors
+    /// If the ledger cannot be asked.
+    fn place(&self, seller: &AccountId, item: &ContentHash) -> Result<Option<u16>, String>;
     /// Brings a finding to it.
     ///
     /// # Errors
@@ -77,11 +84,22 @@ pub fn case_key(number: u64) -> Vec<u8> {
     [map("Cases"), xx64(0, &number).to_vec(), number.to_vec()].concat()
 }
 
+/// A key of a map with its hash before it.
+fn hashed(key: &[u8; 32]) -> Vec<u8> {
+    let hash: [u8; 16] = Blake2b::<U16>::digest(key).into();
+    [&hash[..], key].concat()
+}
+
 /// Where a work stands.
 #[must_use]
 pub fn work_key(item: &ContentHash) -> Vec<u8> {
-    let hash: [u8; 16] = Blake2b::<U16>::digest(item.0).into();
-    [map("Works"), hash.to_vec(), item.0.to_vec()].concat()
+    [map("Works"), hashed(&item.0)].concat()
+}
+
+/// Where its place in the 1-cent corner stands.
+#[must_use]
+pub fn place_key(seller: &AccountId, item: &ContentHash) -> Vec<u8> {
+    [map("Places"), hashed(&seller.0), hashed(&item.0)].concat()
 }
 
 /// The transaction that brings a finding: hexadecimal text with `0x`. It
@@ -146,6 +164,10 @@ impl Ledger for Node {
 
     fn work(&self, item: &ContentHash) -> Result<Option<Entry>, String> {
         self.stored(&work_key(item))
+    }
+
+    fn place(&self, seller: &AccountId, item: &ContentHash) -> Result<Option<u16>, String> {
+        self.stored(&place_key(seller, item))
     }
 
     fn bring(&self, transaction: &str) -> Result<(), String> {

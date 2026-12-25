@@ -66,8 +66,12 @@ pub trait Ledger {
     fn gone(account: &CoreId) -> bool;
     /// Whether `account` is in normal operation: not locked, not closed.
     fn active(account: &CoreId) -> bool;
-    /// Whether a verified person stands behind `account`.
+    /// Whether a verified person stands behind `account`, a new member after
+    /// the claim that ends the hold: who may sell freely.
     fn verified(account: &CoreId) -> bool;
+    /// Whether `account` may be paid for a sale: its holder has shown an ID,
+    /// and the time of the hold is over, claimed since or not.
+    fn receives(account: &CoreId) -> bool;
     /// Whether its holder has shown an ID, also while the hold of a new
     /// member still runs: then the earnings wait for its end.
     fn known(account: &CoreId) -> bool;
@@ -95,7 +99,10 @@ pub trait Goods {
     fn corner(item: &[u8; 32], seller: &CoreId) -> Option<Amount>;
     /// `buyer`, a verified person, has `item` of `seller` (first keys) for
     /// `amount`: that may open the seller's next place there.
-    fn bought(item: &[u8; 32], seller: &CoreId, buyer: &CoreId, amount: Amount);
+    fn bought(item: &[u8; 32], seller: &CoreId, buyer: &CoreId, amount: Amount, sale: u64);
+    /// The buyer has the Capita of `sale` back after all: the place it opened
+    /// closes again.
+    fn returned(seller: &CoreId, buyer: &CoreId, sale: u64);
     /// Whether another ladder allows `account` to do `action` at `now`.
     /// `account` is the first key it had: one person, one account, so a ban
     /// survives a new key and a new verification.
@@ -121,7 +128,8 @@ impl Goods for () {
     fn corner(_: &[u8; 32], _: &CoreId) -> Option<Amount> {
         None
     }
-    fn bought(_: &[u8; 32], _: &CoreId, _: &CoreId, _: Amount) {}
+    fn bought(_: &[u8; 32], _: &CoreId, _: &CoreId, _: Amount, _: u64) {}
+    fn returned(_: &CoreId, _: &CoreId, _: u64) {}
     fn allows(_: &CoreId, _: capita_goods::sanction::Action, _: Timestamp) -> bool {
         true
     }
@@ -576,6 +584,35 @@ pub mod pallet {
                 && T::Goods::allows(first, action, now)
         }
 
+        /// `account` (first key) has shown an ID: violations of the time
+        /// before are the person's now, and their bans begin (ADR 0153).
+        pub fn known(account: &CoreId) {
+            let Some(record) = Sellers::<T>::get(account) else {
+                return;
+            };
+            if let Ok(record) = record.known_from(T::Seller::get(), T::Ledger::now()) {
+                Sellers::<T>::insert(account, record);
+            }
+        }
+
+        /// The person behind `account` moves here from another one, `person`
+        /// (first keys): one person, one record.
+        pub fn joined(person: &CoreId, account: &CoreId) {
+            Self::known(account);
+            let Some(more) = Sellers::<T>::take(account) else {
+                return;
+            };
+            let (ladder, now) = (T::Seller::get(), T::Ledger::now());
+            Sellers::<T>::mutate(person, |record| {
+                *record = Some(record.unwrap_or(Record::CLEAN).with(&more, ladder, now));
+            });
+        }
+
+        /// The most [`Pallet::known`] or [`Pallet::joined`] costs.
+        pub fn known_weight() -> Weight {
+            T::DbWeight::get().reads_writes(3, 3)
+        }
+
         /// Puts the violation found in a sale on the seller's record.
         fn violation(number: u64) -> DispatchResult {
             let sale = Purchases::<T>::get(number).ok_or(Error::<T>::UnknownSale)?;
@@ -624,7 +661,7 @@ pub mod pallet {
                     next = sale
                         .after(Step::GiveBack, &rules, None, now)
                         .map_err(Error::<T>::from)?;
-                } else if !T::Ledger::verified(&seller) {
+                } else if !T::Ledger::receives(&seller) {
                     // Everyone can sell, only the verified receive (rule 36).
                     next = sale
                         .without_id(T::ShowIdWithin::get(), &rules, now)
@@ -635,13 +672,13 @@ pub mod pallet {
                         next = sale
                             .unpaid(Duration::from_secs(0), now)
                             .map_err(Error::<T>::from)?;
-                        Self::count(&sale, &shop);
+                        Self::count(number, &sale, &shop);
                         return Self::again(number, &sale, next);
                     }
                 }
             }
             if matches!(next.stage, Stage::Accepted | Stage::Paid) {
-                Self::count(&sale, &shop);
+                Self::count(number, &sale, &shop);
             }
             // No fault of buyer or seller: nothing happens until it can.
             ensure!(
@@ -660,7 +697,11 @@ pub mod pallet {
             if next.stage == Stage::Refunded {
                 Self::release(&T::Ledger::resolve(&sale.buyer), sale.amount);
                 // Nobody paid this order: somebody else may.
-                Orders::<T>::remove(Self::first(&sale.seller), sale.order);
+                Orders::<T>::remove(shop, sale.order);
+                if sale.stage == Stage::Accepted {
+                    let buyer = T::Ledger::resolve(&sale.buyer);
+                    T::Goods::returned(&shop, &Self::first(&buyer), number);
+                }
             }
             Self::write(number, &sale, next)?;
             Self::deposit_event(Event::Changed {
@@ -673,10 +714,10 @@ pub mod pallet {
 
         /// The goods are the buyer's for good: a sale of the corner may open
         /// the seller's next place, once per verified buyer.
-        fn count(sale: &Purchase, shop: &CoreId) {
+        fn count(number: u64, sale: &Purchase, shop: &CoreId) {
             let buyer = T::Ledger::resolve(&sale.buyer);
             if sale.stage != Stage::Accepted && T::Ledger::verified(&buyer) {
-                T::Goods::bought(&sale.item, shop, &Self::first(&buyer), sale.amount);
+                T::Goods::bought(&sale.item, shop, &Self::first(&buyer), sale.amount, number);
             }
         }
 

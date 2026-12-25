@@ -513,7 +513,14 @@ impl Chaos {
                 for (item, work) in pallet_capita_works::Works::<Runtime>::iter() {
                     of.entry(work.seller).or_default().push(item);
                 }
-                let two = of.into_iter().find(|(_, works)| works.len() > 1);
+                // One who may: the storm bans many.
+                let may = |seller: &capita_core::types::AccountId| {
+                    use pallet_capita_works::Accounts as _;
+                    crate::market::Sellers::selling(&Capita::resolve(*seller)).is_some()
+                };
+                let two = of
+                    .into_iter()
+                    .find(|(seller, works)| works.len() > 1 && may(seller));
                 let (seller, mut works) = two.unwrap_or((Capita::id(who.clone()), vec![]));
                 works.sort();
                 let seller = Capita::resolve(seller);
@@ -532,6 +539,9 @@ impl Chaos {
                 .into(),
             ),
             37 => {
+                // Mostly about a case that waits: else hardly a work gets in.
+                let waits = pallet_capita_works::Cases::<Runtime>::iter_keys().next();
+                let case = waits.filter(|_| self.below(4) > 0).unwrap_or(case);
                 let item = pallet_capita_works::Cases::<Runtime>::get(case)
                     .map_or(ContentHash(item), |c| c.item);
                 let check = Check {

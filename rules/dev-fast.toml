@@ -1449,6 +1449,12 @@ status = "default"
 source = "owner O150 2026-12-24 (anybody with an e-mail may offer)"
 note = "Whether a seller without an ID must have proven an e-mail address to the ledger (credential.prove, ADR 0120). Without it a program could open shops without end. As long as no service states e-mail addresses, nobody without an ID can sell."
 
+[market.corner.seller_file_bytes]
+value = 500000000
+status = "default"
+source = "Claude's default, ADR 0153"
+note = "All works and samples of one seller without an ID together, in bytes: less than market.offers.seller_file_bytes, since such shops cost whoever opens them next to nothing."
+
 # Offers: signed by the seller, kept by any host, checked by every phone
 # (ADR 0090). Read by the hosts and the app, not by the ledger.
 [market.offers.days]

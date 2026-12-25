@@ -495,6 +495,7 @@ fn the_overview_lists_every_rule_with_its_status() {
     assert_eq!(line("market.seller.ban_months").value, "3");
     assert_eq!(line("market.corner.without_id").value, "false");
     assert_eq!(line("market.corner.show_id_within").value, "60 days");
+    assert_eq!(line("market.corner.seller_file_bytes").value, "500000000");
 }
 
 #[test]

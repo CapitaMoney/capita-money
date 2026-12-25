@@ -144,7 +144,7 @@ fn in_corner(n: u8) -> Result<(AccountId, AccountId, [u8; 32]), BenchmarkError> 
     for (place, work) in (1..).zip(&package.works) {
         pallet_capita_works::Places::<Runtime>::insert(first, work, place);
     }
-    pallet_capita_works::Shops::<Runtime>::insert(first, Default::default());
+    pallet_capita_works::Shops::<Runtime>::insert(first, capita_goods::corner::Shop::default());
     pallet_capita::Accounts::<Runtime>::mutate(first, |state| {
         if let Some(state) = state {
             state.person = None;

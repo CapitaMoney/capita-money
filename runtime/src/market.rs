@@ -63,6 +63,16 @@ impl pallet_capita_market::Ledger for Ledger {
         Capita::person_of(account).is_some()
     }
 
+    /// By the clock, not by the claim that ends the hold: a buyer's Capita do
+    /// not wait for that. A verification that ran out changes nothing: the
+    /// ledger knows who it is.
+    fn receives(account: &CoreId) -> bool {
+        pallet_capita::Accounts::<Runtime>::get(account).is_some_and(|state| {
+            let over = |until| until <= Capita::now();
+            state.person.is_some() && state.held_until.is_none_or(over)
+        })
+    }
+
     fn known(account: &CoreId) -> bool {
         Capita::has_person(account)
     }
@@ -111,8 +121,12 @@ impl pallet_capita_market::Goods for Goods {
         Works::corner(item, seller)
     }
 
-    fn bought(item: &[u8; 32], seller: &CoreId, buyer: &CoreId, amount: Amount) {
-        Works::bought(item, seller, buyer, amount);
+    fn bought(item: &[u8; 32], seller: &CoreId, buyer: &CoreId, amount: Amount, sale: u64) {
+        Works::bought(item, seller, buyer, amount, sale);
+    }
+
+    fn returned(seller: &CoreId, buyer: &CoreId, sale: u64) {
+        Works::returned(seller, buyer, sale);
     }
 
     fn allows(first: &CoreId, action: Action, now: Timestamp) -> bool {
@@ -129,8 +143,9 @@ impl pallet_capita_market::Goods for Goods {
 }
 
 /// Whether somebody who is not verified, or a new member still in the hold,
-/// may offer works in the 1-cent corner (rule 36, ADR 0153). Whoever waits to take over an account with
-/// this key does not: a shop would stand in the way of that.
+/// may offer works in the 1-cent corner (rule 36, ADR 0153). Whoever waits to
+/// take over an account with this key does not: a shop would stand in the way
+/// of that.
 fn without_id(account: &CoreId) -> bool {
     let who = crate::AccountId::from(account.0);
     crate::configs::MarketWithoutId::get()

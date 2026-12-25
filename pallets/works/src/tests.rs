@@ -591,6 +591,7 @@ fn bought(who: u8, item: u8, buyer: u8, cents: u64) {
         &cid(who),
         &cid(buyer),
         Amount::from_cents(cents),
+        buyer.into(),
     );
 }
 fn open(who: u8) -> u16 {
@@ -665,13 +666,62 @@ fn a_place_is_free_again_only_if_nobody_is_to_blame() {
         offer(NEW, ContentHash([7; 32]));
         until(30);
         assert_eq!(step_of(NEW), Some(Step::SellingBan));
-        assert_eq!(corner(NEW, 7), Some(1));
+        let place = |item| crate::Places::<Test>::get(cid(NEW), ContentHash([item; 32]));
+        assert_eq!((place(7), corner(NEW, 7)), (Some(1), None));
         assert!(!sells(NEW, ContentHash([7; 32])));
         assert_ok!(Works::forgive(root(), AccountId32::new([NEW; 32])));
-        // Trying the same again takes no second place.
-        assert_ok!(Works::offer(origin(NEW), ContentHash([7; 32])));
+        // Handed in once more and never delivered, it would come free.
+        assert_noop!(
+            Works::offer(origin(NEW), ContentHash([7; 32])),
+            Error::<Test>::HasPlace
+        );
         owns(NEW, [2]);
         assert_eq!(corner(NEW, 2), Some(2));
+    });
+}
+
+/// An altered copy is in nobody's name: judged stolen, only the place it
+/// had is left, and that sells nothing.
+#[test]
+fn a_copy_judged_stolen_is_not_sold_from_its_place() {
+    run(|| {
+        owns(AUTHOR, [7]);
+        let case = offer(NEW, ContentHash([8; 32]));
+        found(
+            case,
+            ContentHash([8; 32]),
+            Finding::Alike(ContentHash([7; 32])),
+        );
+        assert_ok!(Works::object(origin(NEW), case, [1; 32]));
+        assert_ok!(Works::decide(root(), case, Verdict::Stolen, [0; 32]));
+        assert_ok!(Works::forgive(root(), AccountId32::new([NEW; 32])));
+        assert_eq!(corner(NEW, 8), None);
+        let shop = Shops::<Test>::get(cid(NEW)).unwrap();
+        assert_eq!(shop.used(), 1);
+        bought(NEW, 8, 11, 1);
+        assert_eq!(open(NEW), 3);
+    });
+}
+
+/// Friends who have their money back open nothing.
+#[test]
+fn a_place_closes_with_the_sale_that_opened_it() {
+    run(|| {
+        owns(NEW, [1]);
+        bought(NEW, 1, 11, 1);
+        bought(NEW, 1, 12, 1);
+        assert_eq!(open(NEW), 5);
+        let back = |buyer: u8, sale| Works::returned(&cid(NEW), &cid(buyer), sale);
+        // Another sale of the same buyer, or one that opened nothing.
+        back(11, 99);
+        back(13, 13);
+        assert_eq!(open(NEW), 5);
+        back(11, 11);
+        back(11, 11);
+        assert_eq!((open(NEW), Buyers::<Test>::iter().count()), (4, 1));
+        // The next purchase counts again.
+        bought(NEW, 1, 11, 1);
+        assert_eq!(open(NEW), 5);
     });
 }
 
@@ -724,9 +774,9 @@ fn a_package_costs_at_most_what_its_works_may_cost() {
         let most = || Works::corner(&all, &cid(NEW)).map(|a| a.cents());
         assert_eq!(most(), Some(6));
         // It takes no place, and its sale opens one like any other.
-        Works::bought(&all, &cid(NEW), &cid(11), Amount::from_cents(7));
+        Works::bought(&all, &cid(NEW), &cid(11), Amount::from_cents(7), 1);
         assert_eq!(open(NEW), 3);
-        Works::bought(&all, &cid(NEW), &cid(11), Amount::from_cents(6));
+        Works::bought(&all, &cid(NEW), &cid(11), Amount::from_cents(6), 2);
         assert_eq!(open(NEW), 4);
         // One work outside the corner: the package is outside as well.
         with(|s| s.verified.push(cid(NEW)));

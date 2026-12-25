@@ -25,6 +25,8 @@ export const RULES = Object.freeze({
   changesPerDay: 50,
   /** Works of one seller that wait for the copyright check at the same time (`goods.open_offers`). */
   openOffers: 20,
+  /** Days the earnings of a new work are held (`goods.earnings_hold`). */
+  earningsHoldDays: 14,
   /** How a seller's files are made ready (`formats.*`), as crates/capita-formats reads it. */
   formats: Object.freeze({
     kinds: Object.freeze(["sound", "pictures", "things", "practical", "video"]),

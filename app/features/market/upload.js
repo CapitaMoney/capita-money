@@ -470,17 +470,18 @@ export function upload({ D, rules, ready, db, read, lookOver, act, change, told,
   async function corner(r) {
     const place = await placeOf(r.item);
     if (!place && await selling() !== "freely") { await putOff(r, "later"); return false; }
-    const { price } = place ? inCorner(place, r.price) : r;
-    if (price !== r.price) Object.assign(r, { lowered: r.price, price });
-    r.corner = place;
+    // Out of the corner again, it costs what was asked.
+    const asked = r.lowered ?? r.price, { price } = place ? inCorner(place, asked) : { price: asked };
+    Object.assign(r, { corner: place, price, lowered: price === asked ? null : asked });
     return true;
   }
 
   async function lock() {
+    if (!at("registered").length) return;
     const large = (o) => (o.work?.bytes ?? 0) + (o.sample?.bytes ?? 0);
     const others = (ids) => own.filter((o) => !ids.has(o.offer.id));
-    const own = at("registered", "locked").length ? await read("own", me()) : [];
-    const room = own.length || at("registered").length ? (await selling() === "freely" ? rules.sellerFileBytes : rules.corner.sellerFileBytes) : 0;
+    const own = await read("own", me());
+    const room = await selling() === "freely" ? rules.sellerFileBytes : rules.corner.sellerFileBytes;
     for (const r of at("registered")) {
       if (halted) return;
       if (await settle(r) !== "registered") continue;

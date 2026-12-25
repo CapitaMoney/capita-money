@@ -24,7 +24,7 @@ use capita_safe::forbidden::NoList;
 use capita_works_service::chain::{Entry, Ledger};
 use capita_works_service::check::{Checker, Refusal, Settings};
 use capita_works_service::config::Config;
-use capita_works_service::outside::{AcoustId, Asked, Hit, Outside};
+use capita_works_service::outside::{AcoustId, Asked, Hit, Nobody, Outside};
 use capita_works_service::reader::{Here, Read as Seen, Reader, Wanted};
 use capita_works_service::store::Store;
 
@@ -139,7 +139,7 @@ fn tune(seed: u32) -> Vec<u8> {
 }
 
 /// One case that waits for its check; nothing is registered.
-struct Book(Case);
+struct Book(Case, Option<u16>);
 
 /// A ledger whose cases and works the test changes.
 #[derive(Default)]
@@ -166,6 +166,9 @@ impl Ledger for &Pages {
     fn case(&self, number: u64) -> Result<Option<Case>, String> {
         let at = usize::try_from(number).unwrap();
         Ok(self.cases.lock().unwrap().get(at).copied())
+    }
+    fn place(&self, _: &AccountId, _: &ContentHash) -> Result<Option<u16>, String> {
+        Ok(None)
     }
     fn work(&self, item: &ContentHash) -> Result<Option<Entry>, String> {
         Ok(self.works.lock().unwrap().get(&item.0).cloned())
@@ -217,6 +220,10 @@ impl Ledger for Book {
     fn case(&self, _: u64) -> Result<Option<Case>, String> {
         Ok(Some(self.0))
     }
+    fn place(&self, seller: &AccountId, _: &ContentHash) -> Result<Option<u16>, String> {
+        assert_eq!(*seller, self.0.seller);
+        Ok(self.1)
+    }
     fn work(&self, _: &ContentHash) -> Result<Option<Entry>, String> {
         Ok(None)
     }
@@ -230,6 +237,15 @@ fn now() -> Timestamp {
 }
 
 fn checker(file: &[u8], outside: Vec<Box<dyn Outside + Send + Sync>>) -> Checker<Book, Here> {
+    placed(file, outside, None)
+}
+
+/// The same for a work on this place of its seller's 1-cent corner.
+fn placed(
+    file: &[u8],
+    outside: Vec<Box<dyn Outside + Send + Sync>>,
+    place: Option<u16>,
+) -> Checker<Book, Here> {
     let case = Case {
         seller: AccountId([1; 32]),
         item: capita_prints::hash(file),
@@ -249,7 +265,8 @@ fn checker(file: &[u8], outside: Vec<Box<dyn Outside + Send + Sync>>) -> Checker
         outside,
     };
     let store = Store::in_memory();
-    Checker::new(settings, &[5; 32], Book(case), Here { wanted }, store, now)
+    let book = Book(case, place);
+    Checker::new(settings, &[5; 32], book, Here { wanted }, store, now)
 }
 
 /// The rule that matters most: a hit holds the work and asks; without an
@@ -279,7 +296,7 @@ fn a_hit_is_a_question_and_never_a_sanction() {
     );
     // what the ledger does with it
     let rules = capita_rules::alpha::goods().unwrap();
-    let waits = Book(service_case(&file)).0;
+    let waits = service_case(&file);
     let After::Goes(held) = waits
         .after(Step::Found(found.check.finding), &rules, now())
         .unwrap()
@@ -672,4 +689,47 @@ fn a_silent_other_side_does_not_hold_us() {
         "{:?}",
         begun.elapsed()
     );
+}
+
+/// Without an ID there is nobody to answer for a stolen song: no finding
+/// while no collection of others is asked about sound (ADR 0153).
+#[test]
+fn sound_without_an_id_is_new_only_after_others_were_asked() {
+    let file = tune(11);
+    assert!(checker(&file, vec![]).check(0, file.clone()).is_ok());
+    for outside in [
+        vec![],
+        vec![Box::new(Nobody) as Box<dyn Outside + Send + Sync>],
+    ] {
+        let got = placed(&file, outside, Some(1)).check(0, file.clone());
+        assert!(matches!(got, Err(Refusal::Later(_))), "{got:?}");
+    }
+    let (url, _script) = made_up(&[(200, nothing())]);
+    let asks = placed(&file, vec![Box::new(acoustid(&url))], Some(1));
+    let found = asks.check(0, file).unwrap();
+    assert_eq!(found.check.finding, Finding::New);
+    // One nobody can hear, or that begins with two minutes of nothing: the
+    // question cannot be asked, so there is no answer either.
+    let mut unheard = tune(12);
+    unheard[20] = 0x77;
+    let mut late = tune(13);
+    let quiet = vec![0; 2 * 11_025 * 121];
+    late.splice(44..44, quiet);
+    let length = u32::try_from(late.len()).unwrap();
+    late[4..8].copy_from_slice(&(length - 8).to_le_bytes());
+    late[40..44].copy_from_slice(&(length - 44).to_le_bytes());
+    for file in [unheard, late] {
+        let (url, script) = made_up(&[(200, nothing())]);
+        let got = placed(&file, vec![Box::new(acoustid(&url))], Some(1)).check(0, file.clone());
+        assert!(matches!(got, Err(Refusal::Unreadable(_))), "{got:?}");
+        assert!(script.lock().unwrap().asked.is_empty());
+        // A person answers for it: as before.
+        let known = checker(&file, vec![Box::new(acoustid(&url))]);
+        assert!(known.check(0, file).is_ok());
+    }
+    // What is no sound is compared here and nowhere else, as before.
+    let text = b"Nobody asked the miller how many sacks there were. ".repeat(5);
+    assert!(placed(&text, vec![], Some(1))
+        .check(0, text.clone())
+        .is_ok());
 }

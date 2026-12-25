@@ -181,9 +181,13 @@ impl<L: Ledger, R: Reader> Checker<L, R> {
                 brought: true,
             });
         }
+        let is_media = capita_prints::sound::is_media(&file);
         let (prints, sound) = self.read(&case, file)?;
         if prints.hash != case.item {
             return Err(Refusal::OtherFile);
+        }
+        if is_media {
+            self.known_seller(&case, sound.as_ref())?;
         }
         let digest = prints.digest();
         let answered = self.answered(&prints.hash);
@@ -219,6 +223,29 @@ impl<L: Ledger, R: Reader> Checker<L, R> {
             outside,
             transaction,
             brought,
+        })
+    }
+
+    /// Whoever has shown no ID gets no finding for a sound or a film that no
+    /// collection of others can be asked about: a known song would count as
+    /// theirs, and there is no person to answer for it (ADR 0153). That holds
+    /// also for one nobody here can hear, or that is silent or too short:
+    /// else the way around the question would be a rare format.
+    fn known_seller(&self, case: &Case, sound: Option<&AcoustPrint>) -> Result<(), Refusal> {
+        let outside = &self.settings.outside;
+        if sound.is_some_and(|s| outside.iter().any(|c| c.knows(Asked::Sound(s)))) {
+            return Ok(());
+        }
+        let place = self.ledger.place(&case.seller, &case.item);
+        if place.map_err(Refusal::Later)?.is_none() {
+            return Ok(());
+        }
+        Err(if outside.iter().any(|c| c.hears()) {
+            Refusal::Unreadable(
+                "without an ID only sound that can be compared with known recordings".into(),
+            )
+        } else {
+            Refusal::Later("without an ID no sound before known recordings can be asked".into())
         })
     }
 

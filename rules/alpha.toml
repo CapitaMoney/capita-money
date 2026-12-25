@@ -1512,6 +1512,12 @@ status = "default"
 source = "owner O150 2026-12-24 (anybody with an e-mail may offer)"
 note = "Whether a seller without an ID must have proven an e-mail address to the ledger (credential.prove, ADR 0120). Without it a program could open shops without end. As long as no service states e-mail addresses, nobody without an ID can sell."
 
+[market.corner.seller_file_bytes]
+value = 500000000
+status = "default"
+source = "Claude's default, ADR 0153"
+note = "All works and samples of one seller without an ID together, in bytes: less than market.offers.seller_file_bytes, since such shops cost whoever opens them next to nothing."
+
 # Offers: signed by the seller, kept by any host, checked by every phone
 # (ADR 0090). Read by the hosts and the app, not by the ledger.
 [market.offers.days]
@@ -2193,7 +2199,7 @@ code = ["crates/capita-market/src/shelf.rs", "crates/capita-market/src/chain.rs"
 
 [[register]]
 id = "one-cent-corner"
-rule = "The 1-cent corner is a ladder of prices: a seller has market.corner.places places, work number n costs at most n times market.corner.step, and every further verified person who bought there opens the next place, up to market.corner.most. A package costs at most what its works may cost together and takes no place. Whoever has not shown an ID sells here and nowhere else, digital works only, and only if market.corner.without_id is on; the earnings wait for the ID until market.corner.show_id_within after each purchase, then the buyer has the Capita back. Violations are counted one by one while nobody is known and stand on the person's record from the day the ID is shown; a ban begins to run then. An account with a shop or a violation of its own does not take over another account."
+rule = "The 1-cent corner is a ladder of prices: a seller has market.corner.places places, work number n costs at most n times market.corner.step, and every further verified person who bought there opens the next place, up to market.corner.most. A package costs at most what its works may cost together and takes no place. Whoever has not shown an ID sells here and nowhere else, digital works only, and only if market.corner.without_id is on; the earnings wait for the ID until market.corner.show_id_within after each purchase, then the buyer has the Capita back. Violations are counted one by one while nobody is known and stand on the person's record from the day the ID is shown; a ban begins to run then. An account with a shop does not take over another one; the violations of one without a shop are the person's when it does."
 status = "default"
 source = "rules 36 and 37 (owner O15, O150); ADR 0153 (Claude's design)"
 code = ["crates/capita-goods/src/corner.rs", "crates/capita-core/src/escrow.rs", "pallets/works/src/lib.rs", "pallets/market/src/lib.rs", "runtime/src/market.rs", "crates/capita-market/src/offer.rs"]

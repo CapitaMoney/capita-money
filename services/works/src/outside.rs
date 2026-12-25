@@ -61,6 +61,12 @@ pub trait Outside {
     /// Whether it knows works of this kind.
     fn knows(&self, asked: Asked<'_>) -> bool;
 
+    /// Whether it is asked about sound at all: some sound is too short to
+    /// ask about.
+    fn hears(&self) -> bool {
+        false
+    }
+
     /// What is alike there, most alike first.
     ///
     /// # Errors
@@ -362,6 +368,10 @@ impl AcoustId {
 impl Outside for AcoustId {
     fn knows(&self, asked: Asked<'_>) -> bool {
         matches!(asked, Asked::Sound(_))
+    }
+
+    fn hears(&self) -> bool {
+        true
     }
 
     fn ask(&self, asked: Asked<'_>) -> Result<Vec<Hit>, String> {

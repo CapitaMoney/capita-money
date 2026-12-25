@@ -139,7 +139,9 @@ impl pallet_capita_credential::Rules<AccountId> for CapitaRules {
         // The first ID behind this account: what was sold without one is
         // the person's now, the violations as well (ADR 0153).
         if before.is_none() && Capita::has_person(&id) {
-            crate::Works::known(&crate::Market::first(&id));
+            let first = crate::Market::first(&id);
+            crate::Works::known(&first);
+            crate::Market::known(&first);
         }
         Ok(())
     }
@@ -150,6 +152,7 @@ impl pallet_capita_credential::Rules<AccountId> for CapitaRules {
             .saturating_add(Capita::years_weight())
             .saturating_add(Capita::years_weight())
             .saturating_add(crate::Works::known_weight())
+            .saturating_add(crate::Market::known_weight())
     }
 
     fn prove(who: &AccountId, step: StepKind) -> DispatchResult {

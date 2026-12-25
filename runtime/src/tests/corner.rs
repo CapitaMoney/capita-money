@@ -11,7 +11,7 @@ use crate::configs::{MarketCorner, MarketOpen, MarketWithoutId};
 use capita_core::escrow::{Delivery, Stage};
 use capita_core::issuance::years::StepKind;
 use capita_core::types::{Amount, PersonId};
-use capita_goods::case::{Check, Finding};
+use capita_goods::case::{Check, Finding, Verdict};
 use capita_goods::fingerprint::ContentHash;
 use capita_goods::sanction::{Offence, Step};
 
@@ -60,6 +60,11 @@ fn shows_id(n: u8) {
 
 /// The checking service compared work `item` of `seller`: it is new.
 fn compared(seller: u8, item: u8) {
+    found(seller, item, Finding::New);
+}
+
+/// Its answer about work `item` of `seller`.
+fn found(seller: u8, item: u8, finding: Finding) {
     let service = sp_core::ed25519::Pair::from_seed(&[77; 32]);
     let key = Some(service.public().0);
     let root = RuntimeOrigin::root();
@@ -69,8 +74,8 @@ fn compared(seller: u8, item: u8) {
         service: 0,
         case: pallet_capita_works::CaseOf::<Runtime>::get(first(seller), item).unwrap(),
         item,
-        prints: [5; 32],
-        finding: Finding::New,
+        prints: item.0,
+        finding,
     };
     let signature = service.sign(&check.bytes(&crate::Works::audience())).0;
     assert_ok!(crate::Works::found(RuntimeOrigin::none(), check, signature));
@@ -245,12 +250,16 @@ fn a_day_with_many_buyers_uses_up_nothing() {
     market(|| {
         assert_ok!(act(SELLER, offer(1)));
         compared(SELLER, 1);
-        let left = Quota::left(&device(SELLER).2);
+        let left = || Quota::left(&device(SELLER).2).unwrap();
+        let before = left();
         for n in 0..8 {
             assert_ok!(act(BUYER, buy(1, n, 1)));
             assert_ok!(act(SELLER, Trade::sent { number: n.into() }));
         }
-        assert!(left.unwrap() < 8);
+        assert!(before < 8);
+        assert_eq!(left(), before);
+        // Above all: to show the ID that the earnings wait for.
+        shows_id(SELLER);
         assert!(crate::Market::held(&first(BUYER)) == Amount::from_cents(8));
     });
 }
@@ -341,5 +350,94 @@ fn a_shop_and_the_move_of_an_account_exclude_each_other() {
         let step = records(core_id(Charlie)).map(|r| Step::at(r.position));
         assert_eq!(step, Some(Step::SellingBan), "one and one");
         end_block();
+    });
+}
+
+/// A friend buys, says yes, and has the Capita back: the place that opened
+/// closes again, whether the seller gives it back or never shows an ID.
+#[test]
+fn a_place_closes_when_its_buyer_has_the_capita_back() {
+    market(|| {
+        let open = || {
+            let shop = pallet_capita_works::Shops::<Runtime>::get(first(SELLER)).unwrap();
+            shop.open(&MarketCorner::get())
+        };
+        assert_ok!(act(SELLER, offer(1)));
+        compared(SELLER, 1);
+        for number in [0_u64, 1] {
+            let order = u8::try_from(number).unwrap();
+            assert_ok!(act(BUYER, buy(1, order, 1)));
+            assert_ok!(act(SELLER, Trade::sent { number }));
+            assert_ok!(act(BUYER, Trade::confirm { number }));
+            assert_eq!(open(), 11);
+            if number == 0 {
+                assert_ok!(act(SELLER, Trade::give_back { number }));
+                assert_eq!(open(), 10);
+            }
+        }
+        let secs = MarketCorner::get().show_id_within.secs() + 5 * DAY;
+        for n in 0..20 {
+            end_block();
+            start_block(3 + n, secs + 6 * u64::from(n));
+        }
+        assert_eq!((sale(1).stage, open()), (Stage::Refunded, 10));
+    });
+}
+
+/// A new member who forgets the claim that ends the hold is paid all the
+/// same, and the buyer's Capita are not held for ever; free to sell what they
+/// like they are only after it.
+#[test]
+fn the_hold_ends_by_the_clock_for_what_was_sold() {
+    market(|| {
+        assert_ok!(act(SELLER, offer(1)));
+        compared(SELLER, 1);
+        assert_ok!(act(BUYER, buy(1, 1, 1)));
+        assert_ok!(act(SELLER, Trade::sent { number: 0 }));
+        assert_ok!(act(BUYER, Trade::confirm { number: 0 }));
+        end_block();
+        start_block(3, 20 * DAY);
+        shows_id(SELLER);
+        let until = |secs: u64| {
+            pallet_capita::Accounts::<Runtime>::mutate(first(SELLER), |state| {
+                state.as_mut().unwrap().held_until =
+                    Some(Timestamp::from_secs(Capita::now().secs() + secs));
+            });
+        };
+        until(60);
+        assert!(act(BUYER, Trade::settle { number: 0 }).is_err());
+        until(0);
+        assert_eq!(
+            act(BUYER, buy(1, 2, 90)),
+            Err(pallet_capita_market::Error::<Runtime>::AboveStep.into())
+        );
+        let had = cents_of(SELLER);
+        assert_ok!(act(BUYER, Trade::settle { number: 0 }));
+        assert_eq!((sale(0).stage, cents_of(SELLER)), (Stage::Paid, had + 1));
+    });
+}
+
+/// Judged stolen, an altered copy stands in nobody's name. The place it
+/// leaves behind sells nothing, also when the ban is over.
+#[test]
+fn a_stolen_copy_is_not_sold_from_the_place_it_had() {
+    market(|| {
+        let root = RuntimeOrigin::root;
+        assert_ok!(act(BUYER, offer(7)));
+        compared(BUYER, 7);
+        assert_ok!(act(SELLER, offer(1)));
+        let item = ContentHash([1; 32]);
+        let case = pallet_capita_works::CaseOf::<Runtime>::get(first(SELLER), item).unwrap();
+        found(SELLER, 1, Finding::Alike(ContentHash([7; 32])));
+        let me = RuntimeOrigin::signed(device(SELLER).2);
+        assert_ok!(crate::Works::object(me, case, [1; 32]));
+        assert_ok!(crate::Works::decide(root(), case, Verdict::Stolen, [0; 32]));
+        assert_ok!(crate::Works::forgive(root(), device(SELLER).2));
+        let place = pallet_capita_works::Places::<Runtime>::get(first(SELLER), item);
+        assert_eq!(place, Some(1));
+        assert_eq!(
+            act(BUYER, buy(1, 1, 1)),
+            Err(pallet_capita_market::Error::<Runtime>::SellerNotVerified.into())
+        );
     });
 }

@@ -1218,6 +1218,8 @@ pub struct CornerRules {
     pub show_id_within: Rule<Span>,
     /// Whether an e-mail address must be proven to sell without an ID.
     pub needs_email: Rule<bool>,
+    /// All files of a seller without an ID, in bytes.
+    pub seller_file_bytes: Rule<u32>,
 }
 
 impl CornerRules {
@@ -3490,6 +3492,11 @@ impl RuleSet {
         ] {
             lines.push(value(path, number, number.value.to_string()));
         }
+        lines.push(value(
+            "market.corner.seller_file_bytes",
+            &c.seller_file_bytes,
+            c.seller_file_bytes.value.to_string(),
+        ));
         lines.push(value(
             "market.corner.step",
             &c.step,

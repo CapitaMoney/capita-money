@@ -145,14 +145,32 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
   /**
    * How the account may sell (`Sellers::selling`, runtime/src/market.rs):
    * "freely" – a verified person –, "corner" – in the 1-cent corner alone
-   * (ADR 0153) –, "no-id" or "no-email": not before that is shown. A ban or
-   * a locked account is another matter; the ledger says so.
+   * (ADR 0153) –, "no-id" or "no-email": not before that is shown, "no-longer":
+   * the verification ran out, and hosts show nothing until it is renewed,
+   * "no-member-yet": the hold of a new member, until the claim that ends it. A ban or a locked account is
+   * another matter; the ledger says so.
    */
   async function selling() {
-    const a = C.decodeAccount(await D.read(C.at.capitaAccount(fromHex(me()))));
-    if (a?.person && a.heldUntil === null) return "freely";
+    const a = await account(), now = Date.now() / 1000;
+    if (a?.person) {
+      if (!a.level || (a.levelUntil !== null && now >= a.levelUntil)) return "no-longer";
+      if (a.heldUntil === null) return "freely";
+      return rules.corner.withoutId ? "corner" : "no-member-yet";
+    }
     if (!rules.corner.withoutId) return "no-id";
-    return a?.person || !rules.corner.needsEmail || a?.years.proven.includes("email") ? "corner" : "no-email";
+    return !rules.corner.needsEmail || a?.years.proven.includes("email") ? "corner" : "no-email";
+  }
+  const account = async () => C.decodeAccount(await D.read(C.at.capitaAccount(fromHex(me()))));
+  /** Until when the earnings of a work are held (seconds); of a package as long as those of its newest work. */
+  async function heldUntil(item) {
+    const works = M.decodePackage(await D.read(M.at.packed(fromHex(item))))?.works ?? [item];
+    const all = await Promise.all(works.map(async (w) => M.decodeWork(await D.read(M.at.work(fromHex(w))))?.registered ?? 0));
+    return Math.max(...all) + rules.earningsHoldDays * 86400;
+  }
+  /** Of these sales the ones the ledger would pay now if their seller were known, the oldest first. */
+  async function payable(sales) {
+    const items = new Map(await Promise.all([...new Set(sales.map((s) => s.item))].map(async (i) => [i, await heldUntil(i)])));
+    return sales.filter((s) => items.get(s.item) <= Date.now() / 1000).sort((a, b) => a.number - b.number);
   }
   /** The own places: { places (open now), taken, free (the lowest free one, or null), buyers }. */
   async function shop() {
@@ -313,31 +331,37 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
      * goes there next costs at most `free` steps; `free: null`: no place
      * until one more person buys. `waiting`: the own earnings that wait for
      * the ID: { cents, sales: [number], until } – `until` (seconds): when
-     * the first of them goes back to its buyer, null once the ID is shown.
+     * the first of them goes back to its buyer. Once the ID is shown: those
+     * `collect` brings, and `until` is null.
      */
     async corner() {
       const [how, there, all] = [await selling(), await shop(), await this.sales()];
-      const wait = all.filter((s) => s.mine === "sold" && s.stage === "accepted");
-      const known = !!C.decodeAccount(await D.read(C.at.capitaAccount(fromHex(me()))))?.person;
+      const known = !!(await account())?.person, mine = all.filter((s) => s.mine === "sold" && s.stage === "accepted");
+      const wait = known ? await payable(mine) : mine.reverse(), end = (s) => Math.max(s.due, s.bought + rules.corner.showIdWithinDays * 86400);
       return {
         selling: how, step: rules.corner.step, days: rules.corner.showIdWithinDays, ...there,
-        waiting: { cents: wait.reduce((n, s) => n + s.amount, 0), sales: wait.map((s) => s.number), until: known || !wait.length ? null : Math.min(...wait.map((s) => s.due)) },
+        waiting: { cents: wait.reduce((n, s) => n + s.amount, 0), sales: wait.map((s) => s.number), until: known || !wait.length ? null : Math.min(...wait.map(end)) },
       };
     },
     /**
      * The ID is shown: asks the ledger for the earnings that waited, 20 with
-     * one confirmation. Answers { cents: what was paid, left: the sales it
-     * did not pay (yet) }. What is not collected the ledger pays by itself,
-     * later.
+     * one confirmation, the oldest first. Those of a new work are held a while
+     * for everybody; they are not asked for. Answers { cents: what was paid,
+     * left: the sales that still wait }. What is not collected the ledger
+     * pays by itself, later.
      */
     async collect() {
       const waiting = async () => (await this.sales()).filter((s) => s.mine === "sold" && s.stage === "accepted");
-      if (await selling() !== "freely") throw fail("no-id");
-      const all = await waiting();
+      const a = await account();
+      if (!a?.person) throw fail("no-id");
+      // By the clock, as the ledger pays (`receives`, runtime/src/market.rs).
+      if (a.heldUntil !== null && Date.now() / 1000 < a.heldUntil) throw fail("no-member-yet");
+      const all = await payable(await waiting());
       for (let i = 0; i < all.length; i += M.MOST_AT_ONCE) {
         const some = all.slice(i, i + M.MOST_AT_ONCE);
-        const now = () => Promise.all(some.map((s) => purchase(s.number)));
-        await act(M.settleMany(some.map((s) => s.number)), "Collect your earnings", async () => (await now()).some((p) => p?.stage !== "accepted") || null);
+        const moved = async () => (await Promise.all(some.map((s) => purchase(s.number)))).some((p) => p?.stage !== "accepted") || null;
+        // Nothing of these: the next ones may be paid all the same.
+        await act(M.settleMany(some.map((s) => s.number)), "Collect your earnings", moved).catch((e) => { if (e.code !== "refused") throw e; });
       }
       const [then, left] = [await Promise.all(all.map((s) => purchase(s.number))), (await waiting()).map((s) => s.number)];
       return { cents: then.reduce((n, p) => n + (p?.stage === "paid" ? p.amount : 0), 0), left };
@@ -366,13 +390,14 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
     /**
      * Out of the corner again, at most 20; for who has shown an ID. The
      * offers first: hosts take none that names a place the ledger does not
-     * have. A package of the corner that holds one of them goes out as well.
+     * have. A package of the corner that holds one of them goes out as well,
+     * and so does what was taken down: it still is on the list.
      */
     async outOf(ids) {
       const all = [].concat(ids);
       if (!all.length || all.length > M.MOST_AT_ONCE || new Set(all).size !== all.length) throw fail("field", "works");
       if (await selling() !== "freely") throw fail("in-corner");
-      const own = (await read("own", me())).filter((o) => !o.removed && o.offer.corner && (all.includes(o.offer.id) || o.offer.parts?.some((p) => all.includes(p))));
+      const own = (await read("own", me())).filter((o) => o.offer.corner && (all.includes(o.offer.id) || o.offer.parts?.some((p) => all.includes(p))));
       if (own.length) await change({ put: own.map((o) => ({ ...o.offer, corner: null })) });
       const there = async () => (await Promise.all(all.map(placeOf))).flatMap((p, i) => (p === null ? [] : [all[i]]));
       const now = await there();
@@ -422,7 +447,9 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
       const fits = offer.price <= steps * rules.corner.step;
       offer.corner = steps && fits ? steps : null;
       // Who has shown no ID sells nothing outside the corner, and nothing in it for more.
-      if (offer.corner === null && await selling() !== "freely") throw steps ? fail("field", "price") : fail("no-id");
+      const how = await selling();
+      if (how.startsWith("no-")) throw fail(how);
+      if (offer.corner === null && how === "corner") throw steps ? fail("field", "price") : fail("no-id");
       // The registry never forgets a package: first all that could keep it
       // off the shelf, or its buyers from their keys.
       if (offer.age !== least && !(least !== null && offer.age > least) && !(least === null && offer.age === Math.max(...rules.ages))) throw fail("field", "age");

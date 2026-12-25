@@ -33,9 +33,9 @@ impl pallet_capita_quota::Senders<AccountId, RuntimeCall> for WhoSends {
     /// - The key of the authority (sudo on the test chains) is the one
     ///   service: it keeps the lists and the rules, and is not counted.
     /// - A holder (ADR 0101), or somebody appointed to be one, counts as a
-    ///   person for the calls of that duty and for nothing else. So does a
-    ///   seller without an ID who answers a purchase (ADR 0153): as often as
-    ///   people buy.
+    ///   person for the calls of that duty and for nothing else.
+    /// - A seller without an ID who answers a purchase (ADR 0153) sends as
+    ///   often as a person, counted apart.
     /// - An account bound to a person – verified once by a document check –
     ///   is that person, also while its claim has lapsed or it is locked:
     ///   one person, one quota.
@@ -53,11 +53,10 @@ impl pallet_capita_quota::Senders<AccountId, RuntimeCall> for WhoSends {
         );
         if pallet_sudo::Key::<Runtime>::get().as_ref() == Some(who) {
             Sender::Service
-        } else if (duty && Holders::is_known(who))
-            || call.is_some_and(|call| answers_a_buyer(who, call))
-            || Capita::has_person(&Capita::id(who.clone()))
-        {
+        } else if (duty && Holders::is_known(who)) || Capita::has_person(&Capita::id(who.clone())) {
             Sender::Person
+        } else if call.is_some_and(|call| answers_a_buyer(who, call)) {
+            Sender::Answer
         } else {
             Sender::NewKey
         }

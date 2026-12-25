@@ -129,6 +129,10 @@ pub mod pallet {
     #[pallet::storage]
     pub type Used<T: Config> = StorageMap<_, Blake2_128Concat, T::AccountId, Usage, ValueQuery>;
 
+    /// The same of answers to buyers, by sellers without an ID.
+    #[pallet::storage]
+    pub type Answered<T: Config> = StorageMap<_, Blake2_128Concat, T::AccountId, Usage, ValueQuery>;
+
     /// Transactions of keys without a person in the block of that number.
     #[pallet::storage]
     pub type NewKeysInBlock<T: Config> = StorageValue<_, (BlockNumberFor<T>, u32), ValueQuery>;
@@ -187,7 +191,7 @@ pub mod pallet {
             let admitted = Self::admit(who, call, in_block)?;
             Ok(match (admitted.sender, admitted.counted) {
                 (Sender::Service, _) | (_, None) => SERVICE_PRIORITY,
-                (Sender::Person, Some((today, limit))) => PERSON_PRIORITY
+                (Sender::Person | Sender::Answer, Some((today, limit))) => PERSON_PRIORITY
                     .saturating_add(TransactionPriority::from(admitted.usage.left(today, limit))),
                 (Sender::NewKey, Some((today, limit))) => {
                     TransactionPriority::from(admitted.usage.left(today, limit))
@@ -209,7 +213,11 @@ pub mod pallet {
                 .usage
                 .spend(today, limit)
                 .ok_or(InvalidTransaction::Custom(USED_UP))?;
-            Used::<T>::insert(who, usage);
+            if admitted.sender == Sender::Answer {
+                Answered::<T>::insert(who, usage);
+            } else {
+                Used::<T>::insert(who, usage);
+            }
             if admitted.sender == Sender::NewKey {
                 let count = Self::new_keys_in_block().saturating_add(1);
                 NewKeysInBlock::<T>::put((frame_system::Pallet::<T>::block_number(), count));
@@ -240,7 +248,11 @@ pub mod pallet {
                 }
             }
             let today = Self::today();
-            let usage = Used::<T>::get(who);
+            let usage = if sender == Sender::Answer {
+                Answered::<T>::get(who)
+            } else {
+                Used::<T>::get(who)
+            };
             if usage.left(today, limit) == 0 {
                 return Err(InvalidTransaction::Custom(USED_UP));
             }

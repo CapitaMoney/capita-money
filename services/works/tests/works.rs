@@ -18,7 +18,7 @@ use capita_goods::case::{Case, Check, Finding, Stage};
 use capita_goods::fingerprint::ContentHash;
 use capita_prints::Unreadable;
 use capita_safe::forbidden::{HashList, NoList};
-use capita_works_service::chain::{case_key, transaction_hex, work_key, Entry, Ledger};
+use capita_works_service::chain::{case_key, place_key, transaction_hex, work_key, Entry, Ledger};
 use capita_works_service::check::{Checker, Refusal, Settings};
 use capita_works_service::hex;
 use capita_works_service::reader::{Apart, Here, Read, Reader, Wanted};
@@ -49,6 +49,9 @@ impl Ledger for &Book {
     }
     fn work(&self, item: &ContentHash) -> Result<Option<Entry>, String> {
         Ok(self.works.lock().unwrap().get(item).cloned())
+    }
+    fn place(&self, _: &AccountId, _: &ContentHash) -> Result<Option<u16>, String> {
+        Ok(None)
     }
     fn bring(&self, transaction: &str) -> Result<(), String> {
         if *self.down.lock().unwrap() {
@@ -398,6 +401,10 @@ fn the_bytes_are_those_of_the_chain() {
     assert_eq!(
         hex(&work_key(&ContentHash([2; 32]))),
         include_str!("work-2.key").trim()
+    );
+    assert_eq!(
+        hex(&place_key(&AccountId([9; 32]), &ContentHash([2; 32]))),
+        include_str!("place-9-2.key").trim()
     );
     let check = Check {
         service: 3,

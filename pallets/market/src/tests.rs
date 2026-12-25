@@ -819,3 +819,49 @@ fn a_buyer_without_an_id_or_a_refund_opens_no_place() {
         assert!(with(|l| l.bought.is_empty()));
     });
 }
+
+/// A friend buys, says yes and has the Capita back: the place closes again.
+#[test]
+fn a_sale_given_back_after_the_buyers_yes_is_none_for_the_ladder() {
+    corner(|| {
+        let n = delivered(1, 0);
+        assert_ok!(Market::confirm(origin(BUYER), n));
+        assert_eq!(with(|l| (l.bought.len(), l.returned.len())), (1, 0));
+        assert_ok!(Market::give_back(origin(NEW), n));
+        assert_eq!(with(|l| l.returned.clone()), vec![n]);
+        // Never the buyer's for good: nothing to take back.
+        let n = delivered(2, 0);
+        assert_ok!(Market::give_back(origin(NEW), n));
+        assert_eq!(with(|l| l.returned.len()), 1);
+    });
+}
+
+/// Also what the market itself found: waited out as nobody, served as
+/// somebody; two keys of one person have one record.
+#[test]
+fn violations_in_sales_wait_for_the_person_as_well() {
+    use capita_core::types::Timestamp;
+    use capita_goods::sanction::{Offence, Record};
+    corner(|| {
+        let bad = |who: u8| {
+            let mut record = Sellers::<Test>::get(cid(who)).unwrap_or(Record::CLEAN);
+            let now = Timestamp::from_secs(with(|l| l.now));
+            for _ in 0..2 {
+                record
+                    .apply(Seller::get(), Offence::NotAsDescribed, now)
+                    .unwrap();
+            }
+            Sellers::<Test>::insert(cid(who), record);
+        };
+        let until = || Sellers::<Test>::get(cid(NEW)).unwrap().selling_until;
+        bad(NEW);
+        let old = until().unwrap();
+        day(300);
+        Market::known(&cid(NEW));
+        assert_eq!(until().unwrap().secs(), old.secs() + 300 * DAY);
+        bad(SELLER);
+        Market::joined(&cid(SELLER), &cid(NEW));
+        assert_eq!(Sellers::<Test>::get(cid(NEW)), None);
+        assert_eq!(Sellers::<Test>::get(cid(SELLER)).unwrap().position, 4);
+    });
+}

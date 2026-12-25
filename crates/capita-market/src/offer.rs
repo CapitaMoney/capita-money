@@ -12,11 +12,13 @@ use crate::rules::MarketRules;
 use crate::{Fault, Hash};
 
 /// Version byte of the encoding.
-const VERSION: u8 = 5;
+const VERSION: u8 = 6;
 /// The byte of an offer without an age mark.
 const NO_AGE: u8 = u8::MAX;
 /// The byte of an offer without a label.
 const NO_LABEL: u8 = 0;
+/// The number of an offer outside the 1-cent corner.
+const NO_CORNER: u16 = 0;
 /// The highest price: beyond every wallet, below every overflow.
 pub const MAX_PRICE: u64 = 100_000_000_000;
 /// Most zones a seller names for the cash postage.
@@ -200,6 +202,10 @@ pub struct Offer {
     /// their own offers, in the order the seller likes. Empty: no package.
     /// Files and samples stand at those offers.
     pub parts: Vec<[u8; 32]>,
+    /// In the 1-cent corner (ADR 0153): how many steps it costs at most. For
+    /// a work its place on the ledger, for a package the sum of its works'.
+    /// `None`: not there.
+    pub corner: Option<u16>,
 }
 
 fn is_country(c: [u8; 2]) -> bool {
@@ -271,6 +277,7 @@ impl Offer {
         for part in &self.parts {
             out.extend_from_slice(part);
         }
+        out.extend_from_slice(&self.corner.unwrap_or(NO_CORNER).to_le_bytes());
         Ok(out)
     }
 
@@ -344,6 +351,7 @@ impl Offer {
         for _ in 0..count {
             parts.push(r.array("part")?);
         }
+        let corner = u16::from_le_bytes(r.array("corner")?);
         r.end("offer")?;
         Ok(Self {
             id,
@@ -368,6 +376,7 @@ impl Offer {
             age: (age != NO_AGE).then_some(age),
             label: (label != NO_LABEL).then_some(label),
             parts,
+            corner: (corner != NO_CORNER).then_some(corner),
         })
     }
 
@@ -430,6 +439,7 @@ impl Offer {
         let labelled = |l: u8| self.kind == Kind::Work && LABELS.iter().any(|(c, _)| *c == l);
         field(self.label.is_none_or(labelled), "label")?;
         self.check_parts()?;
+        self.check_corner(rules)?;
         self.check_ways()?;
         if !self.declared {
             return Err(Fault::NotDeclared);
@@ -453,6 +463,24 @@ impl Offer {
         }
     }
 
+    /// In the corner stand digital works, for no more than their place
+    /// allows. That the place is theirs says the ledger
+    /// ([`crate::chain::Ledger::work`]).
+    fn check_corner(&self, rules: &MarketRules) -> Result<(), Fault> {
+        let Some(steps) = self.corner else {
+            return Ok(());
+        };
+        if self.kind != Kind::Work
+            || !(1..=rules.corner.most_steps(self.parts.len())).contains(&steps)
+        {
+            return Err(Fault::Field("corner"));
+        }
+        if self.price > rules.corner.step.saturating_mul(steps.into()) {
+            return Err(Fault::Field("price"));
+        }
+        Ok(())
+    }
+
     /// Whether it is a package.
     #[must_use]
     pub fn is_package(&self) -> bool {
@@ -465,15 +493,17 @@ impl Offer {
     /// be for adults only (`safety.unmarked_hidden`), so a marked package
     /// takes it only with the highest mark; it may also be shown to all, so
     /// an unmarked package takes none that is marked for some. `ages`: the
-    /// marks there are. Every other offer fits.
+    /// marks there are. A package stands in the 1-cent corner only with works
+    /// that do, for what they may cost together. Every other offer fits.
     ///
     /// # Errors
-    /// [`Fault::Field`]: „parts" or „age".
+    /// [`Fault::Field`]: „parts", „age" or „corner".
     pub fn goes_with<'a>(
         &self,
         ages: &[u8],
         alone: impl Fn(&[u8; 32]) -> Option<&'a Self>,
     ) -> Result<(), Fault> {
+        let mut steps = Some(0_u16);
         for part in &self.parts {
             let work = alone(part).filter(|o| !o.is_package() && o.work.is_some());
             let work = work.ok_or(Fault::Field("parts"))?;
@@ -486,6 +516,10 @@ impl Offer {
             if !fits {
                 return Err(Fault::Field("age"));
             }
+            steps = steps.zip(work.corner).and_then(|(a, b)| a.checked_add(b));
+        }
+        if self.is_package() && self.corner.is_some() && self.corner != steps {
+            return Err(Fault::Field("corner"));
         }
         Ok(())
     }

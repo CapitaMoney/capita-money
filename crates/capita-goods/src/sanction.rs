@@ -323,13 +323,16 @@ impl Record {
         }
     }
 
-    /// One record of two for the same person: all violations count, and the
-    /// longer ban of each kind stays.
+    /// One record of two for the same person: all violations count that have
+    /// not run out by `now`, and the longer ban of each kind stays.
     #[must_use]
-    pub fn with(&self, other: &Self) -> Self {
+    pub fn with(&self, other: &Self, ladder: Ladder, now: Timestamp) -> Self {
+        // A clock that cannot be read forgives nothing.
+        let counts = |r: &Self| r.position_at(ladder, now).unwrap_or(r.position);
+        let position = counts(self).saturating_add(counts(other));
         Self {
-            position: self.position.saturating_add(other.position),
-            last: self.last.max(other.last),
+            position,
+            last: self.last.max(other.last).filter(|_| position > 0),
             selling_until: self.selling_until.max(other.selling_until),
             full_until: self.full_until.max(other.full_until),
         }

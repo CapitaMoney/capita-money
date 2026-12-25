@@ -85,8 +85,11 @@ impl crate::Goods for Registry {
     fn corner(item: &[u8; 32], _: &CoreId) -> Option<Amount> {
         (item[0] == CORNER).then(|| Amount::from_cents(item[1].into()))
     }
-    fn bought(item: &[u8; 32], seller: &CoreId, buyer: &CoreId, amount: Amount) {
+    fn bought(item: &[u8; 32], seller: &CoreId, buyer: &CoreId, amount: Amount, _: u64) {
         with(|s| s.bought.push((*item, *seller, *buyer, amount.cents())));
+    }
+    fn returned(_: &CoreId, _: &CoreId, sale: u64) {
+        with(|s| s.returned.push(sale));
     }
     fn allows(account: &CoreId, action: Action, _: Timestamp) -> bool {
         *account != CoreId([66; 32]) || action.banned_from().is_none()
@@ -114,6 +117,7 @@ pub struct State {
     /// Shown an ID, and in the hold of a new member.
     pub in_hold: Vec<CoreId>,
     pub bought: Vec<([u8; 32], CoreId, CoreId, u64)>,
+    pub returned: Vec<u64>,
 }
 
 thread_local! {
@@ -152,6 +156,9 @@ impl crate::Ledger for Book {
     }
     fn verified(account: &CoreId) -> bool {
         with(|l| l.members.contains(account))
+    }
+    fn receives(account: &CoreId) -> bool {
+        Self::verified(account)
     }
     fn known(account: &CoreId) -> bool {
         Self::verified(account) || with(|l| l.in_hold.contains(account))

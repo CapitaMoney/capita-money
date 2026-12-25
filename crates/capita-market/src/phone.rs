@@ -535,12 +535,13 @@ impl<T: Transport, K: Keep> Phone<T, K> {
             };
             return Ok(self.know(me, &known)?);
         }
-        let bytes = checked_offers(from, &self.catalog, &self.ledger, &signed).await?;
+        let (bytes, seller) = checked_offers(from, &self.catalog, &self.ledger, &signed).await?;
         let straight = signed.shelf.follows(&known.head);
         let changed = here.is_some_and(|h| h != known.head);
         if straight && !changed {
             let at = signed.shelf.version;
-            self.catalog.put(signed, &bytes, false, self.ledger.now())?;
+            self.catalog
+                .put(signed, &bytes, false, &seller, self.ledger.now())?;
             let own = self.catalog.own(me);
             let offers = ids(own.iter().map(AsRef::as_ref))?;
             let known = Known {
@@ -698,13 +699,14 @@ impl<T: Transport, K: Keep> Phone<T, K> {
             return Err(Fault::Outdated);
         }
         let now = self.ledger.now();
-        let first = self.ledger.shelf(&signed, self.catalog.audience()).await?;
+        let (rules, audience) = (self.catalog.rules(), self.catalog.audience());
+        let seller = self.ledger.shelf(&signed, rules, audience).await?;
         let missing: BTreeSet<Hash> = self.catalog.missing(&signed).into_iter().collect();
         let mut bytes = BTreeMap::new();
         for offer in offers {
             let hash = offer.hash()?;
             if missing.contains(&hash) {
-                self.ledger.work(offer, &first).await?;
+                self.ledger.work(offer, &seller).await?;
             }
             bytes.insert(hash, offer.to_bytes()?);
         }
@@ -719,7 +721,7 @@ impl<T: Transport, K: Keep> Phone<T, K> {
             },
             None => known,
         };
-        self.catalog.put(signed, &bytes, true, now)?;
+        self.catalog.put(signed, &bytes, true, &seller, now)?;
         // From here on the list held here is this phone's own.
         self.know(&me, &known)?;
         self.branches().remove(&me);
@@ -1032,13 +1034,14 @@ impl<T: Transport, K: Keep> Phone<T, K> {
             .offer(seller, offer, now)
             .ok_or(Fault::Gone)?
             .offer;
-        self.ledger
+        let who = self
+            .ledger
             .ready(&signed, &found, rules, self.catalog.audience())
             .await?;
         // What the ledger would refuse in a package is said before paying.
         let shelf = self.catalog.own(seller);
         let parts = shelf.iter().filter(|o| found.parts.contains(&o.id));
-        self.ledger.works(seller, parts.map(AsRef::as_ref)).await?;
+        self.ledger.works(&who, parts.map(AsRef::as_ref)).await?;
         if choice.delivery == Delivery::Shipping
             && choice.country.and_then(|c| found.postage_to(c)).is_none()
         {

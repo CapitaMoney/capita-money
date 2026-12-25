@@ -187,7 +187,7 @@ fn base64(bytes: &[u8]) -> String {
 /// What was heard of a sound.
 struct Heard {
     print: Vec<u32>,
-    /// Not silence.
+    /// Not silence, as far as the print goes.
     loud: bool,
     /// Its whole length.
     seconds: u32,
@@ -267,14 +267,17 @@ fn heard(
         let mut buffer =
             SampleBuffer::<i16>::new(u64::try_from(heard.capacity()).unwrap_or(0), spec);
         buffer.copy_interleaved_ref(heard);
-        loud = loud || buffer.samples().iter().any(|s| s.unsigned_abs() > 64);
         let left = most.map_or(usize::MAX, |most| {
             let all = u64::from(most).saturating_mul(spec.rate.into());
             let left = all.saturating_sub(samples).saturating_mul(channels.into());
             usize::try_from(left).unwrap_or(usize::MAX)
         });
         let heard = buffer.samples();
-        printer.consume(heard.get(..left.min(heard.len())).unwrap_or_default());
+        let heard = heard.get(..left.min(heard.len())).unwrap_or_default();
+        // Of the part the print is made of: a song after two minutes of
+        // silence has the print of silence.
+        loud = loud || heard.iter().any(|s| s.unsigned_abs() > 64);
+        printer.consume(heard);
         samples = samples.saturating_add(
             u64::try_from(buffer.samples().len())
                 .unwrap_or(u64::MAX)
@@ -301,7 +304,8 @@ fn heard(
 
 /// Whether the first bytes are those of a sound or video known here. The
 /// reader itself would search a whole book for the beginning of a song.
-fn is_media(bytes: &[u8]) -> bool {
+#[must_use]
+pub fn is_media(bytes: &[u8]) -> bool {
     let at =
         |from: usize, mark: &[u8]| bytes.get(from..from.saturating_add(mark.len())) == Some(mark);
     at(0, b"ID3")

@@ -279,6 +279,8 @@ test("without an ID: each work gets its place, and costs no more than that allow
   buyers = 1; shop();
   list = await up.run();
   assert.deepEqual([states(list).at(-2), states(list).at(-1), list[3].corner], ["done", "ready", 4]);
+  // Out of the corner again, a work costs what was asked for it.
+  assert.equal(list[0].lowered, 2);
   // The ID is shown: the next one is a work like any other, the others stay where they are.
   w.seller(verified());
   w.offer = offer;

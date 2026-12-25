@@ -20,6 +20,21 @@ const ME = "0a".repeat(32), OTHER = "0b".repeat(32);
 const place2 = (n) => Uint8Array.of(n & 255, n >> 8);
 const work = (n, more = {}) => ({ hash: id(200 + n), removed: null, offer: { id: id(n), kind: "work", category: 1, title: `Song ${n}`, lang: "de", price: n, age: 0, work: { id: id(100 + n), bytes: 9 }, parts: [], corner: null, ...more } });
 const corner = { ...RULES.corner, withoutId: true };
+/** A work of mine registered at `secs`. */
+const workOf = (secs) => {
+  const b = new Uint8Array(73);
+  b.set(fromHex(ME), 0);
+  new DataView(b.buffer).setBigUint64(32, BigInt(secs), true);
+  return b;
+};
+
+/** `fn` at a moment of the device's clock (seconds). */
+async function at(secs, fn) {
+  const real = Date.now;
+  Date.now = () => secs * 1000;
+  try { return await fn(); } finally { Date.now = real; }
+}
+const DAY = 86400, T = 1_800_700_000;
 
 /** A phone, and a ledger that gives places and pays. */
 function phone({ account = withoutId(), own = [], buyers = 0, rules = { corner } } = {}) {
@@ -40,13 +55,15 @@ function phone({ account = withoutId(), own = [], buyers = 0, rules = { corner }
     w.state.set(h(M.at.place(me, fromHex(item))), place2(n));
     w.write();
   };
-  w.sale = (number, amount, stage, { seller = ME, due = 5000 } = {}) => {
+  w.sale = (number, amount, stage, { seller = ME, due = 5000, bought = 0, item = id(1) } = {}) => {
     const s = bytes(vectors.purchases[0]), v = new DataView(s.buffer);
     s.set(fromHex(seller === ME ? OTHER : ME), 0);
     s.set(fromHex(seller), 32);
     v.setBigUint64(128, BigInt(amount), true);
     s[137] = M.STAGES.indexOf(stage);
     v.setBigUint64(147, BigInt(due), true);
+    v.setBigUint64(139, BigInt(bought), true);
+    s.set(fromHex(item), 64);
     w.state.set(h(M.at.purchase(number)), s);
     w.state.set(h(M.at.salesOf(me)) + hex(new Uint8Array(8)) + hex(new Uint8Array(new BigUint64Array([BigInt(number)]).buffer)), Uint8Array.of());
   };
@@ -116,9 +133,14 @@ test("how somebody may sell: as the runtime decides it", async () => {
   assert.equal(await how(withoutId(false)), "no-email");
   assert.equal(await how(withoutId(false), { corner: { ...corner, needsEmail: false } }), "corner");
   // In the new-member hold: known, so no address is asked for.
-  assert.equal(await how(inHold()), "corner");
+  const during = 1_800_000_100, after = 1_800_604_800, lapsed = 1_825_920_000;
+  assert.equal(await at(during, () => how(inHold())), "corner");
+  assert.equal(await at(after, () => how(inHold())), "corner", "over, but not claimed since");
+  // The ledger would let them, the hosts show nothing of theirs.
+  assert.equal(await at(lapsed, () => how(verified())), "no-longer");
   // The switch is off, as in the rules of today.
-  for (const a of [withoutId(), inHold()]) assert.equal(await how(a, {}), "no-id");
+  assert.equal(await how(withoutId(), {}), "no-id");
+  assert.equal(await at(during, () => how(inHold(), {})), "no-member-yet");
   assert.equal(await how(verified(), {}), "freely");
 });
 
@@ -127,15 +149,21 @@ test("a screen sees the places, and the earnings that wait", async () => {
   const empty = await w.engine.corner();
   assert.deepEqual(empty, { selling: "corner", step: 1, days: 60, places: 13, taken: 0, free: 1, buyers: 3, waiting: { cents: 0, sales: [], until: null } });
   [1, 2, 3].forEach((n) => w.give(id(n)));
-  w.sale(1, 3, "accepted", { due: 900 });
-  w.sale(2, 4, "accepted", { due: 700 });
+  // The one is held for its new work until 900, and waits for the ID longer.
+  w.sale(1, 3, "accepted", { due: 900, bought: 800 });
+  w.sale(2, 4, "accepted", { due: 700 + 60 * DAY, bought: 700 });
   w.sale(3, 50, "paid");
   w.sale(4, 60, "accepted", { seller: OTHER });
   const now = await w.engine.corner();
-  assert.deepEqual([now.taken, now.free, now.waiting], [3, 4, { cents: 7, sales: [2, 1], until: 700 }]);
+  assert.deepEqual([now.taken, now.free, now.waiting], [3, 4, { cents: 7, sales: [1, 2], until: 700 + 60 * DAY }]);
   // Known by now: nothing goes back to the buyers any more.
   w.seller(inHold());
   assert.equal((await w.engine.corner()).waiting.until, null);
+  // Shown, and one of them of a work too new to be paid to anybody.
+  w.state.set(h(M.at.work(fromHex(id(7)))), workOf(T - 3 * DAY));
+  w.sale(1, 3, "accepted", { item: id(7) });
+  assert.deepEqual((await at(T, () => w.engine.corner())).waiting, { cents: 4, sales: [2], until: null });
+  assert.equal((await at(T + 11 * DAY, () => w.engine.corner())).waiting.cents, 7);
   // Never more places than the rules allow, and a full shop has none free.
   const full = phone({ buyers: 500 });
   assert.equal((await full.engine.corner()).places, RULES.corner.most);
@@ -155,12 +183,20 @@ test("collecting: once the ID is shown, 20 at a time, and what is not paid is na
   };
   assert.deepEqual(await w.engine.collect(), { cents: 46, left: [7] });
   assert.deepEqual(w.acts.map((c) => [c[0], c[1], c[2] >> 2]), [[30, 10, 20], [30, 10, 5]]);
+  // The first twenty cannot be paid (a locked buyer each): the others are.
+  const jam = phone({ account: verified() });
+  for (let n = 1; n <= 22; n++) jam.sale(n, 2, "accepted");
+  jam.onAct = (call) => { if (call[2] >> 2 === 2) [21, 22].forEach((n) => jam.sale(n, 2, "paid")); };
+  const got = await jam.engine.collect();
+  assert.deepEqual([got.cents, got.left.length], [4, 20]);
+  // A work too new: not even asked for.
+  const fresh = phone({ account: verified() });
+  fresh.state.set(h(M.at.work(fromHex(id(1)))), workOf(T - DAY));
+  fresh.sale(1, 2, "accepted");
+  assert.deepEqual([await at(T, () => fresh.engine.collect()), fresh.acts.length], [{ cents: 0, left: [1] }, 0]);
   // Nothing waits: nothing is asked for.
   const none = phone({ account: verified() });
   assert.deepEqual([await none.engine.collect(), none.acts.length], [{ cents: 0, left: [] }, 0]);
-  const stuck = phone({ account: verified() });
-  stuck.sale(1, 2, "accepted");
-  await assert.rejects(stuck.engine.collect(), { code: "refused" });
 });
 
 test("into the corner and out again, with the offers", async () => {

@@ -132,6 +132,7 @@ impl Chain {
         s.id = AccountId(account);
         s.person = Some(PersonId([seed; 32]));
         s.level_until = None;
+        s.held_until = None;
         if !verified {
             s.level.0 = 0;
         }
@@ -152,6 +153,36 @@ impl Chain {
             stolen: false,
         };
         self.put(entry("Works", "Works", &item), work.encode());
+    }
+
+    /// A verified person in the hold of a new member until `until`.
+    pub fn in_hold(&self, seed: u8, until: u64) -> Member {
+        let member = self.member(seed, true);
+        let at = entry("Capita", "Accounts", &member.account);
+        let bytes = self.values.lock().unwrap().get(&at).cloned().unwrap();
+        let mut s = AccountState::decode(&mut bytes.as_slice()).unwrap();
+        s.held_until = Some(Timestamp::from_secs(until));
+        self.put(at, s.encode());
+        member
+    }
+
+    /// An account nobody has shown an ID for.
+    pub fn nobody(&self, seed: u8) -> Member {
+        let member = self.member(seed, false);
+        let mut s = state();
+        s.id = AccountId(member.account);
+        s.person = None;
+        s.level.0 = 0;
+        s.level_until = None;
+        self.put(entry("Capita", "Accounts", &member.account), s.encode());
+        self.remove(&entry("Capita", "PersonAccount", &[seed; 32]));
+        member
+    }
+
+    /// Registers a work on place `n` of the seller's 1-cent corner.
+    pub fn place(&self, item: [u8; 32], seller: Account, n: u16) {
+        self.register(item, seller);
+        self.put(entry2("Works", "Places", &seller, &item), n.encode());
     }
 
     /// Registers a package of these works; its name.
@@ -240,6 +271,7 @@ pub fn bike(id: u8) -> Offer {
         age: None,
         label: None,
         parts: vec![],
+        corner: None,
     }
 }
 
@@ -266,5 +298,6 @@ pub fn song(id: [u8; 32]) -> Offer {
         age: None,
         label: None,
         parts: vec![],
+        corner: None,
     }
 }

@@ -173,11 +173,12 @@ pub mod pallet {
     pub type Places<T: Config> =
         StorageDoubleMap<_, Blake2_128Concat, CoreId, Blake2_128Concat, ContentHash, u16>;
 
-    /// Per seller and buyer (first keys): who opened a place by buying. Ends
+    /// Per seller and buyer (first keys): who opened a place by buying,
+    /// and with which sale. Ends
     /// where the ladder does.
     #[pallet::storage]
     pub type Buyers<T: Config> =
-        StorageDoubleMap<_, Blake2_128Concat, CoreId, Blake2_128Concat, CoreId, ()>;
+        StorageDoubleMap<_, Blake2_128Concat, CoreId, Blake2_128Concat, CoreId, u64>;
 
     /// Works on their way into it, by number.
     #[pallet::storage]
@@ -644,11 +645,7 @@ pub mod pallet {
             };
             let mut shop = Shops::<T>::get(seller).unwrap_or_default();
             shop.give_back(place);
-            if shop == Shop::default() {
-                Shops::<T>::remove(seller);
-            } else {
-                Shops::<T>::insert(seller, shop);
-            }
+            Self::keep_shop(&seller, shop);
             Self::deposit_event(Event::Left { item, seller });
         }
 
@@ -677,8 +674,13 @@ pub mod pallet {
             let stolen = known.as_ref().is_some_and(|w| w.stolen);
             let case = Case::new(seller, item, known.is_some(), stolen, &rules, now)
                 .map_err(Error::<T>::from)?;
-            // A place kept from an earlier try (a violation) serves again.
-            if selling == Selling::InCorner && !Places::<T>::contains_key(seller, item) {
+            if selling == Selling::InCorner {
+                // A place it has and is not registered: a violation took it
+                // for good. Handed in once more it would come free again.
+                ensure!(
+                    !Places::<T>::contains_key(seller, item),
+                    Error::<T>::HasPlace
+                );
                 Self::take_place(seller, item)?;
             }
             let number = NextCase::<T>::get();
@@ -887,9 +889,10 @@ pub mod pallet {
         }
 
         /// The most `item` of `seller` (first key) may cost in the 1-cent
-        /// corner; `None` if it does not stand there. A package costs at most
-        /// what its works may cost together, and stands there if all of them
-        /// do.
+        /// corner; `None` if it does not stand there, or is not registered as
+        /// theirs: a place outlasts the work that was taken from them. A
+        /// package costs at most what its works may cost together, and stands
+        /// there if all of them do.
         pub fn corner(item: &[u8; 32], seller: &CoreId) -> Option<Amount> {
             let rules = T::Corner::get();
             let price = |work: &ContentHash| Places::<T>::get(seller, work).map(|n| rules.price(n));
@@ -898,15 +901,17 @@ pub mod pallet {
                     .works
                     .iter()
                     .try_fold(Amount::ZERO, |sum, work| sum.checked_add(price(work)?).ok()),
-                None => price(&ContentHash(*item)),
+                None => Some(ContentHash(*item))
+                    .filter(|work| Self::registered_to(*work, seller))
+                    .and_then(|work| price(&work)),
             }
         }
 
         /// `buyer`, a verified person, has `item` of `seller` (first keys)
         /// for `amount`, and it will not be cancelled any more. If it was a
         /// sale of the corner and the first one to this buyer, the seller's
-        /// next place opens.
-        pub fn bought(item: &[u8; 32], seller: &CoreId, buyer: &CoreId, amount: Amount) {
+        /// next place opens. `sale` is its number.
+        pub fn bought(item: &[u8; 32], seller: &CoreId, buyer: &CoreId, amount: Amount, sale: u64) {
             let rules = T::Corner::get();
             let Some(shop) = Shops::<T>::get(seller).filter(|shop| shop.grows(&rules)) else {
                 return;
@@ -921,11 +926,32 @@ pub mod pallet {
                 ..shop
             };
             Shops::<T>::insert(seller, shop);
-            Buyers::<T>::insert(seller, buyer, ());
+            Buyers::<T>::insert(seller, buyer, sale);
             Self::deposit_event(Event::Grown {
                 seller: *seller,
                 open: shop.open(&rules),
             });
+        }
+
+        /// The buyer has the Capita of `sale` back after all: the place it
+        /// opened closes. What stands on a higher place stays; the seller
+        /// only gets no new one.
+        pub fn returned(seller: &CoreId, buyer: &CoreId, sale: u64) {
+            if Buyers::<T>::get(seller, buyer) != Some(sale) {
+                return;
+            }
+            Buyers::<T>::remove(seller, buyer);
+            let mut shop = Shops::<T>::get(seller).unwrap_or_default();
+            shop.buyers = shop.buyers.saturating_sub(1);
+            Self::keep_shop(seller, shop);
+        }
+
+        fn keep_shop(seller: &CoreId, shop: Shop) {
+            if shop == Shop::default() {
+                Shops::<T>::remove(seller);
+            } else {
+                Shops::<T>::insert(seller, shop);
+            }
         }
 
         /// Whether `account` (first key) has a shop in the corner. Works,
@@ -954,8 +980,9 @@ pub mod pallet {
             let Some(more) = Records::<T>::take(account) else {
                 return;
             };
+            let (ladder, now) = (T::Rules::get().ladder(), T::Accounts::now());
             Records::<T>::mutate(person, |record| {
-                *record = Some(record.unwrap_or(Record::CLEAN).with(&more));
+                *record = Some(record.unwrap_or(Record::CLEAN).with(&more, ladder, now));
             });
         }
 
@@ -1086,7 +1113,7 @@ pub mod pallet {
                     .checked_shl(u32::from(place).saturating_sub(1))
                     .unwrap_or(0);
             }
-            for (seller, _, ()) in Buyers::<T>::iter() {
+            for (seller, _, _) in Buyers::<T>::iter() {
                 let shop = shops.entry(seller).or_default();
                 shop.buyers = shop.buyers.saturating_add(1);
             }
