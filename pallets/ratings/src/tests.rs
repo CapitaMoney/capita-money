@@ -88,10 +88,7 @@ fn only_people_of_the_census_and_only_the_numbers_they_said() {
             nullifier,
             proof,
             ..
-        } = made(1, 699, read(1))
-        else {
-            unreachable!()
-        };
+        } = made(1, 699, read(1));
         let changed = crate::Call::report {
             month,
             report: read(2),
@@ -207,8 +204,10 @@ fn months_that_leave_wait_for_each_other() {
             Handed::<Test>::insert(699, tag(who, &ratings::scope(&CHAIN, 699)), ());
         }
         block(6);
-        assert_eq!(Leaving::<Test>::get().to_vec(), [699, 700]);
-        for _ in 0..4 {
+        assert_eq!(Leaving::<Test>::get().to_vec(), [700]);
+        assert_eq!(Handed::<Test>::iter_key_prefix(699).count(), 0);
+        assert_eq!(Handed::<Test>::iter_key_prefix(700).count(), 120);
+        for _ in 0..3 {
             block(6);
         }
         assert!(Leaving::<Test>::get().is_empty());
