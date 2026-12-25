@@ -77,7 +77,9 @@ pub struct Row {
     pub rated: [u16; MOST_KINDS],
 }
 
-/// What one phone says about a month.
+/// What one phone says about a month: about unverified writers, or about
+/// verified ones, or about the same people before and after. One of the
+/// three, so that nothing can be learned by laying them side by side.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(
     feature = "scale",
@@ -97,7 +99,8 @@ pub struct Report {
 pub struct Limits {
     /// How many kinds of ratings there are.
     pub kinds: u8,
-    /// Most messages of one row: nobody weighs more in the sum.
+    /// Messages of a row, no more and no fewer: everybody weighs the same in
+    /// the sum, and no number stands out by which a report could be known.
     pub per_row: u16,
 }
 
@@ -108,9 +111,9 @@ pub enum Bad {
     Bytes,
     /// Nothing was read.
     Empty,
-    /// More than the rules allow, more ratings than messages, or a kind
-    /// there is not.
-    TooMuch,
+    /// Not about one group, not as many messages as the rules say, more
+    /// ratings than messages, or a kind there is not.
+    Numbers,
 }
 
 impl Report {
@@ -157,17 +160,20 @@ impl Report {
         for row in &self.rows {
             let all: u32 = row.rated.iter().map(|n| u32::from(*n)).sum();
             let unknown = row.rated.iter().skip(usize::from(limits.kinds));
-            if row.read > limits.per_row
+            if (row.read != 0 && row.read != limits.per_row)
                 || all > u32::from(row.read)
                 || unknown.into_iter().any(|n| *n != 0)
             {
-                return Err(Bad::TooMuch);
+                return Err(Bad::Numbers);
             }
         }
-        if self.rows.iter().all(|row| row.read == 0) {
-            return Err(Bad::Empty);
+        match self.rows.map(|row| row.read > 0) {
+            [false, false, false, false] => Err(Bad::Empty),
+            [true, false, false, false]
+            | [false, true, false, false]
+            | [false, false, true, true] => Ok(()),
+            _ => Err(Bad::Numbers),
         }
-        Ok(())
     }
 }
 
@@ -317,13 +323,32 @@ mod tests {
 
     #[test]
     fn a_report_keeps_to_the_rules() {
-        assert_eq!(report(&[row(100, &[50, 0, 50])]).check(&LIMITS), Ok(()));
+        let (none, full) = (row(0, &[]), row(100, &[50, 0, 50]));
+        for (rows, good) in [
+            ([full, none, none, none], true),
+            ([none, full, none, none], true),
+            ([none, none, full, full], true),
+            // two things about one phone, or half a comparison
+            ([full, full, none, none], false),
+            ([none, full, full, full], false),
+            ([none, none, full, none], false),
+            ([none, none, none, full], false),
+        ] {
+            let is = report(&rows).check(&LIMITS);
+            assert_eq!(
+                is,
+                if good { Ok(()) } else { Err(Bad::Numbers) },
+                "{rows:?}"
+            );
+        }
         for (bad, why) in [
-            (row(101, &[]), Bad::TooMuch),
+            (row(101, &[]), Bad::Numbers),
+            // a number by which one could know the report again
+            (row(99, &[]), Bad::Numbers),
             // more ratings than messages: one message rated twice
-            (row(5, &[3, 3]), Bad::TooMuch),
-            (row(5, &[0, 0, 0, 1]), Bad::TooMuch),
-            (row(0, &[1]), Bad::TooMuch),
+            (row(100, &[51, 50]), Bad::Numbers),
+            (row(100, &[0, 0, 0, 1]), Bad::Numbers),
+            (row(0, &[1]), Bad::Numbers),
             (row(0, &[]), Bad::Empty),
         ] {
             assert_eq!(report(&[bad]).check(&LIMITS), Err(why), "{bad:?}");

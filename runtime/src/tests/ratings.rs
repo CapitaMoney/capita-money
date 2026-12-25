@@ -87,8 +87,8 @@ fn a_report_on_the_test_chain() {
         let genesis = crate::Ballot::chain();
         let mut report = Report::default();
         report.rows[1] = Row {
-            read: 300,
-            rated: [40, 0, 2, 0, 1, 0, 0, 0],
+            read: 20,
+            rated: [14, 0, 2, 0, 1, 0, 0, 0],
         };
         let scope = ratings::scope(&genesis, round.month);
         let digest = ratings::digest(&scope, &report.to_bytes());
@@ -102,7 +102,7 @@ fn a_report_on_the_test_chain() {
         });
         // Somebody on the way changes a number: the proof does not hold.
         let mut changed = report;
-        changed.rows[1].rated[3] = 40;
+        changed.rows[1].rated[3] = 3;
         let changed = RuntimeCall::Ratings(Call::report {
             month: round.month,
             report: changed,
@@ -114,8 +114,8 @@ fn a_report_on_the_test_chain() {
         assert_ok!(Executive::apply_extrinsic(bare.clone()).unwrap());
         assert!(Executive::apply_extrinsic(bare).is_err());
         let sums = Months::<Runtime>::get(round.month);
-        assert_eq!((sums.rows[1].raters, sums.rows[1].read), (1, 300));
-        assert_eq!(sums.rows[1].rated[..5], [40, 0, 2, 0, 1]);
+        assert_eq!((sums.rows[1].raters, sums.rows[1].read), (1, 20));
+        assert_eq!(sums.rows[1].rated[..5], [14, 0, 2, 0, 1]);
         end_block();
 
         let made = serde_json::to_string_pretty(&serde_json::json!({

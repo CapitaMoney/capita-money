@@ -519,7 +519,7 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
          \x20   /// Length of a month of ratings (`ratings.period`).\n\
          \x20   pub const RATINGS_PERIOD: capita_core::types::Duration =\n\
          \x20       capita_core::types::Duration::from_secs({ra_period});\n\
-         \x20   /// Messages in one row of a report (`ratings.per_row`).\n\
+         \x20   /// Messages in a row of a report, no more and no fewer (`ratings.per_row`).\n\
          \x20   pub const RATINGS_PER_ROW: u16 = {ra_row};\n\
          \x20   /// Fewest people in the census (`ratings.fewest_people`).\n\
          \x20   pub const RATINGS_FEWEST_PEOPLE: u32 = {ra_people};\n\

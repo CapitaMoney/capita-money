@@ -562,8 +562,9 @@ impl pallet_capita_ratings::Config for Runtime {
 }
 
 parameter_types! {
-    /// Below a ballot's and a petition's: reports never keep a vote out.
-    pub const RatingsPriority: u64 = 1 << 18;
+    /// The last of all: reports can wait for weeks, and keep out neither a
+    /// vote nor the first transaction of somebody new.
+    pub const RatingsPriority: u64 = 0;
     /// The rules of `ratings.*`. Kept in storage like `PetitionRules` (key
     /// `:RatingsRules:`), so that a test chain can try them.
     pub storage RatingsRules: pallet_capita_ratings::Rules = crate::ratings::rules();

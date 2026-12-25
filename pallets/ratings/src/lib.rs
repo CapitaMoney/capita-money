@@ -93,6 +93,9 @@ pub mod refusal {
 
 /// Tags of a month that is over which one block forgets.
 const FORGOTTEN_PER_BLOCK: u32 = 50;
+/// Months whose tags are being forgotten at the same time; with more, no new
+/// one opens.
+const MOST_LEAVING: u32 = 12;
 
 #[frame_support::pallet]
 pub mod pallet {
@@ -153,9 +156,10 @@ pub mod pallet {
     pub type Handed<T: Config> =
         StorageDoubleMap<_, Twox64Concat, u32, Blake2_128Concat, Field32, ()>;
 
-    /// The month whose tags are being forgotten.
+    /// Months that are over and whose tags are being forgotten.
     #[pallet::storage]
-    pub type Leaving<T: Config> = StorageValue<_, u32>;
+    pub type Leaving<T: Config> =
+        StorageValue<_, BoundedVec<u32, ConstU32<MOST_LEAVING>>, ValueQuery>;
 
     /// Reports taken in a block: its number, how many.
     #[pallet::storage]
@@ -187,7 +191,7 @@ pub mod pallet {
         Twice,
         /// The proof does not hold.
         Proof,
-        /// More than the rules allow, or nothing.
+        /// Not what the rules ask for ([`Report::check`]).
         Numbers,
         /// The block holds as many reports as it may.
         BlockFull,
@@ -380,9 +384,11 @@ pub mod pallet {
             let until = this.saturating_add(1).saturating_mul(length);
             let (root, census_size, census_version, voters) = T::Census::now();
             // Tags of an earlier round of the same month would be gone.
-            let again = Months::<T>::contains_key(month) || Leaving::<T>::get() == Some(month);
+            let leaving = Leaving::<T>::get();
+            let again = Months::<T>::contains_key(month) || leaving.contains(&month);
             if voters < rules.fewest.max(1)
                 || again
+                || leaving.is_full()
                 || T::Census::keep(census_version, until).is_err()
             {
                 return db.reads_writes(12, 2);
@@ -401,18 +407,21 @@ pub mod pallet {
 
         fn end(month: u32) {
             Current::<T>::kill();
-            Leaving::<T>::put(month);
+            // There is room: with none, the round would not have opened.
+            let _ = Leaving::<T>::try_mutate(|months| months.try_push(month));
         }
 
         /// Forgets the tags of a month that is over, some with each block.
         fn forget() -> Weight {
             let db = T::DbWeight::get();
-            let Some(month) = Leaving::<T>::get() else {
+            let mut leaving = Leaving::<T>::get();
+            let Some(month) = leaving.first().copied() else {
                 return db.reads(1);
             };
             let gone = Handed::<T>::clear_prefix(month, FORGOTTEN_PER_BLOCK, None);
             if gone.maybe_cursor.is_none() {
-                Leaving::<T>::kill();
+                leaving.remove(0);
+                Leaving::<T>::put(leaving);
             }
             let gone = u64::from(gone.loops);
             db.reads_writes(gone.saturating_add(2), gone.saturating_add(1))

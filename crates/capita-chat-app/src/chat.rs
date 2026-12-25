@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex as Lock, PoisonError, RwLock, Weak};
 
 use capita_chat::cert::{ChatCert, Kind, SignedCert};
 use capita_chat::chain::ChainView;
-use capita_chat::check::Identity;
+use capita_chat::check::{Checked, Identity};
 use capita_chat::codec::{put_long, Reader};
 use capita_chat::group::{chat_of, ChatDevice, Incoming as Read};
 use capita_chat::message::{Body, CallSignal, CallStep, ChatMessage};
@@ -334,6 +334,8 @@ pub(crate) struct Inner<T: Transport, C> {
     looked: Lock<u64>,
     /// The network keys of the friends, as the transport heard them last.
     friends: Lock<BTreeSet<[u8; 32]>>,
+    /// No report of ratings before: some minutes after the app opened.
+    ratings_from: u64,
 }
 
 /// Letters in the mailbox that belong to no chat known here. The welcome that
@@ -499,7 +501,13 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
             Some(book) => book,
             None => Book::new()?,
         };
-        book.ratings.by(rules.ratings);
+        book.ratings.by(rules.ratings, seed()?);
+        // Not at the moment the app opens: somebody may see that one.
+        let wait = rules
+            .ratings
+            .map_or(1, |r| (r.period_secs / 100).clamp(1, 600));
+        let dice = seed()?.first_chunk().map_or(0, |d| u64::from_le_bytes(*d));
+        let ratings_from = (checker.now()).saturating_add(dice.checked_rem(wait).unwrap_or(0));
         let mut device = ChatDevice::from_seed(&book.seeds.chat)?;
         let fresh = device.kept();
         let mut mls: BTreeMap<Vec<u8>, Vec<u8>> = entries
@@ -530,6 +538,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
                 waits: Lock::new(Waits::default()),
                 looked: Lock::new(0),
                 friends: Lock::default(),
+                ratings_from,
             }),
         };
         // A new phone's keys are kept before anybody hears of them.
@@ -1196,6 +1205,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
             let c = live.book.contacts.remove(chat).ok_or(Refused::Unknown)?;
             Self::end(live, &c)?;
             live.book.drop_pair(chat);
+            live.book.ratings.forget(&c.account);
             news.push(News::Gone(*chat));
             Ok(())
         })
@@ -1369,10 +1379,15 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
         let now = self.inner.checker.now();
         let dice = seed()?;
         let dice = dice.first_chunk().map_or(0, |d| u64::from_le_bytes(*d));
+        let from = self.inner.ratings_from;
         let mut live = self.inner.live.lock().await;
         self.step(&mut live, |live, _, _| {
             live.book.ratings.turn(now, dice);
-            Ok(live.book.ratings.due().filter(|due| now >= due.at))
+            Ok(live
+                .book
+                .ratings
+                .due()
+                .filter(|due| now >= due.at.max(from)))
         })
         .await
     }
@@ -1886,14 +1901,8 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
     }
 
     /// Notes a text of somebody else: it may be rated.
-    pub(crate) fn rateable(
-        live: &mut Live,
-        id: [u8; 32],
-        from: &Identity,
-        verified: bool,
-        at: u64,
-    ) {
-        let writer = from.cert.cert.account;
+    pub(crate) fn rateable(live: &mut Live, id: [u8; 32], from: &Checked, verified: bool, at: u64) {
+        let writer = from.account;
         let mine = live.book.identity.as_ref();
         // Another phone of the own account rates nobody.
         if mine.is_none_or(|me| me.cert.cert.account != writer) {

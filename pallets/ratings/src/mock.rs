@@ -48,7 +48,7 @@ pub fn alpha() -> Rules {
         fewest: 20,
         limits: Limits {
             kinds: 3,
-            per_row: 300,
+            per_row: 10,
         },
         per_block: 5,
     }

@@ -5,6 +5,7 @@
     clippy::arithmetic_side_effects
 )]
 
+use capita_ballot::ratings;
 use capita_ratings::{Report, Row, Sums};
 use frame_support::{assert_noop, assert_ok};
 use sp_runtime::traits::{Dispatchable, ValidateUnsigned};
@@ -179,9 +180,39 @@ fn tags_go_when_the_month_is_over_and_the_sums_stay() {
             block(6);
         }
         assert_eq!(Handed::<Test>::iter().count(), 0);
-        assert_eq!(Leaving::<Test>::get(), None);
+        assert!(Leaving::<Test>::get().is_empty());
         assert_eq!(Months::<Test>::get(699), before);
         assert_eq!(before.rows[0].raters, 120);
+    });
+}
+
+#[test]
+fn months_that_leave_wait_for_each_other() {
+    with(200, || {
+        for month in 699..=700 {
+            for who in 0..120 {
+                if who % 5 == 0 {
+                    block(6);
+                }
+                assert_ok!(hand_in(made(who, month, read(1))));
+            }
+            if month == 699 {
+                block(MONTH - 24 * 6);
+            }
+        }
+        // Off before the first month is forgotten: both go, one by one.
+        RULES.with(|r| r.borrow_mut().on = false);
+        Leaving::<Test>::put(frame_support::BoundedVec::truncate_from(vec![699]));
+        for who in 0..60 {
+            Handed::<Test>::insert(699, tag(who, &ratings::scope(&CHAIN, 699)), ());
+        }
+        block(6);
+        assert_eq!(Leaving::<Test>::get().to_vec(), [699, 700]);
+        for _ in 0..4 {
+            block(6);
+        }
+        assert!(Leaving::<Test>::get().is_empty());
+        assert_eq!(Handed::<Test>::iter().count(), 0);
     });
 }
 

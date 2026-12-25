@@ -43,12 +43,10 @@ export const RULES = Object.freeze({
     openSecs: 604800,
     /** Messages one person may rate a day (`ratings.per_day`). */
     perDay: 50,
-    /** Messages of one writer that count in a report (`ratings.per_writer`). */
-    perWriter: 50,
-    /** Messages in one row of a report (`ratings.per_row`). */
-    perRow: 500,
-    /** Different writers a row rests on at least (`ratings.fewest_writers`). */
-    fewestWriters: 3,
+    /** Messages of one writer in a report (`ratings.per_writer`). */
+    perWriter: 5,
+    /** Messages a report is about, no more and no fewer (`ratings.per_row`). */
+    perRow: 20,
   }),
 });
 

@@ -827,12 +827,10 @@ pub struct RatingsRules {
     pub open_for: Rule<Span>,
     /// Messages one person may rate a day.
     pub per_day: Rule<u32>,
-    /// Messages of one writer that count in a report.
+    /// Messages of one writer in a row of a report.
     pub per_writer: Rule<u16>,
-    /// Messages in one row of a report.
+    /// Messages in a row, no more and no fewer.
     pub per_row: Rule<u16>,
-    /// Different writers a row rests on at least.
-    pub fewest_writers: Rule<u16>,
     /// Fewest people in the census for reports to be taken.
     pub fewest_people: Rule<u32>,
     /// Reports one block takes.
@@ -2105,12 +2103,13 @@ impl RuleSet {
                 "above zero, and not longer than ratings.period",
             ));
         }
-        let writers = u32::from(r.fewest_writers.value);
-        let one = u32::from(r.per_writer.value);
-        if writers == 0 || one == 0 || one.saturating_mul(writers) > u32::from(r.per_row.value) {
+        // So a row rests on three different writers at least, and those who
+        // are compared with themselves fill it without a rest.
+        let (row, one) = (r.per_row.value, r.per_writer.value);
+        if row.checked_rem(one) != Some(0) || row.checked_div(one).unwrap_or(0) < 3 {
             return Err(Error::at(
                 "ratings.per_row",
-                "at least ratings.per_writer times ratings.fewest_writers, both above zero",
+                "a multiple of ratings.per_writer, three times as much at least",
             ));
         }
         if r.per_day.value == 0 || r.per_block.value == 0 || r.fewest_people.value == 0 {
@@ -3358,11 +3357,6 @@ impl RuleSet {
                 r.per_writer.value.to_string(),
             ),
             value("ratings.per_row", &r.per_row, r.per_row.value.to_string()),
-            value(
-                "ratings.fewest_writers",
-                &r.fewest_writers,
-                r.fewest_writers.value.to_string(),
-            ),
             value(
                 "ratings.fewest_people",
                 &r.fewest_people,

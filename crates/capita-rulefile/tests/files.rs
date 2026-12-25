@@ -472,7 +472,7 @@ fn the_overview_lists_every_rule_with_its_status() {
     assert_eq!(line("petition.core_majority").value, "75 %");
     assert_eq!(line("ratings.on").value, "false");
     assert_eq!(line("ratings.period").value, "30 days");
-    assert_eq!(line("ratings.fewest_writers").value, "3");
+    assert_eq!(line("ratings.per_row").value, "20");
     let topics: Vec<_> = set.topics().collect();
     assert!(topics.contains(&("digital-goods-first", false)));
     assert!(topics.contains(&("residence-proof", true)));
@@ -649,8 +649,8 @@ fn rules_that_do_not_fit_together_are_refused() {
             "ratings.open_for",
         ),
         (
-            "[ratings.per_row]\nvalue = 500",
-            "[ratings.per_row]\nvalue = 149",
+            "[ratings.per_row]\nvalue = 20",
+            "[ratings.per_row]\nvalue = 19",
             "ratings.per_row",
         ),
         (

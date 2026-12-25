@@ -11,15 +11,19 @@
 //!    ([`Rules::open_secs`]), once, and changed as often as one likes.
 //! 2. **Then it counts** ([`Ratings::settle`]), rated or not: the share of
 //!    messages that were rated says something, their number alone does not.
-//!    Of one writer only so many count, so that no single one makes the sum.
-//! 3. **A month ends** ([`Ratings::turn`]): what rests on enough different
-//!    writers goes into the report. The rest waits: a report about one
-//!    person would tell that person what was thought of them.
+//!    It counts in one row and never in two: from two rows with the same
+//!    message in them one could work out what neither says alone.
+//! 3. **A row is full** at [`Rules::per_row`] messages, of which one writer
+//!    has at most [`Rules::per_writer`]. So every report has the same number
+//!    of messages, whoever sends it, and rests on several writers.
+//! 4. **A month ends** ([`Ratings::turn`]): one full row goes into the
+//!    report. If there are several, one is drawn and the others wait: a
+//!    report never says two things about the same phone.
 //!
-//! **Before and after.** Somebody this phone knew unverified verifies. From
-//! then on as many of their messages are counted as there were before. Only
-//! then both go into the report, so the two rows compare the same people with
-//! the same weight.
+//! **Before and after.** Half of the writers, drawn by the phone, are only
+//! compared with themselves: their messages wait until they verify, and then
+//! as many count since as before. The other half counts in the rows of
+//! unverified and verified people.
 
 use std::collections::BTreeMap;
 
@@ -30,8 +34,11 @@ use capita_ratings::{Group, Report, Row, MOST_KINDS};
 
 use crate::book::Entries;
 
-/// Messages that may still be rated; beyond it the oldest count at once.
+/// Messages that may still be rated. Beyond it new ones cannot be rated and do
+/// not count: nobody can push out what is there by writing more.
 const MOST_OPEN: usize = 2_000;
+/// And of one writer.
+const MOST_OPEN_OF_ONE: usize = 50;
 /// Writers remembered; beyond it the one silent for longest is forgotten.
 const MOST_WRITERS: usize = 1_000;
 /// So long somebody silent is remembered.
@@ -42,6 +49,12 @@ const OPEN: &[u8] = b"b/k/m/";
 const WRITER: &[u8] = b"b/k/w/";
 const STATE: &[u8] = b"b/k/s";
 const VERSION: u8 = 1;
+/// What one report may be about.
+const ROWS: [&[usize]; 3] = [
+    &[Group::Unverified.row()],
+    &[Group::Verified.row()],
+    &[Group::Before.row(), Group::After.row()],
+];
 /// No rating, in a byte.
 const NONE: u8 = u8::MAX;
 
@@ -56,12 +69,11 @@ pub struct Rules {
     pub open_secs: u64,
     /// Messages one person may rate a day (`ratings.per_day`).
     pub per_day: u32,
-    /// Messages of one writer that count in a report (`ratings.per_writer`).
+    /// Messages of one writer in a row (`ratings.per_writer`).
     pub per_writer: u16,
-    /// Messages of a row of a report (`ratings.per_row`).
+    /// Messages in a row, no more and no fewer (`ratings.per_row`): a
+    /// multiple of [`Rules::per_writer`].
     pub per_row: u16,
-    /// Different writers a row rests on at least (`ratings.fewest_writers`).
-    pub fewest_writers: u16,
 }
 
 /// Why a message was not rated.
@@ -103,11 +115,12 @@ struct Known {
     /// messages count in the row that is being filled, and which row (its
     /// round) that was.
     counted: [(u32, u16); 2],
-    /// What they wrote while they were not verified …
+    /// Only of those who are compared with themselves: what they wrote while
+    /// they were not verified …
     before: Row,
     /// … and since.
     after: Row,
-    /// Before and after went into a report.
+    /// Not (or no longer) compared with themselves: they count like others.
     done: bool,
 }
 
@@ -115,7 +128,6 @@ struct Known {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Filling {
     round: u32,
-    writers: u16,
     row: Row,
 }
 
@@ -131,12 +143,22 @@ pub struct Ratings {
     today: (u64, u32),
     month: u32,
     due: Option<Due>,
+    /// Draws who is compared with themselves ([`Ratings::compared`]).
+    salt: [u8; 32],
 }
 
 fn add(row: &mut Row, kind: Option<u8>) {
     row.read = row.read.saturating_add(1);
     if let Some(n) = kind.and_then(|k| row.rated.get_mut(usize::from(k))) {
         *n = n.saturating_add(1);
+    }
+}
+
+impl Known {
+    /// From now on this writer counts in the rows of all.
+    fn like_others(&mut self) {
+        (self.before, self.after) = Default::default();
+        self.done = true;
     }
 }
 
@@ -149,35 +171,43 @@ fn join(row: &mut Row, other: &Row) {
 
 impl Ratings {
     /// Ratings by these rules from now on. `None`: off, and what was kept is
-    /// forgotten.
-    pub fn by(&mut self, rules: Option<Rules>) {
+    /// forgotten. `salt` is random and used once, on a new phone.
+    pub fn by(&mut self, rules: Option<Rules>, salt: [u8; 32]) {
         if rules.is_none() {
             *self = Self::default();
+        } else if self.salt == [0; 32] {
+            self.salt = salt;
         }
         self.rules = rules;
     }
 
+    /// Whether a writer is compared with themselves: a coin that falls the
+    /// same way each time, and that nobody but this phone can foresee.
+    fn compared(&self, writer: &AccountBytes) -> bool {
+        let ones: u32 = (writer.iter().zip(&self.salt))
+            .map(|(a, b)| (a & b).count_ones())
+            .sum();
+        ones % 2 == 1
+    }
+
     /// A message of somebody else came.
     pub fn came(&mut self, id: [u8; 32], writer: AccountBytes, verified: bool, at: u64) {
-        let Some(rules) = self.rules else {
+        let of_one = || self.open.values().filter(|o| o.writer == writer).count();
+        if self.rules.is_none() || self.open.len() >= MOST_OPEN || of_one() >= MOST_OPEN_OF_ONE {
             return;
-        };
+        }
         self.open.entry(id).or_insert(Open {
             writer,
             verified,
             at,
             kind: None,
         });
-        while self.open.len() > MOST_OPEN {
-            let oldest = self
-                .open
-                .iter()
-                .min_by_key(|(_, o)| o.at)
-                .map(|(id, _)| *id);
-            let Some(message) = oldest.and_then(|id| self.open.remove(&id)) else {
-                return;
-            };
-            self.count(&rules, &message);
+    }
+
+    /// The owner of the phone forgot this person: so do the ratings.
+    pub fn forget(&mut self, writer: &AccountBytes) {
+        if let Some(who) = self.writers.get_mut(writer) {
+            who.like_others();
         }
     }
 
@@ -239,49 +269,46 @@ impl Ratings {
         }
         self.writers
             .retain(|_, w| now < w.seen.saturating_add(SILENT_SECS));
+        self.compare(&rules);
     }
 
     /// The first messages of a writer count, not chosen ones: which of them
     /// were rated plays no part in whether they count.
     fn count(&mut self, rules: &Rules, message: &Open) {
+        let compared = self.compared(&message.writer);
         let who = self.writers.entry(message.writer).or_default();
         who.seen = who.seen.max(message.at);
-        let group = if message.verified {
-            Group::Verified
-        } else {
-            Group::Unverified
-        };
-        if let (Some(filling), Some((round, count))) = (
-            self.rows.get_mut(group.row()),
-            who.counted.get_mut(group.row()),
-        ) {
-            if *round != filling.round || *count == 0 {
-                (*round, *count) = (filling.round, 0);
-            }
-            if *count < rules.per_writer && filling.row.read < rules.per_row {
-                if *count == 0 {
-                    filling.writers = filling.writers.saturating_add(1);
-                }
-                *count = count.saturating_add(1);
-                add(&mut filling.row, message.kind);
-            }
+        if !compared || (message.verified && who.before.read < rules.per_writer) {
+            // Verified too soon, or from the start: nothing to compare.
+            who.like_others();
         }
         if !who.done {
-            if message.verified {
-                if who.after.read < who.before.read {
-                    add(&mut who.after, message.kind);
-                }
-            } else if who.after.read == 0 && who.before.read < rules.per_writer {
-                add(&mut who.before, message.kind);
+            let (row, open) = if message.verified {
+                (&mut who.after, true)
+            } else {
+                let since = who.after.read > 0;
+                (&mut who.before, !since)
+            };
+            if open && row.read < rules.per_writer {
+                add(row, message.kind);
             }
-            let both = who.before.read > 0 && who.after.read == who.before.read;
-            let [_, _, before, after] = &mut self.rows;
-            if both && before.row.read.saturating_add(who.before.read) <= rules.per_row {
-                join(&mut before.row, &who.before);
-                join(&mut after.row, &who.after);
-                before.writers = before.writers.saturating_add(1);
-                after.writers = before.writers;
-                who.done = true;
+        } else {
+            let group = if message.verified {
+                Group::Verified
+            } else {
+                Group::Unverified
+            };
+            if let (Some(filling), Some((round, count))) = (
+                self.rows.get_mut(group.row()),
+                who.counted.get_mut(group.row()),
+            ) {
+                if *round != filling.round {
+                    (*round, *count) = (filling.round, 0);
+                }
+                if *count < rules.per_writer && filling.row.read < rules.per_row {
+                    *count = count.saturating_add(1);
+                    add(&mut filling.row, message.kind);
+                }
             }
         }
         while self.writers.len() > MOST_WRITERS {
@@ -293,8 +320,25 @@ impl Ratings {
         }
     }
 
-    /// When a month is over: puts its report together. `dice` draws the
-    /// moment it goes. A report of the month before that was not handed in
+    /// Whoever wrote enough before and since goes into the two rows, as long
+    /// as there is room. Then nothing about them is left here.
+    fn compare(&mut self, rules: &Rules) {
+        let [_, _, before, after] = &mut self.rows;
+        for who in self.writers.values_mut() {
+            if !who.done
+                && who.before.read == rules.per_writer
+                && who.after.read == rules.per_writer
+                && before.row.read.saturating_add(rules.per_writer) <= rules.per_row
+            {
+                join(&mut before.row, &who.before);
+                join(&mut after.row, &who.after);
+                who.like_others();
+            }
+        }
+    }
+
+    /// When a month is over: puts its report together. `dice` draws the row it
+    /// is about and the moment it goes. A report of the month before that was not handed in
     /// is too late now and is dropped.
     pub fn turn(&mut self, now: u64, dice: u64) {
         let Some(rules) = self.rules else {
@@ -303,18 +347,34 @@ impl Ratings {
         self.settle(now);
         let month = u32::try_from(now.checked_div(rules.period_secs).unwrap_or(0));
         let month = month.unwrap_or(u32::MAX);
-        if month <= self.month {
+        // One month back may be a clock put right at midnight. More was a
+        // clock that ran far ahead: without this no report until then.
+        if month <= self.month && month.saturating_add(1) >= self.month {
             return;
         }
-        let first = self.month == 0;
+        let (before, first) = (self.month, self.month == 0);
         self.month = month;
         self.due = None;
-        if first {
+        if first || month < before {
             return;
         }
+        let full = |rows: &&[usize]| {
+            rows.iter()
+                .all(|r| (self.rows.get(*r)).is_some_and(|f| f.row.read == rules.per_row))
+        };
+        let full: Vec<_> = ROWS.iter().copied().filter(full).collect();
+        let several = u64::try_from(full.len()).unwrap_or(u64::MAX);
+        let drawn = dice
+            .checked_rem(several)
+            .and_then(|n| usize::try_from(n).ok());
+        let Some(rows) = drawn.and_then(|n| full.get(n)) else {
+            return;
+        };
+        let dice = dice.checked_div(several).unwrap_or(0);
         let mut report = Report::default();
-        for (to, filling) in report.rows.iter_mut().zip(&mut self.rows) {
-            if filling.row.read > 0 && filling.writers >= rules.fewest_writers {
+        for row in *rows {
+            if let (Some(to), Some(filling)) = (report.rows.get_mut(*row), self.rows.get_mut(*row))
+            {
                 *to = filling.row;
                 *filling = Filling {
                     round: filling.round.wrapping_add(1),
@@ -322,9 +382,7 @@ impl Ratings {
                 };
             }
         }
-        if report == Report::default() {
-            return;
-        }
+        self.compare(&rules);
         // Not in the last quarter: the phone may be off at the moment drawn.
         let span = (rules.period_secs / 4).saturating_mul(3).max(1);
         self.due = Some(Due {
@@ -376,9 +434,9 @@ impl Ratings {
             all.insert([WRITER, account].concat(), out);
         }
         let mut out = vec![VERSION];
+        out.extend_from_slice(&self.salt);
         for f in &self.rows {
             out.extend_from_slice(&f.round.to_le_bytes());
-            out.extend_from_slice(&f.writers.to_le_bytes());
             put_row(&mut out, &f.row);
         }
         out.extend_from_slice(&self.today.0.to_le_bytes());
@@ -440,10 +498,10 @@ impl Ratings {
                 it.writers.insert(id(account)?, known);
             } else if key == STATE {
                 let mut r = begin(value)?;
+                it.salt = r.array("salt")?;
                 for f in &mut it.rows {
                     *f = Filling {
                         round: r.u32("round")?,
-                        writers: r.u16("writers")?,
                         row: take_row(&mut r)?,
                     };
                 }
@@ -502,9 +560,14 @@ mod tests {
         period_secs: MONTH,
         open_secs: 7 * DAY,
         per_day: 4,
-        per_writer: 5,
-        per_row: 20,
-        fewest_writers: 3,
+        per_writer: 2,
+        per_row: 6,
+    };
+    /// Writers with an odd number are compared with themselves.
+    const SALT: [u8; 32] = {
+        let mut salt = [0; 32];
+        salt[0] = 1;
+        salt
     };
 
     struct Phone {
@@ -515,7 +578,7 @@ mod tests {
     impl Phone {
         fn new() -> Self {
             let mut r = Ratings::default();
-            r.by(Some(RULES));
+            r.by(Some(RULES), SALT);
             r.turn(START, 0);
             Self { r, next: 0 }
         }
@@ -524,7 +587,7 @@ mod tests {
         fn gets(&mut self, who: u8, verified: bool, at: u64, kind: Option<u8>) -> [u8; 32] {
             self.next += 1;
             let mut id = [0; 32];
-            id[..8].copy_from_slice(&self.next.to_le_bytes());
+            id[..8].copy_from_slice(&self.next.to_be_bytes());
             self.r.came(id, [who; 32], verified, at);
             if kind.is_some() {
                 self.r.today = (0, 0);
@@ -533,8 +596,9 @@ mod tests {
             id
         }
 
-        fn report(&mut self, month: u64) -> Option<Report> {
-            self.r.turn(month * MONTH, 0);
+        /// The report made at the beginning of `month`.
+        fn report(&mut self, month: u64, dice: u64) -> Option<Report> {
+            self.r.turn(month * MONTH, dice);
             let due = self.r.due()?;
             assert_eq!(u64::from(due.month) + 1, month);
             let limits = Limits {
@@ -591,79 +655,167 @@ mod tests {
     }
 
     #[test]
-    fn a_report_rests_on_enough_people_and_nobody_makes_it_alone() {
+    fn a_report_rests_on_several_people_and_always_says_the_same_number() {
         let mut p = Phone::new();
         // one writes a lot, and is found a bully each time
-        for _ in 0..50 {
+        for _ in 0..20 {
             p.gets(1, true, START, Some(2));
         }
         p.gets(2, true, START, Some(0));
-        assert_eq!(p.report(701), None);
-        // what waited goes with the third writer, a month later
-        p.gets(3, true, START + MONTH, None);
-        let report = p.report(702).unwrap();
-        assert_eq!(report.rows[1], row(7, [1, 0, 5]));
+        p.gets(2, true, START, Some(0));
+        assert_eq!(p.report(701, 0), None);
+        // what waited goes with the third writer, however much comes then
+        for who in 3..9 {
+            for _ in 0..5 {
+                p.gets(who, true, START + MONTH, None);
+            }
+        }
+        let report = p.report(702, 0).unwrap();
+        assert_eq!(report.rows[1], row(6, [2, 0, 2]));
         assert_eq!(report.rows[0], Row::default());
         // and only once
-        assert_eq!(p.report(703), None);
+        assert_eq!(p.report(703, 0), None);
         // afterwards the same people count anew
-        for who in 1..=3 {
-            p.gets(who, true, START + 3 * MONTH, None);
+        for who in [1, 1, 2, 2, 3, 3] {
+            p.gets(who, true, START + 3 * MONTH, Some(1));
         }
-        assert_eq!(p.report(704).unwrap().rows[1], row(3, [0; 3]));
+        assert_eq!(p.report(704, 0).unwrap().rows[1], row(6, [0, 6, 0]));
     }
 
     #[test]
-    fn a_row_has_an_end() {
+    fn a_report_is_about_one_group_and_the_others_wait() {
         let mut p = Phone::new();
-        for who in 0..10 {
-            for _ in 0..5 {
-                p.gets(who, false, START, Some(1));
+        for who in [2, 4, 6, 8, 10, 12] {
+            for _ in 0..2 {
+                p.gets(who, who > 6, START, Some(0));
             }
         }
-        assert_eq!(p.report(701).unwrap().rows[0], row(20, [0, 20, 0]));
+        let mut q = Phone {
+            r: p.r.clone(),
+            next: p.next,
+        };
+        assert_eq!(p.report(701, 0).unwrap().rows[0].read, 6);
+        assert_eq!(q.report(701, 1).unwrap().rows[1].read, 6);
+        for (p, waits) in [(&mut p, 1), (&mut q, 0)] {
+            let next = p.report(702, 1).unwrap();
+            assert_eq!(next.rows[waits], row(6, [6, 0, 0]));
+            assert_eq!(p.report(703, 0), None);
+        }
+    }
+
+    /// A thousand messages in any order: what all reports say together is
+    /// never more than what came, and nobody is in two rows.
+    #[test]
+    fn no_message_counts_twice() {
+        let mut p = Phone::new();
+        let (mut came, mut said, mut dice) = (0, 0, 7u64);
+        for month in 0..40 {
+            for _ in 0..25 {
+                dice = dice
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(11);
+                let who = (dice >> 33) as u8 % 12;
+                let verified = u64::from(who) + month > 14;
+                p.gets(who, verified, START + month * MONTH, Some(0));
+                came += 1;
+            }
+            if let Some(report) = p.report(701 + month, dice >> 20) {
+                said += report.rows.iter().map(|r| u32::from(r.read)).sum::<u32>();
+            }
+        }
+        assert!(said > 100 && said <= came, "{said} of {came}");
     }
 
     #[test]
     fn the_same_people_before_and_after() {
         let mut p = Phone::new();
-        for who in 1..=3 {
+        for who in [1, 3, 5, 7] {
             for kind in [Some(2), None, Some(2)] {
                 p.gets(who, false, START, kind);
             }
         }
-        let first = p.report(701).unwrap();
-        assert_eq!(first.rows[0], row(9, [0, 0, 6]));
-        assert_eq!((first.rows[2], first.rows[3]), Default::default());
-        // They verify. Two write as much as before, one less.
-        for (who, count) in [(1, 9), (2, 3), (3, 2)] {
+        // They are in no other row, and wait.
+        assert_eq!(p.report(701, 0), None);
+        assert_eq!(p.r.rows[0], Filling::default());
+        // They verify. Two write as much as before, one less, one goes back.
+        for (who, count) in [(1, 9), (3, 2), (5, 1)] {
             for _ in 0..count {
                 p.gets(who, true, START + MONTH, Some(0));
             }
         }
-        let second = p.report(702).unwrap();
-        assert_eq!(second.rows[1], row(10, [10, 0, 0]));
-        assert_eq!((second.rows[2], second.rows[3]), Default::default());
-        p.gets(3, true, START + 2 * MONTH, None);
-        let third = p.report(703).unwrap();
-        assert_eq!(third.rows[2], row(9, [0, 0, 6]));
-        assert_eq!(third.rows[3], row(9, [8, 0, 0]));
-        // each of them once and never again
-        for who in 1..=3 {
-            for _ in 0..5 {
-                p.gets(who, true, START + 3 * MONTH, None);
-            }
+        p.gets(7, false, START + MONTH, Some(1));
+        assert_eq!(p.report(702, 0), None);
+        p.gets(5, true, START + 2 * MONTH, None);
+        let report = p.report(703, 0).unwrap();
+        assert_eq!(report.rows[2], row(6, [0, 0, 3]));
+        assert_eq!(report.rows[3], row(6, [5, 0, 0]));
+        assert_eq!((report.rows[0], report.rows[1]), Default::default());
+        // Nothing about them is left; from now on they count like others.
+        let known = p.r.writers[&[1; 32]];
+        assert!(known.done);
+        assert_eq!((known.before, known.after), Default::default());
+        for who in [1, 1, 3, 3, 5, 5] {
+            p.gets(who, true, START + 3 * MONTH, None);
         }
-        assert_eq!(p.report(704).unwrap().rows[2], Row::default());
+        assert_eq!(p.report(704, 0).unwrap().rows[1], row(6, [0; 3]));
+    }
+
+    #[test]
+    fn who_was_verified_first_or_verifies_at_once_is_not_compared() {
+        let mut p = Phone::new();
+        p.gets(1, true, START, None);
+        p.gets(3, false, START, None);
+        p.gets(3, true, START, None);
+        p.r.settle(START + 8 * DAY);
+        assert_eq!(p.r.rows[1].row.read, 2);
+        // The verification of the first runs out.
+        for _ in 0..3 {
+            p.gets(1, false, START + 9 * DAY, None);
+        }
+        p.r.settle(START + 20 * DAY);
+        assert_eq!(p.r.rows[0].row.read, 2);
+        assert_eq!(p.r.writers[&[1; 32]].before, Row::default());
+    }
+
+    #[test]
+    fn whoever_is_forgotten_leaves_no_ratings_behind() {
+        let mut p = Phone::new();
+        for _ in 0..2 {
+            p.gets(1, false, START, Some(2));
+        }
+        p.r.settle(START + 8 * DAY);
+        assert_eq!(p.r.writers[&[1; 32]].before, row(2, [0, 0, 2]));
+        p.r.forget(&[1; 32]);
+        p.r.forget(&[2; 32]);
+        assert_eq!(p.r.writers[&[1; 32]].before, Row::default());
+        assert_eq!(p.r.writers.len(), 1);
+    }
+
+    #[test]
+    fn nobody_pushes_out_what_can_be_rated_by_writing_more() {
+        let mut p = Phone::new();
+        let abuse = p.gets(1, true, START, None);
+        for _ in 0..500 {
+            p.gets(1, true, START + 1, None);
+        }
+        assert_eq!(p.r.open.len(), MOST_OPEN_OF_ONE);
+        assert_eq!(p.r.rate(&abuse, Some(2), START + 2), Ok(()));
+        // others still get through
+        p.gets(2, true, START + 1, Some(0));
+    }
+
+    fn full() -> Phone {
+        let mut p = Phone::new();
+        for who in [1, 1, 2, 2, 3, 3] {
+            p.gets(who, true, START, None);
+        }
+        p
     }
 
     #[test]
     fn a_report_goes_at_a_moment_drawn_in_the_month_after_and_not_later() {
         for dice in [0, 1, MONTH, u64::MAX] {
-            let mut p = Phone::new();
-            for who in 0..3 {
-                p.gets(who, true, START, None);
-            }
+            let mut p = full();
             p.r.turn(START + MONTH, dice);
             let due = p.r.due().unwrap();
             assert!((START + MONTH..START + 2 * MONTH - MONTH / 4).contains(&due.at));
@@ -681,22 +833,32 @@ mod tests {
     }
 
     #[test]
-    fn a_clock_that_goes_back_makes_no_second_report() {
-        let mut p = Phone::new();
-        for who in 0..3 {
+    fn a_clock_put_back_a_little_changes_nothing() {
+        let mut p = full();
+        let report = p.report(701, 0);
+        assert!(report.is_some());
+        assert_eq!(p.r.month, 701);
+        p.r.turn(START + MONTH - 1, 5);
+        p.r.turn(START + MONTH, 5);
+        assert_eq!(p.r.due().map(|due| due.report), report);
+    }
+
+    #[test]
+    fn a_clock_that_once_ran_years_ahead_silences_nobody() {
+        let mut p = full();
+        p.r.turn(START + 100 * MONTH, 0);
+        assert!(p.r.due().is_some());
+        p.r.turn(START, 0);
+        assert_eq!(p.r.due(), None);
+        for who in [1, 1, 2, 2, 3, 3] {
             p.gets(who, true, START, None);
         }
-        let report = p.report(701).unwrap();
-        p.r.handed_in(700);
-        p.r.turn(START - MONTH, 0);
-        p.r.turn(START + MONTH, 0);
-        assert_eq!(p.r.due(), None);
-        assert_eq!(report.rows[1].read, 3);
+        assert!(p.report(701, 0).is_some());
     }
 
     #[test]
     fn it_is_all_there_after_a_restart_and_gone_when_off() {
-        let mut p = Phone::new();
+        let mut p = full();
         for who in 0..4 {
             p.gets(who, false, START, Some(1));
         }
@@ -707,12 +869,13 @@ mod tests {
         let mut all = Entries::new();
         p.r.put(&mut all);
         let mut again = Ratings::read(&all);
-        again.by(Some(RULES));
+        // the coins fall as before, whatever is drawn now
+        again.by(Some(RULES), [9; 32]);
         assert_eq!(again, p.r);
         // damaged: they begin anew
         all.insert(STATE.to_vec(), vec![VERSION, 1]);
         assert_eq!(Ratings::read(&all), Ratings::default());
-        again.by(None);
+        again.by(None, [9; 32]);
         assert_eq!(again, Ratings::default());
         let mut none = Entries::new();
         again.put(&mut none);
@@ -726,10 +889,11 @@ mod tests {
         let mut p = Phone::new();
         for n in 0..(MOST_OPEN as u64 + 1_500) {
             let mut id = [0; 32];
-            id[..8].copy_from_slice(&n.to_le_bytes());
+            id[..8].copy_from_slice(&n.to_be_bytes());
             p.r.came(id, id, false, START + n);
         }
         assert_eq!(p.r.open.len(), MOST_OPEN);
+        p.r.settle(START + 8 * DAY);
         assert_eq!(p.r.writers.len(), MOST_WRITERS);
         p.r.settle(START + 2 * SILENT_SECS);
         assert!(p.r.open.is_empty() && p.r.writers.is_empty());

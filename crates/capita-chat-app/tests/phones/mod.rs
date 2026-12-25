@@ -91,9 +91,8 @@ pub const RULES: ChatRules = ChatRules {
         period_secs: 30 * 86_400,
         open_secs: 86_400,
         per_day: 3,
-        per_writer: 5,
-        per_row: 20,
-        fewest_writers: 2,
+        per_writer: 2,
+        per_row: 4,
     }),
 };
 

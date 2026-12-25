@@ -306,7 +306,6 @@ struct RatingRules {
     per_day: u32,
     per_writer: u16,
     per_row: u16,
-    fewest_writers: u16,
 }
 
 impl RatingRules {
@@ -322,7 +321,6 @@ impl RatingRules {
             per_day: self.per_day,
             per_writer: self.per_writer,
             per_row: self.per_row,
-            fewest_writers: self.fewest_writers,
         }))
     }
 }

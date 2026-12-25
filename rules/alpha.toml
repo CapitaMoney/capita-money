@@ -824,22 +824,16 @@ source = "Claude's default, ADR 0173"
 note = "Messages one person may rate a day. Kept by the phone; what holds against a changed app is ratings.per_row."
 
 [ratings.per_writer]
-value = 50
+value = 5
 status = "default"
 source = "Claude's default, ADR 0173"
-note = "So many messages of one writer count in a report at most, the first ones. Nobody who writes a lot makes the sum alone."
+note = "Messages of one writer in a report at most, the first ones. Nobody who writes a lot makes the sum alone."
 
 [ratings.per_row]
-value = 500
+value = 20
 status = "default"
 source = "Claude's default, ADR 0173"
-note = "Messages in one row of a report at most. The ledger holds everybody to it: so much weighs one person in the sum, whatever their app says."
-
-[ratings.fewest_writers]
-value = 3
-status = "default"
-source = "Claude's default, ADR 0173"
-note = "A row of a report rests on at least so many different writers; until then it waits on the phone. Reports are public without a name: one about a single writer would tell that writer what was thought of them."
+note = "Messages a report is about, no more and no fewer; until there are so many it waits on the phone. The ledger holds everybody to it: each person weighs the same, and no number stands out by which a report could be known. Reports are public without a name: one about a single writer would tell that writer what was thought of them. So this is a multiple of ratings.per_writer, three times as much at least (20 and 5: four different writers or more)."
 
 [ratings.fewest_people]
 value = 20
