@@ -937,7 +937,7 @@ const EVERYTHING: &[&str] = &[
     "Market(Call::give_back",
     "Market(Call::sent",
     "Works(Call::found",
-    "Works(Call::offer {",
+    "Works(Call::offer",
     "Works(Call::offer_many",
     "Works(Call::sanction",
 ];
