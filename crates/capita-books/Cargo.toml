@@ -16,6 +16,7 @@ workspace = true
 
 [dependencies]
 capita-marks = { path = "../capita-marks" }
+capita-safe = { path = "../capita-safe" }
 base64 = "0.22"
 encoding_rs = "0.8"
 hayro = "0.7"
@@ -41,4 +42,3 @@ capita-goods = { path = "../capita-goods" }
 capita-hostile = { path = "../../tools/hostile" }
 capita-prints = { path = "../capita-prints" }
 capita-rules = { path = "../capita-rules" }
-capita-safe = { path = "../capita-safe" }

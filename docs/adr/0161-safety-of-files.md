@@ -11,7 +11,7 @@ One harmful or stolen file hurts trust more than a missing feature. There is no 
 | looked for | how |
 |---|---|
 | another file than the name says | the reader of the kind has to agree with the ending |
-| two files in one | bytes behind the end; an archive behind a picture; a PDF inside a picture; gaps in an archive; names that differ between an archive's list and its pieces; notes and extra fields in an archive; bytes behind the end of a packed piece; a PDF with two ends, with pieces that cannot be read or with packed lists of pieces; covers and files in the title of a sound |
+| two files in one | bytes behind the end; an archive behind a picture; a PDF inside a picture; gaps in an archive; names that differ between an archive's list and its pieces; notes and extra fields in an archive; bytes behind the end of a packed piece; a PDF that is not written the way our own writer does it; covers and files in the title of a sound |
 | what starts by itself | macros, controls, DDE and OLE in letters and tables; JavaScript, program starts, hidden files, forms that are programs in PDF; scripts, forms, frames in e-books; scripts in SVG; G-code in 3MF; cells that calculate in CSV |
 | what loads from outside | pictures, styles, templates, tables, pages, film parts from the web: whoever reads would be seen reading |
 | bombs | limits for each piece and for all, counted while unpacking; for the drawings of a PDF and the rules of a drawing one sum for the whole file |
@@ -42,12 +42,16 @@ One harmful or stolen file hurts trust more than a missing feature. There is no 
 ## Checked with
 Files made by the tests: good ones of 24 kinds under every other name, with an archive behind them, with gaps, with scripts, programs, addresses hidden in numbers and entities; blind damage (`tools/hostile`). Everything the seller's tools make passes, also the marked copy of a buyer. „Harmful" files in the tests do nothing.
 
-## What two reviews with fresh eyes changed
-Both tried to break it with files of their own (about 90). What they found had few roots, and those were pulled out rather than each file blocked:
+## What three reviews with fresh eyes changed
+All tried to break it with files of their own (about 170). What they found had few roots, and those were pulled out rather than each file blocked:
 - *Reading, throwing away, and passing the original:* the reader of drawings left out a script and let the file pass. Now only what the writer wrote passes.
 - *Searching for words in a language with several spellings* (styles, entities, document types): other ways to an address than `url(` are refused altogether, names of letters outside a short list as well, remarks and orders in finished pages too.
 - *A lenient reader:* the PDF reader skipped what it could not read; another program might read it. Now everything has to be read.
 - *A limit for each part, none for the sum:* 40 KB became 2.6 GB. Now there is one sum.
+- *One file, two lists:* a PDF can be read by its list of pieces, by an older list or by searching, and each way may show something else. Now a PDF passes only if it is, sign for sign, what our own writer makes of it (`pdf::written`), as drawings and scores do. In archives the list and the piece itself have to say the same.
+- *Counting how often, not how much:* a long drawing shown 300 times counted 300. Now its length counts, also for letters and patterns made of drawings.
+- *Looking for a word before looking at the style:* an attribute without `url(` was not looked at, though `\75rl(` is the same. Now every attribute that is no plain word or address is read as a style.
+- *Too strict for honest tables:* „a := 5", „-ung (f.)" and „+49 (0)30 1234" pass again.
 - *Believing whoever reports:* the time and the version in a report were taken as true.
 
 ## Alternatives

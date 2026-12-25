@@ -124,11 +124,18 @@ fn the_line_is_fair() {
     );
     assert_eq!(take(&mut line, report(3, 4, JUNK, NOW), VERIFIED), Ok(true));
     assert!(line.waiting().iter().all(|(name, _)| name.1[0] != 1));
-    // now everybody in it is there for a reason
+    // everybody in it is there for a reason; what presses goes before the
+    // last one that does not
     assert_eq!(
-        take(&mut line, report(4, 5, Cause::Child, NOW), VERIFIED),
+        take(&mut line, report(4, 5, JUNK, NOW), VERIFIED),
         Err(Fault::Full)
     );
+    for (by, about) in [(4, 5), (5, 6)] {
+        let child = report(by, about, Cause::Child, NOW);
+        assert_eq!(take(&mut line, child, VERIFIED), Ok(true));
+    }
+    let child = report(6, 7, Cause::Child, NOW);
+    assert_eq!(take(&mut line, child, VERIFIED), Err(Fault::Full));
 
     // one person: once an offer, so many a day; the same one again is free
     let mut line = Line::default();

@@ -76,16 +76,45 @@ fn calculates(cell: &str) -> bool {
     }
 }
 
-/// `true` if a word stands before a bracket: a function. „-e (m.)" and
-/// „+ (plus)" are none.
+/// Functions that reach out of the table, in English and German: they count
+/// also with an empty sign before the bracket.
+const REACH: [&str; 16] = [
+    "AUFRUFEN",
+    "CALL",
+    "DDE",
+    "EXEC",
+    "HYPERLINK",
+    "IMAGE",
+    "IMPORTDATA",
+    "IMPORTFEED",
+    "IMPORTHTML",
+    "IMPORTRANGE",
+    "IMPORTXML",
+    "REGISTER",
+    "REGISTER.ID",
+    "RTD",
+    "WEBDIENST",
+    "WEBSERVICE",
+];
+
+/// `true` if a function is called: a word right before a bracket. In
+/// „+ (plus)", „-ung (f.)" and „+49 (0)30" there is none.
 fn calls(cell: &str) -> bool {
     cell.match_indices('(').any(|(at, _)| {
-        let before = cell.get(..at).unwrap_or_default().trim_end();
-        let word = before
+        let before = cell.get(..at).unwrap_or_default();
+        let bare = before.trim_end();
+        let long: usize = bare
             .chars()
             .rev()
-            .take_while(|c| c.is_alphanumeric() || matches!(c, '.' | '_'));
-        word.count() > 1
+            .take_while(|c| c.is_alphanumeric() || matches!(c, '.' | '_'))
+            .map(char::len_utf8)
+            .sum();
+        let word = bare
+            .get(bare.len().saturating_sub(long)..)
+            .unwrap_or_default();
+        let near = bare.len() == before.len();
+        let named = word.chars().count() > 1 && word.contains(char::is_alphabetic);
+        named && (near || REACH.contains(&word.to_uppercase().as_str()))
     })
 }
 
@@ -93,9 +122,21 @@ fn calls(cell: &str) -> bool {
 /// file does: Excel in German takes `;`, and a quote in the middle of a cell
 /// means nothing to it.
 fn calculates_anywhere(cell: &str) -> bool {
-    cell.split([',', ';', '\t', '|', ':', '\n', '\r'])
-        .any(|part| calculates(part.trim_start_matches(['"', ' '])))
-        || calculates(cell)
+    let part = |by: &[char]| {
+        cell.split(|c| by.contains(&c))
+            .any(|part| calculates(part.trim_start_matches(['"', ' '])))
+    };
+    // `|` parts cells for some and starts programs (DDE) for others
+    calculates(cell) || part(&[',', ';', '\t', '\n', '\r']) || starts_behind_a_line(cell)
+}
+
+/// A cell behind a `|` that begins with `=` and goes on: „a |= b" does not.
+fn starts_behind_a_line(cell: &str) -> bool {
+    cell.split('|').skip(1).any(|part| {
+        let part = part.trim_start_matches(['"', ' ']);
+        part.starts_with(['=', '\u{ff1d}'])
+            && part.chars().nth(1).is_some_and(|c| !c.is_whitespace())
+    })
 }
 
 /// The sign between the cells: the one that parts the first lines most evenly.

@@ -264,6 +264,10 @@ fn page(piece: &Piece, out: &mut Book) -> Result<(), Refusal> {
     }
     let mut path: Vec<bool> = Vec::new();
     let mut css = String::new();
+    // drawings that show themselves again and again
+    if text.contains("svg") {
+        svg::grows(text.as_bytes())?;
+    }
     walk(text.as_bytes(), &mut |part| {
         match part {
             Part::Open(tag) => {
@@ -300,7 +304,11 @@ fn element(tag: &Tag, name: &str, out: &mut Book) -> Result<(), Refusal> {
     }
     // what a piece is says this list, not its name: a page must not hide
     // behind the name of something that is not looked at as one
-    if let Some(kind) = tag.only("media-type")? {
+    let kind = tag.only("media-type")?;
+    if name == "item" && kind.is_none() {
+        return Err(unknown("something that does not say what it is"));
+    }
+    if let Some(kind) = kind {
         let kind = kind.to_ascii_lowercase();
         let to = tag.only("href")?.or(tag.only("full-path")?);
         let named = to.map(|t| gate::ending(t.split(['#', '?']).next().unwrap_or_default()));
@@ -327,11 +335,13 @@ fn element(tag: &Tag, name: &str, out: &mut Book) -> Result<(), Refusal> {
             "attributename" if moves && value.to_ascii_lowercase().contains("href") => {
                 return Err(active(name));
             }
-            "style" => style(value)?,
+            // names another writing, in which other words may stand there
+            "charset" | "encoding" if !value.eq_ignore_ascii_case("utf-8") => {
+                return Err(active(value));
+            }
+            "content" if !charset_fits(value) => return Err(active(value)),
             // where all other addresses begin
             "base" if !is_inside(value) => return Err(outside(value)),
-            // colours of a drawing
-            _ if value.to_ascii_lowercase().contains("url(") => style(value)?,
             "srcdoc" | "formaction" | "action" | "ping" | "manifest" => return Err(active(&key)),
             "href" if name == "a" || name == "area" || name == "reference" => {
                 if !is_inside(value) {
@@ -359,8 +369,47 @@ fn element(tag: &Tag, name: &str, out: &mut Book) -> Result<(), Refusal> {
             }
             _ => {}
         }
+        // whatever is no text and no plain address could be read as a style:
+        // colours, masks and pointers of a drawing, steps of a movement
+        if !WORDS.contains(&key.as_str()) {
+            style(value)?;
+        }
+    }
+    let sheet = tag
+        .plain()
+        .any(|(k, v)| k.eq_ignore_ascii_case("rel") && v.to_ascii_lowercase().contains("style"));
+    if name == "link" && sheet {
+        let to = tag.only("href")?.unwrap_or_default();
+        if gate::ending(to) != "css" {
+            return Err(unknown(to));
+        }
     }
     Ok(())
+}
+
+/// Attributes that hold words or addresses, never a style.
+const WORDS: &[&str] = &[
+    "alt",
+    "aria-label",
+    "background",
+    "cite",
+    "content",
+    "data",
+    "href",
+    "id",
+    "longdesc",
+    "poster",
+    "src",
+    "srcset",
+    "summary",
+    "title",
+];
+
+fn charset_fits(content: &str) -> bool {
+    let small = content.to_ascii_lowercase();
+    small
+        .split_once("charset")
+        .is_none_or(|(_, set)| set.trim_matches(|c: char| !c.is_ascii_alphanumeric()) == "utf-8")
 }
 
 /// Looks at a style sheet: addresses in it stay inside the book. Other
@@ -387,27 +436,35 @@ fn style(css: &str) -> Result<(), Refusal> {
         }
     }
     // letters in another writing
+    let steers = |c: char| c.is_control() && !matches!(c, '\t' | '\n' | '\r');
     if small.contains("@charset") && !small.starts_with("@charset \"utf-8\";")
-        || small.contains('\0')
+        || css.contains(steers)
+        || small.contains(steers)
     {
         return Err(active("@charset"));
     }
-    for (at, word) in small.match_indices("url(") {
-        let after = small.get(at.saturating_add(word.len())..);
-        let after = after.unwrap_or_default().trim_start();
-        let (quote, after) = match after.chars().next() {
-            Some(q @ ('"' | '\'')) => (Some(q), after.get(1..).unwrap_or_default()),
-            _ => (None, after),
+    let mut rest = small.as_str();
+    while let Some((_, after)) = rest.split_once("url(") {
+        let after = after.trim_start();
+        let (end, after) = match after.chars().next() {
+            Some(q @ ('"' | '\'')) => (q, after.get(1..).unwrap_or_default()),
+            _ => (')', after),
         };
-        let end = after.find(quote.unwrap_or(')')).unwrap_or(after.len());
-        let to = after.get(..end).unwrap_or_default().trim();
+        let Some((to, behind)) = after.split_once(end) else {
+            return Err(outside("an address without an end"));
+        };
+        let to = to.trim();
         let data = to.starts_with("data:image/") || to.starts_with("data:font/");
+        // no brackets and no quotes: so no other address hides in this one
         let plain = to.chars().all(|c| {
-            c.is_alphanumeric() || matches!(c, '.' | '/' | '-' | '_' | '#' | '%' | '+' | '=' | ' ')
+            c.is_alphanumeric()
+                || matches!(c, '.' | '/' | '-' | '_' | '#' | '%' | '+' | '=' | ' ')
+                || (data && matches!(c, ':' | ';' | ','))
         });
-        if !data && !(plain && is_inside(to)) {
-            return Err(outside(to));
+        if !plain || !(data || is_inside(to)) {
+            return Err(outside(to.get(..80).unwrap_or(to)));
         }
+        rest = behind;
     }
     Ok(())
 }

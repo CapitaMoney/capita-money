@@ -222,19 +222,10 @@ fn one_face(bytes: &[u8]) -> Result<(), Refusal> {
     if larger.windows(4).any(|w| w == b"PK\x06\x07") {
         return Err(two_faced("an archive lies behind it"));
     }
+    // by chance these signs stand there in one file of 65,000
     let tail = bytes.get(from..).unwrap_or_default();
-    let list = tail
-        .windows(4)
-        .enumerate()
-        .filter(|(_, w)| *w == b"PK\x05\x06");
-    for (at, _) in list {
-        let end = from.saturating_add(at);
-        // the list of an archive stands right before its end
-        let long = le32(bytes, end.saturating_add(12)).map_or(0, |n| index(n.into()));
-        let begins = end.checked_sub(long).and_then(|b| bytes.get(b..));
-        if long == 0 || begins.is_some_and(|b| b.starts_with(b"PK\x01\x02")) {
-            return Err(two_faced("an archive lies behind it"));
-        }
+    if tail.windows(4).any(|w| w == b"PK\x05\x06") {
+        return Err(two_faced("an archive lies behind it"));
     }
     Ok(())
 }
@@ -322,6 +313,11 @@ fn words(named: &str, bytes: &[u8], seen: &mut Seen) -> Result<What, Refusal> {
         })
         .map(|()| What::Svg),
         "musicxml" | "xml" => music::check(bytes).map(|()| What::MusicXml),
+        // „ID;P“ is how another kind of table begins, whose cells calculate
+        "csv" if bytes.starts_with(b"ID;P") => Err(Refusal::new(
+            "calculates",
+            "Excel takes a table that begins with „ID;P“ for another kind; make it ready first",
+        )),
         "csv" => table::rows(bytes).map(|_| What::Csv),
         "vtt" | "srt" => subtitles::read(bytes).map(|_| What::Subtitles),
         "stl" => stl(bytes).map(|()| What::Stl),
@@ -593,7 +589,7 @@ fn archive(bytes: &[u8], seen: &mut Seen) -> Result<What, Refusal> {
                 "png" | "jpg" | "jpeg" => {
                     picture(&p.bytes)?;
                 }
-                _ if p.name == "mimetype" => {}
+                _ if p.name == "mimetype" && p.bytes == b"application/vnd.recordare.musicxml" => {}
                 _ => return Err(strange(&p.name)),
             }
         }

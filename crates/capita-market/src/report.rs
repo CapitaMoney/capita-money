@@ -383,7 +383,7 @@ impl Line {
         if !self.cases.contains_key(&report.about) && self.cases.len() >= rules.waiting {
             // whoever is verified takes the place of the last one nobody
             // verified stands behind
-            if !(standing.verified && self.drop_last()) {
+            if !(standing.verified && self.drop_last(report.cause.is_urgent())) {
                 return Err(Fault::Full);
             }
         }
@@ -425,13 +425,13 @@ impl Line {
     }
 
     /// Drops the case at the end of the line if no verified person stands
-    /// behind it.
-    fn drop_last(&mut self) -> bool {
+    /// behind it; for an `urgent` one also if it is not urgent itself.
+    fn drop_last(&mut self, urgent: bool) -> bool {
         let last = self
             .cases
             .iter()
             .max_by_key(|(_, c)| c.place())
-            .filter(|(_, c)| c.verified.is_empty())
+            .filter(|(_, c)| c.verified.is_empty() || (urgent && c.place().0))
             .map(|(name, _)| *name);
         last.is_some_and(|name| self.cases.remove(&name).is_some())
     }

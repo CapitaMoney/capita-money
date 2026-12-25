@@ -13,7 +13,7 @@ use capita_hostile::{feed, rounds};
 use capita_safe::forbidden::{hash, HashList, NoList};
 use capita_safe::gate::{look, nameless, pass, What};
 use capita_safe::zipped::{zip, Piece};
-use lopdf::{dictionary, Dictionary, Document, Object, Stream};
+use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
 use samples::{archive, docx, film, odt, packed, xlsx, Shape};
 
 fn code(name: &str, bytes: &[u8]) -> &'static str {
@@ -83,7 +83,7 @@ fn epub_with(body: &str, more: &[(&str, &str)]) -> Vec<u8> {
     let mut pieces = vec![
         ("mimetype", "application/epub+zip"),
         ("META-INF/container.xml", "<container xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\"><rootfiles><rootfile full-path=\"a.opf\"/></rootfiles></container>"),
-        ("a.opf", "<package xmlns=\"http://www.idpf.org/2007/opf\"><manifest><item id=\"a\" href=\"a.xhtml\"/></manifest></package>"),
+        ("a.opf", "<package xmlns=\"http://www.idpf.org/2007/opf\"><manifest><item id=\"a\" href=\"a.xhtml\" media-type=\"application/xhtml+xml\"/></manifest></package>"),
         ("a.xhtml", &page),
         ("a.css", "p { margin: 0 } q::before { content: '\\201c' } @font-face { src: url(a.ttf) }"),
     ];
@@ -445,12 +445,9 @@ fn pdfs_that_act() {
                 ("/Launch", "/L#61unch"),
             ],
         );
-        assert_ne!(
-            code("a.pdf", &hidden) == "good",
-            no != "good",
-            "hidden: {page:?} {root:?} {:?}",
-            look("a.pdf", &hidden)
-        );
+        assert_eq!(code("a.pdf", &hidden), "two-faced");
+        let plain = capita_safe::pdf::written(&hidden).unwrap();
+        assert_eq!(code("a.pdf", &plain), no, "hidden: {page:?} {root:?}");
     }
 }
 
@@ -781,5 +778,140 @@ fn forbidden_pieces_deep_inside() {
             "forbidden",
             "{name}"
         );
+    }
+}
+
+/// What a third review found: programs that read another way than the check.
+#[test]
+fn no_second_way_to_read_a_pdf() {
+    let good = pdf_with(dictionary! {}, dictionary! {});
+    let text = |from: &str, to: &str| {
+        let all: String = good.iter().map(|b| char::from(*b)).collect();
+        assert!(all.contains(from), "{from}");
+        all.replacen(from, to, 1).into_bytes()
+    };
+    // an older list this program passes over, and a list counted wrong
+    for bytes in [
+        text("trailer\n<<", "trailer\n<</Prev 9.0"),
+        text("trailer\n<<", "trailer\n<</Prev 9 0 R"),
+        text("\nxref\n0 ", "\nxref\n1 "),
+        text("%PDF-1.7\n", "%PDF-1.7\n%a remark\n"),
+    ] {
+        assert_ne!(code("a.pdf", &bytes), "good");
+    }
+    let older = pdf_with(
+        dictionary! { "PieceInfo" => Object::Reference((1, 3)) },
+        dictionary! {},
+    );
+    assert_eq!(code("a.pdf", &older), "two-faced");
+}
+
+/// Drawings that are few but long, or shown by a road that is easy to miss.
+#[test]
+fn what_repeats_is_counted_with_its_length() {
+    let made = |orders: &str, form: &str, more: &dyn Fn(ObjectId) -> Dictionary| {
+        let mut doc = Document::load_mem(&pdf_with(dictionary! {}, dictionary! {})).unwrap();
+        let name = dictionary! { "Subtype" => "Form", "XStep" => 1, "YStep" => 1 };
+        let form = doc.add_object(Stream::new(name, form.as_bytes().to_vec()));
+        let orders = doc.add_object(Stream::new(dictionary! {}, orders.as_bytes().to_vec()));
+        let page = doc.page_iter().next().unwrap();
+        let page = doc.get_object_mut(page).unwrap().as_dict_mut().unwrap();
+        page.set("Contents", orders);
+        // the page has none of its own: it takes them from the list of pages
+        let pages = page.get(b"Parent").unwrap().as_reference().unwrap();
+        let pages = doc.get_object_mut(pages).unwrap().as_dict_mut().unwrap();
+        pages.set("Resources", more(form));
+        let mut out = Vec::new();
+        doc.save_to(&mut out).unwrap();
+        code("a.pdf", &out)
+    };
+    let shape = |f| dictionary! { "XObject" => dictionary! { "F" => f } };
+    let pattern = |f| dictionary! { "Pattern" => dictionary! { "F" => f } };
+    let letter = |f| {
+        dictionary! { "Font" => dictionary! { "F" => dictionary! {
+            "Subtype" => "Type3", "CharProcs" => dictionary! { "a" => f },
+        } } }
+    };
+    let long = "0 0 1 1 re f ".repeat(30_000);
+    assert_eq!(made(&"/F Do ".repeat(300), "0 0 1 1 re f", &shape), "good");
+    assert_eq!(made(&"/F Do ".repeat(3_000), &long, &shape), "bomb");
+    let words = format!("/F 1 Tf ({}) Tj", "a".repeat(3_000));
+    assert_eq!(made(&words, "0 0 1 1 re f", &letter), "good");
+    assert_eq!(made(&words, &long, &letter), "bomb");
+    assert_eq!(made("/F scn", &long, &pattern), "bomb");
+}
+
+#[test]
+fn e_books_load_nothing_by_other_words() {
+    for bad in [
+        "<svg><rect mask=\"image-set('http://x' 1x)\"/></svg>",
+        "<svg><rect mask=\"\\75rl(http://x)\"/></svg>",
+        "<svg><rect fill=\"\\75 rl(http://x)\"/></svg>",
+        "<svg><set attributeName=\"mask\" to=\"\\75rl(http://x)\"/></svg>",
+        "<p style=\"background:url(data:image/png,\">x</p>",
+        "<p><link rel=\"stylesheet\" charset=\"iso-2022-jp\" href=\"a.css\"/></p>",
+        "<p><link rel=\"stylesheet\" href=\"a.txt\"/></p>",
+        "<p><?xml version=\"1.0\"?></p>",
+    ] {
+        assert_ne!(code("a.epub", &epub_with(bad, &[])), "good", "{bad}");
+    }
+    let sheet = "@im\u{1b}(Bport \"http://x\";";
+    assert_ne!(code("a.epub", &epub_with("", &[("b.css", sheet)])), "good");
+    let odd = PAGE.replace(
+        "?><!DOCTYPE",
+        " standalone=\"><script>x()</script>\"?><!DOCTYPE",
+    );
+    let odd = odd.replace("BODY", "");
+    assert_ne!(code("a.epub", &epub_with("", &[("b.xhtml", &odd)])), "good");
+    // a shape inside a page that shows itself more often than anybody can draw
+    let mut grown = "<svg><g id=\"a0\"><rect/></g>".to_owned();
+    for n in 1..30 {
+        let before = format!("<use href=\"#a{}\"/>", n - 1);
+        grown.push_str(&format!("<g id=\"a{n}\">{before}{before}</g>"));
+    }
+    assert_eq!(code("a.epub", &epub_with(&(grown + "</svg>"), &[])), "bomb");
+    // long and never closed: refused at once
+    let open = "p{background:url(data:image/}".repeat(100_000);
+    let begun = std::time::Instant::now();
+    assert_ne!(code("a.epub", &epub_with("", &[("b.css", &open)])), "good");
+    assert!(begun.elapsed().as_secs() < 5);
+}
+
+#[test]
+fn a_piece_says_what_the_list_says() {
+    let good = epub_with("", &[]);
+    assert_eq!(code("a.epub", &good), "good");
+    let first = good.windows(4).position(|w| w == b"PK\x03\x04").unwrap();
+    // locked, how it is packed, its sum, its sizes
+    for at in [6, 7, 8, 14, 18, 22] {
+        let mut other = good.clone();
+        other[first + at] ^= 1;
+        assert_eq!(code("a.epub", &other), "two-faced", "{at}");
+    }
+    let mut picture = png();
+    picture.extend(b"PK\x05\x06\0\0\0\0\x01\0\x01\0\x30\0\0\0\x09\0\0\0\0\0");
+    assert_ne!(code("a.png", &picture), "good");
+}
+
+#[test]
+fn cells_that_calculate_and_cells_that_do_not() {
+    for bad in [
+        "a;+cmd|' /C x'!A0,b\n",
+        "a;-cmd|' /C x'!A0,b\n",
+        "a;@SUM(A1),b\n",
+        "a,+HYPERLINK (\"x\")\n",
+        "a|=1+1,b\n",
+        "ID;P,b\n",
+    ] {
+        assert_ne!(code("a.csv", bad.as_bytes()), "good", "{bad}");
+    }
+    for good in [
+        "a := 5,b\n",
+        "a |= b,c\n",
+        "-ung (f.),b\n",
+        "+49 (0)30 1234,b\n",
+        "ID;Name\n1;2\n",
+    ] {
+        assert_eq!(code("a.csv", good.as_bytes()), "good", "{good}");
     }
 }

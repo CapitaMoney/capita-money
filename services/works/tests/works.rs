@@ -394,7 +394,23 @@ fn a_longer_list_counts_for_works_known_already() {
             .map(|_| ())
     };
     assert_eq!(service(Box::new(NoList)), Ok(()));
-    let list = HashList::read(&hex).unwrap();
-    assert_eq!(service(Box::new(list)), Err(Refusal::Forbidden));
+    let list = || Box::new(HashList::read(&hex).unwrap());
+    assert_eq!(service(list()), Err(Refusal::Forbidden));
+    // the same file again and again is not read for ever
+    let settings = Settings {
+        audience: AUDIENCE,
+        service: 3,
+        rules: capita_rules::alpha::goods().unwrap(),
+        forbidden: list(),
+    };
+    let store = Store::in_memory();
+    let service = Checker::new(settings, &[5; 32], &book, Packed([0xab; 32]), store, now);
+    for _ in 0..5 {
+        assert_eq!(service.check(case, BOOK.into()), Err(Refusal::Forbidden));
+    }
+    assert!(matches!(
+        service.check(case, BOOK.into()),
+        Err(Refusal::Unreadable(_))
+    ));
     std::fs::remove_file(path).unwrap();
 }

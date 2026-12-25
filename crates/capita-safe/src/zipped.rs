@@ -229,6 +229,10 @@ pub fn seamless(bytes: &[u8]) -> Result<(), Refusal> {
             long(plus(&[at, 42]))?,
             long(plus(&[at, 20]))?,
             bytes.get(from..plus(&[from, name])).ok_or_else(broken)?,
+            // how it is packed, its day, its sum, its sizes
+            bytes
+                .get(plus(&[at, 8])..plus(&[at, 28]))
+                .ok_or_else(broken)?,
         ));
         // words beside a piece: another program finds a second name, a
         // second file or a second list in them
@@ -242,7 +246,7 @@ pub fn seamless(bytes: &[u8]) -> Result<(), Refusal> {
     }
     pieces.sort_unstable_by_key(|p| p.0);
     let mut next = 0;
-    for (from, packed, name) in pieces {
+    for (from, packed, name, facts) in pieces {
         if from != next || bytes.get(from..plus(&[from, 4])) != Some(b"PK\x03\x04") {
             return Err(two());
         }
@@ -251,17 +255,18 @@ pub fn seamless(bytes: &[u8]) -> Result<(), Refusal> {
         if bytes.get(begins..plus(&[begins, own])) != Some(name) {
             return Err(two());
         }
+        // a program that reads from the front believes the piece, one that
+        // reads from the end the list; and nothing comes behind a piece
+        let own_facts = bytes.get(plus(&[from, 6])..plus(&[from, 26]));
+        if own_facts != Some(facts) || short(plus(&[from, 6]))? & 8 != 0 {
+            return Err(two());
+        }
         let inside = plus(&[begins, own]);
         next = plus(&[inside, packed]);
         let how = short(plus(&[from, 8]))?;
         let piece = bytes.get(inside..next).ok_or_else(broken)?;
         if extra != 0 || (how == 8 && !is_whole(piece)) {
             return Err(two());
-        }
-        // the size once more, behind the piece
-        if short(plus(&[from, 6]))? & 8 != 0 {
-            let sign = bytes.get(next..plus(&[next, 4])) == Some(b"PK\x07\x08");
-            next = plus(&[next, if sign { 16 } else { 12 }]);
         }
     }
     if next != list {

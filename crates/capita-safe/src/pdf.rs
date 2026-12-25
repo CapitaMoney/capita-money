@@ -5,7 +5,7 @@
 //! files and play films. A book, a pattern or sheet music needs none of it.
 
 use crate::{count, quoted, Refusal};
-use lopdf::xref::XrefEntry;
+use lopdf::xref::{XrefEntry, XrefType};
 use lopdf::{Dictionary, Document, LoadOptions, Object};
 use std::collections::BTreeSet;
 
@@ -97,7 +97,16 @@ pub struct Pdf {
 /// # Errors
 /// Why it is not taken.
 pub fn check(bytes: &[u8]) -> Result<Pdf, Refusal> {
-    let doc = open(bytes)?;
+    let mut doc = open(bytes)?;
+    // sign for sign what is written here. A PDF can be read in several ways:
+    // from its list of pieces, from older lists behind it, or, if a list is
+    // wrong, by looking for pieces in the whole file
+    if saved(&mut doc)? != bytes {
+        return Err(Refusal::new(
+            "two-faced",
+            "the PDF is not written the way finished ones are; make it ready first",
+        ));
+    }
     let mut out = Pdf {
         pages: doc.page_iter().count(),
         ..Pdf::default()
@@ -142,6 +151,60 @@ pub fn check(bytes: &[u8]) -> Result<Pdf, Refusal> {
     }
     crate::drawn::check(&doc)?;
     Ok(out)
+}
+
+fn saved(doc: &mut Document) -> Result<Vec<u8>, Refusal> {
+    let mut out = Vec::new();
+    doc.save_to(&mut out).map_err(Refusal::damaged)?;
+    Ok(out)
+}
+
+/// Writes a PDF of our own making the way [`check`] wants it: one plain list
+/// of pieces, nothing beside them.
+///
+/// # Errors
+/// Bytes that are no PDF.
+pub fn written(bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
+    let options = LoadOptions {
+        max_decompressed_size: Some(PART),
+        strict: true,
+        ..LoadOptions::default()
+    };
+    let mut doc = Document::load_mem_with_options(bytes, options).map_err(Refusal::damaged)?;
+    doc.reference_table.cross_reference_type = XrefType::CrossReferenceTable;
+    // what only packed lists need
+    doc.objects.retain(|_, o| {
+        !o.as_stream()
+            .is_ok_and(|s| matches!(s.dict.get_type(), Ok(b"ObjStm" | b"XRef")))
+    });
+    for key in [
+        &b"Type"[..],
+        b"W",
+        b"Index",
+        b"Filter",
+        b"DecodeParms",
+        b"Length",
+        b"Prev",
+        b"XRefStm",
+    ] {
+        doc.trailer.remove(key);
+    }
+    // names of pieces that are not there, before the numbers change
+    let there: BTreeSet<lopdf::ObjectId> = doc.objects.keys().copied().collect();
+    doc.traverse_objects(|o| {
+        if o.as_reference().is_ok_and(|id| !there.contains(&id)) {
+            *o = Object::Null;
+        }
+    });
+    doc.renumber_objects();
+    let first = saved(&mut doc)?;
+    // read once more, so that numbers and names stand as they will be read
+    let options = LoadOptions {
+        strict: true,
+        ..LoadOptions::default()
+    };
+    let mut doc = Document::load_mem_with_options(&first, options).map_err(Refusal::damaged)?;
+    saved(&mut doc)
 }
 
 /// Pieces that are nothing but such a list: never a page, a form or an act.
@@ -293,6 +356,16 @@ fn starts(what: &[u8]) -> Refusal {
 /// with limits of its own; what is packed around it counts.
 fn unpacked(stream: &lopdf::Stream) -> Result<u64, Refusal> {
     let filters = stream.filters().unwrap_or_default();
+    // packed twice: what lies between the two could be anything
+    let packs = |f: &&&[u8]| {
+        matches!(
+            **f,
+            b"FlateDecode" | b"LZWDecode" | b"RunLengthDecode" | b"Fl" | b"LZW" | b"RL"
+        )
+    };
+    if filters.iter().filter(packs).count() > 1 || filters.len() > 3 {
+        return Err(bomb());
+    }
     let usual: Vec<Object> = filters
         .iter()
         .take_while(|f| {
@@ -339,6 +412,12 @@ fn look(doc: &Document, object: &Object, out: &mut Pdf, deep: usize) -> Result<(
         Object::Array(all) => all.iter().try_for_each(|o| look(doc, o, out, deeper)),
         Object::Dictionary(d) => dictionary(doc, d, out, deeper),
         Object::Stream(s) => dictionary(doc, &s.dict, out, deeper),
+        // a second or third issue of a piece: some programs take the piece
+        // whatever its issue, others find nothing
+        Object::Reference((_, issue)) if *issue != 0 => Err(Refusal::new(
+            "two-faced",
+            "the PDF names an older issue of one of its pieces; make it ready first",
+        )),
         _ => Ok(()),
     }
 }

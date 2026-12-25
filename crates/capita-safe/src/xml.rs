@@ -203,12 +203,16 @@ fn before_all(event: &Event<'_>) -> Result<(), Refusal> {
         _ => false,
     };
     if odd {
-        return Err(Refusal::new(
-            "two-faced",
-            "a remark in the file ends at two places, so that two programs could show two things",
-        ));
+        return Err(two_ends());
     }
     Ok(())
+}
+
+fn two_ends() -> Refusal {
+    Refusal::new(
+        "two-faced",
+        "a remark in the file ends at two places, so that two programs could show two things",
+    )
 }
 
 /// `true` if there is nothing in it but elements and letters: no remarks,
@@ -239,8 +243,10 @@ pub fn walk(
     let mut depth = 0usize;
     let mut seen = 0u64;
     let mut begun = false;
+    let mut first = true;
     loop {
         let event = reader.read_event().map_err(Refusal::damaged)?;
+        let begins = std::mem::take(&mut first);
         match event {
             Event::Start(e) => {
                 if depth == 0 && begun {
@@ -296,6 +302,18 @@ pub fn walk(
                 return Err(Refusal::damaged("letters outside of it"))
             }
             Event::Decl(d) => {
+                // a reader that takes the file for a page of the web ends
+                // this line at its first `>`
+                let usual = d.chars().all(|c| {
+                    c.is_ascii_alphanumeric()
+                        || matches!(
+                            c,
+                            ' ' | '\t' | '\r' | '\n' | '=' | '.' | '-' | '_' | '"' | '\''
+                        )
+                });
+                if !begins || !usual {
+                    return Err(two_ends());
+                }
                 let named = d.encoding().transpose().map_err(Refusal::damaged)?;
                 let known = named.is_none_or(|n| {
                     n.eq_ignore_ascii_case("utf-8") || n.eq_ignore_ascii_case("us-ascii")

@@ -253,14 +253,18 @@ impl<L: Ledger, R: Reader> Checker<L, R> {
                 ));
             }
         }
-        let read = self.reader.read(file).map_err(|e| {
+        let failed = |why: Refusal| {
             let mut failures = failures();
             let count = failures.entry(case.seller).or_insert((today, 0));
             count.1 = count.1.saturating_add(1);
-            Refusal::Unreadable(e.0)
-        })?;
+            why
+        };
+        let read = self
+            .reader
+            .read(file)
+            .map_err(|e| failed(Refusal::Unreadable(e.0)))?;
         if read.inside.iter().any(|h| self.settings.forbidden.holds(h)) {
-            return Err(Refusal::Forbidden);
+            return Err(failed(Refusal::Forbidden));
         }
         passed().insert(case.item);
         Ok(read.prints)

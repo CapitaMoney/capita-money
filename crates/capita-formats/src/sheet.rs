@@ -532,7 +532,7 @@ fn bind(
     doc.compress();
     let mut out = Vec::new();
     doc.save_to(&mut out).map_err(broken)?;
-    Ok(out)
+    capita_safe::pdf::written(&out)
 }
 
 /// Where on a page there is something to see: left, bottom, right, top in
