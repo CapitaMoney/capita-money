@@ -20,7 +20,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use apart::{Apart, WORK};
+use apart::Apart;
+use capita_apart::WORK;
 use capita_books::bind::{bind, wanted, Read as ReadPart};
 use capita_books::list::{first, List};
 use capita_books::model::Finding;
@@ -223,9 +224,7 @@ fn make(folder: &Path, list_at: &Path, out: &Path, fonts: Option<&Path>) -> Resu
     // books made before are no material, nor is the list
     let names = files(folder, &[out, list_at], &mut told)?;
     let plan = list.plan(&names)?;
-    let apart = Apart {
-        program: std::env::current_exe().map_err(|e| e.to_string())?,
-    };
+    let apart = Apart(capita_apart::Apart::new()?);
     let mut so_far = 0u64;
     let fonts: Vec<Vec<u8>> = match fonts {
         None => Vec::new(),

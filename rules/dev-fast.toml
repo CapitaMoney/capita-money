@@ -1524,3 +1524,47 @@ value = "3.00"
 status = "example"
 source = "rule 7 (owner's example 2026-11-20; the amount is to be voted upon)"
 note = "What a buyer pays the seller on top of the price for packing and posting, in Capita. The postage itself is paid in cash, outside the ledger."
+
+# Files of digital goods, made ready on the seller's device (ADR 0160). Read
+# by the seller's tool and the app, not by the ledger.
+[formats.kinds]
+value = ["sound", "pictures", "things", "practical", "video"]
+status = "example"
+source = "owner 2026-12-24 (seven kinds of digital goods), ADR 0160 (Claude's default)"
+note = "Kinds of files the market takes besides writing: sound, pictures, things to make (patterns, sheet music, templates to cut, 3D prints), practical files (letters, tables, cards), video. A name that is missing here is not taken. Programs are no kind."
+
+[formats.sound.kbps]
+value = 192
+status = "example"
+source = "Claude's default, ADR 0160 (measured against LAME)"
+note = "Kilobits a second of an MP3 that is made of a WAV or FLAC, in two channels; one channel gets half. MP3 that come ready stay as they are."
+
+[formats.sound.speech_kbps]
+value = 64
+status = "example"
+source = "Claude's default, ADR 0160"
+note = "The same for an audiobook with one voice in one channel."
+
+[formats.sound.taste]
+value = "30 seconds"
+status = "example"
+source = "Claude's default, ADR 0160"
+note = "Length of the free taste of a sound or a film."
+
+[formats.pictures.sizes]
+value = [1080, 2560]
+status = "example"
+source = "Claude's default, ADR 0160"
+note = "Longest sides, in dots, of the smaller copies of a picture a buyer gets besides the full size: for a phone and for a screen."
+
+[formats.pictures.preview]
+value = 480
+status = "example"
+source = "Claude's default, ADR 0160"
+note = "Longest side, in dots, of the picture everybody sees before the sale: too small to print."
+
+[formats.things.overlap]
+value = 10
+status = "example"
+source = "Claude's default, ADR 0160"
+note = "Millimetres by which the sheets of a pattern lie over each other, to glue them."

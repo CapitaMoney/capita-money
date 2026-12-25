@@ -1,11 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# A workspace of its own, with a lock file of its own: what books need (a
-# typesetter, readers of PDF and web pages) must not change what the chain
-# and the secret ballot are built from (ADR 0140). The rules are the same as
-# in the workspace of the repository.
+# A workspace of its own, with a lock file of its own: what the seller's
+# tools need (a typesetter, readers of PDF and web pages, an encoder for
+# sound) must not change what the chain and the secret ballot are built from
+# (ADR 0140, 0160). The rules are the same as in the workspace of the
+# repository.
 [workspace]
 resolver = "2"
-members = ["../../crates/capita-books"]
+members = [
+    "../../crates/capita-apart",
+    "../../crates/capita-books",
+    "../../crates/capita-formats",
+    "../formats",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -43,6 +49,25 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.image]
 opt-level = 3
+# Sound and film: every sample is calculated.
+[profile.dev.package.capita-formats]
+opt-level = 2
+[profile.dev.package.rusty_mp3]
+opt-level = 3
+[profile.dev.package.symphonia-core]
+opt-level = 3
+[profile.dev.package.symphonia-bundle-mp3]
+opt-level = 3
+[profile.dev.package.symphonia-bundle-flac]
+opt-level = 3
+[profile.dev.package.symphonia-codec-aac]
+opt-level = 3
+[profile.dev.package.symphonia-codec-vorbis]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.moxcms]
+opt-level = 3
 [profile.dev.package.png]
 opt-level = 3
 [profile.dev.package.fdeflate]
@@ -71,12 +96,9 @@ path = "src/main.rs"
 [dependencies]
 capita-books = { path = "../../crates/capita-books" }
 clap = { version = "4", features = ["derive"] }
+capita-apart = { path = "../../crates/capita-apart" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-
-# The limits a process sets itself; elsewhere only its time is limited.
-[target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["process"] }
 
 [dev-dependencies]
 capita-marks = { path = "../../crates/capita-marks" }

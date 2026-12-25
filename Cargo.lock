@@ -2215,6 +2215,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "capita-safe"
+version = "0.1.0"
+dependencies = [
+ "capita-hostile",
+ "quick-xml",
+ "zip",
+]
+
+[[package]]
 name = "capita-signers"
 version = "0.1.0"
 dependencies = [
