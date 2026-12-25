@@ -26,7 +26,7 @@ use blake2::{Blake2b512, Digest};
 
 use crate::wire::Field32;
 
-fn hashed(kind: &[u8], chain: &[u8; 32], number: u32) -> Blake2b512 {
+pub(crate) fn hashed(kind: &[u8], chain: &[u8; 32], number: u32) -> Blake2b512 {
     let mut h = Blake2b512::new();
     h.update(kind);
     h.update(chain);
@@ -50,7 +50,7 @@ pub fn signing_scope(chain: &[u8; 32], petition: u32) -> Field32 {
 }
 
 /// 31 bytes: always an element of the field.
-fn short(h: Blake2b512) -> Field32 {
+pub(crate) fn short(h: Blake2b512) -> Field32 {
     let mut out = [0u8; 32];
     for (to, from) in out.iter_mut().zip(h.finalize().iter().take(31)) {
         *to = *from;

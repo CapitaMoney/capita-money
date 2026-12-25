@@ -30,3 +30,23 @@ export function ageGroups(counts, rules) {
     ? { group: g.group, people: null, percent: null }
     : { group: g.group, people: g.people, percent: Math.round((100 * g.people) / total) }));
 }
+
+/**
+ * Ratings in the chat, ready to be shown (ADR 0173): [{ group, raters, read,
+ * of: [{ kind, percent }] }] for verified and unverified people and for the
+ * same people before and after they verified. `percent`: of the messages
+ * read, how many were rated so. `of` and `read` are null for a group that
+ * fewer than `rules.smallestGroup` people rated (owner O18); before and after
+ * are shown together or not at all. The rows are summed up apart, so nothing
+ * hidden can be worked out from the others.
+ */
+export function ratingRows(sums, kinds, rules) {
+  const enough = (group) => sums[group].raters >= Math.max(1, rules.smallestGroup);
+  const shown = (group) => (group === "before" || group === "after" ? enough("before") && enough("after") : enough(group));
+  return ["verified", "unverified", "before", "after"].map((group) => (shown(group)
+    ? {
+      group, raters: sums[group].raters, read: sums[group].read,
+      of: kinds.map((kind, k) => ({ kind, percent: sums[group].read ? (100 * sums[group].rated[k]) / sums[group].read : 0 })),
+    }
+    : { group, raters: null, read: null, of: null }));
+}

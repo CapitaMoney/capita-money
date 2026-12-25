@@ -18,7 +18,7 @@ export const manifest = Object.freeze({
   screens: [{ id: "chats", front: true }, "chat", "chatcode", "chatroom", "roomnew", { id: "call", alone: true }],
   entries: [],
   parts: [],
-  rules: ["chat"],
+  rules: ["chat", "ratings"],
   uses: [
     "go", "toast", "scan", "store", "bus", "shows", "words", "ui", "device.ready", "device.current", "device.read",
     "device.keyRaw", "device.prove", "device.nameCard", "device.serviceInfo", "task.running", "account.name", "device.onForget", "device.on", "content.offerPeers",

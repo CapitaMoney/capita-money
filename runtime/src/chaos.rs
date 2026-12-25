@@ -709,6 +709,7 @@ pub(crate) fn pass(secs: u64) {
         hook("Works hook", || Works::on_initialize(block));
         hook("Ballot hook", || crate::Ballot::on_initialize(block));
         hook("Petition hook", || crate::Petition::on_initialize(block));
+        hook("Ratings hook", || crate::Ratings::on_initialize(block));
     }
 }
 
@@ -725,6 +726,7 @@ pub(crate) fn holds() -> Result<(), String> {
             ("funnel", crate::Funnel::try_state(block)),
             ("kudos", crate::Kudos::try_state(block)),
             ("petition", crate::Petition::try_state(block)),
+            ("ratings", crate::Ratings::try_state(block)),
             ("market", Market::try_state(block)),
             ("works", Works::try_state(block)),
         ] {

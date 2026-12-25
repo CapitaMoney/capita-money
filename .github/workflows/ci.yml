@@ -188,8 +188,8 @@ jobs:
       - uses: actions/checkout@v5
       - run: echo "::add-matcher::.github/rust-problem-matcher.json"
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt --target wasm32-unknown-unknown
-      - run: cargo clippy -p capita-marks --all-targets -- -D warnings
-      - run: cargo test -p capita-marks
+      - run: cargo clippy -p capita-marks -p capita-ratings --all-targets -- -D warnings
+      - run: cargo test -p capita-marks -p capita-ratings
       # the readers of strangers' files (ADR 0160)
       - run: cargo clippy -p capita-safe --all-targets -- -D warnings
       - run: cargo test -p capita-safe
@@ -274,8 +274,8 @@ jobs:
       # compiler errors and failed tests become annotations of the run
       - run: echo "::add-matcher::.github/rust-problem-matcher.json"
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --target wasm32v1-none
-      - run: cargo clippy -p pallet-capita -p pallet-capita-credential -p pallet-capita-door -p pallet-capita-keys -p pallet-capita-quota -p pallet-capita-writers -p pallet-capita-ballot -p pallet-capita-funnel -p pallet-capita-kudos -p pallet-capita-market -p pallet-capita-works -p pallet-capita-family -p pallet-capita-holders -p pallet-capita-versions -p pallet-capita-petition --all-targets -- -D warnings
-      - run: cargo test -p pallet-capita -p pallet-capita-credential -p pallet-capita-door -p pallet-capita-keys -p pallet-capita-quota -p pallet-capita-writers -p pallet-capita-ballot -p pallet-capita-funnel -p pallet-capita-kudos -p pallet-capita-market -p pallet-capita-works -p pallet-capita-family -p pallet-capita-holders -p pallet-capita-versions -p pallet-capita-petition
+      - run: cargo clippy -p pallet-capita -p pallet-capita-credential -p pallet-capita-door -p pallet-capita-keys -p pallet-capita-quota -p pallet-capita-writers -p pallet-capita-ballot -p pallet-capita-funnel -p pallet-capita-kudos -p pallet-capita-market -p pallet-capita-works -p pallet-capita-family -p pallet-capita-holders -p pallet-capita-versions -p pallet-capita-petition -p pallet-capita-ratings --all-targets -- -D warnings
+      - run: cargo test -p pallet-capita -p pallet-capita-credential -p pallet-capita-door -p pallet-capita-keys -p pallet-capita-quota -p pallet-capita-writers -p pallet-capita-ballot -p pallet-capita-funnel -p pallet-capita-kudos -p pallet-capita-market -p pallet-capita-works -p pallet-capita-family -p pallet-capita-holders -p pallet-capita-versions -p pallet-capita-petition -p pallet-capita-ratings
       - run: cargo check -p pallet-capita --features try-runtime
       - run: cargo check -p pallet-capita-credential --features try-runtime
       - run: cargo check -p pallet-capita-door --features try-runtime
@@ -283,10 +283,10 @@ jobs:
       - run: cargo check -p pallet-capita-quota --features try-runtime
       - run: cargo check -p pallet-capita-writers --features try-runtime
       - run: cargo check -p pallet-capita-ballot --features try-runtime
-      - run: cargo check -p pallet-capita-funnel -p pallet-capita-kudos -p pallet-capita-market -p pallet-capita-works -p pallet-capita-family -p pallet-capita-holders -p pallet-capita-versions -p pallet-capita-petition --features try-runtime
+      - run: cargo check -p pallet-capita-funnel -p pallet-capita-kudos -p pallet-capita-market -p pallet-capita-works -p pallet-capita-family -p pallet-capita-holders -p pallet-capita-versions -p pallet-capita-petition -p pallet-capita-ratings --features try-runtime
       # the benchmarks of every pallet, run once each as tests in the mock
-      - run: cargo clippy -p pallet-capita -p pallet-capita-credential -p pallet-capita-door -p pallet-capita-keys -p pallet-capita-quota -p pallet-capita-writers -p pallet-capita-ballot -p pallet-capita-funnel -p pallet-capita-kudos -p pallet-capita-market -p pallet-capita-works -p pallet-capita-family -p pallet-capita-holders -p pallet-capita-versions -p pallet-capita-petition --all-targets --features runtime-benchmarks -- -D warnings
-      - run: cargo test -p pallet-capita -p pallet-capita-credential -p pallet-capita-door -p pallet-capita-keys -p pallet-capita-quota -p pallet-capita-writers -p pallet-capita-ballot -p pallet-capita-funnel -p pallet-capita-kudos -p pallet-capita-market -p pallet-capita-works -p pallet-capita-family -p pallet-capita-holders -p pallet-capita-versions -p pallet-capita-petition --features runtime-benchmarks
+      - run: cargo clippy -p pallet-capita -p pallet-capita-credential -p pallet-capita-door -p pallet-capita-keys -p pallet-capita-quota -p pallet-capita-writers -p pallet-capita-ballot -p pallet-capita-funnel -p pallet-capita-kudos -p pallet-capita-market -p pallet-capita-works -p pallet-capita-family -p pallet-capita-holders -p pallet-capita-versions -p pallet-capita-petition -p pallet-capita-ratings --all-targets --features runtime-benchmarks -- -D warnings
+      - run: cargo test -p pallet-capita -p pallet-capita-credential -p pallet-capita-door -p pallet-capita-keys -p pallet-capita-quota -p pallet-capita-writers -p pallet-capita-ballot -p pallet-capita-funnel -p pallet-capita-kudos -p pallet-capita-market -p pallet-capita-works -p pallet-capita-family -p pallet-capita-holders -p pallet-capita-versions -p pallet-capita-petition -p pallet-capita-ratings --features runtime-benchmarks
       # the form the pallets take inside a runtime: WebAssembly, no std
       - run: cargo check -p pallet-capita --no-default-features --target wasm32v1-none
       - run: cargo check -p pallet-capita-credential --no-default-features --target wasm32v1-none
@@ -295,7 +295,7 @@ jobs:
       - run: cargo check -p pallet-capita-quota --no-default-features --target wasm32v1-none
       - run: cargo check -p pallet-capita-writers --no-default-features --target wasm32v1-none
       - run: cargo check -p pallet-capita-ballot --no-default-features --target wasm32v1-none
-      - run: cargo check -p pallet-capita-funnel -p pallet-capita-kudos -p pallet-capita-market -p pallet-capita-works -p pallet-capita-family -p pallet-capita-holders -p pallet-capita-versions -p pallet-capita-petition --no-default-features --target wasm32v1-none
+      - run: cargo check -p pallet-capita-funnel -p pallet-capita-kudos -p pallet-capita-market -p pallet-capita-works -p pallet-capita-family -p pallet-capita-holders -p pallet-capita-versions -p pallet-capita-petition -p pallet-capita-ratings --no-default-features --target wasm32v1-none
   # The test chain, natively: genesis, signed transactions, invariants.
   runtime:
     runs-on: ubuntu-latest

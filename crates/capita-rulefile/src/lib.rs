@@ -809,6 +809,42 @@ pub struct PetitionRules {
     pub per_block: Rule<u32>,
 }
 
+/// Ratings of what somebody wrote in the chat (ADR 0173). Read by the app
+/// (`capita-chat-app`) and the chain (`pallet-capita-ratings`), not by the
+/// core.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RatingsRules {
+    /// Whether messages can be rated at all.
+    pub on: Rule<bool>,
+    /// What a message can be rated as; the place is the number on the chain.
+    pub kinds: Rule<Vec<String>>,
+    /// Who may rate, one of [`RATERS`].
+    pub raters: Rule<String>,
+    /// Length of a month of ratings.
+    pub period: Rule<Span>,
+    /// How long a message can be rated.
+    pub open_for: Rule<Span>,
+    /// Messages one person may rate a day.
+    pub per_day: Rule<u32>,
+    /// Messages of one writer that count in a report.
+    pub per_writer: Rule<u16>,
+    /// Messages in one row of a report.
+    pub per_row: Rule<u16>,
+    /// Different writers a row rests on at least.
+    pub fewest_writers: Rule<u16>,
+    /// Fewest people in the census for reports to be taken.
+    pub fewest_people: Rule<u32>,
+    /// Reports one block takes.
+    pub per_block: Rule<u32>,
+}
+
+/// Who may rate, as far as it is built: only people the chain can tell
+/// apart without knowing them.
+pub const RATERS: &[&str] = &["verified"];
+/// Most kinds of ratings (`capita_ratings::MOST_KINDS`).
+const MOST_KINDS: usize = 8;
+
 /// The topic of a petition that is about no rule of the register: something
 /// new. It counts as core.
 pub const TOPIC_NEW: &str = "new";
@@ -1283,6 +1319,8 @@ pub struct RuleSet {
     pub voting: VotingRules,
     /// The petition door.
     pub petition: PetitionRules,
+    /// Ratings in the chat.
+    pub ratings: RatingsRules,
     /// The face check and liveness of a document verification.
     pub ondevice: OndeviceRules,
     /// The shared secret of the person key.
@@ -1740,6 +1778,7 @@ impl RuleSet {
         }
         self.check_voting()?;
         self.check_petition()?;
+        self.check_ratings()?;
         self.check_ondevice()?;
         self.check_content()?;
         self.check_funnel()?;
@@ -2030,6 +2069,54 @@ impl RuleSet {
             return Err(Error::at(
                 "kudos.max_open",
                 "between 1 and 100: the list of a giver is read with every payment",
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_ratings(&self) -> Result<(), Error> {
+        let r = &self.ratings;
+        let kinds = &r.kinds.value;
+        let named = |k: &String| {
+            !k.is_empty() && k.len() <= 24 && k.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+        };
+        let mut once = kinds.clone();
+        once.sort();
+        once.dedup();
+        if !(1..=MOST_KINDS).contains(&kinds.len())
+            || once.len() != kinds.len()
+            || !kinds.iter().all(named)
+        {
+            return Err(Error::at(
+                "ratings.kinds",
+                format!("1 to {MOST_KINDS} different names of small letters and hyphens"),
+            ));
+        }
+        if !RATERS.contains(&r.raters.value.as_str()) {
+            return Err(Error::at("ratings.raters", format!("one of {RATERS:?}")));
+        }
+        let (period, open) = (r.period.value.0.secs(), r.open_for.value.0.secs());
+        if !(60..=366 * 86_400).contains(&period) {
+            return Err(Error::at("ratings.period", "between a minute and a year"));
+        }
+        if open == 0 || open > period {
+            return Err(Error::at(
+                "ratings.open_for",
+                "above zero, and not longer than ratings.period",
+            ));
+        }
+        let writers = u32::from(r.fewest_writers.value);
+        let one = u32::from(r.per_writer.value);
+        if writers == 0 || one == 0 || one.saturating_mul(writers) > u32::from(r.per_row.value) {
+            return Err(Error::at(
+                "ratings.per_row",
+                "at least ratings.per_writer times ratings.fewest_writers, both above zero",
+            ));
+        }
+        if r.per_day.value == 0 || r.per_block.value == 0 || r.fewest_people.value == 0 {
+            return Err(Error::at(
+                "ratings.per_day",
+                "per_day, per_block and fewest_people must be above zero",
             ));
         }
         Ok(())
@@ -3252,6 +3339,40 @@ impl RuleSet {
                 k.reserve_for.value.to_string(),
             ),
             value("kudos.max_open", &k.max_open, k.max_open.value.to_string()),
+        ]);
+        let r = &self.ratings;
+        lines.extend([
+            value("ratings.on", &r.on, r.on.value.to_string()),
+            value("ratings.kinds", &r.kinds, format!("{:?}", r.kinds.value)),
+            value("ratings.raters", &r.raters, r.raters.value.clone()),
+            value("ratings.period", &r.period, r.period.value.to_string()),
+            value(
+                "ratings.open_for",
+                &r.open_for,
+                r.open_for.value.to_string(),
+            ),
+            value("ratings.per_day", &r.per_day, r.per_day.value.to_string()),
+            value(
+                "ratings.per_writer",
+                &r.per_writer,
+                r.per_writer.value.to_string(),
+            ),
+            value("ratings.per_row", &r.per_row, r.per_row.value.to_string()),
+            value(
+                "ratings.fewest_writers",
+                &r.fewest_writers,
+                r.fewest_writers.value.to_string(),
+            ),
+            value(
+                "ratings.fewest_people",
+                &r.fewest_people,
+                r.fewest_people.value.to_string(),
+            ),
+            value(
+                "ratings.per_block",
+                &r.per_block,
+                r.per_block.value.to_string(),
+            ),
         ]);
         let (h, r) = (&self.holders, &self.release);
         lines.extend([

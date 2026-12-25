@@ -17,6 +17,7 @@
 
 mod market;
 mod petition;
+mod ratings;
 
 use crate::{
     configs::MembershipPeriod,
@@ -3533,6 +3534,23 @@ fn the_app_reads_the_statistics_as_the_runtime_wrote_it() {
         };
         pallet_capita::PublicTotals::<Runtime>::put(sums);
         pallet_capita::AgeCounts::<Runtime>::insert(300u16, 70_001u32);
+        // The same for the ratings in the chat (ADR 0173).
+        let mut ratings = capita_ratings::Sums::default();
+        let mut view = json!({});
+        for (n, (name, row)) in (1u32..).zip(
+            ["unverified", "verified", "before", "after"]
+                .into_iter()
+                .zip(&mut ratings.rows),
+        ) {
+            row.raters = n;
+            row.read = u64::from(n) * 1_000_003;
+            for (kind, rated) in (1u64..).zip(&mut row.rated) {
+                *rated = u64::from(n) * 1_000 + kind;
+            }
+            view[name] = json!({ "raters": row.raters, "read": row.read, "rated": row.rated });
+        }
+        pallet_capita_ratings::Months::<Runtime>::insert(690, ratings);
+        let month = pallet_capita_ratings::Months::<Runtime>::hashed_key_for(690);
         let totals = pallet_capita::PublicTotals::<Runtime>::hashed_key();
         let of_age = pallet_capita::AgeCounts::<Runtime>::hashed_key_for(300u16);
         made = json!({
@@ -3546,6 +3564,7 @@ fn the_app_reads_the_statistics_as_the_runtime_wrote_it() {
                 },
             },
             "ofAge": { "age": 300, "key": hex(&of_age), "bytes": hex(&get_raw(&of_age).expect("stored")), "count": 70_001 },
+            "ratings": { "month": 690, "key": hex(&month), "bytes": hex(&get_raw(&month).expect("stored")), "view": view },
         });
     });
     let made = serde_json::to_string_pretty(&made).unwrap() + "\n";

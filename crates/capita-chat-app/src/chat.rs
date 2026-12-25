@@ -38,7 +38,7 @@ use capita_chat::name::NameCard;
 use capita_chat::reach::{Hop, SignedReach};
 use capita_chat::request::{Door, SignedRequest};
 use capita_chat::rights::{may_chat, may_meet, may_receive, Writer};
-use capita_chat::seal::{BoxKey, Letter, LetterKind};
+use capita_chat::seal::{seed, BoxKey, Letter, LetterKind};
 use capita_chat::{ChatError, Context, Denied};
 use capita_chat_net::check::Checker;
 use capita_chat_net::node::{draft_reach, Delivery, Incoming, Node, NodeConfig, Sink, Via};
@@ -49,6 +49,7 @@ use tokio::sync::{oneshot, Mutex, MutexGuard};
 
 use crate::book::{call_them, Book, Contact, Entries, InRoom, Out, State};
 use crate::code::Code;
+use crate::ratings::{Due, NoRating};
 
 /// Most people whose requests wait at a time (one each); further ones are
 /// dropped – they can ask again.
@@ -73,6 +74,8 @@ pub struct ChatRules {
     pub unverified_asking: usize,
     /// `chat.room_members`.
     pub room_members: usize,
+    /// `ratings.*`; none: nothing is rated.
+    pub ratings: Option<crate::ratings::Rules>,
 }
 
 /// The phone's own encrypted store.
@@ -145,8 +148,7 @@ pub struct Message {
     pub status: Status,
 }
 
-/// Who wrote a message in a room. (A rating of them, task 2.73, would stand
-/// here.)
+/// Who wrote a message in a room.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct From {
     /// Their phone's chat key.
@@ -210,6 +212,8 @@ pub enum Refused {
     Stranger,
     /// The room is over, or this phone is not in it.
     Over,
+    /// Enough for today.
+    Enough,
     /// The phone's store did not take it.
     NotKept,
     /// Anything else (said in English, for the log).
@@ -491,10 +495,11 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
         rules: ChatRules,
         keep: Box<dyn Keep>,
     ) -> Result<Self, Refused> {
-        let book = match Book::read(&entries)? {
+        let mut book = match Book::read(&entries)? {
             Some(book) => book,
             None => Book::new()?,
         };
+        book.ratings.by(rules.ratings);
         let mut device = ChatDevice::from_seed(&book.seeds.chat)?;
         let fresh = device.kept();
         let mut mls: BTreeMap<Vec<u8>, Vec<u8>> = entries
@@ -1319,6 +1324,73 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
         Ok(id)
     }
 
+    // ---------------------------------------------------- ratings
+
+    /// Rates a message of somebody else, by the number of the kind
+    /// (`ratings.kinds`); `None` takes the rating back. It stays on this
+    /// phone: nobody is told. Only verified people rate (ADR 0173).
+    ///
+    /// # Errors
+    /// [`Refused::Unknown`]: ratings are off, there is no such kind, or the
+    /// message is not (or no longer) to be rated; [`Refused::Enough`];
+    /// [`Refused::Me`]; [`Refused::NotKept`].
+    pub async fn rate(&self, message: &[u8; 32], kind: Option<u8>) -> Result<(), Refused> {
+        self.me().await?;
+        let now = self.inner.checker.now();
+        let mut live = self.inner.live.lock().await;
+        self.step(&mut live, |live, ctx, _| {
+            if !Self::i_am_verified(live, ctx) {
+                return Err(Refused::Me(Denied::NotVerified));
+            }
+            live.book
+                .ratings
+                .rate(message, kind, now)
+                .map_err(|e| match e {
+                    NoRating::Unknown => Refused::Unknown,
+                    NoRating::Enough => Refused::Enough,
+                })
+        })
+        .await
+    }
+
+    /// The messages that may be rated now, and how they are.
+    pub async fn rated(&self) -> Vec<([u8; 32], Option<u8>)> {
+        let now = self.inner.checker.now();
+        self.inner.live.lock().await.book.ratings.open(now)
+    }
+
+    /// The report of a month to be handed in now, if there is one: numbers
+    /// without names. Ask whenever the app is open; afterwards
+    /// [`Chat::ratings_handed_in`].
+    ///
+    /// # Errors
+    /// [`Refused::NotKept`].
+    pub async fn ratings_due(&self) -> Result<Option<Due>, Refused> {
+        let now = self.inner.checker.now();
+        let dice = seed()?;
+        let dice = dice.first_chunk().map_or(0, |d| u64::from_le_bytes(*d));
+        let mut live = self.inner.live.lock().await;
+        self.step(&mut live, |live, _, _| {
+            live.book.ratings.turn(now, dice);
+            Ok(live.book.ratings.due().filter(|due| now >= due.at))
+        })
+        .await
+    }
+
+    /// The report about `month` was handed in, or the ledger will never take
+    /// it.
+    ///
+    /// # Errors
+    /// [`Refused::NotKept`].
+    pub async fn ratings_handed_in(&self, month: u32) -> Result<(), Refused> {
+        let mut live = self.inner.live.lock().await;
+        self.step(&mut live, |live, _, _| {
+            live.book.ratings.handed_in(month);
+            Ok(())
+        })
+        .await
+    }
+
     // ---------------------------------------------------- sending
 
     pub(crate) fn flush_later(&self) {
@@ -1813,6 +1885,22 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
         Ok(Fate::Done)
     }
 
+    /// Notes a text of somebody else: it may be rated.
+    pub(crate) fn rateable(
+        live: &mut Live,
+        id: [u8; 32],
+        from: &Identity,
+        verified: bool,
+        at: u64,
+    ) {
+        let writer = from.cert.cert.account;
+        let mine = live.book.identity.as_ref();
+        // Another phone of the own account rates nobody.
+        if mine.is_none_or(|me| me.cert.cert.account != writer) {
+            live.book.ratings.came(id, writer, verified, at);
+        }
+    }
+
     /// Whether this phone's owner is verified today.
     fn i_am_verified(live: &Live, ctx: &Context<'_, C>) -> bool {
         live.book.identity.as_ref().is_some_and(|i| {
@@ -1876,6 +1964,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Chat<T, C> {
                     Body::Text(m) => {
                         message.parent = m.parent;
                         message.text = m.text;
+                        Self::rateable(live, id, &got.from, who.verified, at);
                     }
                     // Nothing for a chat of two.
                     Body::Room(_) => return Ok(Fate::Done),

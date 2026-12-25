@@ -5,8 +5,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { at, decodeCount, decodeTotals } from "../features/statistics/chain.js";
-import { ageGroups } from "../features/statistics/logic.js";
+import { at, decodeCount, decodeRatings, decodeTotals } from "../features/statistics/chain.js";
+import { ageGroups, ratingRows } from "../features/statistics/logic.js";
 import { RULES } from "../features/statistics/rules.js";
 import { hex, fromHex } from "../chain/keys.js";
 
@@ -49,4 +49,26 @@ test("a group of too few people is not shown, nor one that gives it away", () =>
   assert.deepEqual(people(3, 9, 4), [null, null, null]);
   assert.deepEqual(people(0, 0, 0), [null, null, null]);
   assert.deepEqual(ageGroups([...new Array(18).fill(1), 82], { ...RULES, pensionFromAge: 19 }).map((g) => g.percent), [null, 82, null]);
+});
+
+test("the ratings of a month are read as the ledger wrote them", () => {
+  assert.equal("0x" + hex(at.ratings(vectors.ratings.month)), vectors.ratings.key);
+  assert.deepEqual(decodeRatings(bytes(vectors.ratings.bytes)), vectors.ratings.view);
+  assert.equal(decodeRatings(null).after.read, 0);
+  assert.throws(() => decodeRatings(Uint8Array.of(1)), /not the bytes/);
+});
+
+test("ratings of too few people are not shown, before and after only together", () => {
+  const sums = decodeRatings(null);
+  const set = (group, raters, read, helpful) => { sums[group] = { raters, read, rated: [helpful, 0, 0, 0, 0, 0, 0, 0] }; };
+  set("verified", 10, 400, 100);
+  set("unverified", 9, 400, 100);
+  set("before", 10, 80, 8);
+  set("after", 9, 80, 20);
+  const rows = () => Object.fromEntries(ratingRows(sums, ["helpful", "bullying"], RULES).map((r) => [r.group, r.of?.map((o) => o.percent) ?? null]));
+  assert.deepEqual(rows(), { verified: [25, 0], unverified: null, before: null, after: null });
+  set("after", 10, 80, 20);
+  assert.deepEqual(rows(), { verified: [25, 0], unverified: null, before: [10, 0], after: [25, 0] });
+  // Nobody is never shown, whatever the rules say.
+  assert.equal(ratingRows(decodeRatings(null), [], { smallestGroup: 0 })[0].of, null);
 });

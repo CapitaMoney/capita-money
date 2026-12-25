@@ -16,8 +16,18 @@ const toml = readFileSync(new URL("../../rules/alpha.toml", import.meta.url), "u
 
 test("the feature is on the list and follows the values of rules/alpha.toml", () => {
   assert.ok(FEATURES.includes("chat"));
-  assert.deepEqual(manifest.rules, ["chat"]);
-  for (const [key, value] of Object.entries(RULES)) {
+  assert.deepEqual(manifest.rules, ["chat", "ratings"]);
+  const { ratings, ...chat } = RULES;
+  const rule = (name) => toml.match(new RegExp(`\\[ratings\\.${name}\\]\\nvalue = (.+)`))[1];
+  const { on, kinds, periodSecs, openSecs, ...numbers } = ratings;
+  assert.equal(String(on), rule("on"));
+  assert.deepEqual([...kinds], JSON.parse(rule("kinds")));
+  assert.equal(`"${periodSecs / 86400} days"`, rule("period"));
+  assert.equal(`"${openSecs / 86400} days"`, rule("open_for"));
+  for (const [key, value] of Object.entries(numbers)) {
+    assert.equal(value, Number(rule(key.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`))), key);
+  }
+  for (const [key, value] of Object.entries(chat)) {
     const name = key.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
     assert.equal(value, Number(toml.match(new RegExp(`\\[chat\\.${name}\\]\\nvalue = (\\d+)`))?.[1]), name);
   }

@@ -54,6 +54,7 @@ mod measured;
 pub mod nonce;
 pub mod petition;
 pub mod quota;
+pub mod ratings;
 #[cfg(test)]
 mod tests;
 pub mod updates;
@@ -138,7 +139,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     spec_name: alloc::borrow::Cow::Borrowed("capita-test"),
     impl_name: alloc::borrow::Cow::Borrowed("capita-test"),
     authoring_version: 1,
-    spec_version: 37,
+    spec_version: 38,
     impl_version: 1,
     apis: apis::RUNTIME_API_VERSIONS,
     transaction_version: 7,
@@ -400,4 +401,11 @@ mod runtime {
     /// writes (`tools/host`, `tools/holder`).
     #[runtime::pallet_index(41)]
     pub type Versions = pallet_capita_versions;
+
+    /// Ratings in the chat (task 2.73, ADR 0173): anonymous reports of a
+    /// month, added up. Off (`ratings.on`). After the ballot, whose census
+    /// it uses. Its name and index are part of the bytes the app reads and
+    /// writes (`app/features/statistics/chain.js`, `capita-ballot-wasm`).
+    #[runtime::pallet_index(42)]
+    pub type Ratings = pallet_capita_ratings;
 }

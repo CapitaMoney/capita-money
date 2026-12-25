@@ -1651,6 +1651,7 @@ dependencies = [
  "capita-chat-net",
  "capita-hostile",
  "capita-keys",
+ "capita-ratings",
  "ed25519-dalek 2.2.0",
  "n0-future",
  "tokio",
@@ -2112,6 +2113,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "capita-ratings"
+version = "0.1.0"
+dependencies = [
+ "parity-scale-codec",
+ "scale-info",
+]
+
+[[package]]
 name = "capita-rule-check"
 version = "0.1.0"
 dependencies = [
@@ -2154,6 +2163,7 @@ dependencies = [
  "capita-holder",
  "capita-keys",
  "capita-market",
+ "capita-ratings",
  "capita-rulefile",
  "capita-rules",
  "capita-signers",
@@ -2180,6 +2190,7 @@ dependencies = [
  "pallet-capita-market",
  "pallet-capita-petition",
  "pallet-capita-quota",
+ "pallet-capita-ratings",
  "pallet-capita-versions",
  "pallet-capita-works",
  "pallet-capita-writers",
@@ -9860,6 +9871,20 @@ version = "0.1.0"
 dependencies = [
  "capita-core",
  "frame-benchmarking",
+ "frame-support",
+ "frame-system",
+ "parity-scale-codec",
+ "scale-info",
+ "sp-io",
+ "sp-runtime",
+]
+
+[[package]]
+name = "pallet-capita-ratings"
+version = "0.1.0"
+dependencies = [
+ "capita-ballot",
+ "capita-ratings",
  "frame-support",
  "frame-system",
  "parity-scale-codec",

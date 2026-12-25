@@ -42,6 +42,9 @@ export const at = Object.freeze({
   now: () => concat(twox128(enc.encode("Timestamp")), twox128(enc.encode("Now"))),
 });
 
+/** Where the round of the ratings in the chat stands (pallet-capita-ratings, index 42, ADR 0173): who can hand in a report now, about which month. */
+export const ratingsRoundAt = () => prefix("Current", "Ratings");
+
 const door = (item, n) => concat(prefix(item, "Petition"), twox64Concat(u32le(n)));
 const marked = (item, n, nullifierHex) => concat(door(item, n), blake2_128Concat(fromHex(nullifierHex)));
 /** Storage addresses of the petition door (pallet-capita-petition, index 32, ADR 0131). */
@@ -242,6 +245,10 @@ function stage(r) {
 /** The census frozen for a time. */
 export const decodeRoll = (bytes) => whole(bytes, "roll", (r) => ({
   root: r.bytes32(), censusSize: r.u32(), censusVersion: r.u32(), voters: r.u32(), members: r.u64(), from: r.u64(), until: r.u64(), keptUntil: r.u64(),
+}));
+/** The round of the ratings: the census to prove from, as a roll. */
+export const decodeRatingsRound = (bytes) => whole(bytes, "ratings", (r) => ({
+  month: r.u32(), root: r.bytes32(), censusSize: r.u32(), censusVersion: r.u32(), voters: r.u32(), until: r.u64(),
 }));
 /** A petition, without its words. */
 export const decodePetition = (bytes) => whole(bytes, "petition", (r) => ({

@@ -30,6 +30,7 @@
 //! | `cast` | `poll`, `ballot` | `call` |
 //! | `tag` | `genesis`, `kind`, `number`, `secret` | `nullifier`: this person's tag as opener on roll `number` (`kind` `open`) or signer of petition `number` (`sign`), ADR 0131 |
 //! | `petition` | the same, and `root`, `leaves`, `topic`, `title`, `text` (to open), `random` (32 bytes) | `nullifier`, `call` (bytes of `petition.open` or `petition.sign`) |
+//! | `ratings` | `genesis`, `month`, `report` (hex, from the chat's `ratingsDue`), `secret`, `root`, `leaves`, `random` (32 bytes) | `nullifier`, `call` (bytes of `ratings.report`), ADR 0173 |
 //! | `verify` | `context`, `ballot`, `previous`, `key` | `true` |
 //! | `trustee` | `step`, `genesis`, `store`, `secrets`, `council`, `index`, `poll`, `random` (32 bytes) | `secrets`, `call`, `complaints`, `counts` |
 //!
@@ -53,6 +54,7 @@ use std::sync::Mutex;
 use capita_ballot::ballot::make::{ballot, nullifier_of, Vote, Voter};
 use capita_ballot::census::{commitment, nullifier, path_and_root, poseidon, secret_from};
 use capita_ballot::petition;
+use capita_ballot::ratings;
 use capita_ballot::snark::prove::proving_key;
 use capita_ballot::{Ballot, Ciphertext, Field32, Groth16Poseidon, PollContext};
 use codec::Encode;
@@ -68,6 +70,10 @@ pub const REGISTER: u8 = 0;
 pub const CAST: u8 = 7;
 /// Index of the petition pallet; its calls `open` and `sign` are 0 and 1.
 pub const PETITIONS: u8 = 32;
+/// Index of the pallet of the ratings; its call `report` is 0.
+pub const RATINGS: u8 = 42;
+/// Bytes of a report (`capita_ratings::REPORT_BYTES`).
+const REPORT: usize = 72;
 /// Depth of the census of the keys this module is built for.
 pub const DEPTH: u8 = 20;
 
@@ -234,6 +240,42 @@ fn petition_call(r: PetitionReq) -> Result<Value, String> {
     Ok(json!({ "nullifier": nullifier, "call": hex(&call) }))
 }
 
+/// To hand in the report of a month of ratings.
+#[derive(Deserialize)]
+struct RatingsReq {
+    genesis: String,
+    month: u32,
+    report: String,
+    secret: Field32,
+    root: Field32,
+    leaves: Vec<Field32>,
+    random: String,
+}
+
+fn ratings_call(r: RatingsReq) -> Result<Value, String> {
+    let report = unhex::<REPORT>(&r.report)?;
+    let scope = ratings::scope(&unhex::<32>(&r.genesis)?, r.month);
+    let digest = ratings::digest(&scope, &report);
+    let secret = r.secret.decode().map_err(|e| format!("{e:?}"))?;
+    let path = place(&poseidon(), &secret, &r.leaves, &r.root)?;
+    let guard = KEY.lock().map_err(|_| "key lock")?;
+    let voter = Voter {
+        secret,
+        path,
+        depth: DEPTH,
+        proving_key: guard.as_ref().ok_or("no proving key loaded")?,
+    };
+    let mut rng = rand_chacha::ChaCha20Rng::from_seed(unhex::<32>(&r.random)?);
+    let (nullifier, proof) = petition::make::proof(&voter, &r.root, &scope, &digest, &mut rng)
+        .map_err(|e| format!("{e:?}"))?;
+    let mut call = vec![RATINGS, 0];
+    r.month.encode_to(&mut call);
+    call.extend_from_slice(&report);
+    nullifier.encode_to(&mut call);
+    proof.encode_to(&mut call);
+    Ok(json!({ "nullifier": nullifier, "call": hex(&call) }))
+}
+
 #[derive(Deserialize)]
 struct CastReq {
     poll: u32,
@@ -390,6 +432,7 @@ fn op(name: &str, request: &str) -> Result<Value, String> {
             Ok(json!({ "nullifier": Field32::of(&nullifier(&p, &secret, &scope)) }))
         }
         "petition" => petition_call(serde_json::from_str(request).map_err(parse)?),
+        "ratings" => ratings_call(serde_json::from_str(request).map_err(parse)?),
         "verify" => {
             let r: VerifyReq = serde_json::from_str(request).map_err(parse)?;
             let text = r.key.strip_prefix("0x").unwrap_or(&r.key);

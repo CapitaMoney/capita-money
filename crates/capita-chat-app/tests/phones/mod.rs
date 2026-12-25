@@ -23,6 +23,7 @@ use capita_chat::message::CallStep;
 use capita_chat::name::NameCard;
 use capita_chat_app::book::Entries;
 use capita_chat_app::chat::{Keep, Message, News, Refused, Save, Stands, Status};
+use capita_chat_app::ratings::Rules as Ratings;
 use capita_chat_app::{Chat, ChatRules, Code};
 use capita_chat_net::host::{Host, MemoryStore};
 use capita_chat_net::memory::{MemoryNet, MemoryTransport};
@@ -85,6 +86,15 @@ impl Keep for OnDisk {
 pub const RULES: ChatRules = ChatRules {
     unverified_asking: 2,
     room_members: 5,
+    ratings: Some(Ratings {
+        kinds: 2,
+        period_secs: 30 * 86_400,
+        open_secs: 86_400,
+        per_day: 3,
+        per_writer: 5,
+        per_row: 20,
+        fewest_writers: 2,
+    }),
 };
 
 pub type App = Chat<MemoryTransport, SharedChain>;

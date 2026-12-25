@@ -470,6 +470,9 @@ fn the_overview_lists_every_rule_with_its_status() {
     assert_eq!(line("petition.signatures").value, "2 %");
     assert_eq!(line("petition.fewest_signatures").value, "20");
     assert_eq!(line("petition.core_majority").value, "75 %");
+    assert_eq!(line("ratings.on").value, "false");
+    assert_eq!(line("ratings.period").value, "30 days");
+    assert_eq!(line("ratings.fewest_writers").value, "3");
     let topics: Vec<_> = set.topics().collect();
     assert!(topics.contains(&("digital-goods-first", false)));
     assert!(topics.contains(&("residence-proof", true)));
@@ -624,6 +627,36 @@ fn rules_that_do_not_fit_together_are_refused() {
             "[petition.roll_every]\nvalue = \"30 days\"",
             "[petition.roll_every]\nvalue = \"1 day\"",
             "petition.roll_every",
+        ),
+        (
+            "[ratings.kinds]\nvalue = [\"helpful\"",
+            "[ratings.kinds]\nvalue = [\"Helpful!\"",
+            "ratings.kinds",
+        ),
+        (
+            "[ratings.kinds]\nvalue = [\"helpful\"",
+            "[ratings.kinds]\nvalue = [\"spam\"",
+            "ratings.kinds",
+        ),
+        (
+            "[ratings.raters]\nvalue = \"verified\"",
+            "[ratings.raters]\nvalue = \"all\"",
+            "ratings.raters",
+        ),
+        (
+            "[ratings.open_for]\nvalue = \"7 days\"",
+            "[ratings.open_for]\nvalue = \"31 days\"",
+            "ratings.open_for",
+        ),
+        (
+            "[ratings.per_row]\nvalue = 500",
+            "[ratings.per_row]\nvalue = 149",
+            "ratings.per_row",
+        ),
+        (
+            "[ratings.fewest_people]\nvalue = 20",
+            "[ratings.fewest_people]\nvalue = 0",
+            "ratings.per_day",
         ),
         (
             "[petition.core_majority]\nvalue = \"75 %\"",

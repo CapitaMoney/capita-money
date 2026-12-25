@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "pallet-capita-ratings"
+description = "Ratings of what is written in the chat: anonymous monthly reports, added up without names (ADR 0173)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+capita-ballot = { workspace = true, features = ["scale"] }
+capita-ratings = { workspace = true, features = ["scale"] }
+codec = { workspace = true, features = ["derive", "max-encoded-len"] }
+scale-info = { workspace = true, features = ["derive"] }
+# Polkadot SDK: source and version are set once, in the workspace (docs/adr/0010).
+frame-support = { workspace = true }
+frame-system = { workspace = true }
+sp-io = { workspace = true }
+sp-runtime = { workspace = true }
+
+[features]
+default = ["std"]
+std = [
+    "capita-ballot/std",
+    "capita-ratings/std",
+    "codec/std",
+    "frame-support/std",
+    "frame-system/std",
+    "scale-info/std",
+    "sp-io/std",
+    "sp-runtime/std",
+]
+# Weights: the ballot's measured proof, and the storage counted by hand (ADR 0173).
+runtime-benchmarks = [
+    "frame-support/runtime-benchmarks",
+    "frame-system/runtime-benchmarks",
+    "sp-runtime/runtime-benchmarks",
+]
+try-runtime = [
+    "frame-support/try-runtime",
+    "frame-system/try-runtime",
+    "sp-runtime/try-runtime",
+]
