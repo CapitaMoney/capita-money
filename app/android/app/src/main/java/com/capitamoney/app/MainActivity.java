@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Capita Money – Android shell (docs/adr/0023-app-shells-and-hosting.md).
 // The web app at https://app.capitamoney.com, served from the app itself,
-// plus what browsers lack: the chip reader (CapitaChipPlugin) and passkeys
-// inside the web view, with the app's identity (Credential Manager).
+// plus what browsers lack: the chip reader (CapitaChipPlugin), direct ways
+// to other phones (CapitaNetPlugin) and passkeys inside the web view, with
+// the app's identity (Credential Manager).
 
 package com.capitamoney.app;
 
@@ -25,6 +26,7 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(CapitaChipPlugin.class);
         registerPlugin(CapitaKeyPlugin.class);
+        registerPlugin(CapitaNetPlugin.class);
         registerPlugin(CapitaPhonePlugin.class);
         super.onCreate(savedInstanceState);
         WebView view = getBridge().getWebView();

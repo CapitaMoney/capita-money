@@ -1,0 +1,4 @@
+module CapitaPhoneNet {
+    header "capita_phone_net.h"
+    export *
+}
