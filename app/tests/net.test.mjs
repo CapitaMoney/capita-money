@@ -81,6 +81,26 @@ test("the end of the native part, and what is no bytes, ends the line; relays do
   }
 });
 
+test("a shell that never answers holds nobody up, and one that starts too late is stopped", async () => {
+  const never = () => new Promise(() => {});
+  let begin;
+  const slow = plugin({ start: () => new Promise((ok) => { begin = () => ok({ line: 3 }); }) });
+  let N = await fresh(slow);
+  assert.equal(await N.line(wasm), null);
+  begin();
+  await new Promise((ok) => setTimeout(ok, 10));
+  assert.deepEqual(slow.stopped, [3]);
+  N = await fresh(plugin({ status: never }));
+  assert.equal(await N.line(wasm), null);
+});
+
+test("a module that takes no line leaves none open", async () => {
+  const p = plugin();
+  const N = await fresh(p);
+  assert.equal(await N.line(async () => ({ NativeLine: class { constructor() { throw new Error("no"); } } })), null);
+  assert.deepEqual([p.removed, p.stopped], [1, [1]]);
+});
+
 test("passing files on is off until somebody wants it", async () => {
   NativeLine.all = [];
   const p = plugin();

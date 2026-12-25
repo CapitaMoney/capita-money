@@ -15,7 +15,7 @@ use capita_chat::reach::Hop;
 use tokio::sync::{mpsc, oneshot};
 
 use super::streams::{Pair, Streams};
-use super::{Counter, Frame, Outbox, ALIVE, MAX_KEYS, PHONES};
+use super::{Counter, Frame, Outbox, Secret, ALIVE, MAX_KEYS, PHONES};
 use crate::files::FileId;
 use crate::node::lock;
 use crate::transport::{Admit, Connection, NetKey, Public, Reader, Topic, Transport, Writer};
@@ -312,7 +312,7 @@ impl Line {
         });
         self.say(Frame::Open {
             net,
-            secret,
+            secret: Secret(secret),
             relays,
         });
         let hop = n0_future::time::timeout(OPENING, wait)
@@ -482,11 +482,16 @@ impl Transport for BridgeTransport {
 
     fn allow(&self, _: NetKey, _: bool) {}
 
-    fn host(&self, key: NetKey) {
+    fn host(&self, key: NetKey, on: bool) {
         self.say(Frame::Host {
             net: self.held.net,
             key,
+            on,
         });
+    }
+
+    fn reserved(&self) -> bool {
+        true
     }
 
     fn friends(&self, keys: BTreeSet<NetKey>) {

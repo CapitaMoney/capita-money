@@ -30,6 +30,8 @@ const RELAY: Duration = Duration::from_secs(8);
 const TELLING: Duration = Duration::from_secs(4);
 /// Files loaded at a time.
 const LOADS: usize = 2;
+/// Files that may wait for that.
+const QUEUE: usize = 16;
 
 /// What the owner wants and how the phone stands.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -89,6 +91,7 @@ pub(crate) struct Files {
     base: IrohConfig,
     folder: Folder,
     loads: Arc<Semaphore>,
+    queue: Arc<Semaphore>,
     running: Arc<Mutex<Option<IrohTransport>>>,
 }
 
@@ -155,6 +158,7 @@ impl Files {
             base,
             folder,
             loads: Arc::new(Semaphore::new(LOADS)),
+            queue: Arc::new(Semaphore::new(QUEUE)),
             running,
         }
     }
@@ -199,9 +203,15 @@ impl Files {
     pub(crate) fn load(&self, id: FileId, bytes: u64, hosts: Vec<Hop>) {
         let (out, folder, dir) = (self.out.clone(), self.folder.clone(), self.dir.clone());
         let (loads, base) = (self.loads.clone(), self.base.clone());
+        let Ok(place) = self.queue.clone().try_acquire_owned() else {
+            let _ = out.send(Frame::Loaded { id, there: false });
+            return;
+        };
+        let mut wanted = self.wanted.subscribe();
         tokio::spawn(async move {
+            let _place = place;
             let mut left = None;
-            let there = async {
+            let work = async {
                 let _one = loads.acquire().await.ok()?;
                 let store = open(&folder, dir)?;
                 let t = network(&base, &hosts).await.ok()?;
@@ -215,9 +225,12 @@ impl Files {
                     }
                 }
                 fetch(&t, &wish, &store).await.ok()
-            }
-            .await
-            .is_some();
+            };
+            // Not without the page; what came stays.
+            let there = tokio::select! {
+                done = work => done.is_some(),
+                () = async { let _ = wanted.wait_for(|w| !w.page).await; } => false,
+            };
             let _ = out.send(Frame::Loaded { id, there });
             // Saying goodbye takes seconds.
             if let Some(t) = left {
@@ -227,7 +240,7 @@ impl Files {
     }
 
     pub(crate) async fn close(&self) {
-        self.switch.want(false);
+        self.page(false);
         self.task.abort();
         let running = lock(&self.running).take();
         if let Some(t) = running {

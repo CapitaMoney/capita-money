@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use capita_chat::reach::Hop;
 use capita_chat_net::bridge::app::Line;
-use capita_chat_net::bridge::{read_batch, Frame, MAX_BATCH};
+use capita_chat_net::bridge::{read_batch, Frame, Secret, MAX_BATCH};
 use capita_phone_net::door::c::{
     capita_net_changed, capita_net_free, capita_net_heard, capita_net_next, capita_net_start,
     capita_net_state, capita_net_stop,
@@ -113,7 +113,7 @@ fn batches() -> Vec<Vec<u8>> {
         },
         Frame::Open {
             net: 1,
-            secret: [3; 32],
+            secret: Secret([3; 32]),
             relays: Vec::new(),
         },
         Frame::Opened {
@@ -127,6 +127,7 @@ fn batches() -> Vec<Vec<u8>> {
         Frame::Host {
             net: 1,
             key: hop.key,
+            on: true,
         },
         Frame::Learn {
             net: 1,

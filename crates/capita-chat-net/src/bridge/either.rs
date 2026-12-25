@@ -65,8 +65,11 @@ impl<A: Transport, B: Transport> Transport for Either<A, B> {
     fn allow(&self, key: NetKey, allowed: bool) {
         ask!(self, x => x.allow(key, allowed));
     }
-    fn host(&self, key: NetKey) {
-        ask!(self, x => x.host(key));
+    fn host(&self, key: NetKey, on: bool) {
+        ask!(self, x => x.host(key, on));
+    }
+    fn reserved(&self) -> bool {
+        ask!(self, x => x.reserved())
     }
     fn friends(&self, keys: BTreeSet<NetKey>) {
         ask!(self, x => x.friends(keys));

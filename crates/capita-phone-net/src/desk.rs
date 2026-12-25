@@ -8,14 +8,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use capita_chat::reach::Hop;
-use capita_chat_net::bridge::streams::Streams;
+use capita_chat_net::bridge::streams::{Leaving, Streams, MAX_STREAMS};
 use capita_chat_net::bridge::{Counter, Frame, MAX_DATA, PHONES};
 use capita_chat_net::iroh_net::{IrohConfig, IrohConn, IrohTransport};
 use capita_chat_net::transport::{Reader, Writer};
 use capita_chat_net::{Connection as _, NetError, NetKey, Transport as _};
 use n0_future::StreamExt as _;
 use tokio::io::{AsyncWriteExt as _, BufReader};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, watch, Semaphore};
 use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::Instant;
 
@@ -26,6 +26,16 @@ use crate::{Setup, Word};
 const RELAY: Duration = Duration::from_secs(8);
 /// Most connections at a time.
 const MAX_CONNS: usize = 256;
+/// Of them, begun by others: the page always has room for its own.
+const CALLED: usize = MAX_CONNS / 2;
+/// Most connections somebody else may have to this phone.
+const PER_CALLER: usize = 4;
+/// Most streams others may have open here, all together and on one
+/// connection. Whoever has more waits.
+const ASKED: usize = MAX_STREAMS / 2;
+const PER_CONN: usize = 32;
+/// What the page wrote last still goes out for this long after it left.
+const LAST: Duration = Duration::from_secs(3);
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -47,6 +57,7 @@ struct Shared {
     streams: Arc<Streams>,
     conns: Mutex<BTreeMap<u32, Conn>>,
     ids: AtomicU32,
+    asked: Arc<Semaphore>,
 }
 
 impl Shared {
@@ -88,13 +99,27 @@ impl Shared {
             }
         };
         let streams = async {
-            while let Ok((w, r)) = conn.accept().await {
+            let here = Arc::new(Semaphore::new(PER_CONN));
+            loop {
+                let Ok(mine) = here.clone().acquire_owned().await else {
+                    break;
+                };
+                let Ok((w, r)) = conn.accept().await else {
+                    break;
+                };
+                // Too many of all: this one is dropped, which they see.
+                let Ok(one) = self.asked.clone().try_acquire_owned() else {
+                    continue;
+                };
                 let stream = self.fresh();
                 let first = Frame::Stream { conn: id, stream };
-                // Too many: this one is dropped, which the other side sees.
                 if let Ok(pair) = self.streams.open(id, stream, Some(first)) {
+                    let leaving = pair.leaving();
                     let (bw, br) = pair.take(None);
-                    tokio::spawn(carry(w, r, bw, br));
+                    tokio::spawn(async move {
+                        carry(w, r, bw, br, leaving).await;
+                        drop((mine, one));
+                    });
                 }
             }
         };
@@ -104,15 +129,24 @@ impl Shared {
 }
 
 /// Carries a stream of the network and its likeness on the bridge into each
-/// other, each way until it ends or breaks.
-async fn carry(w: Writer, r: Reader, bw: Writer, br: Reader) {
+/// other, each way until it ends or breaks, and no longer than the page has
+/// use for it.
+async fn carry(w: Writer, r: Reader, bw: Writer, br: Reader, mut leaving: Leaving) {
     async fn one(from: Reader, mut to: Writer) {
         let mut from = BufReader::with_capacity(MAX_DATA, from);
         if tokio::io::copy_buf(&mut from, &mut to).await.is_ok() {
             let _ = to.shutdown().await;
         }
     }
-    tokio::join!(one(r, bw), one(br, w));
+    let out = tokio::spawn(one(br, w));
+    let stop = out.abort_handle();
+    tokio::select! {
+        _ = async { tokio::join!(one(r, bw), out) } => {}
+        () = async {
+            leaving.left().await;
+            tokio::time::sleep(LAST).await;
+        } => stop.abort(),
+    }
 }
 
 /// The chat's network.
@@ -158,7 +192,15 @@ impl Chat {
                 let id = all.fresh();
                 {
                     let mut conns = lock(&all.conns);
-                    if conns.len() >= MAX_CONNS {
+                    let (mut called, mut theirs) = (0_usize, 0_usize);
+                    for (n, c) in conns.iter() {
+                        if let (true, Conn::Open(c)) = (n & PHONES != 0, c) {
+                            called = called.saturating_add(1);
+                            theirs =
+                                theirs.saturating_add(usize::from(c.remote() == conn.remote()));
+                        }
+                    }
+                    if called >= CALLED || theirs >= PER_CALLER {
                         conn.close();
                         continue;
                     }
@@ -230,7 +272,7 @@ impl Desk {
             } => {
                 // One at a time: a relay knows only one place for a key.
                 self.shut().await;
-                match Chat::open(&self.shared, &self.network, net, secret, relays).await {
+                match Chat::open(&self.shared, &self.network, net, secret.0, relays).await {
                     Ok(chat) => self.chat = Some(chat),
                     Err(e) => {
                         tracing::warn!("no network: {e}");
@@ -248,9 +290,9 @@ impl Desk {
                     t.friends(keys.into_iter().collect());
                 }
             }
-            Frame::Host { net, key } => {
+            Frame::Host { net, key, on } => {
                 if let Some(t) = self.chat(net) {
-                    t.host(key);
+                    t.host(key, on);
                 }
             }
             Frame::Learn { net, hop } => {
@@ -332,13 +374,20 @@ impl Desk {
         let all = &self.shared;
         let Ok(pair) = all.streams.open(id, stream, None) else {
             // Too many: the page reads the end of a stream that never was.
-            all.over(id);
+            all.say(Frame::End { stream });
+            all.say(Frame::Stop { stream });
             return Ok(());
         };
         tokio::spawn(async move {
-            if let Ok((w, r)) = conn.open().await {
+            let mut leaving = pair.leaving();
+            let open = tokio::select! {
+                biased;
+                open = conn.open() => open,
+                () = leaving.left() => return,
+            };
+            if let Ok((w, r)) = open {
                 let (bw, br) = pair.take(None);
-                carry(w, r, bw, br).await;
+                carry(w, r, bw, br, leaving).await;
             }
         });
         Ok(())
@@ -359,6 +408,7 @@ pub(crate) async fn run(
             out: out.clone(),
             conns: Mutex::new(BTreeMap::new()),
             ids: AtomicU32::new(1),
+            asked: Arc::new(Semaphore::new(ASKED)),
         }),
         counter: Counter::default(),
         chat: None,

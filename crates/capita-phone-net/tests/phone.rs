@@ -29,6 +29,7 @@ use capita_chat_net::files::store::{FileStore, MemoryFiles};
 use capita_chat_net::files::{FileId, PieceList, PIECE};
 use capita_chat_net::iroh_net::{IrohConfig, IrohTransport};
 use capita_chat_net::node::{Delivery, Incoming};
+use capita_chat_net::transport::Public;
 use capita_chat_net::{Connection, NetKey, Transport};
 use capita_phone_net::{PhoneNet, Setup, SILENCE};
 use common::{host_config, memory_store, next, node_config, quiet, World};
@@ -302,6 +303,99 @@ async fn a_second_network_replaces_the_first() {
     assert!(p.line.open([1; 32], Vec::new()).await.is_err());
 }
 
+/// Whoever names a computer as their mailbox does not get it onto the list
+/// of those this phone speaks with: only for the errand, and never to call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_mailbox_of_somebody_else_is_known_for_one_errand() {
+    let (map, url, _relay) = iroh::test_utils::run_relay_server().await.unwrap();
+    let w = World::new();
+    let (mine, theirs) = (device(&map, 70, true).await, device(&map, 71, true).await);
+    let host = w.host(mine.clone(), memory_store(), host_config()).await;
+    let other = w.host(theirs.clone(), memory_store(), host_config()).await;
+    let (alice, bob) = (w.member(1, Some(1)), w.member(2, Some(2)));
+    let p = phone();
+    let here = p.chat(72, url.as_str()).await;
+    let (a, _arx) = w.node(&alice, here, Some(host.hop()), node_config());
+    let away = device(&map, 73, false).await;
+    let (b, _brx) = w.node(&bob, away, Some(other.hop()), node_config());
+    b.register().await.unwrap();
+    let card = b.reach();
+    b.shutdown().await;
+    assert!(a.transport().dial(&other.hop()).await.is_err());
+
+    // two letters at once, and one after the other
+    let (one, two) = (letter("one"), letter("two"));
+    let (x, y) = tokio::join!(a.send(&card, &one), a.send(&card, &two));
+    let there = Ok(Delivery::Mailbox(other.hop().key));
+    assert_eq!((x, y), (there.clone(), there.clone()));
+    assert_eq!(a.send(&card, &letter("three")).await, there);
+    assert!(
+        a.transport().dial(&other.hop()).await.is_err(),
+        "still known after the errand"
+    );
+    // the own mailbox stays, and neither of them calls
+    a.fetch().await.unwrap_err();
+    a.register().await.unwrap();
+    assert_eq!(a.fetch().await.unwrap(), 0);
+    for host in [&mine, &theirs] {
+        // Its address they know, so the call may get as far as a handshake.
+        if let Ok(conn) = host.dial(&a.reach().reach.device).await {
+            soon("the call is ended", || conn.is_closed()).await;
+        }
+    }
+}
+
+/// One friend cannot take all places of a phone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_friend_who_wants_too_much_waits() {
+    let (map, url, _relay) = iroh::test_utils::run_relay_server().await.unwrap();
+    let p = phone();
+    let a = p.chat(81, url.as_str()).await;
+    let (greedy, calm) = (device(&map, 82, false).await, device(&map, 83, false).await);
+    a.friends(friends(&[greedy.hop().key, calm.hop().key]));
+    let to = a.hop();
+    let mut theirs = Vec::new();
+    for _ in 0..4 {
+        let (conn, coming) = tokio::join!(greedy.dial(&to), a.incoming());
+        theirs.push((conn.unwrap(), coming.unwrap()));
+    }
+    if let Ok(fifth) = greedy.dial(&to).await {
+        soon("the fifth is ended", || fifth.is_closed()).await;
+    }
+
+    let (conn, coming) = theirs.swap_remove(0);
+    let mut held = Vec::new();
+    for _ in 0..40 {
+        let (mut w, r) = conn.open().await.unwrap();
+        w.write_all(b"?").await.unwrap();
+        w.flush().await.unwrap();
+        held.push((w, r));
+    }
+    let mut taken = Vec::new();
+    let more = Duration::from_millis(700);
+    while let Ok(Ok(pair)) = tokio::time::timeout(more, coming.accept()).await {
+        taken.push(pair);
+    }
+    assert_eq!(taken.len(), 32);
+    // one that is over makes room for the next, though the other side never
+    // ends it
+    taken.pop();
+    tokio::time::timeout(Duration::from_secs(8), coming.accept())
+        .await
+        .expect("there is room again")
+        .unwrap();
+
+    let (conn, coming) = tokio::join!(calm.dial(&to), a.incoming());
+    let (conn, coming) = (conn.unwrap(), coming.unwrap());
+    let (mut w, _r) = conn.open().await.unwrap();
+    w.write_all(b"hello").await.unwrap();
+    w.flush().await.unwrap();
+    let mut five = [0u8; 5];
+    let (_w, mut r) = coming.accept().await.unwrap();
+    r.read_exact(&mut five).await.unwrap();
+    assert_eq!(&five, b"hello");
+}
+
 /// A page that says what no page says: the line ends, nothing falls over.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_batch_that_does_not_hold_ends_the_line() {
@@ -321,6 +415,34 @@ async fn a_batch_that_does_not_hold_ends_the_line() {
             .expect("the line ends")
             .unwrap();
     }
+}
+
+/// A host that says nothing, and a page that is gone: loading ends too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn loading_ends_with_the_page() {
+    let (map, _url, _relay) = iroh::test_utils::run_relay_server().await.unwrap();
+    let host = device(&map, 91, true).await;
+    let silent = tokio::spawn({
+        let host = host.clone();
+        async move {
+            let mut held = Vec::new();
+            while let Some(conn) = host.incoming_public(Public::Files).await {
+                held.push(conn);
+            }
+        }
+    });
+    let dir = folder("gone");
+    let p = phone_with(Some(dir.clone()), Duration::from_secs(2));
+    let (line, hosts) = (p.line.clone(), vec![host.hop()]);
+    let start = Instant::now();
+    let load = tokio::spawn(async move { line.load([7; 32], 5, hosts).await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    p.page.store(false, Ordering::SeqCst);
+    assert_eq!(load.await.unwrap(), Ok(false));
+    println!("loading ended after {:?}", start.elapsed());
+    assert!(start.elapsed() < Duration::from_secs(5));
+    silent.abort();
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 struct Everything;

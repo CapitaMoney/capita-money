@@ -66,7 +66,10 @@ async fn native(dev: &Device, seed: u8, url: &str, ca: &[u8]) -> (BridgeTranspor
         ..Setup::default()
     };
     // Its threads are made from here, so they live in the device's network.
-    let net = on(dev, move || async move { Arc::new(PhoneNet::start(setup).unwrap()) }).await;
+    let net = on(dev, move || async move {
+        Arc::new(PhoneNet::start(setup).unwrap())
+    })
+    .await;
     let (line, mut outbox) = Line::new();
     let (n, l) = (net.clone(), line.clone());
     tokio::spawn(async move {
@@ -187,7 +190,11 @@ async fn lab_test() {
     let there = tokio::spawn(async move { from.incoming().await.unwrap() });
     let dialing = a.clone();
     let start = Instant::now();
-    let c = on(&one, move || async move { dialing.dial(&hop).await.unwrap() }).await;
+    let c = on(
+        &one,
+        move || async move { dialing.dial(&hop).await.unwrap() },
+    )
+    .await;
     println!("through the relay: connected after {:?}", start.elapsed());
     let relay = measure("through the relay", &c, &there.await.unwrap()).await;
     a.shutdown().await;
@@ -209,7 +216,10 @@ async fn lab_test() {
     }
     println!("phone to phone: straight after {:?}", start.elapsed());
     let direct = measure("phone to phone", &c, &d).await;
-    assert!(direct.0 < relay.0, "straight is shorter: {direct:?} {relay:?}");
+    assert!(
+        direct.0 < relay.0,
+        "straight is shorter: {direct:?} {relay:?}"
+    );
 
     // 3. The phone's network goes and comes: the way is found again.
     let (c, d) = tokio::join!(a.dial(&hop), b.incoming());
@@ -230,7 +240,10 @@ async fn lab_test() {
     let mut got = [0u8; 4];
     r.read_exact(&mut got).await.unwrap();
     assert_eq!(&got, b"back");
-    println!("after half a second without network: goes on after {:?}", start.elapsed());
+    println!(
+        "after half a second without network: goes on after {:?}",
+        start.elapsed()
+    );
 
     net_a.close();
     net_b.close();

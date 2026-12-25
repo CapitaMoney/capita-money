@@ -480,6 +480,9 @@ impl ChatPhone {
             self.native.replace(Some(native.clone()));
             let hop = native.hop();
             let online = self.chat.go_online(Either::A(native), hop, mailbox).await;
+            if online.is_err() {
+                self.native.replace(None);
+            }
             return online.map_err(refused);
         }
         let transport = IrohTransport::bind(IrohConfig {

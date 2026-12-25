@@ -77,21 +77,33 @@ export function chatPhone({ D, store, heard, talking = () => false }) {
 
   async function goOnline() {
     if (online || !phone) return;
-    const me = JSON.parse(await phone.myself());
+    const p = phone;
+    const me = JSON.parse(await p.myself());
     if (!me.account || me.untilDay < me.today) return;
     const at = await place();
     if (!at) throw fail("no-place");
-    await phone.goOffline();
-    const line = store.get("direct") === "1" ? await native.line() : null;
-    direct = false;
-    if (line) {
-      try { await phone.goOnline(JSON.stringify(at), line.share()); direct = true; } catch (e) { console.warn("chat: over relays", e); native.rest(); }
+    await p.goOffline();
+    const line = wants() ? await native.line() : null;
+    let straight = false;
+    if (line && wants()) {
+      try { await p.goOnline(JSON.stringify(at), line.share()); straight = true; } catch (e) { console.warn("chat: over relays", e); native.rest(); }
+      // Switched off meanwhile.
+      if (straight && !wants()) { await p.goOffline(); straight = false; }
     }
-    if (!direct) await phone.goOnline(JSON.stringify(at));
+    if (!straight) await p.goOnline(JSON.stringify(at));
+    // This phone left its account meanwhile.
+    if (p !== phone) return void await p.goOffline();
+    direct = straight;
     online = true;
     failed = 0;
     if (direct) knocks();
   }
+  /** Off the network, whatever it was doing; not on it is fine too. */
+  async function off() {
+    online = direct = false;
+    await phone?.goOffline().catch(() => {});
+  }
+  const wants = () => store.get("direct") === "1";
   /** Strangers find a phone with direct ways away and leave their letter: it is fetched soon. */
   async function knocks() {
     const p = phone;
@@ -99,6 +111,9 @@ export function chatPhone({ D, store, heard, talking = () => false }) {
       await new Promise((ok) => setTimeout(ok, KNOCK));
       if (p !== phone) return;
       if (online && !document.hidden) await phone.tick().then(() => heard([]), () => {});
+      // Knocking on and on brings nobody more than the regular round.
+      await new Promise((ok) => setTimeout(ok, ROUND));
+      if (p !== phone) return;
     }
   }
   /** On the network, once; an error says why not. */
@@ -109,14 +124,14 @@ export function chatPhone({ D, store, heard, talking = () => false }) {
   async function beat() {
     if (!phone || document.hidden) return;
     // The native part left the network: the app slept too long, or it broke.
-    if (online && !phone.isUp()) online = false;
+    if (online && !phone.isUp()) await off();
     try {
       await connect();
       if (online) await phone.tick();
       failed = 0;
     } catch {
       // the next round; without the native part when it keeps failing
-      if (direct && ++failed >= PATIENCE) { native.rest(); online = false; }
+      if (direct && ++failed >= PATIENCE) { native.rest(); await off(); }
     }
     heard([]);
   }
@@ -131,7 +146,10 @@ export function chatPhone({ D, store, heard, talking = () => false }) {
       if (!document.hidden) return beat();
       const leave = async () => {
         if (talking()) leaving = setTimeout(leave, LINGER);
-        else if (online) { online = false; await phone.goOffline(); }
+        else {
+          await going?.catch(() => {});
+          if (document.hidden) await off();
+        }
       };
       leaving = setTimeout(leave, LINGER);
     });
@@ -151,9 +169,7 @@ export function chatPhone({ D, store, heard, talking = () => false }) {
     async leave() {
       clearInterval(round);
       round = 0;
-      const p = phone;
-      if (online) await p.goOffline().catch(() => {});
-      online = false;
+      await off();
       shut();
       await dropChats();
     },
@@ -168,11 +184,15 @@ export function chatPhone({ D, store, heard, talking = () => false }) {
     isOnline: () => online,
     /** Whether this phone could have direct connections, and whether its owner wants them. */
     canDirect: () => native.hasNative(),
-    wantsDirect: () => store.get("direct") === "1",
+    wantsDirect: wants,
     async setDirect(on) {
       store.set("direct", on ? "1" : "0");
-      if (!online) return;
-      online = false;
+      const was = online || !!going;
+      // Off the old way first, whatever else has to be asked.
+      if (!going) await off();
+      await going?.catch(() => {});
+      await off();
+      if (!was) return;
       await connect();
       await phone.tick().catch(() => {});
     },

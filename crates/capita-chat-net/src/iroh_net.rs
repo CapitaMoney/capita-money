@@ -36,7 +36,7 @@ use capita_chat::reach::{Hop, MAX_ADDRS};
 use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::{
     presets, AfterHandshakeOutcome, BeforeConnectOutcome, Connection as IrohConnection,
-    EndpointHooks, Incoming, IncomingAddr, PortmapperConfig, QuicTransportConfig, VarInt,
+    EndpointHooks, Incoming, IncomingAddr, PortmapperConfig, QuicTransportConfig, Side, VarInt,
     WeakConnectionHandle,
 };
 use iroh::protocol::{AcceptError, IncomingFilterOutcome, ProtocolHandler, Router};
@@ -153,8 +153,14 @@ impl core::fmt::Debug for Known {
 }
 
 impl Known {
+    /// Whom this device calls.
     fn may(&self, key: &NetKey) -> bool {
-        !self.only || lock(&self.hosts).contains(key) || lock(&self.friends).contains(key)
+        self.may_call(key) || lock(&self.hosts).contains(key)
+    }
+
+    /// Who may call this device: hosts never need to.
+    fn may_call(&self, key: &NetKey) -> bool {
+        !self.only || lock(&self.friends).contains(key)
     }
 
     /// Before the handshake: the relay says who calls. Were that a lie, only
@@ -163,7 +169,7 @@ impl Known {
     /// is looked at after the handshake.
     fn filter(&self, incoming: &Incoming) -> IncomingFilterOutcome {
         match incoming.remote_addr() {
-            IncomingAddr::Relay { endpoint_id, .. } if !self.may(endpoint_id.as_bytes()) => {
+            IncomingAddr::Relay { endpoint_id, .. } if !self.may_call(endpoint_id.as_bytes()) => {
                 self.knock.notify_one();
                 IncomingFilterOutcome::Reject
             }
@@ -186,6 +192,20 @@ impl Known {
 
     fn befriend(&self, keys: BTreeSet<NetKey>) {
         *lock(&self.friends) = keys;
+        self.part();
+    }
+
+    fn host(&self, key: NetKey, on: bool) {
+        if on {
+            lock(&self.hosts).insert(key);
+        } else {
+            lock(&self.hosts).remove(&key);
+            self.part();
+        }
+    }
+
+    /// Ends the connections with everybody who is neither friend nor host.
+    fn part(&self) {
         let open: Vec<_> = {
             let mut open = lock(&self.open);
             let gone: Vec<NetKey> = open.keys().filter(|k| !self.may(k)).copied().collect();
@@ -238,7 +258,12 @@ impl EndpointHooks for Hooks {
     async fn after_handshake<'a>(&'a self, conn: &'a IrohConnection) -> AfterHandshakeOutcome {
         // Noted first: who is unfriended in between is closed by one of both.
         self.known.note(conn);
-        if !self.known.may(conn.remote_id().as_bytes()) {
+        let key = conn.remote_id();
+        let fine = match conn.side() {
+            Side::Client => self.known.may(key.as_bytes()),
+            Side::Server => self.known.may_call(key.as_bytes()),
+        };
+        if !fine {
             return AfterHandshakeOutcome::Reject {
                 error_code: VarInt::from_u32(NOT_ADMITTED),
                 reason: b"not admitted".to_vec(),
@@ -713,8 +738,12 @@ impl Transport for IrohTransport {
         }
     }
 
-    fn host(&self, key: NetKey) {
-        lock(&self.known.hosts).insert(key);
+    fn host(&self, key: NetKey, on: bool) {
+        self.known.host(key, on);
+    }
+
+    fn reserved(&self) -> bool {
+        self.known.only
     }
 
     fn friends(&self, keys: BTreeSet<NetKey>) {

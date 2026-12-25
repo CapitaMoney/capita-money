@@ -37,7 +37,7 @@ public class CapitaNetPlugin extends Plugin {
 
     private volatile long line = 0;
     private boolean wifi = false, power = false;
-    private boolean watching = false;
+    private boolean watching = false, over = false;
 
     private final ConnectivityManager.NetworkCallback network = new ConnectivityManager.NetworkCallback() {
         @Override
@@ -50,12 +50,12 @@ public class CapitaNetPlugin extends Plugin {
         public void onCapabilitiesChanged(@NonNull Network n, @NonNull NetworkCapabilities c) {
             boolean here = c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
                 || c.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET);
-            now(here && c.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED), power);
+            wifi(here && c.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED));
         }
 
         @Override
         public void onLost(@NonNull Network n) {
-            now(false, power);
+            wifi(false);
             CapitaNetPlugin.this.changed();
         }
     };
@@ -63,14 +63,19 @@ public class CapitaNetPlugin extends Plugin {
     private final BroadcastReceiver battery = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
-            now(wifi, intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0);
+            power(intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0);
         }
     };
 
-    private synchronized void now(boolean wifi, boolean power) {
-        if (this.wifi == wifi && this.power == power) return;
-        this.wifi = wifi;
-        this.power = power;
+    private synchronized void wifi(boolean is) {
+        if (wifi != is) { wifi = is; tell(); }
+    }
+
+    private synchronized void power(boolean is) {
+        if (power != is) { power = is; tell(); }
+    }
+
+    private void tell() {
         if (line != 0) CapitaNet.state(line, wifi, power);
     }
 
@@ -79,8 +84,8 @@ public class CapitaNetPlugin extends Plugin {
     }
 
     /** What the phone says about itself is heard only once somebody uses this. */
-    private void watch() {
-        if (watching) return;
+    private synchronized void watch() {
+        if (watching || over) return;
         watching = true;
         try {
             getContext().getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(network);
@@ -113,8 +118,13 @@ public class CapitaNetPlugin extends Plugin {
         long number = CapitaNet.start(new File(getContext().getNoBackupFilesDir(), "files").getPath());
         if (number == 0) { call.reject("No native network.", "not-started"); return; }
         synchronized (this) {
+            if (over) {
+                CapitaNet.stop(number);
+                call.reject("The app is closing.", "over");
+                return;
+            }
             line = number;
-            CapitaNet.state(number, wifi, power);
+            tell();
         }
         watch();
         new Thread(() -> {
@@ -126,9 +136,9 @@ public class CapitaNetPlugin extends Plugin {
                 notifyListeners("data", event);
             }
             // No data: the line is over.
-            JSObject over = new JSObject();
-            over.put("line", number);
-            notifyListeners("data", over);
+            JSObject end = new JSObject();
+            end.put("line", number);
+            notifyListeners("data", end);
         }, "capita-net-line").start();
         JSObject out = new JSObject();
         out.put("line", number);
@@ -166,7 +176,8 @@ public class CapitaNetPlugin extends Plugin {
     }
 
     @Override
-    protected void handleOnDestroy() {
+    protected synchronized void handleOnDestroy() {
+        over = true;
         end();
         if (!watching) return;
         watching = false;

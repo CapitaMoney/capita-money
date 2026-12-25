@@ -9,6 +9,8 @@ import { module } from "../chain/peers.js";
 
 /** After a failure the relays do for this long. */
 const REST = 10 * 60_000;
+/** The shell answers within this time, or the relays do. */
+const ANSWER = 5_000;
 
 const plugin = () => globalThis.Capacitor?.Plugins?.CapitaNet;
 const NONE = Object.freeze({ wifi: false, power: false, passing: false });
@@ -20,13 +22,20 @@ function b64(bytes) {
 }
 const unb64 = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
 
+/** What `what` answers, or an error after ANSWER. */
+function soon(what) {
+  let timer;
+  const late = new Promise((_, no) => { timer = setTimeout(() => no(new Error("the shell does not answer")), ANSWER); });
+  return Promise.race([Promise.resolve().then(what), late]).finally(() => clearTimeout(timer));
+}
+
 let there = null, now = null, opening = null, rested = 0, wanted = null;
 
 /** Whether this app has the native network part. */
 export async function hasNative() {
   const p = plugin();
   if (!p) return false;
-  there ??= Promise.resolve().then(() => p.status()).then((s) => s?.there === true, () => false);
+  there ??= soon(() => p.status()).then((s) => s?.there === true, () => false);
   return there;
 }
 
@@ -35,23 +44,35 @@ async function open(wasm) {
   const { NativeLine } = await wasm();
   let number = null, line = null;
   const early = [];
+  let stopped = false;
+  const stop = (n) => {
+    if (stopped) return;
+    stopped = true;
+    Promise.resolve().then(() => p.stop({ line: n })).catch(() => {});
+  };
   const take = ({ line: from, data }) => {
     // What an older line still had to say.
     if (from !== number) return;
-    if (typeof data !== "string") return line.giveUp();
-    try { line.heard(unb64(data)); } catch { line.giveUp(); }
+    // Over, by itself or because of what it says: the shell lets go of it too.
+    const end = () => { line.giveUp(); stop(number); };
+    if (typeof data !== "string") return end();
+    try { line.heard(unb64(data)); } catch { end(); }
   };
-  const listener = await p.addListener("data", (e) => (line ? take(e) : early.push(e)));
+  const listener = await soon(() => p.addListener("data", (e) => (line ? take(e) : early.push(e))));
   try {
-    number = (await p.start()).line;
+    // One that starts after all when nobody waits any more is stopped.
+    let late = false;
+    const starting = Promise.resolve().then(() => p.start()).then((s) => { if (late) stop(s.line); return s; });
+    number = (await soon(() => starting).catch((e) => { late = true; throw e; })).line;
     line = new NativeLine((bytes) => p.send({ line: number, data: b64(bytes) }));
   } catch (e) {
     listener.remove();
+    if (number !== null) stop(number);
     throw e;
   }
   early.forEach(take);
   if (wanted) line.passOn(...wanted);
-  return { line, close() { listener.remove(); p.stop({ line: number }).catch(() => {}); } };
+  return { line, close() { listener.remove(); stop(number); } };
 }
 
 /** The line to the native part (crates/capita-chat-wasm `NativeLine`), or null: then the relays do. (`wasm`: another module, for tests.) */

@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use super::{Frame, MAX_DATA, WINDOW};
 use crate::node::lock;
@@ -18,6 +18,24 @@ use crate::NetError;
 
 /// Most streams at a time.
 pub const MAX_STREAMS: usize = 1024;
+
+/// What the other side of the bridge does not do any more.
+#[derive(Clone, Copy, Debug, Default)]
+struct Left {
+    reads: bool,
+    writes: bool,
+}
+
+/// Knows when nobody on the other side of the bridge uses a stream any more.
+#[derive(Clone, Debug)]
+pub struct Leaving(watch::Receiver<Left>);
+
+impl Leaving {
+    /// Waits until it neither reads nor writes, or the connection is gone.
+    pub async fn left(&mut self) {
+        let _ = self.0.wait_for(|l| l.reads && l.writes).await;
+    }
+}
 
 /// What the writing half waits for.
 #[derive(Default)]
@@ -49,6 +67,7 @@ struct One {
     room: Arc<Mutex<Room>>,
     /// Halves in use here.
     halves: u8,
+    left: watch::Sender<Left>,
 }
 
 /// All streams of one side of a bridge.
@@ -92,6 +111,7 @@ impl Streams {
         let (tx, inbox) = mpsc::unbounded_channel();
         let may_come = Arc::new(Mutex::new(0));
         let room = Arc::new(Mutex::new(Room::default()));
+        let (left, leaving) = watch::channel(Left::default());
         {
             let mut all = lock(&self.all);
             if all.contains_key(&stream) || all.len() >= MAX_STREAMS {
@@ -105,6 +125,7 @@ impl Streams {
                     may_come: may_come.clone(),
                     room: room.clone(),
                     halves: 2,
+                    left,
                 },
             );
             if let Some(first) = first {
@@ -131,6 +152,7 @@ impl Streams {
                 eaten: 0,
                 ended: false,
             },
+            leaving: Leaving(leaving),
         })
     }
 
@@ -172,6 +194,7 @@ impl Streams {
             Frame::End { stream } => {
                 if let Some(one) = all.get_mut(&stream) {
                     let _ = one.inbox.take().ok_or(BAD)?.send(In::End);
+                    one.left.send_modify(|l| l.writes = true);
                 }
             }
             Frame::Stop { stream } => {
@@ -179,6 +202,8 @@ impl Streams {
                     let mut room = lock(&one.room);
                     room.gone = true;
                     room.wake();
+                    drop(room);
+                    one.left.send_modify(|l| l.reads = true);
                 }
             }
             _ => return Err(BAD),
@@ -204,6 +229,7 @@ impl Streams {
 pub struct Pair {
     writing: Writing,
     reading: Reading,
+    leaving: Leaving,
 }
 
 impl core::fmt::Debug for Pair {
@@ -215,6 +241,12 @@ impl core::fmt::Debug for Pair {
 }
 
 impl Pair {
+    /// Tells when the other side let go of it.
+    #[must_use]
+    pub fn leaving(&self) -> Leaving {
+        self.leaving.clone()
+    }
+
     /// Takes it into use: from now on the other side may send. `hold` lives
     /// as long as one of the halves.
     #[must_use]

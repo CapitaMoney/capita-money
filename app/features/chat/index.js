@@ -56,7 +56,7 @@ export const html = `
     <label class="chat-choice"><input type="checkbox" id="chatcode-only"> Only verified people may ask me</label>
     <div id="chatcode-direct" hidden>
       <label class="chat-choice"><input type="checkbox" id="chatcode-direct-on" aria-describedby="chatcode-direct-fine"> Direct connections</label>
-      <p class="fine" id="chatcode-direct-fine">Messages then go straight from phone to phone where that is possible, if the other person has this on as well. The people you chat with, and the computers that keep letters for them, learn your internet addresses; a VPN may not hide them.</p>
+      <p class="fine" id="chatcode-direct-fine">Messages then go straight from phone to phone where that is possible, if the other person has this on as well. The people you chat with learn your internet addresses, and so do the computers that keep letters for you and for those you write to or ask. A VPN may not hide them.</p>
     </div>
     <form id="chatcode-rename" autocomplete="off" hidden>
       <p class="fine">The name others see. You chose it yourself, and they see that.</p>

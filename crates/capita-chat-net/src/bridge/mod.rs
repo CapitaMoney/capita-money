@@ -47,6 +47,16 @@ pub const PHONES: u32 = 1 << 31;
 /// The app says this often that it is still there.
 pub const ALIVE: Duration = Duration::from_secs(25);
 
+/// The secret of a network key; not written into any log.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(pub [u8; 32]);
+
+impl core::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Secret")
+    }
+}
+
 /// One word over the bridge. "App" is the web view, "phone" the native
 /// part. Networks, connections and streams have numbers.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,7 +78,7 @@ pub enum Frame {
         /// Its number.
         net: u32,
         /// The secret of the network key.
-        secret: [u8; 32],
+        secret: Secret,
         /// The relays to wait at.
         relays: Vec<String>,
     },
@@ -97,6 +107,8 @@ pub enum Frame {
         net: u32,
         /// The host.
         key: NetKey,
+        /// Or not any more.
+        on: bool,
     },
     /// App: [`crate::Transport::learn`].
     Learn {
@@ -308,7 +320,7 @@ impl Frame {
                 relays,
             } => {
                 head(out, 3, &[*net]);
-                out.extend_from_slice(secret);
+                out.extend_from_slice(&secret.0);
                 put_texts(out, relays)?;
             }
             Self::Opened { net, hop } => {
@@ -320,9 +332,10 @@ impl Frame {
                 head(out, 6, &[*net]);
                 put_long(out, keys.as_flattened(), "friends")?;
             }
-            Self::Host { net, key } => {
+            Self::Host { net, key, on } => {
                 head(out, 7, &[*net]);
                 out.extend_from_slice(key);
+                out.push(u8::from(*on));
             }
             Self::Learn { net, hop } => {
                 head(out, 8, &[*net]);
@@ -409,7 +422,7 @@ impl Frame {
             },
             3 => Self::Open {
                 net: id(r)?,
-                secret: r.array("secret")?,
+                secret: Secret(r.array("secret")?),
                 relays: {
                     let relays = texts(r)?;
                     let as_hop = Hop {
@@ -438,6 +451,7 @@ impl Frame {
             7 => Self::Host {
                 net: id(r)?,
                 key: r.array("host")?,
+                on: flag(r)?,
             },
             8 => Self::Learn {
                 net: id(r)?,
