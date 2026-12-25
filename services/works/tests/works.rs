@@ -214,15 +214,20 @@ fn files_that_cannot_be_read_are_not_tried_for_ever() {
     let broken = "%PDF-1.7 and nothing more";
     let n = book.offer(1, broken);
     let tried = |n| match service.check(n, broken.into()) {
-        Err(Refusal::Unreadable(why)) => why,
+        Err(Refusal::Unreadable(_)) => 422,
+        Err(Refusal::Tomorrow) => 429,
         other => panic!("{other:?}"),
     };
     for _ in 0..5 {
-        assert!(!tried(n).contains("tomorrow"));
+        assert_eq!(tried(n), 422);
     }
-    assert!(tried(n).contains("tomorrow"));
+    assert_eq!(tried(n), 429);
+    // A good file of the same seller is not called a bad one for it.
+    let good = book.offer(1, BOOK);
+    let (status, _) = service.handle("POST", &format!("/v1/check/{good}"), BOOK.into());
+    assert_eq!(status, 429);
     // nobody else pays for it
-    assert!(!tried(book.offer(2, broken)).contains("tomorrow"));
+    assert_eq!(tried(book.offer(2, broken)), 422);
 }
 
 #[test]
@@ -260,6 +265,62 @@ fn the_interface() {
     assert!(answer["alikePercent"].as_u64().unwrap() >= 50);
     for path in ["/v1/check/", "/v1/check/-1", "/v1/check/x", "/"] {
         assert_eq!(service.handle("POST", path, Vec::new()).0, 404);
+    }
+}
+
+/// The app stands at another origin: it must be able to read every answer,
+/// a refusal by the server itself too.
+#[test]
+fn the_app_may_read_every_answer() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .unwrap()
+        .port();
+    let book: &'static Book = Box::leak(Box::default());
+    let service = Box::leak(Box::new(checker(book, now, Store::in_memory())));
+    std::thread::spawn(move || {
+        capita_works_service::http::serve(service, &format!("127.0.0.1:{port}")).unwrap();
+    });
+    let ask = |request: String| {
+        for _ in 0..100 {
+            if let Ok(mut s) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+                s.write_all(request.as_bytes()).unwrap();
+                let mut text = String::new();
+                let _ = std::io::Read::read_to_string(&mut s, &mut text);
+                return text.to_lowercase();
+            }
+            std::thread::sleep(Wait::from_millis(20));
+        }
+        panic!("nobody listens");
+    };
+    book.offer(1, BOOK);
+    let end = "Host: x\r\nConnection: close\r\n";
+    let n = BOOK.len();
+    let too_long = 200 * 1024 * 1024;
+    for (request, status) in [
+        (format!("GET /v1/info HTTP/1.1\r\n{end}\r\n"), "200"),
+        (
+            format!("POST /v1/check/0 HTTP/1.1\r\n{end}Content-Length: {n}\r\n\r\n{BOOK}"),
+            "200",
+        ),
+        (
+            format!("POST /v1/check/7 HTTP/1.1\r\n{end}Content-Length: 1\r\n\r\nx"),
+            "404",
+        ),
+        (
+            format!("POST /v1/check/0 HTTP/1.1\r\n{end}Content-Length: {too_long}\r\n\r\n"),
+            "413",
+        ),
+    ] {
+        let answer = ask(request);
+        assert!(
+            answer.starts_with(&format!("http/1.1 {status}")),
+            "{answer}"
+        );
+        assert!(
+            answer.contains("access-control-allow-origin: *"),
+            "{answer}"
+        );
     }
 }
 
@@ -426,9 +487,6 @@ fn a_longer_list_counts_for_works_known_already() {
     for _ in 0..5 {
         assert_eq!(service.check(case, BOOK.into()), Err(Refusal::Forbidden));
     }
-    assert!(matches!(
-        service.check(case, BOOK.into()),
-        Err(Refusal::Unreadable(_))
-    ));
+    assert_eq!(service.check(case, BOOK.into()), Err(Refusal::Tomorrow));
     std::fs::remove_file(path).unwrap();
 }

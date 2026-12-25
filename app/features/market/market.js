@@ -7,7 +7,7 @@
 //
 // An error carries `code` (and `about`): the codes of crates/capita-market
 // (lib.rs `Fault`), "net", "not-kept", and here "no-module", "no-browser",
-// "unknown-offer" (another phone of the seller made it), "elsewhere" (another window has the market open), "no-place" (nobody says
+// "unknown-offer" (another phone of the seller made it), "no-key" (another phone of the seller has the key of the work), "elsewhere" (another window has the market open), "no-place" (nobody says
 // where the offers are) and "refused" (the ledger did not do it).
 import { fromHex, hex, proofBytes } from "../../chain/keys.js";
 import * as P from "../../chain/price.js";
@@ -16,6 +16,8 @@ import * as M from "../../chain/market.js";
 import { RULES } from "./rules.js";
 import { dropMarkets, openStore } from "./store.js";
 import { small } from "./photo.js";
+import { goods as makeGoods } from "./goods.js";
+import { PREFIX, upload } from "./upload.js";
 
 const enc = new TextEncoder();
 const fail = (code, about = "") => Object.assign(new Error(`market: ${code}`), { code, about });
@@ -25,8 +27,8 @@ const sha256 = async (bytes) => new Uint8Array(await crypto.subtle.digest("SHA-2
  * `D`: the device services of the core; `store`: the feature's small storage.
  * The rest is for tests.
  */
-export function market({ D, store, module = load, db: openDb = openStore, lock = alone, rules = RULES, draw, wait = D.waitFor }) {
-  let opening = null, phone = null, db = null, release = null;
+export function market({ D, store, module = load, db: openDb = openStore, lock = alone, rules = RULES, draw, wait = D.waitFor, goods = makeGoods(), send, room }) {
+  let opening = null, whose = null, phone = null, db = null, release = null;
 
   const kept = (k, other) => { try { return JSON.parse(store.get(k) ?? "null") ?? other; } catch { return other; } };
   const keep = (k, v) => store.set(k, JSON.stringify(v));
@@ -45,6 +47,7 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
   async function open() {
     if (!globalThis.isSecureContext || !globalThis.indexedDB || !globalThis.navigator?.locks) throw fail("no-browser");
     const { account, audience } = D.current();
+    whose = account;
     const [m, at] = [await module(), await hosts()];
     if (!at.length) throw fail("no-place");
     release = await lock(`capita-market-${account}`);
@@ -53,15 +56,22 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
     const save = async (step) => {
       try { await mine.step(step); return true; } catch (e) { console.warn("market: not kept", e); return false; }
     };
-    phone = await m.MarketPhone.open(audience, JSON.stringify(rules), JSON.stringify(at), await mine.entries(), (address) => D.read(address), save);
+    phone = await m.MarketPhone.open(audience, JSON.stringify(rules), JSON.stringify(at), (await mine.entries()).filter(([name]) => !name.startsWith(PREFIX)), (address) => D.read(address), save);
     return phone;
   }
   function shut() {
     db?.close();
     release?.();
-    opening = phone = db = release = null;
+    opening = whose = phone = db = release = null;
   }
   function ready() {
+    // The device joined another account since: that one has a market of its own.
+    if (whose && whose !== me()) {
+      const old = phone;
+      queue.leaveBehind();
+      shut();
+      old?.close().catch(() => {});
+    }
     opening ??= open().catch((e) => { shut(); throw e; });
     return opening;
   }
@@ -98,6 +108,36 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
     if (hosts.some((h) => !h.code)) return hosts;
     throw fail(hosts[0]?.code ?? "net", hosts[0]?.about);
   }
+
+  /** The first key of the own account: under it stand its works. */
+  const first = async () => await D.read(M.at.first(fromHex(me()))) ?? fromHex(me());
+  /**
+   * Where the ledger has a work: { where, number, due, like }. `where`:
+   * "yours", "taken" (somebody else's), "no", or the stage of the seller's
+   * case (M.CASE_STAGES) with its number and when it ends by itself.
+   */
+  async function standing(item) {
+    const [id, mine] = [fromHex(item), await first()];
+    const known = await D.read(M.at.caseOf(mine, id));
+    if (known) {
+      const number = M.decodeNumber(known);
+      const { stage: where, due, like } = M.decodeCase(await D.read(M.at.works(number))) ?? { stage: "checking", due: null, like: null };
+      return { where, number, due, like };
+    }
+    const work = M.decodeWork(await D.read(M.at.work(id)));
+    if (!work) return { where: "no" };
+    return { where: work.seller === hex(mine) && !work.stolen ? "yours" : "taken" };
+  }
+  /** "yours", "checking" (or held), "taken" (somebody else's) or "no". */
+  async function registered(item) {
+    const { where } = await standing(item);
+    return M.CASE_STAGES.includes(where) ? "checking" : where;
+  }
+  async function lookOver(offer) {
+    const doubt = await ask("lookOver", JSON.stringify(offer));
+    return doubt ? JSON.parse(doubt) : null;
+  }
+  const queue = upload({ D, rules, ready, db: () => db, read, lookOver, act, change, told, first, standing, goods, me, same: () => whose === me(), send, wait, room });
 
   // ---------------------------------------------------------------- buying
 
@@ -150,12 +190,14 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
     open: async () => { await ready(); },
     /** Off the network; the offers stay on the phone. */
     async close() {
+      await queue.forget();
       const p = phone;
       shut();
       await p?.close();
     },
     /** This device leaves its account: the market of this phone is deleted. */
     async leave() {
+      await queue.forget(true).catch(() => {});
       await this.close().catch(() => {});
       await dropMarkets();
     },
@@ -164,6 +206,8 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
 
     /** [{ code, name, kind }] */
     categories: async () => JSON.parse((await module()).marketCategories()),
+    /** What a digital work may be called beside its category: [{ code, name }]. */
+    labels: async () => JSON.parse((await module()).marketLabels()),
     /** Takes what is new from the hosts: [{ host, changed } | { host, code }]. */
     sync: () => read("sync"),
     /**
@@ -208,10 +252,7 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
       return { photo: { sha256: hex(await sha256(data)), bytes: data.length }, data };
     },
     /** null, or { reason, words } to look at once more; throws what does not hold. */
-    async lookOver(offer) {
-      const doubt = await ask("lookOver", JSON.stringify(offer));
-      return doubt ? JSON.parse(doubt) : null;
-    },
+    lookOver,
     /** [{ hash, offer, removed }] */
     own: () => read("own", me()),
     /** The last day (since 1970-01-01) the own offers are shown, or undefined. */
@@ -231,14 +272,20 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
         return now === "no" ? null : now;
       });
     },
-    /** "yours", "checking", "taken" (somebody else's) or "no". */
-    async registered(item) {
-      const id = fromHex(item);
-      const first = await D.read(M.at.first(fromHex(me()))) ?? fromHex(me());
-      if (await D.read(M.at.caseOf(first, id))) return "checking";
-      const work = M.decodeWork(await D.read(M.at.work(id)));
-      if (!work) return "no";
-      return work.seller === hex(first) && !work.stolen ? "yours" : "taken";
+    /** "yours", "checking" (or held), "taken" (somebody else's) or "no". */
+    registered,
+    /** Many files put on sale in one go: the queue of upload.js. */
+    upload: queue,
+    /**
+     * The own digital works: [{ hash, offer, removed, key, queue }]. `key`:
+     * whether this phone can send buyers the key – else the phone that put
+     * it on sale has to, or the file is uploaded once more here. `queue`:
+     * where the upload stands with it, or null.
+     */
+    async onSale() {
+      await queue.list();
+      const works = (await read("own", me())).filter((o) => o.offer.kind === "work");
+      return Promise.all(works.map(async (o) => ({ ...o, key: !!o.offer.work && await ask("hasKey", o.offer.id), queue: queue.stateOf(o.offer.id) })));
     },
 
     /** Purchases and sales of this account on the ledger, the newest first: { number, …, mine: "bought" | "sold" }. */
@@ -260,16 +307,28 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
      * same person may.
      */
     ordered: (order) => read("ordered", me(), order),
-    /** Sent, or ready for download; `text`: number of the parcel, or where the download is. */
+    /**
+     * Sent, or ready for download; `text`: number of the parcel, or where the
+     * download is. The buyer of a locked work gets its key, from the phone
+     * that has it. The ledger comes first: a sale it does not have as sent
+     * can still be cancelled, and what a buyer has read cannot be taken
+     * back. Called again, it only repeats the words to the buyer.
+     */
     async sent(order, text = "") {
-      const { sale, fits } = await this.ordered(order);
+      const { sale, fits, offer } = await this.ordered(order);
       // A version of the offer this phone never saw: the seller's other
       // phone, which made it, can compare.
       if (fits === "offer") throw fail("unknown-offer");
       // Paid otherwise than offered: nothing is sent, `giveBack` returns it.
       if (fits !== true) throw fail("other-purchase", String(fits));
+      if (sale.stage === "refunded") throw fail("other-purchase", "stage");
+      const key = !!offer?.work && await ask("hasKey", offer.id);
+      if (offer?.work && !key && !text) throw fail("no-key");
+      const there = until(sale.number, ["sent", "complained", "accepted", "paid"]);
+      const now = await there() ?? await act(M.sent(sale.number), "Mark as sent", there);
+      if (key) told(await read("sendKey", me(), order));
       if (text) told(await read("answer", me(), order, sale.delivery === "digital" ? "download" : "sent", text));
-      return act(M.sent(sale.number), "Mark as sent", until(sale.number, ["sent", "complained", "paid"]));
+      return now;
     },
     /** A word to the buyer about an order. */
     reply: async (order, text) => told(await read("answer", me(), order, "note", text)),

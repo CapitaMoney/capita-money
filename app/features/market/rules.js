@@ -23,6 +23,13 @@ export const RULES = Object.freeze({
   sellerFileBytes: 2000000000,
   /** Changed lists a host takes from one seller a day. */
   changesPerDay: 50,
+  /** Works of one seller that wait for the copyright check at the same time (`goods.open_offers`). */
+  openOffers: 20,
+  /** How a seller's files are made ready (`formats.*`), as crates/capita-formats reads it. */
+  formats: Object.freeze({
+    kinds: Object.freeze(["sound", "pictures", "things", "practical", "video"]),
+    kbps: 192, speech_kbps: 64, taste: 30, sizes: Object.freeze([1080, 2560]), preview: 480, overlap: 10,
+  }),
   /** Whose signed note takes an offer down (`market.offers.guards`). */
   guards: Object.freeze([]),
   /** From what age an offer is fit to be seen: the marks there are (`safety.ages`). */

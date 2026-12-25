@@ -7,6 +7,9 @@
 //
 // The Rust side decides what is kept (crates/capita-market, catalog.rs):
 // what it hands over is written in one transaction, or not at all.
+//
+// The files of the upload tool (ADR 0151) wait here as they are, in a place
+// of their own: they are up to 100 MB each and on their way to be sold.
 
 const PREFIX = "capita-market-";
 const enc = new TextEncoder();
@@ -29,10 +32,11 @@ export async function dropMarkets(account = null) {
 
 export async function openStore(account, audience) {
   await dropMarkets(account);
-  const open = indexedDB.open(`${PREFIX}${account.slice(0, 32)}-${audience.replace(/^0x/, "").slice(0, 16)}`, 1);
+  const open = indexedDB.open(`${PREFIX}${account.slice(0, 32)}-${audience.replace(/^0x/, "").slice(0, 16)}`, 2);
   open.onupgradeneeded = () => {
-    open.result.createObjectStore("key");
-    open.result.createObjectStore("entries");
+    for (const name of ["key", "entries", "files"]) {
+      if (!open.result.objectStoreNames.contains(name)) open.result.createObjectStore(name);
+    }
   };
   const db = await asked(open);
   const at = (name, mode) => db.transaction(name, mode, mode === "readwrite" ? { durability: "strict" } : undefined);
@@ -61,6 +65,16 @@ export async function openStore(account, audience) {
       const tx = at("entries", "readwrite"), kept = done(tx), s = tx.objectStore("entries");
       for (const n of drop) s.delete(n);
       for (const [n, v] of sealed) s.put(v, n);
+      await kept;
+    },
+    /** A file kept under this name, or undefined. */
+    file: (name) => asked(at("files", "readonly").objectStore("files").get(name)),
+    files: () => asked(at("files", "readonly").objectStore("files").getAllKeys()),
+    /** Writes and deletes files, in one transaction: `put` [[name, Blob]], `drop` [name]. */
+    async keepFiles({ put = [], drop = [] }) {
+      const tx = at("files", "readwrite"), kept = done(tx), s = tx.objectStore("files");
+      for (const n of drop) s.delete(n);
+      for (const [n, v] of put) s.put(v, n);
       await kept;
     },
   };

@@ -19,7 +19,9 @@ use crate::banned::Pattern;
 use crate::catalog::{Found, Keep};
 use crate::chain::Ledger;
 use crate::net::MarketError;
-use crate::offer::{Category, FileRef, Kind, Offer, Photo, Postage, Ways, Zone, CATEGORIES};
+use crate::offer::{
+    Category, FileRef, Kind, Offer, Photo, Postage, Ways, Zone, CATEGORIES, LABELS,
+};
 use crate::order::{amount, only_way, About, Reply};
 use crate::phone::{Choice, PerHost, Phone};
 use crate::search::{tiers, Query, Sort};
@@ -175,6 +177,13 @@ pub fn categories() -> String {
     CATEGORIES.iter().map(one).collect::<Value>().to_string()
 }
 
+/// The labels of digital works, for the app's list: `[{ code, name }]`.
+#[must_use]
+pub fn labels() -> String {
+    let one = |(code, name): &(u8, &str)| json!({ "code": code, "name": name });
+    LABELS.iter().map(one).collect::<Value>().to_string()
+}
+
 fn kind(k: Kind) -> &'static str {
     match k {
         Kind::Work => "work",
@@ -240,6 +249,8 @@ struct OfferText {
     declared: bool,
     #[serde(default)]
     age: Option<u8>,
+    #[serde(default)]
+    label: Option<u8>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -321,6 +332,7 @@ impl OfferText {
             since: o.since,
             declared: o.declared,
             age: o.age,
+            label: o.label,
         }
     }
 
@@ -370,6 +382,7 @@ impl OfferText {
             since: self.since,
             declared: self.declared,
             age: self.age,
+            label: self.label,
         })
     }
 }
@@ -394,6 +407,7 @@ struct QueryText {
     words: String,
     kind: Option<String>,
     categories: Vec<u8>,
+    labels: Vec<u8>,
     lang: Option<String>,
     country: Option<String>,
     near: Option<String>,
@@ -530,6 +544,7 @@ impl<T: Transport, K: Keep> Door<T, K> {
             words: q.words,
             kind: q.kind.as_deref().map(kind_of).transpose()?,
             categories: q.categories,
+            labels: q.labels,
             lang: q.lang,
             country: q.country.map(|c| letters(&c, "country")).transpose()?,
             near: q.near,
@@ -775,6 +790,54 @@ impl<T: Transport, K: Keep> Door<T, K> {
             },
         })
         .to_string())
+    }
+
+    /// Locks a work under its own key, which is kept from now on: `{ work,
+    /// sample }` for its offer. The same again after a break.
+    ///
+    /// # Errors
+    /// `malformed`: not the work `item` names; `field`: too large, or a
+    /// sample that is the work itself.
+    pub fn lock(&self, item: &str, work: &[u8], sample: Option<&[u8]>) -> Result<String, Problem> {
+        let own = self.phone.lock_work(&bytes(item)?, work, sample)?;
+        Ok(json!({
+            "work": FileText::of(&own.file),
+            "sample": own.sample.as_ref().map(FileText::of),
+        })
+        .to_string())
+    }
+
+    /// Brings the locked work and its sample to every host, once an offer
+    /// names them. What is there already is not sent again.
+    ///
+    /// # Errors
+    /// As [`Door::lock`].
+    pub async fn give(
+        &self,
+        item: &str,
+        work: &[u8],
+        sample: Option<&[u8]>,
+    ) -> Result<String, Problem> {
+        let done = self.phone.give_work(&bytes(item)?, work, sample).await?;
+        Ok(per_host(done, |()| None))
+    }
+
+    /// Whether this phone has the key of an own work.
+    ///
+    /// # Errors
+    /// Not an id.
+    pub fn has_key(&self, item: &str) -> Result<bool, Problem> {
+        Ok(self.phone.own_work(&bytes(item)?).is_some())
+    }
+
+    /// Sends the buyer the key of the work an order paid for.
+    ///
+    /// # Errors
+    /// `other-purchase`: not paid as offered; `gone`: the key is not on
+    /// this phone.
+    pub async fn send_key(&self, me: &str, order: &str) -> Result<String, Problem> {
+        let done = self.phone.send_key(&bytes(me)?, &bytes(order)?).await?;
+        Ok(per_host(done, |()| None))
     }
 
     /// Answers an order; `kind`: „note", „sent", „download" or „key"

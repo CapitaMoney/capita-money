@@ -70,6 +70,7 @@ exclude = [
     "crates/capita-apart",
     "crates/capita-books",
     "crates/capita-formats",
+    "crates/capita-goods-wasm",
     "tools/book",
     "tools/formats",
 ]

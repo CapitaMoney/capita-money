@@ -4046,6 +4046,13 @@ fn what_was_estimated_by_hand_is_enough() {
         let offer = pallet_capita_works::Call::offer {
             item: capita_goods::fingerprint::ContentHash([0; 32]),
         };
+        let offers = pallet_capita_works::Call::offer_many {
+            items: (0..u8::try_from(pallet_capita_works::MOST_AT_ONCE).unwrap())
+                .map(|n| capita_goods::fingerprint::ContentHash([n; 32]))
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap(),
+        };
         // What a block hook claims for a full block.
         let block = |step: Weight, most: u32| {
             step.saturating_mul(most.into())
@@ -4075,6 +4082,11 @@ fn what_was_estimated_by_hand_is_enough() {
                 "works.offer",
                 claimed(offer.into()),
                 Measured::works_offer(),
+            ),
+            (
+                "works.offer_many",
+                claimed(offers.into()),
+                Measured::works_offer().saturating_mul(pallet_capita_works::MOST_AT_ONCE.into()),
             ),
             (
                 "works.found",

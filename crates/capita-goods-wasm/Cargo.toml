@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "capita-goods-wasm"
+description = "Goods made ready and looked at inside the app (ADR 0151, 0160, 0161): capita-formats and capita-safe as a WebAssembly module that runs in a worker of its own. Built by app/scripts/build-goods-wasm.sh."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+publish = false
+workspace = "../../tools/book"
+
+# The doors of the module are `unsafe`, as those of capita-face-wasm.
+[lints.rust]
+missing_docs = "warn"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+capita-formats = { path = "../capita-formats" }
+capita-safe = { path = "../capita-safe" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"

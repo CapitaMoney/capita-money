@@ -452,6 +452,12 @@ impl Chaos {
                     ),
                 }
             }
+            36 if self.below(3) == 0 => {
+                // Three at once: one of them often waits already.
+                let items = [item, [7; 32], [8; 32]].map(ContentHash).to_vec();
+                let items = items.try_into().unwrap();
+                user(pallet_capita_works::Call::offer_many { items }.into())
+            }
             36 => user(
                 pallet_capita_works::Call::offer {
                     item: ContentHash(item),
@@ -932,6 +938,7 @@ const EVERYTHING: &[&str] = &[
     "Market(Call::sent",
     "Works(Call::found",
     "Works(Call::offer",
+    "Works(Call::offer_many",
     "Works(Call::sanction",
 ];
 

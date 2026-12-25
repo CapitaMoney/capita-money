@@ -32,6 +32,9 @@ app/www/
 
 # app: the face check module (app/scripts/build-face-wasm.sh), about 11 MB
 app/features/verify/face.wasm
+# app: goods made ready on the phone (app/scripts/build-goods-wasm.sh)
+app/features/market/goods-module.js
+app/features/market/goods-module_bg.wasm
 
 # pictures of the simulated phones (app/tests/phones)
 app/tests/phones/node_modules

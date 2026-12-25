@@ -53,7 +53,14 @@ test("purchases, works and their places are read as the runtime wrote them", () 
   assert.equal(M.decodePurchase(null), null);
   assert.throws(() => M.decodePurchase(bytes(vectors.purchases[0] + "00")), /not the bytes/);
   assert.deepEqual(M.decodeWork(bytes(vectors.work)), { seller: "05".repeat(32), registered: 1800000000, stolen: false });
+  const cases = vectors.cases.map((c) => M.decodeCase(bytes(c)));
+  assert.deepEqual(cases.map((c) => c.stage), M.CASE_STAGES);
+  assert.deepEqual(cases.map((c) => [c.like, c.due]), [[null, 1801209600], [null, 1801209600], ["07".repeat(32), 1801209600], [null, null]]);
+  assert.deepEqual([cases[0].seller, cases[0].item, cases[0].offered], ["05".repeat(32), "03".repeat(32), 1800000000]);
+  assert.equal(M.decodeCase(null), null);
+  for (const c of vectors.cases) assert.throws(() => M.decodeCase(bytes(c + "00")), /not the bytes/);
   const { at } = vectors;
+  assert.equal(h(M.at.works(300)), at.case300);
   assert.equal(h(M.at.purchase(300)), at.purchase300);
   assert.equal(h(M.at.unpaid(300)), at.unpaid300);
   assert.ok(at.salesOf300.startsWith(h(M.at.salesOf(account))));

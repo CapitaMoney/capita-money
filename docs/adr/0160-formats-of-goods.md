@@ -57,7 +57,7 @@ Films written by ffmpeg, with B-frames and with a cut: every picture is the same
 - `capita_formats::make(name, bytes, beside, subtitles, rules) -> Good { kind, files, facts, notes }` for one file, `audiobook(parts, beside, rules)` for many.
 - `files`: each with a `Role` (work, a size, A4, Letter, one piece, original, subtitles; preview and taste are free to see). `facts`: length, size, pages. `notes`: what was left out, what needs a look. Show the notes before the seller offers the work.
 - `Refusal { code, words }`: `words` for the seller, `code` to translate.
-- On a phone it belongs in a worker of its own: a stranger's file must not stop the app.
+- On a phone it belongs in a worker of its own: a stranger's file must not stop the app. Built: `app/features/market/goods.js` ([ADR 0151](0151-upload-tool.md)).
 
 ## What a review found
 A second look with fresh eyes (2026-12-25) wrote files to get round the checks: 20 findings, 7 of them grave, all closed and in the tests. What they teach:
