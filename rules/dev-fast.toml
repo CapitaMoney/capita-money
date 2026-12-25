@@ -1571,6 +1571,12 @@ note = "Millimetres by which the sheets of a pattern lie over each other, to glu
 
 # Safety of files and offers (ADR 0161): the check of files, reports, age
 # marks. Read by hosts, services and the app, not by the ledger.
+[marks.handover]
+value = "small-part"
+status = "default"
+source = "Claude's default, ADR 0163"
+note = "How a buyer's personal copy reaches them: none = everybody gets the same file; whole-copy = a file of one's own from the seller; small-part = hosts keep one file for everybody, the seller sends a small part with the key that completes and marks it (sound, films with sound; about 1 % of the size), everything else goes as a whole copy."
+
 [safety.check_works]
 value = true
 status = "example"

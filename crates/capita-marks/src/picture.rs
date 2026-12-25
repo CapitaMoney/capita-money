@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Marks in pictures (ADR 0163): a net of small squares lies over the
-//! picture, and in each the picture is a touch lighter or darker – about one
-//! step of 255 where it is smooth, two where much happens. Nobody sees it;
+//! picture, and in each the picture is a touch lighter or darker – half a
+//! step of 255 where it is smooth, one and a half where much happens. Nobody sees it;
 //! whoever has the original beside it can add thousands of squares together.
 
 // Light is measured, not counted: nothing here is money. Numbers of dots fit
@@ -94,12 +94,9 @@ impl Net {
     }
 }
 
+/// From 0 to 1: `image` cuts off what is larger.
 fn grey(picture: &DynamicImage) -> Grey {
-    let mut out = picture.to_luma32f();
-    for v in out.iter_mut() {
-        *v *= 255.0;
-    }
-    out
+    picture.to_luma32f()
 }
 
 fn sized(picture: &Grey, wide: f32, high: f32) -> Grey {
@@ -119,6 +116,7 @@ fn rough(small: &Grey, net: &Net) -> Vec<f32> {
     for (x, y, Luma([v])) in small.enumerate_pixels() {
         let cell = net.cell(x as usize / SEEN, y as usize / SEEN);
         if let Some(s) = sums.get_mut(cell) {
+            let v = v * 255.0;
             *s = (s.0 + 1.0, s.1 + v, s.2 + v * v);
         }
     }
@@ -152,7 +150,7 @@ pub(crate) fn personalise(bytes: &[u8], payload: &Payload) -> Result<Vec<u8>, Ma
     let touch: Vec<f32> = (0..rough.len())
         .zip(&rough)
         .map(|(cell, rough)| {
-            let strong = (0.7 + rough / 10.0).min(2.0);
+            let strong = (0.5 + rough / 15.0).min(1.5);
             if coins.toss(cell) {
                 strong
             } else {
@@ -547,8 +545,9 @@ pub(crate) fn compare(original: &[u8], copy: &[u8]) -> Result<Cells, MarksError>
     let mut pairs = Vec::with_capacity(original.len());
     for (x, y, Luma([o])) in original.enumerate_pixels() {
         if let Some(c) = there(x, y) {
-            pairs.push((*o, c));
-            dots.push((x, y, *o, c));
+            let (o, c) = (o * 255.0, c * 255.0);
+            pairs.push((o, c));
+            dots.push((x, y, o, c));
         }
     }
     let meant = become_grey(&pairs);

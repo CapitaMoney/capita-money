@@ -1023,6 +1023,15 @@ pub struct FormatsRules {
     pub things: ThingFormatRules,
 }
 
+/// Personal copies of digital goods (`[marks]`, ADR 0163).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MarksRules {
+    /// How a personal copy comes to the buyer: `none`, `whole-copy`,
+    /// `small-part`.
+    pub handover: Rule<String>,
+}
+
 /// Safety of files and offers: the check of files, reports, age marks
 /// (`[safety]`, ADR 0161).
 #[derive(Clone, Debug, Deserialize)]
@@ -1304,6 +1313,8 @@ pub struct RuleSet {
     pub formats: FormatsRules,
     /// Safety of files and offers (ADR 0161).
     pub safety: SafetyRules,
+    /// Personal copies.
+    pub marks: MarksRules,
     /// Rules that are behaviour and live in code.
     #[serde(default)]
     pub register: Vec<RegisterEntry>,
@@ -2113,6 +2124,10 @@ impl RuleSet {
     }
 
     fn check_safety(&self) -> Result<(), Error> {
+        let ways = ["none", "whole-copy", "small-part"];
+        if !ways.contains(&self.marks.handover.value.as_str()) {
+            return Err(Error::at("marks.handover", ways.join(" or ")));
+        }
         let s = &self.safety;
         let names: [(_, _, &[&str]); 5] = [
             (
