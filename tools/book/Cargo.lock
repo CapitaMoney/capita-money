@@ -305,14 +305,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f1fe948ff07f4bd06c30984e69f5b4899c516a3ef74f34df92a2df2ab535495"
 
 [[package]]
+name = "capita-apart"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+]
+
+[[package]]
 name = "capita-book"
 version = "0.1.0"
 dependencies = [
+ "capita-apart",
  "capita-books",
  "capita-marks",
  "clap",
  "image",
- "rustix",
  "serde",
  "serde_json",
  "zip",
@@ -355,6 +362,40 @@ dependencies = [
  "parity-scale-codec",
  "scale-info",
  "serde",
+]
+
+[[package]]
+name = "capita-files"
+version = "0.1.0"
+dependencies = [
+ "capita-apart",
+ "capita-formats",
+ "capita-rulefile",
+ "capita-safe",
+ "clap",
+ "image",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "capita-formats"
+version = "0.1.0"
+dependencies = [
+ "capita-core",
+ "capita-formats",
+ "capita-hostile",
+ "capita-marks",
+ "capita-prints",
+ "capita-rulefile",
+ "capita-safe",
+ "hayro",
+ "image",
+ "lopdf",
+ "moxcms",
+ "rusty_mp3",
+ "serde",
+ "symphonia",
 ]
 
 [[package]]
@@ -416,6 +457,15 @@ dependencies = [
  "capita-core",
  "capita-goods",
  "capita-rulefile",
+]
+
+[[package]]
+name = "capita-safe"
+version = "0.1.0"
+dependencies = [
+ "lopdf",
+ "quick-xml 0.42.0",
+ "zip",
 ]
 
 [[package]]
@@ -2740,6 +2790,12 @@ dependencies = [
  "rubato",
  "rustfft",
 ]
+
+[[package]]
+name = "rusty_mp3"
+version = "1.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ad4bac13cf26ab36a6149efe2534f8e11c947b36334eb295cd6171127712d91"
 
 [[package]]
 name = "rustybuzz"

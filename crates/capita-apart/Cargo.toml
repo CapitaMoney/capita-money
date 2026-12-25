@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "capita-apart"
+description = "One stranger's file, one process: it gets the file through a pipe, can open nothing else, and has a limit of time and memory (ADR 0140, 0160)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+publish = false
+workspace = "../../tools/book"
+
+[lints]
+workspace = true
+
+# The limits a process sets itself; elsewhere only its time is limited.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }

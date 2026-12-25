@@ -24,6 +24,8 @@ Rules as code with tests (M1): `capita-core`. The same rules inside a Substrate 
 - [`crates/capita-goods`](crates/capita-goods) – sold digital goods: sanction ladder, compensation, work registry, text print (Rust, `no_std`)
 - [`crates/capita-prints`](crates/capita-prints) – what is left of a file to find it again: prints of texts, pictures and sounds
 - [`crates/capita-books`](crates/capita-books) – many single files (text, Markdown, HTML, DOCX, ODT, PDF, pictures) become one book: EPUB to read, PDF to print; the program for the seller's computer is [`tools/book`](tools/book) ([ADR 0140](docs/adr/0140-reading-formats.md))
+- [`crates/capita-formats`](crates/capita-formats) – goods of all other kinds made ready: sound, pictures, patterns and sheet music in true size, 3D prints, letters and tables, films; the program for the seller's computer is [`tools/formats`](tools/formats) ([ADR 0160](docs/adr/0160-formats-of-goods.md))
+- [`crates/capita-safe`](crates/capita-safe) – takes files of strangers apart and leaves out what they do not need: no macros, no scripts, nothing loaded from outside
 - [`crates/capita-marks`](crates/capita-marks) – personal copies of EPUB, PDF and text with a hidden mark, the mark reader, fingerprints; command line `capita-marks`
 - [`crates/capita-chat`](crates/capita-chat) – the chat: a tick from the chain for verified people, rooms ([ADR 0110](docs/adr/0110-open-chat.md)), chat certificates signed by the Capita key, one account per person, end-to-end encrypted groups on MLS (OpenMLS), signed forum posts ([ADR 0032](docs/adr/0032-verified-chat.md))
 - [`crates/capita-chat-net`](crates/capita-chat-net) – the chat's network: one swappable transport (iroh), devices showing their Capita identity on every connection, sealed letters directly or through mailboxes, forum gossip among members ([ADR 0039](docs/adr/0039-chat-network.md)); large files in checked pieces, given out by hosts, later by devices ([ADR 0130](docs/adr/0130-large-files.md))
@@ -98,7 +100,8 @@ Euros → Capita, never back (diary 3). A door takes a payment through GNU Taler
 - **Limits** come from the rules file: `door.capita_per_euro`, `door.max_payment_eur`, `verification.price_eur`.
 ```
 cargo test -p capita-door -p capita-door-service
-cargo test --manifest-path tools/book/Cargo.toml --workspace   # books: a workspace of its own
+cargo test -p capita-safe
+cargo test --manifest-path tools/book/Cargo.toml --workspace   # books and files of other kinds: a workspace of its own
 cargo test -p capita-goods -p capita-marks -p capita-prints -p capita-works-service -p pallet-capita-works
 cargo test -p pallet-capita-door
 services/door/demo/run-demo.sh                 # test chain + door + GNU Taler demo money (KUDOS)

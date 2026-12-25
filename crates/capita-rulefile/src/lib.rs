@@ -1007,6 +1007,52 @@ pub struct MarketRules {
     pub postage: PostageRules,
 }
 
+/// Files of digital goods, made ready on the seller's device
+/// (`[formats]`, ADR 0160).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FormatsRules {
+    /// Kinds of goods that are taken: `sound`, `pictures`, `things`,
+    /// `practical`, `video`.
+    pub kinds: Rule<Vec<String>>,
+    /// Sound.
+    pub sound: SoundFormatRules,
+    /// Pictures.
+    pub pictures: PictureFormatRules,
+    /// Patterns, sheet music, 3D prints.
+    pub things: ThingFormatRules,
+}
+
+/// How sound is made ready.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SoundFormatRules {
+    /// Kilobits a second of an MP3 in two channels that is made here.
+    pub kbps: Rule<u32>,
+    /// The same for a voice in one channel.
+    pub speech_kbps: Rule<u32>,
+    /// How long the free taste of a sound or a film is.
+    pub taste: Rule<Span>,
+}
+
+/// How pictures are made ready.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PictureFormatRules {
+    /// Longest sides of the smaller copies a buyer gets as well.
+    pub sizes: Rule<Vec<u32>>,
+    /// Longest side of the free preview.
+    pub preview: Rule<u32>,
+}
+
+/// How things to make are made ready.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThingFormatRules {
+    /// Millimetres by which the sheets of a pattern lie over each other.
+    pub overlap: Rule<u32>,
+}
+
 /// The offers of the market (`[market.offers]`, rules 7 and 13, ADR 0090).
 /// Read by the hosts and the app, not by the ledger.
 #[derive(Clone, Debug, Deserialize)]
@@ -1218,6 +1264,8 @@ pub struct RuleSet {
     pub release: ReleaseRules,
     /// The market: the hold on every sale, the ladder of sellers.
     pub market: MarketRules,
+    /// Files of digital goods, made ready on the seller's device.
+    pub formats: FormatsRules,
     /// Rules that are behaviour and live in code.
     #[serde(default)]
     pub register: Vec<RegisterEntry>,
@@ -2021,7 +2069,52 @@ impl RuleSet {
         if s.reset_after.value.0.is_zero() {
             return Err(Error::at("market.seller.reset_after", "more than nothing"));
         }
-        self.check_offers()
+        self.check_offers()?;
+        self.check_formats()
+    }
+
+    fn check_formats(&self) -> Result<(), Error> {
+        let f = &self.formats;
+        for kind in &f.kinds.value {
+            if !["sound", "pictures", "things", "practical", "video"].contains(&kind.as_str()) {
+                return Err(Error::at("formats.kinds", format!("unknown: {kind}")));
+            }
+        }
+        for (path, number, least, most) in [
+            // the rates an MP3 has
+            ("formats.sound.kbps", f.sound.kbps.value, 96, 320),
+            (
+                "formats.sound.speech_kbps",
+                f.sound.speech_kbps.value,
+                32,
+                160,
+            ),
+            (
+                "formats.pictures.preview",
+                f.pictures.preview.value,
+                100,
+                2_000,
+            ),
+            ("formats.things.overlap", f.things.overlap.value, 0, 50),
+        ] {
+            if !(least..=most).contains(&number) {
+                return Err(Error::at(path, format!("between {least} and {most}")));
+            }
+        }
+        if !(5..=600).contains(&f.sound.taste.value.0.secs()) {
+            return Err(Error::at(
+                "formats.sound.taste",
+                "between 5 seconds and 10 minutes",
+            ));
+        }
+        let sizes = &f.pictures.sizes.value;
+        if sizes.len() > 5 || !sizes.iter().all(|s| (200..=10_000).contains(s)) {
+            return Err(Error::at(
+                "formats.pictures.sizes",
+                "up to five numbers between 200 and 10000",
+            ));
+        }
+        Ok(())
     }
 
     fn check_offers(&self) -> Result<(), Error> {
@@ -3109,6 +3202,28 @@ impl RuleSet {
             ("market.offers.sample_bytes", &o.sample_bytes),
             ("market.offers.seller_file_bytes", &o.seller_file_bytes),
             ("market.offers.changes_per_day", &o.changes_per_day),
+        ] {
+            lines.push(value(path, number, number.value.to_string()));
+        }
+        let f = &self.formats;
+        lines.extend([
+            value("formats.kinds", &f.kinds, f.kinds.value.join(", ")),
+            value(
+                "formats.sound.taste",
+                &f.sound.taste,
+                f.sound.taste.value.to_string(),
+            ),
+            value(
+                "formats.pictures.sizes",
+                &f.pictures.sizes,
+                format!("{:?}", f.pictures.sizes.value),
+            ),
+        ]);
+        for (path, number) in [
+            ("formats.sound.kbps", &f.sound.kbps),
+            ("formats.sound.speech_kbps", &f.sound.speech_kbps),
+            ("formats.pictures.preview", &f.pictures.preview),
+            ("formats.things.overlap", &f.things.overlap),
         ] {
             lines.push(value(path, number, number.value.to_string()));
         }

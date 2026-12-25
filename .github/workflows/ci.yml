@@ -181,7 +181,7 @@ jobs:
       - run: cargo clippy -p capita-door-service --all-targets -- -D warnings
       - run: cargo test -p capita-door-service
   # Personal copies of sold goods (EPUB, PDF): marks, mark reader, fingerprints;
-  # books made of single files (ADR 0140).
+  # books made of single files (ADR 0140), goods of all other kinds (ADR 0160).
   marks:
     runs-on: ubuntu-latest
     steps:
@@ -190,15 +190,18 @@ jobs:
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt --target wasm32-unknown-unknown
       - run: cargo clippy -p capita-marks --all-targets -- -D warnings
       - run: cargo test -p capita-marks
+      # the readers of strangers' files (ADR 0160)
+      - run: cargo clippy -p capita-safe --all-targets -- -D warnings
+      - run: cargo test -p capita-safe
       # the W3C's checker looks at the e-books the tests make
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends epubcheck
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends epubcheck ffmpeg
       - run: cargo fmt --manifest-path tools/book/Cargo.toml --all -- --check
       - run: cargo clippy --locked --manifest-path tools/book/Cargo.toml --workspace --all-targets -- -D warnings
       - run: cargo test --locked --manifest-path tools/book/Cargo.toml --workspace
         env:
           CAPITA_EPUBCHECK: "1"
       # the app will run it on the phone
-      - run: cargo clippy --locked --manifest-path tools/book/Cargo.toml -p capita-books --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo clippy --locked --manifest-path tools/book/Cargo.toml -p capita-books -p capita-formats --target wasm32-unknown-unknown -- -D warnings
   # The verified chat (ADR 0032): chat certificates, MLS groups, posts; its
   # network (ADR 0039): transport on iroh, mailbox and relay services, a
   # NAT lab in network namespaces, the browser build.
