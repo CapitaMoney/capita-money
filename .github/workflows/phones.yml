@@ -40,7 +40,7 @@ jobs:
       - run: npm run browsers
         working-directory: app/tests/phones
       # two people chat, through a real relay and mailbox (ADR 0070)
-      - run: cargo build -p capita-chat-relay -p capita-chat-mailbox
+      - run: cargo build -p capita-chat-relay -p capita-chat-mailbox && cargo build -p capita-phone-net --example stand_in
       - run: npm run chat
         working-directory: app/tests/phones
       - uses: actions/upload-artifact@v4
@@ -63,6 +63,7 @@ jobs:
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
       - run: scripts/build-face-wasm.sh
       - run: scripts/build-chat-wasm.sh
+      - run: scripts/build-phone-net.sh android && scripts/build-phone-net.sh android-emulator
       - run: npm ci && npm run android
       - run: ./gradlew --no-daemon assembleRelease assembleDebug
         working-directory: app/android
@@ -105,6 +106,7 @@ jobs:
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
       - run: scripts/build-face-wasm.sh
       - run: scripts/build-chat-wasm.sh
+      - run: scripts/build-phone-net.sh ios
       - run: npm ci && npm run ios
       # Signed for this Mac only ("-"): without any signature the simulator's
       # keychain refuses the money key.
