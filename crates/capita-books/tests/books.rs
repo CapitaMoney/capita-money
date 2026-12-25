@@ -353,10 +353,22 @@ fn marks_and_prints_work_on_both_forms() {
             pdf(b, Paper::Letter, &[]).unwrap().0,
         ]
     };
+    // hosts and phones let it through, as it was made and as it is sold
+    let passes = |file: &[u8]| {
+        let name = if file.starts_with(b"%PDF") {
+            "a.pdf"
+        } else {
+            "a.epub"
+        };
+        let seen = capita_safe::gate::look(name, file);
+        assert!(seen.is_ok(), "{name}: {seen:?}");
+    };
     let mut all: Vec<Vec<u8>> = forms(&tales).to_vec();
     for (book, _) in books() {
         for file in forms(&book) {
             let copy = capita_marks::personalise(&file, &payload).unwrap();
+            passes(&file);
+            passes(&copy);
             let found = capita_marks::read(&copy).unwrap();
             assert_eq!((found.payload, found.mixed), (Some(payload), false));
             assert!(found.found.len() > 2, "more than one layer");

@@ -27,7 +27,18 @@ fn rules() -> Rules {
 }
 
 fn done(name: &str, bytes: &[u8]) -> Good {
-    make(name, bytes, &Beside::default(), &[], &rules()).unwrap()
+    let good = make(name, bytes, &Beside::default(), &[], &rules()).unwrap();
+    all_pass(&good);
+    good
+}
+
+/// What is made here passes the check every host and phone does.
+fn all_pass(good: &Good) {
+    for f in &good.files {
+        let name = format!("x.{}", f.ending);
+        let seen = capita_safe::gate::look(&name, &f.bytes);
+        assert!(seen.is_ok(), "{:?} {name}: {seen:?}", f.role);
+    }
 }
 
 fn refused(name: &str, bytes: &[u8]) -> String {
@@ -153,6 +164,7 @@ fn lessons_become_one_audiobook() {
         ..Beside::default()
     };
     let good = audiobook(&parts, &beside, &rules()).unwrap();
+    all_pass(&good);
     assert_eq!(good.files[0].role, Role::Work);
     let work = file(&good, Role::Work);
     assert!(holds(work, "CHAP") && holds(work, "CTOC"));
@@ -349,6 +361,7 @@ fn a_page_for_both_papers() {
     };
     let page = pdf(595.0, 842.0, "60 60 475 700 re S");
     let good = make("a.pdf", &page, &beside, &[], &rules()).unwrap();
+    all_pass(&good);
     assert_eq!(roles(&good), [Role::Work, Role::A4, Role::Letter]);
     assert_eq!(sheets(file(&good, Role::A4)).len(), 2);
 }
@@ -534,6 +547,7 @@ fn a_lesson_with_subtitles() {
     let srt = "1\n00:00:00,100 --> 00:00:00,900\nHello\n";
     let good = make("a.mov", &film, &beside, &[srt.as_bytes()], &rules()).unwrap();
     assert_eq!(good.kind, Kind::Video);
+    all_pass(&good);
     assert_eq!(roles(&good), [Role::Work, Role::Subtitles("en".into())]);
     assert!(holds(file(&good, Role::Work), "Hello"));
     assert!(!holds(file(&good, Role::Work), "secret"));

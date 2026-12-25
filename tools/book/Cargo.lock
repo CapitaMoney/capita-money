@@ -335,6 +335,7 @@ dependencies = [
  "capita-marks",
  "capita-prints",
  "capita-rules",
+ "capita-safe",
  "ego-tree",
  "encoding_rs",
  "hayro",
@@ -465,6 +466,7 @@ version = "0.1.0"
 dependencies = [
  "lopdf",
  "quick-xml 0.42.0",
+ "sha2 0.10.9",
  "zip",
 ]
 

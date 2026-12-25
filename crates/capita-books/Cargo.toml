@@ -41,3 +41,4 @@ capita-goods = { path = "../capita-goods" }
 capita-hostile = { path = "../../tools/hostile" }
 capita-prints = { path = "../capita-prints" }
 capita-rules = { path = "../capita-rules" }
+capita-safe = { path = "../capita-safe" }
