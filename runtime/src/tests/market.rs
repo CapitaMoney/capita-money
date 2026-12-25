@@ -22,7 +22,7 @@ use capita_goods::sanction::Offence;
 use capita_market::catalog::MemoryKeep;
 use capita_market::chain::Ledger;
 use capita_market::net::{serve, Host};
-use capita_market::offer::{Kind, Offer, Postage, Ways, Zone};
+use capita_market::offer::{FileRef, Kind, Offer, Postage, Ways, Zone};
 use capita_market::order::{About, Reply};
 use capita_market::phone::{Choice, Payment, Phone};
 use capita_market::search::Query;
@@ -161,6 +161,7 @@ fn bike() -> Offer {
         declared: true,
         age: Some(0),
         label: None,
+        parts: vec![],
     }
 }
 
@@ -411,6 +412,151 @@ fn a_purchase_goes_from_the_offer_to_the_payment_on_the_real_chain() {
     });
 }
 
+/// A package (ADR 0152): registered by its seller, checked work by work at
+/// the purchase and once more before the seller is paid.
+#[test]
+fn a_package_goes_back_when_one_work_in_it_was_stolen() {
+    let tokio = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    assert_eq!(
+        u32::try_from(capita_market::offer::MAX_PARTS),
+        Ok(pallet_capita_works::MOST_IN_PACKAGE)
+    );
+    dev().execute_with(|| {
+        crate::configs::MarketOpen::set(&true);
+        PersonPerDay::set(&1_000);
+        start_block(1, 0);
+        joins(SELLER);
+        joins(BUYER);
+        end_block();
+        start_block(2, 3 * DAY);
+        assert_ok!(act(BUYER, pallet_capita::Call::claim {}));
+        let (start, seller_start) = (cents_of(BUYER), cents_of(SELLER));
+        let first = Capita::id(device(SELLER).2);
+        let songs: Vec<Offer> = [7u8, 8, 9]
+            .map(|n| Offer {
+                id: [n; 32],
+                title: format!("Song {n}"),
+                price: 60,
+                work: Some(FileRef {
+                    id: [n + 100; 32],
+                    bytes: 99,
+                }),
+                ..song()
+            })
+            .to_vec();
+        for song in &songs {
+            pallet_capita_works::Works::<Runtime>::insert(
+                ContentHash(song.id),
+                pallet_capita_works::Work {
+                    seller: first,
+                    registered: Capita::now(),
+                    prints: [0; 32],
+                    stolen: false,
+                },
+            );
+        }
+        let pack = |works: &[u8]| pallet_capita_works::Call::pack {
+            works: works
+                .iter()
+                .map(|n| ContentHash([*n; 32]))
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap(),
+        };
+        let offer = |works: &[u8]| {
+            let ids: Vec<_> = works.iter().map(|n| ContentHash([*n; 32])).collect();
+            Offer {
+                id: crate::Works::package_name(&first, &ids),
+                title: format!("Package of {}", works.len()),
+                price: 100,
+                // In the order of the seller.
+                parts: works.iter().rev().map(|n| [*n; 32]).collect(),
+                ..song()
+            }
+        };
+        let net = MemoryNet::new();
+        let keep = Arc::new(MemoryKeep::default());
+        let host = Arc::new(Host::new(keep, rules(true), Keys::audience(), ledger(), 10));
+        let (sells, buys) = (phone(&net, SELLER, true), phone(&net, BUYER, true));
+        tokio.block_on(async {
+            tokio::spawn(serve(net.transport(HOST), host.clone()));
+        });
+
+        // Not on the ledger yet, and not for somebody else.
+        let (two, three) = (offer(&[7, 8]), offer(&[7, 8, 9]));
+        let all = [songs, vec![two.clone(), three.clone()]].concat();
+        let early = tokio.block_on(publish(&sells, all.clone(), &[]));
+        assert_eq!(early, Err(Fault::NotRegistered));
+        assert!(act(BUYER, pack(&[7, 8])).is_err());
+        assert_ok!(act(SELLER, pack(&[7, 8])));
+        assert_ok!(act(SELLER, pack(&[7, 8, 9])));
+        tokio.block_on(publish(&sells, all, &[])).unwrap();
+
+        let bought = |title: &str| {
+            let pay = tokio
+                .block_on(choose(&buys, title, Delivery::Digital))
+                .unwrap();
+            assert_ok!(act(BUYER, buy(&pay)));
+            let (number, _) = tokio.block_on(buys.stands(&pay.order)).unwrap();
+            assert_ok!(act(SELLER, pallet_capita_market::Call::sent { number }));
+            number
+        };
+        let (good, bad) = (bought("Package of 2"), bought("Package of 3"));
+        // Content at once: the earnings of new works still wait (rule 28).
+        assert_ok!(act(
+            BUYER,
+            pallet_capita_market::Call::confirm { number: good }
+        ));
+        assert_ok!(act(
+            BUYER,
+            pallet_capita_market::Call::confirm { number: bad }
+        ));
+        assert_eq!(sale(good).stage, Stage::Accepted);
+        assert_eq!(sale(good).due, sale(bad).due);
+        assert_eq!(spendable(BUYER), start - 200);
+
+        let gone = tokio
+            .block_on(choose(&buys, "Package of 3", Delivery::Digital))
+            .unwrap();
+
+        // The ninth is somebody else's: the package of three comes back
+        // whole, the one without it is paid.
+        assert_ok!(crate::Works::take_down(
+            RuntimeOrigin::root(),
+            ContentHash([9; 32]),
+            false,
+            [0; 32]
+        ));
+        // The phone says so; a payment prepared before is refused.
+        let late = tokio.block_on(choose(&buys, "Package of 3", Delivery::Digital));
+        assert_eq!(late.unwrap_err(), Fault::NotRegistered);
+        assert_eq!(
+            act(BUYER, buy(&gone)),
+            Err(pallet_capita_market::Error::<Runtime>::NotForSale.into())
+        );
+        let due = sale(good).due.secs() - T0;
+        end_block();
+        start_block(3, due + 6);
+        for number in [good, bad] {
+            // The block hook may have been here first.
+            let _ = act(BUYER, pallet_capita_market::Call::settle { number });
+        }
+        assert_eq!(sale(good).stage, Stage::Paid);
+        assert_eq!(sale(bad).stage, Stage::Refunded);
+        assert_eq!(cents_of(SELLER), seller_start + 100);
+        assert_eq!(
+            (cents_of(BUYER), spendable(BUYER)),
+            (start - 100, start - 100)
+        );
+        crate::Market::do_try_state().unwrap();
+        crate::Works::do_try_state().unwrap();
+        end_block();
+    });
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().fold("0x".to_string(), |mut out, b| {
         out.push_str(&format!("{b:02x}"));
@@ -474,8 +620,20 @@ fn the_app_reads_purchases_and_works_as_the_runtime_wrote_them() {
         due,
     })
     .map(|c| hex(&c.encode()));
+    let works = [ContentHash([8; 32]), ContentHash([9; 32])];
+    let name = crate::Works::package_name(&first, &works);
+    let package = pallet_capita_works::Package {
+        seller: first,
+        works: works.to_vec().try_into().unwrap(),
+    };
     let made = json!({
         "note": "Written by runtime/src/tests/market.rs. Do not edit.",
+        "package": {
+            "works": works.map(|w| hex(&w.0)),
+            "name": hex(&name),
+            "bytes": hex(&package.encode()),
+            "at": hex(&pallet_capita_works::Packages::<Runtime>::hashed_key_for(name)),
+        },
         "account": hex(&seller.0),
         "first": hex(&first.0),
         "item": hex(&item.0),
@@ -519,7 +677,7 @@ fn the_apps_calls_of_the_market_are_the_runtimes() {
     let v = &v["calls"];
     let account: [u8; 32] = core::array::from_fn(|i| u8::try_from(i).unwrap());
     let number = 300;
-    let calls: [(&Value, RuntimeCall); 10] = [
+    let calls: [(&Value, RuntimeCall); 11] = [
         (
             &v["marketBuy"]["call"],
             Call::buy {
@@ -563,6 +721,17 @@ fn the_apps_calls_of_the_market_are_the_runtimes() {
             &v["worksOfferMany"]["call"],
             pallet_capita_works::Call::offer_many {
                 items: [[0xaa; 32], [0xbb; 32]]
+                    .map(ContentHash)
+                    .to_vec()
+                    .try_into()
+                    .unwrap(),
+            }
+            .into(),
+        ),
+        (
+            &v["worksPack"]["call"],
+            pallet_capita_works::Call::pack {
+                works: [[0xaa; 32], [0xbb; 32]]
                     .map(ContentHash)
                     .to_vec()
                     .try_into()

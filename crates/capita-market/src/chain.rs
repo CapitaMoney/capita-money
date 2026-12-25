@@ -35,6 +35,15 @@ pub struct Work {
     pub stolen: bool,
 }
 
+/// Works sold together, as `pallet-capita-works` writes them.
+#[derive(Clone, Debug, PartialEq, Eq, Decode, Encode)]
+pub struct Package {
+    /// Whose, by the first key of the account.
+    pub seller: Account,
+    /// The works, in ascending order.
+    pub works: Vec<[u8; 32]>,
+}
+
 /// The ledger as the market asks it.
 pub struct Ledger {
     source: Arc<dyn Source>,
@@ -151,9 +160,27 @@ impl Ledger {
     /// takes any id it does not know (ADR 0058), so this check is what keeps
     /// unregistered works out.
     ///
+    /// A package has to be registered with just these works. Whether each of
+    /// them is still the seller's is asked for its own offer, which is on the
+    /// same shelf ([`Offer::goes_with`]), and by the ledger at the purchase.
+    ///
     /// # Errors
     /// [`Fault::NotRegistered`], [`Fault::NotNow`].
     pub async fn work(&self, offer: &Offer, first: &Account) -> Result<(), Fault> {
+        let package: Option<Package> = if offer.kind != Kind::Work || offer.is_package() {
+            asked(read(&*self.source, entry("Works", "Packages", &offer.id)).await)?
+        } else {
+            None
+        };
+        if offer.is_package() {
+            let mut works = offer.parts.clone();
+            works.sort_unstable();
+            return if package.is_some_and(|p| p.seller == *first && p.works == works) {
+                Ok(())
+            } else {
+                Err(Fault::NotRegistered)
+            };
+        }
         let work: Option<Work> =
             asked(read(&*self.source, entry("Works", "Works", &offer.id)).await)?;
         let fine = match (offer.kind, work) {
@@ -163,13 +190,27 @@ impl Ledger {
                 w.seller == *first && !w.stolen && case.is_none()
             }
             (Kind::Work, None) | (_, Some(_)) => false,
-            (_, None) => true,
+            (_, None) => package.is_none(),
         };
         if fine {
             Ok(())
         } else {
             Err(Fault::NotRegistered)
         }
+    }
+
+    /// The same for several offers of one seller, all asked at once.
+    ///
+    /// # Errors
+    /// As [`Ledger::work`].
+    pub async fn works(
+        &self,
+        seller: &Account,
+        offers: impl Iterator<Item = &Offer>,
+    ) -> Result<(), Fault> {
+        let first = self.first(seller).await?;
+        let asked = offers.map(|o| self.work(o, &first));
+        n0_future::try_join_all(asked).await.map(|_| ())
     }
 
     /// The purchase that pays an order, if it is on the ledger.

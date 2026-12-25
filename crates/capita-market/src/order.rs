@@ -26,7 +26,7 @@ use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
 use sha2::{Digest as _, Sha256};
 
 use crate::bytes::{put_long, put_text, text_of, u64_of, Reader};
-use crate::offer::{FileRef, Kind, Offer, Ways};
+use crate::offer::{FileRef, Kind, Offer, Ways, MAX_PARTS};
 use crate::rules::MarketRules;
 use crate::shelf::{Desk, MAX_DESKS};
 use crate::{Account, Fault, Hash};
@@ -40,6 +40,9 @@ const VERSION: u8 = 1;
 pub const MAX_NOTE: usize = 1_000;
 /// The longest answer of a seller (characters).
 pub const MAX_ANSWER: usize = 2_000;
+/// The longest text of keys: name, size (ten digits) and key of a full
+/// package, a line each.
+const MAX_KEYS: usize = MAX_PARTS * (64 + 1 + 10 + 1 + 64 + 1);
 /// The largest sealed letter to one desk.
 const MAX_SEALED: usize = 12 * 1024;
 /// The largest order letter as bytes.
@@ -381,7 +384,8 @@ pub enum About {
     Sent,
     /// Where the download is.
     Download,
-    /// The key of the work that hosts keep locked: a [`WorkKey`].
+    /// The key of the work that hosts keep locked: a [`WorkKey`]; for a
+    /// package one of each work in it ([`keys_text`]).
     Key,
 }
 
@@ -420,6 +424,20 @@ impl WorkKey {
         if offer.work != Some(self.file) {
             return Err(Fault::Field("work"));
         }
+        self.open_work(&offer.id, store, out)
+    }
+
+    /// The same for the work `item`, also for one out of a package
+    /// ([`keys_of`]).
+    ///
+    /// # Errors
+    /// As [`WorkKey::open`].
+    pub fn open_work<S: FileStore>(
+        &self,
+        item: &[u8; 32],
+        store: &S,
+        out: &mut impl std::io::Write,
+    ) -> Result<(), Fault> {
         let missing = || Fault::Malformed("a piece is missing");
         let list = store.list(&self.file.id).ok_or_else(missing)?;
         let mut hash = Sha256::new();
@@ -430,7 +448,7 @@ impl WorkKey {
             hash.update(&open);
             out.write_all(&open).map_err(|_| Fault::NotNow)?;
         }
-        if <[u8; 32]>::from(hash.finalize()) != offer.id {
+        if <[u8; 32]>::from(hash.finalize()) != *item {
             return Err(Fault::Malformed("another work"));
         }
         Ok(())
@@ -458,6 +476,34 @@ impl WorkKey {
             .filter(|k| k.text() == text)
             .ok_or(Fault::Malformed("work key"))
     }
+}
+
+/// The keys of one purchase as they stand in a [`Reply`], a line each.
+#[must_use]
+pub fn keys_text(keys: &[WorkKey]) -> String {
+    let lines: Vec<String> = keys.iter().map(WorkKey::text).collect();
+    lines.join("\n")
+}
+
+/// Reads [`keys_text`].
+fn read_keys(text: &str) -> Result<Vec<WorkKey>, Fault> {
+    if text.len() > MAX_KEYS {
+        return Err(Fault::Field("text"));
+    }
+    text.split('\n').map(WorkKey::read).collect()
+}
+
+/// The keys a seller answered, each with the work it is for: a package has
+/// them in the order of its parts.
+///
+/// # Errors
+/// No keys, or not as many as works were bought.
+pub fn keys_of(offer: &Offer, text: &str) -> Result<Vec<([u8; 32], WorkKey)>, Fault> {
+    let (works, keys) = (offer.works(), read_keys(text)?);
+    if works.len() != keys.len() {
+        return Err(Fault::Malformed("work key"));
+    }
+    Ok(works.into_iter().zip(keys).collect())
 }
 
 /// What a seller answers to an order.
@@ -509,11 +555,10 @@ impl Answer {
         answer_box: &[u8; 32],
         reply: &Reply,
     ) -> Result<Self, Fault> {
-        if reply.text.chars().count() > MAX_ANSWER || reply.text.trim().is_empty() {
-            return Err(Fault::Field("text"));
-        }
         if reply.about == About::Key {
-            WorkKey::read(&reply.text)?;
+            read_keys(&reply.text)?;
+        } else if reply.text.chars().count() > MAX_ANSWER || reply.text.trim().is_empty() {
+            return Err(Fault::Field("text"));
         }
         // The order inside too: no answer can be passed on to another one.
         let mut plain = order.to_vec();

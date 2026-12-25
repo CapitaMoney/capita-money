@@ -3,6 +3,8 @@
 //! the hash, so an offer needs no signature of its own, and a changed offer
 //! is another hash under the same [`Offer::id`].
 
+use std::collections::BTreeSet;
+
 use capita_keys::encoding::sha256;
 
 use crate::bytes::{flag, put_text, text_of, u64_of, Reader};
@@ -10,7 +12,7 @@ use crate::rules::MarketRules;
 use crate::{Fault, Hash};
 
 /// Version byte of the encoding.
-const VERSION: u8 = 4;
+const VERSION: u8 = 5;
 /// The byte of an offer without an age mark.
 const NO_AGE: u8 = u8::MAX;
 /// The byte of an offer without a label.
@@ -21,6 +23,8 @@ pub const MAX_PRICE: u64 = 100_000_000_000;
 pub const MAX_ZONES: usize = 40;
 /// Longest place („79098 Freiburg").
 pub const MAX_PLACE: usize = 60;
+/// Most works in one package (`pallet_capita_works::MOST_IN_PACKAGE`).
+pub const MAX_PARTS: usize = 50;
 /// The largest offer as bytes, whatever the rules allow.
 pub const MAX_OFFER: usize = 64 * 1024;
 
@@ -154,7 +158,8 @@ pub struct Ways {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Offer {
     /// Stays the same through every change: for a digital work the SHA-256
-    /// of its file, else 32 random bytes. It is the item on the ledger.
+    /// of its file, for a package its name in the registry, else 32 random
+    /// bytes. It is the item on the ledger.
     pub id: [u8; 32],
     /// What it is.
     pub kind: Kind,
@@ -191,6 +196,10 @@ pub struct Offer {
     pub age: Option<u8>,
     /// A code of [`LABELS`], for digital works.
     pub label: Option<u8>,
+    /// A package (ADR 0152): the works sold here together, by the ids of
+    /// their own offers, in the order the seller likes. Empty: no package.
+    /// Files and samples stand at those offers.
+    pub parts: Vec<[u8; 32]>,
 }
 
 fn is_country(c: [u8; 2]) -> bool {
@@ -258,6 +267,10 @@ impl Offer {
         out.push(u8::from(self.declared));
         out.push(self.age.unwrap_or(NO_AGE));
         out.push(self.label.unwrap_or(NO_LABEL));
+        out.push(u8::try_from(self.parts.len()).map_err(|_| Fault::Field("parts"))?);
+        for part in &self.parts {
+            out.extend_from_slice(part);
+        }
         Ok(out)
     }
 
@@ -326,6 +339,11 @@ impl Offer {
         let declared = flag(&mut r, "declared")?;
         let age = r.u8("age")?;
         let label = r.u8("label")?;
+        let count = r.u8("parts")?;
+        let mut parts = Vec::with_capacity(usize::from(count));
+        for _ in 0..count {
+            parts.push(r.array("part")?);
+        }
         r.end("offer")?;
         Ok(Self {
             id,
@@ -349,6 +367,7 @@ impl Offer {
             declared,
             age: (age != NO_AGE).then_some(age),
             label: (label != NO_LABEL).then_some(label),
+            parts,
         })
     }
 
@@ -410,11 +429,76 @@ impl Offer {
         field(self.age.is_none_or(|a| rules.ages.contains(&a)), "age")?;
         let labelled = |l: u8| self.kind == Kind::Work && LABELS.iter().any(|(c, _)| *c == l);
         field(self.label.is_none_or(labelled), "label")?;
+        self.check_parts()?;
         self.check_ways()?;
         if !self.declared {
             return Err(Fault::NotDeclared);
         }
         crate::banned::check(self, &rules.banned).map(|_| ())
+    }
+
+    /// A package has two works or more, each once, and no file of its own.
+    fn check_parts(&self) -> Result<(), Fault> {
+        let each: BTreeSet<_> = self.parts.iter().collect();
+        let fits = self.kind == Kind::Work
+            && self.work.is_none()
+            && self.sample.is_none()
+            && (2..=MAX_PARTS).contains(&self.parts.len())
+            && each.len() == self.parts.len()
+            && !each.contains(&self.id);
+        if self.parts.is_empty() || fits {
+            Ok(())
+        } else {
+            Err(Fault::Field("parts"))
+        }
+    }
+
+    /// Whether it is a package.
+    #[must_use]
+    pub fn is_package(&self) -> bool {
+        !self.parts.is_empty()
+    }
+
+    /// Whether a package fits the other offers of its seller: each of its
+    /// works is on sale alone as well, with its file, and the package is
+    /// marked for no younger people than any of them. An unmarked work may
+    /// be for adults only (`safety.unmarked_hidden`), so a marked package
+    /// takes it only with the highest mark; it may also be shown to all, so
+    /// an unmarked package takes none that is marked for some. `ages`: the
+    /// marks there are. Every other offer fits.
+    ///
+    /// # Errors
+    /// [`Fault::Field`]: „parts" or „age".
+    pub fn goes_with<'a>(
+        &self,
+        ages: &[u8],
+        alone: impl Fn(&[u8; 32]) -> Option<&'a Self>,
+    ) -> Result<(), Fault> {
+        for part in &self.parts {
+            let work = alone(part).filter(|o| !o.is_package() && o.work.is_some());
+            let work = work.ok_or(Fault::Field("parts"))?;
+            let fits = match (self.age, work.age) {
+                (Some(package), Some(work)) => work <= package,
+                (package @ Some(_), None) => package == ages.iter().max().copied(),
+                (None, work @ Some(_)) => work == ages.iter().min().copied(),
+                (None, None) => true,
+            };
+            if !fits {
+                return Err(Fault::Field("age"));
+            }
+        }
+        Ok(())
+    }
+
+    /// The works a buyer gets the keys of: the parts of a package, or the
+    /// work itself.
+    #[must_use]
+    pub fn works(&self) -> Vec<[u8; 32]> {
+        if self.is_package() {
+            self.parts.clone()
+        } else {
+            self.work.iter().map(|_| self.id).collect()
+        }
     }
 
     fn check_ways(&self) -> Result<(), Fault> {

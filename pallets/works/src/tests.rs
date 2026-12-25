@@ -461,3 +461,116 @@ fn many_works_at_once_do_not_get_round_the_limit_or_a_ban() {
         );
     });
 }
+
+// ------------------------------------------------------------- packages
+
+fn works(items: impl IntoIterator<Item = u8>) -> Vec<ContentHash> {
+    items.into_iter().map(|n| ContentHash([n; 32])).collect()
+}
+/// `who` registers these works.
+fn owns(who: u8, items: impl IntoIterator<Item = u8>) {
+    for item in works(items) {
+        let case = offer(who, item);
+        found(case, item, Finding::New);
+    }
+}
+fn pack(who: u8, items: impl IntoIterator<Item = u8>) -> sp_runtime::DispatchResult {
+    Works::pack(origin(who), works(items).try_into().unwrap())
+}
+fn name(who: u8, items: impl IntoIterator<Item = u8>) -> [u8; 32] {
+    Works::package_name(&cid(who), &works(items))
+}
+
+#[test]
+fn a_package_is_sold_only_while_every_work_in_it_is_the_sellers() {
+    run(|| {
+        owns(AUTHOR, [1, 2, 3]);
+        assert_ok!(pack(AUTHOR, [1, 2, 3]));
+        let package = name(AUTHOR, [1, 2, 3]);
+        assert!(Works::for_sale(&package, &cid(AUTHOR)));
+        // Nobody else sells it, and each work stays on sale alone.
+        assert!(!Works::for_sale(&package, &cid(OTHER)));
+        assert!(sells(AUTHOR, ContentHash([2; 32])));
+        assert!(!Works::taken(&package, &cid(AUTHOR)));
+        // One of three is somebody else's: the package is off, and what was
+        // sold of it goes back. The two others stay on sale alone.
+        let two = ContentHash([2; 32]);
+        assert_ok!(Works::take_down(root(), two, false, [0; 32]));
+        assert!(!Works::for_sale(&package, &cid(AUTHOR)));
+        assert!(Works::taken(&package, &cid(AUTHOR)));
+        assert!(sells(AUTHOR, ContentHash([1; 32])) && !sells(AUTHOR, two));
+        // It is no way to bring the work back.
+        assert_noop!(pack(AUTHOR, [2, 3]), Error::<Test>::NotYourWork);
+        assert_ok!(pack(AUTHOR, [1, 3]));
+    });
+}
+
+#[test]
+fn a_package_has_works_of_the_seller_each_once_and_in_order() {
+    run(|| {
+        owns(AUTHOR, [1, 2, 3]);
+        owns(OTHER, [4]);
+        let not = |items: &[u8], why: Error<Test>| {
+            assert_noop!(pack(AUTHOR, items.iter().copied()), why);
+        };
+        for bad in [&[][..], &[1], &[1, 1], &[2, 1], &[1, 2, 2]] {
+            not(bad, Error::<Test>::NotAPackage);
+        }
+        // Somebody else's; one nobody registered; one that is held.
+        not(&[1, 4], Error::<Test>::NotYourWork);
+        not(&[1, 9], Error::<Test>::NotYourWork);
+        offer(AUTHOR, ContentHash([4; 32]));
+        not(&[1, 4], Error::<Test>::NotYourWork);
+        assert_noop!(pack(200, [1, 2]), Error::<Test>::MayNotSell);
+        // Once; and only so many (three in these tests).
+        assert_ok!(pack(AUTHOR, [1, 2]));
+        not(&[1, 2], Error::<Test>::AlreadyYours);
+        // No package in a package: its name is no work.
+        let mut both = vec![ContentHash([1; 32]), ContentHash(name(AUTHOR, [1, 2]))];
+        both.sort();
+        assert_noop!(
+            Works::pack(origin(AUTHOR), both.try_into().unwrap()),
+            Error::<Test>::NotYourWork
+        );
+        assert_ok!(pack(AUTHOR, [1, 3]));
+        assert_ok!(pack(AUTHOR, [2, 3]));
+        not(&[1, 2, 3], Error::<Test>::TooManyPackages);
+    });
+}
+
+#[test]
+fn the_earnings_of_a_package_wait_for_its_newest_work() {
+    run(|| {
+        owns(AUTHOR, [1]);
+        day(30);
+        owns(AUTHOR, [2]);
+        assert_ok!(pack(AUTHOR, [1, 2]));
+        let free = |item: [u8; 32]| Works::free_from(&item).map(|t| (t.secs() - T0) / DAY);
+        assert_eq!(free([1; 32]), Some(14));
+        // An old work beside a new one frees nothing earlier.
+        assert_eq!(free(name(AUTHOR, [1, 2])), Some(44));
+    });
+}
+
+#[test]
+fn a_work_that_goes_to_who_had_it_first_ends_the_package() {
+    run(|| {
+        let first = offer(OTHER, COPY);
+        day(1);
+        // Offered later, compared sooner.
+        let case = offer(AUTHOR, COPY);
+        found(case, COPY, Finding::New);
+        owns(AUTHOR, [1]);
+        assert_ok!(pack(AUTHOR, [1, 8]));
+        let package = name(AUTHOR, [1, 8]);
+        assert!(Works::for_sale(&package, &cid(AUTHOR)));
+        assert_noop!(pack(OTHER, [1, 8]), Error::<Test>::NotYourWork);
+        // The one who offered it first gets it: held, objected, decided.
+        found(first, COPY, Finding::New);
+        assert_ok!(Works::object(origin(OTHER), first, [1; 32]));
+        assert_ok!(Works::decide(root(), first, Verdict::Sellers, [0; 32]));
+        assert_eq!(Registry::<Test>::get(COPY).unwrap().seller, cid(OTHER));
+        assert!(!Works::for_sale(&package, &cid(AUTHOR)));
+        assert!(Works::taken(&package, &cid(AUTHOR)));
+    });
+}

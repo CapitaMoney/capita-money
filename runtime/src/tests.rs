@@ -4079,6 +4079,20 @@ fn what_was_estimated_by_hand_is_enough() {
                 Measured::market_block(),
             ),
             (
+                "market.buy, a package",
+                Market::buy_weight(),
+                Measured::market_buy_package(),
+            ),
+            (
+                "market, a block of packages",
+                block(
+                    Market::step_weight(),
+                    pallet_capita_market::SETTLED_PER_BLOCK,
+                ),
+                Measured::market_block_of_packages(),
+            ),
+            ("works.pack", Works::pack_weight(), Measured::works_pack()),
+            (
                 "works.offer",
                 claimed(offer.into()),
                 Measured::works_offer(),

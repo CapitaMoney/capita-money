@@ -395,6 +395,12 @@ impl Chaos {
                 let delivery = [Delivery::Digital, Delivery::PickUp, Delivery::Shipping]
                     [self.below(3) as usize];
                 let order = [u8::try_from(self.below(12)).unwrap(); 32];
+                // Packages too, once there are some.
+                let packages = pallet_capita_works::Packages::<Runtime>::iter_keys();
+                let item = match self.below(3) {
+                    0 => packages.last().unwrap_or(item),
+                    _ => item,
+                };
                 user(
                     pallet_capita_market::Call::buy {
                         seller: to,
@@ -457,6 +463,24 @@ impl Chaos {
                 let items = [item, [7; 32], [8; 32]].map(ContentHash).to_vec();
                 let items = items.try_into().unwrap();
                 user(pallet_capita_works::Call::offer_many { items }.into())
+            }
+            36 if self.below(3) == 0 => {
+                // Whoever has two works sells them together.
+                let mut of = std::collections::BTreeMap::<_, Vec<_>>::new();
+                for (item, work) in pallet_capita_works::Works::<Runtime>::iter() {
+                    of.entry(work.seller).or_default().push(item);
+                }
+                let two = of.into_iter().find(|(_, works)| works.len() > 1);
+                let (seller, mut works) = two.unwrap_or((Capita::id(who.clone()), vec![]));
+                works.sort();
+                let seller = Capita::resolve(seller);
+                (
+                    Some(AccountId::from(seller.0)),
+                    pallet_capita_works::Call::pack {
+                        works: works.try_into().unwrap(),
+                    }
+                    .into(),
+                )
             }
             36 => user(
                 pallet_capita_works::Call::offer {
@@ -939,6 +963,7 @@ const EVERYTHING: &[&str] = &[
     "Works(Call::found",
     "Works(Call::offer",
     "Works(Call::offer_many",
+    "Works(Call::pack",
     "Works(Call::sanction",
 ];
 

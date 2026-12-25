@@ -251,6 +251,8 @@ struct OfferText {
     age: Option<u8>,
     #[serde(default)]
     label: Option<u8>,
+    #[serde(default)]
+    parts: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -333,6 +335,7 @@ impl OfferText {
             declared: o.declared,
             age: o.age,
             label: o.label,
+            parts: o.parts.iter().map(|p| hex(p)).collect(),
         }
     }
 
@@ -383,6 +386,11 @@ impl OfferText {
             declared: self.declared,
             age: self.age,
             label: self.label,
+            parts: self
+                .parts
+                .iter()
+                .map(|p| bytes(p))
+                .collect::<Result<_, _>>()?,
         })
     }
 }
@@ -602,7 +610,7 @@ impl<T: Transport, K: Keep> Door<T, K> {
     pub fn own(&self, me: &str) -> Result<String, Problem> {
         let me: Account = bytes(me)?;
         let one = |o: &Arc<Offer>| {
-            let removed = self.phone.catalog().removed(&me, &o.id);
+            let removed = self.phone.catalog().down(&me, o);
             json!({
                 "hash": o.hash().map(|h| hex(&h)).ok(),
                 "offer": offer(o),
@@ -822,15 +830,32 @@ impl<T: Transport, K: Keep> Door<T, K> {
         Ok(per_host(done, |()| None))
     }
 
-    /// Whether this phone has the key of an own work.
+    /// Whether this phone can send the keys of what an own offer sells: of
+    /// the work, or of all works of a package, and of the very files the
+    /// offers name. `item`: the id of an own offer.
     ///
     /// # Errors
     /// Not an id.
-    pub fn has_key(&self, item: &str) -> Result<bool, Problem> {
-        Ok(self.phone.own_work(&bytes(item)?).is_some())
+    pub fn has_keys(&self, me: &str, item: &str) -> Result<bool, Problem> {
+        let (me, item) = (bytes(me)?, bytes(item)?);
+        let own = self.phone.catalog().own(&me);
+        let offer = own.iter().find(|o| o.id == item);
+        Ok(offer.is_some_and(|o| self.phone.keys_for(&me, o).is_ok()))
     }
 
-    /// Sends the buyer the key of the work an order paid for.
+    /// The same for what an order paid for, which may name an older version
+    /// of the offer. To be asked before the sale counts as sent.
+    ///
+    /// # Errors
+    /// As [`Phone::ordered`].
+    pub async fn can_send(&self, me: &str, order: &str) -> Result<bool, Problem> {
+        let me = bytes(me)?;
+        let offer = self.phone.ordered(&me, &bytes(order)?).await?.offer;
+        Ok(offer.is_some_and(|o| self.phone.keys_for(&me, &o).is_ok()))
+    }
+
+    /// Sends the buyer the key of the work an order paid for, or the keys of
+    /// a package.
     ///
     /// # Errors
     /// `other-purchase`: not paid as offered; `gone`: the key is not on
@@ -841,7 +866,7 @@ impl<T: Transport, K: Keep> Door<T, K> {
     }
 
     /// Answers an order; `kind`: „note", „sent", „download" or „key"
-    /// ([`crate::order::WorkKey`] as text).
+    /// ([`crate::order::keys_text`]).
     ///
     /// # Errors
     /// No letter to answer.

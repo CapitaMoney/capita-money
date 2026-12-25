@@ -44,6 +44,7 @@ parameter_types! {
         image_threshold: Share::from_ppm(900_000).unwrap(),
         check_within: Duration::from_secs(7 * DAY),
         open_offers: 20,
+        packages: 3,
         gift: false,
         resale: false,
     };

@@ -82,6 +82,9 @@ impl crate::Goods for Registry {
     fn weight() -> Weight {
         Weight::zero()
     }
+    fn item_weight() -> Weight {
+        Weight::zero()
+    }
 }
 
 /// The ledger of the tests.
