@@ -71,6 +71,11 @@ pub struct Config {
     /// Where the chat's relays and mailbox are, for the apps.
     #[serde(default)]
     pub chat: Option<ChatPlace>,
+    /// Where the service that checks works is (`services/works`), for the
+    /// apps: `https://…`. A seller's phone brings it the files of its works
+    /// (ADR 0151).
+    #[serde(default)]
+    pub works: Option<String>,
 }
 
 /// Where the chat is (ADR 0070): only passed on to the apps

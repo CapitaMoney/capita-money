@@ -35,6 +35,8 @@ pub struct Query {
     pub kind: Option<Kind>,
     /// Only these categories.
     pub categories: Vec<u8>,
+    /// Only works with one of these labels ([`crate::offer::LABELS`]).
+    pub labels: Vec<u8>,
     /// Only texts in this language.
     pub lang: Option<String>,
     /// Where the buyer is: things not sent there and not in this country
@@ -85,6 +87,7 @@ impl Query {
         let near = self.near.as_deref().map(fold).filter(|n| !n.is_empty());
         self.kind.is_none_or(|k| k == o.kind)
             && (self.categories.is_empty() || self.categories.contains(&o.category))
+            && (self.labels.is_empty() || o.label.is_some_and(|l| self.labels.contains(&l)))
             && self.lang.as_ref().is_none_or(|l| *l == o.lang)
             && self.seller.is_none_or(|s| s == f.seller)
             && !self.hidden.contains(&f.seller)

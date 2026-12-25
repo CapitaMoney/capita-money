@@ -30,7 +30,7 @@ use capita_core::escrow::{Blame, Delivery, Purchase, Stage};
 use capita_core::types::{AccountId, Amount, Timestamp};
 use capita_keys::encoding::sha256;
 use capita_market::banned::Reason;
-use capita_market::catalog::{Catalog, FolderKeep, MemoryKeep};
+use capita_market::catalog::{Catalog, FolderKeep, Keep as _, MemoryKeep};
 use capita_market::files::FileGate;
 use capita_market::notice::Notice;
 use capita_market::offer::{FileRef, Offer};
@@ -38,7 +38,7 @@ use capita_market::order::{About, Reply, WorkKey};
 use capita_market::phone::{Choice, Phone};
 use capita_market::search::Query;
 use capita_market::shelf::{Desk, Head, Listed, Shelf, SignedShelf};
-use capita_market::{Fault, MarketRules};
+use capita_market::{Account, Fault, MarketRules};
 use common::*;
 
 type P = Phone<MemoryTransport, MemoryKeep>;
@@ -454,4 +454,164 @@ fn hostile_work_keys_and_offers() {
             assert_eq!(offer.to_bytes().unwrap(), bytes);
         }
     });
+}
+
+/// The way of the upload tool (ADR 0151): lock, offer, give, and the key to
+/// who paid as offered.
+#[tokio::test]
+async fn a_work_is_locked_offered_given_and_its_key_goes_to_who_paid() {
+    let (net, chain) = (MemoryNet::new(), Chain::new());
+    let h = host(&net, &chain, 105, BTreeSet::new());
+    let (seller, buyer) = (chain.member(1, true), chain.member(2, false));
+    let keep = Arc::new(MemoryKeep::default());
+    let at = vec![h.hop.clone(), Hop::key([99; 32])];
+    let open = |keep: &Arc<MemoryKeep>| {
+        let t = net.transport([1; 32]);
+        Phone::new(
+            t,
+            at.clone(),
+            keep.clone(),
+            rules(),
+            AUDIENCE,
+            chain.ledger(),
+        )
+    };
+    let sells = open(&keep);
+    let (buys, bt) = phone(&net, &chain, 2, &h.hop);
+    let work: Vec<u8> = (0..2 * PIECE + 5).map(|i| (i % 251) as u8).collect();
+    let (item, taste) = (sha256(&work), work[..1000].to_vec());
+
+    // Another work under this name, nothing at all, or all of it for free.
+    let mut other = work.clone();
+    other[7] ^= 1;
+    let no = |work: &[u8], sample: Option<&[u8]>| sells.lock_work(&item, work, sample).unwrap_err();
+    assert_eq!(no(&other, None), Fault::Malformed("another work"));
+    assert_eq!(no(&work, Some(&work)), Fault::Field("sample"));
+    assert_eq!(no(&work, Some(&[])), Fault::Field("sample"));
+    let empty = sells.lock_work(&sha256(b""), b"", None).unwrap_err();
+    assert_eq!(empty, Fault::Field("work"));
+    assert!(
+        sells.own_work(&item).is_none(),
+        "no key for what was refused"
+    );
+    let gone = sells.give_work(&item, &work, None).await.unwrap_err();
+    assert_eq!(gone, Fault::Gone);
+
+    // The same file and key again after a break; another work, another key.
+    let own = sells.lock_work(&item, &work, Some(&taste)).unwrap();
+    let again = open(&keep).lock_work(&item, &work, Some(&taste)).unwrap();
+    assert_eq!(own, again);
+    let second = sells.lock_work(&sha256(&other), &other, None).unwrap();
+    assert!(second.key != own.key && second.file.id != own.file.id);
+    // The key of the first never touches the second.
+    assert_eq!(no(&other, None), Fault::Malformed("another work"));
+
+    chain.register(item, seller.account);
+    let mut offer = song(item);
+    offer.title = "Winterlied".into();
+    (offer.work, offer.sample, offer.label) = (Some(own.file), own.sample, Some(2));
+    // Before an offer names it no host takes it.
+    let early = sells.give_work(&item, &work, Some(&taste)).await.unwrap();
+    assert!(early.iter().all(|(_, r)| r.is_err()));
+    let (shelf, offers) = sells
+        .draft(seller.account, seller.device(), vec![offer.clone()], &[])
+        .unwrap();
+    let proof = seller.sign(&shelf.challenge(&AUDIENCE).unwrap());
+    sells.publish(shelf, &offers, &[], proof).await.unwrap();
+    // One host is not there: said so, the other has all of it. Twice is fine.
+    for _ in 0..2 {
+        let done = sells.give_work(&item, &work, Some(&taste)).await.unwrap();
+        assert!(done[0].1.is_ok() && done[1].1.is_err(), "{done:?}");
+    }
+    assert!(h.gate.missing().is_empty());
+
+    buys.sync().await;
+    let labelled = |l: u8| Query {
+        labels: vec![l],
+        ..Query::default()
+    };
+    assert!(buys.find(&labelled(1)).is_empty());
+    let hash = buys.find(&labelled(2))[0].hash;
+    let choice = |buyer: Account| Choice {
+        delivery: Delivery::Digital,
+        country: None,
+        address: String::new(),
+        note: String::new(),
+        buyer,
+    };
+    let sale = |p: &capita_market::phone::Payment, cents: u64| Purchase {
+        buyer: AccountId(buyer.account),
+        seller: AccountId(p.seller),
+        item: p.item,
+        order: p.order,
+        amount: Amount::from_cents(cents),
+        delivery: p.delivery,
+        stage: Stage::Waiting,
+        blame: Blame::None,
+        bought: Timestamp::from_secs(NOW),
+        due: Timestamp::from_secs(NOW + 100),
+    };
+    let me = &seller.account;
+    let p = buys.order(me, &hash, choice(buyer.account)).await.unwrap();
+    assert_eq!(
+        sells.send_key(me, &p.order).await.unwrap_err(),
+        Fault::NotBought
+    );
+    chain.buy(7, &sale(&p, p.amount));
+    buys.deliver(&p.order).await.unwrap();
+
+    // Paid less than asked: the letter is there, the key is not sent.
+    chain.buy(7, &sale(&p, 0));
+    let less = sells.send_key(me, &p.order).await.unwrap_err();
+    assert!(matches!(less, Fault::OtherPurchase(_)), "{less:?}");
+    assert!(buys.answers(&p.order).await.unwrap().is_empty());
+    chain.buy(7, &sale(&p, p.amount));
+    // Another phone of the seller, without the key, says so.
+    keep.remove(&format!("w-{}", capita_chat_net::content::hex(&item)));
+    assert_eq!(
+        open(&keep).send_key(me, &p.order).await.unwrap_err(),
+        Fault::Gone
+    );
+    // Locked anew there: another file than the buyer saw, so no key either.
+    let anew = open(&keep).lock_work(&item, &work, None).unwrap();
+    assert_ne!(anew.file.id, own.file.id);
+    assert_eq!(
+        open(&keep).send_key(me, &p.order).await.unwrap_err(),
+        Fault::Gone
+    );
+    let kept = WorkKey {
+        file: own.file,
+        key: own.key,
+    }
+    .text();
+    keep.put(
+        &format!("w-{}", capita_chat_net::content::hex(&item)),
+        kept.as_bytes(),
+    )
+    .unwrap();
+    sells.send_key(me, &p.order).await.unwrap();
+    let answers = buys.answers(&p.order).await.unwrap();
+    let key = WorkKey::read(&answers[0].text).unwrap();
+    let here = Arc::new(MemoryFiles::new(1 << 30));
+    let wish = Wish::whole(key.file.id, u64::from(key.file.bytes), vec![h.hop.clone()]);
+    fetch(&bt, &wish, &here).await.unwrap();
+    let mut opened = Vec::new();
+    key.open(&offer, &*here, &mut opened).unwrap();
+    assert!(opened == work);
+}
+
+#[test]
+fn a_label_is_one_of_the_list_and_for_works_only() {
+    let mut offer = song([1; 32]);
+    offer.label = Some(1);
+    offer.check(&rules()).unwrap();
+    assert_eq!(
+        Offer::from_bytes(&offer.to_bytes().unwrap()),
+        Ok(offer.clone())
+    );
+    offer.label = Some(99);
+    assert_eq!(offer.check(&rules()), Err(Fault::Field("label")));
+    let mut bike = bike(1);
+    bike.label = Some(1);
+    assert_eq!(bike.check(&rules()), Err(Fault::Field("label")));
 }

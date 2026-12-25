@@ -160,6 +160,7 @@ fn bike() -> Offer {
         since: 0,
         declared: true,
         age: Some(0),
+        label: None,
     }
 }
 

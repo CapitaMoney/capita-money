@@ -10,9 +10,11 @@ use crate::rules::MarketRules;
 use crate::{Fault, Hash};
 
 /// Version byte of the encoding.
-const VERSION: u8 = 3;
+const VERSION: u8 = 4;
 /// The byte of an offer without an age mark.
 const NO_AGE: u8 = u8::MAX;
+/// The byte of an offer without a label.
+const NO_LABEL: u8 = 0;
 /// The highest price: beyond every wallet, below every overflow.
 pub const MAX_PRICE: u64 = 100_000_000_000;
 /// Most zones a seller names for the cash postage.
@@ -75,6 +77,20 @@ pub const CATEGORIES: &[Category] = &[
     category(43, "computer", Kind::Service),
     category(44, "advice", Kind::Service),
     category(59, "other-services", Kind::Service),
+];
+
+/// What the seller says a digital work is beside its category: that it is
+/// only a piece of something, or not finished. The code and the name; the
+/// app has the words. A list to begin with (ADR 0151): new ones may be
+/// added, a code is never used twice.
+pub const LABELS: &[(u8, &str)] = &[
+    (1, "snippet"),
+    (2, "outtake"),
+    (3, "demo"),
+    (4, "draft"),
+    (5, "live"),
+    (6, "rehearsal"),
+    (7, "extra"),
 ];
 
 /// The category of a code.
@@ -173,6 +189,8 @@ pub struct Offer {
     /// From what age it is fit to be seen, in the seller's word
     /// ([`crate::age`]); `None`: not marked.
     pub age: Option<u8>,
+    /// A code of [`LABELS`], for digital works.
+    pub label: Option<u8>,
 }
 
 fn is_country(c: [u8; 2]) -> bool {
@@ -239,6 +257,7 @@ impl Offer {
         out.extend_from_slice(&self.since.to_le_bytes());
         out.push(u8::from(self.declared));
         out.push(self.age.unwrap_or(NO_AGE));
+        out.push(self.label.unwrap_or(NO_LABEL));
         Ok(out)
     }
 
@@ -306,6 +325,7 @@ impl Offer {
         let since = r.u32("since")?;
         let declared = flag(&mut r, "declared")?;
         let age = r.u8("age")?;
+        let label = r.u8("label")?;
         r.end("offer")?;
         Ok(Self {
             id,
@@ -328,6 +348,7 @@ impl Offer {
             since,
             declared,
             age: (age != NO_AGE).then_some(age),
+            label: (label != NO_LABEL).then_some(label),
         })
     }
 
@@ -387,6 +408,8 @@ impl Offer {
         )?;
         field(self.country.is_none_or(is_country), "country")?;
         field(self.age.is_none_or(|a| rules.ages.contains(&a)), "age")?;
+        let labelled = |l: u8| self.kind == Kind::Work && LABELS.iter().any(|(c, _)| *c == l);
+        field(self.label.is_none_or(labelled), "label")?;
         self.check_ways()?;
         if !self.declared {
             return Err(Fault::NotDeclared);

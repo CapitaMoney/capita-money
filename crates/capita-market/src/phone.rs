@@ -13,9 +13,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use capita_chat::reach::Hop;
 use capita_chat::seal::BoxKey;
 use capita_chat_net::content::hex;
+use capita_chat_net::files::fetch::Asking as FilesOf;
+use capita_chat_net::files::locked::{lock, lock_again, locked_size, FileKey};
+use capita_chat_net::files::store::Whole;
 use capita_chat_net::Transport;
 use capita_core::escrow::{Delivery, Purchase};
-use capita_keys::encoding::blake2_256;
+use capita_keys::encoding::{blake2_256, sha256};
 use capita_keys::types::{Audience, DeviceKey, Proof};
 use ed25519_dalek::SigningKey;
 
@@ -24,8 +27,8 @@ use crate::bytes::{put_long, u64_of, Reader};
 use crate::catalog::{Catalog, Found, Keep};
 use crate::chain::Ledger;
 use crate::net::{checked_offers, copy_all, copy_shelf, Asking, MarketError};
-use crate::offer::Offer;
-use crate::order::{amount, Answer, OrderLetter, Reply, Secret, Slip};
+use crate::offer::{FileRef, Offer};
+use crate::order::{amount, About, Answer, OrderLetter, Reply, Secret, Slip, WorkKey};
 use crate::rules::MarketRules;
 use crate::search::Query;
 use crate::shelf::{Desk, Head, Listed, Shelf, SignedShelf, MAX_DESKS, MAX_TRAIL};
@@ -204,6 +207,26 @@ pub struct Ordered {
     pub fits: Result<(), Fault>,
 }
 
+/// An own work as this phone locked it: what its offer names, and the key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnWork {
+    /// The locked file.
+    pub file: FileRef,
+    /// The free sample, if there is one.
+    pub sample: Option<FileRef>,
+    /// The key buyers get.
+    pub key: FileKey,
+}
+
+/// An own work ready to be given to hosts.
+struct Ready {
+    own: OwnWork,
+    files: Vec<Whole>,
+}
+
+fn work_name(item: &[u8; 32]) -> String {
+    format!("w-{}", hex(item))
+}
 fn bought_name(order: &[u8; 32]) -> String {
     format!("b-{}", hex(order))
 }
@@ -721,6 +744,154 @@ impl<T: Transport, K: Keep> Phone<T, K> {
     fn own_version(&self, hash: &Hash) -> Option<(Option<u64>, Offer)> {
         let (over, bytes) = version_of(&self.keep.get(&version_name(hash))?)?;
         Some((over, Offer::from_bytes(&bytes).ok()?))
+    }
+
+    // -------------------------------------------------------- own works
+
+    /// An own work this phone locked, without its sample.
+    #[must_use]
+    pub fn own_work(&self, item: &[u8; 32]) -> Option<OwnWork> {
+        let kept = self.keep.get(&work_name(item))?;
+        let key = WorkKey::read(core::str::from_utf8(&kept).ok()?).ok()?;
+        Some(OwnWork {
+            file: key.file,
+            sample: None,
+            key: key.key,
+        })
+    }
+
+    fn locked(&self, item: &[u8; 32], work: &[u8], sample: Option<&[u8]>) -> Result<Ready, Fault> {
+        let rules = self.catalog.rules();
+        // Before a key is touched: it locks this work and no other.
+        if sha256(work) != *item {
+            return Err(Fault::Malformed("another work"));
+        }
+        let small = |n: u64, most: u32| (1..=u64::from(most)).contains(&n);
+        let size = locked_size(u64::try_from(work.len()).unwrap_or(u64::MAX));
+        if work.is_empty() || !small(size, rules.file_bytes) {
+            return Err(Fault::Field("work"));
+        }
+        if let Some(s) = sample {
+            // The whole work for nothing is no sample.
+            let fits = u64::try_from(s.len()).is_ok_and(|n| small(n, rules.sample_bytes));
+            if !fits || sha256(s) == *item {
+                return Err(Fault::Field("sample"));
+            }
+        }
+        let named = |f: &Whole, bytes: usize| {
+            let bytes = u32::try_from(bytes).map_err(|_| Fault::TooMuch)?;
+            Ok::<_, Fault>(FileRef { id: f.id(), bytes })
+        };
+        let mut out = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
+        let known = self.own_work(item);
+        let key = match &known {
+            Some(own) => {
+                lock_again(&own.key, work, &mut out).map_err(|_| Fault::NotNow)?;
+                own.key.clone()
+            }
+            None => lock(work, &mut out).map_err(|_| Fault::NotNow)?,
+        };
+        let bytes = out.len();
+        let whole = Whole::new(out).map_err(|_| Fault::Field("work"))?;
+        let file = named(&whole, bytes)?;
+        if known.is_none() {
+            let key = key.clone();
+            self.keep
+                .put(&work_name(item), WorkKey { file, key }.text().as_bytes())
+                .map_err(|_| Fault::NotNow)?;
+        }
+        let mut files = vec![whole];
+        let sample = match sample {
+            Some(s) => {
+                let open = Whole::new(s.to_vec()).map_err(|_| Fault::Field("sample"))?;
+                let named = named(&open, s.len())?;
+                files.push(open);
+                Some(named)
+            }
+            None => None,
+        };
+        let own = OwnWork { file, sample, key };
+        Ok(Ready { own, files })
+    }
+
+    /// Locks a work with a key made for it alone and keeps the key; after a
+    /// break the same work gives the same file again. `item`: the SHA-256
+    /// of the work, its place in the registry. The app has its store write
+    /// the key down before an offer names the file.
+    ///
+    /// # Errors
+    /// Another work than `item` says; too large; a sample that is the work.
+    pub fn lock_work(
+        &self,
+        item: &[u8; 32],
+        work: &[u8],
+        sample: Option<&[u8]>,
+    ) -> Result<OwnWork, Fault> {
+        Ok(self.locked(item, work, sample)?.own)
+    }
+
+    /// Brings the locked work and its sample to every host. A host wants
+    /// only what an offer names, so publish first; what it has already it
+    /// does not get again, so this goes on after a break.
+    ///
+    /// # Errors
+    /// As [`Phone::lock_work`]; [`Fault::Gone`]: this phone never locked it.
+    pub async fn give_work(
+        &self,
+        item: &[u8; 32],
+        work: &[u8],
+        sample: Option<&[u8]>,
+    ) -> Result<PerHost<()>, Fault> {
+        self.own_work(item).ok_or(Fault::Gone)?;
+        let files: Vec<Arc<Whole>> = self
+            .locked(item, work, sample)?
+            .files
+            .into_iter()
+            .map(Arc::new)
+            .collect();
+        let mut out = Vec::new();
+        for host in &self.hosts {
+            let done = async {
+                let to = FilesOf::from(&self.transport, host).await?;
+                let mut done = Ok(());
+                for file in &files {
+                    done = to.give(file, &file.id()).await;
+                    if done.is_err() {
+                        break;
+                    }
+                }
+                to.close();
+                Ok(done?)
+            };
+            out.push((host.key, done.await));
+        }
+        Ok(out)
+    }
+
+    /// Sends the buyer the key of the work an order paid for. Nothing is
+    /// sent for a payment that does not fit the offer.
+    ///
+    /// # Errors
+    /// [`Fault::OtherPurchase`]; [`Fault::Gone`]: this phone does not have
+    /// the key of the file the buyer saw on offer, or no letter is there.
+    pub async fn send_key(&self, me: &Account, order: &[u8; 32]) -> Result<PerHost<()>, Fault> {
+        let ordered = self.ordered(me, order).await?;
+        ordered.fits?;
+        let offer = ordered.offer.ok_or(Fault::Gone)?;
+        let own = self.own_work(&offer.id).ok_or(Fault::Gone)?;
+        if offer.work != Some(own.file) {
+            return Err(Fault::Gone);
+        }
+        let reply = Reply {
+            about: About::Key,
+            at: self.ledger.now(),
+            text: WorkKey {
+                file: own.file,
+                key: own.key,
+            }
+            .text(),
+        };
+        self.answer(me, order, &reply).await
     }
 
     /// Gives every host the own shelf as it stands, with what is missing

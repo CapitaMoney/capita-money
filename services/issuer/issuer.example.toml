@@ -11,6 +11,10 @@ store = "issuer-store.jsonl"
 # The board's list of people with the same name and birthday (ADR 0051);
 # without this line: the store's name with ".namesakes".
 # namesakes = "issuer-namesakes.jsonl"
+# Where works are checked for the registry (services/works), told to the
+# apps: a seller's phone brings its files there (ADR 0151). Without it
+# nothing digital can be put on sale with the upload tool.
+# works = "https://works.example.org"
 
 [host]
 # Hash of the first block of the chain the claims are for.

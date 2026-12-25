@@ -6,6 +6,10 @@
 //! POST /v1/check/<case>  the file of a case of the ledger → what was found
 //! ```
 //!
+//! The app calls from an origin of its own (ADR 0151): every answer may be
+//! read there. No cookies and no credentials are involved, and a file is sent
+//! without a type of content, so the browser asks nothing first.
+//!
 //! TLS and limits by caller address are the web server's in front. The log
 //! names cases, never files.
 
@@ -93,6 +97,10 @@ impl<L: Ledger, R: Reader> Checker<L, R> {
     }
 }
 
+fn answered(status: u16, answer: &Value) -> Response {
+    Response::json(status, answer).header("access-control-allow-origin", "*")
+}
+
 impl<L: Ledger + Sync, R: Reader + Sync> Service for Checker<L, R> {
     fn rule(_: &str, target: &str) -> Rule {
         let file = target.starts_with("/v1/check/");
@@ -104,14 +112,14 @@ impl<L: Ledger + Sync, R: Reader + Sync> Service for Checker<L, R> {
 
     fn refusal(why: Refused) -> Response {
         let (status, answer) = refuse(why.status(), "request", why.message());
-        Response::json(status, &answer)
+        answered(status, &answer)
     }
 
     fn answer(&self, request: Request) -> Response {
         let path = request.path().to_owned();
         let (status, answer) = self.handle(&request.method, &path, request.body);
         eprintln!("{} {path} {status}", request.method);
-        Response::json(status, &answer)
+        answered(status, &answer)
     }
 }
 

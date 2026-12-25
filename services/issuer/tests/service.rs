@@ -834,6 +834,13 @@ fn the_interface_answers_with_the_call_for_the_chain() {
     assert_eq!(info["basis"], "name-birthdate");
     assert_eq!(info["checks"], json!(["test"]));
     assert_eq!(info["audience"], format!("0x{}", hex(&AUDIENCE.0)));
+    assert_eq!(
+        (&info["chat"], &info["works"]),
+        (&Value::Null, &Value::Null)
+    );
+    let named = App::new(service(settings(Basis::NameBirthdate)), true, None)
+        .with_works(Some("https://works.example.org".into()));
+    assert_eq!(named.info().1["works"], "https://works.example.org");
     let post = |body: Value| app.handle("POST", "/v1/test-check", body.to_string().as_bytes(), NOW);
 
     let account = format!("0x{}", hex(&[1; 32]));

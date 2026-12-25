@@ -72,9 +72,22 @@ pub fn locked_size(bytes: u64) -> u64 {
 ///
 /// # Errors
 /// It cannot be read or written, or there is no randomness.
-pub fn lock(mut work: impl Read, mut out: impl Write) -> std::io::Result<FileKey> {
+pub fn lock(work: impl Read, out: impl Write) -> std::io::Result<FileKey> {
+    let seed = capita_chat::seal::seed();
+    let key = FileKey(seed.map_err(|e| std::io::Error::other(e.to_string()))?);
+    lock_again(&key, work, out)?;
+    Ok(key)
+}
+
+/// Locks **the very same work** once more with the key it had: the same
+/// file comes out, so a transfer goes on after a break. Two different works
+/// under one key would open each other; the caller has checked the work by
+/// its hash.
+///
+/// # Errors
+/// It cannot be read or written.
+pub fn lock_again(key: &FileKey, mut work: impl Read, mut out: impl Write) -> std::io::Result<()> {
     let bad = |why: String| std::io::Error::other(why);
-    let key = FileKey(capita_chat::seal::seed().map_err(|e| bad(e.to_string()))?);
     let cipher = key.cipher();
     let take = u64::try_from(OPEN_PIECE).unwrap_or(u64::MAX);
     let mut buf = Vec::with_capacity(OPEN_PIECE);
@@ -91,6 +104,5 @@ pub fn lock(mut work: impl Read, mut out: impl Write) -> std::io::Result<FileKey
         let locked = cipher.encrypt(&nonce(index), open);
         out.write_all(&locked.map_err(|_| bad("locking failed".into()))?)?;
     }
-    out.flush()?;
-    Ok(key)
+    out.flush()
 }

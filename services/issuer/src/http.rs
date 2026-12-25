@@ -169,6 +169,7 @@ pub struct App<K: KeyService, S: Store> {
     challenger: Option<Challenger>,
     sessions: Mutex<BTreeMap<String, Session>>,
     chat: Option<ChatPlace>,
+    works: Option<String>,
     document: Option<DocumentCheck>,
     didit: Option<Didit>,
     state_id: Option<StateId>,
@@ -415,6 +416,7 @@ impl<K: KeyService, S: Store> App<K, S> {
             challenger,
             sessions: Mutex::new(BTreeMap::new()),
             chat: None,
+            works: None,
             document: None,
             didit: None,
             state_id: None,
@@ -442,6 +444,13 @@ impl<K: KeyService, S: Store> App<K, S> {
     #[must_use]
     pub fn with_chat(mut self, chat: Option<ChatPlace>) -> Self {
         self.chat = chat;
+        self
+    }
+
+    /// The service tells the apps where works are checked.
+    #[must_use]
+    pub fn with_works(mut self, works: Option<String>) -> Self {
+        self.works = works;
         self
     }
 
@@ -531,6 +540,9 @@ impl<K: KeyService, S: Store> App<K, S> {
                 // Where the chat's relays and mailbox are (ADR 0070); null:
                 // this service names none.
                 "chat": self.chat.clone(),
+                // Where a seller's phone brings its works to be checked (ADR
+                // 0151); null: nowhere yet.
+                "works": self.works.clone(),
                 "handover": true,
             }),
         )

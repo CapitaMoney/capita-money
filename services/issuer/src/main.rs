@@ -155,8 +155,9 @@ fn run() -> Result<(), String> {
                 (false, false) => {}
             }
             let service_dedup = service.settings().rules.face_dedup;
-            let mut app =
-                App::new(service, config.checks.test, challenger).with_chat(config.chat.clone());
+            let mut app = App::new(service, config.checks.test, challenger)
+                .with_chat(config.chat.clone())
+                .with_works(config.works.clone());
             if let Some(document) = &config.checks.document {
                 let set = config.rule_set()?;
                 let rules = capita_issuer::ondevice::FaceRules::from_set(&set);

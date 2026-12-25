@@ -19,11 +19,12 @@ use capita_chat_net::memory::{MemoryNet, MemoryTransport};
 use capita_core::escrow::{Blame, Delivery, Purchase, Stage};
 use capita_core::types::{AccountId, Amount, Timestamp};
 use capita_market::catalog::MemoryKeep;
-use capita_market::door::{categories, hosts, rules as read_rules, Door};
+use capita_market::door::{categories, hosts, labels, rules as read_rules, Door};
 use capita_market::net::{serve, Host};
 use codec::Encode as _;
 use common::*;
 use serde_json::{json, Value};
+use sha2::Digest as _;
 
 /// The rules as the app has them (`features/market/rules.js`), open.
 fn text_of_rules() -> String {
@@ -203,4 +204,52 @@ async fn sell_find_order_and_answer_in_text() {
         read(&categories())[0],
         json!({ "code": 1, "name": "music", "kind": "work" })
     );
+}
+
+/// What the upload tool of the app calls (ADR 0151).
+#[tokio::test]
+async fn a_work_is_locked_given_and_its_key_sent_in_text() {
+    let (rules_, ..) = read_rules(&text_of_rules()).unwrap();
+    let (net, chain) = (MemoryNet::new(), Chain::new());
+    let t = net.transport([1; 32]);
+    let (seller, buyer) = (chain.member(1, true), chain.member(2, true));
+    let at = vec![Hop::key([101; 32])];
+    let keep = Arc::new(MemoryKeep::default());
+    let sells = Door::new(t, at, keep, rules_, AUDIENCE, chain.ledger());
+    let names = read(&labels());
+    assert_eq!(names[0], json!({ "code": 1, "name": "snippet" }));
+    let me = hex(&seller.account);
+    let work = b"Es war einmal ein Lied.".to_vec();
+    let item: [u8; 32] = sha2::Sha256::digest(&work).into();
+    let id = hex(&item);
+    assert!(!sells.has_key(&id).unwrap());
+    assert_eq!(code(sells.has_key("ab")).0, "app");
+    assert_eq!(code(sells.lock("xyz", &work, None)).0, "app");
+    assert_eq!(code(sells.lock(&id, b"other", None)).0, "malformed");
+    assert_eq!(
+        code(sells.lock(&id, &work, Some(&work))),
+        ("field".into(), "sample".into())
+    );
+    assert_eq!(code(sells.give(&id, &work, None).await).0, "gone");
+    let files = read(&sells.lock(&id, &work, Some(b"Es war")).unwrap());
+    assert!(sells.has_key(&id).unwrap());
+    // As the app puts it into an offer.
+    let mut offer = json!({
+        "id": id, "kind": "work", "category": 1, "title": "Ein Lied", "lang": "de",
+        "price": 500, "declared": true, "label": 1,
+        "work": files["work"], "sample": files["sample"],
+    });
+    assert_eq!(sells.look_over(&offer.to_string()).unwrap(), None);
+    offer["label"] = 99.into();
+    assert_eq!(
+        code(sells.look_over(&offer.to_string())),
+        ("field".into(), "label".into())
+    );
+    // No host is there: said per host, nothing is lost.
+    let hosts = read(&sells.give(&id, &work, Some(b"Es war")).await.unwrap());
+    assert_eq!(hosts[0]["code"], "net", "{hosts}");
+    let order = hex(&[7; 32]);
+    let no = code(sells.send_key(&me, &order).await);
+    assert_eq!(no.0, "not-bought", "{no:?} {}", buyer.account[0]);
+    assert_eq!(code(sells.send_key("x", &order).await).0, "app");
 }

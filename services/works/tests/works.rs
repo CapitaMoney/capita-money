@@ -263,6 +263,62 @@ fn the_interface() {
     }
 }
 
+/// The app stands at another origin: it must be able to read every answer,
+/// a refusal by the server itself too.
+#[test]
+fn the_app_may_read_every_answer() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .unwrap()
+        .port();
+    let book: &'static Book = Box::leak(Box::default());
+    let service = Box::leak(Box::new(checker(book, now, Store::in_memory())));
+    std::thread::spawn(move || {
+        capita_works_service::http::serve(service, &format!("127.0.0.1:{port}")).unwrap();
+    });
+    let ask = |request: String| {
+        for _ in 0..100 {
+            if let Ok(mut s) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+                s.write_all(request.as_bytes()).unwrap();
+                let mut text = String::new();
+                let _ = std::io::Read::read_to_string(&mut s, &mut text);
+                return text.to_lowercase();
+            }
+            std::thread::sleep(Wait::from_millis(20));
+        }
+        panic!("nobody listens");
+    };
+    book.offer(1, BOOK);
+    let end = "Host: x\r\nConnection: close\r\n";
+    let n = BOOK.len();
+    let too_long = 200 * 1024 * 1024;
+    for (request, status) in [
+        (format!("GET /v1/info HTTP/1.1\r\n{end}\r\n"), "200"),
+        (
+            format!("POST /v1/check/0 HTTP/1.1\r\n{end}Content-Length: {n}\r\n\r\n{BOOK}"),
+            "200",
+        ),
+        (
+            format!("POST /v1/check/7 HTTP/1.1\r\n{end}Content-Length: 1\r\n\r\nx"),
+            "404",
+        ),
+        (
+            format!("POST /v1/check/0 HTTP/1.1\r\n{end}Content-Length: {too_long}\r\n\r\n"),
+            "413",
+        ),
+    ] {
+        let answer = ask(request);
+        assert!(
+            answer.starts_with(&format!("http/1.1 {status}")),
+            "{answer}"
+        );
+        assert!(
+            answer.contains("access-control-allow-origin: *"),
+            "{answer}"
+        );
+    }
+}
+
 #[test]
 fn the_memory_outlives_a_power_cut() {
     let path = std::env::temp_dir().join(format!("works-cut-{}", std::process::id()));

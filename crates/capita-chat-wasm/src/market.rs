@@ -35,6 +35,13 @@ pub fn categories() -> String {
     door::categories()
 }
 
+/// The labels of digital works, as JSON.
+#[wasm_bindgen(js_name = marketLabels)]
+#[must_use]
+pub fn labels() -> String {
+    door::labels()
+}
+
 /// One phone's market.
 #[wasm_bindgen]
 pub struct MarketPhone {
@@ -266,6 +273,41 @@ impl MarketPhone {
     /// [`Door::ordered`]
     pub async fn ordered(&self, me: String, order: String) -> Result<String, JsValue> {
         let done = self.door.ordered(&me, &order).await;
+        self.done(done).await
+    }
+
+    /// [`Door::lock`]. The key is in the phone's store when it answers.
+    pub async fn lock(
+        &self,
+        item: String,
+        work: Vec<u8>,
+        sample: Option<Vec<u8>>,
+    ) -> Result<String, JsValue> {
+        let done = self.door.lock(&item, &work, sample.as_deref());
+        self.done(done).await
+    }
+
+    /// [`Door::give`]
+    pub async fn give(
+        &self,
+        item: String,
+        work: Vec<u8>,
+        sample: Option<Vec<u8>>,
+    ) -> Result<String, JsValue> {
+        let done = self.door.give(&item, &work, sample.as_deref()).await;
+        self.done(done).await
+    }
+
+    /// [`Door::has_key`]
+    #[wasm_bindgen(js_name = hasKey)]
+    pub fn has_key(&self, item: &str) -> Result<bool, JsValue> {
+        self.door.has_key(item).map_err(problem)
+    }
+
+    /// [`Door::send_key`]
+    #[wasm_bindgen(js_name = sendKey)]
+    pub async fn send_key(&self, me: String, order: String) -> Result<String, JsValue> {
+        let done = self.door.send_key(&me, &order).await;
         self.done(done).await
     }
 

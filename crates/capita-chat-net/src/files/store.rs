@@ -70,6 +70,58 @@ pub fn good_piece<S: FileStore>(
     None
 }
 
+/// One whole file in memory, to give away and nothing else.
+#[derive(Debug)]
+pub struct Whole {
+    id: FileId,
+    list: PieceList,
+    bytes: Vec<u8>,
+}
+
+impl Whole {
+    /// This file.
+    ///
+    /// # Errors
+    /// It is empty, or has more than [`super::MAX_PIECES`] pieces.
+    pub fn new(bytes: Vec<u8>) -> std::io::Result<Self> {
+        let list = PieceList::of(bytes.as_slice())?;
+        let id = list.id();
+        Ok(Self { id, list, bytes })
+    }
+
+    /// Its name.
+    #[must_use]
+    pub fn id(&self) -> FileId {
+        self.id
+    }
+}
+
+impl FileStore for Whole {
+    fn ids(&self) -> Vec<FileId> {
+        vec![self.id]
+    }
+    fn list(&self, id: &FileId) -> Option<PieceList> {
+        (*id == self.id).then(|| self.list.clone())
+    }
+    fn held(&self, id: &FileId) -> Option<Held> {
+        (*id == self.id).then(|| Held::all(self.list.count()))
+    }
+    fn begin(&self, _: &PieceList) -> Result<(), StoreError> {
+        Err(StoreError::Full)
+    }
+    fn piece(&self, id: &FileId, index: u32) -> Option<Vec<u8>> {
+        let at = usize::try_from(super::start_of(index)).ok()?;
+        let end = at.checked_add(self.list.len_of(index))?;
+        let piece = self.bytes.get(at..end).filter(|p| !p.is_empty())?;
+        (*id == self.id).then(|| piece.to_vec())
+    }
+    fn put(&self, _: &FileId, _: u32, _: &[u8]) -> Result<(), StoreError> {
+        Err(StoreError::Full)
+    }
+    fn lose(&self, _: &FileId, _: u32) {}
+    fn remove(&self, _: &FileId) {}
+}
+
 type Pieces = BTreeMap<u32, Vec<u8>>;
 
 /// Files in memory (the browser, tests).
