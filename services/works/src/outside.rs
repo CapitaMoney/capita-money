@@ -298,6 +298,10 @@ impl Outside for AcoustId {
             .map_err(|_| "AcoustID stopped in the middle of its answer")?;
         let answer: Answer = serde_json::from_slice(&body)
             .map_err(|_| format!("AcoustID answered {status} with something else"))?;
+        // „nothing alike" counts only as a proper answer
+        if status != 200 && answer.status == "ok" {
+            return Err(format!("AcoustID answered {status}"));
+        }
         self.hits(answer)
     }
 }
