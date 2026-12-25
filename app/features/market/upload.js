@@ -478,7 +478,7 @@ export function upload({ D, rules, ready, db, read, lookOver, act, change, told,
 
   async function lock() {
     if (!at("registered").length) return;
-    const large = (o) => (o.work?.bytes ?? 0) + (o.sample?.bytes ?? 0);
+    const large = (o) => (o.work?.bytes ?? 0) + (o.sample?.bytes ?? 0) + (o.listen?.bytes ?? 0);
     const others = (ids) => own.filter((o) => !ids.has(o.offer.id));
     const own = await read("own", me());
     const room = await selling() === "freely" ? rules.sellerFileBytes : rules.corner.sellerFileBytes;
@@ -515,9 +515,9 @@ export function upload({ D, rules, ready, db, read, lookOver, act, change, told,
     const same = (offer, there) => Object.entries(offer).every(([k, v]) => JSON.stringify(v ?? null) === JSON.stringify(there[k] ?? null));
     const known = (r) => own.find((o) => o.offer.id === r.item);
     const put = now.filter((r) => !(known(r) && !known(r).removed && same(offerOf(r), known(r).offer)));
-    // The same work once more renews its offer; the photos stay.
+    // The same work once more renews its offer; the photos and the copy for listening stay.
     ours(...now);
-    if (put.length) await change({ put: put.map((r) => ({ ...offerOf(r), photos: known(r)?.offer.photos ?? [] })) });
+    if (put.length) await change({ put: put.map((r) => ({ ...offerOf(r), photos: known(r)?.offer.photos ?? [], listen: known(r)?.offer.listen ?? null })) });
     else {
       try { told(await read("push", me())); } catch (e) {
         for (const r of now) await putOff(r, e.code ?? "net", e.about);

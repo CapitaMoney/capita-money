@@ -496,6 +496,9 @@ fn the_overview_lists_every_rule_with_its_status() {
     assert_eq!(line("market.corner.without_id").value, "false");
     assert_eq!(line("market.corner.show_id_within").value, "60 days");
     assert_eq!(line("market.corner.seller_file_bytes").value, "500000000");
+    assert_eq!(line("market.tickets.off_within").value, "2 weeks");
+    assert_eq!(line("market.tickets.price").value, "0.10");
+    assert_eq!(line("formats.sound.listen_kbps").value, "96");
 }
 
 #[test]
@@ -700,6 +703,21 @@ fn rules_that_do_not_fit_together_are_refused() {
             "[market.corner.most]\nvalue = 100",
             "[market.corner.most]\nvalue = 129",
             "market.corner",
+        ),
+        (
+            "[market.tickets.off_within]\nvalue = \"14 days\"",
+            "[market.tickets.off_within]\nvalue = \"30 days\"",
+            "market.tickets.off_within",
+        ),
+        (
+            "[market.tickets.length]\nvalue = \"60 minutes\"",
+            "[market.tickets.length]\nvalue = \"25 hours\"",
+            "market.tickets.length",
+        ),
+        (
+            "[formats.sound.listen_kbps]\nvalue = 96",
+            "[formats.sound.listen_kbps]\nvalue = 200",
+            "formats.sound.listen_kbps",
         ),
         (
             "[kudos.max_open]\nvalue = 20",

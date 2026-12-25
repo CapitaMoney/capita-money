@@ -39,6 +39,8 @@ pub struct Query {
     pub labels: Vec<u8>,
     /// Only the 1-cent corner.
     pub corner: bool,
+    /// Only listening tickets.
+    pub tickets: bool,
     /// Only texts in this language.
     pub lang: Option<String>,
     /// Where the buyer is: things not sent there and not in this country
@@ -91,6 +93,7 @@ impl Query {
             && (self.categories.is_empty() || self.categories.contains(&o.category))
             && (self.labels.is_empty() || o.label.is_some_and(|l| self.labels.contains(&l)))
             && (!self.corner || o.corner.is_some())
+            && (!self.tickets || o.is_ticket())
             && self.lang.as_ref().is_none_or(|l| *l == o.lang)
             && self.seller.is_none_or(|s| s == f.seller)
             && !self.hidden.contains(&f.seller)

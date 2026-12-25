@@ -1,0 +1,864 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Listening tickets (ADR 0154): a time of listening to one seller's songs,
+//! in copies of lesser quality; and the ticket's price that comes off one
+//! purchase, once.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::panic,
+    missing_docs
+)]
+
+mod common;
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+
+use capita_chat::reach::Hop;
+use capita_chat_net::files::fetch::{fetch, Wish};
+use capita_chat_net::files::folder::FolderFiles;
+use capita_chat_net::files::locked::FileKey;
+use capita_chat_net::files::serve::{serve, Limits};
+use capita_chat_net::files::store::{FileStore as _, MemoryFiles};
+use capita_chat_net::files::PIECE;
+use capita_chat_net::memory::{MemoryNet, MemoryTransport};
+use capita_chat_net::Transport as _;
+use capita_core::escrow::{Blame, Delivery, Purchase, Stage};
+use capita_core::types::{AccountId, Amount, Timestamp};
+use capita_keys::encoding::sha256;
+use capita_market::banned::Reason;
+use capita_market::catalog::{FolderKeep, Keep as _, MemoryKeep};
+use capita_market::files::FileGate;
+use capita_market::net::MarketError;
+use capita_market::notice::Notice;
+use capita_market::offer::{FileRef, Kind, Offer};
+use capita_market::order::{kept_order, keys_of, less, About, Reply, WorkKey};
+use capita_market::phone::{Choice, Payment, Phone};
+use capita_market::search::Query;
+use capita_market::ticket::{Copy, Ear, Ring};
+use capita_market::Fault;
+use common::*;
+
+type P = Phone<MemoryTransport, MemoryKeep>;
+const DAY: u64 = 86_400;
+/// Older than the hold on a new work.
+const LONG_AGO: u64 = NOW - 20 * DAY;
+
+struct Club {
+    net: MemoryNet,
+    hop: Hop,
+    host: Arc<capita_market::net::Host<FolderKeep>>,
+    files: Arc<FolderFiles>,
+    gate: Arc<FileGate>,
+    chain: Arc<Chain>,
+    seller: Member,
+    buyer: Member,
+    sells: P,
+    sold_keep: Arc<MemoryKeep>,
+    buys: P,
+    buys_keep: Arc<MemoryKeep>,
+    bt: MemoryTransport,
+    /// What is on sale, and the copy for listening.
+    songs: Vec<(Vec<u8>, Vec<u8>)>,
+    ticket: Offer,
+    sales: std::sync::atomic::AtomicU64,
+}
+
+fn new_phone(net: &MemoryNet, chain: &Arc<Chain>, key: u8, hop: &Hop, keep: &Arc<MemoryKeep>) -> P {
+    let t = net.transport([key; 32]);
+    let hosts = vec![hop.clone()];
+    Phone::new(t, hosts, keep.clone(), rules(), AUDIENCE, chain.ledger())
+}
+
+fn hour(id: u8) -> Offer {
+    let mut o = song([id; 32]);
+    (o.title, o.price, o.ticket) = ("Eine Stunde".into(), 10, Some(60));
+    o
+}
+
+async fn publish(phone: &P, who: &Member, put: Vec<Offer>, end: &[[u8; 32]]) {
+    let (shelf, offers) = phone.draft(who.account, who.device(), put, end).unwrap();
+    let proof = who.sign(&shelf.challenge(&AUDIENCE).unwrap());
+    let done = phone.publish(shelf, &offers, &[], proof).await.unwrap();
+    assert!(done.iter().all(|(_, r)| r.is_ok()), "{done:?}");
+}
+
+fn code<T: core::fmt::Debug>(r: Result<T, MarketError>) -> Fault {
+    match r.unwrap_err() {
+        MarketError::Fault(f) => f,
+        e => panic!("{e:?}"),
+    }
+}
+
+impl Club {
+    /// A host, and a seller with two songs, their copies and a ticket for an
+    /// hour at 10 cents.
+    async fn new(n: u8) -> Self {
+        let (net, chain) = (MemoryNet::new(), Chain::new());
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("tickets-{n}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        let keep = Arc::new(FolderKeep::open(dir.join("market")).unwrap());
+        let host = capita_market::net::Host::new(keep, rules(), AUDIENCE, chain.ledger(), 100);
+        let host = Arc::new(host);
+        let files = Arc::new(FolderFiles::open(dir.join("files"), 1 << 30).unwrap());
+        let gate = FileGate::new(files.clone(), Some(host.clone()), BTreeSet::new());
+        let gate = Arc::new(gate);
+        let t = net.transport([101; 32]);
+        tokio::spawn(capita_market::net::serve(t.clone(), host.clone()));
+        let hop = t.hop();
+        tokio::spawn(serve(t, files.clone(), gate.clone(), Limits::default()));
+        let (seller, buyer) = (chain.member(1, true), chain.member(2, false));
+        let (sold_keep, buys_keep) = (Arc::<MemoryKeep>::default(), Arc::<MemoryKeep>::default());
+        let sells = new_phone(&net, &chain, 1, &hop, &sold_keep);
+        let buys = new_phone(&net, &chain, 2, &hop, &buys_keep);
+        let bt = net.transport([3; 32]);
+        let mut club = Self {
+            net,
+            hop,
+            host,
+            files,
+            gate,
+            chain,
+            seller,
+            buyer,
+            sells,
+            sold_keep,
+            buys,
+            buys_keep,
+            bt,
+            songs: vec![],
+            ticket: hour(200),
+            sales: 1.into(),
+        };
+        for n in 1..=2 {
+            club.sing(n, LONG_AGO).await;
+        }
+        publish(&club.sells, &club.seller, vec![hour(200)], &[]).await;
+        club.ticket = club.own(&[200; 32]);
+        club.ring().await;
+        club.buys.sync().await;
+        club
+    }
+
+    fn own(&self, id: &[u8; 32]) -> Offer {
+        let own = self.sells.catalog().own(&self.seller.account);
+        own.iter().find(|o| o.id == *id).unwrap().as_ref().clone()
+    }
+
+    async fn ring(&self) {
+        let done = self.sells.give_ring(&self.seller.account).await.unwrap();
+        assert!(done.iter().all(|(_, r)| r.is_ok()), "{done:?}");
+    }
+
+    /// Another song with its copy; both at the host.
+    async fn sing(&mut self, n: u8, since: u64) -> Offer {
+        let work = vec![n; 3 * PIECE + usize::from(n)];
+        let copy = vec![n + 100; PIECE + 50 + usize::from(n)];
+        let (item, heard) = (sha256(&work), sha256(&copy));
+        self.chain.register_at(item, self.seller.account, since);
+        let mut o = song(item);
+        (o.title, o.price) = (format!("Lied {n}"), 50);
+        o.work = Some(self.sells.lock_work(&item, &work, None).unwrap().file);
+        o.listen = Some(self.sells.lock_work(&heard, &copy, None).unwrap().file);
+        publish(&self.sells, &self.seller, vec![o.clone()], &[]).await;
+        self.sells.give_work(&item, &work, None).await.unwrap();
+        self.sells.give_work(&heard, &copy, None).await.unwrap();
+        self.songs.push((work, copy));
+        o
+    }
+
+    fn item(&self, n: usize) -> [u8; 32] {
+        sha256(&self.songs[n].0)
+    }
+
+    async fn order(&self, id: &[u8; 32], ticket: Option<[u8; 32]>) -> Result<Payment, Fault> {
+        self.buys.sync().await;
+        let all = self.buys.find(&Query::default());
+        let hash = all
+            .iter()
+            .find(|f| f.offer.id == *id)
+            .ok_or(Fault::Gone)?
+            .hash;
+        let choice = Choice {
+            delivery: Delivery::Digital,
+            country: None,
+            address: String::new(),
+            note: String::new(),
+            buyer: self.buyer.account,
+            ticket,
+        };
+        self.buys.order(&self.seller.account, &hash, choice).await
+    }
+
+    fn sale(&self, p: &Payment, stage: Stage) -> Purchase {
+        Purchase {
+            buyer: AccountId(self.buyer.account),
+            seller: AccountId(p.seller),
+            item: p.item,
+            order: p.order,
+            amount: Amount::from_cents(p.amount),
+            delivery: p.delivery,
+            stage,
+            blame: Blame::None,
+            bought: Timestamp::from_secs(self.chain.now.load(Ordering::SeqCst)),
+            due: Timestamp::from_secs(NOW + 100),
+        }
+    }
+
+    /// On the ledger; answers the number.
+    fn pays(&self, p: &Payment, stage: Stage) -> u64 {
+        let n = self.sales.fetch_add(1, Ordering::SeqCst);
+        self.chain.buy(n, &self.sale(p, stage));
+        n
+    }
+
+    /// A ticket that was bought, and the key sent.
+    async fn listener(&self) -> [u8; 32] {
+        let p = self.order(&self.ticket.id, None).await.unwrap();
+        self.pays(&p, Stage::Sent);
+        self.buys.deliver(&p.order).await.unwrap();
+        self.sells
+            .send_key(&self.seller.account, &p.order)
+            .await
+            .unwrap();
+        p.order
+    }
+
+    /// The same, and the buyer said it is fine.
+    async fn settled(&self) -> ([u8; 32], Purchase) {
+        let p = self.order(&self.ticket.id, None).await.unwrap();
+        self.pays(&p, Stage::Paid);
+        self.buys.deliver(&p.order).await.unwrap();
+        (p.order, self.sale(&p, Stage::Paid))
+    }
+
+    async fn fits(&self, order: &[u8; 32]) -> Result<(), Fault> {
+        self.sells.ordered(&self.seller.account, order).await?.fits
+    }
+
+    fn later(&self, secs: u64) {
+        self.chain.now.fetch_add(secs, Ordering::SeqCst);
+    }
+}
+
+#[tokio::test]
+async fn an_hour_of_listening_opens_the_copies_and_nothing_on_sale() {
+    let c = Club::new(1).await;
+    let order = c.order(&c.ticket.id, None).await.unwrap().order;
+    // Not paid, not answered: nothing opens.
+    assert_eq!(code(c.buys.listening(&order).await), Fault::NotBought);
+    let p = c.order(&c.ticket.id, None).await.unwrap();
+    c.pays(&p, Stage::Waiting);
+    c.buys.deliver(&p.order).await.unwrap();
+    assert_eq!(
+        code(c.buys.listening(&p.order).await),
+        Fault::Ticket("waiting")
+    );
+    assert_eq!(
+        code(c.buys.hear(&p.order, &c.item(0), 0, 1).await),
+        Fault::Ticket("closed")
+    );
+    // The seller's phone sends the key of the ring once the ledger has it as sent.
+    let me = &c.seller.account;
+    assert_eq!(c.fits(&p.order).await, Ok(()));
+    assert!(c.sells.send_key(me, &p.order).await.is_err());
+    c.pays(&p, Stage::Sent);
+    c.sells.send_key(me, &p.order).await.unwrap();
+
+    let there = c.buys.listening(&p.order).await.unwrap();
+    assert_eq!((there.left, there.begun), (3_600, false));
+    let songs: BTreeSet<_> = there
+        .songs
+        .iter()
+        .map(|s| (s.found.offer.id, s.pieces))
+        .collect();
+    assert_eq!(songs, BTreeSet::from([(c.item(0), 2), (c.item(1), 2)]));
+    // Waiting costs nothing; the first song begins the time.
+    c.later(5 * DAY);
+    assert_eq!(c.buys.listening(&p.order).await.unwrap().left, 3_600);
+    let first = c.buys.hear(&p.order, &c.item(0), 0, 1).await.unwrap();
+    assert!(first == c.songs[0].1[..first.len()] && first.len() > PIECE / 2);
+    let rest = c.buys.hear(&p.order, &c.item(0), 1, 9).await.unwrap();
+    assert!([first, rest].concat() == c.songs[0].1);
+    assert_eq!(
+        code(c.buys.hear(&p.order, &c.item(0), 2, 1).await),
+        Fault::Field("piece")
+    );
+    c.later(1_000);
+    assert_eq!(c.buys.listening(&p.order).await.unwrap().left, 2_600);
+
+    // What the listener has: keys of the copies, none of a work on sale.
+    let answers = c.buys.answers(&p.order).await.unwrap();
+    let ring_key = keys_of(&c.ticket, &answers[0].text).unwrap()[0].1.clone();
+    let here = Arc::new(MemoryFiles::new(1 << 30));
+    let fetched = |f: FileRef| {
+        let (t, here, hop) = (&c.bt, &here, c.hop.clone());
+        async move {
+            fetch(t, &Wish::whole(f.id, f.bytes.into(), vec![hop]), here)
+                .await
+                .unwrap()
+        }
+    };
+    fetched(ring_key.file).await;
+    let piece = here.piece(&ring_key.file.id, 0).unwrap();
+    let ring = Ring::from_bytes(&ring_key.key.open(0, &piece).unwrap()).unwrap();
+    for n in 0..2 {
+        let offer = c.own(&c.item(n));
+        let key = ring.copy(&offer.id).unwrap();
+        assert_eq!(Some(key.file), offer.listen);
+        fetched(offer.work.unwrap()).await;
+        let sold = here.piece(&offer.work.unwrap().id, 0).unwrap();
+        assert!(key.key.open(0, &sold).is_err() && ring_key.key.open(0, &sold).is_err());
+        assert_eq!(
+            key.open(&offer, &*here, &mut std::io::sink()),
+            Err(Fault::Field("work"))
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_time_runs_by_the_clock_and_never_back() {
+    let c = Club::new(2).await;
+    let order = c.listener().await;
+    let left = || async { c.buys.listening(&order).await.unwrap().left };
+    left().await;
+    let (one, two) = (c.item(0), c.item(1));
+    c.buys.hear(&order, &one, 0, 1).await.unwrap();
+    c.later(3_000);
+    c.buys.hear(&order, &two, 0, 1).await.unwrap();
+    assert_eq!(left().await, 600);
+    // The clock is put back: not a second more.
+    c.chain.now.fetch_sub(2_000, Ordering::SeqCst);
+    assert_eq!(left().await, 600);
+    c.buys.hear(&order, &two, 0, 1).await.unwrap();
+    assert_eq!(left().await, 600);
+    // A phone that starts again goes on where it was.
+    let again = new_phone(&c.net, &c.chain, 4, &c.hop, &c.buys_keep);
+    c.later(400);
+    assert_eq!(again.listening(&order).await.unwrap().left, 200);
+    c.buys.hear(&order, &two, 0, 1).await.unwrap();
+    // Over in the middle of a song: this one plays to its end, no other.
+    c.later(201);
+    assert_eq!(left().await, 0);
+    c.buys.hear(&order, &two, 1, 1).await.unwrap();
+    let over = Fault::Ticket("over");
+    assert_eq!(code(c.buys.hear(&order, &one, 0, 1).await), over);
+    assert_eq!(code(c.buys.hear(&order, &one, 1, 1).await), over);
+    assert_eq!(code(c.buys.hear(&order, &two, 0, 1).await), over);
+    // Not for ever.
+    c.later(900);
+    assert_eq!(code(c.buys.hear(&order, &two, 1, 1).await), over);
+}
+
+#[tokio::test]
+async fn what_was_ended_taken_down_held_or_is_new_does_not_play() {
+    let mut c = Club::new(3).await;
+    let order = c.listener().await;
+    let songs = |l: capita_market::phone::Listening| l.songs.len();
+    assert_eq!(songs(c.buys.listening(&order).await.unwrap()), 2);
+    // A song that came later: the old ring does not have it.
+    let third = c.sing(3, LONG_AGO).await;
+    c.ring().await;
+    assert_ne!(c.own(&c.ticket.id).work, c.ticket.work);
+    c.buys.sync().await;
+    assert_eq!(songs(c.buys.listening(&order).await.unwrap()), 2);
+    assert_eq!(
+        code(c.buys.hear(&order, &third.id, 0, 1).await),
+        Fault::Gone
+    );
+    // A ticket bought now has it. The one sold before still opens its ring.
+    c.ticket = c.own(&c.ticket.id);
+    let newer = c.listener().await;
+    assert_eq!(songs(c.buys.listening(&newer).await.unwrap()), 3);
+    c.buys.hear(&newer, &third.id, 0, 1).await.unwrap();
+    c.sells.send_key(&c.seller.account, &order).await.unwrap();
+
+    // Found to be somebody else's, or disputed: the ledger is asked.
+    c.chain.register_at(c.item(1), [66; 32], LONG_AGO);
+    assert_eq!(
+        code(c.buys.hear(&newer, &c.item(1), 0, 1).await),
+        Fault::NotRegistered
+    );
+    // A yes counts for ten minutes, not longer.
+    c.chain.register_at(third.id, [66; 32], LONG_AGO);
+    c.buys.hear(&newer, &third.id, 1, 1).await.unwrap();
+    c.later(601);
+    assert_eq!(
+        code(c.buys.hear(&newer, &third.id, 0, 1).await),
+        Fault::NotRegistered
+    );
+    // Registered yesterday: somebody may still object.
+    let fresh = c.sing(4, NOW - DAY).await;
+    c.ring().await;
+    c.ticket = c.own(&c.ticket.id);
+    let last = c.listener().await;
+    c.buys.listening(&last).await.unwrap();
+    assert_eq!(
+        code(c.buys.hear(&last, &fresh.id, 0, 1).await),
+        Fault::Ticket("new")
+    );
+    assert_eq!(
+        c.buys.listening(&last).await.unwrap().left,
+        3_600,
+        "it did not begin"
+    );
+
+    // Taken down by the team: gone from the ticket and from the host.
+    let at = (c.seller.account, c.item(0));
+    let note = Notice::sign(&guard(), &AUDIENCE, at, true, Reason::Copies, NOW);
+    let copy = c.own(&c.item(0)).listen.unwrap();
+    c.host.catalog().note(note, NOW).unwrap();
+    c.gate.tidy();
+    assert!(c.files.held(&copy.id).is_none());
+    c.buys.sync().await;
+    assert_eq!(
+        code(c.buys.hear(&newer, &c.item(0), 0, 1).await),
+        Fault::Gone
+    );
+    // Ended by the seller: the same.
+    publish(&c.sells, &c.seller, vec![], &[c.item(1)]).await;
+    c.buys.sync().await;
+    let left = c.buys.listening(&newer).await.unwrap();
+    assert!(
+        left.songs.iter().all(|s| s.found.offer.id == third.id),
+        "{left:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_ticket_given_back_is_over() {
+    let c = Club::new(4).await;
+    let p = c.order(&c.ticket.id, None).await.unwrap();
+    c.pays(&p, Stage::Sent);
+    c.buys.deliver(&p.order).await.unwrap();
+    c.sells.send_key(&c.seller.account, &p.order).await.unwrap();
+    c.buys.listening(&p.order).await.unwrap();
+    c.buys.hear(&p.order, &c.item(0), 0, 1).await.unwrap();
+    c.pays(&p, Stage::Refunded);
+    c.later(601);
+    let no = Fault::Ticket("refunded");
+    assert_eq!(code(c.buys.hear(&p.order, &c.item(0), 1, 1).await), no);
+    assert_eq!(code(c.buys.listening(&p.order).await), no);
+    // Nor does its price come off anything.
+    assert_eq!(c.order(&c.item(0), Some(p.order)).await, Err(no));
+}
+
+#[tokio::test]
+async fn a_ticket_stands_only_where_there_is_something_to_hear() {
+    let mut c = Club::new(5).await;
+    let me = c.seller.account;
+    let draft = |put, end: &[[u8; 32]]| {
+        let done = c.sells.draft(me, c.seller.device(), put, end);
+        done.map(|(_, offers)| offers)
+    };
+    // The same songs: the same ring, also for a second ticket.
+    let two = draft(vec![hour(201)], &[]).unwrap();
+    assert!(two
+        .iter()
+        .filter(|o| o.is_ticket())
+        .all(|o| o.work == c.ticket.work));
+    // Without songs no ticket: old ones end, new ones are refused.
+    let all = [c.item(0), c.item(1)];
+    assert!(draft(vec![], &all).unwrap().is_empty());
+    assert_eq!(draft(vec![hour(201)], &all), Err(Fault::Ticket("nothing")));
+    assert_eq!(draft(vec![hour(201)], &[[201; 32]]).unwrap().len(), 3);
+    // Too long, or none at all.
+    let mut long = hour(201);
+    long.ticket = Some(1_441);
+    assert_eq!(draft(vec![long], &[]), Err(Fault::Field("ticket")));
+    // Another phone of the seller has no key: the ring stays, a new song
+    // does not come in, and this phone sends no key.
+    let bare = Arc::<MemoryKeep>::default();
+    let other = new_phone(&c.net, &c.chain, 5, &c.hop, &bare);
+    other.sync().await;
+    let (_, there) = other
+        .draft(me, c.seller.device(), vec![hour(201)], &[])
+        .unwrap();
+    assert!(there
+        .iter()
+        .filter(|o| o.is_ticket())
+        .all(|o| o.work == c.ticket.work));
+    assert_eq!(other.keys_for(&me, &c.ticket), Err(Fault::Gone));
+
+    // All songs too new: nobody pays for silence.
+    for n in 0..2 {
+        c.chain.register_at(c.item(n), me, NOW - DAY);
+    }
+    let nothing = Err(Fault::Ticket("nothing"));
+    assert_eq!(c.order(&c.ticket.id, None).await, nothing);
+    c.sing(6, LONG_AGO).await;
+    c.ring().await;
+    c.ticket = c.own(&c.ticket.id);
+    c.order(&c.ticket.id, None).await.unwrap();
+}
+
+#[tokio::test]
+async fn only_who_has_shown_an_id_sells_tickets_and_under_no_works_name() {
+    let c = Club::new(6).await;
+    let ledger = c.chain.ledger();
+    let who = |without_id| capita_market::chain::Seller {
+        first: c.seller.account,
+        without_id,
+    };
+    assert_eq!(ledger.work(&c.ticket, &who(false)).await, Ok(()));
+    assert_eq!(
+        ledger.work(&c.ticket, &who(true)).await,
+        Err(Fault::MayNotSell)
+    );
+    // The name of a registered work, or of a package.
+    let mut named = c.ticket.clone();
+    named.id = c.item(0);
+    let no = Err(Fault::NotRegistered);
+    assert_eq!(ledger.work(&named, &who(false)).await, no);
+    named.id = c.chain.pack(&[c.item(0), c.item(1)], c.seller.account);
+    assert_eq!(ledger.work(&named, &who(false)).await, no);
+}
+
+#[tokio::test]
+async fn keep_this_song_takes_the_ticket_off_once() {
+    let c = Club::new(7).await;
+    let (ticket, _) = c.settled().await;
+    let p = c.order(&c.item(0), Some(ticket)).await.unwrap();
+    assert_eq!(p.amount, 40);
+    // Prepared once more: the same number, so the ledger cannot take both.
+    let same = c.order(&c.item(0), Some(ticket)).await.unwrap();
+    assert_eq!(same, p);
+    // Another song meanwhile would forget this one: not while it may arrive.
+    let pending = Err(Fault::Ticket("pending"));
+    assert_eq!(c.order(&c.item(1), Some(ticket)).await, pending);
+    c.pays(&p, Stage::Sent);
+    c.buys.deliver(&p.order).await.unwrap();
+    assert_eq!(c.fits(&p.order).await, Ok(()));
+    c.sells.send_key(&c.seller.account, &p.order).await.unwrap();
+    // Used.
+    let used = Err(Fault::Ticket("used"));
+    assert_eq!(c.order(&c.item(1), Some(ticket)).await, used);
+    // Given back, it counts again – with another number.
+    c.pays(&p, Stage::Refunded);
+    let next = c.order(&c.item(1), Some(ticket)).await.unwrap();
+    assert!(next.order != p.order && next.amount == 40);
+    c.pays(&next, Stage::Waiting);
+    c.buys.deliver(&next.order).await.unwrap();
+    assert_eq!(c.fits(&next.order).await, Ok(()));
+    // The first one is not given back after all (a ledger that says so).
+    c.pays(&p, Stage::Sent);
+    assert_eq!(c.fits(&next.order).await, Err(Fault::Ticket("used")));
+}
+
+#[tokio::test]
+async fn what_the_buyers_app_would_not_do_is_found_by_the_seller() {
+    let c = Club::new(8).await;
+    let (ticket, paid) = c.settled().await;
+    let good = c.order(&c.item(0), Some(ticket)).await.unwrap();
+    c.pays(&good, Stage::Sent);
+    c.buys.deliver(&good.order).await.unwrap();
+    assert_eq!(c.fits(&good.order).await, Ok(()));
+    let number = |order: &[u8; 32]| {
+        let at = capita_chat_net::live::entry2("Market", "Orders", &c.seller.account, order);
+        let bytes = c.chain.values.lock().unwrap()[&at].clone();
+        u64::from_le_bytes(bytes.try_into().unwrap())
+    };
+    let (of_ticket, of_song) = (number(&ticket), number(&good.order));
+    let as_if = |change: &dyn Fn(&mut Purchase)| {
+        let mut sale = paid.clone();
+        change(&mut sale);
+        c.chain.buy(of_ticket, &sale);
+    };
+    let no = |why| Err(Fault::Ticket(why));
+    // The ticket: given back, not settled, paid with less, by somebody else.
+    as_if(&|t| t.stage = Stage::Refunded);
+    assert_eq!(c.fits(&good.order).await, no("refunded"));
+    as_if(&|t| t.stage = Stage::Sent);
+    assert_eq!(c.fits(&good.order).await, no("open"));
+    as_if(&|t| t.stage = Stage::Complained);
+    assert_eq!(c.fits(&good.order).await, no("open"));
+    as_if(&|t| t.amount = Amount::from_cents(1));
+    assert_eq!(c.fits(&good.order).await, no("unpaid"));
+    as_if(&|t| t.item = c.item(1));
+    assert_eq!(c.fits(&good.order).await, no("unpaid"));
+    as_if(&|t| t.buyer = AccountId([9; 32]));
+    assert_eq!(c.fits(&good.order).await, no("another"));
+    as_if(&|_| {});
+    // The purchase: a cent less than what is left, too late, or before the ticket.
+    let song_as = |change: &dyn Fn(&mut Purchase)| {
+        let mut sale = c.sale(&good, Stage::Sent);
+        change(&mut sale);
+        c.chain.buy(of_song, &sale);
+    };
+    song_as(&|s| s.amount = Amount::from_cents(39));
+    assert_eq!(
+        c.fits(&good.order).await,
+        Err(Fault::OtherPurchase("price"))
+    );
+    song_as(&|s| s.bought = Timestamp::from_secs(NOW + 14 * DAY));
+    assert_eq!(c.fits(&good.order).await, Ok(()));
+    song_as(&|s| s.bought = Timestamp::from_secs(NOW + 14 * DAY + 1));
+    assert_eq!(c.fits(&good.order).await, no("late"));
+    song_as(&|s| s.bought = Timestamp::from_secs(NOW - 1));
+    assert_eq!(c.fits(&good.order).await, no("late"));
+    song_as(&|_| {});
+    assert_eq!(c.fits(&good.order).await, Ok(()));
+    // The ledger forgot the ticket: no.
+    c.chain.forget(of_ticket, &paid);
+    assert_eq!(c.fits(&good.order).await, no("unknown"));
+    as_if(&|_| {});
+    // Another phone of the seller finds the same; one that never saw the
+    // ticket's offer says that it does not know.
+    let elsewhere = new_phone(&c.net, &c.chain, 6, &c.hop, &c.sold_keep);
+    let got = elsewhere
+        .ordered(&c.seller.account, &good.order)
+        .await
+        .unwrap();
+    assert_eq!(got.fits, Ok(()));
+    for name in c.sold_keep.names().iter().filter(|n| n.starts_with("v-")) {
+        c.sold_keep.remove(name);
+    }
+    publish(&c.sells, &c.seller, vec![], &[c.ticket.id]).await;
+    for name in c.sold_keep.names().iter().filter(|n| n.starts_with("v-")) {
+        c.sold_keep.remove(name);
+    }
+    let blind = new_phone(&c.net, &c.chain, 7, &c.hop, &c.sold_keep);
+    let got = blind.ordered(&c.seller.account, &good.order).await.unwrap();
+    assert_eq!(got.fits, Err(Fault::Gone));
+}
+
+#[tokio::test]
+async fn a_ticket_comes_off_only_where_it_belongs() {
+    let c = Club::new(9).await;
+    let no = |why| Err(Fault::Ticket(why));
+    // Not settled yet: the buyer says „received" first.
+    let open = c.listener().await;
+    assert_eq!(c.order(&c.item(0), Some(open)).await, no("open"));
+    let (ticket, _) = c.settled().await;
+    // Not off another ticket, and a song is no ticket.
+    assert_eq!(c.order(&c.ticket.id, Some(ticket)).await, no("none"));
+    let plain = c.order(&c.item(1), None).await.unwrap();
+    c.pays(&plain, Stage::Paid);
+    assert_eq!(c.order(&c.item(0), Some(plain.order)).await, no("none"));
+    assert_eq!(c.order(&c.item(0), Some([7; 32])).await, Err(Fault::Gone));
+    // Not at another seller.
+    let stranger = c.chain.member(8, true);
+    let keep = Arc::<MemoryKeep>::default();
+    let theirs = new_phone(&c.net, &c.chain, 8, &c.hop, &keep);
+    let mut other = song([77; 32]);
+    other.title = "Von wem anders".into();
+    c.chain.register([77; 32], stranger.account);
+    publish(&theirs, &stranger, vec![other], &[]).await;
+    c.buys.sync().await;
+    let all = c.buys.find(&Query::default());
+    let found = all.iter().find(|f| f.offer.id == [77; 32]).unwrap();
+    let choice = Choice {
+        delivery: Delivery::Digital,
+        country: None,
+        address: String::new(),
+        note: String::new(),
+        buyer: c.buyer.account,
+        ticket: Some(ticket),
+    };
+    let there = c.buys.order(&stranger.account, &found.hash, choice).await;
+    assert_eq!(there, no("another"));
+    // A thing cheaper than the ticket costs one cent, never nothing.
+    assert_eq!(
+        [less(50, 10), less(10, 10), less(3, 10), less(0, 0)],
+        [40, 1, 1, 1]
+    );
+    // Two weeks, then it does not come off.
+    c.later(14 * DAY + 1);
+    assert_eq!(c.order(&c.item(0), Some(ticket)).await, no("late"));
+}
+
+/// Who sees a kept purchase knows the key, and could put a purchase of their
+/// own under the next number. It stops nobody.
+#[tokio::test]
+async fn a_strangers_purchase_under_the_next_number_is_passed_over() {
+    let c = Club::new(10).await;
+    let (ticket, _) = c.settled().await;
+    let p = c.order(&c.item(0), Some(ticket)).await.unwrap();
+    c.pays(&p, Stage::Sent);
+    c.buys.deliver(&p.order).await.unwrap();
+    let letter = capita_market::net::Asking::from(&c.bt, &c.hop)
+        .await
+        .unwrap();
+    let bytes = letter.letter(&p.order).await.unwrap().unwrap();
+    let letter = capita_market::order::OrderLetter::from_bytes(&bytes, &AUDIENCE).unwrap();
+    assert_eq!((letter.kept, letter.order(&AUDIENCE)), (Some(0), p.order));
+    let next = kept_order(&AUDIENCE, &letter.key, 1);
+    let mut theirs = c.sale(&p, Stage::Sent);
+    (theirs.order, theirs.buyer) = (next, AccountId([9; 32]));
+    c.chain.buy(500, &theirs);
+    c.pays(&p, Stage::Refunded);
+    let mine = c.order(&c.item(0), Some(ticket)).await.unwrap();
+    assert_eq!(mine.order, kept_order(&AUDIENCE, &letter.key, 2));
+    c.pays(&mine, Stage::Sent);
+    c.buys.deliver(&mine.order).await.unwrap();
+    assert_eq!(c.fits(&mine.order).await, Ok(()));
+}
+
+#[tokio::test]
+async fn a_false_key_beside_the_true_one_takes_nothing_away() {
+    let c = Club::new(11).await;
+    let p = c.order(&c.ticket.id, None).await.unwrap();
+    c.pays(&p, Stage::Sent);
+    c.buys.deliver(&p.order).await.unwrap();
+    let text = WorkKey {
+        file: c.ticket.work.unwrap(),
+        key: FileKey([1; 32]),
+    }
+    .text();
+    let reply = Reply {
+        about: About::Key,
+        at: NOW,
+        text,
+    };
+    let me = &c.seller.account;
+    c.sells.answer(me, &p.order, &reply).await.unwrap();
+    assert_eq!(
+        code(c.buys.listening(&p.order).await),
+        Fault::Malformed("work key")
+    );
+    c.sells.send_key(me, &p.order).await.unwrap();
+    assert_eq!(c.buys.listening(&p.order).await.unwrap().songs.len(), 2);
+}
+
+/// Heard songs stay in memory, locked, to be passed on; the oldest go first.
+#[tokio::test]
+async fn heard_songs_are_kept_locked_within_a_limit() {
+    let mut c = Club::new(12).await;
+    c.sing(3, LONG_AGO).await;
+    c.sing(4, LONG_AGO).await;
+    c.ring().await;
+    c.ticket = c.own(&c.ticket.id);
+    let order = c.listener().await;
+    c.buys.listening(&order).await.unwrap();
+    // Room for a work: that is two copies here, not three.
+    let mut small = rules();
+    small.file_bytes = c.own(&c.item(3)).work.unwrap().bytes;
+    let (keep, hosts) = (c.buys_keep.clone(), vec![c.hop.clone()]);
+    let t = c.net.transport([9; 32]);
+    let phone = Phone::new(t, hosts, keep, small, AUDIENCE, c.chain.ledger());
+    phone.sync().await;
+    let copy = |n: usize| c.own(&c.item(n)).listen.unwrap().id;
+    let kept = phone.heard();
+    for (n, there) in [
+        (0, vec![0]),
+        (1, vec![0, 1]),
+        (0, vec![0, 1]),
+        (2, vec![0, 2]),
+    ] {
+        phone.hear(&order, &c.item(n), 0, 9).await.unwrap();
+        let wanted: BTreeSet<_> = there.into_iter().map(copy).collect();
+        assert_eq!(kept.ids().into_iter().collect::<BTreeSet<_>>(), wanted);
+        let piece = kept.piece(&copy(n), 0).unwrap();
+        assert!(piece[..64] != c.songs[n].1[..64], "locked");
+    }
+}
+
+#[test]
+fn hostile_rings_and_tickets() {
+    let copy = |n: u8| Copy {
+        item: [n; 32],
+        key: WorkKey {
+            file: FileRef {
+                id: [n + 1; 32],
+                bytes: 9,
+            },
+            key: FileKey([n + 2; 32]),
+        },
+    };
+    let ring = Ring::new(vec![copy(3), copy(1), copy(2), copy(1)]);
+    let bytes = ring.to_bytes();
+    assert_eq!(Ring::from_bytes(&bytes), Ok(ring.clone()));
+    assert_eq!(ring.copy(&[2; 32]), Some(&copy(2).key));
+    assert!(ring.copy(&[4; 32]).is_none());
+    // Twice, or in another order: another text for the same ring.
+    let entry = 100;
+    let head = bytes.len() - 3 * entry;
+    let twice = [&bytes[..head + entry], &bytes[head..head + entry]].concat();
+    let turned = [
+        &bytes[..head],
+        &bytes[head + entry..],
+        &bytes[head..head + entry],
+    ]
+    .concat();
+    for bad in [
+        &twice[..],
+        &turned,
+        &bytes[..bytes.len() - 1],
+        &[],
+        &bytes[1..],
+    ] {
+        assert!(Ring::from_bytes(bad).is_err());
+    }
+    let ear = Ear::new(ring, 60);
+    let kept = ear.to_bytes().unwrap();
+    assert_eq!(Ear::from_bytes(&kept), Ok(ear.clone()));
+    assert_eq!(ear.left(u64::MAX), 3_600, "not begun");
+    let mut old = ear;
+    old.plays(&[1; 32], 0);
+    assert_eq!(old.left(u64::MAX), 0);
+    old.plays(&[1; 32], u64::MAX);
+    assert_eq!(old.left(0), 0);
+
+    let rules = rules();
+    let file = |bytes| Some(FileRef { id: [9; 32], bytes });
+    let mut good = hour(1);
+    good.work = file(300);
+    good.check(&rules).unwrap();
+    let text = good.to_bytes().unwrap();
+    assert_eq!(Offer::from_bytes(&text), Ok(good.clone()));
+    let bad: &[&dyn Fn(&mut Offer)] = &[
+        &|o| o.work = None,
+        &|o| o.work = file(262_145),
+        &|o| {
+            o.sample = Some(FileRef {
+                id: [8; 32],
+                bytes: 9,
+            })
+        },
+        &|o| o.corner = Some(3),
+        &|o| o.label = Some(1),
+        &|o| o.ticket = Some(1_441),
+    ];
+    for change in bad {
+        let mut o = good.clone();
+        change(&mut o);
+        assert!(o.check(&rules).is_err(), "{o:?}");
+    }
+    let mut service = good.clone();
+    (service.kind, service.category) = (Kind::Service, 40);
+    assert!(service.check(&rules).is_err());
+    // A copy for listening: beside a work, and another file than it.
+    let mut copied = song([1; 32]);
+    copied.listen = file(9);
+    assert_eq!(copied.check(&rules), Err(Fault::Field("listen")));
+    copied.work = file(9);
+    assert_eq!(copied.check(&rules), Err(Fault::Field("listen")));
+    copied.work = Some(FileRef {
+        id: [8; 32],
+        bytes: 9,
+    });
+    copied.check(&rules).unwrap();
+    copied.listen = file(rules.file_bytes + 1);
+    assert_eq!(copied.check(&rules), Err(Fault::Field("listen")));
+
+    let rounds = capita_hostile::rounds(40_000);
+    capita_hostile::feed("ring", &[bytes], rounds, |b| {
+        if let Ok(r) = Ring::from_bytes(b) {
+            assert_eq!(r.to_bytes(), b);
+        }
+    });
+    capita_hostile::feed("ear", &[kept], rounds, |b| {
+        if let Ok(e) = Ear::from_bytes(b) {
+            assert_eq!(Ear::from_bytes(&e.to_bytes().unwrap()), Ok(e));
+        }
+    });
+    capita_hostile::feed("ticket", &[text], rounds, |b| {
+        if let Ok(o) = Offer::from_bytes(b) {
+            assert_eq!(o.to_bytes().unwrap(), b);
+        }
+    });
+}

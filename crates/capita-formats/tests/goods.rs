@@ -13,7 +13,7 @@
 #[path = "../../capita-safe/tests/samples/mod.rs"]
 mod samples;
 
-use capita_formats::{audiobook, make, Beside, Good, Kind, Role, Rules, Said};
+use capita_formats::{audiobook, listening, make, Beside, Good, Kind, Role, Rules, Said};
 use capita_hostile::{feed, rounds};
 use capita_safe::zipped::{unzip, zip, Piece, USUAL};
 use image::{DynamicImage, GenericImageView, ImageFormat, Rgb, RgbImage};
@@ -116,6 +116,65 @@ fn wav(rate: u32, channels: u16, seconds: f32, tone: f32) -> Vec<u8> {
     out.extend((note.len() as u32).to_le_bytes());
     out.extend(note);
     out
+}
+
+#[test]
+fn a_listening_copy_is_the_same_sound_and_at_most_half_as_exact() {
+    let song = |rules: &Rules, channels| {
+        let from = wav(44_100, channels, 20.0, 440.0);
+        let good = make("song.wav", &from, &Beside::default(), &[], rules).unwrap();
+        file(&good, Role::Work).to_vec()
+    };
+    let work = song(&rules(), 2);
+    let good = listening(&work, &rules()).unwrap();
+    assert_eq!(roles(&good), [Role::Listening]);
+    let copy = file(&good, Role::Listening);
+    // 96 of 192 kbit/s, 20 seconds
+    assert!((235_000..250_000).contains(&copy.len()), "{}", copy.len());
+    capita_safe::gate::pass("song.mp3", copy, &capita_safe::forbidden::NoList).unwrap();
+    let print = |b: &[u8]| capita_prints::Prints::of(b).unwrap().sound.unwrap();
+    let alike = print(copy).similarity(&print(&work));
+    assert!(alike > capita_core::types::Share::from_ppm(900_000).unwrap());
+    // the same copy again: it is locked with the same key after a break
+    assert_eq!(
+        file(&listening(&work, &rules()).unwrap(), Role::Listening),
+        copy
+    );
+    // one channel, and a work that is hardly better than the rule
+    assert!(
+        file(
+            &listening(&song(&rules(), 1), &rules()).unwrap(),
+            Role::Listening
+        )
+        .len()
+            < 130_000
+    );
+    let poor = Rules {
+        kbps: 96,
+        ..rules()
+    };
+    let copy = listening(&song(&poor, 2), &rules()).unwrap();
+    assert!(file(&copy, Role::Listening).len() < 130_000);
+    // no copy of a copy without end, and of nothing else
+    let mut last = work;
+    let code = loop {
+        match listening(&last, &rules()) {
+            Ok(good) => last = file(&good, Role::Listening).to_vec(),
+            Err(e) => break e.code,
+        }
+    };
+    assert_eq!(code, "weak-sound");
+    assert_eq!(
+        listening(&wav(8_000, 1, 2.0, 440.0), &rules())
+            .unwrap_err()
+            .code,
+        "other-sound"
+    );
+    let closed = Rules {
+        kinds: Vec::new(),
+        ..rules()
+    };
+    assert_eq!(listening(&last, &closed).unwrap_err().code, "closed");
 }
 
 #[test]

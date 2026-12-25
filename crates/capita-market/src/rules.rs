@@ -27,6 +27,20 @@ impl CornerRules {
     }
 }
 
+/// The values of listening tickets (`market.tickets.*`, ADR 0154).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TicketRules {
+    /// `longest`: minutes of a ticket at most.
+    pub longest: u16,
+    /// `off_within`: seconds after its purchase in which a ticket's price
+    /// comes off another purchase.
+    pub off_within: u64,
+    /// `goods.earnings_hold` in seconds: so old has a work to be in the
+    /// registry to be heard with a ticket. The earnings of a new work wait
+    /// so long for somebody to object; those of a ticket do not.
+    pub hold: u64,
+}
+
 /// See the module.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MarketRules {
@@ -67,6 +81,8 @@ pub struct MarketRules {
     pub effort_fee: u64,
     /// `market.corner.*`.
     pub corner: CornerRules,
+    /// `market.tickets.*`.
+    pub tickets: TicketRules,
 }
 
 #[cfg(feature = "rulefile")]
@@ -86,6 +102,8 @@ impl MarketRules {
         }
         let size = |n: u32| usize::try_from(n).unwrap_or(usize::MAX);
         let (m, o) = (&set.market, &set.market.offers);
+        let t = &m.tickets;
+        let longest = t.longest.value.0.secs().checked_div(60).unwrap_or(0);
         Ok(Self {
             open: m.open.value,
             days: o.days.value,
@@ -118,6 +136,11 @@ impl MarketRules {
                 most: m.corner.most.value,
                 step: m.corner.step.value.0.cents(),
                 seller_file_bytes: u64::from(m.corner.seller_file_bytes.value),
+            },
+            tickets: TicketRules {
+                longest: u16::try_from(longest).map_err(|e| e.to_string())?,
+                off_within: t.off_within.value.0.secs(),
+                hold: set.goods.earnings_hold.value.0.secs(),
             },
         })
     }

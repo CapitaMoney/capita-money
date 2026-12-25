@@ -25,6 +25,7 @@
 //! | op | request | files | answer |
 //! |---|---|---|---|
 //! | `ready` | `name`, `beside`, `subtitles` (lengths), `rules` | the file, its subtitles | `good`: `kind`, `facts`, `notes`, `files` with `role`, `ending`, `mime`, `bytes`, `sha256`; then their bytes |
+//! | `listen` | `rules` | the MP3 on sale | as `ready`: the copy for listening tickets (ADR 0154) |
 //! | `pass` | `name` | the file | `seen`: `sha256`, `hosts` its links lead to |
 //!
 //! A file that is not taken: `refused` with `code` and `words`. A message
@@ -52,6 +53,9 @@ enum Ask {
         beside: Beside,
         #[serde(default)]
         subtitles: Vec<usize>,
+        rules: Rules,
+    },
+    Listen {
         rules: Rules,
     },
     Pass {
@@ -122,6 +126,25 @@ fn ready(
     Ok(good)
 }
 
+fn made(good: Good) -> Vec<u8> {
+    let one = |f: &Made| {
+        json!({
+            "role": f.role,
+            "ending": f.ending,
+            "mime": f.mime,
+            "bytes": f.bytes.len(),
+            "sha256": sha256(&f.bytes),
+        })
+    };
+    let head = json!({ "good": {
+        "kind": good.kind,
+        "facts": good.facts,
+        "notes": good.notes,
+        "files": good.files.iter().map(one).collect::<Value>(),
+    } });
+    answer(&head, good.files)
+}
+
 fn answer(head: &Value, files: Vec<Made>) -> Vec<u8> {
     let head = head.to_string();
     let mut out = u32::try_from(head.len())
@@ -160,24 +183,8 @@ pub fn run(message: &[u8]) -> Vec<u8> {
             beside,
             subtitles,
             rules,
-        } => ready(&name, &beside, &subtitles, &rules, files).map(|good| {
-            let one = |f: &Made| {
-                json!({
-                    "role": f.role,
-                    "ending": f.ending,
-                    "mime": f.mime,
-                    "bytes": f.bytes.len(),
-                    "sha256": sha256(&f.bytes),
-                })
-            };
-            let head = json!({ "good": {
-                "kind": good.kind,
-                "facts": good.facts,
-                "notes": good.notes,
-                "files": good.files.iter().map(one).collect::<Value>(),
-            } });
-            answer(&head, good.files)
-        }),
+        } => ready(&name, &beside, &subtitles, &rules, files).map(made),
+        Ask::Listen { rules } => capita_formats::listening(files, &rules).map(made),
     };
     done.unwrap_or_else(|said| answer(&json!({ "refused": said }), Vec::new()))
 }

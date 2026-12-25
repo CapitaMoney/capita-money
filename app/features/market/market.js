@@ -20,6 +20,7 @@ import { small } from "./photo.js";
 import { goods as makeGoods } from "./goods.js";
 import { PREFIX, upload } from "./upload.js";
 import { ageFor, mostly, suggest } from "./packages.js";
+import { tickets } from "./tickets.js";
 
 const enc = new TextEncoder();
 const fail = (code, about = "") => Object.assign(new Error(`market: ${code}`), { code, about });
@@ -103,7 +104,11 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
   async function change({ put = [], end = [] }, photos = []) {
     const challenge = await ask("draft", me(), D.keyRaw(), JSON.stringify({ put, end }));
     const proof = await D.prove(challenge, "Change your offers");
-    return told(await read("publish", proofBytes(proof), photos));
+    const hosts = told(await read("publish", proofBytes(proof), photos));
+    // Listening tickets open what is on the shelf now. The list stands
+    // without it; `round` tries again.
+    await listen.giveRing().catch(() => {});
+    return hosts;
   }
   /** One host is enough: they hand offers on to each other, and `renew` repeats it. */
   function told(hosts) {
@@ -188,7 +193,9 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
   /** Whether a buyer of this offer needs keys: of the work, or of all works of a package. */
   const isLocked = (offer) => !!(offer?.work || offer?.parts?.length);
   /** The own works a package can hold: on sale alone, with their file, not taken down. */
-  const single = async () => (await read("own", me())).filter((o) => !o.removed && o.offer.kind === "work" && o.offer.work && !o.offer.parts?.length).map((o) => o.offer);
+  const single = async () => (await read("own", me())).filter((o) => !o.removed && o.offer.kind === "work" && o.offer.work && !o.offer.parts?.length && !o.offer.ticket).map((o) => o.offer);
+
+  const listen = tickets({ rules, ask, read, lookOver, change, single, kept, keep, goods, me, selling, engine: () => engine });
 
   // ---------------------------------------------------------------- buying
 
@@ -233,7 +240,7 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
     return all;
   }
 
-  return Object.freeze({
+  const engine = Object.freeze({
     /** Whether the rules let anybody buy and sell (`market.open`). */
     isOpen: () => rules.open,
     rules,
@@ -526,7 +533,7 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
     // ------------------------------------------------------------ buying
 
     /** Cents of a Capita an offer costs delivered this way ("digital", "pick-up", "shipping"). */
-    cost: ({ seller, hash }, way) => ask("cost", seller, hash, way),
+    cost: ({ seller, hash }, way) => ask("cost", seller, hash, way, undefined),
     /**
      * Buys: `choice` = { delivery, country, address, note, cost } – `cost` is
      * what the screen showed; another price is refused. The Capita are held
@@ -540,23 +547,36 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
      * answered, with `again: true`. That is asked once more when the number
      * of the new payment is set: what comes later cannot come beside it
      * (core/device.js `act`).
+     *
+     * `choice.ticket`: the order of a listening ticket whose price comes off
+     * (`keep` asks for it). The order's number is then the same each time,
+     * so the ledger takes it once; a payment under way is never forgotten.
      */
-    async buy({ seller, hash }, { cost, ...choice }) {
+    async buy({ seller, hash, offer }, { cost, ...choice }) {
+      if (choice.ticket && offer) {
+        const there = await late({ seller, item: offer.id });
+        if (there) {
+          const told = await letter(there.order).then(() => true, () => false);
+          return { ...there, again: true, told };
+        }
+      }
       const pay = await read("order", JSON.stringify({ buyer: me(), seller, hash, ...choice }));
       const found = async (sale) => {
         try { await letter(sale.order); } catch { return { ...sale, again: true, told: false }; }
         return { ...sale, again: true, told: true };
       };
+      const underWay = unseen().includes(pay.order);
+      const forget = async () => { if (!underWay) await ask("forget", pay.order); };
       let before;
       try {
         before = await late(pay);
         if (!before && pay.amount !== cost) throw fail("price", String(pay.amount));
-      } catch (e) { await ask("forget", pay.order); throw e; }
+      } catch (e) { await forget(); throw e; }
       if (before) {
-        await ask("forget", pay.order);
+        await forget();
         return found(before);
       }
-      const earlier = unseen();
+      const earlier = unseen().filter((o) => o !== pay.order);
       mark(pay.order, true);
       flag("unseen", pay.order, true);
       const words = { ...pay, seller: fromHex(pay.seller), item: fromHex(pay.item), order: fromHex(pay.order) };
@@ -622,7 +642,12 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
         try { await letter(order); } catch { /* not paid (yet), or no host: the next round */ }
       }
       await this.sync();
+      if (listen.ringIsOwed()) await listen.giveRing().catch(() => {});
       return untold();
     },
+
+    // --------------------------------------------- listening tickets (tickets.js)
+    ...listen.calls,
   });
+  return engine;
 }

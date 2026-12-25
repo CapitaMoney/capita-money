@@ -114,6 +114,7 @@ fn post() -> Choice {
         address: "Erika Muster, 1 Rue, Paris".into(),
         note: "bitte klingeln".into(),
         buyer: account(2),
+        ticket: None,
     }
 }
 
@@ -420,6 +421,7 @@ async fn a_digital_work_has_to_be_in_the_registry() {
         address: String::new(),
         note: String::new(),
         buyer: account(2),
+        ticket: None,
     };
     let order = buys.order(&seller.account, &found[0].hash, choice.clone());
     assert_eq!(order.await.unwrap().amount, 1);

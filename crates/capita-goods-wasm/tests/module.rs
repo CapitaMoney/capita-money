@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 fn rules() -> Value {
     json!({
         "kinds": ["sound", "pictures", "things", "practical", "video"], "kbps": 192,
-        "speech_kbps": 64, "taste": 30, "sizes": [2560, 1080], "preview": 480,
+        "speech_kbps": 64, "listen_kbps": 96, "taste": 30, "sizes": [2560, 1080], "preview": 480,
         "overlap": 10, "file_bytes": 105_000_000, "sample_bytes": 5_000_000,
     })
 }
@@ -121,4 +121,19 @@ fn a_message_that_is_none_is_answered_and_stops_nothing() {
         other[n] ^= 0x20;
         let _ = run(&other);
     }
+}
+
+#[test]
+fn a_work_becomes_its_listening_copy() {
+    let (_, work) = ready("song.wav", &wav());
+    let (head, _) = ready("song.wav", &wav());
+    let long = head["good"]["files"][0]["bytes"].as_u64().unwrap();
+    let work = &work[..usize::try_from(long).unwrap()];
+    let ask_for = json!({ "op": "listen", "rules": rules() });
+    let (head, copy) = ask(&ask_for, &[work]);
+    assert_eq!(head["good"]["files"][0]["role"], "listening");
+    assert_eq!(head["good"]["files"][0]["bytes"], copy.len());
+    assert!(copy.len() < work.len());
+    let (head, _) = ask(&ask_for, &[b"no sound"]);
+    assert_eq!(head["refused"]["code"], "other-sound");
 }

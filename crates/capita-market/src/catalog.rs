@@ -853,9 +853,10 @@ impl<K: Keep> Catalog<K> {
 /// and says why the first of them does not.
 fn together(offers: &mut BTreeMap<Hash, Arc<Offer>>, rules: &MarketRules) -> Result<(), Fault> {
     let alone: BTreeMap<_, _> = offers.values().map(|o| (o.id, o.clone())).collect();
+    let heard = offers.values().any(|o| o.listen.is_some());
     let mut whole = Ok(());
     offers.retain(|_, o| {
-        let fits = o.goes_with(&rules.ages, |id| alone.get(id).map(Arc::as_ref));
+        let fits = o.goes_with(&rules.ages, |id| alone.get(id).map(Arc::as_ref), heard);
         let stays = fits.is_ok();
         if whole.is_ok() {
             whole = fits;

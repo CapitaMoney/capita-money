@@ -104,6 +104,8 @@ pub struct Rules {
     pub kbps: u32,
     /// `formats.sound.speech_kbps`: the same for one voice in an audiobook.
     pub speech_kbps: u32,
+    /// `formats.sound.listen_kbps`: the copy for listening tickets.
+    pub listen_kbps: u32,
     /// `formats.sound.taste`: seconds of a free taste.
     pub taste: u32,
     /// `formats.pictures.sizes`: longest sides of the smaller copies.
@@ -137,6 +139,7 @@ impl Rules {
             kinds: f.kinds.value.iter().map(kind).collect::<Result<_, _>>()?,
             kbps: f.sound.kbps.value,
             speech_kbps: f.sound.speech_kbps.value,
+            listen_kbps: f.sound.listen_kbps.value,
             taste: u32::try_from(f.sound.taste.value.0.secs()).map_err(|e| e.to_string())?,
             sizes: f.pictures.sizes.value.clone(),
             preview: f.pictures.preview.value,
@@ -200,6 +203,8 @@ pub enum Role {
     Preview,
     /// A short piece to try before the sale; free.
     Taste,
+    /// The copy somebody with a listening ticket hears.
+    Listening,
     /// Subtitles in this language, for a player in a browser.
     Subtitles(String),
 }
@@ -218,6 +223,7 @@ impl Role {
             Self::OnePiece => "-one-piece".into(),
             Self::Preview => "-preview".into(),
             Self::Taste => "-taste".into(),
+            Self::Listening => "-listening".into(),
             Self::Subtitles(l) => format!(".{l}"),
         }
     }
@@ -362,6 +368,18 @@ pub fn audiobook(parts: &[(String, &[u8])], beside: &Beside, rules: &Rules) -> R
     })
 }
 
+/// The copy for listening tickets (ADR 0154) of a sound that is on sale:
+/// `work` is the MP3 a buyer gets.
+///
+/// # Errors
+/// As [`make`]; „weak-sound": the work itself is no better than a copy.
+pub fn listening(work: &[u8], rules: &Rules) -> Result<Good, Said> {
+    guarded(|| {
+        open(Kind::Sound, rules)?;
+        fits(sound::listening(work, rules)?, rules)
+    })
+}
+
 fn guarded(work: impl FnOnce() -> Result<Good, Said>) -> Result<Good, Said> {
     catch_unwind(AssertUnwindSafe(work))
         .unwrap_or_else(|_| Err(Refusal::damaged("its reader gave up").into()))
@@ -397,7 +415,10 @@ fn fits(mut good: Good, rules: &Rules) -> Result<Good, Said> {
             million(f.bytes.len()),
             million(limit)
         );
-        if matches!(f.role, Role::Work | Role::Part(_) | Role::A4 | Role::Letter) {
+        if matches!(
+            f.role,
+            Role::Work | Role::Part(_) | Role::A4 | Role::Letter | Role::Listening
+        ) {
             return Err(Said::new("too-large", words));
         }
         left_out.push(Said::new(

@@ -47,6 +47,8 @@ fn text_of_rules() -> String {
             "withoutId": c.without_id.value, "places": c.places.value, "most": c.most.value,
             "step": 1, "sellerFileBytes": c.seller_file_bytes.value, "showIdWithinDays": 60,
         },
+        "tickets": { "longestMinutes": 1_440, "offWithinDays": 14 },
+        "earningsHoldDays": 14,
         "chainFreshSecs": 60, "chainStaleSecs": 600,
     })
     .to_string()
@@ -138,8 +140,8 @@ async fn sell_find_order_and_answer_in_text() {
     assert_eq!(buys.photo(seen.as_str().unwrap()).await.unwrap(), photo(1));
     assert_eq!(buys.find(r#"{"sort":"x"}"#).unwrap_err().code, "app");
     let hash = one["hash"].as_str().unwrap();
-    assert_eq!(buys.cost(&me, hash, "shipping"), Ok(10_300));
-    assert_eq!(code(buys.cost(&me, hash, "digital")).0, "field");
+    assert_eq!(buys.cost(&me, hash, "shipping", None), Ok(10_300));
+    assert_eq!(code(buys.cost(&me, hash, "digital", None)).0, "field");
 
     let mut order = json!({
         "buyer": hex(&buyer.account), "seller": me, "hash": hash, "delivery": "shipping", "country": "FR",

@@ -30,7 +30,7 @@ export const RULES = Object.freeze({
   /** How a seller's files are made ready (`formats.*`), as crates/capita-formats reads it. */
   formats: Object.freeze({
     kinds: Object.freeze(["sound", "pictures", "things", "practical", "video"]),
-    kbps: 192, speech_kbps: 64, taste: 30, sizes: Object.freeze([1080, 2560]), preview: 480, overlap: 10,
+    kbps: 192, speech_kbps: 64, listen_kbps: 96, taste: 30, sizes: Object.freeze([1080, 2560]), preview: 480, overlap: 10,
   }),
   /** Whose signed note takes an offer down (`market.offers.guards`). */
   guards: Object.freeze([]),
@@ -52,6 +52,16 @@ export const RULES = Object.freeze({
     needsEmail: true,
     /** All files of such a seller (bytes). */
     sellerFileBytes: 500000000,
+  }),
+  /** Listening tickets (`market.tickets.*`, ADR 0154). */
+  tickets: Object.freeze({
+    /** Proposed to a seller: minutes, and cents. */
+    lengthMinutes: 60,
+    price: 10,
+    /** Minutes of a ticket at most. */
+    longestMinutes: 1440,
+    /** Days in which its price comes off one purchase („keep this song"). */
+    offWithinDays: 14,
   }),
   /** Seconds an account read from the ledger counts (`chat.chain_fresh_secs`, `chat.chain_stale_secs`). */
   chainFreshSecs: 60,
