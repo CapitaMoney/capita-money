@@ -34,6 +34,9 @@ const CLOSED: &[&str] = &[
     "textarea",
 ];
 
+/// Endings of what is looked at as a page.
+const PAGES: [&str; 7] = ["xhtml", "html", "htm", "xml", "opf", "ncx", "smil"];
+
 /// What was found in a good e-book.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Book {
@@ -89,7 +92,7 @@ pub fn check(pieces: &[Piece]) -> Result<Book, Refusal> {
         let ending = gate::ending(&p.name);
         match ending.as_str() {
             _ if p.name == "mimetype" => {}
-            "xhtml" | "html" | "htm" | "xml" | "opf" | "ncx" | "smil" => page(p, &mut out)?,
+            e if PAGES.contains(&e) => page(p, &mut out)?,
             "svg" => {
                 svg::check(&p.bytes, &mut |b| gate::picture(b).map(|_| ()))?;
             }
@@ -177,9 +180,13 @@ fn page(piece: &Piece, out: &mut Book) -> Result<(), Refusal> {
         match part {
             Part::Open(tag) => {
                 let name = tag.local().to_ascii_lowercase();
+                // a style is letters alone: something between them could
+                // hide them from this look
+                if path.last() == Some(&true) {
+                    return Err(active("something inside a style"));
+                }
                 element(tag, &name, out)?;
                 path.push(name == "style");
-                css.clear();
             }
             Part::Text(t) if path.last() == Some(&true) => css.push_str(t),
             Part::Text(_) => {}
@@ -203,6 +210,26 @@ fn element(tag: &Tag, name: &str, out: &mut Book) -> Result<(), Refusal> {
     if name == "meta" && refresh {
         return Err(active("a page that leads elsewhere by itself"));
     }
+    // what a piece is says this list, not its name: a page must not hide
+    // behind the name of something that is not looked at as one
+    if let Some(kind) = tag.only("media-type")? {
+        let kind = kind.to_ascii_lowercase();
+        let to = tag.only("href")?.or(tag.only("full-path")?);
+        let named = to.map(|t| gate::ending(t.split(['#', '?']).next().unwrap_or_default()));
+        let named = named.unwrap_or_default();
+        let fits = if kind.contains("script") {
+            return Err(active(&kind));
+        } else if kind.contains("css") {
+            named == "css"
+        } else if kind.contains("ml") {
+            PAGES.contains(&named.as_str()) || named == "svg"
+        } else {
+            true
+        };
+        if !fits && (name == "item" || name == "rootfile") {
+            return Err(unknown(to.unwrap_or_default()));
+        }
+    }
     // drawings that change an address while they move
     let moves = matches!(
         name,
@@ -216,6 +243,10 @@ fn element(tag: &Tag, name: &str, out: &mut Book) -> Result<(), Refusal> {
                 return Err(active(name));
             }
             "style" => style(value)?,
+            // where all other addresses begin
+            "base" if !is_inside(value) => return Err(outside(value)),
+            // colours of a drawing
+            _ if value.to_ascii_lowercase().contains("url(") => style(value)?,
             "srcdoc" | "formaction" | "action" | "ping" | "manifest" => return Err(active(&key)),
             "href" if name == "a" || name == "area" || name == "reference" => {
                 if !is_inside(value) {
@@ -249,16 +280,23 @@ fn element(tag: &Tag, name: &str, out: &mut Book) -> Result<(), Refusal> {
 
 /// Looks at a style sheet: addresses in it stay inside the book.
 fn style(css: &str) -> Result<(), Refusal> {
-    // notes may part a word, and `\75rl(` is `url(` for a browser
-    let mut plain = String::with_capacity(css.len());
+    // notes may part a word; and what looks like one may stand in quotes
+    // and hide what lies between: both readings have to be good
+    let mut without = String::with_capacity(css.len());
     let mut rest = css;
     while let Some((before, after)) = rest.split_once("/*") {
-        plain.push_str(before);
+        without.push_str(before);
         rest = after.split_once("*/").map_or("", |(_, r)| r);
     }
-    plain.push_str(rest);
-    // capital letters written as numbers become small ones as well
-    let small = unescaped(&plain.to_ascii_lowercase());
+    without.push_str(rest);
+    style_as_read(css)?;
+    style_as_read(&without)
+}
+
+fn style_as_read(css: &str) -> Result<(), Refusal> {
+    // `\75rl(` is `url(` for a browser; capital letters written as numbers
+    // become small ones as well
+    let small = unescaped(&css.to_ascii_lowercase());
     for word in [
         "expression(",
         "behavior:",
@@ -276,7 +314,7 @@ fn style(css: &str) -> Result<(), Refusal> {
         inside_style(to)?;
         rest = tail;
     }
-    // @import and image-set take an address without `url(`
+    // these take an address without `url(`
     let mut rest = small.as_str();
     while let Some((_, after)) = rest.split_once("@import") {
         let (to, tail) = after.split_once(';').unwrap_or((after, ""));
@@ -285,9 +323,19 @@ fn style(css: &str) -> Result<(), Refusal> {
         }
         rest = tail;
     }
-    if let Some((_, after)) = small.split_once("image-set(") {
-        if after.contains("//") {
-            return Err(outside("image-set"));
+    for word in ["image-set(", "image(", "src("] {
+        let mut rest = small.as_str();
+        while let Some((_, after)) = rest.split_once(word) {
+            let end = after.find([';', '}']).unwrap_or(after.len());
+            let (all, tail) = after.split_at_checked(end).unwrap_or((after, ""));
+            for quote in ['"', '\''] {
+                // every second piece stands in quotes
+                for said in all.split(quote).skip(1).step_by(2) {
+                    // `type("image/png")`, and addresses in the book
+                    inside_style(said)?;
+                }
+            }
+            rest = tail;
         }
     }
     Ok(())

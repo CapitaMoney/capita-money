@@ -144,7 +144,7 @@ pub fn unpacked(pieces: &[Piece]) -> Result<&[u8], Refusal> {
         walk(&list.bytes, &mut |part| {
             if let Part::Open(tag) = part {
                 if tag.local() == "rootfile" && name.is_none() {
-                    name = tag.get("full-path").map(str::to_owned);
+                    name = tag.only("full-path")?.map(str::to_owned);
                 }
             }
             Ok(())

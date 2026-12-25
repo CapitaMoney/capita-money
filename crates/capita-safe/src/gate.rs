@@ -587,14 +587,14 @@ fn model(pieces: &[Piece]) -> Result<(), Refusal> {
                     let crate::xml::Part::Open(tag) = part else {
                         return Ok(());
                     };
-                    let leaves = tag.get("TargetMode").is_some_and(|m| m != "Internal");
-                    let to = ["Target", "path"].iter().find_map(|k| tag.get(k));
-                    match to {
-                        Some(to) if leaves || !crate::is_inside(to) => Err(Refusal::new(
+                    let leaves = tag.only("TargetMode")?.is_some_and(|m| m != "Internal");
+                    let mut to = tag.plain().filter(|(k, _)| matches!(*k, "Target" | "path"));
+                    match to.find(|(_, to)| leaves || !crate::is_inside(to)) {
+                        Some((_, to)) => Err(Refusal::new(
                             "outside",
                             format!("the model loads something from outside: {}", quoted(to)),
                         )),
-                        _ => Ok(()),
+                        None => Ok(()),
                     }
                 })?;
             }

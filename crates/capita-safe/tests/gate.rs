@@ -448,3 +448,101 @@ fn no_file_breaks_the_gate() {
         }
     });
 }
+
+/// Two readings of one file, as a review of the makers found them.
+#[test]
+fn e_books_that_say_one_thing_and_do_another() {
+    for (body, name) in [
+        ("<style>@import url(http://x);<b/></style>", "script"),
+        (
+            "<style>a{content:'/*';background:url(http://x);b:'*/'}</style>",
+            "outside",
+        ),
+        ("<style>@import/* */'http://x';</style>", "outside"),
+        (
+            "<style>a{b:image-set('a.png' 1x)}c{b:image-set('http:x' 1x)}</style>",
+            "outside",
+        ),
+        (
+            "<style>a{b:image-set('a.png' type('image/png'))}</style>",
+            "good",
+        ),
+        (
+            "<style>/* from http://x.example */ @namespace e 'http://y'; p{color:red}</style>",
+            "good",
+        ),
+        ("<p xml:base=\"http://x/\"/>", "outside"),
+        ("<rect fill=\"URL(http://x)\"/>", "outside"),
+    ] {
+        assert_eq!(code("a.epub", &epub_with(body, &[])), name, "{body}");
+    }
+    let item = |href: &str, kind: &str| {
+        format!(
+            "<package><manifest><item href=\"{href}\" media-type=\"{kind}\"/></manifest></package>"
+        )
+    };
+    for (href, kind, name) in [
+        ("a.txt", "application/xhtml+xml", "unknown-part"),
+        ("a%2Ehtml", "application/xhtml+xml", "unknown-part"),
+        ("a.html#b", "application/xhtml+xml", "good"),
+        ("a.svg", "image/svg+xml", "good"),
+        ("a.txt", "text/css", "unknown-part"),
+        ("a.js", "text/javascript", "script"),
+        ("a.png", "image/png", "good"),
+    ] {
+        let list = item(href, kind);
+        let book = epub_with("", &[("b.opf", &list)]);
+        assert_eq!(code("a.epub", &book), name, "{list}");
+    }
+}
+
+#[test]
+fn names_in_a_pdf_are_free_and_drawings_end() {
+    let empty = || Stream::new(dictionary! {}, b"0 0 1 1 re f".to_vec());
+    let font = |letters: Object| {
+        dictionary! { "Resources" => dictionary! { "Font" => dictionary! {
+            "JS" => dictionary! { "Type" => "Font", "Subtype" => "Type3", "CharProcs" => letters },
+        } } }
+    };
+    let make = |page: &dyn Fn(&mut Document) -> Dictionary| {
+        let mut doc = Document::load_mem(&pdf_with(dictionary! {}, dictionary! {})).unwrap();
+        let more = page(&mut doc);
+        let id = doc.page_iter().next().unwrap();
+        let old = doc.get_object_mut(id).unwrap().as_dict_mut().unwrap();
+        for (key, value) in more {
+            old.set(key, value);
+        }
+        let mut out = Vec::new();
+        doc.save_to(&mut out).unwrap();
+        out
+    };
+    let near = make(&|doc| {
+        let letter = doc.add_object(empty());
+        font(dictionary! { "AA" => letter }.into())
+    });
+    assert_eq!(code("a.pdf", &near), "good");
+    let far = make(&|doc| {
+        let letter = doc.add_object(empty());
+        let letters = doc.add_object(dictionary! { "AA" => letter });
+        font(letters.into())
+    });
+    assert_eq!(code("a.pdf", &far), "good");
+    // a list of names that is used as a page's acts as well
+    let both = make(&|doc| {
+        let act = doc
+            .add_object(dictionary! { "S" => "JavaScript", "JS" => Object::string_literal("x") });
+        let list = doc.add_object(dictionary! { "AA" => act });
+        let mut page = font(list.into());
+        page.set("PieceInfo", list);
+        page
+    });
+    assert_eq!(code("a.pdf", &both), "starts-programs");
+    let circle = make(&|doc| {
+        let id = doc.new_object_id();
+        let names = dictionary! { "XObject" => dictionary! { "F" => id } };
+        let form = dictionary! { "Subtype" => "Form", "Resources" => names.clone() };
+        doc.set_object(id, Stream::new(form, b"/F Do".to_vec()));
+        dictionary! { "Resources" => names }
+    });
+    assert_eq!(code("a.pdf", &circle), "bomb");
+}

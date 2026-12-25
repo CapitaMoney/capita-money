@@ -30,6 +30,19 @@ const CLOSED: &[&[u8]] = &[
     b"XFA",
 ];
 
+/// Lists whose keys are names somebody chose: a letter may be called `AA`.
+const LISTS_OF_NAMES: &[&[u8]] = &[
+    b"CharProcs",
+    b"ColorSpace",
+    b"Colorants",
+    b"ExtGState",
+    b"Font",
+    b"Pattern",
+    b"Properties",
+    b"Shading",
+    b"XObject",
+];
+
 /// What a click or opening the file may do: go to a page, or to the web if
 /// somebody clicks.
 const ACTIONS: &[&[u8]] = &[b"GoTo", b"Named", b"URI"];
@@ -71,8 +84,20 @@ pub fn check(bytes: &[u8]) -> Result<Pdf, Refusal> {
     }
     let mut all = 0u64;
     let trailer = Object::Dictionary(doc.trailer.clone());
-    for object in doc.objects.values().chain([&trailer]) {
-        look(&doc, object, &mut out, 0)?;
+    let names = lists_of_names(&doc);
+    for (id, object) in doc
+        .objects
+        .iter()
+        .map(|(i, o)| (Some(i), o))
+        .chain([(None, &trailer)])
+    {
+        match object {
+            // nothing in it is an order, only what the names stand for
+            Object::Dictionary(d) if id.is_some_and(|i| names.contains(i)) => d
+                .iter()
+                .try_for_each(|(_, value)| look(&doc, value, &mut out, 0))?,
+            other => look(&doc, other, &mut out, 0)?,
+        }
         if let Object::Stream(s) = object {
             // a stream in another file
             if s.dict.has(b"F") {
@@ -84,7 +109,49 @@ pub fn check(bytes: &[u8]) -> Result<Pdf, Refusal> {
             }
         }
     }
+    crate::drawn::check(&doc)?;
     Ok(out)
+}
+
+/// Pieces that are nothing but such a list: never a page, a form or an act.
+fn lists_of_names(doc: &Document) -> BTreeSet<lopdf::ObjectId> {
+    let mut lists = BTreeSet::new();
+    let mut others = BTreeSet::new();
+    for object in doc.objects.values() {
+        let mut open = vec![(object, 0usize)];
+        while let Some((object, deep)) = open.pop() {
+            let deeper = deep.saturating_add(1);
+            if deep > DEEPEST {
+                continue;
+            }
+            let dict = match object {
+                Object::Array(all) => {
+                    others.extend(all.iter().filter_map(|o| o.as_reference().ok()));
+                    open.extend(all.iter().map(|o| (o, deeper)));
+                    continue;
+                }
+                Object::Dictionary(d) => d,
+                Object::Stream(s) => &s.dict,
+                _ => continue,
+            };
+            for (key, value) in dict {
+                if let Ok(id) = value.as_reference() {
+                    if LISTS_OF_NAMES.contains(&key.as_slice()) {
+                        lists.insert(id);
+                    } else {
+                        others.insert(id);
+                    }
+                }
+                open.push((value, deeper));
+            }
+        }
+    }
+    others.extend(
+        doc.trailer
+            .iter()
+            .filter_map(|(_, o)| o.as_reference().ok()),
+    );
+    lists.difference(&others).copied().collect()
 }
 
 fn open(bytes: &[u8]) -> Result<Document, Refusal> {
@@ -196,7 +263,12 @@ fn dictionary(doc: &Document, d: &Dictionary, out: &mut Pdf, deep: usize) -> Res
         if let Some(closed) = CLOSED.iter().find(|c| **c == key.as_slice()) {
             return Err(starts(closed));
         }
-        look(doc, value, out, deep)?;
+        match value {
+            Object::Dictionary(d) if LISTS_OF_NAMES.contains(&key.as_slice()) => d
+                .iter()
+                .try_for_each(|(_, value)| look(doc, value, out, deep))?,
+            other => look(doc, other, out, deep)?,
+        }
     }
     if name(b"Subtype").is_some_and(|n| THINGS.contains(&n)) {
         return Err(starts(name(b"Subtype").unwrap_or_default()));
