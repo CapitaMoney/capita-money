@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "capita-phone-net"
+description = "The network part inside the phone app (ADR 0150): capita-chat-net over iroh with direct ways, served to the web view over a bridge; doors for Java (JNI) and Swift (C). Built by app/scripts/build-phone-net.sh."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+publish = false
+
+# As the workspace, but the doors (src/door.rs) export names and take
+# pointers, which is `unsafe`; everywhere else it stays forbidden there.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+arithmetic_side_effects = "deny"
+float_arithmetic = "deny"
+cast_possible_truncation = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+panic = "deny"
+
+[lib]
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[dependencies]
+capita-chat = { path = "../capita-chat" }
+capita-chat-net = { path = "../capita-chat-net" }
+getrandom = "0.4"
+n0-future = "0.3"
+tokio = { version = "1.44", default-features = false, features = ["io-util", "macros", "rt-multi-thread", "sync", "time"] }
+tracing = { version = "0.1", features = ["release_max_level_off"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+
+[dev-dependencies]
+capita-hostile = { workspace = true }
+capita-chat-net = { path = "../capita-chat-net", features = ["test-utils"] }
+capita-keys = { workspace = true, features = ["std"] }
+ed25519-dalek = "2.2.0"
+iroh = { version = "1.6.0", features = ["test-utils"] }
+tokio = { version = "1.44", features = ["full"] }

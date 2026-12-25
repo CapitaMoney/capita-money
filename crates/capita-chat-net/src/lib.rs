@@ -36,12 +36,15 @@
 //!   Sees ciphertext and who sends to whom, never content.
 //! - [`files`]: large files in pieces, from hosts and from other devices
 //!   (ADR 0130).
+//! - [`bridge`]: a network that runs elsewhere – in the native part of the
+//!   phone app – used from the web view (ADR 0150).
 //! - [`live`]: the chain read while the chat runs, by a mailbox from its
 //!   node, by the app from its light client (feature `chain`).
 //! - [`wire`]: the requests and answers as bytes.
 
 #![forbid(unsafe_code)]
 
+pub mod bridge;
 pub mod check;
 pub mod content;
 pub mod error;

@@ -272,6 +272,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
         let mut hosts = BTreeSet::new();
         if let Some(m) = &reach.reach.mailbox {
             transport.learn(m);
+            transport.host(m.key);
             hosts.insert(m.key);
         }
         let node = Self {
@@ -363,6 +364,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
         )?;
         if let Some(m) = &reach.reach.mailbox {
             self.inner.transport.learn(m);
+            self.inner.transport.host(m.key);
             lock(&self.inner.hosts).insert(m.key);
         }
         *self
@@ -376,6 +378,7 @@ impl<T: Transport, C: ChainView + Send + Sync + 'static> Node<T, C> {
     /// Trusts a host (a forum keeper) by its network key.
     pub fn trust_host(&self, hop: &Hop) {
         self.inner.transport.learn(hop);
+        self.inner.transport.host(hop.key);
         lock(&self.inner.hosts).insert(hop.key);
     }
 
