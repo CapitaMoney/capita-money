@@ -2008,12 +2008,15 @@ version = "0.1.0"
 dependencies = [
  "capita-goods",
  "capita-hostile",
+ "capita-safe",
  "clap",
  "hmac 0.12.1",
+ "image",
  "lopdf",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "symphonia",
  "zip",
 ]
 

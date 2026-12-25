@@ -418,12 +418,15 @@ name = "capita-marks"
 version = "0.1.0"
 dependencies = [
  "capita-goods",
+ "capita-safe",
  "clap",
  "hmac",
+ "image",
  "lopdf",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "symphonia",
  "zip",
 ]
 

@@ -862,6 +862,28 @@ impl<'a> Film<'a> {
         Ok(())
     }
 
+    /// Where the pieces of sound lie in `bytes`, the ones it was read from:
+    /// a row for each track of sound, its samples a second beside it.
+    #[must_use]
+    pub fn sounds(&self, bytes: &[u8]) -> Vec<(u32, Vec<Range<usize>>)> {
+        let begins = bytes.as_ptr().addr();
+        let place = |piece: &[u8]| {
+            let at = piece.as_ptr().addr().checked_sub(begins)?;
+            let range = at..at.checked_add(piece.len())?;
+            (range.end <= bytes.len()).then_some(range)
+        };
+        self.tracks
+            .iter()
+            .filter_map(|t| match t.holds {
+                Holds::Sound(_, rate) => Some((
+                    rate,
+                    t.samples.iter().filter_map(|s| place(&s.bytes)).collect(),
+                )),
+                Holds::Pictures(..) => None,
+            })
+            .collect()
+    }
+
     /// Thousandths of a second from the beginning to the end.
     #[must_use]
     pub fn long(&self) -> u64 {

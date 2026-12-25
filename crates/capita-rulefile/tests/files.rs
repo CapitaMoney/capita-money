@@ -859,6 +859,8 @@ fn safety_rules_fit_together() {
         let problem = of(rule, from, to).unwrap_err();
         assert!(problem.contains(&format!("safety.{rule}")), "{problem}");
     }
+    let problem = fixture_with("\"small-part\"", "\"by-post\"").unwrap_err();
+    assert!(problem.contains("marks.handover"), "{problem}");
     of("ages", "[0, 6, 12, 16, 18]", "[0, 18]").unwrap();
     of("check_works", "true", "false").unwrap();
     let both = FIXTURE
