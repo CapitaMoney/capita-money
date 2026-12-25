@@ -128,13 +128,14 @@ impl pallet_capita_market::Goods for Goods {
     }
 }
 
-/// Whether somebody who has not shown an ID may offer works in the 1-cent
-/// corner (rule 36, ADR 0153). Whoever waits to take over an account with
+/// Whether somebody who is not verified, or a new member still in the hold,
+/// may offer works in the 1-cent corner (rule 36, ADR 0153). Whoever waits to take over an account with
 /// this key does not: a shop would stand in the way of that.
 fn without_id(account: &CoreId) -> bool {
     let who = crate::AccountId::from(account.0);
     crate::configs::MarketWithoutId::get()
         && (!crate::configs::MarketCorner::get().needs_email
+            || Capita::has_person(account)
             || pallet_capita_credential::StepsOf::<Runtime>::contains_key(&who, StepKind::Email))
         && !pallet_capita_credential::MoveOf::<Runtime>::contains_key(&who)
 }

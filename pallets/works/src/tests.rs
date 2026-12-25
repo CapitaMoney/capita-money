@@ -2,7 +2,7 @@
 //! Offering, finding, objecting, deciding and the passing of time (ADR
 //! 0058).
 
-use capita_core::types::{AccountId as CoreId, Timestamp};
+use capita_core::types::{AccountId as CoreId, Amount, Timestamp};
 use capita_goods::case::{Check, Finding, Stage, Verdict};
 use capita_goods::fingerprint::ContentHash;
 use capita_goods::sanction::{Action, Offence, Step};
@@ -17,7 +17,9 @@ use sp_core::{ed25519, Pair};
 use sp_runtime::{AccountId32, DispatchError};
 
 use crate::mock::*;
-use crate::{Call, CaseOf, Cases, DueOn, Error, NextCase, Records, Works as Registry};
+use crate::{
+    Buyers, Call, CaseOf, Cases, DueOn, Error, NextCase, Records, Shops, Works as Registry,
+};
 
 const AUTHOR: u8 = 1;
 const OTHER: u8 = 2;
@@ -572,5 +574,195 @@ fn a_work_that_goes_to_who_had_it_first_ends_the_package() {
         assert_eq!(Registry::<Test>::get(COPY).unwrap().seller, cid(OTHER));
         assert!(!Works::for_sale(&package, &cid(AUTHOR)));
         assert!(Works::taken(&package, &cid(AUTHOR)));
+    });
+}
+
+// ------------------------------------------------- the 1-cent corner
+
+/// Has shown no ID (`mock::Book`).
+const NEW: u8 = 100;
+
+fn corner(who: u8, item: u8) -> Option<u64> {
+    Works::corner(&[item; 32], &cid(who)).map(|most| most.cents())
+}
+fn bought(who: u8, item: u8, buyer: u8, cents: u64) {
+    Works::bought(
+        &[item; 32],
+        &cid(who),
+        &cid(buyer),
+        Amount::from_cents(cents),
+    );
+}
+fn open(who: u8) -> u16 {
+    let shop = Shops::<Test>::get(cid(who)).unwrap_or_default();
+    shop.open(&Corner::get())
+}
+fn enter(who: u8, items: impl IntoIterator<Item = u8>) -> sp_runtime::DispatchResult {
+    Works::enter(origin(who), works(items).try_into().unwrap())
+}
+fn leave(who: u8, items: impl IntoIterator<Item = u8>) -> sp_runtime::DispatchResult {
+    Works::leave(origin(who), works(items).try_into().unwrap())
+}
+
+#[test]
+fn without_an_id_every_work_takes_the_next_place_and_buyers_open_more() {
+    run(|| {
+        owns(NEW, [1, 2, 3]);
+        assert_eq!(
+            [1, 2, 3].map(|item| corner(NEW, item)),
+            [Some(1), Some(2), Some(3)]
+        );
+        assert!(sells(NEW, ContentHash([3; 32])) && corner(OTHER, 1).is_none());
+        assert_noop!(
+            Works::offer(origin(NEW), ContentHash([4; 32])),
+            Error::<Test>::NoPlace
+        );
+        bought(NEW, 1, 11, 1);
+        assert_eq!(open(NEW), 4);
+        owns(NEW, [4]);
+        assert_eq!(corner(NEW, 4), Some(4));
+        // Nobody goes beyond the most, whoever buys.
+        for buyer in 12..20 {
+            bought(NEW, 2, buyer, 2);
+        }
+        assert_eq!(open(NEW), 5);
+        // Beyond it no buyer is noted: the list has an end as well.
+        assert_eq!(Buyers::<Test>::iter().count(), 2);
+    });
+}
+
+#[test]
+fn the_same_buyer_or_a_price_above_the_step_opens_nothing() {
+    run(|| {
+        owns(NEW, [1, 2]);
+        for item in [1, 2, 1] {
+            bought(NEW, item, 11, 1);
+        }
+        assert_eq!(open(NEW), 4);
+        bought(NEW, 1, 12, 2);
+        bought(NEW, 9, 12, 1);
+        assert_eq!(open(NEW), 4);
+        // Less than the step counts: the seller may go lower.
+        bought(NEW, 2, 12, 1);
+        assert_eq!(open(NEW), 5);
+        // A work outside the corner opens nothing there.
+        owns(AUTHOR, [7]);
+        bought(AUTHOR, 7, 11, 1);
+        assert_eq!(open(AUTHOR), 3);
+    });
+}
+
+#[test]
+fn a_place_is_free_again_only_if_nobody_is_to_blame() {
+    run(|| {
+        block();
+        // Never compared: dropped, the place is free.
+        offer(NEW, ContentHash([1; 32]));
+        until(8);
+        assert_eq!((corner(NEW, 1), Works::has_shop(&cid(NEW))), (None, false));
+        // Somebody else's work: a violation, and the place is gone.
+        owns(AUTHOR, [7]);
+        offer(NEW, ContentHash([7; 32]));
+        until(30);
+        assert_eq!(step_of(NEW), Some(Step::SellingBan));
+        assert_eq!(corner(NEW, 7), Some(1));
+        assert!(!sells(NEW, ContentHash([7; 32])));
+        assert_ok!(Works::forgive(root(), AccountId32::new([NEW; 32])));
+        // Trying the same again takes no second place.
+        assert_ok!(Works::offer(origin(NEW), ContentHash([7; 32])));
+        owns(NEW, [2]);
+        assert_eq!(corner(NEW, 2), Some(2));
+    });
+}
+
+#[test]
+fn many_at_once_stop_at_the_last_place() {
+    run(|| {
+        many(NEW, 1..=6);
+        assert_eq!(waiting(NEW), 3);
+        let no = Error::<Test>::NoPlace.into();
+        assert_eq!(not_offered(), vec![(4, no), (5, no), (6, no)]);
+        // All of them or none.
+        owns(AUTHOR, [11, 12, 13, 14]);
+        assert_noop!(enter(AUTHOR, 11..=14), Error::<Test>::NoPlace);
+        assert_ok!(enter(AUTHOR, 11..=13));
+    });
+}
+
+#[test]
+fn who_is_verified_joins_and_leaves_freely_and_nobody_else_leaves() {
+    run(|| {
+        owns(AUTHOR, [1, 2]);
+        assert_eq!(corner(AUTHOR, 1), None);
+        assert_noop!(enter(OTHER, [1]), Error::<Test>::NotYourWork);
+        assert_noop!(enter(AUTHOR, [3]), Error::<Test>::NotYourWork);
+        assert_ok!(enter(AUTHOR, [2, 1]));
+        assert_eq!((corner(AUTHOR, 2), corner(AUTHOR, 1)), (Some(1), Some(2)));
+        assert_noop!(enter(AUTHOR, [1]), Error::<Test>::HasPlace);
+        assert_ok!(leave(AUTHOR, [2]));
+        assert_noop!(leave(AUTHOR, [2]), Error::<Test>::NotInCorner);
+        assert!(sells(AUTHOR, ContentHash([2; 32])), "still on sale");
+        // The buyers stay counted after the last work left.
+        bought(AUTHOR, 1, 11, 2);
+        assert_ok!(leave(AUTHOR, [1]));
+        assert_eq!(open(AUTHOR), 4);
+        // Without an ID: a place is the limit, so it is not given back.
+        owns(NEW, [21]);
+        assert_noop!(leave(NEW, [21]), Error::<Test>::MayNotSell);
+        with(|s| s.verified.push(cid(NEW)));
+        assert_ok!(leave(NEW, [21]));
+        assert!(sells(NEW, ContentHash([21; 32])));
+    });
+}
+
+#[test]
+fn a_package_costs_at_most_what_its_works_may_cost() {
+    run(|| {
+        owns(NEW, [1, 2, 3]);
+        assert_ok!(pack(NEW, [1, 2, 3]));
+        let all = name(NEW, [1, 2, 3]);
+        let most = || Works::corner(&all, &cid(NEW)).map(|a| a.cents());
+        assert_eq!(most(), Some(6));
+        // It takes no place, and its sale opens one like any other.
+        Works::bought(&all, &cid(NEW), &cid(11), Amount::from_cents(7));
+        assert_eq!(open(NEW), 3);
+        Works::bought(&all, &cid(NEW), &cid(11), Amount::from_cents(6));
+        assert_eq!(open(NEW), 4);
+        // One work outside the corner: the package is outside as well.
+        with(|s| s.verified.push(cid(NEW)));
+        assert_ok!(leave(NEW, [2]));
+        assert_eq!(most(), None);
+    });
+}
+
+#[test]
+fn violations_wait_for_the_person_and_add_up() {
+    run(|| {
+        let ban = |who: u8| Records::<Test>::get(cid(who)).unwrap().selling_until;
+        let punish = |who: u8| {
+            assert_ok!(Works::sanction(
+                root(),
+                AccountId32::new([who; 32]),
+                Offence::StolenWork,
+                [0; 32]
+            ));
+        };
+        punish(NEW);
+        let old = ban(NEW).unwrap();
+        // Waiting in silence serves no ban: it begins with the ID.
+        day(300);
+        Works::known(&cid(NEW));
+        assert_eq!(step_of(NEW), Some(Step::SellingBan));
+        let served = |until: Timestamp, from: u64| until.secs() - (T0 + from * DAY);
+        assert_eq!(served(ban(NEW).unwrap(), 300), served(old, 0));
+        // Two keys of one person, one record: the next step for both.
+        punish(OTHER);
+        Works::joined(&cid(OTHER), &cid(NEW));
+        assert_eq!(step_of(NEW), None);
+        assert_eq!(Records::<Test>::get(cid(OTHER)).unwrap().position, 4);
+        // Nothing to add, nothing written.
+        Works::known(&cid(AUTHOR));
+        Works::joined(&cid(AUTHOR), &cid(NEW));
+        assert_eq!(step_of(AUTHOR), None);
     });
 }

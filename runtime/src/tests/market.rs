@@ -73,21 +73,21 @@ fn phone(net: &MemoryNet, n: u8, open: bool) -> P {
     )
 }
 
-fn raw(n: u8) -> [u8; 32] {
+pub(super) fn raw(n: u8) -> [u8; 32] {
     device(n).2.into()
 }
 
-fn cents_of(n: u8) -> i64 {
+pub(super) fn cents_of(n: u8) -> i64 {
     pallet_capita::Balances::<Runtime>::get(CoreId(raw(n))).cents()
 }
 
-fn spendable(n: u8) -> i64 {
+pub(super) fn spendable(n: u8) -> i64 {
     i64::try_from(Capita::spendable(&CoreId(raw(n))).cents()).unwrap()
 }
 
 /// A member's action. A device key's action always ends well for the chain;
 /// how it went stands in the event, which is where the app looks too.
-fn act(n: u8, call: impl Into<RuntimeCall>) -> sp_runtime::DispatchResult {
+pub(super) fn act(n: u8, call: impl Into<RuntimeCall>) -> sp_runtime::DispatchResult {
     assert_ok!(Executive::apply_extrinsic(device_acts(n, call.into())).expect("the chain takes it"));
     let last = System::events()
         .into_iter()
@@ -113,7 +113,7 @@ fn buy(p: &Payment) -> pallet_capita_market::Call<Runtime> {
 }
 
 /// A verified member with their own device key.
-fn joins(n: u8) {
+pub(super) fn joins(n: u8) {
     let open = device_opens(n, pallet_capita::Call::open {}.into());
     assert_ok!(Executive::apply_extrinsic(open).unwrap());
     let now = Credential::now();
@@ -216,7 +216,7 @@ async fn choose(phone: &P, title: &str, delivery: Delivery) -> Result<Payment, F
     phone.order(&one.seller, &one.hash, choice).await
 }
 
-fn sale(number: u64) -> Purchase {
+pub(super) fn sale(number: u64) -> Purchase {
     pallet_capita_market::Purchases::<Runtime>::get(number).unwrap()
 }
 

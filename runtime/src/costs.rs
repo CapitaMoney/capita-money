@@ -124,6 +124,35 @@ fn many(
         .map_err(|_| BenchmarkError::Stop("too many"))
 }
 
+/// As if enough different people had bought there for every place but one.
+fn grown(seller: CoreId) {
+    let rules = crate::configs::MarketCorner::get();
+    let buyers = rules.most.saturating_sub(rules.places).saturating_sub(1);
+    let shop = capita_goods::corner::Shop { taken: 0, buyers };
+    pallet_capita_works::Shops::<Runtime>::insert(seller, shop);
+}
+
+/// A buyer, a seller without an ID and a full package of works that all
+/// stand in the 1-cent corner.
+fn in_corner(n: u8) -> Result<(AccountId, AccountId, [u8; 32]), BenchmarkError> {
+    crate::configs::MarketWithoutId::set(&true);
+    let (buyer, seller, _) = traders(n);
+    let item = packed(n, &seller)?;
+    let first = id(&seller);
+    let package = pallet_capita_works::Packages::<Runtime>::get(item);
+    let package = package.ok_or(BenchmarkError::Stop("no package"))?;
+    for (place, work) in (1..).zip(&package.works) {
+        pallet_capita_works::Places::<Runtime>::insert(first, work, place);
+    }
+    pallet_capita_works::Shops::<Runtime>::insert(first, Default::default());
+    pallet_capita::Accounts::<Runtime>::mutate(first, |state| {
+        if let Some(state) = state {
+            state.person = None;
+        }
+    });
+    Ok((buyer, seller, item))
+}
+
 fn registered(item: ContentHash, seller: CoreId) {
     pallet_capita_works::Works::<Runtime>::insert(
         item,
@@ -460,6 +489,82 @@ mod benchmarks {
         assert!(pallet_capita_works::Packages::<Runtime>::contains_key(
             package
         ));
+        Ok(())
+    }
+
+    /// A seller without an ID, a full package of works of the 1-cent corner:
+    /// for each the registration and the place are asked for.
+    #[benchmark]
+    fn corner_buy_package() -> Result<(), BenchmarkError> {
+        first_day();
+        let (buyer, seller, item) = in_corner(0)?;
+        later::<Runtime>();
+        let price = Amount::from_cents(1);
+        #[block]
+        {
+            Market::buy(by(&buyer), seller, item, [0; 32], price, Delivery::Digital)?;
+        }
+        assert!(stage(0).is_some());
+        Ok(())
+    }
+
+    /// The same package goes to the buyer, whose first purchase there opens
+    /// a place; the seller has just shown an ID and is paid.
+    #[benchmark]
+    fn corner_confirm_package() -> Result<(), BenchmarkError> {
+        first_day();
+        let (buyer, seller, item) = in_corner(0)?;
+        let price = Amount::from_cents(1);
+        Market::buy(
+            by(&buyer),
+            seller.clone(),
+            item,
+            [0; 32],
+            price,
+            Delivery::Digital,
+        )?;
+        crate::configs::MarketWithoutId::set(&false);
+        let first = id(&seller);
+        pallet_capita::Accounts::<Runtime>::mutate(first, |state| {
+            if let Some(state) = state {
+                state.person = Some(capita_core::types::PersonId([9; 32]));
+            }
+        });
+        Market::sent(by(&seller), 0)?;
+        later::<Runtime>();
+        #[block]
+        {
+            Market::confirm(by(&buyer), 0)?;
+        }
+        assert_eq!(stage(0), Some(capita_core::escrow::Stage::Paid));
+        let shop = pallet_capita_works::Shops::<Runtime>::get(first);
+        assert_eq!(shop.map(|shop| shop.buyers), Some(1));
+        Ok(())
+    }
+
+    /// As many works at once as a call takes go into the corner.
+    #[benchmark]
+    fn works_enter() -> Result<(), BenchmarkError> {
+        first_day();
+        let seller = member::<Runtime>("seller", 1);
+        let works: Vec<_> = many(1, &seller)?
+            .into_iter()
+            .take(pallet_capita_works::MOST_AT_ONCE as usize)
+            .collect();
+        grown(id(&seller));
+        let works: BoundedVec<_, _> = works
+            .try_into()
+            .map_err(|_| BenchmarkError::Stop("too many"))?;
+        later::<Runtime>();
+        #[block]
+        {
+            Works::enter(by(&seller), works)?;
+        }
+        let shop = pallet_capita_works::Shops::<Runtime>::get(id(&seller));
+        assert_eq!(
+            shop.map(|shop| shop.used()),
+            Some(pallet_capita_works::MOST_AT_ONCE)
+        );
         Ok(())
     }
 

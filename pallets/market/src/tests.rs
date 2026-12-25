@@ -621,3 +621,201 @@ fn an_order_is_paid_once_also_after_a_new_key_and_free_after_a_refund() {
         assert!(Sellers::<Test>::contains_key(Market::first(&cid(new))));
     });
 }
+
+// ------------------------------------- the 1-cent corner, without an ID
+
+/// Has shown no ID; the work stands on place 5 of the corner.
+const NEW: u8 = 50;
+const FIFTH: [u8; 32] = {
+    let mut item = [0; 32];
+    item[0] = CORNER;
+    item[1] = 5;
+    item
+};
+
+fn buy_new(order: u8, cents: u64, delivery: Delivery) -> sp_runtime::DispatchResult {
+    let amount = Amount::from_cents(cents);
+    Market::buy(
+        origin(BUYER),
+        account(NEW),
+        FIFTH,
+        [order; 32],
+        amount,
+        delivery,
+    )
+}
+/// A download of `NEW`, bought on `on` and with the buyer.
+fn delivered(order: u8, on: u64) -> u64 {
+    day(on);
+    let number = crate::NextNumber::<Test>::get();
+    assert_ok!(buy_new(order, 5, Delivery::Digital));
+    assert_ok!(Market::sent(origin(NEW), number));
+    number
+}
+fn corner(test: impl FnOnce()) {
+    run(|| {
+        WithoutId::set(&true);
+        test();
+    });
+}
+
+#[test]
+fn without_an_id_only_in_the_corner_and_only_while_the_switch_is_on() {
+    run(|| {
+        let no = Error::<Test>::SellerNotVerified;
+        assert_noop!(buy_new(1, 5, Delivery::Digital), no);
+        WithoutId::set(&true);
+        // A work on no place, one cent too much, a parcel.
+        assert_noop!(
+            Market::buy(
+                origin(BUYER),
+                account(NEW),
+                ITEM,
+                [1; 32],
+                Amount::from_cents(1),
+                Delivery::Digital
+            ),
+            Error::<Test>::SellerNotVerified
+        );
+        assert_noop!(buy_new(1, 6, Delivery::Digital), Error::<Test>::AboveStep);
+        assert_noop!(buy_new(1, 5, Delivery::Shipping), Error::<Test>::AboveStep);
+        assert_ok!(buy_new(1, 4, Delivery::Digital));
+        // Who is verified asks what they like, also for a work in there.
+        with(|l| l.members.push(cid(NEW)));
+        assert_ok!(buy_new(2, 90, Delivery::Digital));
+    });
+}
+
+#[test]
+fn the_earnings_wait_for_the_id_and_are_paid_at_once_then() {
+    corner(|| {
+        let n = delivered(1, 0);
+        // The buyer's yes ends the complaint, and pays nobody yet.
+        assert_ok!(Market::confirm(origin(BUYER), n));
+        assert_eq!((stage(n), balance(NEW)), (Some(Stage::Accepted), 0));
+        assert_eq!((balance(BUYER), held(BUYER)), (1_000, 5));
+        // Neither asking nor switching the corner off changes that.
+        assert_noop!(Market::settle(origin(NEW), n), Error::<Test>::StillUnpaid);
+        WithoutId::set(&false);
+        until_day(20);
+        assert_eq!(stage(n), Some(Stage::Accepted));
+        // In the hold of a new member: still nothing.
+        with(|l| l.in_hold.push(cid(NEW)));
+        assert_noop!(Market::settle(origin(NEW), n), Error::<Test>::StillUnpaid);
+        with(|l| l.members.push(cid(NEW)));
+        assert_ok!(Market::settle(origin(STRANGER), n));
+        assert_eq!((stage(n), balance(NEW)), (Some(Stage::Paid), 5));
+        assert_eq!((balance(BUYER), held(BUYER)), (995, 0));
+        // Counted once, when the work was the buyer's.
+        assert_eq!(
+            with(|l| l.bought.clone()),
+            vec![(FIFTH, cid(NEW), cid(BUYER), 5)]
+        );
+    });
+}
+
+/// Every day from today to `last`, with its block.
+fn until_day(last: u64) {
+    for d in with(|l| (l.now - T0) / DAY)..=last {
+        day(d);
+        block();
+    }
+}
+
+#[test]
+fn no_id_in_time_and_the_buyer_has_the_capita_back() {
+    corner(|| {
+        block();
+        let (first, later) = (delivered(1, 0), delivered(2, 10));
+        until_day(59);
+        assert_eq!(stage(first), Some(Stage::Accepted));
+        assert_eq!(held(BUYER), 10);
+        until_day(61);
+        // 60 days from the purchase, each sale by itself.
+        assert_eq!(
+            (stage(first), stage(later)),
+            (Some(Stage::Refunded), Some(Stage::Accepted))
+        );
+        assert_eq!((held(BUYER), balance(NEW)), (5, 0));
+        // An ID later brings back nothing that was refunded.
+        with(|l| l.members.push(cid(NEW)));
+        assert_noop!(Market::settle(origin(NEW), first), Error::<Test>::TooEarly);
+        assert_ok!(Market::settle(origin(NEW), later));
+        assert_eq!((balance(NEW), balance(BUYER)), (5, 995));
+    });
+}
+
+#[test]
+fn an_id_shown_in_time_is_not_too_late_because_of_the_hold() {
+    corner(|| {
+        block();
+        let n = delivered(1, 0);
+        until_day(58);
+        with(|l| l.in_hold.push(cid(NEW)));
+        until_day(66);
+        assert_eq!((stage(n), held(BUYER)), (Some(Stage::Accepted), 5));
+        with(|l| l.members.push(cid(NEW)));
+        assert_ok!(Market::settle(origin(NEW), n));
+        assert_eq!(balance(NEW), 5);
+        assert_eq!(with(|l| l.bought.len()), 1);
+    });
+}
+
+#[test]
+fn a_stolen_work_pays_nobody_also_after_the_id() {
+    corner(|| {
+        let n = delivered(1, 0);
+        assert_ok!(Market::confirm(origin(BUYER), n));
+        with(|l| {
+            l.taken.push(FIFTH);
+            l.members.push(cid(NEW));
+        });
+        assert_ok!(Market::settle(origin(NEW), n));
+        assert_eq!((stage(n), balance(NEW)), (Some(Stage::Refunded), 0));
+        assert_eq!((balance(BUYER), held(BUYER)), (1_000, 0));
+    });
+}
+
+#[test]
+fn many_sales_are_settled_with_one_signature_and_a_bad_one_stops_none() {
+    corner(|| {
+        let numbers: Vec<_> = (1..=3).map(|order| delivered(order, 0)).collect();
+        assert_ok!(Market::confirm(origin(BUYER), numbers[0]));
+        assert_ok!(Market::confirm(origin(BUYER), numbers[2]));
+        with(|l| l.members.push(cid(NEW)));
+        System::reset_events();
+        // One twice, one whose time is not over, one that never was.
+        let all = vec![numbers[0], numbers[0], numbers[1], 99, numbers[2]];
+        assert_ok!(Market::settle_many(origin(NEW), all.try_into().unwrap()));
+        assert_eq!(balance(NEW), 10);
+        // As the events carry it, without the text.
+        let stripped = |e: Error<Test>| sp_runtime::DispatchError::from(e).stripped();
+        let no: Vec<_> = System::events()
+            .into_iter()
+            .filter_map(|e| match e.event {
+                RuntimeEvent::Market(Event::NotSettled { number, why }) => Some((number, why)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            no,
+            vec![
+                (numbers[0], stripped(Error::TooEarly)),
+                (numbers[1], stripped(Error::TooEarly)),
+                (99, stripped(Error::UnknownSale)),
+            ]
+        );
+    });
+}
+
+#[test]
+fn a_buyer_without_an_id_or_a_refund_opens_no_place() {
+    corner(|| {
+        let n = delivered(1, 0);
+        assert_ok!(Market::give_back(origin(NEW), n));
+        with(|l| l.members.retain(|m| *m != cid(BUYER)));
+        let n = delivered(2, 0);
+        assert_ok!(Market::confirm(origin(BUYER), n));
+        assert!(with(|l| l.bought.is_empty()));
+    });
+}

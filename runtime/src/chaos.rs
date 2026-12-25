@@ -107,6 +107,12 @@ fn verified(who: &AccountId) -> bool {
     Capita::level_of(&Capita::id(who.clone())).0 >= capita_rules::alpha::DOCUMENT_LEVEL
 }
 
+/// May offer works in the 1-cent corner, without an ID.
+fn sells_without_id(who: &AccountId) -> bool {
+    use pallet_capita_works::{Accounts as _, Selling};
+    crate::market::Sellers::selling(&Capita::id(who.clone())) == Some(Selling::InCorner)
+}
+
 fn status(who: &AccountId) -> Option<AccountStatus> {
     Capita::status_of(&Capita::id(who.clone()))
 }
@@ -118,6 +124,7 @@ impl Chaos {
         pallet_timestamp::Now::<Runtime>::put(T0 * 1_000);
         crate::configs::MarketOpen::set(&true);
         crate::configs::MarketCountSales::set(&true);
+        crate::configs::MarketWithoutId::set(&true);
         // A round of ratings opens and ends with every month (ADR 0173).
         crate::configs::RatingsRules::set(&pallet_capita_ratings::Rules {
             on: true,
@@ -260,6 +267,7 @@ impl Chaos {
         let what = self.below(55);
         let who = match what {
             5..=7 | 25 | 26 | 29..=31 => self.somebody(has_money),
+            36 if self.below(2) == 0 => self.somebody(sells_without_id),
             27 | 28 | 36 | 39 | 40 | 48..=50 => self.somebody(verified),
             41 | 42 => self.somebody(|who| {
                 let family = family_of(who);
@@ -401,6 +409,21 @@ impl Chaos {
                     0 => packages.last().unwrap_or(item),
                     _ => item,
                 };
+                // In the 1-cent corner, for what the place allows, or more.
+                let corner = pallet_capita_works::Places::<Runtime>::iter().last();
+                if let Some((seller, work, place)) = corner.filter(|_| self.below(3) == 0) {
+                    let most = u64::from(place).saturating_add(u64::from(self.below(4) == 0));
+                    return user(
+                        pallet_capita_market::Call::buy {
+                            seller: AccountId::from(Capita::resolve(seller).0),
+                            item: work.0,
+                            order,
+                            amount: Amount::from_cents(most),
+                            delivery: Delivery::Digital,
+                        }
+                        .into(),
+                    );
+                }
                 user(
                     pallet_capita_market::Call::buy {
                         seller: to,
@@ -457,6 +480,26 @@ impl Chaos {
                         .into(),
                     ),
                 }
+            }
+            36 if self.below(3) == 0 => {
+                // Whoever has a work puts it into the corner, or takes it out.
+                let works = pallet_capita_works::Works::<Runtime>::iter();
+                let Some((item, work)) = works.last() else {
+                    return user(
+                        pallet_capita_works::Call::offer {
+                            item: ContentHash(item),
+                        }
+                        .into(),
+                    );
+                };
+                let place = pallet_capita_works::Places::<Runtime>::get(work.seller, item);
+                let seller = AccountId::from(Capita::resolve(work.seller).0);
+                let works = vec![item].try_into().unwrap();
+                let call = match place {
+                    None => pallet_capita_works::Call::enter { works },
+                    Some(_) => pallet_capita_works::Call::leave { works },
+                };
+                (Some(seller), call.into())
             }
             36 if self.below(3) == 0 => {
                 // Three at once: one of them often waits already.
@@ -668,6 +711,15 @@ impl Chaos {
                 }];
                 let signature = signed(&claim);
                 user(pallet_capita_credential::Call::prove { claim, signature }.into())
+            }
+            _ if self.below(2) == 0 => {
+                // Everything that waits, as an app sends it after the ID.
+                let waits = pallet_capita_market::Purchases::<Runtime>::iter()
+                    .filter(|(_, sale)| sale.stage == capita_core::escrow::Stage::Accepted)
+                    .map(|(number, _)| number)
+                    .take(pallet_capita_market::MOST_AT_ONCE as usize);
+                let numbers = waits.collect::<Vec<_>>().try_into().unwrap();
+                user(pallet_capita_market::Call::settle_many { numbers }.into())
             }
             _ => user(pallet_capita_market::Call::settle { number: sale }.into()),
         }
@@ -960,7 +1012,10 @@ const EVERYTHING: &[&str] = &[
     "Market(Call::buy",
     "Market(Call::give_back",
     "Market(Call::sent",
+    "Market(Call::settle_many",
+    "Works(Call::enter",
     "Works(Call::found",
+    "Works(Call::leave",
     "Works(Call::offer",
     "Works(Call::offer_many",
     "Works(Call::pack",
