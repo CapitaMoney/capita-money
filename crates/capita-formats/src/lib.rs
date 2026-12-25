@@ -430,82 +430,12 @@ enum Reader {
     Words,
 }
 
-/// Kinds of files that are not taken, by their first bytes.
-fn unwanted(bytes: &[u8]) -> Option<Said> {
-    let at =
-        |from: usize, mark: &[u8]| bytes.get(from..from.saturating_add(mark.len())) == Some(mark);
-    let no = |code: &'static str, words: &str| Some(Said::new(code, words));
-    if at(0, b"MZ")
-        || at(0, b"\x7fELF")
-        || at(0, b"#!")
-        || at(0, b"\xca\xfe\xba\xbe")
-        || at(0, b"\xcf\xfa\xed\xfe")
-        || at(0, b"\xce\xfa\xed\xfe")
-        || at(0, b"dex\n")
-        || at(0, b"\0asm")
-    {
-        return no("program", "it is a program; the market takes no programs");
-    }
-    if at(0, &[0xd0, 0xcf, 0x11, 0xe0]) {
-        return no(
-            "old-office",
-            "an old or locked Office file; save it as DOCX, XLSX, ODT or ODS",
-        );
-    }
-    if at(0, b"{\\rtf") {
-        return no("rtf", "RTF; save it as DOCX or ODT");
-    }
-    if at(0, b"BM") && bytes.len() > 100 || at(0, b"II*\0") || at(0, b"MM\0*") || at(0, b"8BPS") {
-        return no(
-            "other-picture",
-            "a picture for further work (TIFF, BMP, PSD, raw); save it as JPG or PNG",
-        );
-    }
-    // photos of newer phones lie in the same boxes as films
-    let phone = [
-        &b"heic"[..],
-        b"heix",
-        b"hevc",
-        b"heim",
-        b"mif1",
-        b"msf1",
-        b"avif",
-        b"avis",
-    ];
-    if at(4, b"ftyp") && phone.iter().any(|brand| at(8, brand)) {
-        return no(
-            "other-picture",
-            "a photo as HEIC or AVIF, which many computers and old phones cannot show; save or share it as JPG",
-        );
-    }
-    if at(0, &[0x1a, 0x45, 0xdf, 0xa3])
-        || (at(0, b"RIFF") && at(8, b"AVI "))
-        || at(0, b"FLV")
-        || at(0, &[0x30, 0x26, 0xb2, 0x75])
-    {
-        return no(
-            "other-film",
-            "a film as MKV, WebM, AVI or WMV; save it as MP4 (H.264 with AAC sound)",
-        );
-    }
-    if at(0, b"Rar!") || at(0, b"7z\xbc\xaf") || at(0, &[0x1f, 0x8b]) || at(0, b"BZh") {
-        return no(
-            "archive",
-            "a packed archive; unpack it and offer the files, several of them as a package",
-        );
-    }
-    if at(0, b"SQLite format 3") {
-        return no("database", "a database; save flash cards as CSV");
-    }
-    None
-}
-
 fn reader(name: &str, bytes: &[u8]) -> Result<Reader, Said> {
     if bytes.iter().take(4_096).all(u8::is_ascii_whitespace) {
         return Err(Said::new("empty", "it is empty"));
     }
-    if let Some(no) = unwanted(bytes) {
-        return Err(no);
+    if let Some(no) = capita_safe::gate::unwanted(bytes) {
+        return Err(no.into());
     }
     if bytes.get(4..8) == Some(b"ftyp") {
         return Ok(Reader::Film);

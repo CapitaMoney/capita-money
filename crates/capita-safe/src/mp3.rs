@@ -119,6 +119,37 @@ pub fn tag(bytes: &[u8]) -> usize {
     all.min(bytes.len())
 }
 
+/// `true` if the tag, where there is one, holds letters and chapters only,
+/// as those written here do: no cover, no file.
+#[must_use]
+pub fn is_plain_tag(bytes: &[u8]) -> bool {
+    let end = tag(bytes);
+    if end == 0 {
+        return true;
+    }
+    // version 2.3 without anything special
+    if bytes.get(3..6) != Some(&[3, 0, 0]) {
+        return false;
+    }
+    let mut at = 10usize;
+    while at < end {
+        let name = bytes.get(at..at.saturating_add(4)).unwrap_or_default();
+        let known = name.starts_with(b"T") || name == b"CHAP" || name == b"CTOC";
+        let size = crate::be32(bytes, at.saturating_add(4));
+        let next = size.map(|s| at.saturating_add(10).saturating_add(crate::index(s.into())));
+        let whole = bytes.get(at..next.unwrap_or(0)).unwrap_or_default();
+        if !known || whole.is_empty() || next.is_none_or(|n| n > end) {
+            return false;
+        }
+        // chapters hold titles of their own
+        if whole.windows(4).any(|w| w == b"APIC" || w == b"GEOB") {
+            return false;
+        }
+        at = next.unwrap_or(end);
+    }
+    true
+}
+
 /// The sound of a file: its frames, and what is no sound.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Frames<'a> {

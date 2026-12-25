@@ -40,7 +40,7 @@ fn text_of_rules() -> String {
         "sampleBytes": o.sample_bytes.value, "sellerFileBytes": o.seller_file_bytes.value,
         "changesPerDay": o.changes_per_day.value,
         "guards": [hex(&guard().verifying_key().to_bytes())],
-        "bannedWords": o.banned_words.value, "effortFee": 300,
+        "bannedWords": o.banned_words.value, "effortFee": 300, "ages": [0, 6, 12, 16, 18],
         "chainFreshSecs": 60, "chainStaleSecs": 600,
     })
     .to_string()

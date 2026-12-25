@@ -170,5 +170,7 @@ pub fn pdf(book: &Book, paper: Paper, more: &[Vec<u8>]) -> Result<(Vec<u8>, Stri
         ..PdfOptions::default()
     };
     let bytes = typst_pdf::pdf(&pages, &options).map_err(told)?;
+    // the plain way every phone's check knows (ADR 0161)
+    let bytes = capita_safe::pdf::written(&bytes).map_err(|e| MakeError(e.words.into_owned()))?;
     Ok((bytes, gone))
 }

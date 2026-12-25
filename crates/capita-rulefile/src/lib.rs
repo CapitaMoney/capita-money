@@ -1023,6 +1023,31 @@ pub struct FormatsRules {
     pub things: ThingFormatRules,
 }
 
+/// Safety of files and offers: the check of files, reports, age marks
+/// (`[safety]`, ADR 0161).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SafetyRules {
+    /// Whether a work must pass the check of files.
+    pub check_works: Rule<bool>,
+    /// Which list of forbidden files: `none`, `sha256`.
+    pub forbidden_list: Rule<String>,
+    /// Who decides about reported offers: `none`, `guards`.
+    pub deciders: Rule<String>,
+    /// Longest explanation in a report.
+    pub report_chars: Rule<u32>,
+    /// Reports one person may send a day.
+    pub reports_per_day: Rule<u32>,
+    /// Offers that may wait for a decision.
+    pub reports_waiting: Rule<u32>,
+    /// Age marks there are, in years.
+    pub ages: Rule<Vec<u8>>,
+    /// Minors do not see an offer without a mark.
+    pub unmarked_hidden: Rule<bool>,
+    /// Whose age is not known counts as a small child.
+    pub unknown_is_minor: Rule<bool>,
+}
+
 /// How sound is made ready.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1266,6 +1291,8 @@ pub struct RuleSet {
     pub market: MarketRules,
     /// Files of digital goods, made ready on the seller's device.
     pub formats: FormatsRules,
+    /// Safety of files and offers (ADR 0161).
+    pub safety: SafetyRules,
     /// Rules that are behaviour and live in code.
     #[serde(default)]
     pub register: Vec<RegisterEntry>,
@@ -2070,7 +2097,55 @@ impl RuleSet {
             return Err(Error::at("market.seller.reset_after", "more than nothing"));
         }
         self.check_offers()?;
-        self.check_formats()
+        self.check_formats()?;
+        self.check_safety()
+    }
+
+    fn check_safety(&self) -> Result<(), Error> {
+        let s = &self.safety;
+        for (path, name, known) in [
+            (
+                "safety.forbidden_list",
+                &s.forbidden_list,
+                ["none", "sha256"],
+            ),
+            ("safety.deciders", &s.deciders, ["none", "guards"]),
+        ] {
+            if !known.contains(&name.value.as_str()) {
+                return Err(Error::at(path, known.join(" or ")));
+            }
+        }
+        for (path, number, least, most) in [
+            ("safety.report_chars", &s.report_chars, 0, 2_000),
+            ("safety.reports_per_day", &s.reports_per_day, 1, 1_000),
+            ("safety.reports_waiting", &s.reports_waiting, 1, 1_000_000),
+        ] {
+            if !(least..=most).contains(&number.value) {
+                return Err(Error::at(path, format!("between {least} and {most}")));
+            }
+        }
+        let ages = &s.ages.value;
+        let grows = ages.windows(2).all(|w| matches!(w, [a, b] if a < b));
+        let adult = self.chat.adult_age.value;
+        if !grows || ages.first() != Some(&0) || ages.last() != Some(&adult) {
+            return Err(Error::at(
+                "safety.ages",
+                "from 0 upwards to chat.adult_age, each once",
+            ));
+        }
+        if s.deciders.value == "guards" && self.market.offers.guards.value.is_empty() {
+            return Err(Error::at(
+                "safety.deciders",
+                "guards need keys in market.offers.guards",
+            ));
+        }
+        if s.forbidden_list.value != "none" && !s.check_works.value {
+            return Err(Error::at(
+                "safety.check_works",
+                "true with a list: else what is packed in a file is not compared with it",
+            ));
+        }
+        Ok(())
     }
 
     fn check_formats(&self) -> Result<(), Error> {
@@ -3219,11 +3294,29 @@ impl RuleSet {
                 format!("{:?}", f.pictures.sizes.value),
             ),
         ]);
+        let s = &self.safety;
+        for (path, switch) in [
+            ("safety.check_works", &s.check_works),
+            ("safety.unmarked_hidden", &s.unmarked_hidden),
+            ("safety.unknown_is_minor", &s.unknown_is_minor),
+        ] {
+            lines.push(value(path, switch, switch.value.to_string()));
+        }
+        for (path, name) in [
+            ("safety.forbidden_list", &s.forbidden_list),
+            ("safety.deciders", &s.deciders),
+        ] {
+            lines.push(value(path, name, name.value.clone()));
+        }
+        lines.push(value("safety.ages", &s.ages, format!("{:?}", s.ages.value)));
         for (path, number) in [
             ("formats.sound.kbps", &f.sound.kbps),
             ("formats.sound.speech_kbps", &f.sound.speech_kbps),
             ("formats.pictures.preview", &f.pictures.preview),
             ("formats.things.overlap", &f.things.overlap),
+            ("safety.report_chars", &s.report_chars),
+            ("safety.reports_per_day", &s.reports_per_day),
+            ("safety.reports_waiting", &s.reports_waiting),
         ] {
             lines.push(value(path, number, number.value.to_string()));
         }

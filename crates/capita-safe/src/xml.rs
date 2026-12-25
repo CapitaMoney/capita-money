@@ -6,7 +6,7 @@
 //! written is written anew from what was understood, so two programs cannot
 //! understand it differently.
 
-use crate::{quoted, Refusal};
+use crate::{index, quoted, Refusal};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 use std::borrow::Cow;
@@ -155,21 +155,80 @@ pub fn text(bytes: &[u8]) -> Result<&str, Refusal> {
 /// # Errors
 /// If the file brings a list of types of its own.
 pub fn without_types(text: &str) -> Result<Cow<'_, str>, Refusal> {
-    // whatever is cut wrongly out of a file made to deceive is only read by
-    // `walk` afterwards and written anew
-    let Some((before, after)) = text.split_once("<!DOCTYPE") else {
-        return Ok(Cow::Borrowed(text));
-    };
-    let (line, rest) = after
-        .split_once('>')
-        .ok_or_else(|| Refusal::damaged("it ends in the middle"))?;
-    if line.contains(['[', '<']) {
-        return Err(Refusal::new(
-            "types",
-            "the file brings its own list of types (DTD), with which a file can be made to load others or to grow without end",
-        ));
+    let mut reader = Reader::from_str(text);
+    let mut before = 0u64;
+    let mut found: Option<(u64, u64)> = None;
+    loop {
+        let event = reader.read_event().map_err(Refusal::damaged)?;
+        let now = reader.buffer_position();
+        match event {
+            Event::DocType(line) if found.is_none() => {
+                if line.contains(['[', '<']) {
+                    return Err(types());
+                }
+                found = Some((before, now));
+            }
+            // before the first element: what `walk` reads there as well
+            Event::Decl(_) | Event::PI(_) | Event::Comment(_) | Event::Text(_) => {
+                before_all(&event)?;
+            }
+            // a second one is refused by `walk`
+            _ => break,
+        }
+        before = now;
     }
-    Ok(Cow::Owned(format!("{before}{rest}")))
+    let cut = |(from, to): (u64, u64)| {
+        let (head, tail) = (text.get(..index(from))?, text.get(index(to)..)?);
+        Some(Cow::Owned(format!("{head}{tail}")))
+    };
+    match found {
+        None => Ok(Cow::Borrowed(text)),
+        Some(at) => cut(at).ok_or_else(|| Refusal::damaged("it ends in the middle")),
+    }
+}
+
+fn types() -> Refusal {
+    Refusal::new(
+        "types",
+        "the file brings its own list of types (DTD), with which a file can be made to load others or to grow without end",
+    )
+}
+
+/// Remarks and orders whose end browsers and strict readers could see at
+/// different places.
+fn before_all(event: &Event<'_>) -> Result<(), Refusal> {
+    let odd = match event {
+        Event::Comment(c) => c.contains("--") || c.starts_with(['>', '-']) || c.ends_with('-'),
+        Event::PI(p) => p.contains('>'),
+        _ => false,
+    };
+    if odd {
+        return Err(two_ends());
+    }
+    Ok(())
+}
+
+fn two_ends() -> Refusal {
+    Refusal::new(
+        "two-faced",
+        "a remark in the file ends at two places, so that two programs could show two things",
+    )
+}
+
+/// `true` if there is nothing in it but elements and letters: no remarks,
+/// no orders to a program, no letters in brackets of their own.
+///
+/// # Errors
+/// If it cannot be read.
+pub fn is_bare(text: &str) -> Result<bool, Refusal> {
+    let mut reader = Reader::from_str(text);
+    loop {
+        match reader.read_event().map_err(Refusal::damaged)? {
+            Event::Eof => return Ok(true),
+            Event::Comment(_) | Event::PI(_) | Event::CData(_) => return Ok(false),
+            _ => {}
+        }
+    }
 }
 
 /// Goes through a piece of XML from the beginning to its end.
@@ -184,8 +243,10 @@ pub fn walk(
     let mut depth = 0usize;
     let mut seen = 0u64;
     let mut begun = false;
+    let mut first = true;
     loop {
         let event = reader.read_event().map_err(Refusal::damaged)?;
+        let begins = std::mem::take(&mut first);
         match event {
             Event::Start(e) => {
                 if depth == 0 && begun {
@@ -241,6 +302,18 @@ pub fn walk(
                 return Err(Refusal::damaged("letters outside of it"))
             }
             Event::Decl(d) => {
+                // a reader that takes the file for a page of the web ends
+                // this line at its first `>`
+                let usual = d.chars().all(|c| {
+                    c.is_ascii_alphanumeric()
+                        || matches!(
+                            c,
+                            ' ' | '\t' | '\r' | '\n' | '=' | '.' | '-' | '_' | '"' | '\''
+                        )
+                });
+                if !begins || !usual {
+                    return Err(two_ends());
+                }
                 let named = d.encoding().transpose().map_err(Refusal::damaged)?;
                 let known = named.is_none_or(|n| {
                     n.eq_ignore_ascii_case("utf-8") || n.eq_ignore_ascii_case("us-ascii")
@@ -249,13 +322,8 @@ pub fn walk(
                     return Err(Refusal::damaged("its letters are not UTF-8"));
                 }
             }
-            Event::DocType(_) => {
-                return Err(Refusal::new(
-                    "types",
-                    "the file brings its own list of types (DTD), with which a file can be made to load others or to grow without end",
-                ))
-            }
-            Event::Comment(_) | Event::PI(_) => {}
+            Event::DocType(_) => return Err(types()),
+            Event::Comment(_) | Event::PI(_) => before_all(&event)?,
             Event::Eof => {
                 if depth > 0 || !begun {
                     return Err(Refusal::damaged("it ends in the middle"));

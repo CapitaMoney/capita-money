@@ -25,6 +25,8 @@ export const RULES = Object.freeze({
   changesPerDay: 50,
   /** Whose signed note takes an offer down (`market.offers.guards`). */
   guards: Object.freeze([]),
+  /** From what age an offer is fit to be seen: the marks there are (`safety.ages`). */
+  ages: Object.freeze([0, 6, 12, 16, 18]),
   /** Paid on top of the price for packing and posting, in cents (`market.postage.effort_fee`). */
   effortFee: 300,
   /** Seconds an account read from the ledger counts (`chat.chain_fresh_secs`, `chat.chain_stale_secs`). */

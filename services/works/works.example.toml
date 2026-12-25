@@ -17,3 +17,7 @@ service = 0
 # key for the list.
 signing_seed_file = "works-seed.hex"
 rpc_url = "http://127.0.0.1:9944"
+# Hashes (SHA-256) of files nobody may pass on, one a line; only if the rules
+# say safety.forbidden_list = "sha256". Whoever runs the service brings the
+# list; none is included.
+# forbidden = "forbidden.txt"

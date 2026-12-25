@@ -7,14 +7,21 @@
 
 use crate::{index, Refusal};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
 /// Most drawings inside each other.
 const DEEPEST: usize = 40;
-/// Most drawings one page may show, those inside others counted each time.
+/// Most drawings one page may show, those inside others counted each time;
+/// [`PIECE`] bytes of orders count as one more.
 const MOST: u64 = 2_000_000;
+const PIECE: usize = 64;
+/// Points of a usual page: so often a pattern may lie on it.
+const PAGE: f32 = 500_000.0;
 /// Most one stream of orders may unpack to.
 const STREAM: usize = 256 * 1024 * 1024;
+/// The same for all looks of one file together.
+const ALL: usize = 128 * 1024 * 1024;
 
 const fn parts(b: u8) -> bool {
     b.is_ascii_whitespace()
@@ -211,6 +218,13 @@ fn unescaped(name: &[u8]) -> Vec<u8> {
 /// Drawings by their names, wherever they stand.
 type Names = HashMap<Vec<u8>, Vec<ObjectId>>;
 
+/// How often something beside the orders is shown.
+enum Times {
+    Once(u64),
+    /// As often as its letter is written.
+    Letter,
+}
+
 struct Look<'a> {
     doc: &'a Document,
     /// For drawings that do not say what their names mean.
@@ -218,9 +232,46 @@ struct Look<'a> {
     /// How many each shows, and how deep they lie in each other.
     sizes: HashMap<ObjectId, (u64, usize)>,
     open: HashSet<ObjectId>,
+    /// Bytes that may still be unpacked for all looks together: a small
+    /// file must not cost a phone minutes.
+    left: Cell<usize>,
 }
 
 impl<'a> Look<'a> {
+    /// A stream unpacked, from the common budget.
+    fn unpack(&self, stream: &Stream) -> Option<Vec<u8>> {
+        let left = self.left.get();
+        match stream.decompressed_content_with_limit(left.min(STREAM)) {
+            Ok(all) => {
+                self.left.set(left.saturating_sub(all.len()));
+                Some(all)
+            }
+            Err(lopdf::Error::Decompress(lopdf::DecompressError::MemoryLimitExceeded {
+                ..
+            })) => {
+                self.left.set(0);
+                None
+            }
+            Err(_) => None,
+        }
+    }
+
+    /// The orders of a page.
+    fn page(&self, page: &Dictionary) -> Option<Vec<u8>> {
+        let (_, contents) = self.doc.dereference(page.get(b"Contents").ok()?).ok()?;
+        let pieces = match contents {
+            Object::Array(all) => all.iter().collect(),
+            one => vec![one],
+        };
+        let mut out = Vec::new();
+        for piece in pieces {
+            let (_, piece) = self.doc.dereference(piece).ok()?;
+            out.extend(self.unpack(piece.as_stream().ok()?)?);
+            out.push(b'\n');
+        }
+        Some(out)
+    }
+
     fn dict(&self, from: &'a Dictionary, key: &[u8]) -> Option<&'a Dictionary> {
         let (_, found) = self.doc.dereference(from.get(key).ok()?).ok()?;
         match found {
@@ -251,28 +302,69 @@ impl<'a> Look<'a> {
         out
     }
 
-    /// Masks, patterns and letters made of drawings.
-    fn beside(&self, resources: &'a Dictionary) -> Vec<ObjectId> {
+    /// Masks, patterns and letters made of drawings, and how often each may
+    /// be shown.
+    fn beside(&self, resources: &'a Dictionary) -> Vec<(ObjectId, Times)> {
         let mut out = Vec::new();
         for (_, state) in self.dict(resources, b"ExtGState").into_iter().flatten() {
             let Ok((_, Object::Dictionary(state))) = self.doc.dereference(state) else {
                 continue;
             };
             let group = self.dict(state, b"SMask").and_then(|m| m.get(b"G").ok());
-            out.extend(group.and_then(|g| g.as_reference().ok()));
+            let group = group.and_then(|g| g.as_reference().ok());
+            out.extend(group.map(|g| (g, Times::Once(1))));
         }
         for (_, pattern) in self.dict(resources, b"Pattern").into_iter().flatten() {
-            out.extend(pattern.as_reference().ok());
+            let id = pattern.as_reference().ok();
+            out.extend(id.map(|p| (p, Times::Once(self.tiles(p)))));
         }
         for (_, font) in self.dict(resources, b"Font").into_iter().flatten() {
             let Ok((_, Object::Dictionary(font))) = self.doc.dereference(font) else {
                 continue;
             };
             for (_, letter) in self.dict(font, b"CharProcs").into_iter().flatten() {
-                out.extend(letter.as_reference().ok());
+                out.extend(letter.as_reference().ok().map(|l| (l, Times::Letter)));
             }
         }
         out
+    }
+
+    /// How often a pattern lies on a page.
+    #[allow(clippy::float_arithmetic)] // lengths on paper are decimal numbers
+    fn tiles(&self, pattern: ObjectId) -> u64 {
+        let Some(stream) = self.stream(pattern) else {
+            return 1;
+        };
+        let number = |o: &Object| o.as_float().unwrap_or(0.0).abs();
+        let step = |key: &[u8]| {
+            let found = stream.dict.get(key).ok();
+            found
+                .and_then(|o| self.doc.dereference(o).ok())
+                .map_or(0.0, |(_, o)| number(o))
+        };
+        let matrix = stream.dict.get(b"Matrix").and_then(Object::as_array);
+        let scale = matrix.map_or(1.0, |m| {
+            let at = |n: usize| m.get(n).map_or(0.0, number);
+            (at(0) * at(3)).max(at(1) * at(2))
+        });
+        let tile = step(b"XStep") * step(b"YStep") * scale;
+        // the largest number stands for „without end“
+        (1..=22u32)
+            .map(|n| 1u64 << n)
+            .find(|n| u16::try_from(*n >> 7).map_or(0.0, f32::from) * 128.0 * tile >= PAGE)
+            .unwrap_or(1 << 22)
+    }
+
+    /// The resources of a page: its own, or those of the list it is in.
+    fn resources(&self, page: &'a Dictionary) -> Option<&'a Dictionary> {
+        let mut now = page;
+        for _ in 0..DEEPEST {
+            if let Some(own) = self.dict(now, b"Resources") {
+                return Some(own);
+            }
+            now = self.dict(now, b"Parent")?;
+        }
+        None
     }
 
     /// How many drawings one drawing shows, and how deep.
@@ -287,11 +379,7 @@ impl<'a> Look<'a> {
             return Err(endless());
         }
         let resources = self.dict(&stream.dict, b"Resources");
-        let size = self.orders(
-            resources,
-            &|| stream.decompressed_content_with_limit(STREAM).ok(),
-            deep,
-        )?;
+        let size = self.orders(resources, &|look| look.unpack(stream), deep)?;
         self.open.remove(&id);
         self.sizes.insert(id, size);
         Ok(size)
@@ -300,7 +388,7 @@ impl<'a> Look<'a> {
     fn orders(
         &mut self,
         resources: Option<&'a Dictionary>,
-        orders: &dyn Fn() -> Option<Vec<u8>>,
+        orders: &dyn Fn(&Self) -> Option<Vec<u8>>,
         deep: usize,
     ) -> Result<(u64, usize), Refusal> {
         let deeper = deep.saturating_add(1);
@@ -308,9 +396,15 @@ impl<'a> Look<'a> {
             Some(r) => self.names(r),
             None => self.everywhere.clone(),
         };
-        let (mut size, mut below) = (1u64, 0usize);
+        let orders = orders(self).unwrap_or_default();
+        if self.left.get() == 0 {
+            return Err(Refusal::too_much("orders to draw"));
+        }
+        let long = u64::try_from(orders.len()).unwrap_or(u64::MAX);
+        let pieces = u64::try_from(orders.len() / PIECE).unwrap_or(u64::MAX);
+        let (mut size, mut below) = (pieces.saturating_add(1), 0usize);
         if !names.is_empty() {
-            for (name, times) in shown(&orders().unwrap_or_default()) {
+            for (name, times) in shown(&orders) {
                 for id in names.get(&name).into_iter().flatten() {
                     let (one, depth) = self.size(*id, deeper)?;
                     below = below.max(depth);
@@ -318,11 +412,22 @@ impl<'a> Look<'a> {
                 }
             }
         }
-        for id in resources.map(|r| self.beside(r)).unwrap_or_default() {
+        let mut letters = 0u64;
+        for (id, times) in resources.map(|r| self.beside(r)).unwrap_or_default() {
             let (one, depth) = self.size(id, deeper)?;
-            size = size.saturating_add(one);
+            // a letter of drawings: at most once for each sign of the orders,
+            // most of which are no letters of this kind
+            let shown = match times {
+                Times::Once(n) => one.saturating_mul(n),
+                Times::Letter => {
+                    letters = letters.max(one);
+                    0
+                }
+            };
+            size = size.saturating_add(shown);
             below = below.max(depth);
         }
+        size = size.saturating_add(letters.saturating_mul(long / 2));
         if size > MOST {
             return Err(Refusal::new(
                 "bomb",
@@ -348,27 +453,6 @@ fn is_form(s: &Stream) -> bool {
     s.dict.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Form")
 }
 
-/// The orders of a page.
-fn page(doc: &Document, page: &Dictionary) -> Option<Vec<u8>> {
-    let (_, contents) = doc.dereference(page.get(b"Contents").ok()?).ok()?;
-    let pieces = match contents {
-        Object::Array(all) => all.iter().collect(),
-        one => vec![one],
-    };
-    let mut out = Vec::new();
-    for piece in pieces {
-        let left = STREAM.saturating_sub(out.len());
-        let (_, piece) = doc.dereference(piece).ok()?;
-        let more = piece
-            .as_stream()
-            .ok()?
-            .decompressed_content_with_limit(left);
-        out.extend(more.ok()?);
-        out.push(b'\n');
-    }
-    Some(out)
-}
-
 /// Looks at the drawings of a file: none holds itself, and none shows others
 /// so many times that a program would never be done.
 ///
@@ -380,6 +464,7 @@ pub fn check(doc: &Document) -> Result<(), Refusal> {
         everywhere: Names::new(),
         sizes: HashMap::new(),
         open: HashSet::new(),
+        left: Cell::new(ALL),
     };
     let mut without = false;
     let mut everywhere = Names::new();
@@ -416,9 +501,8 @@ pub fn check(doc: &Document) -> Result<(), Refusal> {
             Object::Dictionary(d)
                 if d.get(b"Type").and_then(Object::as_name).ok() == Some(b"Page") =>
             {
-                // inherited ones are found by their names
-                let resources = look.dict(d, b"Resources");
-                look.orders(resources, &|| page(doc, d), 0)?;
+                let resources = look.resources(d);
+                look.orders(resources, &|look| look.page(d), 0)?;
             }
             _ => {}
         }

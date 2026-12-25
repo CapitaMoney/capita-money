@@ -25,6 +25,7 @@ capita-goods = { workspace = true, features = ["scale", "serde", "std"] }
 capita-http = { workspace = true }
 capita-prints = { workspace = true }
 capita-rulefile = { workspace = true }
+capita-safe = { path = "../../crates/capita-safe" }
 codec = { workspace = true, features = ["derive", "std"] }
 ed25519-dalek = "2.2.0"
 rustix = { version = "1", features = ["process"] }

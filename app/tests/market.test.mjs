@@ -35,6 +35,7 @@ test("the rules are those of rules/alpha.toml; the market is off and on no list"
   assert.equal(RULES.chainStaleSecs, Number(value("chat.chain_stale_secs")));
   const words = (name) => [...value(name).matchAll(/"([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(RULES.guards, words("market.offers.guards"));
+  assert.deepEqual(RULES.ages, JSON.parse(value("safety.ages")));
   assert.deepEqual(RULES.bannedWords, words("market.offers.banned_words"));
   assert.ok(RULES.bannedWords.length > 50);
 });

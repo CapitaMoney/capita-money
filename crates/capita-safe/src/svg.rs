@@ -77,6 +77,10 @@ const SILENT: &[&str] = &["metadata", "namedview", "view", "cursor"];
 /// Words before a bracket that calculate, colour or place, but never load.
 /// Most rules of a style that lead to shapes.
 const RULES: usize = 2_000;
+/// Most signs in the name of a shape.
+const LONGEST_NAME: usize = 300;
+/// Most looks whether a rule concerns an element.
+const LOOKS: usize = 5_000_000;
 
 const FUNCTIONS: &[&str] = &[
     "rgb",
@@ -238,7 +242,9 @@ pub fn clean(bytes: &[u8], picture: Redraw<'_>) -> Result<Drawing, Refusal> {
     Ok(out)
 }
 
-/// Looks at a finished drawing: nothing in it would have to go.
+/// Looks at a finished drawing: it is, sign for sign, what [`clean`] writes.
+/// What a browser would read in another way than this program cannot stand
+/// in it then.
 ///
 /// # Errors
 /// What would have to go.
@@ -247,13 +253,17 @@ pub fn check(
     picture: &mut dyn FnMut(&[u8]) -> Result<(), Refusal>,
 ) -> Result<(), Refusal> {
     let found = clean(bytes, &mut |p| picture(p).map(|()| p.to_vec()))?;
-    if found.left_out.is_empty() {
+    if found.bytes == bytes {
         return Ok(());
     }
     let names: Vec<String> = found.left_out.into_iter().take(5).collect();
     Err(Refusal::new(
         "drawing",
-        format!("the drawing holds more than shapes: {}", names.join(", ")),
+        if names.is_empty() {
+            "the drawing is not written the way finished ones are; make it ready first".into()
+        } else {
+            format!("the drawing holds more than shapes: {}", names.join(", "))
+        },
     ))
 }
 
@@ -405,12 +415,14 @@ pub fn to_base64(bytes: &[u8]) -> String {
 }
 
 struct Node {
+    /// What it takes to draw it once.
+    size: u64,
     children: Vec<usize>,
     refs: Vec<String>,
 }
 
 /// A name as browsers look for it: empty signs gone, `%61` as `a`.
-fn names(after: &str) -> [String; 2] {
+fn names(after: &str) -> Vec<String> {
     let raw: String = after.chars().filter(|c| !c.is_control()).collect();
     let raw = raw.trim().to_owned();
     let mut bytes = Vec::with_capacity(raw.len());
@@ -425,30 +437,40 @@ fn names(after: &str) -> [String; 2] {
         rest = more.get(sign.map_or(0, |_| 2)..).unwrap_or_default();
     }
     let read = String::from_utf8_lossy(&bytes).into_owned();
-    [raw, read]
+    if raw == read {
+        vec![raw]
+    } else {
+        vec![raw, read]
+    }
 }
 
 /// `#names` a value leads to.
-fn targets(value: &str, href: bool) -> Vec<String> {
+fn targets(value: &str, href: bool) -> Result<Vec<String>, Refusal> {
     if href {
         let after = value.trim_start().strip_prefix('#');
-        return after.into_iter().flat_map(names).collect();
+        return Ok(after.into_iter().flat_map(names).collect());
     }
     let small = value.to_ascii_lowercase();
-    small
-        .match_indices("url(")
-        .filter_map(|(at, word)| value.get(at.saturating_add(word.len())..))
-        .filter_map(|after| {
-            let after = after.trim_start();
-            let quote = after.chars().next().filter(|c| matches!(c, '"' | '\''));
-            let after = after.trim_start_matches(['"', '\'']);
-            let name = after.trim_start().strip_prefix('#')?;
-            // without an end it goes on to the end of the value
-            let end = name.find(quote.unwrap_or(')')).unwrap_or(name.len());
-            name.get(..end)
-        })
-        .flat_map(names)
-        .collect()
+    let mut out = Vec::new();
+    for (at, word) in small.match_indices("url(") {
+        let after = value.get(at.saturating_add(word.len())..);
+        let after = after.unwrap_or_default().trim_start();
+        let quote = after.chars().next().filter(|c| matches!(c, '"' | '\''));
+        let after = after.trim_start_matches(['"', '\'']);
+        let Some(name) = after.trim_start().strip_prefix('#') else {
+            continue;
+        };
+        // nobody gives a shape a longer name, and whoever leaves out the
+        // end hides where it leads to
+        let end = quote.unwrap_or(')');
+        let long = name.chars().take(LONGEST_NAME).take_while(|c| *c != end);
+        let long: usize = long.map(char::len_utf8).sum();
+        match name.get(long..).and_then(|rest| rest.chars().next()) {
+            Some(next) if next == end => out.extend(names(name.get(..long).unwrap_or_default())),
+            _ => return Err(Refusal::damaged("an address in the drawing without an end")),
+        }
+    }
+    Ok(out)
 }
 
 /// A rule of a style sheet that leads to shapes: whom it concerns, where to.
@@ -487,7 +509,7 @@ fn rules(sheet: &str) -> Result<Vec<Rule>, Refusal> {
             return Err(bad_style());
         }
         rest = after;
-        let to = targets(what, false);
+        let to = targets(what, false)?;
         if to.is_empty() {
             continue;
         }
@@ -531,7 +553,7 @@ fn one_selector(selector: &str) -> Vec<String> {
 
 /// A shape may be shown many times by its name, inside others that are shown
 /// many times: ten names are enough for more shapes than atoms.
-fn grows(bytes: &[u8]) -> Result<(), Refusal> {
+pub(crate) fn grows(bytes: &[u8]) -> Result<(), Refusal> {
     let mut nodes: Vec<Node> = Vec::new();
     let mut names: HashMap<String, usize> = HashMap::new();
     let mut path: Vec<usize> = Vec::new();
@@ -547,28 +569,33 @@ fn grows(bytes: &[u8]) -> Result<(), Refusal> {
         Ok(())
     })?;
     let rules = rules(&sheet)?;
+    let mut looks = 0usize;
     walk(bytes, &mut |part| {
         match part {
             Part::Open(tag) => {
+                looks = looks.saturating_add(rules.iter().map(|r| r.whom.len()).sum());
+                if looks > LOOKS {
+                    return Err(Refusal::too_much("rules in a style"));
+                }
                 let me = nodes.len();
                 if let Some(parent) = path.last().and_then(|p| nodes.get_mut(*p)) {
                     parent.children.push(me);
                 }
-                let refs = tag
-                    .attributes
-                    .iter()
-                    .flat_map(|(n, v)| targets(v, local(n) == "href"))
-                    .chain(
-                        rules
-                            .iter()
-                            .filter(|r| r.fits(tag))
-                            .flat_map(|r| r.to.iter().cloned()),
-                    )
-                    .collect();
+                let mut refs = Vec::new();
+                for (n, v) in &tag.attributes {
+                    refs.extend(targets(v, local(n) == "href")?);
+                }
+                let fitting = rules.iter().filter(|r| r.fits(tag));
+                refs.extend(fitting.flat_map(|r| r.to.iter().cloned()));
                 if let Some(id) = tag.get("id") {
                     names.entry(id.to_owned()).or_insert(me);
                 }
+                let long = |(n, v): &(String, String)| {
+                    matches!(local(n), "d" | "points").then_some(v.len() / 64)
+                };
+                let long: usize = tag.attributes.iter().filter_map(long).sum();
                 nodes.push(Node {
+                    size: u64::try_from(long).unwrap_or(u64::MAX).saturating_add(1),
                     children: Vec::new(),
                     refs,
                 });
@@ -593,7 +620,7 @@ fn grows(bytes: &[u8]) -> Result<(), Refusal> {
         }
         let first = open.insert(me);
         let refs = node.refs.iter().filter_map(|r| names.get(r));
-        let mut size = 1u64;
+        let mut size = node.size;
         let mut wait = false;
         for next in node.children.iter().chain(refs) {
             match sizes.get(*next).copied().flatten() {
@@ -712,10 +739,11 @@ mod tests {
             &|n| format!("<use href='#a{}&#10; '/>", before(n)),
             &|n| format!("<rect fill='URL(#a{})'/>", before(n)),
             &|n| format!("<rect fill='url( \"#%61{}\")'/>", before(n)),
-            &|n| format!("<rect fill='url(#a{}'/>", before(n)),
         ] {
             assert_eq!(grown(one, "").unwrap_err(), "bomb", "{}", one(1));
         }
+        let open = grown(&|n| format!("<rect fill='url(#a{}'/>", before(n)), "");
+        assert_eq!(open.unwrap_err(), "damaged");
         let sheet = |whom: &dyn Fn(u32) -> String| {
             let all: String = (1..40)
                 .map(|n| format!("{}{{fill:Url(#a{})}}", whom(n), before(n)))

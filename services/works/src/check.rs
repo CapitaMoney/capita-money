@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The check itself: which case, which file, what it is like.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use capita_core::types::{AccountId, Duration, Share, Timestamp};
@@ -10,6 +10,7 @@ use capita_goods::fingerprint::ContentHash;
 use capita_goods::registry::{judge, Decision, Match, Print, Work};
 use capita_goods::GoodsParams;
 use capita_prints::Prints;
+use capita_safe::forbidden::Forbidden;
 use ed25519_dalek::{Signer, SigningKey};
 
 use crate::chain::{transaction_hex, Ledger};
@@ -31,7 +32,9 @@ pub enum Refusal {
     NoCase,
     /// Not the file that was offered.
     OtherFile,
-    /// The file cannot be read.
+    /// A file on the list of forbidden ones, or one is packed in it.
+    Forbidden,
+    /// The file cannot be read, or is not safe to pass on.
     Unreadable(String),
     /// The ledger or the memory of the service cannot be reached.
     Later(String),
@@ -60,6 +63,8 @@ pub struct Settings {
     pub service: u32,
     /// The goods rules.
     pub rules: GoodsParams,
+    /// Files nobody may pass on (ADR 0161).
+    pub forbidden: Box<dyn Forbidden + Send + Sync>,
 }
 
 /// The checking service.
@@ -69,6 +74,9 @@ pub struct Checker<L, R> {
     ledger: L,
     reader: R,
     store: Mutex<Store>,
+    /// Files read since the service started, thus with the list and the
+    /// rules of now. What was remembered under others is read again.
+    passed: Mutex<BTreeSet<ContentHash>>,
     /// Per seller: the day and the files that could not be read on it.
     failures: Mutex<BTreeMap<AccountId, (u64, u8)>>,
     clock: fn() -> Timestamp,
@@ -90,6 +98,7 @@ impl<L: Ledger, R: Reader> Checker<L, R> {
             ledger,
             reader,
             store: Mutex::new(store),
+            passed: Mutex::default(),
             failures: Mutex::default(),
             clock,
         }
@@ -124,6 +133,10 @@ impl<L: Ledger, R: Reader> Checker<L, R> {
             .ok_or(Refusal::NoCase)?;
         if capita_prints::hash(&file) != case.item {
             return Err(Refusal::OtherFile);
+        }
+        // also a file read before: the list grows
+        if self.settings.forbidden.holds(&case.item.0) {
+            return Err(Refusal::Forbidden);
         }
         let prints = self.read(&case, file)?;
         if prints.hash != case.item {
@@ -211,17 +224,20 @@ impl<L: Ledger, R: Reader> Checker<L, R> {
         self.store.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The prints of a file, read once. A file that cannot be read may cost
+    /// The prints of a file, read once in the life of the service. A file that cannot be read may cost
     /// minutes: each seller has [`FAILURES_PER_DAY`].
     fn read(&self, case: &Case, file: Vec<u8>) -> Result<Prints, Refusal> {
-        let known = self
-            .store()
-            .lines()
-            .iter()
-            .find(|line| line.item() == case.item)
-            .map(|line| line.prints.clone());
-        if let Some(prints) = known {
-            return Ok(prints);
+        let passed = || self.passed.lock().unwrap_or_else(PoisonError::into_inner);
+        if passed().contains(&case.item) {
+            let known = self
+                .store()
+                .lines()
+                .iter()
+                .find(|line| line.item() == case.item)
+                .map(|line| line.prints.clone());
+            if let Some(prints) = known {
+                return Ok(prints);
+            }
         }
         let today = (self.clock)().secs() / DAY;
         let failures = || self.failures.lock().unwrap_or_else(PoisonError::into_inner);
@@ -237,12 +253,21 @@ impl<L: Ledger, R: Reader> Checker<L, R> {
                 ));
             }
         }
-        self.reader.prints(file).map_err(|e| {
+        let failed = |why: Refusal| {
             let mut failures = failures();
             let count = failures.entry(case.seller).or_insert((today, 0));
             count.1 = count.1.saturating_add(1);
-            Refusal::Unreadable(e.0)
-        })
+            why
+        };
+        let read = self
+            .reader
+            .read(file)
+            .map_err(|e| failed(Refusal::Unreadable(e.0)))?;
+        if read.inside.iter().any(|h| self.settings.forbidden.holds(h)) {
+            return Err(failed(Refusal::Forbidden));
+        }
+        passed().insert(case.item);
+        Ok(read.prints)
     }
 
     /// Whose a remembered work is now, says the ledger, and whether it was

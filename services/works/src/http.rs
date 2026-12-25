@@ -72,6 +72,7 @@ impl<L: Ledger, R: Reader> Checker<L, R> {
             Err(Refusal::OtherFile) => {
                 refuse(409, "other-file", "this is not the file that was offered")
             }
+            Err(Refusal::Forbidden) => refuse(451, "forbidden", "this file must not be passed on"),
             Err(Refusal::Unreadable(why)) => refuse(422, "unreadable", &why),
             Err(Refusal::Later(why)) => {
                 eprintln!("capita-works: case {case}: {why}");

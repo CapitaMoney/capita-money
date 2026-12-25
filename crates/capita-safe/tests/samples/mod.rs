@@ -69,6 +69,8 @@ pub struct Shape {
     /// Shown from here, so long, in steps of 1/600 s; `None`: all.
     pub edit: Option<(u32, u32)>,
     pub sound: bool,
+    /// So many more tracks that name the same sound.
+    pub again: usize,
     pub video: bool,
     /// Flags of the place where the pictures lie: 1 = in this file.
     pub here: u8,
@@ -82,6 +84,7 @@ impl Default for Shape {
             pictures: *b"avc1",
             edit: None,
             sound: true,
+            again: 0,
             video: true,
             here: 1,
             beside: Vec::new(),
@@ -167,7 +170,8 @@ pub fn film(shape: &Shape) -> Vec<u8> {
         ));
     }
     if shape.sound {
-        tracks.push(track(b"soun", &sound_entry, &sounds, s, 60, shape, false));
+        let sound = track(b"soun", &sound_entry, &sounds, s, 60, shape, false);
+        tracks.extend(vec![sound; shape.again + 1]);
     }
     tracks.push(track(b"meta", &place_entry, &places, l, 600, shape, false));
     let mut mvhd = vec![0; 12];

@@ -10,7 +10,9 @@ use crate::rules::MarketRules;
 use crate::{Fault, Hash};
 
 /// Version byte of the encoding.
-const VERSION: u8 = 2;
+const VERSION: u8 = 3;
+/// The byte of an offer without an age mark.
+const NO_AGE: u8 = u8::MAX;
 /// The highest price: beyond every wallet, below every overflow.
 pub const MAX_PRICE: u64 = 100_000_000_000;
 /// Most zones a seller names for the cash postage.
@@ -168,6 +170,9 @@ pub struct Offer {
     pub since: u32,
     /// „Nothing on the list of what is banned" (rule 13).
     pub declared: bool,
+    /// From what age it is fit to be seen, in the seller's word
+    /// ([`crate::age`]); `None`: not marked.
+    pub age: Option<u8>,
 }
 
 fn is_country(c: [u8; 2]) -> bool {
@@ -233,6 +238,7 @@ impl Offer {
         }
         out.extend_from_slice(&self.since.to_le_bytes());
         out.push(u8::from(self.declared));
+        out.push(self.age.unwrap_or(NO_AGE));
         Ok(out)
     }
 
@@ -299,6 +305,7 @@ impl Offer {
         }
         let since = r.u32("since")?;
         let declared = flag(&mut r, "declared")?;
+        let age = r.u8("age")?;
         r.end("offer")?;
         Ok(Self {
             id,
@@ -320,6 +327,7 @@ impl Offer {
             },
             since,
             declared,
+            age: (age != NO_AGE).then_some(age),
         })
     }
 
@@ -378,6 +386,7 @@ impl Offer {
             "place",
         )?;
         field(self.country.is_none_or(is_country), "country")?;
+        field(self.age.is_none_or(|a| rules.ages.contains(&a)), "age")?;
         self.check_ways()?;
         if !self.declared {
             return Err(Fault::NotDeclared);

@@ -14,7 +14,7 @@
 use crate::formula::{self, By};
 use crate::xml::{local, walk, Part, Tag};
 use crate::zipped::{Limits, Piece};
-use crate::{quoted, Refusal};
+use crate::{is_inside, quoted, Refusal};
 use std::collections::{BTreeSet, HashMap};
 
 /// What the file is.
@@ -98,6 +98,8 @@ pub struct Office {
     pub kind: Kind,
     /// Hosts its links lead to.
     pub hosts: BTreeSet<String>,
+    /// Pieces of tables inside it.
+    pub hashes: Vec<crate::forbidden::Hash>,
     /// Notes in the margin, written by people whose names are in them.
     pub comments: usize,
     /// Changes that are neither accepted nor rejected.
@@ -219,38 +221,9 @@ pub fn kind(pieces: &[Piece]) -> Result<Option<Kind>, Refusal> {
     Ok(found)
 }
 
-/// Where a link may lead that somebody has to click: the web, a mail
-/// address, a place in the file itself.
 pub(crate) fn link(to: &str, hosts: &mut BTreeSet<String>) -> Result<(), Refusal> {
-    let to = to.trim();
-    if to.is_empty() || to.starts_with('#') {
-        return Ok(());
-    }
-    let small = to.to_ascii_lowercase();
-    if small.starts_with("mailto:") {
-        return Ok(());
-    }
-    let rest = small
-        .strip_prefix("https://")
-        .or_else(|| small.strip_prefix("http://"))
-        .ok_or_else(|| {
-            Refusal::new(
-                "odd-link",
-                format!(
-                    "a link leads neither to a web page nor to a mail address: {}",
-                    quoted(to)
-                ),
-            )
-        })?;
-    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = host.rsplit('@').next().unwrap_or_default();
-    hosts.insert(quoted(host));
+    hosts.extend(crate::link(to)?);
     Ok(())
-}
-
-/// `true` if the name leads to another piece of the same file.
-fn inside(to: &str) -> bool {
-    !to.contains([':', '\\']) && !to.starts_with("//") && !to.contains('\0')
 }
 
 /// Fields of Word that only show what is in the file or whose computer it
@@ -471,7 +444,7 @@ fn relation(tag: &Tag, hosts: &mut BTreeSet<String>) -> Result<(), Refusal> {
     if !(RELATIONS.contains(&name) || MORE.contains(&name) || REST.contains(&name)) {
         return Err(unknown(name));
     }
-    if !inside(to) {
+    if !is_inside(to) {
         return Err(outside(to));
     }
     // all but these are read as XML
@@ -649,7 +622,7 @@ fn microsoft(piece: &Piece, outward: &Outward, out: &mut Office) -> Result<(), R
                         "href" if value.starts_with("rId") => {}
                         "href" if CLICKED.contains(&name) => link(value, &mut out.hosts)?,
                         "href" => return Err(outside(value)),
-                        "src" | "background" | "source" if !inside(value) => {
+                        "src" | "background" | "source" if !is_inside(value) => {
                             return Err(outside(value))
                         }
                         "macro" if !value.trim().is_empty() => return Err(macros()),
@@ -763,7 +736,7 @@ fn open_document(piece: &Piece, out: &mut Office) -> Result<(), Refusal> {
             match key {
                 "href" if name == "a" => link(value, &mut out.hosts)?,
                 "href" | "image-data" | "src" | "schema" | "resource" | "action"
-                    if !inside(value)
+                    if !is_inside(value)
                         || value.trim_start().starts_with(['/', '.'])
                             && !value.trim_start().starts_with("./") =>
                 {
@@ -838,6 +811,7 @@ fn check_at(pieces: &[Piece], depth: u8) -> Result<Office, Refusal> {
     let mut out = Office {
         kind,
         hosts: BTreeSet::new(),
+        hashes: Vec::new(),
         comments: 0,
         changes: 0,
     };
@@ -876,10 +850,10 @@ fn check_at(pieces: &[Piece], depth: u8) -> Result<Office, Refusal> {
                     all: 64 * 1024 * 1024,
                     ..LIMITS
                 };
-                let inner = check_at(
-                    &crate::zipped::unzip(&p.bytes, &limits)?,
-                    depth.saturating_add(1),
-                )?;
+                let pieces = crate::zipped::unzip(&p.bytes, &limits)?;
+                let hashes = pieces.iter().map(|p| crate::forbidden::hash(&p.bytes));
+                out.hashes.extend(hashes);
+                let inner = check_at(&pieces, depth.saturating_add(1))?;
                 if inner.kind != Kind::Xlsx {
                     return Err(unknown(&p.name));
                 }

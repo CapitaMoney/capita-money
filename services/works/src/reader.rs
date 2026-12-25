@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Files of strangers are read in a process of their own, without the keys
 //! of the service, with a limit of time and memory: a file made to harm
-//! ends that process and nothing else.
+//! ends that process and nothing else. There it is also asked whether the
+//! file is safe to pass on (`capita-safe`, ADR 0161).
 
-use std::io::{Read, Write};
+use std::io::{Read as _, Write as _};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use capita_prints::{Prints, Unreadable};
+use capita_safe::forbidden::Hash;
+use capita_safe::gate;
 use rustix::process::{setrlimit, Resource, Rlimit};
+use serde::{Deserialize, Serialize};
 
 /// Longest one file is read.
 pub const TIME: Duration = Duration::from_secs(300);
@@ -19,21 +23,57 @@ const MEMORY: u64 = 3 * 1024 * 1024 * 1024;
 /// The argument that makes the program the reading process.
 pub const READ: &str = "read-one-file";
 
-/// What turns a file into prints.
-pub trait Reader {
-    /// The prints of `file`.
+/// The word behind it: the file must pass the check of `capita-safe`.
+pub const CHECKED: &str = "checked";
+
+/// What was read of a file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Read {
+    /// Its prints.
+    pub prints: Prints,
+    /// The hashes of the pictures, sounds and films packed in it, if it was
+    /// checked.
+    pub inside: Vec<Hash>,
+}
+
+impl Read {
+    /// Reads `file`; if `checked`, only one that is safe to pass on.
     ///
     /// # Errors
-    /// [`Unreadable`] if it cannot be read.
-    fn prints(&self, file: Vec<u8>) -> Result<Prints, Unreadable>;
+    /// [`Unreadable`] if it cannot be read or does not pass.
+    pub fn of(file: &[u8], checked: bool) -> Result<Self, Unreadable> {
+        let inside = if checked {
+            // nobody says here what the file is called
+            gate::nameless(file)
+                .map_err(|no| Unreadable(no.words.into_owned()))?
+                .hashes
+        } else {
+            Vec::new()
+        };
+        let prints = Prints::of(file)?;
+        Ok(Self { prints, inside })
+    }
+}
+
+/// What reads a file.
+pub trait Reader {
+    /// The prints of `file`, and what is packed in it.
+    ///
+    /// # Errors
+    /// [`Unreadable`] if it cannot be read, or is not safe to pass on.
+    fn read(&self, file: Vec<u8>) -> Result<Read, Unreadable>;
 }
 
 /// Reads in the same process: tests.
-pub struct Here;
+#[derive(Default)]
+pub struct Here {
+    /// See [`Read::of`].
+    pub checked: bool,
+}
 
 impl Reader for Here {
-    fn prints(&self, file: Vec<u8>) -> Result<Prints, Unreadable> {
-        Prints::of(&file)
+    fn read(&self, file: Vec<u8>) -> Result<Read, Unreadable> {
+        Read::of(&file, self.checked)
     }
 }
 
@@ -43,13 +83,16 @@ pub struct Apart {
     pub program: PathBuf,
     /// Longest it may take.
     pub time: Duration,
+    /// See [`Read::of`].
+    pub checked: bool,
 }
 
 impl Reader for Apart {
-    fn prints(&self, file: Vec<u8>) -> Result<Prints, Unreadable> {
+    fn read(&self, file: Vec<u8>) -> Result<Read, Unreadable> {
         let failed = |e: std::io::Error| Unreadable(format!("no process to read it: {e}"));
         let mut child = Command::new(&self.program)
             .arg(READ)
+            .args(self.checked.then_some(CHECKED))
             .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -85,18 +128,18 @@ impl Reader for Apart {
         if !ended {
             return Err(Unreadable("it took too long or too much memory".into()));
         }
-        let answer: Result<Prints, String> = answer
+        let answer: Result<Read, String> = answer
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_else(|| Err("its reader gave no answer".into()));
         answer.map_err(Unreadable)
     }
 }
 
-/// The reading process: a file in, `{"Ok": prints}` or `{"Err": why}` out.
+/// The reading process: a file in, `{"Ok": read}` or `{"Err": why}` out.
 ///
 /// # Errors
 /// If it cannot limit itself, read or write.
-pub fn read_one_file() -> Result<(), String> {
+pub fn read_one_file(checked: bool) -> Result<(), String> {
     let most = Rlimit {
         current: Some(MEMORY),
         maximum: Some(MEMORY),
@@ -106,6 +149,6 @@ pub fn read_one_file() -> Result<(), String> {
     std::io::stdin()
         .read_to_end(&mut file)
         .map_err(|e| e.to_string())?;
-    let answer = Prints::of(&file).map_err(|e| e.0);
+    let answer = Read::of(&file, checked).map_err(|e| e.0);
     serde_json::to_writer(std::io::stdout(), &answer).map_err(|e| e.to_string())
 }
