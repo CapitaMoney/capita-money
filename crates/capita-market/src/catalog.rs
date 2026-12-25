@@ -194,12 +194,15 @@ struct Stand {
     offers: BTreeMap<Hash, Arc<Offer>>,
 }
 
+/// Offers that name something, by seller and id.
+type Naming = BTreeMap<(Account, [u8; 32]), Arc<Offer>>;
+
 #[derive(Default)]
 struct State {
     stands: BTreeMap<Account, Stand>,
     notices: BTreeMap<(Account, [u8; 32]), Notice>,
     /// Which offers name a photo (seller, id); without any it is dropped.
-    photos: BTreeMap<Hash, BTreeMap<(Account, [u8; 32]), Arc<Offer>>>,
+    photos: BTreeMap<Hash, Naming>,
     /// Which offers name a large file (seller, id), and how large they say
     /// it is.
     files: BTreeMap<Hash, BTreeMap<(Account, [u8; 32]), u32>>,
