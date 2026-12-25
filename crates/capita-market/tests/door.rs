@@ -274,3 +274,62 @@ async fn a_work_is_locked_given_and_its_key_sent_in_text() {
     offer["sample"] = Value::Null;
     assert_eq!(sells.look_over(&offer.to_string()).unwrap(), None);
 }
+
+/// What the app calls for listening tickets (ADR 0154).
+#[tokio::test]
+async fn a_ticket_in_text() {
+    let (rules_, ..) = read_rules(&text_of_rules()).unwrap();
+    let (net, chain) = (MemoryNet::new(), Chain::new());
+    let host_key = [101u8; 32];
+    let keep = Arc::new(MemoryKeep::default());
+    let host = Host::new(keep, rules_.clone(), AUDIENCE, chain.ledger(), 10);
+    tokio::spawn(serve(net.transport(host_key), Arc::new(host)));
+    let seller = chain.member(1, true);
+    let at = vec![Hop::key(host_key)];
+    let keep = Arc::new(MemoryKeep::default());
+    let t = net.transport([1; 32]);
+    let sells = Door::new(t, at, keep, rules_, AUDIENCE, chain.ledger());
+    let (me, signer) = (hex(&seller.account), seller.device().encode());
+    let (work, copy) = (b"Ein Lied".to_vec(), b"Lied".to_vec());
+    let name = |b: &[u8]| -> [u8; 32] { sha2::Sha256::digest(b).into() };
+    let id = hex(&name(&work));
+    chain.register_at(name(&work), seller.account, NOW - 20 * 86_400);
+    let files = read(&sells.lock(&id, &work, None).unwrap());
+    let heard = read(&sells.lock(&hex(&name(&copy)), &copy, None).unwrap());
+    let song = json!({
+        "id": id, "kind": "work", "category": 1, "title": "Ein Lied", "lang": "de",
+        "price": 50, "declared": true, "work": files["work"], "listen": heard["work"],
+    });
+    let ticket = json!({
+        "id": "05".repeat(32), "kind": "work", "category": 1, "title": "Eine Stunde",
+        "lang": "de", "price": 10, "declared": true, "ticket": 60,
+    });
+    assert_eq!(sells.look_over(&ticket.to_string()).unwrap(), None);
+    let draft = |put: Vec<&Value>| json!({ "put": put }).to_string();
+    let alone = sells.draft(&me, &signer, &draft(vec![&ticket])).await;
+    assert_eq!(code(alone), ("ticket".into(), "nothing".into()));
+    assert_eq!(code(sells.give_ring(&me).await).0, "gone");
+    let both = draft(vec![&ticket, &song]);
+    let challenge = sells.draft(&me, &signer, &both).await.unwrap();
+    let proof = seller.sign(&challenge).encode();
+    sells.publish(&proof, &[]).await.unwrap();
+    // This host keeps no files: said per host.
+    let hosts = read(&sells.give_ring(&me).await.unwrap());
+    assert!(hosts[0]["code"].is_string(), "{hosts}");
+    assert!(sells.has_keys(&me, &"05".repeat(32)).unwrap());
+    let got = read(&sells.find(r#"{"tickets":true}"#).unwrap());
+    let found = &got["found"][0];
+    assert_eq!(
+        (&got["total"], &found["offer"]["ticket"]),
+        (&json!(1), &json!(60))
+    );
+    assert!(found["offer"]["work"]["id"].is_string(), "the ring");
+    let hash = found["hash"].as_str().unwrap();
+    assert_eq!(sells.cost(&me, hash, "digital", None), Ok(10));
+    let order = "07".repeat(32);
+    let unknown = sells.cost(&me, hash, "digital", Some(&order));
+    assert_eq!(code(unknown).0, "gone");
+    assert_eq!(code(sells.listening(&order).await).0, "gone");
+    assert_eq!(code(sells.hear(&order, &id, 0, 1).await).0, "gone");
+    assert_eq!(code(sells.own_file(&"06".repeat(32)).await).0, "gone");
+}
