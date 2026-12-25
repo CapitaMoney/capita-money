@@ -4,8 +4,13 @@
 // chain to read and the store to write, and keeps it on the network while the
 // app is in front. Nothing runs in the background: letters wait in the
 // mailbox.
+//
+// With "direct connections" on (off until the owner wants them) the phone
+// app's native network part carries the chat (native/net.js, ADR 0150); if it
+// is missing or fails, everything goes on over relays.
 import { proofBytes } from "../../chain/keys.js";
 import { alone, module } from "../../chain/peers.js";
+import * as native from "../../native/net.js";
 import { DOCUMENT_LEVEL, RULES } from "./rules.js";
 import { dropChats, openStore } from "./store.js";
 
@@ -13,6 +18,10 @@ import { dropChats, openStore } from "./store.js";
 const ROUND = 30_000;
 /** Left the app: off the network after this. */
 const LINGER = 20_000;
+/** After a stranger was turned away, their letter is in the mailbox. */
+const KNOCK = 3_000;
+/** Rounds in a row that may fail before the relays take over. */
+const PATIENCE = 3;
 
 export { module };
 
@@ -24,7 +33,7 @@ const fail = (code) => Object.assign(new Error(`chat: ${code}`), { code });
  * runs, then the phone stays on the network also behind another app.
  */
 export function chatPhone({ D, store, heard, talking = () => false }) {
-  let opening = null, phone = null, db = null, release = null, online = false, going = null, round = 0, leaving = 0, watching = false;
+  let opening = null, phone = null, db = null, release = null, online = false, going = null, round = 0, leaving = 0, watching = false, direct = false, failed = 0;
 
   const kept = (k) => { try { return JSON.parse(store.get(k) ?? "null"); } catch { return null; } };
   /** From the network if it answers, else what it said last. */
@@ -72,8 +81,25 @@ export function chatPhone({ D, store, heard, talking = () => false }) {
     if (!me.account || me.untilDay < me.today) return;
     const at = await place();
     if (!at) throw fail("no-place");
-    await phone.goOnline(JSON.stringify(at));
+    await phone.goOffline();
+    const line = store.get("direct") === "1" ? await native.line() : null;
+    direct = false;
+    if (line) {
+      try { await phone.goOnline(JSON.stringify(at), line.share()); direct = true; } catch (e) { console.warn("chat: over relays", e); native.rest(); }
+    }
+    if (!direct) await phone.goOnline(JSON.stringify(at));
     online = true;
+    failed = 0;
+    if (direct) knocks();
+  }
+  /** Strangers find a phone with direct ways away and leave their letter: it is fetched soon. */
+  async function knocks() {
+    const p = phone;
+    while (await p.knocked().catch(() => false)) {
+      await new Promise((ok) => setTimeout(ok, KNOCK));
+      if (p !== phone) return;
+      if (online && !document.hidden) await phone.tick().then(() => heard([]), () => {});
+    }
   }
   /** On the network, once; an error says why not. */
   function connect() {
@@ -82,7 +108,16 @@ export function chatPhone({ D, store, heard, talking = () => false }) {
   }
   async function beat() {
     if (!phone || document.hidden) return;
-    try { await connect(); if (online) await phone.tick(); } catch { /* the next round */ }
+    // The native part left the network: the app slept too long, or it broke.
+    if (online && !phone.isUp()) online = false;
+    try {
+      await connect();
+      if (online) await phone.tick();
+      failed = 0;
+    } catch {
+      // the next round; without the native part when it keeps failing
+      if (direct && ++failed >= PATIENCE) { native.rest(); online = false; }
+    }
     heard([]);
   }
   function watch() {
@@ -131,6 +166,16 @@ export function chatPhone({ D, store, heard, talking = () => false }) {
     },
     isOpen: () => !!phone,
     isOnline: () => online,
+    /** Whether this phone could have direct connections, and whether its owner wants them. */
+    canDirect: () => native.hasNative(),
+    wantsDirect: () => store.get("direct") === "1",
+    async setDirect(on) {
+      store.set("direct", on ? "1" : "0");
+      if (!online) return;
+      online = false;
+      await connect();
+      await phone.tick().catch(() => {});
+    },
     me: async () => JSON.parse(await phone.myself()),
     people: async () => JSON.parse(await phone.people()),
     rooms: async () => JSON.parse(await phone.rooms()),

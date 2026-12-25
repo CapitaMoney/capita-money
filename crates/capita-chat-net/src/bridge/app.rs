@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use capita_chat::reach::Hop;
-use tokio::sync::{mpsc, oneshot, Notify};
+use tokio::sync::{mpsc, oneshot};
 
 use super::streams::{Pair, Streams};
 use super::{Counter, Frame, Outbox, ALIVE, MAX_KEYS, PHONES};
@@ -38,7 +38,7 @@ pub struct PhoneState {
 struct Net {
     opened: Option<oneshot::Sender<Hop>>,
     incoming: mpsc::UnboundedSender<BridgeConn>,
-    knock: Arc<Notify>,
+    knock: mpsc::Sender<()>,
 }
 
 /// What is known of a connection.
@@ -174,7 +174,8 @@ impl Line {
             }
             Frame::Knock { net } => {
                 if let Some(n) = inner.nets.get(&net) {
-                    n.knock.notify_one();
+                    // One that waits is enough.
+                    let _ = n.knock.try_send(());
                 }
             }
             Frame::Connected { conn, relayed } => {
@@ -291,7 +292,7 @@ impl Line {
         let net = self.fresh();
         let (opened, wait) = oneshot::channel();
         let (tx, incoming) = mpsc::unbounded_channel();
-        let knock = Arc::new(Notify::new());
+        let (knocks, knock) = mpsc::channel(1);
         {
             let mut inner = lock(&self.inner);
             if self.is_broken() {
@@ -300,7 +301,7 @@ impl Line {
             let one = Net {
                 opened: Some(opened),
                 incoming: tx,
-                knock: knock.clone(),
+                knock: knocks,
             };
             inner.nets.insert(net, one);
         }
@@ -322,7 +323,7 @@ impl Line {
             held,
             hop: Arc::new(hop),
             incoming: Arc::new(tokio::sync::Mutex::new(incoming)),
-            knock,
+            knock: Arc::new(tokio::sync::Mutex::new(knock)),
         })
     }
 
@@ -390,7 +391,7 @@ pub struct BridgeTransport {
     held: Arc<HeldNet>,
     hop: Arc<Hop>,
     incoming: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<BridgeConn>>>,
-    knock: Arc<Notify>,
+    knock: Arc<tokio::sync::Mutex<mpsc::Receiver<()>>>,
 }
 
 impl core::fmt::Debug for BridgeTransport {
@@ -412,9 +413,9 @@ impl BridgeTransport {
     }
 
     /// Waits until the phone turned a stranger away: their letter comes to
-    /// the mailbox next.
-    pub async fn knocked(&self) {
-        self.knock.notified().await;
+    /// the mailbox next. `false`: the network is gone.
+    pub async fn knocked(&self) -> bool {
+        self.knock.lock().await.recv().await.is_some()
     }
 
     fn say(&self, frame: Frame) {

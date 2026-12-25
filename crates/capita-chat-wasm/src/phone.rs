@@ -512,12 +512,12 @@ impl ChatPhone {
     }
 
     /// Waits until the native part turned a stranger away: their letter comes
-    /// to the mailbox next. Without a native part: for ever.
-    pub async fn knocked(&self) {
+    /// to the mailbox next. `false`: there is no native part (any more).
+    pub async fn knocked(&self) -> bool {
         let native = self.native.borrow().clone();
         match native {
             Some(native) => native.knocked().await,
-            None => std::future::pending().await,
+            None => false,
         }
     }
 

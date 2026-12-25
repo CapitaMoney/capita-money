@@ -224,7 +224,9 @@ async fn a_stranger_is_turned_away_and_the_letter_comes_by_mailbox() {
     );
     tokio::time::timeout(Duration::from_secs(5), a.transport().knocked())
         .await
-        .expect("the phone hears of it");
+        .expect("the phone hears of it")
+        .then_some(())
+        .expect("the network is there");
     assert!(quiet(&mut arx, 200).await);
     assert_eq!(a.fetch().await.unwrap(), 1);
     assert_eq!(text(&next(&mut arx, 5).await.unwrap()), "hello");

@@ -626,6 +626,8 @@
  "Open a room": "Einen Raum eröffnen",
  "One of you scans the other's code. They get your question and say yes or no. The code of a room is scanned here too.": "Eine Person scannt den Code der anderen. Die Anfrage kommt an, und die andere Person sagt Ja oder Nein. Auch den Code eines Raums scannen Sie hier.",
  "Only verified people may ask me": "Nur verifizierte Menschen dürfen mich anfragen",
+ "Direct connections": "Direkte Verbindungen",
+ "Messages then go straight from phone to phone where that is possible, if the other person has this on as well. The people you chat with, and the computers that keep letters for them, learn your internet addresses; a VPN may not hide them.": "Nachrichten gehen dann direkt von Telefon zu Telefon, wo das möglich ist und wenn die andere Person das ebenfalls eingeschaltet hat. Die Menschen, mit denen Sie chatten, und die Computer, die Briefe für sie aufbewahren, erfahren Ihre Internetadressen; ein VPN verbirgt sie nicht immer.",
  "The name others see. You chose it yourself, and they see that.": "Der Name, den andere sehen. Sie haben ihn selbst gewählt, und das ist zu sehen.",
  "Change the name": "Namen ändern",
  "A room is a chat for several people. You let them in one by one, and only you can take somebody out.": "Ein Raum ist ein Chat für mehrere Menschen. Sie lassen alle einzeln herein, und nur Sie können jemanden herausnehmen.",
