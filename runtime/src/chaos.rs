@@ -118,6 +118,12 @@ impl Chaos {
         pallet_timestamp::Now::<Runtime>::put(T0 * 1_000);
         crate::configs::MarketOpen::set(&true);
         crate::configs::MarketCountSales::set(&true);
+        // A round of ratings opens and ends with every month (ADR 0173).
+        crate::configs::RatingsRules::set(&pallet_capita_ratings::Rules {
+            on: true,
+            fewest: 1,
+            ..crate::ratings::rules()
+        });
         Capita::catch_up_days();
         assert!(root(pallet_capita_works::Call::set_checker {
             service: 0,
