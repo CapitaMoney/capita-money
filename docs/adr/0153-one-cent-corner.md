@@ -72,7 +72,16 @@ Say before the first upload: the money waits for the ID, how long, and that it g
 - everything at random with everything else (`runtime/src/chaos.rs`).
 
 ## Measured
-MEASURED
+Cost claimed against measured (`runtime/src/tests.rs`; measured with real proofs on this project's laptop, times 3 as ADR 0082 asks; packages of 50 works):
+
+| | claimed | measured |
+|---|---|---|
+| buying a full package from the corner | 4.3 ms | 3.9 ms |
+| the buyer's yes to it, with the payment and the next place | 10.4 ms | 5.4 ms |
+| 20 works into the corner | 4.2 ms | 2.9 ms |
+| buying one thing | 4.3 ms | 1.0 ms |
+
+The first claim for a package was too low (3.7 ms): each of its works is now asked for its place as well. Only calls of market and works were taken over from the new measurement; the others did not change.
 
 ## What the review found
 Two fresh readers, one for ledger and money, one for shelf, app and checking service, tried to break it before the merge. On the ledger they found no way to be paid without an ID, and none to make or lose Capita. Changed because of them, each with a test:
