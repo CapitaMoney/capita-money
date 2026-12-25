@@ -266,6 +266,21 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.capita-ballot]
 opt-level = 3
+# Marks in pictures: every dot is calculated.
+[profile.dev.package.capita-marks]
+opt-level = 2
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.image-webp]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
 # A backup's passphrase (hosting kit): slow on purpose, minutes unoptimised.
 [profile.dev.package.scrypt]
 opt-level = 3

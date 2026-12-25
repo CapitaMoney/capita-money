@@ -13,6 +13,7 @@
 //! CPU: `12th Gen Intel(R) Core(TM) i7-1260P`
 //! WASM-EXECUTION: `Compiled`, CHAIN: `Some("dev")`, DB CACHE: `1024`
 //! Then `scripts/scale-weights.py`: times 3 for the reference machine (ADR 0082).
+//! 70 µs more for each account that slept through 15 versions (ADR 0171).
 
 // Executed Command:
 // ./capita-node
@@ -93,7 +94,7 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		//  Measured:  `3969`
 		//  Estimated: `7434`
 		// Minimum execution time: 192_488_000 picoseconds.
-		Weight::from_parts(1_038_907_000, 53_186)
+		Weight::from_parts(1_108_907_000, 53_186)
 			.saturating_add(T::DbWeight::get().reads(30_u64))
 			.saturating_add(T::DbWeight::get().writes(6_u64))
 	}
@@ -160,7 +161,7 @@ impl WeightInfo for () {
 		//  Measured:  `3969`
 		//  Estimated: `7434`
 		// Minimum execution time: 192_488_000 picoseconds.
-		Weight::from_parts(1_038_907_000, 53_186)
+		Weight::from_parts(1_108_907_000, 53_186)
 			.saturating_add(RocksDbWeight::get().reads(30_u64))
 			.saturating_add(RocksDbWeight::get().writes(6_u64))
 	}

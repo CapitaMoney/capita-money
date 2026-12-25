@@ -115,9 +115,24 @@ impl pallet_aura::Config for Runtime {
     type SlotDuration = pallet_aura::MinimumPeriodTimesTwo<Runtime>;
 }
 
+/// What a report about two votes of one writer costs, measured with a real
+/// proof and a full shift (`writers_two_votes` in `costs.rs`, ADR 0171). The
+/// SDK's own number is far too small here: every key of the shift is read.
+pub struct FinalityCost;
+impl pallet_grandpa::WeightInfo for FinalityCost {
+    fn report_equivocation(_: u32, _: u32) -> Weight {
+        Weight::from_parts(3_000_000_000, 80_847)
+            .saturating_add(<Runtime as frame_system::Config>::DbWeight::get().reads_writes(41, 10))
+    }
+
+    fn note_stalled() -> Weight {
+        <() as pallet_grandpa::WeightInfo>::note_stalled()
+    }
+}
+
 impl pallet_grandpa::Config for Runtime {
     type RuntimeEvent = RuntimeEvent;
-    type WeightInfo = ();
+    type WeightInfo = FinalityCost;
     type MaxAuthorities = ConstU32<32>;
     type MaxNominators = ConstU32<0>;
     /// Set ids of the shifts still provable: equivocation reports of

@@ -9,7 +9,7 @@
     clippy::cast_possible_truncation
 )]
 
-use capita_marks::payload::{Frame, Payload};
+use capita_marks::payload::{Frame, Mark, Payload};
 use capita_marks::{fingerprint, personalise, plain_text, read, Kind, Layer, VISIBLE_LINE};
 use lopdf::content::{Content, Operation};
 use lopdf::{dictionary, Document, Object, Stream};
@@ -19,8 +19,12 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 const SECRET: &[u8] = b"a secret of the market service, 32+ bytes long";
 
+fn mark(sale: &str) -> Mark {
+    Mark::for_sale(SECRET, sale, 0).unwrap()
+}
+
 fn payload(sale: &str) -> Payload {
-    Payload::for_sale(SECRET, sale, 0).unwrap()
+    mark(sale).payload
 }
 
 /// A paragraph of `n` words, different per `seed` (a fixed pseudo-random
@@ -183,10 +187,10 @@ fn files_are_told_apart() {
 #[test]
 fn an_epub_copy_carries_three_layers_and_reads_back() {
     let original = book();
-    let p = payload("sale-epub");
+    let p = mark("sale-epub");
     let copy = personalise(&original, &p).unwrap();
     let r = read(&copy).unwrap();
-    assert_eq!(r.payload, Some(p));
+    assert_eq!(r.payload, Some(p.payload));
     assert!(!r.mixed);
     for layer in [Layer::Metadata, Layer::HiddenElement, Layer::InvisibleText] {
         assert!(r.found.iter().any(|f| f.layer == layer), "{layer:?}");
@@ -209,7 +213,7 @@ fn an_epub_copy_carries_three_layers_and_reads_back() {
 
 #[test]
 fn an_epub_copy_stays_a_valid_epub() {
-    let copy = personalise(&book(), &payload("sale-zip")).unwrap();
+    let copy = personalise(&book(), &mark("sale-zip")).unwrap();
     let mut z = ZipArchive::new(Cursor::new(&copy)).unwrap();
     {
         let first = z.by_index(0).unwrap();
@@ -237,7 +241,7 @@ fn an_epub_copy_stays_a_valid_epub() {
 
 #[test]
 fn a_stripped_epub_still_names_its_sale() {
-    let p = payload("sale-strip");
+    let p = mark("sale-strip");
     let copy = personalise(&book(), &p).unwrap();
     // a leaker removes metadata and the hidden element; the frames remain
     let mut z = ZipArchive::new(Cursor::new(&copy)).unwrap();
@@ -255,14 +259,14 @@ fn a_stripped_epub_still_names_its_sale() {
     }
     let stripped = w.finish().unwrap().into_inner();
     let r = read(&stripped).unwrap();
-    assert_eq!(r.payload, Some(p));
+    assert_eq!(r.payload, Some(p.payload));
     assert!(r.found.iter().all(|f| f.layer == Layer::InvisibleText));
 }
 
 #[test]
 fn two_copies_differ_and_mixed_copies_are_seen() {
-    let a = personalise(&book(), &payload("sale-a")).unwrap();
-    let b = personalise(&book(), &payload("sale-b")).unwrap();
+    let a = personalise(&book(), &mark("sale-a")).unwrap();
+    let b = personalise(&book(), &mark("sale-b")).unwrap();
     assert_ne!(a, b);
     // text copied out of both and joined
     let mut joined = capita_marks::epub::text(&a).unwrap();
@@ -274,19 +278,19 @@ fn two_copies_differ_and_mixed_copies_are_seen() {
 
 #[test]
 fn text_copied_out_of_a_book_still_names_its_sale() {
-    let p = payload("sale-paste");
+    let p = mark("sale-paste");
     let copy = personalise(&book(), &p).unwrap();
     let pasted = capita_marks::epub::text(&copy).unwrap();
-    assert_eq!(read(pasted.as_bytes()).unwrap().payload, Some(p));
+    assert_eq!(read(pasted.as_bytes()).unwrap().payload, Some(p.payload));
 }
 
 #[test]
 fn a_pdf_copy_reads_back_and_keeps_its_print() {
     let original = document();
-    let p = payload("sale-pdf");
+    let p = mark("sale-pdf");
     let copy = personalise(&original, &p).unwrap();
     let r = read(&copy).unwrap();
-    assert_eq!(r.payload, Some(p));
+    assert_eq!(r.payload, Some(p.payload));
     assert!(r.found.iter().any(|f| f.layer == Layer::DocumentInfo));
     let invisible = r
         .found
@@ -306,14 +310,14 @@ fn a_pdf_copy_reads_back_and_keeps_its_print() {
 
 #[test]
 fn a_pdf_without_its_information_still_names_its_sale() {
-    let p = payload("sale-pdf-strip");
+    let p = mark("sale-pdf-strip");
     let copy = personalise(&document(), &p).unwrap();
     let mut doc = Document::load_mem(&copy).unwrap();
     doc.trailer.remove(b"Info");
     let mut stripped = Vec::new();
     doc.save_to(&mut stripped).unwrap();
     let r = read(&stripped).unwrap();
-    assert_eq!(r.payload, Some(p));
+    assert_eq!(r.payload, Some(p.payload));
     assert!(r.found.iter().all(|f| f.layer == Layer::InvisibleText));
 }
 
@@ -334,10 +338,10 @@ fn the_print_finds_the_same_work_in_another_format() {
 
 #[test]
 fn plain_text_gets_a_copy_too_and_other_files_do_not() {
-    let p = payload("sale-txt");
+    let p = mark("sale-txt");
     let text = words(11, 1000);
     let copy = personalise(text.as_bytes(), &p).unwrap();
-    assert_eq!(read(&copy).unwrap().payload, Some(p));
+    assert_eq!(read(&copy).unwrap().payload, Some(p.payload));
     assert!(personalise(&[0xff, 0, 1], &p).is_err());
 }
 
@@ -345,7 +349,7 @@ fn plain_text_gets_a_copy_too_and_other_files_do_not() {
 #[test]
 fn broken_books_are_read_or_refused() {
     use capita_hostile::{feed, rounds};
-    let sale = payload("sale");
+    let sale = mark("sale");
     let books = [
         personalise(&book(), &sale).unwrap(),
         personalise(&document(), &sale).unwrap(),

@@ -363,8 +363,8 @@ impl<T: Config> OnRuntimeUpgrade for RulesV2<T> {
 
 /// What converting one record takes beside the database, in picoseconds. A
 /// test holds both against what was measured (`runtime/src/costs.rs`).
-const ACCOUNT_TIME: u64 = 20_000_000;
-const MEMBER_TIME: u64 = 120_000_000;
+const ACCOUNT_TIME: u64 = 45_000_000;
+const MEMBER_TIME: u64 = 140_000_000;
 
 /// The work of [`ToV2`].
 pub struct Years<T>(core::marker::PhantomData<T>);
@@ -376,7 +376,7 @@ impl<T: Config> Convert for Years<T> {
 
     fn cost() -> Weight {
         T::DbWeight::get()
-            .reads_writes(1, 1)
+            .reads_writes(2, 1)
             .saturating_add(Weight::from_parts(ACCOUNT_TIME, 0))
     }
 
