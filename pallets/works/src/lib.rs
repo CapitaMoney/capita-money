@@ -57,8 +57,10 @@ pub trait Accounts {
 const DAY: u64 = 86_400;
 /// Cases one block settles by itself.
 pub const SETTLED_PER_BLOCK: u32 = 5;
-/// Works one call can offer ([`Pallet::offer_many`]).
-pub const MOST_AT_ONCE: u32 = 50;
+/// Works one call can offer ([`Pallet::offer_many`]): as many as may wait at
+/// once (`goods.open_offers`). More would be refused, and cost the ledger the
+/// work all the same.
+pub const MOST_AT_ONCE: u32 = 20;
 /// Empty days one block looks through at most (after a standstill).
 const DAYS_PER_BLOCK: u32 = 10;
 

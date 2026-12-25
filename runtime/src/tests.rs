@@ -4047,7 +4047,7 @@ fn what_was_estimated_by_hand_is_enough() {
             item: capita_goods::fingerprint::ContentHash([0; 32]),
         };
         let offers = pallet_capita_works::Call::offer_many {
-            items: (0..50)
+            items: (0..u8::try_from(pallet_capita_works::MOST_AT_ONCE).unwrap())
                 .map(|n| capita_goods::fingerprint::ContentHash([n; 32]))
                 .collect::<Vec<_>>()
                 .try_into()

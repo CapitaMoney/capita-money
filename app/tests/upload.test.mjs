@@ -15,7 +15,7 @@ import { MAX_WORK, priceAt, titleOf, worksAt } from "../features/market/upload.j
 import * as M from "../chain/market.js";
 import { concat, fromHex, hex } from "../chain/keys.js";
 
-const ME = "0a".repeat(32), OTHER = "0b".repeat(32), PLACE = "https://works.test";
+const ME = "0a".repeat(32), OTHER = "0b".repeat(32), PLACE = "https://works.test", DUE = 1_801_209_600;
 const h = (b) => hex(b);
 const sha = (b) => createHash("sha256").update(b).digest("hex");
 const file = (name, text = name) => Object.assign(new Blob([text]), { name });
@@ -34,11 +34,18 @@ function world() {
     refuses: new Set(), answer: () => null, onAct: () => {}, onPublish: () => {}, host: () => null,
   };
   const waiting = () => w.cases.size;
+  /** How the ledger holds a case: a stage and, for „alike", the other work. */
+  w.stage = (item, stage, like) => {
+    const place = M.CASE_STAGES.indexOf(stage), timed = stage !== "objected";
+    w.ledger.set(h(M.at.works(w.cases.get(item))), concat(fromHex(ME), fromHex(item), number8(1), Uint8Array.of(place), like ? fromHex(like) : new Uint8Array(0), Uint8Array.of(timed ? 1 : 0), timed ? number8(DUE) : new Uint8Array(0)));
+  };
   w.offer = (item) => {
     if (w.refuses.has(item) || waiting() >= w.limit) return;
-    if (w.ledger.has(h(M.at.work(fromHex(item))))) return;
+    const known = w.ledger.get(h(M.at.work(fromHex(item))));
+    if (known && h(known.slice(0, 32)) === ME) return;
     w.cases.set(item, w.next);
     w.ledger.set(h(M.at.caseOf(fromHex(ME), fromHex(item))), number8(w.next++));
+    w.stage(item, w.ledger.has(h(M.at.work(fromHex(item)))) ? "same-file" : "checking");
   };
   w.close = (item, seller = ME, stolen = false) => {
     w.cases.delete(item);
@@ -49,20 +56,22 @@ function world() {
 }
 
 /** The app opened in a world. */
-function app(w, { rules = {}, make } = {}) {
+function app(w, { rules = {}, make, who = () => ME } = {}) {
   for (const [k, v] of [["isSecureContext", true], ["indexedDB", {}], ["navigator", { locks: {} }]]) {
     Object.defineProperty(globalThis, k, { configurable: true, value: v });
   }
   const box = new Map();
   const D = {
-    current: () => ({ account: ME, audience: "0x" + "ee".repeat(32) }),
+    current: () => ({ account: who(), audience: "0x" + "ee".repeat(32) }),
     keyRaw: () => Uint8Array.of(0, 1),
     serviceInfo: async () => ({ works: w.works, chat: { mailbox: { key: "aa".repeat(32), relays: [] } } }),
     read: async (at) => w.ledger.get(h(at)) ?? null,
     under: async (at) => [...w.ledger.keys()].filter((k) => k.startsWith(h(at))).map(fromHex),
     prove: async () => ({ kind: "ed25519", signature: new Uint8Array(64) }),
     act: async (call) => {
-      await w.onAct();
+      await w.onAct(call);
+      if (call[0] === 30) return;
+      if (call[1] === 2) return void w.stage([...w.cases].find(([, n]) => h(number8(n)) === h(call.slice(2, 10)))[0], "objected");
       assert.deepEqual([...call.slice(0, 2)], [31, 9]);
       const items = [];
       for (let i = 3; i < call.length; i += 32) items.push(h(call.slice(i, i + 32)));
@@ -98,6 +107,7 @@ function app(w, { rules = {}, make } = {}) {
       w.published.push(draft.put.length);
       return JSON.stringify([{ host: "a", changed: null }]);
     },
+    push: () => { w.pushed = (w.pushed ?? 0) + 1; w.onPush?.(); return JSON.stringify([{ host: "a", code: "net" }, { host: "b", changed: null }]); },
     give: (item, work) => {
       assert.ok(w.keys.has(item) && sha(work) === item);
       const no = w.host(item);
@@ -131,6 +141,7 @@ function app(w, { rules = {}, make } = {}) {
       assert.equal(sha(new Uint8Array(await body.arrayBuffer())), item);
       w.close(item);
     }
+    if (status === 200 && said.found === "alike" && said.brought) w.stage(item, "alike", OTHER);
     return { status, json: async () => said };
   };
   const db = async () => ({
@@ -250,6 +261,11 @@ test("bad files stop none of the others, and each says why", async () => {
   const n = (await up.list()).find((r) => r.name === "card.wav").n;
   assert.equal((await up.change(n, { title: "Zehn Lieder" })).state, "waiting");
   assert.equal((await up.run()).find((r) => r.n === n).state, "done");
+  // The check's no may be its mistake: the file is still here, and it is asked once more.
+  w.answer = () => null;
+  const d = (await up.list()).find((r) => r.name === "dull.wav").n;
+  await up.change(d, {});
+  assert.equal((await up.run()).find((r) => r.n === d).state, "done");
   // Another file in place of a damaged one.
   const b = (await up.list()).find((r) => r.name === "broken.wav").n;
   assert.equal((await up.change(b, { file: file("whole.wav") })).name, "whole.wav");
@@ -317,9 +333,9 @@ test("a phone without room asks for the files again, and takes no other", async 
   assert.deepEqual((await b.up.list()).map((r) => r.needsFile), [true, true]);
   list = await b.up.run();
   assert.deepEqual(list.map((r) => [r.state, r.why, r.needsFile]), [["checking", "file", true], ["checking", "file", true]]);
-  assert.equal(await b.up.again([file("other.wav"), file("song_1.wav", "la la 1"), file("song_2.wav", "la la X")]), 2);
+  assert.equal(await b.up.again([file("other.wav"), file("renamed.wav", "la la 1"), file("song_2.wav", "la la X")]), 1);
   list = await b.up.run();
-  assert.deepEqual(list.map((r) => [r.state, r.why, r.needsFile]), [["done", null, false], ["checking", "other-file", true]]);
+  assert.deepEqual(list.map((r) => [r.state, r.why, r.needsFile]), [["done", null, false], ["checking", "file", true]]);
   assert.equal(await b.up.again([file("song_2.wav", "la la 2")]), 1);
   assert.deepEqual(states(await b.up.run()), ["done", "done"]);
   // Works that only lack their file leave the way free for new ones.
@@ -340,20 +356,30 @@ test("a work like another one is held, and never handed in again by itself", asy
   w.answer = (i) => (i === item ? [200, { found: "alike", brought: true, earlier: OTHER, alikePercent: 81 }] : null);
   await a.up.add([file("like.wav", "like"), file("fine.wav")], all);
   let list = await a.up.run();
-  assert.deepEqual([list[0].state, list[0].why, list[0].found], ["checking", "alike", { earlier: OTHER, percent: 81 }]);
+  assert.deepEqual([list[0].state, list[0].why, list[0].found, list[0].held, list[0].due], ["checking", "alike", { earlier: OTHER, percent: 81 }, "alike", DUE]);
   assert.equal(list[1].state, "done");
   await a.up.run();
   assert.equal(w.checks.filter((i) => i === item).length, 1, "the file travels once");
-  // Decided against the seller: the case is gone and the work is not in the registry.
+  // The seller's word on it, kept over a break.
+  const b1 = app(w);
+  await assert.rejects(b1.up.object(list[1].n, "mine"), { code: "field" });
+  await assert.rejects(b1.up.object(list[0].n, " "), { code: "field" });
+  assert.deepEqual((({ why, held, due }) => [why, held, due])(await b1.up.object(list[0].n, "My own first take.")), ["objected", "objected", null]);
+  // Decided against the seller: the case is gone and the work is not in the
+  // registry. One look is not enough: a node may be behind.
   w.close(item, null);
   list = await app(w).up.run();
+  assert.deepEqual([list[0].state, list[0].why], ["checking", "later"]);
+  const now = Date.now;
+  Date.now = () => now() + 3601_000;
+  try { list = await app(w).up.run(); } finally { Date.now = now; }
   assert.deepEqual([list[0].state, list[0].why], ["refused", "lapsed"]);
   assert.equal(w.acts.length, 1);
   // What a service says beside the point is not shown.
   const x = world(), b = app(x);
   x.answer = () => [200, { found: "alike", brought: true, earlier: "<img src=x>", alikePercent: "many" }];
   await b.up.add([file("a.wav")], all);
-  assert.deepEqual((await b.up.run())[0].found, { earlier: null, percent: null });
+  assert.deepEqual((await b.up.run())[0].found, { earlier: OTHER, percent: null }, "the ledger's word");
 });
 
 test("a work taken from the registry between check and shelf is not offered", async () => {
@@ -394,6 +420,9 @@ test("works that wait already leave fewer places", async () => {
   const w = world(), a = app(w);
   for (let i = 0; i < 18; i++) w.offer(sha(`elsewhere ${i}`));
   await a.up.add(many(5), all);
+  // Not one confirmation after the other for two places each: the next run goes on.
+  assert.deepEqual((await a.up.run()).map((r) => [r.state, r.why]), [["done", null], ["done", null], ...new Array(3).fill(["ready", "no-place"])]);
+  await a.up.run();
   assert.deepEqual(states(await a.up.run()), new Array(5).fill("done"));
   assert.deepEqual(w.acts, [2, 2, 1]);
   for (let i = 18; i < 20; i++) w.offer(sha(`elsewhere ${i}`));
@@ -402,13 +431,26 @@ test("works that wait already leave fewer places", async () => {
   assert.equal(w.acts.length, 3, "no confirmation for nothing");
 });
 
+test("held works take the places: a run stays with a few confirmations", async () => {
+  const w = world(), a = app(w);
+  for (let i = 0; i < 19; i++) w.offer(sha(`elsewhere ${i}`));
+  await a.up.add(many(40), all);
+  await a.up.run();
+  assert.deepEqual([w.acts, w.published], [[1], [1]]);
+  // The places are back: two confirmations for all of a round again.
+  w.cases.clear();
+  for (const k of [...w.ledger.keys()]) if (k.startsWith(h(M.at.casesOf(fromHex(ME))))) w.ledger.delete(k);
+  assert.ok(states(await a.up.run()).every((s) => s === "done"));
+  assert.deepEqual([w.acts, w.published], [[1, 20, 19], [1, 20, 19]]);
+});
+
 test("the check or the hosts are away: later, and not once per file", async () => {
   const w = world(), a = app(w);
   let asked = 0;
   w.answer = () => { asked++; throw new TypeError("Failed to fetch"); };
   await a.up.add(many(5), all);
   let list = await a.up.run();
-  assert.equal(asked, 1);
+  assert.equal(asked, 2, "one may be the file's own trouble, two are the service's");
   assert.ok(list.every((r) => r.state === "checking" && r.why === "no-check"));
   // Busy, or not told the ledger yet, or a node behind: tried again later.
   let turn = 0;
@@ -422,6 +464,148 @@ test("the check or the hosts are away: later, and not once per file", async () =
   w.host = () => null;
   assert.deepEqual(states(await a.up.run()), new Array(5).fill("done"));
   assert.equal(w.published.length, 1);
+});
+
+test("one file that never gets through does not hold up the others", async () => {
+  const w = world(), a = app(w), heavy = sha("LA LA 1");
+  w.answer = (item) => { if (item === heavy) throw new TypeError("cut off"); return null; };
+  await a.up.add(many(4), all);
+  assert.deepEqual((await a.up.run()).map((r) => [r.state, r.why]), [["checking", "no-check"], ...new Array(3).fill(["done", null])]);
+  await a.up.add(many(2, 8), all);
+  w.checks.length = 0;
+  await a.up.run();
+  assert.equal(w.checks.at(-1), heavy, "it goes last from now on");
+});
+
+test("too many bad files today: the good ones wait for tomorrow and are not refused", async () => {
+  const w = world(), a = app(w);
+  w.answer = () => [429, { error: "tomorrow", message: "try again tomorrow" }];
+  await a.up.add(many(4), all);
+  assert.deepEqual((await a.up.run()).map((r) => [r.state, r.why]), new Array(4).fill(["checking", "tomorrow"]));
+  assert.equal(w.checks.length, 1, "not every file travels to hear it");
+  w.answer = () => null;
+  assert.deepEqual(states(await a.up.run()), new Array(4).fill("done"));
+});
+
+test("somebody else registered the same file while the seller confirmed: held, with its time", async () => {
+  const w = world(), a = app(w), item = sha("LA LA 1");
+  await a.up.add(many(2), all);
+  w.onAct = () => { w.ledger.set(h(M.at.work(fromHex(item))), workBytes(OTHER)); };
+  const list = await a.up.run();
+  assert.deepEqual([list[0].state, list[0].why, list[0].held, list[0].due], ["checking", "same-file", "same-file", DUE]);
+  assert.equal(list[1].state, "done");
+  assert.ok(!w.checks.includes(item), "the ledger waits for the seller, not for the check");
+  // A check whose word never reached a block is asked again.
+  const x = world(), b = app(x);
+  x.answer = () => [200, { found: "alike", brought: true }];
+  const stage = x.stage;
+  x.stage = (i, s, l) => { if (s !== "alike") stage(i, s, l); };
+  await b.up.add(many(1), all);
+  assert.equal((await b.up.run())[0].why, "later");
+  x.answer = () => null;
+  assert.equal((await b.up.run())[0].state, "done");
+});
+
+test("an offer no host has is not on the shelf", async () => {
+  const w = world(), a = app(w);
+  await a.up.add(many(2), all);
+  // Signed and kept on the phone, but every host was away.
+  w.onPublish = (draft) => { for (const o of draft.put) w.shelf.set(o.id, { since: 1, country: null, ...o }); throw fail("net"); };
+  await assert.rejects(a.up.run(), { code: "net" });
+  w.onPush = () => { throw fail("often"); };
+  assert.deepEqual((await a.up.run()).map((r) => [r.state, r.why]), [["locked", "often"], ["locked", "often"]]);
+  w.onPush = null;
+  assert.deepEqual(states(await a.up.run()), ["done", "done"]);
+  assert.deepEqual([w.pushed, w.published.length], [2, 0], "brought again, not signed again");
+});
+
+test("files added at the same time do not get into each other's way", async () => {
+  const w = world(), a = app(w);
+  await Promise.all([a.up.add(many(3), { ...all, price: 100 }), a.up.add(many(3, 11), { ...all, price: 900 }), a.up.add(many(1, 21), all)]);
+  const list = await app(w).up.run();
+  assert.equal(new Set(list.map((r) => r.n)).size, 7);
+  for (const r of list) assert.equal(w.shelf.get(sha(`LA LA ${r.name.match(/\d+/)[0]}`)).price, Number(r.name.match(/\d+/)[0]) > 10 && r.name !== "song_21.wav" ? 900 : 100, r.name);
+});
+
+test("two files of one name and size go back to their own entries", async () => {
+  const w = world();
+  w.full = true;
+  await app(w).up.add([{ file: file("track.wav", "take A"), title: "A" }, { file: file("track.wav", "take B"), title: "B" }], all);
+  const b = app(w);
+  assert.equal(await b.up.again([file("track.wav", "take B"), file("track.wav", "take A")]), 2);
+  assert.deepEqual(states(await b.up.run()), ["done", "done"]);
+  assert.deepEqual([w.shelf.get(sha("TAKE A")).title, w.shelf.get(sha("TAKE B")).title], ["A", "B"]);
+});
+
+test("a title changed later does not change the work, and what is inside it cannot be changed", async () => {
+  const w = world();
+  // As with sound: the title is written into the made file.
+  const make = async (f, name, { beside, subtitles }) => {
+    assert.ok(subtitles);
+    const data = new TextEncoder().encode(`${beside.title}|${await f.text()}`);
+    return { kind: "sound", facts: [], notes: [], files: [{ role: "work", ending: "mp3", mime: "audio/mpeg", bytes: data.length, sha256: sha(data), data }] };
+  };
+  const a = app(w, { make });
+  w.works = null;
+  w.full = true;
+  await a.up.add(many(1), all);
+  await a.up.run();
+  await assert.rejects(a.up.change(1, { sample: "none" }), { code: "on-the-way", about: "sample" });
+  await assert.rejects(a.up.change(1, { beside: { by: "x" } }), { code: "on-the-way", about: "beside" });
+  await a.up.change(1, { title: "Anders" });
+  w.works = PLACE;
+  const b = app(w, { make });
+  assert.equal(await b.up.again(many(1)), 1);
+  assert.deepEqual(states(await b.up.run()), ["done"]);
+  assert.equal(w.shelf.get(sha("song 1|la la 1")).title, "Anders");
+});
+
+test("no room for the made file: the original stays", async () => {
+  const w = world(), a = app(w);
+  await a.up.add(many(1), all);
+  w.full = true;
+  w.works = null;
+  await a.up.run();
+  assert.deepEqual([...w.files.keys()].map((k) => k.split("/")[1]), ["source"]);
+  w.works = PLACE;
+  assert.deepEqual(states(await app(w).up.run()), ["done"], "made once more, without the seller");
+});
+
+test("a confirmation not given does not stop the works that are further on", async () => {
+  const w = world(), a = app(w);
+  w.works = null;
+  await a.up.add(many(2), all);
+  await a.up.run();
+  w.works = PLACE;
+  await a.up.add(many(1, 5), all);
+  w.onAct = () => { throw fail("aborted"); };
+  await assert.rejects(a.up.run(), { code: "aborted" });
+  assert.deepEqual(states(await a.up.list()), ["done", "done", "ready"]);
+});
+
+test("a ledger that contradicts itself ends no run in circles", async () => {
+  const w = world(), a = app(w), item = sha("LA LA 1");
+  await a.up.add(many(1), all);
+  const get = w.ledger.get.bind(w.ledger), caseOf = h(M.at.caseOf(fromHex(ME), fromHex(item)));
+  let turn = 0;
+  w.ledger.get = (k) => (k === caseOf ? (turn++ % 2 ? number8(1) : undefined) : get(k));
+  w.ledger.set(h(M.at.work(fromHex(item))), workBytes(ME));
+  await Promise.race([a.up.run().catch(() => {}), new Promise((_, no) => { setTimeout(() => no(new Error("in circles")), 5000).unref(); })]);
+});
+
+test("the device joins another account: its queue is another one", async () => {
+  const w = world();
+  let who = ME;
+  const a = app(w, { who: () => who });
+  await a.up.add(many(2), all);
+  w.answer = () => { who = OTHER; w.entries = new Map([["q-000000001", w.entries.get("q-000000001")]]); return null; };
+  const before = new Map(w.entries);
+  await a.up.run().catch((e) => assert.equal(e.code, "other-account"));
+  assert.ok(before.size);
+  // What the old run still had in hand is written into nobody's store.
+  assert.equal(JSON.parse(new TextDecoder().decode(w.entries.get("q-000000001"))).state, "checking");
+  assert.equal(a.opened()[0], "0x" + "ee".repeat(32));
+  assert.equal((await a.up.list()).length, 1);
 });
 
 test("stopped, it stays where it is; closed, it is read anew", async () => {
@@ -466,16 +650,32 @@ test("the same work once more renews its offer and keeps its photos", async () =
 });
 
 test("who paid gets the key from the phone that has it", async () => {
-  const w = world(), { engine } = app(w), item = sha("LA LA 1");
+  const w = world(), { engine } = app(w), item = sha("LA LA 1"), order = "0c".repeat(32);
+  const at = h(M.at.purchase(7)), vectors = JSON.parse(read("./market-vectors.json"));
+  const stage = (s) => { const b = fromHex(vectors.purchases[0].replace(/^0x/, "")); b[137] = M.STAGES.indexOf(s); w.ledger.set(at, b); w.order.sale.stage = s; };
   w.order = { sale: { number: 7, delivery: "digital" }, fits: true, offer: { id: item, work: { id: "00", bytes: 1 } } };
-  await assert.rejects(engine.sent("0c".repeat(32)), { code: "no-key" });
-  assert.equal(w.sentKey, undefined);
+  stage("waiting");
+  let acts = 0;
+  await assert.rejects(engine.sent(order), { code: "no-key" });
   w.keys.add(item);
-  await engine.sent("0c".repeat(32)).catch(() => {}); // the ledger of this world knows no sales
+  // Not confirmed, or refused by the ledger: the buyer could still cancel, so no key.
+  w.onAct = () => { throw fail("aborted"); };
+  await assert.rejects(engine.sent(order), { code: "aborted" });
+  w.onAct = () => {};
+  await assert.rejects(engine.sent(order), { code: "refused" });
+  assert.equal(w.sentKey, undefined);
+  w.onAct = () => { acts++; assert.equal(w.sentKey, undefined, "the ledger first"); stage("sent"); };
+  assert.equal((await engine.sent(order)).stage, "sent");
   assert.equal(w.sentKey, true);
+  // The hosts were away: once more brings the key and asks for no confirmation.
   w.sentKey = undefined;
+  await engine.sent(order);
+  assert.deepEqual([w.sentKey, acts], [true, 1]);
+  w.sentKey = undefined;
+  stage("refunded");
+  await assert.rejects(engine.sent(order), { code: "other-purchase", about: "stage" });
   w.order.fits = "price";
-  await assert.rejects(engine.sent("0c".repeat(32)), { code: "other-purchase" });
+  await assert.rejects(engine.sent(order), { code: "other-purchase", about: "price" });
   assert.equal(w.sentKey, undefined);
   assert.deepEqual(await engine.labels(), [{ code: 1, name: "snippet" }]);
 });

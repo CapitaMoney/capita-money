@@ -21,9 +21,9 @@ use capita_chat::reach::Hop;
 use capita_chat_net::files::fetch::{fetch, Asking, Wish};
 use capita_chat_net::files::folder::FolderFiles;
 use capita_chat_net::files::locked::{lock, FileKey};
-use capita_chat_net::files::serve::{serve, Gate as _, Limits};
-use capita_chat_net::files::store::{FileStore, MemoryFiles};
-use capita_chat_net::files::{FileId, PieceList, PIECE};
+use capita_chat_net::files::serve::{serve, Gate, Limits};
+use capita_chat_net::files::store::{FileStore, MemoryFiles, StoreError};
+use capita_chat_net::files::{FileId, Held, PieceList, PIECE};
 use capita_chat_net::memory::{MemoryNet, MemoryTransport};
 use capita_chat_net::{NetError, Refusal, Transport as _};
 use capita_core::escrow::{Blame, Delivery, Purchase, Stage};
@@ -546,7 +546,7 @@ async fn a_work_is_locked_offered_given_and_its_key_goes_to_who_paid() {
         order: p.order,
         amount: Amount::from_cents(cents),
         delivery: p.delivery,
-        stage: Stage::Waiting,
+        stage: Stage::Sent,
         blame: Blame::None,
         bought: Timestamp::from_secs(NOW),
         due: Timestamp::from_secs(NOW + 100),
@@ -560,6 +560,16 @@ async fn a_work_is_locked_offered_given_and_its_key_goes_to_who_paid() {
     chain.buy(7, &sale(&p, p.amount));
     buys.deliver(&p.order).await.unwrap();
 
+    // Paid and not sent yet: the buyer could still cancel. Given back.
+    let stage = |s: Stage| Purchase {
+        stage: s,
+        ..sale(&p, p.amount)
+    };
+    for s in [Stage::Waiting, Stage::Refunded] {
+        chain.buy(7, &stage(s));
+        let early = sells.send_key(me, &p.order).await.unwrap_err();
+        assert_eq!(early, Fault::OtherPurchase("stage"));
+    }
     // Paid less than asked: the letter is there, the key is not sent.
     chain.buy(7, &sale(&p, 0));
     let less = sells.send_key(me, &p.order).await.unwrap_err();
@@ -598,6 +608,59 @@ async fn a_work_is_locked_offered_given_and_its_key_goes_to_who_paid() {
     let mut opened = Vec::new();
     key.open(&offer, &*here, &mut opened).unwrap();
     assert!(opened == work);
+}
+
+/// Says it has every file it ever heard of, and has none.
+#[derive(Default)]
+struct Boaster(std::sync::Mutex<BTreeMap<FileId, PieceList>>);
+
+impl FileStore for Boaster {
+    fn ids(&self) -> Vec<FileId> {
+        Vec::new()
+    }
+    fn list(&self, id: &FileId) -> Option<PieceList> {
+        self.0.lock().unwrap().get(id).cloned()
+    }
+    fn held(&self, id: &FileId) -> Option<Held> {
+        Some(Held::all(self.list(id)?.count()))
+    }
+    fn begin(&self, list: &PieceList) -> Result<(), StoreError> {
+        self.0.lock().unwrap().insert(list.id(), list.clone());
+        Ok(())
+    }
+    fn piece(&self, _: &FileId, _: u32) -> Option<Vec<u8>> {
+        None
+    }
+    fn put(&self, _: &FileId, _: u32, _: &[u8]) -> Result<(), StoreError> {
+        Ok(())
+    }
+    fn lose(&self, _: &FileId, _: u32) {}
+    fn remove(&self, _: &FileId) {}
+}
+
+struct Yes;
+impl Gate for Yes {
+    fn gives(&self, _: &FileId) -> bool {
+        true
+    }
+    fn wants(&self, _: &FileId, _: Option<u64>) -> bool {
+        true
+    }
+}
+
+#[tokio::test]
+async fn a_host_that_only_says_it_has_the_file_does_not_count() {
+    let (net, chain) = (MemoryNet::new(), Chain::new());
+    let t = net.transport([106; 32]);
+    let hop = t.hop();
+    let store = Arc::new(Boaster::default());
+    tokio::spawn(serve(t, store, Arc::new(Yes), Limits::default()));
+    let (sells, _) = phone(&net, &chain, 1, &hop);
+    let work = vec![7u8; PIECE + 9];
+    let item = sha256(&work);
+    sells.lock_work(&item, &work, None).unwrap();
+    let done = sells.give_work(&item, &work, None).await.unwrap();
+    assert!(done[0].1.is_err(), "{done:?}");
 }
 
 #[test]

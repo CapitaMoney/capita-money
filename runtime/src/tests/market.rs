@@ -424,8 +424,9 @@ fn hex(bytes: &[u8]) -> String {
 #[test]
 fn the_app_reads_purchases_and_works_as_the_runtime_wrote_them() {
     use capita_core::escrow::Blame;
+    use capita_goods::case::{Case, Stage as Held};
     use pallet_capita_market::{Before, First, Orders, Purchases, SalesOf};
-    use pallet_capita_works::{CaseOf, Work, Works};
+    use pallet_capita_works::{CaseOf, Cases, Work, Works};
     use serde_json::json;
     let (buyer, seller, first) = (CoreId([1; 32]), CoreId([2; 32]), CoreId([5; 32]));
     let item = ContentHash([3; 32]);
@@ -458,6 +459,21 @@ fn the_app_reads_purchases_and_works_as_the_runtime_wrote_them() {
         prints: [6; 32],
         stolen: false,
     };
+    let day = |n| Timestamp::from_secs(T0 + n * DAY);
+    let cases = [
+        (Held::Checking, Some(day(14))),
+        (Held::SameFile, Some(day(14))),
+        (Held::Alike(ContentHash([7; 32])), Some(day(14))),
+        (Held::Objected, None),
+    ]
+    .map(|(stage, due)| Case {
+        seller: first,
+        item,
+        offered: day(0),
+        stage,
+        due,
+    })
+    .map(|c| hex(&c.encode()));
     let made = json!({
         "note": "Written by runtime/src/tests/market.rs. Do not edit.",
         "account": hex(&seller.0),
@@ -465,6 +481,7 @@ fn the_app_reads_purchases_and_works_as_the_runtime_wrote_them() {
         "item": hex(&item.0),
         "purchases": purchases,
         "work": hex(&work.encode()),
+        "cases": cases,
         "at": {
             "purchase300": hex(&Purchases::<Runtime>::hashed_key_for(300)),
             "unpaid300": hex(&pallet_capita_market::Unpaid::<Runtime>::hashed_key_for(300)),
@@ -474,6 +491,7 @@ fn the_app_reads_purchases_and_works_as_the_runtime_wrote_them() {
             "open": hex(&crate::configs::MarketOpen::key()),
             "order": hex(&Orders::<Runtime>::hashed_key_for(first, [4; 32])),
             "work": hex(&Works::<Runtime>::hashed_key_for(item)),
+            "case300": hex(&Cases::<Runtime>::hashed_key_for(300)),
             "caseOf": hex(&CaseOf::<Runtime>::hashed_key_for(first, item)),
         },
     });
@@ -501,7 +519,7 @@ fn the_apps_calls_of_the_market_are_the_runtimes() {
     let v = &v["calls"];
     let account: [u8; 32] = core::array::from_fn(|i| u8::try_from(i).unwrap());
     let number = 300;
-    let calls: [(&Value, RuntimeCall); 9] = [
+    let calls: [(&Value, RuntimeCall); 10] = [
         (
             &v["marketBuy"]["call"],
             Call::buy {
@@ -530,6 +548,14 @@ fn the_apps_calls_of_the_market_are_the_runtimes() {
             &v["worksOffer"]["call"],
             pallet_capita_works::Call::offer {
                 item: ContentHash([0xaa; 32]),
+            }
+            .into(),
+        ),
+        (
+            &v["worksObject"]["call"],
+            pallet_capita_works::Call::object {
+                number,
+                reason: [0xcc; 32],
             }
             .into(),
         ),

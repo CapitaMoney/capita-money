@@ -15,9 +15,9 @@ use capita_chat::seal::BoxKey;
 use capita_chat_net::content::hex;
 use capita_chat_net::files::fetch::Asking as FilesOf;
 use capita_chat_net::files::locked::{lock, lock_again, locked_size, FileKey};
-use capita_chat_net::files::store::Whole;
-use capita_chat_net::Transport;
-use capita_core::escrow::{Delivery, Purchase};
+use capita_chat_net::files::store::{FileStore as _, Whole};
+use capita_chat_net::{Connection, NetError, Transport};
+use capita_core::escrow::{Delivery, Purchase, Stage};
 use capita_keys::encoding::{blake2_256, sha256};
 use capita_keys::types::{Audience, DeviceKey, Proof};
 use ed25519_dalek::SigningKey;
@@ -222,6 +222,22 @@ pub struct OwnWork {
 struct Ready {
     own: OwnWork,
     files: Vec<Whole>,
+}
+
+/// Whether a host gives back a piece, drawn by lot, of a file it says it has.
+async fn shows<C: Connection>(host: &FilesOf<C>, file: &Whole) -> Result<(), NetError> {
+    let id = file.id();
+    let list = file.list(&id).ok_or(NetError::Malformed("list"))?;
+    let lot = Secret::new().map_err(|_| NetError::Transport("no lot".into()))?;
+    let [a, b, c, d, ..] = lot.0;
+    let index = u32::from_le_bytes([a, b, c, d])
+        .checked_rem(list.count())
+        .unwrap_or(0);
+    let took = |_, _| async { Ok(()) };
+    match host.pieces(&id, &list, index, 1, took).await? {
+        1 => Ok(()),
+        _ => Err(NetError::Malformed("a piece it said it has")),
+    }
 }
 
 fn work_name(item: &[u8; 32]) -> String {
@@ -830,7 +846,9 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         Ok(self.locked(item, work, sample)?.own)
     }
 
-    /// Brings the locked work and its sample to every host. A host wants
+    /// Brings the locked work and its sample to every host, and has each
+    /// show a piece of it: the phone lets go of the file afterwards, so „I
+    /// have it" is not enough. A host wants
     /// only what an offer names, so publish first; what it has already it
     /// does not get again, so this goes on after a break.
     ///
@@ -855,7 +873,10 @@ impl<T: Transport, K: Keep> Phone<T, K> {
                 let to = FilesOf::from(&self.transport, host).await?;
                 let mut done = Ok(());
                 for file in &files {
-                    done = to.give(file, &file.id()).await;
+                    done = match to.give(file, &file.id()).await {
+                        Ok(()) => shows(&to, file).await,
+                        no => no,
+                    };
                     if done.is_err() {
                         break;
                     }
@@ -869,14 +890,19 @@ impl<T: Transport, K: Keep> Phone<T, K> {
     }
 
     /// Sends the buyer the key of the work an order paid for. Nothing is
-    /// sent for a payment that does not fit the offer.
+    /// sent for a payment that does not fit the offer, and nothing before
+    /// the ledger has the sale as sent: until then the buyer can still
+    /// cancel, and a key cannot be taken back.
     ///
     /// # Errors
-    /// [`Fault::OtherPurchase`]; [`Fault::Gone`]: this phone does not have
+    /// [`Fault::OtherPurchase`] („stage": not sent yet, or given back); [`Fault::Gone`]: this phone does not have
     /// the key of the file the buyer saw on offer, or no letter is there.
     pub async fn send_key(&self, me: &Account, order: &[u8; 32]) -> Result<PerHost<()>, Fault> {
         let ordered = self.ordered(me, order).await?;
         ordered.fits?;
+        if matches!(ordered.sale.stage, Stage::Waiting | Stage::Refunded) {
+            return Err(Fault::OtherPurchase("stage"));
+        }
         let offer = ordered.offer.ok_or(Fault::Gone)?;
         let own = self.own_work(&offer.id).ok_or(Fault::Gone)?;
         if offer.work != Some(own.file) {

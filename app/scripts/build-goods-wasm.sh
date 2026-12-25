@@ -26,10 +26,10 @@ fi
 out=app/features/market
 "$tools/bin/wasm-bindgen" --target web --no-typescript --out-name goods-module --out-dir "$out" \
   target/goods-wasm/wasm32-unknown-unknown/wasm/capita_goods_wasm.wasm
-# What the browser hands the module: randomness, and nothing else.
-asked=$(sed -n '/^function __wbg_get_imports/,/^}/p' "$out/goods-module.js" | grep -oE '__wb[A-Za-z_]+[0-9a-f]*: function' | grep -vE '^__(wbg_getRandomValues_[0-9a-f]+|wbindgen_[a-z_]+): ' || true)
-if [ -n "$asked" ]; then
-  echo "goods module: asks for more than randomness: $asked" >&2
-  exit 1
-fi
+# What the module asks of the browser: randomness, and nothing else.
+node -e '
+  const asked = WebAssembly.Module.imports(new WebAssembly.Module(require("fs").readFileSync(process.argv[1]))).map((i) => i.name);
+  const more = asked.filter((n) => !/^(__wbg_getRandomValues_[0-9a-f]{16}|__wbindgen_init_externref_table)$/.test(n));
+  if (more.length || !asked.length) { console.error("goods module asks for:", more.length ? more : "nothing, is this the module?"); process.exit(1); }
+' "$out/goods-module_bg.wasm"
 ls -l "$out"/goods-module*

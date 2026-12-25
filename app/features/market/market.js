@@ -28,7 +28,7 @@ const sha256 = async (bytes) => new Uint8Array(await crypto.subtle.digest("SHA-2
  * The rest is for tests.
  */
 export function market({ D, store, module = load, db: openDb = openStore, lock = alone, rules = RULES, draw, wait = D.waitFor, goods = makeGoods(), send, room }) {
-  let opening = null, phone = null, db = null, release = null;
+  let opening = null, whose = null, phone = null, db = null, release = null;
 
   const kept = (k, other) => { try { return JSON.parse(store.get(k) ?? "null") ?? other; } catch { return other; } };
   const keep = (k, v) => store.set(k, JSON.stringify(v));
@@ -47,6 +47,7 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
   async function open() {
     if (!globalThis.isSecureContext || !globalThis.indexedDB || !globalThis.navigator?.locks) throw fail("no-browser");
     const { account, audience } = D.current();
+    whose = account;
     const [m, at] = [await module(), await hosts()];
     if (!at.length) throw fail("no-place");
     release = await lock(`capita-market-${account}`);
@@ -61,9 +62,16 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
   function shut() {
     db?.close();
     release?.();
-    opening = phone = db = release = null;
+    opening = whose = phone = db = release = null;
   }
   function ready() {
+    // The device joined another account since: that one has a market of its own.
+    if (whose && whose !== me()) {
+      const old = phone;
+      queue.leaveBehind();
+      shut();
+      old?.close().catch(() => {});
+    }
     opening ??= open().catch((e) => { shut(); throw e; });
     return opening;
   }
@@ -103,19 +111,33 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
 
   /** The first key of the own account: under it stand its works. */
   const first = async () => await D.read(M.at.first(fromHex(me()))) ?? fromHex(me());
-  /** "yours", "checking", "taken" (somebody else's) or "no". */
-  async function registered(item) {
+  /**
+   * Where the ledger has a work: { where, number, due, like }. `where`:
+   * "yours", "taken" (somebody else's), "no", or the stage of the seller's
+   * case (M.CASE_STAGES) with its number and when it ends by itself.
+   */
+  async function standing(item) {
     const [id, mine] = [fromHex(item), await first()];
-    if (await D.read(M.at.caseOf(mine, id))) return "checking";
+    const known = await D.read(M.at.caseOf(mine, id));
+    if (known) {
+      const number = M.decodeNumber(known);
+      const { stage: where, due, like } = M.decodeCase(await D.read(M.at.works(number))) ?? { stage: "checking", due: null, like: null };
+      return { where, number, due, like };
+    }
     const work = M.decodeWork(await D.read(M.at.work(id)));
-    if (!work) return "no";
-    return work.seller === hex(mine) && !work.stolen ? "yours" : "taken";
+    if (!work) return { where: "no" };
+    return { where: work.seller === hex(mine) && !work.stolen ? "yours" : "taken" };
+  }
+  /** "yours", "checking" (or held), "taken" (somebody else's) or "no". */
+  async function registered(item) {
+    const { where } = await standing(item);
+    return M.CASE_STAGES.includes(where) ? "checking" : where;
   }
   async function lookOver(offer) {
     const doubt = await ask("lookOver", JSON.stringify(offer));
     return doubt ? JSON.parse(doubt) : null;
   }
-  const queue = upload({ D, rules, ready, db: () => db, read, lookOver, act, change, first, registered, goods, me, send, wait, room });
+  const queue = upload({ D, rules, ready, db: () => db, read, lookOver, act, change, told, first, standing, goods, me, same: () => whose === me(), send, wait, room });
 
   // ---------------------------------------------------------------- buying
 
@@ -250,7 +272,7 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
         return now === "no" ? null : now;
       });
     },
-    /** "yours", "checking", "taken" (somebody else's) or "no". */
+    /** "yours", "checking" (or held), "taken" (somebody else's) or "no". */
     registered,
     /** Many files put on sale in one go: the queue of upload.js. */
     upload: queue,
@@ -288,7 +310,9 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
     /**
      * Sent, or ready for download; `text`: number of the parcel, or where the
      * download is. The buyer of a locked work gets its key, from the phone
-     * that has it.
+     * that has it. The ledger comes first: a sale it does not have as sent
+     * can still be cancelled, and what a buyer has read cannot be taken
+     * back. Called again, it only repeats the words to the buyer.
      */
     async sent(order, text = "") {
       const { sale, fits, offer } = await this.ordered(order);
@@ -297,12 +321,14 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
       if (fits === "offer") throw fail("unknown-offer");
       // Paid otherwise than offered: nothing is sent, `giveBack` returns it.
       if (fits !== true) throw fail("other-purchase", String(fits));
-      if (offer?.work) {
-        if (await ask("hasKey", offer.id)) told(await read("sendKey", me(), order));
-        else if (!text) throw fail("no-key");
-      }
+      if (sale.stage === "refunded") throw fail("other-purchase", "stage");
+      const key = !!offer?.work && await ask("hasKey", offer.id);
+      if (offer?.work && !key && !text) throw fail("no-key");
+      const there = until(sale.number, ["sent", "complained", "accepted", "paid"]);
+      const now = await there() ?? await act(M.sent(sale.number), "Mark as sent", there);
+      if (key) told(await read("sendKey", me(), order));
       if (text) told(await read("answer", me(), order, sale.delivery === "digital" ? "download" : "sent", text));
-      return act(M.sent(sale.number), "Mark as sent", until(sale.number, ["sent", "complained", "paid"]));
+      return now;
     },
     /** A word to the buyer about an order. */
     reply: async (order, text) => told(await read("answer", me(), order, "note", text)),

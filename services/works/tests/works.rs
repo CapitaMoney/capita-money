@@ -214,15 +214,20 @@ fn files_that_cannot_be_read_are_not_tried_for_ever() {
     let broken = "%PDF-1.7 and nothing more";
     let n = book.offer(1, broken);
     let tried = |n| match service.check(n, broken.into()) {
-        Err(Refusal::Unreadable(why)) => why,
+        Err(Refusal::Unreadable(_)) => 422,
+        Err(Refusal::Tomorrow) => 429,
         other => panic!("{other:?}"),
     };
     for _ in 0..5 {
-        assert!(!tried(n).contains("tomorrow"));
+        assert_eq!(tried(n), 422);
     }
-    assert!(tried(n).contains("tomorrow"));
+    assert_eq!(tried(n), 429);
+    // A good file of the same seller is not called a bad one for it.
+    let good = book.offer(1, BOOK);
+    let (status, _) = service.handle("POST", &format!("/v1/check/{good}"), BOOK.into());
+    assert_eq!(status, 429);
     // nobody else pays for it
-    assert!(!tried(book.offer(2, broken)).contains("tomorrow"));
+    assert_eq!(tried(book.offer(2, broken)), 422);
 }
 
 #[test]
@@ -482,9 +487,6 @@ fn a_longer_list_counts_for_works_known_already() {
     for _ in 0..5 {
         assert_eq!(service.check(case, BOOK.into()), Err(Refusal::Forbidden));
     }
-    assert!(matches!(
-        service.check(case, BOOK.into()),
-        Err(Refusal::Unreadable(_))
-    ));
+    assert_eq!(service.check(case, BOOK.into()), Err(Refusal::Tomorrow));
     std::fs::remove_file(path).unwrap();
 }

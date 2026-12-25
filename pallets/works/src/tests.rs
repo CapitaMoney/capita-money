@@ -420,10 +420,13 @@ fn many_works_are_offered_with_one_signature_and_a_bad_one_stops_none() {
 #[test]
 fn many_works_at_once_do_not_get_round_the_limit_or_a_ban() {
     run(|| {
-        many(AUTHOR, 1..=50);
+        many(AUTHOR, 1..=15);
+        many(AUTHOR, 11..=30);
         assert_eq!(waiting(AUTHOR), 20);
-        let no = not_offered();
-        assert_eq!(no.len(), 30);
+        let mut no = not_offered();
+        // 11 to 15 wait already, 16 to 20 are taken, the rest is too many.
+        assert_eq!(no.len(), 15);
+        let no = no.split_off(5);
         assert!(no.iter().all(|(_, e)| *e == Error::<Test>::TooMany.into()));
         assert_eq!(NextCase::<Test>::get(), 20);
         // Nothing at all is nothing.

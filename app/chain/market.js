@@ -63,12 +63,15 @@ export const complain = (number, reason) => concat(step(CALLS.complain)(number),
 export const register = (item) => concat(Uint8Array.of(WORKS, 0), bytes32(item, "item"));
 
 /** Works one call takes (`pallet_capita_works::MOST_AT_ONCE`). */
-export const MOST_AT_ONCE = 50;
+export const MOST_AT_ONCE = 20;
 /** `works.offer_many(items)`: many works with one signature; one that is refused stops none of the others. */
 export function registerMany(items) {
-  if (!items.length || items.length > MOST_AT_ONCE) throw new TypeError("items: 1 to 50");
+  if (!items.length || items.length > MOST_AT_ONCE) throw new TypeError("items: 1 to 20");
   return concat(Uint8Array.of(WORKS, 9, items.length << 2), ...items.map((i) => bytes32(i, "item")));
 }
+
+/** `works.object(number, reason)`: the seller objects in a held case; `reason`: hash of the words. */
+export const object = (number, reason) => concat(Uint8Array.of(WORKS, 2), u64le(whole(number, "number")), bytes32(reason, "reason"));
 
 // ---------------------------------------------------------------- storage
 
@@ -91,6 +94,8 @@ export const at = Object.freeze({
   first: (account) => concat(prefix("Market", "First"), blake(bytes32(account, "account"))),
   /** Under it, one entry per work of a seller that waits for the check or a decision; `first`: the seller's first key. */
   casesOf: (first) => concat(prefix("Works", "CaseOf"), blake(bytes32(first, "account"))),
+  /** A case by its number (`decodeCase`). */
+  works: (number) => concat(prefix("Works", "Cases"), twox(u64le(whole(number, "number")))),
   work: (item) => concat(prefix("Works", "Works"), blake(bytes32(item, "item"))),
   caseOf: (first, item) => concat(prefix("Works", "CaseOf"), blake(bytes32(first, "account")), blake(bytes32(item, "item"))),
 });
@@ -112,6 +117,19 @@ export function decodePurchase(b) {
   return {
     buyer: part(0), seller: part(32), item: part(64), order: part(96),
     amount: u64(b, 128), delivery, stage, blamed: b[138] !== 0, bought: u64(b, 139), due: u64(b, 147),
+  };
+}
+
+/** Where an offered work stands (`capita_goods::case::Stage`). */
+export const CASE_STAGES = Object.freeze(["checking", "same-file", "alike", "objected"]);
+/** A case { seller (first key, hex), item, offered, stage, like (hash of the other work, or null), due (when the stage ends by itself, or null) }, or null. */
+export function decodeCase(b) {
+  if (!b) return null;
+  const stage = CASE_STAGES[b[72]], end = stage === "alike" ? 105 : 73, timed = b[end] === 1;
+  if (!stage || b[end] > 1 || b.length !== end + (timed ? 9 : 1)) throw new RangeError("case: not the bytes this app knows");
+  return {
+    seller: hex(b.slice(0, 32)), item: hex(b.slice(32, 64)), offered: u64(b, 64), stage,
+    like: stage === "alike" ? hex(b.slice(73, 105)) : null, due: timed ? u64(b, end + 1) : null,
   };
 }
 

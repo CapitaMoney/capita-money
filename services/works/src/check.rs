@@ -46,6 +46,9 @@ pub enum Refusal {
     Forbidden,
     /// The file cannot be read, or is not safe to pass on.
     Unreadable(String),
+    /// This seller brought too many files today that could not be read: this
+    /// one was not looked at, and may be a good one.
+    Tomorrow,
     /// The ledger or the memory of the service cannot be reached.
     Later(String),
 }
@@ -424,9 +427,7 @@ impl<L: Ledger, R: Reader> Checker<L, R> {
                 .get(&case.seller)
                 .is_some_and(|(_, n)| *n >= FAILURES_PER_DAY)
             {
-                return Err(Refusal::Unreadable(
-                    "too many files that could not be read; try again tomorrow".into(),
-                ));
+                return Err(Refusal::Tomorrow);
             }
         }
         let failed = |why: Refusal| {
