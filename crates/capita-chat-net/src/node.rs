@@ -191,9 +191,14 @@ impl<T: Transport, C> Drop for Visit<T, C> {
         }
         visits.now.remove(&self.key);
         if !visits.staying.contains(&self.key) && inner.transport.reserved() {
-            if let Some((conn, _)) = lock(&inner.peers).remove(&self.key) {
+            // Somebody may have named a friend's device as their mailbox:
+            // the friend stays.
+            let mut peers = lock(&inner.peers);
+            if let Some((conn, Peer::Host(_))) = peers.get(&self.key) {
                 conn.close();
+                peers.remove(&self.key);
             }
+            drop(peers);
             inner.transport.host(self.key, false);
         }
     }

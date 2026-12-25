@@ -34,8 +34,8 @@ let there = null, now = null, opening = null, rested = 0, wanted = null;
 /** Whether this app has the native network part. */
 export async function hasNative() {
   const p = plugin();
-  if (!p) return false;
-  there ??= soon(() => p.status()).then((s) => s?.there === true, () => false);
+  if (!p || (!there && Date.now() < rested)) return false;
+  there ??= soon(() => p.status()).then((s) => s?.there === true, () => { there = null; rest(); return false; });
   return there;
 }
 

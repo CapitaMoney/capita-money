@@ -92,6 +92,15 @@ test("a shell that never answers holds nobody up, and one that starts too late i
   assert.deepEqual(slow.stopped, [3]);
   N = await fresh(plugin({ status: never }));
   assert.equal(await N.line(wasm), null);
+  // not for good: after a rest it is asked again
+  const late = plugin({ status: () => (late.asked = (late.asked ?? 0) + 1) > 1 ? { there: true } : Promise.reject(new Error("busy")) });
+  N = await fresh(late);
+  assert.equal(await N.hasNative(), false);
+  assert.equal(await N.hasNative(), false);
+  assert.equal(late.asked, 1);
+  const now = Date.now;
+  Date.now = () => now() + 11 * 60_000;
+  try { assert.equal(await N.hasNative(), true); } finally { Date.now = now; }
 });
 
 test("a module that takes no line leaves none open", async () => {

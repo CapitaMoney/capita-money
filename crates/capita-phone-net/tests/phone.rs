@@ -345,6 +345,31 @@ async fn a_mailbox_of_somebody_else_is_known_for_one_errand() {
     }
 }
 
+/// Somebody names a friend's device as their mailbox: the friend stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_friend_named_as_a_mailbox_stays_connected() {
+    let (map, url, _relay) = iroh::test_utils::run_relay_server().await.unwrap();
+    let w = World::new();
+    let (alice, bob, mallory) = (
+        w.member(1, Some(1)),
+        w.member(2, Some(2)),
+        w.member(3, Some(3)),
+    );
+    let p = phone();
+    let (a, _arx) = w.node(&alice, p.chat(75, url.as_str()).await, None, node_config());
+    let (b, _brx) = w.node(&bob, device(&map, 76, false).await, None, node_config());
+    let friend = b.reach().reach.device.clone();
+    a.transport().friends(friends(&[friend.key]));
+    let (conn, _) = a.connect(&friend).await.unwrap();
+    let away = device(&map, 77, false).await;
+    let (m, _mrx) = w.node(&mallory, away, Some(friend), node_config());
+    let card = m.reach();
+    m.shutdown().await;
+    assert!(a.send(&card, &letter("hi")).await.is_err());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!conn.is_closed());
+}
+
 /// One friend cannot take all places of a phone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_friend_who_wants_too_much_waits() {
