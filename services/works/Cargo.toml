@@ -31,6 +31,7 @@ ed25519-dalek = "2.2.0"
 rustix = { version = "1", features = ["process"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10.9"
 toml = { version = "1.2", default-features = false, features = ["parse", "serde"] }
 twox-hash = { version = "2", default-features = false, features = ["xxhash64"] }
 ureq = { version = "2.12", default-features = false, features = ["tls", "json"] }

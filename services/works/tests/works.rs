@@ -21,7 +21,7 @@ use capita_safe::forbidden::{HashList, NoList};
 use capita_works_service::chain::{case_key, transaction_hex, work_key, Entry, Ledger};
 use capita_works_service::check::{Checker, Refusal, Settings};
 use capita_works_service::hex;
-use capita_works_service::reader::{Apart, Here, Read, Reader};
+use capita_works_service::reader::{Apart, Here, Read, Reader, Wanted};
 use capita_works_service::store::Store;
 use ed25519_dalek::{Signature, VerifyingKey};
 
@@ -98,6 +98,7 @@ fn checker(book: &Book, clock: fn() -> Timestamp, store: Store) -> Checker<&Book
         service: 3,
         rules: capita_rules::alpha::goods().unwrap(),
         forbidden: Box::new(NoList),
+        outside: Vec::new(),
     };
     Checker::new(settings, &[5; 32], book, Here::default(), store, clock)
 }
@@ -150,12 +151,17 @@ fn whose_a_work_is_the_ledger_says() {
             let path = std::env::temp_dir().join(format!("works-{:?}", Instant::now()));
             let mut store = Store::open(&path).unwrap();
             store
-                .remember(capita_works_service::store::Line {
-                    seller: AccountId([1; 32]),
-                    offered: Timestamp::from_secs(T0),
-                    compared: now(),
-                    prints: capita_prints::Prints::of(BOOK.as_bytes()).unwrap(),
-                })
+                .remember(
+                    capita_works_service::store::Line {
+                        seller: AccountId([1; 32]),
+                        offered: Timestamp::from_secs(T0),
+                        compared: now(),
+                        prints: capita_prints::Prints::of(BOOK.as_bytes()).unwrap(),
+                        held: false,
+                        outside: Vec::new(),
+                    },
+                    capita_core::types::Duration::from_secs(600),
+                )
                 .unwrap();
             let store = Store::open(&path).unwrap();
             std::fs::remove_file(path).unwrap();
@@ -281,14 +287,23 @@ fn the_memory_outlives_a_power_cut() {
     std::fs::remove_file(path).unwrap();
 }
 
+fn patient_words() -> Wanted {
+    Wanted {
+        checked: true,
+        sound: true,
+    }
+}
+
 #[test]
 fn a_file_is_read_in_a_process_of_its_own() {
     let apart = |time| Apart {
         program: env!("CARGO_BIN_EXE_capita-works").into(),
         time,
-        checked: true,
+        wanted: patient_words(),
     };
-    let here = Here { checked: true };
+    let here = Here {
+        wanted: patient_words(),
+    };
     let patient = apart(Wait::from_secs(60));
     // more than a pipe holds
     let long = (0..40_000).map(|n| format!("word{n} ")).collect::<String>();
@@ -304,7 +319,7 @@ fn a_file_is_read_in_a_process_of_its_own() {
     assert!(no.0.contains("script"), "{no}");
     assert_eq!(Err(no), here.read(page.clone()));
     let open = Apart {
-        checked: false,
+        wanted: Wanted::default(),
         ..apart(Wait::from_secs(60))
     };
     assert_eq!(open.read(page.clone()), Here::default().read(page));
@@ -348,6 +363,7 @@ fn a_forbidden_file_is_no_work() {
         service: 3,
         rules: capita_rules::alpha::goods().unwrap(),
         forbidden: Box::new(HashList::read(&hex).unwrap()),
+        outside: Vec::new(),
     };
     let book = Book::default();
     let path = std::env::temp_dir().join(format!("works-forbidden-{}", std::process::id()));
@@ -387,6 +403,7 @@ fn a_longer_list_counts_for_works_known_already() {
             service: 3,
             rules: capita_rules::alpha::goods().unwrap(),
             forbidden: list,
+            outside: Vec::new(),
         };
         let store = Store::open(&path).unwrap();
         Checker::new(settings, &[5; 32], &book, Packed([0xab; 32]), store, now)
@@ -402,6 +419,7 @@ fn a_longer_list_counts_for_works_known_already() {
         service: 3,
         rules: capita_rules::alpha::goods().unwrap(),
         forbidden: list(),
+        outside: Vec::new(),
     };
     let store = Store::in_memory();
     let service = Checker::new(settings, &[5; 32], &book, Packed([0xab; 32]), store, now);

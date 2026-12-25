@@ -1583,6 +1583,36 @@ status = "example"
 source = "Claude's default, ADR 0161"
 note = "Known forbidden files: none, or sha256 = a list of hashes beside the service. Finds only the very same file. Lists for pictures of abuse are given to checked organisations only; none is included."
 
+[safety.outside_sound]
+value = "none"
+status = "default"
+source = "Claude's default, ADR 0162"
+note = "Whom the copyright check asks whether a new sound is a recording known elsewhere: none, or acoustid. A hit holds the work and asks the seller, then a person; never a sanction. Off: it needs a key, and a price is due once anything is earned (free for open source and non-commercial use)."
+
+[safety.outside_pictures]
+value = "none"
+status = "default"
+source = "Claude's default, ADR 0162"
+note = "The same for pictures. Nobody is built yet: the open door for later."
+
+[safety.outside_texts]
+value = "none"
+status = "default"
+source = "Claude's default, ADR 0162"
+note = "The same for texts. Nobody is built yet: the open door for later."
+
+[safety.outside_alike]
+value = "80 %"
+status = "default"
+source = "Claude's default, ADR 0162"
+note = "So much alike has to be a recording elsewhere before anybody is asked. The same recording as MP3 or AAC is above 90 % there; other recordings do not appear at all."
+
+[safety.outside_per_second]
+value = 3
+status = "default"
+source = "AcoustID's own limit (2026-12-25), ADR 0162"
+note = "Most questions a second to a collection of others. Paid contracts of AcoustID have no limit."
+
 [safety.deciders]
 value = "none"
 status = "example"

@@ -35,7 +35,7 @@ use std::fmt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 pub use image::ImagePrint;
-pub use sound::SoundPrint;
+pub use sound::{AcoustPrint, SoundPrint};
 
 /// Every print of a file. A file has at most one besides its hash, except a
 /// video, whose pictures are not compared (reports only, ADR 0058).

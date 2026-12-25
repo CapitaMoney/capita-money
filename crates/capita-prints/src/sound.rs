@@ -8,9 +8,10 @@
 
 use crate::Unreadable;
 use capita_core::types::Share;
-use rusty_chromaprint::{Configuration, Fingerprinter};
+use rusty_chromaprint::{Configuration, FingerprintCompressor, Fingerprinter};
 use serde::{Deserialize, Serialize};
 use std::io::Cursor;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
 use symphonia::core::errors::Error;
@@ -127,6 +128,78 @@ fn mark(short: &[u32], long: &[u32], shift: usize, found: &mut [bool]) {
 /// The sound in `bytes`. `None`: nothing with a sound known here.
 /// `Some(None)`: silence, or too short to tell from others.
 pub(crate) fn of(bytes: &[u8]) -> Result<Option<Option<SoundPrint>>, Unreadable> {
+    let rules = Configuration::preset_test1();
+    Ok(heard(bytes, &rules, None)?.map(|heard| {
+        (heard.loud && heard.print.len() >= SHORTEST).then_some(SoundPrint(heard.print))
+    }))
+}
+
+/// Seconds from the beginning AcoustID wants a print of, as its own tool
+/// (`fpcalc`) makes it.
+const ACOUSTID_SECONDS: u32 = 120;
+
+/// The print as AcoustID compares it: another form of Chromaprint than
+/// [`SoundPrint`] (its algorithm 1), of the first two minutes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcoustPrint {
+    /// How long the whole sound is.
+    pub seconds: u32,
+    /// The print, packed, as Base64 for addresses.
+    pub print: String,
+}
+
+impl AcoustPrint {
+    /// The print of a sound. `None`: no sound, silence, or too short.
+    ///
+    /// # Errors
+    /// [`Unreadable`], as [`crate::Prints::of`].
+    pub fn of(bytes: &[u8]) -> Result<Option<Self>, Unreadable> {
+        let rules = Configuration::preset_test2();
+        let read = || heard(bytes, &rules, Some(ACOUSTID_SECONDS));
+        let heard = catch_unwind(AssertUnwindSafe(read))
+            .unwrap_or_else(|_| Err(Unreadable("its reader gave up".into())))?;
+        Ok(heard
+            .filter(|h| h.loud && h.print.len() >= SHORTEST)
+            .map(|h| Self {
+                seconds: h.seconds,
+                print: base64(&FingerprintCompressor::from(&rules).compress(&h.print)),
+            }))
+    }
+}
+
+/// Base64 with the signs an address may hold, without filling.
+fn base64(bytes: &[u8]) -> String {
+    const SIGNS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
+    for three in bytes.chunks(3) {
+        let at = |n: usize| u32::from(three.get(n).copied().unwrap_or(0));
+        let all = (at(0) << 16) | (at(1) << 8) | at(2);
+        for n in 0..=three.len() {
+            let six = [all >> 18, all >> 12, all >> 6, all]
+                .get(n)
+                .map_or(0, |v| usize::try_from(v & 63).unwrap_or(0));
+            out.push(char::from(SIGNS.get(six).copied().unwrap_or(b'A')));
+        }
+    }
+    out
+}
+
+/// What was heard of a sound.
+struct Heard {
+    print: Vec<u32>,
+    /// Not silence.
+    loud: bool,
+    /// Its whole length.
+    seconds: u32,
+}
+
+/// Hears a sound to its end; the print is made of the first `most` seconds.
+/// `None`: nothing with a sound known here.
+fn heard(
+    bytes: &[u8],
+    rules: &Configuration,
+    most: Option<u32>,
+) -> Result<Option<Heard>, Unreadable> {
     if !is_media(bytes) {
         return Ok(None);
     }
@@ -158,8 +231,7 @@ pub(crate) fn of(bytes: &[u8]) -> Result<Option<Option<SoundPrint>>, Unreadable>
     else {
         return Ok(None);
     };
-    let rules = Configuration::preset_test1();
-    let mut printer = Fingerprinter::new(&rules);
+    let mut printer = Fingerprinter::new(rules);
     let mut shape = None;
     let mut samples = 0_u64;
     let mut loud = false;
@@ -196,7 +268,13 @@ pub(crate) fn of(bytes: &[u8]) -> Result<Option<Option<SoundPrint>>, Unreadable>
             SampleBuffer::<i16>::new(u64::try_from(heard.capacity()).unwrap_or(0), spec);
         buffer.copy_interleaved_ref(heard);
         loud = loud || buffer.samples().iter().any(|s| s.unsigned_abs() > 64);
-        printer.consume(buffer.samples());
+        let left = most.map_or(usize::MAX, |most| {
+            let all = u64::from(most).saturating_mul(spec.rate.into());
+            let left = all.saturating_sub(samples).saturating_mul(channels.into());
+            usize::try_from(left).unwrap_or(usize::MAX)
+        });
+        let heard = buffer.samples();
+        printer.consume(heard.get(..left.min(heard.len())).unwrap_or_default());
         samples = samples.saturating_add(
             u64::try_from(buffer.samples().len())
                 .unwrap_or(u64::MAX)
@@ -207,14 +285,18 @@ pub(crate) fn of(bytes: &[u8]) -> Result<Option<Option<SoundPrint>>, Unreadable>
             return Err(Unreadable("longer than a day".into()));
         }
     }
-    if shape.is_none() {
-        return Ok(Some(None));
+    if shape.is_some() {
+        printer.finish();
     }
-    printer.finish();
-    let print = printer.fingerprint().to_vec();
-    Ok(Some(
-        (loud && print.len() >= SHORTEST).then_some(SoundPrint(print)),
-    ))
+    let rate = shape.map_or(1, |s| u64::from(s.rate.max(1)));
+    Ok(Some(Heard {
+        print: printer.fingerprint().to_vec(),
+        loud: loud && shape.is_some(),
+        seconds: samples
+            .checked_div(rate)
+            .and_then(|s| u32::try_from(s).ok())
+            .unwrap_or(u32::MAX),
+    }))
 }
 
 /// Whether the first bytes are those of a sound or video known here. The

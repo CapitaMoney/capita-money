@@ -1032,6 +1032,17 @@ pub struct SafetyRules {
     pub check_works: Rule<bool>,
     /// Which list of forbidden files: `none`, `sha256`.
     pub forbidden_list: Rule<String>,
+    /// Who is asked whether a new sound is known elsewhere: `none`,
+    /// `acoustid` (ADR 0162).
+    pub outside_sound: Rule<String>,
+    /// The same for pictures: `none`.
+    pub outside_pictures: Rule<String>,
+    /// The same for texts: `none`.
+    pub outside_texts: Rule<String>,
+    /// So much alike has to be what is asked about.
+    pub outside_alike: Rule<Percent>,
+    /// Most questions a second.
+    pub outside_per_second: Rule<u32>,
     /// Who decides about reported offers: `none`, `guards`.
     pub deciders: Rule<String>,
     /// Longest explanation in a report.
@@ -2103,19 +2114,32 @@ impl RuleSet {
 
     fn check_safety(&self) -> Result<(), Error> {
         let s = &self.safety;
-        for (path, name, known) in [
+        let names: [(_, _, &[&str]); 5] = [
             (
                 "safety.forbidden_list",
                 &s.forbidden_list,
-                ["none", "sha256"],
+                &["none", "sha256"],
             ),
-            ("safety.deciders", &s.deciders, ["none", "guards"]),
-        ] {
+            (
+                "safety.outside_sound",
+                &s.outside_sound,
+                &["none", "acoustid"],
+            ),
+            ("safety.outside_pictures", &s.outside_pictures, &["none"]),
+            ("safety.outside_texts", &s.outside_texts, &["none"]),
+            ("safety.deciders", &s.deciders, &["none", "guards"]),
+        ];
+        for (path, name, known) in names {
             if !known.contains(&name.value.as_str()) {
                 return Err(Error::at(path, known.join(" or ")));
             }
         }
+        // half alike is a chord, not a recording
+        if s.outside_alike.value.0.ppm() < 500_000 {
+            return Err(Error::at("safety.outside_alike", "at least 50 %"));
+        }
         for (path, number, least, most) in [
+            ("safety.outside_per_second", &s.outside_per_second, 1, 100),
             ("safety.report_chars", &s.report_chars, 0, 2_000),
             ("safety.reports_per_day", &s.reports_per_day, 1, 1_000),
             ("safety.reports_waiting", &s.reports_waiting, 1, 1_000_000),
@@ -3304,16 +3328,25 @@ impl RuleSet {
         }
         for (path, name) in [
             ("safety.forbidden_list", &s.forbidden_list),
+            ("safety.outside_sound", &s.outside_sound),
+            ("safety.outside_pictures", &s.outside_pictures),
+            ("safety.outside_texts", &s.outside_texts),
             ("safety.deciders", &s.deciders),
         ] {
             lines.push(value(path, name, name.value.clone()));
         }
+        lines.push(value(
+            "safety.outside_alike",
+            &s.outside_alike,
+            s.outside_alike.value.to_string(),
+        ));
         lines.push(value("safety.ages", &s.ages, format!("{:?}", s.ages.value)));
         for (path, number) in [
             ("formats.sound.kbps", &f.sound.kbps),
             ("formats.sound.speech_kbps", &f.sound.speech_kbps),
             ("formats.pictures.preview", &f.pictures.preview),
             ("formats.things.overlap", &f.things.overlap),
+            ("safety.outside_per_second", &s.outside_per_second),
             ("safety.report_chars", &s.report_chars),
             ("safety.reports_per_day", &s.reports_per_day),
             ("safety.reports_waiting", &s.reports_waiting),

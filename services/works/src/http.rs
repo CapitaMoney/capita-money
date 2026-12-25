@@ -62,6 +62,17 @@ impl<L: Ledger, R: Reader> Checker<L, R> {
                                 "alikePercent".into(),
                                 json!(found.alike.map(|s| s.ppm() / 10_000)),
                             );
+                            if !found.outside.is_empty() {
+                                let hits = found.outside.iter().map(|h| {
+                                    json!({
+                                        "source": h.source,
+                                        "id": h.id,
+                                        "alikePercent": h.alike.ppm() / 10_000,
+                                        "links": h.links,
+                                    })
+                                });
+                                answer.insert("outside".into(), hits.collect());
+                            }
                             answer.insert("found".into(), json!("alike"))
                         }
                     };

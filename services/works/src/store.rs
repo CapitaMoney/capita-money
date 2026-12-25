@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The prints of every work ever compared here: one JSON object per line,
-//! appended and synced. No file, no title; whose it is the ledger knows.
+//! appended and synced. No file, no title; whose it is the ledger knows. A
+//! later line about the same file of the same seller replaces the earlier.
 
+use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::Arc;
 
-use capita_core::types::{AccountId, Timestamp};
+use capita_core::types::{AccountId, Duration, Timestamp};
 use capita_goods::fingerprint::ContentHash;
 use capita_goods::registry::Work;
 use capita_prints::Prints;
 use serde::{Deserialize, Serialize};
+
+use crate::outside::Hit;
 
 /// One line: a work as it was offered.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,12 +28,22 @@ pub struct Line {
     pub compared: Timestamp,
     /// Its prints.
     pub prints: Prints,
+    /// Whether it was found alike: then it comes into the registry only if
+    /// a person says so, and until then nobody is held for it.
+    #[serde(default)]
+    pub held: bool,
+    /// What it is like in collections of others, for whoever has to look at
+    /// it later (ADR 0162).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outside: Vec<Hit>,
 }
 
 /// The prints, in memory and in a file.
 #[derive(Debug)]
 pub struct Store {
     lines: Vec<Arc<Line>>,
+    /// Where the last line about a file of a seller stands.
+    last: BTreeMap<(AccountId, ContentHash), usize>,
     file: Option<File>,
     /// Bytes of the file that are whole lines.
     whole: u64,
@@ -41,6 +55,7 @@ impl Store {
     pub const fn in_memory() -> Self {
         Self {
             lines: Vec::new(),
+            last: BTreeMap::new(),
             file: None,
             whole: 0,
         }
@@ -60,7 +75,7 @@ impl Store {
             .append(true)
             .open(path)
             .map_err(problem)?;
-        let mut lines = Vec::new();
+        let mut lines: Vec<Arc<Line>> = Vec::new();
         let mut whole = 0_u64;
         let mut reader = BufReader::new(&file);
         let mut line = Vec::new();
@@ -79,26 +94,51 @@ impl Store {
         file.set_len(whole)
             .and_then(|()| file.seek(SeekFrom::End(0)))
             .map_err(problem)?;
+        let keys = lines.iter().enumerate();
         Ok(Self {
+            last: keys.map(|(at, l)| ((l.seller, l.item()), at)).collect(),
             lines,
             file: Some(file),
             whole,
         })
     }
 
-    /// Every work compared.
+    /// Every work compared, in the order it was written; see
+    /// [`Self::last`].
     #[must_use]
     pub fn lines(&self) -> &[Arc<Line>] {
         &self.lines
     }
 
-    /// Remembers a work, unless this seller's very file is known.
+    /// The last line about this file of this seller.
+    #[must_use]
+    pub fn last(&self, seller: &AccountId, item: &ContentHash) -> Option<&Arc<Line>> {
+        self.last
+            .get(&(*seller, *item))
+            .and_then(|at| self.lines.get(*at))
+    }
+
+    /// The last line about each file of this seller.
+    pub fn of(&self, seller: AccountId) -> impl Iterator<Item = &Arc<Line>> {
+        let from = (seller, ContentHash([0; 32]));
+        let to = (seller, ContentHash([0xff; 32]));
+        let places = self.last.range(from..=to);
+        places.filter_map(|(_, at)| self.lines.get(*at))
+    }
+
+    /// Remembers a work, unless the last line about it says the same and is
+    /// not older than `fresh`.
     ///
     /// # Errors
     /// If it cannot be written.
-    pub fn remember(&mut self, line: Line) -> Result<(), String> {
-        let known = |l: &Arc<Line>| l.prints.hash == line.prints.hash && l.seller == line.seller;
-        if self.lines.iter().any(known) {
+    pub fn remember(&mut self, line: Line, fresh: Duration) -> Result<(), String> {
+        let known = self.last(&line.seller, &line.item()).is_some_and(|l| {
+            let until = l.compared.checked_add(fresh);
+            l.held == line.held
+                && l.outside == line.outside
+                && (l.held || until.is_ok_and(|until| line.compared < until))
+        });
+        if known {
             return Ok(());
         }
         if let Some(file) = &mut self.file {
@@ -113,6 +153,8 @@ impl Store {
                 .whole
                 .saturating_add(u64::try_from(text.len()).unwrap_or(0));
         }
+        self.last
+            .insert((line.seller, line.item()), self.lines.len());
         self.lines.push(Arc::new(line));
         Ok(())
     }

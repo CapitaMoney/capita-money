@@ -238,3 +238,47 @@ fn broken_files_are_read_or_refused() {
         });
     }
 }
+
+/// The same print as Chromaprint itself makes, where ffmpeg has it built in.
+#[test]
+fn acoustid_gets_the_print_it_knows() {
+    let steps = [200_u32, 330, 250, 440, 290];
+    let song = |i: u32| {
+        let step = steps[(i / 7_000) as usize % steps.len()];
+        let high = |n: u32| (i * step * n / 11_025).is_multiple_of(2);
+        let voice = |n, loud: i16| if high(n) { loud } else { -loud };
+        voice(1, 6_000) + voice(2, 3_000) + voice(3, 1_500)
+    };
+    let whole = wave(130, song);
+    let print = capita_prints::AcoustPrint::of(&whole).unwrap().unwrap();
+    assert_eq!(print.seconds, 130);
+    // algorithm 1, and the number of its parts
+    assert!(print.print.starts_with("AQAD"), "{}", &print.print[..8]);
+    // two minutes are asked for: what follows changes only the length
+    let longer = wave(140, song);
+    let longer = capita_prints::AcoustPrint::of(&longer).unwrap().unwrap();
+    assert_eq!((longer.seconds, &longer.print), (140, &print.print));
+    assert_eq!(
+        capita_prints::AcoustPrint::of(&wave(30, |_| 0)).unwrap(),
+        None
+    );
+    assert_eq!(capita_prints::AcoustPrint::of(b"a story").unwrap(), None);
+    assert!(capita_prints::AcoustPrint::of(&whole[..30]).is_ok());
+
+    let two_minutes = wave(120, song);
+    let path = std::env::temp_dir().join(format!("acoust-{}.wav", std::process::id()));
+    std::fs::write(&path, &two_minutes).unwrap();
+    let theirs = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(&path)
+        .args(["-f", "chromaprint", "-fp_format", "base64", "-"])
+        .output();
+    std::fs::remove_file(&path).unwrap();
+    match theirs {
+        Ok(out) if out.status.success() => {
+            let theirs = String::from_utf8(out.stdout).unwrap();
+            assert_eq!(theirs.trim(), print.print);
+        }
+        _ => println!("no ffmpeg with Chromaprint here: not compared"),
+    }
+}

@@ -21,3 +21,10 @@ rpc_url = "http://127.0.0.1:9944"
 # say safety.forbidden_list = "sha256". Whoever runs the service brings the
 # list; none is included.
 # forbidden = "forbidden.txt"
+
+# Asking AcoustID whether a new sound is a recording known elsewhere; only if
+# the rules say safety.outside_sound = "acoustid". Both keys are given out by
+# acoustid.org to whoever runs the service (terms and prices: ADR 0162).
+# [acoustid]
+# client_key_file = "acoustid-client.key"
+# user_key_file = "acoustid-user.key"
