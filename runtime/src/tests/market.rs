@@ -500,7 +500,7 @@ fn the_apps_calls_of_the_market_are_the_runtimes() {
     let v = &v["calls"];
     let account: [u8; 32] = core::array::from_fn(|i| u8::try_from(i).unwrap());
     let number = 300;
-    let calls: [(&Value, RuntimeCall); 8] = [
+    let calls: [(&Value, RuntimeCall); 9] = [
         (
             &v["marketBuy"]["call"],
             Call::buy {
@@ -529,6 +529,17 @@ fn the_apps_calls_of_the_market_are_the_runtimes() {
             &v["worksOffer"]["call"],
             pallet_capita_works::Call::offer {
                 item: ContentHash([0xaa; 32]),
+            }
+            .into(),
+        ),
+        (
+            &v["worksOfferMany"]["call"],
+            pallet_capita_works::Call::offer_many {
+                items: [[0xaa; 32], [0xbb; 32]]
+                    .map(ContentHash)
+                    .to_vec()
+                    .try_into()
+                    .unwrap(),
             }
             .into(),
         ),

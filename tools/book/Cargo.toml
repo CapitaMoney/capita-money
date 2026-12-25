@@ -10,6 +10,7 @@ members = [
     "../../crates/capita-apart",
     "../../crates/capita-books",
     "../../crates/capita-formats",
+    "../../crates/capita-goods-wasm",
     "../formats",
 ]
 
@@ -35,6 +36,16 @@ indexing_slicing = "deny"
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
+
+# The module of the app (`capita-goods-wasm`), as in the workspace of the
+# repository.
+[profile.wasm]
+inherits = "release"
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
 
 [profile.dev.package."*"]
 debug = false

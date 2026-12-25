@@ -48,6 +48,7 @@ export function vectors() {
       marketGiveBack: h(M.giveBack(300)),
       marketSettle: h(M.settle(300)),
       worksOffer: { item: fill(32, "aa"), call: h(M.register(new Uint8Array(32).fill(0xaa))) },
+      worksOfferMany: { items: [fill(32, "aa"), fill(32, "bb")], call: h(M.registerMany([new Uint8Array(32).fill(0xaa), new Uint8Array(32).fill(0xbb)])) },
     },
     storage: {
       keys: h(C.at.keys(account)),

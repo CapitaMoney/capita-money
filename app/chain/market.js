@@ -62,6 +62,14 @@ export const complain = (number, reason) => concat(step(CALLS.complain)(number),
 /** `works.offer(item)`: the seller's work (SHA-256 of the file) goes to the check for the registry. */
 export const register = (item) => concat(Uint8Array.of(WORKS, 0), bytes32(item, "item"));
 
+/** Works one call takes (`pallet_capita_works::MOST_AT_ONCE`). */
+export const MOST_AT_ONCE = 50;
+/** `works.offer_many(items)`: many works with one signature; one that is refused stops none of the others. */
+export function registerMany(items) {
+  if (!items.length || items.length > MOST_AT_ONCE) throw new TypeError("items: 1 to 50");
+  return concat(Uint8Array.of(WORKS, 9, items.length << 2), ...items.map((i) => bytes32(i, "item")));
+}
+
 // ---------------------------------------------------------------- storage
 
 const prefix = (pallet, item) => concat(twox128(enc.encode(pallet)), twox128(enc.encode(item)));
@@ -81,13 +89,15 @@ export const at = Object.freeze({
   before: (account) => concat(prefix("Market", "Before"), blake(bytes32(account, "account"))),
   /** The first key the account ever had. */
   first: (account) => concat(prefix("Market", "First"), blake(bytes32(account, "account"))),
+  /** Under it, one entry per work of a seller that waits for the check or a decision; `first`: the seller's first key. */
+  casesOf: (first) => concat(prefix("Works", "CaseOf"), blake(bytes32(first, "account"))),
   work: (item) => concat(prefix("Works", "Works"), blake(bytes32(item, "item"))),
   caseOf: (first, item) => concat(prefix("Works", "CaseOf"), blake(bytes32(first, "account")), blake(bytes32(item, "item"))),
 });
 /** The number of a sale, from its address under `at.salesOf`. */
 export const saleNumber = (address) => u64(address, address.length - 8);
 
-/** The number of a purchase, from the bytes at `at.order`. */
+/** The number of a purchase or of a case, from the bytes at `at.order` or `at.caseOf`. */
 export function decodeNumber(b) {
   if (b.length !== 8) throw new RangeError("order: not the bytes this app knows");
   return u64(b);

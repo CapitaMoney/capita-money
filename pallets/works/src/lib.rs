@@ -57,12 +57,14 @@ pub trait Accounts {
 const DAY: u64 = 86_400;
 /// Cases one block settles by itself.
 pub const SETTLED_PER_BLOCK: u32 = 5;
+/// Works one call can offer ([`Pallet::offer_many`]).
+pub const MOST_AT_ONCE: u32 = 50;
 /// Empty days one block looks through at most (after a standstill).
 const DAYS_PER_BLOCK: u32 = 10;
 
 #[frame_support::pallet]
 pub mod pallet {
-    use super::{Accounts, DAY, DAYS_PER_BLOCK, SETTLED_PER_BLOCK};
+    use super::{Accounts, DAY, DAYS_PER_BLOCK, MOST_AT_ONCE, SETTLED_PER_BLOCK};
     use capita_core::types::{AccountId as CoreId, Timestamp};
     use capita_goods::case::{After, Case, Check, Finding, Stage, Step, Verdict};
     use capita_goods::fingerprint::ContentHash;
@@ -173,6 +175,12 @@ pub mod pallet {
         Forgiven { member: CoreId },
         /// A work was taken off the registry.
         TakenDown { item: ContentHash },
+        /// One work of many was not offered; `why` is what [`Pallet::offer`]
+        /// would have said.
+        NotOffered {
+            item: ContentHash,
+            why: DispatchError,
+        },
         /// The list of checking services changed.
         Checker { service: u32, key: Option<[u8; 32]> },
     }
@@ -224,43 +232,10 @@ pub mod pallet {
         /// The seller offers a work: „I created this work or hold the right
         /// to sell it."
         #[pallet::call_index(0)]
-        #[pallet::weight(Pallet::<T>::step_weight()
-            .saturating_add(Weight::from_parts(300_000_000, 0))
-            .saturating_add(T::DbWeight::get().reads(T::Rules::get().open_offers.into())))]
+        #[pallet::weight(Pallet::<T>::offer_weight())]
         pub fn offer(origin: OriginFor<T>, item: ContentHash) -> DispatchResult {
-            let who = CoreId(ensure_signed(origin)?.into());
-            let seller = T::Accounts::first(&who);
-            let now = T::Accounts::now();
-            ensure!(
-                T::Accounts::may_sell(&who) && Self::allows(&seller, Action::Sell, now),
-                Error::<T>::MayNotSell
-            );
-            ensure!(
-                !CaseOf::<T>::contains_key(seller, item),
-                Error::<T>::AlreadyOffered
-            );
-            let rules = T::Rules::get();
-            let most = usize::try_from(rules.open_offers).unwrap_or(usize::MAX);
-            ensure!(
-                CaseOf::<T>::iter_key_prefix(seller).take(most).count() < most,
-                Error::<T>::TooMany
-            );
-            let known = Works::<T>::get(item);
-            if let Some(work) = known.as_ref().filter(|w| w.seller == seller) {
-                return Err(if work.stolen {
-                    Error::<T>::FoundStolen
-                } else {
-                    Error::<T>::AlreadyYours
-                }
-                .into());
-            }
-            let stolen = known.as_ref().is_some_and(|w| w.stolen);
-            let case = Case::new(seller, item, known.is_some(), stolen, &rules, now)
-                .map_err(Error::<T>::from)?;
-            let number = NextCase::<T>::get();
-            NextCase::<T>::put(number.checked_add(1).ok_or(Error::<T>::Overflow)?);
-            CaseOf::<T>::insert(seller, item, number);
-            Self::write(number, None, case)
+            let seller = Self::seller(origin)?;
+            Self::offer_one(seller, item)
         }
 
         /// The finding of a checking service, on the strength of its
@@ -408,6 +383,26 @@ pub mod pallet {
             Self::deposit_event(Event::Checker { service, key });
             Ok(())
         }
+
+        /// The seller offers many works with one signature: each as
+        /// [`Pallet::offer`] would. One that is refused is named in an event
+        /// and stops none of the others.
+        #[pallet::call_index(9)]
+        #[pallet::weight(Pallet::<T>::offer_weight()
+            .saturating_mul(u64::try_from(items.len()).unwrap_or(u64::MAX))
+            .saturating_add(Pallet::<T>::offer_weight()))]
+        pub fn offer_many(
+            origin: OriginFor<T>,
+            items: BoundedVec<ContentHash, ConstU32<MOST_AT_ONCE>>,
+        ) -> DispatchResult {
+            let seller = Self::seller(origin)?;
+            for item in items {
+                if let Err(why) = with_storage_layer(|| Self::offer_one(seller, item)) {
+                    Self::deposit_event(Event::NotOffered { item, why });
+                }
+            }
+            Ok(())
+        }
     }
 
     #[pallet::validate_unsigned]
@@ -445,6 +440,49 @@ pub mod pallet {
                 *to = *from;
             }
             out
+        }
+
+        /// Who signed, by the first key, if they may sell.
+        fn seller(origin: OriginFor<T>) -> Result<CoreId, DispatchError> {
+            let who = CoreId(ensure_signed(origin)?.into());
+            let seller = T::Accounts::first(&who);
+            ensure!(
+                T::Accounts::may_sell(&who)
+                    && Self::allows(&seller, Action::Sell, T::Accounts::now()),
+                Error::<T>::MayNotSell
+            );
+            Ok(seller)
+        }
+
+        /// Opens the case of a work this seller (first key) offers.
+        fn offer_one(seller: CoreId, item: ContentHash) -> DispatchResult {
+            let now = T::Accounts::now();
+            ensure!(
+                !CaseOf::<T>::contains_key(seller, item),
+                Error::<T>::AlreadyOffered
+            );
+            let rules = T::Rules::get();
+            let most = usize::try_from(rules.open_offers).unwrap_or(usize::MAX);
+            ensure!(
+                CaseOf::<T>::iter_key_prefix(seller).take(most).count() < most,
+                Error::<T>::TooMany
+            );
+            let known = Works::<T>::get(item);
+            if let Some(work) = known.as_ref().filter(|w| w.seller == seller) {
+                return Err(if work.stolen {
+                    Error::<T>::FoundStolen
+                } else {
+                    Error::<T>::AlreadyYours
+                }
+                .into());
+            }
+            let stolen = known.as_ref().is_some_and(|w| w.stolen);
+            let case = Case::new(seller, item, known.is_some(), stolen, &rules, now)
+                .map_err(Error::<T>::from)?;
+            let number = NextCase::<T>::get();
+            NextCase::<T>::put(number.checked_add(1).ok_or(Error::<T>::Overflow)?);
+            CaseOf::<T>::insert(seller, item, number);
+            Self::write(number, None, case)
         }
 
         /// The case a finding is about, if the finding counts.
@@ -619,6 +657,13 @@ pub mod pallet {
                 .reads_writes(8, 9)
                 .saturating_add(T::Accounts::weight().saturating_mul(2))
                 .saturating_add(Weight::from_parts(150_000_000, 3_648))
+        }
+
+        /// A step, and the open cases of the seller counted.
+        pub fn offer_weight() -> Weight {
+            Self::step_weight()
+                .saturating_add(Weight::from_parts(300_000_000, 0))
+                .saturating_add(T::DbWeight::get().reads(T::Rules::get().open_offers.into()))
         }
 
         /// A step, and one signature checked.

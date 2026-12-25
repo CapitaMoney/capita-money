@@ -9,7 +9,9 @@ use capita_goods::sanction::{Action, Offence, Step};
 use frame_support::pallet_prelude::{
     InvalidTransaction, TransactionSource, TransactionValidityError, ValidateUnsigned,
 };
+use frame_support::dispatch::GetDispatchInfo;
 use frame_support::traits::Hooks;
+use frame_support::weights::Weight;
 use frame_support::{assert_noop, assert_ok};
 use sp_core::{ed25519, Pair};
 use sp_runtime::AccountId32;
@@ -367,5 +369,95 @@ fn a_block_settles_a_few() {
         }
         assert_eq!(Cases::<Test>::iter().count(), 0);
         assert_eq!(step_of(AUTHOR), None);
+    });
+}
+
+fn many(who: u8, items: impl IntoIterator<Item = u8>) {
+    let items: Vec<_> = items.into_iter().map(|n| ContentHash([n; 32])).collect();
+    assert_ok!(Works::offer_many(origin(who), items.try_into().unwrap()));
+}
+fn waiting(who: u8) -> usize {
+    CaseOf::<Test>::iter_prefix(cid(who)).count()
+}
+/// What the last call said no to.
+fn not_offered() -> Vec<(u8, Error<Test>)> {
+    let no = |e: frame_system::EventRecord<RuntimeEvent, _>| match e.event {
+        RuntimeEvent::Works(crate::Event::NotOffered { item, why }) => {
+            let all = [
+                Error::<Test>::AlreadyYours,
+                Error::<Test>::AlreadyOffered,
+                Error::<Test>::FoundStolen,
+                Error::<Test>::TooMany,
+            ];
+            let which = all.into_iter().find(|w| why == (*w).clone().into());
+            Some((item.0[0], which.unwrap()))
+        }
+        _ => None,
+    };
+    let out = System::events().into_iter().filter_map(no).collect();
+    System::reset_events();
+    out
+}
+
+#[test]
+fn many_works_are_offered_with_one_signature_and_a_bad_one_stops_none() {
+    run(|| {
+        // 7: in the registry already; 8: waits already; 9: somebody else's,
+        // held as if offered alone; 11 comes twice.
+        let case = offer(AUTHOR, BOOK);
+        found(case, BOOK, Finding::New);
+        offer(AUTHOR, COPY);
+        let case = offer(OTHER, ContentHash([9; 32]));
+        found(case, ContentHash([9; 32]), Finding::New);
+        System::reset_events();
+        many(AUTHOR, [10, 7, 11, 8, 9, 11, 12]);
+        assert_eq!(
+            not_offered(),
+            [
+                (7, Error::AlreadyYours),
+                (8, Error::AlreadyOffered),
+                (11, Error::AlreadyOffered)
+            ]
+        );
+        // 8, 10, 11, 9 and 12, numbered one after the other.
+        assert_eq!((waiting(AUTHOR), NextCase::<Test>::get()), (5, 7));
+        assert_eq!(stage(5), Some(Stage::SameFile));
+        assert_eq!(stage(6), Some(Stage::Checking));
+    });
+}
+
+#[test]
+fn many_works_at_once_do_not_get_round_the_limit_or_a_ban() {
+    run(|| {
+        many(AUTHOR, 1..=50);
+        assert_eq!(waiting(AUTHOR), 20);
+        let no = not_offered();
+        assert_eq!(no.len(), 30);
+        assert!(no.iter().all(|(_, e)| matches!(e, Error::TooMany)));
+        assert_eq!(NextCase::<Test>::get(), 20);
+        // Nothing at all is nothing.
+        many(AUTHOR, []);
+        assert!(crate::pallet::Call::<Test>::offer_many {
+            items: Default::default()
+        }
+        .get_dispatch_info()
+        .call_weight
+        .all_gt(Weight::zero()));
+        // Not a member; banned from selling.
+        let none = || vec![BOOK].try_into().unwrap();
+        assert_noop!(Works::offer_many(origin(200), none()), Error::<Test>::MayNotSell);
+        for _ in 0..2 {
+            assert_ok!(Works::sanction(
+                root(),
+                AccountId32::new([OTHER; 32]),
+                Offence::StolenWork,
+                [0; 32]
+            ));
+        }
+        assert_noop!(Works::offer_many(origin(OTHER), none()), Error::<Test>::MayNotSell);
+        assert_noop!(
+            Works::offer_many(RuntimeOrigin::none(), none()),
+            frame_support::error::BadOrigin
+        );
     });
 }
