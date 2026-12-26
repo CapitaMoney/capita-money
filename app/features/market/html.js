@@ -83,7 +83,7 @@ const buying = `
     </div>
     <div class="grow"></div>
     <p class="fine" id="offer-note" role="status"></p>
-    <button class="btn primary" id="offer-buy" data-lock="closed"></button>
+    <button class="btn primary" id="offer-buy" data-lock="closed">Buy</button>
   </section>
 
   <section class="screen" data-screen="buy">
@@ -109,7 +109,7 @@ const buying = `
       <p>Your {units} stay in your account, held, until you have it. Only then the seller gets them.</p>
       <p class="fine" id="buy-until"></p>
       <p class="fine" id="buy-note" role="status"></p>
-      <button class="btn primary" id="buy-go" type="submit" data-lock="closed"></button>
+      <button class="btn primary" id="buy-go" type="submit" data-lock="closed">Buy</button>
     </form>
   </section>
 
@@ -117,7 +117,7 @@ const buying = `
     ${back}
     <h2>What you bought</h2>
     <p class="sub" id="orders-note" role="status"></p>
-    <ul class="list pick" id="orders-list"></ul>
+    <ul class="list pick offers" id="orders-list"></ul>
   </section>
 
   <section class="screen" data-screen="order">
@@ -295,7 +295,7 @@ const selling = `
     ${back}
     <h2>What you sold</h2>
     <p class="sub" id="sales-note" role="status"></p>
-    <ul class="list pick" id="sales-list"></ul>
+    <ul class="list pick offers" id="sales-list"></ul>
   </section>
 
   <section class="screen" data-screen="packages">
