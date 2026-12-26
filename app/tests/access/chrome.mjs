@@ -9,13 +9,13 @@ import { join } from "node:path";
 const PLACES = [process.env.CHROME_BIN, "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser",
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"];
 
-/** Starts Chrome without a window: { tab(address), stop() }. */
-export async function chrome() {
+/** Starts Chrome without a window: { tab(address), stop() }. `film`: a file (y4m) its camera shows, over and over; without it there is no camera. */
+export async function chrome({ film = null } = {}) {
   const program = PLACES.find((p) => p && existsSync(p));
   if (!program) throw new Error("no Chrome here: name it in CHROME_BIN");
   const home = mkdtempSync(join(tmpdir(), "capita-access-"));
   const child = spawn(program, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${home}`, "--no-first-run", "--disable-gpu", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows", "--disable-background-timer-throttling",
-    "--disable-extensions", "--disable-background-networking", "--hide-scrollbars", ...(process.env.CI ? ["--no-sandbox"] : []), "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+    "--disable-extensions", "--disable-background-networking", "--hide-scrollbars", ...(film ? ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", `--use-file-for-fake-video-capture=${film}`] : []), ...(process.env.CI ? ["--no-sandbox"] : []), "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
   process.once("exit", () => child.kill()); // also after a crash
   const stop = () => new Promise((done) => {
     child.once("exit", () => {

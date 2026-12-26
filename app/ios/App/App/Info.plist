@@ -54,7 +54,7 @@
 	<key>NFCReaderUsageDescription</key>
 	<string>SysTr reads the chip of your passport or identity card to check that it is yours. Nothing is kept on this phone.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>SysTr films your face for a few seconds to compare it with the photo on the chip, and shows you in the video calls you make or take. Nothing is kept on this phone.</string>
+	<string>SysTr films your face for a few seconds to compare it with the photo on the chip, shows you in the video calls you make or take, and takes photos and reads barcodes of things you offer. Films of your face are not kept on this phone.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>SysTr needs the microphone for the video calls you make or take. The app records nothing.</string>
 	<key>NSLocalNetworkUsageDescription</key>

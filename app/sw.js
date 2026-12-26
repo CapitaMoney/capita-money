@@ -20,8 +20,9 @@ const FILES = ["./", "index.html", "app.js", "opening.js",
   // from looking around to an account (ADR 0181)
   "features/join/index.js", "features/join/mail.js", "features/join/join.css",
   "features/kudos/index.js",
-  // the market (ADR 0182); its module (a few MB) loads with the first look on a network
-  "features/market/buy.js", "features/market/drafts.js", "features/market/examples.js", "features/market/files.js", "features/market/goods-worker.js",
+  // the market (ADR 0182); its module (a few MB) loads with the first look on a network, the picture model (8.5 MB, ADR 0187) with the first photo of a thing
+  "features/market/buy.js", "features/market/codes.js", "features/market/eyes.js", "features/market/lookup.js", "features/market/picture-worker.js", "features/market/quick.js", "features/market/things.js",
+  "features/market/drafts.js", "features/market/examples.js", "features/market/files.js", "features/market/goods-worker.js",
   "features/market/goods.js", "features/market/html.js", "features/market/index.js", "features/market/logic.js", "features/market/look.js",
   "features/market/market.js", "features/market/names.js", "features/market/packages.js", "features/market/photo.js", "features/market/play.js",
   "features/market/rules.js", "features/market/sell.js", "features/market/store.js", "features/market/tickets.js", "features/market/upload.js", "features/market/market.css",

@@ -24,13 +24,13 @@ export async function market(browser, port, found, look) {
   } finally { net.stop(); open.stop(); }
 }
 
-async function person(browser, net, found, languages) {
+export async function person(browser, net, found, languages) {
   const tab = await browser.tab({ before: BEFORE, languages }), where = `the market, ${languages}`;
   const js = (source) => tab.js(source);
   const wrong = (...text) => found(where, text);
   const until = async (source, what, seconds = 15) => {
     for (const end = Date.now() + seconds * 1000; Date.now() < end; await pause(50)) if (await js(source).catch(() => false)) return true;
-    throw new Error(`${where}, ${what}: not within ${seconds} s (on "${await js(`document.querySelector(".screen.on")?.dataset.screen`)}", ${J(await js(`document.querySelector(".screen.on")?.innerText.slice(0, 400)`))}, ${J(tab.errors)})`);
+    throw new Error(`${where}, ${what}: not within ${seconds} s (on "${await js(`document.querySelector(".screen.on")?.dataset.screen`)}", ${J(await js(`document.querySelector(".screen.on")?.innerText.slice(0, 400)`))}, ${J(await js(`[...document.querySelectorAll('.screen.on [role="status"]')].map((e) => e.innerText).join("|")`))}, ${J(tab.errors)})`);
   };
   const at = (name) => until(`document.querySelector(".screen.on")?.dataset.screen === ${J(name)}`, `screen "${name}"`);
   const p = {
@@ -53,7 +53,7 @@ async function person(browser, net, found, languages) {
   await at("home");
   return p;
 }
-async function joined(p) {
+export async function joined(p) {
   await p.js(`location.hash = "email", true`);
   await p.at("email");
   await p.js(`document.querySelector("#email-to").value = "ada@example.org", document.querySelector("#email-send").click()`);
@@ -63,7 +63,7 @@ async function joined(p) {
   await p.js(`document.querySelector("#name-input").value = "Ada", document.querySelector('.screen.on button[type="submit"]').click()`);
   await p.at("gift");
 }
-async function verified(p) {
+export async function verified(p) {
   await p.go("verify");
   await p.tap("#verify-ways button");
   await p.at("verified");

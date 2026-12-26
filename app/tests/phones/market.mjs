@@ -83,6 +83,8 @@ async function sell(first, second) {
       const picture = await ada.page.evaluate(() => { const c = Object.assign(document.createElement("canvas"), { width: 800, height: 600 }), g = c.getContext("2d"); g.fillStyle = "#c33"; g.fillRect(0, 0, 800, 600); return c.toDataURL("image/png").split(",")[1]; });
       await ada.page.setInputFiles("#sell-photo", { name: "kettle.png", mimeType: "image/png", buffer: Buffer.from(picture, "base64") });
       await until(() => ada.phone.js(`document.querySelectorAll("#sell-photos .one").length === 1`), "Ada: the photo");
+      // The phone looks at it (ADR 0187): names to tap, in this maker's browser too.
+      await until(() => ada.phone.js(`[...document.querySelectorAll("#sell-near button")].some((b) => b.textContent === "Something else")`), "Ada: names for the photo", 40);
       await ada.phone.type("#sell-name", "Kettle, red");
       await ada.page.selectOption("#sell-country", "DE");
       await ada.phone.type("#sell-place", "79098 Freiburg");

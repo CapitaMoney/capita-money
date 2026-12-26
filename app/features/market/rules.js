@@ -7,6 +7,11 @@
 /** Whether one can play at buying and selling in the demo while the market is closed (`app.market.play` of rules/app.toml). */
 export const PLAY = false;
 
+/** Whether the number of a barcode is sent to an open collection to learn its name (`app.market.lookup`). */
+export const LOOKUP = false;
+/** Whether the phone looks at the photo of a thing and proposes names (`app.market.look`): 8.5 MB, once. */
+export const LOOK = true;
+
 export const RULES = Object.freeze({
   /** Whether anything can be bought (`market.open`). */
   open: false,

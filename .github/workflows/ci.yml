@@ -266,12 +266,20 @@ jobs:
       - run: cargo test -p capita-trustee
       - run: cargo clippy -p capita-trustee --no-default-features -- -D warnings
       - run: app/scripts/build-ballot-wasm.sh --check
+      # looking at photos of things on the phone (ADR 0187): the numbers of
+      # the original model, and the shipped module is what the source builds
+      - run: cargo clippy -p capita-picture --all-targets -- -D warnings
+      - run: cargo test -p capita-picture
+      - run: app/scripts/build-picture-wasm.sh --check
       # the module CI built: to compare with the shipped one when they differ
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
           name: ballot-wasm
-          path: target/ballot-wasm/wasm32-unknown-unknown/wasm/capita_ballot_wasm.wasm
+          path: |
+            target/ballot-wasm/wasm32-unknown-unknown/wasm/capita_ballot_wasm.wasm
+            target/picture-wasm/wasm32-unknown-unknown/wasm/capita_picture.wasm
+          if-no-files-found: ignore
   pallet:
     runs-on: ubuntu-latest
     steps:

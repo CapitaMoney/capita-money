@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The market in the app (task 2.56, ADR 0090, 0182): the room where members
 // find, buy and sell. This file puts it together: the screens (html.js), what
-// they do (buy.js, sell.js, files.js), and the engine behind them – market.js
+// they do (buy.js, sell.js, quick.js, files.js), and the engine behind them – market.js
 // on a network, play.js with made-up offers in the demo. Both are loaded when
 // the room is opened first, and the module for the network (a few MB) with
 // the first look on a network.
@@ -13,9 +13,11 @@ import { look } from "./look.js";
 import { buying } from "./buy.js";
 import { selling } from "./sell.js";
 import { files } from "./files.js";
+import { lookAt, quick } from "./quick.js";
+import { lookup, played as madeUp, silent } from "./lookup.js";
 import { drafts, dropDrafts } from "./drafts.js";
 import { categoriesOf } from "./logic.js";
-import { PLAY, RULES } from "./rules.js";
+import { LOOK, LOOKUP, PLAY, RULES } from "./rules.js";
 import * as P from "../../chain/price.js";
 
 const anybody = (id, more = {}) => ({ id, account: "any", ...more });
@@ -24,7 +26,7 @@ export const manifest = Object.freeze({
   id: "market",
   title: "Market",
   room: "market",
-  screens: [anybody("market", { front: true }), anybody("search"), anybody("offer"), "buy", "orders", "order", "complaint", "sell", "upload", "shelf", "sales", "packages"],
+  screens: [anybody("market", { front: true }), anybody("search"), anybody("offer"), "buy", "orders", "order", "complaint", "sell", "quick", "upload", "shelf", "sales", "packages"],
   entries: [
     { room: "market", label: "What you bought", go: "orders" },
     { room: "market", label: "Your shelf", go: "shelf" },
@@ -33,7 +35,7 @@ export const manifest = Object.freeze({
   parts: [],
   rules: ["market"],
   uses: [
-    "go", "toast", "words", "store", "bus", "news", "shows", "account.exists", "ui.plain", "ui.button", "ui.row", "ui.lock",
+    "go", "toast", "words", "store", "bus", "news", "shows", "task.run", "account.exists", "ui.plain", "ui.button", "ui.row", "ui.lock",
     "device.on", "device.ready", "device.current", "device.keyRaw", "device.read", "device.under", "device.prove", "device.act",
     "device.waitFor", "device.serviceInfo", "device.onForget",
   ],
@@ -92,7 +94,14 @@ export function install(core) {
     /** How many offers this phone knows; only real ones fill the room (core `filled`). */
     changed(total) { if (D.on()) store.set("filled", total ? "1" : ""); },
   };
-  const sell = selling(ctx), buy = buying({ ...ctx, edit: sell.edit, lookNow: () => lookNow() }), file = files(ctx);
+  // Who knows the name to a number: the demo's made-up answers, the open collections (off), or nobody.
+  const collections = LOOKUP ? lookup({ titleChars: RULES.titleChars }) : silent;
+  ctx.lookup = () => (D.on() ? collections : madeUp);
+  ctx.asks = () => D.on() && LOOKUP;
+  ctx.lookAt = (file, then) => lookAt(file, then, { lookup: ctx.lookup(), lang: W.lang, look: LOOK });
+  const sell = selling({ ...ctx, readCode: (then) => fast.readCode(then), taken: () => fast.taken() });
+  const fast = quick({ ...ctx, blank: sell.blank, hear: sell.hear, through: sell.through, rest: sell.rest });
+  const buy = buying({ ...ctx, edit: sell.edit, lookNow: () => lookNow() }), file = files(ctx);
 
   // ------------------------------------------------------------ what is new
   // Read from the ledger alone: the module is not loaded for it.
@@ -121,7 +130,7 @@ export function install(core) {
     for (const n of ["active", "filled", "last", "hidden", "hosts", "untold", "unseen", "copies", "opened", "ring"]) store.del(n);
     for (const n of ["sold", "wrong", "sent"]) news(n, null);
     ctx.drafts.close().then(dropDrafts).catch(() => {});
-    for (const s of [buy, sell, file]) s.forget();
+    for (const s of [buy, sell, fast, file]) s.forget();
   }
   const leavePlay = async () => { const was = played; played = null; await (await was?.catch(() => null))?.leave(); };
   bus.on("core.account.gone", async () => { forget(); await leavePlay(); });
@@ -138,6 +147,6 @@ export function install(core) {
 
   return {
     filled: { market: () => D.on() && store.get("filled") === "1" },
-    render: { ...buy.render, ...sell.render, ...file.render },
+    render: { ...buy.render, ...sell.render, ...fast.render, ...file.render },
   };
 }

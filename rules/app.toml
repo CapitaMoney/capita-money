@@ -71,6 +71,18 @@ status = "default"
 source = "ADR 0182"
 note = "Whether one can play at buying and selling in the demo while the market is closed (market.open). false: the demo shows its made-up offers, and what one could buy says it opens later. Offene Frage: let people play it before the market opens? Recommendation: not yet, a pretended purchase looks like a promise."
 
+[app.market.lookup]
+value = false
+status = "default"
+source = "owner 2026-12-26 (photos and barcodes turned into texts quickly); rule 45; ADR 0187"
+note = "Whether the number of a barcode or an ISBN is sent to an open collection to learn the name: Open Food Facts and its sisters (ODbL), Open Library. Only the number goes, never the photo or the person; the collection still sees the address of the phone's connection. false: nobody is asked, the number alone is noted; the demo has made-up answers. Offene Frage: switch it on with the market? Recommendation: yes, after both were told that we come (Open Food Facts asks for a word, Open Library for a contact)."
+
+[app.market.look]
+value = true
+status = "default"
+source = "rule 45; ADR 0187"
+note = "Whether the phone itself looks at the photo of a thing and proposes six names. The model (TinyCLIP, MIT, 8.5 MB) comes with the first photo from where the app comes from; nobody else is asked, and who saves data on the way does not get it. false: categories and names to tap only."
+
 [app.door.standard]
 value = "oneness"
 status = "default"

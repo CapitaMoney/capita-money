@@ -2100,6 +2100,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "capita-picture"
+version = "0.1.0"
+
+[[package]]
 name = "capita-prints"
 version = "0.1.0"
 dependencies = [
