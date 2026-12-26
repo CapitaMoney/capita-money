@@ -56,7 +56,7 @@ export function owning(ctx) {
     }));
     $("#library-fetch").hidden = !all.works.some((w) => w.key && !w.here);
     $("#library-elsewhere").hidden = !all.elsewhere;
-    $("#library-elsewhere").textContent = all.elsewhere === 1 ? t("One more file was bought on another phone of yours. Only that phone can open it: save a copy there, and bring it along.") : t("{n} more files were bought on another phone of yours. Only that phone can open them: save copies there, and bring them along.", { n: all.elsewhere });
+    $("#library-elsewhere").textContent = all.elsewhere === 1 ? t("One more file was bought on another phone of yours. „Bought on another phone“ brings it here.") : t("{n} more files were bought on another phone of yours. „Bought on another phone“ brings them here.", { n: all.elsewhere });
     // A list painted anew by a late answer gives the keyboard its place back.
     if (was) [...$("#library-works").children, ...$("#library-tickets").children].find((li) => li.dataset.work === was)?.firstElementChild.focus({ preventScroll: true });
   }

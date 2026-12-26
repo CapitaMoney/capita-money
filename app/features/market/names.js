@@ -67,6 +67,10 @@ export const WHY = Object.freeze({
   closed: "Buying and selling open later.",
   refused: "The ledger did not take it.",
   "other-account": "This phone belongs to another account now. Open the page once more.",
+  // two phones of one person
+  "no-answer": "The other phone did not answer. Show a new code and scan it once more.",
+  "not-yours": "The other phone is not in use with your account. Nothing was handed over.",
+  "no-code": "This code has run out. Show a new one on the other phone.",
   // buying
   gone: "This is not on the shelf any more.",
   expired: "This is not on the shelf any more.",

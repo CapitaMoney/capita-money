@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The market in the app (task 2.56, ADR 0090, 0182): the room where members
 // find, buy and sell. This file puts it together: the screens (html.js), what
-// they do (buy.js, own.js, sell.js, quick.js, files.js), and the engine behind them – market.js
+// they do (buy.js, own.js, bring.js, sell.js, quick.js, files.js), and the engine behind them – market.js
 // on a network, play.js with made-up offers in the demo. Both are loaded when
 // the room is opened first, and the module for the network (a few MB) with
 // the first look on a network.
@@ -18,7 +18,7 @@ import { lookAt, quick } from "./quick.js";
 import { lookup, played as madeUp, silent } from "./lookup.js";
 import { drafts, dropDrafts } from "./drafts.js";
 import { categoriesOf } from "./logic.js";
-import { LOOK, LOOKUP, PLAY, RULES } from "./rules.js";
+import { LOOK, LOOKUP, PLAY, RULES, SHARE } from "./rules.js";
 import * as P from "../../chain/price.js";
 
 const anybody = (id, more = {}) => ({ id, account: "any", ...more });
@@ -27,7 +27,7 @@ export const manifest = Object.freeze({
   id: "market",
   title: "Market",
   room: "market",
-  screens: [anybody("market", { front: true }), anybody("search"), anybody("offer"), "buy", "orders", "order", "library", "viewer", "player", "ticket", "complaint", "sell", "quick", "upload", "shelf", "sales", "packages"],
+  screens: [anybody("market", { front: true }), anybody("search"), anybody("offer"), "buy", "orders", "order", "library", "viewer", "player", "ticket", "bring", "passing", "complaint", "sell", "quick", "upload", "shelf", "sales", "packages"],
   entries: [
     { room: "market", label: "Your library", go: "library" },
     { room: "market", label: "What you bought", go: "orders" },
@@ -37,9 +37,9 @@ export const manifest = Object.freeze({
   parts: [],
   rules: ["market"],
   uses: [
-    "go", "toast", "words", "store", "bus", "news", "shows", "task.run", "account.exists", "ui.plain", "ui.button", "ui.row", "ui.lock",
+    "go", "toast", "words", "store", "bus", "news", "shows", "scan", "task.run", "task.stop", "account.exists", "ui.plain", "ui.button", "ui.row", "ui.lock", "ui.drawQr",
     "device.on", "device.ready", "device.current", "device.keyRaw", "device.read", "device.under", "device.prove", "device.act",
-    "device.waitFor", "device.serviceInfo", "device.onForget",
+    "device.waitFor", "device.newBox", "device.put", "device.take", "device.libraryCode", "device.serviceInfo", "device.onForget",
   ],
   events: { on: ["core.look", "core.account.gone", "core.network.left"], emit: ["wallet.give", "wallet.country"] },
   styles: ["market.css"],
@@ -105,6 +105,12 @@ export function install(core) {
   const fast = quick({ ...ctx, blank: sell.blank, hear: sell.hear, through: sell.through, rest: sell.rest });
   const buy = buying({ ...ctx, edit: sell.edit, lookNow: () => lookNow(), openBought: (s, here) => own.openBought(s, here) }), file = files(ctx);
   const own = owning({ ...ctx, openSale: (s) => buy.openSale(s) });
+  // The two screens beside the library, with the first look at one of them.
+  let bring = null;
+  const beside = (screen) => async () => {
+    bring ??= (await import("./bring.js")).bringing({ ...ctx, share: SHARE });
+    if (core.shows(screen)) bring.render[screen]();
+  };
 
   // ------------------------------------------------------------ what is new
   // Read from the ledger alone: the module is not loaded for it, unless a
@@ -133,10 +139,11 @@ export function install(core) {
 
   function forget() {
     // Everything the room kept in the small store, of this feature and of its engine (market.js, tickets.js).
-    for (const n of ["active", "filled", "last", "hidden", "hosts", "untold", "unseen", "copies", "opened", "ring", "keyed", "lacks", "paid", "places", "rate", "ruler"]) store.del(n);
+    for (const n of ["active", "filled", "last", "hidden", "hosts", "untold", "unseen", "copies", "opened", "ring", "keyed", "lacks", "paid", "places", "rate", "ruler", "again"]) store.del(n);
     for (const n of ["sold", "wrong", "sent"]) news(n, null);
     ctx.drafts.close().then(dropDrafts).catch(() => {});
     for (const s of [buy, own, sell, fast, file]) s.forget();
+    bring?.forget();
   }
   const leavePlay = async () => { const was = played; played = null; await (await was?.catch(() => null))?.leave(); };
   bus.on("core.account.gone", async () => { forget(); await leavePlay(); });
@@ -153,6 +160,6 @@ export function install(core) {
 
   return {
     filled: { market: () => D.on() && store.get("filled") === "1" },
-    render: { ...buy.render, ...own.render, ...sell.render, ...fast.render, ...file.render },
+    render: { ...buy.render, ...own.render, bring: beside("bring"), passing: beside("passing"), ...sell.render, ...fast.render, ...file.render },
   };
 }

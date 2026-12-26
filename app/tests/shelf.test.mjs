@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import * as N from "../features/market/names.js";
 import * as G from "../features/market/logic.js";
-import { LOOK, LOOKUP, PLAY, RULES } from "../features/market/rules.js";
+import { LOOK, LOOKUP, PLAY, RULES, SHARE } from "../features/market/rules.js";
 import { play, ME } from "../features/market/play.js";
 import { examples } from "../features/market/examples.js";
 import { market } from "../features/market/market.js";
@@ -18,7 +18,7 @@ const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
 const offerRs = read("../../crates/capita-market/src/offer.rs"), alpha = read("../../rules/alpha.toml");
 const folder = "../features/market/";
 const code = Object.fromEntries(readdirSync(new URL(folder, import.meta.url)).filter((f) => f.endsWith(".js") && !f.includes("module")).map((f) => [f, read(folder + f)]));
-const SCREENS = ["buy.js", "sell.js", "files.js", "quick.js", "index.js"].map((f) => code[f]).join("\n");
+const SCREENS = ["buy.js", "sell.js", "files.js", "quick.js", "bring.js", "index.js"].map((f) => code[f]).join("\n");
 
 test("categories and labels are those of the module, every one with a name and none drawn by mistake", () => {
   const rust = [...offerRs.matchAll(/category\((\d+), "[^"]+", Kind::(\w+)\)/g)].map(([, n, kind]) => [Number(n), kind.toLowerCase()]);
@@ -38,7 +38,8 @@ test("the days of the words are those of the rules, and playing is off", () => {
   assert.equal(String(PLAY), /\n\[app\.market\.play\]\nvalue = (.+)\n/.exec(read("../../rules/app.toml"))[1]);
   assert.equal(PLAY, false);
   const app = (name) => JSON.parse(new RegExp(`\\n\\[app\\.market\\.${name}\\]\\nvalue = (.+)\\n`).exec(read("../../rules/app.toml"))[1]);
-  assert.deepEqual([LOOK, LOOKUP], [app("look"), app("lookup")]);
+  assert.deepEqual([LOOK, LOOKUP, SHARE], [app("look"), app("lookup"), app("share")]);
+  assert.equal(SHARE, false, "nothing is wired to the switch yet");
   assert.equal(LOOKUP, false, "nobody outside is asked before the owner said so");
   assert.equal(RULES.open, false);
 });

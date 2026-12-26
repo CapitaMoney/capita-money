@@ -169,6 +169,10 @@ export function play({ store, lang, open = false, now = () => Math.floor(Date.no
 
     library: async () => shelf(),
     lacksKeys: () => [],
+    lost: async () => ({ all: 0, asked: 0 }),
+    askSellers: async () => ({ asked: 0 }),
+    fetchFrom: async () => { throw fail("closed"); },
+    handOver: async () => { throw fail("closed"); },
     fetchKeys: async () => {},
     has: async (ids) => ids.filter((id) => shelf().works.some((w) => w.item === id)),
     async openWork(order, item, tell = () => {}) {
