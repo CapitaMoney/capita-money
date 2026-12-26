@@ -13,7 +13,7 @@
 
 use std::collections::BTreeSet;
 
-use codec::Decode;
+use codec::{Decode, Encode};
 use frame_support::traits::UnfilteredDispatchable;
 use frame_support::{assert_noop, assert_ok};
 use sp_core::offchain::testing::{TestOffchainExt, TestTransactionPoolExt};
@@ -27,8 +27,8 @@ use sp_runtime::{DispatchError, RuntimeAppPublic};
 
 use crate::mock::*;
 use crate::{
-    choose, heartbeat_payload, ring_of, Anchors, Blacklist, Candidates, Cursor, Error, Event,
-    Heartbeat, KeyOwner,
+    choose, heartbeat_payload, ring_of, seal_of, Anchors, Blacklist, Candidates, Chance, ChanceNow,
+    Cursor, Error, Event, Heartbeat, KeyOwner, Seals,
 };
 
 const ANCHORS: [u64; 2] = [100, 101];
@@ -48,8 +48,26 @@ fn join(who: u64, key: u64) -> frame_support::dispatch::DispatchResult {
     )
 }
 
+/// The secret the node of `person` seals in `shift`.
+fn secret(person: u32, shift: u32) -> [u8; 32] {
+    sp_io::hashing::blake2_256(&(person, shift).encode())
+}
+
+/// The heartbeat of a node that opens what it has to.
+fn honest(person: u32, shift: u32) -> Heartbeat<u32> {
+    Heartbeat {
+        person,
+        shift,
+        opens: Writers::seal_due(&person, shift).map(|(sealed, _)| secret(person, sealed)),
+        seals: seal_of(&person, shift, &secret(person, shift)),
+    }
+}
+
 fn heartbeat_call(person: u32, key: u64, shift: u32) -> crate::Call<Test> {
-    let heartbeat = Heartbeat { person, shift };
+    signed(honest(person, shift), key)
+}
+
+fn signed(heartbeat: Heartbeat<u32>, key: u64) -> crate::Call<Test> {
     let signature = UintAuthorityId(key)
         .sign(&heartbeat_payload(&heartbeat))
         .expect("the mock signs");
@@ -194,10 +212,7 @@ fn a_heartbeat_counts_once_per_shift_from_the_node_key() {
             unreachable!()
         };
         let forged = crate::Call::<Test>::heartbeat {
-            heartbeat: Heartbeat {
-                person: 1,
-                shift: 5,
-            },
+            heartbeat: honest(1, 5),
             signature,
         };
         Writers::start(5);
@@ -436,13 +451,20 @@ fn the_offchain_worker_sends_one_heartbeat_per_shift_for_the_keys_it_holds() {
         let RuntimeCall::Writers(call) = xt.function else {
             panic!("a call of the pallet")
         };
-        assert_eq!(call, heartbeat_call(1, 1, 3));
+        let crate::Call::heartbeat { heartbeat, .. } = &call else {
+            panic!("a heartbeat")
+        };
+        assert_eq!((heartbeat.person, heartbeat.shift), (1, 3));
+        // the first one has nothing to open
+        assert_eq!(heartbeat.opens, None);
         // not again in the next blocks
         Writers::send_heartbeats(6);
         assert!(pool_state.read().transactions.is_empty());
         // again if it did not arrive within RESEND_AFTER blocks
         Writers::send_heartbeats(5 + u64::from(crate::RESEND_AFTER));
-        assert_eq!(pool_state.write().transactions.drain(..).count(), 1);
+        let again: Vec<Vec<u8>> = pool_state.write().transactions.drain(..).collect();
+        // the same seal: whichever of the two arrives, the node can open it
+        assert_eq!(again, sent);
         // arrived: nothing more this shift
         assert_ok!(call.dispatch_bypass_filter(RuntimeOrigin::none()));
         Writers::send_heartbeats(40);
@@ -450,7 +472,133 @@ fn the_offchain_worker_sends_one_heartbeat_per_shift_for_the_keys_it_holds() {
         // the next shift: a new one
         Writers::start(4);
         Writers::send_heartbeats(41);
-        assert_eq!(pool_state.read().transactions.len(), 1);
+        let sent: Vec<Vec<u8>> = pool_state.write().transactions.drain(..).collect();
+        assert_eq!(sent.len(), 1);
+        // it opens the secret of the shift before
+        let xt = Extrinsic::decode(&mut &sent[0][..]).expect("an extrinsic");
+        let RuntimeCall::Writers(call) = xt.function else {
+            panic!("a call of the pallet")
+        };
+        assert_ok!(call.dispatch_bypass_filter(RuntimeOrigin::none()));
+        assert_eq!(ChanceNow::<Test>::get().opened, 1);
+        assert_eq!(
+            Candidates::<Test>::get(1).and_then(|c| c.last_heartbeat),
+            Some(4)
+        );
+    });
+}
+
+// ---- the chance of a shift (ADR 0191) ----------------------------------
+
+#[test]
+fn the_opened_secrets_make_the_chance_whatever_their_order() {
+    let chance = |order: [u32; 3]| {
+        new_test_ext().execute_with(|| {
+            for n in 1..=3 {
+                assert_ok!(join(person(n), u64::from(n)));
+            }
+            Writers::start(4);
+            (1..=3).for_each(beat);
+            assert_eq!(ChanceNow::<Test>::get(), Chance::default());
+            Writers::start(5);
+            assert!(told().iter().all(|chance| chance.opened == 0));
+            order.into_iter().for_each(beat);
+            Writers::start(6);
+            assert_eq!(ChanceNow::<Test>::get(), Chance::default());
+            told()
+        })
+    };
+    let one = chance([1, 2, 3]);
+    assert_eq!(one.len(), 1);
+    assert_eq!((one[0].shift, one[0].opened), (5, 3));
+    assert_ne!(one[0].mix, [0; 32]);
+    assert_eq!(chance([3, 1, 2]), one);
+}
+
+#[test]
+fn nobody_opens_another_secret_than_the_one_sealed() {
+    new_test_ext().execute_with(|| {
+        assert_ok!(join(person(1), 1));
+        Writers::start(4);
+        // nothing sealed yet, nothing to open
+        let mut first = honest(1, 4);
+        first.opens = Some([7; 32]);
+        let refused = |beat: Heartbeat<u32>| {
+            assert_eq!(
+                Writers::validate_unsigned(TransactionSource::External, &signed(beat, 1)),
+                invalid(InvalidTransaction::BadProof)
+            );
+        };
+        refused(first);
+        beat(1);
+        Writers::start(5);
+        let mut other = honest(1, 5);
+        other.opens = Some([7; 32]);
+        refused(other);
+        beat(1);
+        // a shift was missed: the seal is void, the node starts anew
+        Writers::start(7);
+        let mut late = honest(1, 7);
+        assert_eq!(late.opens, None);
+        late.opens = Some(secret(1, 5));
+        refused(late);
+        beat(1);
+        assert_eq!(ChanceNow::<Test>::get().opened, 0);
+        assert_eq!(
+            Candidates::<Test>::get(1).and_then(|c| c.last_heartbeat),
+            Some(7)
+        );
+    });
+}
+
+#[test]
+fn who_keeps_a_secret_back_counts_as_absent() {
+    new_test_ext().execute_with(|| {
+        assert_ok!(join(person(1), 1));
+        Writers::start(4);
+        beat(1);
+        Writers::start(5);
+        let mut silent = honest(1, 5);
+        silent.opens = None;
+        assert_ok!(signed(silent, 1).dispatch_bypass_filter(RuntimeOrigin::none()));
+        assert_eq!(ChanceNow::<Test>::get().opened, 0);
+        assert_eq!(
+            Candidates::<Test>::get(1).and_then(|c| c.last_heartbeat),
+            Some(4)
+        );
+        // and no second try in the shift
+        assert_eq!(validity(1, 1, 5), invalid(InvalidTransaction::Stale));
+        Writers::start(6);
+        beat(1);
+        assert_eq!(ChanceNow::<Test>::get().opened, 1);
+    });
+}
+
+#[test]
+fn registering_anew_opens_no_door_to_a_chosen_secret() {
+    new_test_ext().execute_with(|| {
+        let who = person(1);
+        assert_ok!(join(who, 1));
+        Writers::start(4);
+        beat(1);
+        // new keys within the shift, before and after leaving: what is
+        // sealed now is not opened now
+        assert_ok!(join(who, 7));
+        assert_eq!(
+            Writers::validate_unsigned(TransactionSource::External, &heartbeat_call(1, 7, 4)),
+            invalid(InvalidTransaction::Stale)
+        );
+        assert_ok!(Writers::leave(RuntimeOrigin::signed(who)));
+        assert_eq!(Seals::<Test>::get(1), None);
+        assert_ok!(join(who, 1));
+        beat(1);
+        let mut chosen = honest(1, 4);
+        chosen.opens = Some(secret(1, 4));
+        assert_eq!(
+            Writers::validate_unsigned(TransactionSource::External, &signed(chosen, 1)),
+            invalid(InvalidTransaction::Stale)
+        );
+        assert_eq!(ChanceNow::<Test>::get().opened, 0);
     });
 }
 
@@ -460,7 +608,6 @@ type TestHeader = frame_system::pallet_prelude::HeaderFor<Test>;
 
 /// A block for `slot` with `state` as its state root, sealed by `key`.
 fn sealed(slot: u64, state: u8, key: u64) -> TestHeader {
-    use codec::Encode;
     use sp_runtime::traits::Header as _;
     use sp_runtime::{Digest, DigestItem};
     let aura = sp_consensus_aura::AURA_ENGINE_ID;
