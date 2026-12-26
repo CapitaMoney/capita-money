@@ -22,7 +22,8 @@ rulefile = ["dep:capita-rulefile"]
 capita-marks = { path = "../capita-marks" }
 capita-rulefile = { path = "../capita-rulefile", optional = true }
 capita-safe = { path = "../capita-safe" }
-hayro = "0.7"
+# One version, looked at (ADR 0188).
+hayro = "=0.7.1"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 lopdf = { version = "0.47", default-features = false }
 moxcms = "0.8"
