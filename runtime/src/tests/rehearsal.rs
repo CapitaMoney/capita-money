@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::task::Poll;
 
@@ -62,11 +62,15 @@ const HOLD_DAYS: u64 = 14;
 const QUIET_DAYS: u64 = 62;
 
 /// The node the phones ask; it can be cut off.
-struct Node(Arc<AtomicBool>);
+struct Node {
+    cut_off: Arc<AtomicBool>,
+    asked: Arc<AtomicU64>,
+}
 
 impl Source for Node {
     fn get(&self, address: Vec<u8>) -> BoxFuture<Result<Option<Vec<u8>>, String>> {
-        let answer = if self.0.load(Ordering::SeqCst) {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        let answer = if self.cut_off.load(Ordering::SeqCst) {
             Err("cut off".to_string())
         } else {
             Ok(get_raw(&address))
@@ -213,6 +217,7 @@ struct World {
     tokio: tokio::runtime::Runtime,
     net: MemoryNet,
     cut_off: Arc<AtomicBool>,
+    asked: Arc<AtomicU64>,
     dir: PathBuf,
     hosts: Vec<(Arc<Host<FolderKeep>>, Arc<FolderFiles>, Arc<FileGate>)>,
     _silent: MemoryTransport,
@@ -267,6 +272,7 @@ impl World {
             tokio,
             net: MemoryNet::new(),
             cut_off: Arc::default(),
+            asked: Arc::default(),
             dir: std::env::temp_dir().join(name),
             hosts: vec![],
             _silent: MemoryNet::new().transport(SILENT),
@@ -308,7 +314,10 @@ impl World {
 
     fn ledger(&self) -> Arc<Ledger> {
         let clock = Arc::new(|| Capita::now().secs());
-        let node = Arc::new(Node(self.cut_off.clone()));
+        let node = Arc::new(Node {
+            cut_off: self.cut_off.clone(),
+            asked: self.asked.clone(),
+        });
         Arc::new(Ledger::new(node, clock, 0, 600))
     }
 
@@ -377,6 +386,11 @@ impl World {
             let step = left.min(DAY);
             self.next_block(step);
             left -= step;
+            // Here a day has one block, on the chain about 14 000: as many
+            // as it takes to settle what is due.
+            while settles_something() {
+                self.next_block(6);
+            }
         }
         self.note_ends();
     }
@@ -1093,6 +1107,37 @@ impl World {
         self.count("an hour of listening, a song from the 1-cent corner");
     }
 
+    /// A film as large as the rules allow, on a line that breaks: what it
+    /// costs in time and memory. By hand only.
+    fn a_film(&mut self, megabytes: usize) {
+        let (seller, buyer, _) = self.a_shop();
+        let good = self.sells_work(seller, megabytes * 1_000_000, 3);
+        let pay = self.orders(buyer, good).unwrap();
+        let sale = self.pays(buyer, good, pay, Fate::Fine);
+        let (number, me) = (self.sales[sale].number, raw(self.people[seller].n));
+        assert_ok!(self.says(seller, Trade::sent { number }));
+        self.tokio
+            .block_on(self.people[seller].phone.send_key(&me, &pay.order))
+            .unwrap();
+        let item = self.goods[good].id;
+        let phone = &self.people[buyer].phone;
+        let half = cut(phone.open_bought(&pay.order, &item), 400);
+        assert!(self.tokio.block_on(half).is_none());
+        println!(
+            "film: {:?} pieces there",
+            phone.on_its_way(&pay.order, &item)
+        );
+        let (before, begun) = (memory(true), std::time::Instant::now());
+        let got = self.tokio.block_on(phone.open_bought(&pay.order, &item));
+        assert!(got.unwrap() == *self.goods[good].works[0].1);
+        let more = memory(false) - before;
+        println!(
+            "film of {megabytes} MB opened in {:.1?}, {more} MB of memory more",
+            begun.elapsed()
+        );
+        assert_ok!(self.says(buyer, Trade::confirm { number }));
+    }
+
     fn own_offer(&self, seller: usize, id: &[u8; 32]) -> Offer {
         let Human { n, phone, .. } = &self.people[seller];
         let own = phone.catalog().own(&raw(*n));
@@ -1109,10 +1154,7 @@ impl World {
         let pays: Vec<Payment> = self.tokio.block_on(async {
             let mut all = vec![];
             for b in &buyers {
-                let (phone, choice) = (
-                    &self.people[*b].phone,
-                    self.choice(*b, Delivery::Digital),
-                );
+                let (phone, choice) = (&self.people[*b].phone, self.choice(*b, Delivery::Digital));
                 all.push(async move {
                     phone.sync().await;
                     let found = phone.find(&Query::default());
@@ -1205,6 +1247,52 @@ impl World {
         }
     }
 
+    /// What things weigh, for the table of costs (`tools/market-costs`).
+    fn weighs(&mut self) {
+        let market = self.dir.join(format!("{}", HONEST[0][0])).join("market");
+        let mut kinds: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+        for file in std::fs::read_dir(market).unwrap().flatten() {
+            let kind = file.file_name().to_string_lossy()[..1].to_string();
+            let sum = kinds.entry(kind).or_default();
+            *sum = (sum.0 + 1, sum.1 + file.metadata().unwrap().len());
+        }
+        for (kind, name) in [
+            ("s", "a seller's signed list"),
+            ("o", "an offer"),
+            ("l", "an order letter"),
+            ("a", "an answer"),
+        ] {
+            if let Some((n, bytes)) = kinds.get(kind) {
+                println!("weighs {:>6} bytes  {name} (of {n})", bytes / n);
+            }
+        }
+        let (_, buyer, good) = self.a_shop();
+        let before = ledger_bytes();
+        let pay = self.orders(buyer, good).unwrap();
+        let call = buy(&pay);
+        let sent = device_acts(self.people[buyer].n, call.into()).encoded_size();
+        println!("weighs {sent:>6} bytes  a purchase on its way to the ledger");
+        let sale = self.pays(buyer, good, pay, Fate::Fine);
+        println!(
+            "weighs {:>6} bytes  an open sale on the ledger",
+            ledger_bytes() - before
+        );
+        self.goes_on(sale);
+        let step = Trade::sent { number: 1 };
+        let step = device_acts(self.people[buyer].n, step.into()).encoded_size();
+        println!("weighs {step:>6} bytes  a step of a sale on its way to the ledger");
+
+        let new = self.phone(self.people[buyer].n, &Arc::new(Pocket::default()));
+        let asked = self.asked.load(Ordering::SeqCst);
+        self.tokio.block_on(new.sync());
+        let asked = self.asked.load(Ordering::SeqCst) - asked;
+        let shelves = new.catalog().sellers().len();
+        let offers = new.find(&Query::default()).len();
+        println!(
+            "a new phone asks the ledger {asked} times for {offers} offers of {shelves} sellers"
+        );
+    }
+
     /// The books: every cent, every sale, every sum.
     fn adds_up(&self) {
         let mut all = 0;
@@ -1226,6 +1314,40 @@ impl World {
         crate::Market::do_try_state().unwrap();
         crate::Works::do_try_state().unwrap();
     }
+}
+
+/// The most memory this process has had, in MB; `anew`: from now on.
+fn memory(anew: bool) -> u64 {
+    if anew {
+        let _ = std::fs::write("/proc/self/clear_refs", "5");
+    }
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let most = status.lines().find_map(|l| l.strip_prefix("VmHWM:"));
+    let most = most.and_then(|l| l.split_whitespace().next()?.parse::<u64>().ok());
+    most.unwrap_or(0) / 1_000
+}
+
+/// Whether sales wait to be settled whose day has begun and hour has come.
+fn settles_something() -> bool {
+    use pallet_capita_market::{DueFrom, DueOn, Purchases};
+    let now = Capita::now();
+    let today = u32::try_from(now.secs() / DAY).unwrap();
+    let from = DueFrom::<Runtime>::get().unwrap_or(today);
+    (from..=today)
+        .flat_map(DueOn::<Runtime>::iter_key_prefix)
+        .filter_map(Purchases::<Runtime>::get)
+        .any(|p| p.due <= now)
+}
+
+/// What the market keeps on the ledger, names and values.
+fn ledger_bytes() -> usize {
+    let pallet = sp_io::hashing::twox_128(b"Market").to_vec();
+    let (mut at, mut sum) = (pallet.clone(), 0);
+    while let Some(next) = sp_io::storage::next_key(&at).filter(|k| k.starts_with(&pallet)) {
+        sum += next.len() + get_raw(&next).map_or(0, |v| v.len());
+        at = next;
+    }
+    sum
 }
 
 /// All of them at the same time.
@@ -1282,12 +1404,16 @@ fn every_cent_and_every_file_is_where_it_belongs() {
                     w.payday();
                 }
             }
+            w.weighs();
             w.a_phone_is_full();
             w.bought_again();
             let later = w.unopened_for_months();
             w.the_seller_is_away();
             w.a_library_moves(number("CAPITA_REHEARSAL_LIBRARY", 12) as usize);
             w.cents_and_tickets();
+            if let Ok(film @ 1..) = usize::try_from(number("CAPITA_REHEARSAL_FILM", 0)) {
+                w.a_film(film);
+            }
             for _ in 0..QUIET_DAYS + HOLD_DAYS {
                 w.pass(DAY);
                 w.late_ones_cancel();
