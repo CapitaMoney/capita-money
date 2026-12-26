@@ -260,3 +260,23 @@ html[data-grund^="ruhig"] :is(h1,h2,h3){font-weight:500;letter-spacing:0;text-sh
 html[data-grund^="ruhig"] .kicker{font-weight:600;letter-spacing:.12em}
 html[data-grund^="ruhig"] h1{font-weight:400}
 html[data-grund^="ruhig"] .field{box-shadow:var(--kantenglanz)}
+
+/* „…": what else can be done with a thing, among it reporting it (ADR 0184). */
+.dots{align-self:flex-end;text-align:end}
+.dots>summary{list-style:none;cursor:pointer;display:inline-block;min-width:44px;min-height:32px;line-height:28px;text-align:center;border-radius:8px;color:var(--akzent)}
+.dots>summary::-webkit-details-marker{display:none}
+.dots>div{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;padding:6px 0}
+.choices{border:0;padding:0;margin:0;min-width:0}
+.choice{display:flex;align-items:center;gap:10px;padding:8px 2px;text-align:start}
+
+/* The figures (ADR 0184): three numbers, and curves in one colour, thin, from nought. */
+.stat-top{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:8px}
+.stat-tile{margin:0;display:flex;flex-direction:column;gap:2px}
+.stat-tile strong{font-size:1.35rem;overflow-wrap:anywhere}
+.stat-tile span{font-size:.82rem;color:var(--leise)}
+.curve{margin:0 0 8px}
+.curve svg{display:block;width:100%;height:auto;touch-action:pan-y}
+.curve .base{stroke:var(--leise);stroke-width:1;opacity:.4}
+.curve .line{fill:none;stroke:var(--akzent);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.curve .dot{fill:var(--akzent)}
+.curve-numbers summary{min-height:44px;display:flex;align-items:center;cursor:pointer;color:var(--akzent)}

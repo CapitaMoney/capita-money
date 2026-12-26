@@ -865,3 +865,27 @@ fn violations_in_sales_wait_for_the_person_as_well() {
         assert_eq!(Sellers::<Test>::get(cid(SELLER)).unwrap().position, 4);
     });
 }
+
+#[test]
+fn what_was_paid_is_counted_by_the_way_it_came() {
+    run(|| {
+        let ways = [
+            Delivery::Digital,
+            Delivery::PickUp,
+            Delivery::PickUp,
+            Delivery::Shipping,
+        ];
+        for (order, way) in (1..).zip(ways) {
+            let n = buy(order, 10, way);
+            // handed over in person: the buyer's yes is the handover
+            if way != Delivery::PickUp {
+                assert_ok!(Market::sent(origin(SELLER), n));
+            }
+            assert_ok!(Market::confirm(origin(BUYER), n));
+        }
+        // what is given back was not got
+        let back = buy(9, 10, Delivery::Digital);
+        assert_ok!(Market::give_back(origin(SELLER), back));
+        assert_eq!(crate::PaidBy::<Test>::get(), [1, 2, 1]);
+    });
+}

@@ -126,6 +126,17 @@ export async function walk(phone, { net = null, say = () => {} } = {}) {
   await step("#passing-box", "locked");
   await step("#bar-back", "passing");
   await step("#bar-back", "library");
+  // Reporting (ADR 0184): a bought sound, hidden at once, listed, and shown again.
+  await step("#library-works li:nth-child(3) button", "player");
+  await until(() => has("#player-menu summary"), "the „…“ of the player");
+  await phone.tap("#player-menu summary");
+  await step("#player-report", "report");
+  await phone.tap(`input[name="report-cause"][value="copies"]`);
+  await step("#report-send", "library");
+  await until(() => has("#library-reported"), "the line about what is hidden");
+  await step("#library-reported", "reports");
+  await phone.tap("#reports-list button");
+  await step("#bar-back", "library");
   await step(`#rooms [data-room="money"]`, "home");
   await step(on(`[data-go="receive"]`), "receive");
   if (!(await has("#qr svg, #qr canvas, #qr img"))) faults.push("receive: no code to scan");

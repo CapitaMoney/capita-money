@@ -73,6 +73,7 @@ export const SERVICES = Object.freeze([
   "words",
   "content.book", "content.page", "content.render", "content.offerPeers",
   "device.ready",
+  "door.tour",
 ]);
 
 const ACCOUNT = ["need", "none", "any"];

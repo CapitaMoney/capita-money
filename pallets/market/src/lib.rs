@@ -201,6 +201,12 @@ pub mod pallet {
     #[pallet::storage]
     pub type NextNumber<T: Config> = StorageValue<_, u64, ValueQuery>;
 
+    /// How many sales were paid, by way of delivery: downloads, handed over,
+    /// sent. A public sum for the statistics page (ADR 0184); no account in
+    /// it, and nothing about what was bought.
+    #[pallet::storage]
+    pub type PaidBy<T: Config> = StorageValue<_, [u64; 3], ValueQuery>;
+
     /// Per seller (the first key of the account, see [`First`]) and order:
     /// the sale that pays it. Free again once refunded.
     #[pallet::storage]
@@ -694,6 +700,17 @@ pub mod pallet {
                 return Self::again(number, &sale, next);
             }
             Unpaid::<T>::remove(number);
+            if next.stage == Stage::Paid {
+                PaidBy::<T>::mutate(|paid| {
+                    let [digital, pick_up, shipping] = paid;
+                    let sum = match sale.delivery {
+                        Delivery::Digital => digital,
+                        Delivery::PickUp => pick_up,
+                        Delivery::Shipping => shipping,
+                    };
+                    *sum = sum.saturating_add(1);
+                });
+            }
             if next.stage == Stage::Refunded {
                 Self::release(&T::Ledger::resolve(&sale.buyer), sale.amount);
                 // Nobody paid this order: somebody else may.
@@ -862,7 +879,7 @@ pub mod pallet {
         /// written, and the payment.
         pub fn step_weight() -> Weight {
             T::DbWeight::get()
-                .reads_writes(19, 12)
+                .reads_writes(20, 13)
                 .saturating_add(T::Goods::item_weight())
                 .saturating_add(Weight::from_parts(300_000_000, 3_648))
                 .saturating_add(T::Ledger::pay_weight())

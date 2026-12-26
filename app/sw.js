@@ -35,10 +35,13 @@ const FILES = ["./", "index.html", "app.js", "opening.js",
   "features/help/index.js", "features/help/help.css",
   // the voting feature; its module and key (1.7 MB) load when a vote is made
   "features/voting/index.js", "features/voting/chain.js", "features/voting/wasm.js",
-  "features/voting/rules.js", "features/voting/voting.css", "features/voting/trustee.js", "features/voting/hint.js", "features/voting/gate.js", "features/voting/pin.js", "features/voting/petition.js", "features/voting/topics.js",
+  "features/voting/rules.js", "features/voting/voting.css", "features/voting/trustee.js", "features/voting/hint.js", "features/voting/gate.js", "features/voting/pin.js", "features/voting/petition.js", "features/voting/topics.js", "features/voting/ratings.js",
   // the funnel notice (ADR 0046)
   "features/funnel/index.js", "features/funnel/chain.js", "features/funnel/rules.js",
-  "features/statistics/index.js", "features/statistics/chain.js", "features/statistics/logic.js", "features/statistics/rules.js",
+  // the guided tour and reporting (ADR 0184): all but their index loads late
+  "features/tour/index.js", "features/tour/rules.js", "features/tour/stops.js", "features/tour/tour.js",
+  "features/report/index.js", "features/report/rules.js", "features/report/report.js", "features/report/note.js",
+  "features/statistics/index.js", "features/statistics/chain.js", "features/statistics/logic.js", "features/statistics/page.js", "features/statistics/rules.js",
   // the chat (ADR 0070); its module (a few MB) loads when somebody chats
   "features/chat/index.js", "features/chat/phone.js", "features/chat/texts.js", "features/chat/call.js", "features/chat/store.js", "features/chat/rules.js", "features/chat/chat.css",
   "vendor/qrcode.mjs", "vendor/jsQR.js", "manifest.webmanifest",

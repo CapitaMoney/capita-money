@@ -5,8 +5,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { at, decodeCount, decodeRatings, decodeTotals } from "../features/statistics/chain.js";
-import { ageGroups, ratingRows } from "../features/statistics/logic.js";
+import { at, decodeAmount, decodeCount, decodePaidBy, decodeRatings, decodeTotals } from "../features/statistics/chain.js";
+import { ageGroups, curve, monthDays, ratingRows, sampleDays } from "../features/statistics/logic.js";
 import { RULES } from "../features/statistics/rules.js";
 import { hex, fromHex } from "../chain/keys.js";
 
@@ -20,6 +20,10 @@ test("the rules the page reads are those of rules/alpha.toml", () => {
   assert.equal(RULES.smallestGroup, dial("statistics.smallest_group"));
   assert.equal(RULES.workingFromAge, dial("issuance.age_group.working_from_age"));
   assert.equal(RULES.pensionFromAge, dial("issuance.age_group.pension_from_age"));
+  const value = (name) => toml.match(new RegExp(`\\[${name.replaceAll(".", "\\.")}\\]\\nvalue = (.+)`))[1];
+  assert.equal(String(RULES.ratings.on), value("ratings.on"));
+  assert.equal(`"${RULES.ratings.periodSecs / 86400} days"`, value("ratings.period"));
+  assert.deepEqual(RULES.ratings.kinds, JSON.parse(value("ratings.kinds")));
 });
 
 test("sums and ages are found where the runtime keeps them and read as it wrote them", () => {
@@ -31,6 +35,16 @@ test("sums and ages are found where the runtime keeps them and read as it wrote 
   assert.equal(decodeCount(null), 0);
   assert.throws(() => decodeTotals(bytes(vectors.totals.bytes).slice(1)), /not the bytes/);
   assert.throws(() => decodeCount(Uint8Array.of(1, 2)), /not the bytes/);
+});
+
+test("what was paid for is read as the market counted it", () => {
+  assert.equal("0x" + hex(at.salesOn(vectors.salesOn.day)), vectors.salesOn.key);
+  assert.equal(decodeAmount(bytes(vectors.salesOn.bytes)), vectors.salesOn.cents);
+  assert.equal(decodeAmount(null), 0);
+  assert.equal("0x" + hex(at.paidBy()), vectors.paidBy.key);
+  assert.deepEqual(decodePaidBy(bytes(vectors.paidBy.bytes)), vectors.paidBy.view);
+  assert.deepEqual(decodePaidBy(null), [0, 0, 0]);
+  assert.throws(() => decodePaidBy(Uint8Array.of(1)), /not the bytes/);
 });
 
 test("a group of too few people is not shown, nor one that gives it away", () => {
@@ -71,4 +85,18 @@ test("ratings of too few people are not shown, before and after only together", 
   assert.deepEqual(rows(), { verified: [25, 0], unverified: null, before: [10, 0], after: [25, 0] });
   // Nobody is never shown, whatever the rules say.
   assert.equal(ratingRows(decodeRatings(null), [], { smallestGroup: 0 })[0].of, null);
+});
+
+test("the month of a day, the days of a curve and its points", () => {
+  const day = (iso) => Date.parse(iso) / 86400000;
+  assert.deepEqual(monthDays(day("2027-03-03")).days, ["2027-03-01", "2027-03-02", "2027-03-03"].map(day));
+  assert.equal(monthDays(day("2027-03-01")).first, day("2027-03-01"));
+  const days = sampleDays(day("2027-03-03"));
+  assert.equal(days.length, 26);
+  assert.equal(days[25], day("2027-03-03"));
+  assert.equal(days[25] - days[24], 7);
+  assert.deepEqual(sampleDays(8), [1, 8]);
+  // from nought, so that a small change looks small
+  assert.deepEqual(curve([0, 5, 10], 300, 80), [[0, 80], [150, 40], [300, 0]]);
+  assert.deepEqual(curve([0, 0], 300, 80), [[0, 80], [300, 80]]);
 });

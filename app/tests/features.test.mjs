@@ -25,7 +25,7 @@ const BEFORE = ["welcome", "name", "gift", "home", "verify", "doc", "check", "ve
   "adddevice", "link", "network", "receive", "send", "amount", "sent", "history", "settings", "polls", "poll", "trustee"];
 /** Screens of features added since: kudos (task 2.38), vote history (task 2.42), help (task 2.44), funnel notice (task 2.54), voting PINs (task 2.53), a check left at the front desk (task 2.49), statistics (task 2.16), chat (task 2.12), a shop's order (task 2.63), petitions (task 2.88), the rooms Market and You, News, the doors, what is not open yet (task 2.90), from looking around to an account and a year of the past (task 2.14), the market (task 2.56), selling with the camera (task 2.91), the library (task 2.82). */
 const ADDED = ["library", "viewer", "player", "ticket", "kudos", "votes", "help", "help-page", "funnel", "kudos-reserve", "pins", "queued", "statistics", "chats", "chat", "chatcode", "chatroom", "roomnew", "call", "shop-order", "shop-orders", "petitions", "petition", "petition-new", "market", "you", "news", "door", "locked", "age", "email", "emailcode", "year",
-  "search", "offer", "buy", "orders", "order", "complaint", "sell", "upload", "shelf", "sales", "packages", "quick", "bring", "passing"];
+  "search", "offer", "buy", "orders", "order", "complaint", "sell", "upload", "shelf", "sales", "packages", "quick", "bring", "passing", "tour", "report", "reports", "ratings"];
 const SCREENS = [...BEFORE, ...ADDED];
 /** Where a button may lead besides a screen: where a new person lands, back to what was locked (core/index.js `target`). */
 const WAYS = ["look", "first", "join", "onward"];
@@ -50,7 +50,7 @@ test("the whole list makes the app as it was: same screens, no feature left out"
   // Without an account: the first minute, and what is public in the rooms (ADR 0181).
   const without = [...put.screens].filter(([, s]) => s.account !== "need").map(([id]) => id).sort();
   assert.deepEqual(without, ["age", "chats", "door", "email", "emailcode", "help", "help-page", "home", "link", "locked", "market", "name", "network", "offer",
-    "petition", "petitions", "poll", "polls", "search", "settings", "statistics", "votes", "welcome", "you"]);
+    "petition", "petitions", "poll", "polls", "search", "settings", "statistics", "tour", "votes", "welcome", "you"]);
 });
 
 test("markup: each screen once, each id once, every slot on the page, every button leads somewhere", () => {

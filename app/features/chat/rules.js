@@ -50,5 +50,8 @@ export const RULES = Object.freeze({
   }),
 });
 
+/** What the screens call `ratings.kinds`, in their order. */
+export const KIND_NAMES = Object.freeze(["Helpful", "Friendly", "Insulting", "Bullying", "Advertising"]);
+
 /** The level of a check of a document (`verification.document_level`): who has it is verified. */
 export const DOCUMENT_LEVEL = 2;

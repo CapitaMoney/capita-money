@@ -37,13 +37,14 @@ import { phoneCheckPossible } from "../../native/phone.js";
 import { openCamera, close as closeCamera } from "../../native/film.js";
 import { html as trusteeHtml, installTrustee } from "./trustee.js";
 import { html as petitionHtml, installPetition } from "./petition.js";
+import { html as ratingsHtml, installRatings } from "./ratings.js";
 
 export const manifest = Object.freeze({
   id: "voting",
   title: "Polls",
   room: "vote",
   // what is public, everybody may read
-  screens: [{ id: "polls", front: true, account: "any" }, { id: "poll", account: "any" }, { id: "votes", account: "any" }, { id: "petitions", account: "any" }, { id: "petition", account: "any" }, "petition-new", { id: "pins", room: "you" }, { id: "trustee", room: "you" }],
+  screens: [{ id: "polls", front: true, account: "any" }, { id: "poll", account: "any" }, { id: "votes", account: "any" }, { id: "petitions", account: "any" }, { id: "petition", account: "any" }, "petition-new", { id: "ratings", account: "need", room: "*" }, { id: "pins", room: "you" }, { id: "trustee", room: "you" }],
   entries: [
     { room: "vote", label: "Vote history", go: "votes" },
     { room: "you", label: "Voting PINs", go: "pins" }, { room: "you", label: "Trustee of polls", go: "trustee" },
@@ -51,7 +52,7 @@ export const manifest = Object.freeze({
   parts: [],
   rules: ["voting"],
   uses: ["go", "toast", "store", "words", "bus", "news", "task", "ui.row", "device.face", "device.checkedWithin", "device.useCheck", "device.ready", "device.on", "device.read", "device.act", "device.submitBare", "device.waitFor", "device.account", "device.current"],
-  events: { on: ["core.look", "core.network.left"], emit: ["verify.for"] },
+  events: { on: ["core.look", "core.network.left"], emit: ["verify.for", "chat.ratings-due", "chat.ratings-handed"] },
   styles: ["voting.css"],
 });
 
@@ -132,7 +133,7 @@ export const html = `
       <button class="btn primary">Set my PINs</button>
     </form>
     <button class="link" id="pins-forgot">I forgot my PINs</button>
-  </section>` + trusteeHtml + petitionHtml;
+  </section>` + trusteeHtml + petitionHtml + ratingsHtml;
 
 export const parts = {};
 
@@ -723,8 +724,10 @@ export function install(core) {
     showPoll: (n) => { chosenPoll = n; go("poll"); },
   });
 
+  const paintRatings = installRatings(core, { withKey, keys, pages, opened, passport, wait, words });
+
   return {
-    render: { polls: paintPolls, poll: paintPoll, votes: () => paintVotes(), pins: paintPins, trustee: paintTrustee, ...door.screens },
+    render: { ratings: paintRatings, polls: paintPolls, poll: paintPoll, votes: () => paintVotes(), pins: paintPins, trustee: paintTrustee, ...door.screens },
     filled: { vote: () => D.on() },
   };
 }

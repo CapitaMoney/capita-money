@@ -46,7 +46,7 @@ async function room({ works, tickets = [], open = () => ({}), listening }) {
     listening: async () => listening, song: async () => { await wait(2); return { blob: new Blob(["x"]), kind: "sound", ending: "mp3", chapters: [], stays: false }; },
     keepCost: async () => 40, keep: async (order, song, { cost }) => { bought.push([order, song.offer.id, cost]); return { order: "new" }; },
   });
-  const own = owning({ core, engine, look: look({ ...core, engine }), rules: RULES, active() {}, openSale() {} });
+  const own = owning({ core, engine, look: look({ ...core, engine }), rules: RULES, active() {}, openSale() {}, hidden: async () => null, reportMenu() {} });
   screens = own.render;
   const press = async (sel, n = null) => { await (n === null ? $(sel) : $(sel).children[n].children[0]).does("click"); await wait(5); };
   return { $, go, press, own, places, urls, bought, sound: () => sound, screen: () => screen, async list() { go("library"); await wait(5); } };

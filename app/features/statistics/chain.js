@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // What the statistics page reads of the chain: the public sums over all
 // events (`Capita::PublicTotals`), the members by age (`Capita::AgeCounts`)
-// and, through chain/calls.js, the live numbers of the last closed day. The
+// what was sold on a day (`Capita::SalesOn`), what the market's paid sales were for (`Market::PaidBy`) and, through
+// chain/calls.js, the live numbers of the last closed day. The
 // ledger keeps all of them itself: no indexer, no server that counts.
 // The runtime writes the same bytes into vectors.json (runtime/src/tests.rs,
 // the_app_reads_the_statistics_as_the_runtime_wrote_it).
@@ -13,6 +14,13 @@ const prefix = (item, pallet) => concat(twox128(enc.encode(pallet ?? "Capita")),
 
 export const at = Object.freeze({
   totals: () => prefix("PublicTotals"),
+  paidBy: () => prefix("PaidBy", "Market"),
+  /** What was sold between members on one day (days since 1970). */
+  salesOn: (day) => {
+    const key = new Uint8Array(4);
+    new DataView(key.buffer).setUint32(0, day, true);
+    return concat(prefix("SalesOn"), twox64(key), key);
+  },
   ofAge: (age) => {
     const key = Uint8Array.of(age & 255, age >>> 8);
     return concat(prefix("AgeCounts"), twox64(key), key);
@@ -47,6 +55,19 @@ export function decodeCount(bytes) {
   if (!bytes) return 0;
   if (bytes.length !== 4) throw new RangeError("members by age: not the bytes this app knows");
   return number(bytes, 0, 4);
+}
+
+/** `Market::PaidBy`: paid sales by the way they came, [downloads, handed over, sent]; zeros when nothing is stored. */
+export function decodePaidBy(bytes) {
+  if (bytes && bytes.length !== 24) throw new RangeError("paid sales: not the bytes this app knows");
+  return [0, 1, 2].map((k) => (bytes ? number(bytes, 8 * k, 8) : 0));
+}
+
+/** An amount in cents (`u64`); 0 when nothing is stored. */
+export function decodeAmount(bytes) {
+  if (!bytes) return 0;
+  if (bytes.length !== 8) throw new RangeError("amount: not the bytes this app knows");
+  return number(bytes, 0, 8);
 }
 
 /** Whose messages a row of the ratings is about, in the ledger's order (`capita_ratings::Group`). */

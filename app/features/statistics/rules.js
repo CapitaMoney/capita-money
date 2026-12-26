@@ -8,4 +8,6 @@ export const RULES = Object.freeze({
   /** The age groups of the payout (`issuance.age_group.working_from_age`, `pension_from_age`). */
   workingFromAge: 18,
   pensionFromAge: 65,
+  /** Ratings in the chat (`ratings.on`, `ratings.period`, `ratings.kinds`). */
+  ratings: Object.freeze({ on: false, periodSecs: 2592000, kinds: Object.freeze(["helpful", "friendly", "insulting", "bullying", "spam"]) }),
 });

@@ -41,7 +41,7 @@ export const manifest = Object.freeze({
     "device.on", "device.ready", "device.current", "device.keyRaw", "device.read", "device.under", "device.prove", "device.act",
     "device.waitFor", "device.newBox", "device.put", "device.take", "device.libraryCode", "device.serviceInfo", "device.onForget",
   ],
-  events: { on: ["core.look", "core.account.gone", "core.network.left"], emit: ["wallet.give", "wallet.country"] },
+  events: { on: ["core.look", "core.account.gone", "core.network.left"], emit: ["wallet.give", "wallet.country", "report.about", "report.hidden"] },
   styles: ["market.css"],
 });
 
@@ -75,7 +75,17 @@ export function install(core) {
   };
   const level = async (cc) => { await prices(); return (await engine()).level(cc); };
 
+  /** What was reported and is not shown (features/report), or null without that feature. */
+  const hidden = async () => (await bus.emit("report.hidden").catch(() => []))[0] ?? null;
+  /** A „…" beside a thing: shows where reports can be made, and says what is meant. */
+  function reportMenu(id, subject) {
+    const menu = document.querySelector(`#${id}-menu`);
+    menu.hidden = !subject;
+    menu.open = false;
+    document.querySelector(`#${id}-report`).onclick = subject && (() => { menu.open = false; bus.emit("report.about", subject()).catch(() => {}); });
+  }
   const ctx = {
+    hidden, reportMenu,
     core, engine, home, open, level,
     rules: RULES,
     effortFee: RULES.effortFee,
