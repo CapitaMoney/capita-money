@@ -3,6 +3,10 @@
 // values in the rules file, never chosen here). The module of the market
 // reads this very object (crates/capita-market/src/door.rs).
 // tests/market.test.mjs fails when it differs from the file.
+
+/** Whether one can play at buying and selling in the demo while the market is closed (`app.market.play` of rules/app.toml). */
+export const PLAY = false;
+
 export const RULES = Object.freeze({
   /** Whether anything can be bought (`market.open`). */
   open: false,

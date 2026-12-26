@@ -83,7 +83,7 @@ const buying = `
     </div>
     <div class="grow"></div>
     <p class="fine" id="offer-note" role="status"></p>
-    <button class="btn primary" id="offer-buy"></button>
+    <button class="btn primary" id="offer-buy" data-lock="closed"></button>
   </section>
 
   <section class="screen" data-screen="buy">
@@ -109,7 +109,7 @@ const buying = `
       <p>Your {units} stay in your account, held, until you have it. Only then the seller gets them.</p>
       <p class="fine" id="buy-until"></p>
       <p class="fine" id="buy-note" role="status"></p>
-      <button class="btn primary" id="buy-go" type="submit"></button>
+      <button class="btn primary" id="buy-go" type="submit" data-lock="closed"></button>
     </form>
   </section>
 
@@ -261,7 +261,7 @@ const selling = `
       <h3 class="section">On the way</h3>
       <ul class="list" id="upload-list"></ul>
       <label class="btn file" id="upload-again" hidden><span>Pick the missing files again</span><input id="upload-missing" type="file" multiple></label>
-      <button class="btn primary" id="upload-run"></button>
+      <button class="btn primary" id="upload-run" data-lock="closed"></button>
       <p class="fine" id="upload-confirm"></p>
     </div>
   </section>

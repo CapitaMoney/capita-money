@@ -26,6 +26,6 @@ export const RULES = Object.freeze({
   /** What is grey until which step (`app.unlock.*`): visitor, email, id, later. */
   unlock: Object.freeze({
     chat: "email", room: "email",
-    pay: "id", kudos: "id", buy: "id", vote: "id", petition: "id", device: "id",
+    pay: "id", kudos: "id", buy: "id", closed: "later", vote: "id", petition: "id", device: "id",
   }),
 });

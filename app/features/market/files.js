@@ -2,9 +2,8 @@
 // Selling files (ADR 0182): the way of many files onto the shelf (upload.js,
 // ADR 0151), packages (ADR 0152) and listening tickets (ADR 0154).
 import { parseCents } from "./logic.js";
-import { LABELS, STATES } from "./names.js";
+import { LABELS, STATES, AGE_WORDS } from "./names.js";
 
-const AGE_WORDS = { "": "Not said", 0: "For everybody" };
 
 export function files(ctx) {
   const { core, engine, look: L } = ctx;

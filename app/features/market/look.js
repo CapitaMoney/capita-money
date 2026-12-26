@@ -73,10 +73,10 @@ export function look({ words: W, ui, toast, store, engine }) {
   /** The row of an offer: `open(found)` when it is pressed; `beside`: words in the place of the price. */
   function row(found, open, beside = null) {
     const { offer } = found, words = el("span", "words");
-    words.append(el("span", "name", offer.title), el("span", "when", line(offer)));
-    const li = ui.row(() => open(found), picture(offer), words, el("span", "c", beside ?? price(offer)));
-    li.lang = offer.lang;
-    return li;
+    const title = el("span", "name", offer.title);
+    title.lang = offer.lang;
+    words.append(title, el("span", "when", line(offer)));
+    return ui.row(() => open(found), picture(offer), words, el("span", "c", beside ?? price(offer)));
   }
 
   const plain = (e) => {

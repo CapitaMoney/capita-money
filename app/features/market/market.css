@@ -1,0 +1,46 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* The market (ADR 0182): lists of offers with a small picture, photos to be
+   looked through, forms that ask one thing after the other. Everything wraps
+   for large letters and small phones; start and end, not left and right. */
+.find { display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch; margin-bottom: 10px; }
+.find .field { flex: 1 1 11rem; min-width: 0; margin-top: 0; }
+.find .btn { flex: 0 0 auto; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+.chips .btn { border-radius: 999px; }
+/* a picture, words that may break, the price */
+.thumb { flex: none; width: 3.5rem; height: 3.5rem; border: 1px solid var(--linie); border-radius: 6px; overflow: hidden;
+  display: grid; place-items: center; background: var(--flaeche-ruhig); color: var(--leise); }
+.thumb img { width: 100%; height: 100%; object-fit: cover; }
+.thumb .bild { width: 60%; height: 60%; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.list .words { flex: 1 1 8rem; min-width: 0; text-align: start; overflow-wrap: anywhere; }
+.list .words .name { display: block; }
+.offers .c { white-space: normal; text-align: end; max-width: 7rem; }
+/* photos beside each other; one looks through them sideways */
+.photos { display: flex; gap: 10px; overflow-x: auto; margin-bottom: 12px; scroll-snap-type: x proximity; }
+.photos:empty { display: none; }
+#offer-photos .thumb { width: min(100%, 22rem); height: auto; aspect-ratio: 4 / 3; scroll-snap-align: start; }
+#offer-photos .thumb .bild { width: 30%; height: 30%; }
+#offer-photos .thumb img { object-fit: contain; }
+.photos .one { flex: none; position: relative; }
+.photos .one .thumb, .photos .one img { width: 6rem; height: 6rem; }
+.photos .one img { object-fit: cover; border-radius: 6px; display: block; }
+.photos .one button { position: absolute; inset-block-start: 2px; inset-inline-end: 2px; min-width: 32px; min-height: 32px; padding: 0;
+  border-radius: 999px; border: 1px solid var(--linie-stark); background: var(--grund, var(--flaeche-ruhig)); color: var(--text); font: inherit; cursor: pointer; }
+/* a button that opens the phone's file picker: the field itself lies over it, so that the keyboard finds it */
+.btn.file { position: relative; display: flex; align-items: center; justify-content: center; text-align: center; overflow: hidden; cursor: pointer; }
+.btn.file input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; font-size: 0; }
+.btn.file:focus-within { outline: 2px solid var(--akzent); outline-offset: 3px; }
+.long { white-space: pre-wrap; overflow-wrap: anywhere; }
+.start { text-align: start; }
+/* what one wants to sell: a button and what it means */
+.ways .btn { margin-bottom: 4px; }
+.ways p { margin: 0 0 14px; font-size: .9rem; color: var(--leise); }
+/* the own shelf and the files on their way: the thing on top, what one can do below */
+.list.mine li, #upload-list li { flex-direction: column; align-items: stretch; gap: 8px; }
+.list li .top { display: flex; align-items: center; gap: 12px; }
+.sums li { padding: 8px 2px; }
+.sums .total { font-weight: 600; }
+.ticks { display: flex; flex-direction: column; gap: 8px; }
+#offer-shown img { max-width: 100%; border-radius: var(--rund); }
+#offer-shown audio { width: 100%; }
+#order-answers .long { margin: 0; }

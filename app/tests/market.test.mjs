@@ -21,11 +21,11 @@ const vectors = JSON.parse(read("./market-vectors.json"));
 const bytes = (text) => fromHex(text.replace(/^0x/, ""));
 const h = (b) => "0x" + hex(b);
 
-test("the rules are those of rules/alpha.toml; the market is off and on no list", () => {
+test("the rules are those of rules/alpha.toml; the market has its screens and is off", () => {
   const value = (name) => toml.match(new RegExp(`\\n\\[${name.replaceAll(".", "\\.")}\\]\\nvalue = (\\[[\\s\\S]*?\\n?\\]|[^\\n]+)\\n`))?.[1];
   assert.equal(String(RULES.open), value("market.open"));
   assert.equal(RULES.open, false);
-  assert.ok(!FEATURES.includes("market"), "no screens yet");
+  assert.ok(FEATURES.includes("market"), "everybody may look (ADR 0182)");
   for (const key of ["days", "most", "titleChars", "textChars", "photos", "photoBytes", "sellerBytes", "fileBytes", "sampleBytes", "sellerFileBytes", "changesPerDay"]) {
     const name = key.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
     assert.equal(RULES[key], Number(value(`market.offers.${name}`)), name);

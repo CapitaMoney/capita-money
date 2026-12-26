@@ -8,7 +8,7 @@
 export const CATEGORIES = Object.freeze({
   1: ["work", "Music"], 2: ["work", "Books and texts"], 3: ["work", "Pictures"], 4: ["work", "Courses"], 5: ["work", "Software"],
   6: ["work", "Patterns and plans"], 7: ["work", "Films"], 9: ["work", "Other files"],
-  20: ["thing", "Home"], 21: ["thing", "Clothes"], 22: ["thing", "Electronics"], 23: ["thing", "Books, music, films"], 24: ["thing", "For children"],
+  20: ["thing", "House and garden"], 21: ["thing", "Clothes"], 22: ["thing", "Electronics"], 23: ["thing", "Books, music, films"], 24: ["thing", "For children"],
   25: ["thing", "Tools"], 26: ["thing", "Sport and leisure"], 27: ["thing", "Handmade"], 39: ["thing", "Other things"],
   40: ["service", "Languages"], 41: ["service", "Design"], 42: ["service", "Lessons"], 43: ["service", "Computer help"], 44: ["service", "Advice"], 59: ["service", "Other services"],
 });
@@ -135,3 +135,5 @@ export const STATES = Object.freeze({
 export const STAGES = Object.freeze({
   waiting: "Paid and held", sent: "On its way", complained: "Something is wrong", accepted: "Received", paid: "Done", refunded: "Given back",
 });
+/** What the age mark says without a number: not said, and 0. */
+export const AGE_WORDS = Object.freeze({ "": "Not said", 0: "For everybody" });

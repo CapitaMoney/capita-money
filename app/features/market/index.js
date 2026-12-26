@@ -15,8 +15,7 @@ import { selling } from "./sell.js";
 import { files } from "./files.js";
 import { drafts } from "./drafts.js";
 import { categoriesOf } from "./logic.js";
-import { RULES } from "./rules.js";
-import { RULES as APP } from "../../core/rules.js";
+import { PLAY, RULES } from "./rules.js";
 import * as P from "../../chain/price.js";
 
 const anybody = (id, more = {}) => ({ id, account: "any", ...more });
@@ -49,7 +48,7 @@ export function install(core) {
   const { store, device: D, bus, words: W, account, news } = core;
   const t = W.t;
   /** Whether this app lets anybody buy and sell here: the rules on a network, the demo's own switch in the demo. */
-  const open = () => RULES.open || (!D.on() && APP.marketPlay);
+  const open = () => RULES.open || (!D.on() && PLAY);
 
   // ------------------------------------------------------------ the engine
   let real = null, played = null;
