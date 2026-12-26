@@ -10,8 +10,8 @@
 // (lookup.js).
 import { kindOf, number } from "./codes.js";
 
-/** What is known about a draft beside its form: the number on it, whose name it has, names that may fit, whether somebody chose the category. */
-export const NOTHING = Object.freeze({ number: null, from: null, near: [], food: false, chosen: false });
+/** What is known about a draft beside its form: the number on it, whose name it has, names that may fit, whether somebody chose the category, and whether the seller has looked it through. */
+export const NOTHING = Object.freeze({ number: null, from: null, near: [], food: false, chosen: false, seen: false });
 /** How many names are proposed: with six the right one is among them in 87 of 100 photos (ADR 0187). */
 const PROPOSED = 6;
 /** Fewer than this sure about the best kind of thing: it stays "Other things". */
@@ -82,20 +82,24 @@ export function quick(ctx) {
   let eye = null;
   /** Steps on drafts, one after the other; and what is still being found out. */
   let line = Promise.resolve();
+  /** One more when everything is forgotten: what was still under way then keeps nothing. */
+  let life = 0;
   const finding = new Set();
   const say = (words) => { $("#quick-note").textContent = words; };
 
-  const inLine = (job) => (line = line.then(job).catch((e) => say(L.plain(e) ?? "")));
-  /** Puts what was found into a draft, or into the form if it is open there. */
-  async function put(id, found) {
+  /** `job(alive)`: `alive()` says whether what it does is still wanted. */
+  const inLine = (job) => { const mine = life, alive = () => mine === life; return (line = line.then(() => alive() && job(alive)).catch((e) => say(L.plain(e) ?? ""))); };
+  /** Puts what was found into a draft, or into the form if it is open there. `late`: by itself; what its seller has looked through stays as it is then. */
+  async function put(id, found, late = true) {
     if (ctx.hear(id, found)) return;
-    await drafts.change(id, (d) => add(d, found, t, rules));
+    await drafts.change(id, (d) => (late && d.more?.seen ? d : add(d, found, t, rules)));
     if (shows("quick")) await paint();
   }
   const later = (job) => { const p = job.catch(() => null).finally(() => finding.delete(p)); finding.add(p); return p; };
 
-  async function begin(more = {}) {
-    const gift = L.json("last", {}).gift === true, form = await ctx.blank("thing", gift);
+  async function begin(more, alive) {
+    const form = await ctx.blank("thing", false);
+    if (!alive()) return null;
     const d = add({ id: newId(), at: Date.now(), form, data: [], more: { ...NOTHING } }, more, t, rules);
     await drafts.keep(d);
     ids.push(d.id);
@@ -118,8 +122,8 @@ export function quick(ctx) {
       later(name(n, then));
       return leave();
     }
-    inLine(async () => {
-      const id = waits = await begin({ number: n });
+    inLine(async (alive) => {
+      const id = waits = await begin({ number: n }, alive);
       await paint();
       say(kindOf(n) === "own" ? t("This number counts only in the shop it comes from. Take a photo.") : t("Number read. Now a photo of it."));
       later(name(n, async (found) => { await put(id, found); if (waits === id && shows("quick")) say(t("{title}. Now a photo of it.", { title: found.title })); }));
@@ -127,14 +131,16 @@ export function quick(ctx) {
   }
   function picture(file) {
     say(t("One moment …"));
-    return inLine(async () => {
+    return inLine(async (alive) => {
       let got;
       try { got = await (await engine()).addPhoto(file); } catch (e) {
         if (typeof e?.code === "string" && e.code !== "too-much") throw e;
         return say(t("One of the photos could not be read."));
       }
-      const id = waits ?? await begin(got);
-      if (waits) await put(id, got);
+      if (!alive()) return;
+      const id = waits ?? await begin(got, alive);
+      if (!id) return;
+      if (waits) await put(id, got, false);
       waits = null;
       await paint();
       say(t("Got it. The next thing?"));
@@ -144,6 +150,8 @@ export function quick(ctx) {
   /** A photo shows a number: the one of the thing just before, then it is another photo of that. */
   const numbered = (id, n) => inLine(async () => {
     heard.add(n);
+    // Already going through the form: nothing is put together behind anybody's back.
+    if (!shows("quick")) return put(id, { number: n });
     const all = await drafts.list(), of = (x) => all.find((d) => d.id === x), [before, d] = [of(ids[ids.indexOf(id) - 1]), of(id)];
     if (!d || !before || d.more.number || before.more?.number !== n) return put(id, { number: n });
     await drafts.keep(together(before, d, t, rules));
@@ -167,7 +175,11 @@ export function quick(ctx) {
       words.append(L.el("span", "name", title || (near ? t("Perhaps: {name}", { name: t(near[0]) }) : t("No name yet"))), L.el("span", "when", d.more?.number ?? L.category(d.form)));
       top.append(box, words);
       const act = (at, w, run) => { const b = L.make("button", { type: "button", className: "btn small", textContent: w }); b.dataset.at = `${at} ${d.id}`; b.setAttribute("aria-label", `${w}: ${title || t("Thing {n} of {all}", { n: i + 1, all: mine.length })}`); b.addEventListener("click", () => inLine(async () => { await run(); await paint(); $("#quick-title").focus(); })); row.append(b); };
-      if (i > 0) act("same", t("Same thing as above"), async () => { await drafts.keep(together(mine[i - 1], d, t, rules)); await drafts.drop(d.id); });
+      if (i > 0) act("same", t("Same thing as above"), async () => {
+        // As they are now: a photo may have come since this was painted.
+        const now = await drafts.list(), [a, b] = [mine[i - 1].id, d.id].map((id) => now.find((x) => x.id === id));
+        if (a && b) { await drafts.keep(together(a, b, t, rules)); await drafts.drop(b.id); }
+      });
       act("off", t("Remove"), async () => { await drafts.drop(d.id); heard.delete(d.more?.number); });
       li.append(top, row);
       return li;
@@ -181,9 +193,12 @@ export function quick(ctx) {
   /** Back to where it was opened from. */
   function leave() { one = null; go("sell", true); }
   async function render() {
-    const signal = task.run("quick");
+    const asked = one, signal = task.run("quick");
+    one = asked;
+    // Left without a number: the next one who opens the camera wants it for photos again.
+    signal.addEventListener("abort", () => { if (one === asked) one = null; }, { once: true });
     eye = null;
-    if (one) heard.clear();
+    if (one) heard.clear(); else inLine(() => ctx.rest().then(paint));
     $("#quick-list").hidden = !!one;
     $("#quick-title").tabIndex = -1;
     $("#quick-head").textContent = one ? t("Read its barcode") : t("With the camera");
@@ -191,7 +206,7 @@ export function quick(ctx) {
     $("#quick-word").textContent = ctx.asks() ? t("Your photos are looked at on this phone only. Only the number of a barcode goes to an open collection, to learn the name. It sees the address of your connection and nothing else about you.") : t("Your photos and numbers are looked at on this phone only.");
     $("#quick-shot").hidden = $("#quick-cam").hidden = true;
     say("");
-    paint();
+    if (one) paint();
     try {
       const got = await (await eyes()).camera($("#quick-video"), code, signal);
       if (signal.aborted) return;
@@ -229,7 +244,10 @@ export function quick(ctx) {
   $("#quick-on").addEventListener("click", () => L.step($("#quick-on"), $("#quick-note"), async () => {
     await line;
     await Promise.race([Promise.all(finding), new Promise((r) => setTimeout(r, PATIENCE))]);
-    await ctx.through(ids);
+    // In line with the rest: nothing is put together while the form opens.
+    const opens = line.then(() => ctx.through(ids));
+    line = opens.catch(() => {});
+    await opens;
   }));
 
   return {
@@ -237,7 +255,7 @@ export function quick(ctx) {
     readCode(then) { one = then; go("quick"); },
     /** The round is through. */
     taken() { ids = []; waits = null; heard.clear(); },
-    forget() { ids = []; waits = one = null; heard.clear(); $("#quick-list").replaceChildren(); eyes().then((m) => m.close()).catch(() => {}); },
+    forget() { life++; ids = []; waits = one = null; heard.clear(); $("#quick-list").replaceChildren(); eyes().then((m) => m.close()).catch(() => {}); },
     render: { quick: render },
   };
 }

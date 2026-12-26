@@ -2,7 +2,8 @@
 // Looks at a photo in a worker of its own, so that the camera goes on
 // meanwhile (eyes.js, ADR 0187). Message: { n, points } (224 × 224, four
 // bytes each) → { n, near: [[English word, category, how sure]] } or
-// { n, stopped }. The module, the model (8.5 MB) and its words are fetched
+// { n, stopped, never } – `never`: this phone cannot run it, whatever comes.
+// The module, the model (8.5 MB) and its words are fetched
 // from where the app itself comes from, with the first photo.
 const near = (name) => new URL(name, import.meta.url);
 const bytes = async (name) => {
@@ -40,8 +41,10 @@ export function looked(call, words, points) {
 
 let ready = null;
 async function load() {
-  const [module, model, words] = await Promise.all([bytes("picture.wasm"), bytes("picture.model"), bytes("picture.words")]);
-  const call = door((await WebAssembly.instantiate(module, {})).instance.exports);
+  // The small one first: a phone that cannot run it is not sent the big one.
+  const module = await WebAssembly.compile(await bytes("picture.wasm"));
+  const [model, words] = await Promise.all([bytes("picture.model"), bytes("picture.words")]);
+  const call = door((await WebAssembly.instantiate(module, {})).exports);
   call(0, model);
   call(1, words);
   const list = wordsOf(words);
@@ -51,5 +54,5 @@ if (typeof WorkerGlobalScope !== "undefined") self.onmessage = async ({ data: { 
   try {
     ready ??= load();
     self.postMessage({ n, near: (await ready)(points) });
-  } catch (e) { ready = null; self.postMessage({ n, stopped: String(e?.message ?? e) }); }
+  } catch (e) { ready = null; self.postMessage({ n, stopped: String(e?.message ?? e), never: e instanceof WebAssembly.CompileError }); }
 };

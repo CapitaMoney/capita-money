@@ -4,7 +4,8 @@
 // All of it happens on this phone; no picture leaves it here.
 import { greyOf, inPicture, numberIn } from "./codes.js";
 
-const FORMATS = ["ean_13", "ean_8", "upc_a", "upc_e", "qr_code"];
+/** Not upc_e: its last digit checks another, longer number. */
+const FORMATS = ["ean_13", "ean_8", "upc_a", "qr_code"];
 /** Longest side of what is searched for a code: a frame of the camera, a photo. */
 const FRAME = 1280, STILL = 2000;
 const VIEW = 224;
@@ -68,18 +69,26 @@ async function codeOf(source, w, h, most, squaresToo) {
  */
 export async function camera(video, found, signal) {
   if (!navigator.mediaDevices?.getUserMedia) throw new DOMException("no camera", "NotFoundError");
-  const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
-  const end = () => { for (const t of stream.getTracks()) t.stop(); video.srcObject = null; };
-  if (signal.aborted) { end(); throw new DOMException("stopped", "AbortError"); }
+  let stream = null;
+  const stop = (s) => { for (const t of s?.getTracks() ?? []) t.stop(); };
+  const end = () => { stop(stream); stream = video.srcObject = null; };
+  async function start() {
+    const got = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
+    if (signal.aborted) { stop(got); throw new DOMException("stopped", "AbortError"); }
+    if (document.hidden) return stop(got);
+    end();
+    video.srcObject = stream = got;
+    video.muted = true;
+    video.playsInline = true;
+    try { await video.play(); } catch (e) { if (stream !== got) return; end(); throw e; }
+  }
   signal.addEventListener("abort", end, { once: true });
-  video.srcObject = stream;
-  video.muted = true;
-  video.playsInline = true;
-  await video.play();
+  // Nobody looks: the camera is off, not only unread.
+  document.addEventListener("visibilitychange", () => { if (document.hidden) end(); else if (!stream) start().catch(() => {}); }, { signal });
+  await start();
   (async () => {
     for (let k = 0; !signal.aborted; k++) {
-      // Nobody looks: the phone rests.
-      if (video.videoWidth && !document.hidden) {
+      if (stream && video.videoWidth) {
         const n = await codeOf(video, video.videoWidth, video.videoHeight, FRAME, k % 3 === 2).catch(() => null);
         if (n && !signal.aborted) found(n);
       }
@@ -88,6 +97,7 @@ export async function camera(video, found, signal) {
   })();
   return Object.freeze({
     async shot() {
+      if (!stream || !video.videoWidth) throw new TypeError("camera: nothing to see");
       const [c] = laid(video, video.videoWidth, video.videoHeight, Infinity);
       const blob = await new Promise((ok) => c.toBlob(ok, "image/jpeg", 0.92));
       if (!blob) throw new TypeError("camera: nothing to see");
@@ -97,19 +107,24 @@ export async function camera(video, found, signal) {
 }
 
 /** The words that may go with a picture: [[English word, category, how sure]], none when this phone cannot tell. */
-let worker = null, count = 0, resting = 0;
+let worker = null, count = 0, resting = 0, unable = false;
 const waiting = new Map();
 function rest() { worker?.terminate(); worker = null; for (const ok of waiting.values()) ok([]); waiting.clear(); }
 function guess(points) {
   // Who saves data on the way is not sent 8 MB for a few words.
-  if (navigator.connection?.saveData || typeof Worker === "undefined") return Promise.resolve([]);
+  if (unable || navigator.connection?.saveData || typeof Worker === "undefined") return Promise.resolve([]);
   if (!worker) {
     worker = new Worker(new URL("picture-worker.js", import.meta.url), { type: "module" });
-    worker.onmessage = ({ data }) => { waiting.get(data.n)?.(data.near ?? []); waiting.delete(data.n); };
+    worker.onmessage = ({ data }) => {
+      waiting.get(data.n)?.(data.near ?? []);
+      waiting.delete(data.n);
+      if (data.never) { unable = true; return rest(); }
+      // Only once all is answered: a slow line may need minutes for the model.
+      if (!waiting.size) resting = setTimeout(rest, REST);
+    };
     worker.onerror = rest;
   }
   clearTimeout(resting);
-  resting = setTimeout(rest, REST);
   return new Promise((ok) => { const n = ++count; waiting.set(n, ok); worker.postMessage({ n, points }, [points.buffer]); });
 }
 

@@ -100,7 +100,7 @@ export function install(core) {
   ctx.asks = () => D.on() && LOOKUP;
   ctx.lookAt = (file, then) => lookAt(file, then, { lookup: ctx.lookup(), lang: W.lang, look: LOOK });
   const sell = selling({ ...ctx, readCode: (then) => fast.readCode(then), taken: () => fast.taken() });
-  const fast = quick({ ...ctx, blank: sell.blank, hear: sell.hear, through: sell.through });
+  const fast = quick({ ...ctx, blank: sell.blank, hear: sell.hear, through: sell.through, rest: sell.rest });
   const buy = buying({ ...ctx, edit: sell.edit, lookNow: () => lookNow() }), file = files(ctx);
 
   // ------------------------------------------------------------ what is new

@@ -30,19 +30,21 @@ export function selling(ctx) {
 
   /** { id, form, data, more } – `id`: of the offer or draft that is changed; `data`: its new photos; `more`: what the camera found (quick.js). */
   let work = null, next = null, sure = false;
+  /** The one whose words stand in the fields: until it is painted, the fields still speak of another. */
+  let shown = null;
   /** Many things one after the other: { ids, at, declared, sure (looked at twice), left (kept for later) }. */
-  let series = null;
+  let series = null, moving = false;
   const states = () => STATES_OF_THINGS.map((x) => t(x));
   const EMPTY = { kind: "thing", category: null, title: "", text: "", lang: W.lang, price: null, age: null, photos: [], country: "", place: "", post: [], way: "pick-up", gift: false, declared: false, keep: {} };
   const currencyOf = async (cc) => (await ctx.currency(cc)) ?? "EUR";
 
   /** An empty form with what was said last time: country, place, way. */
-  async function blank(kind, gift = false) {
+  async function blank(kind, gift) {
     const last = L.json("last", {}), thing = kind === "thing";
     return { ...EMPTY, kind, gift, country: last.country || await home(), place: thing ? last.place ?? "" : "", way: gift ? "pick-up" : last.way ?? "pick-up", category: ctx.categories(kind).at(-1)[0] };
   }
   async function begin(kind) {
-    series = null;
+    series = shelfOf = null;
     work = { id: null, data: [], more: { ...NOTHING }, form: await blank(kind === "gift" ? "thing" : kind, kind === "gift") };
     await paintForm();
     $("#sell-name").focus();
@@ -52,6 +54,7 @@ export function selling(ctx) {
     if (!work || (id !== null && work.id !== id)) return false;
     read();
     work = Object.assign(work, add(work, found, t, ctx.rules));
+    if (shown !== work) return true; // painted in a moment
     // Nothing moves under somebody's fingers: only what changed is painted.
     if (!$("#sell-name").value) $("#sell-name").value = work.form.title;
     if (!$("#sell-text").value) $("#sell-text").value = work.form.text;
@@ -61,7 +64,10 @@ export function selling(ctx) {
     return true;
   }
   async function paintForm() {
-    const w = work, f = w.form, thing = f.kind === "thing";
+    const w = work, thing = w.form.kind === "thing", countries = thing ? L.countries(await ctx.countries()) : [];
+    if (work !== w) return;
+    // From here on without a wait: what is found meanwhile finds all of it painted, or nothing.
+    const f = w.form;
     $("#sell-kinds").hidden = true;
     $("#sell-form").hidden = false;
     $("#sell-title").textContent = w.id && w.old ? t("Change it") : f.gift ? t("Give something away") : thing ? t("Sell a thing") : f.kind === "service" ? t("Offer online help") : t("Change it");
@@ -100,12 +106,12 @@ export function selling(ctx) {
     const more = series && series.at < series.ids.length - 1;
     $("#sell-go").textContent = more ? t("Next thing") : series && ctx.open() ? t("Put all on the shelf") : ctx.open() ? (w.old ? t("Change it on the shelf") : t("Put it on the shelf")) : t("Keep it until the market opens");
     $("#sell-keep").hidden = (!ctx.open() && !more) || !!w.old;
-    if (thing) L.options($("#sell-country"), L.countries(await ctx.countries()), f.country);
-    if (work !== w) return;
+    if (thing) L.options($("#sell-country"), countries, f.country);
     const to = (zone) => f.post.find((p) => p.to === zone)?.cash;
     const [own, world] = [to(f.country), to(null)];
     $("#sell-cash").value = own === undefined ? "" : L.amount(own);
     $("#sell-world").value = world === undefined ? "" : L.amount(world);
+    shown = w;
     where();
   }
   function paintTurn() {
@@ -182,7 +188,7 @@ export function selling(ctx) {
       const picture = data ? L.make("span", { className: "thumb" }, L.make("img", { alt: "", src: URL.createObjectURL(new Blob([data.bytes])) })) : L.picture(f, i);
       const off = L.make("button", { type: "button", className: "btn small", textContent: t("Remove") });
       off.setAttribute("aria-label", t("Remove photo {n}", { n: i + 1 }));
-      off.addEventListener("click", () => { f.photos = f.photos.filter((x) => x !== p); photos(); $("#sell-photo").focus(); });
+      off.addEventListener("click", () => { work.form.photos = work.form.photos.filter((x) => x.sha256 !== p.sha256); photos(); $("#sell-photo").focus(); });
       return L.make("div", { className: "one" }, picture, off);
     }));
     $("#sell-photo-word").textContent = f.photos.length ? t("Add another photo") : t("Add a photo");
@@ -211,6 +217,7 @@ export function selling(ctx) {
   });
   /** What stands on the screen, into the form. */
   function read() {
+    if (shown !== work) return work.form;
     const f = work.form, cc = f.kind === "thing" ? $("#sell-country").value : "";
     const cash = [[cc, parseCash($("#sell-cash").value)], [null, $("#sell-world").value.trim() ? parseCash($("#sell-world").value) : undefined]];
     // Other countries an offer names stay as they are: this form asks for two.
@@ -254,7 +261,7 @@ export function selling(ctx) {
     Object.assign(f, { gift, way: gift ? "pick-up" : L.json("last", {}).way ?? "pick-up", price: gift ? null : f.price === THANKS ? null : f.price });
     paintForm().then(() => $("#sell-true").checked = f.declared);
   });
-  $("#sell-code").addEventListener("click", () => { read(); ctx.readCode((found) => hear(work?.id ?? null, found)); });
+  $("#sell-code").addEventListener("click", () => { const w = work; read(); ctx.readCode((found) => { if (work === w) hear(w.id, found); }); });
   $("#sell-other").addEventListener("click", () => { work = series = null; chooser(); $("#sell-title").focus(); });
   $("#sell-local").addEventListener("input", async () => {
     const text = $("#sell-local").value, w = work;
@@ -273,10 +280,12 @@ export function selling(ctx) {
   async function keep() {
     const f = read(), w = work;
     w.id ??= newId();
+    // Looked at by its seller: nothing found later changes it any more (quick.js `put`).
+    w.more.seen = true;
     // Whoever keeps the name of a collection names the collection.
     f.text = signed(f.text, f.title, w.more.from, ctx.rules.textChars);
     await drafts.keep({ id: w.id, at: w.at ?? Date.now(), more: w.more, form: f, data: w.data.filter((d) => f.photos.some((p) => p.sha256 === d.sha256)) });
-    core.store.set("last", JSON.stringify({ ...L.json("last", {}), ...(f.kind === "thing" ? { country: f.country, place: f.place || L.json("last", {}).place, gift: f.gift, ...(f.gift ? {} : { way: f.way }) } : {}) }));
+    core.store.set("last", JSON.stringify({ ...L.json("last", {}), ...(f.kind === "thing" ? { country: f.country, place: f.place || L.json("last", {}).place, ...(f.gift ? {} : { way: f.way }) } : {}) }));
   }
   /** Done with `w`; whoever began the next thing meanwhile stays at it. */
   const leave = (words, w) => { toast(words); if (work === w) { work = null; go("shelf", true); } };
@@ -291,12 +300,24 @@ export function selling(ctx) {
     leave(t("Kept on this phone."), w);
   }));
   let twice = null;
-  $("#sell-drop").addEventListener("click", async () => {
+  $("#sell-drop").addEventListener("click", () => {
     const w = work;
     if (twice !== w) { twice = w; $("#sell-note").textContent = t("Its photo and words go, for good. Press once more."); return; }
-    await drafts.drop(w.id);
-    if (series) { series.left.add(w.id); await onward(w); } else leave(t("Thrown away."), w);
+    return L.step($("#sell-drop"), $("#sell-note"), async () => {
+      await drafts.drop(w.id);
+      if (series) { series.left.add(w.id); return onward(w); }
+      leave(t("Thrown away."), w);
+    });
   });
+  /** Back at the camera: what stands in the form goes to its draft, which is the only one from then on. */
+  async function rest() {
+    const w = work;
+    if (!w?.id || w.old) return;
+    const f = read();
+    work = series = null;
+    chooser();
+    await drafts.change(w.id, (d) => ({ ...d, more: w.more, form: f, data: w.data }));
+  }
 
   /** A draft as it goes into the form: where it is, as said for the thing before, if it was got ready without that. */
   function opened(d) {
@@ -305,12 +326,18 @@ export function selling(ctx) {
   }
   /** The next thing of the series, or the end of it: one confirmation for all. */
   async function onward(w) {
-    if (work !== w || !series) return;
+    if (work !== w || !series || moving) return;
+    moving = true;
+    try { await following(); } finally { moving = false; }
+  }
+  async function following() {
     const all = await drafts.list();
+    if (!series) return;
     for (series.at++; series.at < series.ids.length; series.at++) {
       const d = all.find((x) => x.id === series.ids[series.at]);
       if (!d) continue;
       work = opened(d);
+      shelfOf = null;
       await paintForm();
       window.scrollTo(0, 0);
       $("#sell-title").tabIndex = -1;
@@ -345,7 +372,8 @@ export function selling(ctx) {
       const w = work;
       await keep();
       if (!ctx.open()) return series ? onward(w) : leave(t("Kept on this phone. It goes on the shelf when the market is open."), w);
-      const e = await engine(), offer = offerOf(w.form, w.id);
+      // As it was confirmed, whatever is still found out about it.
+      const e = await engine(), form = { ...w.form }, offer = offerOf(form, w.id);
       const doubt = await e.lookOver(offer);
       if (work !== w) return false;
       if (doubt && !sure) {
@@ -355,7 +383,7 @@ export function selling(ctx) {
         return false;
       }
       if (series) { if (doubt) series.sure.add(w.id); return onward(w); }
-      await publish(e, [{ id: w.id, form: w.form, data: w.data }]);
+      await publish(e, [{ id: w.id, form, data: w.data }]);
       return leave(w.old ? t("Changed.") : w.form.gift ? t("On the shelf. Whoever comes by can take it.") : t("On the shelf."), w);
     });
   });
@@ -363,7 +391,7 @@ export function selling(ctx) {
   async function publish(e, list) {
     const how = await e.selling();
     if (how !== "freely") throw Object.assign(new Error(how), { code: how === "corner" ? "no-id" : how });
-    const data = new Map(list.flatMap((d) => d.data.map((p) => [p.sha256, p.bytes])));
+    const data = new Map(list.flatMap((d) => d.data.filter((p) => d.form.photos.some((x) => x.sha256 === p.sha256)).map((p) => [p.sha256, p.bytes])));
     await e.publish(list.map((d) => offerOf(d.form, d.id)), [...data.values()]);
     await drafts.drop(...list.map((d) => d.id));
     ctx.active();
@@ -458,7 +486,8 @@ export function selling(ctx) {
       if (good.length) await publish(e, good);
       return { good, look };
     });
-    if (!done) return;
+    // The shelf painted meanwhile must not wipe away why it did not work.
+    if (!done) { const why = $("#shelf-note").textContent; await shelf(); $("#shelf-note").textContent = why; return; }
     await shelf();
     $("#shelf-note").textContent = done.look.length ? t("Open these once more: {titles}", { titles: done.look.map((d) => d.form.title).join(", ") }) : "";
     if (done.good.length) toast(t("On the shelf."));
@@ -481,6 +510,7 @@ export function selling(ctx) {
     blank,
     hear,
     through,
+    rest,
     forget() { work = next = series = null; turn++; $("#sell-form").reset(); $("#sell-photos").replaceChildren(); chooser(); $("#shelf-list").replaceChildren(); $("#shelf-drafts-list").replaceChildren(); },
     render: {
       sell() {

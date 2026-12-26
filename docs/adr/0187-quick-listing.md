@@ -6,7 +6,7 @@ Status: built 2026-12-26 (task 2.91). The market stays closed (`market.open = fa
 Rule 45: the main thing at the start is a full shop. Whoever empties a cellar has thirty things, not one. The form of ADR 0182 is short, but it wants words, and writing on a phone is what takes the time. Goal: one thing in under 30 seconds, the seller only checks and presses.
 
 ## Decision
-**One screen before the form** (`quick`, `quick.js`). It opens the camera; one button takes a photo, the next one starts the next thing. A barcode in the picture is read by itself. Photos from the album and numbers typed by hand do the same. Every photo is a draft on the phone. Then the one form of ADR 0182 opens for each in turn ("1 of 3"); country, place and way stay as in the last one; at the end one declaration covers the series, and all go on the shelf together. Nothing is put on sale without the person having seen it.
+**One screen before the form** (`quick`, `quick.js`). It opens the camera; one button takes a photo, the next one starts the next thing. A barcode in the picture is read by itself. Photos from the album and numbers typed by hand do the same. Every photo is a draft on the phone. Then the one form of ADR 0182 opens for each in turn ("1 of 3"); country, place and way stay as in the last one, and each begins as a sale, never as a gift; at the end one declaration covers the series, and all go on the shelf together. Nothing is put on sale without the person having seen it.
 
 **What fills the form**
 | From | What | Where it happens |
@@ -37,6 +37,7 @@ The price recommendation of rule 2 stays where it was. No word is written into t
 ## What was checked
 - `app/tests/codes.test.mjs`: codes turned, blurred, in shadow; no number from random stripes.
 - `app/tests/quick.test.mjs`: answers of strangers, the line about the source, words and categories, series of drafts; with the switch off nobody is asked.
+- `app/tests/quick-room.test.mjs`: answers that come late, going back and forth, many taps at once. A fresh reader of the code found thirteen faults, most of them of this kind (a photo lost on the way back to the camera, a late name on the wrong thing); all repaired, the worst ones are tests now. What its seller has looked through is changed by nothing found later.
 - `crates/capita-picture/tests`: the same numbers as the original model (likeness above 0.99); CI builds the module and compares it with the shipped one.
 - `app/tests/access/quick.mjs`: the whole way in English and German, keyboard, contrast, large letters, right to left.
 - `app/tests/phones/market.mjs`: the model in browsers of two makers.
