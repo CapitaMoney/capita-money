@@ -26,6 +26,7 @@
 //! |---|---|---|---|
 //! | `ready` | `name`, `beside`, `subtitles` (lengths), `rules` | the file, its subtitles | `good`: `kind`, `facts`, `notes`, `files` with `role`, `ending`, `mime`, `bytes`, `sha256`; then their bytes |
 //! | `listen` | `rules` | the MP3 on sale | as `ready`: the copy for listening tickets (ADR 0154) |
+//! | `inside` | – | the file, bought | `inside`: as `pass`, and what a player shows ([`capita_formats::inside`]) |
 //! | `pass` | `name` | the file | `seen`: `sha256`, `hosts` its links lead to |
 //!
 //! A file that is not taken: `refused` with `code` and `words`. A message
@@ -58,6 +59,7 @@ enum Ask {
     Listen {
         rules: Rules,
     },
+    Inside,
     Pass {
         name: String,
     },
@@ -178,6 +180,8 @@ pub fn run(message: &[u8]) -> Vec<u8> {
             let head = json!({ "seen": { "sha256": sha256(files), "hosts": seen.hosts } });
             answer(&head, Vec::new())
         }),
+        Ask::Inside => capita_formats::inside::inside(files)
+            .map(|found| answer(&json!({ "inside": found }), Vec::new())),
         Ask::Ready {
             name,
             beside,

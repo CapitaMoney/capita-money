@@ -62,6 +62,7 @@ const buying = `
     <div class="photos" id="offer-photos"></div>
     <div class="amount mid" id="offer-price"></div>
     <p class="fine" id="offer-local"></p>
+    <p class="fine" id="offer-had" hidden></p>
     <p class="sub start" id="offer-line"></p>
     <p class="long" id="offer-text"></p>
     <div id="offer-sample" hidden>
@@ -138,6 +139,7 @@ const buying = `
       <p>It still stands on your shelf. If you had only one, take it down, so that nobody buys it a second time.</p>
       <button class="btn small" id="order-off">Take it down</button>
     </div>
+    <button class="btn" id="order-open" hidden>Open it in your library</button>
     <ul class="notes" id="order-answers"></ul>
     <div class="fields" id="order-say" hidden>
       <label class="label" for="order-text" id="order-text-label"></label>
@@ -148,6 +150,79 @@ const buying = `
     <p class="fine" id="order-note" role="status"></p>
     <button class="btn primary" id="order-main" hidden></button>
     <button class="btn" id="order-other" hidden></button>
+  </section>
+
+  <section class="screen" data-screen="library">
+    ${back}
+    <h2>Your library</h2>
+    <p>The files you bought. What is on this phone opens without a network, too.</p>
+    <p class="fine" id="library-demo" hidden>These are examples: you are in the demo.</p>
+    <p class="sub" id="library-note" role="status"></p>
+    <ul class="list pick offers" id="library-works"></ul>
+    <p class="fine" id="library-fetch" hidden>What is not on this phone yet is fetched when you open it. Do it soon: the market keeps a file only as long as its seller offers it.</p>
+    <div id="library-tickets-box" hidden>
+      <h3 class="section">Listening tickets</h3>
+      <ul class="list pick offers" id="library-tickets"></ul>
+    </div>
+    <p class="card muted" id="library-elsewhere" hidden></p>
+    <div class="grow"></div>
+    <button class="btn" data-go="orders">What you bought</button>
+  </section>
+
+  <section class="screen" data-screen="viewer">
+    ${back}
+    <h2 id="viewer-title"></h2>
+    <p class="sub start" id="viewer-part"></p>
+    <p class="fine" id="viewer-note" role="status"></p>
+    <progress id="viewer-load" max="1" value="0" aria-label="How much of it is here" hidden></progress>
+    <button class="btn" id="viewer-again" hidden>Try again</button>
+    <div class="shown" id="viewer-shown"></div>
+    <button class="btn small" id="viewer-larger" hidden></button>
+    <p class="fine" id="viewer-hosts" hidden></p>
+    <div class="grow"></div>
+    <div class="row" id="viewer-do" hidden>
+      <button class="btn small" id="viewer-save">Save a copy</button>
+      <button class="btn small" id="viewer-off">Take it off this phone</button>
+    </div>
+  </section>
+
+  <section class="screen" data-screen="player">
+    ${back}
+    <h2 id="player-title"></h2>
+    <p class="sub start" id="player-part"></p>
+    <progress id="player-load" max="1" value="0" aria-label="How much of it is here" hidden></progress>
+    <div id="player-box" hidden>
+      <input type="range" id="player-at" min="0" max="1" step="1" value="0" aria-label="Where you are in it">
+      <div class="times" aria-hidden="true"><span id="player-now">0:00</span><span id="player-all">0:00</span></div>
+      <div class="playing">
+        <button class="btn small" id="player-back" aria-label="15 seconds back">−15</button>
+        <button class="btn primary" id="player-go">Play</button>
+        <button class="btn small" id="player-on" aria-label="30 seconds on">+30</button>
+      </div>
+      <label class="label" for="player-rate">Speed</label>
+      <select class="field small" id="player-rate"></select>
+    </div>
+    <p class="fine" id="player-note" role="status"></p>
+    <button class="btn" id="player-again" hidden>Try again</button>
+    <button class="btn" id="player-next" hidden></button>
+    <button class="btn" id="player-keep" data-lock="closed" hidden>Keep this song</button>
+    <div id="player-chapters-box" hidden>
+      <h3 class="section">Chapters</h3>
+      <ul class="list pick" id="player-chapters"></ul>
+    </div>
+    <div class="grow"></div>
+    <div class="row" id="player-do" hidden>
+      <button class="btn small" id="player-save">Save a copy</button>
+      <button class="btn small" id="player-off">Take it off this phone</button>
+    </div>
+  </section>
+
+  <section class="screen" data-screen="ticket">
+    ${back}
+    <h2 id="ticket-title"></h2>
+    <p class="who" id="ticket-left"></p>
+    <p class="fine" id="ticket-note" role="status"></p>
+    <ul class="list pick offers" id="ticket-songs"></ul>
   </section>
 
   <section class="screen" data-screen="complaint">

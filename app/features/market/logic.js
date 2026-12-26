@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // What the market's screens work out without a screen: amounts, who can do
-// what with a sale, what an offer asks for, which piece of a stranger's file
-// may be shown. Tests run it (tests/shelf.test.mjs).
-import { CATEGORIES, FIELDS, OTHER, WHY } from "./names.js";
+// what with a sale, what an offer asks for, how a checked file is shown.
+// Tests run it (tests/shelf.test.mjs).
+import { CATEGORIES, FIELDS, OTHER, TICKET, WHY } from "./names.js";
 
 /** As in rules/alpha.toml (`market.escrow.*`), for the words of the screens; the ledger keeps the times. */
 export const ESCROW = Object.freeze({
@@ -58,21 +58,37 @@ export const SURE = Object.freeze({
 export function why(code, about = "") {
   if (code === "aborted") return null;
   if (code === "field" && FIELDS[about]) return [FIELDS[about]];
+  if (code === "ticket" && Object.hasOwn(TICKET, about)) return [TICKET[about]];
   return [WHY[code] ?? OTHER];
 }
 
-/**
- * What may be shown of a free sample: { kind: "picture" | "sound", mime,
- * ending }, told from its first bytes, never from what the seller says. Text,
- * drawings with code in them and everything else are null: they wait for the
- * reader (task 2.82).
- */
-export function seen(b) {
-  const is = (at, ...bytes) => bytes.every((x, i) => b[at + i] === x);
-  if (is(0, 0xff, 0xd8, 0xff)) return { kind: "picture", mime: "image/jpeg", ending: "jpg" };
-  if (is(0, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return { kind: "picture", mime: "image/png", ending: "png" };
-  if (is(0, 0x49, 0x44, 0x33) || (b[0] === 0xff && (b[1] & 0xe6) === 0xe2)) return { kind: "sound", mime: "audio/mpeg", ending: "mp3" };
-  return null;
+/** What the app shows itself, by the ending the safety check gives a file: [kind, mime]. */
+const SHOWN = Object.freeze({
+  mp3: ["sound", "audio/mpeg"], m4a: ["sound", "audio/mp4"], flac: ["sound", "audio/flac"], wav: ["sound", "audio/wav"],
+  mp4: ["film", "video/mp4"],
+  jpg: ["picture", "image/jpeg"], png: ["picture", "image/png"], gif: ["picture", "image/gif"], webp: ["picture", "image/webp"], svg: ["picture", "image/svg+xml"],
+  txt: ["text", "text/plain"], csv: ["text", "text/plain"], vtt: ["text", "text/plain"],
+});
+/** { kind: "sound" | "film" | "picture" | "text" | "other", mime }. `ending` comes from the check, never from the seller. */
+export function shownAs(ending) {
+  const [kind, mime] = (Object.hasOwn(SHOWN, ending) && SHOWN[ending]) || ["other", "application/octet-stream"];
+  return { kind, mime };
+}
+/** The letters of a text file: as its first bytes say, else UTF-8, else the old West European ones. */
+export function lettersOf(bytes) {
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder("utf-16le").decode(bytes);
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder("utf-16be").decode(bytes);
+  try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { return new TextDecoder("windows-1252").decode(bytes); }
+}
+/** 3725 → "1:02:05", 65 → "1:05". */
+export function clock(seconds) {
+  const s = Math.max(0, Math.floor(seconds || 0)), two = (n) => String(n).padStart(2, "0");
+  return s >= 3600 ? `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}` : `${Math.floor(s / 60)}:${two(s % 60)}`;
+}
+/** A name for a saved copy that every system takes: the title and the ending of the check. */
+export function fileName(title, ending) {
+  const plain = String(title ?? "").normalize("NFC").replace(/[\p{C}\\/:*?"<>|]+/gu, " ").replace(/\s+/g, " ").replace(/^[. ]+|[. ]+$/g, "").slice(0, 80).trim();
+  return `${plain || "file"}.${ending}`;
 }
 
 /**

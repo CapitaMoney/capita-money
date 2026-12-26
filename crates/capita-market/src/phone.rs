@@ -39,6 +39,7 @@ use crate::search::Query;
 use crate::shelf::{Desk, Head, Listed, Shelf, SignedShelf, MAX_DESKS, MAX_TRAIL};
 use crate::{Account, Fault, Hash};
 
+mod library;
 mod tickets;
 pub use tickets::{Listening, Song};
 
@@ -64,6 +65,8 @@ pub struct Phone<T, K> {
     /// heard longest ago.
     heard: Arc<MemoryFiles>,
     played: Mutex<Vec<FileId>>,
+    /// Bought files that are on their way.
+    coming: Mutex<Vec<library::Coming>>,
     /// Purchases and songs the ledger said yes to, and when.
     sure: Mutex<BTreeMap<(Account, [u8; 32]), u64>>,
     /// When a song played last with each ticket, by a clock nobody can set.
@@ -402,6 +405,7 @@ impl<T: Transport, K: Keep> Phone<T, K> {
             keep,
             ledger,
             branches: Mutex::default(),
+            coming: Mutex::default(),
         }
     }
 
@@ -1078,6 +1082,15 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         choice: Choice,
     ) -> Result<Payment, Fault> {
         let bought = self.prepare(seller, offer, choice, false).await?;
+        // A number that was free again after a refund: the keys were for
+        // another work.
+        let order = &bought.payment.order;
+        if self
+            .one_bought(order)
+            .is_ok_and(|b| b.offer.id != bought.offer.id)
+        {
+            self.drop_keys(order);
+        }
         self.keep
             .put(&bought_name(&bought.payment.order), &bought.to_bytes()?)
             .map_err(|_| Fault::NotNow)?;
@@ -1208,6 +1221,7 @@ impl<T: Transport, K: Keep> Phone<T, K> {
     pub fn forget(&self, order: &[u8; 32]) {
         self.keep.remove(&bought_name(order));
         self.drop_ear(order);
+        self.drop_keys(order);
     }
 
     /// Gives the letter of a paid purchase to the hosts. May be repeated.

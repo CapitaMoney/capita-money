@@ -21,7 +21,8 @@ import { goods as makeGoods } from "./goods.js";
 import { PREFIX, upload } from "./upload.js";
 import { ageFor, mostly, suggest } from "./packages.js";
 import { tickets } from "./tickets.js";
-import { seen } from "./logic.js";
+import { library } from "./library.js";
+import { shownAs } from "./logic.js";
 
 const enc = new TextEncoder();
 const fail = (code, about = "") => Object.assign(new Error(`market: ${code}`), { code, about });
@@ -35,7 +36,7 @@ const sha256 = async (bytes) => new Uint8Array(await crypto.subtle.digest("SHA-2
  * `D`: the device services of the core; `store`: the feature's small storage.
  * The rest is for tests.
  */
-export function market({ D, store, module = load, db: openDb = openStore, lock = alone, rules = RULES, draw, wait = D.waitFor, goods = makeGoods(), copies = makeGoods(), tastes = makeGoods(), send, room }) {
+export function market({ D, store, module = load, db: openDb = openStore, lock = alone, rules = RULES, draw, wait = D.waitFor, goods = makeGoods(), copies = makeGoods(), tastes = makeGoods(), opened = makeGoods(), send, room }) {
   let turns = 0, opening = null, whose = null, phone = null, db = null, release = null;
 
   const kept = (k, other) => { try { return JSON.parse(store.get(k) ?? "null") ?? other; } catch { return other; } };
@@ -72,9 +73,9 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
     const save = async (step) => {
       try { await mine.step(step); return true; } catch (e) { console.warn("market: not kept", e); return false; }
     };
-    const opened = await m.MarketPhone.open(audience, JSON.stringify(rules), JSON.stringify(at), (await mine.entries()).filter(([name]) => !name.startsWith(PREFIX) && !name.startsWith(WORDS)), (address) => D.read(address), save);
-    still(() => opened?.close?.()?.catch?.(() => {}));
-    phone = opened;
+    const fresh = await m.MarketPhone.open(audience, JSON.stringify(rules), JSON.stringify(at), (await mine.entries()).filter(([name]) => !name.startsWith(PREFIX) && !name.startsWith("app-")), (address) => D.read(address), save);
+    still(() => fresh?.close?.()?.catch?.(() => {}));
+    phone = fresh;
     return phone;
   }
   function shut() {
@@ -224,13 +225,19 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
   };
   const listen = tickets({ rules, ask, read, lookOver, change, single, kept, keep, goods: copies, me, selling, free, engine: () => engine });
 
+  /** Whether the ledger has it as a work or a package: a service, a ticket and a thing are none. */
+  const isFile = async (item) => !!(await D.read(M.at.work(fromHex(item))) || await D.read(M.at.packed(fromHex(item))));
+  const lib = library({ ask, read, ready, db: () => db, kept, keep, goods: opened, engine: () => engine, unseen: () => kept("unseen", []), isFile });
+
   // ---------------------------------------------------------------- buying
 
   /** Orders whose letter reached no host yet. */
   const untold = () => kept("untold", []);
   /** Orders the ledger was asked for and nobody saw there yet. */
   const unseen = () => kept("unseen", []);
-  const flag = (list, order, open) => keep(list, [...kept(list, []).filter((o) => o !== order), ...(open ? [order] : [])]);
+  const flag = (list, order, open) => {
+    keep(list, [...kept(list, []).filter((o) => o !== order), ...(open ? [order] : [])]);
+  };
   const mark = (order, open) => flag("untold", order, open);
   /**
    * An unseen purchase of the same thing that did reach the ledger, or null.
@@ -244,6 +251,7 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
       try {
         const sale = await read("stands", b.order);
         if (!look) flag("unseen", b.order, false);
+        if (sale.stage !== "refunded") await lib.paid(b.order);
         return sale;
       } catch (e) {
         if (!["not-bought", "other-purchase"].includes(e.code)) throw e;
@@ -313,17 +321,16 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
     photo: async (sha256) => new Blob([await ask("photo", sha256)]),
     /**
      * The free sample of an offer somebody looks at: { kind: "picture" |
-     * "sound", blob }. A stranger's file: what it is says its first bytes
-     * (logic.js), and it is shown only once the safety check (ADR 0161) let
-     * it through, in a worker of its own. Throws „reader" for what is
-     * neither picture nor sound, else the check's reason.
+     * "sound" | "film" | "text", blob, subtitles }. A stranger's file: what it
+     * is says the safety check (ADR 0161), in a worker of its own, and it is
+     * shown only once that let it through. Throws „reader" for what the app
+     * cannot show yet, else the check's reason.
      */
     async sample({ seller, hash }) {
-      const data = await ask("sample", seller, hash), as = seen(data);
-      if (!as) throw fail("reader");
-      const blob = new Blob([data], { type: as.mime });
-      await tastes.pass(blob, `sample.${as.ending}`);
-      return { kind: as.kind, blob };
+      const data = await ask("sample", seller, hash), { ending, subtitles } = await tastes.inside(new Blob([data]));
+      const as = shownAs(ending);
+      if (as.kind === "other") throw fail("reader");
+      return { kind: as.kind, blob: new Blob([data], { type: as.mime }), subtitles };
     },
     /** Rule 13: the member does not want to see a seller (any more, or again). */
     hide(seller, yes = true) {
@@ -649,6 +656,7 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
         return before.order === pay.order ? { ...await found(before), again: false } : found(before);
       }
       flag("unseen", pay.order, false);
+      await lib.paid(pay.order).catch(() => {});
       // This one was taken: what was sent before it and is not there now
       // cannot come any more. What is there stays, until its thing is
       // bought again.
@@ -665,7 +673,14 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
     /** Where an order stands on the ledger (`number`, `stage`, `due` …). */
     stands: (order) => read("stands", order),
     /** What the seller answered: [{ about, at, text }]. */
-    answers: (order) => read("answers", order),
+    async answers(order) {
+      const all = await read("answers", order);
+      if (all.some((a) => a.about === "key")) await lib.takeKeys(order).catch(() => {});
+      return all;
+    },
+    /** Whether a key is still to come for something bought; `fetchKeys` looks for it. Tells without opening the market. */
+    lacksKeys: () => lib.lacks(),
+    fetchKeys: () => lib.takeKeys(),
     /**
      * Received, all fine: the seller is paid at once. Here and in the next
      * two: `known`, the number of the sale on the ledger, for a purchase made
@@ -708,11 +723,15 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
       await this.sync();
       if (listen.ringIsOwed()) await listen.giveRings().catch(() => {});
       await listen.open().catch(() => {});
+      await lib.takeKeys().catch(() => {});
       return untold();
     },
 
     // --------------------------------------------- listening tickets (tickets.js)
     ...listen.calls,
+
+    // --------------------------------------------- what was bought (library.js)
+    ...lib.calls,
   });
   return engine;
 }

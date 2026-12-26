@@ -89,6 +89,20 @@ export async function walk(phone, { net = null, say = () => {} } = {}) {
   for (const [room, front] of [["market", "market"], ["talk", "chats"], ["vote", "polls"], ["you", "you"], ["money", "home"]]) {
     await step(`#rooms [data-room="${room}"]`, front);
   }
+  // The library: a sound of the demo plays, a drawing shows.
+  await step(`#rooms [data-room="market"]`, "market");
+  await step(on(`[data-go="library"]`), "library");
+  await until(() => has("#library-works li:nth-child(4) button"), "the works in the library");
+  await step("#library-works li:nth-child(3) button", "player");
+  await until(() => has("#player-go"), "the player");
+  const plays = async () => (await text("#player-now")) >= "0:02";
+  // The big button begins it where the phone did not by itself.
+  await until(plays, "the sound", 6).catch(async () => { await phone.tap("#player-go"); await until(plays, "the sound after a tap"); });
+  await step("#bar-back", "library");
+  await step("#library-works li:nth-child(4) button", "viewer");
+  await until(() => phone.js(`document.querySelector("#viewer-shown img")?.naturalWidth === 800`), "the drawing");
+  await step("#bar-back", "library");
+  await step(`#rooms [data-room="money"]`, "home");
   await step(on(`[data-go="receive"]`), "receive");
   if (!(await has("#qr svg, #qr canvas, #qr img"))) faults.push("receive: no code to scan");
   await step("#bar-back", "home");

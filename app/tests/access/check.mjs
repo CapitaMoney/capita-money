@@ -13,6 +13,7 @@ import { gone, slow } from "./slow.mjs";
 import { rooms } from "./rooms.mjs";
 import { joining } from "./joining.mjs";
 import { market } from "./market.mjs";
+import { library } from "./library.mjs";
 import { quick } from "./quick.mjs";
 import { playNetwork, WHO } from "../phones/phone.mjs";
 
@@ -206,7 +207,9 @@ const net = await playNetwork(PORT, {}, "www");
 const browser = await chrome();
 let said = [];
 try {
-  said = await Promise.all([walk(browser, net, "en-GB", false), walk(browser, net, "en-GB", true), walk(browser, net, "de-DE", true), visitor(browser, net), rooms(browser, net, found), joining(browser, PORT + 1, found), market(browser, PORT + 2, found, only ? null : look), quick(PORT + 4, found, only ? null : look)]);
+  said = await Promise.all([walk(browser, net, "en-GB", false), walk(browser, net, "en-GB", true), walk(browser, net, "de-DE", true), visitor(browser, net), rooms(browser, net, found), joining(browser, PORT + 1, found), market(browser, PORT + 2, found, only ? null : look), library(browser, PORT + 6, found, only ? null : look)]);
+  // These two measure time, so nothing runs beside them.
+  said.push(await quick(PORT + 4, found, only ? null : look));
   said.push(await slow(browser, net, found));
 } finally {
   await browser.stop();

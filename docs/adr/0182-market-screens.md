@@ -43,7 +43,7 @@ The engines of the market were there without a screen. The owner's word for the 
 - `runtime/src/tests/market.rs`: purchases and gifts on the real chain code, the market opened in the test alone.
 
 ## Limits
-- The keys of bought files arrive, but opening them is the library (task 2.82); so is listening with a ticket, and "keep this song", which takes the ticket's price off.
+- Books and PDF open only in another app; the rest of what was bought, and listening tickets, since 2026-12-26 in the library: [ADR 0183](0183-library-and-player.md).
 - Sellers have no name in the market ("a verified person"). Nobody can ask a seller something before buying.
 - The personal mark of a bought file (ADR 0163) is not connected.
 - The app of the job `ios` in `ci.yml` is built without the module of the upload tool; the workflow phones builds it with it.

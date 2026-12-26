@@ -386,7 +386,7 @@ impl<T: Transport, K: Keep> Phone<T, K> {
     /// at once. So one it does not know was given back, if it could not have
     /// forgotten it yet; later the listener has the benefit of the doubt:
     /// time that was paid for does not run out by waiting.
-    async fn holds(&self, b: &Bought, opened: bool) -> Result<(), Fault> {
+    pub(super) async fn holds(&self, b: &Bought, opened: bool) -> Result<(), Fault> {
         let within = self.catalog.rules().tickets.off_within;
         match self.paid(b).await {
             Ok((_, sale)) if sale.stage != Stage::Refunded => Ok(()),
