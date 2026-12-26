@@ -101,7 +101,8 @@ export async function walk(phone, { net = null, say = () => {} } = {}) {
   await until(plays, "the sound", 6).catch(async () => { await phone.tap("#player-go"); await until(plays, "the sound after a tap"); });
   await step("#bar-back", "library");
   await step("#library-works li:nth-child(4) button", "viewer");
-  await until(() => phone.js(`document.querySelector("#viewer-shown img")?.naturalWidth === 800`), "the drawing");
+  // Loaded, and there to be seen. A broken picture has the width 0; how wide a drawing says it is differs between engines.
+  await until(() => phone.js(`(() => { const i = document.querySelector("#viewer-shown img"); return !!i?.complete && i.naturalWidth > 0 && i.getBoundingClientRect().height > 100; })()`), "the drawing");
   await step("#bar-back", "library");
   await step(`#rooms [data-room="money"]`, "home");
   await step(on(`[data-go="receive"]`), "receive");
