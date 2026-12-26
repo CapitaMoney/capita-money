@@ -138,13 +138,15 @@ async function through(browser, net, found, look, languages, shots) {
   await open(6);
   await reads("Ada");
   await named();
-  const down = `document.querySelector("#viewer-shown iframe").contentDocument.scrollingElement.scrollTop`;
-  await js(`${down} = 40`);
-  await pause(1300);
+  // (How long the page is depends on the letters of this computer.)
+  const paper = `document.querySelector("#viewer-shown iframe").contentDocument.scrollingElement`;
+  const stopped = await js(`(() => { const s = ${paper}; s.scrollTop = (s.scrollHeight - s.clientHeight) / 2; return s.scrollTop; })()`);
+  if (stopped < 1) wrong("the page of the book fits the screen: nothing to move in");
+  await pause(2000);
   await p.go("library");
   await open(6);
   await reads("Ada");
-  await until(`Math.abs(${down} - 40) < 5`, "the line where one stopped", 10);
+  await until(`Math.abs(${paper}.scrollTop - ${stopped}) < 3`, "the line where one stopped", 10);
   await named();
   // It follows the app: larger letters, and light or dark.
   const letters = `parseFloat(getComputedStyle(${page}.body).fontSize)`, before = await js(letters), root = "document.documentElement";
