@@ -29,7 +29,7 @@ A lot needs a chance nobody can steer. The ledger had none: whoever writes a blo
 - **The words do not reach the jury yet.** The ledger has only their hash. Sending the parties' words to those drawn, the screen on which they answer, the reports waiting on phones and the hosts obeying a decision about an offer are the next task (2.97). Until then the switch must stay off.
 - **The authority can still decide everything itself** on the test chains, also while a case is open; the case then ends without a decision.
 - The board has no deadline for a stopped key move (ADR 0028).
-- The weight of the calls is counted by hand, not measured.
+- The weight of the calls, of a sealed heartbeat and of the update step that hands out the places is counted by hand. To be measured (`runtime/src/costs.rs`, ADR 0082, 0170) before the switch is turned on (2.97).
 - **Nothing in the ledger limits the sums a jury decides about.** A limit belongs to the circle-made chance, see the first point.
 
 ## Offene Fragen
