@@ -135,13 +135,13 @@ async function through(browser, net, found, look, languages, shots) {
   await open(6);
   await reads("Ada");
   await named();
-  const down = `${page}.scrollingElement.scrollTop`;
-  await js(`${down} = 90`);
+  const down = `document.querySelector("#viewer-shown iframe").contentDocument.scrollingElement.scrollTop`;
+  await js(`${down} = 40`);
   await pause(1300);
   await p.go("library");
   await open(6);
   await reads("Ada");
-  await until(`Math.abs(${down} - 90) < 12`, "the line where one stopped", 10);
+  await until(`Math.abs(${down} - 40) < 5`, "the line where one stopped", 10);
   await named();
   // It follows the app: larger letters, and light or dark.
   const letters = `parseFloat(getComputedStyle(${page}.body).fontSize)`, before = await js(letters), root = "document.documentElement";

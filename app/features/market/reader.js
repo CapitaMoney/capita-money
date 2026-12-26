@@ -66,7 +66,7 @@ function book(L, t, { book: b, parts, pictures, label, lang, place, setPlace }) 
   function dress() {
     const html = inside()?.documentElement;
     if (!html) return;
-    const at = share(), seen = scroller().clientHeight > 0;
+    const at = share(), seen = frame.offsetHeight > 0;
     html.classList.toggle("dark", getComputedStyle(el).colorScheme === "dark");
     html.style.fontSize = getComputedStyle(document.documentElement).fontSize;
     const s = scroller();
@@ -96,8 +96,8 @@ function book(L, t, { book: b, parts, pictures, label, lang, place, setPlace }) 
     on.disabled = nr === parts.length - 1;
   }
   function note() {
-    // A screen that is left is hidden first, and then nothing in it has a height.
-    if (!there || !scroller()?.clientHeight) return;
+    // A screen that is left is hidden first, and then the page stands at its top.
+    if (!there || !scroller() || !frame.offsetHeight) return;
     const at = share(), over = nr === parts.length - 1 && at > 0.995, now = over ? 0 : placeOf(nr, at);
     if (now !== noted) setPlace(noted = now);
   }
