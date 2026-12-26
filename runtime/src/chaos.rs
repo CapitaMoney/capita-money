@@ -131,6 +131,13 @@ impl Chaos {
             fewest: 1,
             ..crate::ratings::rules()
         });
+        // Every quarrel can go before a board or a jury (ADR 0191).
+        crate::configs::DecidersRules::set(&pallet_capita_deciders::Rules {
+            on: true,
+            jury_from: 8,
+            seats: 3,
+            ..crate::deciders::rules()
+        });
         Capita::catch_up_days();
         assert!(root(pallet_capita_works::Call::set_checker {
             service: 0,
@@ -809,6 +816,92 @@ pub(crate) fn pass(secs: u64) {
         hook("Petition hook", || crate::Petition::on_initialize(block));
         hook("Ratings hook", || crate::Ratings::on_initialize(block));
     }
+    shifts(to);
+}
+
+/// The shifts of the writers up to block `to` end, each with a chance.
+fn shifts(to: u32) {
+    use pallet_capita_writers::{Chance, CurrentShift, OnChance};
+    if !crate::configs::DecidersRules::get().on {
+        return;
+    }
+    let now = to / crate::HOURS;
+    while CurrentShift::<Runtime>::get() < now {
+        let shift = CurrentShift::<Runtime>::get();
+        CurrentShift::<Runtime>::put(shift + 1);
+        crate::deciders::Lots::on_chance(&Chance {
+            shift,
+            opened: 5,
+            mix: sp_io::hashing::blake2_256(&shift.encode()),
+        });
+    }
+}
+
+/// Somebody opens a case about whatever is there to decide, everybody asked
+/// answers or not, and the board changes now and then (ADR 0191). With a
+/// dice of its own: the storm around it stays the same.
+fn quarrels(seed: u64, step: u32) {
+    use pallet_capita_deciders::{Board, Cases, Subject, Subjects};
+    let dice = sp_io::hashing::blake2_256(&(seed, step).encode());
+    let members: Vec<AccountId> = pallet_capita::PlaceAt::<Runtime>::iter_values()
+        .map(|id| AccountId::from(id.0))
+        .collect();
+    if members.is_empty() {
+        return;
+    }
+    let some = |n: usize| members[usize::from(dice[n]) % members.len()].clone();
+    if Board::<Runtime>::get().is_empty() || dice[0] < 4 {
+        let mut board = vec![some(1), some(2), some(3)];
+        board.sort();
+        board.dedup();
+        let board = board.try_into().unwrap();
+        crate::Deciders::set_board(RuntimeOrigin::root(), board).unwrap();
+    }
+    let sales = pallet_capita_market::Purchases::<Runtime>::iter_keys().map(Subject::Sale);
+    let works = pallet_capita_works::Cases::<Runtime>::iter_keys().map(Subject::Work);
+    let moves = pallet_capita_credential::Moves::<Runtime>::iter_keys().map(Subject::Move);
+    let offer = std::iter::once(Subject::Offer([dice[4]; 32]));
+    let all = sales.chain(works).chain(moves).chain(offer);
+    for (n, subject) in all.enumerate() {
+        // Most quarrels end in the other ways.
+        if !dice[(n + 7) % 32].is_multiple_of(8) {
+            continue;
+        }
+        let Some(look) = crate::deciders::Quarrels::look(&subject) else {
+            continue;
+        };
+        let board = Board::<Runtime>::get();
+        let who = look.parties.first().or(board.first()).unwrap().clone();
+        let opened = crate::Deciders::open(
+            RuntimeOrigin::signed(who),
+            subject,
+            dice,
+            Default::default(),
+        );
+        assert!(opened.is_ok() || opened == Err(already()), "{opened:?}");
+    }
+    let open: Vec<_> = Cases::<Runtime>::iter().collect();
+    for (n, (subject, case)) in open.into_iter().enumerate() {
+        let asked: Vec<AccountId> = if case.seats == 0 {
+            Board::<Runtime>::get().into_inner()
+        } else {
+            case.votes.iter().map(|(who, _)| who.clone()).collect()
+        };
+        for (m, who) in asked.into_iter().enumerate() {
+            let lot = dice[(5 + n * 3 + m) % 32];
+            let answer = match lot % 18 {
+                0..=2 => Some(lot % case.answers),
+                3 => None,
+                _ => continue,
+            };
+            // Refused: answered already, a party, or it is decided.
+            let _ = crate::Deciders::answer(RuntimeOrigin::signed(who), subject.clone(), answer);
+        }
+    }
+}
+
+fn already() -> sp_runtime::DispatchError {
+    pallet_capita_deciders::Error::<Runtime>::OpenAlready.into()
 }
 
 /// What must hold whatever happened.
@@ -1031,6 +1124,9 @@ const EVERYTHING: &[&str] = &[
     "Works(Call::offer_many",
     "Works(Call::pack",
     "Works(Call::sanction",
+    "a case lapsed",
+    "a jury decided",
+    "the board decided",
 ];
 
 /// Writes the whole state, as `upgrade.rs` reads it: what a later runtime
@@ -1118,6 +1214,9 @@ fn storm(seed: u64, steps: u32) -> std::collections::BTreeMap<String, u32> {
                     .or_default() += 1;
                 chaos.say(format!("{who:?}: {name}\n      {result:?}"));
             }
+            if step % 4 == 0 {
+                quarrels(seed, step);
+            }
             // Looking at everything costs most of the time.
             if step % 3 > 0 {
                 continue;
@@ -1134,6 +1233,19 @@ fn storm(seed: u64, steps: u32) -> std::collections::BTreeMap<String, u32> {
         }
         if let Err(stuck) = nothing_is_stuck(&mut chaos) {
             panic!("seed {seed}, after the storm: {stuck}");
+        }
+        for event in frame_system::Pallet::<Runtime>::events() {
+            use pallet_capita_deciders::Event;
+            let name = match event.event {
+                crate::RuntimeEvent::Deciders(Event::Decided { jury: true, .. }) => {
+                    "a jury decided"
+                }
+                crate::RuntimeEvent::Deciders(Event::Decided { .. }) => "the board decided",
+                crate::RuntimeEvent::Deciders(Event::NotCarriedOut { .. }) => "not carried out",
+                crate::RuntimeEvent::Deciders(Event::Lapsed { .. }) => "a case lapsed",
+                _ => continue,
+            };
+            *done.entry(name.to_owned()).or_default() += 1;
         }
     });
     done

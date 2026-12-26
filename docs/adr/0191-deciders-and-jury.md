@@ -1,20 +1,39 @@
 # ADR 0191 – Who decides: a board, later a jury drawn by chance
 
-Status: DRAFT 2026-12-26 (task 7.7), being built. Rules 15, 27, 28, 42. Builds on [ADR 0028](0028-stopped-moves-and-locks.md), [ADR 0033](0033-layered-node-network.md), [ADR 0057](0057-escrow.md), [ADR 0058](0058-registry-of-works.md), [ADR 0161](0161-safety-of-files.md), [ADR 0184](0184-tour-statistics-report.md).
+Status: built 2026-12-26 (task 7.7), engine only and switched off (`deciders.on = false`). Rules 15, 27, 28, 42. Builds on [ADR 0028](0028-stopped-moves-and-locks.md), [ADR 0033](0033-layered-node-network.md), [ADR 0057](0057-escrow.md), [ADR 0058](0058-registry-of-works.md), [ADR 0161](0161-safety-of-files.md), [ADR 0170](0170-updates-over-many-blocks.md), [ADR 0184](0184-tour-statistics-report.md).
 
 ## Context
-Four doors wait for somebody who decides: a complaint on a sale (`Market.decide/forgive/sanction`), an objection or report about a work (`Works.decide/take_down/sanction/forgive`), a stopped key move (`Credential.decide_move`), a reported offer (`safety.deciders`, a signed notice). On the ledger all of them are the chain's root. Rule 27: a board until 1,000 verified members, then a jury of 5 drawn by chance, majority, no reward, decisions public without names. Rule 15: key moves stay with the board, from 10,000 members a second identity service.
+Four doors waited for somebody who decides: a complaint about a sale, an objection about a work, a stopped key move, a reported offer. On the ledger all of them were the chain's root. The owner's rules: a board until 1,000 verified members, then a jury of five drawn by chance, majority, no reward, decisions public without names (rule 27); key moves stay with the board, from 10,000 members a second identity service (rule 15).
 
-## Decision (design)
-1. **One pallet, `pallet-capita-deciders`,** holds cases: subject (sale, work case, taken work, key move, reported offer), parties, hash of the file on it, deadline, who decides, votes. It knows none of the four pallets: a trait `Subjects` (runtime) says whether a subject is open, who its parties are, and carries the verdict out with an origin of its own (`Origin::Decided`). The four `DeciderOrigin`/`BoardOrigin` become „root or Decided“.
-2. **Board:** a list of accounts set by root (empty = root alone, as today). Majority of the list.
-3. **Jury from `deciders.jury_from` (1,000) verified members on:** 5 drawn out of an index of verified members (list with places, a leaver's place is filled by the last: every member the same chance), parties left out, nobody in more than one open case. Who does not answer within `answer_within` is replaced by the next draw, at most `redraws` times; then the board. Majority of 5 ends it early (3 equal votes).
-4. **Chance that no writer of blocks steers.** The ledger has none today; a block's hash can be tried out by its writer. So: each heartbeat of a writer's node carries the hash of a secret for the next shift and opens the one of the shift before (commit, then reveal). The chance of a shift = hash over the opened secrets. A case is drawn with the chance of a shift whose secrets were all committed before the case was opened. What stays: whoever opens last can keep silent, one bit, at the price of counting as absent. Fewer than `min_secrets` opened: no draw in that shift, the next one.
-   Building notes: `Heartbeat` gets `opens: Option<[u8;32]>` + `seals: [u8;32]`; the seal lies in an own map of `pallets/writers` (`Seals: person -> (shift, hash)`, so `Candidate` needs no migration); a heartbeat that opens nothing although a seal lies there stores the new seal but does not count as online in that shift (silence costs a turn). `Mix: shift -> (count, xor of blake2_256(domain, shift, person, secret))`: xor, so the order of transactions says nothing; kept some shifts. The node keeps its secrets in its offchain store. Case opened in shift s → drawn in the first block of shift t+1 with `Mix(t)`, t > s the first with enough openings. The number of places n is noted when the case opens: places are drawn out of 0..n, so somebody who leaves or joins meanwhile changes one place, not the whole draw.
-   Index of verified members (`Places: u32 -> CoreId`, `PlaceOf`): own maps in `pallets/deciders`, kept by a hook where `pallets/capita` changes `VerifiedMembers`; filled for a running chain by a step in `OverBlocks` (ADR 0170), `spec_version` + 1.
-5. **All numbers are values** (`deciders.*` in `rules/alpha.toml`), `deciders.on = false`: with it off everything is as today.
-6. **Public without names:** the event says subject, verdict, hash of the reasons, how many of how many; the votes are cleared away at the end. Votes stand in old blocks under the accounts' keys: say so under limits.
-7. **Key moves:** always the board; `deciders.second_service_from` (10,000) a port for a second identity service, none connected.
+A lot needs a chance nobody can steer. The ledger had none: whoever writes a block can try out blocks until the hash suits them.
 
-## Left to do in the app
-Report notes signed anew when sent, cases for a juror (what the case needs, nothing else), outcomes in News.
+## Decision
+1. **One engine, `pallet-capita-deciders`.** A case has a subject, its parties, the hash of what was written, a time, and answers. The engine knows nothing of sales or works. The runtime says what waits for a decision and who is party to it, and carries the outcome out through the calls that were there before (`runtime/src/deciders.rs`). Those four stay as they were.
+2. **Who opens a case:** a party to it, or a member of the board. The ledger knows no offers, so only the board brings a reported offer and says whose it is. What is plainly forbidden the board takes down itself: nobody drawn by chance should have to look at it.
+3. **The board** is a list the authority names. More than half of those who are not party to the case.
+4. **The jury,** from `deciders.jury_from` members on: five places drawn. Never a party, never somebody locked or banned from selling, nobody on two cases at once. Who declines or says nothing for seven days makes room for the next one drawn; after two such rounds the board decides. All of it fits into the 60 days after which the Capita go back to the buyer; the rule file refuses other values.
+5. **The middle answer counts.** Answers stand on a scale (the seller is paid – the buyer gets it back – and it goes on the seller's record). The strictest answer more than half go along with is the decision. With two answers that is the majority; with three there is always one. It ends as soon as no missing answer can change it.
+6. **The chance** comes from the writers' nodes. Their hourly sign of life carries the seal (hash) of a random number and opens the number sealed an hour before. All opened numbers together are the chance of the hour. Nobody can choose theirs after seeing the others', since it was sealed before; registering anew within the hour does not help, since a seal is opened in exactly the next hour or never.
+7. **A lot is drawn with the chance of an hour that began after the seat became free,** in the first moment after that hour. Neither who opens a case nor who gives a seat up can choose the moment. Fewer than five opened numbers: no lot in that hour; after two days without one the board decides.
+8. **Every verified member has one place** (`PlaceAt`, `PlaceOf` in `pallet-capita`), without gaps, so each place is as likely as any other. The number of places is noted when the case opens. A running chain gets the places with the update (`ToV4`, over as many blocks as it takes).
+9. **Key moves go to the board, whatever the number of members.** The second identity service is a name in the rules (`deciders.second_service`); only "none" exists.
+10. **Public without names:** the outcome says what was decided and how many of how many went along with it. The case with its votes leaves the ledger's state.
+
+## Numbers
+`deciders.*` in `rules/alpha.toml`: 1,000 members, 5 seats, 7 days to answer, 2 days for a lot, 2 rounds, 5 opened numbers, 10 cases an hour. The owner's: 1,000, 5, 10,000. The others are Claude's defaults.
+
+## Limits
+- **Whoever opens last can stay silent.** That gives one other outcome per node, which they cannot choose, and costs the node its turn as a writer. Somebody with many verified persons and nodes has more tries. Under five nodes of different people no lot is drawn.
+- **Old blocks remember.** Who was drawn and what they answered stands in the blocks under the account's key. "Without names" holds for what the ledger shows, not for somebody who reads every block. A secret vote (as in the ballot, ADR 0035) would hide the answer.
+- **The words do not reach the jury yet.** The ledger has only their hash. Sending the parties' words to those drawn, the screen on which they answer, the reports waiting on phones and the hosts obeying a decision about an offer are the next task (2.97). Until then the switch must stay off.
+- **The authority can still decide everything itself** on the test chains, also while a case is open; the case then ends without a decision.
+- The board has no deadline for a stopped key move (ADR 0028).
+- The weight of the calls is counted by hand, not measured.
+- Who changes to a new key while on a jury is no longer reached there, counts as silent and is replaced.
+
+## Offene Fragen
+- Should answers of a jury be secret for good? Recommendation: yes, before the first jury sits; until 1,000 members the board decides anyway.
+- Who is on the board, and may its members see who reported? Recommendation: the board of the Verein, at least three; reporters stay unnamed also to the board unless they agree.
+
+## Tests
+`pallets/deciders/src/tests.rs`, `pallets/writers/src/tests.rs`; on the whole ledger `runtime/src/tests/deciders.rs` (real signs of life, real lot, real votes); the rehearsal's complaints go to the board; the storm (`runtime/src/chaos.rs`) opens and decides quarrels of all four kinds; save states of runtime 42 are taken over.
