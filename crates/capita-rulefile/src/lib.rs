@@ -2263,6 +2263,10 @@ impl RuleSet {
         let all = round
             .saturating_mul(u64::from(d.redraws.value).saturating_add(1))
             .saturating_add(7 * 86_400);
+        // Also while it is off: a chain looks as far back at every shift.
+        if all > 90 * 86_400 {
+            return Err(Error::at("deciders.redraws", "all rounds within 90 days"));
+        }
         if d.on.value && all > self.market.escrow.max_hold.value.0.secs() {
             return Err(Error::at(
                 "deciders.redraws",

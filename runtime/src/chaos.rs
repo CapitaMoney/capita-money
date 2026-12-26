@@ -1247,7 +1247,6 @@ fn storm(seed: u64, steps: u32) -> std::collections::BTreeMap<String, u32> {
                     "a jury decided"
                 }
                 crate::RuntimeEvent::Deciders(Event::Decided { .. }) => "the board decided",
-                crate::RuntimeEvent::Deciders(Event::NotCarriedOut { .. }) => "not carried out",
                 crate::RuntimeEvent::Deciders(Event::Lapsed { .. }) => "a case lapsed",
                 _ => continue,
             };

@@ -30,7 +30,7 @@ A lot needs a chance nobody can steer. The ledger had none: whoever writes a blo
 - **The authority can still decide everything itself** on the test chains, also while a case is open; the case then ends without a decision.
 - The board has no deadline for a stopped key move (ADR 0028).
 - The weight of the calls is counted by hand, not measured.
-- Who changes to a new key while on a jury is no longer reached there, counts as silent and is replaced.
+- **Nothing in the ledger limits the sums a jury decides about.** A limit belongs to the circle-made chance, see the first point.
 
 ## Offene Fragen
 - Should answers of a jury be secret for good? Recommendation: yes, before the first jury sits; until 1,000 members the board decides anyway.
@@ -38,7 +38,7 @@ A lot needs a chance nobody can steer. The ledger had none: whoever writes a blo
 - May the chance come from the writers' nodes alone? Recommendation: yes for the start; before juries decide about large sums, a chance made by a circle.
 
 ## Review
-A review with fresh eyes (2026-12-26) found eleven gaps, all closed and tested: a new key on one's own case, one of two votes enough for the mildest answer, answers passing on to another key move, a few people keeping all members busy, declining without end, deadlines slipping behind the board's cases, too low a declared cost.
+A review with fresh eyes (2026-12-26) found eleven gaps. One is accepted and stands under limits (keeping a number back). The others are closed and tested: a new key on one's own case, one of two votes enough for the mildest answer, answers passing on to another key move, a few people keeping all members busy, declining without end, deadlines slipping behind the board's cases, too low a declared cost. A second look found three small ones, closed too.
 
 ## Tests
 `pallets/deciders/src/tests.rs`, `pallets/writers/src/tests.rs`; on the whole ledger `runtime/src/tests/deciders.rs` (real signs of life, real lot, real votes); the rehearsal's complaints go to the board; the storm (`runtime/src/chaos.rs`) opens and decides quarrels of all four kinds; save states of runtime 42 are taken over.

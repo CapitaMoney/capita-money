@@ -217,7 +217,6 @@ pub fn tally(votes: &[u8], seats: usize, answers: u8) -> Option<u8> {
 pub mod pallet {
     use super::*;
     use frame_support::pallet_prelude::*;
-    use frame_support::storage::with_storage_layer;
     use frame_system::pallet_prelude::*;
 
     /// A case of this ledger.
@@ -301,12 +300,6 @@ pub mod pallet {
         },
         /// The subject was settled in another way: nothing left to decide.
         Lapsed { subject: SubjectOf<T> },
-        /// The decision could not be carried out; the case stays open for
-        /// the board.
-        NotCarriedOut {
-            subject: SubjectOf<T>,
-            error: DispatchError,
-        },
     }
 
     #[pallet::error]
@@ -483,8 +476,7 @@ pub mod pallet {
                     Self::due_in(&subject, &mut case, due);
                 }
             }
-            Self::finish(subject, case);
-            Ok(())
+            Self::finish(subject, case)
         }
 
         /// Take a case off the ledger whose subject was settled in another
@@ -633,10 +625,10 @@ pub mod pallet {
         }
 
         /// Carries the decision out if there is one; else keeps the case.
-        fn finish(subject: SubjectOf<T>, case: CaseOf<T>) {
+        fn finish(subject: SubjectOf<T>, case: CaseOf<T>) -> DispatchResult {
             if !Self::still(&subject, &case) {
                 Self::lapsed(&subject, &case);
-                return;
+                return Ok(());
             }
             let jury = case.seats > 0;
             let (votes, seats): (Vec<u8>, usize) = if jury {
@@ -660,18 +652,11 @@ pub mod pallet {
             };
             let Some(answer) = tally(&votes, seats, case.answers) else {
                 Cases::<T>::insert(&subject, case);
-                return;
+                return Ok(());
             };
-            if let Err(error) =
-                with_storage_layer(|| T::Subjects::carry_out(&subject, answer, case.file))
-            {
-                Self::deposit_event(Event::NotCarriedOut {
-                    subject: subject.clone(),
-                    error,
-                });
-                Self::to_board(subject, case);
-                return;
-            }
+            // Refused, for example while the ledger catches up after a halt:
+            // the answer is not taken, and whoever gave it sends it again.
+            T::Subjects::carry_out(&subject, answer, case.file)?;
             Self::close(&subject, &case);
             if let Subject::Offer(hash) = &subject {
                 Offers::<T>::insert(hash, answer);
@@ -694,6 +679,7 @@ pub mod pallet {
                 seats: u32::try_from(seats).unwrap_or(u32::MAX),
                 jury,
             });
+            Ok(())
         }
 
         /// What is due by the shift now, at most `most` cases.
@@ -755,6 +741,10 @@ pub mod pallet {
                 Waiting::<T>::remove(since, &subject);
                 return;
             };
+            if !Self::still(&subject, &case) {
+                Self::lapsed(&subject, &case);
+                return;
+            }
             // Of a shift that was running when the seat became free, part of
             // the chance was known: who opened the case, or gave the seat
             // up, could have chosen the moment.

@@ -383,14 +383,14 @@ fn a_settled_subject_and_a_failed_outcome_leave_nothing_behind() {
         assert_ok!(open(BUYER, &SALE));
         shifts(2);
         FAILS.with(|f| *f.borrow_mut() = true);
-        for member in &jury()[..3] {
-            assert_ok!(answer(*member, Some(1)));
-        }
-        // the board has it now
-        assert_eq!(Cases::<Test>::get(SALE).unwrap().seats, 0);
+        let three = jury();
+        assert_ok!(answer(three[0], Some(1)));
+        assert_ok!(answer(three[1], Some(1)));
+        // refused for the moment: nothing is lost, the last one tries again
+        assert!(answer(three[2], Some(1)).is_err());
+        assert_eq!(jury().len(), 5);
         FAILS.with(|f| *f.borrow_mut() = false);
-        assert_ok!(answer(51, Some(1)));
-        assert_ok!(answer(52, Some(1)));
+        assert_ok!(answer(three[2], Some(1)));
         assert_eq!(done(), vec![(SALE, 1)]);
     });
 }
@@ -489,6 +489,17 @@ fn however_often_somebody_declines_the_board_has_it_in_the_end() {
         }
         assert!(declined > 100);
         assert_eq!(last - 10, 3 * (168 + 48));
+    });
+}
+
+#[test]
+fn nobody_is_drawn_for_what_is_settled_already() {
+    run(|| {
+        assert_ok!(open(BUYER, &SALE));
+        settle(&SALE);
+        shifts(2);
+        assert_eq!(Sits::<Test>::iter().count(), 0);
+        assert!(Cases::<Test>::get(SALE).is_none());
     });
 }
 
