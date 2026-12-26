@@ -62,7 +62,7 @@ export const html = `
     <button class="back" data-back aria-label="Back">‹</button>
     <h2 id="doc-title">Your document</h2>
     <p class="sub" id="doc-for" hidden></p>
-    <div class="row seg" role="group" aria-label="Document">
+    <div class="row" role="group" aria-label="Document">
       <button class="btn small" type="button" data-doc="passport" aria-pressed="true">Passport</button>
       <button class="btn small" type="button" data-doc="card" aria-pressed="false">ID card</button>
     </div>
@@ -85,7 +85,7 @@ export const html = `
       <p class="fine" id="doc-print">Your phone keeps a print of your face from the chip, so that only you can vote with it. It never leaves this phone.</p>
       <p class="fine" id="doc-print-theirs" hidden>Their phone gets a print of their face from the chip, so that only they can vote with it. It travels sealed; this phone keeps nothing.</p>
       <!-- face dedup (ADR 0030): only when the identity service has it on -->
-      <label class="consent" id="doc-dedup" hidden>
+      <label class="choice" id="doc-dedup" hidden>
         <input type="checkbox" id="doc-dedup-yes">
         <span>I agree: the identity service keeps a sealed print of the face on the document's chip, to find a second account of the same person. No photo, no name. It is forgotten when the account closes.</span>
       </label>

@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Pages of the content packages (core/md.js puts only these elements). */
-.md h3, .md h4, .md h5 { margin: 1.2em 0 0.4em; }
-.md ul, .md ol { padding-inline-start: 1.4em; }
-.md li { margin: 0.3em 0; }
-.md blockquote { margin: 0.8em 0; padding-inline-start: 0.9em; border-inline-start: 3px solid currentColor; opacity: 0.85; }
+.md > * + * { margin-top: var(--gap-3); }
+.md :is(h3, h4, h5) { margin: var(--gap-5) 0 0; font-size: var(--size-lead); }
+.md :is(ul, ol) { margin-bottom: 0; padding-inline-start: var(--gap-5); }
+.md li { margin: var(--gap-1) 0; }
+.md blockquote { margin-inline: 0; padding-inline-start: var(--gap-4); border-inline-start: 3px solid var(--linie-stark); }
 .md pre { white-space: pre-wrap; overflow-wrap: anywhere; }
-.help-pages li { list-style: none; }

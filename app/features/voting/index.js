@@ -369,7 +369,7 @@ export function install(core) {
     if (!open) return paintResult(p, result);
     const type = p.max === 1 ? "radio" : "checkbox";
     p.options.forEach((text, i) => {
-      const label = Object.assign(document.createElement("label"), { className: "vote-choice" });
+      const label = Object.assign(document.createElement("label"), { className: "choice" });
       const input = Object.assign(document.createElement("input"), { type, name: "poll-choice", value: String(i) });
       label.append(input, document.createTextNode(optionWords(text)));
       box.append(label);

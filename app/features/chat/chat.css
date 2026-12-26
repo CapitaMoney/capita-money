@@ -1,22 +1,18 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* The chat (ADR 0070): plain on purpose, the interface concept (task 2.1) replaces it. */
-.chat-lines { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
-.chat-lines li { max-width: 88%; align-self: flex-start; padding: 8px 12px; border: 1px solid var(--linie-stark);
+/* The chat (ADR 0070): what was said, a call. */
+.chat-lines { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--gap-2); }
+.chat-lines li { max-width: 88%; align-self: flex-start; padding: var(--gap-2) var(--gap-3); border: 1px solid var(--linie-stark);
   border-radius: var(--rund); background: var(--flaeche-ruhig); white-space: pre-wrap; overflow-wrap: anywhere; cursor: pointer; }
-.chat-lines li.mine { align-self: flex-end; }
-.chat-lines li .when { display: block; font-size: .75rem; color: var(--leise); }
-.chat-quote { display: block; border-inline-start: 3px solid var(--linie-stark); padding-inline-start: 8px; margin-bottom: 4px;
-  font-size: .85rem; color: var(--leise); }
-.chat-by { display: block; font-size: .8rem; color: var(--leise); }
-.chat-tick { color: var(--akzent); margin-inline-start: 4px; font-weight: 700; }
+.chat-lines li.mine { align-self: flex-end; background: var(--feld); }
+.chat-lines li :is(.when, .fine) { display: block; font-size: var(--size-small); color: var(--leise); }
+.chat-quote { display: block; border-inline-start: 3px solid var(--linie-stark); padding-inline-start: var(--gap-2); margin-bottom: var(--gap-1);
+  font-size: var(--size-note); color: var(--leise); }
+.chat-tick { color: var(--akzent); margin-inline-start: var(--gap-1); font-weight: 600; }
 /* Who asks, then what is known of them, then yes and no: below each other, for narrow screens and large letters. */
-#chats-asking li, #room-asking li { flex-direction: column; align-items: stretch; gap: 6px; }
-#chats-asking li p, #room-asking li p { margin: 0; text-align: start; }
+#chats-asking li, #room-asking li { flex-direction: column; align-items: stretch; gap: var(--gap-2); }
 #room-guests .btn { flex: none; }
-.chat-choice { display: flex; align-items: center; gap: 10px; padding: 10px 2px; text-align: start; }
 #chat-form { flex: none; }
-#chat-text { font: 400 1.05rem/1.4 var(--schrift); min-height: 3.2em; margin-top: 0; resize: vertical; }
-.call-view { position: relative; width: 100%; aspect-ratio: 3 / 4; background: #000; border-radius: var(--rund); overflow: hidden; }
+#chat-text { min-height: calc(2 * var(--touch)); }
+.call-view { position: relative; width: 100%; aspect-ratio: 3 / 4; background: var(--always-dark); border-radius: var(--rund); overflow: hidden; }
 #call-theirs { width: 100%; height: 100%; object-fit: cover; }
-#call-mine { position: absolute; inset-inline-end: 8px; bottom: 8px; width: 28%; border-radius: 8px; transform: scaleX(-1); }
-#call-switches .btn[aria-pressed="true"] { border-width: 3px; }
+#call-mine { position: absolute; inset-inline-end: var(--gap-2); bottom: var(--gap-2); width: 28%; border-radius: var(--rund); transform: scaleX(-1); }

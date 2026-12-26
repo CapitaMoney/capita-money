@@ -57,9 +57,9 @@ export const html = `
     <div class="qr" id="chatcode-qr" role="img" aria-label="Your chat code"></div>
     <p class="sub" id="chatcode-state"></p>
     <button class="btn primary" id="chatcode-scan">Scan their code</button>
-    <label class="chat-choice"><input type="checkbox" id="chatcode-only"> Only verified people may ask me</label>
+    <label class="choice"><input type="checkbox" id="chatcode-only"> Only verified people may ask me</label>
     <div id="chatcode-direct" hidden>
-      <label class="chat-choice"><input type="checkbox" id="chatcode-direct-on" aria-describedby="chatcode-direct-fine"> Direct connections</label>
+      <label class="choice"><input type="checkbox" id="chatcode-direct-on" aria-describedby="chatcode-direct-fine"> Direct connections</label>
       <p class="fine" id="chatcode-direct-fine">Messages then go straight from phone to phone where that is possible, if the other person has this on as well. The people you chat with learn your internet addresses, and so do the computers that keep letters for you and for those you write to or ask. A VPN may not hide them.</p>
     </div>
     <form id="chatcode-rename" autocomplete="off" hidden>
@@ -76,9 +76,9 @@ export const html = `
     <form id="room-form" autocomplete="off">
       <input class="field small" id="room-title" maxlength="40" aria-label="The name of the room" placeholder="The name of the room" required>
       <p class="label">Who may come in?</p>
-      <label class="chat-choice"><input type="radio" name="room-kind" value="all" checked> Everybody</label>
-      <label class="chat-choice" id="room-verified"><input type="radio" name="room-kind" value="verified"> Verified people only</label>
-      <label class="chat-choice" id="room-unverified"><input type="radio" name="room-kind" value="unverified"> Only people who are not verified</label>
+      <label class="choice"><input type="radio" name="room-kind" value="all" checked> Everybody</label>
+      <label class="choice" id="room-verified"><input type="radio" name="room-kind" value="verified"> Verified people only</label>
+      <label class="choice" id="room-unverified"><input type="radio" name="room-kind" value="unverified"> Only people who are not verified</label>
       <p class="fine">Minors come only into rooms for verified people.</p>
       <button class="btn primary" type="submit">Open the room</button>
     </form>
@@ -601,7 +601,7 @@ export function install(core) {
       li.dataset.n = m.n;
       if (m.from) {
         const from = named(m.from);
-        from.className = "chat-by";
+        from.className = "fine";
         const said = worth(m.from);
         if (said) from.append(` · ${said}`);
         li.append(from);

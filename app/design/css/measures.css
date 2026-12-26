@@ -1,0 +1,77 @@
+/* SPDX-License-Identifier: AGPL-3.0-only
+   The app's measures (ADR 0185): one scale for letters, spaces, corners and
+   heights, and the few colours the websites do not need. What the app and the
+   websites share – colours, background, fonts – is in tokens.css beside it.
+   No other style says a colour or a size of its own (tests/looks.test.mjs). */
+
+:root {
+  /* letters: they grow with A− A+ */
+  --size-root: clamp(100%, .9rem + .25vw, 118%);
+  --size-small: .82rem;    /* what stands below a thing, labels */
+  --size-note: .92rem;     /* a remark, small buttons */
+  --size-text: 1.0625rem;
+  --size-lead: 1.2rem;     /* a leading sentence, the name of a card, what one types */
+  --size-title: 1.6rem;    /* the title of a screen, keys, a figure */
+  --size-head: 2.4rem;     /* the name of the app, the number on the wheel */
+  --size-sum: 3.7rem;      /* the balance */
+  --size-huge: 5.2rem;     /* an amount alone on its screen */
+  --line-tight: 1.25;
+  --line-text: 1.5;
+  --track: .02em;          /* between the letters of an amount's unit */
+
+  /* spaces: fixed, so that large letters keep the room */
+  --gap-1: 4px;
+  --gap-2: 8px;
+  --gap-3: 12px;
+  --gap-4: 16px;
+  --gap-5: 24px;
+
+  /* corners: --rund (tokens.css) for boxes, this for chips and dots */
+  --round: 999px;
+
+  /* what a finger hits */
+  --touch: 44px;
+  --button: 54px;
+
+  /* the fixed bars: nearly fixed letters, they must fit on the narrowest phone */
+  --bar: 56px;
+  --bar-tool: 30px;
+  --bar-name: 18px;
+  --bar-sign: 22px;
+  --bar-back: 32px;
+  --bar-small: 13px;
+  --bar-word: clamp(11px, .68rem, 13px);
+  --bar-line: clamp(12px, .8rem, 15px);
+  --bar-count: 11px;
+
+  /* widths */
+  --column: 30rem;         /* a screen */
+  --column-open: 38rem;    /* the open item on a wide screen */
+  --column-list: 24rem;    /* the list beside it */
+  --columns: 66rem;        /* both */
+  --rail: 6rem;            /* the rooms at the side */
+  --tile-small: 5.5rem;    /* the least width of things beside each other */
+  --tile: 7rem;
+  --tile-wide: 9rem;
+
+  /* pictures */
+  --icon: 24px;
+  --thumb: 3.5rem;
+  --thumb-large: 6.5rem;
+  --mark: 96px;            /* the round sign on a screen that says how it went */
+  --code: 280px;           /* a code to be scanned */
+
+  /* colours: the rest is in tokens.css */
+  --good: #2f6b24;
+  --warn: #8f3d00;
+  --sheet: #fffdf8;        /* a page of a book */
+  --sheet-text: #1d1b18;
+  --always-light: #fffdf8; /* light in the dark, too: codes, printed pages */
+  --always-dark: #000;     /* dark in the light, too: film, camera, calls */
+}
+html[data-paneel="ruhig-dunkel"] {
+  --good: #b7e39a;
+  --warn: #ffcb85;
+  --sheet: #16181b;
+  --sheet-text: #e4e2dc;
+}

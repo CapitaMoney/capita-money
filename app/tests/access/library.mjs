@@ -151,7 +151,7 @@ async function through(browser, net, found, look, languages, shots) {
   // It follows the app: larger letters, and light or dark.
   const letters = `parseFloat(getComputedStyle(${page}.body).fontSize)`, before = await js(letters), root = "document.documentElement";
   await js(`[window.__was, ${root}.dataset.paneel, ${root}.style.fontSize] = [[${root}.dataset.paneel, ${root}.style.fontSize], "ruhig-dunkel", "150%"]`);
-  await until(`${letters} > ${before} * 1.2 && ${page}.documentElement.classList.contains("dark")`, "the book that follows the app");
+  await until(`${letters} > ${before} * 1.2 && ${page}.documentElement.style.colorScheme === "dark"`, "the book that follows the app");
   await js(`(() => { const s = document.querySelector("#viewer-shown select"); s.value = "1"; s.dispatchEvent(new Event("change")); })()`);
   await reads("oil");
   await looked("viewer, a book in the dark");

@@ -188,7 +188,7 @@ export function files(ctx) {
       $("#packages-ideas").replaceChildren(...ideas.map((p) => core.ui.row(() => propose(p), L.el("span", "words", t("{n} files", { n: p.works.length })), L.el("span", "c", t("{amount} {units}", { amount: L.amount(p.price) })))));
       const was = chosen();
       $("#packages-form").hidden = works.length < 2;
-      $("#packages-works").replaceChildren(...works.map((w) => L.make("label", { className: "consent" }, L.make("input", { type: "checkbox", value: w.id, checked: was.includes(w.id) }), L.el("span", "", `${w.title} · ${L.amount(w.price)}`))));
+      $("#packages-works").replaceChildren(...works.map((w) => L.make("label", { className: "choice" }, L.make("input", { type: "checkbox", value: w.id, checked: was.includes(w.id) }), L.el("span", "", `${w.title} · ${L.amount(w.price)}`))));
       together();
       // -------------------------------------------------------- listening tickets
       const ready = songs.filter((s) => s.ready).length, there = own.some((o) => o.offer.ticket && !o.removed);

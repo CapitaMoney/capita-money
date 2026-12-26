@@ -13,9 +13,11 @@ import { reading } from "./goods.js";
 
 const ZOOMS = [1, 1.5, 2, 3, 4];
 const POLICY = "default-src 'none'; img-src blob:; style-src 'unsafe-inline'";
-const STYLE = `html{background:#fffdf8;color:#1d1b18;-webkit-text-size-adjust:none;text-size-adjust:none}html.dark{background:#16181b;color:#e4e2dc;color-scheme:dark}
+// The frame takes no style from the app: dress() hands it the colours of the design (measures.css, ADR 0185).
+const COLOURS = ["--sheet", "--sheet-text", "--always-light"];
+const STYLE = `html{background:var(--sheet);color:var(--sheet-text);-webkit-text-size-adjust:none;text-size-adjust:none}
 body{margin:0;padding:1em 1.1em 3em;font-family:Georgia,"Noto Serif",serif;line-height:1.55;overflow-wrap:break-word}
-img{max-width:100%;max-height:92vh;height:auto}html.dark img{background:#fffdf8}pre{white-space:pre-wrap}figure{margin:1em 0}td,th{padding:.2em .5em;text-align:start;vertical-align:top}h1,h2,h3{line-height:1.25}`;
+img{max-width:100%;max-height:92vh;height:auto;background:var(--always-light)}pre{white-space:pre-wrap}figure{margin:1em 0}td,th{padding:.2em .5em;text-align:start;vertical-align:top}h1,h2,h3{line-height:1.25}`;
 const RIGHT_TO_LEFT = /^(ar|arc|ckb|dv|fa|he|iw|ps|sd|ug|ur|yi)(-|$)/i;
 /** A bank card is 53.98 mm high everywhere (ISO 7810): it measures the screen. */
 const CARD = 53.98, INCH = 25.4;
@@ -68,7 +70,9 @@ function book(L, t, { book: b, parts, pictures, label, lang, place, setPlace }) 
     const html = inside()?.documentElement;
     if (!html) return;
     const at = share(), seen = frame.offsetHeight > 0;
-    html.classList.toggle("dark", getComputedStyle(el).colorScheme === "dark");
+    const look = getComputedStyle(el);
+    html.style.colorScheme = look.colorScheme;
+    for (const c of COLOURS) html.style.setProperty(c, look.getPropertyValue(c));
     html.style.fontSize = getComputedStyle(document.documentElement).fontSize;
     const s = scroller();
     if (seen) s.scrollTop = at * (s.scrollHeight - s.clientHeight);
@@ -116,7 +120,7 @@ function book(L, t, { book: b, parts, pictures, label, lang, place, setPlace }) 
   const turn = L.el("div", "playing turn");
   turn.append(back, on);
   turn.hidden = parts.length < 2;
-  el.append(...[b.author && L.el("p", "sub start", b.author), list, hold, turn, where, b.leftOut && L.el("p", "fine", t("Some pictures, sounds or films of this book are not shown here. A saved copy has them."))].filter(Boolean));
+  el.append(...[b.author && L.el("p", "sub", b.author), list, hold, turn, where, b.leftOut && L.el("p", "fine", t("Some pictures, sounds or films of this book are not shown here. A saved copy has them."))].filter(Boolean));
   go(nr, { down: (place % 1000) / 1000 });
   // No listener in the frame: without scripts, some browsers do not call it.
   const clock = setInterval(note, NOTE), looks = new MutationObserver(dress);

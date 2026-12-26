@@ -130,7 +130,7 @@ export const html = `
     <button class="back" data-back aria-label="Back">‹</button>
     <h2>History</h2>
     <!-- task 2.41: this year by kind (money-flows.md) -->
-    <div class="overview" id="overview"></div>
+    <div id="overview"></div>
     <h3 class="section">Every line</h3>
     <ul class="list" id="all"></ul>
   </section>`;
@@ -150,14 +150,14 @@ export const parts = {
     <!-- the next {units}: what is coming, nothing to do -->
     <div id="next" hidden>
       <h3 class="section" id="next-title"></h3>
-      <p class="sub start" id="next-text"></p>
+      <p class="sub" id="next-text"></p>
     </div>`,
   "home.bottom": `
     <h3 class="section">Recent</h3>
     <ul class="list" id="recent"></ul>
     <button class="link" data-go="history">See all</button>`,
   "you.top": `
-    <p class="sub start" id="verified-until"></p>
+    <p class="sub" id="verified-until"></p>
     <button class="btn primary" id="you-verify" data-go="verify" hidden>Verify</button>`,
   "settings.about": `
       <label class="label" for="home-country">Where you live</label>
@@ -168,7 +168,7 @@ export const parts = {
   "settings.more": `
     <div class="card demo" id="settings-demo">
       <p class="label">Demo</p>
-      <div class="row wrap">
+      <div class="row">
         <button class="btn small" id="demo-pay">A friend pays you 2 {units}</button>
         <button class="btn small" id="demo-week">One week later</button>
         <button class="btn small" id="demo-reset">Start again</button>

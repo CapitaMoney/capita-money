@@ -7,7 +7,7 @@ const buying = `
   <section class="screen" data-screen="market">
     <h2>Market</h2>
     <p>What people make, no longer need or can do for you.</p>
-    <p class="card muted" id="market-closed" hidden>Buying and selling open later. Look around, and get your own things ready if you like.</p>
+    <p class="card" id="market-closed" hidden>Buying and selling open later. Look around, and get your own things ready if you like.</p>
     <form class="find" id="market-find" role="search">
       <input class="field small" id="market-words" type="search" maxlength="80" enterkeyhint="search" aria-label="What are you looking for?" placeholder="e.g. bicycle">
       <button class="btn small" type="submit">Search</button>
@@ -63,7 +63,7 @@ const buying = `
     <div class="amount mid" id="offer-price"></div>
     <p class="fine" id="offer-local"></p>
     <p class="fine" id="offer-had" hidden></p>
-    <p class="sub start" id="offer-line"></p>
+    <p class="sub" id="offer-line"></p>
     <p class="long" id="offer-text"></p>
     <div id="offer-sample" hidden>
       <button class="btn" id="offer-listen">Free sample</button>
@@ -166,7 +166,7 @@ const buying = `
       <h3 class="section">Listening tickets</h3>
       <ul class="list pick offers" id="library-tickets"></ul>
     </div>
-    <p class="card muted" id="library-elsewhere" hidden></p>
+    <p class="card" id="library-elsewhere" hidden></p>
     <button class="link" id="library-reported" data-go="reports" hidden></button>
     <div class="grow"></div>
     <button class="btn" data-go="bring">Bought on another phone</button>
@@ -199,9 +199,9 @@ const buying = `
       <p class="fine" id="bring-lost" role="status"></p>
       <button class="btn" id="bring-ask" hidden>Ask the sellers</button>
     </div>
-    <div class="card muted">
+    <div class="card">
       <p class="label">What does not come back without the old phone</p>
-      <ul class="plain">
+      <ul>
         <li>Files bought long ago: about a month after a purchase is settled, nobody can prove it any more.</li>
         <li>Files whose seller has left, or which the market no longer keeps.</li>
         <li>Listening tickets, and words or links a seller sent you.</li>
@@ -214,11 +214,11 @@ const buying = `
     ${back}
     <h2>Pass files on to others</h2>
     <p>Many people often want the same song at the same time. If your phone passes on what it has loaded, the market needs fewer computers, and everybody gets it sooner.</p>
-    <label class="consent" id="passing-box" data-lock="closed"><input type="checkbox" id="passing-on"><span>Pass files on from this phone</span></label>
+    <label class="choice" id="passing-box" data-lock="closed"><input type="checkbox" id="passing-on"><span>Pass files on from this phone</span></label>
     <p class="fine" id="passing-note">This opens later. Until then nothing is passed on.</p>
     <div class="card">
       <p class="label">What it would do</p>
-      <ul class="plain">
+      <ul>
         <li>Only on Wi-Fi and only while the phone is charging.</li>
         <li>Only locked files and free samples, never something you have opened. Without a key nobody can use a locked file, and a key is never passed on.</li>
         <li>Whoever loads from you can see the internet address of your phone, and that it has this file. Not your name.</li>
@@ -230,7 +230,7 @@ const buying = `
   <section class="screen" data-screen="viewer">
     ${back}
     <h2 id="viewer-title"></h2>
-    <p class="sub start" id="viewer-part"></p>
+    <p class="sub" id="viewer-part"></p>
     <p class="fine" id="viewer-note" role="status"></p>
     <progress id="viewer-load" max="1" value="0" aria-label="How much of it is here" hidden></progress>
     <button class="btn" id="viewer-again" hidden>Try again</button>
@@ -248,7 +248,7 @@ const buying = `
   <section class="screen" data-screen="player">
     ${back}
     <h2 id="player-title"></h2>
-    <p class="sub start" id="player-part"></p>
+    <p class="sub" id="player-part"></p>
     <progress id="player-load" max="1" value="0" aria-label="How much of it is here" hidden></progress>
     <div id="player-box" hidden>
       <input type="range" id="player-at" min="0" max="1" step="1" value="0" aria-label="Where you are in it">
@@ -323,7 +323,7 @@ const selling = `
     <form class="fields" id="sell-form" hidden>
       <!-- What the camera found goes in here and may be changed (quick.js, ADR 0187). -->
       <p class="fine" id="sell-turn" role="status" hidden></p>
-      <div class="seg" id="sell-gift" role="group" aria-label="Sell it or give it away?" hidden>
+      <div class="row" id="sell-gift" role="group" aria-label="Sell it or give it away?" hidden>
         <button class="btn" type="button" data-gift="">Sell it</button>
         <button class="btn" type="button" data-gift="1">Give it away</button>
       </div>
@@ -374,7 +374,7 @@ const selling = `
       </details>
       <label class="label" for="sell-text" id="sell-text-label">Tell more (if you like)</label>
       <textarea class="field small" id="sell-text" rows="4" maxlength="4000"></textarea>
-      <label class="consent"><input type="checkbox" id="sell-true"><span id="sell-true-word">It is mine to sell, I describe it truly, and it is nothing forbidden.</span></label>
+      <label class="choice"><input type="checkbox" id="sell-true"><span id="sell-true-word">It is mine to sell, I describe it truly, and it is nothing forbidden.</span></label>
       <p class="warn" id="sell-doubt" hidden></p>
       <p class="fine" id="sell-note" role="status"></p>
       <button class="btn primary" id="sell-go" type="submit"></button>
@@ -410,14 +410,14 @@ const selling = `
     ${back}
     <h2>Sell files</h2>
     <p>Pick as many as you like. Each is made ready on this phone, compared with other works, and locked until somebody buys it.</p>
-    <p class="card muted" id="upload-state" hidden></p>
+    <p class="card" id="upload-state" hidden></p>
     <form class="fields" id="upload-form">
       <label class="btn primary file" id="upload-button"><span id="upload-word">Pick files</span><input id="upload-files" type="file" multiple></label>
       <p class="fine" id="upload-picked" role="status"></p>
       <div id="upload-all" hidden>
         <label class="label" for="upload-price">Price of each, in {units}</label>
         <input class="field small" id="upload-price" type="text" inputmode="decimal" maxlength="12" autocomplete="off">
-        <label class="consent" id="upload-step-box"><input type="checkbox" id="upload-step"><span id="upload-step-word"></span></label>
+        <label class="choice" id="upload-step-box"><input type="checkbox" id="upload-step"><span id="upload-step-word"></span></label>
         <label class="label" for="upload-category">Category</label>
         <select class="field small" id="upload-category"></select>
         <label class="label" for="upload-label">Only a piece of something, or not finished?</label>
@@ -426,8 +426,8 @@ const selling = `
         <select class="field small" id="upload-age"></select>
         <label class="label" for="upload-text">Tell more (if you like)</label>
         <textarea class="field small" id="upload-text" rows="3" maxlength="4000"></textarea>
-        <label class="consent"><input type="checkbox" id="upload-sample" checked><span>With a free sample: 30 seconds, or a small picture</span></label>
-        <label class="consent"><input type="checkbox" id="upload-true"><span>I made it or may sell it, I describe it truly, and it is nothing forbidden.</span></label>
+        <label class="choice"><input type="checkbox" id="upload-sample" checked><span>With a free sample: 30 seconds, or a small picture</span></label>
+        <label class="choice"><input type="checkbox" id="upload-true"><span>I made it or may sell it, I describe it truly, and it is nothing forbidden.</span></label>
         <button class="btn primary" id="upload-add" type="submit"></button>
       </div>
       <p class="fine" id="upload-note" role="status"></p>
@@ -490,7 +490,7 @@ const selling = `
       <label class="label" for="packages-price">Price, in {units}</label>
       <input class="field small" id="packages-price" type="text" inputmode="decimal" maxlength="12" autocomplete="off">
       <p class="fine" id="packages-alone" role="status"></p>
-      <label class="consent"><input type="checkbox" id="packages-true"><span>I made it or may sell it, I describe it truly, and it is nothing forbidden.</span></label>
+      <label class="choice"><input type="checkbox" id="packages-true"><span>I made it or may sell it, I describe it truly, and it is nothing forbidden.</span></label>
       <button class="btn primary" id="packages-go" type="submit">Put the package on the shelf</button>
     </form>
     <div id="tickets-box" hidden>

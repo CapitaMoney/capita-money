@@ -28,7 +28,7 @@ export const html = `
       <p>They open Verify and choose “Use a phone”. Scan the code they show – it can be your own laptop too.</p>
       <button class="btn primary" id="helper-scan">Scan their code</button>
     </div>
-    <div class="card muted">
+    <div class="card">
       <p class="label">They have no phone</p>
       <p>Coming later: an account they use by showing their passport and face at a helper, each time.</p>
     </div>
