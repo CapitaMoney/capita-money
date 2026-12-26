@@ -104,7 +104,11 @@ export function install(core) {
   wheel.append(...Array.from({ length: OLDEST - YOUNGEST + 1 }, (_, i) => Object.assign(document.createElement("span"), { textContent: YOUNGEST + i, ariaHidden: "true" })));
   let age = null;
   const row = () => wheel.firstElementChild.getBoundingClientRect().height;
-  const turnTo = (n, smooth = false) => wheel.scrollTo({ top: (inRange(n) - YOUNGEST) * row(), behavior: smooth ? "smooth" : "instant" });
+  let high = 0; // the rows' height the wheel was turned with
+  function turnTo(n) {
+    high = row();
+    wheel.scrollTo({ top: (inRange(n) - YOUNGEST) * high, behavior: "instant" });
+  }
   async function shows(n) {
     if (n === age) return;
     wheel.children[age - YOUNGEST]?.classList.remove("on");
@@ -117,14 +121,21 @@ export function install(core) {
     $("#age-past").textContent = said.past;
     $("#age-past").hidden = !said.past;
   }
-  wheel.addEventListener("scroll", () => { if (row()) shows(inRange(YOUNGEST + Math.round(wheel.scrollTop / row()))); }, { passive: true });
-  wheel.addEventListener("click", (e) => { if (e.target !== wheel) turnTo(Number(e.target.textContent), true); });
+  wheel.addEventListener("scroll", () => {
+    if (!row()) return;
+    // The rows changed under the wheel (a font came, larger letters): the
+    // same place is another age now, and nobody chose that one.
+    if (age !== null && Math.abs(row() - high) > 0.01) return turnTo(age);
+    shows(inRange(YOUNGEST + Math.round(wheel.scrollTop / row())));
+  }, { passive: true });
+  // The age counts at once, not when the wheel has got there.
+  const choose = (n) => { shows(inRange(n)); turnTo(n); };
+  wheel.addEventListener("click", (e) => { if (e.target !== wheel) choose(Number(e.target.textContent)); });
   wheel.addEventListener("keydown", (e) => {
     const to = { ArrowUp: age + 1, ArrowRight: age + 1, ArrowDown: age - 1, ArrowLeft: age - 1, PageUp: age + 10, PageDown: age - 10, Home: YOUNGEST, End: OLDEST }[e.key];
     if (to === undefined || e.ctrlKey || e.metaKey || e.altKey) return;
     e.preventDefault();
-    shows(inRange(to));
-    turnTo(to);
+    choose(to);
   });
   // Larger letters make higher rows: the wheel keeps the age, not the place.
   new ResizeObserver(() => { if (age !== null && row()) turnTo(age); }).observe(wheel.firstElementChild);
