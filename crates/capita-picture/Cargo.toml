@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "capita-picture"
+description = "What is on this photo? A small open picture model (TinyCLIP, MIT) reckoned on the phone, as a WebAssembly module without any runtime of others: the words for a thing one wants to sell (ADR 0187). Built by app/scripts/build-picture-wasm.sh."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+publish = false
+
+# The module's doors are three functions over raw memory (as in
+# capita-ballot-wasm): `unsafe` only for them, see lib.rs.
+[lints.rust]
+missing_docs = "warn"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
