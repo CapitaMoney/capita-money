@@ -503,11 +503,8 @@ impl<K: KeyService, S: Store> App<K, S> {
                 return refuse(400, "request", "to and lang are needed");
             };
             email.start(&word.to, &word.lang, now).map(|sent| {
-                let mut answer = json!({ "session": sent.session, "minutes": sent.minutes });
-                if let Some(code) = sent.code {
-                    answer["code"] = json!(code);
-                }
-                answer
+                // `code` is null unless the mail is only played.
+                json!({ "session": sent.session, "minutes": sent.minutes, "code": sent.code })
             })
         } else {
             let Ok(word) = serde_json::from_slice::<EmailConfirm>(body) else {

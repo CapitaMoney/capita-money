@@ -38,6 +38,8 @@ use crate::steps::Proven;
 
 /// Digits of a code.
 const DIGITS: usize = 6;
+/// How many codes there are: `DIGITS` digits.
+const CODES: u64 = 1_000_000;
 /// Longest address (RFC 5321).
 const LONGEST: usize = 254;
 const DAY: u64 = 86_400;
@@ -274,8 +276,7 @@ impl EmailCheck {
     pub fn start(&self, to: &str, lang: &str, now: u64) -> Result<Sent, No> {
         let to = read_address(to).ok_or(No::Unreadable)?;
         let session = hex(&random::<16>()?);
-        #[allow(clippy::arithmetic_side_effects)] // not zero
-        let number = u64::from_le_bytes(random()?) % 10u64.pow(DIGITS as u32);
+        let number = u64::from_le_bytes(random()?) % CODES;
         let code = format!("{number:0DIGITS$}");
         self.count(&to, now)?;
         let until = now.saturating_add(self.limits.minutes.saturating_mul(60));

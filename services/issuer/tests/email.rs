@@ -13,7 +13,11 @@
 
 //! The e-mail step (ADR 0181): a code to an address, before there is an
 //! account. No mail leaves the tests.
-#![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing
+)]
 
 mod common;
 
@@ -246,7 +250,7 @@ fn over_http_and_off_by_default() {
     // By mail: the code is not in the answer.
     let app = common::without_document(&set).with_email(check(Limits::default()).0);
     let (_, sent) = common::post(&app, "/v1/email/start", &start);
-    assert!(sent.get("code").is_none());
+    assert!(sent["code"].is_null() && sent["session"].is_string());
 }
 
 #[test]
