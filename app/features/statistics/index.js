@@ -11,7 +11,7 @@ import { at as ledger, decodeClosedUntil, decodeDay } from "../../chain/calls.js
 export const manifest = Object.freeze({
   id: "statistics",
   title: "Statistics",
-  screens: ["statistics"],
+  screens: [{ id: "statistics", account: "any" }],
   room: "vote", // numbers are for deciding
   entries: [{ room: "vote", label: "Statistics", go: "statistics" }],
   parts: [],

@@ -7,13 +7,17 @@
 //     title     a name for people
 //     room      the room its screens are in (rooms.js, ADR 0180)
 //     screens   its screens: "name", or { id, account, room, front, alone } where
-//               account is "need" (default: only with an account), "none"
-//               (only before one, like the first-minute screens) or "any";
+//               account is "need" (default: only with an account; others
+//               are told what opens it), "none" (only before one, like the
+//               first-minute screens) or "any" (everybody may look: what is
+//               public);
 //               room only if it is another one than the feature's; front:
 //               this is the room's front screen, where the bar leads;
 //               alone: the bar steps aside, a slip of the thumb must not
 //               end what runs there (a call, a check, the camera)
 //     start     a screen of its own shown once, right after a new account
+//     visit     a screen of its own shown once, before somebody without an
+//               account looks around for the first time
 //     entries   rows on the front screens of the rooms: { room, label, go,
 //               lock? } (a room that is not there: the row stands in You)
 //     steps     { step: screen }: where a step that opens something is done
@@ -43,12 +47,12 @@ import { RULES } from "./rules.js";
 export const CORE_SCREENS = Object.freeze([
   { id: "welcome", account: "none", room: null },
   { id: "name", account: "none", room: null },
-  { id: "home", account: "need", room: "money", front: true },
-  { id: "you", account: "need", room: "you", front: true },
-  { id: "settings", account: "need", room: "you" },
-  { id: "door", account: "need", room: "you" },
+  { id: "home", account: "any", room: "money", front: true },
+  { id: "you", account: "any", room: "you", front: true },
+  { id: "settings", account: "any", room: "you" },
+  { id: "door", account: "any", room: "you" },
   { id: "news", account: "need", room: STAY },
-  { id: "locked", account: "need", room: STAY },
+  { id: "locked", account: "any", room: STAY },
   { id: "scan", account: "need", room: STAY, alone: true },
 ]);
 
@@ -91,10 +95,12 @@ export function checkManifest(m, id) {
     if (!isRoom(s.room)) no(`screen "${s.id}": no room "${s.room}"`);
     if (s.room === null && s.account === "need" && s.id !== m.start) no(`screen "${s.id}" is in no room`);
     if (s.front && !RULES.rooms.includes(s.room)) no(`screen "${s.id}" is the front of no room`);
+    if (s.front && s.account !== "any") no(`screen "${s.id}" is the front of a room, but not for everybody`);
   }
   const mine = new Set(own.map((s) => s.id));
   if (mine.size !== own.length) no("a screen is named twice");
   if (m.start !== undefined && !mine.has(m.start)) no(`start "${m.start}" is not its own screen`);
+  if (m.visit !== undefined && !own.some((s) => s.id === m.visit && s.account === "none")) no(`visit "${m.visit}" is not its own screen for people without an account`);
   for (const e of m.entries ?? []) {
     if (!RULES.rooms.includes(e.room)) no(`entry "${e.label}": no room "${e.room}"`);
     if (!mine.has(e.go)) no(`entry "${e.label}" leads to "${e.go}", not its own screen`);

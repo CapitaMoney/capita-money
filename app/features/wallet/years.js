@@ -42,3 +42,18 @@ export function pastCard(past, left, { t, money, day }) {
       : t("It arrives on {day} – the last year of your past. From then on every birthday pays your age.", { day: day(past.t) }),
   };
 }
+
+/**
+ * The words when a year of the past has arrived: { title, text, next }.
+ * `next`: the year that comes after it – one that came along, or money.js
+ * `nextPast` with the day it comes; `left`: how many are still to come.
+ */
+export function arrivedCard({ year }, next, left, { t, day }) {
+  return {
+    title: t("Year {year} has arrived", { year }),
+    text: year === 1 ? t("The first year of your life, paid once.") : t("Year {year} of your life, paid once.", { year }),
+    next: next?.t ? t("Year {year} comes on {day}.", { year: next.year, day: day(next.t) })
+      : next ? t("Year {year} came with it.", { year: next.year })
+        : left ? "" : t("The years of your past are complete. From now on every birthday pays your age."),
+  };
+}

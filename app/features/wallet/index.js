@@ -15,7 +15,7 @@
 // exchange rates (price.js).
 import * as L from "./logic.js";
 import * as M from "./money.js";
-import { pastCard, stepCard } from "./years.js";
+import { arrivedCard, pastCard, stepCard } from "./years.js";
 import * as P from "../../chain/price.js";
 import * as R from "../../native/reminder.js";
 
@@ -23,7 +23,7 @@ export const manifest = Object.freeze({
   id: "wallet",
   title: "Wallet",
   room: "money",
-  screens: [{ id: "gift", room: null }, "verified", "receive", "send", "amount", "sent", "history"],
+  screens: [{ id: "gift", room: null }, "verified", "year", "receive", "send", "amount", "sent", "history"],
   start: "gift",
   entries: [],
   parts: ["home.top", "home.bottom", "you.top", "settings.about", "settings.more"],
@@ -31,10 +31,10 @@ export const manifest = Object.freeze({
   uses: [
     "go", "toast", "words", "store", "bus", "news", "shows", "scan", "task.run", "account.name", "account.exists", "account.reset", "ui.plain", "ui.row", "ui.drawQr",
     "device.on", "device.hasKey", "device.current", "device.money", "device.claimDue", "device.waitFor",
-    "device.canReceive", "device.pay", "device.payCode", "device.wantDays", "device.stopMove",
+    "device.canReceive", "device.pay", "device.payCode", "device.wantDays", "device.stopMove", "device.general",
   ],
   events: {
-    on: ["core.account.created", "core.account.renamed", "core.key.ready", "core.look", "core.screen.home", "core.screen.you", "core.screen.settings", "verify.done", "wallet.give"],
+    on: ["core.account.gone", "core.account.created", "core.account.renamed", "core.key.ready", "core.look", "core.screen.home", "core.screen.you", "core.screen.settings", "verify.done", "wallet.give", "wallet.promise"],
     emit: ["wallet.order"],
   },
 });
@@ -48,7 +48,18 @@ export const html = `
     <p class="lead">Your welcome gift – everyone gets one, once verified.</p>
     <p>Verify once, free. Then every birthday brings {units} by your age – as many as sales between members cover.</p>
     <div class="grow"></div>
-    <button class="btn primary" data-go="first">Open {app}</button>
+    <button class="btn primary" data-go="onward">Open {app}</button>
+  </section>
+
+  <!-- a year of the past has arrived (ADR 0120, 0181): the same small screen each time -->
+  <section class="screen center" data-screen="year">
+    <h2 class="kicker" id="year-title"></h2>
+    <div class="amount huge" id="year-amount"><span id="year-cents">0.00</span><small>{units}</small></div>
+    <p class="lead" id="year-lead"></p>
+    <p id="year-next"></p>
+    <div class="grow"></div>
+    <button class="btn primary" id="year-go">Go on</button>
+    <button class="link" data-go="home" id="year-all" hidden>All at once</button>
   </section>
 
   <!-- the moment after a verification: the welcome gift, at once (ADR 0036) -->
@@ -204,6 +215,26 @@ export function install(core) {
     gift() {
       if (!mine()) return go("welcome", true);
       $("#gift-hello").textContent = t("Welcome, {name}", { name: account.name() });
+      if (!D.on()) return;
+      // Where every year of life pays once there is no gift: the years come
+      // instead, each with its screen. Nothing is promised before that is known.
+      const sheet = $('[data-screen="gift"]');
+      sheet.style.visibility = "hidden";
+      general().then((g) => { if (M.yearsOn(g, Date.now()) && location.hash === "#gift") go("onward", true); }, () => {})
+        .finally(() => { sheet.style.visibility = ""; });
+    },
+    // One year after the other, those that came last (kept in the history).
+    year() {
+      const years = arrivedYears(), it = years[yearAt];
+      if (!it) return go("home", true);
+      const f = face(), last = yearAt === years.length - 1;
+      const words = arrivedCard(it, last ? f.past : years[yearAt + 1], f.left, { t, day: birthdayText });
+      $("#year-title").textContent = words.title;
+      $("#year-cents").textContent = money(it.cents);
+      $("#year-lead").textContent = words.text;
+      $("#year-next").textContent = words.next;
+      $("#year-go").textContent = last ? t("Done") : t("Go on");
+      $("#year-all").hidden = last;
     },
     // The moment after a verification: the welcome gift, what birthdays bring
     // at today's numbers, and the ask to allow notifications (ADR 0036).
@@ -265,8 +296,32 @@ export function install(core) {
     },
   };
   bus.on("core.screen.settings", fillCountries);
+  // Who has no account yet: what a birthday would bring at an age, by the
+  // rules and numbers of today (features/join asks).
+  let numbers = null; // the ledger's, read once
+  const general = () => (numbers ??= D.general().catch((e) => { numbers = null; throw e; }));
+  bus.on("wallet.promise", async ({ age }) => {
+    if (!D.on()) return { amount: `${money(L.birthdayCents(age))} ${W.units}`, years: false };
+    const g = await general(), at = Date.now();
+    const cents = g.rules.length ? M.birthdayPayout(M.rulesAt(g.rules, Math.floor(at / 1000)).issuance, age, null, M.paidOf(g.today) ?? 0) : 0;
+    return { amount: cents > 0 ? `${money(cents)} ${W.units}` : null, years: M.yearsOn(g, at) };
+  });
+  let yearAt = 0; // which of the years that arrived is on the screen
+  const arrivedYears = () => [...theBook().history].reverse().find((h) => h.kind === "year")?.years ?? [];
+  $("#year-go").addEventListener("click", () => {
+    if (yearAt < arrivedYears().length - 1) { yearAt++; return render.year(); }
+    go("home");
+  });
+  bus.on("core.account.gone", () => { store.del("demo"); store.del("offset"); state = null; });
+  /** Money as somebody sees it who only looks around: empty, and nothing asked of the network. */
+  function paintEmpty() {
+    $("#balance").textContent = money(0);
+    $("#balance-sub").textContent = t("Your {units} would arrive here.");
+    $("#value-today").hidden = $("#next").hidden = true;
+    list($("#recent"), []);
+  }
   bus.on("core.screen.home", () => {
-    if (!mine()) return;
+    if (!mine()) return paintEmpty();
     paintHome();
     paintValue();
   });
@@ -277,11 +332,13 @@ export function install(core) {
     if (real()) refreshHome(); else collectNow();
     paintHome();
   });
-  bus.on("core.screen.settings", () => {
-    if (mine()) $("#settings-demo").hidden = real();
-  });
+  bus.on("core.screen.settings", () => { $("#settings-demo").hidden = !mine() || real(); });
   bus.on("core.screen.you", () => {
-    if (!mine()) return;
+    if (!mine()) {
+      $("#you-verify").hidden = true;
+      $("#verified-until").textContent = t("You are looking around. What needs an account is grey.");
+      return;
+    }
     const f = face();
     $("#you-verify").hidden = f.verified || !!f.held;
     const d = real() ? M.daysLeft(view(), now()) : L.daysLeft(state, now());
@@ -598,13 +655,19 @@ export function install(core) {
     if (due <= 0 && !release) { waiting = false; return; }
     if (!byTap && (waiting || Date.now() < quietUntil)) return;
     try {
-      const before = theBook().cents ?? 0;
-      const years = M.yearsOn(view(), at);
+      const before = theBook().cents ?? 0, old = view();
+      const years = M.yearsOn(old, at);
       const after = await D.claimDue(years ? t("Receive {units} for the years of your life")
         : release ? t("Receive your welcome gift") : t("Receive your birthday {units}"));
       waiting = false;
       if (!after) { quietUntil = Date.now() + 3600000; return; }
-      keepBook(M.settle(theBook(), after, Date.now(), { kind: release ? "welcome" : "birthday" }));
+      const came = M.yearsArrived(old, after, Date.now());
+      keepBook(M.settle(theBook(), after, Date.now(), came.length ? { kind: "year", years: came } : { kind: release ? "welcome" : "birthday" }));
+      if (came.length && after.cents > before) {
+        yearAt = 0;
+        // Only from the screen where it was asked for: nobody is taken away from something else.
+        if (byTap || onHome()) return go("year");
+      }
       const got = `+${money(after.cents - before)} ${W.units}`;
       toast(years ? t("For the years of your life: {got}", { got }) : release ? t("Your welcome gift has arrived! {got}", { got }) : t("Happy birthday! {got}", { got }));
     } catch (e) {
@@ -846,8 +909,7 @@ export function install(core) {
     go("home");
   });
   $("#demo-reset").addEventListener("click", () => {
-    store.del("demo"); store.del("offset"); state = null;
-    account.reset();
+    account.reset(); // what it kept goes with it (core.account.gone)
     go("welcome", true);
   });
 

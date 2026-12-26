@@ -175,7 +175,7 @@ export function installPetition(core, help) {
     return roll && now() < roll.until ? { n: n - 1, ...roll } : null;
   }
   /** Whether this network has the door: a list to sign with, or petitions of before. */
-  const there = async () => D.ready() && ((await rollNow()) !== null || (await next()) > 0);
+  const there = async () => D.on() && ((await rollNow()) !== null || (await next()) > 0);
   const titleOf = (w) => w?.title ?? t("The words of this petition were taken down");
 
   /** The leaves of a roll, and the key of this phone on it (null: on none). */
@@ -220,7 +220,7 @@ export function installPetition(core, help) {
     if (!more) { ul.replaceChildren(); older = null; }
     btn.hidden = true;
     const empty = (text) => ul.append(Object.assign(document.createElement("li"), { className: "empty", textContent: text }));
-    if (!D.ready()) { $("#petitions-new").hidden = true; return empty(t("Polls run on the test network. Connect in Settings.")); }
+    if (!D.on()) { $("#petitions-new").hidden = true; return empty(t("Polls run on the test network. Connect in Settings.")); }
     if (!more) rollNow().then((r) => { $("#petitions-new").hidden = !r || !store.get("secret"); }, () => {});
     try {
       const below = older ?? (await next());
@@ -327,7 +327,7 @@ export function installPetition(core, help) {
   const topicOf = () => $("#petition-new-topic").value;
   async function paintHint() {
     const topic = topicOf();
-    const state = topic && D.ready() ? await read(V.petitionAt.topic(topic), V.decodeTopicState).catch(() => null) : null;
+    const state = topic && D.on() ? await read(V.petitionAt.topic(topic), V.decodeTopicState).catch(() => null) : null;
     if (topicOf() === topic) $("#petition-new-hint").textContent = topicHint(state, now(), t, day);
   }
   function paintNew() {

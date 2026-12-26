@@ -215,6 +215,15 @@ export function pastDue(view, now) {
   return cents;
 }
 
+/** The years of the past the ledger paid between two looks: [{ year, cents }], each at today's numbers. */
+export function yearsArrived(before, after, now) {
+  if (!yearsOn(after, now)) return [];
+  const { paid, until } = yearsOf(after.account), had = yearsOf(before?.account).paid;
+  const { issuance } = rulesAt(after.rules, Math.floor(now / 1000));
+  return paid.filter((year) => year > 0 && year <= (until ?? LAST_YEAR) && !had.includes(year)).sort((a, b) => a - b)
+    .map((year) => ({ year, cents: birthdayPayout(issuance, year, after.account.country, paidOf(after.today) ?? 0) }));
+}
+
 /** The next past year: { year, t (ms), cents } at today's numbers, or null. */
 export function nextPast(view, now) {
   const a = view?.account;

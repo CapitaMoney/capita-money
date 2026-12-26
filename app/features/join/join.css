@@ -1,0 +1,14 @@
+/* SPDX-License-Identifier: AGPL-3.0-only
+   The age wheel (features/join): a column of numbers that stops at one. */
+.wheel{--row:3rem;--rows:5;position:relative;width:9rem;max-width:100%;height:calc(var(--row)*var(--rows));margin:6px auto;
+  padding-block:calc(var(--row)*(var(--rows) - 1)/2);overflow-y:scroll;scroll-snap-type:y mandatory;scrollbar-width:none;overscroll-behavior:contain;
+  border:1px solid var(--linie-stark);border-radius:var(--rund);cursor:grab;touch-action:pan-y;
+  background:linear-gradient(var(--akzent),var(--akzent)) center calc(50% - var(--row)/2)/60% 1px no-repeat,
+    linear-gradient(var(--akzent),var(--akzent)) center calc(50% + var(--row)/2)/60% 1px no-repeat,var(--feld)}
+.wheel::-webkit-scrollbar{display:none}
+.wheel span{display:grid;place-items:center;height:var(--row);scroll-snap-align:center;color:var(--leise);
+  font:600 1.5rem/1 var(--schrift-titel);font-variant-numeric:tabular-nums}
+.wheel span.on{color:var(--text);font-size:2.1rem}
+.field.code{text-align:center;letter-spacing:.3em;font-variant-numeric:tabular-nums}
+.field.code::placeholder{opacity:.75}
+@media (max-height:760px){.wheel{--rows:3}}

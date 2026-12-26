@@ -18,6 +18,8 @@
 //   …&who=<account>                      that account instead of the newest (tests/phones: several phones, one network)
 //   /play/name?name=Ada+Example&who=…    a signed name card for the chat (hex; tests/phones/chat.mjs)
 //   /play/petitions                      the network has the petition door open (ADR 0131), with a poll and three petitions
+//   /play/mail                           the identity service confirms e-mail addresses from now on (ADR 0181); the code comes with the answer, no mail is sent
+//   /play/years                          every year of life pays once (ADR 0120): before the first account
 //   /play/code                           the payment code of "Ben", an account that can be paid
 
 import { createServer } from "node:http";
@@ -39,7 +41,30 @@ const origin = `http://localhost:${port}`;
 const GENESIS = "0x" + "c0".repeat(32);
 const ruleVectors = JSON.parse(readFileSync(new URL("./state-vectors.json", import.meta.url), "utf8")).rules;
 const versionBytes = ruleVectors.versions.map(K.fromHex);
-const rules = versionBytes.map(C.decodeVersion);
+let rules = versionBytes.map(C.decodeVersion);
+/** The rules with the years of life on and the age ladder: the two bytes that say so, found by reading them. */
+function yearsOn() {
+  const put = (i, value, right) => {
+    const bytes = versionBytes[i];
+    for (let k = 0; k < bytes.length; k++) {
+      const was = bytes[k];
+      bytes[k] = value;
+      try {
+        const [now, before] = [C.decodeVersion(bytes), rules[i]].map((v) => structuredClone(v));
+        if (right(now)) {
+          now.issuance.years.on = before.issuance.years.on = true;
+          now.issuance.policy.payout = before.issuance.policy.payout = "age-ladder";
+          if (JSON.stringify(now, String) === JSON.stringify(before, String)) return;
+        }
+      } catch { /* not that byte */ }
+      bytes[k] = was;
+    }
+    throw new Error("the rules have another form than this knows");
+  };
+  versionBytes.forEach((_, i) => { put(i, 1, (v) => v.issuance.years.on); put(i, 2, (v) => v.issuance.policy.payout === "age-ladder"); });
+  rules = versionBytes.map(C.decodeVersion);
+}
+const yearsAre = () => rules.at(-1).issuance.years.on;
 const secs = () => Math.floor(Date.now() / 1000);
 const DAY = 86400;
 
@@ -53,6 +78,9 @@ const u32 = (n) => { const b = new Uint8Array(4); new DataView(b.buffer).setUint
 const zero = (n) => new Uint8Array(n);
 const some = (bytes) => (bytes ? K.concat(Uint8Array.of(1), bytes) : Uint8Array.of(0));
 
+/** One bit for every year of life that was paid. */
+const yearBits = (paid) => { const b = new Uint8Array(16); for (const y of paid) b[y >> 3] |= 1 << (y & 7); return b; };
+
 /** `AccountState` as the runtime stores it (read by `decodeAccount`). */
 function accountBytes(a) {
   const [y, m, d] = a.born ? a.born.split("-").map(Number) : [];
@@ -63,7 +91,7 @@ function accountBytes(a) {
     Uint8Array.of(0), zero(16 + 8), // no new-member hold (ADR 0044): the gift comes at once
     zero(8 + 16 + 8), u64(a.paidUntil), u64(a.paidUntil), zero(8 + 8), zero(8 + 8), Uint8Array.of(0),
     zero(8 + 8 + 8), u64(a.moves), zero(8),
-    zero(1 + 16 + 1 + 8 + 8), // the years of life (ADR 0120): the alpha rules have them off
+    Uint8Array.of(0), yearBits(a.years.paid), some(a.years.until === null ? null : Uint8Array.of(a.years.until, 0)), u64(a.years.since), zero(8), // the years of life (ADR 0120)
   );
 }
 
@@ -112,7 +140,7 @@ const viewOf = (a) => {
 function open(id, keyRaw = null) {
   const hex = K.hex(id);
   if (accounts.has(hex)) return accounts.get(hex);
-  const a = { id, cents: 0, person: false, level: 0, levelUntil: null, born: null, welcomed: false,
+  const a = { id, cents: 0, person: false, level: 0, levelUntil: null, born: null, welcomed: false, years: { paid: [], until: null, since: 0 },
     openedAt: secs(), paidUntil: secs(), moves: 1, nonce: 0 };
   accounts.set(hex, a);
   storage.set(K.hex(C.at.capitaAccount(id)), () => accountBytes(a));
@@ -177,6 +205,9 @@ function submit(bytes) {
   if (call === C.CAPITA.claim) {
     const due = M.claimableCents(viewOf(a), Date.now());
     if (due > 0) { a.cents += due; a.moves++; circulation += due; }
+    // One year of the past every so many days (`capita_core::issuance::years::flow`).
+    const span = yearsAre() ? rules.at(-1).issuance.years.backPayDays * DAY : 0;
+    for (let y = a.years.paid.length + 1; span && y <= (a.years.until ?? 0) && a.years.since + span <= secs(); y++) { a.years.paid.push(y); a.years.since += span; }
     a.paidUntil = secs();
   }
   if (call === C.CAPITA.transfer) {
@@ -210,8 +241,12 @@ function petitions() {
 }
 
 // ---------------------------------------------------------------- the play buttons
+let checks = []; // what the identity service offers
+const mails = new Map(); // session → code
 function play(path, q) {
   if (path === "petitions") return petitions();
+  if (path === "mail") { checks = ["email"]; return "The identity service confirms e-mail addresses."; }
+  if (path === "years") { if (!yearsAre()) yearsOn(); return "Every year of life pays once."; }
   if (path === "code") return `capita:pay?a=${K.hex(ben.id)}&s=${encodeURIComponent(origin + "/svc/")}&n=Ben`;
   const who = q.get("who") ? accounts.get(q.get("who")) : newest;
   if (!who) return q.get("who") ? null : "Open the app first and give a name: there is no account yet.";
@@ -232,7 +267,8 @@ function play(path, q) {
     const born = q.get("born") ?? "1990-05-17";
     const at = secs() - Number(q.get("ago") ?? 0) * 86400;
     const paid = M.paidOf(today());
-    const first = who.welcomed ? 0 : Math.max(M.rulesAt(rules, at).issuance.seedCents, paid);
+    if (yearsAre()) who.years = { paid: [], until: ageAt(born, at * 1000), since: at };
+    const first = who.welcomed || yearsAre() ? 0 : Math.max(M.rulesAt(rules, at).issuance.seedCents, paid);
     Object.assign(who, { person: true, level: 2, levelUntil: at + 365 * 86400, born, welcomed: true, paidUntil: at });
     who.cents += first; who.moves++;
     circulation += first;
@@ -265,7 +301,19 @@ createServer(async (req, res) => {
       if (method === "author_submitExtrinsic") { submit(K.fromHex(params[0])); return answer("0x" + "00".repeat(32)); }
       return json(200, { jsonrpc: "2.0", id, error: { code: -32601, message: "The play network does not know this." } });
     }
-    if (url.pathname === "/svc/v1/info") return json(200, { audience: GENESIS, checks: [], chat: JSON.parse(process.env.CHAT ?? "null") });
+    if (url.pathname === "/svc/v1/info") return json(200, { audience: GENESIS, checks, chat: JSON.parse(process.env.CHAT ?? "null") });
+    if (checks.includes("email") && url.pathname === "/svc/v1/email/start") {
+      const session = `play${mails.size}`, code = String(createHash("sha256").update(session).digest().readUInt32BE() % 1e6).padStart(6, "0");
+      mails.set(session, code);
+      return json(200, { session, minutes: 30, code });
+    }
+    if (checks.includes("email") && url.pathname === "/svc/v1/email/confirm") {
+      const { session, code } = JSON.parse(await body(req));
+      if (!mails.has(session)) return json(409, { error: "over", message: "This code does not count any more." });
+      if (mails.get(session) !== code) return json(409, { error: "wrong-code", message: "That is not the code." });
+      mails.delete(session);
+      return json(200, {});
+    }
     // the hand-over box between two devices: always empty here
     if (url.pathname === "/svc/v1/relay/take") return json(200, { data: null });
     if (url.pathname === "/svc/v1/relay/put") return json(200, {});

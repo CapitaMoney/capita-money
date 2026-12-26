@@ -11,6 +11,12 @@ export const RULES = Object.freeze({
   startFirst: Object.freeze(["market", "talk", "money"]),
   /** Where the app opens for somebody with an account (`app.start_room.member`). */
   startMember: "money",
+  /** Whether everything is grey until there is an account (`app.visitor.grey`; app.css `.visitor`). */
+  visitorGrey: true,
+  /** Whether who looks around is asked for an age first, on a wheel (`app.visitor.age_wheel`). */
+  ageWheel: true,
+  /** Whether an account begins with an e-mail address, where somebody can send a mail (`app.join.email`). */
+  joinEmail: true,
   /** Which piece of news is the one card (`app.card.order`). */
   cardOrder: Object.freeze(["safety", "person", "arrived", "step", "vote", "tour"]),
   /** Days before its end from which a poll is news (`app.card.vote_within`). */
