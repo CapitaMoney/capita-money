@@ -278,6 +278,7 @@ pub fn bike(id: u8) -> Offer {
         corner: None,
         listen: None,
         ticket: None,
+        gift: false,
     }
 }
 
@@ -307,5 +308,6 @@ pub fn song(id: [u8; 32]) -> Offer {
         corner: None,
         listen: None,
         ticket: None,
+        gift: false,
     }
 }

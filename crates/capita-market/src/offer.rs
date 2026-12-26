@@ -13,7 +13,7 @@ use crate::ticket::MAX_RING;
 use crate::{Fault, Hash};
 
 /// Version byte of the encoding.
-const VERSION: u8 = 7;
+const VERSION: u8 = 8;
 /// The byte of an offer without an age mark.
 const NO_AGE: u8 = u8::MAX;
 /// The byte of an offer without a label.
@@ -176,7 +176,8 @@ pub struct Offer {
     pub text: String,
     /// The language of both (two or three small letters).
     pub lang: String,
-    /// In Capita cents, free (rule 2: the app only recommends).
+    /// In Capita cents, free (rule 2: the app only recommends). Of a gift
+    /// ([`Offer::gift`]) what its giver would like in thanks.
     pub price: u64,
     /// Photos, the best first.
     pub photos: Vec<Photo>,
@@ -216,6 +217,10 @@ pub struct Offer {
     /// seller that have such a copy can be heard. Its [`Offer::work`] is the
     /// locked ring with the keys of the copies ([`crate::ticket::Ring`]).
     pub ticket: Option<u16>,
+    /// „Free, Capita welcome" (rule 45): a thing given away where it is. It
+    /// cannot be bought: who likes sends the giver something in thanks, as a
+    /// payment like any other, which is no sale.
+    pub gift: bool,
 }
 
 fn is_country(c: [u8; 2]) -> bool {
@@ -289,6 +294,7 @@ impl Offer {
         }
         out.extend_from_slice(&self.corner.unwrap_or(NO_CORNER).to_le_bytes());
         out.extend_from_slice(&self.ticket.unwrap_or(NO_TICKET).to_le_bytes());
+        out.push(u8::from(self.gift));
         Ok(out)
     }
 
@@ -364,6 +370,7 @@ impl Offer {
         }
         let corner = u16::from_le_bytes(r.array("corner")?);
         let ticket = u16::from_le_bytes(r.array("ticket")?);
+        let gift = flag(&mut r, "gift")?;
         r.end("offer")?;
         Ok(Self {
             id,
@@ -391,6 +398,7 @@ impl Offer {
             corner: (corner != NO_CORNER).then_some(corner),
             listen,
             ticket: (ticket != NO_TICKET).then_some(ticket),
+            gift,
         })
     }
 
@@ -524,6 +532,16 @@ impl Offer {
         Ok(())
     }
 
+    /// What it takes to get it, in cents: nothing for a gift.
+    #[must_use]
+    pub fn asks(&self) -> u64 {
+        if self.gift {
+            0
+        } else {
+            self.price
+        }
+    }
+
     /// Whether it is a package.
     #[must_use]
     pub fn is_package(&self) -> bool {
@@ -617,6 +635,12 @@ impl Offer {
                 field(w.online && !w.pick_up && w.post.is_empty(), "delivery")?;
             }
         }
+        // What is given away is fetched: a parcel needs an address, and that
+        // travels only with a purchase.
+        field(
+            !self.gift || (self.kind == Kind::Thing && w.post.is_empty()),
+            "gift",
+        )?;
         field(w.post.len() <= MAX_ZONES, "postage")?;
         let mut zones: Vec<Zone> = w.post.iter().map(|p| p.zone).collect();
         zones.sort_unstable();

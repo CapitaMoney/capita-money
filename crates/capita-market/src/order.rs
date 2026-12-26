@@ -102,8 +102,11 @@ pub fn less(amount: u64, off: u64) -> u64 {
 /// What a purchase costs in Capita (rule 7: posting it is paid on top).
 ///
 /// # Errors
-/// The offer is not delivered this way.
+/// The offer is not delivered this way; it is given away, not sold.
 pub fn amount(offer: &Offer, delivery: Delivery, rules: &MarketRules) -> Result<u64, Fault> {
+    if offer.gift {
+        return Err(Fault::Field("gift"));
+    }
     let Ways {
         online,
         pick_up,

@@ -540,6 +540,10 @@ async fn a_work_is_locked_offered_given_and_its_key_goes_to_who_paid() {
     };
     assert!(buys.find(&labelled(1)).is_empty());
     let hash = buys.find(&labelled(2))[0].hash;
+    // Everybody hears the free sample, bought or not.
+    assert_eq!(buys.sample(&seller.account, &hash).await.unwrap(), taste);
+    let none = buys.sample(&seller.account, &[9; 32]).await.unwrap_err();
+    assert_eq!(none, Fault::Gone);
     let choice = |buyer: Account| Choice {
         delivery: Delivery::Digital,
         country: None,

@@ -187,6 +187,11 @@ impl MarketPhone {
         self.door.photo(&hash).await.map_err(problem)
     }
 
+    /// [`Door::sample`]
+    pub async fn sample(&self, seller: String, hash: String) -> Result<Vec<u8>, JsValue> {
+        self.door.sample(&seller, &hash).await.map_err(problem)
+    }
+
     /// [`Door::look_over`]
     #[wasm_bindgen(js_name = lookOver)]
     pub fn look_over(&self, offer: &str) -> Result<Option<String>, JsValue> {
