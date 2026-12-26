@@ -86,6 +86,9 @@ export function quick(ctx) {
   let life = 0;
   const finding = new Set();
   const say = (words) => { $("#quick-note").textContent = words; };
+  /** Photos of this round that did not get here. The note goes on with the next photo; this stays until the round is through. */
+  let lost = 0;
+  const missing = (n) => { lost = n; const p = $("#quick-lost"); p.hidden = !n; p.textContent = n ? t("Photos that are missing here: {n}. Take them once more.", { n }) : ""; };
 
   /** `job(alive)`: `alive()` says whether what it does is still wanted. */
   const inLine = (job) => { const mine = life, alive = () => mine === life; return (line = line.then(() => alive() && job(alive)).catch((e) => say(L.plain(e) ?? ""))); };
@@ -135,12 +138,16 @@ export function quick(ctx) {
       let got;
       try { got = await (await engine()).addPhoto(file); } catch (e) {
         if (typeof e?.code === "string" && e.code !== "too-much") throw e;
+        missing(lost + 1);
         return say(t("One of the photos could not be read."));
       }
       if (!alive()) return;
-      const id = waits ?? await begin(got, alive);
+      let id;
+      try {
+        id = waits ?? await begin(got, alive);
+        if (id && waits) await put(id, got, false);
+      } catch (e) { missing(lost + 1); throw e; }
       if (!id) return;
-      if (waits) await put(id, got, false);
       waits = null;
       await paint();
       say(t("Got it. The next thing?"));
@@ -201,6 +208,7 @@ export function quick(ctx) {
     eye = null;
     if (one) heard.clear(); else inLine(async () => { if (shows("quick")) try { await ctx.rest(); } finally { await paint(); } });
     $("#quick-list").hidden = !!one;
+    missing(lost);
     $("#quick-title").tabIndex = -1;
     $("#quick-head").textContent = one ? t("Read its barcode") : t("With the camera");
     $("#quick-how").textContent = one ? t("Hold the stripes in front of the camera.") : t("One photo of each thing. If it has a barcode, hold that up first: it is read by itself.");
@@ -256,8 +264,8 @@ export function quick(ctx) {
     /** Opens the camera for one number: `then(found)` hears it, and its name if there is one. */
     readCode(then) { one = then; go("quick"); },
     /** The round is through. */
-    taken() { ids = []; waits = null; heard.clear(); },
-    forget() { life++; ids = []; waits = one = null; heard.clear(); $("#quick-list").replaceChildren(); eyes().then((m) => m.close()).catch(() => {}); },
+    taken() { ids = []; waits = null; heard.clear(); missing(0); },
+    forget() { life++; ids = []; waits = one = null; heard.clear(); missing(0); $("#quick-list").replaceChildren(); eyes().then((m) => m.close()).catch(() => {}); },
     render: { quick: render },
   };
 }

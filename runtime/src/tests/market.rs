@@ -39,12 +39,12 @@ impl Source for State {
 }
 
 /// Read anew every time; the clock is the chain's.
-fn ledger() -> Arc<Ledger> {
+pub(super) fn ledger() -> Arc<Ledger> {
     let clock = Arc::new(|| Capita::now().secs());
     Arc::new(Ledger::new(Arc::new(State), clock, 0, 600))
 }
 
-fn rules(open: bool) -> MarketRules {
+pub(super) fn rules(open: bool) -> MarketRules {
     let alpha = concat!(env!("CARGO_MANIFEST_DIR"), "/../rules/alpha.toml");
     let set = capita_rulefile::RuleSet::read(std::path::Path::new(alpha)).unwrap();
     let mut rules = MarketRules::read(&set).unwrap();
@@ -102,7 +102,7 @@ pub(super) fn act(n: u8, call: impl Into<RuntimeCall>) -> sp_runtime::DispatchRe
 }
 
 /// The call the app sends for a payment the phone prepared.
-fn buy(p: &Payment) -> pallet_capita_market::Call<Runtime> {
+pub(super) fn buy(p: &Payment) -> pallet_capita_market::Call<Runtime> {
     pallet_capita_market::Call::buy {
         seller: p.seller.into(),
         item: p.item,
@@ -134,7 +134,7 @@ pub(super) fn joins(n: u8) {
     assert_ok!(act(n, pallet_capita::Call::set_tier { tier: TierId(1) }));
 }
 
-fn bike() -> Offer {
+pub(super) fn bike() -> Offer {
     Offer {
         id: [1; 32],
         kind: Kind::Thing,
@@ -169,7 +169,7 @@ fn bike() -> Offer {
     }
 }
 
-fn song() -> Offer {
+pub(super) fn song() -> Offer {
     Offer {
         id: [7; 32],
         kind: Kind::Work,

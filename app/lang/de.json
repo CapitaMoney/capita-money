@@ -1213,6 +1213,7 @@
  "Remove photo {n}": "Foto {n} entfernen",
  "Add another photo": "Noch ein Foto hinzufügen",
  "One of the photos could not be read.": "Eines der Fotos konnte nicht gelesen werden.",
+ "Photos that are missing here: {n}. Take them once more.": "Fotos, die hier fehlen: {n}. Bitte noch einmal aufnehmen.",
  "Where and when a photo was taken is not passed on.": "Wo und wann ein Foto gemacht wurde, wird nicht weitergegeben.",
  "Say what it is.": "Sagen Sie, was es ist.",
  "Say in which country it is.": "Sagen Sie, in welchem Land es ist.",

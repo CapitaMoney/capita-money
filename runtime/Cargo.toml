@@ -75,11 +75,11 @@ sp-transaction-pool = { workspace = true }
 sp-version = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
-# The market of phones and hosts against this chain (src/tests/market.rs).
+# The market of phones and hosts against this chain (src/tests/market.rs, rehearsal.rs).
 capita-chat = { path = "../crates/capita-chat" }
 capita-chat-net = { path = "../crates/capita-chat-net", default-features = false, features = ["chain"] }
-capita-market = { path = "../crates/capita-market", default-features = false, features = ["rulefile"] }
-tokio = { version = "1.44", default-features = false, features = ["rt", "time"] }
+capita-market = { path = "../crates/capita-market", default-features = false, features = ["rulefile", "fs"] }
+tokio = { version = "1.44", default-features = false, features = ["rt", "time", "test-util"] }
 finality-grandpa = { version = "0.16.3", default-features = false, features = ["derive-codec"] }
 capita-ballot = { workspace = true, features = ["scale", "trustee", "std", "serde"] }
 capita-economy = { path = "../tools/economy" }
