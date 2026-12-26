@@ -60,6 +60,15 @@ test = false
 # client_secret_file = "secrets/challenger-client-secret"
 # redirect_uri = "https://id.example.org/v1/challenger/callback"
 
+# The e-mail step (ADR 0181): a code to an address, before there is an
+# account. No way to send a real mail is built yet; "play" sends none and
+# hands the code to the app: it proves nothing, and the service refuses it
+# without `test = true` above.
+# [checks.email]
+# post = "play"
+# app = "SysTr"                        # the name in the mail
+# limits = { minutes = 30, tries = 5, again_secs = 60, address_a_day = 5, mails_a_day = 2000 }
+
 # The backup check at Didit (rule 26, ADR 0059): for people the own check
 # cannot serve. Costs money per check. Not before the legal check (P04.3).
 # In Didit's console: a workflow with document, liveness and face match; data

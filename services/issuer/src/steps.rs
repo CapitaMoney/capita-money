@@ -40,7 +40,8 @@ const VALID: u64 = 7 * 86_400;
 /// person or of another step.
 const DOMAIN: &str = "capita-step/v1";
 
-/// One way to prove a step: with a bank, a letter service, an e-mail server.
+/// One way to prove a step: with a bank, a letter service. The e-mail step
+/// comes before the account and has its own ([`crate::email`]).
 pub trait StepCheck {
     /// The step it proves.
     fn kind(&self) -> StepKind;

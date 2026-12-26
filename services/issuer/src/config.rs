@@ -34,6 +34,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::checks::ChallengerConfig;
 use crate::dedup::{Dedup, DedupKey, FileFaceStore};
+use crate::email::{EmailCheck, PostKind};
 use crate::issue::{Payment, Rules, Service, Settings};
 use crate::namesake::FileNamesakes;
 use crate::store::FileStore;
@@ -236,6 +237,9 @@ pub struct Checks {
     /// The German online identity card (ADR 0103).
     #[serde(default)]
     pub eid: Option<crate::state_id::card::CardConfig>,
+    /// The e-mail step (ADR 0181).
+    #[serde(default)]
+    pub email: Option<crate::email::EmailConfig>,
 }
 
 /// How verifications are paid for.
@@ -307,6 +311,23 @@ impl Config {
             }
             (None, None) => Err("keys: person_key_secret_file or [keys.shared] is needed".into()),
         }
+    }
+
+    /// The e-mail step, if it is on.
+    ///
+    /// # Errors
+    /// Played mails on a service that is not for tests: they prove nothing.
+    pub fn email(&self) -> Result<Option<EmailCheck>, String> {
+        let Some(email) = &self.checks.email else {
+            return Ok(None);
+        };
+        if email.post == PostKind::Play && !self.checks.test {
+            return Err(
+                "[checks.email] post = \"play\" sends no mail and proves nothing: only with checks.test = true"
+                    .into(),
+            );
+        }
+        Ok(Some(EmailCheck::new(email)))
     }
 
     /// The board's list of namesakes (ADR 0051): beside the store, unless

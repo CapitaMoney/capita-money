@@ -209,6 +209,10 @@ fn run() -> Result<(), String> {
                 );
                 app = app.with_state_id(ids);
             }
+            if let Some(email) = config.email()? {
+                eprintln!("capita-issuer: e-mail step on – PLAYED: no mail is sent, the app gets the code. Test chains only.");
+                app = app.with_email(email);
+            }
             let run = || match desk(&config)? {
                 None => serve(&app, &config.listen),
                 Some(_) if config.checks.document.is_none() => {

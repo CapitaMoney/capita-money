@@ -14,7 +14,7 @@ The app had grown to 46 screens without an order. Home knew only money; the mark
 
 **When features look:** the event `core.look` – the app opens or comes back after a minute, Money or News is shown. No timer, as before.
 
-**One lock** (`core/lock.js`). A thing that is not open yet is there, grey. A tap says in one sentence what opens it, with one button to that step; afterwards the person is back where they were. Which step opens what stands in `app.unlock.*`. A thing nobody can use yet says "Opens later" and sends nobody to verify for nothing. This is the sign on the door, not the door: vote and money are locked by the ledger. Until the e-mail step is built (2.14) an account on the phone counts as that step.
+**One lock** (`core/lock.js`). A thing that is not open yet is there, grey. A tap says in one sentence what opens it, with one button to that step; afterwards the person is back where they were. Which step opens what stands in `app.unlock.*`. A thing nobody can use yet says "Opens later" and sends nobody to verify for nothing. This is the sign on the door, not the door: vote and money are locked by the ledger. The e-mail step: [ADR 0181](0181-joining.md).
 
 **Doors** (`core/doors.js`, `app/doors/<id>.json`). The same app behind each; a door changes the first sentence, the picture, the first screen, the order of the tour, and may hide rooms (never Money or You). It comes with the link (`?door=merchants`), is kept on the device and taken off the address. Without a link: oneness. You → "Other ways in" changes it. Off: birthday (O126, until the market has goods), revolution (O120, task 6.8).
 

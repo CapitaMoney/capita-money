@@ -9,7 +9,7 @@ python3 -m http.server 8000
 ```
 Open http://localhost:8000 – on a phone: same network, the computer's address instead of `localhost`. You → Settings → Demo has "A friend pays you 2.00", "One week later" and "Start again".
 
-The money screens with a ledger, without building a chain: `node tests/play-network.mjs` and open the address it prints (a stand-in for node and identity service – it checks no signature and forgets everything when stopped). `/play/verify?born=1990-05-17&ago=3` verifies the newest account as if three days ago, `/play/pay?cents=250` pays it.
+The money screens with a ledger, without building a chain: `node tests/play-network.mjs` and open the address it prints (a stand-in for node and identity service – it checks no signature and forgets everything when stopped). `/play/verify?born=1990-05-17&ago=3` verifies the newest account as if three days ago, `/play/pay?cents=250` pays it; `/play/mail` lets the identity service confirm e-mail addresses (no mail is sent), `/play/years` turns the years of life on.
 
 ## Test
 ```
@@ -25,13 +25,16 @@ The app is a small core and features it loads from one list, `features/list.js`.
 
 **Rooms, news, lock, doors (ADR 0180):** every screen is in one of five rooms – Money, Market, Talk, Vote, You (`core/rooms.js`); the bar leads to the front screen of each, from 900 pixels it stands at the side with the list beside the open item. Features write nothing on Money: they hand in news (`core.news(name, note)`, `core/notes.js`); the core shows one as the card on Money and all under the bell. What is not open yet carries `data-lock="vote"` and stands grey; a tap says why and leads to the missing step and back (`core/lock.js`). A door (`doors/<id>.json`, link `?door=<id>`) changes the first sentence and the first screen. All values: `rules/app.toml`, mirrored in `core/rules.js`.
 
+**Without an account (ADR 0181):** a screen says in its manifest who may open it: `account: "any"` (everybody who looks around; every front screen), `"need"` (the default) or `"none"` (before the account). Buttons to a "need" screen stand grey by themselves. A button may also name a way instead of a screen: `look`, `first` (where a new person lands), `join` (to an account and back here), `onward` (back to what was locked). A manifest's `visit` names a screen shown once before looking around. Before there is an account there is no key: ask `account.exists()` before `device.account()`, and read public things with `device.on()`.
+
 **Texts as content packages (ADR 0041):** help and later rule explanations and translations are Markdown in `texts/<book>/<lang>/`; `npm run content` packs and signs them into `content/` (`texts/README.md`). The `help` feature shows the book "help".
 
 **Switching a feature off:** take it off `features/list.js`; the folder can stay. Its screens, buttons and parts disappear, the rest works (tested for each feature). **A new feature:** a new folder with its manifest, one line in the list, its files in `sw.js`.
 
 | Feature | Screens | What |
 |---|---|---|
-| `wallet` | gift, verified, receive, send, amount, sent, history (+ balance and recent on Money, the days left in You, demo in settings) | the money – the ledger's on a test network (ADR 0027), else the demo (`logic.js`); `money.js`: the ledger's money as the screens show it; `price.js`: the price recommendation (rule 2) by the World Bank's price levels (`prices.json`, rebuilt yearly with `scripts/price-levels.mjs`) and daily exchange rates from cdn.jsdelivr.net, read only once a person has chosen a country |
+| `wallet` | gift, verified, year, receive, send, amount, sent, history (+ balance and recent on Money, the days left in You, demo in settings) | the money – the ledger's on a test network (ADR 0027), else the demo (`logic.js`); `money.js`: the ledger's money as the screens show it; `price.js`: the price recommendation (rule 2) by the World Bank's price levels (`prices.json`, rebuilt yearly with `scripts/price-levels.mjs`) and daily exchange rates from cdn.jsdelivr.net, read only once a person has chosen a country |
+| `join` | age, email, emailcode | from looking around to an account: the age wheel, the address and its code (ADR 0181); the name and the key are the core's |
 | `kudos` | kudos, kudos-reserve (+ a waiting kudos in the news) | the kudos button (rule 38): the link a creator puts on their own site (`integrations/wordpress/kudos-button` makes a button and badge of it); a followed link waits in the news, the wallet sends it ("wallet.give") and writes "Kudos to …" |
 | `verify` | verify, doc, check, handover | verification on this phone (chip and face) or handed to a phone (ADR 0021, 0024, 0025) |
 | `devices` | devices, adddevice, link | the devices of one account, linking a new one, the main device (ADR 0020) |

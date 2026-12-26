@@ -5,7 +5,7 @@ The `android` and `ios` checks only build the app. This walk starts it and uses 
 It is **not a required check**. The iPhone part runs on `main` and by hand only (Actions → phones → Run workflow): Macs are few, and the required `ios` check needs them.
 
 ## What it does (`walk.mjs`, the same everywhere)
-1. The first minute as a person takes it: name, gift, verifying (demo), receive, send, history.
+1. The first minutes as a person takes them: looking around, the age wheel, the rooms, something locked, address, code, name, gift, verifying (demo), receive, send, history.
 2. The money screens with a ledger: joining the play network (`tests/play-network.mjs`), making the money key, opening the account, a balance that comes from there.
 3. Every screen the app has, opened once. New features are in by themselves.
 
