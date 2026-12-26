@@ -15,9 +15,10 @@ use std::io::Cursor;
 use capita_safe::epub::readable;
 use capita_safe::xml::{escape, escape_value, walk, Part, Tag};
 use capita_safe::zipped::{unzip, Piece, USUAL};
-use capita_safe::{gate, Refusal};
+use capita_safe::{gate, svg, Refusal};
 use image::ImageReader;
 use serde::Serialize;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// A page is ended behind the next paragraph once it has so many letters:
 /// an old phone sets no whole novel at once.
@@ -51,6 +52,14 @@ const DOTS: u64 = 32 * 1024 * 1024;
 const PICTURES: usize = 5_000;
 /// Most pages of the reader for one book.
 const PARTS: usize = 5_000;
+/// Shapes a drawing may show again by their names; more are not shown.
+const SHOWN_AGAIN: usize = 10_000;
+/// Letters looked at before the page is measured again.
+const STEP: usize = 1_000;
+/// Signs that stand on one letter (accents); more are nobody's language.
+const SIGNS: usize = 16;
+/// What it costs to set letters that run the other way, in elements.
+const TURN: usize = 5;
 /// Longest words in the place of a picture (letters).
 const INSTEAD: usize = 2_000;
 
@@ -475,6 +484,8 @@ struct Pen<'a> {
     /// Elements and dots of pictures on this page.
     tags: usize,
     dots: u64,
+    /// The last letter ran from right to left.
+    left: bool,
     /// Tables that are open, and cells in this one.
     tables: usize,
     cells: usize,
@@ -510,7 +521,7 @@ impl Pen<'_> {
                     return None;
                 }
             }
-            Some(self.add(mime, b.clone(), dots))
+            self.add(mime, b.clone(), dots)
         });
         self.book.left_out |= n.is_none();
         self.shown.insert(name.to_owned(), n);
@@ -518,15 +529,20 @@ impl Pen<'_> {
     }
 
     /// One more picture, and its number.
-    fn add(&mut self, mime: &'static str, bytes: Vec<u8>, dots: u64) -> usize {
-        // A drawing is drawn anew wherever it stands.
-        let drawn = match mime {
-            "image/svg+xml" => bytes.iter().filter(|b| **b == b'<').count(),
-            _ => 0,
-        };
+    fn add(&mut self, mime: &'static str, bytes: Vec<u8>, dots: u64) -> Option<usize> {
+        // A drawing is drawn anew wherever it stands, with all it repeats.
+        let mut drawn = 0;
+        if mime == "image/svg+xml" {
+            let all = svg::grows(readable(&bytes).ok()?.as_bytes()).ok()?;
+            let written = bytes.iter().filter(|b| **b == b'<').count();
+            drawn = usize::try_from(all).unwrap_or(usize::MAX);
+            if drawn.saturating_sub(written) > SHOWN_AGAIN {
+                return None;
+            }
+        }
         self.costs.push((dots, drawn));
         self.book.pictures.push(Picture { mime, bytes });
-        self.book.pictures.len().saturating_sub(1)
+        self.book.pictures.len().checked_sub(1)
     }
 
     fn img(&mut self, n: Option<usize>, alt: &str) {
@@ -548,6 +564,20 @@ impl Pen<'_> {
 
     fn words(&mut self, text: &str, as_it_is: bool) {
         self.filled |= !text.trim().is_empty();
+        // Letters that run the other way than those before them.
+        for c in text.chars() {
+            let way = match c as u32 {
+                0x590..=0x8ff | 0xfb1d..=0xfdff | 0xfe70..=0xfeff => true,
+                0x1_0800..=0x1_0fff | 0x1_e800..=0x1_efff => true,
+                // signs that only turn the way
+                0x200e..=0x200f | 0x202a..=0x202e | 0x2066..=0x2069 => !self.left,
+                _ if c.is_alphanumeric() => false,
+                _ => continue,
+            };
+            if core::mem::replace(&mut self.left, way) != way {
+                self.tags = self.tags.saturating_add(TURN);
+            }
+        }
         if as_it_is {
             return escape(text, &mut self.page);
         }
@@ -623,9 +653,16 @@ impl Pen<'_> {
 
     /// Words among the words, a piece at a time: one can be a whole book.
     fn long_words(&mut self, text: &str, pre: bool, open: &[Open]) -> Result<(), Refusal> {
+        // Accents without end on one letter.
+        let few: String;
         let mut rest = text;
-        while rest.len() > LONG {
-            let near = rest.floor_char_boundary(LONG);
+        if text.graphemes(true).any(|g| g.chars().count() > SIGNS) {
+            let short = text.graphemes(true).flat_map(|g| g.chars().take(SIGNS));
+            few = short.collect();
+            rest = &few;
+        }
+        while rest.len() > STEP {
+            let near = rest.floor_char_boundary(STEP);
             let (piece, _) = rest.split_at(near);
             let end = piece.rfind(char::is_whitespace).filter(|n| *n > 0);
             let (piece, more) = rest.split_at(end.unwrap_or(near));
@@ -697,6 +734,7 @@ impl Pen<'_> {
         }
         if let Some(dir @ ("ltr" | "rtl" | "auto")) = tag.get("dir") {
             both = say("dir", dir);
+            self.tags = self.tags.saturating_add(TURN);
         }
         let numbers: &[&str] = match name {
             "td" | "th" => &["colspan", "rowspan"],
@@ -705,12 +743,12 @@ impl Pen<'_> {
             _ => &[],
         };
         for key in numbers {
-            let most = if name.starts_with('t') {
-                1_000
-            } else {
-                1_000_000
+            // (A cell over 0 rows would go down to the end.)
+            let good = match name {
+                "td" | "th" => 1..=1_000,
+                _ => 0..=1_000_000,
             };
-            if let Some(n) = tag.get(key).and_then(number).filter(|n| *n <= most) {
+            if let Some(n) = tag.get(key).and_then(number).filter(|n| good.contains(n)) {
                 say(key, &n.to_string());
             }
         }
@@ -899,9 +937,9 @@ impl Pen<'_> {
                         return Err(Refusal::too_much("drawings in a book"));
                     }
                     let room = self.book.pictures.len() < PICTURES;
-                    self.book.left_out |= !room;
                     let bytes = done.out.into_bytes();
-                    let n = room.then(|| self.add("image/svg+xml", bytes, 0));
+                    let n = room.then(|| self.add("image/svg+xml", bytes, 0)).flatten();
+                    self.book.left_out |= n.is_none();
                     self.img(n, &alt);
                     return Ok(());
                 }
@@ -1047,6 +1085,7 @@ pub(crate) fn book(bytes: &[u8]) -> Result<Book, Refusal> {
         all: 0,
         tags: 0,
         dots: 0,
+        left: false,
         tables: 0,
         cells: 0,
         column: 0,

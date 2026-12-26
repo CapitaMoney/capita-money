@@ -277,6 +277,26 @@ fn a_book_that_wants_to_stop_the_app() {
     assert_eq!(body(&drawn).len(), 4);
     let instead = body(&format!("<p><img alt=\"{}\"/></p>", "x".repeat(900_000)));
     assert!(instead.concat().len() < 2_100);
+    // A drawing that shows itself again and again, accents without end, and
+    // letters that turn at every step.
+    let twice: String = (1..=16)
+        .map(|n| {
+            let m = n - 1;
+            format!("<g id=\"g{n}\"><use href=\"#g{m}\"/><use href=\"#g{m}\"/></g>")
+        })
+        .collect();
+    let again = format!("<svg><path id=\"g0\" d=\"M0 0\"/>{twice}</svg><p>a</p>");
+    let again = book(&epub(&[&again], "", ""));
+    assert!(again.pictures.is_empty() && again.left_out);
+    let accents = body(&format!("<p>e{} b</p>", "\u{301}".repeat(60_000)));
+    assert_eq!(accents, [format!("<p>e{} b</p>", "\u{301}".repeat(15))]);
+    for p in body(&format!("<p>{}</p>", "a\u{5d0}".repeat(20_000))) {
+        assert!(count(&p, "a") < 1_200);
+    }
+    assert_eq!(
+        body("<table><tr><td rowspan=\"0\">a</td></tr></table>"),
+        ["<table><tr><td>a</td></tr></table>"]
+    );
     // No book has so many pages.
     let pages = "<p>a</p><svg><g/></svg>".repeat(4_000);
     assert!(body(&pages).len() < 10);
@@ -300,9 +320,16 @@ fn what_is_cut_goes_on_as_it_was() {
         // The first whole entry has the number it had.
         let (_, rest) = p.split_once("start=\"").unwrap();
         let start: usize = rest.split('"').next().unwrap().parse().unwrap();
-        let first = p.split("<li>").nth(1).unwrap();
-        let said: usize = first.split(' ').next().unwrap().parse().unwrap();
-        assert_eq!(said + 4, start);
+        let number = |n| {
+            p.split("<li>")
+                .nth(n)?
+                .split(' ')
+                .next()?
+                .parse::<usize>()
+                .ok()
+        };
+        let (cut, said) = number(1).map_or_else(|| (1, number(2).unwrap()), |n| (0, n));
+        assert_eq!(said + 4, start + cut);
     }
 }
 
