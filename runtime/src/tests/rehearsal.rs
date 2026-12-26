@@ -36,7 +36,7 @@ use capita_economy::people::Dice;
 use capita_goods::case::{Check, Finding};
 use capita_goods::fingerprint::ContentHash;
 use capita_keys::encoding::sha256;
-use capita_market::catalog::{FolderKeep, MemoryKeep};
+use capita_market::catalog::{FolderKeep, Keep, MemoryKeep};
 use capita_market::chain::Ledger;
 use capita_market::files::FileGate;
 use capita_market::net::{serve, Host};
@@ -47,7 +47,7 @@ use capita_market::search::Query;
 use capita_market::Fault;
 use frame_support::storage::unhashed::get_raw;
 
-type P = Phone<MemoryTransport, MemoryKeep>;
+type P = Phone<MemoryTransport, Pocket>;
 type Trade = pallet_capita_market::Call<Runtime>;
 type Shop = pallet_capita_works::Call<Runtime>;
 
@@ -105,6 +105,37 @@ impl FileStore for Liar {
     }
 }
 
+/// What a phone keeps; it can be full.
+#[derive(Default)]
+struct Pocket {
+    keep: MemoryKeep,
+    full: AtomicBool,
+}
+
+impl Pocket {
+    fn fills(&self, full: bool) {
+        self.full.store(full, Ordering::SeqCst);
+    }
+}
+
+impl Keep for Pocket {
+    fn names(&self) -> Vec<String> {
+        self.keep.names()
+    }
+    fn get(&self, name: &str) -> Option<Vec<u8>> {
+        self.keep.get(name)
+    }
+    fn put(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        if self.full.load(Ordering::SeqCst) {
+            return Err("no room".into());
+        }
+        self.keep.put(name, bytes)
+    }
+    fn remove(&self, name: &str) {
+        self.keep.remove(name);
+    }
+}
+
 /// What a buyer and a seller do with a sale once it is paid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Fate {
@@ -150,7 +181,7 @@ impl Fate {
 
 struct Human {
     n: u8,
-    keep: Arc<MemoryKeep>,
+    keep: Arc<Pocket>,
     phone: P,
     /// What the ledger must say at the end, kept beside it.
     cents: i64,
@@ -259,7 +290,7 @@ impl World {
             w.opens_host(key);
         }
         for n in 1..=people {
-            let keep = Arc::new(MemoryKeep::default());
+            let keep = Arc::new(Pocket::default());
             let phone = w.phone(n, &keep);
             w.people.push(Human {
                 n,
@@ -303,7 +334,7 @@ impl World {
     }
 
     /// The false host stands first on every list, the silent one on some.
-    fn phone(&self, n: u8, keep: &Arc<MemoryKeep>) -> P {
+    fn phone(&self, n: u8, keep: &Arc<Pocket>) -> P {
         let mut hosts = vec![Hop::key(LIAR), Hop::key(HONEST[0]), Hop::key(HONEST[1])];
         if n.is_multiple_of(4) {
             hosts.insert(0, Hop::key(SILENT));
@@ -784,6 +815,290 @@ impl World {
         }
     }
 
+    // ------------------------------------------------------------ hard cases
+
+    /// A purchase of a single work, up to where `fate` leads.
+    fn buys(&mut self, buyer: usize, good: usize, fate: Fate) -> usize {
+        let pay = self.orders(buyer, good).unwrap();
+        let sale = self.pays(buyer, good, pay, fate);
+        self.goes_on(sale);
+        sale
+    }
+
+    fn a_shop(&self) -> (usize, usize, usize) {
+        let open = |g: &&Good| g.works.len() == 1 && !g.taken_down;
+        let good = self.goods.iter().find(open).unwrap();
+        let good = self.goods.iter().position(|g| g.id == good.id).unwrap();
+        let seller = self.goods[good].seller;
+        let buyer = (0..self.people.len()).find(|b| *b != seller).unwrap();
+        (seller, buyer, good)
+    }
+
+    /// No room on the phone: nothing is paid that it could not keep; a key
+    /// that finds no room waits at the hosts.
+    fn a_phone_is_full(&mut self) {
+        let (seller, buyer, good) = self.a_shop();
+        self.people[buyer].keep.fills(true);
+        assert_eq!(self.orders(buyer, good).unwrap_err(), Fault::NotNow);
+        self.people[buyer].keep.fills(false);
+        let pay = self.orders(buyer, good).unwrap();
+        let sale = self.pays(buyer, good, pay, Fate::Fine);
+        let (number, me) = (self.sales[sale].number, raw(self.people[seller].n));
+        assert_ok!(self.says(seller, Trade::sent { number }));
+        self.tokio
+            .block_on(self.people[seller].phone.send_key(&me, &pay.order))
+            .unwrap();
+        self.people[buyer].keep.fills(true);
+        let (phone, item) = (&self.people[buyer].phone, self.goods[good].id);
+        let shut = self.tokio.block_on(phone.open_bought(&pay.order, &item));
+        assert_eq!(shut.unwrap_err().code(), "not-now");
+        self.people[buyer].keep.fills(false);
+        let good = self.goods[good].clone();
+        self.opens(buyer, &good, &pay);
+        assert_ok!(self.says(buyer, Trade::confirm { number }));
+        self.count("phone full: nothing lost");
+    }
+
+    /// Given back, bought again, opened; and the first order opens nothing.
+    fn bought_again(&mut self) {
+        let (_, buyer, good) = self.a_shop();
+        let first = self.buys(buyer, good, Fate::GivenBack);
+        let again = self.buys(buyer, good, Fate::Fine);
+        let (first, again) = (self.sales[first].pay, self.sales[again].pay);
+        assert_ne!(first.order, again.order);
+        let one = self.goods[good].clone();
+        self.has_nothing(buyer, &one, &first);
+        self.count("given back and bought again");
+    }
+
+    /// The key came by itself, and nobody opened the work for months: by
+    /// then the ledger has forgotten the sale, and the hosts their letters.
+    fn unopened_for_months(&mut self) -> impl FnOnce(&mut Self) {
+        let (seller, buyer, good) = self.a_shop();
+        let pay = self.orders(buyer, good).unwrap();
+        let sale = self.pays(buyer, good, pay, Fate::Silent);
+        let (number, me) = (self.sales[sale].number, raw(self.people[seller].n));
+        assert_ok!(self.says(seller, Trade::sent { number }));
+        self.tokio
+            .block_on(self.people[seller].phone.send_key(&me, &pay.order))
+            .unwrap();
+        let phone = &self.people[buyer].phone;
+        let keys = self.tokio.block_on(phone.take_keys(&pay.order)).unwrap();
+        assert_eq!(keys, vec![self.goods[good].id]);
+        move |w| {
+            let gone = pallet_capita_market::Purchases::<Runtime>::get(number);
+            assert!(gone.is_none(), "the ledger still knows the sale");
+            w.restart(buyer);
+            let good = w.goods[good].clone();
+            w.opens(buyer, &good, &pay);
+            w.count("opened for the first time after the ledger forgot the sale");
+        }
+    }
+
+    /// The buyer's phone is gone. Two new ones ask for the purchase while
+    /// the seller is away for weeks; each gets it, one after the other.
+    fn the_seller_is_away(&mut self) {
+        let (seller, buyer, good) = self.a_shop();
+        let sale = self.buys(buyer, good, Fate::Fine);
+        let (order, item) = (self.sales[sale].pay.order, self.goods[good].id);
+        let (n, shop) = (self.people[buyer].n, raw(self.people[seller].n));
+        let me = raw(n);
+        let new = [0, 1].map(|_| self.phone(n, &Arc::new(Pocket::default())));
+        let ask = |w: &Self, phone: &P| {
+            w.tokio.block_on(async {
+                phone.sync().await;
+                let (secret, word) = phone.ask_again(&me, device(n).1).unwrap();
+                let proof = sign(n, &word.challenge(&Keys::audience()).unwrap());
+                phone.asked_again(&me, &secret, word, proof).await.unwrap();
+                let put = phone.put_again(&me, &shop, &order).await.unwrap();
+                assert!(put.iter().any(|(_, r)| r.is_ok()), "{put:?}");
+            });
+        };
+        let gets = |w: &Self, phone: &P| {
+            let got = w.tokio.block_on(phone.take_again(&me, &shop, &order));
+            got.unwrap().is_some()
+        };
+        for phone in &new {
+            ask(self, phone);
+            self.next_block(60);
+        }
+        self.pass(25 * DAY);
+        assert!(!gets(self, &new[0]) && !gets(self, &new[1]));
+        let answers = |w: &Self| {
+            let phone = &w.people[seller].phone;
+            w.tokio.block_on(phone.answer_again(&shop)).unwrap()
+        };
+        assert_eq!(answers(self), 1);
+        // The newest question is the one that counts; the other asks anew.
+        assert!(!gets(self, &new[0]) && gets(self, &new[1]));
+        ask(self, &new[0]);
+        assert_eq!(answers(self), 1);
+        assert!(gets(self, &new[0]));
+        for phone in &new {
+            let got = self.tokio.block_on(phone.open_bought(&order, &item));
+            assert!(got.unwrap() == *self.goods[good].works[0].1);
+        }
+        // Its line is the one of the newest device with this key.
+        self.restart(buyer);
+        self.count("two new phones asked a seller who was away");
+    }
+
+    /// A whole library goes to a new phone by hand, in as many bags as it
+    /// takes, with the new phone closed in between.
+    fn a_library_moves(&mut self, many: usize) {
+        const NAME: &str = "rehearsal";
+        let buyer = 1;
+        let works = |g: &&Good| g.works.len() == 1 && !g.taken_down && g.seller != buyer;
+        let goods: Vec<Good> = self.goods.iter().filter(works).cloned().collect();
+        let mut orders = vec![];
+        let begun = std::time::Instant::now();
+        for i in 0..many {
+            let good = &goods[i % goods.len()];
+            let at = self.goods.iter().position(|g| g.id == good.id).unwrap();
+            if self.can_spend(buyer) < good.price {
+                self.payday();
+            }
+            let pay = self.orders(buyer, at).unwrap();
+            let sale = self.pays(buyer, at, pay, Fate::Fine);
+            let (number, seller) = (self.sales[sale].number, good.seller);
+            let me = raw(self.people[seller].n);
+            assert_ok!(self.says(seller, Trade::sent { number }));
+            let (gives, takes) = (&self.people[seller].phone, &self.people[buyer].phone);
+            self.tokio.block_on(async {
+                gives.send_key(&me, &pay.order).await.unwrap();
+                assert_eq!(takes.take_keys(&pay.order).await.unwrap(), vec![good.id]);
+            });
+            assert_ok!(self.says(buyer, Trade::confirm { number }));
+            orders.push((pay.order, good.clone()));
+        }
+        let bought = begun.elapsed();
+        let (n, key) = (self.people[buyer].n, device(self.people[buyer].n).1);
+        let (me, audience) = (raw(n), Keys::audience());
+        let keep = Arc::new(Pocket::default());
+        let all = self.people[buyer].phone.bought().into_iter();
+        let mut left: Vec<_> = all.map(|b| b.payment.order).collect();
+        let (mut bags, mut bytes) = (0, 0);
+        let begun = std::time::Instant::now();
+        while !left.is_empty() {
+            let new = self.phone(n, &keep);
+            let mut bring = new.bring(&me, key, NAME).unwrap();
+            bring.word.proof = Some(sign(n, &bring.word.challenge(&audience).unwrap()));
+            let old = &self.people[buyer].phone;
+            let bag = old.give(&me, key, NAME, &bring.word, &left, b"{}");
+            let mut bag = self.tokio.block_on(bag).unwrap();
+            bag.word.proof = Some(sign(n, &bag.word.challenge(&audience).unwrap()));
+            let came = new.take_bag(&me, NAME, &bring, &bag.word, &bag.sealed);
+            let (came, _) = self.tokio.block_on(came).unwrap();
+            assert_eq!(came.len(), bag.count);
+            left.retain(|o| !came.iter().any(|c| c.order == *o));
+            assert_eq!(left.len(), bag.left);
+            (bags, bytes) = (bags + 1, bytes + bag.sealed.len());
+        }
+        let moved = begun.elapsed();
+        let new = self.phone(n, &keep);
+        assert_eq!(new.bought().len(), self.people[buyer].phone.bought().len());
+        for (order, good) in orders.iter().step_by(many.div_ceil(20)) {
+            let got = self.tokio.block_on(new.open_bought(order, &good.id));
+            assert!(got.unwrap() == *good.works[0].1);
+        }
+        self.people[buyer].keep = keep;
+        self.restart(buyer);
+        println!("library of {many}: bought in {bought:.1?}, moved in {moved:.1?}, {bags} bags, {bytes} bytes");
+        self.count("a library moved to a new phone");
+    }
+
+    /// The 1-cent corner, and an hour of listening whose price comes off the
+    /// song that is kept (rule 37).
+    fn cents_and_tickets(&mut self) {
+        let (seller, buyer, _) = self.a_shop();
+        let first = Capita::id(device(self.people[seller].n).2);
+        let good = self.sells_work(seller, 3_000, 9);
+        let item = ContentHash(self.goods[good].id);
+        let works = vec![item].try_into().unwrap();
+        assert_ok!(self.says(seller, Shop::enter { works }));
+        let place = pallet_capita_works::Places::<Runtime>::get(first, item).unwrap();
+        let copy = self.bytes(PIECE + 9);
+        let mut offer = self.own_offer(seller, &item.0);
+        (offer.corner, offer.price) = (Some(place), place.into());
+        let heard = sha256(&copy);
+        let own = self.people[seller].phone.lock_work(&heard, &copy, None);
+        offer.listen = Some(own.unwrap().file);
+        let hour = Offer {
+            id: [200; 32],
+            title: "An hour".into(),
+            price: 1,
+            ticket: Some(60),
+            ..song()
+        };
+        // Dearer than its place allows: not taken.
+        let dear = Offer {
+            price: offer.price + 1,
+            ..offer.clone()
+        };
+        let no = self.publishes(seller, vec![dear], &[]);
+        assert_eq!(no, Err(Fault::Field("price")));
+        self.publishes(seller, vec![offer], &[]).unwrap();
+        self.publishes(seller, vec![hour], &[]).unwrap();
+        self.goods[good].price = place.into();
+        self.goods.push(Good {
+            seller,
+            id: [200; 32],
+            price: 1,
+            delivery: Delivery::Digital,
+            works: vec![],
+            taken_down: false,
+        });
+        let hour = self.goods.len() - 1;
+        let me = raw(self.people[seller].n);
+        let phone = &self.people[seller].phone;
+        self.tokio.block_on(async {
+            phone.give_work(&heard, &copy, None).await.unwrap();
+            phone.give_rings(&me).await.unwrap();
+        });
+        // New works cannot be heard before their hold is over (rule 28).
+        assert_eq!(
+            self.orders(buyer, hour).unwrap_err(),
+            Fault::Ticket("nothing")
+        );
+        self.pass((HOLD_DAYS + 1) * DAY);
+
+        let pay = self.orders(buyer, hour).unwrap();
+        let sale = self.pays(buyer, hour, pay, Fate::Fine);
+        let number = self.sales[sale].number;
+        assert_ok!(self.says(seller, Trade::sent { number }));
+        let (sells, buys) = (&self.people[seller].phone, &self.people[buyer].phone);
+        self.tokio.block_on(async {
+            sells.send_key(&me, &pay.order).await.unwrap();
+            let there = buys.listening(&pay.order).await.unwrap();
+            assert_eq!((there.left, there.songs.len()), (3_600, 1));
+            let song = buys.hear(&pay.order, &item.0, 0, 9).await.unwrap();
+            assert!(song == copy, "another song");
+        });
+        assert_ok!(self.says(buyer, Trade::confirm { number }));
+
+        // „Keep this song": the ticket's cent comes off.
+        let kept = self.tokio.block_on(async {
+            let buys = &self.people[buyer].phone;
+            let all = buys.find(&Query::default());
+            let one = all.iter().find(|f| f.offer.id == item.0).unwrap();
+            let mut choice = self.choice(buyer, Delivery::Digital);
+            choice.ticket = Some(pay.order);
+            buys.order(&one.seller, &one.hash, choice).await
+        });
+        // Something always stays to pay: nothing is sold for nothing.
+        let kept = kept.unwrap();
+        assert_eq!(kept.amount, u64::from(place).saturating_sub(1).max(1));
+        let sale = self.pays(buyer, good, kept, Fate::Fine);
+        self.goes_on(sale);
+        self.count("an hour of listening, a song from the 1-cent corner");
+    }
+
+    fn own_offer(&self, seller: usize, id: &[u8; 32]) -> Offer {
+        let Human { n, phone, .. } = &self.people[seller];
+        let own = phone.catalog().own(&raw(*n));
+        own.iter().find(|o| o.id == *id).unwrap().as_ref().clone()
+    }
+
     // ------------------------------------------------------------- the weeks
 
     /// Everybody wants the same song in the same minute.
@@ -967,10 +1282,17 @@ fn every_cent_and_every_file_is_where_it_belongs() {
                     w.payday();
                 }
             }
+            w.a_phone_is_full();
+            w.bought_again();
+            let later = w.unopened_for_months();
+            w.the_seller_is_away();
+            w.a_library_moves(number("CAPITA_REHEARSAL_LIBRARY", 12) as usize);
+            w.cents_and_tickets();
             for _ in 0..QUIET_DAYS + HOLD_DAYS {
                 w.pass(DAY);
                 w.late_ones_cancel();
             }
+            later(&mut w);
             w.hosts_tidy();
             w.adds_up();
             let sales = w.sales.len();

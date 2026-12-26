@@ -155,7 +155,11 @@ impl<T: Transport, K: Keep> Phone<T, K> {
     ) -> Result<Vec<u8>, MarketError> {
         let bought = self.one_bought(order)?;
         let name = opened_name(order, item);
-        self.holds(&bought, self.keep.has(&name)).await?;
+        // The seller sends a key for what is paid alone: who has one and opens
+        // the work months later, when the ledger has forgotten the sale, has
+        // bought it all the same.
+        let had = self.keep.has(&name) || !self.keys_to(&bought, item).is_empty();
+        self.holds(&bought, had).await?;
         let mut last: MarketError = Fault::Ticket("waiting").into();
         let mut net = None;
         let mut tried: Vec<String> = Vec::new();
