@@ -22,6 +22,8 @@ export function tools() {
   const all = (sel) => roots().flatMap((r) => [...r.querySelectorAll(sel)]).filter(seen);
   const name = (e) => `${e.tagName.toLowerCase()}${e.id ? `#${e.id}` : ""} "${(e.getAttribute("aria-label") ?? e.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 40)}"`;
   const scrolls = (e) => { for (let p = e.parentElement; p && p !== document.body; p = p.parentElement) if (getComputedStyle(p).overflowX !== "visible") return true; return false; };
+  /** Not scrolled away inside a box of the screen that scrolls by itself (the numbers of a wheel). */
+  const inView = (e, r) => { for (let p = e; p && !p.matches(".screen,.kopf,.raeume"); p = p.parentElement) if (getComputedStyle(p).overflowY !== "visible") { const b = p.getBoundingClientRect(), y = (r.top + r.bottom) / 2; if (y < b.top || y > b.bottom) return false; } return true; };
   /** The pieces of text on the screen: { el, node, rects }. */
   const texts = () => roots().flatMap((root) => {
     const out = [], walk = document.createTreeWalker(root, 4);
@@ -30,7 +32,7 @@ export function tools() {
       if (!n.data.trim() || !seen(el) || el.closest("svg,option,video,.qr,.ears")) continue;
       const range = document.createRange();
       range.selectNodeContents(n);
-      const rects = [...range.getClientRects()].filter((r) => r.width > 1 && r.height > 1);
+      const rects = [...range.getClientRects()].filter((r) => r.width > 1 && r.height > 1 && inView(el, r));
       if (rects.length) out.push({ el, node: n, rects });
     }
     return out;
@@ -62,7 +64,7 @@ export function tools() {
     for (const e of all("*")) {
       if (e.matches(OWN) || !(window.__clicks.has(e) || e.onclick || e.matches("[data-go],[data-back]"))) continue;
       if (e.closest(OWN) || e.querySelector("button")) continue; // a button in it does the same
-      if (!e.matches("[role=button],[role=link],[role=option],[role=checkbox],[role=radio],[role=switch],[role=tab],[role=menuitem]")) bad.push(`nobody is told that it can be pressed: ${name(e)}`);
+      if (!e.matches("[role=button],[role=link],[role=option],[role=checkbox],[role=radio],[role=switch],[role=tab],[role=menuitem],[role=slider]")) bad.push(`nobody is told that it can be pressed: ${name(e)}`);
       else if (e.tabIndex < 0) bad.push(`the keyboard does not reach it: ${name(e)}`);
     }
     for (const e of all("[tabindex]")) if (e.tabIndex > 0) bad.push(`jumps the queue (tabindex ${e.tabIndex}): ${name(e)}`);
@@ -100,7 +102,10 @@ export function tools() {
     const solid = (e) => { let o = 1; for (let p = e; p; p = p.parentElement) o *= parseFloat(getComputedStyle(p).opacity); return o; };
     const off = (e) => !!e.closest(":disabled,[aria-disabled=true],[aria-hidden=true]");
     const top = (r) => ({ x: r.left + scrollX, y: r.top + scrollY, w: r.width, h: r.height });
-    const one = (e, c, r) => ({ name: name(e), colour: c.color, opacity: solid(e) * (parseFloat(c.opacity) || 1) / (parseFloat(getComputedStyle(e).opacity) || 1), size: parseFloat(c.fontSize), bold: Number(c.fontWeight) >= 700, box: top(r) });
+    // Who only looks around sees the whole page grey (ADR 0181): the picture is, so the letters are too.
+    const grey = getComputedStyle(document.documentElement).filter.includes("grayscale(1)");
+    const seenAs = (colour) => (grey ? colour.replace(/^rgba?\(([\d.]+),? ([\d.]+),? ([\d.]+)/, (all, r, g, b) => { const v = 0.2126 * r + 0.7152 * g + 0.0722 * b; return all.replace(/[\d.]+,? [\d.]+,? [\d.]+$/, `${v}, ${v}, ${v}`); }) : colour);
+    const one = (e, c, r) => ({ name: name(e), colour: seenAs(c.color), opacity: solid(e) * (parseFloat(c.opacity) || 1) / (parseFloat(getComputedStyle(e).opacity) || 1), size: parseFloat(c.fontSize), bold: Number(c.fontWeight) >= 700, box: top(r) });
     const out = texts().filter((t) => !off(t.el)).map((t) => one(t.el, getComputedStyle(t.el), t.rects.reduce((a, b) => (b.width * b.height > a.width * a.height ? b : a))));
     for (const e of all("input,textarea")) {
       if (off(e) || ["checkbox", "radio", "range", "file"].includes(e.type)) continue;

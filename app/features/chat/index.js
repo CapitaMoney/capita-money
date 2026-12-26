@@ -15,7 +15,7 @@ export const manifest = Object.freeze({
   id: "chat",
   title: "Chat",
   room: "talk",
-  screens: [{ id: "chats", front: true }, "chat", "chatcode", "chatroom", "roomnew", { id: "call", alone: true }],
+  screens: [{ id: "chats", front: true, account: "any" }, "chat", "chatcode", "chatroom", "roomnew", { id: "call", alone: true }],
   entries: [],
   parts: [],
   rules: ["chat", "ratings"],

@@ -70,6 +70,17 @@ body{margin:0;min-height:100dvh;display:flex;flex-direction:column;gap:.6rem;
 /* a low window (the keyboard is open, a phone on its side): the bar stands at the end instead of taking a quarter of it */
 @media (max-height:480px){.raeume{position:static}}
 
+/* Who only looks around (core/index.js): one calm line above the rooms, and
+   everything in greys until there is an account (app.visitor.grey). A filter
+   on <html> keeps the fixed bars where they are; the colour comes softly. */
+.places{display:contents}
+.raeume{flex-wrap:wrap}
+.raeume .join-line{flex:1 0 100%;min-height:36px;padding:4px 8px;border-bottom:1px solid var(--linie);color:var(--text);font-size:clamp(12px,.8rem,15px);
+  text-decoration:underline;text-underline-offset:3px}
+html{transition:filter 1.2s}
+html.visitor{filter:grayscale(1);scroll-padding-bottom:9rem}
+@media (prefers-reduced-motion:reduce){html{transition:none}}
+
 /* A screen's own back button only marks that it has one; the bar shows it. */
 .screen>.back{display:none}
 
@@ -128,10 +139,12 @@ em{color:var(--warn);font-style:normal}
 /* news (core/notes.js): the one card on Money, all of them under the bell */
 .note .title{font-family:var(--schrift-titel);font-weight:600;font-size:1.2rem}
 .note .row{margin-top:8px}
+/* two buttons share a row only where the words of both have room */
+.note .row>.btn{flex-basis:9rem}
 .notes{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:12px}
 /* what is not open yet (core/lock.js): there, grey, to be tapped; the letters stay readable */
 .locked,.btn.locked,.btn.primary.locked{background:var(--flaeche-ruhig);color:var(--leise);border-color:var(--linie-stark);border-style:dashed;box-shadow:none}
-.pick li>button.locked{background:none}
+.pick li>button.locked,.link.locked{background:none;border:0;color:var(--leise)}
 
 .btn{appearance:none;border:1px solid var(--linie-stark);background:var(--flaeche-ruhig);color:var(--text);
   font:600 1.05rem/1.2 var(--schrift);min-height:54px;border-radius:var(--rund);padding:6px 18px;cursor:pointer;width:100%;
@@ -228,7 +241,9 @@ form{display:flex;flex-direction:column;flex:1;gap:14px}
   .in-rooms{padding-bottom:.5rem;display:grid;grid-template:auto 1fr / 6rem minmax(0,66rem);justify-content:center;align-items:start}
   .in-rooms .kopf{grid-area:1/1/2/3;max-width:none}
   .in-rooms .raeume{grid-area:2/1/3/2;position:sticky;top:5rem;bottom:auto;flex-direction:column;padding:8px 6px;border-radius:var(--rund)}
+  .in-rooms .raeume{flex-wrap:nowrap}
   .in-rooms .raeume button{flex:none;min-height:64px}
+  .in-rooms .raeume .join-line{order:1;border:0;font-size:12px}
   .in-rooms #app{grid-area:2/2/3/3;max-width:none;flex-direction:row;align-items:flex-start;justify-content:center;gap:.6rem}
   .in-rooms .screen.on{flex:1 1 0;max-width:38rem}
   .in-rooms .screen.beside{display:flex;flex:0 1 24rem;order:-1} /* only where both have room: core/index.js `roomy` */

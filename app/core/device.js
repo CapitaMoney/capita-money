@@ -150,6 +150,20 @@ export async function trusted(info) {
 /** What the identity service says of itself (`GET v1/info`); behind a front desk only with its signature. */
 export const serviceInfo = async () => trusted(await service("v1/info"));
 
+/**
+ * The code of the e-mail step (ADR 0181): the service sends it to `to`.
+ * Answers { session, minutes }, and { code } where the mail is only played.
+ */
+export const mailStart = (to, lang) => service("v1/email/start", { to, lang });
+/** The code of the mail; refused with `code` "wrong-code" or "over". */
+export const mailConfirm = (session, code) => service("v1/email/confirm", { session, code });
+
+/** Asks the service again what it checks today: that may have changed since this phone joined. */
+export async function checksNow() {
+  const { checks } = await serviceInfo();
+  if (saved) { saved.checks = checks ?? []; keep(); }
+}
+
 const clean = (url) => String(url).trim().replace(/\/+$/, "");
 
 /**
@@ -348,6 +362,13 @@ export const nameCard = () => saved?.nameCard ?? null;
 let daysWanted = () => [];
 /** `fn(view)` answers the day numbers whose live numbers the money screens need. */
 export function wantDays(fn) { daysWanted = fn; }
+
+/** The ledger's rules and its latest numbers, for who has no account yet: { rules, today, days }, a view without an account. */
+export async function general() {
+  const [{ list }, closed] = await Promise.all([rulesFor([]), read(C.at.closedUntil())]);
+  const last = C.decodeClosedUntil(closed);
+  return { rules: list, days: {}, today: last === null ? null : C.decodeDay(await read(C.at.dayRecord(last))) };
+}
 
 export async function money() {
   const acc = account();

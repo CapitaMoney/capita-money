@@ -23,11 +23,11 @@ const INDEX = read("../index.html");
 /** The screens the app had before it was split: none may go missing. */
 const BEFORE = ["welcome", "name", "gift", "home", "verify", "doc", "check", "verified", "handover", "held", "double", "helper", "scan", "devices",
   "adddevice", "link", "network", "receive", "send", "amount", "sent", "history", "settings", "polls", "poll", "trustee"];
-/** Screens of features added since: kudos (task 2.38), vote history (task 2.42), help (task 2.44), funnel notice (task 2.54), voting PINs (task 2.53), a check left at the front desk (task 2.49), statistics (task 2.16), chat (task 2.12), a shop's order (task 2.63), petitions (task 2.88), the rooms Market and You, News, the doors, what is not open yet (task 2.90). */
-const ADDED = ["kudos", "votes", "help", "help-page", "funnel", "kudos-reserve", "pins", "queued", "statistics", "chats", "chat", "chatcode", "chatroom", "roomnew", "call", "shop-order", "shop-orders", "petitions", "petition", "petition-new", "market", "you", "news", "door", "locked"];
+/** Screens of features added since: kudos (task 2.38), vote history (task 2.42), help (task 2.44), funnel notice (task 2.54), voting PINs (task 2.53), a check left at the front desk (task 2.49), statistics (task 2.16), chat (task 2.12), a shop's order (task 2.63), petitions (task 2.88), the rooms Market and You, News, the doors, what is not open yet (task 2.90), from looking around to an account and a year of the past (task 2.14). */
+const ADDED = ["kudos", "votes", "help", "help-page", "funnel", "kudos-reserve", "pins", "queued", "statistics", "chats", "chat", "chatcode", "chatroom", "roomnew", "call", "shop-order", "shop-orders", "petitions", "petition", "petition-new", "market", "you", "news", "door", "locked", "age", "email", "emailcode", "year"];
 const SCREENS = [...BEFORE, ...ADDED];
 /** Where a button may lead besides a screen: where a new person lands, back to what was locked (core/index.js `target`). */
-const WAYS = ["first", "onward"];
+const WAYS = ["look", "first", "join", "onward"];
 
 /** All markup of an assembled app: the core's page and every feature's screens and parts. */
 function markup(put) {
@@ -46,9 +46,10 @@ test("the whole list makes the app as it was: same screens, no feature left out"
   assert.deepEqual(put.skipped, []);
   assert.deepEqual([...put.screens.keys()].sort(), [...SCREENS].sort());
   assert.equal(put.start, "gift");
-  // Before an account only the first-minute screens, the link, help and the test network.
+  // Without an account: the first minute, and what is public in the rooms (ADR 0181).
   const without = [...put.screens].filter(([, s]) => s.account !== "need").map(([id]) => id).sort();
-  assert.deepEqual(without, ["help", "help-page", "link", "name", "network", "welcome"]);
+  assert.deepEqual(without, ["age", "chats", "door", "email", "emailcode", "help", "help-page", "home", "link", "locked", "market", "name", "network",
+    "petition", "petitions", "poll", "polls", "settings", "statistics", "votes", "welcome", "you"]);
 });
 
 test("markup: each screen once, each id once, every slot on the page, every button leads somewhere", () => {
@@ -107,9 +108,11 @@ test("a feature that does not fit is left out, the others load", () => {
   assert.throws(() => checkManifest({ ...modules.voting.manifest, parts: ["home.middle"] }, "voting"), /no slot/);
   assert.throws(() => checkManifest({ ...modules.wallet.manifest, events: { on: ["core.made.up"], emit: [] } }, "wallet"), /not one the core sends/);
   assert.throws(() => checkManifest({ ...modules.chat.manifest, room: "cellar" }, "chat"), /no room "cellar"/);
-  assert.throws(() => checkManifest({ ...modules.chat.manifest, room: undefined }, "chat"), /is in no room/);
+  assert.throws(() => checkManifest({ ...modules.chat.manifest, room: undefined }, "chat"), /is the front of no room/);
+  assert.throws(() => checkManifest({ ...modules.join.manifest, visit: "email" }, "join"), /not its own screen for people without an account/);
+  assert.throws(() => checkManifest({ ...modules.chat.manifest, screens: [{ id: "chats", front: true }] }, "chat"), /not for everybody/);
   assert.throws(() => checkManifest({ ...modules.verify.manifest, steps: { id: "home" } }, "verify"), /not its own screen/);
-  const second = { ...modules.shop, manifest: { ...modules.shop.manifest, id: "stall", screens: [{ id: "stalls", front: true }], entries: [] }, html: '<section data-screen="stalls">' };
+  const second = { ...modules.shop, manifest: { ...modules.shop.manifest, id: "stall", screens: [{ id: "stalls", front: true, account: "any" }], entries: [] }, html: '<section data-screen="stalls">' };
   assert.match(assemble(["shop", "stall"], { ...modules, stall: second }).skipped[0].why, /the room "market" has its front screen/);
 });
 

@@ -185,18 +185,21 @@ export const yearsLeft = (view) => {
   return unpaid(y, y.until ?? 0).length;
 };
 
+/** What the past brings by `now`, in cents. */
+export const pastDue = (view, now) => pastYears(view, now).reduce((sum, y) => sum + y.cents, 0);
+
 /**
- * What the past brings by `now`, in cents: from the document on one year of
- * life every so many days, each like the birthday of that age, while the
- * verification holds (`capita_core::issuance::years::flow`).
+ * The years of the past that are due by `now`: [{ year, cents }]. From the
+ * document on one year of life every so many days, each like the birthday of
+ * that age with the numbers of its own day, while the verification holds
+ * (`capita_core::issuance::years::flow`).
  */
-export function pastDue(view, now) {
-  const a = view?.account;
-  if (!a || a.status !== "active" || !view.rules.length) return 0;
+function pastYears(view, now) {
+  const a = view?.account, due = [];
+  if (!a || a.status !== "active" || !view.rules.length) return due;
   const secs = Math.floor(now / 1000);
   const upto = secs - rulesAt(view.rules, secs).ripening;
   let { since } = yearsOf(a);
-  let cents = 0;
   let t = a.paidUntil;
   for (const left = unpaid(yearsOf(a), yearsOf(a).until ?? 0); left.length; ) {
     const rules = rulesAt(view.rules, t).issuance;
@@ -209,10 +212,25 @@ export function pastDue(view, now) {
       continue;
     }
     if (levelAt(a, day) < rules.minLevel) break;
-    cents += birthdayPayout(rules, left.shift(), a.country, paidOf(numbersOf(view, dayOf(day))) ?? 0);
+    const year = left.shift();
+    due.push({ year, cents: birthdayPayout(rules, year, a.country, paidOf(numbersOf(view, dayOf(day))) ?? 0) });
     since = t = day;
   }
-  return cents;
+  return due;
+}
+
+/**
+ * The years of the past the ledger paid between two looks: [{ year, cents }],
+ * each with the numbers it fell due with (today's, if the look before did not
+ * see it coming).
+ */
+export function yearsArrived(before, after, now) {
+  if (!yearsOn(after, now)) return [];
+  const { paid, until } = yearsOf(after.account), had = yearsOf(before?.account).paid;
+  const { issuance } = rulesAt(after.rules, Math.floor(now / 1000));
+  const due = new Map(pastYears(before, now).map((y) => [y.year, y.cents]));
+  return paid.filter((year) => year > 0 && year <= (until ?? LAST_YEAR) && !had.includes(year)).sort((a, b) => a - b)
+    .map((year) => ({ year, cents: due.get(year) ?? birthdayPayout(issuance, year, after.account.country, paidOf(after.today) ?? 0) }));
 }
 
 /** The next past year: { year, t (ms), cents } at today's numbers, or null. */
@@ -360,6 +378,17 @@ export function settle(book, view, now, as = null) {
   if (delta === 0) return { ...book, view };
   const entry = { t: now, kind: delta > 0 ? "in" : "out", cents: delta, ...(as ?? {}) };
   return { ...book, cents: view.cents, history: [...book.history, entry].slice(-MAX_HISTORY), view };
+}
+
+/**
+ * A claim just made: the `years` of the past it brought are a line of their
+ * own; what else came with them (a birthday, the welcome gift) is one of `kind`.
+ */
+export function settleClaim(book, view, now, years, kind) {
+  const past = years.reduce((sum, y) => sum + y.cents, 0), rest = view.cents - (book.cents ?? 0) - past;
+  if (!years.length) return settle(book, view, now, { kind });
+  const first = rest > 0 ? settle(book, { ...view, cents: view.cents - past }, now, { kind }) : book;
+  return settle(first, view, now, { kind: "year", years });
 }
 
 /** Remembers whom this device paid, latest first: { name, account }. */

@@ -28,17 +28,27 @@ export async function rooms(browser, net, found) {
   if (!(await text("#welcome-lead")).includes("Read the numbers yourself")) wrong("the door of the link does not say its sentence");
   if ((await js("location.search")) !== "") wrong("the door stays in the address");
   if (await see("#rooms")) wrong("the bar is there before there is an account");
-  await tap('.screen.on [data-go="name"]');
+  await tap('.screen.on [data-go="look"]');
+  await at("age");
+  if (await see("#rooms")) wrong("the bar is there before the first room");
+  await tap("#age-skip");
+  await at("home");
+  // Joining is joining.mjs; here it is only the way to an account.
+  await tap("#join-line");
+  await at("email");
+  await js(`document.querySelector("#email-to").value = "ada@example.org", document.querySelector("#email-send").click()`);
+  await at("emailcode");
+  await js(`document.querySelector("#emailcode-in").value = JSON.parse(localStorage.getItem("join.waiting")).code, document.querySelector("#emailcode-go").click()`);
   await at("name");
   await js(`document.querySelector("#name-input").value = "Ada", document.querySelector('.screen.on button[type="submit"]').click()`);
   await at("gift");
-  if (await see("#rooms")) wrong("the bar is there in the first minute");
+  if (await see("#rooms")) wrong("the bar is there while the gift arrives");
   // The demo has nothing to count and nobody to talk to: a new person lands on Money.
   await tap(".screen.on .btn.primary");
   await at("home");
 
   // Every place of the bar leads to its room and is marked there.
-  const places = await js(`[...document.querySelectorAll("#rooms button")].map((b) => [b.dataset.room, b.dataset.go])`);
+  const places = await js(`[...document.querySelectorAll("#places button")].map((b) => [b.dataset.room, b.dataset.go])`);
   if (places.length !== 5) wrong(`${places.length} rooms instead of 5`);
   for (const [id, front] of places) {
     await tap(`#rooms [data-room="${id}"]`);

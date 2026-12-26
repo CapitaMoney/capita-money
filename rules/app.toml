@@ -35,6 +35,24 @@ status = "default"
 source = "interface concept §7; ADR 0180"
 note = "The room the app opens in for somebody who has an account."
 
+[app.visitor.grey]
+value = true
+status = "default"
+source = "owner O144 (colour comes with the e-mail); interface concept §4; ADR 0181"
+note = "Until there is an account on the phone the whole app is shown in greys. Everything public can be opened and read all the same. Offene Frage: kept after the owner has seen it?"
+
+[app.visitor.age_wheel]
+value = true
+status = "default"
+source = "interface concept §4; ADR 0181"
+note = "Who looks around for the first time is asked for an age once, on a wheel, and may skip it. It stays on the phone and goes when an account begins. false: straight into the rooms. Offene Frage: the wheel as first moment, or not?"
+
+[app.join.email]
+value = true
+status = "default"
+source = "owner O150 (e-mail, then ID); ADR 0181"
+note = "An account begins with an e-mail address and the code sent there, then a name. Asked for only where somebody can send the mail: the demo plays it, a network's identity service has to offer it. false: only the name."
+
 [app.card.order]
 value = ["safety", "person", "arrived", "step", "vote", "tour"]
 status = "default"
@@ -54,8 +72,8 @@ source = "2discuss AD; interface concept §6"
 note = "The door of everybody who comes without a link of a website (app/doors/<id>.json)."
 
 # What is grey until which step (interface concept §5): "visitor" = free,
-# "email" = with an account, "id" = verified, "later" = nobody yet. Until the
-# e-mail step is built (task 2.14) an account on the phone counts as it.
+# "email" = with an account (which begins with the e-mail address, ADR 0181),
+# "id" = verified, "later" = nobody yet.
 [app.unlock.chat]
 value = "email"
 status = "default"

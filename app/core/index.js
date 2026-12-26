@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The core of the app (ADR 0034 point 5): the shell and its screens
 // (welcome, name, home, news, you, settings, door, locked, scan), the rooms
+// for everybody who looks around, with an account or without (ADR 0181),
 // and their bar (rooms.js), the one card and the news (notes.js), the lock
 // (lock.js), the doors (doors.js), navigation, the account's name,
 // storage, the event bus, words and the language (words.js, lang.js), texts as signed Markdown (content.js,
@@ -62,15 +63,21 @@ const account = {
     events.emit("core.account.renamed", { name: clean }).catch(warn("rename"));
     return clean;
   },
-  /** Forgets the account on this device (the demo's "Start again"). */
-  reset() { coreStore.del("account"); news.clear(); },
+  /** Forgets the account on this device (the demo's "Start again"); features hear core.account.gone. */
+  reset() {
+    coreStore.del("account");
+    coreStore.del("visit");
+    wanted = null;
+    news.clear();
+    events.emit("core.account.gone").catch(warn("account gone"));
+  },
 };
 
 // ------------------------------------------------------------ navigation
 // Hash routes, so the phone's back button works.
 const render = {};
 const screens = new Map(CORE_SCREENS.map((s) => [s.id, s]));
-let startScreen = null;
+let startScreen = null, visitScreen = null; // shown once: after a new account, before the first look around
 let door = null; // how this person came in (doors.js)
 let rooms = []; // the places of the bar: { id, front }
 let room = null; // the one the person is in; null = before the rooms
@@ -84,7 +91,7 @@ function place(name) {
   const front = rooms.find((r) => r.id === room)?.front ?? null;
   const was = [on, beside];
   on = name;
-  beside = wide && account.exists() && front !== name && !screens.get(name)?.alone ? front : null;
+  beside = wide && front !== null && front !== name && !screens.get(name)?.alone ? front : null;
   for (const el of document.querySelectorAll(".screen")) {
     el.classList.toggle("on", el.dataset.screen === on);
     el.classList.toggle("beside", el.dataset.screen === beside);
@@ -113,6 +120,8 @@ function show(name) {
   const main = $("main");
   main.setAttribute("aria-live", "off");
   room = roomOf(screens, name, room);
+  // Until there is an account everything is grey; the colour comes with it (owner O144).
+  document.documentElement.classList.toggle("visitor", RULES.visitorGrey && !account.exists());
   const came = place(name);
   paintBar();
   if (came) paint(came);
@@ -134,18 +143,23 @@ function show(name) {
   if (first && name === "name") setTimeout(() => first.focus(), 250);
 }
 let shown = false;
-function go(name, replace = false) {
-  if (replace) location.replace(`#${name}`); else location.hash = name;
+/** Steps on the way to something: Back never leads into them again. */
+const passing = (name) => name === "locked" || (name !== "welcome" && screens.get(name)?.room === null);
+/** Opens a screen, or one of the ways `target` knows. */
+function go(way, replace = false) {
+  const name = target(way);
+  if (replace || passing(on)) location.replace(`#${name}`); else location.hash = name;
 }
 const memberScreen = () => rooms.find((r) => r.id === RULES.startMember)?.front ?? "home";
 function route() {
   const has = account.exists();
-  const want = location.hash.slice(1) || (has ? memberScreen() : "welcome");
+  const want = location.hash.slice(1) || (has ? memberScreen() : coreStore.get("visit") ? target("first") : "welcome");
   if (task.screen && task.screen !== want) { task.leave?.(); stopTask(); }
-  const need = screens.get(want)?.account ?? "need";
-  if (!has && need === "need") return go("welcome", true);
-  if (has && need === "none") return go(memberScreen(), true);
   if (!screens.has(want)) return go(has ? memberScreen() : "welcome", true);
+  const need = screens.get(want).account;
+  // What needs an account says so, and leads there and back (lock.js).
+  if (!has && need === "need") { wanted = { what: null, screen: want }; return go("locked", true); }
+  if (has && need === "none") return go(memberScreen(), true);
   show(want);
   if (has && (want === "home" || want === "news" || !looked)) look();
 }
@@ -155,15 +169,30 @@ document.addEventListener("click", (e) => {
   if (!to) return;
   if (to.hasAttribute("data-back")) return history.length > 1 ? history.back() : go(rooms.find((r) => r.id === room)?.front ?? "home");
   if (to.closest(".raeume")) wanted = null; // on the way to something else
-  go(target(to.dataset.go));
+  go(to.dataset.go);
 });
-/** "first" = where a new person lands; "onward" = back to what was locked, else Money. */
+/**
+ * The ways a button names besides screens: "look" = look around, by the
+ * screen shown once before it; "first" = where a new person lands; "join" =
+ * to an account, and back here; "onward" = back to what was locked, else
+ * Money (or where a new person lands).
+ */
 function target(name) {
-  if (name === "first") return firstScreen(screens, rooms, door, filled);
-  if (name !== "onward") return name;
-  const back = wanted && !locked(wanted.what) ? wanted.screen : "home";
-  wanted = null;
-  return back;
+  switch (name) {
+    case "look": return (!coreStore.get("visit") && visitScreen) || target("first");
+    case "first":
+      if (!account.exists()) coreStore.set("visit", "1");
+      return firstScreen(screens, rooms, door, filled);
+    case "join":
+      if (on !== "locked") wanted = { what: null, screen: on }; // there it is known already
+      return joinScreen();
+    case "onward": {
+      const back = wanted && !locked(wanted.what) ? wanted.screen : memberScreen();
+      wanted = null;
+      return back;
+    }
+    default: return name;
+  }
 }
 
 // ------------------------------------------------------------ the bar with the rooms (rooms.js)
@@ -182,7 +211,7 @@ const states = { steps: {}, filled: {} }; // what features answer (loader.js)
 const filled = (id) => states.filled[id]?.() ?? true;
 function buildBar() {
   rooms = roomsOf(screens, door?.hidden);
-  $("#rooms").replaceChildren(...rooms.map(({ id, front }) => {
+  $("#places").replaceChildren(...rooms.map(({ id, front }) => {
     const b = Object.assign(document.createElement("button"), { type: "button" });
     b.dataset.go = front;
     b.dataset.room = id;
@@ -192,15 +221,18 @@ function buildBar() {
   if (!$("#bar-news svg")) $("#bar-news").prepend(picture("news"));
 }
 function paintBar() {
-  const there = account.exists() && room !== null && !screens.get(on)?.alone;
+  const there = room !== null && !screens.get(on)?.alone;
   $("#rooms").hidden = !there;
   document.body.classList.toggle("in-rooms", there);
-  for (const b of $("#rooms").children) {
+  // One calm line for who has no account (M21).
+  $("#join-line").hidden = account.exists();
+  $("#join-line").textContent = onlyName() ? t("With an account of your own you can take part.") : t("With your e-mail you can take part.");
+  for (const b of $("#places").children) {
     if (b.dataset.room === room) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
   }
   // The fixed bar: back where the screen has a way back, the news everywhere else.
   $("#bar-back").hidden = !$(".screen.on > .back");
-  $("#bar-news").hidden = !there;
+  $("#bar-news").hidden = !there || !account.exists();
   paintBell();
 }
 /** The rows of a room on its front screen: what features offer there. */
@@ -220,16 +252,25 @@ function paintRows(id) {
 // ------------------------------------------------------------ one lock for everything (lock.js)
 let wanted = null; // { what, screen }: what the person wanted when it was locked
 const stepScreens = { email: "name" }; // step → the screen where it is done; features add theirs
-/** Until the e-mail step is built (task 2.14) an account on this phone counts as it. */
-const reached = (step) => states.steps[step]?.() ?? (step === "email" && account.exists());
-const locked = (what) => missing(what, { reached });
+/** Whether nothing is asked for but a name: the address is confirmed, or nobody here asks for one. */
+const onlyName = () => states.steps.email?.() ?? true;
+/** The e-mail step ends with an account; who has shown an ID needs no address any more. */
+const reached = (step) => (step === "email" ? account.exists() && (onlyName() || !!states.steps.id?.()) : !!states.steps[step]?.());
+/** The step missing for `what`; null = for an account, whatever it is wanted for. */
+const locked = (what) => (what ? missing(what, { reached }) : account.exists() ? null : "email");
+/** Where the e-mail step goes on. */
+const joinScreen = () => (!account.exists() && onlyName() ? "name" : stepScreens.email);
 function paintLocks() {
   for (const el of document.querySelectorAll("[data-lock]")) lockOn(el, el.dataset.lock);
+  // A way to what needs an account: route() says why it does not open.
+  for (const el of document.querySelectorAll(".screen [data-go]:not([data-lock])")) grey(el, !account.exists() && screens.get(el.dataset.go)?.account === "need");
 }
 /** Puts lock `what` on a button whose meaning changes, or takes it off with null. */
 function lockOn(el, what) {
   if (what) el.dataset.lock = what; else delete el.dataset.lock;
-  const shut = !!what && !!locked(what);
+  grey(el, !!what && !!locked(what));
+}
+function grey(el, shut) {
   if (el.classList.contains("locked") === shut) return;
   el.classList.toggle("locked", shut);
   if (shut) el.setAttribute("aria-describedby", "locked-word"); else el.removeAttribute("aria-describedby");
@@ -247,12 +288,13 @@ render.locked = () => {
   if (!wanted) return go("home", true);
   const step = locked(wanted.what);
   if (!step) return go(target("onward"), true);
-  const [title, text, button] = SAYS[step];
+  const [title, text, button] = SAYS[step === "email" && !account.exists() && onlyName() ? "account" : step];
   $("#locked-title").textContent = t(title);
   $("#locked-text").textContent = t(text);
-  $("#locked-go").hidden = !button || !stepScreens[step];
+  const way = step === "email" ? joinScreen() : stepScreens[step];
+  $("#locked-go").hidden = !button || !way;
   $("#locked-go").textContent = button ? t(button) : "";
-  $("#locked-go").dataset.go = stepScreens[step] ?? "home";
+  $("#locked-go").dataset.go = way ?? "home";
 };
 
 // ------------------------------------------------------------ the one card and the news (notes.js)
@@ -273,7 +315,6 @@ function paintBell() {
   $("#bar-news").setAttribute("aria-label", n ? t("News: {n} new", { n }) : t("News"));
 }
 function paintNews() {
-  if (!account.exists()) return paintBell();
   const card = $("#card"), top = news.card();
   if (shows("home")) {
     card.hidden = !top;
@@ -351,7 +392,8 @@ $("#name-form").addEventListener("submit", (e) => {
   const name = cleanName($("#name-input").value);
   if (!name) return $("#name-input").focus();
   account.create(name).catch(warn("new account"));
-  go(startScreen ?? "home", true);
+  coreStore.del("visit");
+  go(startScreen ?? "onward", true);
   // On a test network the device makes its key now and opens the account.
   if (D.on() && !D.hasKey()) {
     D.makeKey(name).then(() => D.ensureOpen()).then(() => events.emit("core.key.ready"))
@@ -368,10 +410,12 @@ render.welcome = () => {
   if (door?.picture) $("#welcome-mark").replaceChildren(picture(door.picture));
   screenEvent("welcome");
 };
+render.name = () => { if (!onlyName()) go(joinScreen(), true); };
 render.home = () => { screenEvent("home"); paintNews(); };
 render.news = () => paintNews();
-render.you = () => { $("#you-name").textContent = account.name() ?? ""; screenEvent("you"); };
+render.you = () => { $("#you-name").textContent = account.name() ?? t(ROOMS.you); screenEvent("you"); };
 render.settings = () => {
+  $("#rename-card").hidden = !account.exists();
   $("#rename").value = account.name() ?? "";
   screenEvent("settings");
 };
@@ -438,7 +482,8 @@ function services(id, m, offs) {
     "content.render": (el, md, onPage) => renderMd(el, fill(md), onPage),
     /** `make(rules)` → what the shelf asks when the web's mirrors do not answer (content.js, `peers`). */
     "content.offerPeers": (make) => { textPeers = make(TEXT_RULES); },
-    "device.ready": () => D.on() && D.hasKey(),
+    // A key alone is none yet: linking to an account may have been broken off.
+    "device.ready": () => D.on() && D.hasKey() && account.exists(),
   };
   for (const [k, v] of Object.entries(D)) all[`device.${k}`] = v;
   // features drop what belonged to the account before it is gone
@@ -470,13 +515,16 @@ async function loadFeatures() {
       }
       added.push(...insert(mod.html ?? "", $("main")));
       for (const slot of m.parts ?? []) added.push(...insert(mod.parts[slot], $(`[data-slot="${slot}"]`)));
-      const f = mod.install(scope(m, services(id, m, offs))) ?? {};
+      const f = { ...mod.install(scope(m, services(id, m, offs))) };
       for (const s of screensOf(m)) screens.set(s.id, s);
       Object.assign(render, f.render ?? {});
       rows.splice(-2, 0, ...(f.entries ?? m.entries ?? [])); // before the core's own, which close the list
-      Object.assign(stepScreens, m.steps ?? {});
+      const { email, ...others } = { ...m.steps }, { email: has, ...rest } = { ...f.steps };
+      Object.assign(stepScreens, others, RULES.joinEmail && email ? { email } : {});
+      f.steps = { ...rest, ...(RULES.joinEmail && has ? { email: has } : {}) };
       for (const k of Object.keys(states)) Object.assign(states[k], f[k] ?? {});
       if (m.start && !startScreen) startScreen = m.start;
+      if (m.visit && RULES.ageWheel && !visitScreen) visitScreen = m.visit;
     } catch (e) {
       added.forEach((n) => n.remove());
       offs.forEach((off) => off());

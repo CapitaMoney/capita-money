@@ -19,21 +19,25 @@ The lesson behind it: the first sixty seconds decide. Good per-capita currencies
 9. **Honest.** Capita is called an experiment, everywhere.
 10. **One look everywhere.** The same design as the websites ("Kontor"): a fixed bar of riveted metal, content on paper (light) or suede (dark) over an engraved background; light or dark follows the phone, other themes in Settings; letter size A− 100 % A+ in the bar (80–160 %). IBM Plex type. Only small ready-made textures: no blur, no drawing on the device, no glow.
 
-## The first sixty seconds
+## The first minutes
 | Time | Screen | The person sees | The person does | In the background |
 |---|---|---|---|---|
-| 0–10 s | Welcome | "Capita – Money everyone receives, equally." "An experiment. No sign-up, no e-mail, no password." | taps **Start** | – |
-| 10–25 s | Name | "What is your name? People see it when you pay them." | types a name, **Continue** | key pair made on the device; account opened (`capita.open`); start grant reserved |
-| 25–40 s | Gift | "Welcome, Anna" · **1.00 Capita** · "Your first Capita. A gift – everyone gets one. It pays for your verification. Then you receive your age in Capita – and twice your age on every birthday." | taps **Open Capita** | – |
-| 40–60 s | Home | balance **1.00 Capita**, "Kept for your verification", card "Receive your age in Capita – Verify" | reads, may tap **Verify** | – |
+| 0–10 s | Welcome | "Money everyone receives, equally." "An experiment. Look around, nothing is asked." | taps **Look around** | – |
+| 10–25 s | How old are you? | a wheel with ages, what a birthday would bring | turns it, or **Skip** | the age stays on the phone |
+| as long as they like | the rooms, all grey | everything public; a line "With your e-mail you can take part." | reads; taps the line or something locked | no key, no account ([ADR 0181](adr/0181-joining.md)) |
+| 0–60 s | E-mail, code | "Your e-mail address", "The code from the mail" | types both | the address is forgotten when the code was right |
+| 10 s | Name | "What is your name? People see it when you pay them." | types a name, **Continue** | key pair made on the device; account opened; the colour comes in |
+| then | Gift | "Welcome, Anna" · **1.00 Capita** · "Your first Capita. A gift – everyone gets one. It pays for your verification. Then you receive your age in Capita – and twice your age on every birthday." | taps **Open Capita** | – |
+| then | Money | balance **1.00 Capita**, "Kept for your verification", card "Receive your age in Capita – Verify" | reads, may tap **Verify** | – |
 
-After one minute the person has: the app, a name, 1.00 Capita, and one clear next step. Verification is offered, not forced, and happens after the first minute.
+After joining the person has: the app, a name, 1.00 Capita, and one clear next step. Verification is offered, not forced, and happens afterwards.
 
 ## Screens
 | Screen | Purpose | Content |
 |---|---|---|
-| Welcome | promise | mark, name, one sentence, Start |
-| Name | the only question | one field |
+| Welcome | promise | mark, name, one sentence, Look around |
+| Age, e-mail, code | joining | one field each ([ADR 0181](adr/0181-joining.md)) |
+| Name | the last question | one field |
 | Gift | the moment | 1.00 Capita, what it is for |
 | Home | every day | balance; next-step card (verify / verify again / "74.00 Capita on your birthday"); Receive, Send; four recent lines |
 | Verify | the step to Capita by age | what is checked, that nothing is kept, what it costs (the gift), how (document or letter – not built) |

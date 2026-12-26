@@ -42,14 +42,15 @@ export const manifest = Object.freeze({
   id: "voting",
   title: "Polls",
   room: "vote",
-  screens: [{ id: "polls", front: true }, "poll", "votes", "petitions", "petition", "petition-new", { id: "pins", room: "you" }, { id: "trustee", room: "you" }],
+  // what is public, everybody may read
+  screens: [{ id: "polls", front: true, account: "any" }, { id: "poll", account: "any" }, { id: "votes", account: "any" }, { id: "petitions", account: "any" }, { id: "petition", account: "any" }, "petition-new", { id: "pins", room: "you" }, { id: "trustee", room: "you" }],
   entries: [
     { room: "vote", label: "Vote history", go: "votes" },
     { room: "you", label: "Voting PINs", go: "pins" }, { room: "you", label: "Trustee of polls", go: "trustee" },
   ],
   parts: [],
   rules: ["voting"],
-  uses: ["go", "toast", "store", "words", "bus", "news", "task", "ui.row", "device.face", "device.checkedWithin", "device.useCheck", "device.ready", "device.read", "device.act", "device.submitBare", "device.waitFor", "device.account", "device.current"],
+  uses: ["go", "toast", "store", "words", "bus", "news", "task", "ui.row", "device.face", "device.checkedWithin", "device.useCheck", "device.ready", "device.on", "device.read", "device.act", "device.submitBare", "device.waitFor", "device.account", "device.current"],
   events: { on: ["core.look", "core.network.left"], emit: ["verify.for"] },
   styles: ["voting.css"],
 });
@@ -295,13 +296,13 @@ export function install(core) {
   async function paintPolls() {
     showDoor("#polls-petitions");
     const ul = $("#polls-list");
-    $("#polls-join").hidden = !!secret() || !D.ready();
+    $("#polls-join").hidden = !!secret() || !D.on();
     $("#polls-join-btn").onclick = join;
     lookForPlace().catch(() => { placeSeen = false; });
     $("#polls-pins").hidden = !(D.ready() && secret() && RULES.safePin && !stored("pins"));
     $("#polls-face").hidden = !(D.ready() && secret() && lookNeeded() && phoneCheckPossible() && !D.face());
     ul.replaceChildren();
-    if (!D.ready()) {
+    if (!D.on()) {
       ul.append(Object.assign(document.createElement("li"), { className: "empty", textContent: t("Polls run on the test network. Connect in Settings.") }));
       return;
     }
@@ -415,7 +416,7 @@ export function install(core) {
     if (!more) { ul.replaceChildren(); older = null; }
     btn.hidden = true;
     const empty = (text) => ul.append(Object.assign(document.createElement("li"), { className: "empty", textContent: text }));
-    if (!D.ready()) return empty(t("Polls run on the test network. Connect in Settings."));
+    if (!D.on()) return empty(t("Polls run on the test network. Connect in Settings."));
     let list = [];
     try {
       const below = older ?? (await nextPoll());
@@ -724,6 +725,6 @@ export function install(core) {
 
   return {
     render: { polls: paintPolls, poll: paintPoll, votes: () => paintVotes(), pins: paintPins, trustee: paintTrustee, ...door.screens },
-    filled: { vote: () => D.ready() },
+    filled: { vote: () => D.on() },
   };
 }

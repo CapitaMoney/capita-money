@@ -42,6 +42,8 @@
 //! - [`state_id`]: the EU wallet and the German online identity card.
 //! - [`steps`]: verification steps besides the document (ADR 0120): the
 //!   interface only, switched off.
+//! - [`email`]: the e-mail step (ADR 0181): a code to an address, before
+//!   there is an account. Off; no way to send a real mail is built.
 //! - [`didit`]: the backup check by a company, for people without a chip or
 //!   a checked phone (rule 26, ADR 0059).
 //! - [`http`]: the interface for apps.
@@ -54,6 +56,7 @@ pub mod dedup;
 pub mod desk;
 pub mod didit;
 pub mod document;
+pub mod email;
 pub mod http;
 pub mod issue;
 pub mod names;

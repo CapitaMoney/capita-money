@@ -21,6 +21,7 @@
 //! | `GET /v1/challenger/callback` | where Challenger sends the person back; answers with a claim |
 //! | `POST /v1/document/start`, `…/moves`, `…/finish` | the document check from a checked phone (ADR 0024); `helper` names the phone's own account when it checks somebody else (ADR 0022), `child` a child checked by its parent, without a face check (ADR 0052); the face check on the phone or here by `ondevice.policy` (ADR 0038) |
 //! | `POST /v1/didit/start`, `…/result`, `…/done` | the backup check at Didit (ADR 0059): opens it and answers the address to go to; asks how it ended and answers with a claim (202 while it runs); the phone has its claim |
+//! | `POST /v1/email/start`, `…/confirm` | the e-mail step (ADR 0181), before there is an account: sends a code to `to` and answers the session; the code of the mail |
 //! | `POST /v1/before` | the answer to „Did you have a Capita account before?“, asked (409 `ask-before`) when a finished check fits another account already (ADR 0051); answers with a claim |
 //! | `GET /v1/face-models/<file>` | the two pinned face models, for the app's check on the phone (ADR 0038) |
 //! | `POST /v1/relay/put`, `POST /v1/relay/take` | the hand-over box between two devices (ADR 0025) |
@@ -65,6 +66,7 @@ use crate::checks::{unescape, Challenger, Stated};
 use crate::config::ChatPlace;
 use crate::didit::{Didit, No, Signed, Why};
 use crate::document::{Checked, ChipData, DocumentCheck, DocumentRefusal, FaceAnswer, Nonces};
+use crate::email::EmailCheck;
 use crate::issue::{child_account, Action, Issued, Person, Refusal, Request, Service, VIA_PARENT};
 use crate::ondevice::{Policy, CHALLENGE_SECS};
 use crate::phone::PhoneProof;
@@ -173,6 +175,7 @@ pub struct App<K: KeyService, S: Store> {
     document: Option<DocumentCheck>,
     didit: Option<Didit>,
     state_id: Option<StateId>,
+    email: Option<EmailCheck>,
     documents: Mutex<BTreeMap<String, DocumentSession>>,
     relay: Mutex<Relay>,
     /// Finished checks that wait for the person's answer
@@ -224,6 +227,26 @@ struct StateWord {
     /// `result`: „Did you have a Capita account before?“, if known.
     #[serde(default)]
     before: Option<bool>,
+}
+
+/// What `POST /v1/email/start` accepts.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmailStart {
+    /// The address as it was typed.
+    to: String,
+    /// The language of the mail.
+    lang: String,
+}
+
+/// What `POST /v1/email/confirm` accepts.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmailConfirm {
+    /// What `start` answered.
+    session: String,
+    /// The code of the mail.
+    code: String,
 }
 
 /// What `POST /v1/before` accepts.
@@ -420,6 +443,7 @@ impl<K: KeyService, S: Store> App<K, S> {
             document: None,
             didit: None,
             state_id: None,
+            email: None,
             documents: Mutex::new(BTreeMap::new()),
             relay: Mutex::new(Relay::default()),
             asked: Mutex::new(BTreeMap::new()),
@@ -461,6 +485,38 @@ impl<K: KeyService, S: Store> App<K, S> {
         self
     }
 
+    /// The service with the e-mail step as well.
+    #[must_use]
+    pub fn with_email(mut self, email: EmailCheck) -> Self {
+        self.email = Some(email);
+        self
+    }
+
+    /// `POST /v1/email/start` and `…/confirm`: nothing about the address
+    /// goes back, nor into the log.
+    fn email(&self, body: &[u8], start: bool, now: u64) -> Answer {
+        let Some(email) = &self.email else {
+            return refuse(404, "off", "this service confirms no e-mail address");
+        };
+        let done = if start {
+            let Ok(word) = serde_json::from_slice::<EmailStart>(body) else {
+                return refuse(400, "request", "to and lang are needed");
+            };
+            email.start(&word.to, &word.lang, now).map(|sent| {
+                // `code` is null unless the mail is only played.
+                json!({ "session": sent.session, "minutes": sent.minutes, "code": sent.code })
+            })
+        } else {
+            let Ok(word) = serde_json::from_slice::<EmailConfirm>(body) else {
+                return refuse(400, "request", "session and code are needed");
+            };
+            email
+                .confirm(&word.session, &word.code, now)
+                .map(|_| json!({}))
+        };
+        done.map_or_else(no_mail, |answer| (200, answer))
+    }
+
     /// The backup check, if the service has it.
     #[must_use]
     pub const fn didit(&self) -> Option<&Didit> {
@@ -489,6 +545,9 @@ impl<K: KeyService, S: Store> App<K, S> {
         }
         if let Some(ids) = &self.state_id {
             checks.extend(ids.ways());
+        }
+        if self.email.is_some() {
+            checks.push("email");
         }
         let face = self.document.as_ref().map(|d| {
             let r = d.rules();
@@ -1375,6 +1434,8 @@ impl<K: KeyService, S: Store> App<K, S> {
             ("POST", "/v1/didit/done") => self.didit_step("done", body, now),
             ("POST", "/v1/state-id/start") => self.state_step(body, true, now),
             ("POST", "/v1/state-id/result") => self.state_step(body, false, now),
+            ("POST", "/v1/email/start") => self.email(body, true, now),
+            ("POST", "/v1/email/confirm") => self.email(body, false, now),
             ("POST", "/v1/before") => self.before(body, now),
             ("POST", "/v1/relay/put") => self.relay(body, now, true),
             ("POST", "/v1/relay/take") => self.relay(body, now, false),
@@ -1547,6 +1608,20 @@ fn didit_no(no: &No, contact: &str) -> Answer {
     }
 }
 
+/// Why the e-mail step does not go on.
+fn no_mail(why: crate::email::No) -> Answer {
+    use crate::email::No as Mail;
+    let (status, message) = match why {
+        Mail::Unreadable => (422, "that is not an e-mail address"),
+        Mail::WrongCode => (422, "that is not the code of the mail"),
+        Mail::Over => (410, "this code does not count any more"),
+        Mail::Wait => (429, "a mail went out a moment ago"),
+        Mail::TooMany => (429, "this address had its mails for today"),
+        Mail::NotSent => (503, "the mail could not be sent, try later"),
+    };
+    refuse(status, why.code(), message)
+}
+
 fn checks_today() -> Answer {
     refuse(
         429,
@@ -1714,11 +1789,12 @@ where
             MAX_BODY
         };
         let lane = match path {
-            // these ask Challenger or the key holders, or compute for long
+            // these ask Challenger, a mail server or the key holders, or compute for long
             "/v1/document/finish"
             | "/v1/challenger/start"
             | "/v1/challenger/callback"
             | "/v1/before"
+            | "/v1/email/start"
             | "/v1/didit/start"
             | "/v1/didit/result"
             | "/v1/didit/done"

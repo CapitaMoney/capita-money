@@ -22,7 +22,7 @@ export const manifest = Object.freeze({
   id: "shop",
   title: "Orders in shops",
   room: "market",
-  screens: [{ id: "market", front: true }, "shop-order", "shop-orders"],
+  screens: [{ id: "market", front: true, account: "any" }, "shop-order", "shop-orders"],
   entries: [{ room: "market", label: "Orders in shops", go: "shop-orders" }],
   parts: [],
   rules: ["market"],

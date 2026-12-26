@@ -17,6 +17,8 @@ const FILES = ["./", "index.html", "app.js", "opening.js",
   "native/ondevice.js", "native/face-worker.js", "native/unlock.js",
   // the features (features/list.js)
   "features/list.js", "features/wallet/index.js", "features/wallet/logic.js", "features/wallet/money.js", "features/wallet/years.js",
+  // from looking around to an account (ADR 0181)
+  "features/join/index.js", "features/join/mail.js", "features/join/join.css",
   "features/kudos/index.js",
   // the order of a shop (ADR 0091)
   "features/shop/index.js", "features/shop/order.js", "features/shop/rules.js",

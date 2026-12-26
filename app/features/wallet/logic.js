@@ -221,6 +221,8 @@ export function describe(item, t = english) {
     case "verify": return t("Verification"); // from before: paid in Capita
     case "age": return t("Your age in {units}"); // from before the payout schedule
     case "birthday": return t("Birthday");
+    // years of the past (ADR 0120): { years: [{ year, cents }] }
+    case "year": return item.years?.length > 1 ? t("Years {from} to {to} of your life", { from: item.years[0].year, to: item.years.at(-1).year }) : t("Year {year} of your life", { year: item.years?.[0]?.year ?? "" });
     case "monthly": return t("Your {units}"); // from before Capita came by age
     // On the ledger a line carries a name only if this device knew it (money.js).
     case "in": return item.who ? t("From {who}", { who: item.who }) : t("Received");
@@ -243,6 +245,7 @@ export const KINDS = Object.freeze({
   welcome: { side: "in", line: "Welcome gift" },
   gift: { side: "in", line: "Welcome gift" }, // from before: the start grant
   birthday: { side: "in", line: "Birthdays" },
+  year: { side: "in", line: "Years of your life" },
   age: { side: "in", line: "Birthdays" }, // from before the payout schedule
   monthly: { side: "in", line: "Birthdays" }, // from before Capita came by age
   in: { side: "in", line: "From people" },

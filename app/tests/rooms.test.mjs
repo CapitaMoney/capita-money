@@ -28,6 +28,9 @@ test("the values are those of rules/app.toml, and every one has a status and a s
   assert.deepEqual(RULES.cardOrder, dial("card.order"));
   assert.equal(RULES.voteWithinDays, dial("card.vote_within"));
   assert.equal(RULES.door, dial("door.standard"));
+  assert.equal(RULES.visitorGrey, dial("visitor.grey"));
+  assert.equal(RULES.ageWheel, dial("visitor.age_wheel"));
+  assert.equal(RULES.joinEmail, dial("join.email"));
   const locks = [...TOML.matchAll(/^\[app\.unlock\.([a-z_]+)\]$/gm)].map((m) => m[1]);
   assert.deepEqual(RULES.unlock, Object.fromEntries(locks.map((k) => [k, dial(`unlock.${k}`)])));
   for (const [, block] of TOML.matchAll(/^\[app\.[^\]]+\]\n((?:[a-z]+ = .*\n)+)/gm)) {
@@ -49,7 +52,7 @@ test("five rooms, each with a front screen, a name and a picture", () => {
 
 test("every screen is in a room, except the first minute; from a front screen the bar leads on, so it has no arrow", () => {
   const without = [...screens].filter(([, s]) => s.room === null).map(([id]) => id).sort();
-  assert.deepEqual(without, ["gift", "link", "name", "welcome"]);
+  assert.deepEqual(without, ["age", "email", "emailcode", "gift", "link", "name", "welcome"]);
   const html = [read("../index.html"), ...FEATURES.map((id) => modules[id].html ?? "")].join("\n");
   for (const [id, s] of screens) {
     const at = html.indexOf(`data-screen="${id}"`), own = html.slice(at, html.indexOf("</section>", at));
@@ -179,7 +182,7 @@ test("the lock names the one step that is missing, and nobody is sent to verify 
   assert.equal(missing("x", { ...who("email", "id"), table: { x: "later" } }), "later");
   assert.equal(missing("x", { ...who(), table: { x: "visitor" } }), null);
   assert.throws(() => missing("cellar", who()), /no lock "cellar"/);
-  for (const step of [...STEPS.slice(1), "later"]) assert.equal(SAYS[step].length, 3, step);
+  for (const step of [...STEPS.slice(1), "account", "later"]) assert.equal(SAYS[step].length, 3, step);
   for (const step of Object.values(RULES.unlock)) assert.ok([...STEPS, "later"].includes(step));
 });
 

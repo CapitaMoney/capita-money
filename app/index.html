@@ -48,13 +48,13 @@
     <!-- the sentence of the door (doors/<id>.json) -->
     <p class="lead" id="welcome-lead">Money everyone receives, equally.</p>
     <div class="grow"></div>
-    <button class="btn primary" data-go="name">Start</button>
+    <button class="btn primary" data-go="look">Look around</button>
+    <p class="fine">An experiment. Look around, nothing is asked.</p>
     <div data-slot="welcome.join"></div>
-    <p class="fine">An experiment. No sign-up, no e-mail, no password.</p>
     <div data-slot="welcome.end"></div>
   </section>
 
-  <!-- 10–25 s: the only thing we ask -->
+  <!-- the last step to an account of one's own (features/join asks for the address before it) -->
   <section class="screen" data-screen="name">
     <button class="back" data-back aria-label="Back">‹</button>
     <h2>What is your name?</h2>
@@ -117,7 +117,7 @@
   <section class="screen" data-screen="settings">
     <button class="back" data-back aria-label="Back">‹</button>
     <h2>Settings</h2>
-    <div class="card">
+    <div class="card" id="rename-card">
       <label class="label" for="rename">Your name</label>
       <input id="rename" class="field small" maxlength="40">
     </div>
@@ -134,7 +134,11 @@
 </main>
 <!-- the rooms: the second fixed part, at the bottom where the thumb is, at the
      side on a wide screen (core/rooms.js) -->
-<nav class="raeume" id="rooms" aria-label="Rooms" hidden></nav>
+<nav class="raeume" id="rooms" aria-label="Rooms" hidden>
+  <!-- who only looks around (core/index.js) -->
+  <button type="button" class="join-line" id="join-line" data-go="join" hidden></button>
+  <div class="places" id="places"></div>
+</nav>
 <span class="ears" id="locked-word">Not open yet</span>
 <div class="toast fuss" id="toast" role="status" hidden></div>
 <script type="module" src="app.js"></script>

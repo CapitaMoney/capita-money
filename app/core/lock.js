@@ -14,6 +14,8 @@ export const STEPS = Object.freeze(["visitor", "email", "id"]);
 /** What a tap says, per missing step: title, one sentence, the button to the step (English; core/index.js puts them into the language). */
 export const SAYS = Object.freeze({
   email: ["Almost there", "This opens with your e-mail address. Afterwards you are back here.", "Go on"],
+  // the same step where no address is asked for, or it is confirmed already
+  account: ["Almost there", "This opens with an account of your own; only a name is asked. Afterwards you are back here.", "Go on"],
   id: ["Open to verified people", "This opens once you are verified: free, about two minutes. Afterwards you are back here.", "Verify"],
   later: ["Opens later", "Nobody can use this yet. Nothing is asked of you until then.", null],
 });
