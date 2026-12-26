@@ -3,7 +3,7 @@
 // a pretended page, for tests of what happens when answers come late or
 // somebody goes back and forth: everything that waits can be made to wait as
 // long as the test likes. What a real browser shows: tests/access/quick.mjs.
-class Part {
+export class Part {
   constructor(tag = "div") { Object.assign(this, { tag, children: [], on: {}, text: "", dataset: {}, said: {}, hidden: false, disabled: false }); }
   get textContent() { return this.text; }
   set textContent(v) { this.text = String(v ?? ""); }

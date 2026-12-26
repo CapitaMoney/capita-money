@@ -1,6 +1,6 @@
 # ADR 0161 – Safety: the check of files, reports, age marks
 
-Status: built 2026-12-25 (task 2.85), the technical half. No screen, nothing switched on; the market stays closed. Rule 13 (banned goods). Builds on [ADR 0160](0160-formats-of-goods.md) (files), [ADR 0090](0090-market-offers.md) (offers, notices), [ADR 0058](0058-registry-of-works.md) (copyright check).
+Status: built 2026-12-25 (task 2.85), the technical half. Nothing switched on; the market stays closed. Shown to buyers since 2026-12-26: [ADR 0183](0183-library-and-player.md). Rule 13 (banned goods). Builds on [ADR 0160](0160-formats-of-goods.md) (files), [ADR 0090](0090-market-offers.md) (offers, notices), [ADR 0058](0058-registry-of-works.md) (copyright check).
 
 ## Context
 One harmful or stolen file hurts trust more than a missing feature. There is no server that could look at everything: works lie locked with hosts, and only sellers, buyers and the copyright check see them open.
