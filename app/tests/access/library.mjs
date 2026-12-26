@@ -89,8 +89,11 @@ async function through(browser, net, found, look, languages, shots) {
   await at("viewer");
   // A PDF: the first page in dots, its words below, larger, the next page, in true size.
   const drawnPage = (n) => until(`(() => { const c = document.querySelector("#viewer-shown canvas"); return c?.width > 200 && c.dataset.nr === "${n}" && document.querySelector("#viewer-shown .long").textContent.length > 10; })()`, `page ${n + 1} of the PDF`, 40);
-  const pressed = (name) => press(`[...document.querySelectorAll("#viewer-shown button")].find((b) => [b.textContent, b.getAttribute("aria-label")].some((x) => ${J(name)}.includes(x)))`);
+  // By the name a button had at first: the look at the screen doubles words.
+  const pressed = (name) => press(`[...document.querySelectorAll("#viewer-shown button")].find((b) => ${J(name)}.includes(b.dataset.was))`);
+  const named = () => js(`document.querySelectorAll("#viewer-shown button").forEach((b) => { b.dataset.was = b.getAttribute("aria-label") ?? b.textContent; })`);
   await drawnPage(0);
+  await named();
   if (!/1 cm/.test(await js(`document.querySelector("#viewer-shown .long").textContent`))) wrong("the words of a page of a PDF cannot be read out");
   if (await js(`(() => { const c = document.querySelector("#viewer-shown canvas"), d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data; return !d.some((v, i) => i % 4 === 0 && v < 100); })()`)) wrong("the page of a PDF is empty");
   await looked("viewer, a PDF");
@@ -111,6 +114,7 @@ async function through(browser, net, found, look, languages, shots) {
   await open(6);
   await at("viewer");
   await reads("Ada");
+  await named();
   await until(`${page}.querySelector("img").naturalWidth === 800`, "the drawing in the book");
   if (await js(`document.querySelector("#viewer-shown iframe").getAttribute("sandbox")`) !== "allow-same-origin") wrong("the frame of a book is open");
   // Whatever got into it: no script runs, nothing is loaded.
