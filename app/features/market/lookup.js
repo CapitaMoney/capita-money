@@ -38,7 +38,7 @@ export function fromFood(answer, lang, titleChars) {
   if (!p || typeof p !== "object") return null;
   const name = plainLine(p[`product_name_${lang}`], 80) || plainLine(p.product_name, 80);
   if (!name) return null;
-  const brand = plainLine(String(p.brands ?? "").split(",")[0], 40), much = plainLine(p.quantity, 20);
+  const brand = plainLine(typeof p.brands === "string" ? p.brands.split(",")[0] : "", 40), much = plainLine(p.quantity, 20);
   const whole = brand && !name.toLowerCase().includes(brand.toLowerCase()) ? `${brand} ${name}` : name;
   return { title: plainLine(joined([whole, much], ", "), titleChars), text: "", category: OTHER, source: "food", food: !p.product_type || p.product_type === "food" };
 }

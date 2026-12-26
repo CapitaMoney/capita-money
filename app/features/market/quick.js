@@ -174,7 +174,7 @@ export function quick(ctx) {
     $("#quick-title").tabIndex = -1;
     $("#quick-head").textContent = one ? t("Read its barcode") : t("With the camera");
     $("#quick-how").textContent = one ? t("Hold the stripes in front of the camera.") : t("One photo of each thing. If it has a barcode, hold that up first: it is read by itself.");
-    $("#quick-word").textContent = ctx.asks() ? t("Your photos are looked at on this phone only. The number of a barcode is sent to an open collection to learn the name, without saying who asks.") : t("Your photos and numbers are looked at on this phone only.");
+    $("#quick-word").textContent = ctx.asks() ? t("Your photos are looked at on this phone only. Only the number of a barcode goes to an open collection, to learn the name. It sees the address of your connection and nothing else about you.") : t("Your photos and numbers are looked at on this phone only.");
     $("#quick-shot").hidden = $("#quick-cam").hidden = true;
     say("");
     paint();

@@ -154,8 +154,8 @@ export function selling(ctx) {
     }, s === now)));
     $("#sell-prices").replaceChildren(...USUAL.map((n) => { const b = chip(String(n), () => { $("#sell-price").value = L.amount(n * 100); $("#sell-note").textContent = ""; }); b.setAttribute("aria-label", t("{amount} {units}", { amount: n })); return b; }));
     $("#sell-food").hidden = !more.food || f.kind !== "thing";
-    $("#sell-from").hidden = !from;
-    if (from) $("#sell-from").replaceChildren(t("The name comes from this open collection, and the offer will say so:"), " ", L.make("a", { href: from.page, target: "_blank", rel: "noopener noreferrer", textContent: from.name }), from.licence && ` (${from.licence})`);
+    $("#sell-source").hidden = !from;
+    if (from) $("#sell-source").replaceChildren(t("The name comes from this open collection, and the offer will say so:"), " ", L.make("a", { href: from.page, target: "_blank", rel: "noopener noreferrer", textContent: from.name }), from.licence && ` (${from.licence})`);
   }
   /** What depends on the country and the way. */
   async function where() {

@@ -199,7 +199,7 @@ const selling = `
       <label class="label" for="sell-name">What is it?</label>
       <input class="field small" id="sell-name" type="text" maxlength="80" autocomplete="off">
       <div class="chips" id="sell-near" role="group" aria-label="Is it one of these?" hidden></div>
-      <p class="fine" id="sell-from" hidden></p>
+      <p class="fine" id="sell-source" hidden></p>
       <p class="fine" id="sell-food" hidden>Food: only your own, still closed. Write the date on it into the text.</p>
       <div id="sell-state-box" hidden>
         <p class="label" id="sell-state-label">How is it?</p>
