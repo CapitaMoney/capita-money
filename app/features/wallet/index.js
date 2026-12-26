@@ -59,7 +59,7 @@ export const html = `
     <p id="year-next"></p>
     <div class="grow"></div>
     <button class="btn primary" id="year-go">Go on</button>
-    <button class="link" data-go="home" id="year-all" hidden>All at once</button>
+    <button class="link" id="year-all" hidden>All at once</button>
   </section>
 
   <!-- the moment after a verification: the welcome gift, at once (ADR 0036) -->
@@ -220,12 +220,14 @@ export function install(core) {
       // instead, each with its screen. Nothing is promised before that is known.
       const sheet = $('[data-screen="gift"]');
       sheet.style.visibility = "hidden";
-      general().then((g) => { if (M.yearsOn(g, Date.now()) && location.hash === "#gift") go("onward", true); }, () => {})
+      // Who does not get an answer in time gets the words of the gift.
+      const late = new Promise((_, no) => setTimeout(no, 3000));
+      Promise.race([general(), late]).then((g) => { if (M.yearsOn(g, Date.now()) && location.hash === "#gift") go("onward", true); }, () => {})
         .finally(() => { sheet.style.visibility = ""; });
     },
     // One year after the other, those that came last (kept in the history).
     year() {
-      const years = mine() ? arrivedYears() : [], it = years[yearAt];
+      const years = real() ? arrivedYears() : [], it = years[yearAt];
       if (!it) return go("home", true);
       const f = face(), last = yearAt === years.length - 1;
       const words = arrivedCard(it, last ? f.past : years[yearAt + 1], f.left, { t, day: birthdayText });
@@ -298,8 +300,12 @@ export function install(core) {
   bus.on("core.screen.settings", fillCountries);
   // Who has no account yet: what a birthday would bring at an age, by the
   // rules and numbers of today (features/join asks).
-  let numbers = null; // the ledger's, read once
-  const general = () => (numbers ??= D.general().catch((e) => { numbers = null; throw e; }));
+  let numbers = null; // the ledger's, read once a day for each network
+  function general() {
+    const of = `${D.current().audience} ${new Date().toDateString()}`;
+    if (numbers?.of !== of) numbers = { of, all: D.general().catch((e) => { numbers = null; throw e; }) };
+    return numbers.all;
+  }
   bus.on("wallet.promise", async ({ age }) => {
     if (!D.on()) return { amount: `${money(L.birthdayCents(age))} ${W.units}`, years: false };
     const g = await general(), at = Date.now();
@@ -310,8 +316,9 @@ export function install(core) {
   const arrivedYears = () => [...theBook().history].reverse().find((h) => h.kind === "year")?.years ?? [];
   $("#year-go").addEventListener("click", () => {
     if (yearAt < arrivedYears().length - 1) { yearAt++; return render.year(); }
-    go("home");
+    go("home", true);
   });
+  $("#year-all").addEventListener("click", () => go("home", true));
   bus.on("core.account.gone", () => { store.del("demo"); store.del("offset"); state = null; });
   /** Money as somebody sees it who only looks around: empty, and nothing asked of the network. */
   function paintEmpty() {
@@ -662,7 +669,7 @@ export function install(core) {
       waiting = false;
       if (!after) { quietUntil = Date.now() + 3600000; return; }
       const came = M.yearsArrived(old, after, Date.now());
-      keepBook(M.settle(theBook(), after, Date.now(), came.length ? { kind: "year", years: came } : { kind: release ? "welcome" : "birthday" }));
+      keepBook(M.settleClaim(theBook(), after, Date.now(), came, release ? "welcome" : "birthday"));
       if (came.length && after.cents > before) {
         yearAt = 0;
         // Only from the screen where it was asked for: nobody is taken away from something else.

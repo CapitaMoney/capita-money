@@ -158,6 +158,12 @@ export const mailStart = (to, lang) => service("v1/email/start", { to, lang });
 /** The code of the mail; refused with `code` "wrong-code" or "over". */
 export const mailConfirm = (session, code) => service("v1/email/confirm", { session, code });
 
+/** Asks the service again what it checks today: that may have changed since this phone joined. */
+export async function checksNow() {
+  const { checks } = await serviceInfo();
+  if (saved) { saved.checks = checks ?? []; keep(); }
+}
+
 const clean = (url) => String(url).trim().replace(/\/+$/, "");
 
 /**

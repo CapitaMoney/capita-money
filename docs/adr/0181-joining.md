@@ -22,7 +22,7 @@ The first thing the app asked for was a name, and with the name it made a key an
 | a network whose identity service offers `email` (`checks` of `GET /v1/info`) | the service sends the code |
 | any other network | no address is asked for: the app does not collect what nobody uses |
 
-Who has shown an ID needs no address any more. Accounts from before are asked only where a mail can be sent.
+Who has shown an ID needs no address any more. Accounts from before are asked only where a real mail can be sent, and only when they want something that needs it. The same holds for somebody who played the demo with a name and then joins a network: the account is there at once, the address is asked for later. Whether a network sends mails is asked again when the step opens.
 
 **The service** (`services/issuer/src/email.rs`), off unless `[checks.email]` stands in the configuration. A way to send real mail is not built: the only `post` is `"play"`, which hands the code to the app, and the service refuses it unless `checks.test` is on. Who sends the mails is one more implementation of the trait `Post`.
 
@@ -34,15 +34,17 @@ Who has shown an ID needs no address any more. Accounts from before are asked on
 | What | Where | Until |
 |---|---|---|
 | age of the wheel | the phone | an account begins, "Start again", or it is skipped |
-| address, number of the session | the phone (`join.waiting`) | the code was right, 30 minutes, five wrong tries, "Another address" |
+| address, number of the session | the phone (`join.waiting`) | the code was right, 30 minutes, five wrong tries, "Another address", an account began another way, the network was left. Closed meanwhile, the app deletes it when it opens next |
 | address, code | memory of the identity service | the same; also when the service stops |
 | hash of the address, salted anew each day, with a count | memory of the identity service | the first mail of the next day |
-| that an address was confirmed, when, for which network – not the address | the phone (`join.confirmed`) | the account is removed from the phone |
+| that an address was confirmed, when, for which network – not the address | the phone (`join.confirmed`) | the account or the network is removed from the phone |
 
 Never on the ledger, never in a log, never on a disk of the service. A mail provider would see the address too; that belongs into the decision who sends.
 
 ## Limits
-A code has 6 digits, counts 30 minutes and 5 tries. One address gets a mail at most every 60 seconds and 5 a day, everybody together 2,000 a day. So a stranger can guess a code with a chance of 25 in a million per address and day, and cannot fill somebody's box. The price: a stranger who types an address five times keeps its owner waiting until the next day.
+A code has 6 digits, counts 30 minutes and 5 tries. One address gets a mail at most every 60 seconds and 5 a day, everybody together 2,000 a day. What stands behind a `+` counts as the same box. So a stranger can guess a code with a chance of 25 in a million per address and day. Only plain letters are read as an address (a host with umlauts in its `xn--` form), so that no two addresses can be taken for one another.
+
+The price: a stranger who types an address five times keeps its owner waiting until the next day, and one who types 2,000 invented addresses keeps everybody waiting. **Before real mails go out, the web server in front has to limit each caller**, and some mail companies put several spellings into one box (dots in the name), which these limits do not see.
 
 ## What this does not do yet
 The confirmation is the app's own word. A changed app can skip it, as it can skip any sign on a door; the ledger does not ask. It protects nothing until the ledger asks for the claim `email` (`credential.prove`, ADR 0120). `EmailCheck::confirm` already answers what that claim is made from. **Before `issuance.years.on` or anything else that pays for an address is switched on, the claim has to be connected.** Whoever has many addresses then still gets many newborn accounts with nothing in them; ADR 0120 is built for that.

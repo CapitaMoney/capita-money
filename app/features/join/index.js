@@ -19,8 +19,8 @@ export const manifest = Object.freeze({
   entries: [],
   parts: [],
   rules: [],
-  uses: ["go", "toast", "words", "store", "bus", "news", "account.exists", "ui.plain", "device.on", "device.current", "device.mailStart", "device.mailConfirm"],
-  events: { on: ["core.account.created", "core.account.gone", "core.screen.home"], emit: ["wallet.promise"] },
+  uses: ["go", "toast", "words", "store", "bus", "news", "account.exists", "ui.plain", "device.on", "device.current", "device.mailStart", "device.mailConfirm", "device.checksNow"],
+  events: { on: ["core.account.created", "core.account.gone", "core.network.left", "core.screen.home"], emit: ["wallet.promise"] },
   styles: ["join.css"],
 });
 
@@ -134,6 +134,8 @@ export function install(core) {
   // ------------------------------------------------------------ what waits on Money for who looks around
   bus.on("core.screen.home", async () => {
     if (account.exists()) return;
+    post.waiting();
+    if (!asked) askNetwork();
     const said = kept() ? await promise(kept()) : null;
     if (account.exists()) return;
     news("step", {
@@ -154,6 +156,13 @@ export function install(core) {
     "not-sent": () => t("The mail could not be sent. Try again later."),
   };
   const said = (e) => WORDS[e?.code]?.() ?? ui.plain(e) ?? "";
+  /** Whether this network sends mails may have changed since the phone joined it; asked once while the app is open, and when it matters. */
+  let asked = false;
+  async function askNetwork() {
+    if (!D.on()) return;
+    asked = true;
+    await D.checksNow().catch(() => { asked = false; });
+  }
   /** On to the name, or back to what the person wanted. */
   const onward = () => go(account.exists() ? "onward" : "name", true);
   let busy = false;
@@ -167,7 +176,12 @@ export function install(core) {
   $("#email-form").addEventListener("submit", (e) => {
     e.preventDefault();
     run($("#email-send"), "#email-state", async () => {
-      await post.start($("#email-to").value, W.lang);
+      try { await post.start($("#email-to").value, W.lang); } catch (err) {
+        if (err.code !== "off") throw err;
+        await askNetwork();
+        if (post.done()) return onward();
+        throw err;
+      }
       go("emailcode");
     });
   });
@@ -201,8 +215,11 @@ export function install(core) {
     $("#emailcode-play").textContent = w.code ? t("No mail is sent here. The code in it would be: {code}", { code: w.code }) : "";
   }
 
-  bus.on("core.account.created", () => { store.del("age"); news("step", null); });
+  // The address goes with what it was asked for, whatever way that ended.
+  post.waiting(); // or its time ran out while the app was closed
+  bus.on("core.account.created", () => { store.del("age"); post.drop(); news("step", null); });
   bus.on("core.account.gone", () => { store.del("age"); age = null; post.forget(); });
+  bus.on("core.network.left", () => post.forget());
 
   return {
     render: {
@@ -212,9 +229,11 @@ export function install(core) {
         if (post.waiting()) return go("emailcode", true);
         $("#email-state").textContent = "";
         $("#email-demo").hidden = post.way() !== "play";
+        askNetwork().then(() => { if (location.hash === "#email" && post.done()) onward(); });
       },
       emailcode,
     },
-    steps: { email: post.done },
+    // In the demo nobody is sent back for an address that proves nothing.
+    steps: { email: () => post.done() || (post.way() === "play" && account.exists()) },
   };
 }

@@ -84,7 +84,9 @@ pub struct Limits {
     /// Mails to one address in a day.
     pub address_a_day: u32,
     /// Mails to everybody in a day: the cap on the bill, and on what a
-    /// stranger can make this service send.
+    /// stranger can make this service send. Used up, nobody new can join
+    /// until the next day: before real mails go out the web server in front
+    /// has to limit each caller too (ADR 0181).
     pub mails_a_day: u32,
 }
 
@@ -197,25 +199,47 @@ fn random<const N: usize>() -> Result<[u8; N], No> {
     Ok(bytes)
 }
 
-/// An address a mail can go to, without white space around it. Not every
-/// address the standard allows, but every one people have – and nothing that
-/// could be a second address or a second line of the mail's head.
+/// An address a mail can go to, without white space around it; the app reads
+/// it the same way (`app/features/join/mail.js`). Not every address the
+/// standard allows, but nearly every one people have. Plain letters only (a
+/// host with others in its `xn--` form): two addresses that look or fold
+/// alike are never taken for one another, and nothing can be a second
+/// address, a second line of the mail's head or an option of a mail program.
 #[must_use]
 pub fn read_address(text: &str) -> Option<String> {
     let to = text.trim();
-    let bad = |c: char| c.is_whitespace() || c.is_control() || "<>()\",;:\\[]".contains(c);
     let (name, host) = to.split_once('@')?;
-    let labels: Vec<&str> = host.split('.').collect();
+    let letter = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+/=?^_`{|}~-".contains(c);
+    let label = |l: &str| {
+        !l.is_empty()
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    };
+    let (_, last) = host.rsplit_once('.')?;
     let fits = to.len() <= LONGEST
-        && !to.contains(bad)
-        && !host.contains(['@', '_'])
-        && !name.is_empty()
-        && name.chars().count() <= 64
-        && name.split('.').all(|part| !part.is_empty())
-        && labels.len() >= 2
-        && labels.iter().all(|label| !label.is_empty())
-        && labels.last().is_some_and(|l| l.chars().count() >= 2);
+        && name.len() <= 64
+        && !name.starts_with('-')
+        && name
+            .split('.')
+            .all(|part| !part.is_empty() && part.chars().all(letter))
+        && host.split('.').all(label)
+        && last.len() >= 2;
     fits.then(|| to.to_owned())
+}
+
+/// The box behind an address [`read_address`] took: in small letters and
+/// without what people put behind a `+` (`ada+shop@…` is Ada's box). It is
+/// what the limits count and what is proven.
+fn mailbox(to: &str) -> String {
+    let to = to.to_ascii_lowercase();
+    match to.split_once('@') {
+        Some((name, host)) => match name.split_once('+') {
+            Some((own, _)) if !own.is_empty() => format!("{own}@{host}"),
+            _ => to,
+        },
+        None => to,
+    }
 }
 
 /// The mail with `code`, in German or else in English.
@@ -329,7 +353,7 @@ impl EmailCheck {
         }
         let mut hash = Sha256::new();
         hash.update(memory.salt);
-        hash.update(to.to_lowercase());
+        hash.update(mailbox(to));
         let who: [u8; 32] = hash.finalize().into();
         let (count, last) = memory.addresses.get(&who).copied().unwrap_or((0, 0));
         if count >= self.limits.address_a_day {
@@ -363,7 +387,7 @@ impl EmailCheck {
             return Err(No::Over);
         }
         let done = memory.sessions.remove(session).ok_or(No::Over)?;
-        Proven::new(&done.to).ok_or(No::Over)
+        Proven::new(&mailbox(&done.to)).ok_or(No::Over)
     }
 
     /// How many addresses are kept at `now`.

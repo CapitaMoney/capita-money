@@ -184,7 +184,7 @@ function target(name) {
       if (!account.exists()) coreStore.set("visit", "1");
       return firstScreen(screens, rooms, door, filled);
     case "join":
-      wanted = { what: null, screen: on };
+      if (on !== "locked") wanted = { what: null, screen: on }; // there it is known already
       return joinScreen();
     case "onward": {
       const back = wanted && !locked(wanted.what) ? wanted.screen : memberScreen();
@@ -482,7 +482,8 @@ function services(id, m, offs) {
     "content.render": (el, md, onPage) => renderMd(el, fill(md), onPage),
     /** `make(rules)` → what the shelf asks when the web's mirrors do not answer (content.js, `peers`). */
     "content.offerPeers": (make) => { textPeers = make(TEXT_RULES); },
-    "device.ready": () => D.on() && D.hasKey(),
+    // A key alone is none yet: linking to an account may have been broken off.
+    "device.ready": () => D.on() && D.hasKey() && account.exists(),
   };
   for (const [k, v] of Object.entries(D)) all[`device.${k}`] = v;
   // features drop what belonged to the account before it is gone

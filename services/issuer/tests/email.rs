@@ -80,12 +80,12 @@ fn other(code: &str) -> &'static str {
 #[test]
 fn a_code_counts_once_and_the_address_is_forgotten() {
     let (email, post) = check(Limits::default());
-    let sent = email.start(" Ada@Example.org ", "en", NOW).unwrap();
+    let sent = email.start(" Ada+capita@Example.org ", "en", NOW).unwrap();
     assert!(sent.code.is_none(), "the code is in the mail only");
     assert_eq!(sent.session.len(), 32);
     assert_eq!(email.open(NOW), 1);
     let code = post.code();
-    assert_eq!(post.mails.lock().unwrap()[0].to, "Ada@Example.org");
+    assert_eq!(post.mails.lock().unwrap()[0].to, "Ada+capita@Example.org");
     assert_eq!(
         email.confirm(&sent.session, other(&code), NOW).err(),
         Some(No::WrongCode)
@@ -147,6 +147,9 @@ fn nobody_can_fill_a_strangers_box() {
         start("ada@example.org", NOW + 10 * MINUTE),
         Some(No::TooMany)
     );
+    // What stands behind a plus reaches the same box.
+    let same_box = start("Ada+2@example.org", NOW + 10 * MINUTE);
+    assert_eq!(same_box, Some(No::TooMany));
     // Everybody together: two more, then none until tomorrow.
     assert_eq!(start("ben@example.org", NOW), None);
     assert_eq!(start("eve@example.org", NOW), None);
@@ -171,7 +174,7 @@ fn an_address_is_one_address_on_one_line() {
     for good in [
         "a@b.de",
         "ada.lovelace+capita@mail.example.org",
-        " jörg@bücher.example ",
+        " o'neil_1@xn--bcher-kva.example ",
     ] {
         assert_eq!(read_address(good).as_deref(), Some(good.trim()));
     }
@@ -194,6 +197,13 @@ fn an_address_is_one_address_on_one_line() {
         "ada@example.org.",
         "ada@[127.0.0.1]",
         "a\0b@example.org",
+        "-ada@example.org",
+        "ada@-example.org",
+        "ada@exa_mple.org",
+        "v\u{131}ctim@example.org",
+        "ada\u{200b}@example.org",
+        "jörg@example.org",
+        "ada@bücher.example",
         &long,
     ] {
         assert_eq!(read_address(bad), None, "{bad:?}");

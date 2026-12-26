@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { DIGITS, PLAY, mail, readAddress, readCode } from "../features/join/mail.js";
 import { sumOf } from "../features/join/index.js";
 import { arrivedCard } from "../features/wallet/years.js";
-import { yearsArrived } from "../features/wallet/money.js";
+import { newBook, settleClaim, yearsArrived } from "../features/wallet/money.js";
 import { describe as says } from "../features/wallet/logic.js";
 import { fill } from "../core/words.js";
 
@@ -24,8 +24,8 @@ function phone(network = null) {
 const refused = (code) => (e) => e.code === code;
 
 test("addresses and codes as people type them", () => {
-  for (const [typed, to] of [[" ada@example.org ", "ada@example.org"], ["a.b+c@mail.example.co.uk", "a.b+c@mail.example.co.uk"], ["jörg@müller.de", "jörg@müller.de"]]) assert.equal(readAddress(typed), to);
-  for (const none of ["", null, "ada", "ada@", "@example.org", "ada@example", "a b@example.org", "a@b@example.org", "a@example..org", "a@example.org\nBcc: x@y.zz", "a,b@example.org", "<a@example.org>", `${"x".repeat(250)}@example.org`]) assert.equal(readAddress(none), null, String(none));
+  for (const [typed, to] of [[" ada@example.org ", "ada@example.org"], ["a.b+c@mail.example.co.uk", "a.b+c@mail.example.co.uk"], ["o'neil_1@xn--mller-kva.de", "o'neil_1@xn--mller-kva.de"]]) assert.equal(readAddress(typed), to);
+  for (const none of ["", null, "ada", "ada@", "@example.org", "ada@example", "a b@example.org", "a@b@example.org", "a@example..org", "a@example.org\nBcc: x@y.zz", "a,b@example.org", "<a@example.org>", "-a@example.org", "a@-example.org", "a@exa_mple.org", "a..b@example.org", "v\u0131ctim@example.org", "a\u200b@example.org", `${"x".repeat(65)}@example.org`, `${"x".repeat(250)}@example.org`]) assert.equal(readAddress(none), null, String(none));
   assert.equal(readCode(" 482 193 "), "482193");
   assert.equal(readCode("482-193"), "482193");
   for (const none of ["48219", "4821933", "48219a", "", null]) assert.equal(readCode(none), null);
@@ -99,6 +99,22 @@ test("a year of the past arrives: its screen and its line in the history", () =>
   assert.deepEqual(yearsArrived(view([1]), view([1, 2, 3]), 1e6).map((y) => y.year), [2, 3]);
   assert.deepEqual(yearsArrived(null, view([0, 1, 31]), 1e6).map((y) => y.year), [1], "neither the newborn nor a birthday");
   assert.deepEqual(yearsArrived(view([]), view([1], false), 1e6), [], "switched off");
+  // What came besides the years has a line of its own, and every sum is the ledger's.
+  const book = { ...newBook("a"), cents: 100 }, lines = (b) => b.history.map((h) => [h.kind, h.cents]);
+  const came = [{ year: 2, cents: 250 }, { year: 3, cents: 400 }];
+  const after = { ...view([1, 2, 3]), cents: 100 + 650 + 4650 };
+  assert.deepEqual(lines(settleClaim(book, after, 1e6, came, "birthday")), [["birthday", 4650], ["year", 650]]);
+  assert.equal(settleClaim(book, after, 1e6, came, "birthday").cents, after.cents);
+  assert.deepEqual(lines(settleClaim(book, { ...after, cents: 750 }, 1e6, came, "birthday")), [["year", 650]]);
+  assert.deepEqual(lines(settleClaim(book, after, 1e6, [], "welcome")), [["welcome", 5300]]);
+  // Each year with the numbers of the day it fell due, not today's.
+  const DAY = 86400, two = view([1]), step = (doseStepCents) => ({ doseStepCents });
+  Object.assign(two.account, { status: "active", paidUntil: 0, level: 2, levelUntil: null });
+  Object.assign(two, { days: { 7: step(150), 14: step(200) } });
+  two.rules[0].ripening = 0; two.rules[0].issuance.minLevel = 0; two.rules[0].issuance.years.backPayDays = 7;
+  const priced = yearsArrived(two, { ...view([1, 2, 3]), today: step(999) }, 15 * DAY * 1000);
+  const [a, b] = priced.map((y) => y.cents);
+  assert.ok(a > 0 && b > a && b < 1000, `${a}, ${b}`);
   const f = { t: fill, day: () => "2 January" };
   assert.deepEqual(arrivedCard({ year: 1 }, { year: 2, t: 5 }, 29, f), { title: "Year 1 has arrived", text: "The first year of your life, paid once.", next: "Year 2 comes on 2 January." });
   assert.equal(arrivedCard({ year: 2 }, { year: 3, cents: 300 }, 27, f).next, "Year 3 came with it.");

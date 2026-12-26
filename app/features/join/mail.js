@@ -17,10 +17,10 @@
 export const PLAY = Object.freeze({ minutes: 30, tries: 5 });
 export const DIGITS = 6;
 
-/** An address a mail can go to, without white space around it; null if it is none. */
+/** An address a mail can go to, without white space around it; null if it is none. The service reads it the same way (services/issuer/src/email.rs). */
 export function readAddress(text) {
   const to = String(text ?? "").trim();
-  return to.length <= 254 && /^[^\s@<>()",;:\\[\]]{1,64}@[^\s@<>()",;:\\[\]_]+\.[^\s@<>()",;:\\[\]_.]{2,}$/u.test(to) && !to.includes("..") ? to : null;
+  return to.length <= 254 && /^(?=.{1,64}@)[\w!#$%&'*+/=?^`{|}~][\w!#$%&'*+/=?^`{|}~-]*(\.[\w!#$%&'*+/=?^`{|}~-]+)*@([a-z\d]([a-z\d-]*[a-z\d])?\.)+[a-z\d]([a-z\d-]*[a-z\d])$/i.test(to) ? to : null;
 }
 /** The digits of a code as people type and paste it: "482 193" → "482193"; null if they are not six. */
 export function readCode(text) {

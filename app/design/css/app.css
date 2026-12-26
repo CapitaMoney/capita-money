@@ -139,6 +139,8 @@ em{color:var(--warn);font-style:normal}
 /* news (core/notes.js): the one card on Money, all of them under the bell */
 .note .title{font-family:var(--schrift-titel);font-weight:600;font-size:1.2rem}
 .note .row{margin-top:8px}
+/* two buttons share a row only where the words of both have room */
+.note .row>.btn{flex-basis:9rem}
 .notes{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:12px}
 /* what is not open yet (core/lock.js): there, grey, to be tapped; the letters stay readable */
 .locked,.btn.locked,.btn.primary.locked{background:var(--flaeche-ruhig);color:var(--leise);border-color:var(--linie-stark);border-style:dashed;box-shadow:none}
