@@ -54,9 +54,11 @@ export function drafts(owner) {
     await there;
   }
   return Object.freeze({
-    /** [{ id, at, form, data: [bytes of a photo] }], the newest first. */
+    /** [{ id, at, form, data: [bytes of a photo], more (quick.js) }], the newest first. */
     list: async () => (await asked((await db()).transaction("drafts").objectStore("drafts").getAll())).sort((a, b) => b.at - a.at),
     keep: (draft) => write((s) => s.put(draft)),
+    /** Reads one, lets `fn` say what becomes of it, and keeps that, without anything in between; nothing when it is gone. */
+    change: (id, fn) => write((s) => { const asks = s.get(id); asks.onsuccess = () => { if (asks.result) s.put(fn(asks.result)); }; }),
     drop: (...ids) => write((s) => { for (const id of ids) s.delete(id); }),
     /** The account is another one now, or gone. */
     async close() { const was = opening; opening = null; (await was?.catch(() => null))?.close(); },

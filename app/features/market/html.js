@@ -174,6 +174,8 @@ const selling = `
     ${back}
     <h2 id="sell-title">Sell or give something</h2>
     <div class="ways" id="sell-kinds">
+      <button class="btn primary" data-go="quick">Things, with the camera</button>
+      <p>The quickest way, for one thing or many: a photo of each, or its barcode.</p>
       <button class="btn" data-kind="thing">A thing</button>
       <p>Something you made or no longer need. Picked up, or by post.</p>
       <button class="btn" data-kind="gift">A thing to give away</button>
@@ -184,17 +186,30 @@ const selling = `
       <p>Lessons, translations, design, advice.</p>
     </div>
     <form class="fields" id="sell-form" hidden>
-      <!-- Photos first: here the helpers of task 2.91 (photo, barcode) come in and fill the rest. -->
-      <div id="sell-start" data-helper="quick"></div>
+      <!-- What the camera found goes in here and may be changed (quick.js, ADR 0187). -->
+      <p class="fine" id="sell-turn" role="status" hidden></p>
+      <div class="seg" id="sell-gift" role="group" aria-label="Sell it or give it away?" hidden>
+        <button class="btn" type="button" data-gift="">Sell it</button>
+        <button class="btn" type="button" data-gift="1">Give it away</button>
+      </div>
       <div class="photos" id="sell-photos"></div>
       <label class="btn file" id="sell-photo-button"><span id="sell-photo-word">Add a photo</span><input id="sell-photo" type="file" accept="image/*" multiple></label>
+      <button class="btn small" id="sell-code" type="button" hidden>Read its barcode</button>
       <p class="fine" id="sell-photo-note" role="status"></p>
       <label class="label" for="sell-name">What is it?</label>
       <input class="field small" id="sell-name" type="text" maxlength="80" autocomplete="off">
+      <div class="chips" id="sell-near" role="group" aria-label="Is it one of these?" hidden></div>
+      <p class="fine" id="sell-from" hidden></p>
+      <p class="fine" id="sell-food" hidden>Food: only your own, still closed. Write the date on it into the text.</p>
+      <div id="sell-state-box" hidden>
+        <p class="label" id="sell-state-label">How is it?</p>
+        <div class="chips" id="sell-state" role="group" aria-labelledby="sell-state-label"></div>
+      </div>
       <label class="label" for="sell-category">Category</label>
       <select class="field small" id="sell-category"></select>
       <label class="label" for="sell-price" id="sell-price-label"></label>
       <input class="field small" id="sell-price" type="text" inputmode="decimal" maxlength="12" autocomplete="off">
+      <div class="chips" id="sell-prices" role="group" aria-label="Usual prices" hidden></div>
       <details class="more" id="sell-advice">
         <summary>Not sure about the price?</summary>
         <label class="label" for="sell-local" id="sell-local-label">What would you ask in your own money?</label>
@@ -202,7 +217,8 @@ const selling = `
         <button class="btn small" id="sell-use" type="button" hidden></button>
         <p class="fine" id="sell-hint" role="status"></p>
       </details>
-      <div id="sell-where">
+      <details class="more" id="sell-where">
+        <summary id="sell-where-line">Where is it, and how does it get to the buyer?</summary>
         <label class="label" for="sell-country">Where is it?</label>
         <select class="field small" id="sell-country"></select>
         <div id="sell-way-box">
@@ -220,7 +236,7 @@ const selling = `
           <input class="field small" id="sell-world" type="text" inputmode="decimal" maxlength="12" autocomplete="off">
           <p class="fine" id="sell-fee"></p>
         </div>
-      </div>
+      </details>
       <label class="label" for="sell-text" id="sell-text-label">Tell more (if you like)</label>
       <textarea class="field small" id="sell-text" rows="4" maxlength="4000"></textarea>
       <label class="consent"><input type="checkbox" id="sell-true"><span id="sell-true-word">It is mine to sell, I describe it truly, and it is nothing forbidden.</span></label>
@@ -228,8 +244,31 @@ const selling = `
       <p class="fine" id="sell-note" role="status"></p>
       <button class="btn primary" id="sell-go" type="submit"></button>
       <button class="btn" id="sell-keep" type="button">Keep it for later</button>
+      <button class="link" id="sell-drop" type="button" hidden>Throw it away</button>
       <button class="link" id="sell-other" type="button">Something else instead</button>
     </form>
+  </section>
+
+  <section class="screen" data-screen="quick">
+    ${back}
+    <h2 id="quick-head">With the camera</h2>
+    <p id="quick-how"></p>
+    <div class="cam" id="quick-cam" hidden><video id="quick-video" playsinline muted aria-label="What the camera sees"></video></div>
+    <p class="fine" id="quick-note" role="status"></p>
+    <button class="btn primary" id="quick-shot" hidden>Take the photo</button>
+    <button class="btn" id="quick-on" hidden></button>
+    <label class="btn file" id="quick-pick-button"><span>Pick photos</span><input id="quick-pick" type="file" accept="image/*" multiple></label>
+    <details class="more">
+      <summary>Type the number instead</summary>
+      <form class="find" id="quick-type">
+        <input class="field small" id="quick-number" type="text" inputmode="numeric" maxlength="24" autocomplete="off" enterkeyhint="done" aria-label="The number under the stripes, or the ISBN of a book">
+        <button class="btn small" type="submit">Use it</button>
+      </form>
+      <p class="fine">The number under the stripes, or the ISBN of a book.</p>
+    </details>
+    <h3 class="section" id="quick-title" hidden>Taken so far</h3>
+    <ul class="list mine" id="quick-list"></ul>
+    <p class="fine" id="quick-word"></p>
   </section>
 
   <section class="screen" data-screen="upload">
@@ -275,7 +314,8 @@ const selling = `
       <p class="title" id="shelf-drafts-title"></p>
       <p id="shelf-drafts-text"></p>
       <ul class="list pick offers" id="shelf-drafts-list"></ul>
-      <button class="btn primary" id="shelf-publish">Put all on the shelf</button>
+      <button class="btn" id="shelf-through" hidden>Go through them, one by one</button>
+    <button class="btn primary" id="shelf-publish">Put all on the shelf</button>
     </div>
     <div class="card" id="shelf-until" hidden>
       <p id="shelf-until-text"></p>

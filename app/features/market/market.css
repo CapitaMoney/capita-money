@@ -43,3 +43,8 @@
 #offer-shown img { max-width: 100%; border-radius: var(--rund); }
 #offer-shown audio { width: 100%; }
 #order-answers .long { margin: 0; }
+/* the camera for selling (ADR 0187): low enough that its button is in sight */
+#quick-cam { max-height: 42vh; margin-bottom: 12px; }
+.chips:empty { display: none; }
+#sell-near, #sell-prices, #sell-state { margin: 8px 0 4px; }
+.label + .chips { margin-top: 6px; }
