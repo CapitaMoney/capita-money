@@ -170,6 +170,53 @@ async function through(browser, net, found, look, languages, shots) {
   await p.go("ticket");
   await until(`/60|59/.test(document.querySelector("#ticket-left").innerText)`, "the time left");
 
+  // Beside the library: another phone of this person, and passing files on.
+  await p.go("library");
+  await tap('[data-screen="library"] [data-go="bring"]');
+  await at("bring");
+  await until(`!document.querySelector("#bring-demo").hidden`, "what the demo says of two phones");
+  if (await see("#bring-show") || await see("#bring-scan") || await see("#bring-ask")) wrong("the demo offers a hand-over");
+  await p.go("passing");
+  await until(`document.querySelector("#passing-box").dataset.lock === "closed"`, "the switch");
+  await looked("passing files on");
+  await tap("#passing-box");
+  await at("locked");
+  if (await js(`document.querySelector("#passing-on").checked`)) wrong("the switch for passing files on can be switched on");
+  // Filled, with an engine that has a second phone: what the screens say at each step.
+  await p.go("bring");
+  await js(`(async () => {
+    const { bringing } = await import("/features/market/bring.js"), W = window.__words = {};
+    const old = document.querySelector('[data-screen="bring"]'), fresh = old.cloneNode(true);
+    old.replaceWith(fresh);
+    const de = document.documentElement.lang.startsWith("de") ? await (await fetch("/lang/de.json")).json() : {};
+    const t = (s, v = {}) => Object.entries(v).reduce((a, [k, x]) => a.replaceAll("{" + k + "}", x), de[s] ?? s);
+    let ctl = null, scanned = null;
+    W.end = {};
+    const engine = async () => ({ isPlay: false, lost: async () => ({ all: 5, asked: 2 }), askSellers: async () => ({ asked: 5 }),
+      fetchFrom: ({ show, tell }) => { show("capita:library?b=" + "ab".repeat(16) + "&s=https%3A%2F%2Fid.example.org"); W.tell = tell; return new Promise((ok) => { W.end.got = ok; }); },
+      handOver: async () => ({ count: 12, give: ({ tell }) => { tell(0.4); return new Promise((ok) => { W.end.gave = ok; }); } }) });
+    const ui = { drawQr: (el) => { el.innerHTML = '<svg viewBox="0 0 9 9" width="200" height="200"><path d="M0 0h9v9H0z"/></svg>'; }, lock() {} };
+    const core = { go: () => W.b.render.bring(), toast() {}, ui, words: { t }, shows: () => true, scan: (a, b, then) => { W.scan = then; }, task: { run: () => (ctl = new AbortController()).signal, stop: () => ctl?.abort() } };
+    W.b = bringing({ core, engine, look: { plain: String, step: async (b, n, job) => job() }, share: false, active() {} });
+    W.b.render.bring();
+  })()`);
+  await until(`!document.querySelector("#bring-ask").hidden`, "files to ask for");
+  await looked("two phones");
+  await tap("#bring-show");
+  await until(`!document.querySelector("#bring-qr").hidden`, "the code for the other phone");
+  await looked("two phones, the code");
+  await js(`(__words.tell(0.5), __words.end.got({ all: 3, fresh: 2 }), true)`);
+  await until(`!document.querySelector("#bring-show").hidden && document.querySelector("#bring-qr").hidden && /2/.test(document.querySelector("#bring-note").textContent)`, "what came");
+  await tap("#bring-scan");
+  await js(`(__words.scan({ what: "library", box: "ab".repeat(16) }), true)`);
+  await until(`!document.querySelector("#bring-give").hidden && document.activeElement?.id === "bring-give-yes"`, "the question before anything is given");
+  if (await see("#bring-show")) wrong("a second hand-over can begin beside the first");
+  await looked("two phones, the question");
+  await tap("#bring-give-yes");
+  await until(`/40/.test(document.querySelector("#bring-note").textContent)`, "how far it is");
+  await js(`(__words.end.gave({ count: 12, left: 3, done: true }), true)`);
+  await until(`/12.*3/.test(document.querySelector("#bring-note").textContent)`, "what was given");
+
   // A film with subtitles.
   const film = await js(`(async () => {
     const { shown } = await import("/features/market/shown.js"), { look } = await import("/features/market/look.js");

@@ -53,6 +53,7 @@ export function bringing(ctx) {
         if (signal.aborted) return;
         ui.drawQr($("#bring-qr"), code);
         $("#bring-qr").hidden = false;
+        $("#bring-qr").scrollIntoView({ block: "center" });
         note(t("On the other phone: Market → Your library → “Bought on another phone” → “This phone gives them”. Then scan this code."));
       },
       tell(share) {

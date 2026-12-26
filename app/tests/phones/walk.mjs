@@ -119,6 +119,13 @@ export async function walk(phone, { net = null, say = () => {} } = {}) {
   await step("#library-works li:nth-child(7) button", "viewer");
   await reads("oil|Öl"); // where one stopped
   await step("#bar-back", "library");
+  await step(`[data-screen="library"] [data-go="bring"]`, "bring");
+  await until(() => phone.js(`!document.querySelector("#bring-demo").hidden`), "what the demo says of two phones");
+  await step("#bar-back", "library");
+  await step(`[data-screen="library"] [data-go="passing"]`, "passing");
+  await step("#passing-box", "locked");
+  await step("#bar-back", "passing");
+  await step("#bar-back", "library");
   await step(`#rooms [data-room="money"]`, "home");
   await step(on(`[data-go="receive"]`), "receive");
   if (!(await has("#qr svg, #qr canvas, #qr img"))) faults.push("receive: no code to scan");

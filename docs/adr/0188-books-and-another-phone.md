@@ -1,0 +1,66 @@
+# ADR 0188 – Books and PDFs open in the app; the library on another phone
+
+Status: built 2026-12-26 (task 2.92), the second half of [ADR 0183](0183-library-and-player.md). The market stays closed (`market.open = false`). Every choice is a default until the owner has seen it. Rules 7, 13, 37, 42. Builds on [ADR 0161](0161-safety-of-files.md) (safety of files), [ADR 0090](0090-market-offers.md) (offers and sealed answers), [ADR 0025](0025-device-keys.md) (the hand-over box), [ADR 0028](0028-account-move.md) (moving an account) and [ADR 0130](0130-large-files.md) (passing files on).
+
+## Context
+A bought book or PDF could only be saved and opened with another app. And what opens a purchase, a secret made for each one, lay only on the phone that bought: with a new phone the library was empty.
+
+## Decision: strangers' books and PDFs
+**Nothing a stranger wrote reaches the screen as it is.** The Rust module reads the file in a worker of its own and writes something new:
+- **A book** (`capita-formats`, `book.rs`): each page is read and written anew from a short list of elements that only set words. Looks, addresses, films, sounds, forms and scripts stay behind; a link becomes its words. A picture becomes a number, is checked and drawn again, and the app puts it in.
+- **A PDF** (`leaf.rs`): a page leaves the module as dots and as plain words. The app draws a picture on a canvas; the words stand below it, for screen readers and for copying.
+
+The safety check of ADR 0161 runs first, inside the same call (`reader.rs`), so no caller can forget it. All sizes have limits: pages, dots, letters, depth.
+
+**The closed-off frame all the same.** A book stands in an `<iframe sandbox="allow-same-origin">`: no script, no form, no way to another address, and its own content policy (`default-src 'none'`, pictures only from the memory of this window). `allow-same-origin` lets the app look in, to know where somebody stopped; without scripts nobody inside can look out.
+
+**No screens of their own.** Books and PDFs open in the `viewer`. A book has its contents, one page at a time, and goes on where somebody stopped. Letter size and dark mode are the buttons that stand above every screen; the book follows them. A PDF opens as wide as the screen, zooms in five steps, and shows a page in its **true size**: a browser does not say how large a dot is, so the person lays a bank card on the screen once.
+
+**It comes when it is needed.** `reader.js` and the module load with the first file that is opened, not with the start of the app.
+
+### The engine for PDF: `hayro` 0.7.1, pinned
+| | `hayro` | `pdf.js` | the phone's own viewer |
+|---|---|---|---|
+| Licence | Apache-2.0 or MIT | Apache-2.0 | – |
+| Written in | Rust, `forbid(unsafe_code)` | JavaScript | each phone another |
+| Known holes (looked up 2026-12-26) | none reported | three of high severity in which a PDF ran script in the page (2022, 2024, 2026) | unknown to us |
+| Upkeep | commits the day before, about 100 open issues | large project | comes with the phone |
+| Size | about 1.8 MB packed, and we already had it for sheet music | about 1 MB packed | nothing |
+
+The kind of hole counts: a fault in `pdf.js` can become script beside the person's keys. A fault in `hayro` runs in a WebAssembly worker without network or keys and can at worst draw a wrong picture or stop. So the version is pinned (`=0.7.1`), the one that was already in use and looked at; 0.10.0 has come since and is for the next look at our dependencies. No engine for books was needed.
+
+## Decision: the library on another phone
+**The old phone is at hand: it hands over.** The new phone shows a code, the old one scans it, says how many purchases it would give, and gives them after a yes and a signature.
+- The new phone makes a key for this one hand-over. Its question is signed with the key of its device. The old phone asks the ledger, freshly, whether that key belongs to the same person and an account in use, and seals everything to the key of the hand-over. The answer is signed too, and the new phone checks it the same way.
+- It travels in pieces through the hand-over box of the identity service (ADR 0025). The service sees sealed bytes, how many, and which accounts asked. The names of the further boxes come from the code, so nobody who has not seen it can find them.
+- Also handed over: titles of the works of a package, and where somebody stopped. The new phone believes these only for purchases that came, and what it knows itself stays.
+
+**The old phone is gone: the sellers' phones are asked.** One signature covers the question about all files. It lies with the hosts of the market until the seller's phone looks in. That phone checks on the ledger that the same person has paid and nothing was given back, and seals the key anew to the asking phone. The seller has nothing to do. Hosts keep one question per order, the newest, and at most 1000 are read in one look.
+
+**What does not come back is said on the screen,** before anybody needs it:
+- Without the old phone: purchases that ended more than about a month ago (`market.escrow.keep_ended`), because the ledger has forgotten them; files whose seller does not come any more, or which no host keeps; words and links a seller sent.
+- Listening tickets, always: on two phones their hours would run twice.
+
+So the screen asks people to save a copy of what matters to them. A saved copy opens everywhere (rule 7: no locks after the sale).
+
+## Decision: passing files on, only the screen
+ADR 0130 built it, off. Now there is a screen that says what it would do, on Wi-Fi and power only, and what others would learn: the internet address, and that this phone has the file. The switch is locked (`app.market.share = false`), and nothing is wired to it.
+
+## What was checked
+- `capita-formats/tests/reader.rs`, `capita-safe`: scripts, addresses, forms and looks in books; damaged and hostile files.
+- `capita-market/tests/moving.rs`: a stranger's phone, a removed key, a moved account, a changed bag, a wrong order, given back, hostile bytes.
+- `app/tests/move.test.mjs`: the way through boxes as strict as the real ones, breaks, leaving, lies of the other app.
+- `app/tests/access/library.mjs`, `app/tests/phones/walk.mjs`: all screens in English and German; keyboard, contrast, large letters, right to left; Safari's and Firefox' engines too.
+- A review with fresh eyes: see below.
+
+## Limits
+- No real phone has handed anything over to another one yet, and no real purchase exists.
+- The identity service learns which two devices of a person met. It knows as much from moving an account.
+- If two new phones ask for the same purchase, the newer question gets the answer; the other phone asks again a day later.
+- A seller who has moved to another account is not found by the question.
+- A book loses its own looks: fonts, colours, columns. Books that are drawn page by page look plain; the saved copy has everything.
+
+## Offene Frage
+1. **Shall the phone remind people to save a copy before the ledger forgets a purchase?** Built: only the sentence on the screen. Recommendation: yes, one quiet note about a week before.
+2. **Shall files be handed over with their keys?** Built: only the keys; the new phone fetches the files from the hosts. Recommendation: later, with passing files on, because a host may have dropped an old file.
+3. **When does the switch for passing files on open?** Built: locked. Recommendation: after the market has opened and a review has looked at what a stranger learns; then off until somebody switches it on.
