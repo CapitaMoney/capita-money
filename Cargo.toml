@@ -39,6 +39,7 @@ members = [
     "pallets/holders",
     "pallets/versions",
     "pallets/petition",
+    "pallets/deciders",
     "pallets/ratings",
     "pallets/kudos",
     "pallets/market",
@@ -145,6 +146,7 @@ pallet-capita-family = { path = "pallets/family", default-features = false }
 pallet-capita-holders = { path = "pallets/holders", default-features = false }
 pallet-capita-versions = { path = "pallets/versions", default-features = false }
 pallet-capita-petition = { path = "pallets/petition", default-features = false }
+pallet-capita-deciders = { path = "pallets/deciders", default-features = false }
 pallet-capita-ratings = { path = "pallets/ratings", default-features = false }
 pallet-capita-kudos = { path = "pallets/kudos", default-features = false }
 pallet-capita-market = { path = "pallets/market", default-features = false }

@@ -525,6 +525,24 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
          \x20   pub const RATINGS_FEWEST_PEOPLE: u32 = {ra_people};\n\
          \x20   /// Reports one block takes (`ratings.per_block`).\n\
          \x20   pub const RATINGS_PER_BLOCK: u32 = {ra_block};\n\
+         \x20   /// Whether cases can be opened at all (`deciders.on`).\n\
+         \x20   pub const DECIDERS_ON: bool = {de_on};\n\
+         \x20   /// Verified members from which a jury decides (`deciders.jury_from`).\n\
+         \x20   pub const DECIDERS_JURY_FROM: u32 = {de_from};\n\
+         \x20   /// Seats of a jury (`deciders.jury_seats`).\n\
+         \x20   pub const DECIDERS_JURY_SEATS: u8 = {de_seats};\n\
+         \x20   /// How long a member drawn has to answer (`deciders.answer_within`).\n\
+         \x20   pub const DECIDERS_ANSWER_WITHIN: capita_core::types::Duration =\n\
+         \x20       capita_core::types::Duration::from_secs({de_answer});\n\
+         \x20   /// How long a free seat waits for a lot (`deciders.wait_for_lot`).\n\
+         \x20   pub const DECIDERS_WAIT_FOR_LOT: capita_core::types::Duration =\n\
+         \x20       capita_core::types::Duration::from_secs({de_wait});\n\
+         \x20   /// Rounds in which silent members are replaced (`deciders.redraws`).\n\
+         \x20   pub const DECIDERS_REDRAWS: u8 = {de_redraws};\n\
+         \x20   /// Secrets opened in a shift that make a lot (`deciders.fewest_secrets`).\n\
+         \x20   pub const DECIDERS_FEWEST_SECRETS: u32 = {de_secrets};\n\
+         \x20   /// Cases a lot is drawn for in one shift (`deciders.draws_per_shift`).\n\
+         \x20   pub const DECIDERS_DRAWS_PER_SHIFT: u32 = {de_draws};\n\
          \x20   /// Who signs new versions (`release.signers`): Ed25519 keys.\n\
          \x20   pub const RELEASE_SIGNERS: &[[u8; 32]] = &[{r_signers}];\n\
          \x20   /// How many of them must have signed (`release.needed`).\n\
@@ -684,6 +702,14 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
         ra_row = set.ratings.per_row.value,
         ra_people = set.ratings.fewest_people.value,
         ra_block = set.ratings.per_block.value,
+        de_on = set.deciders.on.value,
+        de_from = set.deciders.jury_from.value,
+        de_seats = set.deciders.jury_seats.value,
+        de_answer = set.deciders.answer_within.value.0.secs(),
+        de_wait = set.deciders.wait_for_lot.value.0.secs(),
+        de_redraws = set.deciders.redraws.value,
+        de_secrets = set.deciders.fewest_secrets.value,
+        de_draws = set.deciders.draws_per_shift.value,
         r_signers = set
             .release
             .signers

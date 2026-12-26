@@ -1,0 +1,393 @@
+// Capita Money – pallet-capita-deciders
+// Copyright (C) 2026 Capita Money contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+//
+// This program is free software: you can redistribute it and/or modify it
+// under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, version 3.
+//
+// This program is distributed in the hope that it will be useful, but WITHOUT
+// ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+// FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
+// for more details: <https://www.gnu.org/licenses/>.
+
+use std::collections::BTreeMap;
+
+use frame_support::{assert_noop, assert_ok, BoundedVec};
+use pallet_capita_writers::{Chance, OnChance};
+
+use crate::mock::*;
+use crate::{tally, Board, Cases, Error, Event, Offers, Sits, Subject, Waiting};
+
+const SALE: Subject<u64> = Subject::Sale(7);
+const BUYER: u64 = 1;
+const SELLER: u64 = 2;
+const BOARD: [u64; 3] = [51, 52, 53];
+
+fn run(test: impl FnOnce()) {
+    SHIFT.with(|s| *s.borrow_mut() = 10);
+    new_test_ext().execute_with(|| {
+        assert_ok!(Deciders::set_board(
+            RuntimeOrigin::root(),
+            BOARD.to_vec().try_into().unwrap()
+        ));
+        quarrel(&SALE, &[BUYER, SELLER], 3, false);
+        test();
+        assert_eq!(Deciders::do_try_state(), Ok(()));
+    });
+}
+
+fn open(who: u64, subject: &Subject<u64>) -> frame_support::dispatch::DispatchResult {
+    Deciders::open(
+        RuntimeOrigin::signed(who),
+        subject.clone(),
+        [9; 32],
+        BoundedVec::new(),
+    )
+}
+
+fn answer(who: u64, said: Option<u8>) -> frame_support::dispatch::DispatchResult {
+    Deciders::answer(RuntimeOrigin::signed(who), SALE, said)
+}
+
+/// The shift ends; `opened` nodes opened their secrets, which give `mix`.
+fn shift_ends(opened: u32, mix: u8) {
+    let ended = SHIFT.with(|s| *s.borrow());
+    SHIFT.with(|s| *s.borrow_mut() = ended + 1);
+    Deciders::on_chance(&Chance {
+        shift: ended,
+        opened,
+        mix: [mix; 32],
+    });
+    assert_eq!(Deciders::do_try_state(), Ok(()));
+}
+
+fn shifts(n: u32) {
+    for _ in 0..n {
+        shift_ends(5, 1);
+    }
+}
+
+fn jury() -> Vec<u64> {
+    Cases::<Test>::get(SALE)
+        .map(|case| case.votes.iter().map(|(who, _)| *who).collect())
+        .unwrap_or_default()
+}
+
+fn done() -> Vec<(Subject<u64>, u8)> {
+    DONE.with(|d| d.borrow().clone())
+}
+
+#[test]
+fn the_middle_answer_counts_and_ends_the_case_as_soon_as_it_is_sure() {
+    // two answers: the majority
+    assert_eq!(tally(&[1, 1], 5, 2), None);
+    assert_eq!(tally(&[1, 1, 1], 5, 2), Some(1));
+    assert_eq!(tally(&[0, 0, 0], 5, 2), Some(0));
+    assert_eq!(tally(&[0, 0, 1, 1], 5, 2), None);
+    // three: the strictest that more than half go along with
+    assert_eq!(tally(&[2, 2, 1, 0, 0], 5, 3), Some(1));
+    assert_eq!(tally(&[2, 2, 0, 0, 0], 5, 3), Some(0));
+    assert_eq!(tally(&[2, 2, 2], 5, 3), Some(2));
+    // half against half: the milder one
+    assert_eq!(tally(&[1, 1, 0, 0], 4, 2), Some(0));
+    assert_eq!(tally(&[], 0, 2), None);
+    // whatever is said later never changes a decision
+    for votes in (0..243_u32).map(|n| {
+        (0..5)
+            .map(|i| (n / 3_u32.pow(i) % 3) as u8)
+            .collect::<Vec<_>>()
+    }) {
+        let whole = tally(&votes, 5, 3);
+        assert!(whole.is_some());
+        let mut sorted = votes.clone();
+        sorted.sort_unstable();
+        assert_eq!(whole, Some(sorted[2]), "the middle of {votes:?}");
+        for first in 0..5 {
+            let early = tally(&votes[..first], 5, 3);
+            assert!(early.is_none() || early == whole, "{votes:?} {first}");
+        }
+    }
+}
+
+#[test]
+fn the_board_decides_while_there_are_few_members() {
+    run(|| {
+        MEMBERS.with(|m| *m.borrow_mut() = 999);
+        assert_ok!(open(BUYER, &SALE));
+        assert!(!Waiting::<Test>::contains_key(SALE));
+        assert_noop!(answer(BUYER, Some(1)), Error::<Test>::NotAsked);
+        assert_noop!(answer(1000, Some(1)), Error::<Test>::NotAsked);
+        assert_ok!(answer(51, Some(0)));
+        // thought again
+        assert_ok!(answer(51, Some(2)));
+        assert!(done().is_empty());
+        assert_ok!(answer(53, Some(1)));
+        assert_eq!(done(), vec![]);
+        assert_ok!(answer(52, Some(0)));
+        assert_eq!(done(), vec![(SALE, 1)]);
+        assert_eq!(Cases::<Test>::iter().count(), 0);
+        System::assert_last_event(
+            Event::Decided {
+                subject: SALE,
+                answer: 1,
+                along: 2,
+                seats: 3,
+                jury: false,
+            }
+            .into(),
+        );
+    });
+}
+
+#[test]
+fn a_member_of_the_board_does_not_decide_their_own_case() {
+    run(|| {
+        MEMBERS.with(|m| *m.borrow_mut() = 3);
+        quarrel(&SALE, &[51, SELLER], 2, false);
+        assert_ok!(open(51, &SALE));
+        assert_noop!(answer(51, Some(1)), Error::<Test>::NotAsked);
+        assert_ok!(answer(52, Some(1)));
+        assert_ok!(answer(53, Some(1)));
+        assert_eq!(done(), vec![(SALE, 1)]);
+    });
+}
+
+#[test]
+fn five_members_are_drawn_and_three_are_enough() {
+    run(|| {
+        MEMBERS.with(|m| *m.borrow_mut() = 1000);
+        assert_ok!(open(SELLER, &SALE));
+        // the shift was running when the case was opened: no lot with it
+        shift_ends(5, 1);
+        assert!(jury().is_empty());
+        // too few secrets: no lot
+        shift_ends(4, 1);
+        assert!(jury().is_empty());
+        shift_ends(5, 1);
+        let five = jury();
+        assert_eq!(five.len(), 5);
+        for member in &five {
+            assert_eq!(Sits::<Test>::get(member), Some(SALE));
+        }
+        // the board has no say now
+        assert_noop!(answer(51, Some(1)), Error::<Test>::NotAsked);
+        assert_noop!(answer(five[0], Some(3)), Error::<Test>::NoSuchAnswer);
+        assert_ok!(answer(five[0], Some(1)));
+        assert_noop!(answer(five[0], Some(0)), Error::<Test>::AnsweredAlready);
+        assert_ok!(answer(five[1], Some(1)));
+        assert_ok!(answer(five[2], Some(2)));
+        assert_eq!(done(), vec![]);
+        assert_ok!(answer(five[3], Some(0)));
+        assert_eq!(done(), vec![(SALE, 1)]);
+        assert_eq!(Sits::<Test>::iter().count(), 0);
+    });
+}
+
+#[test]
+fn the_lot_follows_the_chance_and_nobody_is_favoured() {
+    let drawn = |mix: u8| {
+        let mut five = Vec::new();
+        run(|| {
+            assert_ok!(open(BUYER, &SALE));
+            shift_ends(5, 0);
+            shift_ends(5, mix);
+            five = jury();
+        });
+        five
+    };
+    assert_eq!(drawn(1), drawn(1));
+    assert_ne!(drawn(1), drawn(2));
+    // 10 members, 200 cases of 5: everybody about 100 times
+    run(|| {
+        MEMBERS.with(|m| *m.borrow_mut() = 10);
+        RULES.with(|r| r.borrow_mut().jury_from = 10);
+        let mut times = BTreeMap::<u64, u32>::new();
+        for n in 100..300 {
+            let subject = Subject::Sale(n);
+            quarrel(&subject, &[BUYER, SELLER], 2, false);
+            assert_ok!(open(BUYER, &subject));
+            shift_ends(5, 0);
+            shift_ends(5, (n % 251) as u8);
+            let case = Cases::<Test>::get(&subject).unwrap();
+            assert_eq!(case.votes.len(), 5);
+            for (who, _) in &case.votes {
+                *times.entry(*who).or_default() += 1;
+            }
+            for (who, _) in case.votes.iter().take(3) {
+                assert_ok!(Deciders::answer(
+                    RuntimeOrigin::signed(*who),
+                    subject.clone(),
+                    Some(1)
+                ));
+            }
+        }
+        assert_eq!(times.len(), 10);
+        assert!(times.values().all(|n| (70..130).contains(n)), "{times:?}");
+    });
+}
+
+#[test]
+fn a_party_never_sits_on_its_case_and_nobody_on_two() {
+    run(|| {
+        // seven members; two are the parties: everybody else is drawn
+        MEMBERS.with(|m| *m.borrow_mut() = 7);
+        RULES.with(|r| r.borrow_mut().jury_from = 7);
+        quarrel(&SALE, &[1000, 1001], 2, false);
+        let other = Subject::Sale(8);
+        quarrel(&other, &[1000, 1001], 2, false);
+        assert_ok!(open(1000, &SALE));
+        shifts(2);
+        let mut five = jury();
+        five.sort_unstable();
+        assert_eq!(five, (1002..1007).collect::<Vec<_>>());
+        assert_ok!(open(1001, &other));
+        shifts(5);
+        assert_eq!(Cases::<Test>::get(&other).unwrap().votes.len(), 0);
+        for member in &five[..3] {
+            assert_ok!(answer(*member, Some(0)));
+        }
+        shifts(1);
+        assert_eq!(Cases::<Test>::get(&other).unwrap().votes.len(), 5);
+    });
+}
+
+#[test]
+fn who_is_silent_or_declines_makes_room_and_at_last_the_board_decides() {
+    run(|| {
+        assert_ok!(open(BUYER, &SALE));
+        shifts(2);
+        let first = jury();
+        assert_ok!(answer(first[0], Some(1)));
+        // declines: replaced, but not with a chance that was half known
+        assert_ok!(answer(first[1], None));
+        shift_ends(5, 1);
+        assert_eq!(jury().len(), 4);
+        shift_ends(5, 2);
+        assert_eq!(jury().len(), 5);
+        assert!(!jury().contains(&first[1]));
+        for round in 0..2 {
+            let before = jury();
+            shifts(168);
+            assert_eq!(jury(), vec![first[0]], "round {round}");
+            shift_ends(5, 3);
+            shift_ends(5, 4 + round);
+            assert_eq!(jury().len(), 5);
+            assert!(jury().iter().any(|who| !before.contains(who)));
+        }
+        shifts(168);
+        let case = Cases::<Test>::get(SALE).unwrap();
+        assert_eq!((case.seats, case.votes.len()), (0, 0));
+        assert_eq!(Sits::<Test>::iter().count(), 0);
+        assert_ok!(answer(51, Some(0)));
+        assert_ok!(answer(52, Some(0)));
+        assert_eq!(done(), vec![(SALE, 0)]);
+    });
+}
+
+#[test]
+fn without_a_chance_the_board_takes_over() {
+    run(|| {
+        assert_ok!(open(BUYER, &SALE));
+        for _ in 0..48 {
+            shift_ends(4, 1);
+        }
+        assert_eq!(Cases::<Test>::get(SALE).unwrap().seats, 0);
+        System::assert_last_event(Event::ToBoard { subject: SALE }.into());
+    });
+}
+
+#[test]
+fn a_stopped_key_move_is_the_boards_and_only_the_board_brings_offers() {
+    run(|| {
+        let key = Subject::Move(5);
+        quarrel(&key, &[5, 6], 2, true);
+        assert_ok!(open(6, &key));
+        assert_eq!(Cases::<Test>::get(&key).unwrap().seats, 0);
+        let offer = Subject::Offer([3; 32]);
+        quarrel(&offer, &[], 2, false);
+        assert_noop!(open(SELLER, &offer), Error::<Test>::NotYours);
+        assert_ok!(Deciders::open(
+            RuntimeOrigin::signed(51),
+            offer.clone(),
+            [9; 32],
+            vec![SELLER].try_into().unwrap()
+        ));
+        shifts(2);
+        let case = Cases::<Test>::get(&offer).unwrap();
+        assert!(case.parties.contains(&SELLER));
+        for (member, _) in case.votes.iter().take(3) {
+            assert_ok!(Deciders::answer(
+                RuntimeOrigin::signed(*member),
+                offer.clone(),
+                Some(1)
+            ));
+        }
+        assert_eq!(Offers::<Test>::get([3; 32]), Some(1));
+    });
+}
+
+#[test]
+fn nothing_opens_while_it_is_off_or_there_is_nothing_to_decide() {
+    run(|| {
+        assert_noop!(open(3, &SALE), Error::<Test>::NotYours);
+        assert_noop!(
+            open(BUYER, &Subject::Sale(8)),
+            Error::<Test>::NothingToDecide
+        );
+        // a party says nothing about who else is party
+        assert_noop!(
+            Deciders::open(
+                RuntimeOrigin::signed(BUYER),
+                SALE,
+                [9; 32],
+                vec![4].try_into().unwrap()
+            ),
+            Error::<Test>::NotYours
+        );
+        RULES.with(|r| r.borrow_mut().on = false);
+        assert_noop!(open(BUYER, &SALE), Error::<Test>::Off);
+        RULES.with(|r| r.borrow_mut().on = true);
+        assert_ok!(open(BUYER, &SALE));
+        assert_noop!(open(SELLER, &SALE), Error::<Test>::OpenAlready);
+        // settled between the two: the case goes at the next answer
+        shifts(2);
+        let five = jury();
+        settle(&SALE);
+        assert_ok!(answer(five[0], Some(1)));
+        assert_eq!(done(), vec![]);
+        System::assert_last_event(Event::Lapsed { subject: SALE }.into());
+        // without a board nobody stands behind a jury
+        Board::<Test>::kill();
+        quarrel(&SALE, &[BUYER, SELLER], 3, false);
+        assert_noop!(open(BUYER, &SALE), Error::<Test>::NoDeciders);
+        assert_noop!(
+            Deciders::set_board(RuntimeOrigin::root(), vec![1, 1].try_into().unwrap()),
+            Error::<Test>::Twice
+        );
+    });
+}
+
+#[test]
+fn a_settled_subject_and_a_failed_outcome_leave_nothing_behind() {
+    run(|| {
+        assert_ok!(open(BUYER, &SALE));
+        shifts(2);
+        settle(&SALE);
+        shifts(168);
+        assert_eq!(Cases::<Test>::iter().count(), 0);
+        quarrel(&SALE, &[BUYER, SELLER], 2, false);
+        assert_ok!(open(BUYER, &SALE));
+        shifts(2);
+        FAILS.with(|f| *f.borrow_mut() = true);
+        for member in &jury()[..3] {
+            assert_ok!(answer(*member, Some(1)));
+        }
+        // the board has it now
+        assert_eq!(Cases::<Test>::get(SALE).unwrap().seats, 0);
+        FAILS.with(|f| *f.borrow_mut() = false);
+        assert_ok!(answer(51, Some(1)));
+        assert_ok!(answer(52, Some(1)));
+        assert_eq!(done(), vec![(SALE, 1)]);
+    });
+}

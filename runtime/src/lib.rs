@@ -40,6 +40,7 @@ mod chaos;
 pub mod configs;
 #[cfg(feature = "runtime-benchmarks")]
 pub mod costs;
+pub mod deciders;
 #[cfg(test)]
 mod economy;
 pub mod family;
@@ -139,7 +140,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     spec_name: alloc::borrow::Cow::Borrowed("capita-test"),
     impl_name: alloc::borrow::Cow::Borrowed("capita-test"),
     authoring_version: 1,
-    spec_version: 42,
+    spec_version: 43,
     impl_version: 1,
     apis: apis::RUNTIME_API_VERSIONS,
     transaction_version: 7,
@@ -408,4 +409,9 @@ mod runtime {
     /// writes (`app/features/statistics/chain.js`, `capita-ballot-wasm`).
     #[runtime::pallet_index(42)]
     pub type Ratings = pallet_capita_ratings;
+
+    /// Who decides quarrels (task 7.7, ADR 0191): a board, later a jury drawn
+    /// by chance. Off (`deciders.on`). After everything it can decide about.
+    #[runtime::pallet_index(43)]
+    pub type Deciders = pallet_capita_deciders;
 }
