@@ -54,5 +54,5 @@ if (typeof WorkerGlobalScope !== "undefined") self.onmessage = async ({ data: { 
   try {
     ready ??= load();
     self.postMessage({ n, near: (await ready)(points) });
-  } catch (e) { ready = null; self.postMessage({ n, stopped: String(e?.message ?? e), never: e instanceof WebAssembly.CompileError }); }
+  } catch (e) { ready = null; self.postMessage({ n, stopped: String(e?.message ?? e), never: typeof WebAssembly === "undefined" || e instanceof WebAssembly.CompileError }); }
 };

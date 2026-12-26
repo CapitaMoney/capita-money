@@ -59,6 +59,7 @@ export function selling(ctx) {
     if (!$("#sell-name").value) $("#sell-name").value = work.form.title;
     if (!$("#sell-text").value) $("#sell-text").value = work.form.text;
     $("#sell-category").value = work.form.category;
+    if (found.photo) photos();
     paintNear();
     paintFound();
     return true;
@@ -124,6 +125,14 @@ export function selling(ctx) {
     b.addEventListener("click", run);
     return b;
   };
+  /** Lays buttons to tap into their row. The same ones again: they stay, and so does the finger; others: whoever stands there with the keyboard stays in the row. */
+  function lay(box, chips) {
+    const words = (all) => [...all].map((b) => `${b.textContent} ${b.getAttribute("aria-pressed")}`).join("|");
+    if (words(box.children) === words(chips)) return;
+    const held = [...box.children].find((b) => b === document.activeElement)?.textContent;
+    box.replaceChildren(...chips);
+    if (held !== undefined) (chips.find((b) => b.textContent === held) ?? chips[0] ?? $("#sell-name")).focus({ preventScroll: true });
+  }
   /** The category whose things are shown to be tapped; null: the categories, or what the photo looks like. */
   let shelfOf = null;
   /** Names to tap: what the photo looks like, what begins like the typed word, else category by category. */
@@ -137,8 +146,7 @@ export function selling(ctx) {
       else if (more.near.length && shelfOf === null) chips = [...names(more.near.map(([en, category]) => ({ name: t(en), category }))), chip(t("Something else"), () => { shelfOf = 0; paintNear(); box.firstChild?.focus(); })];
       else chips = ctx.categories("thing").map(([code, name]) => chip(t(name), () => { shelfOf = code; $("#sell-category").value = code; more.chosen = true; paintNear(); box.firstChild?.focus(); }));
     }
-    // The same names again: they stay where they are, and so does the finger on them.
-    if ([...box.children].map((b) => b.textContent).join("|") !== chips.map((b) => b.textContent).join("|")) box.replaceChildren(...chips);
+    lay(box, chips);
     box.hidden = !chips.length;
   }
   function named(name, category) {
@@ -153,12 +161,12 @@ export function selling(ctx) {
   /** The state, the usual prices, and where the name comes from. */
   function paintFound() {
     const { form: f, more } = work, from = SOURCES[more.from?.source], now = stateIn($("#sell-text").value, states());
-    $("#sell-state").replaceChildren(...states().map((s) => chip(s, (e) => {
+    lay($("#sell-state"), states().map((s) => chip(s, (e) => {
       const off = stateIn($("#sell-text").value, states()) === s;
       $("#sell-text").value = withState($("#sell-text").value, off ? "" : s, states());
       for (const b of $("#sell-state").children) b.setAttribute("aria-pressed", String(!off && b === e.currentTarget));
     }, s === now)));
-    $("#sell-prices").replaceChildren(...USUAL.map((n) => { const b = chip(String(n), () => { $("#sell-price").value = L.amount(n * 100); $("#sell-note").textContent = ""; }); b.setAttribute("aria-label", t("{amount} {units}", { amount: n })); return b; }));
+    lay($("#sell-prices"), USUAL.map((n) => { const b = chip(String(n), () => { $("#sell-price").value = L.amount(n * 100); $("#sell-note").textContent = ""; }); b.setAttribute("aria-label", t("{amount} {units}", { amount: n })); return b; }));
     $("#sell-food").hidden = !more.food || f.kind !== "thing";
     $("#sell-source").hidden = !from;
     if (from) $("#sell-source").replaceChildren(t("The name comes from this open collection, and the offer will say so:"), " ", L.make("a", { href: from.page, target: "_blank", rel: "noopener noreferrer", textContent: from.name }), from.licence && ` (${from.licence})`);
@@ -276,15 +284,20 @@ export function selling(ctx) {
   $("#sell-use").addEventListener("click", () => { $("#sell-price").value = L.amount(Number($("#sell-use").dataset.cents)); $("#sell-price").focus(); });
 
   const newId = () => [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  /** What stands in the form as a draft. Whoever keeps the name of a collection names the collection. */
+  function draftOf(w) {
+    const f = read();
+    f.text = signed(f.text, f.title, w.more.from, ctx.rules.textChars);
+    return { id: w.id, at: w.at ?? Date.now(), more: w.more, form: f, data: w.data.filter((d) => f.photos.some((p) => p.sha256 === d.sha256)) };
+  }
   /** Into the phone's own store first: whatever fails afterwards, nothing has to be typed again. */
   async function keep() {
-    const f = read(), w = work;
+    const w = work;
     w.id ??= newId();
     // Looked at by its seller: nothing found later changes it any more (quick.js `put`).
     w.more.seen = true;
-    // Whoever keeps the name of a collection names the collection.
-    f.text = signed(f.text, f.title, w.more.from, ctx.rules.textChars);
-    await drafts.keep({ id: w.id, at: w.at ?? Date.now(), more: w.more, form: f, data: w.data.filter((d) => f.photos.some((p) => p.sha256 === d.sha256)) });
+    const d = draftOf(w), f = d.form;
+    await drafts.keep(d);
     core.store.set("last", JSON.stringify({ ...L.json("last", {}), ...(f.kind === "thing" ? { country: f.country, place: f.place || L.json("last", {}).place, ...(f.gift ? {} : { way: f.way }) } : {}) }));
   }
   /** Done with `w`; whoever began the next thing meanwhile stays at it. */
@@ -311,12 +324,16 @@ export function selling(ctx) {
   });
   /** Back at the camera: what stands in the form goes to its draft, which is the only one from then on. */
   async function rest() {
-    const w = work;
+    const w = work, s = series;
     if (!w?.id || w.old) return;
-    const f = read();
+    const now = draftOf(w);
     work = series = null;
-    chooser();
-    await drafts.change(w.id, (d) => ({ ...d, more: w.more, form: f, data: w.data }));
+    try { await drafts.change(w.id, () => now); } catch (e) {
+      // No room on the phone: it stays in the form.
+      if (!work) [work, series] = [w, s];
+      throw e;
+    }
+    if (!work) chooser();
   }
 
   /** A draft as it goes into the form: where it is, as said for the thing before, if it was got ready without that. */
@@ -349,7 +366,8 @@ export function selling(ctx) {
     ctx.taken();
     if (!list.length || !ctx.open()) { toast(list.length ? t("Kept on this phone. They go on the shelf when the market is open.") : t("Kept on this phone.")); return go("shelf", true); }
     go("shelf", true);
-    await putAll(list, s.sure);
+    // The form is done with them: the next round may begin while they go.
+    putAll(list, s.sure);
   }
   /** Goes through these drafts, beginning with the first that lacks something. */
   async function through(ids) {

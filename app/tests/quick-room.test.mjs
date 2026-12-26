@@ -37,6 +37,65 @@ test("a number read late from the second photo joins nothing while the form is o
   assert.deepEqual(photosOf(r), [["P1"], ["P2"]]);
 });
 
+test("a number read late changes nothing its seller wrote or looked through", async () => {
+  const r = await room({ lookAt: async (f, then) => { await wait(f.wait); await then(f.found); } });
+  r.go("quick"); await wait();
+  await r.number(JAM);
+  await r.photo({ name: "P1", wait: 1, found: { near: [] } }); await wait(30);
+  await r.photo({ name: "P2", wait: 3000, found: { number: JAM } }); await wait(20);
+  await r.on();
+  await r.$("#sell-keep").does("click"); await wait(20);
+  r.$("#sell-name").value = "Honey"; r.$("#sell-price").value = "9";
+  r.go("quick"); await wait(700);
+  assert.deepEqual(photosOf(r), [["P1"], ["P2"]]);
+  assert.deepEqual(r.all().map((d) => [d.form.title, d.form.price]), [["", null], ["Honey", 900]]);
+});
+
+test("no room on the phone: what was typed stays in the form", async () => {
+  const r = await room();
+  r.go("quick"); await wait();
+  await r.photo({ name: "P1" }); await wait(20);
+  await r.on();
+  r.$("#sell-name").value = "My lamp";
+  const change = r.store.change;
+  r.store.change = async () => { throw Object.assign(new Error("full"), { code: "not-kept" }); };
+  r.go("quick"); await wait(20);
+  assert.ok(r.$("#quick-note").textContent);
+  r.store.change = change;
+  r.go("sell"); await wait();
+  await r.$("#sell-keep").does("click"); await wait(20);
+  assert.equal(r.all()[0].form.title, "My lamp");
+});
+
+test("a draft opened while photos are still under way stays open, and shows its photo", async () => {
+  const r = await room();
+  r.go("quick"); await wait();
+  await r.number(JAM);
+  r.photo({ name: "P1", ms: 60 }); await wait(5);
+  r.go("shelf"); r.go("quick"); r.go("shelf"); await wait(5);
+  r.sell.through(r.all().map((d) => d.id)); await wait(20);
+  r.$("#sell-name").value = "Jam";
+  await wait(90);
+  assert.equal(r.$("#sell-form").hidden, false);
+  assert.equal(r.$("#sell-name").value, "Jam");
+  assert.equal(r.$("#sell-photos").children.length, 1);
+});
+
+test("the next round goes on while the last one is still being put on the shelf", async () => {
+  const r = await room({ open: true, publishing: 300 });
+  r.go("quick"); await wait();
+  await r.photo({ name: "P1" }); await wait(20);
+  await r.on();
+  r.$("#sell-name").value = "Lamp"; r.$("#sell-price").value = "2"; r.$("#sell-true").checked = true;
+  await r.$("#sell-form").does("submit"); await wait(10);
+  r.go("quick"); await wait();
+  await r.photo({ name: "P2" }, { name: "P3" }); await wait(30);
+  await r.on();
+  await r.$("#sell-keep").does("click"); await wait(20);
+  assert.equal(r.published.length, 0);
+  assert.match(r.$("#sell-turn").textContent, /2 of 2/);
+});
+
 test("two things put together as they are, not as they were painted", async () => {
   const r = await room();
   r.go("quick"); await wait();
@@ -71,6 +130,19 @@ test("a name that comes late does not land on the next thing, nor on one already
   assert.match(r.$("#sell-turn").textContent, /2 of 2/);
   assert.equal(r.$("#sell-name").value, "");
   assert.deepEqual(r.all().map((d) => d.form.title), ["", ""]);
+});
+
+test("whoever stands on a button to tap is not thrown out of the row when names arrive", async () => {
+  const r = await room();
+  await r.sellOne();
+  const row = r.$("#sell-near"), state = r.$("#sell-state").children[1];
+  state.focus();
+  r.sell.hear(null, { near: [["Kettle", 20, 0.9]] });
+  assert.equal(document.activeElement, state);
+  row.children[0].focus();
+  r.sell.hear(null, { near: [["Lamp", 20, 0.9]] });
+  assert.equal(document.activeElement, row.children[0]);
+  assert.equal(row.children[0].textContent, "Lamp");
 });
 
 test("a photo taken off is off, also after something was found", async () => {
@@ -139,6 +211,7 @@ test("the camera is off when it is refused, when nobody looks, and when the scre
   const { camera } = await import("../features/market/eyes.js"), video = { videoWidth: 0, play: async () => { if (refused) throw new DOMException("no", "NotAllowedError"); } };
   await assert.rejects(camera(video, () => {}, new AbortController().signal), { name: "NotAllowedError" });
   assert.equal(running, 0);
+  assert.equal(hides, null);
   refused = false;
   const left = new AbortController();
   await camera(video, () => {}, left.signal);

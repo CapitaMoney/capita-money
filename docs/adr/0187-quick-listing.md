@@ -37,7 +37,7 @@ The price recommendation of rule 2 stays where it was. No word is written into t
 ## What was checked
 - `app/tests/codes.test.mjs`: codes turned, blurred, in shadow; no number from random stripes.
 - `app/tests/quick.test.mjs`: answers of strangers, the line about the source, words and categories, series of drafts; with the switch off nobody is asked.
-- `app/tests/quick-room.test.mjs`: answers that come late, going back and forth, many taps at once. A fresh reader of the code found thirteen faults, most of them of this kind (a photo lost on the way back to the camera, a late name on the wrong thing); all repaired, the worst ones are tests now. What its seller has looked through is changed by nothing found later.
+- `app/tests/quick-room.test.mjs`: answers that come late, going back and forth, many taps at once. A fresh reader of the code found 22 faults in two rounds, most of them of this kind (a photo lost on the way back to the camera, a late name on the wrong thing); all repaired, the worst ones are tests now. What its seller has looked through is changed by nothing found later.
 - `crates/capita-picture/tests`: the same numbers as the original model (likeness above 0.99); CI builds the module and compares it with the shipped one.
 - `app/tests/access/quick.mjs`: the whole way in English and German, keyboard, contrast, large letters, right to left.
 - `app/tests/phones/market.mjs`: the model in browsers of two makers.

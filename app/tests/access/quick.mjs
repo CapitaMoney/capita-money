@@ -213,7 +213,8 @@ async function camera(browser, net, found, look, languages) {
     });
   };
   const byCode = await one("a barcode", async () => { count.aim(); await until(`document.querySelector("#quick-list").innerText.includes(${J(JAM)})`, "the barcode"); count.aim(); await count.tap("#quick-shot"); });
-  const byPhoto = await one("a photo", async () => { count.aim(); hands.taps++; await js(files("#quick-pick", ["#b72"])); });
+  // The camera lies on its face: the film would show the jam again meanwhile.
+  const byPhoto = await one("a photo", async () => { await js(`document.querySelector("#quick-video").srcObject.getTracks().forEach((x) => { x.enabled = false; })`); count.aim(); hands.taps++; await js(files("#quick-pick", ["#b72"])); });
   found(p.who, p.tab.errors.map((e) => `error: ${e.slice(0, 300)}`));
   await p.tab.close();
   await blank.close();

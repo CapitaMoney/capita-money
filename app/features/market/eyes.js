@@ -83,9 +83,10 @@ export async function camera(video, found, signal) {
     try { await video.play(); } catch (e) { if (stream !== got) return; end(); throw e; }
   }
   signal.addEventListener("abort", end, { once: true });
-  // Nobody looks: the camera is off, not only unread.
-  document.addEventListener("visibilitychange", () => { if (document.hidden) end(); else if (!stream) start().catch(() => {}); }, { signal });
   await start();
+  // Nobody looks: the camera is off, not only unread.
+  if (document.hidden) end();
+  document.addEventListener("visibilitychange", () => { if (document.hidden) end(); else if (!stream) start().catch(() => {}); }, { signal });
   (async () => {
     for (let k = 0; !signal.aborted; k++) {
       if (stream && video.videoWidth) {

@@ -153,7 +153,8 @@ export function quick(ctx) {
     // Already going through the form: nothing is put together behind anybody's back.
     if (!shows("quick")) return put(id, { number: n });
     const all = await drafts.list(), of = (x) => all.find((d) => d.id === x), [before, d] = [of(ids[ids.indexOf(id) - 1]), of(id)];
-    if (!d || !before || d.more.number || before.more?.number !== n) return put(id, { number: n });
+    // Nor what somebody has looked through or written on.
+    if (!d || !before || d.more.number || before.more?.number !== n || before.more.seen || d.more.seen || d.form.title.trim() || d.form.price) return put(id, { number: n });
     await drafts.keep(together(before, d, t, rules));
     await drafts.drop(id);
     await paint();
@@ -198,7 +199,7 @@ export function quick(ctx) {
     // Left without a number: the next one who opens the camera wants it for photos again.
     signal.addEventListener("abort", () => { if (one === asked) one = null; }, { once: true });
     eye = null;
-    if (one) heard.clear(); else inLine(() => ctx.rest().then(paint));
+    if (one) heard.clear(); else inLine(async () => { if (shows("quick")) try { await ctx.rest(); } finally { await paint(); } });
     $("#quick-list").hidden = !!one;
     $("#quick-title").tabIndex = -1;
     $("#quick-head").textContent = one ? t("Read its barcode") : t("With the camera");
@@ -230,8 +231,9 @@ export function quick(ctx) {
     $("#quick-pick").value = "";
     if (!one) { for (const f of files) picture(f); return; }
     // For the open form only the number on the photo is wanted.
+    const asked = one;
     say(t("One moment …"));
-    for (const f of files) { const n = await (await eyes()).seenOn(f, false).then((s) => s.number, () => null); if (n) return code(n, true); }
+    for (const f of files) { const n = await (await eyes()).seenOn(f, false).then((s) => s.number, () => null); if (one !== asked) return; if (n) return code(n, true); }
     say(t("There is no number to be read on it."));
   });
   $("#quick-type").addEventListener("submit", (e) => {
