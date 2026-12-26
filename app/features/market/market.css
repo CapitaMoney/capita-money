@@ -2,8 +2,8 @@
 /* The market (ADR 0182): lists of offers with a small picture, photos to be
    looked through, forms that ask one thing after the other. Everything wraps
    for large letters and small phones; start and end, not left and right. */
-.find { display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch; margin-bottom: 10px; }
-.find .field { flex: 1 1 11rem; min-width: 0; margin-top: 0; }
+.find { display: flex; flex: none; flex-flow: row wrap; gap: 8px; align-items: stretch; margin-bottom: 10px; }
+.find .field { flex: 1 1 8rem; min-width: 0; margin-top: 0; }
 .find .btn { flex: 0 0 auto; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
 .chips .btn { border-radius: 999px; }
@@ -12,20 +12,17 @@
   display: grid; place-items: center; background: var(--flaeche-ruhig); color: var(--leise); }
 .thumb img { width: 100%; height: 100%; object-fit: cover; }
 .thumb .bild { width: 60%; height: 60%; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
-.list .words { flex: 1 1 8rem; min-width: 0; text-align: start; overflow-wrap: anywhere; }
+.list .words { flex: 1 1 0; min-width: 0; text-align: start; overflow-wrap: anywhere; }
 .list .words .name { display: block; }
-.offers .c { white-space: normal; text-align: end; max-width: 7rem; }
+.list.offers li .c { white-space: normal; text-align: end; width: min-content; overflow-wrap: normal; flex: none; }
 /* photos beside each other; one looks through them sideways */
 .photos { display: flex; gap: 10px; overflow-x: auto; margin-bottom: 12px; scroll-snap-type: x proximity; }
 .photos:empty { display: none; }
 #offer-photos .thumb { width: min(100%, 22rem); height: auto; aspect-ratio: 4 / 3; scroll-snap-align: start; }
 #offer-photos .thumb .bild { width: 30%; height: 30%; }
 #offer-photos .thumb img { object-fit: contain; }
-.photos .one { flex: none; position: relative; }
-.photos .one .thumb, .photos .one img { width: 6rem; height: 6rem; }
-.photos .one img { object-fit: cover; border-radius: 6px; display: block; }
-.photos .one button { position: absolute; inset-block-start: 2px; inset-inline-end: 2px; min-width: 32px; min-height: 32px; padding: 0;
-  border-radius: 999px; border: 1px solid var(--linie-stark); background: var(--grund, var(--flaeche-ruhig)); color: var(--text); font: inherit; cursor: pointer; }
+.photos .one { flex: none; display: flex; flex-direction: column; gap: 6px; align-items: center; }
+.photos .one .thumb { width: 6.5rem; height: 6.5rem; }
 /* a button that opens the phone's file picker: the field itself lies over it, so that the keyboard finds it */
 .btn.file { position: relative; display: flex; align-items: center; justify-content: center; text-align: center; overflow: hidden; cursor: pointer; }
 .btn.file input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; font-size: 0; }

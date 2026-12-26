@@ -1037,7 +1037,6 @@
  "Lessons, translations, design, advice.": "Unterricht, Übersetzungen, Gestaltung, Rat.",
  "Add a photo": "Foto hinzufügen",
  "What is it?": "Was ist es?",
- "Not sure? What would you ask in your own money?": "Unsicher? Was würden Sie in Ihrem eigenen Geld verlangen?",
  "Where is it?": "Wo ist es?",
  "How does the buyer get it?": "Wie bekommt es der Käufer?",
  "Postcode and town (everybody sees this)": "Postleitzahl und Ort (für alle sichtbar)",
@@ -1210,7 +1209,6 @@
  "Change it on the shelf": "Im Regal ändern",
  "Put it on the shelf": "Ins Regal stellen",
  "Keep it until the market opens": "Aufheben, bis der Markt öffnet",
- "Not sure? What would you ask in {currency}?": "Unsicher? Was würden Sie in {currency} verlangen?",
  "Postage inside the country, in {currency} (empty: nothing)": "Porto im Inland, in {currency} (leer: nichts)",
  "Postage to every other country, in {currency} (empty: not sent there)": "Porto in jedes andere Land, in {currency} (leer: kein Versand dorthin)",
  "The buyer pays the postage straight to you. For packing and posting you get {amount} {units} on top.": "Der Käufer zahlt Ihnen das Porto direkt. Fürs Packen und Verschicken bekommen Sie {amount} {units} dazu.",
@@ -1366,5 +1364,9 @@
  "Paid and held": "Bezahlt und zurückgelegt",
  "On its way": "Unterwegs",
  "Given back": "Zurückgegeben",
- "Not said": "Nicht gesagt"
+ "Not said": "Nicht gesagt",
+ "Not sure about the price?": "Unsicher beim Preis?",
+ "What would you ask in your own money?": "Was würden Sie in Ihrem eigenen Geld verlangen?",
+ "What would you ask in {currency}?": "Was würden Sie in {currency} verlangen?",
+ "e.g. bicycle": "z. B. Fahrrad"
 }

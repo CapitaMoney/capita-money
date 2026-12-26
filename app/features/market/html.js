@@ -9,7 +9,7 @@ const buying = `
     <p>What people make, no longer need or can do for you.</p>
     <p class="card muted" id="market-closed" hidden>Buying and selling open later. Look around, and get your own things ready if you like.</p>
     <form class="find" id="market-find" role="search">
-      <input class="field small" id="market-words" type="search" maxlength="80" enterkeyhint="search" aria-label="What are you looking for?" placeholder="What are you looking for?">
+      <input class="field small" id="market-words" type="search" maxlength="80" enterkeyhint="search" aria-label="What are you looking for?" placeholder="e.g. bicycle">
       <button class="btn small" type="submit">Search</button>
     </form>
     <div class="chips" id="market-kinds" role="group" aria-label="Kinds of offers"></div>
@@ -26,7 +26,7 @@ const buying = `
     ${back}
     <h2>Search</h2>
     <form class="find" id="search-find" role="search">
-      <input class="field small" id="search-words" type="search" maxlength="80" enterkeyhint="search" aria-label="What are you looking for?" placeholder="What are you looking for?">
+      <input class="field small" id="search-words" type="search" maxlength="80" enterkeyhint="search" aria-label="What are you looking for?" placeholder="e.g. bicycle">
       <button class="btn small" type="submit">Search</button>
     </form>
     <p class="fine">Your phone searches by itself. Nobody learns what you look for.</p>
@@ -195,12 +195,13 @@ const selling = `
       <select class="field small" id="sell-category"></select>
       <label class="label" for="sell-price" id="sell-price-label"></label>
       <input class="field small" id="sell-price" type="text" inputmode="decimal" maxlength="12" autocomplete="off">
-      <div id="sell-advice">
-        <label class="label" for="sell-local" id="sell-local-label">Not sure? What would you ask in your own money?</label>
+      <details class="more" id="sell-advice">
+        <summary>Not sure about the price?</summary>
+        <label class="label" for="sell-local" id="sell-local-label">What would you ask in your own money?</label>
         <input class="field small" id="sell-local" type="text" inputmode="decimal" maxlength="14" autocomplete="off">
         <button class="btn small" id="sell-use" type="button" hidden></button>
         <p class="fine" id="sell-hint" role="status"></p>
-      </div>
+      </details>
       <div id="sell-where">
         <label class="label" for="sell-country">Where is it?</label>
         <select class="field small" id="sell-country"></select>

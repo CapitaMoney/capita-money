@@ -118,7 +118,9 @@ export function look({ words: W, ui, toast, store, engine }) {
   const cash = (hundredths, currency) => {
     try { return new Intl.NumberFormat(W.locale, { style: "currency", currency }).format(hundredths / 100); } catch { return `${cents(hundredths, W.decimal)} ${currency}`; }
   };
+  /** EUR → euros, as people say it. */
+  const currency = (code) => { try { return new Intl.DisplayNames([W.lang], { type: "currency" }).of(code); } catch { return code; } };
   const day = (secs) => new Date(secs * 1000).toLocaleDateString(W.locale, { day: "numeric", month: "long", year: "numeric" });
   const json = (name, other) => { try { return JSON.parse(store.get(name) ?? "null") ?? other; } catch { return other; } };
-  return Object.freeze({ el, make, drawing, picture, amount, price, category, line, row, plain, say, step, options, countries, country, cash, day, json });
+  return Object.freeze({ el, make, drawing, picture, amount, price, category, line, row, plain, say, step, options, countries, country, cash, currency, day, json });
 }

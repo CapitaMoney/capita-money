@@ -83,9 +83,9 @@ export function selling(ctx) {
     const cc = $("#sell-country").value, way = w.form.gift ? "pick-up" : $("#sell-way").value, thing = w.form.kind === "thing";
     $("#sell-place-box").hidden = way === "post";
     $("#sell-post-box").hidden = way === "pick-up";
-    const currency = await currencyOf(thing ? cc : await home());
+    const currency = L.currency(await currencyOf(thing ? cc : await home()));
     if (work !== w) return;
-    $("#sell-local-label").textContent = t("Not sure? What would you ask in {currency}?", { currency });
+    $("#sell-local-label").textContent = t("What would you ask in {currency}?", { currency });
     $("#sell-cash-label").textContent = t("Postage inside the country, in {currency} (empty: nothing)", { currency });
     $("#sell-world-label").textContent = t("Postage to every other country, in {currency} (empty: not sent there)", { currency });
     $("#sell-fee").textContent = t("The buyer pays the postage straight to you. For packing and posting you get {amount} {units} on top.", { amount: L.amount(ctx.effortFee) });
@@ -172,6 +172,8 @@ export function selling(ctx) {
     core.store.set("last", JSON.stringify({ ...L.json("last", {}), ...(f.kind === "thing" ? { country: f.country, place: f.place, ...(f.gift ? {} : { way: f.way }) } : {}) }));
   }
   const leave = (words) => { work = null; toast(words); go("shelf", true); };
+  // What was missing is said once; whoever goes on writing sees it gone.
+  $("#sell-form").addEventListener("input", () => { $("#sell-note").textContent = ""; });
   $("#sell-keep").addEventListener("click", () => L.step($("#sell-keep"), $("#sell-note"), async () => {
     if (!$("#sell-name").value.trim()) { $("#sell-name").focus(); return false; }
     await keep();
