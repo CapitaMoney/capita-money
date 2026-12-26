@@ -324,7 +324,7 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         let here = Arc::new(MemoryFiles::new(bytes));
         let wish = Wish::whole(file.id, bytes, self.hosts.clone());
         fetch(&self.transport, &wish, &here).await?;
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(usize::try_from(bytes).unwrap_or(0));
         WorkKey { file, key }.open_work(item, &*here, &mut out)?;
         Ok(out)
     }

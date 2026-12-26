@@ -19,6 +19,7 @@ use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::task::Poll;
+use std::time::Duration;
 
 use super::market::{act, buy, joins, raw, rules, song};
 use super::*;
@@ -65,6 +66,8 @@ const QUIET_DAYS: u64 = 62;
 struct Node {
     cut_off: Arc<AtomicBool>,
     asked: Arc<AtomicU64>,
+    /// How long an answer takes, in milliseconds.
+    far: Arc<AtomicU64>,
 }
 
 impl Source for Node {
@@ -75,7 +78,13 @@ impl Source for Node {
         } else {
             Ok(get_raw(&address))
         };
-        Box::pin(async move { answer })
+        let far = Duration::from_millis(self.far.load(Ordering::SeqCst));
+        Box::pin(async move {
+            if !far.is_zero() {
+                tokio::time::sleep(far).await;
+            }
+            answer
+        })
     }
 }
 
@@ -218,6 +227,7 @@ struct World {
     net: MemoryNet,
     cut_off: Arc<AtomicBool>,
     asked: Arc<AtomicU64>,
+    far: Arc<AtomicU64>,
     dir: PathBuf,
     hosts: Vec<(Arc<Host<FolderKeep>>, Arc<FolderFiles>, Arc<FileGate>)>,
     _silent: MemoryTransport,
@@ -273,6 +283,7 @@ impl World {
             net: MemoryNet::new(),
             cut_off: Arc::default(),
             asked: Arc::default(),
+            far: Arc::default(),
             dir: std::env::temp_dir().join(name),
             hosts: vec![],
             _silent: MemoryNet::new().transport(SILENT),
@@ -317,6 +328,7 @@ impl World {
         let node = Arc::new(Node {
             cut_off: self.cut_off.clone(),
             asked: self.asked.clone(),
+            far: self.far.clone(),
         });
         Arc::new(Ledger::new(node, clock, 0, 600))
     }
@@ -967,6 +979,11 @@ impl World {
         let mut orders = vec![];
         let begun = std::time::Instant::now();
         for i in 0..many {
+            // A person does a hundred things a day on the ledger
+            // (`spam.person_per_day`), and a purchase is two.
+            if i % 40 == 39 {
+                self.pass(DAY);
+            }
             let good = &goods[i % goods.len()];
             let at = self.goods.iter().position(|g| g.id == good.id).unwrap();
             if self.can_spend(buyer) < good.price {
@@ -1284,13 +1301,23 @@ impl World {
 
         let new = self.phone(self.people[buyer].n, &Arc::new(Pocket::default()));
         let asked = self.asked.load(Ordering::SeqCst);
-        self.tokio.block_on(new.sync());
+        self.far.store(100, Ordering::SeqCst);
+        let took = self.tokio.block_on(async {
+            let begun = tokio::time::Instant::now();
+            new.sync().await;
+            begun.elapsed()
+        });
+        self.far.store(0, Ordering::SeqCst);
         let asked = self.asked.load(Ordering::SeqCst) - asked;
         let shelves = new.catalog().sellers().len();
         let offers = new.find(&Query::default()).len();
         println!(
-            "a new phone asks the ledger {asked} times for {offers} offers of {shelves} sellers"
+            "a new phone asks the ledger {asked} times for {offers} offers of {shelves} sellers: \
+             {took:.1?} if an answer takes 0.1 s"
         );
+        // Several at once (`SHELVES_AT_ONCE`), not one after the other.
+        let turns = u32::try_from(shelves.div_ceil(8)).unwrap();
+        assert!(took <= Duration::from_millis(2_000) * turns, "{took:?}");
     }
 
     /// The books: every cent, every sale, every sum.

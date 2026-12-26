@@ -227,7 +227,9 @@ impl<T: Transport, K: Keep> Phone<T, K> {
             .open(0, &piece)
             .map_err(|_| Fault::Malformed("work key"))?;
         fetch(&self.transport, &all, &here).await?;
-        let mut out = Vec::new();
+        // All at once: a buffer that grows needs up to three times the work,
+        // and what a browser's module took it never gives back (ADR 0190).
+        let mut out = Vec::with_capacity(usize::try_from(bytes).unwrap_or(0));
         key.open_work(item, &*here, &mut out)?;
         Ok(out)
     }
