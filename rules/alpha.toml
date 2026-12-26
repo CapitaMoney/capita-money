@@ -834,6 +834,12 @@ status = "default"
 source = "Claude's default, ADR 0191"
 note = "Cases a lot is drawn for in one shift (an hour); the others wait for the next. Keeps the block in which shifts change small."
 
+[deciders.open_per_person]
+value = 3
+status = "default"
+source = "Claude's default, ADR 0191"
+note = "Open cases one person may have opened at a time; the board has no limit. So that a few cannot keep all members busy with quarrels about one cent."
+
 [deciders.second_service]
 value = "none"
 status = "default"

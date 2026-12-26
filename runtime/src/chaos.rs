@@ -136,6 +136,7 @@ impl Chaos {
             on: true,
             jury_from: 8,
             seats: 3,
+            open_per_person: 1_000,
             ..crate::deciders::rules()
         });
         Capita::catch_up_days();
@@ -872,11 +873,16 @@ fn quarrels(seed: u64, step: u32) {
         };
         let board = Board::<Runtime>::get();
         let who = look.parties.first().or(board.first()).unwrap().clone();
+        // Only the board says who else is party to it: the owner of an offer.
+        let others = match subject {
+            Subject::Offer(_) => vec![some(5)],
+            _ => vec![],
+        };
         let opened = crate::Deciders::open(
             RuntimeOrigin::signed(who),
             subject,
             dice,
-            Default::default(),
+            others.try_into().unwrap(),
         );
         assert!(opened.is_ok() || opened == Err(already()), "{opened:?}");
     }

@@ -46,6 +46,7 @@ pub fn alpha() -> Rules {
         redraws: 2,
         min_secrets: 5,
         draws_per_shift: 10,
+        open_per_person: 3,
     }
 }
 
@@ -56,6 +57,8 @@ thread_local! {
     pub static MEMBERS: RefCell<u32> = const { RefCell::new(2000) };
     pub static OPEN: RefCell<BTreeMap<Vec<u8>, Look<u64>>> = const { RefCell::new(BTreeMap::new()) };
     pub static DONE: RefCell<Vec<(Subject<u64>, u8)>> = const { RefCell::new(Vec::new()) };
+    /// New keys, and the first one of the same person.
+    pub static KEYS: RefCell<BTreeMap<u64, u64>> = const { RefCell::new(BTreeMap::new()) };
     pub static FAILS: RefCell<bool> = const { RefCell::new(false) };
 }
 
@@ -77,7 +80,20 @@ impl crate::Members<u64> for People {
         MEMBERS.with(|m| *m.borrow())
     }
     fn at(place: u32) -> Option<u64> {
-        (place < Self::count()).then(|| 1000 + u64::from(place))
+        (place < Self::count()).then(|| {
+            let first = 1000 + u64::from(place);
+            KEYS.with(|k| {
+                k.borrow()
+                    .iter()
+                    .find(|(_, f)| **f == first)
+                    .map(|(new, _)| *new)
+            })
+            .unwrap_or(first)
+        })
+    }
+    fn person(account: &u64) -> u64 {
+        KEYS.with(|k| k.borrow().get(account).copied())
+            .unwrap_or(*account)
     }
 }
 pub struct Things;
@@ -92,6 +108,9 @@ impl crate::Subjects<u64> for Things {
         settle(subject);
         DONE.with(|d| d.borrow_mut().push((subject.clone(), answer)));
         Ok(())
+    }
+    fn weight() -> frame_support::weights::Weight {
+        frame_support::weights::Weight::zero()
     }
 }
 

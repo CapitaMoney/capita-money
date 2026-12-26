@@ -53,6 +53,7 @@ use alloc::vec::Vec;
 use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use frame_support::dispatch::DispatchResult;
 use frame_support::traits::Get;
+use frame_support::weights::Weight;
 use frame_support::BoundedVec;
 use pallet_capita_writers::{Chance, OnChance};
 use scale_info::TypeInfo;
@@ -106,6 +107,8 @@ pub trait Subjects<AccountId> {
     fn look(subject: &Subject<AccountId>) -> Option<Look<AccountId>>;
     /// Carries the decision out.
     fn carry_out(subject: &Subject<AccountId>, answer: u8, file: [u8; 32]) -> DispatchResult;
+    /// The most [`Subjects::look`] and [`Subjects::carry_out`] cost.
+    fn weight() -> Weight;
 }
 
 /// The verified members, each at one place.
@@ -114,6 +117,10 @@ pub trait Members<AccountId> {
     fn count() -> u32;
     /// Who is at `place`, if they may decide now.
     fn at(place: u32) -> Option<AccountId>;
+    /// The one name of a person, whatever key they use now: the first key
+    /// their account ever had. Parties, seats and answers are noted under
+    /// it, so that nobody gets around them with a new key.
+    fn person(account: &AccountId) -> AccountId;
 }
 
 /// The values of `deciders.*`.
@@ -135,6 +142,19 @@ pub struct Rules {
     pub min_secrets: u32,
     /// Most cases a lot is drawn for in one shift.
     pub draws_per_shift: u32,
+    /// Most open cases one person has opened; the board has no limit.
+    pub open_per_person: u32,
+}
+
+impl Rules {
+    /// Shifts after which every case is the board's at the latest.
+    #[must_use]
+    pub fn longest(&self) -> Shift {
+        self.answer_within
+            .max(1)
+            .saturating_add(self.wait_for_lot.max(1))
+            .saturating_mul(Shift::from(self.redraws).saturating_add(1))
+    }
 }
 
 /// A case.
@@ -162,17 +182,22 @@ pub struct Case<AccountId, P: Get<u32>, S: Get<u32>> {
     /// The shift since which a seat is free: only the chance of a later one
     /// fills it.
     pub free_since: Shift,
-    /// The shift something happens in by itself.
+    /// The shift something happens in by itself. The board has no deadline.
     pub due: Shift,
+    /// The shift in which the board takes over at the latest.
+    pub last: Shift,
+    /// Whose open cases it counts among; `None`: the board's.
+    pub by: Option<AccountId>,
 }
 
 /// The decision, as soon as no answer still to come can change it: the
 /// strictest of `answers` answers that more than half of `seats` go along
 /// with. Whoever says 2 also goes along with 1. Half is not enough: then the
-/// milder one counts.
+/// milder one counts. More than half must have answered, also for the
+/// mildest.
 #[must_use]
 pub fn tally(votes: &[u8], seats: usize, answers: u8) -> Option<u8> {
-    if seats == 0 {
+    if votes.len().saturating_mul(2) <= seats {
         return None;
     }
     let left = seats.saturating_sub(votes.len());
@@ -227,11 +252,17 @@ pub mod pallet {
     #[pallet::storage]
     pub type Cases<T: Config> = StorageMap<_, Blake2_128Concat, SubjectOf<T>, CaseOf<T>>;
 
-    /// Cases with a free seat: the next lot is drawn for them.
+    /// Cases with a free seat, by the shift since which it is free: the one
+    /// that waited longest comes first.
     #[pallet::storage]
-    pub type Waiting<T: Config> = StorageMap<_, Blake2_128Concat, SubjectOf<T>, ()>;
+    pub type Waiting<T: Config> =
+        StorageDoubleMap<_, Twox64Concat, Shift, Blake2_128Concat, SubjectOf<T>, ()>;
 
-    /// The cases by the shift in which something happens by itself.
+    /// How many open cases a person opened.
+    #[pallet::storage]
+    pub type OpenedBy<T: Config> = StorageMap<_, Blake2_128Concat, T::AccountId, u32, ValueQuery>;
+
+    /// The cases of juries by the shift in which something happens by itself.
     #[pallet::storage]
     pub type DueOn<T: Config> =
         StorageDoubleMap<_, Twox64Concat, Shift, Blake2_128Concat, SubjectOf<T>, ()>;
@@ -240,7 +271,8 @@ pub mod pallet {
     #[pallet::storage]
     pub type DueFrom<T: Config> = StorageValue<_, Shift, ValueQuery>;
 
-    /// The case a member is asked to decide: one at a time.
+    /// The case a member ([`Members::person`]) is asked to decide: one at a
+    /// time.
     #[pallet::storage]
     pub type Sits<T: Config> = StorageMap<_, Blake2_128Concat, T::AccountId, SubjectOf<T>>;
 
@@ -297,8 +329,14 @@ pub mod pallet {
         NoSuchAnswer,
         /// Nobody would decide: the board is empty and there is no jury.
         NoDeciders,
-        /// The same account stands on the list twice.
+        /// The same person stands on the list twice.
         Twice,
+        /// You have as many open cases as one person may have.
+        TooManyOpen,
+        /// Say whose offer it is.
+        NobodysOffer,
+        /// The case still waits for a decision.
+        StillOpen,
     }
 
     #[pallet::call]
@@ -312,6 +350,10 @@ pub mod pallet {
             members: BoundedVec<T::AccountId, ConstU32<MOST_SEATS>>,
         ) -> DispatchResult {
             T::AuthorityOrigin::ensure_origin(origin)?;
+            let mut members = members;
+            for member in &mut members {
+                *member = T::Members::person(member);
+            }
             for (at, member) in members.iter().enumerate() {
                 ensure!(
                     !members
@@ -339,11 +381,15 @@ pub mod pallet {
             file: [u8; 32],
             others: BoundedVec<T::AccountId, ConstU32<2>>,
         ) -> DispatchResult {
-            let who = ensure_signed(origin)?;
+            let who = T::Members::person(&ensure_signed(origin)?);
             let rules = T::Rules::get();
             ensure!(rules.on, Error::<T>::Off);
-            ensure!(!Cases::<T>::contains_key(&subject), Error::<T>::OpenAlready);
-            let look = T::Subjects::look(&subject).ok_or(Error::<T>::NothingToDecide)?;
+            if let Some(case) = Cases::<T>::get(&subject) {
+                // The subject was settled and quarrelled about anew.
+                ensure!(!Self::still(&subject, &case), Error::<T>::OpenAlready);
+                Self::lapsed(&subject, &case);
+            }
+            let look = Self::look(&subject).ok_or(Error::<T>::NothingToDecide)?;
             let board = Board::<T>::get();
             let of_board = board.contains(&who);
             ensure!(
@@ -355,7 +401,16 @@ pub mod pallet {
             // the board stands behind every jury
             ensure!(!board.is_empty(), Error::<T>::NoDeciders);
             let mut parties = look.parties;
-            parties.extend(others);
+            parties.extend(others.iter().map(T::Members::person));
+            ensure!(!parties.is_empty(), Error::<T>::NobodysOffer);
+            let by = (!of_board).then_some(who);
+            if let Some(who) = &by {
+                OpenedBy::<T>::try_mutate(who, |open| {
+                    ensure!(*open < rules.open_per_person, Error::<T>::TooManyOpen);
+                    *open = open.saturating_add(1);
+                    Ok::<(), Error<T>>(())
+                })?;
+            }
             let now = T::ShiftNow::get();
             let case = Case {
                 opened: now,
@@ -368,13 +423,15 @@ pub mod pallet {
                 votes: BoundedVec::new(),
                 free_since: now,
                 due: now.saturating_add(rules.wait_for_lot.max(1)),
+                last: now.saturating_add(rules.longest()),
+                by,
             };
             if DueFrom::<T>::get() == 0 {
                 DueFrom::<T>::put(now);
             }
-            DueOn::<T>::insert(case.due, &subject, ());
             if jury {
-                Waiting::<T>::insert(&subject, ());
+                DueOn::<T>::insert(case.due, &subject, ());
+                Waiting::<T>::insert(now, &subject, ());
             }
             Cases::<T>::insert(&subject, case);
             Self::deposit_event(Event::Opened { subject, jury });
@@ -390,7 +447,7 @@ pub mod pallet {
             subject: SubjectOf<T>,
             answer: Option<u8>,
         ) -> DispatchResult {
-            let who = ensure_signed(origin)?;
+            let who = T::Members::person(&ensure_signed(origin)?);
             let mut case = Cases::<T>::get(&subject).ok_or(Error::<T>::UnknownCase)?;
             ensure!(
                 answer.is_none_or(|a| a < case.answers),
@@ -398,14 +455,15 @@ pub mod pallet {
             );
             let seat = case.votes.iter().position(|(member, _)| *member == who);
             if case.seats == 0 {
+                let board = Board::<T>::get();
                 ensure!(
-                    Board::<T>::get().contains(&who) && !case.parties.contains(&who),
+                    board.contains(&who) && !case.parties.contains(&who),
                     Error::<T>::NotAsked
                 );
-                // a member of the board may think again while the case is open
-                if let Some(seat) = seat {
-                    case.votes.remove(seat);
-                }
+                // A member of the board may think again while the case is
+                // open; who left the board makes room.
+                case.votes
+                    .retain(|(member, _)| *member != who && board.contains(member));
                 if answer.is_some() {
                     let _ = case.votes.try_push((who, answer));
                 }
@@ -417,15 +475,27 @@ pub mod pallet {
                     *said = answer;
                 } else {
                     case.votes.remove(seat);
-                    case.free_since = T::ShiftNow::get();
                     Sits::<T>::remove(&who);
-                    Waiting::<T>::insert(&subject, ());
+                    let now = T::ShiftNow::get();
+                    Self::seat_free(&subject, &mut case, now);
                     let wait = T::Rules::get().wait_for_lot.max(1);
-                    let due = case.due.max(T::ShiftNow::get().saturating_add(wait));
+                    let due = case.due.max(now.saturating_add(wait)).min(case.last);
                     Self::due_in(&subject, &mut case, due);
                 }
             }
             Self::finish(subject, case);
+            Ok(())
+        }
+
+        /// Take a case off the ledger whose subject was settled in another
+        /// way. Anybody may.
+        #[pallet::call_index(3)]
+        #[pallet::weight(Pallet::<T>::step_weight())]
+        pub fn clear(origin: OriginFor<T>, subject: SubjectOf<T>) -> DispatchResult {
+            ensure_signed(origin)?;
+            let case = Cases::<T>::get(&subject).ok_or(Error::<T>::UnknownCase)?;
+            ensure!(!Self::still(&subject, &case), Error::<T>::StillOpen);
+            Self::lapsed(&subject, &case);
             Ok(())
         }
     }
@@ -444,11 +514,11 @@ pub mod pallet {
         pub fn do_try_state() -> Result<(), &'static str> {
             let mut sitting = 0_usize;
             for (subject, case) in Cases::<T>::iter() {
-                if !DueOn::<T>::contains_key(case.due, &subject) {
+                if (case.seats > 0) != DueOn::<T>::contains_key(case.due, &subject) {
                     return Err("a case has no time noted");
                 }
                 let free = case.votes.len() < usize::from(case.seats);
-                if free != Waiting::<T>::contains_key(&subject) {
+                if free != Waiting::<T>::contains_key(case.free_since, &subject) {
                     return Err("a free seat is noted wrongly");
                 }
                 if case.seats > 0 {
@@ -463,10 +533,13 @@ pub mod pallet {
                     }
                 }
             }
-            let cases = Cases::<T>::iter_keys().count();
-            if DueOn::<T>::iter_keys().count() != cases
+            let count = |of: fn(&CaseOf<T>) -> bool| Cases::<T>::iter_values().filter(of).count();
+            let opened: u32 = OpenedBy::<T>::iter_values().sum();
+            if DueOn::<T>::iter_keys().count() != count(|case| case.seats > 0)
                 || Sits::<T>::iter_keys().count() != sitting
-                || Waiting::<T>::iter_keys().any(|subject| !Cases::<T>::contains_key(subject))
+                || Waiting::<T>::iter_keys().count()
+                    != count(|case| case.votes.len() < usize::from(case.seats))
+                || usize::try_from(opened).ok() != Some(count(|case| case.by.is_some()))
             {
                 return Err("something points to a case that is gone");
             }
@@ -485,6 +558,39 @@ pub mod pallet {
             T::DbWeight::get()
                 .reads_writes(45, 45)
                 .saturating_add(Weight::from_parts(400_000_000, 0))
+                .saturating_add(T::Subjects::weight())
+        }
+
+        /// The subject, with its parties by their one name.
+        fn look(subject: &SubjectOf<T>) -> Option<Look<T::AccountId>> {
+            let mut look = T::Subjects::look(subject)?;
+            for party in &mut look.parties {
+                *party = T::Members::person(party);
+            }
+            Some(look)
+        }
+
+        /// Whether the subject still waits for the decision the case was
+        /// opened for: a stopped move to another key is another quarrel.
+        fn still(subject: &SubjectOf<T>, case: &CaseOf<T>) -> bool {
+            Self::look(subject).is_some_and(|look| {
+                look.answers == case.answers
+                    && look.parties.iter().all(|who| case.parties.contains(who))
+            })
+        }
+
+        fn lapsed(subject: &SubjectOf<T>, case: &CaseOf<T>) {
+            Self::close(subject, case);
+            Self::deposit_event(Event::Lapsed {
+                subject: subject.clone(),
+            });
+        }
+
+        /// A seat of the case is free since `now`.
+        fn seat_free(subject: &SubjectOf<T>, case: &mut CaseOf<T>, now: Shift) {
+            Waiting::<T>::remove(case.free_since, subject);
+            case.free_since = now;
+            Waiting::<T>::insert(now, subject, ());
         }
 
         fn due_in(subject: &SubjectOf<T>, case: &mut CaseOf<T>, due: Shift) {
@@ -496,9 +602,14 @@ pub mod pallet {
         /// Takes a case off the ledger, with everything that points to it.
         fn close(subject: &SubjectOf<T>, case: &CaseOf<T>) {
             Cases::<T>::remove(subject);
-            Waiting::<T>::remove(subject);
+            Waiting::<T>::remove(case.free_since, subject);
             DueOn::<T>::remove(case.due, subject);
             Self::free(case);
+            if let Some(who) = &case.by {
+                OpenedBy::<T>::mutate_exists(who, |open| {
+                    *open = open.and_then(|n| n.checked_sub(1)).filter(|n| *n > 0);
+                });
+            }
         }
 
         /// The members of its jury may be drawn again.
@@ -511,21 +622,20 @@ pub mod pallet {
         }
 
         /// The board decides from here on, anew.
-        fn to_board(subject: SubjectOf<T>, mut case: CaseOf<T>, wait: Shift) {
+        fn to_board(subject: SubjectOf<T>, mut case: CaseOf<T>) {
             Self::free(&case);
-            Waiting::<T>::remove(&subject);
+            Waiting::<T>::remove(case.free_since, &subject);
+            DueOn::<T>::remove(case.due, &subject);
             case.seats = 0;
             case.votes = BoundedVec::new();
-            Self::due_in(&subject, &mut case, T::ShiftNow::get().saturating_add(wait));
             Cases::<T>::insert(&subject, case);
             Self::deposit_event(Event::ToBoard { subject });
         }
 
         /// Carries the decision out if there is one; else keeps the case.
         fn finish(subject: SubjectOf<T>, case: CaseOf<T>) {
-            if T::Subjects::look(&subject).is_none() {
-                Self::close(&subject, &case);
-                Self::deposit_event(Event::Lapsed { subject });
+            if !Self::still(&subject, &case) {
+                Self::lapsed(&subject, &case);
                 return;
             }
             let jury = case.seats > 0;
@@ -559,7 +669,7 @@ pub mod pallet {
                     subject: subject.clone(),
                     error,
                 });
-                Self::to_board(subject, case, T::Rules::get().wait_for_lot.max(1));
+                Self::to_board(subject, case);
                 return;
             }
             Self::close(&subject, &case);
@@ -615,40 +725,34 @@ pub mod pallet {
                 DueOn::<T>::remove(due, &subject);
                 return;
             };
-            if T::Subjects::look(&subject).is_none() {
-                Self::close(&subject, &case);
-                Self::deposit_event(Event::Lapsed { subject });
+            if !Self::still(&subject, &case) {
+                Self::lapsed(&subject, &case);
                 return;
             }
-            let wait = rules.wait_for_lot.max(1);
-            if case.seats == 0 {
-                // the board has no deadline; look again whether the subject
-                // is still open
-                Self::due_in(&subject, &mut case, now.saturating_add(wait));
-                Cases::<T>::insert(&subject, case);
-                return;
-            }
-            if case.votes.len() < usize::from(case.seats) || case.round >= rules.redraws {
-                Self::to_board(subject, case, wait);
+            if case.votes.len() < usize::from(case.seats)
+                || case.round >= rules.redraws
+                || now >= case.last
+            {
+                Self::to_board(subject, case);
                 return;
             }
             case.round = case.round.saturating_add(1);
-            case.free_since = now;
             case.votes.retain(|(member, said)| {
                 if said.is_none() {
                     Sits::<T>::remove(member);
                 }
                 said.is_some()
             });
-            Waiting::<T>::insert(&subject, ());
-            Self::due_in(&subject, &mut case, now.saturating_add(wait));
+            Self::seat_free(&subject, &mut case, now);
+            let due = now.saturating_add(rules.wait_for_lot.max(1)).min(case.last);
+            Self::due_in(&subject, &mut case, due);
             Cases::<T>::insert(&subject, case);
         }
 
         /// Draws members for the free seats of a case.
-        fn draw(rules: &Rules, now: Shift, chance: &Chance, subject: SubjectOf<T>) {
+        fn draw(rules: &Rules, now: Shift, chance: &Chance, since: Shift, subject: SubjectOf<T>) {
             let Some(mut case) = Cases::<T>::get(&subject) else {
-                Waiting::<T>::remove(&subject);
+                Waiting::<T>::remove(since, &subject);
                 return;
             };
             // Of a shift that was running when the seat became free, part of
@@ -668,6 +772,7 @@ pub mod pallet {
                 let Some(member) = T::Members::at(place) else {
                     continue;
                 };
+                let member = T::Members::person(&member);
                 if case.parties.contains(&member) || Sits::<T>::contains_key(&member) {
                     continue;
                 }
@@ -678,8 +783,10 @@ pub mod pallet {
                 drawn = drawn.saturating_add(1);
             }
             if case.votes.len() >= usize::from(case.seats) {
-                Waiting::<T>::remove(&subject);
-                let due = now.saturating_add(rules.answer_within.max(1));
+                Waiting::<T>::remove(case.free_since, &subject);
+                let due = now
+                    .saturating_add(rules.answer_within.max(1))
+                    .min(case.last);
                 Self::due_in(&subject, &mut case, due);
             }
             Cases::<T>::insert(&subject, case);
@@ -717,11 +824,18 @@ pub mod pallet {
             if chance.opened < rules.min_secrets.max(1) {
                 return;
             }
-            let waiting: Vec<_> = Waiting::<T>::iter_keys()
-                .take(usize::try_from(rules.draws_per_shift).unwrap_or(0))
-                .collect();
-            for subject in waiting {
-                Self::draw(&rules, now, chance, subject);
+            // Oldest first. No seat waits longer than a case can last: then
+            // the board has it.
+            let mut left = usize::try_from(rules.draws_per_shift).unwrap_or(0);
+            for since in chance.shift.saturating_sub(rules.longest())..chance.shift {
+                if left == 0 {
+                    break;
+                }
+                let waiting: Vec<_> = Waiting::<T>::iter_key_prefix(since).take(left).collect();
+                left = left.saturating_sub(waiting.len());
+                for subject in waiting {
+                    Self::draw(&rules, now, chance, since, subject);
+                }
             }
         }
     }

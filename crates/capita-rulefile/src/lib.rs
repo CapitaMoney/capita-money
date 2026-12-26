@@ -858,6 +858,8 @@ pub struct DecidersRules {
     pub fewest_secrets: Rule<u32>,
     /// Cases a lot is drawn for in one shift.
     pub draws_per_shift: Rule<u32>,
+    /// Open cases one person may have opened.
+    pub open_per_person: Rule<u32>,
     /// Who checks stopped key moves beside the board, one of [`SECOND_SERVICES`].
     pub second_service: Rule<String>,
     /// Verified members from which that service is asked.
@@ -2276,6 +2278,9 @@ impl RuleSet {
         if !(1..=50).contains(&d.draws_per_shift.value) {
             return Err(Error::at("deciders.draws_per_shift", "from 1 to 50"));
         }
+        if d.open_per_person.value == 0 {
+            return Err(Error::at("deciders.open_per_person", "above zero"));
+        }
         if !SECOND_SERVICES.contains(&d.second_service.value.as_str()) {
             return Err(Error::at(
                 "deciders.second_service",
@@ -3595,6 +3600,11 @@ impl RuleSet {
                 "deciders.draws_per_shift",
                 &d.draws_per_shift,
                 d.draws_per_shift.value.to_string(),
+            ),
+            value(
+                "deciders.open_per_person",
+                &d.open_per_person,
+                d.open_per_person.value.to_string(),
             ),
             value(
                 "deciders.second_service",

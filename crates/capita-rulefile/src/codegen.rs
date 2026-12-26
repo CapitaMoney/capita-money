@@ -543,6 +543,8 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
          \x20   pub const DECIDERS_FEWEST_SECRETS: u32 = {de_secrets};\n\
          \x20   /// Cases a lot is drawn for in one shift (`deciders.draws_per_shift`).\n\
          \x20   pub const DECIDERS_DRAWS_PER_SHIFT: u32 = {de_draws};\n\
+         \x20   /// Open cases one person may have opened (`deciders.open_per_person`).\n\
+         \x20   pub const DECIDERS_OPEN_PER_PERSON: u32 = {de_open};\n\
          \x20   /// Who signs new versions (`release.signers`): Ed25519 keys.\n\
          \x20   pub const RELEASE_SIGNERS: &[[u8; 32]] = &[{r_signers}];\n\
          \x20   /// How many of them must have signed (`release.needed`).\n\
@@ -710,6 +712,7 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
         de_redraws = set.deciders.redraws.value,
         de_secrets = set.deciders.fewest_secrets.value,
         de_draws = set.deciders.draws_per_shift.value,
+        de_open = set.deciders.open_per_person.value,
         r_signers = set
             .release
             .signers

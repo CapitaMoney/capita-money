@@ -552,7 +552,7 @@ fn nobody_opens_another_secret_than_the_one_sealed() {
 }
 
 #[test]
-fn who_keeps_a_secret_back_counts_as_absent() {
+fn a_node_that_lost_its_secret_is_online_and_adds_nothing() {
     new_test_ext().execute_with(|| {
         assert_ok!(join(person(1), 1));
         Writers::start(4);
@@ -564,7 +564,7 @@ fn who_keeps_a_secret_back_counts_as_absent() {
         assert_eq!(ChanceNow::<Test>::get().opened, 0);
         assert_eq!(
             Candidates::<Test>::get(1).and_then(|c| c.last_heartbeat),
-            Some(4)
+            Some(5)
         );
         // and no second try in the shift
         assert_eq!(validity(1, 1, 5), invalid(InvalidTransaction::Stale));
@@ -581,24 +581,29 @@ fn registering_anew_opens_no_door_to_a_chosen_secret() {
         assert_ok!(join(who, 1));
         Writers::start(4);
         beat(1);
-        // new keys within the shift, before and after leaving: what is
-        // sealed now is not opened now
-        assert_ok!(join(who, 7));
-        assert_eq!(
-            Writers::validate_unsigned(TransactionSource::External, &heartbeat_call(1, 7, 4)),
-            invalid(InvalidTransaction::Stale)
-        );
-        assert_ok!(Writers::leave(RuntimeOrigin::signed(who)));
-        assert_eq!(Seals::<Test>::get(1), None);
-        assert_ok!(join(who, 1));
+        // New keys within the shift, with and without leaving: the node may
+        // beat again, but what is sealed now is not opened now.
+        for (key, leaves) in [(7, false), (1, true)] {
+            if leaves {
+                assert_ok!(Writers::leave(RuntimeOrigin::signed(who)));
+                assert_eq!(Seals::<Test>::get(1), None);
+            }
+            assert_ok!(join(who, key));
+            let mut chosen = honest(1, 4);
+            assert_eq!(chosen.opens, None);
+            chosen.opens = Some(secret(1, 4));
+            assert_eq!(
+                Writers::validate_unsigned(TransactionSource::External, &signed(chosen, key)),
+                invalid(InvalidTransaction::BadProof)
+            );
+            assert_ok!(heartbeat_call(1, key, 4).dispatch_bypass_filter(RuntimeOrigin::none()));
+        }
+        // and nothing is opened twice
+        Writers::start(5);
         beat(1);
-        let mut chosen = honest(1, 4);
-        chosen.opens = Some(secret(1, 4));
-        assert_eq!(
-            Writers::validate_unsigned(TransactionSource::External, &signed(chosen, 1)),
-            invalid(InvalidTransaction::Stale)
-        );
-        assert_eq!(ChanceNow::<Test>::get().opened, 0);
+        assert_ok!(join(who, 7));
+        assert_ok!(heartbeat_call(1, 7, 5).dispatch_bypass_filter(RuntimeOrigin::none()));
+        assert_eq!(ChanceNow::<Test>::get().opened, 1);
     });
 }
 

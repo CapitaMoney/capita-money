@@ -17,7 +17,7 @@ use frame_support::{assert_noop, assert_ok, BoundedVec};
 use pallet_capita_writers::{Chance, OnChance};
 
 use crate::mock::*;
-use crate::{tally, Board, Cases, Error, Event, Offers, Sits, Subject, Waiting};
+use crate::{tally, Board, Cases, Error, Event, Offers, OpenedBy, Sits, Subject, Waiting};
 
 const SALE: Subject<u64> = Subject::Sale(7);
 const BUYER: u64 = 1;
@@ -91,6 +91,9 @@ fn the_middle_answer_counts_and_ends_the_case_as_soon_as_it_is_sure() {
     assert_eq!(tally(&[2, 2, 2], 5, 3), Some(2));
     // half against half: the milder one
     assert_eq!(tally(&[1, 1, 0, 0], 4, 2), Some(0));
+    // and one of two is not more than half, also for the mildest
+    assert_eq!(tally(&[0], 2, 2), None);
+    assert_eq!(tally(&[0, 1], 2, 2), Some(0));
     assert_eq!(tally(&[], 0, 2), None);
     // whatever is said later never changes a decision
     for votes in (0..243_u32).map(|n| {
@@ -115,7 +118,7 @@ fn the_board_decides_while_there_are_few_members() {
     run(|| {
         MEMBERS.with(|m| *m.borrow_mut() = 999);
         assert_ok!(open(BUYER, &SALE));
-        assert!(!Waiting::<Test>::contains_key(SALE));
+        assert_eq!(Waiting::<Test>::iter().count(), 0);
         assert_noop!(answer(BUYER, Some(1)), Error::<Test>::NotAsked);
         assert_noop!(answer(1000, Some(1)), Error::<Test>::NotAsked);
         assert_ok!(answer(51, Some(0)));
@@ -389,5 +392,111 @@ fn a_settled_subject_and_a_failed_outcome_leave_nothing_behind() {
         assert_ok!(answer(51, Some(1)));
         assert_ok!(answer(52, Some(1)));
         assert_eq!(done(), vec![(SALE, 1)]);
+    });
+}
+
+#[test]
+fn a_new_key_is_the_same_person() {
+    run(|| {
+        MEMBERS.with(|m| *m.borrow_mut() = 7);
+        RULES.with(|r| r.borrow_mut().jury_from = 7);
+        // the sale knows the first key of member 1000, who has another now
+        quarrel(&SALE, &[1000, 1001], 2, false);
+        KEYS.with(|k| k.borrow_mut().insert(77, 1000));
+        assert_ok!(open(77, &SALE));
+        shifts(2);
+        assert_eq!(jury().len(), 5);
+        assert!(!jury().contains(&1000) && !jury().contains(&77));
+        assert_noop!(answer(77, Some(0)), Error::<Test>::NotAsked);
+        // who moves to a new key on a jury keeps the seat, and has one voice
+        let one = jury()[0];
+        assert_ok!(answer(one, Some(1)));
+        KEYS.with(|k| k.borrow_mut().insert(78, one));
+        assert_noop!(answer(78, Some(1)), Error::<Test>::AnsweredAlready);
+        // on the board as well
+        KEYS.with(|k| k.borrow_mut().insert(79, 51));
+        assert_noop!(
+            Deciders::set_board(RuntimeOrigin::root(), vec![51, 79].try_into().unwrap()),
+            Error::<Test>::Twice
+        );
+    });
+}
+
+#[test]
+fn answers_do_not_pass_to_another_quarrel_about_the_same_thing() {
+    run(|| {
+        let key = Subject::Move(5);
+        quarrel(&key, &[5, 6], 2, true);
+        assert_ok!(open(5, &key));
+        let say = |who| Deciders::answer(RuntimeOrigin::signed(who), key.clone(), Some(1));
+        assert_ok!(say(51));
+        assert_noop!(
+            Deciders::clear(RuntimeOrigin::signed(3), key.clone()),
+            Error::<Test>::StillOpen
+        );
+        // withdrawn, asked for again with another new key, stopped again
+        quarrel(&key, &[5, 7], 2, true);
+        assert_ok!(say(52));
+        assert_eq!(done(), vec![]);
+        assert!(Cases::<Test>::get(&key).is_none());
+        assert_ok!(open(5, &key));
+        assert_ok!(say(52));
+        assert_eq!(done(), vec![]);
+        // opened anew at once, without anybody clearing up
+        quarrel(&key, &[5, 8], 2, true);
+        assert_ok!(open(5, &key));
+        assert!(Cases::<Test>::get(&key).unwrap().votes.is_empty());
+        quarrel(&key, &[5, 9], 2, true);
+        assert_ok!(Deciders::clear(RuntimeOrigin::signed(3), key.clone()));
+        assert_eq!(OpenedBy::<Test>::get(5), 0);
+    });
+}
+
+#[test]
+fn one_person_has_three_open_cases_and_the_oldest_comes_first() {
+    run(|| {
+        RULES.with(|r| r.borrow_mut().draws_per_shift = 1);
+        for n in 10..14 {
+            quarrel(&Subject::Sale(n), &[BUYER, SELLER], 2, false);
+        }
+        for n in 10..13 {
+            assert_ok!(open(BUYER, &Subject::Sale(n)));
+            shift_ends(0, 0);
+        }
+        assert_noop!(open(BUYER, &Subject::Sale(13)), Error::<Test>::TooManyOpen);
+        let seated = |n| Cases::<Test>::get(Subject::Sale(n)).unwrap().votes.len();
+        for n in 10..13 {
+            assert_eq!(seated(n), 0);
+            shift_ends(5, 1);
+            assert_eq!(seated(n), 5);
+        }
+    });
+}
+
+#[test]
+fn however_often_somebody_declines_the_board_has_it_in_the_end() {
+    run(|| {
+        assert_ok!(open(BUYER, &SALE));
+        let last = Cases::<Test>::get(SALE).unwrap().last;
+        let mut declined = 0;
+        while Cases::<Test>::get(SALE).unwrap().seats > 0 {
+            shift_ends(5, 1);
+            assert!(SHIFT.with(|s| *s.borrow()) <= last);
+            if let Some(who) = jury().first().filter(|who| Sits::<Test>::contains_key(who)) {
+                assert_ok!(answer(*who, None));
+                declined += 1;
+            }
+        }
+        assert!(declined > 100);
+        assert_eq!(last - 10, 3 * (168 + 48));
+    });
+}
+
+#[test]
+fn an_offer_has_an_owner() {
+    run(|| {
+        let offer = Subject::Offer([3; 32]);
+        quarrel(&offer, &[], 2, false);
+        assert_noop!(open(51, &offer), Error::<Test>::NobodysOffer);
     });
 }

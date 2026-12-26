@@ -172,7 +172,7 @@ pub struct Heartbeat<PersonId> {
     /// The shift it is sent in.
     pub shift: ShiftIndex,
     /// The secret whose seal the node's heartbeat of the shift before
-    /// carried; `None`: there was no such heartbeat.
+    /// carried; `None`: there was none, or the node lost the secret.
     pub opens: Option<Secret>,
     /// The seal ([`seal_of`]) of the secret it opens in the next shift.
     pub seals: [u8; 32],
@@ -201,7 +201,8 @@ pub fn seal_of<PersonId: Encode>(
 /// together. Every secret was sealed in the shift before, when nobody knew
 /// another's. One honest node among them is enough that nobody can know the
 /// outcome before it opened. What remains to a node that opens late: to keep
-/// silent, which gives it one other outcome and counts as absent.
+/// silent, which gives it one other outcome. That is not punished: a node that
+/// was off for an hour looks the same (ADR 0191, limits).
 #[derive(Encode, Decode, Clone, Copy, PartialEq, Eq, Debug, Default, TypeInfo, MaxEncodedLen)]
 pub struct Chance {
     /// The shift the secrets were opened in.
@@ -666,7 +667,6 @@ pub mod pallet {
                 opens,
                 seals,
             } = heartbeat;
-            let due = Self::seal_due(&person, shift).is_some();
             Seals::<T>::insert(person, (shift, seals));
             if let Some(secret) = opens {
                 ChanceNow::<T>::mutate(|chance| {
@@ -674,15 +674,11 @@ pub mod pallet {
                     *chance = chance.with(&person, &secret);
                 });
             }
-            // Who keeps back a secret that was due counts as absent: a
-            // silence that would steer the chance costs a turn.
-            if opens.is_some() || !due {
-                Candidates::<T>::mutate(person, |candidate| {
-                    if let Some(candidate) = candidate {
-                        candidate.last_heartbeat = Some(shift);
-                    }
-                });
-            }
+            Candidates::<T>::mutate(person, |candidate| {
+                if let Some(candidate) = candidate {
+                    candidate.last_heartbeat = Some(shift);
+                }
+            });
             Ok(())
         }
 
@@ -925,11 +921,6 @@ pub mod pallet {
             {
                 return Err(InvalidTransaction::BadProof);
             }
-            let sealed = Seals::<T>::get(heartbeat.person);
-            // one per shift, also when the last one did not count
-            if sealed.is_some_and(|(shift, _)| shift >= heartbeat.shift) {
-                return Err(InvalidTransaction::Stale);
-            }
             if let Some(secret) = &heartbeat.opens {
                 let Some((shift, seal)) = Self::seal_due(&heartbeat.person, heartbeat.shift) else {
                     return Err(InvalidTransaction::BadProof);
@@ -989,10 +980,7 @@ pub mod pallet {
                 let Some(candidate) = Candidates::<T>::get(person) else {
                     continue;
                 };
-                if candidate.key != key
-                    || candidate.last_heartbeat == Some(shift)
-                    || Seals::<T>::get(person).is_some_and(|(sealed, _)| sealed == shift)
-                {
+                if candidate.key != key || candidate.last_heartbeat == Some(shift) {
                     continue;
                 }
                 let local = (b"capita/writers/sent", person).encode();

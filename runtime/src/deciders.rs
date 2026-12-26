@@ -27,6 +27,8 @@ use capita_core::types::AccountId as CoreId;
 use capita_goods::case::{Stage as WorkStage, Verdict as WorkVerdict};
 use capita_goods::sanction::Action;
 use capita_rules::alpha;
+use frame_support::dispatch::GetDispatchInfo as _;
+use frame_support::weights::Weight;
 use frame_system::RawOrigin;
 use pallet_capita_deciders::{Look, Rules, Shift, Subject};
 use sp_runtime::{DispatchError, DispatchResult};
@@ -54,6 +56,7 @@ pub fn rules() -> Rules {
         redraws: alpha::DECIDERS_REDRAWS,
         min_secrets: alpha::DECIDERS_FEWEST_SECRETS,
         draws_per_shift: alpha::DECIDERS_DRAWS_PER_SHIFT,
+        open_per_person: alpha::DECIDERS_OPEN_PER_PERSON,
     }
 }
 
@@ -141,6 +144,28 @@ impl pallet_capita_deciders::Subjects<AccountId> for Quarrels {
             Subject::Offer(_) => Ok(()),
         }
     }
+
+    /// The dearest of the three calls.
+    fn weight() -> Weight {
+        let sale = pallet_capita_market::Call::<Runtime>::decide {
+            number: 0,
+            verdict: SaleVerdict::Refund,
+            violation: true,
+        };
+        let work = pallet_capita_works::Call::<Runtime>::decide {
+            number: 0,
+            verdict: WorkVerdict::Stolen,
+            reason: [0; 32],
+        };
+        let key = pallet_capita_credential::Call::<Runtime>::decide_move {
+            from: AccountId::from([0; 32]),
+            grant: true,
+        };
+        sale.get_dispatch_info()
+            .call_weight
+            .max(work.get_dispatch_info().call_weight)
+            .max(key.get_dispatch_info().call_weight)
+    }
 }
 
 /// The verified members, by their places on the ledger.
@@ -158,6 +183,10 @@ impl pallet_capita_deciders::Members<AccountId> for Jurors {
         let fit = Capita::status_of(&member) == Some(AccountStatus::Active)
             && Market::allows(&Market::first(&member), Action::Sell, Capita::now());
         fit.then(|| AccountId::from(member.0))
+    }
+
+    fn person(account: &AccountId) -> AccountId {
+        AccountId::from(Market::first(&CoreId(account.clone().into())).0)
     }
 }
 
