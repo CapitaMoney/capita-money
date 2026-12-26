@@ -1368,5 +1368,9 @@
  "Not sure about the price?": "Unsicher beim Preis?",
  "What would you ask in your own money?": "Was würden Sie in Ihrem eigenen Geld verlangen?",
  "What would you ask in {currency}?": "Was würden Sie in {currency} verlangen?",
- "e.g. bicycle": "z. B. Fahrrad"
+ "e.g. bicycle": "z. B. Fahrrad",
+ "Not on the ledger yet": "Noch nicht im Hauptbuch",
+ "If you stopped it, nothing was paid.": "Wenn Sie abgebrochen haben, wurde nichts bezahlt.",
+ "Only when you really have it: the seller is paid at once. Press once more.": "Nur wenn Sie es wirklich haben: Der Verkäufer wird sofort bezahlt. Drücken Sie noch einmal.",
+ "The buyer gets all of it back, for good. Press once more.": "Der Käufer bekommt alles zurück, endgültig. Drücken Sie noch einmal."
 }

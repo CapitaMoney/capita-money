@@ -28,6 +28,10 @@ The engines of the market were there without a screen. The owner's word for the 
 
 **Buying** says before the tap: what it costs with packing, what postage comes on top in money, that the {units} stay held in the own account, and until when one can say that something is wrong. The purchase is one screen for both sides, with the one usual next step as the big button. News say when somebody bought, when something is on its way, when a buyer says something is wrong. They are read from the ledger alone, and only on phones that have bought or sold.
 
+**What gives money away** is never the big button before its time. While nothing was sent, "Received, all fine" stands below as the second one; "Give back" always does. Both are asked for twice. A seller's buttons come only when the buyer's letter was looked for, so none changes under the finger. A purchase made on another phone of the same person is confirmed, complained about and cancelled by its number on the ledger. One the ledger does not show is called that, not "paid and held".
+
+**What stays on the phone.** The words of a complaint are kept in the market's sealed store; the address of a delivery goes only into the sealed letter and is typed anew each time. Drafts are meant for everybody and lie in a database of their own: what somebody got ready in the demo or before the account began moves into it. All of it, and what stood in the forms, goes with the account.
+
 **What strangers wrote** stays text: no markup, a test looks for it. An address in a seller's word opens only when it is a plain `https:` one, stands there in full before, and says that it leads out of the app. A free sample is a stranger's file: only pictures and sounds are shown, told from their first bytes and never from what the seller says, and only after the safety check let them through (operation `pass`, in a worker). Everything else waits for the reader (task 2.82).
 
 **Words** follow owner O142: nobody loses anything, nothing counts down.

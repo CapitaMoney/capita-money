@@ -27,6 +27,8 @@ const enc = new TextEncoder();
 const fail = (code, about = "") => Object.assign(new Error(`market: ${code}`), { code, about });
 /** Who only looks around has no account yet: the market of this phone has a place of its own for that. */
 const VISITOR = "visitor";
+/** What a complaint said, by order, in the phone's store beside what the module keeps. */
+const WORDS = "app-words-";
 const sha256 = async (bytes) => new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
 
 /**
@@ -34,7 +36,7 @@ const sha256 = async (bytes) => new Uint8Array(await crypto.subtle.digest("SHA-2
  * The rest is for tests.
  */
 export function market({ D, store, module = load, db: openDb = openStore, lock = alone, rules = RULES, draw, wait = D.waitFor, goods = makeGoods(), copies = makeGoods(), tastes = makeGoods(), send, room }) {
-  let opening = null, whose = null, phone = null, db = null, release = null;
+  let turns = 0, opening = null, whose = null, phone = null, db = null, release = null;
 
   const kept = (k, other) => { try { return JSON.parse(store.get(k) ?? "null") ?? other; } catch { return other; } };
   const keep = (k, v) => store.set(k, JSON.stringify(v));
@@ -54,18 +56,29 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
     if (!globalThis.isSecureContext || !globalThis.indexedDB || !globalThis.navigator?.locks) throw fail("no-browser");
     const { audience } = D.current(), account = me();
     whose = account;
+    const turn = ++turns;
+    // The account can change while this one still opens: then nothing of it may take the other's place.
+    const still = (undo) => { if (turn !== turns) { undo?.(); throw fail("other-account"); } };
     const [m, at] = [await module(), await hosts()];
+    still();
     if (!at.length) throw fail("no-place");
-    release = await lock(`capita-market-${account}`);
-    if (!release) throw fail("elsewhere");
-    const mine = db = await openDb(account, audience);
+    const free = await lock(`capita-market-${account}`);
+    if (!free) throw fail("elsewhere");
+    still(free);
+    release = free;
+    const mine = await openDb(account, audience);
+    still(() => mine.close());
+    db = mine;
     const save = async (step) => {
       try { await mine.step(step); return true; } catch (e) { console.warn("market: not kept", e); return false; }
     };
-    phone = await m.MarketPhone.open(audience, JSON.stringify(rules), JSON.stringify(at), (await mine.entries()).filter(([name]) => !name.startsWith(PREFIX)), (address) => D.read(address), save);
+    const opened = await m.MarketPhone.open(audience, JSON.stringify(rules), JSON.stringify(at), (await mine.entries()).filter(([name]) => !name.startsWith(PREFIX) && !name.startsWith(WORDS)), (address) => D.read(address), save);
+    still(() => opened?.close?.()?.catch?.(() => {}));
+    phone = opened;
     return phone;
   }
   function shut() {
+    turns++;
     db?.close();
     release?.();
     opening = whose = phone = db = release = null;
@@ -78,7 +91,9 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
       shut();
       old?.close().catch(() => {});
     }
-    opening ??= open().catch((e) => { shut(); throw e; });
+    if (!opening) {
+      const now = opening = open().catch((e) => { if (opening === now) shut(); throw e; });
+    }
     return opening;
   }
   const ask = async (what, ...args) => (await ready())[what](...args);
@@ -235,6 +250,13 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
       }
     }
     return null;
+  }
+  async function numberOf(order, known) {
+    if (known === null) return (await read("stands", order)).number;
+    await ready();
+    const p = await purchase(known);
+    if (p?.order !== order || !(await mine()).includes(p.buyer)) throw fail("not-bought");
+    return known;
   }
   async function letter(order) {
     told(await read("deliver", order));
@@ -644,9 +666,13 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
     stands: (order) => read("stands", order),
     /** What the seller answered: [{ about, at, text }]. */
     answers: (order) => read("answers", order),
-    /** Received, all fine: the seller is paid at once. */
-    async received(order) {
-      const { number } = await this.stands(order);
+    /**
+     * Received, all fine: the seller is paid at once. Here and in the next
+     * two: `known`, the number of the sale on the ledger, for a purchase made
+     * on another phone of the member; else this phone's order tells it.
+     */
+    async received(order, known = null) {
+      const number = await numberOf(order, known);
       return act(M.confirm(number), "Received", until(number, ["accepted", "paid"]));
     },
     /**
@@ -654,16 +680,18 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
      * stay here for whoever decides. `works`: which ones of a package are
      * meant. It was one price: a refund gives back all of it.
      */
-    async complain(order, words, works = []) {
-      const { number } = await this.stands(order);
+    async complain(order, words, works = [], known = null) {
+      const number = await numberOf(order, known);
       const text = JSON.stringify({ order, words, ...(works.length ? { works } : {}) });
       const reason = await sha256(enc.encode(text));
+      // Before the ledger hears of it, sealed as everything here: it has only their hash.
+      await db.step({ put: [[WORDS + order, enc.encode(text)]], drop: [] });
       const sale = await act(M.complain(number, reason), "Complain", until(number, ["complained"]));
       return { ...sale, reason: hex(reason), text };
     },
     /** Not sent in time: the Capita are free again. */
-    async cancel(order) {
-      const { number } = await this.stands(order);
+    async cancel(order, known = null) {
+      const number = await numberOf(order, known);
       return act(M.cancel(number), "Cancel the purchase", until(number, ["refunded"]));
     },
     forget: async (order) => { await ask("forget", order); mark(order, false); flag("unseen", order, false); },

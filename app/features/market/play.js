@@ -164,6 +164,7 @@ export function play({ store, lang, open = false, now = () => Math.floor(Date.no
     async sale({ order }) { return sales().find((s) => s.order === order) ?? null; },
     async answers(order) { const s = sales().find((x) => x.order === order); return s && s.stage !== "waiting" ? [{ about: "sent", at: s.bought, text: "RR 123 456 789" }] : []; },
     async ordered(order) { const s = sales().find((x) => x.order === order); return { sale: s, address: s.address, note: s.note, delivery: s.delivery, offer: s.offer, fits: true }; },
+    // The number of the sale, which the real one takes for a purchase of another phone, is not needed here.
     received: async (order) => set(order, { stage: "paid" }),
     async complain(order, words, parts = []) { return { ...set(order, { stage: "complained", due: now() + 60 * DAY }), reason: "", text: JSON.stringify({ order, words, works: parts }) }; },
     cancel: async (order) => set(order, { stage: "refunded" }),

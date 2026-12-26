@@ -37,7 +37,7 @@ export function selling(ctx) {
   function fillIn(found, photos = []) {
     if (!work) return;
     read();
-    for (const [k, v] of Object.entries(found)) if (v !== undefined && !work.form[k]) work.form[k] = v;
+    for (const [k, v] of Object.entries(found)) if (v !== undefined && (!work.form[k] || (k === "category" && !work.chosen))) work.form[k] = v;
     for (const { photo, data } of photos) { work.form.photos = [...work.form.photos, photo]; work.data.push({ sha256: photo.sha256, bytes: data }); }
     paintForm();
   }
@@ -148,6 +148,7 @@ export function selling(ctx) {
     return null;
   }
   $("#sell-kinds").addEventListener("click", (e) => { const kind = e.target.closest("[data-kind]")?.dataset.kind; if (kind) begin(kind); });
+  $("#sell-category").addEventListener("change", () => { if (work) work.chosen = true; });
   $("#sell-country").addEventListener("change", where);
   $("#sell-way").addEventListener("change", where);
   $("#sell-other").addEventListener("click", () => { work = null; chooser(); $("#sell-title").focus(); });
@@ -166,18 +167,20 @@ export function selling(ctx) {
   const newId = () => [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, "0")).join("");
   /** Into the phone's own store first: whatever fails afterwards, nothing has to be typed again. */
   async function keep() {
-    const f = read();
-    work.id ??= newId();
-    await drafts.keep({ id: work.id, at: Date.now(), form: f, data: work.data.filter((d) => f.photos.some((p) => p.sha256 === d.sha256)) });
+    const f = read(), w = work;
+    w.id ??= newId();
+    await drafts.keep({ id: w.id, at: Date.now(), form: f, data: w.data.filter((d) => f.photos.some((p) => p.sha256 === d.sha256)) });
     core.store.set("last", JSON.stringify({ ...L.json("last", {}), ...(f.kind === "thing" ? { country: f.country, place: f.place, ...(f.gift ? {} : { way: f.way }) } : {}) }));
   }
-  const leave = (words) => { work = null; toast(words); go("shelf", true); };
+  /** Done with `w`; whoever began the next thing meanwhile stays at it. */
+  const leave = (words, w) => { toast(words); if (work === w) { work = null; go("shelf", true); } };
   // What was missing is said once; whoever goes on writing sees it gone.
   $("#sell-form").addEventListener("input", () => { $("#sell-note").textContent = ""; });
   $("#sell-keep").addEventListener("click", () => L.step($("#sell-keep"), $("#sell-note"), async () => {
     if (!$("#sell-name").value.trim()) { $("#sell-name").focus(); return false; }
+    const w = work;
     await keep();
-    leave(t("Kept on this phone."));
+    leave(t("Kept on this phone."), w);
   }));
   $("#sell-form").addEventListener("submit", async (ev) => {
     ev.preventDefault();
@@ -186,7 +189,7 @@ export function selling(ctx) {
     await L.step($("#sell-go"), note, async () => {
       const w = work;
       await keep();
-      if (!ctx.open()) return leave(t("Kept on this phone. It goes on the shelf when the market is open."));
+      if (!ctx.open()) return leave(t("Kept on this phone. It goes on the shelf when the market is open."), w);
       const e = await engine(), offer = offerOf(w.form, w.id);
       const doubt = await e.lookOver(offer);
       if (doubt && !sure) {
@@ -196,7 +199,7 @@ export function selling(ctx) {
         return false;
       }
       await publish(e, [{ id: w.id, form: w.form, data: w.data }]);
-      return leave(w.old ? t("Changed.") : w.form.gift ? t("On the shelf. Whoever comes by can take it.") : t("On the shelf."));
+      return leave(w.old ? t("Changed.") : w.form.gift ? t("On the shelf. Whoever comes by can take it.") : t("On the shelf."), w);
     });
   });
   /** Puts what was got ready on the shelf: one confirmation for all of it. */
@@ -313,7 +316,7 @@ export function selling(ctx) {
   return {
     edit,
     fillIn,
-    forget() { work = next = null; turn++; $("#shelf-list").replaceChildren(); $("#shelf-drafts-list").replaceChildren(); },
+    forget() { work = next = null; turn++; $("#sell-form").reset(); $("#sell-photos").replaceChildren(); chooser(); $("#shelf-list").replaceChildren(); $("#shelf-drafts-list").replaceChildren(); },
     render: {
       sell() {
         if (next) { work = next; next = null; paintForm(); return; }

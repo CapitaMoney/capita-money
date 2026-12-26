@@ -27,20 +27,32 @@ export const parseCash = (text) => (/^\s*(0*(?:[.,]0*)?)\s*$/.test(String(text))
 export const categoriesOf = (kind) => Object.entries(CATEGORIES).filter(([, [k]]) => k === kind).map(([code, [, name]]) => [Number(code), name]);
 
 /**
- * What a member can do with a sale now, the usual first: "sent", "giveBack"
- * for the seller; "received", "complain", "cancel" for the buyer. `now` in
- * seconds. The ledger decides all the same.
+ * What a member can do with a sale now: { main, other }, each may be null.
+ * `main` is the usual next step, `other` stands below it. What gives money
+ * away before its time – the buyer's „received" while nothing was sent, the
+ * seller's „give back" – is never `main`, and is asked for twice (SURE).
+ * `now` in seconds. The ledger decides all the same.
  */
 export function can(sale, now) {
   const { stage, mine, delivery } = sale;
+  const what = (main = null, other = null) => ({ main, other });
   if (mine === "sold") {
-    if (stage === "waiting") return delivery === "pick-up" ? ["giveBack"] : ["sent", "giveBack"];
-    return stage === "sent" || stage === "complained" ? ["giveBack"] : [];
+    if (stage === "waiting") return what(delivery === "pick-up" ? null : "sent", "giveBack");
+    return stage === "sent" || stage === "complained" ? what(null, "giveBack") : what();
   }
-  if (stage === "waiting") return now >= sale.bought + ESCROW.sendWithinDays * DAY ? ["received", "cancel"] : ["received"];
-  if (stage === "sent") return ["received", "complain"];
-  return stage === "complained" ? ["received"] : [];
+  if (stage === "waiting") {
+    if (delivery === "pick-up") return now >= sale.bought + ESCROW.sendWithinDays * DAY ? what("received", "cancel") : what("received");
+    return what(now >= sale.bought + ESCROW.sendWithinDays * DAY ? "cancel" : null, "received");
+  }
+  if (stage === "sent") return what("received", "complain");
+  return stage === "complained" ? what(null, "received") : what();
 }
+
+/** What is asked for twice when it stands below: it cannot be taken back. */
+export const SURE = Object.freeze({
+  received: "Only when you really have it: the seller is paid at once. Press once more.",
+  giveBack: "The buyer gets all of it back, for good. Press once more.",
+});
 
 /** The words for what went wrong: `[text, vars]`; null: nothing needs saying (stopped by hand). */
 export function why(code, about = "") {

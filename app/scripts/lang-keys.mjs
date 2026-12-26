@@ -14,6 +14,7 @@ import { FEATURES } from "../features/list.js";
 import { KINDS, OTHER } from "../features/wallet/logic.js";
 import { STEP, FAULT } from "../features/voting/trustee.js";
 import * as MARKET from "../features/market/names.js";
+import { SURE } from "../features/market/logic.js";
 import { TOPICS } from "../features/voting/topics.js";
 import { ASK } from "../native/film.js";
 import { DIDIT } from "../native/verify.js";
@@ -58,7 +59,7 @@ export async function allKeys() {
     ...Object.values(KINDS).map((k) => k.line), OTHER,
     ...Object.values(STEP), ...Object.values(FAULT), ...Object.values(TOPICS), ...Object.values(ASK), DIDIT, ...Object.values(WHY),
     ...Object.values(MARKET.CATEGORIES).map(([, name]) => name), ...MARKET.DOORS.map(([, name]) => name), MARKET.OTHER,
-    ...[MARKET.NONE, MARKET.LABELS, MARKET.WHY, MARKET.FIELDS, MARKET.STATES, MARKET.STAGES, MARKET.AGE_WORDS].flatMap(Object.values),
+    ...[MARKET.NONE, MARKET.LABELS, MARKET.WHY, MARKET.FIELDS, MARKET.STATES, MARKET.STAGES, MARKET.AGE_WORDS, SURE].flatMap(Object.values),
     refusalWords({ data: "Custom error: 32" }), refusalWords({ data: "Custom error: 33" }), refusalWords({ data: "Custom error: 34" }), refusalWords({}),
   ];
   return [...new Set(keys)];

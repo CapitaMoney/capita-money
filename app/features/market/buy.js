@@ -5,7 +5,7 @@
 //
 // Everybody may look, also without an account. While the market is closed
 // everything is there and the button says „opens later" (the core's lock).
-import { can, ESCROW, linkIn, parseCents } from "./logic.js";
+import { can, ESCROW, linkIn, parseCents, SURE } from "./logic.js";
 import { DOORS, NONE, STAGES } from "./names.js";
 
 /** Offers on the front of the room, and rows of one page of the search. */
@@ -154,7 +154,7 @@ export function buying(ctx) {
     $("#offer-ways").replaceChildren(...ways(offer).map(([way, more]) => { const li = L.el("li"), words = L.el("span", "", way); if (more) words.append(L.el("span", "when", more)); li.append(words); return li; }));
     $("#offer-local").textContent = "";
     $("#offer-note").textContent = "";
-    $("#offer-shown").replaceChildren();
+    quiet();
     $("#offer-sample-note").textContent = "";
     $("#offer-sample").hidden = !offer.sample;
     $("#offer-parts").hidden = true;
@@ -187,13 +187,20 @@ export function buying(ctx) {
     const f = found;
     await L.step($("#offer-listen"), $("#offer-sample-note"), async () => {
       const { kind, blob } = await (await engine()).sample(f);
-      if (found !== f) return;
+      if (found !== f || !still("offer")) return;
+      quiet();
       const src = URL.createObjectURL(blob);
       const el = kind === "sound" ? L.make("audio", { controls: true, src }) : L.make("img", { alt: t("Free sample"), src });
       if (kind === "sound") el.setAttribute("aria-label", t("Free sample"));
       $("#offer-shown").replaceChildren(el);
     }, t("Fetching the sample and looking whether it is safe …"));
   });
+  /** Whoever leaves the offer hears no more of it. */
+  function quiet() {
+    for (const el of $("#offer-shown").children) { el.pause?.(); URL.revokeObjectURL(el.src); }
+    $("#offer-shown").replaceChildren();
+  }
+  addEventListener("hashchange", () => { if (location.hash !== "#offer") quiet(); });
   $("#offer-more").addEventListener("click", () => { ask = { ...EMPTY, seller: found.seller, sort: "newest" }; go("search"); });
   $("#offer-hide").addEventListener("click", async () => {
     try { (await engine()).hide(found.seller); } catch (e) { return void L.say(e); }
@@ -210,7 +217,7 @@ export function buying(ctx) {
 
   // ------------------------------------------------------------ buying
 
-  let cost = null;
+  let cost = null, paying = false;
   const wayNow = () => $("#buy-way").value;
   async function sums() {
     const f = found, way = wayNow(), { offer } = f, cc = $("#buy-country").value;
@@ -230,12 +237,15 @@ export function buying(ctx) {
       $("#buy-until").textContent = way === "pick-up" ? t("Say „Received“ when it is in your hands.")
         : t("Not sent within {n} days: you can take your {units} back. Once it is sent you have {m} days to say that something is wrong; then the seller is paid.", { n: ESCROW.sendWithinDays, m: ESCROW.releaseDays[way] });
       $("#buy-go").textContent = t("Buy for {amount} {units}", { amount: L.amount(all) });
-      $("#buy-go").disabled = way === "shipping" && !p;
+      $("#buy-go").disabled = paying || (way === "shipping" && !p);
       ui.lock($("#buy-go"), lockOf(e));
     } catch (e) { $("#buy-note").textContent = L.plain(e) ?? ""; }
   }
   async function paintBuy() {
     const f = found, { offer } = f;
+    cost = null;
+    $("#buy-go").disabled = true;
+    $("#buy-sums").replaceChildren();
     $("#buy-title").textContent = offer.title;
     $("#buy-go").textContent = t("Buy");
     $("#buy-note").textContent = "";
@@ -246,7 +256,6 @@ export function buying(ctx) {
     if (offer.post.length) {
       const all = offer.post.some((p) => p.to === null) ? await ctx.countries() : offer.post.map((p) => p.to);
       L.options($("#buy-country"), L.countries(all), await home());
-      $("#buy-address").value ||= L.json("address", "");
     }
     if (found === f) sums();
   }
@@ -256,12 +265,15 @@ export function buying(ctx) {
     ev.preventDefault();
     const f = found, way = wayNow(), posted = way === "shipping", address = posted ? $("#buy-address").value.trim() : "";
     if (posted && !address) return $("#buy-address").focus();
+    if (cost === null || paying) return;
+    const price = cost;
+    paying = true;
     const done = await L.step($("#buy-go"), $("#buy-note"), async () => {
       const e = await engine();
-      if (await e.funds() < cost) throw Object.assign(new Error("funds"), { code: "funds" });
-      if (posted) core.store.set("address", JSON.stringify(address));
-      return e.buy(f, { delivery: way, address, note: $("#buy-word").value.trim(), cost, ...(posted ? { country: $("#buy-country").value } : {}) });
+      if (await e.funds() < price) throw Object.assign(new Error("funds"), { code: "funds" });
+      return e.buy(f, { delivery: way, address, note: $("#buy-word").value.trim(), cost: price, ...(posted ? { country: $("#buy-country").value } : {}) });
     });
+    paying = false;
     if (!done) return sums();
     ctx.active();
     openSale({ ...done, mine: "bought", offer: f.offer });
@@ -287,7 +299,7 @@ export function buying(ctx) {
     const [kept, all] = await Promise.all([e.bought(), e.sales()]);
     const ledger = all.filter((s) => s.mine === "bought");
     const known = new Map(kept.map((b) => [b.order, b]));
-    const late = kept.filter((b) => !ledger.some((s) => s.order === b.order) && Date.now() / 1000 - b.at < 86400).map((b) => ({ ...b, mine: "bought", stage: "waiting", bought: b.at, number: null }));
+    const late = kept.filter((b) => !ledger.some((s) => s.order === b.order) && Date.now() / 1000 - b.at < 86400).map((b) => ({ ...b, mine: "bought", stage: "unseen", bought: b.at, number: null }));
     return [...late, ...ledger.map((s) => ({ ...s, offer: known.get(s.order)?.offer ?? null }))];
   }
   async function sold(e) {
@@ -329,6 +341,7 @@ export function buying(ctx) {
       }
     }
     switch (s.stage) {
+      case "unseen": return [t("The ledger does not show this purchase yet."), t("If you stopped it, nothing was paid.")];
       case "waiting": return [t("Bought. Your {units} are held until you have it."), s.delivery === "pick-up" ? t("Say „Received“ when it is in your hands.") : ""];
       case "sent": return [s.delivery === "digital" ? t("The seller says it is ready.") : t("The seller says it is on its way."), t("If you say nothing, the seller is paid on {day}.", until)];
       case "complained": return [t("You said that something is wrong."), t("If nothing is decided by {day}, you have your {units} back.", until)];
@@ -365,9 +378,10 @@ export function buying(ctx) {
     $("#order-amount").textContent = L.amount(s.amount);
     $("#order-state").textContent = state;
     $("#order-more").textContent = more;
-    const does = s.number === null ? [] : can(s, Date.now() / 1000).filter((d) => d !== "sent" || fits === true);
-    const [main, other] = [$("#order-main"), $("#order-other")];
-    [main, other].forEach((b, i) => { b.hidden = !does[i]; b.dataset.does = does[i] ?? ""; if (does[i]) b.textContent = DOES[does[i]](); });
+    // A seller's buttons wait until the buyer's letter was looked for: none may change under the finger.
+    const { main, other } = s.number === null || fits === null ? {} : can(s, Date.now() / 1000);
+    const does = [main === "sent" && fits !== true ? null : main, other];
+    [$("#order-main"), $("#order-other")].forEach((b, i) => { b.hidden = !does[i]; b.dataset.does = does[i] ?? ""; b.dataset.sure = ""; if (does[i]) b.textContent = DOES[does[i]](); });
     const seller = s.mine === "sold", under = ["waiting", "sent", "complained"].includes(s.stage);
     $("#order-say").hidden = !seller || !under;
     $("#order-text-label").textContent = s.stage !== "waiting" ? t("A word to the buyer") : s.delivery === "digital" ? (isLocked() ? t("A word to the buyer (if you like)") : t("Where to get it (a link), or the work itself as text")) : t("Number of the parcel (if you like)");
@@ -402,6 +416,7 @@ export function buying(ctx) {
       if (sale === of) $("#order-off-card").hidden = !off;
     } catch (err) {
       if (sale !== of) return;
+      fits ??= "unknown";
       drawSale();
       $("#order-note").textContent = of.mine === "sold" && err.code === "gone" ? t("The buyer’s letter has not arrived yet. Look again later.") : L.plain(err) ?? "";
     }
@@ -409,8 +424,8 @@ export function buying(ctx) {
   async function act(what) {
     const e = await engine(), s = sale, text = $("#order-text").value.trim();
     switch (what) {
-      case "received": return e.received(s.order);
-      case "cancel": return e.cancel(s.order);
+      case "received": return e.received(s.order, s.number);
+      case "cancel": return e.cancel(s.order, s.number);
       case "giveBack": return e.giveBack(s.number);
       case "sent": return e.sent(s.order, text);
     }
@@ -420,6 +435,11 @@ export function buying(ctx) {
     b.addEventListener("click", async () => {
       const what = b.dataset.does, of = sale;
       if (what === "complain") return go("complaint");
+      if (b.id === "order-other" && SURE[what] && !b.dataset.sure) {
+        b.dataset.sure = "asked";
+        $("#order-note").textContent = t(SURE[what]);
+        return;
+      }
       if (what === "sent" && of.delivery === "digital" && !isLocked() && !$("#order-text").value.trim()) return $("#order-text").focus();
       const other = b.id === "order-main" ? $("#order-other") : $("#order-main");
       other.disabled = true;
@@ -462,9 +482,7 @@ export function buying(ctx) {
     const works = [...document.querySelectorAll("#complaint-works input:checked")].map((i) => i.value);
     const done = await L.step($("#complaint-go"), $("#complaint-note"), async () => {
       const e = await engine();
-      const { text: said, ...now } = await e.complain(of.order, text, works);
-      // Kept for whoever decides; the ledger has only their hash.
-      core.store.set("complaints", JSON.stringify(Object.fromEntries([...Object.entries(L.json("complaints", {})), [of.order, said]].slice(-100))));
+      const { text: _, ...now } = await e.complain(of.order, text, works, of.number);
       return now;
     });
     if (!done) return;
@@ -478,7 +496,11 @@ export function buying(ctx) {
     openSale,
     bought,
     sold,
-    forget() { found = sale = null; ask = { ...EMPTY }; rounds = 0; for (const id of ["#market-new", "#search-list", "#orders-list", "#sales-list"]) $(id).replaceChildren(); },
+    forget() {
+      quiet();
+      for (const id of ["#buy-address", "#buy-word", "#order-text", "#complaint-text", "#market-words", "#search-words", "#search-near"]) $(id).value = "";
+      for (const id of ["#order-address", "#order-word"]) $(id).textContent = "";
+      found = sale = null; ask = { ...EMPTY }; rounds = 0; for (const id of ["#market-new", "#search-list", "#orders-list", "#sales-list"]) $(id).replaceChildren(); },
     render: {
       market: front,
       search: () => { form(); search(); },

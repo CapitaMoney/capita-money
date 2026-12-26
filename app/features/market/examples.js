@@ -14,7 +14,7 @@ const LIST = [
   [2, 2, { kind: "work", category: 1, price: 4, sample: { id: id(902), bytes: 480000 }, work: { id: id(802), bytes: 5200000 }, age: 0 },
     { en: ["Harbour at night", "Slow piano, four minutes. Recorded at home in one go."], de: ["Hafen bei Nacht", "Langsames Klavier, vier Minuten. Zu Hause in einem Zug aufgenommen."] }],
   [3, 3, { kind: "thing", category: 20, price: 100, country: "DE", place: "10115 Berlin", pickUp: true, post: [], gift: true },
-    { en: ["Two boxes of apples", "From our garden, too many for us. In front of the door in the yard, every evening until eight."], de: ["Zwei Kisten Äpfel", "Aus unserem Garten, zu viele für uns. Vor der Tür im Hof, jeden Abend bis acht."] }],
+    { en: ["Two boxes of empty jars", "With lids, washed. In front of the door in the yard, every evening until eight."], de: ["Zwei Kisten leere Gläser", "Mit Deckeln, gespült. Vor der Tür im Hof, jeden Abend bis acht."] }],
   [4, 4, { kind: "service", category: 42, price: 1200 },
     { en: ["Guitar lesson for beginners, one hour", "By video call, in English or Spanish. You need any guitar with six strings."], de: ["Gitarrenstunde für Anfänger, eine Stunde", "Per Videoanruf, auf Deutsch oder Spanisch. Sie brauchen irgendeine Gitarre mit sechs Saiten."] }],
   [5, 2, { kind: "work", category: 1, price: 1, corner: 1, label: 1, sample: { id: id(905), bytes: 160000 }, work: { id: id(805), bytes: 900000 }, age: 0 },

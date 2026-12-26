@@ -13,7 +13,7 @@ import { look } from "./look.js";
 import { buying } from "./buy.js";
 import { selling } from "./sell.js";
 import { files } from "./files.js";
-import { drafts } from "./drafts.js";
+import { drafts, dropDrafts } from "./drafts.js";
 import { categoriesOf } from "./logic.js";
 import { PLAY, RULES } from "./rules.js";
 import * as P from "../../chain/price.js";
@@ -117,15 +117,17 @@ export function install(core) {
   bus.on("core.look", lookNow);
 
   function forget() {
-    for (const n of ["active", "filled", "last", "address", "complaints"]) store.del(n);
+    // Everything the room kept in the small store, of this feature and of its engine (market.js, tickets.js).
+    for (const n of ["active", "filled", "last", "hidden", "hosts", "untold", "unseen", "copies", "opened", "ring"]) store.del(n);
     for (const n of ["sold", "wrong", "sent"]) news(n, null);
-    ctx.drafts.close();
+    ctx.drafts.close().then(dropDrafts).catch(() => {});
     for (const s of [buy, sell, file]) s.forget();
   }
   const leavePlay = async () => { const was = played; played = null; await (await was?.catch(() => null))?.leave(); };
   bus.on("core.account.gone", async () => { forget(); await leavePlay(); });
   bus.on("core.network.left", forget);
   D.onForget(async () => {
+    forget();
     const was = real;
     real = null;
     // Also when the market was not opened this time: its databases go with the account.

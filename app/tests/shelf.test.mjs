@@ -63,14 +63,20 @@ test("amounts as people write them", () => {
 test("who can do what with a sale, the usual first", () => {
   const sale = (mine, stage, delivery = "shipping") => ({ mine, stage, delivery, bought: 1000 });
   const soon = 2000, late = 1000 + 8 * 86400;
-  assert.deepEqual(G.can(sale("bought", "waiting"), soon), ["received"]);
-  assert.deepEqual(G.can(sale("bought", "waiting"), late), ["received", "cancel"]);
-  assert.deepEqual(G.can(sale("bought", "sent"), soon), ["received", "complain"]);
-  assert.deepEqual(G.can(sale("bought", "complained"), soon), ["received"]);
-  assert.deepEqual(G.can(sale("sold", "waiting"), soon), ["sent", "giveBack"]);
-  assert.deepEqual(G.can(sale("sold", "waiting", "pick-up"), soon), ["giveBack"]);
-  assert.deepEqual(G.can(sale("sold", "complained"), soon), ["giveBack"]);
-  for (const stage of ["accepted", "paid", "refunded"]) for (const mine of ["bought", "sold"]) assert.deepEqual(G.can(sale(mine, stage), late), []);
+  const is = (what, main, other) => assert.deepEqual(what, { main, other });
+  // Nothing was sent: „received" pays at once, so it is never the big button.
+  is(G.can(sale("bought", "waiting"), soon), null, "received");
+  is(G.can(sale("bought", "waiting", "digital"), soon), null, "received");
+  is(G.can(sale("bought", "waiting"), late), "cancel", "received");
+  is(G.can(sale("bought", "waiting", "pick-up"), soon), "received", null);
+  is(G.can(sale("bought", "sent"), soon), "received", "complain");
+  is(G.can(sale("bought", "complained"), soon), null, "received");
+  // „Give back" is nowhere the big one, and both are asked for twice.
+  is(G.can(sale("sold", "waiting"), soon), "sent", "giveBack");
+  is(G.can(sale("sold", "waiting", "pick-up"), soon), null, "giveBack");
+  is(G.can(sale("sold", "complained"), soon), null, "giveBack");
+  assert.deepEqual(Object.keys(G.SURE).sort(), ["giveBack", "received"]);
+  for (const stage of ["accepted", "paid", "refunded"]) for (const mine of ["bought", "sold"]) is(G.can(sale(mine, stage), late), null, null);
 });
 
 test("of a stranger's file only pictures and sounds are shown, told from their bytes", () => {
@@ -129,8 +135,8 @@ function demo(open) {
 test("the demo shows examples in the language of the app; nothing can be bought in it while the market is closed", async () => {
   const { e } = demo(false);
   assert.ok((await e.find({})).total >= 8);
-  assert.equal((await e.find({ words: "äpfel" })).total, 1);
-  assert.equal((await e.find({ words: "aepfel hamburg" })).total, 0);
+  assert.equal((await e.find({ words: "gläser" })).total, 1);
+  assert.equal((await e.find({ words: "glaeser hamburg" })).total, 0);
   const { found: [gift] } = await e.find({ gifts: true });
   assert.equal(gift.offer.gift, true);
   await assert.rejects(() => e.cost(gift, "pick-up"), { code: "field" });

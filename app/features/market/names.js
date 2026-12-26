@@ -133,7 +133,7 @@ export const STATES = Object.freeze({
 });
 /** Where a purchase stands, in a word. */
 export const STAGES = Object.freeze({
-  waiting: "Paid and held", sent: "On its way", complained: "Something is wrong", accepted: "Received", paid: "Done", refunded: "Given back",
+  waiting: "Paid and held", sent: "On its way", complained: "Something is wrong", accepted: "Received", paid: "Done", refunded: "Given back", unseen: "Not on the ledger yet",
 });
 /** What the age mark says without a number: not said, and 0. */
 export const AGE_WORDS = Object.freeze({ "": "Not said", 0: "For everybody" });

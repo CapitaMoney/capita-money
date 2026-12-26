@@ -178,7 +178,7 @@ async function through(browser, net, found, look, languages) {
   // Given away: thanked, not bought.
   await p.go("market");
   await until(`document.querySelectorAll("#market-new li").length > 3`, "the offers again");
-  await p.press("#market-new", de ? "Äpfel" : "apples");
+  await p.press("#market-new", de ? "Gläser" : "jars");
   await at("offer");
   await until(`document.querySelector("#offer-note").innerText !== ""`, "what a gift is");
   await looked("offer given away");
@@ -242,6 +242,10 @@ async function through(browser, net, found, look, languages) {
   await at("order");
   await until(`!document.querySelector("#order-address-card").hidden && !document.querySelector("#order-main").hidden`, "where it goes");
   await looked("order, sold");
+  // Giving the money back is asked for twice: once does nothing.
+  await tap("#order-other");
+  await pause(150);
+  if (!(await text("#order-note")) || await js(`JSON.parse(localStorage.getItem("market.play.sales"))[0].stage`) !== "waiting") wrong("one tap gives the money back");
   await p.type("#order-text", "RR 1");
   await tap("#order-main");
   await until(`JSON.parse(localStorage.getItem("market.play.sales"))[0].stage === "sent"`, "sent");
@@ -250,6 +254,21 @@ async function through(browser, net, found, look, languages) {
   await js(`[...document.querySelectorAll("#shelf-list li")].find((l) => l.innerText.includes("Kettle")).querySelectorAll(".row button")[1].click()`);
   await until(`document.querySelectorAll("#shelf-list li").length === 3`, "given away");
   if (await see("#shelf-waiting")) wrong("earnings wait that are not there");
+
+  // What was got ready before the account comes along into it, and goes with it.
+  const moved = await js(`(async () => {
+    const { drafts, dropDrafts } = await import("/features/market/drafts.js");
+    let who = "visitor";
+    const mine = drafts(() => who);
+    await mine.keep({ id: "1", at: 1, form: {}, data: [] });
+    await mine.close();
+    who = "ab".repeat(32);
+    const before = (await mine.list()).length;
+    await mine.close();
+    await dropDrafts();
+    return JSON.stringify([before, (await mine.list()).length]);
+  })()`);
+  if (moved !== "[1,0]") wrong(`drafts do not follow the account: ${moved}`);
 
   found(p.who, p.tab.errors.map((e) => `error: ${e.slice(0, 300)}`));
   await p.tab.close();
