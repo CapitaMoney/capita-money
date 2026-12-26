@@ -142,7 +142,7 @@ em{color:var(--warn);font-style:normal}
 .notes{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:12px}
 /* what is not open yet (core/lock.js): there, grey, to be tapped; the letters stay readable */
 .locked,.btn.locked,.btn.primary.locked{background:var(--flaeche-ruhig);color:var(--leise);border-color:var(--linie-stark);border-style:dashed;box-shadow:none}
-.pick li>button.locked,.link.locked{background:none;border:0}
+.pick li>button.locked,.link.locked{background:none;border:0;color:var(--leise)}
 
 .btn{appearance:none;border:1px solid var(--linie-stark);background:var(--flaeche-ruhig);color:var(--text);
   font:600 1.05rem/1.2 var(--schrift);min-height:54px;border-radius:var(--rund);padding:6px 18px;cursor:pointer;width:100%;

@@ -11,6 +11,7 @@ import { chrome } from "./chrome.mjs";
 import { BEFORE, tools, weigh } from "./look.mjs";
 import { gone, slow } from "./slow.mjs";
 import { rooms } from "./rooms.mjs";
+import { joining } from "./joining.mjs";
 import { playNetwork, WHO } from "../phones/phone.mjs";
 
 const PORT = Number(process.env.PORT ?? 8140);
@@ -109,24 +110,64 @@ async function look(p, name, blank, lay = true) {
   await tab.resize([360, 740]);
 }
 
+/** Who looks around: every screen that is open without an account, all grey (ADR 0181). */
+async function visitor(browser, net) {
+  const p = await person(browser, net, "en-GB", false), { tab } = p, blank = await browser.tab(), seen = [];
+  p.who = "looking around";
+  await tab.js(`document.querySelector('.screen.on [data-go="look"]').click()`);
+  await p.at("age");
+  await tab.js(`document.querySelector("#age-go").click()`);
+  await p.at("home");
+  for (const name of await tab.js(`[...document.querySelectorAll(".screen")].map((e) => e.dataset.screen)`)) {
+    if (["welcome", "age", "email", "emailcode", "name", "scan"].includes(name) || (only && !only.includes(name))) continue;
+    await tab.js(`location.hash = "home", window.dispatchEvent(new HashChangeEvent("hashchange")), true`);
+    await p.at("home");
+    await tab.js(`location.hash = ${JSON.stringify(name)}`);
+    await pause(250);
+    if ((await tab.js(`document.querySelector(".screen.on")?.dataset.screen`)) !== name) continue; // it leads to "locked"
+    await look(p, name, blank);
+    seen.push(name);
+  }
+  found(p.who, tab.errors.map((e) => `error: ${e.split("\n").slice(0, 2).join(" ").replace(/\s+/g, " ")}`));
+  await tab.close();
+  await blank.close();
+  return `${p.who}: ${seen.length} screens`;
+}
+
 async function walk(browser, net, languages, connected) {
   const p = await person(browser, net, languages, connected), { tab } = p, blank = await browser.tab();
   const again = async (name) => { await tab.js(`location.hash = "home", window.dispatchEvent(new HashChangeEvent("hashchange")), true`); await p.at("home"); await tab.js(`location.hash = ${JSON.stringify(name)}`); };
-  const seen = [];
-  if (!connected) {
-    await look(p, "welcome", blank);
+  const fresh = async () => { // the words are as they were
     await tab.js(`location.reload(), true`).catch(() => {});
     await pause(300);
     await until(() => tab.js(`!!document.querySelector(".screen.on")`).catch(() => false), "the app again");
     await tab.js(`window.__look = (${tools})()`);
-  }
-  await tab.js(`document.querySelector('.screen.on [data-go="name"]').click()`);
+  };
+  const seen = [];
+  const all = await tab.js(`[...document.querySelectorAll(".screen")].map((e) => e.dataset.screen)`);
+  const wanted = (name) => !only || only.includes(name);
+  // The first minute in every language, once.
+  const first = !connected || !languages.startsWith("en");
+  if (first && wanted("welcome")) { await look(p, "welcome", blank); await fresh(); }
+  await tab.js(`document.querySelector('.screen.on [data-go="look"]').click()`);
+  await p.at("age");
+  if (first && wanted("age")) await look(p, "age", blank);
+  await tab.js(`document.querySelector("#age-skip").click()`);
+  await p.at("home");
+  await tab.js(`document.querySelector("#join-line").click()`);
+  await p.at("email");
+  if (first && wanted("email")) await look(p, "email", blank);
+  await tab.js(`document.querySelector("#email-to").value = "ada@example.org", document.querySelector("#email-send").click()`);
+  await p.at("emailcode");
+  if (first && wanted("emailcode")) await look(p, "emailcode", blank);
+  await tab.js(`document.querySelector("#emailcode-in").value = JSON.parse(localStorage.getItem("join.waiting")).code, document.querySelector("#emailcode-go").click()`);
   await p.at("name");
   // The field takes the focus by itself a moment after the screen opened.
   await until(() => tab.js(`document.activeElement?.id === "name-input"`), "the focus in the field for the name");
-  if (!connected) await look(p, "name", blank, false);
+  if (first && wanted("name")) await look(p, "name", blank, false);
   await tab.js(`document.querySelector("#name-input").value = ${JSON.stringify(NAME)}, document.querySelector('.screen.on button[type="submit"]').click()`);
   await p.at("gift");
+  await fresh();
   if (connected) {
     await tab.js(`location.hash = "network"`);
     await p.at("network");
@@ -137,9 +178,8 @@ async function walk(browser, net, languages, connected) {
     await net.play("pay?cents=250", who);
     await net.play("petitions");
   }
-  const names = await tab.js(`[...document.querySelectorAll(".screen")].map((e) => e.dataset.screen)`);
-  for (const name of names) {
-    if (["welcome", "name", "scan"].includes(name) || (only && !only.includes(name))) continue;
+  for (const name of all) {
+    if (["welcome", "age", "email", "emailcode", "name", "scan"].includes(name) || !wanted(name)) continue; // before the account; the camera
     if (name === "home") await tab.js(`location.hash = "home", window.dispatchEvent(new HashChangeEvent("hashchange")), true`); else await again(name);
     await pause(350);
     const landed = await tab.js(`document.querySelector(".screen.on")?.dataset.screen ?? null`);
@@ -152,7 +192,7 @@ async function walk(browser, net, languages, connected) {
     if (process.env.SAY) console.error(p.who, name, Math.round(performance.now()));
   }
   if (connected) await gone(p, seen, found);
-  found(p.who, tab.errors.map((e) => `error: ${e.split("\n")[0]}`));
+  found(p.who, tab.errors.map((e) => `error: ${e.split("\n").slice(0, 2).join(" ").replace(/\s+/g, " ")}`));
   await tab.close();
   await blank.close();
   return `${p.who}: ${seen.length} screens`;
@@ -164,8 +204,7 @@ const net = await playNetwork(PORT, {}, "www");
 const browser = await chrome();
 let said = [];
 try {
-  said = await Promise.all([walk(browser, net, "en-GB", false), walk(browser, net, "en-GB", true), walk(browser, net, "de-DE", true)]);
-  said.push(await rooms(browser, net, found));
+  said = await Promise.all([walk(browser, net, "en-GB", false), walk(browser, net, "en-GB", true), walk(browser, net, "de-DE", true), visitor(browser, net), rooms(browser, net, found), joining(browser, PORT + 1, found)]);
   said.push(await slow(browser, net, found));
 } finally {
   await browser.stop();

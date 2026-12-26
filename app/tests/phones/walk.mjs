@@ -66,10 +66,23 @@ export async function walk(phone, { net = null, say = () => {} } = {}) {
   // ---------------------------------------------------- the first minute (the demo)
   await at("welcome");
   await look("welcome");
-  await step(on(`[data-go="name"]`), "name");
+  await step(on(`[data-go="look"]`), "age");
+  await phone.tap("#age-wheel span.on + span");
+  await until(() => phone.js(`document.querySelector("#age-wheel").getAttribute("aria-valuenow") === "31"`), "the wheel turns");
+  await step("#age-go", "home"); // looking around: the demo has nothing in the other rooms
+  for (const [room, front] of [["market", "market"], ["talk", "chats"], ["vote", "polls"], ["you", "you"], ["money", "home"]]) {
+    await step(`#rooms [data-room="${room}"]`, front);
+  }
+  await step(on(`[data-go="receive"]`), "locked");
+  await step("#locked-go", "email");
+  await phone.type("#email-to", "ada@example.org");
+  await step("#email-send", "emailcode");
+  await phone.type("#emailcode-in", (await text("#emailcode-play")).match(/\d{6}/)[0]);
+  await step("#emailcode-go", "name");
   await phone.type("#name-input", "Ada");
   await step(on(`button[type="submit"]`), "gift");
-  await step(on(`[data-go="first"]`), "home"); // the demo has nothing in the other rooms
+  await step(on(`.btn.primary`), "receive"); // back to what was wanted
+  await step("#bar-back", "home");
   await step(on(`[data-go="verify"]`), "verify");
   await step(on("#verify-ways button"), "verified");
   await step(on(`[data-go="onward"]`), "home");
@@ -109,7 +122,7 @@ export async function walk(phone, { net = null, say = () => {} } = {}) {
 
   // ---------------------------------------------------- every screen, once
   for (const name of await phone.js(`[...document.querySelectorAll(".screen")].map((e) => e.dataset.screen)`)) {
-    if (["welcome", "name", "scan"].includes(name)) continue; // only without an account; the camera
+    if (["welcome", "age", "email", "emailcode", "name", "scan"].includes(name)) continue; // only without an account; the camera
     await phone.js(`(location.hash = ${s(name)}, true)`);
     await pause(400);
     const landed = await phone.js(screenNow); // some lead elsewhere without what they need

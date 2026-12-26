@@ -143,10 +143,12 @@ function show(name) {
   if (first && name === "name") setTimeout(() => first.focus(), 250);
 }
 let shown = false;
+/** Steps on the way to something: Back never leads into them again. */
+const passing = (name) => name === "locked" || (name !== "welcome" && screens.get(name)?.room === null);
 /** Opens a screen, or one of the ways `target` knows. */
 function go(way, replace = false) {
   const name = target(way);
-  if (replace) location.replace(`#${name}`); else location.hash = name;
+  if (replace || passing(on)) location.replace(`#${name}`); else location.hash = name;
 }
 const memberScreen = () => rooms.find((r) => r.id === RULES.startMember)?.front ?? "home";
 function route() {

@@ -225,7 +225,7 @@ export function install(core) {
     },
     // One year after the other, those that came last (kept in the history).
     year() {
-      const years = arrivedYears(), it = years[yearAt];
+      const years = mine() ? arrivedYears() : [], it = years[yearAt];
       if (!it) return go("home", true);
       const f = face(), last = yearAt === years.length - 1;
       const words = arrivedCard(it, last ? f.past : years[yearAt + 1], f.left, { t, day: birthdayText });

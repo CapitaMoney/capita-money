@@ -10,5 +10,4 @@
   font:600 1.5rem/1 var(--schrift-titel);font-variant-numeric:tabular-nums}
 .wheel span.on{color:var(--text);font-size:2.1rem}
 .field.code{text-align:center;letter-spacing:.3em;font-variant-numeric:tabular-nums}
-.field.code::placeholder{opacity:.75}
 @media (max-height:760px){.wheel{--rows:3}}
