@@ -100,7 +100,12 @@ const lock = setInterval(() => {
     }
   } catch { /* the next look */ } finally { busy = false; }
 }, 2000);
-const held = pagePhone(page, { dir: DIR, play: net.play });
+const opened = pagePhone(page, { dir: DIR, play: net.play });
+// The shell (Capacitor) puts its bridge into every frame of the app at the
+// start. The frame of a stranger's book runs no script, so not that one either
+// (ADR 0188): this one message is the lock at work, any other is a fault.
+const SHUT = "Blocked script execution in 'about:srcdoc' because the document's frame is sandboxed and the 'allow-scripts' permission is not set. about:srcdoc";
+const held = { ...opened, problems: async () => (await opened.problems()).filter((p) => p !== SHUT) };
 // The picture is the phone's own, so it waits until the page is on the glass.
 // A phone that shows something else paints nothing: then after 5 s the picture tells what.
 const painted = `new Promise((ok) => { setTimeout(() => ok(false), 6000); requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => ok(true), 1200))); })`;
