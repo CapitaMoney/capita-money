@@ -44,7 +44,7 @@ export const html = `
     <p>A mail with a code comes to you. Afterwards the address is forgotten: nobody keeps it, and it never stands on the ledger.</p>
     <form id="email-form">
       <input id="email-to" class="field" type="email" name="email" maxlength="254" autocomplete="email" autocapitalize="none" spellcheck="false" enterkeyhint="send" aria-label="Your e-mail address" placeholder="name@example.org" required>
-      <p class="sub start" id="email-demo" hidden>This is the demo: no mail is sent, any address will do.</p>
+      <p class="sub" id="email-demo" hidden>This is the demo: no mail is sent, any address will do.</p>
       <p class="sub" id="email-state" role="status"></p>
       <div class="grow"></div>
       <button class="btn primary" type="submit" id="email-send">Send me the code</button>

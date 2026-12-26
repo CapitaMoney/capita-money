@@ -501,7 +501,7 @@ export function buying(ctx) {
     try {
       const { works } = await (await engine()).inside({ seller: of.seller, offer: of.offer });
       if (sale !== of) return;
-      $("#complaint-works").replaceChildren(...works.map((w) => L.make("label", { className: "consent" }, L.make("input", { type: "checkbox", value: w.offer.id }), L.el("span", "", w.offer.title))));
+      $("#complaint-works").replaceChildren(...works.map((w) => L.make("label", { className: "choice" }, L.make("input", { type: "checkbox", value: w.offer.id }), L.el("span", "", w.offer.title))));
       $("#complaint-parts").hidden = !works.length;
     } catch { /* the words will do */ }
   }

@@ -87,8 +87,8 @@ export const html = `
       <label class="label" for="kr-to">Send to</label>
       <input id="kr-to" class="field small" type="email" autocomplete="off" spellcheck="false">
       <label class="label" for="kr-text">Your mail – change it as you like</label>
-      <textarea id="kr-text" class="field small kudos-text" rows="12" spellcheck="true"></textarea>
-      <a class="btn primary kudos-send" id="kr-send" href="mailto:">Open my mail program</a>
+      <textarea id="kr-text" class="field small" rows="12" spellcheck="true"></textarea>
+      <a class="btn primary" id="kr-send" href="mailto:">Open my mail program</a>
       <p class="fine">{app} sends nothing. The mail goes from your own mail program, in your name. Whoever has the link can take the kudos: send it only to them.</p>
     </div>
   </section>`;

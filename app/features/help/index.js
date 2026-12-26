@@ -21,7 +21,7 @@ export const html = `
   <section class="screen" data-screen="help">
     <button class="back" data-back aria-label="Back">‹</button>
     <h2>Help</h2>
-    <ul class="list help-pages" id="help-pages"></ul>
+    <ul class="list pick" id="help-pages"></ul>
     <p class="sub" id="help-state"></p>
   </section>
   <section class="screen" data-screen="help-page">
@@ -64,7 +64,7 @@ export function install(core) {
     for (const p of book?.pages ?? []) {
       const li = document.createElement("li");
       const b = document.createElement("button");
-      b.className = "link";
+      b.type = "button";
       b.textContent = W.fill(p.title);
       b.addEventListener("click", () => show(p.id));
       li.append(b);

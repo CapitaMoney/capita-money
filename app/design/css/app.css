@@ -1,14 +1,12 @@
 /* SPDX-License-Identifier: AGPL-3.0-only
-   Capita app: layout only (the one file in design/ that is the app's own). It
-   lies next to tokens.css because the browser looks for the textures of its
-   variables from the file that uses them. Colours, materials, textures and fonts come from
-   design/ (the same files as the websites, "Kontor"): three factors on <html>
-   – background, frame (the fixed bar), panel (what scrolls). No blur, no
-   canvas, no glow, nothing animated in a loop (cheap phones). */
-
-:root{ --good:#2f6b24; --warn:#8f3d00; }
-html[data-paneel="altpapier"]{ --good:#244d16; --warn:#6e2600; }
-html[data-paneel="wildleder"],html[data-paneel="ruhig-dunkel"]{ --good:#b7e39a; --warn:#ffcb85; }
+   Capita app: how things are laid out. Colours, background and fonts come from
+   tokens.css (the same file as the websites, "Kontor"), sizes and spaces from
+   measures.css; here stands no colour and no size (ADR 0185). It lies next to
+   tokens.css because the browser looks for the textures of its variables from
+   the file that uses them. The look is the calm one of given.money (P06 rules
+   88-95), light and dark: what one writes into is stamped into the page, what
+   one presses lies flat on it. No blur, no canvas, no glow, nothing animated
+   in a loop (cheap phones). */
 
 *{box-sizing:border-box}
 /* `hidden` wins over the display of cards, buttons and rows. */
@@ -16,54 +14,51 @@ html[data-paneel="wildleder"],html[data-paneel="ruhig-dunkel"]{ --good:#b7e39a; 
 /* A slot a feature fills (index.html, ADR 0034): its content sits in the screen as if written there. */
 [data-slot]{display:contents}
 html{background:var(--grund-farbe);color:var(--text);/* the person's choice (A− 100 % A+) scales on top, as on the websites */
-  font-size:calc(clamp(100%,.9rem + .25vw,118%) * var(--groesse,1))}
-body{margin:0;min-height:100dvh;display:flex;flex-direction:column;gap:.6rem;
-  padding:calc(.5rem + env(safe-area-inset-top)) .5rem calc(.5rem + env(safe-area-inset-bottom));
-  font:400 1.0625rem/1.5 var(--schrift);-webkit-tap-highlight-color:transparent}
+  font-size:calc(var(--size-root) * var(--groesse,1))}
+body{margin:0;min-height:100dvh;display:flex;flex-direction:column;gap:var(--gap-2);
+  padding:calc(var(--gap-2) + env(safe-area-inset-top)) var(--gap-2) calc(var(--gap-2) + env(safe-area-inset-bottom));
+  font:400 var(--size-text)/var(--line-text) var(--schrift);-webkit-tap-highlight-color:transparent}
 /* The background is its own fixed layer (no background-attachment:fixed, which stutters on phones). */
 .grund{position:fixed;inset:0;z-index:-1;pointer-events:none;background:var(--grund)}
 
-/* the fixed bars: frame material, rivets (never on what moves) */
-.kopf,#app,.raeume{width:100%;max-width:30rem;margin:0 auto}
-.kopf{position:sticky;top:calc(.5rem + env(safe-area-inset-top));z-index:10;
-  display:flex;align-items:center;gap:6px;min-height:56px;padding:6px 18px}
-.kopf,.raeume{color:var(--text);border:1px solid var(--rand);border-radius:var(--rund);
-  background:radial-gradient(circle at 10px 10px,var(--niete-hell) 0 2px,var(--niete-dunkel) 2.6px,transparent 3.4px),
-    radial-gradient(circle at calc(100% - 10px) 10px,var(--niete-hell) 0 2px,var(--niete-dunkel) 2.6px,transparent 3.4px),
-    radial-gradient(circle at 10px calc(100% - 10px),var(--niete-hell) 0 2px,var(--niete-dunkel) 2.6px,transparent 3.4px),
-    radial-gradient(circle at calc(100% - 10px) calc(100% - 10px),var(--niete-hell) 0 2px,var(--niete-dunkel) 2.6px,transparent 3.4px),
-    var(--flaeche);
-  box-shadow:var(--kantenglanz),var(--dicke),var(--schatten-paneel)}
+/* ---- the fixed bars */
+.kopf,#app,.raeume{width:100%;max-width:var(--column);margin:0 auto}
+/* The bar on top lies open over the background. Once the page is scrolled
+   (core/theme.js) it gets a surface, because text passes under it. */
+.kopf{position:sticky;top:calc(var(--gap-2) + env(safe-area-inset-top));z-index:10;
+  display:flex;align-items:center;gap:var(--gap-1);min-height:var(--bar);padding:var(--gap-1) var(--gap-4);
+  color:var(--text);border:1px solid transparent;border-bottom-color:var(--linie)}
+.rolled .kopf{background:var(--flaeche);border-color:var(--rand);border-radius:var(--rund)}
 /* sizes in the bar are fixed: it must hold the size control on a narrow phone at 160 % */
-.brand{flex:1;min-width:0;text-align:center;font:600 18px var(--schrift-titel);text-shadow:var(--praegung)}
-.bar-back,.bar-theme,.bar-news{flex:none;min-width:28px;background:none;border:0;color:var(--text);cursor:pointer;
-  min-height:44px;padding:0;line-height:1;font-family:var(--schrift);text-shadow:var(--praegung)}
+.brand{flex:1;min-width:0;text-align:center;font:600 var(--bar-name) var(--schrift-titel)}
+.bar-back,.bar-theme,.bar-news{flex:none;min-width:var(--bar-tool);background:none;border:0;color:var(--text);cursor:pointer;
+  min-height:var(--touch);padding:0;line-height:1;font-family:var(--schrift)}
 /* on the narrowest phones the name keeps its place between the buttons */
-@media (max-width:340px){.kopf{padding:6px 10px;gap:4px}.kopf .themenknopf{min-width:28px}}
+@media (max-width:340px){.kopf{padding-inline:var(--gap-2)}}
 /* hidden but keeping its place, so the bar does not jump between screens */
 .kopf>button[hidden]{display:block!important;visibility:hidden}
-.bar-back{font-size:32px}
+.bar-back{font-size:var(--bar-back)}
+.bar-theme{font-size:var(--bar-sign)}
 /* the bell, with the number of news nobody looked at yet */
-.bar-news{position:relative;min-width:32px}
-.count{position:absolute;top:4px;inset-inline-end:-2px;min-width:18px;height:18px;padding:0 4px;border-radius:9px;
-  background:var(--akzent);color:var(--akzent-text);font:600 11px/18px var(--schrift);text-shadow:none}
+.bar-news{position:relative}
+.count{position:absolute;top:var(--gap-1);inset-inline-end:-2px;min-width:var(--gap-4);padding:0 var(--gap-1);border-radius:var(--round);
+  background:var(--akzent);color:var(--akzent-text);font:600 var(--bar-count)/1.6 var(--schrift)}
 /* small line drawings (core/rooms.js) */
-.bild{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round}
-.mark .bild{width:52px;height:52px;stroke-width:1.2}
-.bar-theme{font-size:20px}
+.bild{width:var(--icon);height:var(--icon);fill:none;stroke:currentColor;stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round}
 .groesse{flex:none;display:flex;gap:3px}
-.groesse button{font:400 13px/1 var(--schrift);min-width:30px;min-height:34px;padding:0 4px;cursor:pointer;
-  color:var(--text);background:var(--feld);border:1px solid var(--rand);border-radius:3px}
-.groesse button:nth-child(2){min-width:46px}
+.groesse button{font:400 var(--bar-small)/1 var(--schrift);min-width:var(--bar-tool);min-height:calc(var(--touch) - var(--gap-2));padding:0 var(--gap-1);cursor:pointer;
+  color:var(--text);background:var(--feld);border:1px solid var(--rand);border-radius:var(--rund)}
+.groesse button:nth-child(2){min-width:calc(var(--bar-tool) * 1.5)}
 .groesse button:disabled{opacity:.4;cursor:default}
 
 /* The rooms (core/rooms.js): the second fixed part, at the bottom where the
    thumb is. Its letters are nearly fixed, like those of the bar on top: five
    words must stand side by side on the narrowest phone. */
-.raeume{position:sticky;bottom:0;z-index:9;display:flex;gap:2px;padding:4px 8px calc(4px + env(safe-area-inset-bottom));border-end-start-radius:0;border-end-end-radius:0}
+.raeume{position:sticky;bottom:0;z-index:9;display:flex;flex-wrap:wrap;gap:2px;padding:var(--gap-1) var(--gap-2) calc(var(--gap-1) + env(safe-area-inset-bottom));
+  color:var(--text);background:var(--flaeche);border:1px solid var(--rand);border-radius:var(--rund) var(--rund) 0 0}
 .in-rooms{padding-bottom:0} /* the bar stands on the edge: nothing scrolls past below it */
-.raeume button{flex:1 1 auto;min-width:44px;min-height:52px;padding:4px 0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;
-  background:none;border:0;border-radius:3px;color:var(--leise);font:600 clamp(11px,.68rem,13px)/1.2 var(--schrift);cursor:pointer}
+.raeume button{flex:1 1 auto;min-width:var(--touch);min-height:var(--button);padding:var(--gap-1) 0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:var(--gap-1);
+  background:none;border:0;color:var(--leise);font:600 var(--bar-word)/var(--line-tight) var(--schrift);cursor:pointer}
 .raeume button span{overflow-wrap:normal}
 .raeume button[aria-current]{color:var(--text);box-shadow:inset 0 3px 0 -1px var(--akzent)}
 .raeume button[aria-current] .bild{stroke-width:2.1}
@@ -74,209 +69,208 @@ body{margin:0;min-height:100dvh;display:flex;flex-direction:column;gap:.6rem;
    everything in greys until there is an account (app.visitor.grey). A filter
    on <html> keeps the fixed bars where they are; the colour comes softly. */
 .places{display:contents}
-.raeume{flex-wrap:wrap}
-.raeume .join-line{flex:1 0 100%;min-height:36px;padding:4px 8px;border-bottom:1px solid var(--linie);color:var(--text);font-size:clamp(12px,.8rem,15px);
+.raeume .join-line{flex:1 0 100%;min-height:var(--touch);padding:var(--gap-1) var(--gap-2);border-bottom:1px solid var(--linie);color:var(--text);font-size:var(--bar-line);
   text-decoration:underline;text-underline-offset:3px}
 html{transition:filter 1.2s}
-html.visitor{filter:grayscale(1);scroll-padding-bottom:9rem}
+html.visitor{filter:grayscale(1);scroll-padding-bottom:20vh}
 @media (prefers-reduced-motion:reduce){html{transition:none}}
 
-/* A screen's own back button only marks that it has one; the bar shows it. */
-.screen>.back{display:none}
-
-/* large letters never make the screen wider */
-.screen{min-width:0;overflow-wrap:anywhere}
-.row>*{min-width:0}
-.amount{flex-wrap:wrap}
-
-/* what scrolls: one panel of the content material per screen */
+/* ---- a screen: one sheet for everything that scrolls */
 #app{flex:1;display:flex;flex-direction:column}
-.screen{display:none;flex-direction:column;gap:14px;flex:1;position:relative;padding:1.2rem 1.1rem 1.4rem;
-  color:var(--text);background:var(--flaeche);border:1px solid var(--rand);border-radius:var(--rund);
-  box-shadow:var(--kantenglanz),var(--dicke),var(--schatten-paneel)}
-.screen::before{content:"";position:absolute;inset:6px;border:var(--naht);border-radius:2px;pointer-events:none}
+.screen{display:none;flex-direction:column;gap:var(--gap-4);flex:1;position:relative;padding:var(--gap-5) var(--gap-4);
+  min-width:0;overflow-wrap:anywhere; /* large letters never make it wider */
+  color:var(--text);background:var(--flaeche);border:1px solid var(--rand);border-radius:var(--rund);box-shadow:var(--kantenglanz)}
 .screen.on{display:flex}
 .screen.center{text-align:center;align-items:stretch}
+/* A screen's own back button only marks that it has one; the bar shows it. */
+.screen>.back{display:none}
+form{display:flex;flex-direction:column;flex:1;gap:var(--gap-4)}
+.grow{flex:1}
 
-h1,h2,h3{font-family:var(--schrift-titel);font-weight:600;margin:0;letter-spacing:.01em;text-shadow:var(--praegung)}
-h1{font-size:2.4rem}
-h2{font-size:1.6rem;line-height:1.25}
+/* ---- words */
+h1,h2,h3{font-family:var(--schrift-titel);font-weight:500;line-height:var(--line-tight);margin:0}
+h1{font-size:var(--size-head);font-weight:400}
+h2{font-size:var(--size-title)}
+h3{font-size:var(--size-lead)}
 p{margin:0}
 a{color:var(--akzent)}
-.lead{font-size:1.2rem}
-.kicker{font-size:1.0625rem;line-height:1.5;text-shadow:none;font-family:var(--schrift-titel);font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--leise);margin-top:12vh}
-.fine{font-size:.82rem;color:var(--leise)}
-.consent{display:flex;gap:10px;align-items:flex-start;font-size:.9rem;cursor:pointer}
-.consent input{margin-top:.3em;flex:none;width:1.2em;height:1.2em}
-.sub{color:var(--leise);font-size:.9rem;text-align:center}
-.sub.start{text-align:start}
-.label{font-size:.8rem;letter-spacing:.08em;text-transform:uppercase;color:var(--leise);margin-bottom:2px}
-.section{font-size:.85rem;letter-spacing:.1em;text-transform:uppercase;color:var(--leise);margin-top:8px}
-.grow{flex:1}
 em{color:var(--warn);font-style:normal}
-
-.mark,.tick{border-radius:50%;display:grid;place-items:center;border:2px solid var(--linie-stark);
-  background:var(--flaeche-ruhig);box-shadow:var(--kantenglanz),var(--dicke)}
-.mark{width:96px;height:96px;margin:10vh auto 18px;font:600 56px/1 var(--schrift-titel)}
-.tick{width:110px;height:110px;margin:12vh auto 10px;font-size:58px;color:var(--good);border-color:var(--good)}
-
-.amount{display:flex;align-items:baseline;justify-content:center;gap:10px;font-family:var(--schrift-titel);font-weight:600;
-  font-variant-numeric:tabular-nums;text-shadow:var(--praegung)}
-.amount small{font-size:.32em;color:var(--leise);letter-spacing:.06em}
-.amount.huge{font-size:min(22vw,5.2rem);margin:10px 0 18px}
-.amount.big{font-size:3.7rem}
-.amount.mid{font-size:1.9rem;justify-content:flex-start;margin-bottom:10px}
-.amount.mid small{font-size:.5em}
-.balance{text-align:center;padding:14px 0 6px}
-
-/* boxes inside the panel (statistics, forms): the same material, ruled off */
-.card{border:1px solid var(--linie-stark);border-radius:var(--rund);padding:16px 18px;
-  display:flex;flex-direction:column;gap:6px;text-align:start}
-.card.muted{opacity:.95}
-.card.next .title{font-family:var(--schrift-titel);font-weight:600;font-size:1.2rem}
-.card.next .btn{margin-top:8px}
-.card.demo{border-style:dashed}
-/* news (core/notes.js): the one card on Money, all of them under the bell */
-.note .title{font-family:var(--schrift-titel);font-weight:600;font-size:1.2rem}
-.note .row{margin-top:8px}
-/* two buttons share a row only where the words of both have room */
-.note .row>.btn{flex-basis:9rem}
-.notes{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:12px}
-/* what is not open yet (core/lock.js): there, grey, to be tapped; the letters stay readable */
-.locked,.btn.locked,.btn.primary.locked{background:var(--flaeche-ruhig);color:var(--leise);border-color:var(--linie-stark);border-style:dashed;box-shadow:none}
-.pick li>button.locked,.link.locked{background:none;border:0;color:var(--leise)}
-
-.btn{appearance:none;border:1px solid var(--linie-stark);background:var(--flaeche-ruhig);color:var(--text);
-  font:600 1.05rem/1.2 var(--schrift);min-height:54px;border-radius:var(--rund);padding:6px 18px;cursor:pointer;width:100%;
-  box-shadow:var(--kantenglanz),var(--dicke)}
-.btn.primary{background:var(--akzent);color:var(--akzent-text);border-color:var(--rand)}
-.btn:disabled{opacity:.45;cursor:default}
-.btn.small{min-height:42px;font-size:.9rem;width:auto}
-.btn:active:not(:disabled){transform:translateY(1px)}
-.link{background:none;border:0;color:var(--leise);font:400 .9rem var(--schrift);padding:10px;cursor:pointer;
-  text-decoration:underline;text-underline-offset:3px}
-.row{display:flex;flex-wrap:wrap;gap:12px}
-.row>.btn{flex:1 1 7rem}
-.row>.btn.small{flex:0 1 auto}
-.row.wrap{flex-wrap:wrap}
+.lead{font-size:var(--size-lead)}
+.kicker{font-size:var(--size-lead);font-weight:600;color:var(--leise);margin-top:12vh}
+.fine{font-size:var(--size-small);color:var(--leise)}
+/* A remark stands as the screen does: from the start, or in the middle of a screen that is centred. */
+.sub{color:var(--leise);font-size:var(--size-note)}
+/* the name of a field, or of what follows in a box */
+.label{display:block;font-size:var(--size-small);font-weight:600;color:var(--leise)}
+:is(.screen,form):not(.fields)>.label{margin-bottom:calc(-1 * var(--gap-2))}
+/* the name of a list */
+.section{font-size:var(--size-text);font-weight:600;margin-top:var(--gap-2)}
+.warn{color:var(--warn)}
+.who{font:600 var(--size-lead) var(--schrift-titel)}
 /* a heading gets the focus when its screen opens (core/index.js): for ears, not for eyes */
 :is(h1,h2)[tabindex="-1"]:focus{outline:none}
 /* what gets the focus does not hide under the bar */
-html{scroll-padding:5.5rem 0 6rem}
+html{scroll-padding:12vh 0 14vh}
 /* only for ears, until the keyboard gets there */
 .ears:not(:focus),h1.ears{position:absolute;width:1px;height:1px;margin:-1px;padding:0;border:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 :focus-visible{outline:2px solid var(--akzent);outline-offset:3px}
 
-/* fields are stamped into the material */
-.field{width:100%;background:var(--feld);border:1px solid var(--linie-stark);border-radius:3px;
-  color:var(--text);box-shadow:inset 0 2px 3px rgba(0,0,0,.3)}
-.field{font:400 1.3rem var(--schrift);padding:14px 16px;margin-top:18px}
-.field.small{font-size:1.05rem;padding:10px 14px;margin-top:4px}
+/* the round sign: what this is, how it went */
+.mark,.tick{width:var(--mark);height:var(--mark);margin:10vh auto var(--gap-4);border-radius:50%;display:grid;place-items:center;
+  border:2px solid var(--linie-stark);background:var(--flaeche-ruhig);font:600 calc(var(--mark) * .58)/1 var(--schrift-titel)}
+.tick{color:var(--good);border-color:var(--good);font-weight:400}
+.mark .bild{width:55%;height:55%;stroke-width:1.2}
+
+/* ---- amounts */
+.amount{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:center;gap:var(--gap-3);font-family:var(--schrift-titel);font-weight:600;
+  font-variant-numeric:tabular-nums}
+.amount small{font-size:32%;color:var(--leise);letter-spacing:var(--track)}
+.amount.huge{font-size:min(22vw,var(--size-huge));margin:var(--gap-2) 0 var(--gap-4)}
+.amount.big{font-size:var(--size-sum)}
+.amount.mid{font-size:var(--size-title);justify-content:flex-start}
+.amount.mid small{font-size:60%}
+.balance{text-align:center;padding:var(--gap-3) 0 var(--gap-2)}
+
+/* ---- boxes */
+.card{border:1px solid var(--linie-stark);border-radius:var(--rund);padding:var(--gap-4);
+  display:flex;flex-direction:column;gap:var(--gap-2);text-align:start}
+.card .title{font:600 var(--size-lead)/var(--line-tight) var(--schrift-titel)}
+.card .label:not(:first-child){margin-top:var(--gap-2)}
+.card .btn{margin-top:var(--gap-1)}
+.card ul{margin:0;padding-inline-start:var(--gap-5)}
+.card.demo{border-style:dashed}
+/* two buttons share a row only where the words of both have room (core/notes.js) */
+.note .row>.btn{flex-basis:var(--tile-wide)}
+.notes{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:var(--gap-3)}
+/* what is not open yet (core/lock.js): there, grey, to be tapped; the letters stay readable */
+.locked,.btn.locked,.btn.primary.locked{background:var(--flaeche-ruhig);color:var(--leise);border:1px dashed var(--linie-stark)}
+.pick li>button.locked,.link.locked{background:none;border:0;color:var(--leise)}
+
+/* ---- what one presses */
+.btn{appearance:none;display:block;border:1px solid var(--linie-stark);background:var(--flaeche-ruhig);color:var(--text);text-align:center;text-decoration:none;
+  font:600 var(--size-text)/var(--line-tight) var(--schrift);min-height:var(--button);border-radius:var(--rund);padding:var(--gap-2) var(--gap-4);cursor:pointer;width:100%}
+.btn.primary{background:var(--akzent);color:var(--akzent-text);border-color:var(--akzent)}
+.btn:disabled{opacity:.45;cursor:default}
+.btn.small{min-height:var(--touch);font-size:var(--size-note);width:auto}
+.btn:active:not(:disabled){transform:translateY(1px)}
+/* one of several, chosen */
+.btn[aria-pressed="true"]{border-color:var(--akzent);color:var(--akzent);box-shadow:inset 0 0 0 1px var(--akzent)}
+.link{background:none;border:0;color:var(--leise);font:400 var(--size-note) var(--schrift);min-height:var(--touch);padding:var(--gap-2);cursor:pointer;
+  text-decoration:underline;text-underline-offset:3px}
+.row{display:flex;flex-wrap:wrap;gap:var(--gap-3)}
+.row>*{min-width:0}
+.row>.btn{flex:1 1 var(--tile);margin-top:0}
+.row>.btn.small{flex:0 1 auto}
+.ways{display:flex;flex-direction:column;gap:var(--gap-2)}
+.ways p{color:var(--leise);font-size:var(--size-note)}
+.ways p:not(:last-child){margin-bottom:var(--gap-3)}
+/* short words to tap */
+.chips{display:flex;flex-wrap:wrap;gap:var(--gap-2)}
+.chips:empty{display:none}
+.chips .btn{border-radius:var(--round)}
+/* something that opens on the spot */
+summary{min-height:var(--touch);padding:var(--gap-2) 0;cursor:pointer}
+/* „…": what else can be done with a thing, among it reporting it (ADR 0184). */
+.dots{align-self:flex-end;text-align:end}
+.dots>summary{list-style:none;display:inline-block;min-width:var(--touch);text-align:center;font-size:var(--size-lead);color:var(--akzent)}
+.dots>summary::-webkit-details-marker{display:none}
+.dots>div{display:flex;flex-wrap:wrap;gap:var(--gap-2);justify-content:flex-end;padding:var(--gap-1) 0}
+
+/* ---- what one fills in: stamped into the sheet */
+.field{width:100%;background:var(--feld);border:1px solid var(--linie-stark);border-radius:var(--rund);color:var(--text);box-shadow:var(--kantenglanz);
+  font:400 var(--size-lead)/var(--line-text) var(--schrift);min-height:var(--button);padding:var(--gap-3) var(--gap-4)}
+.field.small{font-size:var(--size-text);min-height:var(--touch);padding:var(--gap-2) var(--gap-3)}
+textarea.field{resize:vertical}
 /* An iPhone draws date fields its own way: wider than the sheet, and flat while empty. */
-.field[type=date]{-webkit-appearance:none;appearance:none;min-width:0;min-height:2.9rem}
+.field[type=date]{-webkit-appearance:none;appearance:none;min-width:0}
 .field[type=date]::-webkit-date-and-time-value{text-align:start}
 .field::placeholder{color:var(--leise);opacity:1}
-form{display:flex;flex-direction:column;flex:1;gap:14px}
+/* names and fields below each other, each name close to its field */
+.fields,.screen div[id]:not([class]):not([data-slot]){display:flex;flex-direction:column;gap:var(--gap-2)} /* a box that only holds things together does it, too */
+:is(.fields,.screen div[id]:not([class]))>.label:not(:first-child){margin-top:var(--gap-2)}
+details:not(.dots)>*+*{margin-top:var(--gap-2)}
+/* one line to tick, and what it means */
+.choices{border:0;padding:0;margin:0;min-width:0}
+legend{padding:0}
+.choice{display:flex;gap:var(--gap-3);align-items:flex-start;padding:var(--gap-2) 0;text-align:start;cursor:pointer}
+/* several belong together */
+:is(.screen,form):not(.fields)>.choice+.choice{margin-top:calc(-1 * var(--gap-3))}
+.choice.locked{padding-inline:var(--gap-3)}
+:is(input[type=checkbox],input[type=radio]){flex:none;font:inherit;width:1.25em;height:1.25em;margin:.125em 0 0;accent-color:var(--akzent)}
+input[type=range]{width:100%;min-height:var(--touch);margin:0;accent-color:var(--akzent)}
+progress{width:100%;height:var(--gap-2);accent-color:var(--akzent)}
 
+/* ---- lists */
 .list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
-.list li{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 2px;border-bottom:1px solid var(--linie)}
-.list li .when{display:block;font-size:.8rem;color:var(--leise)}
+.list li{display:flex;justify-content:space-between;align-items:center;gap:var(--gap-3);padding:var(--gap-3) 0;border-bottom:1px solid var(--linie)}
+.list li .when{display:block;font-size:var(--size-small);color:var(--leise)}
 .list li .c{font-family:var(--schrift-titel);font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
 .list li .c.plus{color:var(--good)}
-.sums li{padding:8px 2px}
-.sums li.sub{padding-inline-start:20px;font-size:.9rem;color:var(--leise)}
+.list li .tag{font-size:var(--size-small);font-weight:600;color:var(--akzent);margin-inline-start:var(--gap-2)}
+.list li .btn.small{padding:var(--gap-1) var(--gap-3)}
+.list .empty{color:var(--leise);font-size:var(--size-note);border:0;cursor:auto}
+.sums li{padding:var(--gap-2) 0}
+.sums li.sub{padding-inline-start:var(--gap-4)}
 .sums li.total{border-bottom:0;font-weight:600}
-.overview{margin-bottom:12px}
-.list .empty{color:var(--leise);justify-content:center;border:0}
 .pick li{cursor:pointer;position:relative}
 /* the row is one button (core/ui.js `row`); its reach is the whole row */
-.pick li>button{all:unset;flex:1;min-width:0;display:flex;justify-content:space-between;align-items:center;gap:12px;cursor:pointer}
+.pick li>button{all:unset;flex:1;min-width:0;display:flex;justify-content:space-between;align-items:center;gap:var(--gap-3);cursor:pointer}
 .pick li>button::before{content:"";position:absolute;inset:0}
 .pick li>button:focus-visible::before{outline:2px solid var(--akzent);outline-offset:3px}
-.pick li::after{content:"›";color:var(--leise);font-size:1.35rem}
+.pick li:not(.empty)::after{content:"›";color:var(--leise);font-size:var(--size-lead)}
+[dir="rtl"] .pick li:not(.empty)::after{content:"‹"}
 
 /* a code is read by a camera: always dark on light, whatever the theme */
-.qr{background:#f6f1e4;border:1px solid var(--rand);border-radius:var(--rund);padding:14px;width:min(70vw,280px);margin:8px auto;
-  box-shadow:var(--dicke)}
+.qr{background:var(--always-light);border:1px solid var(--rand);border-radius:var(--rund);padding:var(--gap-3);width:min(70vw,var(--code));margin:0 auto}
+.qr:empty{display:none}
 .qr svg{display:block;width:100%;height:auto}
-.who{font:600 1.2rem var(--schrift-titel)}
 
-.entry{margin-top:18px}
-.keys{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:auto}
-.keys button{min-height:58px;border-radius:var(--rund);border:1px solid var(--linie-stark);background:var(--flaeche-ruhig);
-  color:var(--text);font:600 1.6rem var(--schrift-titel);cursor:pointer;box-shadow:var(--kantenglanz),var(--dicke)}
+.keys{display:grid;grid-template-columns:repeat(3,1fr);gap:var(--gap-3);margin-top:auto}
+.keys button{min-height:var(--button);border-radius:var(--rund);border:1px solid var(--linie-stark);background:var(--flaeche-ruhig);
+  color:var(--text);font:600 var(--size-title) var(--schrift-titel);cursor:pointer}
 .keys button:active{transform:translateY(1px)}
-.opening{width:100%;max-width:30rem;margin:18vh auto 0;padding:0 1.1rem;display:flex;flex-direction:column;align-items:center;gap:14px;text-align:center;position:absolute;inset-inline:0}
-.themenknopf{align-self:flex-start;min-width:54px;font-size:1.3rem}
+.opening{width:100%;max-width:var(--column);margin:18vh auto 0;padding:0 var(--gap-4);display:flex;flex-direction:column;align-items:center;gap:var(--gap-4);text-align:center;position:absolute;inset-inline:0}
 
 /* a fixed part too: frame material (class "fuss") */
-.toast{position:fixed;z-index:20;left:50%;top:calc(4.8rem + env(safe-area-inset-top));transform:translateX(-50%);
-  max-width:400px;width:calc(100% - 40px);background:var(--flaeche);color:var(--text);border:1px solid var(--rand);border-radius:var(--rund);
-  padding:12px 16px;box-shadow:var(--dicke),var(--schatten-paneel);text-align:center;font-size:.9rem}
+.toast{position:fixed;z-index:20;left:50%;top:calc(var(--bar) + var(--gap-5) + env(safe-area-inset-top));transform:translateX(-50%);
+  max-width:var(--column-list);width:calc(100% - 2 * var(--gap-4));background:var(--flaeche);color:var(--text);border:1px solid var(--linie-stark);border-radius:var(--rund);
+  padding:var(--gap-3) var(--gap-4);min-height:var(--button);display:grid;place-items:center;text-align:center;font-size:var(--size-note)}
 
-/* verification, hand-over, devices */
-.ways{display:flex;flex-direction:column;gap:10px}
-.ways p{color:var(--leise);font-size:.9rem}
-.seg .btn[aria-pressed="true"]{border-color:var(--akzent);color:var(--akzent);box-shadow:inset 0 2px 4px rgba(0,0,0,.35)}
-.fields{display:flex;flex-direction:column;gap:6px}
-.fields .label{margin-top:8px}
-.warn{color:var(--warn)}
-.cam{border-radius:var(--rund);overflow:hidden;border:1px solid var(--rand);background:#14100c;aspect-ratio:3/4;max-height:52vh}
+/* what the camera sees */
+.cam{border-radius:var(--rund);overflow:hidden;background:var(--always-dark);aspect-ratio:3/4;max-height:52vh}
 .cam video{width:100%;height:100%;object-fit:cover;display:block}
 #check-cam video{transform:scaleX(-1)}
-.list li .tag{font-size:.75rem;letter-spacing:.08em;text-transform:uppercase;color:var(--akzent);margin-inline-start:8px}
-.list li .btn.small{min-height:36px;padding:0 12px}
+
 /* short phones: the keypad and its button stay on one screen */
 @media (max-height:700px){
-  .screen{gap:10px}
-  .amount.huge{margin:0 0 6px}
-  .keys{gap:8px}
-  .keys button{min-height:46px}
+  .screen{gap:var(--gap-3)}
+  .amount.huge{margin:0 0 var(--gap-1)}
+  .keys{gap:var(--gap-2)}
+  .keys button{min-height:var(--touch)}
 }
 
 /* A wide screen: the bar at the side, the list of the room beside the open
    item. The same screens, no second design. 900 = app.rooms.wide_from. */
 .screen.beside{display:none}
 @media (min-width:900px){
-  .in-rooms{padding-bottom:.5rem;display:grid;grid-template:auto 1fr / 6rem minmax(0,66rem);justify-content:center;align-items:start}
+  .in-rooms{padding-bottom:var(--gap-2);display:grid;grid-template:auto 1fr / var(--rail) minmax(0,var(--columns));justify-content:center;align-items:start}
   .in-rooms .kopf{grid-area:1/1/2/3;max-width:none}
-  .in-rooms .raeume{grid-area:2/1/3/2;position:sticky;top:5rem;bottom:auto;flex-direction:column;padding:8px 6px;border-radius:var(--rund)}
-  .in-rooms .raeume{flex-wrap:nowrap}
-  .in-rooms .raeume button{flex:none;min-height:64px}
-  .in-rooms .raeume .join-line{order:1;border:0;font-size:12px}
-  .in-rooms #app{grid-area:2/2/3/3;max-width:none;flex-direction:row;align-items:flex-start;justify-content:center;gap:.6rem}
-  .in-rooms .screen.on{flex:1 1 0;max-width:38rem}
-  .in-rooms .screen.beside{display:flex;flex:0 1 24rem;order:-1} /* only where both have room: core/index.js `roomy` */
+  .in-rooms .raeume{grid-area:2/1/3/2;position:sticky;top:calc(var(--bar) + 2 * var(--gap-2));bottom:auto;flex-flow:column nowrap;padding:var(--gap-2) var(--gap-1);border-radius:var(--rund)}
+  .in-rooms .raeume button{flex:none;min-height:calc(var(--button) + var(--gap-2))}
+  .in-rooms .raeume .join-line{order:1;border:0}
+  .in-rooms #app{grid-area:2/2/3/3;max-width:none;flex-direction:row;align-items:flex-start;justify-content:center;gap:var(--gap-2)}
+  .in-rooms .screen.on{flex:1 1 0;max-width:var(--column-open)}
+  .in-rooms .screen.beside{display:flex;flex:0 1 var(--column-list);order:-1} /* only where both have room: core/index.js `roomy` */
 }
 
-/* The calm themes, as on given.money (P06 rules 88-95): an open bar over the
-   clouds (no box, no rivets), light large titles, fields stamped in softly.
-   Once the page is scrolled (core/theme.js) the bar gets a calm surface,
-   because text passes under it. */
-html[data-grund^="ruhig"] .kopf{background:none;box-shadow:none;border:0;border-bottom:1px solid var(--linie);border-radius:0}
-html[data-grund^="ruhig"].rolled .kopf{background:var(--flaeche);border:1px solid var(--rand);border-radius:var(--rund)}
-html[data-grund^="ruhig"] .raeume{background:var(--flaeche);box-shadow:none}
-html[data-grund^="ruhig"] :is(h1,h2,h3){font-weight:500;letter-spacing:0;text-shadow:none}
-html[data-grund^="ruhig"] .kicker{font-weight:600;letter-spacing:.12em}
-html[data-grund^="ruhig"] h1{font-weight:400}
-html[data-grund^="ruhig"] .field{box-shadow:var(--kantenglanz)}
-
-/* „…": what else can be done with a thing, among it reporting it (ADR 0184). */
-.dots{align-self:flex-end;text-align:end}
-.dots>summary{list-style:none;cursor:pointer;display:inline-block;min-width:44px;min-height:32px;line-height:28px;text-align:center;border-radius:8px;color:var(--akzent)}
-.dots>summary::-webkit-details-marker{display:none}
-.dots>div{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;padding:6px 0}
-.choices{border:0;padding:0;margin:0;min-width:0}
-.choice{display:flex;align-items:center;gap:10px;padding:8px 2px;text-align:start}
-
 /* The figures (ADR 0184): three numbers, and curves in one colour, thin, from nought. */
-.stat-top{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:8px}
-.stat-tile{margin:0;display:flex;flex-direction:column;gap:2px}
-.stat-tile strong{font-size:1.35rem;overflow-wrap:anywhere}
-.stat-tile span{font-size:.82rem;color:var(--leise)}
-.curve{margin:0 0 8px}
+.stat-top{display:grid;grid-template-columns:repeat(auto-fit,minmax(var(--tile-wide),1fr));gap:var(--gap-3)}
+.stat-tile{margin:0;display:flex;flex-direction:column}
+.stat-tile strong{font:600 var(--size-title)/var(--line-tight) var(--schrift-titel);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.stat-tile span{font-size:var(--size-small);color:var(--leise)}
+.curve{margin:0}
 .curve svg{display:block;width:100%;height:auto;touch-action:pan-y}
 .curve .base{stroke:var(--leise);stroke-width:1;opacity:.4}
 .curve .line{fill:none;stroke:var(--akzent);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
 .curve .dot{fill:var(--akzent)}
-.curve-numbers summary{min-height:44px;display:flex;align-items:center;cursor:pointer;color:var(--akzent)}
+.curve-numbers summary{color:var(--akzent)}

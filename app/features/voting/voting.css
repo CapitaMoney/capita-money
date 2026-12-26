@@ -1,16 +1,14 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* The voting feature's own look (ADR 0035), on the core's tokens. */
-.vote-choice{display:flex;align-items:center;gap:12px;padding:14px 4px;border-bottom:1px solid var(--linie);font-size:1rem}
-.vote-choice input{width:22px;height:22px;accent-color:var(--akzent)}
-.vote-bar{height:8px;border-radius:4px;background:var(--akzent);margin-top:6px}
-.vote-row{padding:10px 2px;border-bottom:1px solid var(--linie)}
-.vote-row .c{float:right;font-family:var(--schrift-titel);font-variant-numeric:tabular-nums}
+/* The voting feature's own look (ADR 0035). */
+#poll-choices .choice{padding-block:var(--gap-3);border-bottom:1px solid var(--linie)}
+.vote-bar{height:var(--gap-2);border-radius:var(--round);background:var(--akzent);margin-top:var(--gap-2)}
+.vote-row{padding:var(--gap-3) 0;border-bottom:1px solid var(--linie)}
+.vote-row .c{float:right;font-family:var(--schrift-titel);font-weight:600;font-variant-numeric:tabular-nums}
 [dir="rtl"] .vote-row .c{float:left}
 .vote-ok{color:var(--good)}
-.trustee-card{margin-bottom:14px}
-.trustee-card .trustee-step{font-family:var(--schrift-titel);font-size:1.15rem}
+.trustee-card{margin-bottom:var(--gap-4)}
+.trustee-card .trustee-step{font:600 var(--size-lead)/var(--line-tight) var(--schrift-titel)}
 .trustee-card .trustee-out{color:var(--warn)}
-.trustee-card .btn{margin-top:8px}
-.vote-proposal{margin:10px 0 14px;padding:12px 14px;border-inline-start:3px solid var(--akzent);background:var(--feld)}
-.vote-proposal p{margin:4px 0}
-.vote-proposal a{color:var(--akzent);word-break:break-all}
+.vote-proposal{margin:var(--gap-3) 0;padding:var(--gap-3) var(--gap-4);border-inline-start:3px solid var(--akzent);background:var(--flaeche-ruhig)}
+.vote-proposal p{margin:var(--gap-1) 0}
+.vote-proposal a{word-break:break-all}

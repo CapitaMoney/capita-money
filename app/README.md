@@ -51,8 +51,9 @@ The app is a small core and features it loads from one list, `features/list.js`.
 | File | What |
 |---|---|
 | `index.html` | the shell and the core's screens (welcome, name, home, news, you, settings, door, locked, scan) with the slots features fill, the bar with the rooms |
-| `design/css/app.css` | the app's layout; colours, materials and fonts come from the files beside it |
-| `design/` | the "Kontor" design, the same files as the websites – copied from the shared content base by `scripts/sync-design.mjs`, never edited here (except `css/app.css`) |
+| `design/css/measures.css` | the app's one scale: letters, spaces, corners, heights, widths, the few colours of its own (ADR 0185) |
+| `design/css/app.css` | the app's layout; it says no colour and no size, nor do the styles of the features (`tests/looks.test.mjs`) |
+| `design/` | the "Kontor" design, the same files as the websites – copied from the shared content base by `scripts/sync-design.mjs`, never edited here (except `css/app.css` and `css/measures.css`) |
 | `core/theme.js` | the words for the letter sizes, the system bar's colour, the calm bar once the page is scrolled |
 | `core/words.js` | the app's name (SysTr) and the unit's (Given/Givens), set once; texts say `{app}`, `{units}` |
 | `core/lang.js`, `lang/de.json` | the app in English and German (ADR 0047): the language follows the phone; every text is written in English and is its own key; `lang/de.json` holds the German beside it; `npm run lang -- de` lists what is missing |

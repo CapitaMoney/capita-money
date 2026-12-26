@@ -47,7 +47,7 @@ const FILES = ["./", "index.html", "app.js", "opening.js",
   "vendor/qrcode.mjs", "vendor/jsQR.js", "manifest.webmanifest",
   "icons/icon.svg", "icons/icon-192.png",
   // the look (design/): other scripts' letters load when a page needs them
-  "design/css/app.css", "design/css/tokens.css", "design/css/schriften.css", "design/js/designwahl.js",
+  "design/css/app.css", "design/css/measures.css", "design/css/tokens.css", "design/css/schriften.css", "design/js/designwahl.js",
   "design/css/kontor/altpapier.webp",
   "design/css/kontor/bank-guilloche-wolken-hoch.svg",
   "design/css/kontor/bank-guilloche-wolken.svg",

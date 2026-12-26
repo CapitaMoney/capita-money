@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The app wears the same design as the websites ("Kontor"). Its files are kept
 // in one place, the shared content base, and copied here unchanged – never
-// edited here (design/css/app.css alone is the app's own and stays). This repo is built without the content base, so the
+// edited here (design/css/app.css and measures.css alone are the app's own and stay). This repo is built without the content base, so the
 // copy is committed.
 //   node scripts/sync-design.mjs <content base>           copy
 //   node scripts/sync-design.mjs <content base> --check   fail if they differ
