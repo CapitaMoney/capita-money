@@ -83,6 +83,9 @@ pub struct MarketRules {
     pub corner: CornerRules,
     /// `market.tickets.*`.
     pub tickets: TicketRules,
+    /// `market.escrow.keep_ended`: so many seconds after its end the ledger
+    /// forgets a sale, but for one that was given back: that one at once.
+    pub keep_ended: u64,
 }
 
 #[cfg(feature = "rulefile")]
@@ -137,6 +140,7 @@ impl MarketRules {
                 step: m.corner.step.value.0.cents(),
                 seller_file_bytes: u64::from(m.corner.seller_file_bytes.value),
             },
+            keep_ended: m.escrow.keep_ended.value.0.secs(),
             tickets: TicketRules {
                 longest: u16::try_from(longest).map_err(|e| e.to_string())?,
                 off_within: t.off_within.value.0.secs(),

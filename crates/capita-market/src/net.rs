@@ -66,6 +66,9 @@ const OFFERS: usize = 64;
 /// phone that is new asks about every one there is (ADR 0190).
 const SHELVES_AT_ONCE: usize = 8;
 const CHECKS_AT_ONCE: usize = 32;
+/// Questions to one host on their way at once. It answers one after the
+/// other: with more, a slow line would run out of time over the ones before.
+const QUESTIONS_AT_ONCE: usize = 2;
 /// Offers in one answer: about this many bytes, then the rest is asked for
 /// again.
 const OFFERS_BYTES: usize = 1024 * 1024;
@@ -720,6 +723,7 @@ async fn serve_one<C: Connection, K: Keep>(
 #[derive(Debug)]
 pub struct Asking<C> {
     conn: C,
+    turns: Semaphore,
 }
 
 impl<C: Connection> Asking<C> {
@@ -734,7 +738,8 @@ impl<C: Connection> Asking<C> {
         let conn = timeout(DIAL_TIME, transport.dial_public(peer, Public::Market))
             .await
             .map_err(|_| NetError::Timeout)??;
-        Ok(Self { conn })
+        let turns = Semaphore::new(QUESTIONS_AT_ONCE);
+        Ok(Self { conn, turns })
     }
 
     /// Ends the connection.
@@ -757,6 +762,8 @@ impl<C: Connection> Asking<C> {
             finish(&mut w).await;
             read_frame(&mut r, max.max(512).saturating_add(1)).await
         };
+        // The time runs from its turn on.
+        let _turn = self.turns.acquire().await;
         let answer = timeout(ANSWER_TIME, one)
             .await
             .map_err(|_| NetError::Timeout)??;
@@ -827,7 +834,8 @@ impl<C: Connection> Asking<C> {
             let max = OFFERS_BYTES.saturating_add(MAX_OFFER).saturating_add(1024);
             let bytes = self.ask(&ask, None, max).await?.unwrap_or_default();
             let mut came = by_hash(items(&bytes)?.into_iter());
-            came.retain(|h, _| now.contains(h));
+            // What is longer is no offer, and need not be kept to find out.
+            came.retain(|h, b| now.contains(h) && b.len() <= MAX_OFFER);
             if came.is_empty() {
                 // It has none of these; the next ones, perhaps.
                 left.drain(..now.len());
@@ -1060,12 +1068,19 @@ pub async fn copy_all<C: Connection, K: Keep>(
         {
             return Err(Fault::Malformed("heads").into());
         }
-        for some in page.chunks(SHELVES_AT_ONCE) {
+        let mut rest = page.as_slice();
+        while !rest.is_empty() {
             if ledger.now() > end {
                 return Ok(changed);
             }
             let (mut theirs, mut wanted) = (Vec::new(), Vec::new());
             let mut sellers = catalog.sellers().len();
+            // Not more than there is room for: a shelf that turns out bad
+            // takes no good one's place.
+            let room = max_sellers.map_or(SHELVES_AT_ONCE, |m| m.saturating_sub(sellers));
+            let many = room.clamp(1, SHELVES_AT_ONCE).min(rest.len());
+            let (some, more) = rest.split_at(many);
+            rest = more;
             for (account, head) in some.iter().filter(|(a, _)| !skip(a)) {
                 let held = catalog.head(account);
                 let holds = catalog.holds(account);

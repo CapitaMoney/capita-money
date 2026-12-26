@@ -47,6 +47,7 @@ fn text_of_rules() -> String {
             "withoutId": c.without_id.value, "places": c.places.value, "most": c.most.value,
             "step": 1, "sellerFileBytes": c.seller_file_bytes.value, "showIdWithinDays": 60,
         },
+        "keepEndedDays": 30,
         "tickets": { "longestMinutes": 1_440, "offWithinDays": 14 },
         "earningsHoldDays": 14,
         "chainFreshSecs": 60, "chainStaleSecs": 600,

@@ -88,7 +88,7 @@ export function quick(ctx) {
   const say = (words) => { $("#quick-note").textContent = words; };
   /** Photos of this round that did not get here. The note goes on with the next photo; this stays until the round is through. */
   let lost = 0;
-  const missing = (n) => { lost = n; const p = $("#quick-lost"); p.hidden = !n; p.textContent = n ? t("Photos that are missing here: {n}. Take them once more.", { n }) : ""; };
+  const missing = (n) => { lost = n; const p = $("#quick-lost"); p.hidden = !n || !!one; p.textContent = n ? t("Photos that did not arrive: {n}. If a thing is not in the list, take it once more.", { n }) : ""; };
 
   /** `job(alive)`: `alive()` says whether what it does is still wanted. */
   const inLine = (job) => { const mine = life, alive = () => mine === life; return (line = line.then(() => alive() && job(alive)).catch((e) => say(L.plain(e) ?? ""))); };

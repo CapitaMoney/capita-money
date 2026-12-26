@@ -980,9 +980,15 @@ impl World {
         let begun = std::time::Instant::now();
         for i in 0..many {
             // A person does a hundred things a day on the ledger
-            // (`spam.person_per_day`), and a purchase is two.
-            if i % 40 == 39 {
+            // (`spam.person_per_day`), and a claim is one of them.
+            if i % 80 == 79 {
                 self.pass(DAY);
+            }
+            // Lists run out (`market.offers.days`): their sellers look in.
+            if i % 800 == 799 {
+                for seller in goods.iter().map(|g| g.seller).collect::<BTreeSet<_>>() {
+                    self.publishes(seller, vec![], &[]).unwrap();
+                }
             }
             let good = &goods[i % goods.len()];
             let at = self.goods.iter().position(|g| g.id == good.id).unwrap();
@@ -990,7 +996,7 @@ impl World {
                 self.payday();
             }
             let pay = self.orders(buyer, at).unwrap();
-            let sale = self.pays(buyer, at, pay, Fate::Fine);
+            let sale = self.pays(buyer, at, pay, Fate::Silent);
             let (number, seller) = (self.sales[sale].number, good.seller);
             let me = raw(self.people[seller].n);
             assert_ok!(self.says(seller, Trade::sent { number }));
@@ -999,7 +1005,6 @@ impl World {
                 gives.send_key(&me, &pay.order).await.unwrap();
                 assert_eq!(takes.take_keys(&pay.order).await.unwrap(), vec![good.id]);
             });
-            assert_ok!(self.says(buyer, Trade::confirm { number }));
             orders.push((pay.order, good.clone()));
         }
         let bought = begun.elapsed();
@@ -1138,7 +1143,7 @@ impl World {
             .unwrap();
         let item = self.goods[good].id;
         let phone = &self.people[buyer].phone;
-        let half = cut(phone.open_bought(&pay.order, &item), 60);
+        let half = cut(phone.open_bought(&pay.order, &item), 8);
         assert!(self.tokio.block_on(half).is_none());
         println!(
             "film: {:?} pieces there",
