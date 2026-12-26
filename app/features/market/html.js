@@ -390,6 +390,7 @@ const selling = `
     <p id="quick-how"></p>
     <div class="cam" id="quick-cam" hidden><video id="quick-video" playsinline muted aria-label="What the camera sees"></video></div>
     <p class="fine" id="quick-note" role="status"></p>
+    <p id="quick-lost" role="status" hidden></p>
     <button class="btn primary" id="quick-shot" hidden>Take the photo</button>
     <button class="btn" id="quick-on" hidden></button>
     <label class="btn file" id="quick-pick-button"><span>Pick photos</span><input id="quick-pick" type="file" accept="image/*" multiple></label>

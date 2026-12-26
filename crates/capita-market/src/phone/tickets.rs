@@ -324,7 +324,7 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         let here = Arc::new(MemoryFiles::new(bytes));
         let wish = Wish::whole(file.id, bytes, self.hosts.clone());
         fetch(&self.transport, &wish, &here).await?;
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(usize::try_from(bytes).unwrap_or(0));
         WorkKey { file, key }.open_work(item, &*here, &mut out)?;
         Ok(out)
     }
@@ -387,7 +387,7 @@ impl<T: Transport, K: Keep> Phone<T, K> {
     /// forgotten it yet; later the listener has the benefit of the doubt:
     /// time that was paid for does not run out by waiting.
     pub(super) async fn holds(&self, b: &Bought, opened: bool) -> Result<(), Fault> {
-        let within = self.catalog.rules().tickets.off_within;
+        let within = self.catalog.rules().keep_ended;
         match self.paid(b).await {
             Ok((_, sale)) if sale.stage != Stage::Refunded => Ok(()),
             Err(no @ (Fault::NotBought | Fault::OtherPurchase(_))) if !opened => Err(no),

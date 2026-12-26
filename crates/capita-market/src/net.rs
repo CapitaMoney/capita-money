@@ -61,6 +61,14 @@ const MAX_ASK: usize = 4096;
 const PAGE: usize = 500;
 /// Offers asked for at once.
 const OFFERS: usize = 64;
+/// Shelves a device fetches and checks at the same time, and offers it asks
+/// the ledger about: each is several questions one after the other, and a
+/// phone that is new asks about every one there is (ADR 0190).
+const SHELVES_AT_ONCE: usize = 8;
+const CHECKS_AT_ONCE: usize = 32;
+/// Questions to one host on their way at once. It answers one after the
+/// other: with more, a slow line would run out of time over the ones before.
+const QUESTIONS_AT_ONCE: usize = 2;
 /// Offers in one answer: about this many bytes, then the rest is asked for
 /// again.
 const OFFERS_BYTES: usize = 1024 * 1024;
@@ -715,6 +723,7 @@ async fn serve_one<C: Connection, K: Keep>(
 #[derive(Debug)]
 pub struct Asking<C> {
     conn: C,
+    turns: Semaphore,
 }
 
 impl<C: Connection> Asking<C> {
@@ -729,7 +738,8 @@ impl<C: Connection> Asking<C> {
         let conn = timeout(DIAL_TIME, transport.dial_public(peer, Public::Market))
             .await
             .map_err(|_| NetError::Timeout)??;
-        Ok(Self { conn })
+        let turns = Semaphore::new(QUESTIONS_AT_ONCE);
+        Ok(Self { conn, turns })
     }
 
     /// Ends the connection.
@@ -752,6 +762,8 @@ impl<C: Connection> Asking<C> {
             finish(&mut w).await;
             read_frame(&mut r, max.max(512).saturating_add(1)).await
         };
+        // The time runs from its turn on.
+        let _turn = self.turns.acquire().await;
         let answer = timeout(ANSWER_TIME, one)
             .await
             .map_err(|_| NetError::Timeout)??;
@@ -822,7 +834,8 @@ impl<C: Connection> Asking<C> {
             let max = OFFERS_BYTES.saturating_add(MAX_OFFER).saturating_add(1024);
             let bytes = self.ask(&ask, None, max).await?.unwrap_or_default();
             let mut came = by_hash(items(&bytes)?.into_iter());
-            came.retain(|h, _| now.contains(h));
+            // What is longer is no offer, and need not be kept to find out.
+            came.retain(|h, b| now.contains(h) && b.len() <= MAX_OFFER);
             if came.is_empty() {
                 // It has none of these; the next ones, perhaps.
                 left.drain(..now.len());
@@ -1055,29 +1068,51 @@ pub async fn copy_all<C: Connection, K: Keep>(
         {
             return Err(Fault::Malformed("heads").into());
         }
-        for (account, head) in &page {
+        let mut rest = page.as_slice();
+        while !rest.is_empty() {
             if ledger.now() > end {
                 return Ok(changed);
             }
-            if skip(account) {
-                continue;
-            }
-            let held = catalog.head(account);
-            let holds = catalog.holds(account);
-            if !holds && max_sellers.is_some_and(|m| catalog.sellers().len() >= m) {
-                continue;
-            }
-            if held.is_none_or(|h| h < *head || (h == *head && !holds)) {
-                match copy_shelf(from, catalog, ledger, account).await {
-                    Ok(()) => changed = changed.saturating_add(1),
-                    // One bad shelf does not keep the others away.
-                    Err(MarketError::Fault(Fault::NotNow)) => return Err(Fault::NotNow.into()),
-                    Err(MarketError::Net(e)) => return Err(e.into()),
-                    Err(e) => tracing::debug!("shelf of {} left: {e}", hex(account)),
+            let (mut theirs, mut wanted) = (Vec::new(), Vec::new());
+            let mut sellers = catalog.sellers().len();
+            // Not more than there is room for: a shelf that turns out bad
+            // takes no good one's place.
+            let room = max_sellers.map_or(SHELVES_AT_ONCE, |m| m.saturating_sub(sellers));
+            let many = room.clamp(1, SHELVES_AT_ONCE).min(rest.len());
+            let (some, more) = rest.split_at(many);
+            rest = more;
+            for (account, head) in some.iter().filter(|(a, _)| !skip(a)) {
+                let held = catalog.head(account);
+                let holds = catalog.holds(account);
+                if !holds && max_sellers.is_some_and(|m| sellers >= m) {
+                    continue;
+                }
+                theirs.push(account);
+                if held.is_none_or(|h| h < *head || (h == *head && !holds)) {
+                    wanted.push(account);
+                    sellers = sellers.saturating_add(usize::from(!holds));
                 }
             }
+            let copies = wanted.iter().map(|a| copy_shelf(from, catalog, ledger, a));
+            let copied = n0_future::join_all(copies).await;
+            let mut broken = None;
+            for (account, copy) in wanted.iter().zip(copied) {
+                match copy {
+                    Ok(()) => changed = changed.saturating_add(1),
+                    Err(e @ (MarketError::Fault(Fault::NotNow) | MarketError::Net(_))) => {
+                        broken = broken.or(Some(e));
+                    }
+                    // One bad shelf does not keep the others away.
+                    Err(e) => tracing::debug!("shelf of {} left: {e}", hex(*account)),
+                }
+            }
+            if let Some(e) = broken {
+                return Err(e);
+            }
             if photos {
-                copy_photos(from, catalog, account).await?;
+                for account in theirs {
+                    copy_photos(from, catalog, account).await?;
+                }
             }
         }
         after = page.last().map(|(a, _)| *a);
@@ -1126,17 +1161,22 @@ pub(crate) async fn checked_offers<C: Connection, K: Keep>(
     let mut offers = from.offers(account, &catalog.missing(signed)).await?;
     // A digital work that is not in the registry is left out; a thing that
     // carries the id of one too.
-    let mut refused = Vec::new();
+    let (mut refused, mut read) = (Vec::new(), Vec::new());
     for (hash, bytes) in &offers {
-        let Ok(offer) = Offer::from_bytes(bytes) else {
-            refused.push(*hash);
-            continue;
-        };
-        match ledger.work(&offer, &seller).await {
-            Ok(()) => {}
-            // Something outside the corner without an ID: no part of the list.
-            Err(e @ (Fault::NotNow | Fault::MayNotSell)) => return Err(e.into()),
+        match Offer::from_bytes(bytes) {
+            Ok(offer) => read.push((*hash, offer)),
             Err(_) => refused.push(*hash),
+        }
+    }
+    for some in read.chunks(CHECKS_AT_ONCE) {
+        let asked = some.iter().map(|(_, offer)| ledger.work(offer, &seller));
+        for ((hash, _), said) in some.iter().zip(n0_future::join_all(asked).await) {
+            match said {
+                Ok(()) => {}
+                // Something outside the corner without an ID: no part of the list.
+                Err(e @ (Fault::NotNow | Fault::MayNotSell)) => return Err(e.into()),
+                Err(_) => refused.push(*hash),
+            }
         }
     }
     offers.retain(|h, _| !refused.contains(h));

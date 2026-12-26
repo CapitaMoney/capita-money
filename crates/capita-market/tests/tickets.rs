@@ -697,14 +697,19 @@ async fn time_left_outlives_the_ledgers_memory() {
     assert_eq!(code(c.buys.listening(&order).await), back);
     c.chain.values.lock().unwrap().insert(at.clone(), number);
     c.buys.hear(&order, &c.item(0), 0, 1).await.unwrap();
+    // Nor can it after two weeks: a complaint may take that long.
     c.later(15 * DAY);
+    let number = forgotten().unwrap();
+    assert_eq!(code(c.buys.listening(&order).await), back);
+    c.chain.values.lock().unwrap().insert(at.clone(), number);
+    c.later(16 * DAY);
     forgotten().unwrap();
     assert_eq!(c.buys.listening(&order).await.unwrap().left, 0);
     // Bought, fetched, never begun.
     let c = Club::new(16).await;
     let order = c.listener().await;
     c.buys.listening(&order).await.unwrap();
-    c.later(15 * DAY);
+    c.later(31 * DAY);
     let at = capita_chat_net::live::entry2("Market", "Orders", &c.seller.account, &order);
     c.chain.values.lock().unwrap().remove(&at).unwrap();
     assert_eq!(c.buys.listening(&order).await.unwrap().left, 3_600);

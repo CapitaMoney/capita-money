@@ -155,7 +155,11 @@ impl<T: Transport, K: Keep> Phone<T, K> {
     ) -> Result<Vec<u8>, MarketError> {
         let bought = self.one_bought(order)?;
         let name = opened_name(order, item);
-        self.holds(&bought, self.keep.has(&name)).await?;
+        // The seller sends a key for what is paid alone: who has one and opens
+        // the work months later, when the ledger has forgotten the sale, has
+        // bought it all the same.
+        let had = self.keep.has(&name) || !self.keys_to(&bought, item).is_empty();
+        self.holds(&bought, had).await?;
         let mut last: MarketError = Fault::Ticket("waiting").into();
         let mut net = None;
         let mut tried: Vec<String> = Vec::new();
@@ -223,7 +227,9 @@ impl<T: Transport, K: Keep> Phone<T, K> {
             .open(0, &piece)
             .map_err(|_| Fault::Malformed("work key"))?;
         fetch(&self.transport, &all, &here).await?;
-        let mut out = Vec::new();
+        // All at once: a buffer that grows needs up to three times the work,
+        // and what a browser's module took it never gives back (ADR 0190).
+        let mut out = Vec::with_capacity(usize::try_from(bytes).unwrap_or(0));
         key.open_work(item, &*here, &mut out)?;
         Ok(out)
     }

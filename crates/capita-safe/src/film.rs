@@ -1419,6 +1419,13 @@ fn lay(
         }
     }
     let mut out = ftyp;
+    // All of it at once: a buffer that grows needs up to three times the
+    // film, more than a small phone has (ADR 0190).
+    let more = all.saturating_add(count(moov.len())).saturating_add(8);
+    let more = usize::try_from(more).unwrap_or(usize::MAX);
+    if out.try_reserve_exact(more).is_err() {
+        return Err(Refusal::too_much("bytes in a film"));
+    }
     out.extend_from_slice(&moov);
     out.extend_from_slice(&small(all.saturating_add(8)).to_be_bytes());
     out.extend_from_slice(b"mdat");

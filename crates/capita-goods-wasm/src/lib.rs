@@ -208,10 +208,13 @@ fn leaf(nr: usize, wide: u32) -> Result<Vec<u8>, Said> {
 
 fn answer(head: &Value, files: impl IntoIterator<Item = Vec<u8>>) -> Vec<u8> {
     let head = head.to_string();
-    let mut out = u32::try_from(head.len())
-        .unwrap_or(0)
-        .to_le_bytes()
-        .to_vec();
+    let files: Vec<Vec<u8>> = files.into_iter().collect();
+    let all = files
+        .iter()
+        .map(Vec::len)
+        .fold(head.len(), usize::saturating_add);
+    let mut out = Vec::with_capacity(all.saturating_add(4));
+    out.extend_from_slice(&u32::try_from(head.len()).unwrap_or(0).to_le_bytes());
     out.extend_from_slice(head.as_bytes());
     for f in files {
         out.extend_from_slice(&f);

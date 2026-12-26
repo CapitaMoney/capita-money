@@ -64,6 +64,8 @@ export const RULES = Object.freeze({
     /** All files of such a seller (bytes). */
     sellerFileBytes: 500000000,
   }),
+  /** Days after its end in which the ledger still knows a sale that went well (`market.escrow.keep_ended`). */
+  keepEndedDays: 30,
   /** Listening tickets (`market.tickets.*`, ADR 0154). */
   tickets: Object.freeze({
     /** Proposed to a seller: minutes, and cents. */

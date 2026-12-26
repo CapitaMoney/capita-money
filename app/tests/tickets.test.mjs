@@ -85,6 +85,7 @@ test("the values are those of rules/alpha.toml", () => {
   assert.equal(t.price, Math.round(Number(value("market.tickets.price")) * 100));
   assert.equal(`${t.longestMinutes / 60} hours`, value("market.tickets.longest"));
   assert.equal(`${t.offWithinDays} days`, value("market.tickets.off_within"));
+  assert.equal(`${RULES.keepEndedDays} days`, value("market.escrow.keep_ended"));
   assert.equal(RULES.formats.listen_kbps, value("formats.sound.listen_kbps"));
 });
 

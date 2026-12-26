@@ -96,6 +96,7 @@ fn word(bytes: &[u8]) -> String {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RulesText {
+    keep_ended_days: u32,
     open: bool,
     days: u32,
     most: usize,
@@ -146,6 +147,7 @@ pub fn rules(text: &str) -> Result<(MarketRules, u32, u32), Problem> {
     let r: RulesText = serde_json::from_str(text)?;
     let line = |w: &String| Pattern::read(w).ok_or_else(|| app(w));
     let rules = MarketRules {
+        keep_ended: u64::from(r.keep_ended_days).saturating_mul(86_400),
         open: r.open,
         days: r.days,
         most: r.most,

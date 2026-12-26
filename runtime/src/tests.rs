@@ -19,6 +19,7 @@ mod corner;
 mod market;
 mod petition;
 mod ratings;
+mod rehearsal;
 
 use crate::{
     configs::MembershipPeriod,

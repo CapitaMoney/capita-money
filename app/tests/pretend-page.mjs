@@ -26,7 +26,7 @@ export class Part {
 export const wait = (ms = 5) => new Promise((r) => setTimeout(r, ms));
 
 /** `open`: the market; `countries`, `find`, `lookAt`, `selling`: what the room asks and may answer late. */
-export async function room({ countries = async () => ["AF", "DE"], find = async () => null, lookAt = async () => {}, selling: how = async () => "freely", publishing = 0, open = false } = {}) {
+export async function room({ countries = async () => ["AF", "DE"], find = async () => null, lookAt = async () => {}, selling: how = async () => "freely", publishing = 0, open = false, drafts = new Map() } = {}) {
   const parts = new Map(), $ = (sel) => {
     if (!parts.has(sel)) parts.set(sel, Object.assign(new Part(), { picks: ["#sell-country", "#sell-way", "#sell-category"].includes(sel) }));
     return parts.get(sel);
@@ -38,7 +38,7 @@ export async function room({ countries = async () => ["AF", "DE"], find = async 
   });
   const market = "../features/market/";
   const [{ look }, { selling }, { quick }, { RULES }, { categoriesOf }] = await Promise.all(["look", "sell", "quick", "rules", "logic"].map((n) => import(`${market}${n}.js`)));
-  const kept = new Map([["last", JSON.stringify({ country: "DE", place: "Freiburg", way: "pick-up" })]]), drafts = new Map(), published = [];
+  const kept = new Map([["last", JSON.stringify({ country: "DE", place: "Freiburg", way: "pick-up" })]]), published = [];
   let screen = "", ctl = null;
   const screens = {}, core = {
     store: { get: (k) => kept.get(k) ?? null, set: (k, v) => kept.set(k, v), del: (k) => kept.delete(k) },
@@ -48,11 +48,12 @@ export async function room({ countries = async () => ["AF", "DE"], find = async 
     go(n) { ctl?.abort(); screen = n; screens[n]?.(); },
   };
   let photos = 0;
-  const engine = async () => ({
+  const now = {
     addPhoto: async (f) => { await wait(f.ms ?? 0); return { photo: { sha256: f.name, bytes: 1 }, data: new Uint8Array([++photos]) }; },
     lookOver: async () => null, selling: how, publish: async (offers, bytes) => { await wait(publishing); published.push({ offers, bytes }); },
     own: async () => { await wait(20); return []; }, corner: async () => null, until: async () => undefined, sales: async () => [],
-  });
+  };
+  const engine = async () => now;
   const store = {
     list: async () => { await wait(2); return [...drafts.values()].map((d) => structuredClone(d)).sort((a, b) => b.at - a.at); },
     keep: async (d) => { await wait(1); drafts.set(d.id, structuredClone(d)); },
@@ -67,7 +68,7 @@ export async function room({ countries = async () => ["AF", "DE"], find = async 
   const camera = quick({ ...ctx, blank: sell.blank, hear: sell.hear, through: sell.through, rest: sell.rest });
   Object.assign(screens, sell.render, camera.render);
   return {
-    $, drafts, store, published, sell, camera, go: core.go, screen: () => screen,
+    $, drafts, store, published, sell, camera, engine, go: core.go, engineIs: (other) => Object.assign(now, other), screen: () => screen,
     all: () => [...drafts.values()].sort((a, b) => a.at - b.at),
     async photo(...files) { $("#quick-pick").files = files; await $("#quick-pick").does("change"); },
     async number(n) { $("#quick-number").value = n; await $("#quick-type").does("submit"); await wait(20); },
