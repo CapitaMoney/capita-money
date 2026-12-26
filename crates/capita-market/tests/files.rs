@@ -33,6 +33,7 @@ use capita_market::banned::Reason;
 use capita_market::catalog::{Catalog, FolderKeep, Keep as _, MemoryKeep};
 use capita_market::chain::Seller;
 use capita_market::files::FileGate;
+use capita_market::net::MarketError;
 use capita_market::notice::Notice;
 use capita_market::offer::{FileRef, Offer};
 use capita_market::order::{keys_of, keys_text, About, Answer, Reply, Secret, WorkKey};
@@ -483,7 +484,16 @@ async fn a_work_is_locked_offered_given_and_its_key_goes_to_who_paid() {
         )
     };
     let sells = open(&keep);
-    let (buys, bt) = phone(&net, &chain, 2, &h.hop);
+    let (bt, had) = (net.transport([2; 32]), Arc::new(MemoryKeep::default()));
+    let there = vec![h.hop.clone()];
+    let buys = Phone::new(
+        bt.clone(),
+        there,
+        had.clone(),
+        rules(),
+        AUDIENCE,
+        chain.ledger(),
+    );
     let work: Vec<u8> = (0..2 * PIECE + 5)
         .map(|i| u8::try_from(i % 251).unwrap())
         .collect();
@@ -621,6 +631,58 @@ async fn a_work_is_locked_offered_given_and_its_key_goes_to_who_paid() {
     let mut opened = Vec::new();
     key.open(&offer, &*here, &mut opened).unwrap();
     assert!(opened == work);
+
+    // The library: without a key it waits, with it the work opens.
+    let id = |code: &str, about: &str, e: MarketError| {
+        assert_eq!(
+            (e.code(), e.to_string().contains(about)),
+            (code, true),
+            "{e}"
+        );
+    };
+    let none = buys.open_bought(&p.order, &item).await.unwrap_err();
+    id("ticket", "waiting", none);
+    assert_eq!(buys.take_keys(&p.order).await.unwrap(), vec![item]);
+    assert_eq!(buys.size_of(&p.order, &item).unwrap(), Some(own.file.bytes));
+    assert!(buys.on_its_way().is_none());
+    assert!(buys.open_bought(&p.order, &item).await.unwrap() == work);
+    assert!(buys.on_its_way().is_none(), "nothing is held afterwards");
+    let not_mine = buys.open_bought(&[9; 32], &item).await.unwrap_err();
+    assert_eq!(not_mine.code(), "gone");
+    let other_work = buys.open_bought(&p.order, &[9; 32]).await.unwrap_err();
+    id("ticket", "waiting", other_work);
+
+    // Worse keys that come later take nothing away: of another file, and one
+    // that opens nothing.
+    let bad = |file: FileRef, key: FileKey| WorkKey { file, key }.text();
+    let wrong = [
+        bad(second.file, second.key.clone()),
+        bad(own.file, second.key.clone()),
+    ];
+    for text in wrong {
+        let reply = Reply {
+            about: About::Key,
+            at: NOW + 5,
+            text,
+        };
+        sells.answer(me, &p.order, &reply).await.unwrap();
+    }
+    assert_eq!(buys.take_keys(&p.order).await.unwrap(), vec![item]);
+    assert!(buys.open_bought(&p.order, &item).await.unwrap() == work);
+
+    // Given back: it does not open any more, and forgotten nothing is left.
+    chain.buy(7, &stage(Stage::Refunded));
+    let back = buys.open_bought(&p.order, &item).await.unwrap_err();
+    id("ticket", "refunded", back);
+    buys.forget(&p.order);
+    assert_eq!(buys.has_keys_of(&p.order).unwrap_err(), Fault::Gone);
+    let left = had.names();
+    assert!(
+        !left
+            .iter()
+            .any(|n| n.starts_with("g-") || n.starts_with("u-")),
+        "{left:?}"
+    );
 }
 
 /// Says it has every file it ever heard of, and has none.

@@ -42,6 +42,7 @@
 
 pub mod drawing;
 pub mod film;
+pub mod inside;
 pub mod music;
 pub mod office;
 pub mod picture;

@@ -332,6 +332,39 @@ impl MarketPhone {
         self.door.own_file(&item).await.map_err(problem)
     }
 
+    /// [`Door::take_keys`]. The keys are in the phone's store when it answers.
+    #[wasm_bindgen(js_name = takeKeys)]
+    pub async fn take_keys(&self, order: String) -> Result<String, JsValue> {
+        let done = self.door.take_keys(&order).await;
+        self.done(done).await
+    }
+
+    /// [`Door::keys_of`]
+    #[wasm_bindgen(js_name = keysOf)]
+    pub fn keys_of(&self, order: &str) -> Result<String, JsValue> {
+        self.door.keys_of(order).map_err(problem)
+    }
+
+    /// [`Door::open_bought`]
+    #[wasm_bindgen(js_name = openBought)]
+    pub async fn open_bought(&self, order: String, item: String) -> Result<Vec<u8>, JsValue> {
+        let done = self.door.open_bought(&order, &item).await;
+        self.done(done).await
+    }
+
+    /// [`Door::on_its_way`]
+    #[wasm_bindgen(js_name = onItsWay)]
+    #[must_use]
+    pub fn on_its_way(&self) -> String {
+        self.door.on_its_way()
+    }
+
+    /// [`Door::let_go`]
+    #[wasm_bindgen(js_name = letGo)]
+    pub fn let_go(&self) {
+        self.door.let_go();
+    }
+
     /// [`Door::listening`]. The ring is in the phone's store when it answers.
     pub async fn listening(&self, order: String) -> Result<String, JsValue> {
         let done = self.door.listening(&order).await;

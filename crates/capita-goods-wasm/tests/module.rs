@@ -137,3 +137,18 @@ fn a_work_becomes_its_listening_copy() {
     let (head, _) = ask(&ask_for, &[b"no sound"]);
     assert_eq!(head["refused"]["code"], "other-sound");
 }
+
+#[test]
+fn a_bought_file_tells_what_it_is() {
+    let (head, work) = ready("Song.wav", &wav());
+    let size = usize::try_from(head["good"]["files"][0]["bytes"].as_u64().unwrap()).unwrap();
+    let (head, rest) = ask(&json!({ "op": "inside" }), &[&work[..size]]);
+    assert_eq!(head["inside"]["ending"], "mp3");
+    assert_eq!(head["inside"]["chapters"], json!([]));
+    assert!(rest.is_empty());
+    let (head, _) = ask(
+        &json!({ "op": "inside" }),
+        &[b"<html><script>x()</script></html>"],
+    );
+    assert!(head["refused"]["code"].is_string(), "{head}");
+}

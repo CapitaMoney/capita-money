@@ -950,6 +950,52 @@ impl<T: Transport, K: Keep> Door<T, K> {
         Ok(self.phone.own_file(&bytes(item)?).await?)
     }
 
+    /// Takes the keys a seller sent for a purchase and keeps them; `{ item:
+    /// size of the locked file }` for each work that has one.
+    ///
+    /// # Errors
+    /// As [`Phone::take_keys`].
+    pub async fn take_keys(&self, order: &str) -> Result<String, Problem> {
+        self.phone.take_keys(&bytes(order)?).await?;
+        self.keys_of(order)
+    }
+
+    /// As [`Door::take_keys`], from what is kept alone.
+    ///
+    /// # Errors
+    /// Not ordered on this phone.
+    pub fn keys_of(&self, order: &str) -> Result<String, Problem> {
+        let order = bytes(order)?;
+        let mut out = serde_json::Map::new();
+        for item in self.phone.has_keys_of(&order)? {
+            out.insert(hex(&item), self.phone.size_of(&order, &item)?.into());
+        }
+        Ok(Value::from(out).to_string())
+    }
+
+    /// A bought work, opened.
+    ///
+    /// # Errors
+    /// As [`Phone::open_bought`].
+    pub async fn open_bought(&self, order: &str, item: &str) -> Result<Vec<u8>, Problem> {
+        Ok(self
+            .phone
+            .open_bought(&bytes(order)?, &bytes(item)?)
+            .await?)
+    }
+
+    /// How much of the bought file that is on its way is here: `[pieces,
+    /// all]`, or null.
+    #[must_use]
+    pub fn on_its_way(&self) -> String {
+        json!(self.phone.on_its_way()).to_string()
+    }
+
+    /// Forgets the bought file that was on its way.
+    pub fn let_go(&self) {
+        self.phone.let_go();
+    }
+
     /// A bought listening ticket: `{ left, begun, songs: [{ seller, hash,
     /// offer, way, pieces }] }`, `left` in seconds.
     ///

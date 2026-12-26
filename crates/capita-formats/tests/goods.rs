@@ -13,6 +13,7 @@
 #[path = "../../capita-safe/tests/samples/mod.rs"]
 mod samples;
 
+use capita_formats::inside::inside;
 use capita_formats::{audiobook, listening, make, Beside, Good, Kind, Role, Rules, Said};
 use capita_hostile::{feed, rounds};
 use capita_safe::zipped::{unzip, zip, Piece, USUAL};
@@ -227,6 +228,16 @@ fn lessons_become_one_audiobook() {
     assert_eq!(good.files[0].role, Role::Work);
     let work = file(&good, Role::Work);
     assert!(holds(work, "CHAP") && holds(work, "CTOC"));
+    // What a player shows of it.
+    let shown = inside(work).unwrap();
+    assert_eq!(
+        (shown.ending.as_str(), shown.title.as_deref()),
+        ("mp3", Some("Course"))
+    );
+    let titles: Vec<&str> = shown.chapters.iter().map(|c| c.title.as_str()).collect();
+    assert_eq!(titles, ["One", "Two", "Three"]);
+    let at: Vec<u32> = shown.chapters.iter().map(|c| c.at / 1_000).collect();
+    assert_eq!(at, [0, 40, 80]);
     // too large for one file: cut between the chapters
     let mut small = rules();
     small.file_bytes = 200_000 + u32::try_from(work.len()).unwrap() / 2;
@@ -238,6 +249,54 @@ fn lessons_become_one_audiobook() {
     let no = audiobook(&mixed, &beside, &rules()).unwrap_err();
     assert_eq!(no.code, "chapters-differ");
     assert!(no.words.contains("Odd"));
+}
+
+/// The tag of a stranger: lengths that lead nowhere, letters without end.
+#[test]
+fn a_player_reads_no_further_than_the_notes_go() {
+    let sound = file(&done("a.wav", &wav(22_050, 1, 1.0, 300.0)), Role::Work).to_vec();
+    let from = 10
+        + sound[6..10]
+            .iter()
+            .fold(0usize, |n, b| (n << 7) | usize::from(*b));
+    let frame = |name: &[u8], size: u32, inside: &[u8]| {
+        [name, &size.to_be_bytes(), &[0, 0], inside].concat()
+    };
+    let with = |body: Vec<u8>| {
+        let n = body.len();
+        let long = [21, 14, 7, 0].map(|s| u8::try_from((n >> s) & 0x7f).unwrap());
+        [b"ID3\x03\0\0".as_slice(), &long, &body, &sound[from..]].concat()
+    };
+    let title = |t: &[u8]| frame(b"TIT2", u32::try_from(t.len()).unwrap(), t);
+    let shown = |body: Vec<u8>| inside(&with(body));
+    assert_eq!(
+        shown(title(b"\0Caf\xe9\0more")).unwrap().title.as_deref(),
+        Some("Caf\u{e9}")
+    );
+    let long = [b"\0".as_slice(), &[b'x'; 9_000]].concat();
+    assert_eq!(shown(title(&long)).unwrap().title.unwrap().len(), 250);
+    // one byte of a letter, an order without letters, nothing at all
+    for t in [&b"\x01\xff\xfeA"[..], b"\x01\xff", b"\x01", b"", b"\x07abc"] {
+        assert_eq!(shown(title(t)).unwrap().title, None);
+    }
+    for c in [
+        &b"no end"[..],
+        b"c0\0",
+        b"c0\0\0\0\0\x05",
+        b"c0\0\0\0\0\x05\0\0\0\x09",
+    ] {
+        let body = frame(b"CHAP", u32::try_from(c.len()).unwrap(), c);
+        let got = shown(body).unwrap().chapters;
+        assert!(got.iter().all(|c| c.title.is_empty()), "{got:?}");
+    }
+    assert!(shown(frame(b"TIT2", u32::MAX, b"\0a")).is_err());
+}
+
+#[test]
+fn a_table_is_told_from_a_text() {
+    let kind = |b: &[u8]| inside(b).unwrap().ending;
+    assert_eq!(kind(b"name,price\nTea,3\n"), "csv");
+    assert_eq!(kind(b"Dear Ada,\nit is raining, and I read.\n"), "txt");
 }
 
 fn photo(wide: u32, high: u32) -> DynamicImage {
@@ -611,6 +670,13 @@ fn a_lesson_with_subtitles() {
     assert!(holds(file(&good, Role::Work), "Hello"));
     assert!(!holds(file(&good, Role::Work), "secret"));
     assert!(file(&good, Role::Subtitles("en".into())).starts_with(b"WEBVTT"));
+    let shown = inside(file(&good, Role::Work)).unwrap();
+    assert_eq!(shown.ending, "mp4");
+    assert_eq!(shown.subtitles[0].lang, "en");
+    assert_eq!(
+        shown.subtitles[0].vtt.as_bytes(),
+        file(&good, Role::Subtitles("en".into()))
+    );
     let no = |language: &str, words: &str| {
         let beside = Beside {
             subtitles: vec![language.into()],
