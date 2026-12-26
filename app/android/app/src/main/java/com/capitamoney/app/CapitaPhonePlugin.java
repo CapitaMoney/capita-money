@@ -10,21 +10,34 @@
 // certificate) asked. The service checks it offline (crates/capita-attest);
 // nothing is asked of Google, so phones without Google services work too.
 // The session key then signs the request digest and is deleted.
+//
+// Also here: saving a copy of a bought file (docs/adr/0183), which the web
+// view cannot do. Android's own screen asks where; the app gets no right to
+// any other file.
 
 package com.capitamoney.app;
 
+import android.app.Activity;
+import android.content.Intent;
+import android.net.Uri;
 import android.os.Build;
+import android.provider.DocumentsContract;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.security.keystore.StrongBoxUnavailableException;
 import android.util.Base64;
 
+import androidx.activity.result.ActivityResult;
+
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
+import java.io.IOException;
+import java.io.OutputStream;
 import java.security.KeyPairGenerator;
 import java.security.KeyStore;
 import java.security.PrivateKey;
@@ -91,5 +104,76 @@ public class CapitaPhonePlugin extends Plugin {
         } catch (Exception e) {
             call.reject("Signing failed: " + e.getMessage(), "sign-failed");
         }
+    }
+
+    /** The copy that is being written, and where. */
+    private OutputStream copy;
+    private Uri copyAt;
+
+    /** Asks where a copy goes (`name`, `mime`). Answers { chosen }: false when the person changed their mind. */
+    @PluginMethod
+    public void saveFile(PluginCall call) {
+        String name = call.getString("name");
+        if (name == null || name.isEmpty()) { call.reject("No name.", "no-name"); return; }
+        Intent ask = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType(call.getString("mime", "application/octet-stream"))
+            .putExtra(Intent.EXTRA_TITLE, name);
+        try {
+            startActivityForResult(call, ask, "copyChosen");
+        } catch (android.content.ActivityNotFoundException e) {
+            call.reject("This phone has no place for files.", "no-files");
+        }
+    }
+
+    @ActivityCallback
+    private void copyChosen(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        Intent data = result.getData();
+        Uri at = result.getResultCode() == Activity.RESULT_OK && data != null ? data.getData() : null;
+        JSObject out = new JSObject();
+        out.put("chosen", at != null);
+        if (at == null) { call.resolve(out); return; }
+        try {
+            endCopy(false);
+            copyAt = at;
+            copy = getContext().getContentResolver().openOutputStream(at, "w");
+            if (copy == null) throw new IOException("no stream");
+            call.resolve(out);
+        } catch (Exception e) {
+            endCopy(false);
+            call.reject("Not saved: " + e.getMessage(), "not-saved");
+        }
+    }
+
+    /** The next piece of the copy (`data`, base64). */
+    @PluginMethod
+    public void savePiece(PluginCall call) {
+        String data = call.getString("data");
+        if (copy == null || data == null) { call.reject("Nothing to write to.", "not-saved"); return; }
+        try {
+            copy.write(Base64.decode(data, Base64.DEFAULT));
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("Not saved: " + e.getMessage(), "not-saved");
+        }
+    }
+
+    /** The copy is whole (`whole`), or what is there of it goes. */
+    @PluginMethod
+    public void saveEnd(PluginCall call) {
+        boolean whole = Boolean.TRUE.equals(call.getBoolean("whole", false));
+        if (endCopy(whole) || !whole) call.resolve(); else call.reject("Not saved.", "not-saved");
+    }
+
+    private boolean endCopy(boolean whole) {
+        boolean good = copy != null;
+        try { if (copy != null) copy.close(); } catch (IOException e) { good = false; }
+        if (copyAt != null && !(whole && good)) {
+            try { DocumentsContract.deleteDocument(getContext().getContentResolver(), copyAt); } catch (Exception e) { /* the person sees it and can delete it */ }
+        }
+        copy = null;
+        copyAt = null;
+        return good;
     }
 }

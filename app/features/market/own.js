@@ -24,7 +24,7 @@ export function owning(ctx) {
   let ticket = null; // the listening ticket that is open: { order, offer, … }
 
   const titleOf = (w) => w.title ?? t("Part {n}", { n: w.nr });
-  const size = (bytes) => t("{n} MB", { n: Math.max(0.1, bytes / 1e6).toFixed(1).replace(".", W.decimal) });
+  const size = (bytes) => t("{n} MB", { n: Math.max(0.1, bytes / 1e6).toFixed(1).replace(".", W.decimal) }).replace(" ", "\u00a0");
 
   // ------------------------------------------------------------ the list
 
