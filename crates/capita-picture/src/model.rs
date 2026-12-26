@@ -88,10 +88,7 @@ impl Matrix {
         for first in (0..rows).step_by(4) {
             let count = (rows - first).min(4);
             for k in 0..count {
-                self.row(
-                    first + k,
-                    &mut four[k * self.wide..(k + 1) * self.wide],
-                );
+                self.row(first + k, &mut four[k * self.wide..(k + 1) * self.wide]);
             }
             for (from, to) in x.chunks_exact(self.wide).zip(out.chunks_exact_mut(rows)) {
                 for k in 0..count {
@@ -414,7 +411,10 @@ impl Words {
         let mut near = vec![0f32; self.list.len()];
         self.near.times(picture, None, &mut near);
         let top = near.iter().copied().fold(f32::MIN, f32::max);
-        let shares: Vec<f32> = near.iter().map(|n| ((n - top) * self.sharp).exp()).collect();
+        let shares: Vec<f32> = near
+            .iter()
+            .map(|n| ((n - top) * self.sharp).exp())
+            .collect();
         let all: f32 = shares.iter().sum();
         let mut out: Vec<(usize, f32)> = shares.iter().map(|s| s / all).enumerate().collect();
         out.sort_by(|a, b| b.1.total_cmp(&a.1));

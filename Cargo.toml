@@ -284,6 +284,9 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.miniz_oxide]
 opt-level = 3
+# The picture model of the market: hundreds of millions of steps a photo.
+[profile.dev.package.capita-picture]
+opt-level = 3
 # A backup's passphrase (hosting kit): slow on purpose, minutes unoptimised.
 [profile.dev.package.scrypt]
 opt-level = 3
