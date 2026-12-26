@@ -8,13 +8,13 @@ Files could be bought, and their keys arrived, but nothing in the app opened the
 ## Decision
 **Four screens in the room Market.** `library` lists the works, one row each, those of a package too, and the tickets. `player` plays sound. `viewer` shows pictures, films and text. `ticket` lists the songs of a listening ticket.
 
-**The keys are kept as soon as they come** (`phone/library.rs`). Hosts drop the letters of a sale some time after its end, so every round of the market asks for keys that are still missing. Up to eight answers of a seller are kept for a purchase. A key that has opened its work stays the first one: what a seller sends later cannot take a work away.
+**The keys are kept as soon as they come** (`phone/library.rs`). Hosts drop the letters of a sale some time after its end, so the app asks for missing keys with every round of the market, when an answer is shown, and when it looks what is new. All answers a host holds are kept. A key that has opened its work stays the first one: what a seller sends later cannot take a work away. A key that does not open is found out by the first piece of the file, and then the hosts are asked for a better one.
 
-**A file is fetched when it is opened, and stays.** The locked file comes from the hosts in pieces, a break costs only what is missing, and it is opened by the module. Its size is held to the rules before anything is fetched. It then lies in the market's store on the phone and opens without a network. It goes when the person takes it off the phone (asked for twice), when the purchase was given back, or with the account.
+**A file is fetched when it is opened, and stays.** The locked file comes from the hosts in pieces, a break costs only what is missing, and it is opened by the module. Its size is held to the rules before anything is fetched. It then lies in the market's store on the phone and opens without a network. It goes when the person takes it off the phone (asked for twice), when the purchase was given back, or with the account. That something was given back is noted on the phone, because the ledger forgets it after a while. A purchase that was stopped before it was paid stands nowhere. The list shows at once what the phone knows, then what the ledger says.
 
 **Nothing is shown before the safety check** (ADR 0161). The check runs in a worker of its own and says what a file is; the name the seller gave is not asked. The same pass reads what a player shows beside it, which browsers do not read: title, maker and chapters of an MP3, subtitles of a film (`capita-formats`, `inside.rs`).
 
-**How a stranger's file is shown** (`shown.js`): pictures and drawings as `<img>`, films as `<video>` with their subtitles as tracks, sound as `<audio>`. In these the browser runs no script and loads nothing from outside. Text is set as text, 20,000 letters at a time. Nothing of a file becomes part of the page. Hosts that links lead to are named. No frame is needed for these kinds; the closed-off frame comes with books and PDF.
+**How a stranger's file is shown** (`shown.js`): pictures and drawings as `<img>`, films as `<video>` with their subtitles as tracks, sound as `<audio>`. In these the browser runs no script and loads nothing from outside. Text is set as text, 20,000 letters at a time. Nothing of a file becomes part of the page. Hosts that links lead to are named. A picture may have 134 million dots at most, as many as our own side reads: a small file can claim any size. No frame is needed for these kinds; the closed-off frame comes with books and PDF.
 
 **No engine from outside.** These kinds are played by the phone itself, so nothing had to be chosen, pinned and kept up. The choice for books and PDF is part of task 2.92.
 
@@ -34,7 +34,8 @@ Files could be bought, and their keys arrived, but nothing in the app opened the
 - `app/tests/library.test.mjs`: fetched once, opened without a network, no room, another account meanwhile, packages, copies on three kinds of phones.
 - `app/tests/access/library.mjs`: all screens in English and German with sound that really plays, a film with subtitles; keyboard, contrast, large letters, right to left.
 - `app/tests/phones/walk.mjs`: a sound plays and a drawing shows on a simulated iPhone, a simulated Android phone and three browsers.
-- A fresh reader of the code, see the pull request.
+- `app/tests/library-room.test.mjs`: answers that come late, going back and forth, double taps, on a pretended page.
+- A fresh reader of the code found 14 faults and some small ones, all repaired. The worst: a song kept again after a refund counted as refunded, a wrong first key kept the good one away, and keys were fetched only when certain screens opened. They are tests now.
 
 ## Limits
 - No real purchase was opened on a real phone: the market is closed.
