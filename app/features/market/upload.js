@@ -132,7 +132,7 @@ export function upload({ D, rules, ready, db, read, lookOver, act, change, told,
     }
     // What a break left lying about.
     const wanted = new Set(kept.filter((r) => !isOver(r)).map((r) => nameOf(r.n)));
-    const rest = [...there].filter((name) => !wanted.has(name.split("/")[0]));
+    const rest = [...there].filter((name) => name.startsWith(PREFIX) && !wanted.has(name.split("/")[0]));
     if (!rows && rest.length) await db().keepFiles({ drop: rest }).catch(() => {});
     rows ??= kept.sort((a, b) => a.n - b.n);
     return rows;

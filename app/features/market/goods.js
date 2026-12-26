@@ -92,6 +92,12 @@ export function goods({ worker = startWorker, seconds = MOST_SECONDS } = {}) {
     },
     /** The question every buyer asks of a stranger's file (ADR 0161): nothing, or throws why it is not opened. */
     async pass(file, name) { await ask({ op: "pass", name }, [file]); },
+    /**
+     * The same question of a file nobody named, and what a player shows of
+     * it (crates/capita-formats, inside.rs): { ending, hosts, title, author,
+     * chapters: [{ title, at (ms) }], subtitles: [{ lang, vtt }] }.
+     */
+    inside: async (file) => (await ask({ op: "inside" }, [file])).head.inside,
     stop: () => end?.(),
   });
 }

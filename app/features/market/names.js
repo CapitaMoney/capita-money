@@ -16,6 +16,21 @@ export const CATEGORIES = Object.freeze({
 export const DOORS = Object.freeze([["thing", "Things"], ["work", "Files"], ["service", "Online help"], ["gifts", "Given away"], ["corner", "1-cent corner"], ["tickets", "Listening tickets"]]);
 /** Lists with nothing in them. */
 export const NONE = Object.freeze({ orders: "You have not bought anything yet.", sales: "Nothing sold yet." });
+/** What a bought file is, by how it is shown (logic.js `shownAs`). */
+export const FILE_KINDS = Object.freeze({ sound: "To listen to", film: "To watch", picture: "To look at", text: "To read", other: "For another app" });
+/** What stands in the way of a listening ticket or a bought file („ticket", by its `about`). */
+export const TICKET = Object.freeze({
+  waiting: "The seller’s phone has not sent the key yet. It does so as soon as it is on; you need do nothing.",
+  over: "The time of this ticket is over.",
+  refunded: "This was given back, so it does not open any more.",
+  open: "The seller has not sent it yet. Then you can keep a song.",
+  used: "You have kept a song with this ticket already.",
+  late: "The time for keeping a song with this ticket is over.",
+  another: "This song is of another seller.",
+  pending: "You are buying a song with this ticket already. Look into what you bought.",
+  taken: "This does not work just now. Try again tomorrow.",
+  new: "This song is too new. Try again later.",
+});
 /** What a digital work is besides: only a piece, or not finished. */
 export const LABELS = Object.freeze({ 1: "Snippet", 2: "Outtake", 3: "Demo", 4: "Draft", 5: "Live", 6: "Rehearsal", 7: "Extra" });
 
@@ -76,7 +91,7 @@ export const WHY = Object.freeze({
   "unknown-offer": "Another phone of yours made this offer. Open the sale there.",
   "in-corner": "Only who has shown an ID takes something out of the 1-cent corner.",
   "corner-full": "All your places in the 1-cent corner are taken. The next buyer opens one more.",
-  reader: "This sample needs the reader, which comes with one of the next versions.",
+  reader: "The app cannot show a sample of this kind yet.",
   // files on their way
   empty: "This file is empty or cannot be read.",
   twice: "You have picked this file already.",

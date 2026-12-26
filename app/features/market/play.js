@@ -9,7 +9,9 @@
 // the market is closed, only when `app.market.play` of rules/app.toml is on.
 import { examples } from "./examples.js";
 import { RULES } from "./rules.js";
+import { shownAs } from "./logic.js";
 import { suggest } from "./packages.js";
+import { contentOf, madeUp, songsOf } from "./played.js";
 import { small } from "./photo.js";
 import * as P from "../../chain/price.js";
 import { hex } from "../../chain/keys.js";
@@ -55,13 +57,22 @@ export function play({ store, lang, open = false, now = () => Math.floor(Date.no
   };
   const works = () => own().map((o) => o.offer).filter((o) => o.work && !o.parts.length && !o.ticket);
 
+  /** The made-up library, and what was bought in play: of those there is no file. */
+  function shelf() {
+    const got = madeUp(lang(), now()), off = json("play.off", []);
+    const mine = sales().filter((s) => s.mine === "bought" && s.offer?.kind === "work" && s.stage !== "refunded" && !s.offer.ticket);
+    const works = mine.map((s) => ({ order: s.order, item: s.offer.id, nr: 1, title: s.offer.title, category: s.offer.category, lang: s.offer.lang, from: null, at: s.bought, here: false, ending: null, key: false, bytes: null }));
+    return { ...got, works: [...works, ...got.works.map((w) => (off.includes(w.item) ? { ...w, here: false } : w))] };
+  }
+  const HOUR = 3600;
+
   return Object.freeze({
     isPlay: true,
     isOpen: () => open,
     rules,
     open: async () => {},
     close: async () => {},
-    async leave() { for (const n of ["play.own", "play.sales", "hidden"]) store.del(n); },
+    async leave() { for (const n of ["play.own", "play.sales", "play.off", "play.heard", "places", "hidden"]) store.del(n); },
     sync: async () => [],
     round: async () => [],
 
@@ -70,7 +81,11 @@ export function play({ store, lang, open = false, now = () => Math.floor(Date.no
       return { total: list.length, found: list.slice(q.from ?? 0, (q.from ?? 0) + (q.count ?? 50)), tiers: [] };
     },
     async photo(sha256) { const data = pictures.get(sha256); if (!data) throw fail("gone"); return new Blob([data]); },
-    async sample() { throw fail("reader"); },
+    async sample({ offer }) {
+      const got = contentOf(offer.id, lang());
+      if (!got || offer.category !== 1) throw fail("reader");
+      return { kind: "sound", blob: new Blob([got.bytes], { type: "audio/wav" }), subtitles: [] };
+    },
     hide(seller, yes = true) { keep("hidden", [...json("hidden", []).filter((s) => s !== seller), ...(yes ? [seller] : [])]); },
     async inside({ seller, offer }) {
       const parts = offer.parts.map((id) => all().find((f) => f.seller === seller && f.offer.id === id)).filter(Boolean);
@@ -151,6 +166,30 @@ export function play({ store, lang, open = false, now = () => Math.floor(Date.no
         return [...queue];
       },
     }),
+
+    library: async () => shelf(),
+    has: async (ids) => ids.filter((id) => shelf().works.some((w) => w.item === id)),
+    async openWork(order, item, tell = () => {}) {
+      const w = shelf().works.find((x) => x.order === order && x.item === item), got = w?.key && contentOf(item, lang());
+      if (!got) throw fail("ticket", "waiting");
+      tell(1);
+      keep("play.off", json("play.off", []).filter((x) => x !== item));
+      return { blob: new Blob([got.bytes], { type: shownAs(w.ending).mime }), ...shownAs(w.ending), ending: w.ending, title: w.title, author: null, chapters: got.chapters, subtitles: [], hosts: [], stays: true };
+    },
+    async offPhone(order, item) { keep("play.off", [...json("play.off", []), item]); },
+    placeIn: (order, item) => json("places", {})[`${order}-${item}`]?.[0] ?? 0,
+    setPlace(order, item, at) { keep("places", { ...json("places", {}), [`${order}-${item}`]: [Math.round(at), now()] }); },
+    async listening() {
+      const begun = json("play.heard", null), left = begun === null ? HOUR : Math.max(0, begun + HOUR - now());
+      return { left, begun: begun !== null, songs: songsOf(lang(), now()) };
+    },
+    async song(order, { offer }, tell = () => {}) {
+      if (json("play.heard", null) === null) keep("play.heard", now());
+      tell(1);
+      return { blob: new Blob([contentOf(offer.id, lang()).bytes], { type: "audio/wav" }), ...shownAs("wav"), ending: "wav", title: offer.title, author: null, chapters: [], subtitles: [], hosts: [], stays: false };
+    },
+    keepCost: async ({ offer }) => Math.max(0, offer.price - 10),
+    async keep(order, { seller, offer }, { cost }) { closed(); return this.buy({ seller, offer }, { delivery: "digital", cost }); },
 
     cost: async ({ offer }, way) => { if (offer.gift) throw fail("field", "gift"); return offer.price + (way === "shipping" ? rules.effortFee : 0); },
     async buy({ seller, offer }, { delivery, cost, address = "", note = "" }) {

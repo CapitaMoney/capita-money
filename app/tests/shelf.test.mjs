@@ -82,13 +82,27 @@ test("who can do what with a sale, the usual first", () => {
   for (const stage of ["accepted", "paid", "refunded"]) for (const mine of ["bought", "sold"]) is(G.can(sale(mine, stage), late), null, null);
 });
 
-test("of a stranger's file only pictures and sounds are shown, told from their bytes", () => {
-  const b = (...x) => new Uint8Array([...x, ...new Array(20).fill(0)]), text = (s) => new TextEncoder().encode(s);
-  assert.equal(G.seen(b(0xff, 0xd8, 0xff)).mime, "image/jpeg");
-  assert.equal(G.seen(b(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)).mime, "image/png");
-  assert.equal(G.seen(b(0x49, 0x44, 0x33)).kind, "sound");
-  assert.equal(G.seen(b(0xff, 0xfb)).kind, "sound");
-  for (const no of [text("<html><script>"), text("<svg xmlns="), text("%PDF-1.7"), text("GIF89a"), text("PK"), new Uint8Array(), new Uint8Array([0xff])]) assert.equal(G.seen(no), null);
+test("how a checked file is shown says its ending from the check, and nothing else is shown", () => {
+  assert.deepEqual(G.shownAs("mp3"), { kind: "sound", mime: "audio/mpeg" });
+  assert.deepEqual(["mp4", "svg", "txt", "m4a"].map((e) => G.shownAs(e).kind), ["film", "picture", "text", "sound"]);
+  for (const no of ["pdf", "epub", "docx", "html", "", "constructor", "__proto__", undefined]) assert.deepEqual(G.shownAs(no), { kind: "other", mime: "application/octet-stream" });
+  // Every ending the check knows has an answer; none of them is a page.
+  const gate = read("../../crates/capita-safe/src/gate.rs"), list = gate.slice(gate.indexOf("fn endings"), gate.indexOf("fn endings") + 1600);
+  const all = [...list.matchAll(/=> &\["(\w+)"/g)].map((m) => m[1]);
+  assert.ok(all.length > 20 && all.includes("epub"));
+  for (const e of all) assert.doesNotMatch(G.shownAs(e).mime, /html|xhtml|pdf/);
+});
+
+test("a copy gets a name every system takes, and letters are read as they were written", () => {
+  assert.equal(G.fileName("Hafen: bei Nacht?/..", "mp3"), "Hafen bei Nacht.mp3");
+  assert.equal(G.fileName("../../etc/passwd", "txt"), "etc passwd.txt");
+  assert.equal(G.fileName("a\u202egpj.exe", "txt"), "a gpj.exe.txt");
+  assert.equal(G.fileName(null, "pdf"), "file.pdf");
+  assert.ok(G.fileName("x".repeat(500), "mp3").length < 90);
+  assert.equal(G.lettersOf(new Uint8Array([0xef, 0xbb, 0xbf, 0xc3, 0xa4])), "ä");
+  assert.equal(G.lettersOf(new Uint8Array([0xe4])), "ä");
+  assert.equal(G.lettersOf(new Uint8Array([0xff, 0xfe, 0xe4, 0])), "ä");
+  assert.deepEqual([0, 65, 3725, NaN].map(G.clock), ["0:00", "1:05", "1:02:05", "0:00"]);
 });
 
 test("an address in a seller's word opens only when it is a plain https one", () => {

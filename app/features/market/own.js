@@ -1,0 +1,293 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The library on the screen (task 2.82, ADR 0183): the list of what was
+// bought, a work opened – sound in the player (player.js), pictures, films
+// and texts in the viewer –, and listening tickets. What no part of the app
+// can show yet, books and PDFs, can be saved and opened with another app.
+import { fileName, shownAs } from "./logic.js";
+import { FILE_KINDS } from "./names.js";
+import { player } from "./player.js";
+import { save } from "./save.js";
+import { shown } from "./shown.js";
+
+export function owning(ctx) {
+  const { core, engine, look: L } = ctx;
+  const { go, toast, ui, words: W } = core, t = W.t;
+  const $ = (sel) => document.querySelector(sel);
+  const still = (name) => core.shows(name) !== "";
+  /** Asked, then pressed once more: a second tap that came too fast to have read it does not count. */
+  const READ = 700;
+  const meant = (since) => performance.now() - since > READ;
+
+  let work = null; // the work that is open in the viewer: a row of `library()`
+  let view = null; // what shows it (shown.js)
+  let file = null; // the opened file: { blob, … }
+  let ticket = null; // the listening ticket that is open: { order, offer, … }
+
+  const titleOf = (w) => w.title ?? t("Part {n}", { n: w.nr });
+  const size = (bytes) => t("{n} MB", { n: Math.max(0.1, bytes / 1e6).toFixed(1).replace(".", W.decimal) });
+
+  // ------------------------------------------------------------ the list
+
+  function state(w) {
+    if (w.here) return t(FILE_KINDS[shownAs(w.ending).kind]);
+    if (!w.key) return t("Waiting for the seller’s phone");
+    return w.bytes ? t("Not on this phone yet: {size}", { size: size(w.bytes) }) : t("Not on this phone yet");
+  }
+  function row(w, open) {
+    const words = L.el("span", "words"), name = L.el("span", "name", titleOf(w));
+    if (w.title) name.lang = w.lang ?? "";
+    words.append(name, L.el("span", "when", [w.from && t("from „{title}“", { title: w.from }), state(w)].filter(Boolean).join(" · ")));
+    return ui.row(open, L.drawing({ kind: "work", category: w.category }), words);
+  }
+  async function paint() {
+    const note = $("#library-note");
+    note.textContent = t("One moment …");
+    try {
+      const e = await engine(), all = await e.library();
+      if (!still("library")) return;
+      $("#library-demo").hidden = !e.isPlay;
+      $("#library-works").replaceChildren(...all.works.map((w) => row(w, () => openWork(w, all.works))));
+      $("#library-tickets-box").hidden = !all.tickets.length;
+      $("#library-tickets").replaceChildren(...all.tickets.map((x) => {
+        const words = L.el("span", "words"), name = L.el("span", "name", x.offer.title);
+        name.lang = x.offer.lang;
+        words.append(name, L.el("span", "when", t("Listening ticket, {n} minutes", { n: x.offer.ticket })));
+        return ui.row(() => openTicket(x), L.drawing(x.offer), words);
+      }));
+      $("#library-fetch").hidden = !all.works.some((w) => w.key && !w.here);
+      $("#library-elsewhere").hidden = !all.elsewhere;
+      $("#library-elsewhere").textContent = all.elsewhere === 1 ? t("One more file was bought on another phone of yours. Only that phone can open it: save a copy there, and bring it along.") : t("{n} more files were bought on another phone of yours. Only that phone can open them: save copies there, and bring them along.", { n: all.elsewhere });
+      note.textContent = all.works.length || all.tickets.length || all.elsewhere ? "" : t("Nothing here yet. Music, books, pictures and films you buy stand here and stay.");
+      // The seller's keys may have come since.
+      if (all.works.some((w) => !w.key)) e.round().then(async () => { const now = await e.library(); if (still("library") && now.works.filter((w) => w.key).length > all.works.filter((w) => w.key).length) paint(); }).catch(() => {});
+    } catch (e) { if (still("library")) note.textContent = L.plain(e) ?? ""; }
+  }
+
+  // ------------------------------------------------------------ a work
+
+  /** A work as the player takes it; what is not on this phone is not fetched ahead. */
+  const track = (w) => ({
+    work: w, title: titleOf(w), lang: w.lang, from: w.from, keeps: true, ahead: w.here,
+    load: async (tell) => (await engine()).openWork(w.order, w.item, tell),
+    place: () => places?.placeIn(w.order, w.item) ?? 0,
+    setPlace: (at) => places?.setPlace(w.order, w.item, at),
+  });
+  /** The engine that knows where somebody stopped; there once a work was opened. */
+  let places = null;
+  /** The sounds of the same purchase, one after the other. */
+  function playFrom(w, all, first = null, replace = false) {
+    const together = w.from ? all.filter((x) => x.order === w.order && (x === w || (x.here && shownAs(x.ending).kind === "sound"))) : [w];
+    sound.play(together.map(track), together.indexOf(w), first, replace);
+  }
+  let shelf = [];
+  async function openWork(w, all = [w]) {
+    try { places = await engine(); } catch (e) { return void L.say(e); }
+    shelf = all;
+    if (w.here && shownAs(w.ending).kind === "sound") return playFrom(w, all);
+    close();
+    work = w;
+    go("viewer");
+    if (core.shows("viewer")) paintWork();
+  }
+  function close() {
+    if (view?.player && work && file) noteFilm();
+    view?.close();
+    view = file = null;
+    $("#viewer-shown").replaceChildren();
+  }
+  function noteFilm() {
+    const v = view.player;
+    if (!v.currentTime) return;
+    places.setPlace(work.order, work.item, v.duration && v.currentTime > v.duration - 3 ? 0 : v.currentTime);
+  }
+  async function paintWork() {
+    if (!work) return go("library", true);
+    if (view) return;
+    const w = work, note = $("#viewer-note"), bar = $("#viewer-load");
+    $("#viewer-title").textContent = titleOf(w);
+    $("#viewer-title").lang = w.title ? w.lang ?? "" : "";
+    $("#viewer-part").textContent = w.from ?? "";
+    $("#viewer-do").hidden = $("#viewer-hosts").hidden = $("#viewer-larger").hidden = $("#viewer-again").hidden = true;
+    note.textContent = w.here ? t("One moment …") : t("Fetching it, and looking whether it is safe …");
+    bar.value = 0;
+    try {
+      const got = await (await engine()).openWork(w.order, w.item, (share) => { if (work === w && !file) { bar.hidden = false; bar.value = share; } });
+      if (work !== w) return;
+      Object.assign(w, { here: got.stays, ending: got.ending, key: true });
+      if (!still("viewer")) { work = null; return; }
+      if (got.kind === "sound") { work = null; return playFrom(w, shelf, got, true); }
+      file = got;
+      note.textContent = got.stays ? "" : t("This phone has no room left to keep it.");
+      if (got.kind === "other") note.textContent = t("The app cannot show {kind} yet. Save a copy, and open it with another app.", { kind: got.ending.toUpperCase() });
+      else {
+        const now = await shown(L, t, got, { label: titleOf(w), lang: w.lang });
+        if (work !== w) return now.close();
+        view = now;
+        $("#viewer-shown").dataset.kind = got.kind;
+        $("#viewer-shown").replaceChildren(now.el);
+        if (got.kind === "picture") { $("#viewer-larger").hidden = false; larger(false); }
+        now.player?.addEventListener("loadedmetadata", () => { const at = places.placeIn(w.order, w.item); if (at) now.player.currentTime = at; }, { once: true });
+        for (const name of ["pause", "seeked"]) now.player?.addEventListener(name, () => { if (view === now) noteFilm(); });
+        (now.player ?? now.el).addEventListener("error", () => { if (view === now) note.textContent = t("This phone cannot show it. Save a copy, and open it with another app."); });
+      }
+      buttons("viewer", w, got);
+      $("#viewer-hosts").hidden = !got.hosts?.length;
+      $("#viewer-hosts").textContent = got.hosts?.length ? t("Links in it lead to: {list}", { list: got.hosts.join(", ") }) : "";
+    } catch (e) {
+      if (work !== w) return;
+      note.textContent = L.plain(e) ?? "";
+      $("#viewer-again").hidden = false;
+    } finally { if (work === w || !work) bar.hidden = true; }
+  }
+  $("#viewer-again").addEventListener("click", paintWork);
+  function larger(yes) {
+    const box = $("#viewer-shown");
+    box.classList.toggle("larger", yes);
+    $("#viewer-larger").textContent = yes ? t("Fit it to the screen") : t("Show it larger");
+    // What can be moved sideways has to be reached with the keyboard too.
+    if (yes) { box.tabIndex = 0; box.setAttribute("role", "group"); box.setAttribute("aria-label", titleOf(work)); } else { box.removeAttribute("tabindex"); box.removeAttribute("role"); box.removeAttribute("aria-label"); }
+  }
+  $("#viewer-larger").addEventListener("click", () => larger(!$("#viewer-shown").classList.contains("larger")));
+  addEventListener("hashchange", () => { if (location.hash !== "#viewer" && work) { close(); work = null; } });
+
+  // ------------------------------------------------------------ a copy, and room on the phone
+  // The same two buttons below the player and below the viewer.
+
+  const open = {}; // screen → { w, got }
+  function buttons(screen, w, got) {
+    open[screen] = w && got ? { w, got } : null;
+    $(`#${screen}-do`).hidden = !open[screen];
+    $(`#${screen}-off`).hidden = !got?.stays;
+    delete $(`#${screen}-off`).dataset.sure;
+  }
+  for (const screen of ["viewer", "player"]) {
+    const note = $(`#${screen}-note`), off = $(`#${screen}-off`);
+    $(`#${screen}-save`).addEventListener("click", async () => {
+      const { w, got } = open[screen];
+      const how = await L.step($(`#${screen}-save`), note, () => save(got.blob, fileName(w.title ?? w.from, got.ending)));
+      if (how === "saved") toast(t("The copy is saved."));
+    });
+    off.addEventListener("click", async () => {
+      const of = open[screen];
+      if (!off.dataset.sure) {
+        off.dataset.sure = String(performance.now());
+        note.textContent = t("You can fetch it again as long as it is kept in the market; after that it is gone. Press once more to take it off this phone.");
+        return;
+      }
+      if (!meant(Number(off.dataset.sure))) return;
+      if (!await L.step(off, note, async () => { await (await engine()).offPhone(of.w.order, of.w.item); return true; })) return;
+      toast(t("It is off this phone."));
+      go("library", true);
+    });
+  }
+
+  // ------------------------------------------------------------ listening tickets
+
+  async function openTicket(x) {
+    ticket = { order: x.order, offer: x.offer, songs: null };
+    go("ticket");
+    if (core.shows("ticket")) paintTicket();
+  }
+  const left = () => (ticket?.end ? Math.max(0, (ticket.end - Date.now()) / 1000) : ticket?.left ?? 0);
+  function drawLeft() {
+    if (!ticket?.songs) return;
+    const minutes = Math.ceil(left() / 60);
+    $("#ticket-left").textContent = !minutes ? t("The time is over. Thank you for listening.") : ticket.end ? (minutes === 1 ? t("One minute left") : t("{n} minutes left", { n: minutes })) : t("{n} minutes, not begun yet", { n: minutes });
+  }
+  function heard(got) { Object.assign(ticket, { left: got.left, end: got.begun ? Date.now() + got.left * 1000 : null, songs: got.songs }); }
+  async function paintTicket() {
+    if (!ticket) return go("library", true);
+    const mine = ticket, note = $("#ticket-note");
+    $("#ticket-title").textContent = mine.offer.title;
+    $("#ticket-title").lang = mine.offer.lang;
+    if (!mine.songs) { $("#ticket-left").textContent = ""; $("#ticket-songs").replaceChildren(); }
+    note.textContent = t("One moment …");
+    try {
+      const got = await (await engine()).listening(mine.order);
+      if (ticket !== mine) return;
+      heard(got);
+      note.textContent = got.songs.length ? "" : t("The seller has no songs in it just now.");
+      drawLeft();
+      $("#ticket-songs").replaceChildren(...(left() ? got.songs.map((s, i) => {
+        const words = L.el("span", "words"), name = L.el("span", "name", s.offer.title);
+        name.lang = s.offer.lang;
+        words.append(name);
+        return ui.row(() => hear(mine, i), L.drawing(s.offer), words);
+      }) : []));
+    } catch (e) { if (ticket === mine) note.textContent = L.plain(e) ?? ""; }
+  }
+  function hear(of, i) {
+    // The time that begins cannot be stopped again: asked for twice.
+    if (!of.end && !of.sure) {
+      of.sure = performance.now();
+      $("#ticket-note").textContent = t("With the first song the time begins and runs on by the clock, also in a pause. Press once more when you are ready to listen.");
+      return;
+    }
+    if (!of.end && !meant(of.sure)) return;
+    sound.play(of.songs.map((s) => ({
+      ticket: of, song: s, title: s.offer.title, lang: s.offer.lang, from: of.offer.title, ahead: true,
+      load: async (tell) => {
+        const got = await (await engine()).song(of.order, s, tell);
+        of.end ??= Date.now() + of.left * 1000;
+        return got;
+      },
+      place: () => 0, setPlace() {},
+    })), i);
+  }
+  setInterval(() => { if (ticket && core.shows("ticket") && !document.hidden) drawLeft(); }, 20_000);
+
+  // „Keep this song": bought with the ticket's price off (ADR 0154).
+  const keep = $("#player-keep");
+  let cost = null, said = 0, paying = false;
+  keep.addEventListener("click", async () => {
+    const now = sound.now(), { ticket: of, song } = now;
+    if (paying) return;
+    if (cost === null) {
+      const got = await L.step(keep, $("#player-note"), async () => (await engine()).keepCost(song, of.order));
+      if (got === undefined || sound.now() !== now) return;
+      [cost, said] = [got, performance.now()];
+      keep.textContent = t("Buy for {amount} {units}", { amount: L.amount(cost) });
+      $("#player-note").textContent = t("The price of the ticket is taken off. You can do this once with each ticket, within {n} days; the ticket cannot be given back afterwards.", { n: ctx.rules.tickets.offWithinDays });
+      return;
+    }
+    if (!meant(said)) return;
+    paying = true;
+    const price = cost, done = await L.step(keep, $("#player-note"), async () => (await engine()).keep(of.order, song, { cost: price }));
+    paying = false;
+    if (!done) return;
+    ctx.active();
+    ctx.openSale({ ...done, mine: "bought", offer: song.offer });
+    toast(t("Bought. The seller knows."));
+  });
+
+  // ------------------------------------------------------------ the player
+
+  const sound = player({ core, look: L, drawn: (track, opened) => {
+    buttons("player", track.work ?? null, track.work ? opened : null);
+    cost = null;
+    keep.hidden = !track.ticket || !opened;
+    keep.textContent = t("Keep this song");
+    if (!keep.hidden) engine().then((e) => ui.lock(keep, e.isOpen() ? "buy" : "closed")).catch(() => {});
+  } });
+
+  return {
+    /** From a purchase: its work, its ticket, or the list when it holds several. */
+    async openBought({ order }) {
+      try {
+        const { works, tickets } = await (await engine()).library(), mine = works.filter((w) => w.order === order), x = tickets.find((y) => y.order === order);
+        if (x) return openTicket(x);
+        return mine.length === 1 ? openWork(mine[0], works) : go("library");
+      } catch (e) { L.say(e); }
+    },
+    forget() {
+      sound.stop();
+      close();
+      work = ticket = places = null;
+      shelf = [];
+      open.viewer = open.player = null;
+      for (const id of ["#library-works", "#library-tickets", "#ticket-songs"]) $(id).replaceChildren();
+      for (const id of ["#viewer-title", "#viewer-part", "#player-title", "#player-part", "#ticket-title"]) $(id).textContent = "";
+    },
+    render: { library: paint, viewer: paintWork, player: () => sound.render(), ticket: paintTicket },
+  };
+}

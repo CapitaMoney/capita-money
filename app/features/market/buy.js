@@ -7,6 +7,7 @@
 // everything is there and the button says „opens later" (the core's lock).
 import { can, ESCROW, linkIn, parseCents, SURE } from "./logic.js";
 import { DOORS, NONE, STAGES } from "./names.js";
+import { shown } from "./shown.js";
 
 /** Offers on the front of the room, and rows of one page of the search. */
 const FRONT = 6, PAGE = 20;
@@ -156,6 +157,7 @@ export function buying(ctx) {
     $("#offer-note").textContent = "";
     quiet();
     $("#offer-sample-note").textContent = "";
+    $("#offer-had").hidden = true;
     $("#offer-sample").hidden = !offer.sample;
     $("#offer-parts").hidden = true;
     const own = isMine(f), buy = $("#offer-buy");
@@ -178,27 +180,35 @@ export function buying(ctx) {
         $("#offer-parts-title").textContent = alone > offer.price ? t("In the package (one by one: {amount} {units})", { amount: L.amount(alone) }) : t("In the package");
         $("#offer-parts-list").replaceChildren(...works.map((w) => L.row(w, openOffer)));
       }
+      if (offer.work && !offer.ticket || offer.parts.length) had(e, f);
       if (offer.ticket) $("#offer-note").textContent = t("The time starts with the first song and runs on by the clock, also in a pause.");
     } catch (err) { if (found === f) $("#offer-note").textContent = L.plain(err) ?? ""; }
   }
+  /** What somebody has already they need not buy again. */
+  async function had(e, f) {
+    if (!account.exists() || isMine(f)) return;
+    const { parts } = f.offer, mine = await e.has(parts.length ? parts : [f.offer.id]).catch(() => []);
+    if (found !== f || !mine.length) return;
+    $("#offer-had").textContent = !parts.length || mine.length === parts.length ? t("You have this already. It is in your library.") : mine.length === 1 ? t("You have one of these already.") : t("You have {n} of these already.", { n: mine.length });
+    $("#offer-had").hidden = false;
+  }
   // A free sample is a stranger's file: looked at by the safety check first
-  // (engine.sample, ADR 0161), then shown as a picture or a sound, never as a page.
+  // (engine.sample, ADR 0161), then shown as what it is, never as a page (shown.js).
   $("#offer-listen").addEventListener("click", async () => {
     const f = found;
     await L.step($("#offer-listen"), $("#offer-sample-note"), async () => {
-      const { kind, blob } = await (await engine()).sample(f);
-      if (found !== f || !still("offer")) return;
+      const now = await shown(L, t, await (await engine()).sample(f), { label: t("Free sample"), lang: f.offer.lang });
+      if (found !== f || !still("offer")) return now.close();
       quiet();
-      const src = URL.createObjectURL(blob);
-      const el = kind === "sound" ? L.make("audio", { controls: true, src }) : L.make("img", { alt: t("Free sample"), src });
-      if (kind === "sound") el.setAttribute("aria-label", t("Free sample"));
-      $("#offer-shown").replaceChildren(el);
+      taste = now;
+      $("#offer-shown").replaceChildren(now.el);
     }, t("Fetching the sample and looking whether it is safe …"));
   });
   /** Whoever leaves the offer hears no more of it. */
+  let taste = null;
   function quiet() {
-    for (const el of $("#offer-shown").children) { el.pause?.(); URL.revokeObjectURL(el.src); }
-    $("#offer-shown").replaceChildren();
+    taste?.close();
+    taste = null;
   }
   addEventListener("hashchange", () => { if (location.hash !== "#offer") quiet(); });
   $("#offer-more").addEventListener("click", () => { ask = { ...EMPTY, seller: found.seller, sort: "newest" }; go("search"); });
@@ -349,12 +359,14 @@ export function buying(ctx) {
       default: return [t("You have your {units} back."), ""];
     }
   }
+  $("#order-open").addEventListener("click", () => ctx.openBought(sale));
   function drawAnswers(list) {
+    $("#order-open").hidden = !(sale.mine === "bought" && sale.stage !== "refunded" && list.some((a) => a.about === "key"));
     $("#order-answers").replaceChildren(...list.map((a) => {
       const li = L.el("li", "card note");
       const title = { sent: t("Number of the parcel"), download: t("Where to get it"), key: t("The key has come") }[a.about] ?? t("The seller writes");
       li.append(L.el("p", "label", `${title} · ${L.day(a.at)}`));
-      if (a.about === "key") { li.append(L.el("p", "", t("Your file is unlocked. It opens in your library, which comes with one of the next versions."))); return li; }
+      if (a.about === "key") { li.append(L.el("p", "", t("It is unlocked and opens in your library."))); return li; }
       li.append(L.el("p", "long", a.text));
       // Written by a stranger: only a plain https address opens, and it is there in full before.
       const href = a.about === "download" ? linkIn(a.text) : null;
@@ -392,6 +404,7 @@ export function buying(ctx) {
     $("#order-note").textContent = "";
     $("#order-text").value = "";
     $("#order-answers").replaceChildren();
+    $("#order-open").hidden = true;
     $("#order-address-card").hidden = $("#order-word-card").hidden = $("#order-off-card").hidden = true;
     fits = of.mine === "sold" ? null : true;
     drawSale();

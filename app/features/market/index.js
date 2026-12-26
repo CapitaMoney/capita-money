@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The market in the app (task 2.56, ADR 0090, 0182): the room where members
 // find, buy and sell. This file puts it together: the screens (html.js), what
-// they do (buy.js, sell.js, quick.js, files.js), and the engine behind them – market.js
+// they do (buy.js, own.js, sell.js, quick.js, files.js), and the engine behind them – market.js
 // on a network, play.js with made-up offers in the demo. Both are loaded when
 // the room is opened first, and the module for the network (a few MB) with
 // the first look on a network.
@@ -12,6 +12,7 @@ import { html as screens } from "./html.js";
 import { look } from "./look.js";
 import { buying } from "./buy.js";
 import { selling } from "./sell.js";
+import { owning } from "./own.js";
 import { files } from "./files.js";
 import { lookAt, quick } from "./quick.js";
 import { lookup, played as madeUp, silent } from "./lookup.js";
@@ -26,8 +27,9 @@ export const manifest = Object.freeze({
   id: "market",
   title: "Market",
   room: "market",
-  screens: [anybody("market", { front: true }), anybody("search"), anybody("offer"), "buy", "orders", "order", "complaint", "sell", "quick", "upload", "shelf", "sales", "packages"],
+  screens: [anybody("market", { front: true }), anybody("search"), anybody("offer"), "buy", "orders", "order", "library", "viewer", "player", "ticket", "complaint", "sell", "quick", "upload", "shelf", "sales", "packages"],
   entries: [
+    { room: "market", label: "Your library", go: "library" },
     { room: "market", label: "What you bought", go: "orders" },
     { room: "market", label: "Your shelf", go: "shelf" },
     { room: "market", label: "What you sold", go: "sales" },
@@ -101,7 +103,8 @@ export function install(core) {
   ctx.lookAt = (file, then) => lookAt(file, then, { lookup: ctx.lookup(), lang: W.lang, look: LOOK });
   const sell = selling({ ...ctx, readCode: (then) => fast.readCode(then), taken: () => fast.taken() });
   const fast = quick({ ...ctx, blank: sell.blank, hear: sell.hear, through: sell.through, rest: sell.rest });
-  const buy = buying({ ...ctx, edit: sell.edit, lookNow: () => lookNow() }), file = files(ctx);
+  const buy = buying({ ...ctx, edit: sell.edit, lookNow: () => lookNow(), openBought: (s) => own.openBought(s) }), file = files(ctx);
+  const own = owning({ ...ctx, openSale: (s) => buy.openSale(s) });
 
   // ------------------------------------------------------------ what is new
   // Read from the ledger alone: the module is not loaded for it.
@@ -127,10 +130,10 @@ export function install(core) {
 
   function forget() {
     // Everything the room kept in the small store, of this feature and of its engine (market.js, tickets.js).
-    for (const n of ["active", "filled", "last", "hidden", "hosts", "untold", "unseen", "copies", "opened", "ring"]) store.del(n);
+    for (const n of ["active", "filled", "last", "hidden", "hosts", "untold", "unseen", "copies", "opened", "ring", "keyed", "places", "rate"]) store.del(n);
     for (const n of ["sold", "wrong", "sent"]) news(n, null);
     ctx.drafts.close().then(dropDrafts).catch(() => {});
-    for (const s of [buy, sell, fast, file]) s.forget();
+    for (const s of [buy, own, sell, fast, file]) s.forget();
   }
   const leavePlay = async () => { const was = played; played = null; await (await was?.catch(() => null))?.leave(); };
   bus.on("core.account.gone", async () => { forget(); await leavePlay(); });
@@ -147,6 +150,6 @@ export function install(core) {
 
   return {
     filled: { market: () => D.on() && store.get("filled") === "1" },
-    render: { ...buy.render, ...sell.render, ...fast.render, ...file.render },
+    render: { ...buy.render, ...own.render, ...sell.render, ...fast.render, ...file.render },
   };
 }
