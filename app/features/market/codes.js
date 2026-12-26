@@ -128,7 +128,9 @@ function along(widths, firstDark) {
       const part = all / parts;
       // Paper before and after: at least a few parts, or the edge of the picture.
       if (part < 0.9 || (i > 0 && free < part * 4) || (i + count < widths.length && widths[i + count] < part * 4)) continue;
-      if (!even(widths, i, 3, part) || !even(widths, i + 3 + half, 5, part) || !even(widths, i + count - 3, 3, part)) continue;
+      // Each border next to the digits beside it: on a crumpled bag one half may be narrower than the other.
+      const near = (from, stripes) => { let sum = 0; for (let k = 0; k < stripes; k++) sum += widths[from + k]; return sum / ((stripes / 4) * 7); };
+      if (!even(widths, i, 3, near(i + 3, 4)) || !even(widths, i + 3 + half, 5, near(i + half - 1, 4) / 2 + near(i + half + 8, 4) / 2) || !even(widths, i + count - 3, 3, near(i + count - 7, 4))) continue;
       let text = "", kinds = "", ok = true;
       for (let k = 0; k < digits * 2 && ok; k++) {
         const right = k >= digits, d = digitOf(widths, i + 3 + k * 4 + (right ? 5 : 0), digits === 6 && !right);

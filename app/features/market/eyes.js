@@ -53,7 +53,8 @@ async function codeOf(source, w, h, most, squaresToo) {
     if (own) return null;
   }
   const [c, g] = laid(source, w, h, most), { data } = g.getImageData(0, 0, c.width, c.height);
-  const n = inPicture(greyOf(data), c.width, c.height);
+  // A photo comes once and is searched closely; the camera shows the next picture anyway.
+  const n = inPicture(greyOf(data), c.width, c.height, most === STILL ? 160 : 48);
   if (n || !squaresToo) return n;
   const [s, sg] = laid(c, c.width, c.height, 800), read = await qrReader();
   const said = read?.(sg.getImageData(0, 0, s.width, s.height).data, s.width, s.height, { inversionAttempts: "dontInvert" })?.data;
