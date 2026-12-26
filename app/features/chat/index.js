@@ -210,7 +210,6 @@ export function install(core) {
   function screenMenu(id, subject) {
     const box = $(`#${id}-menu`);
     box.hidden = !canReport || !subject;
-    box.open = false;
     $(`#${id}-report`).onclick = subject && (() => { box.open = false; report(subject()); });
   }
   /** A „…" beside a line: [[words, what it does, pressed]]; a tap in it is not a tap on the line. */
@@ -271,7 +270,10 @@ export function install(core) {
     reply = null;
     $("#chat-text").value = drafts.get(chat) ?? "";
     $("#chat-tell").hidden = true;
+    $("#chat-menu").open = $("#room-menu").open = false;
   }
+  /** Which lines of a list have their „…" open, by `data-key`: a round paints the list again. */
+  const opened = (list) => new Set([...list.querySelectorAll("li")].filter((li) => li.querySelector(".dots[open]")).map((li) => li.dataset.key));
   /** Called after every step that changed something, and every round. */
   async function heard(said) {
     if (!phone.isOpen()) return;
@@ -508,11 +510,17 @@ export function install(core) {
       }));
       return b;
     };
+    const openGuests = opened($("#room-guests"));
     $("#room-guests").replaceChildren(...(r.stands === "open" ? [mine] : []), ...r.guests.map((p) => {
       const li = line(p, ...(r.mine ? [out(p)] : []));
       // Whoever opened the room still sees them here, to take them out.
       if (personGone(p)) li.firstChild.append(Object.assign(document.createElement("span"), { className: "when", textContent: t("You reported this person.") }));
-      else if (canReport) li.append(dots([[t("Report"), () => report({ kind: "person", account: p.account, phone: p.phone, title: nameOf(p), then: "chatroom" }), undefined, "report"]]));
+      else if (canReport) {
+        li.dataset.key = p.phone;
+        const d = dots([[t("Report"), () => report({ kind: "person", account: p.account, phone: p.phone, title: nameOf(p), then: "chatroom" }), undefined, "report"]]);
+        d.open = openGuests.has(p.phone);
+        li.append(d);
+      }
       return li;
     }));
     $("#room-code").hidden = !r.code;
@@ -586,7 +594,7 @@ export function install(core) {
     };
     const known = new Map(all.map((m) => [m.id, m]));
     const box = $("#chat-lines");
-    const last = box.lastElementChild?.dataset.n;
+    const last = box.lastElementChild?.dataset.n, openLines = opened(box);
     box.replaceChildren(...all.map((m) => {
       const li = document.createElement("li");
       li.className = m.mine ? "mine" : "";
@@ -611,7 +619,12 @@ export function install(core) {
         li.append(b);
       }
       const items = !m.mine && !m.call && m.text && m.status !== "unreadable" ? more(m) : [];
-      if (items.length) li.append(dots(items));
+      if (items.length) {
+        li.dataset.key = m.id;
+        const d = dots(items);
+        d.open = openLines.has(m.id);
+        li.append(d);
+      }
       return li;
     }));
     if (box.lastElementChild && box.lastElementChild.dataset.n !== last) box.lastElementChild.scrollIntoView({ block: "nearest" });

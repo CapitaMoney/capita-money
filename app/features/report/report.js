@@ -6,7 +6,9 @@
 // fields note.js signs }.
 //
 // Kept on the phone, "report.book": [{ keys, hidden, kind, title, cause, at,
-// words, note (hex, null in the demo), outcome (null | "down" | "left") }].
+// words, about (what note.js signs), note (hex, null in the demo), outcome
+// (null | "down" | "left") }]. A note counts for a day only (report.rs): the
+// phone keeps what it was about, to sign it anew when it can be sent.
 // Nobody decides yet (`safety.deciders = "none"`) and there is no desk to
 // send to: a network's note waits here until there is one (task 7.7).
 import { body, challenge, clean, note } from "./note.js";
@@ -70,8 +72,9 @@ export function reporting(core, pending) {
         signed = note(bytes, await D.prove(challenge(bytes, audience), t("Send the report")));
       }
       const keys = keysOf(s);
+      const { then, ...about } = s;
       // The newest report about a thing is the one that counts.
-      keep([...kept(store).filter((r) => !r.keys.some((k) => keys.includes(k))), { keys, hidden: true, kind: s.kind, title: s.title, cause, words, at, note: signed, outcome: null }]);
+      keep([...kept(store).filter((r) => !r.keys.some((k) => keys.includes(k))), { keys, hidden: true, kind: s.kind, title: s.title, cause, words, at, about, note: signed, outcome: null }]);
       say("");
       toast(t("Reported. It is hidden on this phone. The answer comes in News."));
       subject = null;

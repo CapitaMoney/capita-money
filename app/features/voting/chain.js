@@ -44,6 +44,8 @@ export const at = Object.freeze({
 
 /** Where the round of the ratings in the chat stands (pallet-capita-ratings, index 42, ADR 0173): who can hand in a report now, about which month. */
 export const ratingsRoundAt = () => prefix("Current", "Ratings");
+/** The mark of who handed in about `month` (`Ratings::Handed`). */
+export const ratingsHandedAt = (month, nullifierHex) => concat(prefix("Handed", "Ratings"), twox64Concat(u32le(month)), blake2_128Concat(fromHex(nullifierHex)));
 
 const door = (item, n) => concat(prefix(item, "Petition"), twox64Concat(u32le(n)));
 const marked = (item, n, nullifierHex) => concat(door(item, n), blake2_128Concat(fromHex(nullifierHex)));

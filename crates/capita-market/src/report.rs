@@ -693,8 +693,13 @@ impl Line {
     }
 
     /// Forgets decided cases older than `before`: who reported whom is
-    /// nobody's business for ever.
+    /// nobody's business for ever. So are cases about people, rooms and
+    /// messages that nothing came to since then: no notice ends them yet, and
+    /// they would hold their places in the line for ever.
     pub fn forget(&mut self, before: u64) {
         self.done.retain(|_, (at, _)| *at >= before);
+        self.cases.retain(|name, case| {
+            matches!(name, Name::Offer(..)) || case.came.values().any(|at| *at >= before)
+        });
     }
 }

@@ -45,7 +45,8 @@ export function owning(ctx) {
     const gone = await ctx.hidden();
     if (!gone) return { ...all, reported: 0 };
     const keep = (x, id) => !gone.has(`offer:${x.seller}/${id}`);
-    const works = all.works.filter((w) => keep(w, w.item)), tickets = all.tickets.filter((x) => keep(x, x.offer.id));
+    // a reported package takes its works with it
+    const works = all.works.filter((w) => keep(w, w.item) && (!w.pack || keep(w, w.pack))), tickets = all.tickets.filter((x) => keep(x, x.offer.id));
     return { ...all, works, tickets, reported: all.works.length - works.length + all.tickets.length - tickets.length };
   }
   let drawn = ""; // what the list shows; nothing is painted twice
@@ -143,6 +144,7 @@ export function owning(ctx) {
     larger(false);
     note.textContent = w.here ? t("One moment …") : t("Fetching it, and looking whether it is safe …");
     bar.value = 0;
+    buttons("viewer", w, null); // the „…" is about this one, also while it loads or if it cannot be opened
     try {
       const got = await (await engine()).openWork(w.order, w.item, (share) => { if (!over() && !file) { bar.hidden = false; bar.value = share; } });
       if (over()) return;
@@ -241,8 +243,10 @@ export function owning(ctx) {
     if (!mine.songs) { $("#ticket-left").textContent = ""; $("#ticket-songs").replaceChildren(); }
     note.textContent = t("One moment …");
     try {
-      const got = await (await engine()).listening(mine.order);
+      let got = await (await engine()).listening(mine.order);
+      const gone = await ctx.hidden();
       if (ticket !== mine) return;
+      if (gone) got = { ...got, songs: got.songs.filter((s) => !gone.has(`offer:${mine.seller}/${s.offer.id}`)) };
       heard(got);
       mine.sure = 0; // the warning goes with the note
       note.textContent = got.songs.length ? "" : t("The seller has no songs in it just now.");
@@ -319,7 +323,7 @@ export function owning(ctx) {
     /** From a purchase: its work, its ticket, or the list when it holds several. `here()`: whether the person still waits for it. */
     async openBought({ order }, here = () => true) {
       try {
-        const { works, tickets } = await (await engine()).library(false);
+        const { works, tickets } = await unreported(await (await engine()).library(false));
         if (!here()) return undefined;
         const mine = works.filter((w) => w.order === order), x = tickets.find((y) => y.order === order);
         if (x) return openTicket(x);

@@ -93,6 +93,10 @@ export function installRatings(core, help) {
         if (["61", "63"].includes(refused(e))) return await done(report.month, t("The network did not take them: this month is done."));
         throw e;
       }
+      // Only what a block holds is handed in (ADR 0173); what is lost on the
+      // way is sent again another time, and the ledger takes one.
+      const at = V.ratingsHandedAt(report.month, made.nullifier);
+      if (!(await D.waitFor(async () => !!(await D.read(at)), 90))) return say(t("Sent. The network has not shown it yet – look again in a minute."));
       await done(report.month, t("Handed in. Thank you."));
     } catch (e) {
       if (!(e instanceof Left)) say(help.words(e));

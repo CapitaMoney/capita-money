@@ -407,6 +407,12 @@ fn not_only_offers_are_reported() {
     }
     assert_eq!(unknown.name(), Name::Person([6; 32]));
     assert_eq!(line.waiting().len(), 3);
+    // no notice ends these: they go once nothing came to them for long
+    let mut later = line.clone();
+    later.forget(NOW);
+    assert_eq!(later.waiting().len(), 3);
+    later.forget(NOW + 1);
+    assert!(later.waiting().is_empty());
     assert_eq!(
         line.decide(
             &notice(3, true, NOW),
