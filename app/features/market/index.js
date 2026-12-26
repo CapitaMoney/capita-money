@@ -1,33 +1,143 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The market (task 2.56, ADR 0090): the engine without a screen. The
-// interface concept (task 2.1) decides what the screens look like; they then
-// stand here and call `engine` (market.js). Until then the feature is not on
-// features/list.js, and `market.open` of the rules is off: the app neither
-// loads nor shows any of this.
-import { market } from "./market.js";
+// The market in the app (task 2.56, ADR 0090, 0182): the room where members
+// find, buy and sell. This file puts it together: the screens (html.js), what
+// they do (buy.js, sell.js, files.js), and the engine behind them – market.js
+// on a network, play.js with made-up offers in the demo. Both are loaded when
+// the room is opened first, and the module for the network (a few MB) with
+// the first look on a network.
+//
+// `market.open` of the rules is off: everything is there to be seen, and
+// what one could buy says „opens later".
+import { html as screens } from "./html.js";
+import { look } from "./look.js";
+import { buying } from "./buy.js";
+import { selling } from "./sell.js";
+import { files } from "./files.js";
+import { drafts, dropDrafts } from "./drafts.js";
+import { categoriesOf } from "./logic.js";
+import { PLAY, RULES } from "./rules.js";
+import * as P from "../../chain/price.js";
+
+const anybody = (id, more = {}) => ({ id, account: "any", ...more });
 
 export const manifest = Object.freeze({
   id: "market",
   title: "Market",
-  screens: [],
-  entries: [],
+  room: "market",
+  screens: [anybody("market", { front: true }), anybody("search"), anybody("offer"), "buy", "orders", "order", "complaint", "sell", "upload", "shelf", "sales", "packages"],
+  entries: [
+    { room: "market", label: "What you bought", go: "orders" },
+    { room: "market", label: "Your shelf", go: "shelf" },
+    { room: "market", label: "What you sold", go: "sales" },
+  ],
   parts: [],
   rules: ["market"],
   uses: [
-    "store", "device.current", "device.keyRaw", "device.read", "device.under", "device.prove", "device.act",
+    "go", "toast", "words", "store", "bus", "news", "shows", "account.exists", "ui.plain", "ui.button", "ui.row", "ui.lock",
+    "device.on", "device.ready", "device.current", "device.keyRaw", "device.read", "device.under", "device.prove", "device.act",
     "device.waitFor", "device.serviceInfo", "device.onForget",
   ],
-  styles: [],
+  events: { on: ["core.look", "core.account.gone", "core.network.left"], emit: ["wallet.give", "wallet.country"] },
+  styles: ["market.css"],
 });
 
-export const html = "";
-
-/** For the screens to come. */
-export let engine = null;
+export const html = screens;
+export const parts = {};
 
 export function install(core) {
-  const { store, device: D } = core;
-  engine = market({ D, store });
-  D.onForget(() => engine.leave());
-  return { render: {} };
+  const { store, device: D, bus, words: W, account, news } = core;
+  const t = W.t;
+  /** Whether this app lets anybody buy and sell here: the rules on a network, the demo's own switch in the demo. */
+  const open = () => RULES.open || (!D.on() && PLAY);
+
+  // ------------------------------------------------------------ the engine
+  let real = null, played = null;
+  async function engine() {
+    if (D.on()) {
+      real ??= import("./market.js").then((m) => m.market({ D, store })).catch((e) => { real = null; throw e; });
+      return real;
+    }
+    played ??= import("./play.js").then((m) => m.play({ store, lang: () => W.lang, open: open() })).catch((e) => { played = null; throw e; });
+    return played;
+  }
+
+  // ------------------------------------------------------------ where the person lives, and their money
+  let table = null;
+  const prices = async () => (table ??= await P.levels().catch(() => null));
+  /** The country said in the wallet's settings, else as the phone's language tells ("" = unknown). */
+  const home = async () => {
+    const [said] = await bus.emit("wallet.country").catch(() => []);
+    return said || P.guessCountry(await prices(), navigator.languages ?? [navigator.language]);
+  };
+  const level = async (cc) => { await prices(); return (await engine()).level(cc); };
+
+  const ctx = {
+    core, engine, home, open, level,
+    rules: RULES,
+    effortFee: RULES.effortFee,
+    categories: categoriesOf,
+    look: look({ ...core, engine }),
+    drafts: drafts(() => (D.on() ? D.current().account ?? "visitor" : "demo")),
+    me: () => (D.on() ? D.current().account ?? null : "demo"),
+    countries: async () => Object.keys((await prices())?.countries ?? {}),
+    currency: async (cc) => (await prices())?.countries[cc]?.[0] ?? null,
+    currencyNow: (cc) => table?.countries[cc]?.[0] ?? "EUR",
+    /** "≈ 12,50 € where you live", or "". */
+    async local(cents) {
+      const l = await level(await home()).catch(() => null);
+      return l ? t("≈ {price} where you live", { price: P.money(P.toLocal(l, cents), l.currency, W.locale) }) : "";
+    },
+    /** Something is bought or on the shelf: from now on the app looks what became of it. */
+    active: () => { store.set("active", "1"); },
+    /** How many offers this phone knows; only real ones fill the room (core `filled`). */
+    changed(total) { if (D.on()) store.set("filled", total ? "1" : ""); },
+  };
+  const sell = selling(ctx), buy = buying({ ...ctx, edit: sell.edit, lookNow: () => lookNow() }), file = files(ctx);
+
+  // ------------------------------------------------------------ what is new
+  // Read from the ledger alone: the module is not loaded for it.
+  async function lookNow() {
+    if (!account.exists() || !store.get("active")) return;
+    try {
+      const e = await engine(), all = await e.sales();
+      const waits = (mine, ...stages) => all.filter((s) => s.mine === mine && stages.includes(s.stage));
+      const [sold, wrong, sent] = [waits("sold", "waiting"), waits("sold", "complained"), waits("bought", "sent")];
+      const tag = (list) => list.map((s) => s.number).join();
+      news("sold", sold.length ? {
+        kind: "person", tag: tag(sold), title: sold.length === 1 ? t("Somebody bought from you") : t("{n} people bought from you", { n: sold.length }),
+        text: t("The {units} are held until it is there."), do: [{ label: t("Look at it"), go: "sales" }],
+      } : null);
+      news("wrong", wrong.length ? { kind: "person", tag: tag(wrong), title: t("A buyer says something is wrong"), text: t("A word from you often settles it."), do: [{ label: t("Look at it"), go: "sales" }] } : null);
+      news("sent", sent.length ? {
+        kind: "person", tag: tag(sent), title: t("Something you bought is on its way"),
+        text: t("Say when you have it, then the seller is paid."), do: [{ label: t("Look at it"), go: "orders" }],
+      } : null);
+    } catch { /* the next look tells */ }
+  }
+  bus.on("core.look", lookNow);
+
+  function forget() {
+    // Everything the room kept in the small store, of this feature and of its engine (market.js, tickets.js).
+    for (const n of ["active", "filled", "last", "hidden", "hosts", "untold", "unseen", "copies", "opened", "ring"]) store.del(n);
+    for (const n of ["sold", "wrong", "sent"]) news(n, null);
+    ctx.drafts.close().then(dropDrafts).catch(() => {});
+    for (const s of [buy, sell, file]) s.forget();
+  }
+  const leavePlay = async () => { const was = played; played = null; await (await was?.catch(() => null))?.leave(); };
+  bus.on("core.account.gone", async () => { forget(); await leavePlay(); });
+  bus.on("core.network.left", forget);
+  D.onForget(async () => {
+    forget();
+    const was = real;
+    real = null;
+    // Also when the market was not opened this time: its databases go with the account.
+    const { dropMarkets } = await import("./store.js");
+    await (await was?.catch(() => null))?.leave();
+    await dropMarkets();
+  });
+
+  return {
+    filled: { market: () => D.on() && store.get("filled") === "1" },
+    render: { ...buy.render, ...sell.render, ...file.render },
+  };
 }

@@ -21,11 +21,11 @@ const vectors = JSON.parse(read("./market-vectors.json"));
 const bytes = (text) => fromHex(text.replace(/^0x/, ""));
 const h = (b) => "0x" + hex(b);
 
-test("the rules are those of rules/alpha.toml; the market is off and on no list", () => {
+test("the rules are those of rules/alpha.toml; the market has its screens and is off", () => {
   const value = (name) => toml.match(new RegExp(`\\n\\[${name.replaceAll(".", "\\.")}\\]\\nvalue = (\\[[\\s\\S]*?\\n?\\]|[^\\n]+)\\n`))?.[1];
   assert.equal(String(RULES.open), value("market.open"));
   assert.equal(RULES.open, false);
-  assert.ok(!FEATURES.includes("market"), "no screens yet");
+  assert.ok(FEATURES.includes("market"), "everybody may look (ADR 0182)");
   for (const key of ["days", "most", "titleChars", "textChars", "photos", "photoBytes", "sellerBytes", "fileBytes", "sampleBytes", "sellerFileBytes", "changesPerDay"]) {
     const name = key.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
     assert.equal(RULES[key], Number(value(`market.offers.${name}`)), name);
@@ -279,6 +279,20 @@ test("received, complained, cancelled: true only once the ledger says so", async
   assert.deepEqual(JSON.parse(c.text), { order: ORDER, words: "Es ist zerbrochen" });
   p.act(() => p.state.set(at7, sale("refunded")));
   assert.equal((await p.engine.cancel(ORDER)).stage, "refunded");
+  // The words stay in the phone's sealed store, and were there before the ledger heard of it.
+  assert.ok(p.steps.some((x) => x.put[0]?.[0] === `app-words-${ORDER}` && new TextDecoder().decode(x.put[0][1]) === c.text));
+});
+
+test("a purchase of another phone is confirmed by its number, one of somebody else is not", async () => {
+  const p = phone({ answers: { stands: new Error("gone") } });
+  const there = (stage) => { const b = sale(stage); b.set(bytes(ORDER), 96); return b; };
+  p.state.set(at7, there("sent"));
+  p.act(() => p.state.set(at7, there("paid")));
+  assert.equal((await p.engine.received(ORDER, 7)).stage, "paid");
+  assert.equal(p.acts.at(-1)[0], h(M.confirm(7)));
+  await assert.rejects(p.engine.received("ab".repeat(32), 7), { code: "not-bought" });
+  await assert.rejects(p.engine.cancel(ORDER, 8), { code: "not-bought" });
+  assert.equal(p.acts.length, 1);
 });
 
 test("what is paid otherwise than offered is not sent", async () => {

@@ -48,7 +48,7 @@ After joining the person has: the app, a name, 1.00 Capita, and one clear next s
 | History | all lines | "Welcome gift", "Verification", "Your Capita", "From Anna", "To Ben" with day and amount |
 | Settings (in the room You; rooms: [ADR 0180](adr/0180-app-shell.md)) | the rest | name; lost phone; about the experiment; days left of the verification |
 
-Later, not in the alpha: buy Capita with euros (GNU Taler, ADR 0004, 2discuss N); market for digital goods; chat.
+Later, not in the alpha: buy Capita with euros (GNU Taler, ADR 0004, 2discuss N); the market opened (its screens are there, [ADR 0182](adr/0182-market-screens.md)).
 
 ## Words
 | Shown | Never shown |

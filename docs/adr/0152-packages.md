@@ -1,6 +1,6 @@
 # ADR 0152 – Packages: works sold together at one price
 
-Status: built 2026-12-25 (task 2.77), engine only. No screen (they come with task 2.56), nothing switched on, the market stays closed. Rules 5, 27, 28, 37. Builds on [ADR 0057](0057-market.md) (purchases), [ADR 0058](0058-registry-of-works.md) (registry), [ADR 0090](0090-market-offers.md) (offers), [ADR 0130](0130-large-files.md) (locked files), [ADR 0151](0151-upload-tool.md) (upload tool).
+Status: built 2026-12-25 (task 2.77), engine only. No screen (they come with task 2.56), nothing switched on, the market stays closed. Rules 5, 27, 28, 37. Builds on [ADR 0057](0057-market.md) (purchases), [ADR 0058](0058-registry-of-works.md) (registry), [ADR 0090](0090-market-offers.md) (offers), [ADR 0130](0130-large-files.md) (locked files), [ADR 0151](0151-upload-tool.md) (upload tool). Screens since 2026-12-26: [ADR 0182](0182-market-screens.md).
 
 ## Context
 Small things at 1, 2, 3 … cents (rule 37) mean one payment each. The owner wants them sold together as well: about 1 Given or about 5 Givens, one payment, the fullest package first as the way in, and every work still to be had alone. The ledger knows one item per purchase, and it asks the registry about that item: is it the seller's, is something open about it, was it taken from them. A package must not become the way around these questions.
@@ -87,7 +87,6 @@ Two fresh readers, one for ledger, money and keys, one for shelf and app, tried 
 - Smaller: what would keep a package off the shelf is asked before the registry has it for good; proposals no longer change with the order of equal prices; a file picked again serves all works made of it.
 
 ## What this does not do
-- **No screen, no words** for the reasons yet.
 - **No refund for a part.** One broken song of fourteen gives back all or nothing; the seller can send the song again, or give back everything. A share per work would need prices per work on the ledger.
 - **No shares inside a package.** Works of several sellers cannot be sold together, and royalties (rule 7) are not split.
 - **A buyer who has one of the works already** pays the same price.

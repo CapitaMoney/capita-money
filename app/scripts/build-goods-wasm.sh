@@ -3,7 +3,7 @@
 # Builds the module that makes a seller's files ready on the phone (ADR
 # 0151) from crates/capita-goods-wasm into app/features/market/
 # (goods-module.js, goods-module_bg.wasm, 3 MB packed: not in the repository;
-# the app builds make it once the market has screens, task 2.56).
+# the app builds make it).
 #   app/scripts/build-goods-wasm.sh
 # Paths are written without the builder's folders (as build-ballot-wasm.sh).
 # Its own doors are plain (goods_run); wasm-bindgen, in exactly the version

@@ -30,6 +30,8 @@ jobs:
       # the chat's module (ADR 0070), shipped with the page
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
       - run: app/scripts/build-chat-wasm.sh
+      # … and the one that makes a seller's files ready (ADR 0151)
+      - run: app/scripts/build-goods-wasm.sh
       - run: npm ci --no-audit --no-fund
         working-directory: app
       - run: npm run web

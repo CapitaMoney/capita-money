@@ -148,6 +148,7 @@ fn bike() -> Offer {
         sample: None,
         listen: None,
         ticket: None,
+        gift: false,
         country: Some(*b"DE"),
         place: "Freiburg".into(),
         ways: Ways {
@@ -222,6 +223,65 @@ async fn choose(phone: &P, title: &str, delivery: Delivery) -> Result<Payment, F
 
 pub(super) fn sale(number: u64) -> Purchase {
     pallet_capita_market::Purchases::<Runtime>::get(number).unwrap()
+}
+
+/// Rule 45, „free, Capita welcome": thanks for a gift are a payment like any
+/// other. No purchase, nothing held, no revenue of the market.
+#[test]
+fn a_gift_is_not_sold_and_thanks_for_it_are_no_sale() {
+    let tokio = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    dev().execute_with(|| {
+        crate::configs::MarketOpen::set(&true);
+        PersonPerDay::set(&1_000);
+        start_block(1, 0);
+        joins(SELLER);
+        joins(BUYER);
+        end_block();
+        start_block(2, 3 * DAY);
+        assert_ok!(act(BUYER, pallet_capita::Call::claim {}));
+        let (giver, fetcher) = (cents_of(SELLER), cents_of(BUYER));
+
+        let net = MemoryNet::new();
+        let keep = Arc::new(MemoryKeep::default());
+        let audience = Keys::audience();
+        let host = Arc::new(Host::new(keep, rules(true), audience, ledger(), 10));
+        let (gives, comes) = (phone(&net, SELLER, true), phone(&net, BUYER, true));
+        tokio.block_on(async {
+            tokio::spawn(serve(net.transport(HOST), host.clone()));
+        });
+        let mut soup = bike();
+        (soup.title, soup.price, soup.gift) = ("Suppentopf".into(), 300, true);
+        soup.ways.post.clear();
+        tokio.block_on(publish(&gives, vec![soup], &[])).unwrap();
+        let no = tokio.block_on(choose(&comes, "Suppentopf", Delivery::PickUp));
+        assert_eq!(no.err(), Some(Fault::Field("gift")));
+
+        let thanks = pallet_capita::Call::transfer {
+            to: raw(SELLER).into(),
+            amount: Amount::from_cents(300),
+        };
+        assert_ok!(act(BUYER, thanks));
+        assert_eq!(cents_of(SELLER) - giver, 300);
+        assert_eq!(
+            (cents_of(BUYER), spendable(BUYER)),
+            (fetcher - 300, fetcher - 300)
+        );
+        assert_eq!(
+            pallet_capita_market::Purchases::<Runtime>::iter().count(),
+            0
+        );
+        assert_eq!(
+            pallet_capita::MarketRevenueLast365Days::<Runtime>::get(),
+            Amount::from_cents(0)
+        );
+        // Taken by somebody: one change, and it is on no phone any more.
+        tokio.block_on(publish(&gives, vec![], &[[1; 32]])).unwrap();
+        tokio.block_on(comes.sync());
+        assert!(comes.find(&Query::default()).is_empty());
+    });
 }
 
 #[test]

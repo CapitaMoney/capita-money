@@ -7,7 +7,8 @@
 //
 // The same code opens the same order again: for the buyer ("Received"), and
 // for the shop's owner ("Sent"). Plain screens: the interface concept
-// (task 2.1) replaces them without touching order.js.
+// (task 2.1) replaces them without touching order.js. The room Market itself
+// is the feature market (ADR 0182); without it, this feature has no way in.
 //
 // Keeps (prefixed "shop."): "waiting" – the code of a followed link;
 // "orders" – the codes of orders paid here, the newest first; "sales" – the
@@ -22,7 +23,7 @@ export const manifest = Object.freeze({
   id: "shop",
   title: "Orders in shops",
   room: "market",
-  screens: [{ id: "market", front: true, account: "any" }, "shop-order", "shop-orders"],
+  screens: ["shop-order", "shop-orders"],
   entries: [{ room: "market", label: "Orders in shops", go: "shop-orders" }],
   parts: [],
   rules: ["market"],
@@ -35,18 +36,6 @@ export const manifest = Object.freeze({
 });
 
 export const html = `
-  <!-- the room Market (ADR 0180). Offers of members come with task 2.56;
-       their front screen then takes the place of this one. -->
-  <section class="screen" data-screen="market">
-    <h2>Market</h2>
-    <p>What members make, and what shops sell for {units}.</p>
-    <div class="card muted">
-      <p class="label">Offers of members</p>
-      <p>They open later. Orders in shops that take {units} are here already.</p>
-    </div>
-    <button class="btn primary" id="market-scan" data-lock="buy">Scan the code of an order</button>
-    <ul class="list pick" data-rows="market" hidden></ul>
-  </section>
   <section class="screen" data-screen="shop-order">
     <button class="back" data-back aria-label="Back">‹</button>
     <h2 id="shop-name"></h2>
@@ -66,7 +55,8 @@ export const html = `
   <section class="screen" data-screen="shop-orders">
     <button class="back" data-back aria-label="Back">‹</button>
     <h2>Orders in shops</h2>
-    <p class="sub" id="shop-none">Nothing ordered yet. Shops that take {units} show a code: scan it in the market.</p>
+    <p class="sub" id="shop-none">Nothing ordered yet. Shops that take {units} show a code: scan it here.</p>
+    <button class="btn primary" id="shop-scan" data-lock="buy">Scan the code of an order</button>
     <ul class="list pick" id="shop-list"></ul>
   </section>`;
 
@@ -102,10 +92,10 @@ export function install(core) {
     } : null);
   }
   bus.on("core.look", paintWaiting);
-  $("#market-scan").addEventListener("click", () => core.scan(t("Scan the code of an order"), t("The shop shows it when you pay."), (code) => {
-    if (code.what !== "order") { toast(t("That is not the code of an order.")); return go("market", true); }
+  $("#shop-scan").addEventListener("click", () => core.scan(t("Scan the code of an order"), t("The shop shows it when you pay."), (code) => {
+    if (code.what !== "order") { toast(t("That is not the code of an order.")); return go("shop-orders", true); }
     show(code.text);
-  }, "market"));
+  }, "shop-orders"));
   // The wallet's scanner read the code of an order.
   bus.on("wallet.order", ({ text }) => show(text));
 
@@ -264,7 +254,6 @@ export function install(core) {
   }
 
   return {
-    filled: { market: () => RULES.open },
     render: {
       "shop-order": () => {
         if (!open) return go("shop-orders", true);

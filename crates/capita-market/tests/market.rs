@@ -713,6 +713,59 @@ async fn the_phone_searches_alone() {
 }
 
 #[tokio::test]
+async fn a_gift_is_shown_and_fetched_and_never_sold() {
+    let w = World::new();
+    w.host(101);
+    let sells = w.phone(1, &[101]);
+    let one = w.chain.member(1, true);
+    let mut soup = bike(2);
+    soup.title = "Suppentopf".into();
+    (soup.gift, soup.price) = (true, 300);
+    // A parcel needs an address, and that travels only with a purchase.
+    assert_eq!(soup.check(&rules()), Err(Fault::Field("gift")));
+    soup.ways.post.clear();
+    assert_eq!(soup.check(&rules()), Ok(()));
+    let mut lent = song([8; 32]);
+    lent.gift = true;
+    assert_eq!(lent.check(&rules()), Err(Fault::Field("gift")));
+    let read = Offer::from_bytes(&soup.to_bytes().unwrap()).unwrap();
+    assert_eq!(read, soup);
+
+    let mut dear = bike(1);
+    dear.price = 100;
+    let offers = vec![dear, soup.clone()];
+    fine(&w.publish(&sells, &one, offers, &[]).await.unwrap());
+    let buys = w.phone(2, &[101]);
+    buys.sync().await;
+    let q = Query::default;
+    let gifts = Query { gifts: true, ..q() };
+    assert_eq!(titles(&buys, &gifts), ["Suppentopf"]);
+    // What its giver would like in thanks is no price: it is the cheapest,
+    // and stands in no row of prices.
+    let cheapest = Query {
+        sort: Sort::Cheapest,
+        ..q()
+    };
+    assert_eq!(titles(&buys, &cheapest)[0], "Suppentopf");
+    let dearer = Query {
+        min: Some(1),
+        ..q()
+    };
+    assert_eq!(titles(&buys, &dearer), ["Fahrrad, 26 Zoll"]);
+    let prices = tiers(&buys.find(&q()), 1_000);
+    assert_eq!(prices.into_iter().collect::<Vec<_>>(), [(100, 1)]);
+    let hash = buys.find(&gifts)[0].hash;
+    let fetched = Choice {
+        delivery: Delivery::PickUp,
+        country: None,
+        address: String::new(),
+        ..post()
+    };
+    let bought = buys.order(&one.account, &hash, fetched).await;
+    assert_eq!(bought.unwrap_err(), Fault::Field("gift"));
+}
+
+#[tokio::test]
 async fn a_closed_market_takes_nothing_new() {
     let mut w = World::new();
     w.rules.open = false;

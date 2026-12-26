@@ -21,21 +21,26 @@ import { goods as makeGoods } from "./goods.js";
 import { PREFIX, upload } from "./upload.js";
 import { ageFor, mostly, suggest } from "./packages.js";
 import { tickets } from "./tickets.js";
+import { seen } from "./logic.js";
 
 const enc = new TextEncoder();
 const fail = (code, about = "") => Object.assign(new Error(`market: ${code}`), { code, about });
+/** Who only looks around has no account yet: the market of this phone has a place of its own for that. */
+const VISITOR = "visitor";
+/** What a complaint said, by order, in the phone's store beside what the module keeps. */
+const WORDS = "app-words-";
 const sha256 = async (bytes) => new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
 
 /**
  * `D`: the device services of the core; `store`: the feature's small storage.
  * The rest is for tests.
  */
-export function market({ D, store, module = load, db: openDb = openStore, lock = alone, rules = RULES, draw, wait = D.waitFor, goods = makeGoods(), copies = makeGoods(), send, room }) {
-  let opening = null, whose = null, phone = null, db = null, release = null;
+export function market({ D, store, module = load, db: openDb = openStore, lock = alone, rules = RULES, draw, wait = D.waitFor, goods = makeGoods(), copies = makeGoods(), tastes = makeGoods(), send, room }) {
+  let turns = 0, opening = null, whose = null, phone = null, db = null, release = null;
 
   const kept = (k, other) => { try { return JSON.parse(store.get(k) ?? "null") ?? other; } catch { return other; } };
   const keep = (k, v) => store.set(k, JSON.stringify(v));
-  const me = () => D.current().account;
+  const me = () => D.current().account ?? VISITOR;
 
   /** The hosts of offers, [{ key, relays }]: those the identity service names, else the chat's mailbox, which can be one; without a connection as last time. */
   async function hosts() {
@@ -49,20 +54,31 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
 
   async function open() {
     if (!globalThis.isSecureContext || !globalThis.indexedDB || !globalThis.navigator?.locks) throw fail("no-browser");
-    const { account, audience } = D.current();
+    const { audience } = D.current(), account = me();
     whose = account;
+    const turn = ++turns;
+    // The account can change while this one still opens: then nothing of it may take the other's place.
+    const still = (undo) => { if (turn !== turns) { undo?.(); throw fail("other-account"); } };
     const [m, at] = [await module(), await hosts()];
+    still();
     if (!at.length) throw fail("no-place");
-    release = await lock(`capita-market-${account}`);
-    if (!release) throw fail("elsewhere");
-    const mine = db = await openDb(account, audience);
+    const free = await lock(`capita-market-${account}`);
+    if (!free) throw fail("elsewhere");
+    still(free);
+    release = free;
+    const mine = await openDb(account, audience);
+    still(() => mine.close());
+    db = mine;
     const save = async (step) => {
       try { await mine.step(step); return true; } catch (e) { console.warn("market: not kept", e); return false; }
     };
-    phone = await m.MarketPhone.open(audience, JSON.stringify(rules), JSON.stringify(at), (await mine.entries()).filter(([name]) => !name.startsWith(PREFIX)), (address) => D.read(address), save);
+    const opened = await m.MarketPhone.open(audience, JSON.stringify(rules), JSON.stringify(at), (await mine.entries()).filter(([name]) => !name.startsWith(PREFIX) && !name.startsWith(WORDS)), (address) => D.read(address), save);
+    still(() => opened?.close?.()?.catch?.(() => {}));
+    phone = opened;
     return phone;
   }
   function shut() {
+    turns++;
     db?.close();
     release?.();
     opening = whose = phone = db = release = null;
@@ -75,7 +91,9 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
       shut();
       old?.close().catch(() => {});
     }
-    opening ??= open().catch((e) => { shut(); throw e; });
+    if (!opening) {
+      const now = opening = open().catch((e) => { if (opening === now) shut(); throw e; });
+    }
     return opening;
   }
   const ask = async (what, ...args) => (await ready())[what](...args);
@@ -233,6 +251,13 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
     }
     return null;
   }
+  async function numberOf(order, known) {
+    if (known === null) return (await read("stands", order)).number;
+    await ready();
+    const p = await purchase(known);
+    if (p?.order !== order || !(await mine()).includes(p.buyer)) throw fail("not-bought");
+    return known;
+  }
   async function letter(order) {
     told(await read("deliver", order));
     mark(order, false);
@@ -286,6 +311,20 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
     find: (query = {}) => read("find", JSON.stringify({ ...query, hidden: kept("hidden", []) })),
     /** A photo of an offer, checked against its hash. */
     photo: async (sha256) => new Blob([await ask("photo", sha256)]),
+    /**
+     * The free sample of an offer somebody looks at: { kind: "picture" |
+     * "sound", blob }. A stranger's file: what it is says its first bytes
+     * (logic.js), and it is shown only once the safety check (ADR 0161) let
+     * it through, in a worker of its own. Throws „reader" for what is
+     * neither picture nor sound, else the check's reason.
+     */
+    async sample({ seller, hash }) {
+      const data = await ask("sample", seller, hash), as = seen(data);
+      if (!as) throw fail("reader");
+      const blob = new Blob([data], { type: as.mime });
+      await tastes.pass(blob, `sample.${as.ending}`);
+      return { kind: as.kind, blob };
+    },
     /** Rule 13: the member does not want to see a seller (any more, or again). */
     hide(seller, yes = true) {
       keep("hidden", [...kept("hidden", []).filter((s) => s !== seller), ...(yes ? [seller] : [])]);
@@ -311,6 +350,10 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
 
     // ------------------------------------------------------------ selling
 
+    /** How this account may sell: "freely", "corner", or what is missing first („no-id" …, above). */
+    selling,
+    /** The cents this account can pay with now. */
+    funds: () => free(),
     /** An id for a new offer; a digital work has the hash of its file. */
     newId: async (file) => hex(file ? await sha256(await file.arrayBuffer()) : crypto.getRandomValues(new Uint8Array(32))),
     /** Makes a picture small: { photo: { sha256, bytes }, data } – `photo` for the offer, `data` for `publish`. */
@@ -491,6 +534,12 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
       return { works, alone: works.reduce((n, f) => n + f.offer.price, 0) };
     },
 
+    /** One purchase or sale as the ledger has it now: `{ number, … }`, or null. `s`: { number, order, mine }. */
+    async sale({ number, order, mine: side }) {
+      if (number === null || number === undefined) return side === "bought" ? read("stands", order) : null;
+      const p = await purchase(number);
+      return p && p.order === order ? { number, ...p } : null;
+    },
     /** Purchases and sales of this account on the ledger, the newest first: { number, …, mine: "bought" | "sold" }. */
     async sales() {
       const accounts = await mine();
@@ -617,9 +666,13 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
     stands: (order) => read("stands", order),
     /** What the seller answered: [{ about, at, text }]. */
     answers: (order) => read("answers", order),
-    /** Received, all fine: the seller is paid at once. */
-    async received(order) {
-      const { number } = await this.stands(order);
+    /**
+     * Received, all fine: the seller is paid at once. Here and in the next
+     * two: `known`, the number of the sale on the ledger, for a purchase made
+     * on another phone of the member; else this phone's order tells it.
+     */
+    async received(order, known = null) {
+      const number = await numberOf(order, known);
       return act(M.confirm(number), "Received", until(number, ["accepted", "paid"]));
     },
     /**
@@ -627,16 +680,18 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
      * stay here for whoever decides. `works`: which ones of a package are
      * meant. It was one price: a refund gives back all of it.
      */
-    async complain(order, words, works = []) {
-      const { number } = await this.stands(order);
+    async complain(order, words, works = [], known = null) {
+      const number = await numberOf(order, known);
       const text = JSON.stringify({ order, words, ...(works.length ? { works } : {}) });
       const reason = await sha256(enc.encode(text));
+      // Before the ledger hears of it, sealed as everything here: it has only their hash.
+      await db.step({ put: [[WORDS + order, enc.encode(text)]], drop: [] });
       const sale = await act(M.complain(number, reason), "Complain", until(number, ["complained"]));
       return { ...sale, reason: hex(reason), text };
     },
     /** Not sent in time: the Capita are free again. */
-    async cancel(order) {
-      const { number } = await this.stands(order);
+    async cancel(order, known = null) {
+      const number = await numberOf(order, known);
       return act(M.cancel(number), "Cancel the purchase", until(number, ["refunded"]));
     },
     forget: async (order) => { await ask("forget", order); mark(order, false); flag("unseen", order, false); },

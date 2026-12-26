@@ -1,6 +1,6 @@
 # ADR 0090 – The market: signed offers on any host, searched on the phone
 
-Status: built 2026-12-22 (task 2.56, the engine without a screen), closed (`market.open = false`). Rules 7, 13, 27, 28, 36, 42; the rule set's flea market items. The ledger side is [ADR 0057](0057-escrow.md) and [ADR 0058](0058-registry-of-works.md). Offers can name files (a work, a free sample) since [ADR 0130](0130-large-files.md): version 2 of the offer, and a seller's answer that brings the work's key.
+Status: built 2026-12-22 (task 2.56, the engine without a screen), closed (`market.open = false`). Rules 7, 13, 27, 28, 36, 42; the rule set's flea market items. The ledger side is [ADR 0057](0057-escrow.md) and [ADR 0058](0058-registry-of-works.md). Offers can name files (a work, a free sample) since [ADR 0130](0130-large-files.md): version 2 of the offer, and a seller's answer that brings the work's key. Screens since 2026-12-26: [ADR 0182](0182-market-screens.md). Version 8 of the offer has `gift` (rule 45): shown and fetched, never sold.
 
 ## Decision
 1. **No market server.** An offer is a signed text, like a letter with a seal: who keeps or hands it on cannot change it. Any host may keep offers (`services/chat-mailbox`, section `[market]`); hosts copy from each other; a phone asks all hosts it knows. A host that leaves something out is found out by the next one. Hosts and phones apply the same checks (`crates/capita-market`), so a careless host changes nothing for a buyer.
@@ -21,7 +21,7 @@ Status: built 2026-12-22 (task 2.56, the engine without a screen), closed (`mark
    A member can hide a seller on the own phone.
 6. **Prices are free** (rule 2). The app offers the recommendation the wallet already has (`app/chain/price.js`): price level of the country × today's rate. Shipping adds the effort fee (rule 7); the postage is cash and only named.
 7. **Buying**: the phone checks seller, offer and registry again, makes a **new order number** for this one purchase, and the ledger holds the price. Name and address travel in a **sealed letter** only the seller's devices can open, and only after the purchase is on the ledger. The order number is the hash of the letter's seal: seller and hosts see that letter and payment belong together, and nobody else can write a letter for it. The seller's phone compares buyer, item, price, delivery and time with its own offer before anything is sent (ADR 0057, point 4); without that match `sent` refuses. An answer of the ledger that got lost costs nobody a second payment: whoever taps again gets the purchase that is there. Answers (parcel number, download) go back the same way, under a key made for this purchase.
-8. **The app side** is `app/features/market/`: `market.js` is what a screen calls, `index.js` the feature without screens, on no list. The Rust part lies behind the chat's module (`capita-chat-wasm`, `MarketPhone`) with a network key of its own that is made anew each time, so that a host cannot tell which member is looking.
+8. **The app side** is `app/features/market/`: `market.js` is what a screen calls, `index.js` the feature with its screens (ADR 0182). The Rust part lies behind the chat's module (`capita-chat-wasm`, `MarketPhone`) with a network key of its own that is made anew each time, so that a host cannot tell which member is looking.
 
 | value | start | status |
 |---|---|---|
@@ -43,7 +43,7 @@ Status: built 2026-12-22 (task 2.56, the engine without a screen), closed (`mark
 - Two phones of one person that publish at two different hosts within the minutes before these copy from each other: the greater number wins at the hosts, and the other phone puts its own changes back with its next change.
 - An offer that a second host left out because a guard had taken it down appears there again with the seller's next list, not at once when the note is taken back.
 - The list of sales on the seller's phone reads at most 1,000 entries of the ledger per key (`core/device.js` `under`).
-- **For the screens to come:** the text of a `download` answer is written by the seller. Only an `https:` address may become a link, shown in full before it opens.
+- **For the screens:** the text of a `download` answer is written by the seller. Only an `https:` address may become a link, shown in full before it opens.
 - Whether paid sales count as market revenue is not decided (`market.count_sales`, ADR 0057).
 
 ## Open questions (owner)

@@ -324,6 +324,10 @@ createServer(async (req, res) => {
     }
     const file = normalize(join(root, url.pathname === "/" ? "index.html" : decodeURIComponent(url.pathname)));
     if (!file.startsWith(root)) return send(403, "text/plain", "no\n");
+    // For the checks of the market's screens alone. MARKET=play: this page's demo lets people play at buying and selling
+    // (rules/app.toml app.market.play); MARKET=open: this page's app takes the market for open (rules/alpha.toml market.open).
+    const market = { play: ["PLAY = false", "PLAY = true"], open: ["  open: false,", "  open: true,"] }[process.env.MARKET];
+    if (market && url.pathname === "/features/market/rules.js") return send(200, TYPES[".js"], (await readFile(file, "utf8")).replace(...market));
     return send(200, TYPES[extname(file)] ?? "application/octet-stream", await readFile(file));
   } catch (e) {
     return send(e?.code === "ENOENT" ? 404 : 400, "text/plain", `${e?.message ?? e}\n`);

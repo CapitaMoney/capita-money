@@ -26,7 +26,7 @@ use crate::offer::{FileRef, Kind, Offer};
 use crate::order::{kept_order, keys_of, About, OrderLetter, Slip, WorkKey};
 use crate::phone::{shows, PerHost};
 use crate::ticket::{Copy, Ear, Ring, MAX_RING};
-use crate::{Account, Fault};
+use crate::{Account, Fault, Hash};
 
 /// Pieces of a song in one answer at most: 4 MB.
 const RUN: u32 = 16;
@@ -326,6 +326,31 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         fetch(&self.transport, &wish, &here).await?;
         let mut out = Vec::new();
         WorkKey { file, key }.open_work(item, &*here, &mut out)?;
+        Ok(out)
+    }
+
+    /// The free sample of an offer, fetched from the hosts: open bytes, as
+    /// its name says ([`good_piece`]). What they are is not looked at here.
+    ///
+    /// # Errors
+    /// [`Fault::Gone`]: no such offer, or none with a sample; no host has it.
+    pub async fn sample(&self, seller: &Account, offer: &Hash) -> Result<Vec<u8>, MarketError> {
+        let found = self.catalog.offer(seller, offer, self.ledger.now());
+        let file = found.and_then(|f| f.offer.sample).ok_or(Fault::Gone)?;
+        let bytes = u64::from(file.bytes);
+        let here = Arc::new(MemoryFiles::new(bytes));
+        fetch(
+            &self.transport,
+            &Wish::whole(file.id, bytes, self.hosts.clone()),
+            &here,
+        )
+        .await?;
+        let missing = || Fault::Malformed("a piece is missing");
+        let list = here.list(&file.id).ok_or_else(missing)?;
+        let mut out = Vec::new();
+        for index in 0..list.count() {
+            out.extend(good_piece(&*here, &file.id, &list, index).ok_or_else(missing)?);
+        }
         Ok(out)
     }
 

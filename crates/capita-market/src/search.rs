@@ -41,6 +41,8 @@ pub struct Query {
     pub corner: bool,
     /// Only listening tickets.
     pub tickets: bool,
+    /// Only what is given away.
+    pub gifts: bool,
     /// Only texts in this language.
     pub lang: Option<String>,
     /// Where the buyer is: things not sent there and not in this country
@@ -94,11 +96,12 @@ impl Query {
             && (self.labels.is_empty() || o.label.is_some_and(|l| self.labels.contains(&l)))
             && (!self.corner || o.corner.is_some())
             && (!self.tickets || o.is_ticket())
+            && (!self.gifts || o.gift)
             && self.lang.as_ref().is_none_or(|l| *l == o.lang)
             && self.seller.is_none_or(|s| s == f.seller)
             && !self.hidden.contains(&f.seller)
-            && self.min.is_none_or(|m| o.price >= m)
-            && self.max.is_none_or(|m| o.price <= m)
+            && self.min.is_none_or(|m| o.asks() >= m)
+            && self.max.is_none_or(|m| o.asks() <= m)
             && self.country.is_none_or(|c| {
                 o.kind != Kind::Thing
                     || o.postage_to(c).is_some()
@@ -131,8 +134,8 @@ impl Query {
             let first = match self.sort {
                 Sort::Best => pb.cmp(pa).then(newer),
                 Sort::Newest => newer,
-                Sort::Cheapest => a.offer.price.cmp(&b.offer.price),
-                Sort::Dearest => b.offer.price.cmp(&a.offer.price),
+                Sort::Cheapest => a.offer.asks().cmp(&b.offer.asks()),
+                Sort::Dearest => b.offer.asks().cmp(&a.offer.asks()),
             };
             first.then_with(|| self.place(a).cmp(&self.place(b)))
         });
@@ -146,7 +149,10 @@ impl Query {
 #[must_use]
 pub fn tiers(offers: &[Found], whole: u64) -> BTreeMap<u64, usize> {
     let mut out = BTreeMap::new();
-    for f in offers.iter().filter(|f| f.offer.price <= whole) {
+    for f in offers
+        .iter()
+        .filter(|f| !f.offer.gift && f.offer.price <= whole)
+    {
         let n: &mut usize = out.entry(f.offer.price).or_default();
         *n = n.saturating_add(1);
     }

@@ -1,6 +1,6 @@
 # ADR 0153 – The 1-cent corner: a ladder of prices, and sales without an ID
 
-Status: built 2026-12-25 (task 2.75), engine only. No screen (they come with task 2.56), nothing switched on: the market stays closed, and selling without an ID has a switch of its own, off. Rules 27, 28, 36, 37. Builds on [ADR 0057](0057-market.md) (purchases), [ADR 0058](0058-registry-of-works.md) (registry), [ADR 0120](0120-years-of-life.md) (e-mail step), [ADR 0152](0152-packages.md) (packages), [ADR 0162](0162-asking-collections-of-others.md) (collections of others).
+Status: built 2026-12-25 (task 2.75), engine only. No screen (they come with task 2.56), nothing switched on: the market stays closed, and selling without an ID has a switch of its own, off. Rules 27, 28, 36, 37. Builds on [ADR 0057](0057-market.md) (purchases), [ADR 0058](0058-registry-of-works.md) (registry), [ADR 0120](0120-years-of-life.md) (e-mail step), [ADR 0152](0152-packages.md) (packages), [ADR 0162](0162-asking-collections-of-others.md) (collections of others). Screens since 2026-12-26: [ADR 0182](0182-market-screens.md).
 
 ## Context
 Rule 36: everyone can sell, only the verified receive. Rule 37: a hundred things for 1, 2, 3 … cents. The owner's answers (O150): a corner where file n costs at most n cents, with a few places to begin with; each sale to another verified buyer opens the next place; verified sellers may join; what somebody without an ID earns waits until they show it, and goes back to the buyer if they never do; violations add up on the person.
@@ -98,7 +98,6 @@ Two fresh readers, one for ledger and money, one for shelf, app and checking ser
 - Smaller: a work that left the corner keeps the price asked for it; taken down offers leave the corner with the others; a phone that copied part of a list no longer takes it for the whole.
 
 ## What this does not do
-- **No screen, no words** for the reasons yet.
 - **Friends can open places.** Twenty verified people who each pay a cent for good open twenty places. It costs them their purchase and one of a day's free actions; what it brings is the right to sell a file for 30 cents. That is what the ladder is meant to cost.
 - **One person can have several shops without an ID,** one per e-mail address. Each begins at ten places, and only one of them can ever be paid: one person, one account. The others' earnings go back.
 - **A verified person who opened a shop on a second, nameless account cannot join the two.** The works stay with the nameless account.

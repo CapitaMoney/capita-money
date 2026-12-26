@@ -34,7 +34,7 @@ export const manifest = Object.freeze({
     "device.canReceive", "device.pay", "device.payCode", "device.wantDays", "device.stopMove", "device.general",
   ],
   events: {
-    on: ["core.account.gone", "core.account.created", "core.account.renamed", "core.key.ready", "core.look", "core.screen.home", "core.screen.you", "core.screen.settings", "verify.done", "wallet.give", "wallet.promise"],
+    on: ["core.account.gone", "core.account.created", "core.account.renamed", "core.key.ready", "core.look", "core.screen.home", "core.screen.you", "core.screen.settings", "verify.done", "wallet.give", "wallet.country", "wallet.promise"],
     emit: ["wallet.order"],
   },
 });
@@ -753,6 +753,7 @@ export function install(core) {
   }
   /** Where the person lives: as said, else as the phone's language tells ("" = unknown). */
   const country = () => store.get("country") || P.guessCountry(table, navigator.languages ?? [navigator.language]);
+  bus.on("wallet.country", country);
   /** The price level where this person lives, or null (unknown, or no rates). */
   async function here() {
     if (!(await levels()) || !country()) return null;
@@ -821,9 +822,10 @@ export function install(core) {
   function pickPerson(p) { sendTo = p; asked = null; go("amount"); }
   // Kudos (features/kudos): a followed kudos button names whom to give to;
   // the payment is a plain one, the history says "Kudos to …" (rule 38: never a sale).
-  bus.on("wallet.give", ({ name, account: to, kind }) => {
+  bus.on("wallet.give", ({ name, account: to, kind, cents }) => {
     if (!mine()) return;
     pickPerson({ name: L.cleanName(name) || t("Someone"), account: to, kind: kind === "kudos" ? "kudos" : "out" });
+    if (Number.isInteger(cents) && cents > 0) asked = cents; // what the giver would like; it can be changed
   });
   // Paying: the code on the other person's Receive screen (ADR 0027).
   $("#scan").addEventListener("click", () => {

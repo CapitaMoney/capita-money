@@ -43,7 +43,7 @@ export function run(w, head, files) {
 const startWorker = () => new Worker(new URL("./goods-worker.js", import.meta.url), { type: "module" });
 
 /**
- * { ready(file, name, { beside, subtitles, rules }), listen(file, { rules }), stop() }.
+ * { ready(file, name, { beside, subtitles, rules }), listen(file, { rules }), pass(file, name), stop() }.
  * `ready` answers { kind, facts, notes, files: [{ role, ending, mime,
  * bytes, sha256, data }] }; `stop` ends what runs, which then fails with
  * "aborted".
@@ -90,6 +90,8 @@ export function goods({ worker = startWorker, seconds = MOST_SECONDS } = {}) {
       const { head: { good }, files } = await ask({ op: "listen", rules }, [file]);
       return { ...good, files: good.files.map((f, i) => ({ ...f, data: files[i] })) };
     },
+    /** The question every buyer asks of a stranger's file (ADR 0161): nothing, or throws why it is not opened. */
+    async pass(file, name) { await ask({ op: "pass", name }, [file]); },
     stop: () => end?.(),
   });
 }

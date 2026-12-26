@@ -65,6 +65,12 @@ status = "default"
 source = "interface concept §3"
 note = "Days before its end from which a poll is news."
 
+[app.market.play]
+value = false
+status = "default"
+source = "ADR 0182"
+note = "Whether one can play at buying and selling in the demo while the market is closed (market.open). false: the demo shows its made-up offers, and what one could buy says it opens later. Offene Frage: let people play it before the market opens? Recommendation: not yet, a pretended purchase looks like a promise."
+
 [app.door.standard]
 value = "oneness"
 status = "default"
@@ -103,6 +109,12 @@ value = "id"
 status = "default"
 source = "interface concept §5"
 note = "Buying from members and in shops."
+
+[app.unlock.closed]
+value = "later"
+status = "default"
+source = "market.open of rules/alpha.toml is false; ADR 0182"
+note = "What one does in the market while it is closed: buying, putting files on sale. The screens take this lock as long as market.open is off, then app.unlock.buy."
 
 [app.unlock.vote]
 value = "id"

@@ -295,6 +295,9 @@ struct OfferText {
     /// A listening ticket: its minutes.
     #[serde(default)]
     ticket: Option<u16>,
+    /// Given away; `price` is what the giver would like in thanks.
+    #[serde(default)]
+    gift: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -381,6 +384,7 @@ impl OfferText {
             corner: o.corner,
             listen: o.listen.as_ref().map(FileText::of),
             ticket: o.ticket,
+            gift: o.gift,
         }
     }
 
@@ -439,6 +443,7 @@ impl OfferText {
             corner: self.corner,
             listen: self.listen.as_ref().map(FileText::file).transpose()?,
             ticket: self.ticket,
+            gift: self.gift,
         })
     }
 }
@@ -466,6 +471,7 @@ struct QueryText {
     labels: Vec<u8>,
     corner: bool,
     tickets: bool,
+    gifts: bool,
     lang: Option<String>,
     country: Option<String>,
     near: Option<String>,
@@ -621,6 +627,7 @@ impl<T: Transport, K: Keep> Door<T, K> {
             labels: q.labels,
             corner: q.corner,
             tickets: q.tickets,
+            gifts: q.gifts,
             lang: q.lang,
             country: q.country.map(|c| letters(&c, "country")).transpose()?,
             near: q.near,
@@ -657,6 +664,16 @@ impl<T: Transport, K: Keep> Door<T, K> {
     /// No host has it.
     pub async fn photo(&self, hash: &str) -> Result<Vec<u8>, Problem> {
         Ok(self.phone.photo(&bytes(hash)?).await?)
+    }
+
+    /// The free sample of an offer: open bytes a seller chose. Whoever shows
+    /// them looks at them first (`capita-safe`, ADR 0161).
+    ///
+    /// # Errors
+    /// There is none; no host has it.
+    pub async fn sample(&self, seller: &str, hash: &str) -> Result<Vec<u8>, Problem> {
+        let (seller, hash) = (bytes(seller)?, bytes(hash)?);
+        Ok(self.phone.sample(&seller, &hash).await?)
     }
 
     /// Whether an offer could stand like this: nothing, or `{ reason, words
