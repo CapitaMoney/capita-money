@@ -502,7 +502,6 @@ pub mod pallet {
 
     impl<T: Config> Pallet<T> {
         /// Everything that points to a case, and back.
-        #[cfg(any(test, feature = "try-runtime"))]
         pub fn do_try_state() -> Result<(), &'static str> {
             let mut sitting = 0_usize;
             for (subject, case) in Cases::<T>::iter() {

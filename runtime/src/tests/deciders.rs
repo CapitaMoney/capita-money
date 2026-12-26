@@ -95,7 +95,6 @@ fn shift(n: u32) {
     start_block(number, u64::from(number) * 6);
     nodes_beat();
     end_block();
-    #[cfg(feature = "try-runtime")]
     Deciders::do_try_state().unwrap();
 }
 
