@@ -44,7 +44,7 @@ export const WEIGHTS = {
   listen: 96_000 / 8 * 3_600, // an hour at formats.sound.listen_kbps
 };
 
-/** Prices of rented servers, EUR a month, as found on comparison pages 2026-12; to be checked before anybody pays. */
+/** EUR a month: the server as comparison pages named it in 2026 (80 GB, 20 TB of traffic); more room and traffic are guessed. To be checked before anybody pays. */
 export const PRICES = { server: 9, serverDisk: 80 * GB, serverTraffic: 20e12, disk: 0.06 / GB, traffic: 1.5 / 1e12 };
 
 export function costs(members, use = USE, w = WEIGHTS, p = PRICES) {

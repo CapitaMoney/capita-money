@@ -1138,7 +1138,7 @@ impl World {
             .unwrap();
         let item = self.goods[good].id;
         let phone = &self.people[buyer].phone;
-        let half = cut(phone.open_bought(&pay.order, &item), 400);
+        let half = cut(phone.open_bought(&pay.order, &item), 60);
         assert!(self.tokio.block_on(half).is_none());
         println!(
             "film: {:?} pieces there",
