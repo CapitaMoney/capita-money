@@ -242,7 +242,8 @@ function leaves(L, t, { leaves: sizes, file, label, lang, place, setPlace, get, 
   el.append(tools, measure, again, box, turn, where, more2);
   show();
   // Tells when the page has come onto the screen, and when the phone is turned.
-  const width = new ResizeObserver(() => { draw(); });
+  // Drawn in the next frame: drawing changes the height, and a browser calls that a loop.
+  const width = new ResizeObserver(() => { requestAnimationFrame(() => { if (!closed) draw(); }); });
   width.observe(box);
   return { el, close() { closed = true; width.disconnect(); } };
 }

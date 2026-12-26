@@ -16,17 +16,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::banned::Pattern;
+use crate::bytes::{put_short, Reader};
 use crate::catalog::{Found, Keep};
 use crate::chain::Ledger;
 use crate::net::MarketError;
 use crate::offer::{
     Category, FileRef, Kind, Offer, Photo, Postage, Ways, Zone, CATEGORIES, LABELS,
 };
-use crate::order::{amount, less, only_way, About, Reply};
-use crate::phone::{Choice, PerHost, Phone};
+use crate::order::{amount, less, only_way, About, Reply, Secret};
+use crate::phone::{Bag, Bring, Choice, PerHost, Phone};
 use crate::rules::{CornerRules, TicketRules};
 use crate::search::{tiers, Query, Sort};
 use crate::shelf::Shelf;
+use crate::word::{Says, Word};
 use crate::{Account, Fault, MarketRules};
 
 /// What went wrong, for the app's words.
@@ -568,7 +570,20 @@ fn about(a: About) -> &'static str {
         About::Sent => "sent",
         About::Download => "download",
         About::Key => "key",
+        About::Offer => "offer",
     }
+}
+
+fn held<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn money_key(raw: &[u8]) -> Result<DeviceKey, Problem> {
+    DeviceKey::decode_all(&mut &raw[..]).map_err(|_| app("not a money key"))
+}
+
+fn proof(raw: &[u8]) -> Result<Proof, Problem> {
+    Proof::decode_all(&mut &raw[..]).map_err(|_| app("not a proof"))
 }
 
 /// The phone's market, text in and out.
@@ -576,6 +591,12 @@ pub struct Door<T, K> {
     phone: Phone<T, K>,
     ledger: Arc<Ledger>,
     draft: Mutex<Option<(Shelf, Vec<Offer>)>>,
+    /// The hand-over this phone waits for, and its name.
+    bringing: Mutex<Option<Arc<(String, Bring)>>>,
+    /// The bag that waits for a signature.
+    giving: Mutex<Option<Bag>>,
+    /// The question to sellers that waits for one.
+    asking: Mutex<Option<(Secret, Word)>>,
 }
 
 impl<T, K> core::fmt::Debug for Door<T, K> {
@@ -599,6 +620,9 @@ impl<T: Transport, K: Keep> Door<T, K> {
             phone: Phone::new(transport, hosts, keep, rules, audience, ledger.clone()),
             ledger,
             draft: Mutex::new(None),
+            bringing: Mutex::new(None),
+            giving: Mutex::new(None),
+            asking: Mutex::new(None),
         }
     }
 
@@ -723,7 +747,7 @@ impl<T: Transport, K: Keep> Door<T, K> {
     /// An offer that does not hold.
     pub async fn draft(&self, me: &str, signer: &[u8], change: &str) -> Result<[u8; 32], Problem> {
         let me: Account = bytes(me)?;
-        let signer = DeviceKey::decode_all(&mut &signer[..]).map_err(|_| app("not a money key"))?;
+        let signer = money_key(signer)?;
         let change: ChangeText = serde_json::from_str(change)?;
         let put = change
             .put
@@ -738,7 +762,7 @@ impl<T: Transport, K: Keep> Door<T, K> {
         self.phone.sync_own(&me).await;
         let draft = self.phone.draft(me, signer, put, &end)?;
         let challenge = draft.0.challenge(self.phone.catalog().audience())?;
-        *self.draft.lock().unwrap_or_else(PoisonError::into_inner) = Some(draft);
+        *held(&self.draft) = Some(draft);
         Ok(challenge)
     }
 
@@ -748,12 +772,8 @@ impl<T: Transport, K: Keep> Door<T, K> {
     /// # Errors
     /// It does not hold; nobody has seen it then.
     pub async fn publish(&self, proof: &[u8], photos: &[Vec<u8>]) -> Result<String, Problem> {
-        let proof = Proof::decode_all(&mut &proof[..]).map_err(|_| app("not a proof"))?;
-        let draft = self
-            .draft
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let proof = self::proof(proof)?;
+        let draft = held(&self.draft).take();
         let (shelf, offers) = draft.ok_or_else(|| app("nothing to sign"))?;
         let done = self.phone.publish(shelf, &offers, photos, proof).await?;
         Ok(per_host(done, |()| None))
@@ -982,6 +1002,147 @@ impl<T: Transport, K: Keep> Door<T, K> {
             .phone
             .open_bought(&bytes(order)?, &bytes(item)?)
             .await?)
+    }
+
+    // ------------------------------------------- another phone of the buyer
+
+    /// Begins to fetch the purchases of another phone of this person, over
+    /// the hand-over `name`: what is to be signed.
+    ///
+    /// # Errors
+    /// As [`Phone::bring`].
+    pub fn bring(&self, me: &str, signer: &[u8], name: &str) -> Result<[u8; 32], Problem> {
+        let bring = self.phone.bring(&bytes(me)?, money_key(signer)?, name)?;
+        let challenge = bring.word.challenge(self.phone.catalog().audience())?;
+        *held(&self.bringing) = Some(Arc::new((name.to_owned(), bring)));
+        Ok(challenge)
+    }
+
+    /// The signed question, for the other phone.
+    ///
+    /// # Errors
+    /// Nothing was begun; not a proof.
+    pub fn brought(&self, signature: &[u8]) -> Result<Vec<u8>, Problem> {
+        let now = held(&self.bringing).clone();
+        let now = now.ok_or_else(|| app("nothing to sign"))?;
+        let mut word = now.1.word.clone();
+        word.proof = Some(proof(signature)?);
+        Ok(word.to_bytes()?)
+    }
+
+    /// Packs purchases for the phone that asked, and what the app adds:
+    /// `{ challenge, count, left }`.
+    ///
+    /// # Errors
+    /// As [`Phone::give`].
+    pub async fn give_bag(
+        &self,
+        me: &str,
+        signer: &[u8],
+        name: &str,
+        asked: &[u8],
+        orders: &str,
+        beside: &str,
+    ) -> Result<String, Problem> {
+        let orders: Vec<String> = serde_json::from_str(orders)?;
+        let orders: Result<Vec<[u8; 32]>, _> = orders.iter().map(|o| bytes(o)).collect();
+        let asked = Word::from_bytes(asked, Says::Bring)?;
+        let (me, signer) = (bytes(me)?, money_key(signer)?);
+        let bag = self
+            .phone
+            .give(&me, signer, name, &asked, &orders?, beside.as_bytes())
+            .await?;
+        let challenge = bag.word.challenge(self.phone.catalog().audience())?;
+        let out = json!({ "challenge": hex(&challenge), "count": bag.count, "left": bag.left });
+        *held(&self.giving) = Some(bag);
+        Ok(out.to_string())
+    }
+
+    /// The signed bag, as [`Door::take_bag`] reads it.
+    ///
+    /// # Errors
+    /// Nothing was packed; not a proof.
+    pub fn given(&self, signature: &[u8]) -> Result<Vec<u8>, Problem> {
+        let bag = held(&self.giving).take();
+        let mut bag = bag.ok_or_else(|| app("nothing to sign"))?;
+        bag.word.proof = Some(proof(signature)?);
+        let mut out = Vec::new();
+        put_short(&mut out, &bag.word.to_bytes()?, "word").map_err(Fault::from)?;
+        out.extend_from_slice(&bag.sealed);
+        Ok(out)
+    }
+
+    /// Takes in what the other phone gave: `{ came: [{ order, at, new }],
+    /// beside }`.
+    ///
+    /// # Errors
+    /// As [`Phone::take_bag`].
+    pub async fn take_bag(&self, me: &str, bag: &[u8]) -> Result<String, Problem> {
+        let now = held(&self.bringing).clone();
+        let now = now.ok_or_else(|| app("nothing was asked for"))?;
+        let mut r = Reader::new(bag);
+        let word = r.short("word").map_err(Fault::from)?;
+        let word = Word::from_bytes(word, Says::Give)?;
+        let used = bag.len().saturating_sub(r.remaining());
+        let sealed = bag.get(used..).unwrap_or_default();
+        let (name, bring) = &*now;
+        let me = bytes(me)?;
+        let (came, beside) = self.phone.take_bag(&me, name, bring, &word, sealed).await?;
+        let one =
+            |c: crate::phone::Came| json!({ "order": hex(&c.order), "at": c.at, "new": c.new });
+        let came: Value = came.into_iter().map(one).collect();
+        let beside = String::from_utf8(beside).unwrap_or_default();
+        Ok(json!({ "came": came, "beside": beside }).to_string())
+    }
+
+    /// Begins to ask the sellers again: what is to be signed, once for all.
+    ///
+    /// # Errors
+    /// As [`Phone::ask_again`].
+    pub fn ask_again(&self, me: &str, signer: &[u8]) -> Result<[u8; 32], Problem> {
+        let asking = self.phone.ask_again(&bytes(me)?, money_key(signer)?)?;
+        let challenge = asking.1.challenge(self.phone.catalog().audience())?;
+        *held(&self.asking) = Some(asking);
+        Ok(challenge)
+    }
+
+    /// Keeps the signed question.
+    ///
+    /// # Errors
+    /// As [`Phone::asked_again`].
+    pub async fn asked_again(&self, me: &str, signature: &[u8]) -> Result<(), Problem> {
+        let asking = held(&self.asking).take();
+        let (secret, word) = asking.ok_or_else(|| app("nothing to sign"))?;
+        let (me, proof) = (bytes(me)?, proof(signature)?);
+        Ok(self.phone.asked_again(&me, &secret, word, proof).await?)
+    }
+
+    /// Gives the question about one purchase to the hosts.
+    ///
+    /// # Errors
+    /// As [`Phone::put_again`].
+    pub async fn put_again(&self, me: &str, seller: &str, order: &str) -> Result<String, Problem> {
+        let (me, seller, order) = (bytes(me)?, bytes(seller)?, bytes(order)?);
+        let done = self.phone.put_again(&me, &seller, &order).await?;
+        Ok(per_host(done, |()| None))
+    }
+
+    /// Looks for the answer to it: when the purchase was made, or null.
+    ///
+    /// # Errors
+    /// As [`Phone::take_again`].
+    pub async fn take_again(&self, me: &str, seller: &str, order: &str) -> Result<String, Problem> {
+        let (me, seller, order) = (bytes(me)?, bytes(seller)?, bytes(order)?);
+        let at = self.phone.take_again(&me, &seller, &order).await?;
+        Ok(json!(at).to_string())
+    }
+
+    /// The seller's side: answers those who ask again; how many.
+    ///
+    /// # Errors
+    /// As [`Phone::answer_again`].
+    pub async fn answer_again(&self, me: &str) -> Result<String, Problem> {
+        Ok(json!(self.phone.answer_again(&bytes(me)?).await?).to_string())
     }
 
     /// How much of a bought work that is being fetched is here: `[pieces,
