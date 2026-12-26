@@ -1,6 +1,6 @@
 # ADR 0188 – Books and PDFs open in the app; the library on another phone
 
-Status: built 2026-12-26 (task 2.92), the second half of [ADR 0183](0183-library-and-player.md). The market stays closed (`market.open = false`). Every choice is a default until the owner has seen it. Rules 7, 13, 37, 42. Builds on [ADR 0161](0161-safety-of-files.md) (safety of files), [ADR 0090](0090-market-offers.md) (offers and sealed answers), [ADR 0025](0025-device-keys.md) (the hand-over box), [ADR 0028](0028-account-move.md) (moving an account) and [ADR 0130](0130-large-files.md) (passing files on).
+Status: built 2026-12-26 (task 2.92), the second half of [ADR 0183](0183-library-and-player.md). The market stays closed (`market.open = false`). Every choice is a default until the owner has seen it. Rules 7, 13, 37, 42. Builds on [ADR 0161](0161-safety-of-files.md) (safety of files), [ADR 0090](0090-market-offers.md) (offers and sealed answers), [ADR 0025](0025-hand-over-between-devices.md) (the hand-over box), [ADR 0028](0028-stopped-moves-and-locks.md) (moving an account) and [ADR 0130](0130-large-files.md) (passing files on).
 
 ## Context
 A bought book or PDF could only be saved and opened with another app. And what opens a purchase, a secret made for each one, lay only on the phone that bought: with a new phone the library was empty.
@@ -25,7 +25,7 @@ The safety check of ADR 0161 runs first, inside the same call (`reader.rs`), so 
 | Written in | Rust, `forbid(unsafe_code)` | JavaScript | each phone another |
 | Known holes (looked up 2026-12-26) | none reported | three of high severity in which a PDF ran script in the page (2022, 2024, 2026) | unknown to us |
 | Upkeep | commits the day before, about 100 open issues | large project | comes with the phone |
-| Size | about 1.8 MB packed, and we already had it for sheet music | about 1 MB packed | nothing |
+| Size | 1.8 MB packed (measured with 0.10.0 alone), and we already had it for sheet music | not measured | nothing |
 
 The kind of hole counts: a fault in `pdf.js` can become script beside the person's keys. A fault in `hayro` runs in a WebAssembly worker without network or keys and can at worst draw a wrong picture or stop. So the version is pinned (`=0.7.1`), the one that was already in use and looked at; 0.10.0 has come since and is for the next look at our dependencies. No engine for books was needed.
 
