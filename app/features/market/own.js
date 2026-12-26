@@ -21,6 +21,7 @@ export function owning(ctx) {
   let work = null; // the work that is open in the viewer: a row of `library()`
   let view = null; // what shows it (shown.js)
   let file = null; // the opened file: { blob, … }
+  let painting = null; // which painting of the viewer counts
   let ticket = null; // the listening ticket that is open: { order, offer, … }
 
   const titleOf = (w) => w.title ?? t("Part {n}", { n: w.nr });
@@ -30,7 +31,7 @@ export function owning(ctx) {
 
   function state(w) {
     if (w.here) return t(FILE_KINDS[shownAs(w.ending).kind]);
-    if (!w.key) return t("Waiting for the seller’s phone");
+    if (!w.key) return t("The key has not come yet");
     return w.bytes ? t("Not on this phone yet: {size}", { size: size(w.bytes) }) : t("Not on this phone yet");
   }
   function row(w, open) {
@@ -39,28 +40,47 @@ export function owning(ctx) {
     words.append(name, L.el("span", "when", [w.from && t("from „{title}“", { title: w.from }), state(w)].filter(Boolean).join(" · ")));
     return ui.row(open, L.drawing({ kind: "work", category: w.category }), words);
   }
+  let drawn = ""; // what the list shows; nothing is painted twice
+  function draw(all) {
+    const now = JSON.stringify([all, W.lang]), was = document.activeElement?.closest?.("[data-work]")?.dataset.work;
+    if (now === drawn && $("#library-works").children.length + $("#library-tickets").children.length) return;
+    drawn = now;
+    const named = (li, name) => { li.dataset.work = name; return li; };
+    $("#library-works").replaceChildren(...all.works.map((w) => named(row(w, () => openWork(w, all.works)), `${w.order}-${w.item}`)));
+    $("#library-tickets-box").hidden = !all.tickets.length;
+    $("#library-tickets").replaceChildren(...all.tickets.map((x) => {
+      const words = L.el("span", "words"), name = L.el("span", "name", x.offer.title);
+      name.lang = x.offer.lang;
+      words.append(name, L.el("span", "when", t("Listening ticket, {n} minutes", { n: x.offer.ticket })));
+      return named(ui.row(() => openTicket(x), L.drawing(x.offer), words), x.order);
+    }));
+    $("#library-fetch").hidden = !all.works.some((w) => w.key && !w.here);
+    $("#library-elsewhere").hidden = !all.elsewhere;
+    $("#library-elsewhere").textContent = all.elsewhere === 1 ? t("One more file was bought on another phone of yours. Only that phone can open it: save a copy there, and bring it along.") : t("{n} more files were bought on another phone of yours. Only that phone can open them: save copies there, and bring them along.", { n: all.elsewhere });
+    // A list painted anew by a late answer gives the keyboard its place back.
+    if (was) [...$("#library-works").children, ...$("#library-tickets").children].find((li) => li.dataset.work === was)?.firstElementChild.focus({ preventScroll: true });
+  }
+  let turn = 0;
   async function paint() {
-    const note = $("#library-note");
+    const note = $("#library-note"), mine = ++turn, here = () => mine === turn && still("library");
+    const says = (all) => { note.textContent = all.works.length || all.tickets.length || all.elsewhere ? "" : t("Nothing here yet. Music, books, pictures and films you buy stand here and stay."); };
     note.textContent = t("One moment …");
     try {
-      const e = await engine(), all = await e.library();
-      if (!still("library")) return;
+      const e = await engine(), known = await e.library(false);
+      if (!here()) return;
       $("#library-demo").hidden = !e.isPlay;
-      $("#library-works").replaceChildren(...all.works.map((w) => row(w, () => openWork(w, all.works))));
-      $("#library-tickets-box").hidden = !all.tickets.length;
-      $("#library-tickets").replaceChildren(...all.tickets.map((x) => {
-        const words = L.el("span", "words"), name = L.el("span", "name", x.offer.title);
-        name.lang = x.offer.lang;
-        words.append(name, L.el("span", "when", t("Listening ticket, {n} minutes", { n: x.offer.ticket })));
-        return ui.row(() => openTicket(x), L.drawing(x.offer), words);
-      }));
-      $("#library-fetch").hidden = !all.works.some((w) => w.key && !w.here);
-      $("#library-elsewhere").hidden = !all.elsewhere;
-      $("#library-elsewhere").textContent = all.elsewhere === 1 ? t("One more file was bought on another phone of yours. Only that phone can open it: save a copy there, and bring it along.") : t("{n} more files were bought on another phone of yours. Only that phone can open them: save copies there, and bring them along.", { n: all.elsewhere });
-      note.textContent = all.works.length || all.tickets.length || all.elsewhere ? "" : t("Nothing here yet. Music, books, pictures and films you buy stand here and stay.");
-      // The seller's keys may have come since.
-      if (all.works.some((w) => !w.key)) e.round().then(async () => { const now = await e.library(); if (still("library") && now.works.filter((w) => w.key).length > all.works.filter((w) => w.key).length) paint(); }).catch(() => {});
-    } catch (e) { if (still("library")) note.textContent = L.plain(e) ?? ""; }
+      draw(known);
+      if (known.works.length || known.tickets.length) note.textContent = "";
+      // Then what the ledger says, and the keys that came since.
+      let all = await e.library();
+      if (!here()) return;
+      draw(all);
+      says(all);
+      if (!all.works.some((w) => !w.key)) return;
+      await e.fetchKeys();
+      all = await e.library();
+      if (here()) draw(all);
+    } catch (e) { if (here()) note.textContent = L.plain(e) ?? ""; }
   }
 
   // ------------------------------------------------------------ a work
@@ -103,7 +123,8 @@ export function owning(ctx) {
   async function paintWork() {
     if (!work) return go("library", true);
     if (view) return;
-    const w = work, note = $("#viewer-note"), bar = $("#viewer-load");
+    const w = work, me = (painting = {}), note = $("#viewer-note"), bar = $("#viewer-load");
+    const over = () => painting !== me || work !== w;
     $("#viewer-title").textContent = titleOf(w);
     $("#viewer-title").lang = w.title ? w.lang ?? "" : "";
     $("#viewer-part").textContent = w.from ?? "";
@@ -111,8 +132,8 @@ export function owning(ctx) {
     note.textContent = w.here ? t("One moment …") : t("Fetching it, and looking whether it is safe …");
     bar.value = 0;
     try {
-      const got = await (await engine()).openWork(w.order, w.item, (share) => { if (work === w && !file) { bar.hidden = false; bar.value = share; } });
-      if (work !== w) return;
+      const got = await (await engine()).openWork(w.order, w.item, (share) => { if (!over() && !file) { bar.hidden = false; bar.value = share; } });
+      if (over()) return;
       Object.assign(w, { here: got.stays, ending: got.ending, key: true });
       if (!still("viewer")) { work = null; return; }
       if (got.kind === "sound") { work = null; return playFrom(w, shelf, got, true); }
@@ -121,7 +142,7 @@ export function owning(ctx) {
       if (got.kind === "other") note.textContent = t("The app cannot show {kind} yet. Save a copy, and open it with another app.", { kind: got.ending.toUpperCase() });
       else {
         const now = await shown(L, t, got, { label: titleOf(w), lang: w.lang });
-        if (work !== w) return now.close();
+        if (over()) return now.close();
         view = now;
         $("#viewer-shown").dataset.kind = got.kind;
         $("#viewer-shown").replaceChildren(now.el);
@@ -134,10 +155,10 @@ export function owning(ctx) {
       $("#viewer-hosts").hidden = !got.hosts?.length;
       $("#viewer-hosts").textContent = got.hosts?.length ? t("Links in it lead to: {list}", { list: got.hosts.join(", ") }) : "";
     } catch (e) {
-      if (work !== w) return;
+      if (over()) return;
       note.textContent = L.plain(e) ?? "";
       $("#viewer-again").hidden = false;
-    } finally { if (work === w || !work) bar.hidden = true; }
+    } finally { if (painting === me) bar.hidden = true; }
   }
   $("#viewer-again").addEventListener("click", paintWork);
   function larger(yes) {
@@ -164,6 +185,7 @@ export function owning(ctx) {
     const note = $(`#${screen}-note`), off = $(`#${screen}-off`);
     $(`#${screen}-save`).addEventListener("click", async () => {
       const { w, got } = open[screen];
+      delete off.dataset.sure;
       const how = await L.step($(`#${screen}-save`), note, () => save(got.blob, fileName(w.title ?? w.from, got.ending)));
       if (how === "saved") toast(t("The copy is saved."));
     });
@@ -198,6 +220,7 @@ export function owning(ctx) {
   async function paintTicket() {
     if (!ticket) return go("library", true);
     const mine = ticket, note = $("#ticket-note");
+    mine.sure = 0;
     $("#ticket-title").textContent = mine.offer.title;
     $("#ticket-title").lang = mine.offer.lang;
     if (!mine.songs) { $("#ticket-left").textContent = ""; $("#ticket-songs").replaceChildren(); }
@@ -254,7 +277,11 @@ export function owning(ctx) {
     paying = true;
     const price = cost, done = await L.step(keep, $("#player-note"), async () => (await engine()).keep(of.order, song, { cost: price }));
     paying = false;
-    if (!done) return;
+    if (!done) {
+      // The price may be another one now: shown again before anything is paid.
+      if (sound.now() === now) { cost = null; keep.textContent = t("Keep this song"); }
+      return;
+    }
     ctx.active();
     ctx.openSale({ ...done, mine: "bought", offer: song.offer });
     toast(t("Bought. The seller knows."));
@@ -271,18 +298,21 @@ export function owning(ctx) {
   } });
 
   return {
-    /** From a purchase: its work, its ticket, or the list when it holds several. */
-    async openBought({ order }) {
+    /** From a purchase: its work, its ticket, or the list when it holds several. `here()`: whether the person still waits for it. */
+    async openBought({ order }, here = () => true) {
       try {
-        const { works, tickets } = await (await engine()).library(), mine = works.filter((w) => w.order === order), x = tickets.find((y) => y.order === order);
+        const { works, tickets } = await (await engine()).library(false);
+        if (!here()) return undefined;
+        const mine = works.filter((w) => w.order === order), x = tickets.find((y) => y.order === order);
         if (x) return openTicket(x);
         return mine.length === 1 ? openWork(mine[0], works) : go("library");
-      } catch (e) { L.say(e); }
+      } catch (e) { return void L.say(e); }
     },
     forget() {
       sound.stop();
       close();
-      work = ticket = places = null;
+      work = ticket = places = painting = null;
+      drawn = "";
       shelf = [];
       open.viewer = open.player = null;
       for (const id of ["#library-works", "#library-tickets", "#ticket-songs"]) $(id).replaceChildren();

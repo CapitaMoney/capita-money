@@ -18,13 +18,17 @@ const WORK = "app-lib-";
 const AT_ONCE = 4;
 /** Places kept where somebody stopped. */
 const PLACES = 300;
+/** Days a seller's key is asked for: the ledger ended the sale before (`market.escrow`), and hosts keep its letters some time longer. */
+const ASKED_DAYS = 75, DAY = 86_400;
 
 /**
  * `ask`, `read`, `kept`, `keep`: as in market.js; `db()`: the store that is
  * open; `goods`: a goods.js of its own; `engine()`: `bought`, `sales`,
- * `inside` of the engine; `pause`: ms between two looks how far a file is.
+ * `inside` of the engine; `unseen()`: orders nobody saw on the ledger yet;
+ * `isFile(item)`: whether the registry has it as a work or a package;
+ * `pause`: ms between two looks how far a file is.
  */
-export function library({ ask, read, ready, db, kept, keep, goods, engine, pause = 400 }) {
+export function library({ ask, read, ready, db, kept, keep, goods, engine, unseen = () => [], isFile = async () => true, pause = 400 }) {
   const nameOf = (order, item) => `${order}-${item}`;
   /** What the store says of each work, by nameOf; of the store it was read from. */
   let known = null, whose = null;
@@ -59,15 +63,20 @@ export function library({ ask, read, ready, db, kept, keep, goods, engine, pause
   /** The works of a purchase: { item, title, category, lang }; the words of a package's works are kept, its seller may take them off the shelf. */
   async function worksOf(b, all) {
     const { offer } = b;
-    if (!offer.parts?.length) return [{ item: offer.id, title: offer.title, category: offer.category, lang: offer.lang }];
+    if (!offer.parts?.length) return listed(b, all);
     const lacks = offer.parts.filter((id) => !all.has(nameOf(b.order, id)));
     if (lacks.length) {
       const { works } = await engine().inside({ seller: b.seller, offer }).catch(() => ({ works: [] }));
       const put = works.filter((w) => lacks.includes(w.offer.id)).map(({ offer: { id, title, category, lang } }) => [nameOf(b.order, id), { title, category, lang }]);
       if (put.length) await note(db(), put).catch(() => {});
     }
+    return listed(b, all);
+  }
+  /** The same from what is kept alone. */
+  function listed({ order, offer }, all) {
+    if (!offer.parts?.length) return [{ item: offer.id, nr: 1, title: offer.title, category: offer.category, lang: offer.lang }];
     return offer.parts.map((item, i) => {
-      const r = all.get(nameOf(b.order, item));
+      const r = all.get(nameOf(order, item));
       return { item, title: r?.title ?? null, nr: i + 1, category: r?.category ?? offer.category, lang: r?.lang ?? offer.lang };
     });
   }
@@ -75,9 +84,7 @@ export function library({ ask, read, ready, db, kept, keep, goods, engine, pause
   const coming = new Map();
   async function bring(order, item, tell) {
     const name = nameOf(order, item), store = db();
-    const before = await read("keysOf", order);
-    if (before[item] === undefined) await read("takeKeys", order);
-    const look = setInterval(() => { read("onItsWay").then((is) => { if (is) tell(is[0] / is[1]); }, () => {}); }, pause);
+    const look = setInterval(() => { read("onItsWay", order, item).then((is) => { if (is) tell(is[0] / is[1]); }, () => {}); }, pause);
     let bytes;
     try { bytes = await ask("openBought", order, item); } catch (e) {
       if (isGone(e)) await drop([name]).catch(() => {});
@@ -98,13 +105,47 @@ export function library({ ask, read, ready, db, kept, keep, goods, engine, pause
     } catch (e) {
       if (e.code === "other-account") throw e;
       stays = false;
+      // Without its record nobody would find the file, or could take it off.
+      await store.keepFiles({ drop: [FILES + name] }).catch(() => {});
     }
+    // A browser that needs room deletes others first; the keys lie here too.
+    if (stays) globalThis.navigator?.storage?.persist?.().catch(() => {});
     return { ...answer(blob, record), stays };
   }
 
   /** Whether the seller sends files for it: the rest comes as words or a link, and stands in the purchase. */
   const isLocked = (o) => !!(o?.work || o?.parts?.length) && !o.ticket;
   const isGone = (e) => e?.code === "ticket" && e.about === "refunded";
+  /**
+   * Purchases of files and tickets that count, the newest first, and the
+   * ledger's `sales` (null: not asked, or not reached). Not one that was
+   * given back: the ledger forgets it later, so it is noted here. The number
+   * of a kept song is used again after that, so the note says which purchase
+   * it was. And not one that was never paid: it stays in `unseen` until the
+   * ledger has it.
+   */
+  async function standing(asked = true) {
+    const [bought, sales] = [await engine().bought(), asked ? await engine().sales().catch(() => null) : null];
+    const mine = (sales ?? []).filter((s) => s.mine === "bought"), back = { ...kept("back", {}) }, wait = unseen();
+    let news = false;
+    for (const b of bought) {
+      const its = mine.filter((s) => s.order === b.order);
+      const is = its.length && !wait.includes(b.order) && its.every((s) => s.stage === "refunded");
+      if (is && back[b.order] !== b.at) news = back[b.order] = b.at;
+      if (its.some((s) => s.stage !== "refunded") && back[b.order]) { delete back[b.order]; news = true; }
+    }
+    if (news) keep("back", back);
+    const never = wait.filter((o) => !mine.some((s) => s.order === o && s.stage !== "refunded"));
+    const all = [...bought].sort((a, b) => b.at - a.at);
+    const gone = all.filter((b) => back[b.order] === b.at);
+    if (gone.length) {
+      const files = new Set(await db().files());
+      const left = gone.filter((b) => isLocked(b.offer)).flatMap((b) => [b.offer.id, ...(b.offer.parts ?? [])].map((i) => nameOf(b.order, i))).filter((n) => files.has(FILES + n));
+      if (left.length) await drop(left).catch(() => {});
+    }
+    return { bought: all.filter((b) => back[b.order] !== b.at && !never.includes(b.order)), sales, known: new Set(bought.map((b) => b.order)) };
+  }
+  const itemsOf = (b) => (b.offer.parts?.length ? b.offer.parts : [b.offer.id]);
 
   /** The file of a work that is here: { blob, record }, or null. */
   async function here(name) {
@@ -116,19 +157,32 @@ export function library({ ask, read, ready, db, kept, keep, goods, engine, pause
   const answer = (blob, record) => ({ blob, ...record, ...shownAs(record.ending) });
 
   return {
-    /** Every round: the keys the sellers sent, before the hosts drop them. */
-    async takeKeys() {
-      const had = kept("keyed", []), now = Date.now() / 1000;
-      const waits = (await engine().bought()).filter((b) => isLocked(b.offer) && b.at > now - 75 * 86_400 && !had.includes(b.order));
-      for (const b of waits) {
+    /**
+     * The keys the sellers sent, before the hosts drop them: each round, when
+     * the app looks what is new, and when an answer is shown. Asked for until
+     * all works have opened once: a better key may come after a complaint;
+     * but one that has all its keys only once a day.
+     */
+    async takeKeys(only = null) {
+      const now = Date.now() / 1000, all = await records(), was = kept("keyed", {}), keyed = {}, lacks = [];
+      for (const b of (await standing()).bought) {
+        if (!isLocked(b.offer) || b.at < now - ASKED_DAYS * DAY) continue;
+        const items = itemsOf(b);
+        if (items.every((i) => all.get(nameOf(b.order, i))?.ending)) continue;
+        if (was[b.order]) keyed[b.order] = was[b.order];
+        if ((only && b.order !== only) || now - (was[b.order] ?? 0) < DAY && !only) { if (!was[b.order]) lacks.push(b.order); continue; }
         try {
-          const keys = await read("takeKeys", b.order), all = b.offer.parts?.length ? b.offer.parts : [b.offer.id];
-          if (all.every((id) => keys[id] !== undefined)) had.push(b.order);
-          await worksOf(b, await records());
+          const keys = await read("takeKeys", b.order);
+          if (items.every((i) => keys[i] !== undefined)) keyed[b.order] = now;
+          await worksOf(b, all);
         } catch { /* not answered yet, or no host: the next round */ }
+        if (!keyed[b.order]) lacks.push(b.order);
       }
-      if (waits.length) keep("keyed", had.slice(-500));
+      keep("keyed", keyed);
+      keep("lacks", lacks);
     },
+    /** A purchase whose key is to be fetched: known without opening the market. */
+    waits(order) { keep("lacks", [...kept("lacks", []).filter((o) => o !== order), order]); },
 
     calls: {
       /**
@@ -139,23 +193,15 @@ export function library({ ask, read, ready, db, kept, keep, goods, engine, pause
        * the newest purchase first; `tickets`: [{ order, seller, offer, at }];
        * `elsewhere`: how many files were bought on another phone, which alone
        * has what opens the seller's answer. What was given back is gone from
-       * it, and from the phone. Without the ledger it says what the phone
-       * knows.
+       * it, and from the phone. `asked`: false for what the phone knows, at
+       * once and without a network.
        */
-      async library() {
-        const [bought, sales, all] = [await engine().bought(), await engine().sales().catch(() => []), await records()];
-        const files = new Set(await db().files());
-        const stage = new Map(sales.filter((s) => s.mine === "bought").map((s) => [s.order, s.stage]));
-        const mine = [...bought].sort((a, b) => b.at - a.at), works = [];
-        for (const b of mine.filter((x) => isLocked(x.offer))) {
-          const list = await worksOf(b, all);
-          if (stage.get(b.order) === "refunded") {
-            const left = list.map((w) => nameOf(b.order, w.item)).filter((n) => files.has(FILES + n));
-            if (left.length) await drop(left).catch(() => {});
-            continue;
-          }
+      async library(asked = true) {
+        const { bought, sales, known: here } = await standing(asked), all = await records();
+        const files = new Set(await db().files()), works = [];
+        for (const b of bought.filter((x) => isLocked(x.offer))) {
           const keys = await read("keysOf", b.order).catch(() => ({}));
-          for (const w of list) {
+          for (const w of asked ? await worksOf(b, all) : listed(b, all)) {
             const name = nameOf(b.order, w.item), record = all.get(name);
             works.push({
               order: b.order, ...w, from: b.offer.parts?.length ? b.offer.title : null, at: b.at,
@@ -163,17 +209,17 @@ export function library({ ask, read, ready, db, kept, keep, goods, engine, pause
             });
           }
         }
-        const orders = new Set(bought.map((b) => b.order));
+        const others = (sales ?? []).filter((s) => s.mine === "bought" && s.delivery === "digital" && s.stage !== "refunded" && !here.has(s.order));
+        const areFiles = await Promise.all(others.map((s) => isFile(s.item).catch(() => false)));
         return {
           works,
-          tickets: mine.filter((b) => b.offer?.ticket && stage.get(b.order) !== "refunded").map(({ order, seller, offer, at }) => ({ order, seller, offer, at })),
-          elsewhere: sales.filter((s) => s.mine === "bought" && s.delivery === "digital" && s.stage !== "refunded" && !orders.has(s.order)).length,
+          tickets: bought.filter((b) => b.offer?.ticket).map(({ order, seller, offer, at }) => ({ order, seller, offer, at })),
+          elsewhere: areFiles.filter(Boolean).length,
         };
       },
       /** Which of these works (ids) this phone has bought already. */
       async has(ids) {
-        const back = new Set((await engine().sales().catch(() => [])).filter((s) => s.stage === "refunded").map((s) => s.order));
-        const mine = new Set((await engine().bought()).filter((b) => isLocked(b.offer) && !back.has(b.order)).flatMap((b) => [b.offer.id, ...(b.offer.parts ?? [])]));
+        const mine = new Set((await standing()).bought.filter((b) => isLocked(b.offer)).flatMap((b) => [b.offer.id, ...(b.offer.parts ?? [])]));
         return ids.filter((id) => mine.has(id));
       },
       /**
@@ -186,7 +232,11 @@ export function library({ ask, read, ready, db, kept, keep, goods, engine, pause
        * „net", or why the check does not let it through.
        */
       async openWork(order, item, tell = () => {}) {
-        const name = nameOf(order, item), there = await here(name);
+        const name = nameOf(order, item);
+        await ready();
+        const back = kept("back", {})[order];
+        if (back && (await engine().bought()).some((b) => b.order === order && b.at === back)) throw fail("ticket", "refunded");
+        const there = await here(name);
         if (there) return { ...answer(there.blob, there.record), stays: true };
         const now = coming.get(name) ?? { tells: new Set() };
         now.tells.add(tell);

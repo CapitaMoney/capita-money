@@ -225,7 +225,9 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
   };
   const listen = tickets({ rules, ask, read, lookOver, change, single, kept, keep, goods: copies, me, selling, free, engine: () => engine });
 
-  const lib = library({ ask, read, ready, db: () => db, kept, keep, goods: opened, engine: () => engine });
+  /** Whether the ledger has it as a work or a package: a service, a ticket and a thing are none. */
+  const isFile = async (item) => !!(await D.read(M.at.work(fromHex(item))) || await D.read(M.at.packed(fromHex(item))));
+  const lib = library({ ask, read, ready, db: () => db, kept, keep, goods: opened, engine: () => engine, unseen: () => kept("unseen", []), isFile });
 
   // ---------------------------------------------------------------- buying
 
@@ -233,7 +235,11 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
   const untold = () => kept("untold", []);
   /** Orders the ledger was asked for and nobody saw there yet. */
   const unseen = () => kept("unseen", []);
-  const flag = (list, order, open) => keep(list, [...kept(list, []).filter((o) => o !== order), ...(open ? [order] : [])]);
+  const flag = (list, order, open) => {
+    keep(list, [...kept(list, []).filter((o) => o !== order), ...(open ? [order] : [])]);
+    // On the ledger now: if a key belongs to it, it is to be fetched.
+    if (list === "unseen" && !open) lib.waits(order);
+  };
   const mark = (order, open) => flag("untold", order, open);
   /**
    * An unseen purchase of the same thing that did reach the ledger, or null.
@@ -667,7 +673,14 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
     /** Where an order stands on the ledger (`number`, `stage`, `due` …). */
     stands: (order) => read("stands", order),
     /** What the seller answered: [{ about, at, text }]. */
-    answers: (order) => read("answers", order),
+    async answers(order) {
+      const all = await read("answers", order);
+      if (all.some((a) => a.about === "key")) await lib.takeKeys(order).catch(() => {});
+      return all;
+    },
+    /** Whether a key is still to come for something bought; `fetchKeys` looks for it. Tells without opening the market. */
+    lacksKeys: () => kept("lacks", []),
+    fetchKeys: () => lib.takeKeys(),
     /**
      * Received, all fine: the seller is paid at once. Here and in the next
      * two: `known`, the number of the sale on the ledger, for a purchase made

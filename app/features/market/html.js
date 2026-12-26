@@ -155,7 +155,7 @@ const buying = `
   <section class="screen" data-screen="library">
     ${back}
     <h2>Your library</h2>
-    <p>The files you bought. They are yours and open without a network.</p>
+    <p>The files you bought. What is on this phone opens without a network, too.</p>
     <p class="fine" id="library-demo" hidden>These are examples: you are in the demo.</p>
     <p class="sub" id="library-note" role="status"></p>
     <ul class="list pick offers" id="library-works"></ul>
@@ -203,6 +203,7 @@ const buying = `
       <select class="field small" id="player-rate"></select>
     </div>
     <p class="fine" id="player-note" role="status"></p>
+    <button class="btn" id="player-again" hidden>Try again</button>
     <button class="btn" id="player-next" hidden></button>
     <button class="btn" id="player-keep" data-lock="closed" hidden>Keep this song</button>
     <div id="player-chapters-box" hidden>

@@ -103,11 +103,12 @@ export function install(core) {
   ctx.lookAt = (file, then) => lookAt(file, then, { lookup: ctx.lookup(), lang: W.lang, look: LOOK });
   const sell = selling({ ...ctx, readCode: (then) => fast.readCode(then), taken: () => fast.taken() });
   const fast = quick({ ...ctx, blank: sell.blank, hear: sell.hear, through: sell.through, rest: sell.rest });
-  const buy = buying({ ...ctx, edit: sell.edit, lookNow: () => lookNow(), openBought: (s) => own.openBought(s) }), file = files(ctx);
+  const buy = buying({ ...ctx, edit: sell.edit, lookNow: () => lookNow(), openBought: (s, here) => own.openBought(s, here) }), file = files(ctx);
   const own = owning({ ...ctx, openSale: (s) => buy.openSale(s) });
 
   // ------------------------------------------------------------ what is new
-  // Read from the ledger alone: the module is not loaded for it.
+  // Read from the ledger alone: the module is not loaded for it, unless a
+  // seller has sent something whose key is not here yet.
   async function lookNow() {
     if (!account.exists() || !store.get("active")) return;
     try {
@@ -124,13 +125,15 @@ export function install(core) {
         kind: "person", tag: tag(sent), title: t("Something you bought is on its way"),
         text: t("Say when you have it, then the seller is paid."), do: [{ label: t("Look at it"), go: "orders" }],
       } : null);
+      const lacks = e.lacksKeys?.() ?? [];
+      if (all.some((s) => lacks.includes(s.order) && s.stage !== "waiting")) await e.fetchKeys();
     } catch { /* the next look tells */ }
   }
   bus.on("core.look", lookNow);
 
   function forget() {
     // Everything the room kept in the small store, of this feature and of its engine (market.js, tickets.js).
-    for (const n of ["active", "filled", "last", "hidden", "hosts", "untold", "unseen", "copies", "opened", "ring", "keyed", "places", "rate"]) store.del(n);
+    for (const n of ["active", "filled", "last", "hidden", "hosts", "untold", "unseen", "copies", "opened", "ring", "keyed", "lacks", "back", "places", "rate"]) store.del(n);
     for (const n of ["sold", "wrong", "sent"]) news(n, null);
     ctx.drafts.close().then(dropDrafts).catch(() => {});
     for (const s of [buy, own, sell, fast, file]) s.forget();

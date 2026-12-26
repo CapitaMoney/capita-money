@@ -40,6 +40,7 @@ export function player({ core, look: L, drawn }) {
     open = null;
     sound.pause();
     sound.removeAttribute("src");
+    sound.load(); // only this lets go of what is in memory
     if (url) URL.revokeObjectURL(url);
     url = null;
   }
@@ -73,6 +74,7 @@ export function player({ core, look: L, drawn }) {
     draw();
     const bar = $("#player-load"), words = $("#player-note");
     words.textContent = first ? "" : t("One moment …");
+    $("#player-again").hidden = true;
     try {
       const got = first ?? await load(at, (share) => { if (track() === mine && !open) { bar.hidden = false; bar.value = share; } });
       if (track() !== mine || !core.shows("player")) return;
@@ -91,7 +93,9 @@ export function player({ core, look: L, drawn }) {
       // Without a tap just before, a browser may refuse; then the button does it.
       await sound.play().catch(() => {});
     } catch (e) {
-      if (track() === mine) words.textContent = L.plain(e) ?? "";
+      if (track() !== mine) return;
+      words.textContent = L.plain(e) ?? "";
+      $("#player-again").hidden = false;
     } finally {
       if (loading === mine) loading = null;
       if (track() === mine) bar.hidden = true;
@@ -154,6 +158,7 @@ export function player({ core, look: L, drawn }) {
   $("#player-back").addEventListener("click", () => jump(-15));
   $("#player-on").addEventListener("click", () => jump(30));
   $("#player-next").addEventListener("click", onward);
+  $("#player-again").addEventListener("click", () => { if (track() && loading !== track()) start(nr); });
   $("#player-at").addEventListener("input", (e) => {
     dragging = true;
     $("#player-now").textContent = clock(Number(e.target.value));
@@ -173,7 +178,7 @@ export function player({ core, look: L, drawn }) {
   });
   sound.addEventListener("ended", () => { track()?.setPlace(0); noted = 0; if (list[nr + 1]) onward(); else drawKey(); });
   sound.addEventListener("error", () => { if (open) $("#player-note").textContent = t("This phone cannot play this sound. Save a copy, and open it with another app."); });
-  const keys = { play: toggle, pause: toggle, seekbackward: () => jump(-15), seekforward: () => jump(30), nexttrack: onward, previoustrack: () => jump(-Infinity) };
+  const keys = { play: () => { if (open) sound.play().catch(() => {}); }, pause: () => sound.pause(), seekbackward: () => jump(-15), seekforward: () => jump(30), nexttrack: onward, previoustrack: () => jump(-Infinity) };
   for (const [name, does] of Object.entries(keys)) try { media?.setActionHandler(name, does); } catch { /* an older browser */ }
   addEventListener("pagehide", () => note(true));
   addEventListener("hashchange", () => { if (location.hash !== "#player" && nr >= 0) stop(); });

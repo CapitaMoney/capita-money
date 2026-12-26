@@ -359,7 +359,7 @@ export function buying(ctx) {
       default: return [t("You have your {units} back."), ""];
     }
   }
-  $("#order-open").addEventListener("click", () => ctx.openBought(sale));
+  $("#order-open").addEventListener("click", () => { const of = sale; ctx.openBought(of, () => sale === of && still("order")); });
   function drawAnswers(list) {
     $("#order-open").hidden = !(sale.mine === "bought" && sale.stage !== "refunded" && list.some((a) => a.about === "key"));
     $("#order-answers").replaceChildren(...list.map((a) => {

@@ -19,9 +19,11 @@ package com.capitamoney.app;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.DocumentsContract;
+import android.provider.OpenableColumns;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.security.keystore.StrongBoxUnavailableException;
@@ -109,6 +111,8 @@ public class CapitaPhonePlugin extends Plugin {
     /** The copy that is being written, and where. */
     private OutputStream copy;
     private Uri copyAt;
+    /** Whether the place was made for this copy: only then it may go again. */
+    private boolean copyIsNew;
 
     /** Asks where a copy goes (`name`, `mime`). Answers { chosen }: false when the person changed their mind. */
     @PluginMethod
@@ -128,16 +132,22 @@ public class CapitaPhonePlugin extends Plugin {
 
     @ActivityCallback
     private void copyChosen(PluginCall call, ActivityResult result) {
-        if (call == null) return;
         Intent data = result.getData();
         Uri at = result.getResultCode() == Activity.RESULT_OK && data != null ? data.getData() : null;
+        if (call == null || call.getCallbackId().equals(PluginCall.CALLBACK_ID_DANGLING)) {
+            // The app was started anew meanwhile: nobody writes this copy any more.
+            if (at != null && isEmpty(at)) delete(at);
+            return;
+        }
         JSObject out = new JSObject();
         out.put("chosen", at != null);
         if (at == null) { call.resolve(out); return; }
         try {
             endCopy(false);
             copyAt = at;
-            copy = getContext().getContentResolver().openOutputStream(at, "w");
+            copyIsNew = isEmpty(at);
+            // "t": a file that was there before and longer leaves nothing behind.
+            copy = getContext().getContentResolver().openOutputStream(at, "wt");
             if (copy == null) throw new IOException("no stream");
             call.resolve(out);
         } catch (Exception e) {
@@ -169,11 +179,24 @@ public class CapitaPhonePlugin extends Plugin {
     private boolean endCopy(boolean whole) {
         boolean good = copy != null;
         try { if (copy != null) copy.close(); } catch (IOException e) { good = false; }
-        if (copyAt != null && !(whole && good)) {
-            try { DocumentsContract.deleteDocument(getContext().getContentResolver(), copyAt); } catch (Exception e) { /* the person sees it and can delete it */ }
-        }
+        if (copyAt != null && copyIsNew && !(whole && good)) delete(copyAt);
         copy = null;
         copyAt = null;
+        copyIsNew = false;
         return good;
+    }
+
+    /** Whether nothing is in it yet; when it cannot be told, it is taken for somebody's file. */
+    private boolean isEmpty(Uri at) {
+        String[] size = { OpenableColumns.SIZE };
+        try (Cursor c = getContext().getContentResolver().query(at, size, null, null, null)) {
+            return c != null && c.moveToFirst() && !c.isNull(0) && c.getLong(0) == 0;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void delete(Uri at) {
+        try { DocumentsContract.deleteDocument(getContext().getContentResolver(), at); } catch (Exception e) { /* the person sees it and can delete it */ }
     }
 }

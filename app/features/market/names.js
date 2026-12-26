@@ -20,7 +20,7 @@ export const NONE = Object.freeze({ orders: "You have not bought anything yet.",
 export const FILE_KINDS = Object.freeze({ sound: "To listen to", film: "To watch", picture: "To look at", text: "To read", other: "For another app" });
 /** What stands in the way of a listening ticket or a bought file („ticket", by its `about`). */
 export const TICKET = Object.freeze({
-  waiting: "The seller’s phone has not sent the key yet. It does so as soon as it is on; you need do nothing.",
+  waiting: "The seller has not sent the key yet. When it has come, the file opens here.",
   over: "The time of this ticket is over.",
   refunded: "This was given back, so it does not open any more.",
   open: "The seller has not sent it yet. Then you can keep a song.",

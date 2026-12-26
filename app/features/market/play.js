@@ -168,6 +168,8 @@ export function play({ store, lang, open = false, now = () => Math.floor(Date.no
     }),
 
     library: async () => shelf(),
+    lacksKeys: () => [],
+    fetchKeys: async () => {},
     has: async (ids) => ids.filter((id) => shelf().works.some((w) => w.item === id)),
     async openWork(order, item, tell = () => {}) {
       const w = shelf().works.find((x) => x.order === order && x.item === item), got = w?.key && contentOf(item, lang());

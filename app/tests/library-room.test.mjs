@@ -10,6 +10,7 @@ const listeners = {};
 class Sound extends Part {
   paused = true; currentTime = 0; duration = 100; src = "";
   async play() { if (!this.src) throw new Error("no source"); this.paused = false; await this.does("play"); }
+  load() {}
   pause() { if (this.paused) return; this.paused = true; this.does("pause"); }
   removeAttribute(k) { if (k === "src") { this.src = ""; this.currentTime = 0; } }
 }
@@ -39,7 +40,7 @@ async function room({ works, tickets = [], open = () => ({}), listening }) {
   };
   const KIND = { mp3: "sound", svg: "picture", pdf: "other" };
   const engine = async () => ({
-    isOpen: () => true, library: async () => ({ works, tickets, elsewhere: 0 }), round: async () => {},
+    isOpen: () => true, library: async () => ({ works, tickets, elsewhere: 0 }), lacksKeys: () => [], fetchKeys: async () => {},
     async openWork(order) { const w = works.find((x) => x.order === order), { ms = 0, fail } = open(order); await wait(ms); if (fail) throw Object.assign(new Error(fail), { code: fail }); return { blob: new Blob(["x"]), kind: KIND[w.ending ?? w.is], ending: w.ending ?? w.is, chapters: [], subtitles: [], hosts: [], stays: true }; },
     placeIn: (o) => places.get(o) ?? 0, setPlace: (o, i, at) => places.set(o, at),
     listening: async () => listening, song: async () => { await wait(2); return { blob: new Blob(["x"]), kind: "sound", ending: "mp3", chapters: [], stays: false }; },

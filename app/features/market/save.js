@@ -7,6 +7,9 @@
 /** Bytes handed to Android at once; a multiple of three, so that the pieces of base64 join. */
 const PIECE = 384 * 1024;
 
+/** Kept as plain text in the app; Android would add „.txt" to their names. */
+const PLAIN = /\.(csv|vtt)$/;
+
 function base64(bytes) {
   let out = "";
   for (let i = 0; i < bytes.length; i += 0x6000) out += btoa(String.fromCharCode(...bytes.subarray(i, i + 0x6000)));
@@ -18,7 +21,7 @@ export async function save(blob, name, { shell = globalThis.Capacitor, nav = glo
   const phone = shell?.getPlatform?.() ?? "web";
   if (phone === "android") {
     const P = shell.Plugins.CapitaPhone;
-    const { chosen } = await P.saveFile({ name, mime: blob.type || "application/octet-stream" });
+    const { chosen } = await P.saveFile({ name, mime: PLAIN.test(name) ? "application/octet-stream" : blob.type || "application/octet-stream" });
     if (!chosen) return "stopped";
     let whole = false;
     try {

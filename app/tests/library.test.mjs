@@ -25,7 +25,7 @@ function store() {
 }
 /** A phone that bought `bought`; `keys`: order → { item: size }. */
 function phone({ bought = [], sales = null, keys = {}, box = new Map(), disk = store(), shelf = [] } = {}) {
-  const w = { asked: [], disk, bought, sales, keys, shelf, ending: "mp3", work: new Uint8Array(9) };
+  const w = { asked: [], wait: [], box, disk, bought, sales, keys, shelf, ending: "mp3", work: new Uint8Array(9) };
   const module = {
     keysOf: (o) => w.keys[o] ?? {}, onItsWay: () => [1, 2],
     takeKeys: (o) => { if (w.sent?.[o]) w.keys[o] = w.sent[o]; else throw oops("net"); return w.keys[o]; },
@@ -34,7 +34,7 @@ function phone({ bought = [], sales = null, keys = {}, box = new Map(), disk = s
   };
   const ask = async (what, ...a) => { w.asked.push([what, ...a]); return module[what](...a); };
   w.lib = library({
-    ask, read: ask, ready: async () => {}, db: () => w.disk, pause: 1,
+    ask, read: ask, unseen: () => w.wait, isFile: async (i) => i !== id(77), ready: async () => {}, db: () => w.disk, pause: 1,
     kept: (k, other) => box.get(k) ?? other, keep: (k, v) => box.set(k, v),
     goods: { inside: async (b) => { w.checked = b.size; if (w.bad) throw oops(w.bad); return { ending: w.ending, title: "In the file", author: "Ada", chapters: [], subtitles: [], hosts: [] }; } },
     engine: () => ({ bought: async () => w.bought, sales: async () => { if (!w.sales) throw oops("not-now"); return w.sales; }, inside: async () => ({ works: w.shelf.map((offer) => ({ offer })) }) }),
@@ -58,6 +58,7 @@ test("a bought work is fetched once, checked, and then opens without a network",
   assert.equal((await w.openWork(id(1), id(1))).title, "Song 1");
   // Another start of the app, no ledger, no hosts.
   const later = phone({ bought: w.bought, disk: w.disk });
+  assert.deepEqual(row(await later.library(false)), [["Song 1", true, false, 9]]);
   assert.deepEqual(row(await later.library()), [["Song 1", true, false, 9]]);
   assert.equal((await later.openWork(id(1), id(1))).kind, "sound");
 });
@@ -76,12 +77,12 @@ test("what the check refuses is not kept and not shown; without room it is shown
 test("without the key it says so, asks for it first, and the round brings it", async () => {
   const w = phone({ bought: [buy(1, song(1)), buy(2, song(2), NOW - 90 * 86_400), buy(3, song(3, { ticket: 60 })), buy(4, { ...song(4), work: null })] });
   w.sent = { [id(9)]: {} };
-  await assert.rejects(w.openWork(id(1), id(1)), { code: "net" });
+  await assert.rejects(w.openWork(id(1), id(1)), { code: "ticket", about: "waiting" });
   w.asked.length = 0;
   w.sent = { [id(1)]: { [id(1)]: 9 } };
   await w.lib.takeKeys();
   await w.lib.takeKeys();
-  // Once it has them it asks no more; what is long over, tickets and words by hand never.
+  // Once it has them it asks no more that day; what is long over, tickets and words by hand never.
   assert.deepEqual(w.asked.filter(([n]) => n === "takeKeys").map(([, o]) => o), [id(1)]);
   const l = await w.library();
   assert.deepEqual([l.works.map((x) => x.order), l.tickets.map((x) => x.order)], [[id(1), id(2)], [id(3)]]);
@@ -102,7 +103,7 @@ test("given back: gone from the list and from the phone; bought elsewhere: count
   await w.openWork(id(1), id(1));
   await w.openWork(id(2), id(2));
   const s = (n, stage, more = {}) => ({ order: id(n), mine: "bought", delivery: "digital", stage, ...more });
-  w.sales = [s(1, "refunded"), s(2, "paid"), s(3, "paid"), s(4, "refunded"), s(5, "paid", { delivery: "shipping" }), s(6, "paid", { mine: "sold" })];
+  w.sales = [s(1, "refunded"), s(2, "paid"), s(3, "paid"), s(4, "refunded"), s(5, "paid", { delivery: "shipping" }), s(6, "paid", { mine: "sold" }), s(7, "paid", { item: id(77) })];
   const l = await w.library();
   assert.deepEqual([l.works.map((x) => x.title), l.elsewhere], [["Song 2"], 1]);
   assert.deepEqual([...w.disk.all.files.keys()], [`${FILES}${id(2)}-${id(2)}`]);
@@ -167,4 +168,56 @@ test("a copy: downloaded as mere bytes, handed to Android in pieces, shared on a
   const ios = (share) => ({ shell: { getPlatform: () => "ios" }, nav: { share } });
   assert.equal(await save(blob, "a.svg", ios(async ({ files: [f] }) => { assert.equal(f.name, "a.svg"); })), "asked");
   assert.equal(await save(blob, "a.svg", ios(async () => { throw Object.assign(new Error(), { name: "AbortError" }); })), "stopped");
+});
+
+test("a song kept again after a refund has the number of the first one, and is not taken for it", async () => {
+  const w = phone({ bought: [buy(1, song(1), NOW - 90)], keys: { [id(1)]: { [id(1)]: 9 } } });
+  const s = (stage, item) => ({ order: id(1), mine: "bought", delivery: "digital", item, stage });
+  w.sales = [s("refunded", id(1))];
+  assert.equal((await w.library()).works.length, 0);
+  // Asked for again: not paid yet, then paid.
+  w.bought = [buy(1, song(2))];
+  w.wait = [id(1)];
+  assert.equal((await w.library()).works.length, 0);
+  w.wait = [];
+  w.sales = [s("sent", id(2)), s("refunded", id(1))];
+  w.keys = { [id(1)]: { [id(2)]: 9 } };
+  assert.deepEqual(row(await w.library()), [["Song 2", false, true, 9]]);
+  await w.openWork(id(1), id(2));
+  assert.equal((await w.library()).works[0].here, true);
+  assert.deepEqual(await w.has([id(2)]), [id(2)]);
+});
+
+test("given back stays given back when the ledger has forgotten the sale", async () => {
+  const w = phone({ bought: [buy(1, song(1))], keys: { [id(1)]: { [id(1)]: 9 } } });
+  await w.openWork(id(1), id(1));
+  w.sales = [{ order: id(1), mine: "bought", delivery: "digital", stage: "refunded" }];
+  // Nobody opened the library: the round notices it.
+  await w.lib.takeKeys();
+  assert.equal(w.disk.all.files.size, 0);
+  w.sales = [];
+  assert.deepEqual([(await w.library()).works.length, await w.has([id(1)])], [0, []]);
+  await assert.rejects(w.openWork(id(1), id(1)), { code: "ticket", about: "refunded" });
+});
+
+test("a purchase that was stopped before it was paid stands nowhere", async () => {
+  const w = phone({ bought: [buy(1, song(1))] });
+  w.wait = [id(1)];
+  w.sales = [];
+  await w.lib.takeKeys();
+  assert.deepEqual([(await w.library()).works.length, (await w.library(false)).works.length, await w.has([id(1)]), w.asked.some(([n]) => n === "takeKeys")], [0, 0, [], false]);
+  // It was paid after all, only the answer got lost.
+  w.sales = [{ order: id(1), mine: "bought", delivery: "digital", stage: "waiting" }];
+  assert.equal((await w.library()).works.length, 1);
+});
+
+test("a key that is still to come is known without opening the market", async () => {
+  const w = phone({ bought: [buy(1, song(1))] });
+  w.lib.waits(id(1));
+  assert.deepEqual(w.box.get("lacks"), [id(1)]);
+  await w.lib.takeKeys();
+  assert.deepEqual(w.box.get("lacks"), [id(1)]);
+  w.sent = { [id(1)]: { [id(1)]: 9 } };
+  await w.lib.takeKeys();
+  assert.deepEqual(w.box.get("lacks"), []);
 });
