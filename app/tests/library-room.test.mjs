@@ -38,7 +38,7 @@ async function room({ works, tickets = [], open = () => ({}), listening }) {
     words: { t: (s, v = {}) => s.replace(/\{(\w+)\}/g, (_, k) => v[k]), lang: "en", locale: "en", decimal: "." },
     ui: { plain: (e) => e.code ?? String(e), lock() {}, row: (run, ...inside) => { const li = new Part(), b = new Part(); b.addEventListener("click", run); b.append(...inside); li.append(b); li.firstElementChild = b; b.removeAttribute = () => {}; return li; } },
   };
-  const KIND = { mp3: "sound", svg: "picture", pdf: "other" };
+  const KIND = { mp3: "sound", svg: "picture", docx: "other" };
   const engine = async () => ({
     isOpen: () => true, library: async () => ({ works, tickets, elsewhere: 0 }), lacksKeys: () => [], fetchKeys: async () => {},
     async openWork(order) { const w = works.find((x) => x.order === order), { ms = 0, fail } = open(order); await wait(ms); if (fail) throw Object.assign(new Error(fail), { code: fail }); return { blob: new Blob(["x"]), kind: KIND[w.ending ?? w.is], ending: w.ending ?? w.is, chapters: [], subtitles: [], hosts: [], stays: true }; },
@@ -53,7 +53,7 @@ async function room({ works, tickets = [], open = () => ({}), listening }) {
 }
 
 test("a file that comes late paints nothing over the work somebody has opened since", async () => {
-  const r = await room({ works: [work(1, { here: false, ending: null, is: "pdf" }), work(2, { ending: "svg" })], open: (o) => ({ ms: o === "o1" ? 40 : 1 }) });
+  const r = await room({ works: [work(1, { here: false, ending: null, is: "docx" }), work(2, { ending: "svg" })], open: (o) => ({ ms: o === "o1" ? 40 : 1 }) });
   await r.list();
   await r.press("#library-works", 0);
   assert.equal(r.screen(), "viewer");
@@ -98,7 +98,7 @@ test("a sound that was fetched goes from the viewer to the player and begins whe
 
 test("what fails says why, offers to try again, and does", async () => {
   let no = "net";
-  const r = await room({ works: [work(1, { here: false, ending: null, is: "pdf" })], open: () => ({ fail: no }) });
+  const r = await room({ works: [work(1, { here: false, ending: null, is: "docx" })], open: () => ({ fail: no }) });
   await r.list();
   await r.press("#library-works", 0);
   assert.deepEqual([r.$("#viewer-note").textContent.includes("cannot be reached"), r.$("#viewer-again").hidden, r.$("#viewer-do").hidden], [true, false, true]);

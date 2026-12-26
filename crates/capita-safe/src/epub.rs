@@ -254,9 +254,18 @@ fn plain_letters(text: &str) -> Result<Cow<'_, str>, Refusal> {
     Ok(Cow::Owned(out))
 }
 
+/// A page as [`crate::xml::walk`] reads it: without its list of types, with
+/// the letters HTML has names for.
+///
+/// # Errors
+/// Letters or signs nobody knows.
+pub fn readable(bytes: &[u8]) -> Result<String, Refusal> {
+    let text = without_types(crate::xml::text(bytes)?)?;
+    Ok(plain_letters(&text)?.into_owned())
+}
+
 fn page(piece: &Piece, out: &mut Book) -> Result<(), Refusal> {
-    let text = without_types(crate::xml::text(&piece.bytes)?)?;
-    let text = plain_letters(&text)?;
+    let text = readable(&piece.bytes)?;
     // finished pages hold no remarks and no orders to a program, one of
     // which names a style sheet
     if !is_bare(&text)? {

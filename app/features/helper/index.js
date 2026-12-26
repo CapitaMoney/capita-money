@@ -49,6 +49,9 @@ export function install(core) {
       ask("verify.for", { account: D.fromHexAccount(code.account), name: code.name, box: code.box, key: code.key }, t("This app cannot check documents."));
     } else if (code.what === "link") {
       ask("devices.link", { code }, t("This app cannot add devices."));
+    } else if (code.what === "library") {
+      toast(t("That code hands over purchases: scan it in the market, in “Your library”."));
+      go("helper", true);
     } else {
       toast(t("That is a payment code. Ask for the code on their Verify screen."));
       go("helper", true);

@@ -10,17 +10,18 @@ use capita_chat::check::Dalek;
 use capita_chat::Denied;
 use capita_chat_net::live::{entry, entry2, read, twox64_entry, LiveChain, ReadRules, Source};
 use capita_chat_net::Clock;
-use capita_core::account::AccountState;
+use capita_core::account::{AccountState, AccountStatus};
 use capita_core::escrow::Purchase;
 use capita_core::types::Timestamp;
 use capita_goods::sanction::{Action, Record};
 use capita_keys::check::verify_proof;
-use capita_keys::types::Audience;
+use capita_keys::types::{Audience, DeviceKey, Proof};
 use codec::{Decode, Encode};
 
 use crate::offer::{Kind, Offer};
 use crate::rules::MarketRules;
 use crate::shelf::SignedShelf;
+use crate::word::{Says, Word};
 use crate::{Account, Fault};
 
 /// A work in the registry, as `pallet-capita-works` writes it.
@@ -164,21 +165,83 @@ impl Ledger {
     ) -> Result<Seller, Fault> {
         let s = &signed.shelf;
         let seller = self.seller(&s.account, rules).await?;
+        let challenge = s.challenge(audience)?;
         let info = self.chain.account(&s.account).ok_or(Fault::NotNow)?;
-        if !info.keys.contains(&s.signer) {
+        self.signed(&info.keys, &s.signer, &challenge, &signed.proof)?;
+        Ok(seller)
+    }
+
+    /// Whether one of these keys signed `challenge`.
+    fn signed(
+        &self,
+        keys: &[DeviceKey],
+        signer: &DeviceKey,
+        challenge: &[u8; 32],
+        proof: &Proof,
+    ) -> Result<(), Fault> {
+        if !keys.contains(signer) {
             return Err(Fault::KeyNotOnAccount);
         }
-        // Read with the account just before.
+        // Read with an account before.
         let trusted = self.chain.trusted().ok_or(Fault::NotNow)?;
-        verify_proof::<Dalek>(
-            &s.signer,
-            &s.challenge(audience)?,
-            &signed.proof,
-            &trusted.relying_parties,
-            |o| trusted.origins.iter().any(|t| t.as_slice() == o),
-        )
-        .map_err(|_| Fault::BadSignature)?;
-        Ok(seller)
+        verify_proof::<Dalek>(signer, challenge, proof, &trusted.relying_parties, |o| {
+            trusted.origins.iter().any(|t| t.as_slice() == o)
+        })
+        .map_err(|_| Fault::BadSignature)
+    }
+
+    /// Whether the person `of` an account says this, on whichever of their
+    /// phones and accounts: signed by a key the account of the word has now,
+    /// and both accounts began as the same one.
+    ///
+    /// Who asks for something needs an account in use: one that moved to a
+    /// new phone, or was locked, keeps its keys on the ledger, and they may be
+    /// a thief's. (To give is not to ask: the old phone may, after a move.)
+    /// All of it is read anew, for what is given on such a word cannot be
+    /// taken back.
+    ///
+    /// # Errors
+    /// What does not hold: [`Fault::OtherPurchase`] („person"),
+    /// [`Fault::KeyNotOnAccount`], [`Fault::BadSignature`].
+    pub async fn says(&self, word: &Word, of: &Account, audience: &Audience) -> Result<(), Fault> {
+        let who = &word.account;
+        if !self.same_person(who, of).await? {
+            return Err(Fault::OtherPurchase("person"));
+        }
+        let state: Option<AccountState> =
+            asked(read(&*self.source, entry("Capita", "Accounts", who)).await)?;
+        let in_use = state.is_some_and(|s| s.status == AccountStatus::Active);
+        if !in_use && word.says != Says::Give {
+            return Err(Fault::KeyNotOnAccount);
+        }
+        let keys: Option<Vec<DeviceKey>> =
+            asked(read(&*self.source, entry("Keys", "Keys", who)).await)?;
+        // For the origins a passkey may sign at.
+        self.chain.refresh(*who).await;
+        let proof = word.proof.as_ref().ok_or(Fault::BadSignature)?;
+        let challenge = word.challenge(audience)?;
+        self.signed(&keys.unwrap_or_default(), &word.signer, &challenge, proof)
+    }
+
+    /// Whether two accounts are one that moved to another key.
+    ///
+    /// # Errors
+    /// [`Fault::NotNow`].
+    pub async fn same_person(&self, a: &Account, b: &Account) -> Result<bool, Fault> {
+        Ok(a == b || self.first(a).await? == self.first(b).await?)
+    }
+
+    /// Whether an offer has just the works the registry has under its name;
+    /// one that is no package has none.
+    ///
+    /// # Errors
+    /// [`Fault::NotNow`].
+    pub async fn is_as_registered(&self, offer: &Offer) -> Result<bool, Fault> {
+        let package: Option<Package> =
+            asked(read(&*self.source, entry("Works", "Packages", &offer.id)).await)?;
+        let mut works = offer.parts.clone();
+        works.sort_unstable();
+        Ok(package.map_or_else(Vec::new, |p| p.works) == works)
     }
 
     /// Whether the registry lets this seller sell the offer: a

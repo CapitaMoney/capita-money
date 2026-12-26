@@ -17,7 +17,7 @@ export const DOORS = Object.freeze([["thing", "Things"], ["work", "Files"], ["se
 /** Lists with nothing in them. */
 export const NONE = Object.freeze({ orders: "You have not bought anything yet.", sales: "Nothing sold yet." });
 /** What a bought file is, by how it is shown (logic.js `shownAs`). */
-export const FILE_KINDS = Object.freeze({ sound: "To listen to", film: "To watch", picture: "To look at", text: "To read", other: "For another app" });
+export const FILE_KINDS = Object.freeze({ sound: "To listen to", film: "To watch", picture: "To look at", book: "To read", pages: "To read or print", text: "To read", other: "For another app" });
 /** What stands in the way of a listening ticket or a bought file („ticket", by its `about`). */
 export const TICKET = Object.freeze({
   waiting: "The seller has not sent the key yet. When it has come, it opens here.",
@@ -67,6 +67,14 @@ export const WHY = Object.freeze({
   closed: "Buying and selling open later.",
   refused: "The ledger did not take it.",
   "other-account": "This phone belongs to another account now. Open the page once more.",
+  // two phones of one person
+  "no-answer": "The other phone did not answer. Show a new code and scan it once more.",
+  "not-yours": "The other phone is not in use with your account. Nothing was handed over.",
+  "no-code": "This code has run out. Show a new one on the other phone.",
+  "nothing-here": "Nothing was bought on this phone that could be handed over.",
+  "no-word": "The ledger does not know this phone as one of yours. Open your account on it first.",
+  "asked-there": "Another phone of yours has asked for these files since. The answers go there. Ask once more if you want them here.",
+  clock: "The clock of this phone is wrong. Set it right, then ask once more.",
   // buying
   gone: "This is not on the shelf any more.",
   expired: "This is not on the shelf any more.",

@@ -27,6 +27,8 @@
 //! | `ready` | `name`, `beside`, `subtitles` (lengths), `rules` | the file, its subtitles | `good`: `kind`, `facts`, `notes`, `files` with `role`, `ending`, `mime`, `bytes`, `sha256`; then their bytes |
 //! | `listen` | `rules` | the MP3 on sale | as `ready`: the copy for listening tickets (ADR 0154) |
 //! | `inside` | – | the file, bought | `inside`: as `pass`, and what a player shows ([`capita_formats::inside`]) |
+//! | `read` | – | an e-book or a PDF, bought | `book`: the e-book written anew ([`capita_formats::book`]), `parts` and `pictures` with `bytes`; then their bytes. Or `leaves`: the sizes of the pages; the PDF stays open |
+//! | `leaf` | `nr`, `wide` | – | `leaf`: a page of the open PDF, its `words`; then its dots |
 //! | `pass` | `name` | the file | `seen`: `sha256`, `hosts` its links lead to |
 //!
 //! A file that is not taken: `refused` with `code` and `words`. A message
@@ -34,12 +36,21 @@
 
 #![allow(unsafe_code)]
 
+use capita_formats::book::Picture;
+use capita_formats::leaf::Leaves;
+use capita_formats::reader::{self, Opened};
 use capita_formats::{Beside, Good, Kind, Made, Role, Rules, Said};
 use capita_safe::forbidden::NoList;
 use capita_safe::gate;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::cell::RefCell;
+
+thread_local! {
+    /// The PDF that is being read. The app keeps one worker for each.
+    static OPEN: RefCell<Option<Leaves>> = const { RefCell::new(None) };
+}
 
 /// Kinds of writing that go out as they came: their readers let nothing
 /// through that acts, and pages are not set anew here (`tools/book` does).
@@ -60,6 +71,11 @@ enum Ask {
         rules: Rules,
     },
     Inside,
+    Read,
+    Leaf {
+        nr: usize,
+        wide: u32,
+    },
     Pass {
         name: String,
     },
@@ -144,10 +160,53 @@ fn made(good: Good) -> Vec<u8> {
         "notes": good.notes,
         "files": good.files.iter().map(one).collect::<Value>(),
     } });
-    answer(&head, good.files)
+    answer(&head, good.files.into_iter().map(|f| f.bytes))
 }
 
-fn answer(head: &Value, files: Vec<Made>) -> Vec<u8> {
+/// Opens a book for the reader.
+fn read(bytes: &[u8]) -> Result<Vec<u8>, Said> {
+    match reader::open(bytes)? {
+        Opened::Leaves(leaves) => {
+            let head = json!({ "leaves": leaves.sizes() });
+            OPEN.set(Some(leaves));
+            Ok(answer(&head, []))
+        }
+        Opened::Book(book) => {
+            let parts: Vec<usize> = book.parts.iter().map(String::len).collect();
+            let picture = |p: &Picture| json!({ "mime": p.mime, "bytes": p.bytes.len() });
+            let head = json!({ "book": {
+                "title": book.title,
+                "author": book.author,
+                "lang": book.lang,
+                "rtl": book.rtl,
+                "contents": book.contents,
+                "leftOut": book.left_out,
+                "parts": parts,
+                "pictures": book.pictures.iter().map(picture).collect::<Value>(),
+            } });
+            let pictures = book.pictures.into_iter().map(|p| p.bytes);
+            let parts = book.parts.into_iter().map(String::into_bytes);
+            Ok(answer(&head, parts.chain(pictures)))
+        }
+    }
+}
+
+/// One page of the open PDF.
+fn leaf(nr: usize, wide: u32) -> Result<Vec<u8>, Said> {
+    OPEN.with_borrow(|open| {
+        let leaves = open.as_ref();
+        let leaves = leaves.ok_or_else(|| Said::new("damaged", "no PDF is open"))?;
+        let leaf = reader::draw(leaves, nr, wide)?;
+        let head = json!({ "leaf": {
+            "wide": leaf.wide,
+            "high": leaf.high,
+            "words": leaf.words,
+        } });
+        Ok(answer(&head, [leaf.dots]))
+    })
+}
+
+fn answer(head: &Value, files: impl IntoIterator<Item = Vec<u8>>) -> Vec<u8> {
     let head = head.to_string();
     let mut out = u32::try_from(head.len())
         .unwrap_or(0)
@@ -155,7 +214,7 @@ fn answer(head: &Value, files: Vec<Made>) -> Vec<u8> {
         .to_vec();
     out.extend_from_slice(head.as_bytes());
     for f in files {
-        out.extend_from_slice(&f.bytes);
+        out.extend_from_slice(&f);
     }
     out
 }
@@ -163,7 +222,7 @@ fn answer(head: &Value, files: Vec<Made>) -> Vec<u8> {
 /// Runs one message; see the crate.
 #[must_use]
 pub fn run(message: &[u8]) -> Vec<u8> {
-    let none = |why: &str| answer(&json!({ "error": why }), Vec::new());
+    let none = |why: &str| answer(&json!({ "error": why }), []);
     let Some((len, rest)) = message.split_first_chunk::<4>() else {
         return none("no message");
     };
@@ -178,10 +237,12 @@ pub fn run(message: &[u8]) -> Vec<u8> {
     let done = match ask {
         Ask::Pass { name } => look(&name, files).map(|seen| {
             let head = json!({ "seen": { "sha256": sha256(files), "hosts": seen.hosts } });
-            answer(&head, Vec::new())
+            answer(&head, [])
         }),
         Ask::Inside => capita_formats::inside::inside(files)
-            .map(|found| answer(&json!({ "inside": found }), Vec::new())),
+            .map(|found| answer(&json!({ "inside": found }), [])),
+        Ask::Read => read(files),
+        Ask::Leaf { nr, wide } => leaf(nr, wide),
         Ask::Ready {
             name,
             beside,
@@ -190,7 +251,7 @@ pub fn run(message: &[u8]) -> Vec<u8> {
         } => ready(&name, &beside, &subtitles, &rules, files).map(made),
         Ask::Listen { rules } => capita_formats::listening(files, &rules).map(made),
     };
-    done.unwrap_or_else(|said| answer(&json!({ "refused": said }), Vec::new()))
+    done.unwrap_or_else(|said| answer(&json!({ "refused": said }), []))
 }
 
 // ------------------------------------------------------------ the doors of the module

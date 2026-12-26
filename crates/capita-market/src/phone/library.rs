@@ -25,21 +25,21 @@ use crate::Fault;
 /// Answers with keys that are kept for one purchase: a seller sends one, and
 /// perhaps a better one after a complaint. More than hosts hold of one
 /// purchase, so that none of theirs pushes another one out.
-const ANSWERS: usize = 32;
+pub(super) const ANSWERS: usize = 32;
 /// Files on their way at the same time.
 const COMING: usize = 3;
 /// Between two answers in the store; keys are written without it.
-const BETWEEN: &str = "\n\n";
+pub(super) const BETWEEN: &str = "\n\n";
 
 /// The answers with keys of a purchase, the newest first.
-fn answers_name(order: &[u8; 32]) -> String {
+pub(super) fn answers_name(order: &[u8; 32]) -> String {
     format!("g-{}", hex(order))
 }
 fn opened_of(order: &[u8; 32]) -> String {
     format!("u-{}", hex(order))
 }
 /// The key that has opened a work of a purchase.
-fn opened_name(order: &[u8; 32], item: &[u8; 32]) -> String {
+pub(super) fn opened_name(order: &[u8; 32], item: &[u8; 32]) -> String {
     format!("{}{}", opened_of(order), hex(item))
 }
 
@@ -52,7 +52,7 @@ pub(super) struct Coming {
 }
 
 impl<T: Transport, K: Keep> Phone<T, K> {
-    fn kept_answers(&self, order: &[u8; 32]) -> Vec<String> {
+    pub(super) fn kept_answers(&self, order: &[u8; 32]) -> Vec<String> {
         let kept = self.keep.get(&answers_name(order)).unwrap_or_default();
         let text = String::from_utf8(kept).unwrap_or_default();
         let some = text.split(BETWEEN).filter(|t| !t.is_empty());

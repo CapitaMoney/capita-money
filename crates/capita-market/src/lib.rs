@@ -66,6 +66,7 @@ pub mod rules;
 pub mod search;
 pub mod shelf;
 pub mod ticket;
+pub mod word;
 
 pub use rules::MarketRules;
 

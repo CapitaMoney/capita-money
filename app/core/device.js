@@ -554,11 +554,13 @@ export async function take(box, slot) {
 export const verifyCode = (box, name, key) =>
   `capita:verify?b=${box}&a=${saved.account}&s=${encodeURIComponent(saved.service)}&n=${encodeURIComponent(name ?? "")}&k=${key}`;
 export const linkCode = (box) => `capita:link?b=${box}&s=${encodeURIComponent(saved.service)}`;
+/** The code of a phone that fetches what another one of the same person bought (features/market); `mark`: of the question that lies in the box, so that the service cannot put another one there. */
+export const libraryCode = (box, mark) => `capita:library?b=${box}&h=${mark}&s=${encodeURIComponent(saved.service)}`;
 /** The code a payer scans: this account, the name to show, and the amount asked for, if any. */
 export const payCode = (name, cents = null) =>
   `capita:pay?a=${saved.account}&s=${encodeURIComponent(saved.service)}&n=${encodeURIComponent(name ?? "")}${cents ? `&c=${cents}` : ""}`;
 
-/** Reads a scanned code: { what: "verify"|"link"|"pay"|"demo", ... } or null. */
+/** Reads a scanned code: { what: "verify"|"link"|"library"|"pay"|"demo", ... } or null. */
 export function readCode(text) {
   let u;
   try { u = new URL(text); } catch { return null; }
@@ -573,6 +575,7 @@ export function readCode(text) {
     return { what, box, account: q.get("a"), name: q.get("n") ?? "", key: /^[0-9a-f]{32}$/.test(q.get("k") ?? "") ? q.get("k") : null, sameService };
   }
   if (what === "link" && /^[0-9a-f]{32}$/.test(box)) return { what, box, sameService };
+  if (what === "library" && [box, q.get("h") ?? ""].every((v) => /^[0-9a-f]{32}$/.test(v))) return { what, box, mark: q.get("h"), sameService };
   if (what === "pay" && /^[0-9a-f]{64}$/.test(q.get("a") ?? "")) {
     const cents = /^[1-9]\d{0,8}$/.test(q.get("c") ?? "") ? Number(q.get("c")) : null;
     return { what, account: q.get("a"), name: q.get("n") ?? "", cents, sameService };

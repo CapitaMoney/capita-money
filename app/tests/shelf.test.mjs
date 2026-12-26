@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import * as N from "../features/market/names.js";
 import * as G from "../features/market/logic.js";
-import { LOOK, LOOKUP, PLAY, RULES } from "../features/market/rules.js";
+import { LOOK, LOOKUP, PLAY, RULES, SHARE } from "../features/market/rules.js";
 import { play, ME } from "../features/market/play.js";
 import { examples } from "../features/market/examples.js";
 import { market } from "../features/market/market.js";
@@ -18,7 +18,7 @@ const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
 const offerRs = read("../../crates/capita-market/src/offer.rs"), alpha = read("../../rules/alpha.toml");
 const folder = "../features/market/";
 const code = Object.fromEntries(readdirSync(new URL(folder, import.meta.url)).filter((f) => f.endsWith(".js") && !f.includes("module")).map((f) => [f, read(folder + f)]));
-const SCREENS = ["buy.js", "sell.js", "files.js", "quick.js", "index.js"].map((f) => code[f]).join("\n");
+const SCREENS = ["buy.js", "sell.js", "files.js", "quick.js", "bring.js", "index.js"].map((f) => code[f]).join("\n");
 
 test("categories and labels are those of the module, every one with a name and none drawn by mistake", () => {
   const rust = [...offerRs.matchAll(/category\((\d+), "[^"]+", Kind::(\w+)\)/g)].map(([, n, kind]) => [Number(n), kind.toLowerCase()]);
@@ -38,7 +38,8 @@ test("the days of the words are those of the rules, and playing is off", () => {
   assert.equal(String(PLAY), /\n\[app\.market\.play\]\nvalue = (.+)\n/.exec(read("../../rules/app.toml"))[1]);
   assert.equal(PLAY, false);
   const app = (name) => JSON.parse(new RegExp(`\\n\\[app\\.market\\.${name}\\]\\nvalue = (.+)\\n`).exec(read("../../rules/app.toml"))[1]);
-  assert.deepEqual([LOOK, LOOKUP], [app("look"), app("lookup")]);
+  assert.deepEqual([LOOK, LOOKUP, SHARE], [app("look"), app("lookup"), app("share")]);
+  assert.equal(SHARE, false, "nothing is wired to the switch yet");
   assert.equal(LOOKUP, false, "nobody outside is asked before the owner said so");
   assert.equal(RULES.open, false);
 });
@@ -85,12 +86,13 @@ test("who can do what with a sale, the usual first", () => {
 test("how a checked file is shown says its ending from the check, and nothing else is shown", () => {
   assert.deepEqual(G.shownAs("mp3"), { kind: "sound", mime: "audio/mpeg" });
   assert.deepEqual(["mp4", "svg", "txt", "m4a"].map((e) => G.shownAs(e).kind), ["film", "picture", "text", "sound"]);
-  for (const no of ["pdf", "epub", "docx", "html", "", "constructor", "__proto__", undefined]) assert.deepEqual(G.shownAs(no), { kind: "other", mime: "application/octet-stream" });
-  // Every ending the check knows has an answer; none of them is a page.
+  assert.deepEqual(["epub", "pdf"].map((e) => G.shownAs(e).kind), ["book", "pages"]);
+  for (const no of ["docx", "html", "", "constructor", "__proto__", undefined]) assert.deepEqual(G.shownAs(no), { kind: "other", mime: "application/octet-stream" });
+  // Every ending the check knows has an answer; none of them is a page of the web.
   const gate = read("../../crates/capita-safe/src/gate.rs"), list = gate.slice(gate.indexOf("fn endings"), gate.indexOf("fn endings") + 1600);
   const all = [...list.matchAll(/=> &\["(\w+)"/g)].map((m) => m[1]);
   assert.ok(all.length > 20 && all.includes("epub"));
-  for (const e of all) assert.doesNotMatch(G.shownAs(e).mime, /html|xhtml|pdf/);
+  for (const e of all) assert.doesNotMatch(G.shownAs(e).mime, /html/);
 });
 
 test("a copy gets a name every system takes, and letters are read as they were written", () => {

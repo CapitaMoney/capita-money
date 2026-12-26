@@ -2,7 +2,7 @@
 // The library, the player, the viewer and a listening ticket (check.mjs;
 // task 2.82, ADR 0183), clicked through in Chrome with the made-up works of
 // the demo: a real sound that plays, stops where one leaves, goes on there
-// and jumps to a chapter; a drawing, a text, a page the app cannot show;
+// and jumps to a chapter; a drawing, a text, a PDF, a book in its closed frame;
 // taken off the phone, fetched again; a ticket whose time begins with the
 // second tap. And a film with subtitles, made here. Fetching and unlocking
 // for real: crates/capita-market/tests/files.rs, tests/library.test.mjs.
@@ -31,16 +31,19 @@ async function through(browser, net, found, look, languages, shots) {
     if (!look) return;
     await js(`window.__look ??= (${tools})(), true`);
     await pause(150);
+    // The look doubles words again and again; afterwards they are as they were.
+    await js(`(() => { const w = document.createTreeWalker(document.querySelector(".screen.on"), 4); window.__words_were = []; while (w.nextNode()) __words_were.push([w.currentNode, w.currentNode.nodeValue]); })()`);
     await look(p, `${name}, filled`, blank);
+    await js(`__words_were.forEach(([n, was]) => { n.nodeValue = was; })`);
   };
-  const works = "#library-works", open = async (nr) => { await p.go("library"); await until(`document.querySelectorAll("${works} li").length === 6`, "the made-up works"); await press(`document.querySelectorAll("${works} li button")[${nr}]`); };
+  const works = "#library-works", open = async (nr) => { await p.go("library"); await until(`document.querySelectorAll("${works} li").length === 7`, "the made-up works"); await press(`document.querySelectorAll("${works} li button")[${nr}]`); };
   /** Pressed by a hand: only then does a browser let sound begin. */
   const press = (source) => p.tab.to("Runtime.evaluate", { expression: `(${source}).click()`, userGesture: true });
   await joined(p);
   await p.go("market");
   await until(`!!document.querySelector('[data-rows="market"] [data-go="library"]')`, "the way into the library");
   await p.go("library");
-  await until(`document.querySelectorAll("${works} li").length === 6`, "the made-up works");
+  await until(`document.querySelectorAll("${works} li").length === 7`, "the made-up works");
   if (!(await see("#library-demo"))) wrong("the examples in the library are not called examples");
   await looked("library");
 
@@ -58,7 +61,7 @@ async function through(browser, net, found, look, languages, shots) {
   await until(`document.querySelectorAll("#player-chapters li button")[1].getAttribute("aria-current") === "true"`, "the second chapter");
   await until(`Number(document.querySelector("#player-at").value) >= 16`, "the sound that goes on", 40);
   await p.go("library");
-  await until(`document.querySelectorAll("${works} li").length === 6`, "the list again");
+  await until(`document.querySelectorAll("${works} li").length === 7`, "the list again");
   await press(`document.querySelectorAll("${works} li button")[2]`);
   await at("player");
   await until(`Number(document.querySelector("#player-at").value) >= 15 && document.querySelector("#player-now").textContent !== "0:00"`, "the place where one stopped");
@@ -87,9 +90,76 @@ async function through(browser, net, found, look, languages, shots) {
   await looked("viewer, a text");
   await open(5);
   await at("viewer");
-  await until(`!document.querySelector("#viewer-do").hidden`, "what one can do with a PDF");
-  if (!/PDF/.test(await text("#viewer-note"))) wrong("it does not say what the app cannot show");
-  await looked("viewer, another app");
+  // A PDF: the first page in dots, its words below, larger, the next page, in true size.
+  const drawnPage = (n) => until(`(() => { const c = document.querySelector("#viewer-shown canvas"); return c?.width > 200 && c.dataset.nr === "${n}" && document.querySelector("#viewer-shown .long").textContent.length > 10; })()`, `page ${n + 1} of the PDF`, 40);
+  // By the name a button had at first: the look at the screen doubles words.
+  const pressed = (name) => press(`[...document.querySelectorAll("#viewer-shown button")].find((b) => ${J(name)}.includes(b.dataset.was))`);
+  const named = () => js(`document.querySelectorAll("#viewer-shown button").forEach((b) => { b.dataset.was = b.getAttribute("aria-label") ?? b.textContent; })`);
+  await drawnPage(0);
+  await named();
+  if (!/1 cm/.test(await js(`document.querySelector("#viewer-shown .long").textContent`))) wrong("the words of a page of a PDF cannot be read out");
+  if (await js(`(() => { const c = document.querySelector("#viewer-shown canvas"), d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data; return !d.some((v, i) => i % 4 === 0 && v < 100); })()`)) wrong("the page of a PDF is empty");
+  await looked("viewer, a PDF");
+  await pressed(["Larger", "Größer"]);
+  await until(`(() => { const b = document.querySelector("#viewer-shown .leaf"); return b.scrollWidth > b.clientWidth && b.tabIndex === 0 && document.documentElement.scrollWidth <= innerWidth; })()`, "the larger page that moves in its frame");
+  await pressed(["Next", "Weiter"]);
+  await drawnPage(1);
+  await js(`document.querySelector("#viewer-shown details").open = true`);
+  await pressed(["True size", "Echte Größe"]);
+  await looked("viewer, a PDF, measuring the screen");
+  await js(`(() => { const s = document.querySelector('#viewer-shown input[type="range"]'); s.value = "5"; s.dispatchEvent(new Event("input")); })()`);
+  await pressed(["The lines fit", "Die Linien passen"]);
+  await until(`Math.abs(document.querySelector("#viewer-shown canvas").getBoundingClientRect().width - 1050) < 2 && document.querySelector("#viewer-shown canvas").width >= 1049`, "the page in true size: 210 mm of 5 dots");
+  await looked("viewer, a PDF in true size");
+
+  // A book: in its frame, closed to all sides; its contents, letters, and the place where one stopped.
+  const page = `document.querySelector("#viewer-shown iframe")?.contentDocument`, reads = (words) => until(`${page}?.body?.innerText.includes(${J(words)}) || ${page}?.body?.innerText.includes(${J({ Ada: "Ada", oil: "Öl", kettle: "Wasser auf" }[words])})`, `the page with „${words}“`, 40);
+  await open(6);
+  await at("viewer");
+  await reads("Ada");
+  await named();
+  await until(`${page}.querySelector("img").naturalWidth === 800`, "the drawing in the book");
+  if (await js(`document.querySelector("#viewer-shown iframe").getAttribute("sandbox")`) !== "allow-same-origin") wrong("the frame of a book is open");
+  // Whatever got into it: no script runs, nothing is loaded.
+  const escaped = await js(`(async () => {
+    const d = ${page}, seen = performance.getEntriesByType("resource").length;
+    window.__out = 0;
+    const s = d.createElement("script"); s.textContent = "parent.__out = 1"; d.body.append(s);
+    const i = d.createElement("img"); i.setAttribute("onerror", "parent.__out = 2"); i.src = "/icons/none.png"; d.body.append(i);
+    const f = d.createElement("div"); f.innerHTML = '<a href="javascript:parent.__out=3">x</a>'; d.body.append(f); f.firstChild.click();
+    await new Promise((ok) => setTimeout(ok, 400));
+    s.remove(); i.remove(); f.remove();
+    return window.__out || performance.getEntriesByType("resource").slice(seen).some((e) => e.name.includes("none.png"));
+  })()`);
+  if (escaped) wrong(`the frame of a book lets something out or in (${escaped})`);
+  await looked("viewer, a book");
+  // Opened anew, for the look has made its words long; then the place where one stopped, to the line.
+  await p.go("library");
+  await open(6);
+  await reads("Ada");
+  await named();
+  const down = `document.querySelector("#viewer-shown iframe").contentDocument.scrollingElement.scrollTop`;
+  await js(`${down} = 40`);
+  await pause(1300);
+  await p.go("library");
+  await open(6);
+  await reads("Ada");
+  await until(`Math.abs(${down} - 40) < 5`, "the line where one stopped", 10);
+  await named();
+  // It follows the app: larger letters, and light or dark.
+  const letters = `parseFloat(getComputedStyle(${page}.body).fontSize)`, before = await js(letters), root = "document.documentElement";
+  await js(`[window.__was, ${root}.dataset.paneel, ${root}.style.fontSize] = [[${root}.dataset.paneel, ${root}.style.fontSize], "ruhig-dunkel", "150%"]`);
+  await until(`${letters} > ${before} * 1.2 && ${page}.documentElement.classList.contains("dark")`, "the book that follows the app");
+  await js(`(() => { const s = document.querySelector("#viewer-shown select"); s.value = "1"; s.dispatchEvent(new Event("change")); })()`);
+  await reads("oil");
+  await looked("viewer, a book in the dark");
+  await js(`[${root}.dataset.paneel, ${root}.style.fontSize] = window.__was`);
+  await pressed(["Next", "Weiter"]);
+  await reads("kettle");
+  await p.go("library");
+  await open(1);
+  await open(5);
+  await drawnPage(1);
   // Off the phone: asked for twice, then fetched again.
   await tap("#viewer-off");
   await pause(900);
@@ -99,7 +169,7 @@ async function through(browser, net, found, look, languages, shots) {
   await until(`!document.querySelector("#library-fetch").hidden`, "what is not on the phone");
   await looked("library, one to fetch");
   await open(5);
-  await until(`!document.querySelector("#viewer-do").hidden`, "it is there again");
+  await drawnPage(1);
 
   // A ticket: the first tap says what begins, the second begins it.
   await p.go("library");
@@ -119,6 +189,53 @@ async function through(browser, net, found, look, languages, shots) {
   await looked("player, a ticket's song");
   await p.go("ticket");
   await until(`/60|59/.test(document.querySelector("#ticket-left").innerText)`, "the time left");
+
+  // Beside the library: another phone of this person, and passing files on.
+  await p.go("library");
+  await tap('[data-screen="library"] [data-go="bring"]');
+  await at("bring");
+  await until(`!document.querySelector("#bring-demo").hidden`, "what the demo says of two phones");
+  if (await see("#bring-show") || await see("#bring-scan") || await see("#bring-ask")) wrong("the demo offers a hand-over");
+  await p.go("passing");
+  await until(`document.querySelector("#passing-box").dataset.lock === "closed"`, "the switch");
+  await looked("passing files on");
+  await tap("#passing-box");
+  await at("locked");
+  if (await js(`document.querySelector("#passing-on").checked`)) wrong("the switch for passing files on can be switched on");
+  // Filled, with an engine that has a second phone: what the screens say at each step.
+  await p.go("bring");
+  await js(`(async () => {
+    const { bringing } = await import("/features/market/bring.js"), W = window.__words = {};
+    const old = document.querySelector('[data-screen="bring"]'), fresh = old.cloneNode(true);
+    old.replaceWith(fresh);
+    const de = document.documentElement.lang.startsWith("de") ? await (await fetch("/lang/de.json")).json() : {};
+    const t = (s, v = {}) => Object.entries(v).reduce((a, [k, x]) => a.replaceAll("{" + k + "}", x), de[s] ?? s);
+    let ctl = null, scanned = null;
+    W.end = {};
+    const engine = async () => ({ isPlay: false, lost: async () => ({ all: 5, asked: 2 }), askSellers: async () => ({ asked: 5 }),
+      fetchFrom: ({ show, tell }) => { show("capita:library?b=" + "ab".repeat(16) + "&s=https%3A%2F%2Fid.example.org"); W.tell = tell; return new Promise((ok) => { W.end.got = ok; }); },
+      handOver: async () => ({ count: 12, give: ({ tell }) => { tell(0.4); return new Promise((ok) => { W.end.gave = ok; }); } }) });
+    const ui = { drawQr: (el) => { el.innerHTML = '<svg aria-hidden="true" viewBox="0 0 9 9" width="200" height="200"><path d="M0 0h9v9H0z"/></svg>'; }, lock() {} };
+    const core = { go: () => W.b.render.bring(), toast() {}, ui, words: { t }, shows: () => true, scan: (a, b, then) => { W.scan = then; }, task: { run: () => (ctl = new AbortController()).signal, stop: () => ctl?.abort() } };
+    W.b = bringing({ core, engine, look: { plain: String, step: async (b, n, job) => job() }, share: false, active() {} });
+    W.b.render.bring();
+  })()`);
+  await until(`!document.querySelector("#bring-ask").hidden`, "files to ask for");
+  await looked("two phones");
+  await tap("#bring-show");
+  await until(`!document.querySelector("#bring-qr").hidden`, "the code for the other phone");
+  await looked("two phones, the code");
+  await js(`(__words.tell(0.5), __words.end.got({ all: 3, fresh: 2 }), true)`);
+  await until(`!document.querySelector("#bring-show").hidden && document.querySelector("#bring-qr").hidden && /2/.test(document.querySelector("#bring-note").textContent)`, "what came");
+  await tap("#bring-scan");
+  await js(`(__words.scan({ what: "library", box: "ab".repeat(16) }), true)`);
+  await until(`!document.querySelector("#bring-give").hidden && document.activeElement?.id === "bring-give-yes"`, "the question before anything is given");
+  if (await see("#bring-show")) wrong("a second hand-over can begin beside the first");
+  await looked("two phones, the question");
+  await tap("#bring-give-yes");
+  await until(`/40/.test(document.querySelector("#bring-note").textContent)`, "how far it is");
+  await js(`(__words.end.gave({ count: 12, left: 3, done: true }), true)`);
+  await until(`/12.*3/.test(document.querySelector("#bring-note").textContent)`, "what was given");
 
   // A film with subtitles.
   const film = await js(`(async () => {

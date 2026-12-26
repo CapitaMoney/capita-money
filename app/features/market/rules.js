@@ -9,6 +9,8 @@ export const PLAY = false;
 
 /** Whether the number of a barcode is sent to an open collection to learn its name (`app.market.lookup`). */
 export const LOOKUP = false;
+/** Whether a phone can be told to pass files on to others (`app.market.share`): so far there is only the screen. */
+export const SHARE = false;
 /** Whether the phone looks at the photo of a thing and proposes names (`app.market.look`): 8.5 MB, once. */
 export const LOOK = true;
 

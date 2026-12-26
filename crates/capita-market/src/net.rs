@@ -19,6 +19,7 @@ use capita_chat::reach::Hop;
 use capita_chat_net::content::hex;
 use capita_chat_net::transport::{finish, read_frame, write_frame, Connection, Public, Transport};
 use capita_chat_net::{NetError, NetKey};
+use capita_core::escrow::Stage;
 use n0_future::time::timeout;
 use tokio::sync::Semaphore;
 
@@ -30,6 +31,7 @@ use crate::offer::{Offer, Photo, MAX_OFFER};
 use crate::order::{Answer, OrderLetter, MAX_ANSWER_BYTES, MAX_LETTER};
 use crate::rules::MarketRules;
 use crate::shelf::{Head, SignedShelf};
+use crate::word::{Again, MAX_AGAIN};
 use crate::{Account, Fault, Hash};
 
 /// Connections served at the same time; more are sent away.
@@ -65,7 +67,13 @@ const OFFERS_BYTES: usize = 1024 * 1024;
 /// The most a seller sends at once: shelf and new offers.
 const MAX_PUBLISH: usize = 8 * 1024 * 1024;
 /// Answers of a seller to one order a host keeps.
-const MAX_ANSWERS: usize = 10;
+const MAX_ANSWERS: usize = 20;
+/// Questions for a key again in one answer.
+const AGAINS: usize = 200;
+/// Questions a seller's phone takes from one host at once.
+const MOST_AGAIN: usize = 1000;
+/// How far ahead the clock of a phone may be (seconds).
+const AHEAD_SECS: u64 = 600;
 /// Days a shelf that ran out is kept, so that no older one comes back.
 const GRACE_DAYS: u32 = 30;
 
@@ -83,6 +91,8 @@ const PUT_LETTER: u8 = 11;
 const ASK_LETTER: u8 = 12;
 const PUT_ANSWER: u8 = 13;
 const ASK_ANSWERS: u8 = 14;
+const PUT_AGAIN: u8 = 15;
+const ASK_AGAIN: u8 = 16;
 
 const HAVE_NOT: u8 = 0;
 const HAVE: u8 = 1;
@@ -182,6 +192,7 @@ fn body_max(kind: u8, rules: &MarketRules) -> Option<usize> {
         PUT_PHOTO => Some(rules.photo_bytes),
         PUT_LETTER => Some(MAX_LETTER),
         PUT_ANSWER => Some(MAX_ANSWER_BYTES),
+        PUT_AGAIN => Some(MAX_AGAIN),
         PUT_NOTICE => Some(NOTICE_BYTES),
         _ => None,
     }
@@ -209,6 +220,8 @@ pub struct Host<K> {
 struct Kept {
     seller: Option<Account>,
     answers: usize,
+    /// A phone of the buyer asked for the key again.
+    again: bool,
 }
 
 impl<K> core::fmt::Debug for Host<K> {
@@ -219,6 +232,9 @@ impl<K> core::fmt::Debug for Host<K> {
 
 fn letter_name(order: &[u8; 32]) -> String {
     format!("l-{}", hex(order))
+}
+fn again_name(order: &[u8; 32]) -> String {
+    format!("q-{}", hex(order))
 }
 fn answer_name(order: &[u8; 32], n: usize) -> String {
     format!("a-{}{n:02x}", hex(order))
@@ -248,6 +264,12 @@ impl<K: Keep> Host<K> {
                     let kept = letters.entry(a.order).or_default();
                     kept.seller = Some(a.seller);
                     kept.answers = kept.answers.saturating_add(1);
+                }
+            } else if name.starts_with("q-") {
+                if let Ok(a) = Again::from_bytes(&bytes) {
+                    let kept = letters.entry(a.order).or_default();
+                    kept.seller = Some(a.seller);
+                    kept.again = true;
                 }
             }
         }
@@ -343,6 +365,26 @@ impl<K: Keep> Host<K> {
                 let n = lock(&self.letters).get(&order).map_or(0, |k| k.answers);
                 let all: Vec<Vec<u8>> = (0..n)
                     .filter_map(|n| self.keep.get(&answer_name(&order, n)))
+                    .collect();
+                Some(list(all.iter().map(Vec::as_slice))?)
+            }
+            PUT_AGAIN => {
+                self.put_again(body).await?;
+                Some(Vec::new())
+            }
+            ASK_AGAIN => {
+                let seller: Account = r.array("seller")?;
+                let after: Option<[u8; 32]> =
+                    (r.remaining() > 0).then(|| r.array("after")).transpose()?;
+                let mine = |(order, k): (&[u8; 32], &Kept)| {
+                    let its = k.again && k.seller == Some(seller) && Some(*order) > after;
+                    its.then_some(*order)
+                };
+                let orders: Vec<[u8; 32]> = lock(&self.letters).iter().filter_map(mine).collect();
+                let all: Vec<Vec<u8>> = orders
+                    .iter()
+                    .take(AGAINS)
+                    .filter_map(|order| self.keep.get(&again_name(order)))
                     .collect();
                 Some(list(all.iter().map(Vec::as_slice))?)
             }
@@ -476,6 +518,47 @@ impl<K: Keep> Host<K> {
         Ok(())
     }
 
+    /// A buyer's question for a key again: kept if the order is on the
+    /// ledger and its buyer, on whichever phone, asks. One per order, the
+    /// newest.
+    async fn put_again(&self, body: &[u8]) -> Result<(), Fault> {
+        let again = Again::from_bytes(body)?;
+        if again.word.at > self.ledger.now().saturating_add(AHEAD_SECS) {
+            return Err(Fault::Malformed("at"));
+        }
+        let name = again_name(&again.order);
+        let newer = || match self.keep.get(&name) {
+            Some(there) if there == body => Ok(false),
+            Some(there) => match Again::from_bytes(&there) {
+                Ok(a) if a.word.at >= again.word.at => Err(Fault::Outdated),
+                _ => Ok(true),
+            },
+            None => Ok(true),
+        };
+        if !newer()? {
+            return Ok(());
+        }
+        let sale = self.ledger.purchase(&again.seller, &again.order).await?;
+        let (_, sale) = sale.ok_or(Fault::NotBought)?;
+        if sale.stage == Stage::Refunded {
+            return Err(Fault::OtherPurchase("stage"));
+        }
+        let audience = self.catalog.audience();
+        self.ledger
+            .says(&again.word, &sale.buyer.0, audience)
+            .await?;
+        let mut letters = lock(&self.letters);
+        // Another one may have come while the ledger was asked.
+        if !newer()? {
+            return Ok(());
+        }
+        self.keep.put(&name, body).map_err(|_| Fault::NotNow)?;
+        let kept = letters.entry(again.order).or_default();
+        kept.seller = Some(again.seller);
+        kept.again = true;
+        Ok(())
+    }
+
     /// The housekeeping, once in a while: shelves that ran out, sellers who
     /// may not sell any more, letters of sales the ledger has forgotten.
     /// What cannot be asked just now stays.
@@ -508,6 +591,7 @@ impl<K: Keep> Host<K> {
             if matches!(self.ledger.purchase(&seller, &order).await, Ok(None)) {
                 let k = lock(&self.letters).remove(&order).unwrap_or_default();
                 self.keep.remove(&letter_name(&order));
+                self.keep.remove(&again_name(&order));
                 for n in 0..k.answers {
                     self.keep.remove(&answer_name(&order, n));
                 }
@@ -885,6 +969,55 @@ impl<C: Connection> Asking<C> {
         Ok(items(
             &self.ask(&ask, None, max).await?.unwrap_or_default(),
         )?)
+    }
+    /// Gives it a question for a key again.
+    ///
+    /// # Errors
+    /// It is not there, or refused.
+    pub async fn put_again(&self, again: &[u8]) -> Result<(), MarketError> {
+        self.put(&[PUT_AGAIN], again).await
+    }
+
+    /// The questions for keys again to a seller, unchecked: at most
+    /// [`MOST_AGAIN`], from the order after `from` on and round to it. With
+    /// another beginning each time none waits for ever behind the others.
+    ///
+    /// # Errors
+    /// It stopped answering.
+    pub async fn agains(
+        &self,
+        seller: &Account,
+        from: [u8; 32],
+    ) -> Result<Vec<Again>, MarketError> {
+        let max = MAX_AGAIN.saturating_add(4).saturating_mul(AGAINS);
+        let mut out: Vec<Again> = Vec::new();
+        let (mut after, mut round) = (Some(from), false);
+        loop {
+            let mut ask = [&[ASK_AGAIN], seller.as_slice()].concat();
+            ask.extend(after.iter().flatten());
+            let page = items(&self.ask(&ask, None, max).await?.unwrap_or_default())?;
+            let (n, was) = (page.len(), after);
+            for bytes in page {
+                // One that does not fit costs itself alone.
+                let one = Again::from_bytes(&bytes).ok();
+                let one = one.filter(|a| a.seller == *seller && Some(a.order) > after);
+                let Some(one) = one else { continue };
+                if round && one.order > from {
+                    return Ok(out);
+                }
+                after = Some(one.order);
+                out.push(one);
+            }
+            if out.len() >= MOST_AGAIN {
+                return Ok(out);
+            }
+            if n < AGAINS || after == was {
+                if round {
+                    return Ok(out);
+                }
+                (after, round) = (None, true);
+            }
+        }
     }
 }
 

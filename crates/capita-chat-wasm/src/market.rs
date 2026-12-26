@@ -276,6 +276,90 @@ impl MarketPhone {
         self.door.stands(&order).await.map_err(problem)
     }
 
+    /// [`Door::bring`]
+    pub fn bring(&self, me: &str, signer: &[u8], name: &str) -> Result<Vec<u8>, JsValue> {
+        let challenge = self.door.bring(me, signer, name).map_err(problem)?;
+        Ok(challenge.to_vec())
+    }
+
+    /// [`Door::brought`]
+    pub fn brought(&self, proof: &[u8]) -> Result<Vec<u8>, JsValue> {
+        self.door.brought(proof).map_err(problem)
+    }
+
+    /// [`Door::give_bag`]
+    #[wasm_bindgen(js_name = giveBag)]
+    pub async fn give_bag(
+        &self,
+        me: String,
+        signer: Vec<u8>,
+        name: String,
+        asked: Vec<u8>,
+        orders: String,
+        beside: String,
+    ) -> Result<String, JsValue> {
+        let door = &self.door;
+        let bag = door.give_bag(&me, &signer, &name, &asked, &orders, &beside);
+        bag.await.map_err(problem)
+    }
+
+    /// [`Door::given`]
+    pub fn given(&self, proof: &[u8]) -> Result<Vec<u8>, JsValue> {
+        self.door.given(proof).map_err(problem)
+    }
+
+    /// [`Door::take_bag`]. Kept in the phone's store when it answers.
+    #[wasm_bindgen(js_name = takeBag)]
+    pub async fn take_bag(&self, me: String, bag: Vec<u8>) -> Result<String, JsValue> {
+        let done = self.door.take_bag(&me, &bag).await;
+        self.done(done).await
+    }
+
+    /// [`Door::ask_again`]
+    #[wasm_bindgen(js_name = askAgain)]
+    pub fn ask_again(&self, me: &str, signer: &[u8]) -> Result<Vec<u8>, JsValue> {
+        let challenge = self.door.ask_again(me, signer).map_err(problem)?;
+        Ok(challenge.to_vec())
+    }
+
+    /// [`Door::asked_again`]
+    #[wasm_bindgen(js_name = askedAgain)]
+    pub async fn asked_again(&self, me: String, proof: Vec<u8>) -> Result<(), JsValue> {
+        let done = self.door.asked_again(&me, &proof).await;
+        self.done(done).await
+    }
+
+    /// [`Door::put_again`]
+    #[wasm_bindgen(js_name = putAgain)]
+    pub async fn put_again(
+        &self,
+        me: String,
+        seller: String,
+        order: String,
+    ) -> Result<String, JsValue> {
+        let done = self.door.put_again(&me, &seller, &order).await;
+        done.map_err(problem)
+    }
+
+    /// [`Door::take_again`]
+    #[wasm_bindgen(js_name = takeAgain)]
+    pub async fn take_again(
+        &self,
+        me: String,
+        seller: String,
+        order: String,
+    ) -> Result<String, JsValue> {
+        let done = self.door.take_again(&me, &seller, &order).await;
+        self.done(done).await
+    }
+
+    /// [`Door::answer_again`]
+    #[wasm_bindgen(js_name = answerAgain)]
+    pub async fn answer_again(&self, me: String) -> Result<String, JsValue> {
+        let done = self.door.answer_again(&me).await;
+        self.done(done).await
+    }
+
     /// [`Door::deliver`]
     pub async fn deliver(&self, order: String) -> Result<String, JsValue> {
         self.door.deliver(&order).await.map_err(problem)
