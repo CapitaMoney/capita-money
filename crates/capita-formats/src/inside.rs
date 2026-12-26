@@ -3,6 +3,7 @@
 //! chapters of an audiobook, the subtitles of a film. Browsers read none of
 //! it: they skip the notes of an MP3, and most skip subtitles inside a film.
 
+use std::io::Cursor;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use capita_safe::film::Film;
@@ -11,6 +12,7 @@ use capita_safe::mp3;
 use capita_safe::subtitles::vtt;
 use capita_safe::table::rows;
 use capita_safe::{be32, Refusal};
+use image::ImageReader;
 use serde::Serialize;
 
 use crate::Said;
@@ -20,6 +22,8 @@ const CHAPTERS: usize = 250;
 /// Most letters of a title.
 const LETTERS: usize = 250;
 
+/// Dots of a picture at most: as many as our own side reads ([`crate::picture`]).
+const DOTS: u64 = 128 * 1024 * 1024;
 /// A chapter and when it begins, in milliseconds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Chapter {
@@ -73,6 +77,16 @@ fn look(bytes: &[u8]) -> Result<Inside, Said> {
         ..Inside::default()
     };
     match seen.what {
+        // A small file can say a picture of any size; drawing it could take
+        // all memory of a phone.
+        What::Jpeg | What::Png | What::Gif | What::Webp => {
+            let shape = ImageReader::new(Cursor::new(bytes)).with_guessed_format();
+            let shape = shape.ok().and_then(|r| r.into_dimensions().ok());
+            let (wide, high) = shape.ok_or_else(|| Refusal::damaged("no size"))?;
+            if u64::from(wide).saturating_mul(u64::from(high)) > DOTS {
+                return Err(Said::new("too-large", "more dots than a phone can draw"));
+            }
+        }
         What::Mp3 => notes(bytes, &mut out),
         What::Mp4 => {
             let film = Film::read(bytes)?;

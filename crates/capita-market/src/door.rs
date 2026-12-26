@@ -984,18 +984,14 @@ impl<T: Transport, K: Keep> Door<T, K> {
             .await?)
     }
 
-    /// How much of the bought file that is on its way is here: `[pieces,
+    /// How much of a bought work that is being fetched is here: `[pieces,
     /// all]`, or null.
-    #[must_use]
-    pub fn on_its_way(&self) -> String {
-        json!(self.phone.on_its_way()).to_string()
+    ///
+    /// # Errors
+    /// No such name.
+    pub fn on_its_way(&self, order: &str, item: &str) -> Result<String, Problem> {
+        Ok(json!(self.phone.on_its_way(&bytes(order)?, &bytes(item)?)).to_string())
     }
-
-    /// Forgets the bought file that was on its way.
-    pub fn let_go(&self) {
-        self.phone.let_go();
-    }
-
     /// A bought listening ticket: `{ left, begun, songs: [{ seller, hash,
     /// offer, way, pieces }] }`, `left` in seconds.
     ///

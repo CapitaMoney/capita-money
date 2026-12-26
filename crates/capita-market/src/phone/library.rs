@@ -12,7 +12,7 @@ use std::sync::{Arc, PoisonError};
 
 use capita_chat_net::content::hex;
 use capita_chat_net::files::fetch::{fetch, Wish};
-use capita_chat_net::files::store::{FileStore as _, MemoryFiles};
+use capita_chat_net::files::store::{good_piece, FileStore as _, MemoryFiles};
 use capita_chat_net::files::FileId;
 use capita_chat_net::Transport;
 
@@ -23,8 +23,11 @@ use crate::order::{keys_of, About, WorkKey};
 use crate::Fault;
 
 /// Answers with keys that are kept for one purchase: a seller sends one, and
-/// perhaps a better one after a complaint.
-const ANSWERS: usize = 8;
+/// perhaps a better one after a complaint. More than hosts hold of one
+/// purchase, so that none of theirs pushes another one out.
+const ANSWERS: usize = 32;
+/// Files on their way at the same time.
+const COMING: usize = 3;
 /// Between two answers in the store; keys are written without it.
 const BETWEEN: &str = "\n\n";
 
@@ -33,7 +36,7 @@ fn answers_name(order: &[u8; 32]) -> String {
     format!("g-{}", hex(order))
 }
 fn opened_of(order: &[u8; 32]) -> String {
-    format!("u-{}-", hex(order))
+    format!("u-{}", hex(order))
 }
 /// The key that has opened a work of a purchase.
 fn opened_name(order: &[u8; 32], item: &[u8; 32]) -> String {
@@ -66,6 +69,13 @@ impl<T: Transport, K: Keep> Phone<T, K> {
             let keys = keys_of(&b.offer, &text).unwrap_or_default();
             out.extend(keys.into_iter().filter(|(i, _)| i == item).map(|(_, k)| k));
         }
+        // One work: the very file of the offer. One of a package: its own
+        // offer may have changed since, so only the rules bind it.
+        if let Some(file) = b.offer.work {
+            out.retain(|k| k.file == file);
+        }
+        out.retain(|k| k.file.bytes <= self.catalog.rules().file_bytes);
+        out.dedup_by(|a, b| a.text() == b.text());
         out
     }
 
@@ -80,9 +90,14 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         if bought.offer.is_ticket() {
             return Ok(Vec::new());
         }
+        let came = self.answers(order).await?;
+        // Forgotten, or bought anew, while the hosts were asked.
+        if self.one_bought(order)?.offer != bought.offer {
+            return Err(Fault::Gone);
+        }
         let was = self.kept_answers(order);
         let mut all = was.clone();
-        for reply in self.answers(order).await? {
+        for reply in came {
             let good = reply.about == About::Key && keys_of(&bought.offer, &reply.text).is_ok();
             if good && !all.contains(&reply.text) {
                 all.insert(0, reply.text);
@@ -142,71 +157,91 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         let name = opened_name(order, item);
         self.holds(&bought, self.keep.has(&name)).await?;
         let mut last = Fault::Ticket("waiting").into();
-        for key in self.keys_to(&bought, item) {
-            match self.open_with(&bought, item, &key).await {
-                Ok(work) => {
-                    self.keep
-                        .put(&name, key.text().as_bytes())
-                        .map_err(|_| Fault::NotNow)?;
-                    self.let_go();
-                    return Ok(work);
-                }
-                Err(e) => last = e,
+        let mut tried: Vec<String> = Vec::new();
+        // The second time with what the seller has sent since.
+        for again in [false, true] {
+            if again {
+                self.take_keys(order).await?;
             }
+            for key in self.keys_to(&bought, item) {
+                let text = key.text();
+                if tried.contains(&text) {
+                    continue;
+                }
+                match self.open_with(item, &key).await {
+                    Ok(work) => {
+                        if self.one_bought(order)?.offer != bought.offer {
+                            return Err(Fault::Gone.into());
+                        }
+                        // Without room for the key the work is there all the
+                        // same; the answer it came in is kept already.
+                        let _ = self.keep.put(&name, text.as_bytes());
+                        self.let_go(&key.file.id);
+                        return Ok(work);
+                    }
+                    // The hosts: what is here stays for the next try.
+                    Err(e @ MarketError::Net(_)) => return Err(e),
+                    Err(e) => last = e,
+                }
+                tried.push(text);
+            }
+        }
+        for key in self.keys_to(&bought, item) {
+            self.let_go(&key.file.id);
         }
         Err(last)
     }
 
-    async fn open_with(
-        &self,
-        bought: &Bought,
-        item: &[u8; 32],
-        key: &WorkKey,
-    ) -> Result<Vec<u8>, MarketError> {
-        // One work: the very file of the offer. One of a package: its own
-        // offer may have changed since, so only the rules bind it.
-        let alone = bought.offer.work.is_some_and(|file| file != key.file);
-        if alone || key.file.bytes > self.catalog.rules().file_bytes {
-            return Err(Fault::Field("work").into());
-        }
-        let bytes = u64::from(key.file.bytes);
-        let here = self.room_for(&key.file.id, bytes);
-        let wish = Wish::whole(key.file.id, bytes, self.hosts.clone());
-        fetch(&self.transport, &wish, &here).await?;
+    async fn open_with(&self, item: &[u8; 32], key: &WorkKey) -> Result<Vec<u8>, MarketError> {
+        let (id, bytes) = (key.file.id, u64::from(key.file.bytes));
+        let here = self.room_for(&id, bytes);
+        let all = Wish::whole(id, bytes, self.hosts.clone());
+        // The first piece tells a wrong key, before the rest is fetched.
+        let first = Wish {
+            pieces: 0..1,
+            ..all.clone()
+        };
+        fetch(&self.transport, &first, &here).await?;
+        let piece = here.list(&id).and_then(|l| good_piece(&*here, &id, &l, 0));
+        let piece = piece.ok_or(Fault::Malformed("a piece is missing"))?;
+        key.key
+            .open(0, &piece)
+            .map_err(|_| Fault::Malformed("work key"))?;
+        fetch(&self.transport, &all, &here).await?;
         let mut out = Vec::new();
-        if let Err(e) = key.open_work(item, &*here, &mut out) {
-            self.let_go();
-            return Err(e.into());
-        }
+        key.open_work(item, &*here, &mut out)?;
         Ok(out)
     }
 
     fn room_for(&self, file: &FileId, bytes: u64) -> Arc<MemoryFiles> {
         let mut coming = self.coming.lock().unwrap_or_else(PoisonError::into_inner);
-        match &*coming {
-            Some(c) if c.file == *file => c.here.clone(),
-            _ => {
-                let here = Arc::new(MemoryFiles::new(bytes));
-                *coming = Some(Coming {
-                    file: *file,
-                    here: here.clone(),
-                });
-                here
-            }
+        if let Some(c) = coming.iter().find(|c| c.file == *file) {
+            return c.here.clone();
         }
+        let here = Arc::new(MemoryFiles::new(bytes));
+        if coming.len() >= COMING {
+            coming.remove(0);
+        }
+        coming.push(Coming {
+            file: *file,
+            here: here.clone(),
+        });
+        here
     }
 
-    /// Forgets the file that was on its way.
-    pub fn let_go(&self) {
-        *self.coming.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    fn let_go(&self, file: &FileId) {
+        let mut coming = self.coming.lock().unwrap_or_else(PoisonError::into_inner);
+        coming.retain(|c| c.file != *file);
     }
 
-    /// How much of the file that is on its way is here: pieces, and of how
-    /// many.
+    /// How much of a bought work that is being fetched is here: pieces, and
+    /// of how many.
     #[must_use]
-    pub fn on_its_way(&self) -> Option<(u32, u32)> {
+    pub fn on_its_way(&self, order: &[u8; 32], item: &[u8; 32]) -> Option<(u32, u32)> {
+        let keys = self.keys_to(&self.one_bought(order).ok()?, item);
         let coming = self.coming.lock().unwrap_or_else(PoisonError::into_inner);
-        let c = coming.as_ref()?;
+        let mine = |c: &&Coming| keys.iter().any(|k| k.file.id == c.file);
+        let c = coming.iter().find(mine)?;
         let all = c.here.list(&c.file)?.count();
         let missing = c.here.held(&c.file).map_or(0, |h| h.missing().count());
         let missing = u32::try_from(missing).unwrap_or(all);

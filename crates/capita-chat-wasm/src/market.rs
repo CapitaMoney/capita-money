@@ -349,22 +349,17 @@ impl MarketPhone {
     #[wasm_bindgen(js_name = openBought)]
     pub async fn open_bought(&self, order: String, item: String) -> Result<Vec<u8>, JsValue> {
         let done = self.door.open_bought(&order, &item).await;
-        self.done(done).await
+        // Without room for its key the work opens all the same; the next
+        // change tries once more.
+        let _ = self.save().await;
+        done.map_err(problem)
     }
 
     /// [`Door::on_its_way`]
     #[wasm_bindgen(js_name = onItsWay)]
-    #[must_use]
-    pub fn on_its_way(&self) -> String {
-        self.door.on_its_way()
+    pub fn on_its_way(&self, order: &str, item: &str) -> Result<String, JsValue> {
+        self.door.on_its_way(order, item).map_err(problem)
     }
-
-    /// [`Door::let_go`]
-    #[wasm_bindgen(js_name = letGo)]
-    pub fn let_go(&self) {
-        self.door.let_go();
-    }
-
     /// [`Door::listening`]. The ring is in the phone's store when it answers.
     pub async fn listening(&self, order: String) -> Result<String, JsValue> {
         let done = self.door.listening(&order).await;

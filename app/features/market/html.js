@@ -194,7 +194,7 @@ const buying = `
     <div id="player-box" hidden>
       <input type="range" id="player-at" min="0" max="1" step="1" value="0" aria-label="Where you are in it">
       <div class="times" aria-hidden="true"><span id="player-now">0:00</span><span id="player-all">0:00</span></div>
-      <div class="keys">
+      <div class="playing">
         <button class="btn small" id="player-back" aria-label="15 seconds back">−15</button>
         <button class="btn primary" id="player-go">Play</button>
         <button class="btn small" id="player-on" aria-label="30 seconds on">+30</button>

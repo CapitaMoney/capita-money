@@ -64,6 +64,6 @@ progress { width: 100%; height: 8px; margin: 4px 0 12px; accent-color: var(--akz
 .shown { margin-bottom: 12px; }
 #player-at { width: 100%; min-height: 44px; accent-color: var(--akzent); }
 .times { display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; color: var(--leise); }
-.keys { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0 14px; }
-.keys .btn { width: auto; margin: 0; flex: 1 1 4rem; min-width: 0; }
-.keys .btn.primary { flex: 2 1 7rem; }
+.playing { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0 14px; }
+.playing .btn { width: auto; margin: 0; flex: 1 1 4rem; min-width: 0; }
+.playing .btn.primary { flex: 2 1 7rem; }

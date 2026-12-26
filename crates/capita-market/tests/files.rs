@@ -622,6 +622,31 @@ async fn a_work_is_locked_offered_given_and_its_key_goes_to_who_paid() {
         kept.as_bytes(),
     )
     .unwrap();
+    // The library: without a key it waits. A key of another file counts as
+    // none; a wrong one for this file is found out by the first piece.
+    let id = |code: &str, about: &str, e: MarketError| {
+        assert_eq!(
+            (e.code(), e.to_string().contains(about)),
+            (code, true),
+            "{e}"
+        );
+    };
+    let none = buys.open_bought(&p.order, &item).await.unwrap_err();
+    id("ticket", "waiting", none);
+    let bad = |file: FileRef, key: FileKey| WorkKey { file, key }.text();
+    let wrong = [
+        (bad(second.file, second.key.clone()), 0),
+        (bad(own.file, second.key.clone()), 1),
+    ];
+    for (text, counts) in wrong.clone() {
+        let (about, at) = (About::Key, NOW + 20);
+        let reply = Reply { about, at, text };
+        sells.answer(me, &p.order, &reply).await.unwrap();
+        assert_eq!(buys.take_keys(&p.order).await.unwrap().len(), counts);
+    }
+    let closed = buys.open_bought(&p.order, &item).await.unwrap_err();
+    id("malformed", "work key", closed);
+    assert!(buys.on_its_way(&p.order, &item).is_none());
     sells.send_key(me, &p.order).await.unwrap();
     let answers = buys.answers(&p.order).await.unwrap();
     let key = WorkKey::read(&answers[0].text).unwrap();
@@ -632,21 +657,13 @@ async fn a_work_is_locked_offered_given_and_its_key_goes_to_who_paid() {
     key.open(&offer, &*here, &mut opened).unwrap();
     assert!(opened == work);
 
-    // The library: without a key it waits, with it the work opens.
-    let id = |code: &str, about: &str, e: MarketError| {
-        assert_eq!(
-            (e.code(), e.to_string().contains(about)),
-            (code, true),
-            "{e}"
-        );
-    };
-    let none = buys.open_bought(&p.order, &item).await.unwrap_err();
-    id("ticket", "waiting", none);
-    assert_eq!(buys.take_keys(&p.order).await.unwrap(), vec![item]);
+    // The library: the good key is fetched when the one it had does not open.
     assert_eq!(buys.size_of(&p.order, &item).unwrap(), Some(own.file.bytes));
-    assert!(buys.on_its_way().is_none());
     assert!(buys.open_bought(&p.order, &item).await.unwrap() == work);
-    assert!(buys.on_its_way().is_none(), "nothing is held afterwards");
+    assert!(
+        buys.on_its_way(&p.order, &item).is_none(),
+        "nothing is held afterwards"
+    );
     let not_mine = buys.open_bought(&[9; 32], &item).await.unwrap_err();
     assert_eq!(not_mine.code(), "gone");
     let other_work = buys.open_bought(&p.order, &[9; 32]).await.unwrap_err();
@@ -654,12 +671,7 @@ async fn a_work_is_locked_offered_given_and_its_key_goes_to_who_paid() {
 
     // Worse keys that come later take nothing away: of another file, and one
     // that opens nothing.
-    let bad = |file: FileRef, key: FileKey| WorkKey { file, key }.text();
-    let wrong = [
-        bad(second.file, second.key.clone()),
-        bad(own.file, second.key.clone()),
-    ];
-    for text in wrong {
+    for (text, _) in wrong {
         let reply = Reply {
             about: About::Key,
             at: NOW + 5,
