@@ -49,6 +49,15 @@ async function through(browser, net, found) {
   await tab.key("PageUp");
   await until(`document.querySelector("#age-wheel").getAttribute("aria-valuenow") === "40"`, "ten years on with a key");
   await until(`document.querySelector("#age-past").innerText.includes("1 + 2 + … + 40")`, "the years behind a person of 40");
+  // Tapped while the rows change their height, as when a font arrives: the
+  // tapped age counts, and it is the one in the middle.
+  const middle = `(() => { const w = document.querySelector("#age-wheel"), at = w.getBoundingClientRect(), on = w.querySelector(".on").getBoundingClientRect(); return Math.abs(on.top + on.height / 2 - at.top - at.height / 2) < on.height / 2; })()`;
+  for (const [height, age] of [["57px", "41"], ["", "40"]]) {
+    const next = age === "41" ? ".on + span" : "span:has(+ .on)";
+    await js(`document.querySelector("#age-wheel ${next}").click(); for (const x of document.querySelector("#age-wheel").children) x.style.height = "${height}"; true`);
+    await pause(400);
+    if (await js(`document.querySelector("#age-wheel").getAttribute("aria-valuenow")`) !== age || !(await js(middle))) wrong(`the wheel lost the tapped age ${age}`);
+  }
   await tap("#age-go");
   await until(`!["age", "welcome"].includes(document.querySelector(".screen.on")?.dataset.screen)`, "the first room");
 

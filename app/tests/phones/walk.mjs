@@ -69,6 +69,7 @@ export async function walk(phone, { net = null, say = () => {} } = {}) {
   await step(on(`[data-go="look"]`), "age");
   await phone.tap("#age-wheel span.on + span");
   await until(() => phone.js(`document.querySelector("#age-wheel").getAttribute("aria-valuenow") === "31"`), "the wheel turns");
+  await until(() => phone.js(`(() => { const w = document.querySelector("#age-wheel"), at = w.getBoundingClientRect(), on = w.querySelector(".on").getBoundingClientRect(); return Math.abs(on.top + on.height / 2 - at.top - at.height / 2) < on.height / 2; })()`), "the chosen age stands in the middle");
   await step("#age-go", "home"); // looking around: the demo has nothing in the other rooms
   for (const [room, front] of [["market", "market"], ["talk", "chats"], ["vote", "polls"], ["you", "you"], ["money", "home"]]) {
     await step(`#rooms [data-room="${room}"]`, front);
