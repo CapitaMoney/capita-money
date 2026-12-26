@@ -156,12 +156,16 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         let bought = self.one_bought(order)?;
         let name = opened_name(order, item);
         self.holds(&bought, self.keep.has(&name)).await?;
-        let mut last = Fault::Ticket("waiting").into();
+        let mut last: MarketError = Fault::Ticket("waiting").into();
+        let mut net = None;
         let mut tried: Vec<String> = Vec::new();
         // The second time with what the seller has sent since.
         for again in [false, true] {
             if again {
-                self.take_keys(order).await?;
+                if let Err(e) = self.take_keys(order).await {
+                    net.get_or_insert(e.into());
+                    break;
+                }
             }
             for key in self.keys_to(&bought, item) {
                 let text = key.text();
@@ -179,12 +183,18 @@ impl<T: Transport, K: Keep> Phone<T, K> {
                         self.let_go(&key.file.id);
                         return Ok(work);
                     }
-                    // The hosts: what is here stays for the next try.
-                    Err(e @ MarketError::Net(_)) => return Err(e),
+                    // The next key may name a file that hosts do have.
+                    Err(e @ MarketError::Net(_)) => {
+                        net.get_or_insert(e);
+                    }
                     Err(e) => last = e,
                 }
                 tried.push(text);
             }
+        }
+        if let Some(e) = net {
+            // What is here stays for the next try.
+            return Err(e);
         }
         for key in self.keys_to(&bought, item) {
             self.let_go(&key.file.id);
@@ -201,7 +211,12 @@ impl<T: Transport, K: Keep> Phone<T, K> {
             pieces: 0..1,
             ..all.clone()
         };
-        fetch(&self.transport, &first, &here).await?;
+        if let Err(e) = fetch(&self.transport, &first, &here).await {
+            if here.list(&id).is_none() {
+                self.let_go(&id);
+            }
+            return Err(e.into());
+        }
         let piece = here.list(&id).and_then(|l| good_piece(&*here, &id, &l, 0));
         let piece = piece.ok_or(Fault::Malformed("a piece is missing"))?;
         key.key

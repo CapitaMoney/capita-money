@@ -118,32 +118,32 @@ export function library({ ask, read, ready, db, kept, keep, goods, engine, unsee
   const isGone = (e) => e?.code === "ticket" && e.about === "refunded";
   /**
    * Purchases of files and tickets that count, the newest first, and the
-   * ledger's `sales` (null: not asked, or not reached). Not one that was
-   * given back: the ledger forgets it later, so it is noted here. The number
-   * of a kept song is used again after that, so the note says which purchase
-   * it was. And not one that was never paid: it stays in `unseen` until the
-   * ledger has it.
+   * ledger's `sales` (null: not asked, or not reached). A purchase counts
+   * once it was seen on the ledger, until it was seen to be given back. Both
+   * are noted, for the ledger forgets, and one that was stopped before it
+   * was paid looks like any other here. The note says when it was ordered,
+   * less than 0 when given back: the number of a kept song is used again.
    */
   async function standing(asked = true) {
     const [bought, sales] = [await engine().bought(), asked ? await engine().sales().catch(() => null) : null];
-    const mine = (sales ?? []).filter((s) => s.mine === "bought"), back = { ...kept("back", {}) }, wait = unseen();
+    const mine = (sales ?? []).filter((s) => s.mine === "bought"), paid = { ...kept("paid", {}) };
     let news = false;
     for (const b of bought) {
       const its = mine.filter((s) => s.order === b.order);
-      const is = its.length && !wait.includes(b.order) && its.every((s) => s.stage === "refunded");
-      if (is && back[b.order] !== b.at) news = back[b.order] = b.at;
-      if (its.some((s) => s.stage !== "refunded") && back[b.order]) { delete back[b.order]; news = true; }
+      if (!its.length) continue;
+      // All given back: this one too, if it had been there; else it is a new one that has not come yet.
+      const is = its.some((s) => s.stage !== "refunded") ? b.at : paid[b.order] === b.at ? -b.at : paid[b.order];
+      if (is !== paid[b.order]) [paid[b.order], news] = [is, true];
     }
-    if (news) keep("back", back);
-    const never = wait.filter((o) => !mine.some((s) => s.order === o && s.stage !== "refunded"));
+    if (news) keep("paid", paid);
     const all = [...bought].sort((a, b) => b.at - a.at);
-    const gone = all.filter((b) => back[b.order] === b.at);
+    const gone = all.filter((b) => paid[b.order] === -b.at);
     if (gone.length) {
       const files = new Set(await db().files());
       const left = gone.filter((b) => isLocked(b.offer)).flatMap((b) => [b.offer.id, ...(b.offer.parts ?? [])].map((i) => nameOf(b.order, i))).filter((n) => files.has(FILES + n));
       if (left.length) await drop(left).catch(() => {});
     }
-    return { bought: all.filter((b) => back[b.order] !== b.at && !never.includes(b.order)), sales, known: new Set(bought.map((b) => b.order)) };
+    return { bought: all.filter((b) => paid[b.order] === b.at), sales, known: new Set(bought.map((b) => b.order)) };
   }
   const itemsOf = (b) => (b.offer.parts?.length ? b.offer.parts : [b.offer.id]);
 
@@ -181,8 +181,18 @@ export function library({ ask, read, ready, db, kept, keep, goods, engine, unsee
       keep("keyed", keyed);
       keep("lacks", lacks);
     },
-    /** A purchase whose key is to be fetched: known without opening the market. */
-    waits(order) { keep("lacks", [...kept("lacks", []).filter((o) => o !== order), order]); },
+    /** The ledger has this purchase: noted at once, and its key is to be fetched. */
+    async paid(order) {
+      const b = (await engine().bought()).find((x) => x.order === order);
+      if (!b) return;
+      keep("paid", { ...kept("paid", {}), [order]: b.at });
+      if (isLocked(b.offer)) keep("lacks", [...kept("lacks", []).filter((o) => o !== order), order]);
+    },
+    /**
+     * Purchases a key may still come for, without opening the market. Also
+     * those whose payment nobody saw: the answer to it may have been lost.
+     */
+    lacks: () => [...new Set([...kept("lacks", []), ...unseen().filter((o) => !(o in kept("paid", {})))])],
 
     calls: {
       /**
@@ -234,8 +244,8 @@ export function library({ ask, read, ready, db, kept, keep, goods, engine, unsee
       async openWork(order, item, tell = () => {}) {
         const name = nameOf(order, item);
         await ready();
-        const back = kept("back", {})[order];
-        if (back && (await engine().bought()).some((b) => b.order === order && b.at === back)) throw fail("ticket", "refunded");
+        const noted = kept("paid", {})[order];
+        if (noted < 0 && (await engine().bought()).some((b) => b.order === order && b.at === -noted)) throw fail("ticket", "refunded");
         const there = await here(name);
         if (there) return { ...answer(there.blob, there.record), stays: true };
         const now = coming.get(name) ?? { tells: new Set() };

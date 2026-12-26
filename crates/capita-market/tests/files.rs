@@ -958,6 +958,19 @@ async fn a_package_is_one_payment_and_one_answer_with_all_keys() {
         let wrong = key.open_work(next, &*here, &mut std::io::sink());
         assert_eq!(wrong, Err(Fault::Malformed("another work")));
     }
+    // The library: an answer that came later names a file no host has. It
+    // is tried first and takes no work of the package away.
+    let mut bad = keys[0].1.clone();
+    bad.file.id = [7; 32];
+    let text = vec![bad.text(); keys.len()].join("\n");
+    let (about, at) = (About::Key, NOW + 20);
+    let reply = Reply { about, at, text };
+    s.sells.answer(me, &p.order, &reply).await.unwrap();
+    assert_eq!(s.buys.take_keys(&p.order).await.unwrap().len(), 3);
+    for item in &parts {
+        let work = s.buys.open_bought(&p.order, item).await.unwrap();
+        assert_eq!(sha256(&work), *item);
+    }
     // A song alone has one key, and as many keys as works count.
     assert_eq!(
         keys_of(&s.songs[0], &answers[0].text),

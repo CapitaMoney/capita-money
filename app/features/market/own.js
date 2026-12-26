@@ -229,6 +229,7 @@ export function owning(ctx) {
       const got = await (await engine()).listening(mine.order);
       if (ticket !== mine) return;
       heard(got);
+      mine.sure = 0; // the warning goes with the note
       note.textContent = got.songs.length ? "" : t("The seller has no songs in it just now.");
       drawLeft();
       $("#ticket-songs").replaceChildren(...(left() ? got.songs.map((s, i) => {

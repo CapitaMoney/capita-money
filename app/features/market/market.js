@@ -237,8 +237,6 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
   const unseen = () => kept("unseen", []);
   const flag = (list, order, open) => {
     keep(list, [...kept(list, []).filter((o) => o !== order), ...(open ? [order] : [])]);
-    // On the ledger now: if a key belongs to it, it is to be fetched.
-    if (list === "unseen" && !open) lib.waits(order);
   };
   const mark = (order, open) => flag("untold", order, open);
   /**
@@ -253,6 +251,7 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
       try {
         const sale = await read("stands", b.order);
         if (!look) flag("unseen", b.order, false);
+        if (sale.stage !== "refunded") await lib.paid(b.order);
         return sale;
       } catch (e) {
         if (!["not-bought", "other-purchase"].includes(e.code)) throw e;
@@ -657,6 +656,7 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
         return before.order === pay.order ? { ...await found(before), again: false } : found(before);
       }
       flag("unseen", pay.order, false);
+      await lib.paid(pay.order).catch(() => {});
       // This one was taken: what was sent before it and is not there now
       // cannot come any more. What is there stays, until its thing is
       // bought again.
@@ -679,7 +679,7 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
       return all;
     },
     /** Whether a key is still to come for something bought; `fetchKeys` looks for it. Tells without opening the market. */
-    lacksKeys: () => kept("lacks", []),
+    lacksKeys: () => lib.lacks(),
     fetchKeys: () => lib.takeKeys(),
     /**
      * Received, all fine: the seller is paid at once. Here and in the next

@@ -133,7 +133,7 @@ export function install(core) {
 
   function forget() {
     // Everything the room kept in the small store, of this feature and of its engine (market.js, tickets.js).
-    for (const n of ["active", "filled", "last", "hidden", "hosts", "untold", "unseen", "copies", "opened", "ring", "keyed", "lacks", "back", "places", "rate"]) store.del(n);
+    for (const n of ["active", "filled", "last", "hidden", "hosts", "untold", "unseen", "copies", "opened", "ring", "keyed", "lacks", "paid", "places", "rate"]) store.del(n);
     for (const n of ["sold", "wrong", "sent"]) news(n, null);
     ctx.drafts.close().then(dropDrafts).catch(() => {});
     for (const s of [buy, own, sell, fast, file]) s.forget();
