@@ -76,10 +76,10 @@ export function owning(ctx) {
       if (!here()) return;
       draw(all);
       says(all);
-      if (!all.works.some((w) => !w.key)) return;
+      if (!all.asked && !all.works.some((w) => !w.key)) return;
       await e.fetchKeys();
       all = await e.library();
-      if (here()) draw(all);
+      if (here()) { draw(all); says(all); }
     } catch (e) { if (here()) note.textContent = L.plain(e) ?? ""; }
   }
 
@@ -99,7 +99,7 @@ export function owning(ctx) {
     const together = w.from ? all.filter((x) => x.order === w.order && (x === w || (x.here && shownAs(x.ending).kind === "sound"))) : [w];
     sound.play(together.map(track), together.indexOf(w), first, replace);
   }
-  let shelf = [];
+  let shelf = [], stop = null; // stops what is being opened
   async function openWork(w, all = [w]) {
     try { places = await engine(); } catch (e) { return void L.say(e); }
     shelf = all;
@@ -111,6 +111,7 @@ export function owning(ctx) {
   }
   function close() {
     if (view?.player && work && file) noteFilm();
+    stop?.abort();
     view?.close();
     view = file = null;
     $("#viewer-shown").replaceChildren();
@@ -142,7 +143,8 @@ export function owning(ctx) {
       note.textContent = got.stays ? "" : t("This phone has no room left to keep it.");
       if (got.kind === "other") note.textContent = t("The app cannot show {kind} yet. Save a copy, and open it with another app.", { kind: got.ending.toUpperCase() });
       else {
-        const now = await shown(L, t, got, { label: titleOf(w), lang: w.lang, store: core.store, place: places.placeIn(w.order, w.item), setPlace: (at) => places?.setPlace(w.order, w.item, at) });
+        stop = new AbortController();
+        const now = await shown(L, t, got, { signal: stop.signal, label: titleOf(w), lang: w.lang, store: core.store, place: places.placeIn(w.order, w.item), setPlace: (at) => places?.setPlace(w.order, w.item, at) });
         if (over()) return now.close();
         view = now;
         $("#viewer-shown").dataset.kind = got.kind;

@@ -67,7 +67,7 @@ const OFFERS_BYTES: usize = 1024 * 1024;
 /// The most a seller sends at once: shelf and new offers.
 const MAX_PUBLISH: usize = 8 * 1024 * 1024;
 /// Answers of a seller to one order a host keeps.
-const MAX_ANSWERS: usize = 10;
+const MAX_ANSWERS: usize = 20;
 /// Questions for a key again in one answer.
 const AGAINS: usize = 200;
 /// Questions a seller's phone takes from one host at once.
@@ -978,29 +978,44 @@ impl<C: Connection> Asking<C> {
         self.put(&[PUT_AGAIN], again).await
     }
 
-    /// The questions for keys again to a seller, unchecked.
+    /// The questions for keys again to a seller, unchecked: at most
+    /// [`MOST_AGAIN`], from the order after `from` on and round to it. With
+    /// another beginning each time none waits for ever behind the others.
     ///
     /// # Errors
     /// It stopped answering.
-    pub async fn agains(&self, seller: &Account) -> Result<Vec<Again>, MarketError> {
+    pub async fn agains(
+        &self,
+        seller: &Account,
+        from: [u8; 32],
+    ) -> Result<Vec<Again>, MarketError> {
         let max = MAX_AGAIN.saturating_add(4).saturating_mul(AGAINS);
         let mut out: Vec<Again> = Vec::new();
+        let (mut after, mut round) = (Some(from), false);
         loop {
             let mut ask = [&[ASK_AGAIN], seller.as_slice()].concat();
-            if let Some(last) = out.last() {
-                ask.extend_from_slice(&last.order);
-            }
+            ask.extend(after.iter().flatten());
             let page = items(&self.ask(&ask, None, max).await?.unwrap_or_default())?;
-            let n = page.len();
+            let (n, was) = (page.len(), after);
             for bytes in page {
-                let one = Again::from_bytes(&bytes)?;
-                if one.seller != *seller || out.last().is_some_and(|l| l.order >= one.order) {
-                    return Err(Fault::Malformed("questions").into());
+                // One that does not fit costs itself alone.
+                let one = Again::from_bytes(&bytes).ok();
+                let one = one.filter(|a| a.seller == *seller && Some(a.order) > after);
+                let Some(one) = one else { continue };
+                if round && one.order > from {
+                    return Ok(out);
                 }
+                after = Some(one.order);
                 out.push(one);
             }
-            if n < AGAINS || out.len() >= MOST_AGAIN {
+            if out.len() >= MOST_AGAIN {
                 return Ok(out);
+            }
+            if n < AGAINS || after == was {
+                if round {
+                    return Ok(out);
+                }
+                (after, round) = (None, true);
             }
         }
     }

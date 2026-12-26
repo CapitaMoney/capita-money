@@ -25,12 +25,14 @@ const NOTE = 1000;
 const placeOf = (nr, share = 0) => nr * 1000 + Math.min(999, Math.round(share * 1000));
 
 /** `label`: the title; `lang`: its language, as the seller says; `store`: keeps how large a dot of this screen is. */
-export async function reader(L, t, blob, { label, lang = "", store = null, place = 0, setPlace = () => {} }) {
+export async function reader(L, t, blob, { label, lang = "", store = null, signal = null, place = 0, setPlace = () => {} }) {
   const file = reading(blob);
+  // Whoever leaves meanwhile does not leave a worker behind.
+  signal?.addEventListener("abort", () => file.close(), { once: true });
   let opened;
   try { opened = await file.open(); } catch (e) { file.close(); throw e; }
   const part = opened.book ? book : leaves;
-  const { el, close } = part(L, t, { ...opened, file, label, lang, place, setPlace, get: (k) => store?.get(k) ?? null, set: (k, v) => store?.set(k, v) });
+  const { el, close } = part(L, t, { ...opened, file, label, lang, place: Math.max(0, place), setPlace, get: (k) => store?.get(k) ?? null, set: (k, v) => store?.set(k, v) });
   return { el, player: null, close() { close(); file.close(); el.replaceChildren(); el.remove(); } };
 }
 
@@ -64,11 +66,11 @@ function book(L, t, { book: b, parts, pictures, label, lang, place, setPlace }) 
   function dress() {
     const html = inside()?.documentElement;
     if (!html) return;
-    const at = share();
+    const at = share(), seen = scroller().clientHeight > 0;
     html.classList.toggle("dark", getComputedStyle(el).colorScheme === "dark");
     html.style.fontSize = getComputedStyle(document.documentElement).fontSize;
     const s = scroller();
-    s.scrollTop = at * (s.scrollHeight - s.clientHeight);
+    if (seen) s.scrollTop = at * (s.scrollHeight - s.clientHeight);
   }
   let there = false; // the page stands in the frame
   /** To a page: from its beginning, `down` a share of it, or at a place of the contents. */
@@ -94,7 +96,8 @@ function book(L, t, { book: b, parts, pictures, label, lang, place, setPlace }) 
     on.disabled = nr === parts.length - 1;
   }
   function note() {
-    if (!there || !scroller()) return;
+    // A screen that is left is hidden first, and then nothing in it has a height.
+    if (!there || !scroller()?.clientHeight) return;
     const at = share(), over = nr === parts.length - 1 && at > 0.995, now = over ? 0 : placeOf(nr, at);
     if (now !== noted) setPlace(noted = now);
   }
@@ -169,6 +172,8 @@ function leaves(L, t, { leaves: sizes, file, label, lang, place, setPlace, get, 
           canvas.setAttribute("aria-label", `${label}, ${name}`);
           words.textContent = got.words ?? t("There are no words on this page, or nobody can tell them.");
           where.textContent = name;
+          // Not before it stands there: a page that ends the app would be opened again and again.
+          setPlace(placeOf(now));
         } catch (e) {
           if (closed) return;
           drawn = key;
@@ -194,7 +199,6 @@ function leaves(L, t, { leaves: sizes, file, label, lang, place, setPlace, get, 
   function go(to) {
     nr = Math.min(sizes.length - 1, Math.max(0, to));
     box.scrollTop = 0;
-    setPlace(placeOf(nr));
     show();
   }
   const back = button(L, t("Before"), () => go(nr - 1)), on = button(L, t("Next"), () => go(nr + 1));

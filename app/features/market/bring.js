@@ -72,7 +72,7 @@ export function bringing(ctx) {
     note(t("One moment …"));
     offered = null;
     try {
-      const got = await (await engine()).handOver(code.box);
+      const got = await (await engine()).handOver(code);
       if (!core.shows("bring")) return;
       note(got.count ? "" : t("Nothing was bought on this phone that could be handed over."));
       offered = got.count ? got : null;
@@ -119,7 +119,9 @@ export function bringing(ctx) {
   }
   $("#bring-ask").addEventListener("click", async () => {
     const done = await L.step($("#bring-ask"), $("#bring-lost"), async () => (await engine()).askSellers(), t("Asking …"));
-    if (done && core.shows("bring")) lost();
+    if (!done) return;
+    ctx.active(); // from now on the app looks for the answers by itself
+    if (core.shows("bring")) lost();
   });
 
   $("#bring-show").addEventListener("click", get);

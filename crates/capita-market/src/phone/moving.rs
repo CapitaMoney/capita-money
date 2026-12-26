@@ -37,6 +37,13 @@ const VERSION: u8 = 1;
 /// The largest bag, sealed. It is carried in pieces of a few KiB; a purchase
 /// takes two or three.
 pub const MAX_BAG: usize = 6 * 1024 * 1024;
+/// Questions about one order a seller's phone tries, the newest first: a host
+/// may add false ones.
+const TRIED: usize = 8;
+/// Answered questions a seller's phone remembers.
+const REMEMBERED: usize = 5_000;
+/// How far ahead of this phone's clock a question may be (seconds).
+const AHEAD_SECS: u64 = 600;
 /// What the app itself puts in (titles, places where somebody stopped).
 const MAX_BESIDE: usize = 1024 * 1024;
 
@@ -192,7 +199,8 @@ impl<T: Transport, K: Keep> Phone<T, K> {
     ///
     /// # Errors
     /// Not the answer to this question, changed on its way, from somebody
-    /// else, or there is no room; then nothing of it counts.
+    /// else, the ledger is not there: nothing is kept. Or there is no room;
+    /// then it may be taken once more, and what is here already stays.
     pub async fn take_bag(
         &self,
         me: &Account,
@@ -220,7 +228,7 @@ impl<T: Transport, K: Keep> Phone<T, K> {
             return Err(Fault::Malformed("bag version"));
         }
         let beside = r.long("beside")?.to_vec();
-        let mut came = Vec::new();
+        let mut all = Vec::new();
         // The accounts these purchases were paid from, and whether each is
         // this person's.
         let mut own: BTreeMap<Account, bool> = BTreeMap::new();
@@ -233,8 +241,13 @@ impl<T: Transport, K: Keep> Phone<T, K> {
                 e.insert(self.ledger.same_person(me, &buyer).await?);
             }
             if own.get(&buyer) == Some(&true) {
-                came.extend(self.unpack(one)?);
+                all.push(one);
             }
+        }
+        // Not before everything is clear.
+        let mut came = Vec::new();
+        for one in all {
+            came.extend(self.unpack(one)?);
         }
         Ok((came, beside))
     }
@@ -247,13 +260,14 @@ impl<T: Transport, K: Keep> Phone<T, K> {
             keys,
         } = one;
         let order = bought.payment.order;
-        let new = match self.one_bought(&order) {
-            // A kept song that was given back and bought again here.
-            Ok(here) if here.secret != bought.secret || here.offer.id != bought.offer.id => {
+        let (new, at) = match self.one_bought(&order) {
+            Ok(here) if here.payment != bought.payment || here.buyer != bought.buyer => {
                 return Ok(None)
             }
-            Ok(_) => false,
-            Err(_) => true,
+            // The secret may be another one: this phone may have asked the
+            // seller before the old phone turned up. A key more does no harm.
+            Ok(here) => (false, here.at),
+            Err(_) => (true, bought.at),
         };
         let put = |name: &str, bytes: &[u8]| {
             let kept = self.keep.put(name, bytes);
@@ -278,11 +292,7 @@ impl<T: Transport, K: Keep> Phone<T, K> {
                 put(&name, key.text().as_bytes())?;
             }
         }
-        Ok(Some(Came {
-            order,
-            at: bought.at,
-            new,
-        }))
+        Ok(Some(Came { order, at, new }))
     }
 
     // ------------------------------------------------- the old phone is gone
@@ -423,47 +433,49 @@ impl<T: Transport, K: Keep> Phone<T, K> {
     /// # Errors
     /// It could not be kept which ones were answered.
     pub async fn answer_again(&self, me: &Account) -> Result<usize, Fault> {
-        let mut newest: BTreeMap<[u8; 32], Again> = BTreeMap::new();
-        let mut reached = false;
+        let mut asked: BTreeMap<[u8; 32], Vec<Again>> = BTreeMap::new();
+        let latest = self.ledger.now().saturating_add(AHEAD_SECS);
+        let begin = seed()?;
         for host in &self.hosts {
             let Ok(from) = Asking::from(&self.transport, host).await else {
                 continue;
             };
-            if let Ok(all) = from.agains(me).await {
-                reached = true;
-                for a in all {
-                    let there = newest.get(&a.order).map(|t| t.word.at);
-                    if there.is_none_or(|at| at < a.word.at) {
-                        newest.insert(a.order, a);
-                    }
+            for a in from.agains(me, begin).await.unwrap_or_default() {
+                let those = asked.entry(a.order).or_default();
+                if a.word.at <= latest && !those.contains(&a) {
+                    those.push(a);
                 }
             }
             from.close();
         }
-        if !reached {
-            return Ok(0);
-        }
         let was = self.keep.get(&said_name(me)).unwrap_or_default();
-        let (said, _) = was.as_chunks::<64>();
-        // Of those the hosts have forgotten nothing is remembered here.
-        let mut now: Vec<[u8; 64]> = Vec::new();
+        let mut said: Vec<[u8; 64]> = was.as_chunks::<64>().0.to_vec();
         let mut done: usize = 0;
-        for (order, again) in newest {
-            let digest = blake2_256(&again.to_bytes()?);
-            let mut mark = [0; 64];
-            for (m, b) in mark.iter_mut().zip(order.iter().chain(&digest)) {
-                *m = *b;
-            }
-            if said.contains(&mark) {
-                now.push(mark);
-            } else if self.answer_one(me, &again).await.is_ok() {
-                now.push(mark);
+        for (order, mut those) in asked {
+            // No host has checked them for this phone: the newest that holds.
+            those.sort_by_key(|a| core::cmp::Reverse(a.word.at));
+            for again in those.into_iter().take(TRIED) {
+                let digest = blake2_256(&again.to_bytes()?);
+                let mut mark = [0; 64];
+                for (m, b) in mark.iter_mut().zip(order.iter().chain(&digest)) {
+                    *m = *b;
+                }
+                if said.contains(&mark) {
+                    break;
+                }
+                if self.answer_one(me, &again).await.is_err() {
+                    continue;
+                }
                 done = done.saturating_add(1);
+                // At once: an app may be closed at any moment, and a host
+                // keeps only so many answers.
+                said.push(mark);
+                let old = said.len().saturating_sub(REMEMBERED);
+                said.drain(..old);
+                let kept = self.keep.put(&said_name(me), &said.concat());
+                kept.map_err(|_| Fault::NotNow)?;
+                break;
             }
-        }
-        if now != said {
-            let kept = self.keep.put(&said_name(me), &now.concat());
-            kept.map_err(|_| Fault::NotNow)?;
         }
         Ok(done)
     }

@@ -1704,5 +1704,9 @@
  "{n} files can be asked for.": "Um {n} Dateien kann gebeten werden.",
  "One seller has been asked and has not answered yet.": "Ein Verkäufer ist gefragt und hat noch nicht geantwortet.",
  "Asked for {n} files; the answers are still to come.": "Um {n} Dateien wurde gebeten; die Antworten stehen noch aus.",
- "The other phone is not in use with your account. Nothing was handed over.": "Das andere Handy gehört nicht zu Ihrem Konto. Es wurde nichts übergeben."
+ "The other phone is not in use with your account. Nothing was handed over.": "Das andere Handy gehört nicht zu Ihrem Konto. Es wurde nichts übergeben.",
+ "The ledger does not know this phone as one of yours. Open your account on it first.": "Das Hauptbuch kennt dieses Handy nicht als eines von Ihren. Öffnen Sie zuerst Ihr Konto darauf.",
+ "Another phone of yours has asked for these files since. The answers go there. Ask once more if you want them here.": "Ein anderes Handy von Ihnen hat inzwischen um diese Dateien gebeten. Die Antworten gehen dorthin. Fragen Sie noch einmal, wenn Sie sie hier haben möchten.",
+ "The clock of this phone is wrong. Set it right, then ask once more.": "Die Uhr dieses Handys geht falsch. Stellen Sie sie richtig, und fragen Sie dann noch einmal.",
+ "That code hands over purchases: scan it in the market, in “Your library”.": "Dieser Code übergibt Käufe: Scannen Sie ihn im Markt unter „Ihre Bibliothek“."
 }

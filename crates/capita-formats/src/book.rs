@@ -22,7 +22,18 @@ use serde::Serialize;
 /// A page is ended behind the next paragraph once it has so many letters:
 /// an old phone sets no whole novel at once.
 const LONG: usize = 60_000;
-/// Longest page: a table cannot be cut.
+/// It is ended in the middle of whatever stands there once it has so many:
+/// one endless paragraph would hold up the whole app.
+const FULL: usize = 4 * LONG;
+/// Elements of a page, in the same two steps.
+const MANY: usize = 5_000;
+const CROWDED: usize = 4 * MANY;
+/// Columns of a table; what stands further to the side keeps its words.
+const COLUMNS: u32 = 100;
+/// Cells after which a table goes on in another one, at the end of a row: a
+/// browser counts every column against every row.
+const CELLS: usize = 2_000;
+/// Longest page after all that.
 const LONGEST: usize = 8 * 1024 * 1024;
 /// All pages together.
 const ALL: usize = 64 * 1024 * 1024;
@@ -32,8 +43,11 @@ const LINES: usize = 5_000;
 const DEEPEST: u8 = 6;
 /// Longest title (letters).
 const TITLE: usize = 200;
-/// Most dots of one picture in a book.
-const DOTS: u64 = 64 * 1024 * 1024;
+/// Most dots of one picture in a book, and those of a page after which it is
+/// ended: an open picture takes four bytes for each.
+const DOTS: u64 = 32 * 1024 * 1024;
+/// Most pictures of a book.
+const PICTURES: usize = 5_000;
 
 /// A line of the list of contents.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -410,7 +424,12 @@ enum Open {
     Kept(&'static str),
     /// It is not, its words are.
     Passed,
+    /// The same, and it was a table in a table.
+    Inner,
 }
+
+/// The parts of a table.
+const TABLED: &[&str] = &["caption", "tbody", "td", "tfoot", "th", "thead", "tr"];
 
 /// A drawing among the words, while it is read.
 struct Svg {
@@ -419,6 +438,8 @@ struct Svg {
     /// The elements that are open: their short names, and as written.
     names: Vec<String>,
     ends: Vec<String>,
+    /// Names before a colon that it says itself.
+    known: Vec<String>,
     /// Pictures it only holds, as many covers do.
     holds: Vec<String>,
     words: String,
@@ -434,10 +455,19 @@ struct Pen<'a> {
     stands: HashMap<usize, usize>,
     /// The pictures that are in, by the name of their piece.
     shown: HashMap<String, Option<usize>>,
+    /// How many dots each of them has.
+    sizes: HashMap<usize, u64>,
     page: String,
     /// The page has words or a picture.
     filled: bool,
     all: usize,
+    /// Elements and dots of pictures on this page.
+    tags: usize,
+    dots: u64,
+    /// Tables that are open, columns in this row, cells in this table.
+    tables: usize,
+    columns: u32,
+    cells: usize,
 }
 
 impl Pen<'_> {
@@ -446,7 +476,9 @@ impl Pen<'_> {
         if let Some(n) = self.shown.get(name) {
             return *n;
         }
-        let n = self.pieces.get(name).and_then(|b| {
+        let room = self.book.pictures.len() < PICTURES;
+        let n = self.pieces.get(name).filter(|_| room).and_then(|b| {
+            let mut dots = 0;
             let mime = match gate::ending(name).as_str() {
                 "jpg" | "jpeg" => "image/jpeg",
                 "png" => "image/png",
@@ -459,10 +491,12 @@ impl Pen<'_> {
             if mime != "image/svg+xml" {
                 let shape = ImageReader::new(Cursor::new(b)).with_guessed_format();
                 let (w, h) = shape.ok()?.into_dimensions().ok()?;
-                if u64::from(w).saturating_mul(h.into()) > DOTS {
+                dots = u64::from(w).saturating_mul(h.into());
+                if dots > DOTS {
                     return None;
                 }
             }
+            self.sizes.insert(self.book.pictures.len(), dots);
             self.book.pictures.push(Picture {
                 mime,
                 bytes: b.clone(),
@@ -480,6 +514,9 @@ impl Pen<'_> {
             return;
         };
         self.filled = true;
+        self.tags = self.tags.saturating_add(1);
+        let dots = self.sizes.get(&n).copied().unwrap_or_default();
+        self.dots = self.dots.saturating_add(dots);
         self.page.push_str(&format!("<img data-n=\"{n}\" alt=\""));
         escape_value(alt, &mut self.page);
         self.page.push_str("\">");
@@ -505,6 +542,7 @@ impl Pen<'_> {
     /// The page is over: it counts if there is something on it.
     fn turn(&mut self) -> Result<(), Refusal> {
         let page = core::mem::take(&mut self.page);
+        (self.tags, self.dots, self.cells) = (0, 0, 0);
         self.all = self.all.saturating_add(page.len());
         if page.len() > LONGEST || self.all > ALL {
             return Err(Refusal::too_much("letters in a book"));
@@ -513,6 +551,70 @@ impl Pen<'_> {
             self.book.parts.push(page);
         }
         Ok(())
+    }
+
+    /// The page ends here, in the middle of all that is open, and the next
+    /// one goes on in the same.
+    fn cut(&mut self, open: &[Open]) -> Result<(), Refusal> {
+        self.shut(open);
+        self.turn()?;
+        self.again(open);
+        Ok(())
+    }
+
+    fn shut(&mut self, open: &[Open]) {
+        for o in open.iter().rev() {
+            if let Open::Kept(name) = o {
+                self.page.push_str(&format!("</{name}>"));
+            }
+        }
+    }
+
+    fn again(&mut self, open: &[Open]) {
+        for o in open {
+            if let Open::Kept(name) = o {
+                self.page.push_str(&format!("<{name}>"));
+            }
+        }
+    }
+
+    fn is_full(&self) -> bool {
+        self.page.len() > FULL || self.tags > CROWDED || self.dots > DOTS
+    }
+
+    /// Words among the words, a piece at a time: one can be a whole book.
+    fn long_words(&mut self, text: &str, pre: bool, open: &[Open]) -> Result<(), Refusal> {
+        let mut rest = text;
+        while rest.len() > LONG {
+            let near = rest.floor_char_boundary(LONG);
+            let (piece, _) = rest.split_at(near);
+            let end = piece.rfind(char::is_whitespace).filter(|n| *n > 0);
+            let (piece, more) = rest.split_at(end.unwrap_or(near));
+            self.words(piece, pre);
+            if self.is_full() {
+                self.cut(open)?;
+            }
+            rest = more;
+        }
+        self.words(rest, pre);
+        Ok(())
+    }
+
+    /// Whether a part of a table stays one: not in a table within a table,
+    /// and not too far to the side.
+    fn in_grid(&mut self, tag: &Tag, name: &str) -> bool {
+        if !TABLED.contains(&name) || self.tables == 0 {
+            return true;
+        }
+        if name == "tr" {
+            self.columns = 0;
+        }
+        if matches!(name, "td" | "th") {
+            let wide = tag.get("colspan").and_then(number).unwrap_or(1).max(1);
+            self.columns = self.columns.saturating_add(wide);
+            self.cells = self.cells.saturating_add(1);
+        }
+        self.tables == 1 && self.columns <= COLUMNS
     }
 
     /// The attributes that stay: what language it is, which way it runs,
@@ -564,10 +666,13 @@ impl Pen<'_> {
         let mut gone = 0usize;
         let mut pre = 0usize;
         let mut svg: Option<Svg> = None;
+        self.tables = 0;
         walk(readable(bytes)?.as_bytes(), &mut |part| {
+            if svg.is_none() && self.is_full() {
+                self.cut(&open)?;
+            }
             if svg.is_some() {
-                self.draw(&mut svg, part, path);
-                return Ok(());
+                return self.draw(&mut svg, part, path);
             }
             match part {
                 Part::Open(_) if gone > 0 => gone = gone.saturating_add(1),
@@ -575,7 +680,7 @@ impl Pen<'_> {
                 Part::Text(_) if gone > 0 => {}
                 Part::Text(t) => {
                     if body {
-                        self.words(t, pre > 0);
+                        self.long_words(t, pre > 0, &open)?;
                     }
                 }
                 Part::Open(tag) => {
@@ -599,7 +704,21 @@ impl Pen<'_> {
                             open.push(Open::Passed);
                         }
                         _ => match kept(&name).filter(|_| body) {
+                            Some("table") if self.tables > 0 => {
+                                self.tables = self.tables.saturating_add(1);
+                                self.page.push(' ');
+                                open.push(Open::Inner);
+                            }
+                            Some(kept) if !self.in_grid(tag, kept) => {
+                                self.page.push(' ');
+                                open.push(Open::Passed);
+                            }
                             Some(kept) => {
+                                self.tags = self.tags.saturating_add(1);
+                                if kept == "table" {
+                                    self.tables = 1;
+                                    (self.columns, self.cells) = (0, 0);
+                                }
                                 self.page.push('<');
                                 self.page.push_str(kept);
                                 self.attributes(tag, kept, path);
@@ -618,16 +737,36 @@ impl Pen<'_> {
                     }
                 }
                 Part::Close => {
-                    let Some(Open::Kept(name)) = open.pop() else {
-                        return Ok(());
+                    let name = match open.pop() {
+                        Some(Open::Kept(name)) => name,
+                        Some(Open::Inner) => {
+                            self.tables = self.tables.saturating_sub(1);
+                            return Ok(());
+                        }
+                        _ => return Ok(()),
                     };
                     if !matches!(name, "br" | "hr") {
                         self.page.push_str(&format!("</{name}>"));
                     }
                     pre = pre.saturating_sub(usize::from(name == "pre"));
+                    if name == "table" {
+                        self.tables = 0;
+                    }
+                    let from = open.iter().rposition(|o| matches!(o, Open::Kept("table")));
+                    if let Some(table) = from.and_then(|n| open.get(n..)) {
+                        // The rest of the rows stand in a table of their own.
+                        if name == "tr" && self.cells > CELLS {
+                            self.shut(table);
+                            self.again(table);
+                            self.cells = 0;
+                        }
+                    }
                     let loose = |o: &Open| matches!(o, Open::Passed | Open::Kept("div"));
                     let ends = matches!(name, "p" | "div" | "ul" | "ol" | "table" | "blockquote");
-                    if ends && self.page.len() > LONG && open.iter().all(loose) {
+                    if ends
+                        && (self.page.len() > LONG || self.tags > MANY)
+                        && open.iter().all(loose)
+                    {
                         let boxes = open.iter().filter(|o| matches!(o, Open::Kept(_))).count();
                         self.page.push_str(&"</div>".repeat(boxes));
                         self.turn()?;
@@ -642,8 +781,8 @@ impl Pen<'_> {
 
     /// One more part of a drawing among the words; at its end it becomes a
     /// picture like all others.
-    fn draw(&mut self, svg: &mut Option<Svg>, part: Part<'_>, path: &str) {
-        let Some(s) = svg else { return };
+    fn draw(&mut self, svg: &mut Option<Svg>, part: Part<'_>, path: &str) -> Result<(), Refusal> {
+        let Some(s) = svg else { return Ok(()) };
         match part {
             Part::Open(tag) => s.open(tag, path),
             Part::Text(t) => {
@@ -656,17 +795,28 @@ impl Pen<'_> {
             Part::Close => {
                 s.close();
                 if s.deep > 0 {
-                    return;
+                    return Ok(());
                 }
-                let Some(done) = svg.take() else { return };
+                let Some(done) = svg.take() else {
+                    return Ok(());
+                };
                 let alt = title(&done.words).unwrap_or_default();
                 if done.holds.is_empty() {
-                    self.book.pictures.push(Picture {
-                        mime: "image/svg+xml",
-                        bytes: done.out.into_bytes(),
-                    });
-                    let n = self.book.pictures.len().checked_sub(1);
-                    return self.img(n, &alt);
+                    self.all = self.all.saturating_add(done.out.len());
+                    if self.all > ALL {
+                        return Err(Refusal::too_much("drawings in a book"));
+                    }
+                    let room = self.book.pictures.len() < PICTURES;
+                    self.book.left_out |= !room;
+                    let n = room.then_some(self.book.pictures.len());
+                    if room {
+                        self.book.pictures.push(Picture {
+                            mime: "image/svg+xml",
+                            bytes: done.out.into_bytes(),
+                        });
+                    }
+                    self.img(n, &alt);
+                    return Ok(());
                 }
                 for name in done.holds {
                     let n = self.picture(&name);
@@ -674,6 +824,7 @@ impl Pen<'_> {
                 }
             }
         }
+        Ok(())
     }
 }
 
@@ -684,6 +835,7 @@ impl Svg {
             out: String::new(),
             names: Vec::new(),
             ends: Vec::new(),
+            known: vec!["xml".into(), "xmlns".into()],
             holds: Vec::new(),
             words: String::new(),
         };
@@ -714,7 +866,17 @@ impl Svg {
         }
         self.out.push('<');
         self.out.push_str(&tag.name);
+        let named = tag
+            .attributes
+            .iter()
+            .filter_map(|(k, _)| k.strip_prefix("xmlns:"));
+        self.known.extend(named.map(str::to_owned));
         for (key, value) in &tag.attributes {
+            // A name the page said further up, and the drawing does not.
+            let before = key.split_once(':').map(|(p, _)| p);
+            if before.is_some_and(|p| !self.known.iter().any(|k| k == p)) {
+                continue;
+            }
             self.out.push_str(&format!(" {key}=\""));
             escape_value(value, &mut self.out);
             self.out.push('"');
@@ -791,9 +953,15 @@ pub(crate) fn book(bytes: &[u8]) -> Result<Book, Refusal> {
         marks,
         stands: HashMap::new(),
         shown: HashMap::new(),
+        sizes: HashMap::new(),
         page: String::new(),
         filled: false,
         all: 0,
+        tags: 0,
+        dots: 0,
+        tables: 0,
+        columns: 0,
+        cells: 0,
     };
     let mut begins: HashMap<&str, usize> = HashMap::new();
     for name in &about.order {

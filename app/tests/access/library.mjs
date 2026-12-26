@@ -130,6 +130,19 @@ async function through(browser, net, found, look, languages, shots) {
   })()`);
   if (escaped) wrong(`the frame of a book lets something out or in (${escaped})`);
   await looked("viewer, a book");
+  // Opened anew, for the look has made its words long; then the place where one stopped, to the line.
+  await p.go("library");
+  await open(6);
+  await reads("Ada");
+  await named();
+  const down = `${page}.scrollingElement.scrollTop`;
+  await js(`${down} = 90`);
+  await pause(1300);
+  await p.go("library");
+  await open(6);
+  await reads("Ada");
+  await until(`Math.abs(${down} - 90) < 12`, "the line where one stopped", 10);
+  await named();
   // It follows the app: larger letters, and light or dark.
   const letters = `parseFloat(getComputedStyle(${page}.body).fontSize)`, before = await js(letters), root = "document.documentElement";
   await js(`[window.__was, ${root}.dataset.paneel, ${root}.style.fontSize] = [[${root}.dataset.paneel, ${root}.style.fontSize], "ruhig-dunkel", "150%"]`);
@@ -199,7 +212,7 @@ async function through(browser, net, found, look, languages, shots) {
     const engine = async () => ({ isPlay: false, lost: async () => ({ all: 5, asked: 2 }), askSellers: async () => ({ asked: 5 }),
       fetchFrom: ({ show, tell }) => { show("capita:library?b=" + "ab".repeat(16) + "&s=https%3A%2F%2Fid.example.org"); W.tell = tell; return new Promise((ok) => { W.end.got = ok; }); },
       handOver: async () => ({ count: 12, give: ({ tell }) => { tell(0.4); return new Promise((ok) => { W.end.gave = ok; }); } }) });
-    const ui = { drawQr: (el) => { el.innerHTML = '<svg viewBox="0 0 9 9" width="200" height="200"><path d="M0 0h9v9H0z"/></svg>'; }, lock() {} };
+    const ui = { drawQr: (el) => { el.innerHTML = '<svg aria-hidden="true" viewBox="0 0 9 9" width="200" height="200"><path d="M0 0h9v9H0z"/></svg>'; }, lock() {} };
     const core = { go: () => W.b.render.bring(), toast() {}, ui, words: { t }, shows: () => true, scan: (a, b, then) => { W.scan = then; }, task: { run: () => (ctl = new AbortController()).signal, stop: () => ctl?.abort() } };
     W.b = bringing({ core, engine, look: { plain: String, step: async (b, n, job) => job() }, share: false, active() {} });
     W.b.render.bring();

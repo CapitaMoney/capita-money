@@ -193,7 +193,7 @@ export function library({ ask, read, ready, db, kept, keep, goods, engine, unsee
       for (const b of here) if (paid[b.order] !== -b.at) paid[b.order] = b.at;
       keep("paid", paid);
       keep("lacks", [...new Set([...kept("lacks", []), ...here.filter((b) => isLocked(b.offer)).map((b) => b.order)])]);
-      const spots = some(places).filter(([n, p]) => names.has(n) && Array.isArray(p) && p.length === 2 && p.every(Number.isSafeInteger));
+      const spots = some(places).filter(([n, p]) => names.has(n) && Array.isArray(p) && p.length === 2 && p.every((v) => Number.isSafeInteger(v) && v >= 0));
       keep("places", { ...Object.fromEntries(spots), ...kept("places", {}) });
     },
     /**
@@ -262,6 +262,8 @@ export function library({ ask, read, ready, db, kept, keep, goods, engine, unsee
           works,
           tickets: bought.filter((b) => b.offer?.ticket).map(({ order, seller, offer, at }) => ({ order, seller, offer, at })),
           elsewhere: (await elsewhere(stands)).length,
+          /** Files whose sellers were asked for the keys again (move.js). */
+          asked: Object.keys(kept("again", null)?.left ?? {}).length,
         };
       },
       /** Which of these works (ids) this phone has bought already. */

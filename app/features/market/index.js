@@ -108,8 +108,9 @@ export function install(core) {
   // The two screens beside the library, with the first look at one of them.
   let bring = null;
   const beside = (screen) => async () => {
-    bring ??= (await import("./bring.js")).bringing({ ...ctx, share: SHARE });
-    if (core.shows(screen)) bring.render[screen]();
+    bring ??= import("./bring.js").then((m) => m.bringing({ ...ctx, share: SHARE }));
+    const { render } = await bring;
+    if (core.shows(screen)) render[screen]();
   };
 
   // ------------------------------------------------------------ what is new
@@ -143,7 +144,7 @@ export function install(core) {
     for (const n of ["sold", "wrong", "sent"]) news(n, null);
     ctx.drafts.close().then(dropDrafts).catch(() => {});
     for (const s of [buy, own, sell, fast, file]) s.forget();
-    bring?.forget();
+    bring?.then((b) => b.forget());
   }
   const leavePlay = async () => { const was = played; played = null; await (await was?.catch(() => null))?.leave(); };
   bus.on("core.account.gone", async () => { forget(); await leavePlay(); });

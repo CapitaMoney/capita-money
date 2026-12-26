@@ -320,8 +320,9 @@ async fn purchases_of_others_and_other_numbers_do_not_come_along() {
 
     // This phone has another purchase under the number: it stays.
     w.had.put(&name, &real).unwrap();
+    // (The price stands after version, secret, buyer, seller, work and order.)
     let mut mine = real.clone();
-    mine[1] ^= 1;
+    mine[161] ^= 1;
     keep.put(&name, &mine).unwrap();
     let (bring, word) = ask(&new, me);
     let bag = w.give(&word, &[order]).await.unwrap();
@@ -452,7 +453,7 @@ async fn no_host_and_no_seller_answers_a_stranger() {
         let asks = Asking::from(&w.net.transport([7; 32]), &t.hop())
             .await
             .unwrap();
-        assert_eq!(asks.agains(seller).await.unwrap().len(), 1);
+        assert_eq!(asks.agains(seller, [0; 32]).await.unwrap().len(), 1);
         assert_eq!(sells.answer_again(seller).await, Ok(0));
         assert!(asks.answers(&order).await.unwrap().is_empty());
     }
@@ -528,6 +529,114 @@ async fn hosts_keep_the_newest_question_and_the_seller_cannot_pass_another_work(
     host.put_answer(&say(&w.offer)).await.unwrap();
     let true_one = new.take_again(&me.account, seller, &order).await;
     assert_eq!(true_one, Ok(Some(NOW - 50)));
+}
+
+/// A host that puts false questions before the true one keeps nobody from an
+/// answer; and the old phone may still turn up afterwards.
+#[tokio::test]
+async fn a_false_question_does_not_stand_before_the_true_one() {
+    let w = World::new(9).await;
+    let (order, _) = w.buy().await;
+    let (seller, me) = (&w.seller.account, &w.buyer);
+    let (new, keep) = w.phone(3);
+    new.sync().await;
+    question(&w, &new, me, &order).await.unwrap();
+
+    let stranger = w.chain.member(8, true);
+    let (theirs, _) = w.phone(8);
+    let (_, mut word) = theirs.ask_again(&me.account, stranger.device()).unwrap();
+    word.at = NOW + 500;
+    let lie = |word: Word| {
+        let again = Again {
+            seller: *seller,
+            order,
+            word: signed(word, &stranger),
+        };
+        again.to_bytes().unwrap()
+    };
+    let (_, held) = w.phone(9);
+    let name = format!("q-{}", hex(&order));
+    let mut hops = Vec::new();
+    for (n, at) in [(102, NOW + 500), (103, u64::MAX)] {
+        word.at = at;
+        held.put(&name, &lie(word.clone())).unwrap();
+        let host = Host::new(held.clone(), rules(), AUDIENCE, w.chain.ledger(), 100);
+        let t = w.net.transport([n; 32]);
+        tokio::spawn(capita_market::net::serve(t.clone(), Arc::new(host)));
+        hops.push(t.hop());
+        let asks = Asking::from(&w.net.transport([7; 32]), &t.hop()).await;
+        assert_eq!(
+            asks.unwrap().agains(seller, [0; 32]).await.unwrap().len(),
+            1
+        );
+    }
+    hops.push(w.hop.clone());
+    let sells = Phone::new(
+        w.net.transport([1; 32]),
+        hops,
+        w.stock.clone(),
+        rules(),
+        AUDIENCE,
+        w.chain.ledger(),
+    );
+    assert_eq!(sells.answer_again(seller).await, Ok(1));
+    assert_eq!(sells.answer_again(seller).await, Ok(0));
+    let took = new.take_again(&me.account, seller, &order).await;
+    assert_eq!(took, Ok(Some(NOW - 50)));
+
+    // The old phone's keys are added, though its secret is another one.
+    let keys = format!("g-{}", hex(&order));
+    new.take_keys(&order).await.unwrap();
+    w.had.put(&keys, &keep.get(&keys).unwrap()).unwrap();
+    keep.remove(&keys);
+    let was = keep.get(&format!("b-{}", hex(&order)));
+    let ((bring, word), orders) = (ask(&new, me), [order]);
+    let bag = w
+        .old
+        .give(&me.account, me.device(), NAME, &word, &orders, b"");
+    let bag = bag.await.unwrap();
+    let give = signed(bag.word.clone(), me);
+    let took = new.take_bag(&me.account, NAME, &bring, &give, &bag.sealed);
+    let (came, _) = took.await.unwrap();
+    assert_eq!((came.len(), came[0].new), (1, false));
+    assert!(keep.has(&keys));
+    assert_eq!(keep.get(&format!("b-{}", hex(&order))), was);
+}
+
+#[tokio::test]
+async fn a_seller_with_many_questions_reads_them_all() {
+    let w = World::new(10).await;
+    let (_, sale) = w.buy().await;
+    let (seller, me) = (&w.seller.account, &w.buyer);
+    let (new, _) = w.phone(3);
+    let (_, word) = new.ask_again(&me.account, me.device()).unwrap();
+    let word = signed(word, me);
+    let (_, held) = w.phone(9);
+    let _ = sale;
+    for n in 0..1_300u32 {
+        let mut order = [0; 32];
+        order[..4].copy_from_slice(&n.wrapping_mul(0x9e37_79b9).to_be_bytes());
+        let again = Again {
+            seller: *seller,
+            order,
+            word: word.clone(),
+        };
+        let bytes = again.to_bytes().unwrap();
+        held.put(&format!("q-{}", hex(&order)), &bytes).unwrap();
+    }
+    let host = Host::new(held, rules(), AUDIENCE, w.chain.ledger(), 5_000);
+    let t = w.net.transport([102; 32]);
+    tokio::spawn(capita_market::net::serve(t.clone(), Arc::new(host)));
+    let asks = Asking::from(&w.net.transport([7; 32]), &t.hop()).await;
+    let asks = asks.unwrap();
+    let mut seen = std::collections::BTreeSet::new();
+    for from in [0u8, 0x80, 0xff] {
+        let some = asks.agains(seller, [from; 32]).await.unwrap();
+        let orders: std::collections::BTreeSet<_> = some.iter().map(|a| a.order).collect();
+        assert!(orders.len() == some.len() && some.len() >= 1_000);
+        seen.extend(orders);
+    }
+    assert_eq!(seen.len(), 1_300);
 }
 
 #[test]

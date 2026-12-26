@@ -17,7 +17,7 @@ const proof = { kind: "ed25519", signature: new Uint8Array(64) };
 function relay() {
   const boxes = new Map(), seen = [];
   return {
-    seen, boxes, breaks: 0,
+    seen, boxes, breaks: 0, lose: 0,
     async put(box, slot, value) {
       if (this.breaks > 0) { this.breaks--; throw new Error("no network"); }
       const word = JSON.stringify(value);
@@ -26,7 +26,7 @@ function relay() {
       assert.ok(all.has(slot) || all.size < 4, "a box has four slots");
       all.set(slot, word); seen.push([box, slot, word]);
     },
-    async take(box, slot) { const all = boxes.get(box), word = all?.get(slot); all?.delete(slot); return word === undefined ? null : JSON.parse(word); },
+    async take(box, slot) { const all = boxes.get(box), word = all?.get(slot); all?.delete(slot); if (word && slot === "b" && this.lose > 0) { this.lose--; return null; } return word === undefined ? null : JSON.parse(word); },
   };
 }
 /** A phone: its library as in library.test.mjs, and a Rust side that only passes bytes. */
@@ -41,17 +41,20 @@ function phone(net, { bought = [], sales = [], rust = {}, clock = { now: 1000 },
   const ask = async (what, ...a) => { asked.push([what, ...a]); return module[what](...a); };
   const kept = (k, other) => box.get(k) ?? other, keep = (k, v) => box.set(k, v);
   const lib = library({ ask, read: ask, ready: async () => {}, db: () => disk, kept, keep, goods: {}, engine: () => ({ bought: async () => bought, sales: async () => sales }) });
-  const wait = async (check, secs, signal) => { for (let i = 0; i < patience; i++) { if (signal?.aborted) throw new DOMException("stopped", "AbortError"); const v = await check(); if (v) return v; await new Promise((r) => setTimeout(r, 1)); } return null; };
-  const D = { newBox: () => "ab".repeat(16), put: (...a) => net.put(...a), take: (...a) => net.take(...a), libraryCode: (b) => `capita:library?b=${b}`, keyRaw: () => new Uint8Array(33), prove: async (c, title) => { signed.push(title); return proof; } };
+  const wait = async (check, secs, signal) => { for (let i = 0; i < (secs > 8 ? patience : 60); i++) { if (signal?.aborted) throw new DOMException("stopped", "AbortError"); const v = await check(); if (v) return v; await new Promise((r) => setTimeout(r, 1)); } return null; };
+  const D = { newBox: () => "ab".repeat(16), put: (...a) => net.put(...a), take: (...a) => net.take(...a), libraryCode: (box, mark) => { net.mark = mark; return JSON.stringify({ box, mark }); }, keyRaw: () => new Uint8Array(33), prove: async (c, title) => { signed.push(title); return proof; } };
   const move = moving({ D, ask, read: ask, kept, keep, me: () => id(1), standing: lib.standing, beside: lib.beside, arrived: lib.arrived, missing: lib.missing, fetchKeys: async () => {}, wait, now: () => clock.now });
   return { box, entries, asked, signed, lib, move, module, bought, clock, D };
 }
 const buy = (n, offer, at = 500) => ({ order: id(n), seller: id(99), at, offer });
 
+const open = (p) => Object.keys(p.box.get("again")?.left ?? {});
+const markOf = async (text) => Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))).toString("hex").slice(0, 32);
+
 test("the purchases go over in pieces, whole and in order, with what the app knew of them", async () => {
   const net = relay();
   const pack = song(9, { parts: [id(21), id(22)], work: null });
-  const old = phone(net, { bought: [buy(2, song(12)), buy(3, pack), buy(4, song(13, { ticket: 60 }))] });
+  const old = phone(net, { patience: 4000, bought: [buy(2, song(12)), buy(3, pack), buy(4, song(13, { ticket: 60 }))] });
   await old.lib.arrived([{ order: id(3), at: 500 }], { works: { [`${id(3)}-${id(21)}`]: { title: "First", category: 1, lang: "de" } } });
   old.box.set("places", { [`${id(2)}-${id(12)}`]: [33, 900], [`${id(4)}-${id(13)}`]: [5, 900] });
   const bag = new Uint8Array(PIECE * 9 + 5).map((_, i) => i % 251);
@@ -67,11 +70,13 @@ test("the purchases go over in pieces, whole and in order, with what the app kne
   let code;
   const coming = fresh.move.calls.fetchFrom({ show: (c) => { code = c; }, tell: (s) => said.push(s) });
   while (!code) await new Promise((r) => setTimeout(r, 1));
-  assert.equal(code, `capita:library?b=${"ab".repeat(16)}`);
-  const over = await old.move.calls.handOver("ab".repeat(16));
+  const read = JSON.parse(code);
+  assert.match(read.mark, /^[0-9a-f]{32}$/);
+  const over = await old.move.calls.handOver(read);
   assert.equal(over.count, 2, "a listening ticket stays");
   assert.deepEqual(old.signed, [], "nothing is given before the person said yes");
-  net.breaks = 2; // a short break of the network costs nothing
+  net.breaks = 2; // a short break of the network costs nothing,
+  net.lose = 2; // nor does an answer that got lost, and the word with it
   const [came, gave] = await Promise.all([coming, over.give()]);
   assert.deepEqual([came, gave], [{ all: 2, fresh: 2 }, { count: 2, left: 0, done: true }]);
   assert.equal(said.at(-1), 1);
@@ -80,7 +85,6 @@ test("the purchases go over in pieces, whole and in order, with what the app kne
   assert.deepEqual(fresh.box.get("places"), { [`${id(2)}-${id(12)}`]: [33, 900] });
   assert.equal((await fresh.lib.calls.library(false)).works.find((w) => w.item === id(21)).title, "First");
   assert.ok([...net.boxes.values()].every((b) => b.size === 0), "everything was taken");
-  assert.equal(new Set(net.seen.map(([b, s]) => b + s)).size, net.seen.length, "no slot is used twice");
 });
 
 test("what the other phone's app says is held to what came", async () => {
@@ -99,7 +103,11 @@ test("what the other phone's app says is held to what came", async () => {
 test("a hand-over that does not come to its end says why, and leaving stops it", async () => {
   const net = relay(), p = phone(net), box = "ab".repeat(16);
   await assert.rejects(p.move.calls.fetchFrom({ show() {} }), { code: "no-answer" });
-  await assert.rejects(phone(relay()).move.calls.handOver(box), { code: "no-code" });
+  await assert.rejects(phone(relay()).move.calls.handOver({ box, mark: "0".repeat(32) }), { code: "no-code" });
+  // The service puts a question of its own into the box.
+  const swapped = relay();
+  await swapped.put(box, "ask", btoa("theirs"));
+  await assert.rejects(phone(swapped).move.calls.handOver({ box, mark: await markOf("mine") }), { code: "no-code" });
   for (const pieces of [0, -1, 1.5, 1e9, "3"]) {
     const q = phone(relay());
     await assert.rejects(q.move.calls.fetchFrom({ show: () => q.D.put(box, "head", { pieces }) }), { code: "no-answer" });
@@ -113,7 +121,7 @@ test("a hand-over that does not come to its end says why, and leaving stops it",
   // Somebody else's phone.
   const s = phone(relay(), { bought: [buy(2, song(12))], rust: { giveBag: () => { throw oops("other-purchase", "person"); } } });
   await s.D.put(box, "ask", btoa("x"));
-  await assert.rejects((await s.move.calls.handOver(box)).give(), { code: "not-yours" });
+  await assert.rejects((await s.move.calls.handOver({ box, mark: await markOf("x") })).give(), { code: "not-yours" });
 });
 
 test("sellers are asked once for all, and each answer brings its purchase", async () => {
@@ -142,20 +150,23 @@ test("sellers are asked once for all, and each answer brings its purchase", asyn
   there[id(2)] = 480; no[id(4)] = "not-bought";
   p.bought.push(buy(2, song(12), 480));
   await p.move.look();
+  assert.deepEqual(open(p), [id(3)]);
+  assert.deepEqual(p.move.waiting(), [], "the app does not load the module at every look");
+  p.clock.now += 3601;
   assert.deepEqual(p.move.waiting(), [id(3)]);
   assert.equal(p.box.get("paid")[id(2)], 480);
   assert.deepEqual(await p.move.calls.lost(), { all: 2, asked: 1 });
   // A ledger that is not there is no no.
   no[id(3)] = "not-now";
   await p.move.look();
-  assert.deepEqual(p.move.waiting(), [id(3)]);
+  assert.deepEqual(open(p), [id(3)]);
 });
 
 test("no host there: said, and the question stays for the next look; sellers look every few minutes", async () => {
   const sales = [{ mine: "bought", delivery: "digital", stage: "paid", order: id(2), seller: id(92), item: id(52) }];
   const p = phone(relay(), { sales, rust: { takeAgain: () => null, putAgain: () => [{ code: "net" }] } });
   await assert.rejects(p.move.calls.askSellers(), { code: "net" });
-  assert.deepEqual(p.move.waiting(), [id(2)]);
+  assert.deepEqual(open(p), [id(2)]);
   const answers = () => p.asked.filter(([w]) => w === "answerAgain").length;
   await p.move.round(); await p.move.round();
   assert.equal(answers(), 1);
@@ -165,9 +176,27 @@ test("no host there: said, and the question stays for the next look; sellers loo
   assert.deepEqual(await phone(relay()).move.calls.askSellers(), { asked: 0 });
 });
 
+test("another phone has asked since, or the clock is wrong: said, and one can ask again", async () => {
+  const sales = [{ mine: "bought", delivery: "digital", stage: "paid", order: id(2), seller: id(92), item: id(52) }];
+  let hosts = [{}];
+  const p = phone(relay(), { sales, rust: { takeAgain: () => null, putAgain: () => hosts } });
+  assert.deepEqual(await p.move.calls.askSellers(), { asked: 1 });
+  p.clock.now += 86_401;
+  hosts = [{ code: "net" }, { code: "outdated" }];
+  await p.move.look();
+  assert.deepEqual(open(p), [id(2)], "one host is silent: it may still have the question");
+  hosts = [{ code: "outdated" }];
+  await p.move.look();
+  assert.deepEqual(await p.move.calls.lost(), { all: 1, asked: 0 });
+  await assert.rejects(p.move.calls.askSellers(), { code: "asked-there" });
+  hosts = [{ code: "malformed" }];
+  await assert.rejects(p.move.calls.askSellers(), { code: "clock" });
+  assert.deepEqual(await p.move.calls.lost(), { all: 1, asked: 0 });
+});
+
 test("the sizes fit the box of the service, and the largest bag", () => {
   const rust = (file, name) => Number(eval(new RegExp(`${name}: usize = ([\\d *]+);`).exec(readFileSync(new URL(`../../${file}`, import.meta.url), "utf8"))[1]));
   assert.ok(Math.ceil(PIECE / 3) * 4 + 2 <= rust("services/issuer/src/relay.rs", "MAX_WORD"));
-  const most = Number(/MOST = (\d+)/.exec(readFileSync(new URL("../features/market/move.js", import.meta.url), "utf8"))[1]);
+  const most = Number(/const MOST = (\d+)/.exec(readFileSync(new URL("../features/market/move.js", import.meta.url), "utf8"))[1]);
   assert.ok(most * PIECE > rust("crates/capita-market/src/phone/moving.rs", "MAX_BAG") + 4096);
 });

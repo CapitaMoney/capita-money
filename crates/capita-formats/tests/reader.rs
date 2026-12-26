@@ -205,6 +205,67 @@ fn a_long_chapter_comes_in_pages() {
     assert_eq!(words, 40_000);
 }
 
+/// Small files that would hold up a phone: each page stays small, and no word
+/// is lost.
+#[test]
+fn a_book_that_wants_to_stop_the_app() {
+    let count = |html: &str, what: &str| html.matches(what).count();
+    // Drawings without end: the first ones, and a word that some are missing.
+    let many = book(&epub(&[&"<svg/>".repeat(20_000)], "", ""));
+    assert_eq!(many.pictures.len(), 5_000);
+    assert!(many.left_out);
+    // One row of many cells, then many rows of one.
+    let grid = format!(
+        "<table><tbody><tr>{}</tr>{}</tbody></table>",
+        "<td>a</td>".repeat(20_000),
+        "<tr><td>b</td></tr>".repeat(20_000)
+    );
+    let parts = body(&grid);
+    let all = parts.concat();
+    assert_eq!(count(&all, "<td>b</td>"), 20_000);
+    assert_eq!(count(&all, "<td>a</td>"), 100);
+    assert_eq!(count(&all, "a") - count(&all, "table"), 20_000);
+    for p in &parts {
+        assert!(p.len() < 300_000 && count(p, "<t") < 21_000);
+        assert_eq!(count(p, "<table>"), count(p, "</table>"));
+        for table in p.split("<table>") {
+            assert!(count(table, "<td>") <= 2_100);
+        }
+    }
+    // Wide cells count as many; a table in a table is words.
+    let wide = body("<table><tr><td colspan=\"90\">a</td><td colspan=\"20\">b</td><td><table><tr><td>c</td></tr></table></td></tr></table><p>d</p>");
+    assert_eq!(
+        wide,
+        ["<table><tr><td colspan=\"90\">a</td> b    c</tr></table><p>d</p>"]
+    );
+    let inner = body(
+        "<table><tr><td>a<table><tr><td>b</td><td>c</td></tr></table></td><td>d</td></tr></table>",
+    );
+    assert_eq!(
+        inner,
+        ["<table><tr><td>a   b c</td><td>d</td></tr></table>"]
+    );
+    // One paragraph without end, of elements or of letters.
+    for one in [
+        "<b>x</b>".repeat(200_000),
+        "word ".repeat(400_000),
+        "x".repeat(2_000_000),
+    ] {
+        let parts = body(&format!("<div><p>{one}</p></div>"));
+        assert!(parts.len() > 3);
+        for p in &parts {
+            assert!(
+                p.len() < 310_000 && count(p, "<b>") <= 20_002,
+                "{}",
+                p.len()
+            );
+            assert!(p.starts_with("<div><p>") && p.ends_with("</p></div>"));
+        }
+        let letter = if one.contains("word") { "word" } else { "x" };
+        assert_eq!(count(&parts.concat(), letter), count(&one, letter));
+    }
+}
+
 fn rules() -> Rules {
     let text = include_str!("../../../rules/alpha.toml");
     Rules::read(&capita_rulefile::RuleSet::from_toml(text).unwrap()).unwrap()

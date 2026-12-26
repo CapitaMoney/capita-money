@@ -71,6 +71,10 @@ export const WHY = Object.freeze({
   "no-answer": "The other phone did not answer. Show a new code and scan it once more.",
   "not-yours": "The other phone is not in use with your account. Nothing was handed over.",
   "no-code": "This code has run out. Show a new one on the other phone.",
+  "nothing-here": "Nothing was bought on this phone that could be handed over.",
+  "no-word": "The ledger does not know this phone as one of yours. Open your account on it first.",
+  "asked-there": "Another phone of yours has asked for these files since. The answers go there. Ask once more if you want them here.",
+  clock: "The clock of this phone is wrong. Set it right, then ask once more.",
   // buying
   gone: "This is not on the shelf any more.",
   expired: "This is not on the shelf any more.",

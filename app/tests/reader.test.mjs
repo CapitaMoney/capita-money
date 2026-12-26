@@ -64,6 +64,21 @@ test("who closes the book while it opens starts nothing any more", async () => {
   assert.deepEqual([made.length, made[0].gone], [1, true]);
 });
 
+test("who leaves while a book opens leaves no worker behind", async () => {
+  const { reader } = await import("../features/market/reader.js");
+  const was = globalThis.Worker;
+  let ended = 0;
+  globalThis.Worker = class { postMessage() {} terminate() { ended++; } };
+  try {
+    const stop = new AbortController(), L = {};
+    const opening = reader(L, (s) => s, new Blob(["x"]), { label: "A", signal: stop.signal });
+    await new Promise((r) => setTimeout(r, 5));
+    stop.abort();
+    await assert.rejects(opening, { code: "aborted" });
+    assert.ok(ended >= 1);
+  } finally { globalThis.Worker = was; }
+});
+
 test("the document of a book lets nothing in, and only names what is a language", () => {
   const html = '<p>&lt;img data-n="0" x&gt;</p><img data-n="0" alt="a"><img data-n="1" alt="b">';
   const made = pageOf(html, { lang: 'en"><script>', rtl: false, urlOf: (n) => `blob:${n}` });

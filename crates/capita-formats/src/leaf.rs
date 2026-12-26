@@ -30,6 +30,8 @@ const DOTS: f64 = 12.0 * 1024.0 * 1024.0;
 const LONGEST: f64 = 8_192.0;
 /// Most letters read from one page.
 const LETTERS: usize = 200_000;
+/// Most letters one sign stands for: „ffi" are three.
+const SIGN: usize = 16;
 
 /// The size of a page on paper, in points (1/72 inch).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -138,6 +140,8 @@ struct Look {
     /// lost (from right to left, up and down).
     told: usize,
     lost: usize,
+    /// Letters kept: one sign of a font can stand for many.
+    kept: usize,
 }
 
 impl Look {
@@ -192,12 +196,12 @@ impl<'a> Device<'a> for Look {
         mode: &GlyphDrawMode,
     ) {
         // What is not seen on the page is not told as if it were.
-        if matches!(mode, GlyphDrawMode::Invisible) || self.told >= LETTERS {
+        if matches!(mode, GlyphDrawMode::Invisible) || self.kept >= LETTERS {
             return;
         }
         let text = match glyph.as_unicode() {
             Some(BfString::Char(c)) => c.to_string(),
-            Some(BfString::String(s)) => s,
+            Some(BfString::String(s)) => s.chars().take(SIGN).collect(),
             None => String::new(),
         };
         let known = |c: char| !c.is_control() && !matches!(c, '\u{e000}'..='\u{f8ff}' | '\u{fffd}');
@@ -205,6 +209,7 @@ impl<'a> Device<'a> for Look {
             Glyph::Outline(o)
                 if !text.is_empty() && text.chars().all(|c| known(c) && !from_right(c)) =>
             {
+                self.kept = self.kept.saturating_add(text.len());
                 let wide = f64::from(o.advance_width().unwrap_or(500.0));
                 self.letter(&text, page * place, wide);
             }
