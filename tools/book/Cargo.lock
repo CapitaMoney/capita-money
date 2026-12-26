@@ -397,6 +397,7 @@ dependencies = [
  "rusty_mp3",
  "serde",
  "symphonia",
+ "unicode-segmentation",
 ]
 
 [[package]]

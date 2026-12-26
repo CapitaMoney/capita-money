@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use capita_chat_net::live::{entry, entry2, twox64_entry, Source};
 use capita_chat_net::transport::BoxFuture;
-use capita_core::account::AccountState;
+use capita_core::account::{AccountState, AccountStatus};
 use capita_core::escrow::Purchase;
 use capita_core::types::{AccountId, PersonId, Timestamp};
 use capita_goods::sanction::Record;
@@ -98,7 +98,7 @@ fn state() -> AccountState {
                 .collect();
             AccountState::decode(&mut bytes.as_slice()).ok()
         })
-        .find(|s| s.level.0 > 0 && s.status == capita_core::account::AccountStatus::Active)
+        .find(|s| s.level.0 > 0 && s.status == AccountStatus::Active)
         .unwrap()
 }
 
@@ -168,6 +168,14 @@ impl Chain {
         s.held_until = Some(Timestamp::from_secs(until));
         self.put(at, s.encode());
         member
+    }
+
+    pub fn status(&self, account: &Account, status: AccountStatus) {
+        let at = entry("Capita", "Accounts", account);
+        let bytes = self.values.lock().unwrap().get(&at).cloned().unwrap();
+        let mut s = AccountState::decode(&mut bytes.as_slice()).unwrap();
+        s.status = status;
+        self.put(at, s.encode());
     }
 
     /// An account nobody has shown an ID for.

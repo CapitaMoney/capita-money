@@ -40,7 +40,9 @@ use crate::shelf::{Desk, Head, Listed, Shelf, SignedShelf, MAX_DESKS, MAX_TRAIL}
 use crate::{Account, Fault, Hash};
 
 mod library;
+mod moving;
 mod tickets;
+pub use moving::{Bag, Bring, Came, MAX_BAG};
 pub use tickets::{Listening, Song};
 
 /// Days a version of an own offer is remembered after it was changed or
@@ -1230,6 +1232,10 @@ impl<T: Transport, K: Keep> Phone<T, K> {
     /// Not ordered on this phone, or not on the ledger (yet).
     pub async fn deliver(&self, order: &[u8; 32]) -> Result<PerHost<()>, Fault> {
         let mut bought = self.one_bought(order)?;
+        // Asked for again: the first phone wrote the letter.
+        if bought.letter.is_empty() {
+            return Err(Fault::Gone);
+        }
         let (_, sale) = self.paid(&bought).await?;
         let audience = self.catalog.audience();
         let letter = OrderLetter::from_bytes(&bought.letter, audience)?;
@@ -1290,12 +1296,31 @@ impl<T: Transport, K: Keep> Phone<T, K> {
     /// Not ordered on this phone.
     pub async fn answers(&self, order: &[u8; 32]) -> Result<Vec<Reply>, Fault> {
         let bought = self.one_bought(order)?;
-        let audience = self.catalog.audience();
-        let kept = OrderLetter::from_bytes(&bought.letter, audience)?.kept;
         let secret = &bought.secret;
+        let kept = if bought.letter.is_empty() {
+            None
+        } else {
+            OrderLetter::from_bytes(&bought.letter, self.catalog.audience())?.kept
+        };
         let secret = kept.map_or_else(|| secret.clone(), |k| secret.at(k.bought));
         let mut desks = bought.desks.clone();
         desks.extend(self.catalog.desks(&bought.payment.seller));
+        let seller = &bought.payment.seller;
+        let mut all = self.replies(seller, order, &desks, &secret).await;
+        // For the phone alone ([`Phone::take_again`]).
+        all.retain(|r| r.about != About::Offer);
+        Ok(all)
+    }
+
+    /// The answers of one of these desks that open with `secret`, the oldest
+    /// first.
+    async fn replies(
+        &self,
+        seller: &Account,
+        order: &[u8; 32],
+        desks: &[Desk],
+        secret: &Secret,
+    ) -> Vec<Reply> {
         let mut out: Vec<Reply> = Vec::new();
         for bytes in self
             .ask_all(|from| async move { from.answers(order).await })
@@ -1303,14 +1328,12 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         {
             let reply = Answer::from_bytes(&bytes, self.catalog.audience())
                 .ok()
-                .filter(|a| {
-                    a.seller == bought.payment.seller && a.order == *order && a.is_from(&desks)
-                })
-                .and_then(|a| a.open(&secret).ok());
+                .filter(|a| a.seller == *seller && a.order == *order && a.is_from(desks))
+                .and_then(|a| a.open(secret).ok());
             out.extend(reply.filter(|r| !out.contains(r)));
         }
         out.sort_by_key(|r| r.at);
-        Ok(out)
+        out
     }
 
     /// Asks every host; those that do not answer are left out.
@@ -1422,12 +1445,23 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         let taken = sale.bought.secs();
         let (letter, slip) = self.letter_of(me, order, taken).await?;
         let answer_box = letter.kept.map_or(slip.answer_box, |k| k.answer_box);
+        self.tell(me, order, &answer_box, reply).await
+    }
+
+    /// An answer to an order, sealed to this box, for all hosts.
+    async fn tell(
+        &self,
+        me: &Account,
+        order: &[u8; 32],
+        answer_box: &[u8; 32],
+        reply: &Reply,
+    ) -> Result<PerHost<()>, Fault> {
         let answer = Answer::write(
             &self.desk(me)?.answer,
             self.catalog.audience(),
             *me,
             *order,
-            &answer_box,
+            answer_box,
             reply,
         )?
         .to_bytes()?;

@@ -40,12 +40,15 @@
 
 #![forbid(unsafe_code)]
 
+pub mod book;
 pub mod drawing;
 pub mod film;
 pub mod inside;
+pub mod leaf;
 pub mod music;
 pub mod office;
 pub mod picture;
+pub mod reader;
 pub mod sheet;
 pub mod solid;
 pub mod sound;

@@ -67,9 +67,10 @@ const SHOWN = Object.freeze({
   mp3: ["sound", "audio/mpeg"], m4a: ["sound", "audio/mp4"], flac: ["sound", "audio/flac"], wav: ["sound", "audio/wav"],
   mp4: ["film", "video/mp4"],
   jpg: ["picture", "image/jpeg"], png: ["picture", "image/png"], gif: ["picture", "image/gif"], webp: ["picture", "image/webp"], svg: ["picture", "image/svg+xml"],
+  epub: ["book", "application/epub+zip"], pdf: ["pages", "application/pdf"],
   txt: ["text", "text/plain"], csv: ["text", "text/plain"], vtt: ["text", "text/plain"],
 });
-/** { kind: "sound" | "film" | "picture" | "text" | "other", mime }. `ending` comes from the check, never from the seller. */
+/** { kind: "sound" | "film" | "picture" | "book" | "pages" | "text" | "other", mime }. `ending` comes from the check, never from the seller. */
 export function shownAs(ending) {
   const [kind, mime] = (Object.hasOwn(SHOWN, ending) && SHOWN[ending]) || ["other", "application/octet-stream"];
   return { kind, mime };

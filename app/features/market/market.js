@@ -22,6 +22,7 @@ import { PREFIX, upload } from "./upload.js";
 import { ageFor, mostly, suggest } from "./packages.js";
 import { tickets } from "./tickets.js";
 import { library } from "./library.js";
+import { moving } from "./move.js";
 import { shownAs } from "./logic.js";
 
 const enc = new TextEncoder();
@@ -228,6 +229,7 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
   /** Whether the ledger has it as a work or a package: a service, a ticket and a thing are none. */
   const isFile = async (item) => !!(await D.read(M.at.work(fromHex(item))) || await D.read(M.at.packed(fromHex(item))));
   const lib = library({ ask, read, ready, db: () => db, kept, keep, goods: opened, engine: () => engine, unseen: () => kept("unseen", []), isFile });
+  const move = moving({ D, ask, read, kept, keep, me, wait, standing: lib.standing, beside: lib.beside, arrived: lib.arrived, missing: lib.missing, fetchKeys: lib.takeKeys });
 
   // ---------------------------------------------------------------- buying
 
@@ -679,8 +681,8 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
       return all;
     },
     /** Whether a key is still to come for something bought; `fetchKeys` looks for it. Tells without opening the market. */
-    lacksKeys: () => lib.lacks(),
-    fetchKeys: () => lib.takeKeys(),
+    lacksKeys: () => [...lib.lacks(), ...move.waiting()],
+    async fetchKeys() { await move.look().catch(() => {}); await lib.takeKeys(); },
     /**
      * Received, all fine: the seller is paid at once. Here and in the next
      * two: `known`, the number of the sale on the ledger, for a purchase made
@@ -724,6 +726,7 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
       if (listen.ringIsOwed()) await listen.giveRings().catch(() => {});
       await listen.open().catch(() => {});
       await lib.takeKeys().catch(() => {});
+      await move.round().catch(() => {});
       return untold();
     },
 
@@ -732,6 +735,9 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
 
     // --------------------------------------------- what was bought (library.js)
     ...lib.calls,
+
+    // --------------------------------------------- another phone of this person (move.js)
+    ...move.calls,
   });
   return engine;
 }

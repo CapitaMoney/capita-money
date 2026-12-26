@@ -166,7 +166,62 @@ const buying = `
     </div>
     <p class="card muted" id="library-elsewhere" hidden></p>
     <div class="grow"></div>
+    <button class="btn" data-go="bring">Bought on another phone</button>
     <button class="btn" data-go="orders">What you bought</button>
+    <button class="link" data-go="passing">Pass files on to others</button>
+  </section>
+
+  <section class="screen" data-screen="bring">
+    ${back}
+    <h2>Two phones, one library</h2>
+    <p>What opens a file you bought lies on the phone that bought it, and nowhere else. This is how your other phone gets it, too.</p>
+    <p class="fine" id="bring-demo" hidden>In the demo there is only this one phone.</p>
+    <div class="card" id="bring-give" hidden>
+      <p class="label" id="bring-give-what"></p>
+      <p>Say yes only if you hold the other phone in your hand. It can then open them as well, and this phone keeps them.</p>
+      <button class="btn primary" id="bring-give-yes">Yes, hand them over</button>
+      <button class="link" id="bring-give-no">Not now</button>
+    </div>
+    <div class="card" id="bring-both">
+      <p class="label">You have both phones</p>
+      <p>The phone that is to get the files shows a code, the other one scans it.</p>
+      <div class="qr" id="bring-qr" role="img" aria-label="Code for your other phone" hidden></div>
+      <p class="fine" id="bring-note" role="status"></p>
+      <button class="btn primary" id="bring-show">This phone gets them</button>
+      <button class="btn" id="bring-scan">This phone gives them</button>
+    </div>
+    <div class="card" id="bring-gone">
+      <p class="label">The other phone is gone</p>
+      <p>This phone can ask the sellers for the keys once more. Their phones answer by themselves when they next look into the market.</p>
+      <p class="fine" id="bring-lost" role="status"></p>
+      <button class="btn" id="bring-ask" hidden>Ask the sellers</button>
+    </div>
+    <div class="card muted">
+      <p class="label">What does not come back without the old phone</p>
+      <ul class="plain">
+        <li>Files bought long ago: about a month after a purchase is settled, nobody can prove it any more.</li>
+        <li>Files whose seller has left, or which the market no longer keeps.</li>
+        <li>Listening tickets, and words or links a seller sent you.</li>
+      </ul>
+      <p>So save a copy of what matters to you.</p>
+    </div>
+  </section>
+
+  <section class="screen" data-screen="passing">
+    ${back}
+    <h2>Pass files on to others</h2>
+    <p>Many people often want the same song at the same time. If your phone passes on what it has loaded, the market needs fewer computers, and everybody gets it sooner.</p>
+    <label class="consent" id="passing-box" data-lock="closed"><input type="checkbox" id="passing-on"><span>Pass files on from this phone</span></label>
+    <p class="fine" id="passing-note">This opens later. Until then nothing is passed on.</p>
+    <div class="card">
+      <p class="label">What it would do</p>
+      <ul class="plain">
+        <li>Only on Wi-Fi and only while the phone is charging.</li>
+        <li>Only locked files and free samples, never something you have opened. Without a key nobody can use a locked file, and a key is never passed on.</li>
+        <li>Whoever loads from you can see the internet address of your phone, and that it has this file. Not your name.</li>
+        <li>Off again at any time, from that moment on.</li>
+      </ul>
+    </div>
   </section>
 
   <section class="screen" data-screen="viewer">

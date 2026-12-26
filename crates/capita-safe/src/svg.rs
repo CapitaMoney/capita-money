@@ -553,7 +553,11 @@ fn one_selector(selector: &str) -> Vec<String> {
 
 /// A shape may be shown many times by its name, inside others that are shown
 /// many times: ten names are enough for more shapes than atoms.
-pub(crate) fn grows(bytes: &[u8]) -> Result<(), Refusal> {
+/// Answers how many shapes there are once every reference is followed.
+///
+/// # Errors
+/// It cannot be read, a shape holds itself, or there are too many.
+pub fn grows(bytes: &[u8]) -> Result<u64, Refusal> {
     let mut nodes: Vec<Node> = Vec::new();
     let mut names: HashMap<String, usize> = HashMap::new();
     let mut path: Vec<usize> = Vec::new();
@@ -649,7 +653,7 @@ pub(crate) fn grows(bytes: &[u8]) -> Result<(), Refusal> {
             stack.pop();
         }
     }
-    Ok(())
+    Ok(sizes.first().copied().flatten().unwrap_or(0))
 }
 
 #[cfg(test)]

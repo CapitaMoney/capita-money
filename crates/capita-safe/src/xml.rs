@@ -356,7 +356,8 @@ pub fn escape(text: &str, out: &mut String) {
     }
 }
 
-fn escape_value(text: &str, out: &mut String) {
+/// The same for the value of an attribute between `"` and `"`.
+pub fn escape_value(text: &str, out: &mut String) {
     for c in text.chars().filter(|c| is_sign(*c)) {
         match c {
             '<' => out.push_str("&lt;"),

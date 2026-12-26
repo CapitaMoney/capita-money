@@ -197,7 +197,7 @@ export function buying(ctx) {
   $("#offer-listen").addEventListener("click", async () => {
     const f = found;
     await L.step($("#offer-listen"), $("#offer-sample-note"), async () => {
-      const now = await shown(L, t, await (await engine()).sample(f), { label: t("Free sample"), lang: f.offer.lang });
+      const now = await shown(L, t, await (await engine()).sample(f), { label: t("Free sample"), lang: f.offer.lang, store: core.store });
       if (found !== f || !still("offer")) return now.close();
       quiet();
       taste = now;

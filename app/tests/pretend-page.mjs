@@ -14,6 +14,7 @@ export class Part {
   addEventListener(name, run) { (this.on[name] ??= []).push(run); }
   async does(name, event = {}) { for (const run of this.on[name] ?? []) await run({ preventDefault() {}, currentTarget: this, target: this, ...event }); }
   setAttribute(k, v) { this.said[k] = v; }
+  removeAttribute(k) { delete this.said[k]; }
   getAttribute(k) { return this.said[k] ?? null; }
   focus() { document.activeElement = this; }
   closest() { return null; }

@@ -83,6 +83,12 @@ status = "default"
 source = "rule 45; ADR 0187"
 note = "Whether the phone itself looks at the photo of a thing and proposes six names. The model (TinyCLIP, MIT, 8.5 MB) comes with the first photo from where the app comes from; nobody else is asked, and who saves data on the way does not get it. false: categories and names to tap only."
 
+[app.market.share]
+value = false
+status = "default"
+source = "ADR 0130 (point 6), ADR 0188"
+note = "Whether the switch on the screen „Pass files on to others" works. false: the screen explains it and the switch stays off; nothing is wired to it. Offene Frage: offer it when the market opens? Recommendation: later, when many people load the same files and a review has looked at what a stranger learns about the phone (its address, and which files it has); then off until somebody switches it on, on Wi-Fi and power only."
+
 [app.door.standard]
 value = "oneness"
 status = "default"

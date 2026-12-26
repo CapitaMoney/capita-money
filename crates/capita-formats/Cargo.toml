@@ -22,7 +22,8 @@ rulefile = ["dep:capita-rulefile"]
 capita-marks = { path = "../capita-marks" }
 capita-rulefile = { path = "../capita-rulefile", optional = true }
 capita-safe = { path = "../capita-safe" }
-hayro = "0.7"
+# One version, looked at (ADR 0188).
+hayro = "=0.7.1"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 lopdf = { version = "0.47", default-features = false }
 moxcms = "0.8"
@@ -30,6 +31,7 @@ moxcms = "0.8"
 rusty_mp3 = { version = "=1.8.1", default-features = false }
 serde = { version = "1", features = ["derive"] }
 symphonia = { version = "0.5", default-features = false, features = ["aac", "aiff", "flac", "isomp4", "mp3", "ogg", "pcm", "vorbis", "wav"] }
+unicode-segmentation = "1"
 
 [dev-dependencies]
 capita-core = { path = "../capita-core" }

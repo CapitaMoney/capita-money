@@ -155,8 +155,47 @@ export function library({ ask, read, ready, db, kept, keep, goods, engine, unsee
     return blob ? { blob, record } : null;
   }
   const answer = (blob, record) => ({ blob, ...record, ...shownAs(record.ending) });
+  /** Files on the ledger that this phone did not buy: another one of this person did. */
+  async function elsewhere({ sales, known }) {
+    const others = (sales ?? []).filter((s) => s.mine === "bought" && s.delivery === "digital" && s.stage !== "refunded" && !known.has(s.order));
+    const are = await Promise.all(others.map((s) => isFile(s.item).catch(() => false)));
+    return others.filter((_, i) => are[i]);
+  }
+  const short = (v, most) => (typeof v === "string" && v.length <= most ? v : null);
+  const some = (v) => (v && typeof v === "object" ? Object.entries(v) : []);
 
   return {
+    /** The purchases that count, from what is kept. */
+    standing: async () => (await standing(false)).bought,
+    /** Those another phone bought: [{ order, seller }]. */
+    missing: async () => {
+      const now = await standing();
+      if (!now.sales) throw fail("not-now");
+      return (await elsewhere(now)).map(({ order, seller }) => ({ order, seller }));
+    },
+    /** What this phone knows of these purchases beside their keys: the titles of a package's works, and where somebody stopped. */
+    async beside(orders) {
+      const all = await records(), mine = ([name]) => orders.includes(name.slice(0, 64));
+      return {
+        works: Object.fromEntries([...all].filter(mine).map(([name, { title, category, lang }]) => [name, { title, category, lang }])),
+        places: Object.fromEntries(some(kept("places", {})).filter(mine)),
+      };
+    },
+    /** Takes in purchases of another phone of this person: `came` [{ order, at }], and its `beside`. What this phone knows itself stays. */
+    async arrived(came, { works, places } = {}) {
+      const mine = new Map((await engine().bought()).map((b) => [b.order, b])), all = await records();
+      const here = came.filter((c) => mine.get(c.order)?.at === c.at).map((c) => mine.get(c.order));
+      const names = new Set(here.flatMap((b) => itemsOf(b).map((i) => nameOf(b.order, i))));
+      const put = some(works).filter(([n, w]) => names.has(n) && !all.has(n) && short(w?.title, 200))
+        .map(([n, w]) => [n, { title: w.title, category: Number.isInteger(w.category) ? w.category : undefined, lang: short(w.lang, 8) ?? "" }]);
+      if (put.length) await note(db(), put);
+      const paid = { ...kept("paid", {}) };
+      for (const b of here) if (paid[b.order] !== -b.at) paid[b.order] = b.at;
+      keep("paid", paid);
+      keep("lacks", [...new Set([...kept("lacks", []), ...here.filter((b) => isLocked(b.offer)).map((b) => b.order)])]);
+      const spots = some(places).filter(([n, p]) => names.has(n) && Array.isArray(p) && p.length === 2 && p.every((v) => Number.isSafeInteger(v) && v >= 0));
+      keep("places", { ...Object.fromEntries(spots), ...kept("places", {}) });
+    },
     /**
      * The keys the sellers sent, before the hosts drop them: each round, when
      * the app looks what is new, and when an answer is shown. Asked for until
@@ -207,7 +246,7 @@ export function library({ ask, read, ready, db, kept, keep, goods, engine, unsee
        * once and without a network.
        */
       async library(asked = true) {
-        const { bought, sales, known: here } = await standing(asked), all = await records();
+        const stands = await standing(asked), { bought } = stands, all = await records();
         const files = new Set(await db().files()), works = [];
         for (const b of bought.filter((x) => isLocked(x.offer))) {
           const keys = await read("keysOf", b.order).catch(() => ({}));
@@ -219,12 +258,12 @@ export function library({ ask, read, ready, db, kept, keep, goods, engine, unsee
             });
           }
         }
-        const others = (sales ?? []).filter((s) => s.mine === "bought" && s.delivery === "digital" && s.stage !== "refunded" && !here.has(s.order));
-        const areFiles = await Promise.all(others.map((s) => isFile(s.item).catch(() => false)));
         return {
           works,
           tickets: bought.filter((b) => b.offer?.ticket).map(({ order, seller, offer, at }) => ({ order, seller, offer, at })),
-          elsewhere: areFiles.filter(Boolean).length,
+          elsewhere: (await elsewhere(stands)).length,
+          /** Files whose sellers were asked for the keys again (move.js). */
+          asked: Object.keys(kept("again", null)?.left ?? {}).length,
         };
       },
       /** Which of these works (ids) this phone has bought already. */

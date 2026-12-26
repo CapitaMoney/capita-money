@@ -512,6 +512,9 @@ pub enum About {
     /// The key of the work that hosts keep locked: a [`WorkKey`]; for a
     /// package one of each work in it ([`keys_text`]).
     Key,
+    /// What was bought, in short ([`offer_text`]), for a phone of the buyer
+    /// that does not know it (ADR 0188). Written by the app, not by people.
+    Offer,
 }
 
 /// What opens a bought work: the locked file and its key. The hosts of the
@@ -631,6 +634,44 @@ pub fn keys_of(offer: &Offer, text: &str) -> Result<Vec<([u8; 32], WorkKey)>, Fa
     Ok(works.into_iter().zip(keys).collect())
 }
 
+/// The largest offer in an answer.
+const MAX_BRIEF: usize = 5_000;
+/// How much of its description comes along (characters).
+const BRIEF_TEXT: usize = 200;
+
+/// An offer in short, as it stands in a [`Reply`]: enough to know what was
+/// bought and to open it.
+///
+/// # Errors
+/// Longer than an answer may be.
+pub fn offer_text(offer: &Offer) -> Result<String, Fault> {
+    let mut brief = offer.clone();
+    brief.text = brief.text.chars().take(BRIEF_TEXT).collect();
+    brief.photos.truncate(1);
+    let bytes = brief.to_bytes()?;
+    if bytes.len() > MAX_BRIEF {
+        return Err(Fault::TooMuch);
+    }
+    Ok(hex(&bytes))
+}
+
+/// Reads [`offer_text`].
+///
+/// # Errors
+/// Another text.
+pub fn offer_of(text: &str) -> Result<Offer, Fault> {
+    let bad = || Fault::Malformed("offer");
+    if text.len() > MAX_BRIEF.saturating_mul(2) || !text.is_ascii() {
+        return Err(bad());
+    }
+    let (pairs, []) = text.as_bytes().as_chunks::<2>() else {
+        return Err(bad());
+    };
+    let one = |p: &[u8; 2]| unhex::<1>(core::str::from_utf8(p).ok()?).map(|[b]| b);
+    let bytes: Option<Vec<u8>> = pairs.iter().map(one).collect();
+    Offer::from_bytes(&bytes.ok_or_else(bad)?)
+}
+
 /// What a seller answers to an order.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Reply {
@@ -682,6 +723,8 @@ impl Answer {
     ) -> Result<Self, Fault> {
         if reply.about == About::Key {
             read_keys(&reply.text)?;
+        } else if reply.about == About::Offer {
+            offer_of(&reply.text)?;
         } else if reply.text.chars().count() > MAX_ANSWER || reply.text.trim().is_empty() {
             return Err(Fault::Field("text"));
         }
@@ -692,6 +735,7 @@ impl Answer {
             About::Sent => 1,
             About::Download => 2,
             About::Key => 3,
+            About::Offer => 4,
         });
         plain.extend_from_slice(&reply.at.to_le_bytes());
         put_text(&mut plain, &reply.text, "text")?;
@@ -781,6 +825,7 @@ impl Answer {
             1 => About::Sent,
             2 => About::Download,
             3 => About::Key,
+            4 => About::Offer,
             _ => return Err(Fault::Malformed("about")),
         };
         let reply = Reply {

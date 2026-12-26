@@ -1,6 +1,6 @@
 # ADR 0183 – The library: what was bought stays, and opens
 
-Status: first half built 2026-12-26 (task 2.82): library, sound, pictures, films, plain text, listening tickets. Books (EPUB) and PDF come next (task 2.92); until then they are saved as a copy and opened with another app. The market stays closed (`market.open = false`). Every choice is a default until the owner has seen it. Rules 7, 13, 37, 42. Builds on [ADR 0130](0130-large-files.md) (locked files), [ADR 0154](0154-listening-tickets.md) (tickets), [ADR 0161](0161-safety-of-files.md) (safety of files), [ADR 0182](0182-market-screens.md) (the market in the app).
+Status: first half built 2026-12-26 (task 2.82): library, sound, pictures, films, plain text, listening tickets. Books (EPUB), PDF and the library on another phone came the same day (task 2.92, [ADR 0188](0188-books-and-another-phone.md)). The market stays closed (`market.open = false`). Every choice is a default until the owner has seen it. Rules 7, 13, 37, 42. Builds on [ADR 0130](0130-large-files.md) (locked files), [ADR 0154](0154-listening-tickets.md) (tickets), [ADR 0161](0161-safety-of-files.md) (safety of files), [ADR 0182](0182-market-screens.md) (the market in the app).
 
 ## Context
 Files could be bought, and their keys arrived, but nothing in the app opened them. The owner's concept for digital goods: protect by identity, not by locks. No encryption after the sale, no binding to a device, no special reader.

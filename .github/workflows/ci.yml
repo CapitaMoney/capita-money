@@ -28,6 +28,9 @@ jobs:
       # What a phone downloads, module by module; fails past the shell budget (task 2.43).
       - run: npm ci && npm run web && npm run size
         working-directory: app
+      # Books and PDFs of the library open with the module of the market (ADR 0188).
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
+      - run: app/scripts/build-goods-wasm.sh
       # Usable for everybody: every screen in Chrome, by screen reader, keyboard, large letters … (task 2.20).
       - run: npm run access
         working-directory: app

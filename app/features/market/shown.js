@@ -3,7 +3,8 @@
 // its subtitles, a sound, a text. For what was bought (own.js) and for free
 // samples (buy.js). Whatever a stranger put in is drawn by the browser as a
 // picture, a film or a sound, or stands there as letters; nothing of it ever
-// becomes part of the page, and nothing in it can load anything.
+// becomes part of the page, and nothing in it can load anything. Books and
+// PDFs have a file of their own (reader.js), loaded with the first of them.
 import { lettersOf } from "./logic.js";
 
 /** Letters shown at once: a long text would hold up an old phone. */
@@ -12,9 +13,11 @@ export const LETTERS = 20_000;
 /**
  * { el, player, close() } of what the engine gave (`openWork`, `sample`);
  * `player`: the audio or video element, else null. `label`: its name for
- * who does not see it; `lang`: the language of the work.
+ * who does not see it; `lang`: the language of the work; `store`, `place`,
+ * `setPlace(at)`: of books and PDFs, for the size of the screen and where one stopped.
  */
-export async function shown(L, t, { kind, blob, subtitles = [] }, { label, lang = "" }) {
+export async function shown(L, t, { kind, blob, subtitles = [] }, { label, lang = "", ...reads }) {
+  if (kind === "book" || kind === "pages") return (await import("./reader.js")).reader(L, t, blob, { label, lang, ...reads });
   const urls = [], url = (b) => { urls.push(URL.createObjectURL(b)); return urls.at(-1); };
   const end = (el, player = null) => ({
     el, player,

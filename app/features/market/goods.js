@@ -33,14 +33,88 @@ export function run(w, head, files) {
   const out = new Uint8Array(w.memory.buffer, from, size);
   const end = 4 + new DataView(out.buffer, from, 4).getUint32(0, true);
   const answer = JSON.parse(dec.decode(out.slice(4, end)));
-  const parts = [];
+  const parts = [], { good, book, leaf } = answer;
+  const lengths = good?.files ?? (book && [...book.parts.map((bytes) => ({ bytes })), ...book.pictures]) ?? (leaf && [{ bytes: 4 * leaf.wide * leaf.high }]) ?? [];
   let next = end;
-  for (const { bytes } of answer.good?.files ?? []) { parts.push(out.slice(next, next + bytes)); next += bytes; }
+  for (const { bytes } of lengths) { parts.push(out.slice(next, next + bytes)); next += bytes; }
   w.goods_free(from, size);
   return { head: answer, files: parts };
 }
 
 const startWorker = () => new Worker(new URL("./goods-worker.js", import.meta.url), { type: "module" });
+
+/** One message to the worker `w`, at most `seconds`; `ends(stop)`: how to end it sooner. */
+async function talk(w, head, files, seconds, ends = () => {}) {
+  let clock, begun = false;
+  try {
+    const { stopped, ...answer } = await new Promise((ok, no) => {
+      ends(() => no(fail("aborted")));
+      clock = setTimeout(() => no(fail("too-slow")), seconds * 1000);
+      w.onmessage = ({ data }) => {
+        if (data.begun) begun = true;
+        else if (data.missing !== undefined) no(fail("no-module", data.missing));
+        else ok(data);
+      };
+      // Before it began, the worker did not load; after that, this file
+      // was too much for it.
+      w.onerror = (e) => { e.preventDefault?.(); no(fail(begun ? "stopped" : "no-module")); };
+      w.onmessageerror = () => no(fail("stopped"));
+      w.postMessage({ head, files });
+    });
+    if (stopped !== undefined) throw fail("stopped", stopped);
+    const { refused, error } = answer.head;
+    if (refused) throw fail(refused.code, refused.words);
+    if (error) throw fail("stopped", error);
+    return answer;
+  } finally { clearTimeout(clock); }
+}
+const begin = (worker) => { try { return worker(); } catch { throw fail("no-module"); } };
+
+/** Longest time for a book to open, and for one page of a PDF. */
+const OPENS = 120, PAGE = 40;
+
+/**
+ * A bought e-book or PDF for the reader (ADR 0188; crates/capita-formats,
+ * reader.rs): { open(), leaf(nr, wide), close() }. `open` answers
+ * { book, parts: [HTML of our own], pictures: [Blob] } or { leaves:
+ * [{ wide, high }] } in points; `leaf` { wide, high, words, dots }. The worker
+ * stays, for it holds the open PDF; a page that stops it costs that page
+ * alone: the next one opens the file again.
+ */
+export function reading(blob, { worker = startWorker, opens = OPENS, page = PAGE } = {}) {
+  let w = null, stop = null, closed = false, line = Promise.resolve();
+  const say = async (head, files, seconds) => {
+    if (closed) throw fail("aborted");
+    try {
+      return await talk(w, head, files, seconds, (f) => { stop = f; });
+    } catch (e) {
+      // A page that is only refused leaves the worker as it was.
+      if (["aborted", "too-slow", "stopped", "no-module"].includes(e.code)) { w?.terminate(); w = null; }
+      throw e;
+    } finally { stop = null; }
+  };
+  const open = async () => {
+    if (closed) throw fail("aborted");
+    w = begin(worker);
+    return say({ op: "read" }, [blob], opens);
+  };
+  /** One after the other: the module does one thing at a time. */
+  const next = (job) => { const done = line.then(job); line = done.catch(() => {}); return done; };
+  return Object.freeze({
+    open: () => next(async () => {
+      const { head: { book, leaves }, files } = await open();
+      if (leaves) return { leaves };
+      const parts = files.slice(0, book.parts.length).map((b) => dec.decode(b));
+      return { book, parts, pictures: files.slice(parts.length).map((b, i) => new Blob([b], { type: book.pictures[i].mime })) };
+    }),
+    leaf: (nr, wide) => next(async () => {
+      if (!w) await open();
+      const { head: { leaf }, files: [dots] } = await say({ op: "leaf", nr, wide }, [], page);
+      return { ...leaf, dots };
+    }),
+    close() { closed = true; stop?.(); w?.terminate(); w = null; },
+  });
+}
 
 /**
  * { ready(file, name, { beside, subtitles, rules }), listen(file, { rules }), pass(file, name), stop() }.
@@ -51,33 +125,8 @@ const startWorker = () => new Worker(new URL("./goods-worker.js", import.meta.ur
 export function goods({ worker = startWorker, seconds = MOST_SECONDS } = {}) {
   let end = null;
   async function ask(head, files) {
-    let w, clock, begun = false;
-    try {
-      const { stopped, ...answer } = await new Promise((ok, no) => {
-        end = () => no(fail("aborted"));
-        clock = setTimeout(() => no(fail("too-slow")), seconds * 1000);
-        try { w = worker(); } catch { no(fail("no-module")); return; }
-        w.onmessage = ({ data }) => {
-          if (data.begun) begun = true;
-          else if (data.missing !== undefined) no(fail("no-module", data.missing));
-          else ok(data);
-        };
-        // Before it began, the worker did not load; after that, this file
-        // was too much for it.
-        w.onerror = (e) => { e.preventDefault?.(); no(fail(begun ? "stopped" : "no-module")); };
-        w.onmessageerror = () => no(fail("stopped"));
-        w.postMessage({ head, files });
-      });
-      if (stopped !== undefined) throw fail("stopped", stopped);
-      const { refused, error } = answer.head;
-      if (refused) throw fail(refused.code, refused.words);
-      if (error) throw fail("stopped", error);
-      return answer;
-    } finally {
-      clearTimeout(clock);
-      end = null;
-      w?.terminate();
-    }
+    const w = begin(worker);
+    try { return await talk(w, head, files, seconds, (f) => { end = f; }); } finally { end = null; w.terminate(); }
   }
   return Object.freeze({
     async ready(file, name, { beside = {}, subtitles = [], rules }) {
