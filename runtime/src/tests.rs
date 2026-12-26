@@ -16,6 +16,7 @@
 //! Duniter pallets.
 
 mod corner;
+mod deciders;
 mod market;
 mod petition;
 mod ratings;
@@ -2592,7 +2593,7 @@ fn heartbeat_of(who: Sr25519Keyring, person: u32) -> UncheckedExtrinsic {
     let heartbeat = Heartbeat {
         person,
         shift,
-        opens: Writers::seal_due(&person, shift).map(|(sealed, _)| secret(sealed)),
+        opens: crate::Writers::seal_due(&person, shift).map(|(sealed, _)| secret(sealed)),
         seals: pallet_capita_writers::seal_of(&person, shift, &secret(shift)),
     };
     let signature = node_of(who).0.sign(&heartbeat_payload(&heartbeat));

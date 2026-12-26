@@ -825,6 +825,7 @@ pub(crate) fn holds() -> Result<(), String> {
             ("kudos", crate::Kudos::try_state(block)),
             ("petition", crate::Petition::try_state(block)),
             ("ratings", crate::Ratings::try_state(block)),
+            ("deciders", crate::Deciders::try_state(block)),
             ("market", Market::try_state(block)),
             ("works", Works::try_state(block)),
         ] {

@@ -300,6 +300,15 @@ impl World {
         crate::configs::MarketOpen::set(&true);
         PersonPerDay::set(&100_000);
         start_block(1, 0);
+        crate::configs::DecidersRules::set(&pallet_capita_deciders::Rules {
+            on: true,
+            ..crate::deciders::rules()
+        });
+        let board = [Alice, Bob, Eve].map(|who| who.to_account_id()).to_vec();
+        assert_ok!(crate::Deciders::set_board(
+            RuntimeOrigin::root(),
+            board.try_into().unwrap()
+        ));
         for n in 1..=people {
             joins(n);
             w.next_block(6);
@@ -794,10 +803,33 @@ impl World {
                     Fate::Release => Verdict::Release,
                     _ => return,
                 };
-                let board = RuntimeOrigin::root();
-                assert_ok!(crate::Market::decide(board, number, verdict, false));
+                self.decided(number, verdict);
             }
             _ => {}
+        }
+    }
+
+    /// The board of three decides a complaint, two against one (ADR 0191).
+    fn decided(&mut self, number: u64, verdict: Verdict) {
+        let subject = pallet_capita_deciders::Subject::Sale(number);
+        let board = [Alice, Bob, Eve].map(|who| who.to_account_id());
+        let by = |who: &AccountId| RuntimeOrigin::signed(who.clone());
+        assert_ok!(crate::Deciders::open(
+            by(&board[0]),
+            subject.clone(),
+            [3; 32],
+            Default::default()
+        ));
+        let (said, other) = match verdict {
+            Verdict::Release => (0, 1),
+            Verdict::Refund => (1, 0),
+        };
+        for (who, answer) in board.iter().zip([other, said, said]) {
+            assert_ok!(crate::Deciders::answer(
+                by(who),
+                subject.clone(),
+                Some(answer)
+            ));
         }
     }
 
@@ -1347,6 +1379,7 @@ impl World {
         assert!(all > 0 && self.sales.iter().all(|s| s.end.is_some()));
         crate::Market::do_try_state().unwrap();
         crate::Works::do_try_state().unwrap();
+        crate::Deciders::do_try_state().unwrap();
     }
 }
 
