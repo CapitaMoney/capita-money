@@ -11,7 +11,7 @@
 //   npm run web (with app/scripts/build-chat-wasm.sh before) && cd tests/phones && npm run market
 import playwright from "playwright";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,12 +23,14 @@ const BIN = join(process.env.CARGO_TARGET_DIR ?? join(REPO, "target"), "debug");
 const PORT = Number(process.env.PORT ?? 8120), RELAY = PORT + 1;
 const dir = mkdtempSync(join(tmpdir(), "capita-market-"));
 const children = [];
-const run = (name, ...args) => { children.push(spawn(join(BIN, name), args, { stdio: ["ignore", "ignore", "inherit"] })); };
+const run = (name, ...args) => { const c = spawn(join(BIN, name), args, { stdio: ["ignore", "ignore", "inherit"] }); c.once("exit", (code) => { if (code) { console.error(`${name} ended: ${code}`); process.exit(1); } }); children.push(c); };
 process.once("exit", () => { for (const c of children) c.kill(); rmSync(dir, { recursive: true, force: true }); });
 
 const rules = readFileSync(join(REPO, "rules/alpha.toml"), "utf8"), opened = rules.replace(/(\n\[market\.open\]\nvalue = )false\n/, "$1true\n");
 if (opened === rules) throw new Error("market.open not found in rules/alpha.toml");
 writeFileSync(join(dir, "rules.toml"), opened);
+// The rules name it as a file beside them.
+copyFileSync(join(REPO, "rules/gni.csv"), join(dir, "gni.csv"));
 const relay = `http://localhost:${RELAY}`;
 writeFileSync(join(dir, "relay.toml"), `http = "127.0.0.1:${RELAY}"\npublic_urls = ["${relay}"]\n`);
 writeFileSync(join(dir, "mailbox.toml"), `data_dir = "${dir}/data"\nrules = "${dir}/rules.toml"\nkey_file = "${dir}/key.hex"\nrelays = ["${relay}"]\npublish_direct = false\n[market]\ndir = "${dir}/market"\n[chain]\nnode = "http://localhost:${PORT}/rpc"\n`);
