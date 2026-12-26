@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The library on the screen (task 2.82, ADR 0183): the list of what was
-// bought, a work opened – sound in the player (player.js), pictures, films
-// and texts in the viewer –, and listening tickets. What no part of the app
-// can show yet, books and PDFs, can be saved and opened with another app.
+// bought, a work opened – sound in the player (player.js), pictures, films,
+// texts, books and PDFs in the viewer –, and listening tickets. What no part
+// of the app can show, can be saved and opened with another app.
 import { fileName, shownAs } from "./logic.js";
 import { FILE_KINDS } from "./names.js";
 import { player } from "./player.js";
@@ -129,6 +129,7 @@ export function owning(ctx) {
     $("#viewer-title").lang = w.title ? w.lang ?? "" : "";
     $("#viewer-part").textContent = w.from ?? "";
     $("#viewer-do").hidden = $("#viewer-hosts").hidden = $("#viewer-larger").hidden = $("#viewer-again").hidden = true;
+    larger(false);
     note.textContent = w.here ? t("One moment …") : t("Fetching it, and looking whether it is safe …");
     bar.value = 0;
     try {
@@ -141,12 +142,12 @@ export function owning(ctx) {
       note.textContent = got.stays ? "" : t("This phone has no room left to keep it.");
       if (got.kind === "other") note.textContent = t("The app cannot show {kind} yet. Save a copy, and open it with another app.", { kind: got.ending.toUpperCase() });
       else {
-        const now = await shown(L, t, got, { label: titleOf(w), lang: w.lang });
+        const now = await shown(L, t, got, { label: titleOf(w), lang: w.lang, store: core.store, place: places.placeIn(w.order, w.item), setPlace: (at) => places?.setPlace(w.order, w.item, at) });
         if (over()) return now.close();
         view = now;
         $("#viewer-shown").dataset.kind = got.kind;
         $("#viewer-shown").replaceChildren(now.el);
-        if (got.kind === "picture") { $("#viewer-larger").hidden = false; larger(false); }
+        if (got.kind === "picture") { $("#viewer-larger").hidden = false; }
         now.player?.addEventListener("loadedmetadata", () => { const at = places.placeIn(w.order, w.item); if (at) now.player.currentTime = at; }, { once: true });
         for (const name of ["pause", "seeked"]) now.player?.addEventListener(name, () => { if (view === now) noteFilm(); });
         (now.player ?? now.el).addEventListener("error", () => { if (view === now) note.textContent = t("This phone cannot show it. Save a copy, and open it with another app."); });

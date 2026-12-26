@@ -17,7 +17,7 @@ export const DOORS = Object.freeze([["thing", "Things"], ["work", "Files"], ["se
 /** Lists with nothing in them. */
 export const NONE = Object.freeze({ orders: "You have not bought anything yet.", sales: "Nothing sold yet." });
 /** What a bought file is, by how it is shown (logic.js `shownAs`). */
-export const FILE_KINDS = Object.freeze({ sound: "To listen to", film: "To watch", picture: "To look at", text: "To read", other: "For another app" });
+export const FILE_KINDS = Object.freeze({ sound: "To listen to", film: "To watch", picture: "To look at", book: "To read", pages: "To read or print", text: "To read", other: "For another app" });
 /** What stands in the way of a listening ticket or a bought file („ticket", by its `about`). */
 export const TICKET = Object.freeze({
   waiting: "The seller has not sent the key yet. When it has come, it opens here.",

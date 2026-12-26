@@ -1633,5 +1633,22 @@
  "This song is of another seller.": "Dieses Lied ist von jemand anderem.",
  "You are buying a song with this ticket already. Look into what you bought.": "Mit dieser Hörkarte kaufen Sie gerade schon ein Lied. Schauen Sie in Ihre Käufe.",
  "This does not work just now. Try again tomorrow.": "Das geht gerade nicht. Versuchen Sie es morgen wieder.",
- "This song is too new. Try again later.": "Dieses Lied ist noch zu neu. Versuchen Sie es später wieder."
+ "This song is too new. Try again later.": "Dieses Lied ist noch zu neu. Versuchen Sie es später wieder.",
+ "To read or print": "Zum Lesen oder Drucken",
+ "Part {n} of {all}": "Teil {n} von {all}",
+ "Contents": "Inhalt",
+ "Some pictures, sounds or films of this book are not shown here. A saved copy has them.": "Einige Bilder, Töne oder Filme dieses Buchs werden hier nicht gezeigt. In einer gespeicherten Kopie sind sie dabei.",
+ "Page {n} of {all}": "Seite {n} von {all}",
+ "There are no words on this page, or nobody can tell them.": "Auf dieser Seite stehen keine Wörter, oder sie lassen sich nicht auslesen.",
+ "Before": "Davor",
+ "Next": "Weiter",
+ "Page": "Seite",
+ "Smaller": "Kleiner",
+ "Larger": "Größer",
+ "True size": "Echte Größe",
+ "How far apart the lines are": "Abstand der Linien",
+ "Lay a bank card flat on the screen, its long side across. Move the slider until the two lines touch its upper and its lower edge.": "Legen Sie eine Bankkarte quer und flach auf den Bildschirm. Bewegen Sie den Regler, bis die beiden Linien ihre obere und ihre untere Kante berühren.",
+ "The lines fit": "Die Linien passen",
+ "Measure the screen again": "Bildschirm neu messen",
+ "The words of this page": "Die Wörter dieser Seite"
 }

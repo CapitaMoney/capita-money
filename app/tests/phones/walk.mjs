@@ -104,6 +104,21 @@ export async function walk(phone, { net = null, say = () => {} } = {}) {
   // Loaded, and there to be seen. A broken picture has the width 0; how wide a drawing says it is differs between engines.
   await until(() => phone.js(`(() => { const i = document.querySelector("#viewer-shown img"); return !!i?.complete && i.naturalWidth > 0 && i.getBoundingClientRect().height > 100; })()`), "the drawing");
   await step("#bar-back", "library");
+  // A PDF and a book (ADR 0188): the page is drawn, the book stands in its closed frame, goes on, and tells where one is.
+  await step("#library-works li:nth-child(6) button", "viewer");
+  await until(() => phone.js(`(() => { const c = document.querySelector("#viewer-shown canvas"); return c?.width > 200 && c.getContext("2d").getImageData(0, 0, c.width, c.height).data.some((v) => v < 100); })()`), "a page of the PDF", 60);
+  await step("#bar-back", "library");
+  await step("#library-works li:nth-child(7) button", "viewer");
+  const reads = (words) => until(() => phone.js(`new RegExp(${s(words)}).test(document.querySelector("#viewer-shown iframe")?.contentDocument?.body?.innerText ?? "")`), `the book with ${words}`, 60);
+  await reads("Ada");
+  await until(() => phone.js(`document.querySelector("#viewer-shown iframe").contentDocument.querySelector("img").naturalWidth > 0`), "the drawing in the book");
+  await phone.tap("#viewer-shown .turn button:last-child");
+  await reads("oil|Öl");
+  await pause(1500);
+  await step("#bar-back", "library");
+  await step("#library-works li:nth-child(7) button", "viewer");
+  await reads("oil|Öl"); // where one stopped
+  await step("#bar-back", "library");
   await step(`#rooms [data-room="money"]`, "home");
   await step(on(`[data-go="receive"]`), "receive");
   if (!(await has("#qr svg, #qr canvas, #qr img"))) faults.push("receive: no code to scan");

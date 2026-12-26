@@ -2,7 +2,7 @@
 // The library, the player, the viewer and a listening ticket (check.mjs;
 // task 2.82, ADR 0183), clicked through in Chrome with the made-up works of
 // the demo: a real sound that plays, stops where one leaves, goes on there
-// and jumps to a chapter; a drawing, a text, a page the app cannot show;
+// and jumps to a chapter; a drawing, a text, a PDF, a book in its closed frame;
 // taken off the phone, fetched again; a ticket whose time begins with the
 // second tap. And a film with subtitles, made here. Fetching and unlocking
 // for real: crates/capita-market/tests/files.rs, tests/library.test.mjs.
@@ -33,14 +33,14 @@ async function through(browser, net, found, look, languages, shots) {
     await pause(150);
     await look(p, `${name}, filled`, blank);
   };
-  const works = "#library-works", open = async (nr) => { await p.go("library"); await until(`document.querySelectorAll("${works} li").length === 6`, "the made-up works"); await press(`document.querySelectorAll("${works} li button")[${nr}]`); };
+  const works = "#library-works", open = async (nr) => { await p.go("library"); await until(`document.querySelectorAll("${works} li").length === 7`, "the made-up works"); await press(`document.querySelectorAll("${works} li button")[${nr}]`); };
   /** Pressed by a hand: only then does a browser let sound begin. */
   const press = (source) => p.tab.to("Runtime.evaluate", { expression: `(${source}).click()`, userGesture: true });
   await joined(p);
   await p.go("market");
   await until(`!!document.querySelector('[data-rows="market"] [data-go="library"]')`, "the way into the library");
   await p.go("library");
-  await until(`document.querySelectorAll("${works} li").length === 6`, "the made-up works");
+  await until(`document.querySelectorAll("${works} li").length === 7`, "the made-up works");
   if (!(await see("#library-demo"))) wrong("the examples in the library are not called examples");
   await looked("library");
 
@@ -58,7 +58,7 @@ async function through(browser, net, found, look, languages, shots) {
   await until(`document.querySelectorAll("#player-chapters li button")[1].getAttribute("aria-current") === "true"`, "the second chapter");
   await until(`Number(document.querySelector("#player-at").value) >= 16`, "the sound that goes on", 40);
   await p.go("library");
-  await until(`document.querySelectorAll("${works} li").length === 6`, "the list again");
+  await until(`document.querySelectorAll("${works} li").length === 7`, "the list again");
   await press(`document.querySelectorAll("${works} li button")[2]`);
   await at("player");
   await until(`Number(document.querySelector("#player-at").value) >= 15 && document.querySelector("#player-now").textContent !== "0:00"`, "the place where one stopped");
@@ -87,9 +87,59 @@ async function through(browser, net, found, look, languages, shots) {
   await looked("viewer, a text");
   await open(5);
   await at("viewer");
-  await until(`!document.querySelector("#viewer-do").hidden`, "what one can do with a PDF");
-  if (!/PDF/.test(await text("#viewer-note"))) wrong("it does not say what the app cannot show");
-  await looked("viewer, another app");
+  // A PDF: the first page in dots, its words below, larger, the next page, in true size.
+  const drawnPage = (n) => until(`(() => { const c = document.querySelector("#viewer-shown canvas"); return c?.width > 200 && c.dataset.nr === "${n}" && document.querySelector("#viewer-shown .long").textContent.length > 10; })()`, `page ${n + 1} of the PDF`, 40);
+  const pressed = (name) => press(`[...document.querySelectorAll("#viewer-shown button")].find((b) => [b.textContent, b.getAttribute("aria-label")].some((x) => ${J(name)}.includes(x)))`);
+  await drawnPage(0);
+  if (!/1 cm/.test(await js(`document.querySelector("#viewer-shown .long").textContent`))) wrong("the words of a page of a PDF cannot be read out");
+  if (await js(`(() => { const c = document.querySelector("#viewer-shown canvas"), d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data; return !d.some((v, i) => i % 4 === 0 && v < 100); })()`)) wrong("the page of a PDF is empty");
+  await looked("viewer, a PDF");
+  await pressed(["Larger", "Größer"]);
+  await until(`(() => { const b = document.querySelector("#viewer-shown .leaf"); return b.scrollWidth > b.clientWidth && b.tabIndex === 0 && document.documentElement.scrollWidth <= innerWidth; })()`, "the larger page that moves in its frame");
+  await pressed(["Next", "Weiter"]);
+  await drawnPage(1);
+  await js(`document.querySelector("#viewer-shown details").open = true`);
+  await pressed(["True size", "Echte Größe"]);
+  await looked("viewer, a PDF, measuring the screen");
+  await js(`(() => { const s = document.querySelector('#viewer-shown input[type="range"]'); s.value = "5"; s.dispatchEvent(new Event("input")); })()`);
+  await pressed(["The lines fit", "Die Linien passen"]);
+  await until(`Math.abs(document.querySelector("#viewer-shown canvas").getBoundingClientRect().width - 1050) < 2 && document.querySelector("#viewer-shown canvas").width >= 1049`, "the page in true size: 210 mm of 5 dots");
+  await looked("viewer, a PDF in true size");
+
+  // A book: in its frame, closed to all sides; its contents, letters, and the place where one stopped.
+  const page = `document.querySelector("#viewer-shown iframe")?.contentDocument`, reads = (words) => until(`${page}?.body?.innerText.includes(${J(words)}) || ${page}?.body?.innerText.includes(${J({ Ada: "Ada", oil: "Öl", kettle: "Wasser auf" }[words])})`, `the page with „${words}“`, 40);
+  await open(6);
+  await at("viewer");
+  await reads("Ada");
+  await until(`${page}.querySelector("img").naturalWidth === 800`, "the drawing in the book");
+  if (await js(`document.querySelector("#viewer-shown iframe").getAttribute("sandbox")`) !== "allow-same-origin") wrong("the frame of a book is open");
+  // Whatever got into it: no script runs, nothing is loaded.
+  const escaped = await js(`(async () => {
+    const d = ${page}, seen = performance.getEntriesByType("resource").length;
+    window.__out = 0;
+    const s = d.createElement("script"); s.textContent = "parent.__out = 1"; d.body.append(s);
+    const i = d.createElement("img"); i.setAttribute("onerror", "parent.__out = 2"); i.src = "/icons/none.png"; d.body.append(i);
+    const f = d.createElement("div"); f.innerHTML = '<a href="javascript:parent.__out=3">x</a>'; d.body.append(f); f.firstChild.click();
+    await new Promise((ok) => setTimeout(ok, 400));
+    s.remove(); i.remove(); f.remove();
+    return window.__out || performance.getEntriesByType("resource").slice(seen).some((e) => e.name.includes("none.png"));
+  })()`);
+  if (escaped) wrong(`the frame of a book lets something out or in (${escaped})`);
+  await looked("viewer, a book");
+  // It follows the app: larger letters, and light or dark.
+  const letters = `parseFloat(getComputedStyle(${page}.body).fontSize)`, before = await js(letters), root = "document.documentElement";
+  await js(`[window.__was, ${root}.dataset.paneel, ${root}.style.fontSize] = [[${root}.dataset.paneel, ${root}.style.fontSize], "ruhig-dunkel", "150%"]`);
+  await until(`${letters} > ${before} * 1.2 && ${page}.documentElement.classList.contains("dark")`, "the book that follows the app");
+  await js(`(() => { const s = document.querySelector("#viewer-shown select"); s.value = "1"; s.dispatchEvent(new Event("change")); })()`);
+  await reads("oil");
+  await looked("viewer, a book in the dark");
+  await js(`[${root}.dataset.paneel, ${root}.style.fontSize] = window.__was`);
+  await pressed(["Next", "Weiter"]);
+  await reads("kettle");
+  await p.go("library");
+  await open(1);
+  await open(5);
+  await drawnPage(1);
   // Off the phone: asked for twice, then fetched again.
   await tap("#viewer-off");
   await pause(900);
@@ -99,7 +149,7 @@ async function through(browser, net, found, look, languages, shots) {
   await until(`!document.querySelector("#library-fetch").hidden`, "what is not on the phone");
   await looked("library, one to fetch");
   await open(5);
-  await until(`!document.querySelector("#viewer-do").hidden`, "it is there again");
+  await drawnPage(1);
 
   // A ticket: the first tap says what begins, the second begins it.
   await p.go("library");

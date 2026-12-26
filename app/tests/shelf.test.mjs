@@ -85,12 +85,13 @@ test("who can do what with a sale, the usual first", () => {
 test("how a checked file is shown says its ending from the check, and nothing else is shown", () => {
   assert.deepEqual(G.shownAs("mp3"), { kind: "sound", mime: "audio/mpeg" });
   assert.deepEqual(["mp4", "svg", "txt", "m4a"].map((e) => G.shownAs(e).kind), ["film", "picture", "text", "sound"]);
-  for (const no of ["pdf", "epub", "docx", "html", "", "constructor", "__proto__", undefined]) assert.deepEqual(G.shownAs(no), { kind: "other", mime: "application/octet-stream" });
-  // Every ending the check knows has an answer; none of them is a page.
+  assert.deepEqual(["epub", "pdf"].map((e) => G.shownAs(e).kind), ["book", "pages"]);
+  for (const no of ["docx", "html", "", "constructor", "__proto__", undefined]) assert.deepEqual(G.shownAs(no), { kind: "other", mime: "application/octet-stream" });
+  // Every ending the check knows has an answer; none of them is a page of the web.
   const gate = read("../../crates/capita-safe/src/gate.rs"), list = gate.slice(gate.indexOf("fn endings"), gate.indexOf("fn endings") + 1600);
   const all = [...list.matchAll(/=> &\["(\w+)"/g)].map((m) => m[1]);
   assert.ok(all.length > 20 && all.includes("epub"));
-  for (const e of all) assert.doesNotMatch(G.shownAs(e).mime, /html|xhtml|pdf/);
+  for (const e of all) assert.doesNotMatch(G.shownAs(e).mime, /html/);
 });
 
 test("a copy gets a name every system takes, and letters are read as they were written", () => {
