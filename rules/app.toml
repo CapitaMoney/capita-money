@@ -89,6 +89,12 @@ status = "default"
 source = "ADR 0130 (point 6), ADR 0188"
 note = "Whether the switch on the screen „Pass files on to others" works. false: the screen explains it and the switch stays off; nothing is wired to it. Offene Frage: offer it when the market opens? Recommendation: later, when many people load the same files and a review has looked at what a stranger learns about the phone (its address, and which files it has); then off until somebody switches it on, on Wi-Fi and power only."
 
+[app.tour.on]
+value = true
+status = "default"
+source = "interface concept §6 (tenet 3: no points, no streaks); ADR 0184"
+note = "Whether there is a guided tour: about a dozen stops written as data (app/features/tour/stops.js), at most one a day, off for good with one tap. What somebody has seen stays on the phone. Offene Frage: one stop a day, or more often at the start? Recommendation: one, as built."
+
 [app.door.standard]
 value = "oneness"
 status = "default"
@@ -145,6 +151,12 @@ value = "id"
 status = "default"
 source = "interface concept §5; diary 22"
 note = "Opening and signing petitions."
+
+[app.unlock.report]
+value = "email"
+status = "default"
+source = "ADR 0161, 0184"
+note = "Reporting an offer, a message, a room or a person: a signed note, so with an account. Those who decide weigh verified people more (ADR 0161)."
 
 [app.unlock.device]
 value = "id"

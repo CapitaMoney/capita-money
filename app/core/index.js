@@ -475,6 +475,8 @@ function services(id, m, offs) {
     store: scoped(id),
     bus: Object.freeze({ on: (name, fn) => { const off = b.on(name, fn); offs.push(off); return off; }, emit: b.emit }),
     "task.run": runTask, "task.stop": stopTask, "task.running": () => task.screen,
+    /** The screens the door of this person puts first on the tour (doors/<id>.json). */
+    "door.tour": () => door?.tour ?? [],
     "account.name": account.name, "account.exists": account.exists, "account.create": account.create, "account.reset": account.reset,
     "ui.plain": plain, "ui.button": button, "ui.row": row, "ui.para": para, "ui.drawQr": drawQr, "ui.lock": lockOn,
     words: WORDS,

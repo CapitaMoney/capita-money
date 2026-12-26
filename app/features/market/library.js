@@ -253,7 +253,7 @@ export function library({ ask, read, ready, db, kept, keep, goods, engine, unsee
           for (const w of asked ? await worksOf(b, all) : listed(b, all)) {
             const name = nameOf(b.order, w.item), record = all.get(name);
             works.push({
-              order: b.order, ...w, from: b.offer.parts?.length ? b.offer.title : null, at: b.at,
+              order: b.order, seller: b.seller, ...w, from: b.offer.parts?.length ? b.offer.title : null, at: b.at,
               here: !!record?.ending && files.has(FILES + name), ending: record?.ending ?? null, key: keys[w.item] !== undefined, bytes: record?.bytes ?? keys[w.item] ?? null,
             });
           }

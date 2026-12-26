@@ -113,7 +113,7 @@ const BUNDLE = 8;
 /** { works, tickets } as `library()` of the engine gives them, in the language of the app. */
 export function madeUp(lang, now) {
   const say = (x) => x?.[lang] ?? x?.en, day = Math.floor(now / 86_400), offers = new Map(examples(lang, day).map((f) => [f.offer.id, f.offer]));
-  const base = { at: now - 86_400, here: true, key: true, nr: 1, from: null, lang, bytes: 600_000 };
+  const base = { at: now - 86_400, here: true, key: true, nr: 1, from: null, lang, bytes: 600_000, seller: "e2".repeat(32) };
   const bundle = offers.get(id(BUNDLE));
   return {
     works: [

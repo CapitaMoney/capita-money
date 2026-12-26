@@ -40,6 +40,14 @@ export function owning(ctx) {
     words.append(name, L.el("span", "when", [w.from && t("from „{title}“", { title: w.from }), state(w)].filter(Boolean).join(" · ")));
     return ui.row(open, L.drawing({ kind: "work", category: w.category }), words);
   }
+  /** What was reported stays out of the library until it is shown again (screen "reports"). */
+  async function unreported(all) {
+    const gone = await ctx.hidden();
+    if (!gone) return { ...all, reported: 0 };
+    const keep = (x, id) => !gone.has(`offer:${x.seller}/${id}`);
+    const works = all.works.filter((w) => keep(w, w.item)), tickets = all.tickets.filter((x) => keep(x, x.offer.id));
+    return { ...all, works, tickets, reported: all.works.length - works.length + all.tickets.length - tickets.length };
+  }
   let drawn = ""; // what the list shows; nothing is painted twice
   function draw(all) {
     const now = JSON.stringify([all, W.lang]), was = document.activeElement?.closest?.("[data-work]")?.dataset.work;
@@ -55,6 +63,8 @@ export function owning(ctx) {
       return named(ui.row(() => openTicket(x), L.drawing(x.offer), words), x.order);
     }));
     $("#library-fetch").hidden = !all.works.some((w) => w.key && !w.here);
+    $("#library-reported").hidden = !all.reported;
+    $("#library-reported").textContent = all.reported === 1 ? t("One thing you reported is hidden") : t("{n} things you reported are hidden", { n: all.reported });
     $("#library-elsewhere").hidden = !all.elsewhere;
     $("#library-elsewhere").textContent = all.elsewhere === 1 ? t("One more file was bought on another phone of yours. „Bought on another phone“ brings it here.") : t("{n} more files were bought on another phone of yours. „Bought on another phone“ brings them here.", { n: all.elsewhere });
     // A list painted anew by a late answer gives the keyboard its place back.
@@ -66,19 +76,19 @@ export function owning(ctx) {
     const says = (all) => { note.textContent = all.works.length || all.tickets.length || all.elsewhere ? "" : t("Nothing here yet. Music, books, pictures and films you buy stand here and stay."); };
     note.textContent = t("One moment …");
     try {
-      const e = await engine(), known = await e.library(false);
+      const e = await engine(), known = await unreported(await e.library(false));
       if (!here()) return;
       $("#library-demo").hidden = !e.isPlay;
       draw(known);
       if (known.works.length || known.tickets.length) note.textContent = "";
       // Then what the ledger says, and the keys that came since.
-      let all = await e.library();
+      let all = await unreported(await e.library());
       if (!here()) return;
       draw(all);
       says(all);
       if (!all.asked && !all.works.some((w) => !w.key)) return;
       await e.fetchKeys();
-      all = await e.library();
+      all = await unreported(await e.library());
       if (here()) { draw(all); says(all); }
     } catch (e) { if (here()) note.textContent = L.plain(e) ?? ""; }
   }
@@ -180,6 +190,8 @@ export function owning(ctx) {
   const open = {}; // screen → { w, got }
   function buttons(screen, w, got) {
     open[screen] = w && got ? { w, got } : null;
+    // Reporting a bought work: what it is, and from whom (ADR 0184).
+    ctx.reportMenu(screen, w && w.seller && (() => ({ kind: "offer", seller: w.seller, id: w.item, seen: "", title: titleOf(w), then: "library" })));
     $(`#${screen}-do`).hidden = !open[screen];
     $(`#${screen}-off`).hidden = !got?.stays;
     delete $(`#${screen}-off`).dataset.sure;
@@ -209,7 +221,7 @@ export function owning(ctx) {
   // ------------------------------------------------------------ listening tickets
 
   async function openTicket(x) {
-    ticket = { order: x.order, offer: x.offer, songs: null };
+    ticket = { order: x.order, seller: x.seller, offer: x.offer, songs: null };
     go("ticket");
     if (core.shows("ticket")) paintTicket();
   }
@@ -295,6 +307,8 @@ export function owning(ctx) {
 
   const sound = player({ core, look: L, drawn: (track, opened) => {
     buttons("player", track.work ?? null, track.work ? opened : null);
+    const { song, ticket: of } = track;
+    if (song) ctx.reportMenu("player", () => ({ kind: "offer", seller: of.seller, id: song.offer.id, seen: "", title: song.offer.title, then: "library" }));
     cost = null;
     keep.hidden = !track.ticket || !opened;
     keep.textContent = t("Keep this song");

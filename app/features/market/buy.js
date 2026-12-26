@@ -37,11 +37,16 @@ export function buying(ctx) {
   });
   $("#market-all").addEventListener("click", () => doorTo(""));
 
-  function drawFront(e, { total, found: list }) {
+  /** Without what was reported from this phone. */
+  const unreported = async (list) => {
+    const gone = await ctx.hidden();
+    return gone ? list.filter((f) => !gone.has(`offer:${f.seller}/${f.offer.id}`)) : list;
+  };
+  function drawFront(e, { total, found: list }, all = list) {
     $("#market-closed").hidden = e.isOpen();
     $("#market-demo").hidden = !e.isPlay;
     $("#market-new").replaceChildren(...list.map((f) => L.row(f, openOffer)));
-    $("#market-all").hidden = total <= list.length;
+    $("#market-all").hidden = total <= all.length;
     $("#market-title").hidden = !total;
     $("#market-note").textContent = total ? "" : e.isOpen() ? t("Nothing on the shelf yet. The first one could be yours.") : t("Nothing on the shelf yet.");
   }
@@ -52,7 +57,8 @@ export function buying(ctx) {
     try {
       const e = await engine();
       const first = await newest(e);
-      if (still("market")) drawFront(e, first);
+      const shownFirst = await unreported(first.found);
+      if (still("market")) drawFront(e, { total: first.total, found: shownFirst }, first.found);
       changed(first.total);
       // What is new at the hosts, at most once a minute.
       if (Date.now() - rounds < 60000) return;
@@ -60,7 +66,8 @@ export function buying(ctx) {
       await e.round();
       const now = await newest(e);
       changed(now.total);
-      if (still("market")) drawFront(e, now);
+      const shownNow = await unreported(now.found);
+      if (still("market")) drawFront(e, { total: now.total, found: shownNow }, now.found);
     } catch (err) {
       rounds = 0;
       if (!still("market")) return;
@@ -104,8 +111,9 @@ export function buying(ctx) {
     try {
       const e = await engine();
       const { total, found: list } = await e.find(question(shown, PAGE));
+      const showing = await unreported(list);
       if (mine !== turn) return;
-      const rows = list.map((f) => L.row(f, openOffer));
+      const rows = showing.map((f) => L.row(f, openOffer));
       if (more) $("#search-list").append(...rows); else $("#search-list").replaceChildren(...rows);
       shown += list.length;
       $("#search-count").textContent = !total ? t("Nothing found.") : total === 1 ? t("1 offer") : t("{n} offers", { n: total });
@@ -163,6 +171,14 @@ export function buying(ctx) {
     const own = isMine(f), buy = $("#offer-buy");
     $("#offer-who").textContent = own ? t("This is yours.") : offer.corner ? t("Somebody in the 1-cent corner. Sellers there may not have shown an ID yet; their earnings wait until they do.") : t("A verified person. Names are not shown in the market.");
     $("#offer-hide").hidden = own;
+    $("#offer-reported").hidden = true;
+    ctx.reportMenu("offer", null);
+    ctx.hidden().then((gone) => {
+      if (found !== f || !gone || own) return;
+      const reported = gone.has(`offer:${f.seller}/${offer.id}`);
+      $("#offer-reported").hidden = !reported;
+      ctx.reportMenu("offer", reported ? null : () => ({ kind: "offer", seller: f.seller, id: offer.id, seen: f.hash, title: offer.title, then: "market" }));
+    });
     buy.hidden = false;
     delete buy.dataset.go;
     buy.textContent = own ? t("Change it") : offer.gift ? t("Say thanks with {units}") : t("Buy for {amount} {units}", { amount: L.amount(offer.price) });
@@ -178,7 +194,7 @@ export function buying(ctx) {
         if (found !== f) return;
         $("#offer-parts").hidden = !works.length;
         $("#offer-parts-title").textContent = alone > offer.price ? t("In the package (one by one: {amount} {units})", { amount: L.amount(alone) }) : t("In the package");
-        $("#offer-parts-list").replaceChildren(...works.map((w) => L.row(w, openOffer)));
+        $("#offer-parts-list").replaceChildren(...(await unreported(works)).map((w) => L.row(w, openOffer)));
       }
       if (offer.work && !offer.ticket || offer.parts.length) had(e, f);
       if (offer.ticket) $("#offer-note").textContent = t("The time starts with the first song and runs on by the clock, also in a pause.");
