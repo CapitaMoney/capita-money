@@ -50,3 +50,19 @@ export function ratingRows(sums, kinds, rules) {
     }
     : { group, raters: null, read: null, of: null }));
 }
+
+/** The days since 1970 (UTC) of the month `day` is in, up to it: { first, days }. */
+export function monthDays(day) {
+  const first = day - new Date(day * 86400000).getUTCDate() + 1;
+  return { first, days: Array.from({ length: day - first + 1 }, (_, i) => first + i) };
+}
+
+/** The days a curve reads: the last closed one and every week before it, the oldest first. */
+export const sampleDays = (last, weeks = 26) => Array.from({ length: weeks }, (_, i) => last - 7 * (weeks - 1 - i)).filter((d) => d >= 0);
+
+/** The points of a curve from nought, in a field `width` by `height`: [[x, y], …]. */
+export function curve(values, width, height) {
+  const top = Math.max(1, ...values);
+  const round = (n) => Math.round(n * 10) / 10;
+  return values.map((v, i) => [round(values.length > 1 ? (i * width) / (values.length - 1) : width), round(height - (Math.max(0, v) * height) / top)]);
+}

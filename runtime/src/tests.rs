@@ -3535,6 +3535,12 @@ fn the_app_reads_the_statistics_as_the_runtime_wrote_it() {
         };
         pallet_capita::PublicTotals::<Runtime>::put(sums);
         pallet_capita::AgeCounts::<Runtime>::insert(300u16, 70_001u32);
+        // What was sold between members on one day.
+        pallet_capita::SalesOn::<Runtime>::insert(20_000u32, capita_core::types::Amount::from_cents(4_200_017));
+        let sales = pallet_capita::SalesOn::<Runtime>::hashed_key_for(20_000u32);
+        // What the market's sales were paid for, by the way they came.
+        pallet_capita_market::PaidBy::<Runtime>::put([12_000u64, 34, 560]);
+        let paid = pallet_capita_market::PaidBy::<Runtime>::hashed_key();
         // The same for the ratings in the chat (ADR 0173).
         let mut ratings = capita_ratings::Sums::default();
         let mut view = json!({});
@@ -3565,6 +3571,8 @@ fn the_app_reads_the_statistics_as_the_runtime_wrote_it() {
                 },
             },
             "ofAge": { "age": 300, "key": hex(&of_age), "bytes": hex(&get_raw(&of_age).expect("stored")), "count": 70_001 },
+            "salesOn": { "day": 20_000, "key": hex(&sales), "bytes": hex(&get_raw(&sales).expect("stored")), "cents": 4_200_017 },
+            "paidBy": { "key": hex(&paid), "bytes": hex(&get_raw(&paid).expect("stored")), "view": [12_000, 34, 560] },
             "ratings": { "month": 690, "key": hex(&month), "bytes": hex(&get_raw(&month).expect("stored")), "view": view },
         });
     });

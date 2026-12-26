@@ -17,6 +17,7 @@ import * as MARKET from "../features/market/names.js";
 import { STATES_OF_THINGS, THINGS } from "../features/market/things.js";
 import { SURE } from "../features/market/logic.js";
 import { TOPICS } from "../features/voting/topics.js";
+import { WORDS as STATISTICS_WORDS } from "../features/statistics/page.js";
 import { KIND_NAMES } from "../features/chat/rules.js";
 import { STOPS } from "../features/tour/stops.js";
 import { ASK } from "../native/film.js";
@@ -60,7 +61,7 @@ export async function allKeys() {
     ...["core", "native", "features"].flatMap(filesOf).flatMap((f) => codeKeys(read(f))),
     // Lists the screens put into the language as they show them.
     ...Object.values(KINDS).map((k) => k.line), OTHER,
-    ...STOPS.map((s) => s.sentence), ...KIND_NAMES,
+    ...STOPS.map((s) => s.sentence), ...KIND_NAMES, ...STATISTICS_WORDS,
     ...Object.values(STEP), ...Object.values(FAULT), ...Object.values(TOPICS), ...Object.values(ASK), DIDIT, ...Object.values(WHY),
     ...Object.values(MARKET.CATEGORIES).map(([, name]) => name), ...MARKET.DOORS.map(([, name]) => name), MARKET.OTHER,
     ...Object.values(THINGS).flat(), ...STATES_OF_THINGS,

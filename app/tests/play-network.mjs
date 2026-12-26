@@ -32,6 +32,7 @@ import * as K from "../chain/keys.js";
 import * as C from "../chain/calls.js";
 import { twox64, twox128 } from "../chain/xxhash.js";
 import * as M from "../features/wallet/money.js";
+import * as S from "../features/statistics/chain.js";
 import * as V from "../features/voting/chain.js";
 import { ageAt } from "../features/wallet/logic.js";
 
@@ -129,6 +130,11 @@ const dayBytes = (n) => K.concat(u64(n.verifiedMembers), u64(n.expectedNewMember
 // Every day of the last year shows today's numbers: the play network keeps no history.
 storage.set(K.hex(C.at.closedUntil()), () => u32(M.dayOf(secs())));
 for (let d = M.dayOf(secs()) - 400; d <= M.dayOf(secs()) + 400; d++) storage.set(K.hex(C.at.dayRecord(d)), () => dayBytes(today()));
+
+// What the statistics page reads besides: sales of each day and paid sales by
+// the way they came, a few of them few enough to be hidden (ADR 0184).
+for (let d = M.dayOf(secs()) - 60; d <= M.dayOf(secs()) + 60; d++) storage.set(K.hex(S.at.salesOn(d)), () => u64(12_345));
+storage.set(K.hex(S.at.paidBy()), () => K.concat(u64(1_234), u64(56), u64(3)));
 
 const viewOf = (a) => {
   const numbers = today();

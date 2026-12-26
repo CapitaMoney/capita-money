@@ -243,6 +243,7 @@ export function install(core) {
     });
   }
   bus.on("chat.ratings-due", async () => {
+    if (!RULES.ratings.on) return null; // nothing to load for
     await phone.open();
     return phone.ratingsDue();
   });
