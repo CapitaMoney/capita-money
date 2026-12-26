@@ -49,6 +49,8 @@ use capita_market::Fault;
 use frame_support::storage::unhashed::get_raw;
 
 type P = Phone<MemoryTransport, Pocket>;
+/// A host: its shelves, its files, and who may have them.
+type Serves = (Arc<Host<FolderKeep>>, Arc<FolderFiles>, Arc<FileGate>);
 type Trade = pallet_capita_market::Call<Runtime>;
 type Shop = pallet_capita_works::Call<Runtime>;
 
@@ -229,7 +231,7 @@ struct World {
     asked: Arc<AtomicU64>,
     far: Arc<AtomicU64>,
     dir: PathBuf,
-    hosts: Vec<(Arc<Host<FolderKeep>>, Arc<FolderFiles>, Arc<FileGate>)>,
+    hosts: Vec<Serves>,
     _silent: MemoryTransport,
     people: Vec<Human>,
     goods: Vec<Good>,
