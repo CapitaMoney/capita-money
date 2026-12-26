@@ -225,5 +225,13 @@ export function chatPhone({ D, store, heard, talking = () => false }) {
     /** A step of a video call (call.js): "ring", "answer" or "end"; answers its id. */
     call: (chat, what, ring, text) => phone.call(chat, what, ring ?? undefined, text ?? undefined),
     write: (chat, parent, text) => phone.write(chat, parent ?? undefined, text),
+    /** Ratings of messages (ADR 0173): what can be rated now ({ id: kind | null }), and what is due. */
+    rated: async () => JSON.parse(await phone.rated()),
+    rate: (message, kind) => phone.rate(message, kind ?? undefined),
+    async ratingsDue() {
+      const due = await phone.ratingsDue();
+      return due ? JSON.parse(due) : null;
+    },
+    ratingsHandedIn: (month) => phone.ratingsHandedIn(month),
   };
 }
