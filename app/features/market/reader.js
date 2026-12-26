@@ -14,7 +14,7 @@ import { reading } from "./goods.js";
 const ZOOMS = [1, 1.5, 2, 3, 4];
 const POLICY = "default-src 'none'; img-src blob:; style-src 'unsafe-inline'";
 const STYLE = `html{background:#fffdf8;color:#1d1b18;-webkit-text-size-adjust:none;text-size-adjust:none}html.dark{background:#16181b;color:#e4e2dc;color-scheme:dark}
-body{margin:0;padding:1em 1.1em 3em;font-family:Georgia,"Noto Serif",serif;line-height:1.55;overflow-wrap:break-word;hyphens:auto}
+body{margin:0;padding:1em 1.1em 3em;font-family:Georgia,"Noto Serif",serif;line-height:1.55;overflow-wrap:break-word}
 img{max-width:100%;max-height:92vh;height:auto}html.dark img{background:#fffdf8}pre{white-space:pre-wrap}figure{margin:1em 0}td,th{padding:.2em .5em;text-align:start;vertical-align:top}h1,h2,h3{line-height:1.25}`;
 const RIGHT_TO_LEFT = /^(ar|arc|ckb|dv|fa|he|iw|ps|sd|ug|ur|yi)(-|$)/i;
 /** A bank card is 53.98 mm high everywhere (ISO 7810): it measures the screen. */
@@ -26,6 +26,7 @@ const placeOf = (nr, share = 0) => nr * 1000 + Math.min(999, Math.round(share * 
 
 /** `label`: the title; `lang`: its language, as the seller says; `store`: keeps how large a dot of this screen is. */
 export async function reader(L, t, blob, { label, lang = "", store = null, signal = null, place = 0, setPlace = () => {} }) {
+  if (signal?.aborted) throw Object.assign(new Error("left"), { code: "aborted" });
   const file = reading(blob);
   // Whoever leaves meanwhile does not leave a worker behind.
   signal?.addEventListener("abort", () => file.close(), { once: true });

@@ -31,7 +31,10 @@ async function through(browser, net, found, look, languages, shots) {
     if (!look) return;
     await js(`window.__look ??= (${tools})(), true`);
     await pause(150);
+    // The look doubles words again and again; afterwards they are as they were.
+    await js(`(() => { const w = document.createTreeWalker(document.querySelector(".screen.on"), 4); window.__words_were = []; while (w.nextNode()) __words_were.push([w.currentNode, w.currentNode.nodeValue]); })()`);
     await look(p, `${name}, filled`, blank);
+    await js(`__words_were.forEach(([n, was]) => { n.nodeValue = was; })`);
   };
   const works = "#library-works", open = async (nr) => { await p.go("library"); await until(`document.querySelectorAll("${works} li").length === 7`, "the made-up works"); await press(`document.querySelectorAll("${works} li button")[${nr}]`); };
   /** Pressed by a hand: only then does a browser let sound begin. */

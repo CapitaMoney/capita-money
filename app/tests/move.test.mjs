@@ -171,8 +171,10 @@ test("no host there: said, and the question stays for the next look; sellers loo
   await p.move.round(); await p.move.round();
   assert.equal(answers(), 1);
   p.clock.now += 601;
+  let many = [5, 5, 2];
+  p.module.answerAgain = () => many.shift() ?? 0;
   await p.move.round();
-  assert.equal(answers(), 2);
+  assert.equal(answers(), 4, "as long as there are more");
   assert.deepEqual(await phone(relay()).move.calls.askSellers(), { asked: 0 });
 });
 
@@ -182,10 +184,11 @@ test("another phone has asked since, or the clock is wrong: said, and one can as
   const p = phone(relay(), { sales, rust: { takeAgain: () => null, putAgain: () => hosts } });
   assert.deepEqual(await p.move.calls.askSellers(), { asked: 1 });
   p.clock.now += 86_401;
-  hosts = [{ code: "net" }, { code: "outdated" }];
+  hosts = [{ code: "net" }, {}];
   await p.move.look();
-  assert.deepEqual(open(p), [id(2)], "one host is silent: it may still have the question");
-  hosts = [{ code: "outdated" }];
+  assert.deepEqual(open(p), [id(2)], "one host has it");
+  p.clock.now += 86_401;
+  hosts = [{ code: "net" }, { code: "outdated" }];
   await p.move.look();
   assert.deepEqual(await p.move.calls.lost(), { all: 1, asked: 0 });
   await assert.rejects(p.move.calls.askSellers(), { code: "asked-there" });
@@ -198,5 +201,6 @@ test("the sizes fit the box of the service, and the largest bag", () => {
   const rust = (file, name) => Number(eval(new RegExp(`${name}: usize = ([\\d *]+);`).exec(readFileSync(new URL(`../../${file}`, import.meta.url), "utf8"))[1]));
   assert.ok(Math.ceil(PIECE / 3) * 4 + 2 <= rust("services/issuer/src/relay.rs", "MAX_WORD"));
   const most = Number(/const MOST = (\d+)/.exec(readFileSync(new URL("../features/market/move.js", import.meta.url), "utf8"))[1]);
+  assert.equal(rust("crates/capita-market/src/phone/moving.rs", "AT_ONCE"), 5);
   assert.ok(most * PIECE > rust("crates/capita-market/src/phone/moving.rs", "MAX_BAG") + 4096);
 });

@@ -109,7 +109,7 @@ export function install(core) {
   let bring = null;
   const beside = (screen) => async () => {
     bring ??= import("./bring.js").then((m) => m.bringing({ ...ctx, share: SHARE }));
-    const { render } = await bring;
+    const { render } = await bring.catch((e) => { bring = null; throw e; });
     if (core.shows(screen)) render[screen]();
   };
 
@@ -144,7 +144,7 @@ export function install(core) {
     for (const n of ["sold", "wrong", "sent"]) news(n, null);
     ctx.drafts.close().then(dropDrafts).catch(() => {});
     for (const s of [buy, own, sell, fast, file]) s.forget();
-    bring?.then((b) => b.forget());
+    bring?.then((b) => b.forget(), () => {});
   }
   const leavePlay = async () => { const was = played; played = null; await (await was?.catch(() => null))?.leave(); };
   bus.on("core.account.gone", async () => { forget(); await leavePlay(); });

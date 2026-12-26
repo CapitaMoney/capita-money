@@ -254,15 +254,55 @@ fn a_book_that_wants_to_stop_the_app() {
         let parts = body(&format!("<div><p>{one}</p></div>"));
         assert!(parts.len() > 3);
         for p in &parts {
-            assert!(
-                p.len() < 310_000 && count(p, "<b>") <= 20_002,
-                "{}",
-                p.len()
-            );
+            assert!(p.len() < 190_000 && count(p, "<b>") <= 6_002, "{}", p.len());
             assert!(p.starts_with("<div><p>") && p.ends_with("</p></div>"));
         }
         let letter = if one.contains("word") { "word" } else { "x" };
         assert_eq!(count(&parts.concat(), letter), count(&one, letter));
+    }
+    // Cells that reach down take their columns in every row they reach.
+    let deep = "<tr><td colspan=\"60\" rowspan=\"3\">a</td></tr>".repeat(4);
+    let deep = body(&format!("<table>{deep}</table>"));
+    assert_eq!(count(&deep[0], "<td"), 2, "{deep:?}");
+    // A browser opens each of these again in every paragraph.
+    let dress: String = (0..100).map(|n| format!("<b lang=\"a{n}\">")).collect();
+    let ends = "</b>".repeat(100);
+    for p in body(&format!("<p>{dress}{}{ends}</p>", "<p>x</p>".repeat(5_000))) {
+        assert!(count(&p, "<p>") < 80);
+    }
+    // One picture a million times is no million pages; a large drawing has
+    // its page for itself, and words in the place of a picture are cut.
+    let lines = "<path d=\"M0 0\"/>".repeat(15_000);
+    let drawn = format!("<svg>{lines}</svg><p>a</p>").repeat(3);
+    assert_eq!(body(&drawn).len(), 4);
+    let instead = body(&format!("<p><img alt=\"{}\"/></p>", "x".repeat(900_000)));
+    assert!(instead.concat().len() < 2_100);
+    // No book has so many pages.
+    let pages = "<p>a</p><svg><g/></svg>".repeat(4_000);
+    assert!(body(&pages).len() < 10);
+}
+
+#[test]
+fn what_is_cut_goes_on_as_it_was() {
+    // The numbers of a list, its language and its direction.
+    let entry = |n: usize| format!("<li>{n} {}</li>", "word ".repeat(2_000));
+    let list: String = (1..=100).map(entry).collect();
+    let parts = body(&format!(
+        "<div dir=\"rtl\" lang=\"he\"><ol start=\"5\">{list}</ol></div>"
+    ));
+    assert!(parts.len() > 2);
+    for p in &parts {
+        assert!(
+            p.starts_with("<div lang=\"he\" dir=\"rtl\"><ol start=\""),
+            "{}",
+            &p[..80]
+        );
+        // The first whole entry has the number it had.
+        let (_, rest) = p.split_once("start=\"").unwrap();
+        let start: usize = rest.split('"').next().unwrap().parse().unwrap();
+        let first = p.split("<li>").nth(1).unwrap();
+        let said: usize = first.split(' ').next().unwrap().parse().unwrap();
+        assert_eq!(said + 4, start);
     }
 }
 

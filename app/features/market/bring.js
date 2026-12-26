@@ -119,9 +119,8 @@ export function bringing(ctx) {
   }
   $("#bring-ask").addEventListener("click", async () => {
     const done = await L.step($("#bring-ask"), $("#bring-lost"), async () => (await engine()).askSellers(), t("Asking …"));
-    if (!done) return;
-    ctx.active(); // from now on the app looks for the answers by itself
-    if (core.shows("bring")) lost();
+    ctx.active(); // from now on the app looks for the answers by itself, also when no host was there just now
+    if (done && core.shows("bring")) lost();
   });
 
   $("#bring-show").addEventListener("click", get);

@@ -9,7 +9,7 @@
 //! picture becomes a number, and the app puts it in. The app shows the
 //! result in a closed-off frame all the same.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Cursor;
 
 use capita_safe::epub::readable;
@@ -23,13 +23,14 @@ use serde::Serialize;
 /// an old phone sets no whole novel at once.
 const LONG: usize = 60_000;
 /// It is ended in the middle of whatever stands there once it has so many:
-/// one endless paragraph would hold up the whole app.
-const FULL: usize = 4 * LONG;
+/// one endless paragraph would hold up the whole app. (Safari's engine takes
+/// four times as long for twice as much without a blank.)
+const FULL: usize = 2 * LONG;
 /// Elements of a page, in the same two steps.
 const MANY: usize = 5_000;
-const CROWDED: usize = 4 * MANY;
+const CROWDED: usize = 6_000;
 /// Columns of a table; what stands further to the side keeps its words.
-const COLUMNS: u32 = 100;
+const COLUMNS: usize = 100;
 /// Cells after which a table goes on in another one, at the end of a row: a
 /// browser counts every column against every row.
 const CELLS: usize = 2_000;
@@ -48,6 +49,10 @@ const TITLE: usize = 200;
 const DOTS: u64 = 32 * 1024 * 1024;
 /// Most pictures of a book.
 const PICTURES: usize = 5_000;
+/// Most pages of the reader for one book.
+const PARTS: usize = 5_000;
+/// Longest words in the place of a picture (letters).
+const INSTEAD: usize = 2_000;
 
 /// A line of the list of contents.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -420,13 +425,17 @@ fn contents(path: &str, bytes: &[u8]) -> Result<Vec<Entry>, Refusal> {
 
 /// What becomes of an element that is open.
 enum Open {
-    /// It is written.
-    Kept(&'static str),
+    /// It is written: its name, its language and direction, and for a list
+    /// with numbers the next one.
+    Kept(&'static str, String, u32),
     /// It is not, its words are.
     Passed,
     /// The same, and it was a table in a table.
     Inner,
 }
+
+/// Elements a browser opens again in every paragraph that begins inside them.
+const DRESS: &[&str] = &["b", "code", "em", "i", "s", "small", "strong", "u"];
 
 /// The parts of a table.
 const TABLED: &[&str] = &["caption", "tbody", "td", "tfoot", "th", "thead", "tr"];
@@ -455,8 +464,10 @@ struct Pen<'a> {
     stands: HashMap<usize, usize>,
     /// The pictures that are in, by the name of their piece.
     shown: HashMap<String, Option<usize>>,
-    /// How many dots each of them has.
-    sizes: HashMap<usize, u64>,
+    /// What each of them costs to show: dots, or the elements of a drawing.
+    costs: Vec<(u64, usize)>,
+    /// Those on this page: it holds the dots of each only once.
+    here: BTreeSet<usize>,
     page: String,
     /// The page has words or a picture.
     filled: bool,
@@ -464,10 +475,13 @@ struct Pen<'a> {
     /// Elements and dots of pictures on this page.
     tags: usize,
     dots: u64,
-    /// Tables that are open, columns in this row, cells in this table.
+    /// Tables that are open, and cells in this one.
     tables: usize,
-    columns: u32,
     cells: usize,
+    /// The next column of this row, and how many rows each column is still
+    /// taken by a cell from further up.
+    column: usize,
+    taken: [u32; COLUMNS],
 }
 
 impl Pen<'_> {
@@ -496,29 +510,39 @@ impl Pen<'_> {
                     return None;
                 }
             }
-            self.sizes.insert(self.book.pictures.len(), dots);
-            self.book.pictures.push(Picture {
-                mime,
-                bytes: b.clone(),
-            });
-            self.book.pictures.len().checked_sub(1)
+            Some(self.add(mime, b.clone(), dots))
         });
         self.book.left_out |= n.is_none();
         self.shown.insert(name.to_owned(), n);
         n
     }
 
+    /// One more picture, and its number.
+    fn add(&mut self, mime: &'static str, bytes: Vec<u8>, dots: u64) -> usize {
+        // A drawing is drawn anew wherever it stands.
+        let drawn = match mime {
+            "image/svg+xml" => bytes.iter().filter(|b| **b == b'<').count(),
+            _ => 0,
+        };
+        self.costs.push((dots, drawn));
+        self.book.pictures.push(Picture { mime, bytes });
+        self.book.pictures.len().saturating_sub(1)
+    }
+
     fn img(&mut self, n: Option<usize>, alt: &str) {
+        let alt: String = alt.chars().take(INSTEAD).collect();
         let Some(n) = n else {
-            self.words(alt, false);
+            self.words(&alt, false);
             return;
         };
         self.filled = true;
-        self.tags = self.tags.saturating_add(1);
-        let dots = self.sizes.get(&n).copied().unwrap_or_default();
-        self.dots = self.dots.saturating_add(dots);
+        let (dots, drawn) = self.costs.get(n).copied().unwrap_or_default();
+        self.tags = self.tags.saturating_add(drawn).saturating_add(1);
+        if self.here.insert(n) {
+            self.dots = self.dots.saturating_add(dots);
+        }
         self.page.push_str(&format!("<img data-n=\"{n}\" alt=\""));
-        escape_value(alt, &mut self.page);
+        escape_value(&alt, &mut self.page);
         self.page.push_str("\">");
     }
 
@@ -543,12 +567,17 @@ impl Pen<'_> {
     fn turn(&mut self) -> Result<(), Refusal> {
         let page = core::mem::take(&mut self.page);
         (self.tags, self.dots, self.cells) = (0, 0, 0);
+        self.taken = [0; COLUMNS];
+        self.here.clear();
         self.all = self.all.saturating_add(page.len());
         if page.len() > LONGEST || self.all > ALL {
             return Err(Refusal::too_much("letters in a book"));
         }
         if core::mem::take(&mut self.filled) {
             self.book.parts.push(page);
+        }
+        if self.book.parts.len() > PARTS {
+            return Err(Refusal::too_much("pages in a book"));
         }
         Ok(())
     }
@@ -564,17 +593,27 @@ impl Pen<'_> {
 
     fn shut(&mut self, open: &[Open]) {
         for o in open.iter().rev() {
-            if let Open::Kept(name) = o {
+            if let Open::Kept(name, ..) = o {
                 self.page.push_str(&format!("</{name}>"));
             }
         }
     }
 
     fn again(&mut self, open: &[Open]) {
-        for o in open {
-            if let Open::Kept(name) = o {
-                self.page.push_str(&format!("<{name}>"));
+        for (n, o) in open.iter().enumerate() {
+            let Open::Kept(name, say, next) = o else {
+                continue;
+            };
+            self.tags = self.tags.saturating_add(1);
+            self.page.push_str(&format!("<{name}{say}"));
+            if *name == "ol" {
+                // The entry that is cut goes on under its number.
+                let more = open.iter().skip(n.saturating_add(1));
+                let entry = more.clone().any(|o| matches!(o, Open::Kept("li", ..)));
+                let next = next.saturating_sub(entry.into());
+                self.page.push_str(&format!(" start=\"{next}\""));
             }
+            self.page.push('>');
         }
     }
 
@@ -606,30 +645,58 @@ impl Pen<'_> {
         if !TABLED.contains(&name) || self.tables == 0 {
             return true;
         }
-        if name == "tr" {
-            self.columns = 0;
+        if self.tables > 1 {
+            return false;
         }
-        if matches!(name, "td" | "th") {
-            let wide = tag.get("colspan").and_then(number).unwrap_or(1).max(1);
-            self.columns = self.columns.saturating_add(wide);
-            self.cells = self.cells.saturating_add(1);
+        match name {
+            "tr" => {
+                self.column = 0;
+                self.taken.iter_mut().for_each(|t| *t = t.saturating_sub(1));
+            }
+            "td" | "th" => {
+                let many = |key| tag.get(key).and_then(number).filter(|n| *n <= 1_000);
+                let wide = many("colspan").unwrap_or(1).max(1) as usize;
+                let high = many("rowspan").unwrap_or(1).max(1);
+                self.cells = self.cells.saturating_add(1);
+                // It stands in the next column no cell from further up takes.
+                let free = self.taken.iter().skip(self.column).position(|t| *t == 0);
+                let from = self.column.saturating_add(free.unwrap_or(COLUMNS));
+                self.column = from.saturating_add(wide);
+                let Some(over) = self.taken.get_mut(from..self.column) else {
+                    return false;
+                };
+                over.iter_mut().for_each(|t| *t = high.max(*t));
+            }
+            // A cell ends with the group of its row.
+            _ => self.taken = [0; COLUMNS],
         }
-        self.tables == 1 && self.columns <= COLUMNS
+        true
+    }
+
+    /// An empty place, for what is not written itself.
+    fn anchor(&mut self, tag: &Tag, path: &str) {
+        if let Some(n) = self.mark(tag, path) {
+            self.page.push_str(&format!("<span id=\"m{n}\"></span>"));
+        }
     }
 
     /// The attributes that stay: what language it is, which way it runs,
-    /// how a table and a list go.
-    fn attributes(&mut self, tag: &Tag, name: &str, path: &str) {
+    /// how a table and a list go. Answers the first two, which hold on the
+    /// next page too.
+    fn attributes(&mut self, tag: &Tag, name: &str, path: &str) -> String {
+        let mut all = String::new();
         let mut say = |key: &str, value: &str| {
-            self.page.push_str(&format!(" {key}=\""));
-            escape_value(value, &mut self.page);
-            self.page.push('"');
+            all.push_str(&format!(" {key}=\""));
+            escape_value(value, &mut all);
+            all.push('"');
+            all.len()
         };
+        let mut both = 0;
         if let Some(lang) = tag.get("lang").and_then(language) {
-            say("lang", &lang);
+            both = say("lang", &lang);
         }
         if let Some(dir @ ("ltr" | "rtl" | "auto")) = tag.get("dir") {
-            say("dir", dir);
+            both = say("dir", dir);
         }
         let numbers: &[&str] = match name {
             "td" | "th" => &["colspan", "rowspan"],
@@ -638,13 +705,21 @@ impl Pen<'_> {
             _ => &[],
         };
         for key in numbers {
-            if let Some(n) = tag.get(key).and_then(number).filter(|n| *n <= 1_000) {
+            let most = if name.starts_with('t') {
+                1_000
+            } else {
+                1_000_000
+            };
+            if let Some(n) = tag.get(key).and_then(number).filter(|n| *n <= most) {
                 say(key, &n.to_string());
             }
         }
+        self.page.push_str(&all);
+        all.truncate(both);
         if let Some(n) = self.mark(tag, path) {
             self.page.push_str(&format!(" id=\"m{n}\""));
         }
+        all
     }
 
     /// The number of the place, if the list of contents leads here.
@@ -668,7 +743,8 @@ impl Pen<'_> {
         let mut svg: Option<Svg> = None;
         self.tables = 0;
         walk(readable(bytes)?.as_bytes(), &mut |part| {
-            if svg.is_none() && self.is_full() {
+            // (Not before an end: that would leave something empty behind.)
+            if svg.is_none() && !matches!(part, Part::Close) && self.is_full() {
                 self.cut(&open)?;
             }
             if svg.is_some() {
@@ -707,30 +783,49 @@ impl Pen<'_> {
                             Some("table") if self.tables > 0 => {
                                 self.tables = self.tables.saturating_add(1);
                                 self.page.push(' ');
+                                self.anchor(tag, path);
                                 open.push(Open::Inner);
                             }
                             Some(kept) if !self.in_grid(tag, kept) => {
                                 self.page.push(' ');
+                                self.anchor(tag, path);
                                 open.push(Open::Passed);
                             }
                             Some(kept) => {
-                                self.tags = self.tags.saturating_add(1);
+                                let dress =
+                                    |o: &&Open| matches!(o, Open::Kept(n, ..) if DRESS.contains(n));
+                                let again = open.iter().filter(dress).count();
+                                // (Words over words are the dearest to set.)
+                                let own = if kept == "ruby" { 4 } else { 1 };
+                                self.tags = self.tags.saturating_add(again).saturating_add(own);
                                 if kept == "table" {
                                     self.tables = 1;
-                                    (self.columns, self.cells) = (0, 0);
+                                    (self.cells, self.taken) = (0, [0; COLUMNS]);
                                 }
                                 self.page.push('<');
                                 self.page.push_str(kept);
-                                self.attributes(tag, kept, path);
+                                let say = self.attributes(tag, kept, path);
                                 self.page.push('>');
+                                if matches!(kept, "br" | "hr") {
+                                    open.push(Open::Passed);
+                                    return Ok(());
+                                }
                                 pre = pre.saturating_add(usize::from(kept == "pre"));
-                                open.push(Open::Kept(kept));
+                                let count = |key| tag.get(key).and_then(number);
+                                if kept == "li" {
+                                    let list = open.iter_mut().rev();
+                                    let next = list.into_iter().find_map(|o| match o {
+                                        Open::Kept("ol" | "ul", _, next) => Some(next),
+                                        _ => None,
+                                    });
+                                    if let Some(next) = next {
+                                        *next = count("value").unwrap_or(*next).saturating_add(1);
+                                    }
+                                }
+                                open.push(Open::Kept(kept, say, count("start").unwrap_or(1)));
                             }
                             None => {
-                                // a place that is only an empty anchor
-                                if let Some(n) = self.mark(tag, path) {
-                                    self.page.push_str(&format!("<span id=\"m{n}\"></span>"));
-                                }
+                                self.anchor(tag, path);
                                 open.push(Open::Passed);
                             }
                         },
@@ -738,39 +833,36 @@ impl Pen<'_> {
                 }
                 Part::Close => {
                     let name = match open.pop() {
-                        Some(Open::Kept(name)) => name,
+                        Some(Open::Kept(name, ..)) => name,
                         Some(Open::Inner) => {
                             self.tables = self.tables.saturating_sub(1);
                             return Ok(());
                         }
                         _ => return Ok(()),
                     };
-                    if !matches!(name, "br" | "hr") {
-                        self.page.push_str(&format!("</{name}>"));
-                    }
+                    self.page.push_str(&format!("</{name}>"));
                     pre = pre.saturating_sub(usize::from(name == "pre"));
                     if name == "table" {
                         self.tables = 0;
                     }
-                    let from = open.iter().rposition(|o| matches!(o, Open::Kept("table")));
+                    let from = open
+                        .iter()
+                        .rposition(|o| matches!(o, Open::Kept("table", ..)));
                     if let Some(table) = from.and_then(|n| open.get(n..)) {
                         // The rest of the rows stand in a table of their own.
                         if name == "tr" && self.cells > CELLS {
                             self.shut(table);
                             self.again(table);
-                            self.cells = 0;
+                            (self.cells, self.taken) = (0, [0; COLUMNS]);
                         }
                     }
-                    let loose = |o: &Open| matches!(o, Open::Passed | Open::Kept("div"));
+                    let loose = |o: &Open| matches!(o, Open::Passed | Open::Kept("div", ..));
                     let ends = matches!(name, "p" | "div" | "ul" | "ol" | "table" | "blockquote");
                     if ends
                         && (self.page.len() > LONG || self.tags > MANY)
                         && open.iter().all(loose)
                     {
-                        let boxes = open.iter().filter(|o| matches!(o, Open::Kept(_))).count();
-                        self.page.push_str(&"</div>".repeat(boxes));
-                        self.turn()?;
-                        self.page.push_str(&"<div>".repeat(boxes));
+                        self.cut(&open)?;
                     }
                 }
             }
@@ -808,13 +900,8 @@ impl Pen<'_> {
                     }
                     let room = self.book.pictures.len() < PICTURES;
                     self.book.left_out |= !room;
-                    let n = room.then_some(self.book.pictures.len());
-                    if room {
-                        self.book.pictures.push(Picture {
-                            mime: "image/svg+xml",
-                            bytes: done.out.into_bytes(),
-                        });
-                    }
+                    let bytes = done.out.into_bytes();
+                    let n = room.then(|| self.add("image/svg+xml", bytes, 0));
                     self.img(n, &alt);
                     return Ok(());
                 }
@@ -953,15 +1040,17 @@ pub(crate) fn book(bytes: &[u8]) -> Result<Book, Refusal> {
         marks,
         stands: HashMap::new(),
         shown: HashMap::new(),
-        sizes: HashMap::new(),
+        costs: Vec::new(),
+        here: BTreeSet::new(),
         page: String::new(),
         filled: false,
         all: 0,
         tags: 0,
         dots: 0,
         tables: 0,
-        columns: 0,
         cells: 0,
+        column: 0,
+        taken: [0; COLUMNS],
     };
     let mut begins: HashMap<&str, usize> = HashMap::new();
     for name in &about.order {

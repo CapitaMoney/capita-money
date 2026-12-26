@@ -20,10 +20,10 @@ const MOST = 2200;
 const PATIENCE = 540, STALLED = 60;
 /** After so long a piece is asked for once more: an answer of the service may have got lost, and with it the word. */
 const MISSED = 8;
-/** Letters of what the app adds to a hand-over; the Rust side takes a mebibyte (`MAX_BESIDE`). */
+/** Bytes of what the app adds to a hand-over; the Rust side takes a mebibyte (`MAX_BESIDE`). */
 const BESIDE = 900_000;
-/** How often sellers' phones are looked for, and how often a question is given to the hosts anew (seconds). */
-const EVERY = 600, ANEW = 86_400;
+/** How often sellers' phones are looked for, and how many they answer in one go (`AT_ONCE` in moving.rs), and how often a question is given to the hosts anew (seconds). */
+const EVERY = 600, AT_ONCE = 5, ANEW = 86_400;
 /** While a question is open, the app looks for answers by itself this often: it has to load the module for it. */
 const SELDOM = 3600;
 
@@ -44,7 +44,7 @@ export function moving({ D, ask, read, kept, keep, me, standing, beside, arrived
   /** Said as what it is between two phones: what the Rust side refuses is the other one's account, or no true word. */
   const between = (e) => {
     if (["other-purchase", "key", "signature"].includes(e?.code)) throw fail("not-yours");
-    throw { malformed: fail("no-answer"), gone: fail("nothing-here"), "too-much": fail("nothing-here") }[e?.code] ?? e;
+    throw { malformed: fail("no-answer"), gone: fail("nothing-here") }[e?.code] ?? e;
   };
   const stop = (signal) => { if (signal?.aborted) throw fail("aborted"); };
   /** Once more after a break of the network; the same word in the same slot is the same. */
@@ -80,7 +80,7 @@ export function moving({ D, ask, read, kept, keep, me, standing, beside, arrived
         if (hosts.some((h) => !h.code)) left[order] = { seller, told: now() };
         // Another phone of this person has asked since, and gets the answer.
         // Whoever wants it here asks anew.
-        else if (every(hosts, "outdated")) { delete left[order]; why = "asked-there"; } else why = every(hosts, "malformed") ? "clock" : "net";
+        else if (hosts.some((h) => h.code === "outdated")) { delete left[order]; why = "asked-there"; } else why = every(hosts, "malformed") ? "clock" : "net";
       } catch (e) {
         // The ledger does not know it any more, or it was given back; „gone": nothing was signed on this phone.
         if (["not-bought", "other-purchase", "gone"].includes(e.code)) delete left[order];
@@ -98,7 +98,7 @@ export function moving({ D, ask, read, kept, keep, me, standing, beside, arrived
       await look();
       if (now() - looked < EVERY) return;
       looked = now();
-      await ask("answerAgain", me());
+      while (await ask("answerAgain", me()) >= AT_ONCE);
     },
     look,
     /** Orders whose sellers were asked again, if it is time to look. */
@@ -165,7 +165,7 @@ export function moving({ D, ask, read, kept, keep, me, standing, beside, arrived
           give: async ({ tell = () => {}, signal } = {}) => {
             // Titles and places are an extra: what has no room stays.
             let words, some = orders;
-            while ((words = JSON.stringify(await beside(some))).length > BESIDE) some = some.slice(0, Math.floor(some.length / 2));
+            while (new TextEncoder().encode(words = JSON.stringify(await beside(some))).length > BESIDE) some = some.slice(0, Math.floor(some.length / 2));
             const { challenge, count, left } = await read("giveBag", me(), D.keyRaw(), box, asked, JSON.stringify(orders), words).catch(between);
             stop(signal);
             const proof = await D.prove(fromHex(challenge), "Hand over your purchases");

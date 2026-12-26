@@ -40,6 +40,9 @@ pub const MAX_BAG: usize = 6 * 1024 * 1024;
 /// Questions about one order a seller's phone tries, the newest first: a host
 /// may add false ones.
 const TRIED: usize = 8;
+/// Questions answered in one go: what was answered is only safe once the call
+/// is over, for the app writes its store down then.
+pub const AT_ONCE: usize = 5;
 /// Answered questions a seller's phone remembers.
 const REMEMBERED: usize = 5_000;
 /// How far ahead of this phone's clock a question may be (seconds).
@@ -426,7 +429,8 @@ impl<T: Transport, K: Keep> Phone<T, K> {
     }
 
     /// The seller's side: answers buyers who ask for a key again, each
-    /// question once. Answers how many were answered now. What cannot be
+    /// question once, [`AT_ONCE`] in one go. Answers how many were answered
+    /// now; if so many, there may be more. What cannot be
     /// answered yet (not sent, the ledger is not there, the key is on
     /// another phone) is looked at again the next time.
     ///
@@ -453,6 +457,9 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         let mut done: usize = 0;
         for (order, mut those) in asked {
             // No host has checked them for this phone: the newest that holds.
+            if done >= AT_ONCE {
+                break;
+            }
             those.sort_by_key(|a| core::cmp::Reverse(a.word.at));
             for again in those.into_iter().take(TRIED) {
                 let digest = blake2_256(&again.to_bytes()?);
