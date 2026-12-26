@@ -82,7 +82,7 @@ const buying = `
       <button class="btn small" id="offer-more">All offers of this seller</button>
       <button class="btn small" id="offer-hide">Hide this seller</button>
     </div>
-    <details class="more" id="offer-more" hidden><summary aria-label="More">…</summary><div><button class="btn small" id="offer-report" data-lock="report">Report</button></div></details>
+    <details class="dots" id="offer-menu" hidden><summary aria-label="More">…</summary><div><button class="btn small" id="offer-report" data-lock="report">Report</button></div></details>
     <p class="fine" id="offer-reported" hidden>You reported this. It is hidden on this phone.</p>
     <div class="grow"></div>
     <p class="fine" id="offer-note" role="status"></p>
@@ -237,7 +237,7 @@ const buying = `
     <div class="shown" id="viewer-shown"></div>
     <button class="btn small" id="viewer-larger" hidden></button>
     <p class="fine" id="viewer-hosts" hidden></p>
-    <details class="more" id="viewer-more" hidden><summary aria-label="More">…</summary><div><button class="btn small" id="viewer-report" data-lock="report">Report</button></div></details>
+    <details class="dots" id="viewer-menu" hidden><summary aria-label="More">…</summary><div><button class="btn small" id="viewer-report" data-lock="report">Report</button></div></details>
     <div class="grow"></div>
     <div class="row" id="viewer-do" hidden>
       <button class="btn small" id="viewer-save">Save a copy</button>
@@ -274,7 +274,7 @@ const buying = `
       <button class="btn small" id="player-save">Save a copy</button>
       <button class="btn small" id="player-off">Take it off this phone</button>
     </div>
-    <details class="more" id="player-more" hidden><summary aria-label="More">…</summary><div><button class="btn small" id="player-report" data-lock="report">Report</button></div></details>
+    <details class="dots" id="player-menu" hidden><summary aria-label="More">…</summary><div><button class="btn small" id="player-report" data-lock="report">Report</button></div></details>
   </section>
 
   <section class="screen" data-screen="ticket">

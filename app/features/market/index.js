@@ -79,7 +79,7 @@ export function install(core) {
   const hidden = async () => (await bus.emit("report.hidden").catch(() => []))[0] ?? null;
   /** A „…" beside a thing: shows where reports can be made, and says what is meant. */
   function reportMenu(id, subject) {
-    const menu = document.querySelector(`#${id}-more`);
+    const menu = document.querySelector(`#${id}-menu`);
     menu.hidden = !subject;
     menu.open = false;
     document.querySelector(`#${id}-report`).onclick = subject && (() => { menu.open = false; bus.emit("report.about", subject()).catch(() => {}); });
