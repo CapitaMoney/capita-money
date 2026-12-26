@@ -13,10 +13,10 @@ Rule 45: the main thing at the start is a full shop. Whoever empties a cellar ha
 |---|---|---|
 | the number (EAN-13, EAN-8, UPC-A, ISBN-10 and -13, GS1 Digital Link in a QR code) | the number; from an open collection the name, brand, amount, title and author | reading: on the phone. The name: a question with the number alone, switched off |
 | the photo | six names to tap, each with its category | on the phone |
-| taps | condition ("like new" to "for spare parts"), usual round prices | on the phone |
+| taps | condition ("As good as new" to "Needs repair"), usual round prices | on the phone |
 The price recommendation of rule 2 stays where it was. No word is written into the form by the picture model by itself: it proposes, a tap takes. What somebody typed is never overwritten.
 
-**Our own reader of barcodes** (`codes.js`, plain JavaScript, no dependency). Phones that have one of their own (`BarcodeDetector`) use that; iPhones and Firefox do not. A number counts only with its check digit, and from the camera only when it was seen twice.
+**Our own reader of barcodes** (`codes.js`, plain JavaScript, no dependency). Phones that have one of their own (`BarcodeDetector`) use that; iPhones and Firefox do not. A number counts only with its check digit and when two lines through the picture (three for the short code) say the same.
 
 **A small picture model of our own making to run, not to train.** TinyCLIP ViT-8M/16 (Microsoft, MIT licence, trained on YFCC15M), the picture half alone, a byte per weight: 8.5 MB. `crates/capita-picture` reckons it (own Rust code, no dependency, 59 kB as WebAssembly); `tools/picture-model/make.py` makes the model and the 139 words from pinned originals. It compares the photo with the words of our own categories (`things.js`), so new words need no training. It comes with the first photo from where the app itself comes from, is not part of the app's first download, does not come at all to somebody who saves data, and leaves the memory after a minute. Without it the form has its categories and names to tap.
 
@@ -32,7 +32,7 @@ The price recommendation of rule 2 stays where it was. No word is written into t
 ## What was measured
 - **The picture model**, 218 free photos of 59 kinds of things (Open Images), the shipped files in Chrome, Firefox and WebKit: the right word first in 61 %, among the six shown in 87 %. About 0.25 s a photo on a PC. The wording of some words was adjusted on the same photos (before: 60 % and 86 %), so other photos may come out a little worse. On a real phone it was not measured; reckoned from its power 0.7–1.1 s on a middling one.
 - **The barcode reader**, 11 real photos with a code (Wikimedia Commons), several on crumpled bags: 10 read from the photo, 7 from a single picture of the camera; none read wrongly. 218 photos without a code: no number seen.
-- **The time**, clicked through in Chrome with a film as the camera, hand times assumed (1.5 s a tap, 0.4 s a letter, 5 s to aim): with a barcode about 20 s, with a photo about 16 s, six taps and no letter each. Assumed hands, not real ones: the count of taps is certain, the seconds are not.
+- **The time**, clicked through in Chrome with a film as the camera, hand times assumed (1.5 s a tap, 0.4 s a letter, 5 s to aim): with a barcode 20 to 22 s, with a photo 15 to 21 s (the longer ones while the PC was busy), six or seven taps and no letter each. Assumed hands, not real ones: the count of taps is certain, the seconds are not.
 
 ## What was checked
 - `app/tests/codes.test.mjs`: codes turned, blurred, in shadow; no number from random stripes.

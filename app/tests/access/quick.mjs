@@ -119,8 +119,11 @@ async function camera(browser, net, found, look, languages) {
   await tap("#quick-shot");
   await rows(2, "the second thing");
   // Photos from the phone: each another thing, unless one says it is the same.
+  await js(`document.querySelector("#quick-list button").focus()`);
+  const stood = await js(`document.activeElement.dataset.at`);
   await js(files("#quick-pick", ["#a33", "#36a", "#383"]));
   await rows(5, "three photos, three things");
+  if (!stood || (await js(`document.activeElement.dataset.at`)) !== stood) wrong("the list takes the keyboard away when something is added");
   await js(`document.querySelectorAll("#quick-list li")[4].querySelector("button").click()`);
   await rows(4, "two photos of one thing");
   await p.type("#quick-number", "123");

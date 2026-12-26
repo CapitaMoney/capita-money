@@ -157,6 +157,8 @@ export function quick(ctx) {
     ids = ids.filter((id) => all.some((d) => d.id === id));
     if (!ids.includes(waits)) waits = null;
     const mine = ids.map((id) => all.find((d) => d.id === id));
+    // A name found later paints anew: whoever stands on a button stays there.
+    const held = document.activeElement?.dataset.at;
     for (const img of $("#quick-list").querySelectorAll("img")) URL.revokeObjectURL(img.src);
     $("#quick-list").replaceChildren(...mine.map((d, i) => {
       const li = L.el("li"), top = L.el("div", "top"), words = L.el("span", "words"), row = L.el("div", "row"), box = L.el("span", "thumb");
@@ -164,12 +166,13 @@ export function quick(ctx) {
       box.append(first ? L.make("img", { alt: "", src: URL.createObjectURL(new Blob([first.bytes])) }) : L.drawing(d.form));
       words.append(L.el("span", "name", title || (near ? t("Perhaps: {name}", { name: t(near[0]) }) : t("No name yet"))), L.el("span", "when", d.more?.number ?? L.category(d.form)));
       top.append(box, words);
-      const act = (w, run) => { const b = L.make("button", { type: "button", className: "btn small", textContent: w }); b.setAttribute("aria-label", `${w}: ${title || t("Thing {n} of {all}", { n: i + 1, all: mine.length })}`); b.addEventListener("click", () => inLine(async () => { await run(); await paint(); $("#quick-title").focus(); })); row.append(b); };
-      if (i > 0) act(t("Same thing as above"), async () => { await drafts.keep(together(mine[i - 1], d, t, rules)); await drafts.drop(d.id); });
-      act(t("Remove"), async () => { await drafts.drop(d.id); heard.delete(d.more?.number); });
+      const act = (at, w, run) => { const b = L.make("button", { type: "button", className: "btn small", textContent: w }); b.dataset.at = `${at} ${d.id}`; b.setAttribute("aria-label", `${w}: ${title || t("Thing {n} of {all}", { n: i + 1, all: mine.length })}`); b.addEventListener("click", () => inLine(async () => { await run(); await paint(); $("#quick-title").focus(); })); row.append(b); };
+      if (i > 0) act("same", t("Same thing as above"), async () => { await drafts.keep(together(mine[i - 1], d, t, rules)); await drafts.drop(d.id); });
+      act("off", t("Remove"), async () => { await drafts.drop(d.id); heard.delete(d.more?.number); });
       li.append(top, row);
       return li;
     }));
+    if (held) [...$("#quick-list").querySelectorAll("button")].find((b) => b.dataset.at === held)?.focus({ preventScroll: true });
     $("#quick-title").hidden = $("#quick-on").hidden = !mine.length || !!one;
     $("#quick-list").hidden = !!one;
     $("#quick-on").textContent = mine.length === 1 ? t("Go on with this thing") : t("Go on with these {n} things", { n: mine.length });
