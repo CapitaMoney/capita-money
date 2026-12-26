@@ -747,7 +747,10 @@ async fn a_gift_is_shown_and_fetched_and_never_sold() {
         ..q()
     };
     assert_eq!(titles(&buys, &cheapest)[0], "Suppentopf");
-    let dearer = Query { min: Some(1), ..q() };
+    let dearer = Query {
+        min: Some(1),
+        ..q()
+    };
     assert_eq!(titles(&buys, &dearer), ["Fahrrad, 26 Zoll"]);
     let prices = tiers(&buys.find(&q()), 1_000);
     assert_eq!(prices.into_iter().collect::<Vec<_>>(), [(100, 1)]);

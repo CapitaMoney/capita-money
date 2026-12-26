@@ -269,7 +269,10 @@ fn a_gift_is_not_sold_and_thanks_for_it_are_no_sale() {
             (cents_of(BUYER), spendable(BUYER)),
             (fetcher - 300, fetcher - 300)
         );
-        assert_eq!(pallet_capita_market::Purchases::<Runtime>::iter().count(), 0);
+        assert_eq!(
+            pallet_capita_market::Purchases::<Runtime>::iter().count(),
+            0
+        );
         assert_eq!(
             pallet_capita::MarketRevenueLast365Days::<Runtime>::get(),
             Amount::from_cents(0)
