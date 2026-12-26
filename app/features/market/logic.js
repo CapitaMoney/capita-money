@@ -90,9 +90,9 @@ export function offerOf(f, id) {
 }
 /** What an offer on the shelf says, back in the form. */
 export function formOf(o) {
-  const { kind, category, title, text, lang, price, age, photos, country, place, pickUp, post, gift, declared, ...keep } = o;
+  const { id, kind, category, title, text, lang, price, age, photos, country, place, pickUp, post, gift, declared, ...keep } = o;
   return {
     kind, category, title, text, lang, price, age, photos, country: country ?? "", place, post, gift: !!gift, declared: false,
-    way: pickUp && post.length ? "both" : post.length ? "post" : "pick-up", keep: { since: keep.since },
+    way: pickUp && post.length ? "both" : post.length ? "post" : "pick-up", keep,
   };
 }

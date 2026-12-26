@@ -134,6 +134,10 @@ const buying = `
       <p class="label">A word from the buyer</p>
       <p class="long" id="order-word"></p>
     </div>
+    <div class="card" id="order-off-card" hidden>
+      <p>It still stands on your shelf. If you had only one, take it down, so that nobody buys it a second time.</p>
+      <button class="btn small" id="order-off">Take it down</button>
+    </div>
     <ul class="notes" id="order-answers"></ul>
     <div class="fields" id="order-say" hidden>
       <label class="label" for="order-text" id="order-text-label"></label>
@@ -223,6 +227,7 @@ const selling = `
       <p class="fine" id="sell-note" role="status"></p>
       <button class="btn primary" id="sell-go" type="submit"></button>
       <button class="btn" id="sell-keep" type="button">Keep it for later</button>
+      <button class="link" id="sell-other" type="button">Something else instead</button>
     </form>
   </section>
 

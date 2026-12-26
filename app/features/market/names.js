@@ -12,6 +12,10 @@ export const CATEGORIES = Object.freeze({
   25: ["thing", "Tools"], 26: ["thing", "Sport and leisure"], 27: ["thing", "Handmade"], 39: ["thing", "Other things"],
   40: ["service", "Languages"], 41: ["service", "Design"], 42: ["service", "Lessons"], 43: ["service", "Computer help"], 44: ["service", "Advice"], 59: ["service", "Other services"],
 });
+/** The doors into the search on the front of the room: [what it asks for, words]. */
+export const DOORS = Object.freeze([["thing", "Things"], ["work", "Files"], ["service", "Online help"], ["gifts", "Given away"], ["corner", "1-cent corner"], ["tickets", "Listening tickets"]]);
+/** Lists with nothing in them. */
+export const NONE = Object.freeze({ orders: "You have not bought anything yet.", sales: "Nothing sold yet." });
 /** What a digital work is besides: only a piece, or not finished. */
 export const LABELS = Object.freeze({ 1: "Snippet", 2: "Outtake", 3: "Demo", 4: "Draft", 5: "Live", 6: "Rehearsal", 7: "Extra" });
 
@@ -72,6 +76,7 @@ export const WHY = Object.freeze({
   "unknown-offer": "Another phone of yours made this offer. Open the sale there.",
   "in-corner": "Only who has shown an ID takes something out of the 1-cent corner.",
   "corner-full": "All your places in the 1-cent corner are taken. The next buyer opens one more.",
+  reader: "This sample needs the reader, which comes with one of the next versions.",
   // files on their way
   empty: "This file is empty or cannot be read.",
   twice: "You have picked this file already.",

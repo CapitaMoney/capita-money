@@ -6,12 +6,10 @@
 // Everybody may look, also without an account. While the market is closed
 // everything is there and the button says „opens later" (the core's lock).
 import { can, ESCROW, linkIn, parseCents } from "./logic.js";
-import { STAGES } from "./names.js";
+import { DOORS, NONE, STAGES } from "./names.js";
 
 /** Offers on the front of the room, and rows of one page of the search. */
 const FRONT = 6, PAGE = 20;
-/** The doors into the search on the front: [what it asks, words]. */
-const DOORS = [["thing", "Things"], ["work", "Files"], ["service", "Online help"], ["gifts", "Given away"], ["corner", "1-cent corner"], ["tickets", "Listening tickets"]];
 const KINDS = ["thing", "work", "service"];
 
 export function buying(ctx) {
@@ -25,7 +23,6 @@ export function buying(ctx) {
 
   let found = null; // the offer that is open: { seller, hash, offer, way }
   let sale = null; // the purchase or sale that is open: { order, number, stage, mine, … }
-  const trail = []; // offers looked at before: out of a package and back
 
   // ------------------------------------------------------------ the front of the room
 
@@ -131,9 +128,8 @@ export function buying(ctx) {
   // ------------------------------------------------------------ an offer
 
   function openOffer(f) {
-    if (core.shows("offer") === "on" && found) trail.push(found);
     found = f;
-    if (core.shows("offer") === "on") paintOffer(); else { trail.length = 0; go("offer"); }
+    if (core.shows("offer") === "on") paintOffer(); else go("offer");
   }
   const isMine = (f) => ctx.me() !== null && f.seller === ctx.me();
   const post = (offer, cc) => offer.post.find((p) => p.to === cc) ?? offer.post.find((p) => p.to === null);
@@ -153,7 +149,7 @@ export function buying(ctx) {
     $("#offer-text").lang = $("#offer-title").lang = offer.lang;
     $("#offer-text").hidden = !offer.text;
     $("#offer-photos").replaceChildren(...(offer.photos.length ? offer.photos : [null]).map((_, i) => L.picture(offer, i)));
-    $("#offer-price").replaceChildren(L.el("span", "", offer.gift ? t("Free") : L.amount(offer.price)), L.el("small", "", offer.gift ? t("{units} are welcome") : "{units}".replace("{units}", W.units)));
+    $("#offer-price").replaceChildren(L.el("span", "", offer.gift ? t("Free") : L.amount(offer.price)), L.el("small", "", offer.gift ? t("{units} are welcome") : W.units));
     $("#offer-line").textContent = L.line(offer);
     $("#offer-ways").replaceChildren(...ways(offer).map(([way, more]) => { const li = L.el("li"), words = L.el("span", "", way); if (more) words.append(L.el("span", "when", more)); li.append(words); return li; }));
     $("#offer-local").textContent = "";
@@ -281,7 +277,7 @@ export function buying(ctx) {
     const waits = (s) => ((s.mine === "sold" ? ["waiting", "complained"] : ["sent"]).includes(s.stage) ? 0 : 1);
     return [...list].sort((a, b) => waits(a) - waits(b)).map((s) => {
       const words = L.el("span", "words");
-      words.append(L.el("span", "name", titleOf(s)), L.el("span", "when", `${t(STAGES[s.stage] ?? "Paid and held")} · ${L.day(s.bought)}`));
+      words.append(L.el("span", "name", titleOf(s)), L.el("span", "when", `${t(STAGES[s.stage] ?? STAGES.waiting)} · ${L.day(s.bought)}`));
       const li = ui.row(() => openSale(s), ...(s.offer ? [L.picture(s.offer)] : []), words, L.el("span", "c", L.amount(s.amount)));
       return li;
     });
@@ -298,7 +294,7 @@ export function buying(ctx) {
     const offers = new Map((await e.own()).map((o) => [o.offer.id, o.offer]));
     return (await e.sales()).filter((s) => s.mine === "sold").map((s) => ({ ...s, offer: offers.get(s.item) ?? null }));
   }
-  const lists = { orders: [bought, "You have not bought anything yet."], sales: [sold, "Nothing sold yet."] };
+  const lists = { orders: [bought, NONE.orders], sales: [sold, NONE.sales] };
   async function paintList(name) {
     const [read, none] = lists[name], note = $(`#${name}-note`);
     note.textContent = t("One moment …");
@@ -357,6 +353,12 @@ export function buying(ctx) {
     }));
   }
   let fits = true;
+  /** A thing is there once: sold, it should not stand on the shelf any more. */
+  const canGoOff = async (e, s) => s.mine === "sold" && s.offer?.kind === "thing" && s.stage !== "refunded" && (await e.own()).some((o) => o.offer.id === s.item);
+  $("#order-off").addEventListener("click", async () => {
+    const of = sale;
+    if (await L.step($("#order-off"), $("#order-note"), async () => (await engine()).end(of.item)) && sale === of) $("#order-off-card").hidden = true;
+  });
   function drawSale() {
     const s = sale, [state, more] = words(s);
     $("#order-title").textContent = titleOf(s);
@@ -376,7 +378,7 @@ export function buying(ctx) {
     $("#order-note").textContent = "";
     $("#order-text").value = "";
     $("#order-answers").replaceChildren();
-    $("#order-address-card").hidden = $("#order-word-card").hidden = true;
+    $("#order-address-card").hidden = $("#order-word-card").hidden = $("#order-off-card").hidden = true;
     fits = of.mine === "sold" ? null : true;
     drawSale();
     try {
@@ -396,6 +398,8 @@ export function buying(ctx) {
       $("#order-word").textContent = got.note;
       if (fits !== true && of.stage === "waiting") $("#order-note").textContent = L.plain({ code: fits === "offer" ? "unknown-offer" : "other-purchase" });
       drawSale();
+      const off = await canGoOff(e, of);
+      if (sale === of) $("#order-off-card").hidden = !off;
     } catch (err) {
       if (sale !== of) return;
       drawSale();
@@ -423,7 +427,7 @@ export function buying(ctx) {
       other.disabled = false;
       if (!now || sale !== of) return;
       Object.assign(sale, typeof now === "object" ? now : {});
-      ctx.look();
+      ctx.lookNow();
       paintSale();
     });
   }
@@ -466,7 +470,7 @@ export function buying(ctx) {
     if (!done) return;
     $("#complaint-text").value = "";
     Object.assign(of, done);
-    ctx.look();
+    ctx.lookNow();
     go("order", true);
   });
 
@@ -474,7 +478,7 @@ export function buying(ctx) {
     openSale,
     bought,
     sold,
-    forget() { found = sale = null; trail.length = 0; ask = { ...EMPTY }; rounds = 0; for (const id of ["#market-new", "#search-list", "#orders-list", "#sales-list"]) $(id).replaceChildren(); },
+    forget() { found = sale = null; ask = { ...EMPTY }; rounds = 0; for (const id of ["#market-new", "#search-list", "#orders-list", "#sales-list"]) $(id).replaceChildren(); },
     render: {
       market: front,
       search: () => { form(); search(); },
