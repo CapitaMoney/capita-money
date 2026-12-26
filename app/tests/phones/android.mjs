@@ -63,6 +63,8 @@ const net = await playNetwork();
 adb("reverse", "tcp:8000", "tcp:8000"); // the phone's localhost:8000 is this computer's
 adb("install", "-r", `${APK}/debug/app-debug.apk`);
 shell("pm", "clear", APP);
+// Selling with the camera asks for it: a person has said yes (else that box lies over all that follows).
+shell("pm", "grant", APP, "android.permission.CAMERA");
 adb("logcat", "-b", "all", "-c");
 start();
 // The money key wants a phone with a lock. An open phone stays open when it gets its PIN.
