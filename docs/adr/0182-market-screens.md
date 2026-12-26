@@ -22,7 +22,7 @@ The engines of the market were there without a screen. The owner's word for the 
 
 **Selling one thing** is one form: photo, name, category, price, where, how it gets to the buyer, a tick that all of it is true. Everything else is folded away or comes only when it is needed (postage only for who sends). Country, place and way are remembered for the next thing. The price has a helper ("Not sure about the price?") that turns an amount in one's own money into {units} by the price level (rule 2). What is typed is kept as a draft first and published then, so that a break loses nothing; many drafts go on the shelf with one confirmation.
 
-**A place for the helpers of task 2.91.** `sell.js` has `fillIn(found, photos)`: it puts what a photo or a barcode told into the open form and overwrites nothing somebody typed. The empty `#sell-start` on top of the form is where their buttons go.
+**Selling quickly** with photo and barcode came with task 2.91: [ADR 0187](0187-quick-listing.md). A photo or a number fills the same form and overwrites nothing somebody typed.
 
 **Given away (rule 45).** An offer can be a gift (`gift`, version 8 of the offer). Its price is only what the giver would like in thanks. It is no sale: the module refuses to order it, the ledger never counts it as a purchase, and the thanks are kudos, a plain payment with the amount filled in and free to change. Only things, picked up in person: a posted gift would need an address, and an address goes to a seller only with a purchase. Any thing on the shelf goes away in one tap, "Given away".
 

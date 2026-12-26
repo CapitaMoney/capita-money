@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Looks at a photo in a worker of its own, so that the camera goes on
-// meanwhile (picture.js, ADR 0187). Message: { n, points } (224 × 224, four
+// meanwhile (eyes.js, ADR 0187). Message: { n, points } (224 × 224, four
 // bytes each) → { n, near: [[English word, category, how sure]] } or
 // { n, stopped }. The module, the model (8.5 MB) and its words are fetched
 // from where the app itself comes from, with the first photo.
