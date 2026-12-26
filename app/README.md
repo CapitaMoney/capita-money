@@ -42,7 +42,10 @@ The app is a small core and features it loads from one list, `features/list.js`.
 | `devices` | devices, adddevice, link | the devices of one account, linking a new one, the main device (ADR 0020) |
 | `helper` | helper | help someone verify: scan their code, then the verify feature checks their document |
 | `network` | network | joining and leaving a test network |
-| `voting` | polls, poll | secret polls on the test network (ADR 0035) |
+| `statistics` | statistics | what the ledger counts itself: three numbers, what people got, curves, members by age (ADR 0184); `page.js` loads with the page |
+| `tour` | tour (+ one card a day on Money) | the guided tour: stops as data in `stops.js`, what was seen stays on the phone (ADR 0184) |
+| `report` | report, reports | reporting an offer, a work, a message, a room or a person: `note.js` writes the signed note, others say „report.about" and ask „report.hidden" (ADR 0184) |
+| `voting` | polls, poll, ratings (handing in the month's ratings of the chat, ADR 0173) | secret polls on the test network (ADR 0035) |
 
 ## Files
 | File | What |

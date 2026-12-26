@@ -89,7 +89,10 @@ export async function rooms(browser, net, found) {
   await tap(".screen.on .btn.primary");
   await at("home");
   if (await see(".screen.on .locked")) wrong("something on Money is still grey after the verification");
-  if (await see("#card")) wrong("the card asks to verify after the verification");
+  // Nothing left to do: the tour has the card now (ADR 0184), and goes for good with one tap.
+  await until(`document.querySelector("#card")?.dataset.note === "tour.next"`, "the card of the tour after the verification");
+  await js(`document.querySelectorAll("#card button")[2].click()`);
+  await until(`document.querySelector("#card").hidden`, "the card of the tour gone for good");
   await tap('.screen.on [data-go="send"]');
   await at("send");
 
