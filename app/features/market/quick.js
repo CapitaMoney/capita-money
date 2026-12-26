@@ -75,8 +75,8 @@ export function quick(ctx) {
   let ids = [];
   /** The one that has a number and waits for its photo. */
   let waits = null;
-  /** The number the camera saw last, not to be taken twice. */
-  let last = null;
+  /** The numbers of this round: the camera, which goes on seeing them, takes each once. Two of the same: typed. */
+  const heard = new Set();
   /** Set when one number is asked for by the open form: what becomes of it. */
   let one = null;
   let eye = null;
@@ -109,8 +109,8 @@ export function quick(ctx) {
   }
 
   function code(n, typed = false) {
-    if (!typed && n === last) return;
-    last = n;
+    if (!typed && heard.has(n)) return;
+    heard.add(n);
     navigator.vibrate?.(40);
     if (one) {
       const then = one;
@@ -119,7 +119,6 @@ export function quick(ctx) {
       return leave();
     }
     inLine(async () => {
-      if (ids.length) { const d = (await drafts.list()).find((x) => x.id === ids.at(-1)); if (d?.more?.number === n && !typed) return; }
       const id = waits = await begin({ number: n });
       await paint();
       say(kindOf(n) === "own" ? t("This number counts only in the shop it comes from. Take a photo.") : t("Number read. Now a photo of it."));
@@ -139,9 +138,19 @@ export function quick(ctx) {
       waits = null;
       await paint();
       say(t("Got it. The next thing?"));
-      later(ctx.lookAt(file, (found) => put(id, found)));
+      later(ctx.lookAt(file, (found) => (found.number ? numbered(id, found.number) : put(id, found))));
     });
   }
+  /** A photo shows a number: the one of the thing just before, then it is another photo of that. */
+  const numbered = (id, n) => inLine(async () => {
+    heard.add(n);
+    const all = await drafts.list(), of = (x) => all.find((d) => d.id === x), [before, d] = [of(ids[ids.indexOf(id) - 1]), of(id)];
+    if (!d || !before || d.more.number || before.more?.number !== n) return put(id, { number: n });
+    await drafts.keep(together(before, d, t, rules));
+    await drafts.drop(id);
+    await paint();
+    say(t("That is the same thing as before."));
+  });
 
   async function paint() {
     const all = await drafts.list().catch(() => []);
@@ -157,7 +166,7 @@ export function quick(ctx) {
       top.append(box, words);
       const act = (w, run) => { const b = L.make("button", { type: "button", className: "btn small", textContent: w }); b.setAttribute("aria-label", `${w}: ${title || t("Thing {n} of {all}", { n: i + 1, all: mine.length })}`); b.addEventListener("click", () => inLine(async () => { await run(); await paint(); $("#quick-title").focus(); })); row.append(b); };
       if (i > 0) act(t("Same thing as above"), async () => { await drafts.keep(together(mine[i - 1], d, t, rules)); await drafts.drop(d.id); });
-      act(t("Remove"), async () => { await drafts.drop(d.id); last = null; });
+      act(t("Remove"), async () => { await drafts.drop(d.id); heard.delete(d.more?.number); });
       li.append(top, row);
       return li;
     }));
@@ -170,7 +179,9 @@ export function quick(ctx) {
   function leave() { one = null; go("sell", true); }
   async function render() {
     const signal = task.run("quick");
-    last = eye = null;
+    eye = null;
+    if (one) heard.clear();
+    $("#quick-list").hidden = !!one;
     $("#quick-title").tabIndex = -1;
     $("#quick-head").textContent = one ? t("Read its barcode") : t("With the camera");
     $("#quick-how").textContent = one ? t("Hold the stripes in front of the camera.") : t("One photo of each thing. If it has a barcode, hold that up first: it is read by itself.");
@@ -222,8 +233,8 @@ export function quick(ctx) {
     /** Opens the camera for one number: `then(found)` hears it, and its name if there is one. */
     readCode(then) { one = then; go("quick"); },
     /** The round is through. */
-    taken() { ids = []; waits = null; },
-    forget() { ids = []; waits = one = last = null; $("#quick-list").replaceChildren(); eyes().then((m) => m.close()).catch(() => {}); },
+    taken() { ids = []; waits = null; heard.clear(); },
+    forget() { ids = []; waits = one = null; heard.clear(); $("#quick-list").replaceChildren(); eyes().then((m) => m.close()).catch(() => {}); },
     render: { quick: render },
   };
 }

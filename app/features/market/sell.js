@@ -75,7 +75,7 @@ export function selling(ctx) {
     $("#sell-where").hidden = !thing;
     // Said before: one line, to be opened by whoever wants it otherwise.
     $("#sell-where").open = !(f.country && (f.way === "post" ? f.post.length : f.way === "pick-up" && f.place.trim()));
-    $("#sell-code").hidden = !thing || !!w.old;
+    $("#sell-code").hidden = !thing || !!w.old || !!w.more.number;
     $("#sell-gift").hidden = !thing || !!w.old;
     for (const b of $("#sell-gift").children) b.setAttribute("aria-pressed", String(!!b.dataset.gift === f.gift));
     $("#sell-prices").hidden = f.gift || !thing;
@@ -283,7 +283,8 @@ export function selling(ctx) {
   // What was missing is said once; whoever goes on writing sees it gone.
   $("#sell-form").addEventListener("input", () => { $("#sell-note").textContent = ""; });
   $("#sell-keep").addEventListener("click", () => L.step($("#sell-keep"), $("#sell-note"), async () => {
-    if (!$("#sell-name").value.trim()) { $("#sell-name").focus(); return false; }
+    // A photo alone is worth keeping too.
+    if (!$("#sell-name").value.trim() && !work.form.photos.length) { $("#sell-name").focus(); return false; }
     const w = work;
     await keep();
     if (series) { series.left.add(w.id); return onward(w); }
@@ -297,6 +298,11 @@ export function selling(ctx) {
     if (series) { series.left.add(w.id); await onward(w); } else leave(t("Thrown away."), w);
   });
 
+  /** A draft as it goes into the form: where it is, as said for the thing before, if it was got ready without that. */
+  function opened(d) {
+    const { country = "", place = "", way } = L.json("last", {}), f = d.form, bare = f.kind === "thing" && !f.place && !f.post.length;
+    return { more: { ...NOTHING }, ...d, form: bare ? { ...f, country: country || f.country, place, way: f.gift ? "pick-up" : way ?? f.way } : f };
+  }
   /** The next thing of the series, or the end of it: one confirmation for all. */
   async function onward(w) {
     if (work !== w || !series) return;
@@ -304,7 +310,7 @@ export function selling(ctx) {
     for (series.at++; series.at < series.ids.length; series.at++) {
       const d = all.find((x) => x.id === series.ids[series.at]);
       if (!d) continue;
-      work = { more: { ...NOTHING }, ...d };
+      work = opened(d);
       await paintForm();
       window.scrollTo(0, 0);
       $("#sell-title").tabIndex = -1;
@@ -323,7 +329,7 @@ export function selling(ctx) {
     const all = await drafts.list(), there = ids.map((id) => all.find((d) => d.id === id)).filter(Boolean);
     if (!there.length) return;
     series = { ids: there.map((d) => d.id), at: 0, declared: false, sure: new Set(), left: new Set() };
-    next = there[0];
+    next = opened(there[0]);
     go("sell");
   }
   $("#sell-form").addEventListener("submit", async (ev) => {
@@ -398,7 +404,7 @@ export function selling(ctx) {
   }
   function draftRow(d) {
     const offer = offerOf(d.form, d.id), first = d.data[0];
-    const li = L.row({ offer: { ...offer, photos: [], post: offer.post ?? [], parts: [] } }, () => { series = null; next = { more: { ...NOTHING }, ...d }; go("sell"); }, d.form.price ? null : "–");
+    const li = L.row({ offer: { ...offer, photos: [], post: offer.post ?? [], parts: [] } }, () => { series = null; next = opened(d); go("sell"); }, d.form.price ? null : "–");
     if (first) li.querySelector(".thumb").replaceChildren(L.make("img", { alt: "", src: URL.createObjectURL(new Blob([first.bytes])) }));
     li.querySelector(".name").textContent = d.form.title.trim() || t("No name yet");
     return li;
