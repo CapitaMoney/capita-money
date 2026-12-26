@@ -1,6 +1,6 @@
 # ADR 0151 – Upload tool: many digital works on sale in one go
 
-Status: built 2026-12-25 (task 2.78), engine only. No screen (they come with task 2.56), nothing switched on, the market stays closed. Rules 13, 27, 28, 37. Builds on [ADR 0090](0090-market-offers.md) (offers), [ADR 0058](0058-registry-of-works.md) (registry), [ADR 0130](0130-large-files.md) (locked files), [ADR 0160](0160-formats-of-goods.md) (formats), [ADR 0161](0161-safety-of-files.md) (safety).
+Status: built 2026-12-25 (task 2.78), engine only. No screen (they come with task 2.56), nothing switched on, the market stays closed. Rules 13, 27, 28, 37. Builds on [ADR 0090](0090-market-offers.md) (offers), [ADR 0058](0058-registry-of-works.md) (registry), [ADR 0130](0130-large-files.md) (locked files), [ADR 0160](0160-formats-of-goods.md) (formats), [ADR 0161](0161-safety-of-files.md) (safety). Screens since 2026-12-26: [ADR 0182](0182-market-screens.md).
 
 ## Context
 Rule 37 asks sellers to begin with a hundred small things for 1, 2, 3 … cents. Until now every work took its own way by hand: make the file ready, hand it in at the registry, send it to the check, lock it, publish an offer, bring the file to a host. For a hundred files that would have been some two hundred confirmations with the money key.
@@ -42,7 +42,7 @@ Show before the seller publishes: `notes` (what was left out of a file), `others
 
 Reasons (`why`): those of the formats and the safety check (`damaged`, `program`, `too-large` …), of an offer (`field`, `banned`, `doubt`, `not-declared`), and of the queue: `empty`, `twice`, `taken`, `sample`, `too-many`, `too-much`, `ledger`, `lapsed`, `unreadable`, `forbidden`; waiting: `file`, `other-file`, `no-place`, `no-check`, `tomorrow` (too many unreadable files today), `same-file` and `alike` (held: `due`, `found.earlier`, `found.percent`), `objected`, `later`, or the code of a host.
 
-The app builds do not carry the module yet: with the screens, `app/scripts/build-goods-wasm.sh` goes into the jobs that build the app (Android, iPhone, pages, phones).
+The app builds carry the module (`app/scripts/build-goods-wasm.sh`): Android, pages and the workflow phones.
 
 ## Measured
 | | |
@@ -66,7 +66,6 @@ Two fresh readers, one for the money and keys, one for the queue, tried to break
 - Smaller: the original goes only when the made file is really kept; a title changed later no longer spoils making a lost file again; a confirmation not given does not stop works that are further on; one answer of a node that is behind ends nothing; no run goes in circles.
 
 ## What this does not do
-- **No screen, no words** for the reasons yet.
 - **One work per offer.** The second paper size of a pattern, the lossless original, the big and the small picture are made and named, not sold by themselves; since [ADR 0152](0152-packages.md) the seller can pick the file once more for another of them, and sell both as a package.
 - **Many files into one book** stay a job for the computer (`tools/book`).
 - **Personal marks** (ADR 0163) are not connected: hosts keep the work without a mark. How the marked copy reaches the buyer is decided with the screens (`marks.handover`).

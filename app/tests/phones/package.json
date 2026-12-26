@@ -7,6 +7,7 @@
   "scripts": {
     "browsers": "node browsers.mjs",
     "chat": "node chat.mjs",
+    "market": "node market.mjs",
     "android": "node android.mjs",
     "iphone": "node iphone.mjs"
   },

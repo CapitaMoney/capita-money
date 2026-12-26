@@ -223,8 +223,8 @@ export function selling(ctx) {
     words.append(L.el("span", "name", offer.title), tags);
     if (removed) words.append(L.el("span", "when warn", t("Taken down by the team. Nobody sees it.")));
     if (sold.has(offer.id) && offer.kind === "thing") words.append(L.el("span", "when", t("Sold")));
-    const more = L.el("div", "row"), of = { "aria-label": (w) => `${w}: ${offer.title}` };
-    const add = (w, run) => { const b = button(w, run); b.setAttribute("aria-label", of["aria-label"](w)); more.append(b); };
+    const more = L.el("div", "row");
+    const add = (w, run) => { const b = button(w, run); b.setAttribute("aria-label", `${w}: ${offer.title}`); more.append(b); };
     const note = $("#shelf-note"), run = (job, done) => async (b) => { if (await L.step(b, note, job)) { toast(done); shelf(); } };
     const end = async () => { const e = await engine(); await e.end([offer.id, ...(await e.packagesWith(offer.id)).map((p) => p.offer.id)]); };
     if (!removed) add(t("Change"), () => edit(offer));

@@ -52,6 +52,8 @@ jobs:
       - run: app/scripts/build-face-wasm.sh
       # the chat (ADR 0070)
       - run: app/scripts/build-chat-wasm.sh
+      # a seller's files made ready on the phone (ADR 0151)
+      - run: app/scripts/build-goods-wasm.sh
       # the network part inside the app (ADR 0150)
       - run: app/scripts/build-phone-net.sh android
       - run: npm ci
