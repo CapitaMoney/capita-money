@@ -277,8 +277,12 @@ impl<L: Ledger, R: Reader> Checker<L, R> {
         let mark = line.outside.first()?.mark();
         let its = match case.stage {
             Stage::Alike(earlier) => earlier == mark,
-            Stage::Objected => true,
-            Stage::Checking | Stage::SameFile => false,
+            Stage::Objected | Stage::Late { .. } => true,
+            Stage::Checking
+            | Stage::SameFile
+            | Stage::Reported(_)
+            | Stage::Disputed { .. }
+            | Stage::Missed { .. } => false,
         };
         its.then(|| Arc::clone(line))
     }

@@ -20,7 +20,7 @@ use frame_support::BoundedVec;
 use pallet_capita_deciders::{Call, Cases, Rules, Sits, Subject};
 use pallet_capita_market::Call as Trade;
 
-use super::market::{act, raw, spendable};
+use super::market::{act, cents_of, raw, spendable};
 use super::*;
 use crate::configs::{DecidersRules, MarketOpen, PersonPerDay};
 use crate::deciders::rules;
@@ -231,6 +231,174 @@ fn the_board_decides_a_stopped_key_move_whatever_the_number_of_members() {
         assert_ok!(say(Eve, 1));
         assert_eq!(level(Dave), capita_rules::alpha::DOCUMENT_LEVEL);
         assert_eq!(Cases::<Runtime>::iter().count(), 0);
+        end_block();
+    });
+}
+
+/// Rules 27 and 28 (ADR 0192): the board says a reported song is stolen, and
+/// its finder is paid out of the thief's other sale. Of a second song nobody
+/// asked the seller; they say so later, and the board takes that back.
+#[test]
+fn a_finder_is_paid_and_a_late_objection_is_heard() {
+    const FINDER: u8 = 23;
+    dev().execute_with(|| {
+        MarketOpen::set(&true);
+        PersonPerDay::set(&1_000);
+        DecidersRules::set(&Rules {
+            on: true,
+            jury_from: 0,
+            ..rules()
+        });
+        start_block(1, 0);
+        for n in [SELLER, BUYER, FINDER] {
+            joins(n);
+        }
+        end_block();
+        start_block(2, 3 * DAY);
+        assert_ok!(act(BUYER, pallet_capita::Call::claim {}));
+        let first = Capita::id(device(SELLER).2);
+        let song = |n: u8| ContentHash([n; 32]);
+        for n in [7, 8, 9] {
+            pallet_capita_works::Works::<Runtime>::insert(
+                song(n),
+                pallet_capita_works::Work {
+                    seller: first,
+                    registered: Capita::now(),
+                    prints: [0; 32],
+                    stolen: false,
+                },
+            );
+        }
+        let board: Vec<AccountId> = [Alice, Bob, Eve].map(|w| w.to_account_id()).to_vec();
+        assert_ok!(Deciders::set_board(
+            RuntimeOrigin::root(),
+            board.try_into().unwrap()
+        ));
+        let start = [SELLER, BUYER, FINDER].map(cents_of);
+        for (number, n, cents) in [(0, 7, 60), (1, 8, 50)] {
+            assert_ok!(act(
+                BUYER,
+                Trade::buy {
+                    seller: raw(SELLER).into(),
+                    item: [n; 32],
+                    order: [n; 32],
+                    amount: Amount::from_cents(cents),
+                    delivery: Delivery::Digital,
+                }
+            ));
+            assert_ok!(act(SELLER, Trade::sent { number }));
+            assert_ok!(act(BUYER, Trade::confirm { number }));
+        }
+        let says = |who: Sr25519Keyring, call: Call<Runtime>| {
+            RuntimeCall::from(call).dispatch(RuntimeOrigin::signed(who.to_account_id()))
+        };
+        let open = |subject: &Subject<AccountId>| {
+            says(
+                Alice,
+                Call::open {
+                    subject: subject.clone(),
+                    file: [1; 32],
+                    others: BoundedVec::new(),
+                },
+            )
+        };
+        let decided = |subject: &Subject<AccountId>, answer| {
+            assert_ok!(open(subject));
+            for who in [Alice, Bob] {
+                let subject = subject.clone();
+                let answer = Some(answer);
+                assert_ok!(says(who, Call::answer { subject, answer }));
+            }
+        };
+        let report = |n: u8| pallet_capita_works::Call::report {
+            item: song(n),
+            within: None,
+            reason: [4; 32],
+        };
+
+        // Off, as in the alpha.
+        let off = pallet_capita_works::Error::<Runtime>::ReportsOff;
+        assert_eq!(act(FINDER, report(7)), Err(off.into()));
+        crate::configs::GoodsRules::set(&capita_goods::GoodsParams {
+            reports: true,
+            ..crate::configs::GoodsRules::get()
+        });
+        assert_ok!(act(FINDER, report(7)));
+        // The seller has the first word; until then there is nothing to vote on.
+        let stolen = Subject::Work(0);
+        assert!(open(&stolen).is_err());
+        assert_ok!(act(
+            SELLER,
+            pallet_capita_works::Call::object {
+                number: 0,
+                reason: [5; 32]
+            }
+        ));
+        let look =
+            <crate::deciders::Quarrels as pallet_capita_deciders::Subjects<_>>::look(&stolen)
+                .unwrap();
+        assert_eq!(look.parties, vec![device(SELLER).2, device(FINDER).2]);
+        decided(&stolen, 2);
+        let position =
+            |of: CoreId| pallet_capita_works::Records::<Runtime>::get(of).map_or(0, |r| r.position);
+        assert_eq!(position(first), 1);
+        let owed = pallet_capita_market::Rewards::<Runtime>::get(first);
+        assert_eq!(owed.len(), 1);
+        assert_eq!(owed[0].left, Amount::from_cents(60));
+
+        // The second violation, without a word to the seller before.
+        assert_ok!(crate::Works::take_down(
+            RuntimeOrigin::root(),
+            song(9),
+            true,
+            [0; 32]
+        ));
+        assert_eq!(position(first), 2);
+        let late = Subject::Late(1);
+        assert!(open(&late).is_err());
+        assert_ok!(act(
+            SELLER,
+            pallet_capita_works::Call::object {
+                number: 1,
+                reason: [6; 32]
+            }
+        ));
+        // Not twice, and it is not the question about a held work.
+        assert!(open(&Subject::Work(1)).is_err());
+        decided(&late, 0);
+        assert_eq!(position(first), 1);
+        assert!(open(&late).is_err());
+        assert!(
+            !pallet_capita_works::Works::<Runtime>::get(song(9))
+                .unwrap()
+                .stolen
+        );
+
+        // The money: the buyer has the stolen song's price back, the other
+        // sale pays the finder first. 50 of the 60 were there, the rest lapses.
+        let due = pallet_capita_market::Purchases::<Runtime>::get(1)
+            .unwrap()
+            .due;
+        end_block();
+        start_block(3, due.secs() - T0 + 40 * DAY);
+        for number in [0, 1] {
+            // The block hook may have been here first.
+            let _ = act(BUYER, Trade::settle { number });
+        }
+        let end = |n| {
+            pallet_capita_market::Purchases::<Runtime>::get(n)
+                .unwrap()
+                .stage
+        };
+        assert_eq!([end(0), end(1)], [Stage::Refunded, Stage::Paid]);
+        assert_eq!(
+            [SELLER, BUYER, FINDER].map(cents_of),
+            [start[0], start[1] - 50, start[2] + 50]
+        );
+        assert_eq!(pallet_capita_market::Rewards::<Runtime>::iter().count(), 0);
+        crate::Market::do_try_state().unwrap();
+        crate::Works::do_try_state().unwrap();
+        Deciders::do_try_state().unwrap();
         end_block();
     });
 }
