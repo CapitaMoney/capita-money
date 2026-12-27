@@ -41,7 +41,7 @@ function world() {
   /** How the ledger holds a case: a stage and, for „alike", the other work. */
   w.stage = (item, stage, like) => {
     const place = M.CASE_STAGES.indexOf(stage), timed = !["objected", "late"].includes(stage), judged = ["missed", "late"].includes(stage);
-    w.ledger.set(h(M.at.works(w.cases.get(item))), concat(fromHex(ME), fromHex(item), number8(1), Uint8Array.of(place), like ? fromHex(like) : new Uint8Array(judged ? 1 : 0), Uint8Array.of(timed ? 1 : 0), timed ? number8(DUE) : new Uint8Array(0)));
+    w.ledger.set(h(M.at.works(w.cases.get(item))), concat(fromHex(ME), fromHex(item), number8(1), Uint8Array.of(place), like ? fromHex(like) : new Uint8Array(judged ? 2 : 0), Uint8Array.of(timed ? 1 : 0), timed ? number8(DUE) : new Uint8Array(0)));
   };
   w.offer = (item) => {
     if (w.refuses.has(item) || waiting() >= w.limit) return;

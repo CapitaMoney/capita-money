@@ -431,9 +431,9 @@ async fn a_digital_work_has_to_be_in_the_registry() {
     let buyer = w.chain.member(2, true);
     let t = w.net.transport([9; 32]);
     let ask = Asking::from(&t, &Hop::key([101; 32])).await.unwrap();
-    ask.put_letter(&buys.bought()[0].letter).await.unwrap();
     for (amount, fits) in [(5_000, Err(Fault::OtherPurchase("price"))), (1, Ok(()))] {
         w.pay(7, &buyer, &Payment { amount, ..p });
+        ask.put_letter(&buys.bought()[0].letter).await.unwrap();
         let got = sells.ordered(&seller.account, &p.order).await.unwrap();
         assert_eq!(got.fits, fits);
     }

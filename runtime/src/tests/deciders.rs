@@ -246,7 +246,6 @@ fn a_finder_is_paid_and_a_late_objection_is_heard() {
         PersonPerDay::set(&1_000);
         DecidersRules::set(&Rules {
             on: true,
-            jury_from: 0,
             ..rules()
         });
         start_block(1, 0);

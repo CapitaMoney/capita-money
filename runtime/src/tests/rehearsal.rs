@@ -1303,24 +1303,19 @@ impl World {
     /// the buyers have theirs back, and the finder one times the price out of
     /// what is held for the thief from other sales (ADR 0192).
     fn a_finder(&mut self) {
-        let goods = &self.goods;
-        let hot = |s: &&Sale| s.end.is_none() && s.fate.is_sent() && goods[s.good].works.len() == 1;
-        // Of a seller of whom another sale is still held.
-        let other = |s: &Sale| {
-            self.sales.iter().any(|o| {
-                let (this, that) = (&goods[s.good], &goods[o.good]);
-                o.end.is_none()
-                    && o.fate.end() == Stage::Paid
-                    && that.seller == this.seller
-                    && !that.works.iter().any(|w| w.0 == this.id)
-            })
-        };
-        let found = self.sales.iter().filter(hot).find(|s| other(s));
-        let sale = found.expect("somebody sold two things lately");
-        let (item, price) = (goods[sale.good].id, sale.pay.amount);
-        let price = i64::try_from(price).unwrap();
-        let seller = goods[sale.good].seller;
-        let finder = (0..self.people.len()).find(|p| *p != seller).unwrap();
+        let (seller, buyer, _) = self.a_shop();
+        // One stolen, one their own.
+        let [item, _] = [40, 60].map(|cents| {
+            let good = self.sells_work(seller, 3_000, cents);
+            let pay = self.orders(buyer, good).unwrap();
+            let sale = self.pays(buyer, good, pay, Fate::Silent);
+            self.goes_on(sale);
+            self.goods[good].id
+        });
+        let price = 40;
+        let finder = (0..self.people.len())
+            .find(|p| ![seller, buyer].contains(p))
+            .unwrap();
         let number = pallet_capita_works::NextCase::<Runtime>::get();
         crate::configs::GoodsRules::set(&capita_goods::GoodsParams {
             reports: true,
@@ -1347,14 +1342,14 @@ impl World {
             g.taken_down |= g.works.iter().any(|w| w.0 == item);
         }
         let shop = CoreId(raw(self.people[seller].n));
-        let owed = &pallet_capita_market::Rewards::<Runtime>::get(shop)[0];
+        let owed = pallet_capita_market::Rewards::<Runtime>::get(shop)[0].left;
+        assert_eq!(i64::try_from(owed.cents()), Ok(price));
         self.owed = Some(Owed {
             seller,
             finder,
-            left: i64::try_from(owed.left.cents()).unwrap(),
+            left: price,
             before,
         });
-        assert_eq!(self.owed.as_ref().unwrap().left, price);
         self.count("finder of a stolen work");
     }
 
