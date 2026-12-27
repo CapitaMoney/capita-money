@@ -128,9 +128,11 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		//  Measured:  `256`
 		//  Estimated: `3562`
 		// Minimum execution time: 322_383_000 picoseconds.
-		Weight::from_parts(352_072_000, 3562)
-			.saturating_add(T::DbWeight::get().reads(2_u64))
-			.saturating_add(T::DbWeight::get().writes(1_u64))
+		// ADR 0191: `Writers::Seals` and `Writers::ChanceNow` (r:1 w:1 each) and
+		// three short hashes, added by hand until the next measurement.
+		Weight::from_parts(372_072_000, 3562)
+			.saturating_add(T::DbWeight::get().reads(4_u64))
+			.saturating_add(T::DbWeight::get().writes(3_u64))
 	}
 	/// Storage: `Writers::Anchors` (r:1 w:1)
 	/// Proof: `Writers::Anchors` (`max_values`: Some(1), `max_size`: Some(257), added: 752, mode: `MaxEncodedLen`)
@@ -318,9 +320,11 @@ impl WeightInfo for () {
 		//  Measured:  `256`
 		//  Estimated: `3562`
 		// Minimum execution time: 322_383_000 picoseconds.
-		Weight::from_parts(352_072_000, 3562)
-			.saturating_add(RocksDbWeight::get().reads(2_u64))
-			.saturating_add(RocksDbWeight::get().writes(1_u64))
+		// ADR 0191: `Writers::Seals` and `Writers::ChanceNow` (r:1 w:1 each) and
+		// three short hashes, added by hand until the next measurement.
+		Weight::from_parts(372_072_000, 3562)
+			.saturating_add(RocksDbWeight::get().reads(4_u64))
+			.saturating_add(RocksDbWeight::get().writes(3_u64))
 	}
 	/// Storage: `Writers::Anchors` (r:1 w:1)
 	/// Proof: `Writers::Anchors` (`max_values`: Some(1), `max_size`: Some(257), added: 752, mode: `MaxEncodedLen`)

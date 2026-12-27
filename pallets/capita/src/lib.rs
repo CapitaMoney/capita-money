@@ -248,7 +248,7 @@ pub mod pallet {
 
     /// The form of the stored records; [`crate::migrations`] brings older
     /// ones up to it.
-    pub const STORAGE_VERSION: StorageVersion = StorageVersion::new(3);
+    pub const STORAGE_VERSION: StorageVersion = StorageVersion::new(4);
 
     #[pallet::pallet]
     #[pallet::storage_version(STORAGE_VERSION)]
@@ -359,6 +359,20 @@ pub mod pallet {
     /// verify again.
     #[pallet::storage]
     pub type VerifiedMembers<T: Config> = StorageValue<_, u64, ValueQuery>;
+
+    /// The verified members one after another, from place 0 without a gap:
+    /// whoever draws lots among them draws a place (ADR 0191). The place of
+    /// one who leaves goes to the last one.
+    #[pallet::storage]
+    pub type PlaceAt<T: Config> = StorageMap<_, Twox64Concat, u32, CoreId>;
+
+    /// The place of each verified member in [`PlaceAt`].
+    #[pallet::storage]
+    pub type PlaceOf<T: Config> = StorageMap<_, Blake2_128Concat, CoreId, u32>;
+
+    /// How many places there are.
+    #[pallet::storage]
+    pub type Places<T: Config> = StorageValue<_, u32, ValueQuery>;
 
     /// Per counted member whose verification ends by itself: the first day
     /// that begins without it.

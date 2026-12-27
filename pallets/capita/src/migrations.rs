@@ -58,7 +58,7 @@ pub type Migrations<T> = (ToV1<T>, RulesV2<T>);
 
 /// What follows over as many blocks as it takes ([`crate::walk`]): the
 /// records there is one of for every member.
-pub type OverBlocks<T> = (ToV2<T>, ToV3<T>);
+pub type OverBlocks<T> = (ToV2<T>, ToV3<T>, ToV4<T>);
 
 /// 0 → 1: the rule versions know the age ladder, the daily numbers its step
 /// (ADR 0050). Writes the form of today; the steps after it leave those as
@@ -75,6 +75,11 @@ pub type ToV2<T> =
 /// stops counting them then (ADR 0036).
 pub type ToV3<T> =
     walk::OverBlocks<2, 3, Ends<T>, Pallet<T>, <T as frame_system::Config>::DbWeight>;
+
+/// 3 → 4: every verified member has a place, for whoever draws lots among
+/// them (ADR 0191).
+pub type ToV4<T> =
+    walk::OverBlocks<3, 4, PlaceEach<T>, Pallet<T>, <T as frame_system::Config>::DbWeight>;
 
 /// `IssuanceParams` before ADR 0050.
 #[derive(Encode, Decode)]
@@ -365,6 +370,7 @@ impl<T: Config> OnRuntimeUpgrade for RulesV2<T> {
 /// test holds both against what was measured (`runtime/src/costs.rs`).
 const ACCOUNT_TIME: u64 = 45_000_000;
 const MEMBER_TIME: u64 = 140_000_000;
+const PLACE_TIME: u64 = 20_000_000;
 
 /// The work of [`ToV2`].
 pub struct Years<T>(core::marker::PhantomData<T>);
@@ -383,6 +389,32 @@ impl<T: Config> Convert for Years<T> {
     fn convert(key: &[u8]) -> Weight {
         let now = Pallet::<T>::now();
         rewrite::<AccountV1, AccountState>(key, |old| old.into_new(now));
+        Self::cost()
+    }
+}
+
+/// The work of [`ToV4`].
+pub struct PlaceEach<T>(core::marker::PhantomData<T>);
+
+impl<T: Config> Convert for PlaceEach<T> {
+    fn prefix() -> [u8; 32] {
+        Members::<T>::final_prefix()
+    }
+
+    fn cost() -> Weight {
+        T::DbWeight::get()
+            .reads_writes(2, 3)
+            .saturating_add(Weight::from_parts(PLACE_TIME, 0))
+    }
+
+    fn convert(key: &[u8]) -> Weight {
+        // The hash before the account: `Blake2_128Concat`.
+        if let Some(account) = key
+            .get(48..)
+            .and_then(|mut id| AccountId::decode_all(&mut id).ok())
+        {
+            Pallet::<T>::take_place(account);
+        }
         Self::cost()
     }
 }

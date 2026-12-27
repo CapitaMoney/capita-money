@@ -54,8 +54,8 @@ use crate::pallet::{
     CurrentDoseStep, DayRecords, DayRules, DistributionBaseline, DistributionBaselineChange,
     EndsAt, EndsFrom, EndsOn, Error, Event, ExpectedNewMembers, LapsedMembers,
     MarketRevenueLast365Days, Members, OpenedOn, Pallet, ParamsCount, ParamsVersions,
-    PayoutCeiling, RecentBaselines, SalesOn, TotalAgeWeight, TotalSupply, UncoveredRoom, UseOf,
-    UseOn, VerifiedMembers, WeightOfVerifiedMembers,
+    PayoutCeiling, PlaceAt, PlaceOf, Places, RecentBaselines, SalesOn, TotalAgeWeight, TotalSupply,
+    UncoveredRoom, UseOf, UseOn, VerifiedMembers, WeightOfVerifiedMembers,
 };
 use crate::WeightInfo;
 
@@ -668,6 +668,7 @@ impl<T: Config> Pallet<T> {
         Self::add_born(born)?;
         Members::<T>::insert(state.id, born);
         VerifiedMembers::<T>::mutate(|n| *n = n.saturating_add(1));
+        Self::take_place(state.id);
         if LapsedMembers::<T>::take(state.id).is_none() {
             Self::forget_opened(state);
         }
@@ -685,7 +686,35 @@ impl<T: Config> Pallet<T> {
         };
         Self::remove_born(born)?;
         VerifiedMembers::<T>::mutate(|n| *n = n.saturating_sub(1));
+        Self::leave_place(account);
         Ok(())
+    }
+
+    /// Gives a verified member the next place, once.
+    pub(crate) fn take_place(account: CoreId) {
+        if PlaceOf::<T>::contains_key(account) {
+            return;
+        }
+        let place = Places::<T>::get();
+        PlaceAt::<T>::insert(place, account);
+        PlaceOf::<T>::insert(account, place);
+        Places::<T>::put(place.saturating_add(1));
+    }
+
+    /// Takes the place of a member back; the last one moves into it.
+    fn leave_place(account: CoreId) {
+        let Some(place) = PlaceOf::<T>::take(account) else {
+            return;
+        };
+        let last = Places::<T>::get().saturating_sub(1);
+        Places::<T>::put(last);
+        let Some(moved) = PlaceAt::<T>::take(last) else {
+            return;
+        };
+        if moved != account {
+            PlaceAt::<T>::insert(place, moved);
+            PlaceOf::<T>::insert(moved, place);
+        }
     }
 
     /// The date of birth of a member was corrected: filed anew.
@@ -730,6 +759,10 @@ impl<T: Config> Pallet<T> {
     pub(crate) fn move_member(from: CoreId, to: CoreId) {
         if let Some(born) = Members::<T>::take(from) {
             Members::<T>::insert(to, born);
+        }
+        if let Some(place) = PlaceOf::<T>::take(from) {
+            PlaceAt::<T>::insert(place, to);
+            PlaceOf::<T>::insert(to, place);
         }
         if LapsedMembers::<T>::take(from).is_some() {
             LapsedMembers::<T>::insert(to, ());
@@ -789,6 +822,20 @@ impl<T: Config> Pallet<T> {
         let members = u64::try_from(Members::<T>::iter().count()).map_err(|_| "overflow")?;
         if members != VerifiedMembers::<T>::get() {
             return Err("verified members differ from the members counted");
+        }
+        let places = Places::<T>::get();
+        if u64::from(places) != members
+            || PlaceAt::<T>::iter_keys().count() != PlaceOf::<T>::iter_keys().count()
+        {
+            return Err("the places differ from the members counted");
+        }
+        for (place, account) in PlaceAt::<T>::iter() {
+            if place >= places
+                || PlaceOf::<T>::get(account) != Some(place)
+                || !Members::<T>::contains_key(account)
+            {
+                return Err("a place is noted wrongly");
+            }
         }
         let (mut ending, today) = (0_usize, day_of(Self::now()).map_err(|_| "clock")?);
         let from = EndsFrom::<T>::get();

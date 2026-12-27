@@ -180,6 +180,7 @@ impl pallet_capita_writers::Config for Test {
     type StallAfter = ConstU64<10>;
     type StallDelay = ConstU64<2>;
     type KeepShifts = ConstU32<4>;
+    type OnChance = Told;
     type WeightInfo = ();
     #[cfg(feature = "runtime-benchmarks")]
     type BenchmarkHelper = ListedPersons;
@@ -227,4 +228,22 @@ pub fn new_test_ext() -> sp_io::TestExternalities {
         Writers::plan_genesis();
     });
     ext
+}
+
+frame_support::parameter_types! {
+    pub static Chances: Vec<crate::Chance> = Vec::new();
+}
+
+/// Notes the chances it is told.
+pub struct Told;
+
+impl crate::OnChance for Told {
+    fn on_chance(chance: &crate::Chance) {
+        Chances::mutate(|all| all.push(*chance));
+    }
+}
+
+/// The chances told since the last look.
+pub fn told() -> Vec<crate::Chance> {
+    Chances::take()
 }

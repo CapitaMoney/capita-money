@@ -2188,6 +2188,7 @@ dependencies = [
  "pallet-capita",
  "pallet-capita-ballot",
  "pallet-capita-credential",
+ "pallet-capita-deciders",
  "pallet-capita-door",
  "pallet-capita-family",
  "pallet-capita-funnel",
@@ -9753,6 +9754,19 @@ dependencies = [
  "sp-core",
  "sp-io",
  "sp-keystore",
+ "sp-runtime",
+]
+
+[[package]]
+name = "pallet-capita-deciders"
+version = "0.1.0"
+dependencies = [
+ "frame-support",
+ "frame-system",
+ "pallet-capita-writers",
+ "parity-scale-codec",
+ "scale-info",
+ "sp-io",
  "sp-runtime",
 ]
 

@@ -27,6 +27,7 @@ pallet-capita-family = { workspace = true }
 pallet-capita-holders = { workspace = true }
 pallet-capita-versions = { workspace = true }
 pallet-capita-petition = { workspace = true }
+pallet-capita-deciders = { workspace = true }
 pallet-capita-ratings = { workspace = true }
 capita-ratings = { workspace = true, features = ["scale"] }
 pallet-capita-kudos = { workspace = true }
@@ -126,6 +127,7 @@ std = [
     "pallet-capita-holders/std",
     "pallet-capita-versions/std",
     "pallet-capita-petition/std",
+    "pallet-capita-deciders/std",
     "pallet-capita-ratings/std",
     "capita-ratings/std",
     "pallet-capita-kudos/std",
@@ -180,6 +182,7 @@ runtime-benchmarks = [
     "pallet-capita-holders/runtime-benchmarks",
     "pallet-capita-versions/runtime-benchmarks",
     "pallet-capita-petition/runtime-benchmarks",
+    "pallet-capita-deciders/runtime-benchmarks",
     "pallet-capita-ratings/runtime-benchmarks",
     "pallet-capita-kudos/runtime-benchmarks",
     "pallet-capita-market/runtime-benchmarks",
@@ -208,6 +211,7 @@ try-runtime = [
     "pallet-capita-holders/try-runtime",
     "pallet-capita-versions/try-runtime",
     "pallet-capita-petition/try-runtime",
+    "pallet-capita-deciders/try-runtime",
     "pallet-capita-ratings/try-runtime",
     "pallet-capita-kudos/try-runtime",
     "pallet-capita-market/try-runtime",

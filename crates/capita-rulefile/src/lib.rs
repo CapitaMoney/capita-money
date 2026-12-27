@@ -837,6 +837,40 @@ pub struct RatingsRules {
     pub per_block: Rule<u32>,
 }
 
+/// Who decides when two sides do not agree (ADR 0191). Read by the chain
+/// (`pallet-capita-deciders`), not by the core.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DecidersRules {
+    /// Whether cases can be opened at all.
+    pub on: Rule<bool>,
+    /// Verified members from which a jury decides.
+    pub jury_from: Rule<u32>,
+    /// Seats of a jury.
+    pub jury_seats: Rule<u8>,
+    /// How long a member drawn has to answer.
+    pub answer_within: Rule<Span>,
+    /// How long a free seat waits for a lot.
+    pub wait_for_lot: Rule<Span>,
+    /// Rounds in which silent members are replaced.
+    pub redraws: Rule<u8>,
+    /// Secrets opened in a shift that make a lot.
+    pub fewest_secrets: Rule<u32>,
+    /// Cases a lot is drawn for in one shift.
+    pub draws_per_shift: Rule<u32>,
+    /// Open cases one person may have opened.
+    pub open_per_person: Rule<u32>,
+    /// Who checks stopped key moves beside the board, one of [`SECOND_SERVICES`].
+    pub second_service: Rule<String>,
+    /// Verified members from which that service is asked.
+    pub second_service_from: Rule<u32>,
+}
+
+/// Who can check stopped key moves beside the board: nobody is connected.
+pub const SECOND_SERVICES: &[&str] = &["none"];
+/// Most seats of a jury (`pallet_capita_deciders::MOST_SEATS`).
+const MOST_SEATS: u8 = 15;
+
 /// Who may rate, as far as it is built: only people the chain can tell
 /// apart without knowing them.
 pub const RATERS: &[&str] = &["verified"];
@@ -1389,6 +1423,8 @@ pub struct RuleSet {
     pub petition: PetitionRules,
     /// Ratings in the chat.
     pub ratings: RatingsRules,
+    /// Who decides quarrels.
+    pub deciders: DecidersRules,
     /// The face check and liveness of a document verification.
     pub ondevice: OndeviceRules,
     /// The shared secret of the person key.
@@ -1849,6 +1885,7 @@ impl RuleSet {
         self.check_voting()?;
         self.check_petition()?;
         self.check_ratings()?;
+        self.check_deciders()?;
         self.check_ondevice()?;
         self.check_content()?;
         self.check_funnel()?;
@@ -2188,6 +2225,70 @@ impl RuleSet {
             return Err(Error::at(
                 "ratings.per_day",
                 "per_day, per_block and fewest_people must be above zero",
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_deciders(&self) -> Result<(), Error> {
+        let d = &self.deciders;
+        let seats = d.jury_seats.value;
+        if seats.checked_rem(2) != Some(1) || !(3..=MOST_SEATS).contains(&seats) {
+            return Err(Error::at(
+                "deciders.jury_seats",
+                format!("an odd number from 3 to {MOST_SEATS}: never half against half"),
+            ));
+        }
+        // Parties and members who sit on other cases are passed over.
+        if d.jury_from.value < u32::from(seats).saturating_mul(4) {
+            return Err(Error::at(
+                "deciders.jury_from",
+                "four times deciders.jury_seats at least",
+            ));
+        }
+        let times = [
+            ("deciders.answer_within", d.answer_within.value.0.secs()),
+            ("deciders.wait_for_lot", d.wait_for_lot.value.0.secs()),
+        ];
+        for (key, secs) in times {
+            if !(6 * 3600..=60 * 86_400).contains(&secs) {
+                return Err(Error::at(key, "between six hours and 60 days"));
+            }
+        }
+        // A complaint nobody decided goes back to the buyer: the last round
+        // must end before, and leave the board a week.
+        let round = times
+            .iter()
+            .fold(0_u64, |sum, (_, secs)| sum.saturating_add(*secs));
+        let all = round
+            .saturating_mul(u64::from(d.redraws.value).saturating_add(1))
+            .saturating_add(7 * 86_400);
+        // Also while it is off: a chain looks as far back at every shift.
+        if all > 90 * 86_400 {
+            return Err(Error::at("deciders.redraws", "all rounds within 90 days"));
+        }
+        if d.on.value && all > self.market.escrow.max_hold.value.0.secs() {
+            return Err(Error::at(
+                "deciders.redraws",
+                "all rounds and a week for the board must fit into market.escrow.max_hold",
+            ));
+        }
+        if d.fewest_secrets.value < 3 {
+            return Err(Error::at(
+                "deciders.fewest_secrets",
+                "three at least: one node alone is no chance",
+            ));
+        }
+        if !(1..=50).contains(&d.draws_per_shift.value) {
+            return Err(Error::at("deciders.draws_per_shift", "from 1 to 50"));
+        }
+        if d.open_per_person.value == 0 {
+            return Err(Error::at("deciders.open_per_person", "above zero"));
+        }
+        if !SECOND_SERVICES.contains(&d.second_service.value.as_str()) {
+            return Err(Error::at(
+                "deciders.second_service",
+                format!("one of {SECOND_SERVICES:?}: no other is connected"),
             ));
         }
         Ok(())
@@ -3469,6 +3570,56 @@ impl RuleSet {
                 k.reserve_for.value.to_string(),
             ),
             value("kudos.max_open", &k.max_open, k.max_open.value.to_string()),
+        ]);
+        let d = &self.deciders;
+        lines.extend([
+            value("deciders.on", &d.on, d.on.value.to_string()),
+            value(
+                "deciders.jury_from",
+                &d.jury_from,
+                d.jury_from.value.to_string(),
+            ),
+            value(
+                "deciders.jury_seats",
+                &d.jury_seats,
+                d.jury_seats.value.to_string(),
+            ),
+            value(
+                "deciders.answer_within",
+                &d.answer_within,
+                d.answer_within.value.to_string(),
+            ),
+            value(
+                "deciders.wait_for_lot",
+                &d.wait_for_lot,
+                d.wait_for_lot.value.to_string(),
+            ),
+            value("deciders.redraws", &d.redraws, d.redraws.value.to_string()),
+            value(
+                "deciders.fewest_secrets",
+                &d.fewest_secrets,
+                d.fewest_secrets.value.to_string(),
+            ),
+            value(
+                "deciders.draws_per_shift",
+                &d.draws_per_shift,
+                d.draws_per_shift.value.to_string(),
+            ),
+            value(
+                "deciders.open_per_person",
+                &d.open_per_person,
+                d.open_per_person.value.to_string(),
+            ),
+            value(
+                "deciders.second_service",
+                &d.second_service,
+                d.second_service.value.clone(),
+            ),
+            value(
+                "deciders.second_service_from",
+                &d.second_service_from,
+                d.second_service_from.value.to_string(),
+            ),
         ]);
         let r = &self.ratings;
         lines.extend([

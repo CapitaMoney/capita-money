@@ -31,6 +31,9 @@
 //! - Every candidate node sends one **heartbeat** per shift (a transaction
 //!   without signer from its offchain worker, signed with its block-writing
 //!   key). Absent ones drop out of the choice until they send one again.
+//! - Each heartbeat also **seals** a random number of the node and opens
+//!   the one of the heartbeat before: together the opened ones are the
+//!   [`Chance`] of the shift, with which lots are drawn (ADR 0191).
 //! - A **shift** is a session of `pallet-session`. At each change the
 //!   runtime asks [`Pallet::plan`] for the writers of the shift after next:
 //!   all anchors with keys, plus up to [`Config::PerShift`] online
@@ -168,6 +171,73 @@ pub struct Heartbeat<PersonId> {
     pub person: PersonId,
     /// The shift it is sent in.
     pub shift: ShiftIndex,
+    /// The secret whose seal the node's heartbeat of the shift before
+    /// carried; `None`: there was none, or the node lost the secret.
+    pub opens: Option<Secret>,
+    /// The seal ([`seal_of`]) of the secret it opens in the next shift.
+    pub seals: [u8; 32],
+}
+
+/// A random number of a node, for the chance of a shift ([`Chance`]).
+pub type Secret = [u8; 32];
+
+/// Prefix of the bytes a seal is the hash of.
+pub const SEAL_DOMAIN: &[u8; 19] = b"capita/writers/seal";
+
+/// Prefix of the bytes a secret adds to the chance as the hash of.
+pub const CHANCE_DOMAIN: &[u8; 21] = b"capita/writers/chance";
+
+/// The seal of the secret a node sends in `shift` and opens in the next:
+/// nobody reads the secret out of it, and nobody opens it with another.
+pub fn seal_of<PersonId: Encode>(
+    person: &PersonId,
+    shift: ShiftIndex,
+    secret: &Secret,
+) -> [u8; 32] {
+    sp_io::hashing::blake2_256(&(SEAL_DOMAIN, person, shift, secret).encode())
+}
+
+/// The chance of a shift (ADR 0191): what the secrets opened in it give
+/// together. Every secret was sealed in the shift before, when nobody knew
+/// another's. One honest node among them is enough that nobody can know the
+/// outcome before it opened. What remains to a node that opens late: to keep
+/// silent, which gives it one other outcome. That is not punished: a node that
+/// was off for an hour looks the same (ADR 0191, limits).
+#[derive(Encode, Decode, Clone, Copy, PartialEq, Eq, Debug, Default, TypeInfo, MaxEncodedLen)]
+pub struct Chance {
+    /// The shift the secrets were opened in.
+    pub shift: ShiftIndex,
+    /// How many were opened.
+    pub opened: u32,
+    /// Their hashes, laid over each other (exclusive or): the order in
+    /// which a block takes them says nothing.
+    pub mix: [u8; 32],
+}
+
+impl Chance {
+    /// The chance with one more secret opened.
+    #[must_use]
+    pub fn with<PersonId: Encode>(mut self, person: &PersonId, secret: &Secret) -> Self {
+        let hash =
+            sp_io::hashing::blake2_256(&(CHANCE_DOMAIN, person, self.shift, secret).encode());
+        for (byte, more) in self.mix.iter_mut().zip(hash) {
+            *byte ^= more;
+        }
+        self.opened = self.opened.saturating_add(1);
+        self
+    }
+}
+
+/// Who is told the chance of a shift that ended.
+pub trait OnChance {
+    /// The shift `chance.shift` is over; no more secrets are opened in it.
+    /// Told at every change of shift, also when nobody opened one: what is
+    /// drawn with it asks for the least number itself.
+    fn on_chance(chance: &Chance);
+}
+
+impl OnChance for () {
+    fn on_chance(_: &Chance) {}
 }
 
 /// Prefix of the bytes a node signs for a heartbeat.
@@ -321,6 +391,8 @@ pub mod pallet {
         /// can be proven (`pallet-session` historical).
         #[pallet::constant]
         type KeepShifts: Get<ShiftIndex>;
+        /// Who draws lots with the chance of a shift.
+        type OnChance: OnChance;
         /// Weights of the calls and of [`Pallet::plan`], measured by the
         /// benchmarks.
         type WeightInfo: WeightInfo;
@@ -395,6 +467,17 @@ pub mod pallet {
         BoundedVec<(T::AccountId, BlockNumberFor<T>, BlockNumberFor<T>), T::MaxWriters>,
         ValueQuery,
     >;
+
+    /// The seal of a person's last heartbeat and the shift it was sent in.
+    /// It is opened in the next shift or never: who registers anew within a
+    /// shift cannot seal and open in the same one, after the others opened.
+    #[pallet::storage]
+    pub type Seals<T: Config> =
+        StorageMap<_, Twox64Concat, T::PersonId, (ShiftIndex, [u8; 32]), OptionQuery>;
+
+    /// The secrets opened in the shift now.
+    #[pallet::storage]
+    pub type ChanceNow<T: Config> = StorageValue<_, Chance, ValueQuery>;
 
     #[pallet::genesis_config]
     #[derive(frame_support::DefaultNoBound)]
@@ -578,9 +661,22 @@ pub mod pallet {
         ) -> DispatchResult {
             ensure_none(origin)?;
             Self::check_heartbeat(&heartbeat, &signature).map_err(|_| Error::<T>::BadHeartbeat)?;
-            Candidates::<T>::mutate(heartbeat.person, |candidate| {
+            let Heartbeat {
+                person,
+                shift,
+                opens,
+                seals,
+            } = heartbeat;
+            Seals::<T>::insert(person, (shift, seals));
+            if let Some(secret) = opens {
+                ChanceNow::<T>::mutate(|chance| {
+                    chance.shift = shift;
+                    *chance = chance.with(&person, &secret);
+                });
+            }
+            Candidates::<T>::mutate(person, |candidate| {
                 if let Some(candidate) = candidate {
-                    candidate.last_heartbeat = Some(heartbeat.shift);
+                    candidate.last_heartbeat = Some(shift);
                 }
             });
             Ok(())
@@ -825,7 +921,51 @@ pub mod pallet {
             {
                 return Err(InvalidTransaction::BadProof);
             }
+            if let Some(secret) = &heartbeat.opens {
+                let Some((shift, seal)) = Self::seal_due(&heartbeat.person, heartbeat.shift) else {
+                    return Err(InvalidTransaction::BadProof);
+                };
+                if seal_of(&heartbeat.person, shift, secret) != seal {
+                    return Err(InvalidTransaction::BadProof);
+                }
+            }
             Ok(())
+        }
+
+        /// The seal `person` has to open in `shift`: the one of the shift
+        /// before. An older one is void.
+        pub fn seal_due(person: &T::PersonId, shift: ShiftIndex) -> Option<(ShiftIndex, [u8; 32])> {
+            Seals::<T>::get(person)
+                .filter(|(sealed, _)| *sealed == shift.saturating_sub(1) && *sealed != shift)
+        }
+
+        /// The secret this node seals in `shift`, made once and kept in the
+        /// node's own store, so that a heartbeat sent again is the same.
+        fn secret_for(person: &T::PersonId, shift: ShiftIndex) -> Option<Secret> {
+            let place = Self::secret_place(person, shift);
+            let kept = StorageValueRef::persistent(&place).mutate(
+                |kept: Result<Option<(ShiftIndex, Secret)>, StorageRetrievalError>| match kept {
+                    Ok(Some((of, secret))) if of == shift => Ok::<_, ()>((of, secret)),
+                    _ => Ok((shift, sp_io::offchain::random_seed())),
+                },
+            );
+            kept.ok().map(|(_, secret)| secret)
+        }
+
+        /// The secret this node sealed in `shift`, if it still has it.
+        fn secret_of(person: &T::PersonId, shift: ShiftIndex) -> Option<Secret> {
+            StorageValueRef::persistent(&Self::secret_place(person, shift))
+                .get::<(ShiftIndex, Secret)>()
+                .ok()
+                .flatten()
+                .filter(|(of, _)| *of == shift)
+                .map(|(_, secret)| secret)
+        }
+
+        /// Four places in turn: a secret is needed for one shift, and nothing
+        /// has to be cleared away.
+        fn secret_place(person: &T::PersonId, shift: ShiftIndex) -> Vec<u8> {
+            (b"capita/writers/secret", person, shift % 4).encode()
         }
 
         /// The offchain worker of a node: one heartbeat per shift for each
@@ -863,7 +1003,19 @@ pub mod pallet {
                 if due.is_err() {
                     continue;
                 }
-                let heartbeat = Heartbeat { person, shift };
+                let Some(secret) = Self::secret_for(&person, shift) else {
+                    continue;
+                };
+                let opens = Self::seal_due(&person, shift).and_then(|(sealed, seal)| {
+                    Self::secret_of(&person, sealed)
+                        .filter(|secret| seal_of(&person, sealed, secret) == seal)
+                });
+                let heartbeat = Heartbeat {
+                    person,
+                    shift,
+                    opens,
+                    seals: seal_of(&person, shift, &secret),
+                };
                 let Some(signature) = key.sign(&heartbeat_payload(&heartbeat)) else {
                     continue;
                 };
@@ -962,6 +1114,9 @@ pub mod pallet {
         /// then remembers the shift's first slot.
         pub fn start(shift: ShiftIndex) {
             CurrentShift::<T>::put(shift);
+            let mut chance = ChanceNow::<T>::take();
+            chance.shift = shift.saturating_sub(1);
+            T::OnChance::on_chance(&chance);
             let reports: Vec<_> = FinalityReports::<T>::take()
                 .into_iter()
                 .map(|(_, at, finalized)| (at, finalized))
@@ -1041,6 +1196,7 @@ pub mod pallet {
             candidate: &Candidate<T::AccountId, T::AuthorityId>,
         ) {
             Candidates::<T>::remove(person);
+            Seals::<T>::remove(person);
             KeyOwner::<T>::remove(&candidate.key);
             T::NodeKeys::unregister(&candidate.account);
         }

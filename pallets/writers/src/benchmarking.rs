@@ -141,7 +141,15 @@ mod benchmarks {
         let shift: ShiftIndex = 5;
         CurrentShift::<T>::put(shift);
         let (_, person, key) = candidate::<T>(0, Some(shift - 1))?;
-        let beat = Heartbeat { person, shift };
+        // the dearer way: one that opens the secret of the shift before
+        let secret = [7; 32];
+        Seals::<T>::insert(person, (shift - 1, seal_of(&person, shift - 1, &secret)));
+        let beat = Heartbeat {
+            person,
+            shift,
+            opens: Some(secret),
+            seals: [8; 32],
+        };
         let signature = key
             .sign(&heartbeat_payload(&beat))
             .ok_or(BenchmarkError::Stop("the node key is not in the keystore"))?;

@@ -16,6 +16,7 @@
 //! Duniter pallets.
 
 mod corner;
+mod deciders;
 mod market;
 mod petition;
 mod ratings;
@@ -2587,9 +2588,13 @@ fn join_call(who: Sr25519Keyring) -> pallet_capita_writers::Call<Runtime> {
 
 /// The heartbeat the node of `who` (person `person`) sends in the shift now.
 fn heartbeat_of(who: Sr25519Keyring, person: u32) -> UncheckedExtrinsic {
+    let shift = pallet_capita_writers::CurrentShift::<Runtime>::get();
+    let secret = |of: u32| sp_io::hashing::blake2_256(&(person, of).encode());
     let heartbeat = Heartbeat {
         person,
-        shift: pallet_capita_writers::CurrentShift::<Runtime>::get(),
+        shift,
+        opens: crate::Writers::seal_due(&person, shift).map(|(sealed, _)| secret(sealed)),
+        seals: pallet_capita_writers::seal_of(&person, shift, &secret(shift)),
     };
     let signature = node_of(who).0.sign(&heartbeat_payload(&heartbeat));
     UncheckedExtrinsic::new_bare(RuntimeCall::Writers(

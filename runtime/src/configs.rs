@@ -241,6 +241,7 @@ impl pallet_capita_writers::Config for Runtime {
     /// The next writers take over one minute into the next shift.
     type StallDelay = ConstU32<{ MINUTES }>;
     type KeepShifts = ConstU32<KEEP_SHIFTS>;
+    type OnChance = crate::deciders::Lots;
     type WeightInfo = pallet_capita_writers::weights::SubstrateWeight<Runtime>;
     #[cfg(feature = "runtime-benchmarks")]
     type BenchmarkHelper = crate::benchmarks::Bench;
@@ -565,6 +566,22 @@ parameter_types! {
     /// (key `:PetitionRules:`), so that a test chain can try the door, and
     /// without waiting months.
     pub storage PetitionRules: pallet_capita_petition::Rules = crate::petition::rules();
+}
+
+/// Who decides quarrels (ADR 0191): the values of `deciders.*`.
+impl pallet_capita_deciders::Config for Runtime {
+    type Rules = DecidersRules;
+    type Subjects = crate::deciders::Quarrels;
+    type Members = crate::deciders::Jurors;
+    type ShiftNow = crate::deciders::ShiftNow;
+    /// Offene Frage: E1 – who governs; root on the test chains.
+    type AuthorityOrigin = EnsureRoot<AccountId>;
+}
+
+parameter_types! {
+    /// The rules of `deciders.*`. Kept in storage like `PetitionRules` (key
+    /// `:DecidersRules:`), so that a test chain can try them.
+    pub storage DecidersRules: pallet_capita_deciders::Rules = crate::deciders::rules();
 }
 
 /// Ratings in the chat (ADR 0173): the values of `ratings.*`.
