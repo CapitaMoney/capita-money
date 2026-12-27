@@ -197,7 +197,7 @@ fn who_ran_out_before_the_update_has_a_day_after_it() {
                 let born = pallet_capita::Accounts::<Runtime>::get(id).unwrap().born;
                 let grown = born
                     .and_then(|born| born.birthday(18)?.day_number())
-                    .unwrap();
+                    .unwrap_or(0); // before 1970
                 assert!(day <= last + 1 || day == grown, "{day} after {last}");
                 assert!(LapsedOn::<Runtime>::contains_key(day, id));
             }

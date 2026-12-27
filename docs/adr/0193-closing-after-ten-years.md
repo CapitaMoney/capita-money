@@ -50,4 +50,5 @@ Nothing tells the ledger of a death, so the ten years hold for the dead as for e
 - **Switching on.** Whoever is past the ten years on that day closes at once, without the year in the News. That cannot happen before 2036. Later than that, the switch needs a date of its own first.
 - One account a block is 14 400 a day. If more fall due, they close some days later than the app says.
 - The app cannot reach those who have deleted it. Nothing is sent by mail: the ledger knows no address.
+- The costs are estimated on the high side, not measured yet.
 - The help pages do not mention the closing yet. They have to when the rule is switched on.
