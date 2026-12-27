@@ -155,8 +155,8 @@ export function decodePurchase(b) {
 
 /** Where an offered work stands (`capita_goods::case::Stage`). */
 export const CASE_STAGES = Object.freeze(["checking", "same-file", "alike", "objected", "reported", "disputed", "missed", "late"]);
-/** Where the end of a stage begins, after what the stage itself says (a report: finder and price). */
-const caseEnd = (b, stage) => 73 + ({ alike: 32, reported: 40, disputed: b[73] === 1 ? 42 : 2, missed: 1, late: 1 }[stage] ?? 0);
+/** Where the end of a stage begins, after what the stage itself says (who reported it, for what price). */
+const caseEnd = (b, stage) => 73 + ({ alike: 32, reported: 40, disputed: b[73] === 1 ? 42 : 2, missed: b[74] === 1 ? 34 : 2, late: b[74] === 1 ? 34 : 2 }[stage] ?? 0);
 /** A case { seller (first key, hex), item, offered, stage, like (hash of the other work, or null), due (when the stage ends by itself, or null) }, or null. */
 export function decodeCase(b) {
   if (!b) return null;

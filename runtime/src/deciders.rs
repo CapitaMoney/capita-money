@@ -60,7 +60,8 @@ pub fn rules() -> Rules {
     }
 }
 
-/// A case about a work: its seller, and whoever has it in the registry.
+/// A case about a work: its seller, whoever has it in the registry, and
+/// whoever reported it.
 fn about(case: &WorkCase) -> Look<AccountId> {
     let mut parties = vec![AccountId::from(case.seller.0)];
     if let Some(work) = pallet_capita_works::Works::<Runtime>::get(case.item) {
@@ -68,6 +69,7 @@ fn about(case: &WorkCase) -> Look<AccountId> {
             parties.push(AccountId::from(work.seller.0));
         }
     }
+    parties.extend(case.stage.finder().map(|finder| AccountId::from(finder.0)));
     Look {
         parties,
         answers: 3,
@@ -95,14 +97,8 @@ impl pallet_capita_deciders::Subjects<AccountId> for Quarrels {
             // 0 = the seller's own, 1 = an honest mistake, 2 = stolen
             Subject::Work(number) => {
                 let case = pallet_capita_works::Cases::<Runtime>::get(number)?;
-                let finder = match case.stage {
-                    WorkStage::Objected => None,
-                    WorkStage::Disputed { report, .. } => report.map(|report| report.finder),
-                    _ => return None,
-                };
-                let mut look = about(&case);
-                look.parties.extend(finder.map(account));
-                Some(look)
+                matches!(case.stage, WorkStage::Objected | WorkStage::Disputed { .. })
+                    .then(|| about(&case))
             }
             // The same answers; 0 and 1 take the violation back.
             Subject::Late(number) => {

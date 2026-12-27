@@ -835,38 +835,40 @@ pub mod pallet {
 
         /// What the next finder gets of a sale that is being paid. One sale
         /// pays one finder at most, so that every sale costs the ledger the
-        /// same.
+        /// same. Whoever had their turn stands at the end of the line, paid or
+        /// not. An account that is locked now costs the next one nothing: two
+        /// are asked.
         fn pay_finder(number: u64, sale: &Purchase, shop: &CoreId, buyer: &CoreId) -> Amount {
             let mut rewards = Rewards::<T>::get(shop);
-            let Some(at) = rewards.iter().position(|r| sale.bought <= r.decided) else {
-                return Amount::ZERO;
-            };
-            let mut reward = rewards.remove(at);
-            let part = reward.left.min(sale.amount);
-            let finder = T::Ledger::resolve(&reward.finder);
-            // A buyer who found it keeps that part of the price.
-            let paid = finder == *buyer
-                || with_storage_layer(|| T::Ledger::pay(*buyer, finder, part)).is_ok();
-            if paid {
-                reward.left = reward.left.checked_sub(part).unwrap_or(Amount::ZERO);
-                Self::deposit_event(Event::Rewarded {
-                    number,
-                    finder,
-                    amount: part,
-                });
-            }
-            // An account that is locked now stands in nobody's way: its turn
-            // comes after the others.
-            if !reward.left.is_zero() {
-                let at = if paid { at } else { rewards.len() };
-                let _ = rewards.try_insert(at, reward);
+            let mut rewarded = Amount::ZERO;
+            for _ in 0..2 {
+                let Some(at) = rewards.iter().position(|r| sale.bought <= r.decided) else {
+                    break;
+                };
+                let mut reward = rewards.remove(at);
+                let part = reward.left.min(sale.amount);
+                let finder = T::Ledger::resolve(&reward.finder);
+                // A buyer who found it keeps that part of the price.
+                let paid = finder == *buyer
+                    || with_storage_layer(|| T::Ledger::pay(*buyer, finder, part)).is_ok();
+                if paid {
+                    rewarded = part;
+                    reward.left = reward.left.checked_sub(part).unwrap_or(Amount::ZERO);
+                    Self::deposit_event(Event::Rewarded {
+                        number,
+                        finder,
+                        amount: part,
+                    });
+                }
+                if !reward.left.is_zero() && !T::Ledger::gone(&finder) {
+                    let _ = rewards.try_push(reward);
+                }
+                if paid {
+                    break;
+                }
             }
             Self::keep_rewards(shop, rewards);
-            if paid {
-                part
-            } else {
-                Amount::ZERO
-            }
+            rewarded
         }
 
         fn keep_rewards(shop: &CoreId, rewards: BoundedVec<Reward, ConstU32<MOST_REWARDS>>) {
@@ -882,7 +884,11 @@ pub mod pallet {
         pub fn owe(seller: &CoreId, finder: &CoreId, amount: Amount, case: u64) {
             let mut rewards = Rewards::<T>::get(seller);
             if rewards.is_full() {
-                rewards.remove(0);
+                // The oldest: most of its sales are settled by now.
+                let oldest = rewards.iter().enumerate().min_by_key(|(_, r)| r.decided);
+                if let Some(at) = oldest.map(|(at, _)| at) {
+                    rewards.remove(at);
+                }
             }
             let _ = rewards.try_push(Reward {
                 finder: *finder,
@@ -1019,13 +1025,13 @@ pub mod pallet {
 
         /// Like [`Pallet::buy_weight`]: the sale, both
         /// accounts, the hold and the record read, up to six entries
-        /// written, and two payments: the seller's and a finder's.
+        /// written, and three payments: the seller's, and two finders asked.
         pub fn step_weight() -> Weight {
             T::DbWeight::get()
-                .reads_writes(21, 14)
+                .reads_writes(24, 14)
                 .saturating_add(T::Goods::item_weight())
                 .saturating_add(Weight::from_parts(300_000_000, 5_120))
-                .saturating_add(T::Ledger::pay_weight().saturating_mul(2))
+                .saturating_add(T::Ledger::pay_weight().saturating_mul(3))
         }
     }
 

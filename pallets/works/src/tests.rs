@@ -76,6 +76,15 @@ fn found(case: u64, item: ContentHash, finding: Finding) {
 fn stage(number: u64) -> Option<Stage> {
     Cases::<Test>::get(number).map(|c| c.stage)
 }
+/// It went against the seller unheard; `finder` had reported it.
+fn missed(punished: bool, finder: Option<u8>) -> Stage {
+    let finder = finder.map(cid);
+    Stage::Missed { punished, finder }
+}
+fn late(punished: bool, finder: Option<u8>) -> Stage {
+    let finder = finder.map(cid);
+    Stage::Late { punished, finder }
+}
 fn step_of(who: u8) -> Option<Step> {
     Records::<Test>::get(cid(who)).map(|r| Step::at(r.position))
 }
@@ -192,8 +201,11 @@ fn the_same_file_of_somebody_else_is_held_and_goes_on_the_ladder() {
         assert_eq!(stage(n), Some(Stage::SameFile));
         until(16);
         // rule 28: no warning first
-        let missed = Some(Stage::Missed { punished: true });
-        assert_eq!((stage(n), step_of(OTHER)), (missed, Some(Step::SellingBan)));
+        let unheard = Some(missed(true, None));
+        assert_eq!(
+            (stage(n), step_of(OTHER)),
+            (unheard, Some(Step::SellingBan))
+        );
         assert_noop!(Works::offer(origin(OTHER), COPY), Error::<Test>::MayNotSell);
         assert!(Works::allows(
             &cid(OTHER),
@@ -964,7 +976,7 @@ fn a_work_found_in_a_package() {
             [2; 32]
         ));
         assert_eq!(owed(), vec![(cid(AUTHOR), cid(FINDER), 350, n)]);
-        assert_eq!(stage(n), Some(Stage::Missed { punished: true }));
+        assert_eq!(stage(n), Some(missed(true, Some(FINDER))));
         // never sold: nothing to reward
         decide(report(FINDER, ContentHash([22; 32])), Verdict::Stolen);
         assert_eq!(owed().len(), 1);
@@ -980,13 +992,13 @@ fn who_missed_the_message_objects_once_later() {
         found(offer(OTHER, BOOK), BOOK, Finding::New);
         let n = offer(AUTHOR, BOOK);
         until(16);
-        assert_eq!(stage(n), Some(Stage::Missed { punished: true }));
+        assert_eq!(stage(n), Some(missed(true, None)));
         assert_noop!(
             Works::object(origin(OTHER), n, [1; 32]),
             Error::<Test>::NotYours
         );
         assert_ok!(Works::object(origin(AUTHOR), n, [1; 32]));
-        assert_eq!(stage(n), Some(Stage::Late { punished: true }));
+        assert_eq!(stage(n), Some(late(true, None)));
         // the ban goes on until somebody has decided
         assert_eq!(step_of(AUTHOR), Some(Step::SellingBan));
         decide(n, Verdict::Sellers);
@@ -1016,6 +1028,62 @@ fn who_missed_the_message_objects_once_later() {
     });
 }
 
+/// Whoever finds an old phone does not use up the one objection.
+#[test]
+fn a_key_given_up_objects_to_nothing() {
+    run(|| {
+        found(offer(OTHER, BOOK), BOOK, Finding::New);
+        let n = offer(AUTHOR, BOOK);
+        until(16);
+        with(|s| s.first.insert(cid(50), cid(AUTHOR)));
+        assert_noop!(
+            Works::object(origin(AUTHOR), n, [1; 32]),
+            Error::<Test>::NotYours
+        );
+        assert_ok!(Works::object(origin(50), n, [1; 32]));
+    });
+}
+
+/// What the authority takes back itself ends the finder's reward too; what
+/// left the list costs one step, and does not come back with a later one.
+#[test]
+fn what_was_taken_back_does_not_return() {
+    run(|| {
+        found(offer(AUTHOR, BOOK), BOOK, Finding::New);
+        sold(AUTHOR, BOOK.0, 300);
+        let n = report(FINDER, BOOK);
+        assert_ok!(Works::object(origin(AUTHOR), n, [1; 32]));
+        decide(n, Verdict::Stolen);
+        assert_eq!(owed().len(), 1);
+        let author = || AccountId32::new([AUTHOR; 32]);
+        assert_ok!(Works::forgive(root(), author()));
+        assert!(owed().is_empty() && step_of(AUTHOR).is_none());
+
+        // more violations than the list keeps
+        owns(OTHER, 20..=40);
+        let cases: Vec<u64> = (20..=40)
+            .map(|n| {
+                let n = offer(AUTHOR, ContentHash([n; 32]));
+                assert_ok!(Works::decide(root(), n, Verdict::Stolen, [2; 32]));
+                crate::Records::<Test>::mutate(cid(AUTHOR), |r| {
+                    if let Some(r) = r {
+                        (r.selling_until, r.full_until) = (None, None);
+                    }
+                });
+                n
+            })
+            .collect();
+        let position = || Records::<Test>::get(cid(AUTHOR)).map_or(0, |r| r.position);
+        assert_eq!(position(), 22);
+        // the first is not on it any more
+        for (n, then) in [(cases[0], 21), (cases[20], 20), (cases[19], 19)] {
+            assert_ok!(Works::object(origin(AUTHOR), n, [1; 32]));
+            decide(n, Verdict::Mistake);
+            assert_eq!(position(), then);
+        }
+    });
+}
+
 /// Of several violations exactly the wrong one goes.
 #[test]
 fn only_the_wrong_step_is_taken_back() {
@@ -1038,7 +1106,7 @@ fn only_the_wrong_step_is_taken_back() {
         // late objection to take back
         assert_ok!(Works::forgive(root(), AccountId32::new([OTHER; 32])));
         assert_eq!(record(), None);
-        assert_eq!(stage(cases[2]), Some(Stage::Missed { punished: false }));
+        assert_eq!(stage(cases[2]), Some(missed(false, None)));
         assert_ok!(Works::sanction(
             root(),
             AccountId32::new([OTHER; 32]),
@@ -1061,16 +1129,12 @@ fn a_silent_seller_of_a_reported_work_is_heard_later() {
         sold(AUTHOR, BOOK.0, 300);
         let n = report(FINDER, BOOK);
         until(16);
-        let waits =
-            |heard| matches!(stage(n), Some(Stage::Disputed { heard: h, .. }) if h == heard);
-        assert!(waits(false));
-        // late, but nobody has decided: that is still in time
+        // Late, but nobody has decided: the deciders get the words. Some may
+        // have answered without them, so the later objection is not lost.
+        let waits = |n| matches!(stage(n), Some(Stage::Disputed { heard: false, .. }));
+        assert!(waits(n));
         assert_ok!(Works::object(origin(AUTHOR), n, [1; 32]));
-        assert!(waits(true));
-        assert_noop!(
-            Works::object(origin(AUTHOR), n, [1; 32]),
-            Error::<Test>::WrongStage
-        );
+        assert!(waits(n));
         decide(n, Verdict::Sellers);
 
         let n = {
@@ -1078,12 +1142,21 @@ fn a_silent_seller_of_a_reported_work_is_heard_later() {
             report(FINDER, BOOK)
         };
         until(216);
+        let _ = Works::settle(origin(OTHER), n);
+        assert!(waits(n));
+        assert_ok!(Works::object(origin(AUTHOR), n, [1; 32]));
         decide(n, Verdict::Stolen);
         assert_eq!(owed().len(), 1);
-        assert_eq!(stage(n), Some(Stage::Missed { punished: true }));
+        assert_eq!(stage(n), Some(missed(true, Some(FINDER))));
         assert_ok!(Works::object(origin(AUTHOR), n, [1; 32]));
         decide(n, Verdict::Sellers);
         assert!(owed().is_empty() && sells(AUTHOR, BOOK));
+        // the report was wrong after all, and the work has its peace
+        assert_eq!(crate::Finders::<Test>::get(cid(FINDER)).wrong, 2);
+        assert_noop!(
+            Works::report(origin(OTHER), BOOK, None, [9; 32]),
+            Error::<Test>::LookedAt
+        );
         assert!(!Works::taken(&BOOK.0, &cid(AUTHOR)));
         assert_eq!(step_of(AUTHOR), None);
         assert_eq!(Registry::<Test>::get(BOOK).unwrap().prints, [5; 32]);
@@ -1097,7 +1170,7 @@ fn a_silent_seller_of_a_reported_work_is_heard_later() {
             Verdict::Mistake,
         );
         let n = NextCase::<Test>::get() - 1;
-        assert_eq!(stage(n), Some(Stage::Missed { punished: false }));
+        assert_eq!(stage(n), Some(missed(false, Some(OTHER))));
         day(1_130);
         assert_noop!(
             Works::object(origin(AUTHOR), n, [1; 32]),

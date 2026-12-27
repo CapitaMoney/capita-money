@@ -694,8 +694,20 @@ fn the_app_reads_purchases_and_works_as_the_runtime_wrote_them() {
             },
             None,
         ),
-        (Held::Missed { punished: true }, Some(day(14))),
-        (Held::Late { punished: false }, None),
+        (
+            Held::Missed {
+                punished: true,
+                finder: Some(buyer),
+            },
+            Some(day(14)),
+        ),
+        (
+            Held::Late {
+                punished: false,
+                finder: None,
+            },
+            None,
+        ),
     ]
     .map(|(stage, due)| Case {
         seller: first,

@@ -424,7 +424,19 @@ async fn a_digital_work_has_to_be_in_the_registry() {
         ticket: None,
     };
     let order = buys.order(&seller.account, &found[0].hash, choice.clone());
-    assert_eq!(order.await.unwrap().amount, 1);
+    let p = order.await.unwrap();
+    assert_eq!(p.amount, 1);
+    // Paid with more: the seller delivers nothing for it, else a buyer would
+    // say what the work costs.
+    let buyer = w.chain.member(2, true);
+    let t = w.net.transport([9; 32]);
+    let ask = Asking::from(&t, &Hop::key([101; 32])).await.unwrap();
+    ask.put_letter(&buys.bought()[0].letter).await.unwrap();
+    for (amount, fits) in [(5_000, Err(Fault::OtherPurchase("price"))), (1, Ok(()))] {
+        w.pay(7, &buyer, &Payment { amount, ..p });
+        let got = sells.ordered(&seller.account, &p.order).await.unwrap();
+        assert_eq!(got.fits, fits);
+    }
     work.stolen = true;
     let at = capita_chat_net::live::entry("Works", "Works", &file);
     w.chain.put(at, codec::Encode::encode(&work));

@@ -977,23 +977,25 @@ fn finders_wait_their_turn_and_a_locked_one_stops_nobody() {
             assert_ok!(Market::confirm(origin(BUYER), sales[n]));
             Market::do_try_state().unwrap();
         };
-        // locked: the seller has the sale, the next one is another's turn
+        // locked: it is the next one's turn at once
         pay(0);
-        assert_eq!(balance(SELLER), 100);
-        assert_eq!(left(SELLER), vec![(4, 60), (1, 70), (5, 1_000), (3, 100)]);
-        pay(1);
-        assert_eq!((balance(NOBODY), balance(SELLER)), (60, 140));
+        assert_eq!((balance(NOBODY), balance(SELLER)), (60, 40));
+        assert_eq!(left(SELLER), vec![(1, 70), (5, 1_000), (3, 100)]);
         // the buyer found it: they keep that part of the price
         let before = balance(BUYER);
+        pay(1);
+        assert_eq!((before - balance(BUYER), balance(SELLER)), (30, 70));
+        // one turn each: a large reward does not take everything
         pay(2);
-        assert_eq!((before - balance(BUYER), balance(SELLER)), (30, 170));
-        // decided otherwise after all
-        Market::withdraw(&cid(SELLER), 10);
+        assert_eq!((balance(5), balance(SELLER)), (100, 70));
+        assert_eq!(left(SELLER), vec![(3, 100), (5, 900)]);
         with(|l| l.frozen.clear());
         pay(3);
-        assert_eq!((balance(STRANGER), balance(SELLER)), (100, 170));
+        assert_eq!((balance(STRANGER), left(SELLER)), (100, vec![(5, 900)]));
+        // decided otherwise after all
+        Market::withdraw(&cid(SELLER), 10);
         pay(4);
-        assert_eq!((balance(SELLER), held(BUYER)), (270, 0));
+        assert_eq!((balance(SELLER), held(BUYER)), (170, 0));
         let all: u64 = with(|l| l.balances.values().sum());
         assert_eq!(all, 1_000);
     });
@@ -1007,10 +1009,33 @@ fn a_seller_who_cannot_be_paid_now_keeps_the_finder_waiting() {
         with(|l| l.frozen.push(cid(SELLER)));
         assert_ok!(Market::confirm(origin(BUYER), n));
         assert_eq!(stage(n), Some(Stage::Accepted));
-        assert_eq!((balance(STRANGER), left(SELLER)), (0, vec![(3, 40)]));
-        with(|l| l.frozen.clear());
+        // The accounts of these tests forget nothing; that the finder's part
+        // is undone as well: `runtime/src/tests/deciders.rs`.
+        assert_eq!(left(SELLER), vec![(3, 40)]);
+        with(|l| {
+            l.frozen.clear();
+            l.balances.remove(&cid(STRANGER));
+        });
         assert_ok!(Market::settle(origin(STRANGER), n));
         assert_eq!((balance(STRANGER), balance(SELLER)), (40, 60));
+        assert!(left(SELLER).is_empty());
+    });
+}
+
+/// An account that is closed for good holds nobody up.
+#[test]
+fn a_finder_who_is_gone_leaves_the_line() {
+    run(|| {
+        let n = buy(1, 100, Delivery::Digital);
+        owes(SELLER, 5, 40, 7);
+        owes(SELLER, STRANGER, 40, 8);
+        with(|l| {
+            l.closed.push(cid(5));
+            l.frozen.push(cid(5));
+        });
+        assert_ok!(Market::confirm(origin(BUYER), n));
+        assert_eq!((balance(STRANGER), balance(SELLER)), (40, 60));
+        assert!(left(SELLER).is_empty());
     });
 }
 

@@ -53,6 +53,9 @@ pub trait Accounts {
     /// The first key `account` ever had: its name in the registry, the same
     /// after every new key.
     fn first(account: &CoreId) -> CoreId;
+    /// Whether `account` is the key somebody uses now, not one they gave up:
+    /// whoever finds an old phone speaks for nobody.
+    fn current(account: &CoreId) -> bool;
     /// What `account` may sell: `None` if it is not in normal operation, or
     /// another ladder keeps it from selling.
     fn selling(account: &CoreId) -> Option<Selling>;
@@ -463,7 +466,7 @@ pub mod pallet {
             let who = CoreId(ensure_signed(origin)?.into());
             let case = Cases::<T>::get(number).ok_or(Error::<T>::UnknownCase)?;
             ensure!(
-                T::Accounts::first(&who) == case.seller,
+                T::Accounts::first(&who) == case.seller && T::Accounts::current(&who),
                 Error::<T>::NotYours
             );
             Self::step(number, case, Step::Object, [0; 32], [0; 32])?;
@@ -903,10 +906,7 @@ pub mod pallet {
                     goes_on = later;
                 }
                 After::Stays => {
-                    let until = T::Accounts::now()
-                        .checked_add(T::Rules::get().report_again)
-                        .map_err(|_| Error::<T>::Overflow)?;
-                    Cleared::<T>::insert(case.item, until);
+                    Self::clear(case.item)?;
                     Self::answered(&case, true)?;
                     Self::deposit_event(Event::Stays {
                         number,
@@ -923,7 +923,7 @@ pub mod pallet {
                     goes_on = later;
                 }
                 After::Righted { theirs } => {
-                    if case.stage == (Stage::Late { punished: true }) {
+                    if matches!(case.stage, Stage::Late { punished: true, .. }) {
                         let list = Violations::<T>::get(case.seller);
                         let at = list.iter().position(|v| v.case == Some(number));
                         Self::take_back(case.seller, at)?;
@@ -931,6 +931,11 @@ pub mod pallet {
                     T::Rewards::withdraw(&case.seller, number);
                     if theirs {
                         Self::register(&case, prints)?;
+                        // Found wrong after all.
+                        if let Some(finder) = case.stage.finder() {
+                            Self::clear(case.item)?;
+                            Self::was_wrong(finder)?;
+                        }
                     } else {
                         Self::drop_work(number, &case);
                     }
@@ -1031,23 +1036,36 @@ pub mod pallet {
             Ok(())
         }
 
+        /// The work is its seller's: nobody reports it again for a while.
+        fn clear(item: ContentHash) -> DispatchResult {
+            let until = T::Accounts::now()
+                .checked_add(T::Rules::get().report_again)
+                .map_err(|_| Error::<T>::Overflow)?;
+            Cleared::<T>::insert(item, until);
+            Ok(())
+        }
+
         /// The finder has the answer to a report.
         fn answered(case: &Case, wrong: bool) -> DispatchResult {
             let Some(Report { finder, .. }) = Self::report_in(case) else {
                 return Ok(());
             };
-            let mut known = Finders::<T>::get(finder);
-            known.open = known.open.saturating_sub(1);
+            Finders::<T>::mutate(finder, |known| known.open = known.open.saturating_sub(1));
             if wrong {
-                known = known
-                    .was_wrong(&T::Rules::get(), T::Accounts::now())
-                    .map_err(|_| Error::<T>::Overflow)?;
+                return Self::was_wrong(finder);
             }
-            if known == Finder::default() {
+            if Finders::<T>::get(finder) == Finder::default() {
                 Finders::<T>::remove(finder);
-            } else {
-                Finders::<T>::insert(finder, known);
             }
+            Ok(())
+        }
+
+        /// A report of `finder` was wrong.
+        fn was_wrong(finder: CoreId) -> DispatchResult {
+            let known = Finders::<T>::get(finder)
+                .was_wrong(&T::Rules::get(), T::Accounts::now())
+                .map_err(|_| Error::<T>::Overflow)?;
+            Finders::<T>::insert(finder, known);
             Ok(())
         }
 
@@ -1139,7 +1157,8 @@ pub mod pallet {
         /// Takes one violation of a member back: the one at `at` of their
         /// list, and the record is as if it had never been. `None`: it is not
         /// on the list any more (more than [`MOST_KEPT`] since, or two records
-        /// became one); then one step down, and no ban runs.
+        /// became one); then one step down, no ban runs, and the list is
+        /// empty: what the others remember still counts this one.
         fn take_back(member: CoreId, at: Option<usize>) -> DispatchResult {
             let Some(record) = Records::<T>::get(member) else {
                 return Ok(());
@@ -1149,7 +1168,10 @@ pub mod pallet {
             let without = match at {
                 Some(at) => take_out(&mut list, at, T::Rules::get().ladder())
                     .map_err(|_| Error::<T>::Overflow)?,
-                None => None,
+                None => {
+                    list.clear();
+                    None
+                }
             };
             let record = without.unwrap_or_else(|| record.forgiven());
             if record == Record::CLEAN {
@@ -1162,11 +1184,13 @@ pub mod pallet {
             } else {
                 Violations::<T>::insert(member, BoundedVec::truncate_from(list));
             }
-            // A late objection in this case has no violation left to take back.
+            // A late objection in this case has no violation left to take back,
+            // and its finder no reward to wait for.
             if let Some(number) = gone {
+                T::Rewards::withdraw(&member, number);
                 Cases::<T>::mutate(number, |case| {
                     if let Some(case) = case {
-                        if let Stage::Missed { punished } | Stage::Late { punished } =
+                        if let Stage::Missed { punished, .. } | Stage::Late { punished, .. } =
                             &mut case.stage
                         {
                             *punished = false;
@@ -1424,9 +1448,9 @@ pub mod pallet {
         /// finder, the reward and the list of violations on top.
         pub fn step_weight() -> Weight {
             T::DbWeight::get()
-                .reads_writes(18, 19)
+                .reads_writes(20, 20)
                 .saturating_add(T::Accounts::weight().saturating_mul(2))
-                .saturating_add(T::Rewards::weight())
+                .saturating_add(T::Rewards::weight().saturating_mul(2))
                 .saturating_add(Weight::from_parts(200_000_000, 6_656))
         }
 

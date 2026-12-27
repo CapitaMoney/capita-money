@@ -106,6 +106,9 @@ impl crate::Accounts for Book {
     fn first(account: &CoreId) -> CoreId {
         with(|s| s.first.get(account).copied().unwrap_or(*account))
     }
+    fn current(account: &CoreId) -> bool {
+        with(|s| !s.first.values().any(|old| old == account))
+    }
     fn selling(account: &CoreId) -> Option<Selling> {
         match account.0[0] {
             0..=99 => Some(Selling::Freely),

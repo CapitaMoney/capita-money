@@ -171,6 +171,10 @@ impl pallet_capita_works::Accounts for Sellers {
         Market::first(account)
     }
 
+    fn current(account: &CoreId) -> bool {
+        Capita::resolve(*account) == *account
+    }
+
     fn selling(account: &CoreId) -> Option<Selling> {
         let may = Capita::status_of(account) == Some(AccountStatus::Active)
             && Market::allows(&Market::first(account), Action::Sell, Capita::now());

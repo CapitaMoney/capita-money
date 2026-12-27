@@ -257,7 +257,7 @@ fn a_finder_is_paid_and_a_late_objection_is_heard() {
         start_block(2, 3 * DAY);
         assert_ok!(act(BUYER, pallet_capita::Call::claim {}));
         let first = Capita::id(device(SELLER).2);
-        let song = |n: u8| ContentHash([n; 32]);
+        let song = |n: u8| capita_goods::fingerprint::ContentHash([n; 32]);
         for n in [7, 8, 9] {
             pallet_capita_works::Works::<Runtime>::insert(
                 song(n),
@@ -275,7 +275,7 @@ fn a_finder_is_paid_and_a_late_objection_is_heard() {
             board.try_into().unwrap()
         ));
         let start = [SELLER, BUYER, FINDER].map(cents_of);
-        for (number, n, cents) in [(0, 7, 60), (1, 8, 50)] {
+        for (number, n, cents) in [(0, 7, 60), (1, 8, 80)] {
             assert_ok!(act(
                 BUYER,
                 Trade::buy {
@@ -334,26 +334,30 @@ fn a_finder_is_paid_and_a_late_objection_is_heard() {
                 reason: [5; 32]
             }
         ));
-        let look =
-            <crate::deciders::Quarrels as pallet_capita_deciders::Subjects<_>>::look(&stolen)
-                .unwrap();
-        assert_eq!(look.parties, vec![device(SELLER).2, device(FINDER).2]);
+        let parties = |subject: &Subject<AccountId>| {
+            <crate::deciders::Quarrels as pallet_capita_deciders::Subjects<_>>::look(subject)
+                .unwrap()
+                .parties
+        };
+        assert_eq!(parties(&stolen), vec![device(SELLER).2, device(FINDER).2]);
         decided(&stolen, 2);
+        // Stolen on purpose starts at the second step.
         let position =
             |of: CoreId| pallet_capita_works::Records::<Runtime>::get(of).map_or(0, |r| r.position);
-        assert_eq!(position(first), 1);
+        assert_eq!(position(first), 2);
         let owed = pallet_capita_market::Rewards::<Runtime>::get(first);
         assert_eq!(owed.len(), 1);
         assert_eq!(owed[0].left, Amount::from_cents(60));
 
         // The second violation, without a word to the seller before.
+        assert_ok!(act(FINDER, report(9)));
         assert_ok!(crate::Works::take_down(
             RuntimeOrigin::root(),
             song(9),
             true,
             [0; 32]
         ));
-        assert_eq!(position(first), 2);
+        assert_eq!(position(first), 3);
         let late = Subject::Late(1);
         assert!(open(&late).is_err());
         assert_ok!(act(
@@ -363,10 +367,12 @@ fn a_finder_is_paid_and_a_late_objection_is_heard() {
                 reason: [6; 32]
             }
         ));
-        // Not twice, and it is not the question about a held work.
+        // It is not the question about a held work, and whoever reported it
+        // judges neither.
         assert!(open(&Subject::Work(1)).is_err());
+        assert_eq!(parties(&late), vec![device(SELLER).2, device(FINDER).2]);
         decided(&late, 0);
-        assert_eq!(position(first), 1);
+        assert_eq!(position(first), 2);
         assert!(open(&late).is_err());
         assert!(
             !pallet_capita_works::Works::<Runtime>::get(song(9))
@@ -375,25 +381,38 @@ fn a_finder_is_paid_and_a_late_objection_is_heard() {
         );
 
         // The money: the buyer has the stolen song's price back, the other
-        // sale pays the finder first. 50 of the 60 were there, the rest lapses.
-        let due = pallet_capita_market::Purchases::<Runtime>::get(1)
-            .unwrap()
-            .due;
+        // sale pays the finder first. While the seller may not be paid, the
+        // finder waits with them: both or none.
+        let sale = |n| pallet_capita_market::Purchases::<Runtime>::get(n).unwrap();
+        let record = pallet_capita_works::Records::<Runtime>::get(first).unwrap();
+        let banned = Timestamp::from_secs(sale(1).due.secs() + DAY);
+        pallet_capita_works::Records::<Runtime>::insert(
+            first,
+            capita_goods::sanction::Record {
+                full_until: Some(banned),
+                ..record
+            },
+        );
+        let due = sale(1).due;
         end_block();
         start_block(3, due.secs() - T0 + 6);
         for number in [0, 1] {
             // The block hook may have been here first.
             let _ = act(BUYER, Trade::settle { number });
         }
-        let end = |n| {
-            pallet_capita_market::Purchases::<Runtime>::get(n)
-                .unwrap()
-                .stage
-        };
-        assert_eq!([end(0), end(1)], [Stage::Refunded, Stage::Paid]);
+        assert_eq!(sale(0).stage, Stage::Refunded);
+        assert_eq!(sale(1).stage, Stage::Accepted);
+        assert_eq!([SELLER, BUYER, FINDER].map(cents_of), start);
+        let owed = pallet_capita_market::Rewards::<Runtime>::get(first);
+        assert_eq!(owed[0].left, Amount::from_cents(60));
+        let due = sale(1).due.max(banned);
+        end_block();
+        start_block(4, due.secs() - T0 + 6);
+        let _ = act(BUYER, Trade::settle { number: 1 });
+        assert_eq!(sale(1).stage, Stage::Paid);
         assert_eq!(
             [SELLER, BUYER, FINDER].map(cents_of),
-            [start[0], start[1] - 50, start[2] + 50]
+            [start[0] + 20, start[1] - 80, start[2] + 60]
         );
         assert_eq!(pallet_capita_market::Rewards::<Runtime>::iter().count(), 0);
         crate::Market::do_try_state().unwrap();

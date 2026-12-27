@@ -88,11 +88,15 @@ pub enum Stage {
     Missed {
         /// Whether it put them on the ladder.
         punished: bool,
+        /// Who had reported it: no judge of what follows either.
+        finder: Option<AccountId>,
     },
     /// They did.
     Late {
         /// Whether it put them on the ladder.
         punished: bool,
+        /// See [`Stage::Missed`].
+        finder: Option<AccountId>,
     },
 }
 
@@ -102,6 +106,20 @@ impl Stage {
     #[must_use]
     pub const fn about_registered(&self) -> bool {
         matches!(self, Self::Reported(_) | Self::Disputed { .. })
+    }
+
+    /// Who reported the work.
+    #[must_use]
+    pub const fn finder(&self) -> Option<AccountId> {
+        match self {
+            Self::Reported(report)
+            | Self::Disputed {
+                report: Some(report),
+                ..
+            } => Some(report.finder),
+            Self::Missed { finder, .. } | Self::Late { finder, .. } => *finder,
+            _ => None,
+        }
     }
 }
 
@@ -270,7 +288,10 @@ impl Case {
         now: Timestamp,
     ) -> Result<Self, GoodsError> {
         Ok(Self {
-            stage: Stage::Missed { punished },
+            stage: Stage::Missed {
+                punished,
+                finder: self.stage.finder(),
+            },
             due: Some(now.checked_add(rules.late_objection)?),
             ..*self
         })
@@ -311,23 +332,13 @@ impl Case {
                 due: None,
                 ..*self
             }),
-            // Later than asked, but nobody has decided yet.
-            (
-                Step::Object,
-                Stage::Disputed {
-                    report,
-                    heard: false,
-                },
-            ) => After::Goes(Self {
-                stage: Stage::Disputed {
-                    report,
-                    heard: true,
-                },
-                ..*self
-            }),
+            // Later than asked, but nobody has decided yet: the deciders get
+            // the words. Some of them may have answered without, so this
+            // still counts as not heard.
+            (Step::Object, Stage::Disputed { heard: false, .. }) => After::Goes(*self),
             (Step::Object, Stage::Missed { .. }) if over => return Err(GoodsError::TooLate),
-            (Step::Object, Stage::Missed { punished }) => After::Goes(Self {
-                stage: Stage::Late { punished },
+            (Step::Object, Stage::Missed { punished, finder }) => After::Goes(Self {
+                stage: Stage::Late { punished, finder },
                 due: None,
                 ..*self
             }),
