@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Sends iPhone jobs again that never got one of GitHub's few Macs, until all
-# are through (scripts/iphone-queue.mjs). Wakes whenever a workflow with an
+# are through, and any job again, twice at most, that a broken line to the
+# internet ended (scripts/iphone-queue.mjs). Wakes whenever a workflow with an
 # iPhone job ends – also when it ended because no Mac came, some 20 minutes
 # after it was sent. The timer is only a second way: GitHub may leave it out.
 # At once: Actions → iphone-queue → Run workflow. The table lies in each run's summary.

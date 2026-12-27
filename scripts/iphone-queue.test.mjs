@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
-import { stateOf, toSend, table, newest, onMac, usedUp, TRIES, DAYS } from "./iphone-queue.mjs";
+import { stateOf, toSend, lineBroke, table, newest, onMac, usedUp, TRIES, DAYS } from "./iphone-queue.mjs";
 
 const done = (conclusion, steps = [{}]) => ({ status: "completed", conclusion, steps });
 const none = "The job was not acquired by Runner of type hosted even after multiple attempts";
@@ -36,6 +36,34 @@ test("jobs that push each other out of the line go one at a time", () => {
   assert.deepEqual(toSend([w, p]), []);
   assert.deepEqual(toSend([p, a]), [p, a]);
   assert.deepEqual(toSend([a, p, { ...a }]).length, 2);
+});
+
+test("a broken line to the internet is told from a fault", () => {
+  const log = (...lines) => ["##[group]Run cargo test", "##[endgroup]", ...lines, "##[error]Process completed with exit code 101.", "##[group]Run upload", "curl: (6) Could not resolve host: x"]
+    .map((l) => `2026-12-26T21:25:58.0Z ${l}`).join("\n");
+  // GitHub's log of 2026-12-26, job `ballot`
+  assert.ok(lineBroke(log("\x1b[1mwarning\x1b[0m: spurious network error (1 try remaining): unexpected http status code: 403", "error: failed to load source for dependency `multihash`", "Caused by:", "  network failure seems to have happened")));
+  assert.ok(lineBroke(log("npm error code ECONNRESET")));
+  assert.ok(lineBroke(log("fatal: unable to access 'https://github.com/x/y/': The requested URL returned error: 503")));
+  // a warning before a real fault, a test about lines, a test beside a broken line
+  assert.ok(!lineBroke(log("warning: spurious network error (3 tries remaining)", "error[E0599]: no method")));
+  assert.ok(!lineBroke(log("connection reset: ECONNRESET as the test wants it")));
+  assert.ok(!lineBroke(log("test result: FAILED. 1 passed", "  network failure seems to have happened")));
+  assert.ok(!lineBroke(log("error: could not compile")));
+  assert.ok(!lineBroke(""));
+});
+
+test("after a broken line a job goes twice more at most, and needs no Mac's room", () => {
+  const w = { state: "waiting", mac: true }, n = (tries, mac = false) => ({ state: "network", tries, mac });
+  const a = n(1), b = n(2);
+  assert.deepEqual(toSend([w, w, a, b, n(3)]), [a, b]);
+  assert.deepEqual(toSend([w, w, n(1, true)]), []);
+  assert.equal(toSend([n(1, true), n(3, true)]).length, 1);
+});
+
+test("a pull request's older checks end, those of main never", () => {
+  const ci = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+  assert.match(ci, /\nconcurrency:\n  group: ci-\$\{\{ github\.event_name == 'pull_request' && github\.ref \|\| github\.run_id \}\}\n/);
 });
 
 test("the resender wakes after every workflow that has a job on a Mac", () => {

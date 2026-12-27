@@ -34,4 +34,5 @@ Naive second opinions (Haiku, Sonnet; root `CLAUDE.md` Work 9) both proposed the
 - Texts change without a release: edit, `npm run content`, commit, deploy (or any mirror copies the folder). Old devices fetch the new version when Help opens.
 - The shell grows by two small modules (about 14 KB before compression); books do not count, they load when opened.
 - Each book costs one small request per mirror when Help opens; nothing polls (battery).
+- **A mirror that does not answer holds nobody up** (2026-12-27, found by the walk on the simulated iPhone: Help stood on „Loading …“ until the web answered, with the app's own copy at hand). With a copy to read, two seconds; with none, fifteen (`PATIENCE` in `app/core/content.js`). What comes later is kept for the next look.
 - A lost publisher key: new key in the rule file, books signed again; devices keep what they have until a new app reads the new rule. A stolen key: remove it from the rule file; its packages stop counting at the next app release (and with the chain-held hash, at once).
