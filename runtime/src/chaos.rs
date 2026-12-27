@@ -145,6 +145,8 @@ impl Chaos {
             open_reports: 1_000,
             ..crate::configs::GoodsRules::get()
         });
+        // Accounts close by themselves, soon enough to see it (ADR 0193).
+        crate::configs::CloseAfter::set(&45);
         Capita::catch_up_days();
         assert!(root(pallet_capita_works::Call::set_checker {
             service: 0,
@@ -1233,11 +1235,13 @@ const EVERYTHING: &[&str] = &[
     "Works(Call::pack",
     "Works(Call::sanction",
     "a case lapsed",
+    "a closed person came back",
     "a finder was paid",
     "a jury decided",
     "a late objection was decided",
     "a report was wrong",
     "a work was reported",
+    "an account closed by itself",
     "the board decided",
 ];
 
@@ -1348,10 +1352,19 @@ fn storm(seed: u64, steps: u32) -> std::collections::BTreeMap<String, u32> {
             panic!("seed {seed}, after the storm: {stuck}");
         }
         for event in frame_system::Pallet::<Runtime>::events() {
+            use capita_core::ports::Event as Rule;
+            use pallet_capita::Event as Money;
             use pallet_capita_deciders::{Event, Subject};
             use pallet_capita_market::Event as Sale;
             use pallet_capita_works::Event as Work;
             let name = match event.event {
+                crate::RuntimeEvent::Capita(Money::ClosedByItself { .. }) => {
+                    "an account closed by itself"
+                }
+                crate::RuntimeEvent::Capita(Money::Rule(Rule::StatusChanged {
+                    from: AccountStatus::Closed,
+                    ..
+                })) => "a closed person came back",
                 crate::RuntimeEvent::Market(Sale::Rewarded { .. }) => "a finder was paid",
                 crate::RuntimeEvent::Market(Sale::RewardDue { .. }) => "a finder is owed",
                 crate::RuntimeEvent::Works(Work::Report { .. }) => "a work was reported",
