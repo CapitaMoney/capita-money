@@ -152,6 +152,7 @@ function open(id, keyRaw = null) {
   storage.set(K.hex(C.at.capitaAccount(id)), () => accountBytes(a));
   storage.set(K.hex(C.mapKey("Capita", "PersonAccount", id)), () => (a.person ? id : null)); // a person is numbered as their account
   storage.set(K.hex(C.at.balance(id)), () => u64(a.cents));
+  storage.set(K.hex(C.at.lapsed(id)), () => (a.person && a.levelUntil !== null && a.levelUntil <= secs() ? u32(Math.ceil(a.levelUntil / DAY)) : null));
   storage.set(K.hex(C.at.nonce(id)), () => u32(a.nonce));
   if (keyRaw) {
     storage.set(K.hex(C.at.keys(id)), () => K.concat(Uint8Array.of(4), keyRaw));

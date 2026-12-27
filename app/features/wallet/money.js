@@ -9,7 +9,9 @@
 // rules and the live numbers of the payout schedule read from the chain
 // (ADR 0036), never with numbers of the app's own.
 
-import { ageAt, birthdayAt } from "./logic.js";
+import { ageAt, birthdayAt, RULES } from "./logic.js";
+
+const DAY_MS = 86400000;
 
 // ---------------------------------------------------------------- the rules in force
 
@@ -120,9 +122,26 @@ export function statusNote(view, t = (text) => text) {
     case "holder-frozen": return t("Your account is locked. Verify again to use it on a new device.");
     case "disputed": return t("A move of your account to another device was stopped. It is locked until the board has decided.");
     case "moving": return t("Your account is locked while it moves to a new phone.");
-    case "closed": return t("This account is closed.");
+    case "closed": return view.rested ? t("This account closed by itself, long after your last verification. Verify again and it opens, empty.") : t("This account is closed.");
     default: return "";
   }
+}
+
+/**
+ * The day (ms) an account without a verification closes by itself (ADR 0193);
+ * null while it is verified, or the rule is off. Children, an open purchase
+ * or a move put it off: the ledger then gives a later day.
+ */
+export function closesOn(view, rules = RULES) {
+  const day = view?.lapsedDay ?? null;
+  if (!rules.closes || day === null || view.account?.status === "closed") return null;
+  return (day + Math.floor((rules.closesAfterYears * 1461) / 4)) * DAY_MS;
+}
+
+/** The same day once the news says so, else null. */
+export function closesSoon(view, now, rules = RULES) {
+  const day = closesOn(view, rules);
+  return day !== null && day - now <= rules.closesNoticeDays * DAY_MS ? day : null;
 }
 
 /** Days until the verification must be renewed; null if not verified or without end. */

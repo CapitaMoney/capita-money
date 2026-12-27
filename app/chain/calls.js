@@ -204,6 +204,10 @@ export const at = Object.freeze({
   rulesCount: () => prefix("Capita", "ParamsCount"),
   rulesVersion: (index) => concat(prefix("Capita", "ParamsVersions"), twox64(dayBytes(index)), dayBytes(index)),
   closedUntil: () => prefix("Capita", "ClosedUntil"),
+  /** The first day without a verification (a day number); nothing while there is one, or never was. */
+  lapsed: (account) => concat(prefix("Capita", "LapsedMembers"), twox64(account), account),
+  /** Something, if the account closed by itself (ADR 0193): verified again, it opens. */
+  rested: (account) => mapKey("Capita", "Rested", account),
   dayRecord: (day) => concat(prefix("Capita", "DayRecords"), twox64(dayBytes(day)), dayBytes(day)),
 });
 
@@ -478,6 +482,9 @@ export const decodeRulesCount = (bytes) => (bytes ? new Reader(bytes).u32() : 0)
 
 /** `Capita::ClosedUntil`: the last day the ledger closed (days since 1970-01-01), or null. */
 export const decodeClosedUntil = (bytes) => (bytes ? new Reader(bytes).u32() : null);
+
+/** `Capita::LapsedMembers`: a day number too. */
+export const decodeLapsed = decodeClosedUntil;
 
 const CHANGE = ["same", "rise", "fall"];
 
