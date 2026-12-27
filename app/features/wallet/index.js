@@ -350,8 +350,8 @@ export function install(core) {
     const f = face();
     $("#you-verify").hidden = f.verified || !!f.held;
     const d = real() ? M.daysLeft(view(), now()) : L.daysLeft(state, now());
-    $("#verified-until").textContent = d === null ? t("Not verified yet.") : d > 0 ? t("Verified – {days} days left.", { days: d }) : t("Verification has run out.");
-    const closes = real() ? M.closesOn(view()) : null;
+    $("#verified-until").textContent = d === null && !(real() && M.isLapsed(view(), now())) ? t("Not verified yet.") : d > 0 ? t("Verified – {days} days left.", { days: d }) : t("Verification has run out.");
+    const closes = real() ? M.closesOn(view(), now()) : null;
     $("#closes-on").hidden = closes === null;
     if (closes !== null) $("#closes-on").textContent = t("Closes by itself on {day}. Verify again any time before, and everything stays as it is.", { day: closingText(closes) });
   });

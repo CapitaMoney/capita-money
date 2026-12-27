@@ -713,6 +713,15 @@ fn whose_account_closed_by_itself_comes_back_at_once() {
         assert_eq!(Credentials::<Test>::get(acct(2)), Some(again.clone()));
         assert_noop!(present(2, &again), Error::<Test>::AlreadyPresented);
         assert_ok!(Credential::do_try_state());
+        // Not with a key another account is moving to: that one would stay
+        // locked.
+        assert_ok!(present(3, &claim(3, 2, 3)));
+        assert_ok!(request_move(4, 3, 4));
+        world(|w| {
+            w.status.insert(acct(2), AccountStatus::Closed);
+            w.rested.insert(acct(2));
+        });
+        assert_noop!(request_move(4, 1, 5), Error::<Test>::MovePending);
     });
 }
 

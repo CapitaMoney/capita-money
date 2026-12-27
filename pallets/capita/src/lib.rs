@@ -112,6 +112,10 @@ impl Watch for () {
 pub trait Dependants {
     /// Whether anybody depends on `who`.
     fn any(who: &capita_core::types::AccountId) -> bool;
+    /// What that costs at most.
+    fn weight() -> frame_support::weights::Weight {
+        frame_support::weights::Weight::zero()
+    }
 }
 
 impl Dependants for () {

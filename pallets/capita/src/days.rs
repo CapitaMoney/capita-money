@@ -47,7 +47,7 @@ use capita_core::params::{DoseParams, IssuanceParams, Params, MAX_HOLD_DAYS};
 use capita_core::ports::PayoutDays;
 use capita_core::types::{AccountId as CoreId, Amount, Date, Timestamp, WeightedYears};
 use frame_support::pallet_prelude::*;
-use frame_support::storage::{with_transaction, TransactionOutcome};
+use frame_support::storage::{with_storage_layer, with_transaction, TransactionOutcome};
 use frame_support::traits::OnTimestampSet;
 
 use crate::pallet::{
@@ -85,6 +85,9 @@ const LAPSE_COST: u64 = 14;
 
 /// Days after which an account that could not close is looked at again.
 pub const REST_AGAIN: u32 = 30;
+
+/// The age from which the years until an account closes by itself count.
+const GROWN_UP: u16 = 18;
 
 /// Setting the clock of a block closes the days it reached (ADR 0042). The
 /// runtime names the pallet in `pallet_timestamp::Config::OnTimestampSet`.
@@ -205,7 +208,7 @@ impl<T: Config> Pallet<T> {
             today.checked_sub(after).filter(|_| after > 0),
             LapsedFrom::<T>::get(),
         ) else {
-            return (true, db.reads(1));
+            return (true, db.reads(2));
         };
         let mut day = start;
         let mut looked = 0_u32;
@@ -222,7 +225,7 @@ impl<T: Config> Pallet<T> {
         if day != start {
             LapsedFrom::<T>::put(day);
         }
-        let weight = db.reads_writes(u64::from(looked).saturating_add(1), 1);
+        let weight = db.reads_writes(u64::from(looked).saturating_add(2), 1);
         let Some(account) = account else {
             return (day > last, weight);
         };
@@ -232,21 +235,30 @@ impl<T: Config> Pallet<T> {
         ) && !<T::Dependants as crate::Dependants>::any(&account)
             && !<T::Holds as crate::Holds>::promised(&account);
         let closed = may
-            && with_transaction(
-                || match Self::do_set_status(account, AccountStatus::Closed) {
-                    Ok(()) => {
-                        Rested::<T>::insert(account, today);
-                        Self::deposit_event(Event::ClosedByItself { account });
-                        TransactionOutcome::Commit(Ok(()))
-                    }
-                    Err(error) => TransactionOutcome::Rollback(Err::<(), DispatchError>(error)),
-                },
-            )
-            .is_ok();
-        if !closed {
-            Self::note_lapse(account, last.saturating_add(REST_AGAIN));
+            .then_some(())
+            .ok_or(DispatchError::Unavailable)
+            .and_then(|()| {
+                with_storage_layer(|| {
+                    Self::do_set_status(account, AccountStatus::Closed)?;
+                    Rested::<T>::insert(account, today);
+                    Self::deposit_event(Event::ClosedByItself { account });
+                    Ok(())
+                })
+            });
+        let weight = weight.saturating_add(Self::rest_weight());
+        let Err(why) = closed else {
+            return (false, weight);
+        };
+        // Asleep across more versions of the rules than one step loads: they
+        // are taken in one step a block, then it closes.
+        if why == Error::<T>::TooManyVersions.into()
+            && with_storage_layer(|| Self::do_catch_up(account, Self::version_then(&account)?))
+                .is_ok()
+        {
+            return (false, weight);
         }
-        (false, weight.saturating_add(Self::rest_weight()))
+        Self::note_lapse(account, last.saturating_add(REST_AGAIN));
+        (false, weight)
     }
 
     /// The most [`Self::rest_one`] costs beyond its look at the days.
@@ -255,7 +267,9 @@ impl<T: Config> Pallet<T> {
             .saturating_add(Self::years_weight())
             .saturating_add(<T::Holds as crate::Holds>::weight())
             .saturating_add(<T::Moves as crate::Moves>::weight())
-            .saturating_add(T::DbWeight::get().reads_writes(8, 6))
+            .saturating_add(<T::Dependants as crate::Dependants>::weight())
+            .saturating_add(T::WeightInfo::catch_up())
+            .saturating_add(T::DbWeight::get().reads_writes(24, 6))
     }
 
     /// The person of an account that closed by itself was verified again: it
@@ -292,14 +306,21 @@ impl<T: Config> Pallet<T> {
     }
 
     /// The first day without the verification of `state`: the one after its
-    /// end, or today for one that was taken back.
+    /// end, or today for one that was taken back. For a child not before the
+    /// day it is grown up: it cannot do anything about parents who no longer
+    /// verify.
     pub(crate) fn lapse_day(state: Option<AccountState>) -> u32 {
         let today = day_of(Self::now()).unwrap_or(0);
+        let grown = state
+            .as_ref()
+            .and_then(|state| state.born?.birthday(GROWN_UP)?.day_number())
+            .unwrap_or(0);
         state
             .and_then(|state| state.level_until)
             .and_then(|until| u32::try_from(until.secs().div_ceil(DAY_SECONDS)).ok())
             // Members leave in the course of the day before.
             .map_or(today, |day| day.min(today.saturating_add(1)))
+            .max(grown)
     }
 
     /// Files a lapsed member by the day, in the update that began to count it.

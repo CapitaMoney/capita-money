@@ -1077,6 +1077,69 @@ fn an_account_closes_by_itself_long_after_the_last_verification() {
 }
 
 #[test]
+fn asleep_across_many_versions_an_account_still_closes_on_its_day() {
+    // With a holding fee, and without one as in the rules of today.
+    for fee in [true, false] {
+        let first = Params {
+            closed_balance: capita_core::params::ClosedBalance::Burn,
+            ..params_with_demurrage()
+        };
+        new_test_ext(first.clone()).execute_with(|| {
+            let status = || Accounts::<Test>::get(cid(1)).unwrap().status;
+            CloseAfter::set(500);
+            open(1);
+            verify_for(1, 100);
+            purchase(1, 100_000);
+            enact_versions(&first, 40, 10 * DAY);
+            if !fee {
+                let mut last = first.clone();
+                last.version = ParamsVersion(first.version.0 + 41);
+                last.valid_from = ts(410 * DAY);
+                last.demurrage.rate = capita_core::types::Share::from_ppm(0).unwrap();
+                let params = Box::new(last);
+                assert_ok!(call(root(), Call::enact_params { params }));
+            }
+            set_time(600 * DAY);
+            assert_eq!(status(), AccountStatus::Active);
+            set_time(601 * DAY);
+            assert_eq!(status(), AccountStatus::Closed, "{fee}");
+            assert_eq!((balance(1), TotalSupply::<Test>::get()), (0, 0));
+            check();
+        });
+    }
+}
+
+#[test]
+fn the_years_of_a_child_begin_when_it_is_grown_up() {
+    new_test_ext(burning()).execute_with(|| {
+        CloseAfter::set(1_000);
+        open(1);
+        let born = Date::new(2012, 5, 17).unwrap();
+        let account = acct(1);
+        let attestation = Some(Attestation {
+            born: Some(born),
+            expires_at: Some(ts(100 * DAY)),
+            ..attestation(1, 1)
+        });
+        assert_ok!(call(
+            root(),
+            Call::attest {
+                account,
+                attestation
+            }
+        ));
+        set_time(1_200 * DAY);
+        assert_eq!(
+            Accounts::<Test>::get(cid(1)).unwrap().status,
+            AccountStatus::Active
+        );
+        let grown = born.birthday(18).unwrap().day_number();
+        assert_eq!(LapsedMembers::<Test>::get(cid(1)), grown);
+        check();
+    });
+}
+
+#[test]
 fn while_the_rule_is_off_nothing_closes_and_the_days_are_kept() {
     new_test_ext(burning()).execute_with(|| {
         let status = || Accounts::<Test>::get(cid(1)).unwrap().status;

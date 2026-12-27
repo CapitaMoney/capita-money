@@ -129,18 +129,18 @@ export function statusNote(view, t = (text) => text) {
 
 /**
  * The day (ms) an account without a verification closes by itself (ADR 0193);
- * null while it is verified, or the rule is off. Children, an open purchase
- * or a move put it off: the ledger then gives a later day.
+ * null while it is verified, frozen or moving, or the rule is off. Children or
+ * an open purchase put it off: the ledger then gives a later day.
  */
-export function closesOn(view, rules = RULES) {
+export function closesOn(view, now, rules = RULES) {
   const day = view?.lapsedDay ?? null;
-  if (!rules.closes || day === null || view.account?.status === "closed") return null;
+  if (!rules.closes || day === null || !isLapsed(view, now) || !["active", "holder-frozen"].includes(view.account.status)) return null;
   return (day + Math.floor((rules.closesAfterYears * 1461) / 4)) * DAY_MS;
 }
 
 /** The same day once the news says so, else null. */
 export function closesSoon(view, now, rules = RULES) {
-  const day = closesOn(view, rules);
+  const day = closesOn(view, now, rules);
   return day !== null && day - now <= rules.closesNoticeDays * DAY_MS ? day : null;
 }
 

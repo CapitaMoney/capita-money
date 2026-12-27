@@ -1287,6 +1287,8 @@ pub mod pallet {
                 Error::<T>::TargetHoldsClaim
             );
             ensure!(T::Rules::can_take(&who), Error::<T>::TargetNotReady);
+            // Else the account that moves there would stay locked.
+            ensure!(!MoveOf::<T>::contains_key(&who), Error::<T>::MovePending);
             Serials::<T>::insert(
                 claim.issuer,
                 claim.serial,

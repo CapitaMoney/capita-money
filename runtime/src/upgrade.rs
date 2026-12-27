@@ -194,7 +194,11 @@ fn who_ran_out_before_the_update_has_a_day_after_it() {
             let last = ClosedUntil::<Runtime>::get().unwrap();
             for id in &before {
                 let day = LapsedMembers::<Runtime>::get(id).unwrap();
-                assert!(day <= last + 1, "{day} after {last}");
+                let born = pallet_capita::Accounts::<Runtime>::get(id).unwrap().born;
+                let grown = born
+                    .and_then(|born| born.birthday(18)?.day_number())
+                    .unwrap();
+                assert!(day <= last + 1 || day == grown, "{day} after {last}");
                 assert!(LapsedOn::<Runtime>::contains_key(day, id));
             }
             found += before.len();

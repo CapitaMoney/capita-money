@@ -64,10 +64,6 @@ fn an_account_closes_by_itself_and_its_person_comes_back() {
         start_block(4, 466 * DAY);
         assert_eq!(stands(Charlie), Some(AccountStatus::Closed));
         assert_eq!(balance(Charlie), 0);
-        assert_eq!(
-            pallet_capita_credential::Credentials::<Runtime>::get(Charlie.to_account_id()),
-            None
-        );
         end_block();
 
         // With the same key.

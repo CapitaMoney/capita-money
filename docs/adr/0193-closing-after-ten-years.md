@@ -1,6 +1,6 @@
 # ADR 0193 – An account closes by itself after ten years without a verification
 
-Status: built 2026-12-27 (task 5.13), switched off (`accounts.closes = false`). Rules 9, 14, 20. Builds on [ADR 0036](0036-payout-schedule.md), [ADR 0120](0120-years-of-life.md), [ADR 0170](0170-updates-over-many-blocks.md); the counting of members is that of [ADR 0191](0191-deciders-and-jury.md).
+Status: built 2026-12-28 (task 5.13), switched off (`accounts.closes = false`). Rules 9, 14, 20. Builds on [ADR 0036](0036-payout-schedule.md), [ADR 0120](0120-years-of-life.md), [ADR 0170](0170-updates-over-many-blocks.md); the counting of members is that of [ADR 0191](0191-deciders-and-jury.md).
 
 ## Context
 Without a verification an account is frozen and nothing is lost. After ten years it closes and its Capita are destroyed (rule 20). Until now nothing closed by itself, and whoever's account was closed could never come back: the ledger knew the person already.
@@ -9,11 +9,13 @@ Without a verification an account is frozen and nothing is lost. After ten years
 
 **The day.** When the verification of a member runs out or is taken back, the ledger notes the first day without it (`Capita.LapsedMembers`, by day in `Capita.LapsedOn`). A new verification takes the note back, and the ten years begin anew with its end. The days are noted whether the rule is on or off, so that nobody's time begins only when it is switched on.
 
-**The closing.** Each block closes at most one account that is due, exactly as the authority would close it: the balance is destroyed, kudos and offers go, the place among the voters and the claim too. If that fails, nothing of it happened. An account is left alone and looked at again 30 days later if
+**The closing.** Each block closes at most one account that is due, exactly as the authority would close it: the balance is destroyed, kudos and offers go, the place among the voters too. If that fails, nothing of it happened. An account asleep across more versions of the rules than one step loads (ADR 0043) is brought forward first, one step a block. An account is left alone and looked at again 30 days later if
 
 - the authority has frozen it, or a move to a new key waits or is in dispute,
 - it leads children,
 - a purchase is open: the seller may have delivered already.
+
+**Children.** Their ten years begin on their 18th birthday at the earliest. A child can do nothing about parents who no longer verify.
 
 A lock by its holder does not stop the closing: whoever lost their phone and never verified again is just who the rule is about.
 
@@ -42,6 +44,10 @@ Nothing tells the ledger of a death, so the ten years hold for the dead as for e
 ## Limits
 - **Whoever was never verified is not touched.** Such an account was never a member's. It may hold a few Capita from sales in the 1-cent corner; they stay.
 - **Closed by its holder or by the authority is closed for good**, as before. Whether somebody who left by their own wish may come back is open.
+- Whose identity was revoked cannot come back with the old key: a new one works.
+- A new key that already sells in the 1-cent corner takes over no other account (ADR 0153). The person needs a fresh one, as for every move.
+- Whoever verified once and never opened the app again after the seven days of waiting has no welcome gift, is no counted member and is not closed. There is nothing in the account.
+- **Switching on.** Whoever is past the ten years on that day closes at once, without the year in the News. That cannot happen before 2036. Later than that, the switch needs a date of its own first.
 - One account a block is 14 400 a day. If more fall due, they close some days later than the app says.
-- The app cannot reach who has deleted it. Nothing is sent by mail: the ledger knows no address.
+- The app cannot reach those who have deleted it. Nothing is sent by mail: the ledger knows no address.
 - The help pages do not mention the closing yet. They have to when the rule is switched on.
