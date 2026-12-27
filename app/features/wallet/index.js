@@ -504,7 +504,7 @@ export function install(core) {
       // every year of life pays once (ADR 0120), while the rules have it on
       years: M.yearsOn(v, at), step: M.nextStep(v, at, offered()), past: M.nextPast(v, at), left: M.yearsLeft(v), locked: M.lockedCents(v),
       closed: v?.account?.status === "closed" && !v.rested, closes: M.closesSoon(v, at),
-      note: note || M.statusNote(v, t) || (M.isLapsed(v, at) ? LAPSED : "") || (v && !v.account ? t("{app} opens your account when you verify.") : ""),
+      note: note || M.statusNote(v, t) || (M.isLapsed(v, at) ? (M.closesSoon(v, at) ? t("Your verification has run out. Verify again to send your {units}.") : LAPSED) : "") || (v && !v.account ? t("{app} opens your account when you verify.") : ""),
     };
   }
 

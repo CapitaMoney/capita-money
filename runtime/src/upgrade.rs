@@ -177,6 +177,45 @@ fn members_from_before_the_years_of_life_keep_what_they_have() {
     assert!(members > 5, "{members}");
 }
 
+/// Whose verification had run out before the update has a day from then on,
+/// the ledger closes nothing while the rule is off, and closes them once it
+/// is on and their time is up (ADR 0193).
+#[test]
+fn who_ran_out_before_the_update_has_a_day_after_it() {
+    use pallet_capita::{ClosedUntil, LapsedMembers, LapsedOn, Rested};
+    let mut found = 0;
+    for name in ["states/44/storm-1.state", "states/44/storm-2.state"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(name);
+        storage(&path).execute_with(|| {
+            assert_eq!(Capita::on_chain_storage_version(), StorageVersion::new(4));
+            let before: Vec<_> = LapsedMembers::<Runtime>::iter_keys().collect();
+            update();
+            assert_eq!(LapsedMembers::<Runtime>::iter().count(), before.len());
+            let last = ClosedUntil::<Runtime>::get().unwrap();
+            for id in &before {
+                let day = LapsedMembers::<Runtime>::get(id).unwrap();
+                assert!(day <= last + 1, "{day} after {last}");
+                assert!(LapsedOn::<Runtime>::contains_key(day, id));
+            }
+            found += before.len();
+            chaos::pass(30 * 86_400);
+            assert_eq!(Rested::<Runtime>::iter().count(), 0, "off");
+            crate::configs::CloseAfter::set(&31);
+            for _ in 0..4 {
+                chaos::pass(30 * 86_400);
+                chaos::holds().unwrap();
+            }
+            let left = before
+                .iter()
+                .filter(|id| !Rested::<Runtime>::contains_key(id))
+                .count();
+            println!("{} of {} closed", before.len() - left, before.len());
+            assert!(before.is_empty() || left < before.len());
+        });
+    }
+    assert!(found > 2, "{found}");
+}
+
 // ------------------------------------------- more people than one block converts
 
 mod many {

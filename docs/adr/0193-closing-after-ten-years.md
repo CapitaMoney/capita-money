@@ -1,6 +1,6 @@
 # ADR 0193 – An account closes by itself after ten years without a verification
 
-Status: built 2026-12-27 (task 5.13), switched off (`accounts.closes = false`). Rules 9, 14, 20. Builds on [ADR 0036](0036-payout-schedule.md), [ADR 0120](0120-years-of-life.md), [ADR 0170](0170-updates-over-several-blocks.md); the counting of members is that of [ADR 0191](0191-deciders-and-jury.md).
+Status: built 2026-12-27 (task 5.13), switched off (`accounts.closes = false`). Rules 9, 14, 20. Builds on [ADR 0036](0036-payout-schedule.md), [ADR 0120](0120-years-of-life.md), [ADR 0170](0170-updates-over-many-blocks.md); the counting of members is that of [ADR 0191](0191-deciders-and-jury.md).
 
 ## Context
 Without a verification an account is frozen and nothing is lost. After ten years it closes and its Capita are destroyed (rule 20). Until now nothing closed by itself, and whoever's account was closed could never come back: the ledger knew the person already.
