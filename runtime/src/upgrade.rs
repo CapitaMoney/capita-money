@@ -182,8 +182,9 @@ fn members_from_before_the_years_of_life_keep_what_they_have() {
 /// is on and their time is up (ADR 0193).
 #[test]
 fn who_ran_out_before_the_update_has_a_day_after_it() {
+    use capita_core::account::AccountStatus;
     use pallet_capita::{ClosedUntil, LapsedMembers, LapsedOn, Rested};
-    let mut found = 0;
+    let (mut found, mut closed) = (0, 0);
     for name in ["states/44/storm-1.state", "states/44/storm-2.state"] {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(name);
         storage(&path).execute_with(|| {
@@ -209,15 +210,33 @@ fn who_ran_out_before_the_update_has_a_day_after_it() {
                 chaos::pass(30 * 86_400);
                 chaos::holds().unwrap();
             }
-            let left = before
-                .iter()
-                .filter(|id| !Rested::<Runtime>::contains_key(id))
-                .count();
-            println!("{} of {} closed", before.len() - left, before.len());
-            assert!(before.is_empty() || left < before.len());
+            let today = ClosedUntil::<Runtime>::get().unwrap() + 1;
+            for id in &before {
+                if Rested::<Runtime>::contains_key(id) {
+                    closed += 1;
+                    continue;
+                }
+                // Whoever is still open has a reason.
+                let state = pallet_capita::Accounts::<Runtime>::get(id).unwrap();
+                let who = crate::AccountId::from(id.0);
+                let day = LapsedMembers::<Runtime>::get(id);
+                let child = state.born.is_some_and(|born| {
+                    let last = capita_core::types::Date::from_day_number(today).unwrap();
+                    born.age_on(last) < 19
+                });
+                let held = <crate::kudos::Holders as pallet_capita::Holds>::promised(id);
+                let kept = child
+                    || held
+                    || crate::Family::leads(&who)
+                    || !matches!(
+                        state.status,
+                        AccountStatus::Active | AccountStatus::HolderFrozen
+                    );
+                assert!(kept, "{day:?} of {today}: {state:?}");
+            }
         });
     }
-    assert!(found > 2, "{found}");
+    assert!(found > 2 && closed > 0, "{closed} of {found}");
 }
 
 // ------------------------------------------- more people than one block converts
