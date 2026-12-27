@@ -8,6 +8,12 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A newer state of a pull request ends the checks of the older one, which no
+# merge can use any more: they would only hold Macs and machines. Every state
+# of main is checked to the end.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 env:
   # One compiler for every job, the one the code was last checked with by
   # hand. Raise it deliberately: newer lints then arrive with the change that

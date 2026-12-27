@@ -114,6 +114,16 @@ export function deviceCache(name = "capita-content") {
   };
 }
 
+/** How long a place may keep somebody waiting: with a copy to read, and with none (ms). */
+export const PATIENCE = Object.freeze({ copy: 2000, none: 15000 });
+/** What `promise` gives, or null when it takes longer than `ms`. */
+async function within(ms, promise) {
+  let timer;
+  try {
+    return await Promise.race([promise, new Promise((done) => { timer = setTimeout(done, ms, null); })]);
+  } finally { clearTimeout(timer); }
+}
+
 /**
  * The shelf: books fetched from the mirrors, checked, kept.
  *   store    get/set (the core's storage): the newest package per book
@@ -122,8 +132,9 @@ export function deviceCache(name = "capita-content") {
  *   peers()  other devices to ask when the web's mirrors do not answer
  *            (ADR 0055), or null: { book(book, lang) → text, page(sha256,
  *            bytes) → bytes }, both null for "has it not"
+ *   patience PATIENCE (tests give their own)
  */
-export function shelf({ peers = () => null, store, fetch = (...a) => globalThis.fetch(...a), cache = deviceCache(), rules = RULES }) {
+export function shelf({ peers = () => null, store, fetch = (...a) => globalThis.fetch(...a), cache = deviceCache(), rules = RULES, patience = PATIENCE }) {
   const askedPeers = new Set();
   const keyOf = (book, lang) => `content.${book}.${lang}`;
   /** Opened, and its text with nothing in it but what counts; null if it does not hold. */
@@ -145,14 +156,29 @@ export function shelf({ peers = () => null, store, fetch = (...a) => globalThis.
      * The newest package of `book` in `lang` among the one kept and what
      * every mirror answers; null if there is none. A mirror with an older
      * version, a bad signature or another publisher's text changes nothing.
+     * A mirror that does not answer holds nobody up who has a copy to read:
+     * what it says later is kept for the next look.
      */
     async book(book, lang) {
       if (!PAGE_ID.test(book) || !LANG.test(lang)) no("not a book");
       const kept = await tryOpen(store.get(keyOf(book, lang)), book, lang);
-      const answers = await Promise.all(rules.mirrors.map((m) => ask(`${m}${book}.${lang}.json`).then((t) => tryOpen(t, book, lang))));
-      let best = kept;
-      for (const a of answers) if (a && (!best || a.m.version > best.m.version)) best = a;
+      const answers = rules.mirrors.map(() => null);
+      const asks = rules.mirrors.map((m, i) => ask(`${m}${book}.${lang}.json`).then((t) => tryOpen(t, book, lang)).then((a) => { answers[i] = a; return a; }));
+      const all = Promise.all(asks);
+      if (!(await within(patience.copy, all)) && !kept && !answers.some(Boolean)) {
+        // Nothing to read yet: the first that has the book will do.
+        await within(patience.none, new Promise((done) => { for (const a of asks) a.then((x) => x && done(x)); all.then(done); }));
+      }
+      const newest = (list, first) => list.reduce((best, a) => (a && (!best || a.m.version > best.m.version) ? a : best), first);
+      let best = newest(answers, kept);
       if (best && best !== kept) store.set(keyOf(book, lang), best.text);
+      const now = best;
+      all.then(async (list) => {
+        const later = newest(list, now);
+        if (later === now) return;
+        const held = await tryOpen(store.get(keyOf(book, lang)), book, lang); // meanwhile somebody may have looked again
+        if (!held || later.m.version > held.m.version) store.set(keyOf(book, lang), later.text);
+      }).catch(() => {});
       // No web space gave this book – the app's own copy may be old: a
       // peer's then, once per start. With a copy to read nobody waits for
       // it; the next look has it.
@@ -179,9 +205,11 @@ export function shelf({ peers = () => null, store, fetch = (...a) => globalThis.
       if (await right(own)) return read(own);
       for (const m of rules.mirrors) {
         try {
-          const r = await fetch(`${m}${page.sha256}`);
-          if (!r.ok || Number(r.headers?.get?.("content-length") ?? 0) > rules.pageBytes) continue;
-          const b = new Uint8Array(await r.arrayBuffer());
+          const b = await within(patience.none, (async () => {
+            const r = await fetch(`${m}${page.sha256}`);
+            if (!r.ok || Number(r.headers?.get?.("content-length") ?? 0) > rules.pageBytes) return null;
+            return new Uint8Array(await r.arrayBuffer());
+          })());
           if (!(await right(b))) continue;
           const text = read(b);
           await cache.put(page.sha256, b);
