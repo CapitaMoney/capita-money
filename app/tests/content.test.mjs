@@ -113,6 +113,30 @@ test("the shelf takes the newest valid package of all mirrors and never goes bac
   await assert.rejects(s.book("../x", "en"), /not a book/);
 });
 
+test("a mirror that never answers holds nobody up", { timeout: 5000 }, async () => {
+  const patience = { copy: 20, none: 60 }, silent = () => new Promise(() => {});
+  const web = (files, slow) => { const quick = net(files); return (url) => (url in slow ? slow[url]() : quick(url)); };
+  const B = "https://b.example/help.en.json";
+  // The app's own copy is there: it is shown, whatever the web does.
+  const store = memStore();
+  assert.equal((await shelf({ store, rules: R, patience, cache: memCache(), fetch: web({ "a/help.en.json": pack(2) }, { [B]: silent }) }).book("help", "en")).version, 2);
+  // What comes late is kept for the next look.
+  let answer;
+  const late = shelf({ store, rules: R, patience, cache: memCache(), fetch: web({}, { [B]: () => new Promise((done) => { answer = done; }) }) });
+  assert.equal((await late.book("help", "en")).version, 2);
+  answer(await net({ [B]: pack(6) })(B));
+  await new Promise((done) => setTimeout(done, 100));
+  const offline = shelf({ store, rules: R, patience, cache: memCache(), fetch: net({}) });
+  assert.equal((await offline.book("help", "en")).version, 6);
+  // No copy anywhere: a slow mirror is waited for, a silent one not for ever.
+  const slow = () => new Promise((done) => { setTimeout(async () => done(await net({ [B]: pack(3) })(B)), 40); });
+  assert.equal((await shelf({ store: memStore(), rules: R, patience, cache: memCache(), fetch: web({}, { [B]: slow }) }).book("help", "en")).version, 3);
+  assert.equal(await shelf({ store: memStore(), rules: R, patience, cache: memCache(), fetch: web({}, { "a/help.en.json": silent, [B]: silent }) }).book("help", "en"), null);
+  // A page: the next mirror's turn when one is silent.
+  const s = shelf({ store: memStore(), rules: R, patience, cache: memCache(), fetch: web({ [`https://b.example/${P1.sha256}`]: P1.text }, { [`a/${P1.sha256}`]: silent }) });
+  assert.equal(await s.page(P1), P1.text);
+});
+
 test("a page comes from the first mirror with the right bytes and is kept on the device", async () => {
   const cache = memCache();
   const asked = [];
