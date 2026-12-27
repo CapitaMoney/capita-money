@@ -110,6 +110,10 @@ pub trait Rules<AccountId> {
     fn set_status(who: &AccountId, status: AccountStatus) -> DispatchResult;
     /// The account `person` holds, if any.
     fn holder(person: &PersonId) -> Option<AccountId>;
+    /// Whether the account closed by itself after years without a
+    /// verification (rule 20): its person comes back at once, also under a
+    /// new key, for there is nothing in it a thief could want.
+    fn rested(who: &AccountId) -> bool;
     /// Moves the account `from` to the account `to`, which the same person
     /// opened with a new key: person, money and everything accrued. `from`
     /// is closed. `attestation` is what an identity service now states
@@ -669,7 +673,11 @@ pub mod pallet {
         ///
         /// The account must be open (`capita.open`).
         #[pallet::call_index(0)]
-        #[pallet::weight(T::WeightInfo::present().saturating_add(T::Rules::weight()))]
+        #[pallet::weight(T::WeightInfo::present()
+            .max(T::WeightInfo::complete_move()
+                .saturating_add(Pallet::<T>::steps_weight())
+                .saturating_add(T::Families::weight()))
+            .saturating_add(T::Rules::weight()))]
         pub fn present(
             origin: OriginFor<T>,
             claim: Claim,
@@ -706,6 +714,9 @@ pub mod pallet {
                 Self::now(),
             )
             .map_err(Self::refused)?;
+            if let Some(from) = Self::rested_holder(&stated).filter(|from| *from != who) {
+                return Self::come_back(&from, who, claim, name);
+            }
             T::Rules::attest(&who, Some(stated))?;
             T::Memberships::grant(&who, name.as_deref())?;
             Serials::<T>::insert(
@@ -907,6 +918,9 @@ pub mod pallet {
                 .or_else(|| stated.replaces.as_ref().and_then(T::Rules::holder))
                 .ok_or(Error::<T>::NothingToMove)?;
             ensure!(from != who, Error::<T>::AlreadyHolder);
+            if T::Rules::rested(&from) {
+                return Self::come_back(&from, who, claim, name);
+            }
             ensure!(T::Families::may_ask(&from, &claim), Error::<T>::LevelTooLow);
             // A child that passed the check itself takes its account at once
             // (ADR 0052): a move somebody else asked for, or a dispute between
@@ -1249,6 +1263,45 @@ pub mod pallet {
                     reason,
                 });
             }
+        }
+
+        /// The account of the person `stated` names, if it closed by itself.
+        fn rested_holder(stated: &capita_core::attributes::Attestation) -> Option<T::AccountId> {
+            T::Rules::holder(&stated.person)
+                .or_else(|| stated.replaces.as_ref().and_then(T::Rules::holder))
+                .filter(T::Rules::rested)
+        }
+
+        /// The person of an account that closed by itself comes back with
+        /// `who`: a move without waiting. What the ledger remembers of the
+        /// person – the years of life paid, bans, steps – comes along.
+        fn come_back(
+            from: &T::AccountId,
+            who: T::AccountId,
+            claim: Claim,
+            name: Option<Vec<u8>>,
+        ) -> DispatchResult {
+            ensure!(T::Families::may_ask(from, &claim), Error::<T>::LevelTooLow);
+            ensure!(
+                !Credentials::<T>::contains_key(&who),
+                Error::<T>::TargetHoldsClaim
+            );
+            ensure!(T::Rules::can_take(&who), Error::<T>::TargetNotReady);
+            Serials::<T>::insert(
+                claim.issuer,
+                claim.serial,
+                SerialState::Presented(who.clone()),
+            );
+            let now = Self::now();
+            let pending = PendingMove {
+                to: who,
+                claim,
+                name,
+                requested_at: now,
+                executable_at: now,
+                disputed: None,
+            };
+            Self::execute_move(from, pending, false)
         }
 
         /// The move itself: the old account loses claim and identity, the

@@ -248,6 +248,42 @@ pub fn plan_set_tier(
     Ok(plan)
 }
 
+/// Plans the return of a person whose account closed by itself after a long
+/// time without a verification (rule 20): the account opens again, empty.
+/// The years of life paid stay paid, and the time it was closed brings
+/// nothing (rule 14). The host decides who may return, and plans what the
+/// new statement of the identity service changes right after.
+pub fn plan_reopen(
+    state: &AccountState,
+    list: &[Params],
+    now: Timestamp,
+) -> Result<Plan, CoreError> {
+    check_sequence(list)?;
+    if state.status != AccountStatus::Closed {
+        return Err(CoreError::AccountNotActive(state.status));
+    }
+    let params = in_force_at(list, now)?;
+    let mut next = begin(state, now)?;
+    next.status = AccountStatus::Active;
+    next.demurrage_settled_at = now;
+    next.demurrage_carry = 0;
+    next.issuance.anchor = now;
+    next.issuance.paid_since_anchor = Amount::ZERO;
+    next.issuance.paid_until = now;
+    next.issuance.rate = effective_rate(params, &next, now)?;
+    years::resume(&mut next, now);
+    Ok(Plan {
+        state: next,
+        ops: Vec::new(),
+        events: vec![Event::StatusChanged {
+            account: state.id,
+            from: state.status,
+            to: AccountStatus::Active,
+            at: now,
+        }],
+    })
+}
+
 /// Plans a change of the life-cycle state.
 ///
 /// - Freezing by the authority sets aside what accrued so far; a frozen

@@ -56,6 +56,8 @@ impl pallet_timestamp::Config for Test {
 frame_support::parameter_types! {
     /// Whether an update converts the records.
     pub static IsPaused: bool = false;
+    /// Days until an account closes by itself; zero: never.
+    pub static CloseAfter: u32 = 0;
 }
 
 impl pallet_capita::Config for Test {
@@ -70,6 +72,7 @@ impl pallet_capita::Config for Test {
     type Holds = Held;
     type Dependants = ();
     type Moves = ();
+    type CloseAfter = CloseAfter;
     type Paused = IsPaused;
     type WeightInfo = ();
     #[cfg(feature = "runtime-benchmarks")]
@@ -297,6 +300,8 @@ impl crate::Watch for Watched {
 thread_local! {
     /// Capita held back per account (`crate::Holds`), set by the tests.
     pub static HELD: core::cell::RefCell<Vec<(CoreId, Amount)>> = const { core::cell::RefCell::new(Vec::new()) };
+    /// Accounts with an open purchase, set by the tests.
+    pub static PROMISED: core::cell::RefCell<Vec<CoreId>> = const { core::cell::RefCell::new(Vec::new()) };
 }
 
 /// Holds `amount` back in `account`.
@@ -328,6 +333,9 @@ impl crate::Holds for Held {
                 }
             }
         });
+    }
+    fn promised(account: &CoreId) -> bool {
+        PROMISED.with(|p| p.borrow().contains(account))
     }
     fn closed(account: &CoreId) {
         HELD.with(|h| h.borrow_mut().retain(|(a, _)| a != account));

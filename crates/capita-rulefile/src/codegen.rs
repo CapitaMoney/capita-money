@@ -525,6 +525,9 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
          \x20   pub const RATINGS_FEWEST_PEOPLE: u32 = {ra_people};\n\
          \x20   /// Reports one block takes (`ratings.per_block`).\n\
          \x20   pub const RATINGS_PER_BLOCK: u32 = {ra_block};\n\
+         \x20   /// Days without a verification after which an account closes by itself;\n\
+         \x20   /// 0: never (`accounts.closes`, `accounts.closes_after_years`).\n\
+         \x20   pub const ACCOUNTS_CLOSE_AFTER_DAYS: u32 = {close_after};\n\
          \x20   /// Whether cases can be opened at all (`deciders.on`).\n\
          \x20   pub const DECIDERS_ON: bool = {de_on};\n\
          \x20   /// Verified members from which a jury decides (`deciders.jury_from`).\n\
@@ -714,6 +717,12 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
         ra_row = set.ratings.per_row.value,
         ra_people = set.ratings.fewest_people.value,
         ra_block = set.ratings.per_block.value,
+        // Four years are 1461 days.
+        close_after = if set.accounts.closes.value {
+            set.accounts.closes_after_years.value.saturating_mul(1_461) / 4
+        } else {
+            0
+        },
         de_on = set.deciders.on.value,
         de_from = set.deciders.jury_from.value,
         de_seats = set.deciders.jury_seats.value,

@@ -312,6 +312,13 @@ impl pallet_capita_holders::Config for Runtime {
     type PlanOpen = HoldersPlanOpen;
 }
 
+parameter_types! {
+    /// `accounts.closes_after_years` in days, zero while `accounts.closes` is
+    /// off (ADR 0193). Kept in storage like `DecidersRules` (key
+    /// `:CloseAfter:`), so that a test chain can try it.
+    pub storage CloseAfter: u32 = capita_rules::alpha::ACCOUNTS_CLOSE_AFTER_DAYS;
+}
+
 /// The rules. Every authority is root, reached through the sudo key (or the
 /// circle of holders above, once there is one): the
 /// questions who governs, who attests and who sells Capita are not decided
@@ -334,6 +341,7 @@ impl pallet_capita::Config for Runtime {
     type Holds = crate::kudos::Holders;
     type Dependants = crate::family::Dependants;
     type Moves = crate::identity::WaitingMoves;
+    type CloseAfter = CloseAfter;
     type Paused = Paused;
     type WeightInfo = pallet_capita::weights::SubstrateWeight<Runtime>;
     #[cfg(feature = "runtime-benchmarks")]

@@ -185,6 +185,10 @@ impl pallet_capita_credential::Rules<AccountId> for CapitaRules {
         Capita::holder_of(person).map(|id| AccountId::from(id.0))
     }
 
+    fn rested(who: &AccountId) -> bool {
+        pallet_capita::Rested::<Runtime>::contains_key(Capita::id(who.clone()))
+    }
+
     fn move_account(from: &AccountId, to: &AccountId, attestation: &Attestation) -> DispatchResult {
         let before = Capita::known_person(&Capita::id(from.clone()));
         Capita::do_move(

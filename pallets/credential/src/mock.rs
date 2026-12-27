@@ -106,6 +106,8 @@ pub struct World {
     pub retired: BTreeSet<AccountId32>,
     /// Verification steps proven.
     pub proven: Vec<(AccountId32, StepKind)>,
+    /// Accounts that closed by themselves.
+    pub rested: BTreeSet<AccountId32>,
     /// Accounts that moved, with where to.
     pub moved: BTreeMap<AccountId32, AccountId32>,
     /// Accounts of children.
@@ -233,13 +235,18 @@ impl pallet_capita_credential::Rules<AccountId32> for RulesStub {
         world(|w| w.persons.get(person).cloned())
     }
 
+    fn rested(who: &AccountId32) -> bool {
+        world(|w| w.rested.contains(who))
+    }
+
     fn move_account(
         from: &AccountId32,
         to: &AccountId32,
         attestation: &Attestation,
     ) -> DispatchResult {
         world(|w| {
-            if !w.status.get(from).copied().unwrap_or_default().may_move() {
+            if !w.rested.remove(from) && !w.status.get(from).copied().unwrap_or_default().may_move()
+            {
                 return Err(DispatchError::Other("frozen"));
             }
             w.status.remove(from);

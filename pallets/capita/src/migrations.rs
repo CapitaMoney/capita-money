@@ -49,7 +49,7 @@ use frame_support::traits::{
 };
 use frame_support::weights::Weight;
 
-use crate::pallet::{Accounts, Config, DayRecords, Members, Pallet, ParamsVersions};
+use crate::pallet::{Accounts, Config, DayRecords, LapsedMembers, Members, Pallet, ParamsVersions};
 use crate::walk::{self, Convert};
 
 /// What an update does in its first block: the few records without which the
@@ -58,7 +58,7 @@ pub type Migrations<T> = (ToV1<T>, RulesV2<T>);
 
 /// What follows over as many blocks as it takes ([`crate::walk`]): the
 /// records there is one of for every member.
-pub type OverBlocks<T> = (ToV2<T>, ToV3<T>, ToV4<T>);
+pub type OverBlocks<T> = (ToV2<T>, ToV3<T>, ToV4<T>, ToV5<T>);
 
 /// 0 → 1: the rule versions know the age ladder, the daily numbers its step
 /// (ADR 0050). Writes the form of today; the steps after it leave those as
@@ -80,6 +80,11 @@ pub type ToV3<T> =
 /// them (ADR 0191).
 pub type ToV4<T> =
     walk::OverBlocks<3, 4, PlaceEach<T>, Pallet<T>, <T as frame_system::Config>::DbWeight>;
+
+/// 4 → 5: the day a member's verification ran out, from which the years
+/// until the account closes by itself are counted (ADR 0193).
+pub type ToV5<T> =
+    walk::OverBlocks<4, 5, Lapses<T>, Pallet<T>, <T as frame_system::Config>::DbWeight>;
 
 /// `IssuanceParams` before ADR 0050.
 #[derive(Encode, Decode)]
@@ -419,6 +424,34 @@ impl<T: Config> Convert for PlaceEach<T> {
     }
 }
 
+/// The work of [`ToV5`].
+pub struct Lapses<T>(core::marker::PhantomData<T>);
+
+impl<T: Config> Convert for Lapses<T> {
+    fn prefix() -> [u8; 32] {
+        LapsedMembers::<T>::final_prefix()
+    }
+
+    fn cost() -> Weight {
+        T::DbWeight::get()
+            .reads_writes(5, 4)
+            .saturating_add(Weight::from_parts(MEMBER_TIME, 0))
+    }
+
+    fn convert(key: &[u8]) -> Weight {
+        // The hash before the account: `Twox64Concat`.
+        if let Some(account) = key
+            .get(40..)
+            .and_then(|mut id| AccountId::decode_all(&mut id).ok())
+            // Filed by the step before in the same update.
+            .filter(|account| LapsedMembers::<T>::get(account).is_none())
+        {
+            Pallet::<T>::file_lapsed(account);
+        }
+        Self::cost()
+    }
+}
+
 /// The work of [`ToV3`]: notes the end of every member's verification. Whose
 /// ran out already leaves the counts before the next day is closed.
 pub struct Ends<T>(core::marker::PhantomData<T>);
@@ -430,7 +463,7 @@ impl<T: Config> Convert for Ends<T> {
 
     fn cost() -> Weight {
         T::DbWeight::get()
-            .reads_writes(9, 9)
+            .reads_writes(13, 13)
             .saturating_add(Weight::from_parts(MEMBER_TIME, 0))
     }
 
