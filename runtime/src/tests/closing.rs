@@ -83,14 +83,24 @@ fn an_account_closes_by_itself_and_its_person_comes_back() {
         assert_ok!(run(Dave, 0, pallet_capita::Call::open {}));
         let person = holder(Charlie);
         assert!(person.is_some());
-        assert_ok!(run(Dave, 1, present(about_charlie(Dave, 3, 365), None)));
+        // As for every new key: a check without a face is not enough.
+        let weak = about_charlie(Dave, 3, 365);
+        assert_eq!(
+            run(Dave, 1, present(weak.clone(), None)),
+            Err(pallet_capita_credential::Error::<Runtime>::LevelTooLow.into())
+        );
+        let document = Claim {
+            level: VerificationLevel(capita_rules::alpha::DOCUMENT_LEVEL),
+            ..weak
+        };
+        assert_ok!(run(Dave, 2, present(document, None)));
         assert_eq!(holder(Dave), person);
         assert_eq!(stands(Dave), Some(AccountStatus::Active));
         assert_eq!(stands(Charlie), Some(AccountStatus::Closed));
         end_block();
         // Whoever moved away has no account any more; the new key is one.
         start_block(7, 701 * DAY);
-        assert!(run(Dave, 2, pallet_capita::Call::claim {}).is_ok());
+        assert!(run(Dave, 3, pallet_capita::Call::claim {}).is_ok());
         assert_eq!(balance(Dave), 0);
         end_block();
     });

@@ -22,7 +22,7 @@ A lock by its holder does not stop the closing: whoever lost their phone and nev
 **Coming back.** Only for accounts that closed by themselves (`Capita.Rested`). The person verifies like anybody else.
 
 - *With the old key* the same account opens again.
-- *With a new key* what the ledger remembers of the person moves over at once. The seven days of waiting (ADR 0028) guard a balance, and here there is none.
+- *With a new key* what the ledger remembers of the person moves over at once. The seven days of waiting (ADR 0028) guard a balance, and here there is none. As for every move it takes the document, not only a check without a face.
 
 Either way it is empty. Years of life already paid stay paid, so no year and no welcome gift comes twice. Birthdays in between bring nothing (rule 14), the next one does. Steps on the ladder of the shop rules come along: ten years are longer than any of them lasts, but nobody should have to rely on that.
 
