@@ -26,6 +26,7 @@
 //! | [`registry`]     | first registration wins: the match of a new upload against the registered works |
 //! | [`licence`]      | downloads of a sale, gifts |
 //! | [`corner`]       | the 1-cent corner: work number n costs at most n cents, each further buyer opens the next place |
+//! | [`finder`]       | who reports stolen works: wrong reports earn nothing, repeated ones bring a pause |
 //! | [`calendar`]     | "a month" as people mean it: the 17th to the 17th |
 //!
 //! Pure: no I/O, no clock, no randomness. All numbers come from the rules
@@ -44,6 +45,7 @@ pub mod calendar;
 pub mod case;
 pub mod compensation;
 pub mod corner;
+pub mod finder;
 pub mod fingerprint;
 pub mod licence;
 pub mod params;

@@ -53,7 +53,8 @@ pub fn compensation(
 }
 
 /// The reward for whoever finds a stolen work sold at `price` (rule 28).
-/// Who pays it is still open (rules diary 28, `Offene Frage:`).
+/// It is taken from what is still held for the thief when it is decided, and
+/// from nothing else: what that does not cover lapses (ADR 0192).
 pub fn finder_reward(params: &GoodsParams, price: Amount) -> Result<Amount, GoodsError> {
     times(price, params.finder_reward_factor)
 }

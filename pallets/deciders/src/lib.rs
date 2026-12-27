@@ -81,13 +81,18 @@ const LOT_DOMAIN: &[u8; 19] = b"capita/deciders/lot";
 pub enum Subject<AccountId> {
     /// The complaint about a sale, by its number on the ledger.
     Sale(u64),
-    /// The objection about a work that is held, by the number of its case.
+    /// The objection about a work that is held, or the report about one that
+    /// is registered, by the number of its case.
     Work(u64),
     /// The stopped move of an account to a new key, by the old account.
     Move(AccountId),
     /// A reported offer, by its hash. The ledger knows no offers: only the
     /// board opens such a case, and says whose offer it is.
     Offer([u8; 32]),
+    /// The late objection of whoever was judged about a work without having
+    /// been heard, by the number of the case (ADR 0192). Apart from
+    /// [`Subject::Work`]: answers about the report say nothing about this.
+    Late(u64),
 }
 
 /// What the ledger knows of a subject that waits for a decision.

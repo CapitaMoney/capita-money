@@ -576,7 +576,11 @@ export function upload({ D, rules, ready, db, read, lookOver, act, change, told,
     /** Made besides (another paper, the lossless sound …): not sold, unless the same file is picked again with this `take`. */
     others: r.others ?? [], take: r.take ?? 0,
     sample: r.made?.sample ? r.made.sample.bytes : null, found: r.found ?? null,
-    /** Held at the ledger: „same-file" or „alike" – until `due` (seconds) the seller may `object` –, or „objected". */
+    /**
+     * Held at the ledger: „same-file" or „alike" – until `due` (seconds) the
+     * seller may `object` –, or „objected". „missed": that time went by, and
+     * they may object once later, until `due`; then „late".
+     */
     held: r.held ?? null, due: r.held ? r.due ?? null : null,
     /** Its place in the 1-cent corner, and what was asked before the place set the price; else null. */
     corner: r.corner ?? null, lowered: r.lowered ?? null,
@@ -684,17 +688,18 @@ export function upload({ D, rules, ready, db, read, lookOver, act, change, told,
      * The seller's word on a held work: it is theirs, or something else.
      * The ledger gets the hash of the words; the words go to who decides
      * (the screen says where to). Without it a „same-file" ends as a
-     * violation when `due` is over.
+     * violation when `due` is over, and can be said once later („missed").
      */
     object: (n, words) => whenIdle(async () => {
       await load();
       const r = find(n);
-      if (!["same-file", "alike"].includes(r.held) || !String(words ?? "").trim()) throw fail("field", "words");
+      if (!["same-file", "alike", "missed"].includes(r.held) || !String(words ?? "").trim()) throw fail("field", "words");
       const reason = new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(String(words))));
-      const seen = async () => (await standing(r.item)).where === "objected" || null;
+      const then = r.held === "missed" ? "late" : "objected";
+      const seen = async () => (await standing(r.item)).where === then || null;
       await act(M.object(r.number, reason), "Object", seen);
-      Object.assign(r, { words: String(words), held: "objected", due: null });
-      await note(r, "objected");
+      Object.assign(r, { words: String(words), held: then, due: null });
+      await note(r, then);
       return view(r);
     }),
     /** The seller picked files again after a break: each goes to the entry that lacks this very file, whatever it is called now. Answers how many fitted. */

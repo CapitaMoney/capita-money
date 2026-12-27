@@ -100,6 +100,8 @@ pub trait Goods {
     /// `buyer`, a verified person, has `item` of `seller` (first keys) for
     /// `amount`: that may open the seller's next place there.
     fn bought(item: &[u8; 32], seller: &CoreId, buyer: &CoreId, amount: Amount, sale: u64);
+    /// `seller` (first key) delivered the file `item` for `amount`.
+    fn sent(item: &[u8; 32], seller: &CoreId, amount: Amount);
     /// The buyer has the Capita of `sale` back after all: the place it opened
     /// closes again.
     fn returned(seller: &CoreId, buyer: &CoreId, sale: u64);
@@ -110,8 +112,8 @@ pub trait Goods {
     /// The most [`Goods::allows`] costs.
     fn weight() -> Weight;
     /// The most [`Goods::for_sale`] and [`Goods::corner`] cost together, or
-    /// [`Goods::taken`], [`Goods::free_from`] and [`Goods::bought`]: one item
-    /// may stand for many works.
+    /// [`Goods::taken`], [`Goods::free_from`], [`Goods::bought`] and
+    /// [`Goods::sent`]: one item may stand for many works.
     fn item_weight() -> Weight;
 }
 
@@ -129,6 +131,7 @@ impl Goods for () {
         None
     }
     fn bought(_: &[u8; 32], _: &CoreId, _: &CoreId, _: Amount, _: u64) {}
+    fn sent(_: &[u8; 32], _: &CoreId, _: Amount) {}
     fn returned(_: &CoreId, _: &CoreId, _: u64) {}
     fn allows(_: &CoreId, _: capita_goods::sanction::Action, _: Timestamp) -> bool {
         true
@@ -141,6 +144,9 @@ impl Goods for () {
     }
 }
 
+/// Finders waiting for a reward out of one seller's earnings, at most. What
+/// is held for them seldom covers more; the oldest makes room.
+pub const MOST_REWARDS: u32 = 20;
 /// Seconds of a day: what is due is sorted by day.
 const DAY: u64 = 86_400;
 /// Sales one block settles by itself.
@@ -152,7 +158,9 @@ const DAYS_PER_BLOCK: u32 = 10;
 
 #[frame_support::pallet]
 pub mod pallet {
-    use super::{Goods, Ledger, DAY, DAYS_PER_BLOCK, MOST_AT_ONCE, SETTLED_PER_BLOCK};
+    use super::{
+        Goods, Ledger, DAY, DAYS_PER_BLOCK, MOST_AT_ONCE, MOST_REWARDS, SETTLED_PER_BLOCK,
+    };
     use capita_core::escrow::{Delivery, EscrowError, EscrowRules, Purchase, Stage, Step, Verdict};
     use capita_core::types::{AccountId as CoreId, Amount, Duration, Timestamp};
     use capita_goods::sanction::{Action, Ladder, Offence, Record, Sanction};
@@ -251,6 +259,34 @@ pub mod pallet {
     #[pallet::storage]
     pub type Sellers<T: Config> = StorageMap<_, Blake2_128Concat, CoreId, Record>;
 
+    /// What a finder of a stolen work gets out of the earnings of its seller
+    /// (rule 28, ADR 0192).
+    #[derive(
+        Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, MaxEncodedLen, TypeInfo,
+    )]
+    pub struct Reward {
+        /// The finder, by the first key of the account.
+        pub finder: CoreId,
+        /// What they have not had yet.
+        pub left: Amount,
+        /// When it was decided. Only sales from before count: what comes
+        /// later is not held yet, and nobody owes anything (rule 10).
+        pub decided: Timestamp,
+        /// The case of the registry of works.
+        pub case: u64,
+    }
+
+    /// Per seller (first key): the rewards that come out of their sales, in
+    /// turn.
+    #[pallet::storage]
+    pub type Rewards<T: Config> = StorageMap<
+        _,
+        Blake2_128Concat,
+        CoreId,
+        BoundedVec<Reward, ConstU32<MOST_REWARDS>>,
+        ValueQuery,
+    >;
+
     #[pallet::event]
     #[pallet::generate_deposit(pub(super) fn deposit_event)]
     pub enum Event<T: Config> {
@@ -277,6 +313,20 @@ pub mod pallet {
         /// One sale of many was not settled; `why` is what
         /// [`Pallet::settle`] would have said.
         NotSettled { number: u64, why: DispatchError },
+        /// The finder of a stolen work gets up to `amount` out of what is
+        /// held for its seller now.
+        RewardDue {
+            seller: CoreId,
+            finder: CoreId,
+            amount: Amount,
+            case: u64,
+        },
+        /// `amount` of this sale went to a finder instead of the seller.
+        Rewarded {
+            number: u64,
+            finder: CoreId,
+            amount: Amount,
+        },
         /// The decider put a violation on the record of a seller.
         Sanctioned { seller: CoreId, sanction: Sanction },
         /// The decider took the last violation back.
@@ -683,6 +733,9 @@ pub mod pallet {
                     }
                 }
             }
+            if next.stage == Stage::Sent && sale.delivery == Delivery::Digital {
+                T::Goods::sent(&sale.item, &shop, sale.amount);
+            }
             if matches!(next.stage, Stage::Accepted | Stage::Paid) {
                 Self::count(number, &sale, &shop);
             }
@@ -693,7 +746,9 @@ pub mod pallet {
             );
             // Refused: an account is locked, or its verification ran out.
             // The hold stays, and so does the word that the seller is paid.
-            if next.stage == Stage::Paid && with_storage_layer(|| Self::pay(&sale)).is_err() {
+            if next.stage == Stage::Paid
+                && with_storage_layer(|| Self::pay(number, &sale, &shop)).is_err()
+            {
                 next = sale
                     .unpaid(Duration::from_secs(0), now)
                     .map_err(Error::<T>::from)?;
@@ -757,16 +812,104 @@ pub mod pallet {
             Ok(())
         }
 
-        /// Pays a sale out of its hold.
-        fn pay(sale: &Purchase) -> DispatchResult {
+        /// Pays a sale out of its hold: a finder's reward first, the rest to
+        /// the seller.
+        fn pay(number: u64, sale: &Purchase, shop: &CoreId) -> DispatchResult {
             let buyer = T::Ledger::resolve(&sale.buyer);
             let seller = T::Ledger::resolve(&sale.seller);
             Self::release(&buyer, sale.amount);
-            T::Ledger::pay(buyer, seller, sale.amount)?;
+            let rewarded = Self::pay_finder(number, sale, shop, &buyer);
+            let rest = sale
+                .amount
+                .checked_sub(rewarded)
+                .map_err(|_| Error::<T>::Overflow)?;
+            if rest.is_zero() {
+                return Ok(());
+            }
+            T::Ledger::pay(buyer, seller, rest)?;
             if T::CountSales::get() {
-                T::Ledger::sold(buyer, seller, sale.item, sale.amount);
+                T::Ledger::sold(buyer, seller, sale.item, rest);
             }
             Ok(())
+        }
+
+        /// What the next finder gets of a sale that is being paid. One sale
+        /// pays one finder at most, so that every sale costs the ledger the
+        /// same.
+        fn pay_finder(number: u64, sale: &Purchase, shop: &CoreId, buyer: &CoreId) -> Amount {
+            let mut rewards = Rewards::<T>::get(shop);
+            let Some(at) = rewards.iter().position(|r| sale.bought <= r.decided) else {
+                return Amount::ZERO;
+            };
+            let mut reward = rewards.remove(at);
+            let part = reward.left.min(sale.amount);
+            let finder = T::Ledger::resolve(&reward.finder);
+            // A buyer who found it keeps that part of the price.
+            let paid = finder == *buyer
+                || with_storage_layer(|| T::Ledger::pay(*buyer, finder, part)).is_ok();
+            if paid {
+                reward.left = reward.left.checked_sub(part).unwrap_or(Amount::ZERO);
+                Self::deposit_event(Event::Rewarded {
+                    number,
+                    finder,
+                    amount: part,
+                });
+            }
+            // An account that is locked now stands in nobody's way: its turn
+            // comes after the others.
+            if !reward.left.is_zero() {
+                let at = if paid { at } else { rewards.len() };
+                let _ = rewards.try_insert(at, reward);
+            }
+            Self::keep_rewards(shop, rewards);
+            if paid {
+                part
+            } else {
+                Amount::ZERO
+            }
+        }
+
+        fn keep_rewards(shop: &CoreId, rewards: BoundedVec<Reward, ConstU32<MOST_REWARDS>>) {
+            if rewards.is_empty() {
+                Rewards::<T>::remove(shop);
+            } else {
+                Rewards::<T>::insert(shop, rewards);
+            }
+        }
+
+        /// `finder` found a stolen work of `seller` (first keys): up to
+        /// `amount` of every sale from before that is still to be paid.
+        pub fn owe(seller: &CoreId, finder: &CoreId, amount: Amount, case: u64) {
+            let mut rewards = Rewards::<T>::get(seller);
+            if rewards.is_full() {
+                rewards.remove(0);
+            }
+            let _ = rewards.try_push(Reward {
+                finder: *finder,
+                left: amount,
+                decided: T::Ledger::now(),
+                case,
+            });
+            Self::keep_rewards(seller, rewards);
+            Self::deposit_event(Event::RewardDue {
+                seller: *seller,
+                finder: *finder,
+                amount,
+                case,
+            });
+        }
+
+        /// That `case` was decided otherwise after all: what is not paid yet
+        /// stays the seller's.
+        pub fn withdraw(seller: &CoreId, case: u64) {
+            let mut rewards = Rewards::<T>::get(seller);
+            rewards.retain(|reward| reward.case != case);
+            Self::keep_rewards(seller, rewards);
+        }
+
+        /// The most [`Pallet::owe`] or [`Pallet::withdraw`] costs.
+        pub fn reward_weight() -> Weight {
+            T::DbWeight::get().reads_writes(2, 1)
         }
 
         /// The time of a sale is over.
@@ -876,13 +1019,13 @@ pub mod pallet {
 
         /// Like [`Pallet::buy_weight`]: the sale, both
         /// accounts, the hold and the record read, up to six entries
-        /// written, and the payment.
+        /// written, and two payments: the seller's and a finder's.
         pub fn step_weight() -> Weight {
             T::DbWeight::get()
-                .reads_writes(20, 13)
+                .reads_writes(21, 14)
                 .saturating_add(T::Goods::item_weight())
-                .saturating_add(Weight::from_parts(300_000_000, 3_648))
-                .saturating_add(T::Ledger::pay_weight())
+                .saturating_add(Weight::from_parts(300_000_000, 5_120))
+                .saturating_add(T::Ledger::pay_weight().saturating_mul(2))
         }
     }
 
@@ -981,6 +1124,11 @@ pub mod pallet {
             let kept: alloc::collections::BTreeMap<CoreId, u128> = Held::<T>::iter()
                 .map(|(account, amount)| (account, u128::from(amount.cents())))
                 .collect();
+            if Rewards::<T>::iter_values()
+                .any(|list| list.is_empty() || list.iter().any(|r| r.left.is_zero()))
+            {
+                return Err("a reward of nothing");
+            }
             if kept != held {
                 return Err("what is held differs from the running sales");
             }

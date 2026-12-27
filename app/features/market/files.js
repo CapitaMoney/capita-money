@@ -77,7 +77,7 @@ export function files(ctx) {
       more.append(b);
     };
     if (r.why === "doubt") add(t("It is something else: go on"), () => e.upload.change(r.n, { sure: true }));
-    if (["same-file", "alike"].includes(r.held)) {
+    if (["same-file", "alike", "missed"].includes(r.held)) {
       const text = L.make("textarea", { className: "field small", rows: 2, maxLength: 1000 });
       text.setAttribute("aria-label", t("Why is it yours?"));
       text.placeholder = t("Why is it yours?");

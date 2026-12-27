@@ -889,3 +889,138 @@ fn what_was_paid_is_counted_by_the_way_it_came() {
         assert_eq!(crate::PaidBy::<Test>::get(), [1, 2, 1]);
     });
 }
+
+fn owes(seller: u8, finder: u8, cents: u64, case: u64) {
+    Market::owe(&cid(seller), &cid(finder), Amount::from_cents(cents), case);
+    Market::do_try_state().unwrap();
+}
+fn left(seller: u8) -> Vec<(u8, u64)> {
+    let list = crate::Rewards::<Test>::get(cid(seller));
+    list.iter()
+        .map(|r| (r.finder.0[0], r.left.cents()))
+        .collect()
+}
+
+/// Rule 28: a finder's reward comes out of what was held when it was decided,
+/// goes from sale to sale, and never out of what comes later.
+#[test]
+fn a_finder_is_paid_out_of_what_was_held() {
+    run(|| {
+        let first = buy(1, 100, Delivery::Digital);
+        let second = buy(2, 200, Delivery::Digital);
+        day(1);
+        owes(SELLER, STRANGER, 250, 7);
+        day(2);
+        let later = buy(3, 300, Delivery::Digital);
+        for n in [first, later, second] {
+            assert_ok!(Market::sent(origin(SELLER), n));
+            assert_ok!(Market::confirm(origin(BUYER), n));
+            Market::do_try_state().unwrap();
+        }
+        assert_eq!((balance(STRANGER), balance(SELLER)), (250, 350));
+        assert_eq!((balance(BUYER), held(BUYER)), (400, 0));
+        assert!(left(SELLER).is_empty());
+        // as earnings of the seller only what the seller had
+        let sold: Vec<u64> = with(|l| l.sold.iter().map(|s| s.3).collect());
+        assert_eq!(sold, vec![300, 50]);
+        // delivered for the whole price all the same
+        assert_eq!(with(|l| l.sent.len()), 3);
+        System::assert_has_event(
+            Event::Rewarded {
+                number: second,
+                finder: cid(STRANGER),
+                amount: Amount::from_cents(150),
+            }
+            .into(),
+        );
+    });
+}
+
+/// What is not covered lapses: the buyer of the stolen work has theirs back
+/// first, and the thief owes nothing.
+#[test]
+fn what_is_not_held_lapses() {
+    run(|| {
+        with(|l| l.balances.insert(cid(SELLER), 5_000));
+        let stolen = buy(1, 400, Delivery::Digital);
+        let other = buy(2, 30, Delivery::Digital);
+        assert_ok!(Market::sent(origin(SELLER), stolen));
+        with(|l| l.taken.push(ITEM));
+        owes(SELLER, STRANGER, 400, 7);
+        assert_ok!(Market::confirm(origin(BUYER), stolen));
+        assert_eq!((balance(BUYER), balance(STRANGER)), (1_000, 0));
+        with(|l| l.taken.clear());
+        assert_ok!(Market::confirm(origin(BUYER), other));
+        assert_eq!((balance(BUYER), balance(STRANGER)), (970, 30));
+        // the thief's own Capita are not touched, whatever is left
+        assert_eq!((balance(SELLER), left(SELLER)), (5_000, vec![(3, 370)]));
+        day(3);
+        let later = buy(3, 500, Delivery::Digital);
+        assert_ok!(Market::confirm(origin(BUYER), later));
+        assert_eq!((balance(SELLER), balance(STRANGER)), (5_500, 30));
+    });
+}
+
+#[test]
+fn finders_wait_their_turn_and_a_locked_one_stops_nobody() {
+    run(|| {
+        with(|l| {
+            l.members.push(cid(NOBODY));
+            l.frozen.push(cid(STRANGER));
+        });
+        let sales: Vec<u64> = (1..=5).map(|n| buy(n, 100, Delivery::Digital)).collect();
+        owes(SELLER, STRANGER, 100, 7);
+        owes(SELLER, NOBODY, 60, 8);
+        owes(SELLER, BUYER, 70, 9);
+        owes(SELLER, 5, 1_000, 10);
+        let pay = |n: usize| {
+            assert_ok!(Market::confirm(origin(BUYER), sales[n]));
+            Market::do_try_state().unwrap();
+        };
+        // locked: the seller has the sale, the next one is another's turn
+        pay(0);
+        assert_eq!(balance(SELLER), 100);
+        assert_eq!(left(SELLER), vec![(4, 60), (1, 70), (5, 1_000), (3, 100)]);
+        pay(1);
+        assert_eq!((balance(NOBODY), balance(SELLER)), (60, 140));
+        // the buyer found it: they keep that part of the price
+        let before = balance(BUYER);
+        pay(2);
+        assert_eq!((before - balance(BUYER), balance(SELLER)), (30, 170));
+        // decided otherwise after all
+        Market::withdraw(&cid(SELLER), 10);
+        with(|l| l.frozen.clear());
+        pay(3);
+        assert_eq!((balance(STRANGER), balance(SELLER)), (100, 170));
+        pay(4);
+        assert_eq!((balance(SELLER), held(BUYER)), (270, 0));
+        let all: u64 = with(|l| l.balances.values().sum());
+        assert_eq!(all, 1_000);
+    });
+}
+
+#[test]
+fn a_seller_who_cannot_be_paid_now_keeps_the_finder_waiting() {
+    run(|| {
+        let n = buy(1, 100, Delivery::Digital);
+        owes(SELLER, STRANGER, 40, 7);
+        with(|l| l.frozen.push(cid(SELLER)));
+        assert_ok!(Market::confirm(origin(BUYER), n));
+        assert_eq!(stage(n), Some(Stage::Accepted));
+        assert_eq!((balance(STRANGER), left(SELLER)), (0, vec![(3, 40)]));
+        with(|l| l.frozen.clear());
+        assert_ok!(Market::settle(origin(STRANGER), n));
+        assert_eq!((balance(STRANGER), balance(SELLER)), (40, 60));
+    });
+}
+
+#[test]
+fn only_so_many_finders_wait() {
+    run(|| {
+        for case in 0..=u64::from(crate::MOST_REWARDS) {
+            owes(SELLER, STRANGER, 1, case);
+        }
+        let list = crate::Rewards::<Test>::get(cid(SELLER));
+        assert_eq!((list.len(), list[0].case), (20, 1));
+    });
+}

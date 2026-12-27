@@ -125,6 +125,10 @@ impl pallet_capita_market::Goods for Goods {
         Works::bought(item, seller, buyer, amount, sale);
     }
 
+    fn sent(item: &[u8; 32], seller: &CoreId, amount: Amount) {
+        Works::sent(item, seller, amount);
+    }
+
     fn returned(seller: &CoreId, buyer: &CoreId, sale: u64) {
         Works::returned(seller, buyer, sale);
     }
@@ -138,7 +142,7 @@ impl pallet_capita_market::Goods for Goods {
     }
 
     fn item_weight() -> Weight {
-        Works::item_weight()
+        Works::item_weight().saturating_add(Works::sent_weight())
     }
 }
 
@@ -179,9 +183,32 @@ impl pallet_capita_works::Accounts for Sellers {
         }
     }
 
+    fn verified(account: &CoreId) -> bool {
+        Capita::status_of(account) == Some(AccountStatus::Active)
+            && Capita::person_of(account).is_some()
+    }
+
     fn weight() -> Weight {
         <Runtime as frame_system::Config>::DbWeight::get()
             .reads(8)
             .saturating_add(Works::weight())
+    }
+}
+
+/// Who found a stolen work is paid out of what the market still holds for the
+/// thief (ADR 0192).
+pub struct Finders;
+
+impl pallet_capita_works::Rewards for Finders {
+    fn owe(seller: &CoreId, finder: &CoreId, amount: Amount, case: u64) {
+        Market::owe(seller, finder, amount, case);
+    }
+
+    fn withdraw(seller: &CoreId, case: u64) {
+        Market::withdraw(seller, case);
+    }
+
+    fn weight() -> Weight {
+        Market::reward_weight()
     }
 }

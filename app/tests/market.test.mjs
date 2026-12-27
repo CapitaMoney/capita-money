@@ -60,8 +60,10 @@ test("purchases, works and their places are read as the runtime wrote them", () 
   assert.throws(() => M.decodePurchase(bytes(vectors.purchases[0] + "00")), /not the bytes/);
   assert.deepEqual(M.decodeWork(bytes(vectors.work)), { seller: "05".repeat(32), registered: 1800000000, stolen: false });
   const cases = vectors.cases.map((c) => M.decodeCase(bytes(c)));
-  assert.deepEqual(cases.map((c) => c.stage), M.CASE_STAGES);
-  assert.deepEqual(cases.map((c) => [c.like, c.due]), [[null, 1801209600], [null, 1801209600], ["07".repeat(32), 1801209600], [null, null]]);
+  // "disputed" with a finder and without one
+  assert.deepEqual(cases.map((c) => c.stage), M.CASE_STAGES.flatMap((s) => (s === "disputed" ? [s, s] : [s])));
+  assert.deepEqual(cases.map((c) => [c.like, c.due]), [[null, 1801209600], [null, 1801209600], ["07".repeat(32), 1801209600], [null, null],
+    [null, 1801209600], [null, null], [null, null], [null, 1801209600], [null, null]]);
   assert.deepEqual([cases[0].seller, cases[0].item, cases[0].offered], ["05".repeat(32), "03".repeat(32), 1800000000]);
   assert.equal(M.decodeCase(null), null);
   for (const c of vectors.cases) assert.throws(() => M.decodeCase(bytes(c + "00")), /not the bytes/);
@@ -79,6 +81,7 @@ test("purchases, works and their places are read as the runtime wrote them", () 
   assert.throws(() => M.decodeNumber(bytes("0x2c01")), /not the bytes/);
   assert.equal(h(M.at.work(item)), at.work);
   assert.equal(h(M.at.caseOf(first, item)), at.caseOf);
+  assert.equal(h(M.at.missedOf(first, item)), at.missedOf);
   const good = { seller: account, item, order: item, amount: 1, delivery: "digital" };
   for (const wrong of [{ amount: 0 }, { amount: 1.5 }, { delivery: "drone" }, { seller: "02" }]) {
     assert.throws(() => M.buy({ ...good, ...wrong }), TypeError);

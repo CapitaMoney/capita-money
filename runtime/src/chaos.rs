@@ -28,7 +28,7 @@ use capita_core::escrow::{Delivery, Verdict as Sale};
 use capita_core::issuance::policy::PayoutPolicy;
 use capita_core::issuance::years::StepKind;
 use capita_core::quota::Sender;
-use capita_core::types::{Amount, Date, Timestamp};
+use capita_core::types::{AccountId as CoreId, Amount, Date, Timestamp};
 use capita_credential::encoding::{claim_bytes, revocation_bytes};
 use capita_credential::types::{Claim, IssuerId, Revocation, Serial, Signature, SubjectRef};
 use capita_economy::people::Dice;
@@ -138,6 +138,12 @@ impl Chaos {
             seats: 3,
             open_per_person: 1_000,
             ..crate::deciders::rules()
+        });
+        // And every registered work be reported (ADR 0192).
+        crate::configs::GoodsRules::set(&capita_goods::GoodsParams {
+            reports: true,
+            open_reports: 1_000,
+            ..crate::configs::GoodsRules::get()
         });
         Capita::catch_up_days();
         assert!(root(pallet_capita_works::Call::set_checker {
@@ -859,10 +865,12 @@ fn quarrels(seed: u64, step: u32) {
         crate::Deciders::set_board(RuntimeOrigin::root(), board).unwrap();
     }
     let sales = pallet_capita_market::Purchases::<Runtime>::iter_keys().map(Subject::Sale);
-    let works = pallet_capita_works::Cases::<Runtime>::iter_keys().map(Subject::Work);
+    let cases: Vec<_> = pallet_capita_works::Cases::<Runtime>::iter_keys().collect();
+    let late = cases.clone().into_iter().map(Subject::Late);
+    let works = cases.into_iter().map(Subject::Work);
     let moves = pallet_capita_credential::Moves::<Runtime>::iter_keys().map(Subject::Move);
     let offer = std::iter::once(Subject::Offer([dice[4]; 32]));
-    let all = sales.chain(works).chain(moves).chain(offer);
+    let all = sales.chain(works).chain(moves).chain(offer).chain(late);
     for (n, subject) in all.enumerate() {
         // Most quarrels end in the other ways.
         if !dice[(n + 7) % 32].is_multiple_of(8) {
@@ -902,6 +910,39 @@ fn quarrels(seed: u64, step: u32) {
             };
             // Refused: answered already, a party, or it is decided.
             let _ = crate::Deciders::answer(RuntimeOrigin::signed(who), subject.clone(), answer);
+        }
+    }
+}
+
+/// Members report registered works, sellers answer or say nothing, and object
+/// late (ADR 0192). With a dice of its own, like the quarrels.
+fn finders(seed: u64, step: u32) {
+    use capita_goods::case::Stage;
+    use pallet_capita_works::{Cases, Works as Registry};
+    let dice = sp_io::hashing::blake2_256(&(seed, step, "finders").encode());
+    let some = |n: usize, of: usize| usize::from(dice[n]) % of.max(1);
+    let by = |id: CoreId| RuntimeOrigin::signed(AccountId::from(Capita::resolve(id).0));
+    let members: Vec<_> = pallet_capita::PlaceAt::<Runtime>::iter_values().collect();
+    let works: Vec<_> = Registry::<Runtime>::iter_keys().collect();
+    if let (Some(who), Some(item)) = (
+        members.get(some(0, members.len())),
+        works.get(some(1, works.len())),
+    ) {
+        let within = pallet_capita_works::Packages::<Runtime>::iter()
+            .find(|(_, package)| dice[2] < 128 && package.works.contains(item))
+            .map(|(name, _)| name);
+        // Refused: their own, looked at already, a pause, not registered …
+        let _ = Works::report(by(*who), *item, within, dice);
+    }
+    for (n, (number, case)) in Cases::<Runtime>::iter().enumerate() {
+        let speaks = match case.stage {
+            Stage::Reported(_) => 48,
+            Stage::Disputed { heard: false, .. } => 24,
+            Stage::Missed { .. } => 32,
+            _ => continue,
+        };
+        if dice[(n + 5) % 32] < speaks {
+            let _ = Works::object(by(case.seller), number, dice);
         }
     }
 }
@@ -1131,7 +1172,11 @@ const EVERYTHING: &[&str] = &[
     "Works(Call::pack",
     "Works(Call::sanction",
     "a case lapsed",
+    "a finder was paid",
     "a jury decided",
+    "a late objection was decided",
+    "a report was wrong",
+    "a work was reported",
     "the board decided",
 ];
 
@@ -1222,6 +1267,7 @@ fn storm(seed: u64, steps: u32) -> std::collections::BTreeMap<String, u32> {
             }
             if step % 4 == 0 {
                 quarrels(seed, step);
+                finders(seed, step);
             }
             // Looking at everything costs most of the time.
             if step % 3 > 0 {
@@ -1241,8 +1287,17 @@ fn storm(seed: u64, steps: u32) -> std::collections::BTreeMap<String, u32> {
             panic!("seed {seed}, after the storm: {stuck}");
         }
         for event in frame_system::Pallet::<Runtime>::events() {
-            use pallet_capita_deciders::Event;
+            use pallet_capita_deciders::{Event, Subject};
+            use pallet_capita_market::Event as Sale;
+            use pallet_capita_works::Event as Work;
             let name = match event.event {
+                crate::RuntimeEvent::Market(Sale::Rewarded { .. }) => "a finder was paid",
+                crate::RuntimeEvent::Works(Work::Report { .. }) => "a work was reported",
+                crate::RuntimeEvent::Works(Work::Stays { .. }) => "a report was wrong",
+                crate::RuntimeEvent::Deciders(Event::Decided {
+                    subject: Subject::Late(_),
+                    ..
+                }) => "a late objection was decided",
                 crate::RuntimeEvent::Deciders(Event::Decided { jury: true, .. }) => {
                     "a jury decided"
                 }

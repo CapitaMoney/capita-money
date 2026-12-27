@@ -40,8 +40,8 @@ function world() {
   const waiting = () => w.cases.size;
   /** How the ledger holds a case: a stage and, for „alike", the other work. */
   w.stage = (item, stage, like) => {
-    const place = M.CASE_STAGES.indexOf(stage), timed = stage !== "objected";
-    w.ledger.set(h(M.at.works(w.cases.get(item))), concat(fromHex(ME), fromHex(item), number8(1), Uint8Array.of(place), like ? fromHex(like) : new Uint8Array(0), Uint8Array.of(timed ? 1 : 0), timed ? number8(DUE) : new Uint8Array(0)));
+    const place = M.CASE_STAGES.indexOf(stage), timed = !["objected", "late"].includes(stage), judged = ["missed", "late"].includes(stage);
+    w.ledger.set(h(M.at.works(w.cases.get(item))), concat(fromHex(ME), fromHex(item), number8(1), Uint8Array.of(place), like ? fromHex(like) : new Uint8Array(judged ? 1 : 0), Uint8Array.of(timed ? 1 : 0), timed ? number8(DUE) : new Uint8Array(0)));
   };
   w.offer = (item) => {
     if (w.refuses.has(item) || waiting() >= w.limit) return;
@@ -75,7 +75,10 @@ function app(w, { rules = {}, make, who = () => ME } = {}) {
     act: async (call) => {
       await w.onAct(call);
       if (call[0] === 30) return;
-      if (call[1] === 2) return void w.stage([...w.cases].find(([, n]) => h(number8(n)) === h(call.slice(2, 10)))[0], "objected");
+      if (call[1] === 2) {
+        const item = [...w.cases].find(([, n]) => h(number8(n)) === h(call.slice(2, 10)))[0];
+        return void w.stage(item, w.late ? "late" : "objected");
+      }
       assert.deepEqual([...call.slice(0, 2)], [31, 9]);
       const items = [];
       for (let i = 3; i < call.length; i += 32) items.push(h(call.slice(i, i + 32)));
@@ -592,6 +595,29 @@ test("somebody else registered the same file while the seller confirmed: held, w
   assert.equal((await b.up.run())[0].why, "later");
   x.answer = () => null;
   assert.equal((await b.up.run())[0].state, "done");
+});
+
+test("who missed the time to answer says it once later", async () => {
+  const w = world(), a = app(w), item = sha("LA LA 1");
+  await a.up.add(many(1), all);
+  w.onAct = () => { w.ledger.set(h(M.at.work(fromHex(item))), workBytes(OTHER)); };
+  await a.up.run();
+  w.onAct = () => {};
+  // Two weeks later: it went against the seller, and the case waits elsewhere.
+  const number = w.cases.get(item), [open, later] = [M.at.caseOf, M.at.missedOf].map((at) => h(at(fromHex(ME), fromHex(item))));
+  w.ledger.delete(open);
+  w.ledger.set(later, number8(number));
+  w.stage(item, "missed");
+  let list = await app(w).up.run();
+  assert.deepEqual([list[0].state, list[0].why, list[0].held, list[0].due], ["checking", "missed", "missed", DUE]);
+  assert.equal(w.acts.length, 1, "never handed in again by itself");
+  w.late = true;
+  w.onAct = () => { w.ledger.delete(later); w.ledger.set(open, number8(number)); };
+  const said = await app(w).up.object(list[0].n, "I sang it myself.");
+  assert.deepEqual([said.why, said.held, said.due], ["late", "late", null]);
+  await assert.rejects(app(w).up.object(list[0].n, "again"), { code: "field" });
+  list = await app(w).up.run();
+  assert.deepEqual([list[0].why, list[0].held], ["late", "late"]);
 });
 
 test("an offer no host has is not on the shelf", async () => {

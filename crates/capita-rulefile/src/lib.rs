@@ -1331,6 +1331,16 @@ pub struct GoodsRules {
     pub check_within: Rule<Span>,
     /// Works of one seller waiting for the check or a decision, at most.
     pub open_offers: Rule<u32>,
+    /// Whether a member may report a registered work on the ledger.
+    pub reports: Rule<bool>,
+    /// Reports of one finder waiting for a decision, at most.
+    pub open_reports: Rule<u32>,
+    /// From this many wrong reports on, each brings a pause.
+    pub wrong_reports: Rule<u8>,
+    /// How long a work found to be the seller's cannot be reported.
+    pub report_again: Rule<Span>,
+    /// How long somebody judged unheard may still object.
+    pub late_objection: Rule<Span>,
     /// Packages one seller may register, at most (0: none).
     pub packages: Rule<u32>,
     /// A buyer may give the licence away.
@@ -1354,6 +1364,11 @@ impl GoodsRules {
             image_threshold: self.image_threshold.value.0,
             check_within: self.check_within.value.0,
             open_offers: self.open_offers.value,
+            reports: self.reports.value,
+            open_reports: self.open_reports.value,
+            wrong_reports: self.wrong_reports.value,
+            report_again: self.report_again.value.0,
+            late_objection: self.late_objection.value.0,
             packages: self.packages.value,
             gift: self.gift.value,
             resale: self.resale.value,
@@ -3280,6 +3295,27 @@ impl RuleSet {
                 "goods.open_offers",
                 &g.open_offers,
                 g.open_offers.value.to_string(),
+            ),
+            value("goods.reports", &g.reports, g.reports.value.to_string()),
+            value(
+                "goods.open_reports",
+                &g.open_reports,
+                g.open_reports.value.to_string(),
+            ),
+            value(
+                "goods.wrong_reports",
+                &g.wrong_reports,
+                g.wrong_reports.value.to_string(),
+            ),
+            value(
+                "goods.report_again",
+                &g.report_again,
+                g.report_again.value.to_string(),
+            ),
+            value(
+                "goods.late_objection",
+                &g.late_objection,
+                g.late_objection.value.to_string(),
             ),
             value("goods.packages", &g.packages, g.packages.value.to_string()),
             value("goods.gift", &g.gift, g.gift.value.to_string()),

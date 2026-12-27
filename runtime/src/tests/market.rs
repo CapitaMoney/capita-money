@@ -634,9 +634,9 @@ fn hex(bytes: &[u8]) -> String {
 #[test]
 fn the_app_reads_purchases_and_works_as_the_runtime_wrote_them() {
     use capita_core::escrow::Blame;
-    use capita_goods::case::{Case, Stage as Held};
+    use capita_goods::case::{Case, Report, Stage as Held};
     use pallet_capita_market::{Before, First, Orders, Purchases, SalesOf};
-    use pallet_capita_works::{CaseOf, Cases, Work, Works};
+    use pallet_capita_works::{CaseOf, Cases, MissedOf, Work, Works};
     use serde_json::json;
     let (buyer, seller, first) = (CoreId([1; 32]), CoreId([2; 32]), CoreId([5; 32]));
     let item = ContentHash([3; 32]);
@@ -670,11 +670,32 @@ fn the_app_reads_purchases_and_works_as_the_runtime_wrote_them() {
         stolen: false,
     };
     let day = |n| Timestamp::from_secs(T0 + n * DAY);
+    let report = Report {
+        finder: buyer,
+        price: Amount::from_cents(256),
+    };
     let cases = [
         (Held::Checking, Some(day(14))),
         (Held::SameFile, Some(day(14))),
         (Held::Alike(ContentHash([7; 32])), Some(day(14))),
         (Held::Objected, None),
+        (Held::Reported(report), Some(day(14))),
+        (
+            Held::Disputed {
+                report: Some(report),
+                heard: false,
+            },
+            None,
+        ),
+        (
+            Held::Disputed {
+                report: None,
+                heard: true,
+            },
+            None,
+        ),
+        (Held::Missed { punished: true }, Some(day(14))),
+        (Held::Late { punished: false }, None),
     ]
     .map(|(stage, due)| Case {
         seller: first,
@@ -726,6 +747,7 @@ fn the_app_reads_purchases_and_works_as_the_runtime_wrote_them() {
             "work": hex(&Works::<Runtime>::hashed_key_for(item)),
             "case300": hex(&Cases::<Runtime>::hashed_key_for(300)),
             "caseOf": hex(&CaseOf::<Runtime>::hashed_key_for(first, item)),
+            "missedOf": hex(&MissedOf::<Runtime>::hashed_key_for(first, item)),
         },
     });
     let made = serde_json::to_string_pretty(&made).unwrap() + "\n";

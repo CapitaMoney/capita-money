@@ -21,6 +21,7 @@
 //! record itself.
 
 use crate::{calendar::add_months, GoodsError};
+use alloc::vec::Vec;
 use capita_core::types::{Duration, Timestamp};
 
 /// What a member did, proven by the decider.
@@ -374,4 +375,80 @@ impl Record {
             Trust::Reduced
         })
     }
+}
+
+/// One violation as it went on a record, kept so that exactly this one can be
+/// taken back later (ADR 0192).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "scale",
+    derive(
+        codec::Encode,
+        codec::Decode,
+        codec::DecodeWithMemTracking,
+        codec::MaxEncodedLen,
+        scale_info::TypeInfo
+    )
+)]
+pub struct Violation {
+    /// The case it was found in, if there was one.
+    pub case: Option<u64>,
+    /// What it was.
+    pub offence: Offence,
+    /// When.
+    pub at: Timestamp,
+    /// The record as it was before.
+    pub before: Record,
+}
+
+impl Record {
+    /// The same, `by` later.
+    fn later(&self, by: Duration) -> Result<Self, GoodsError> {
+        let shift = |at: Option<Timestamp>| {
+            at.map(|at| at.checked_add(by))
+                .transpose()
+                .map_err(|_| GoodsError::Calendar)
+        };
+        Ok(Self {
+            position: self.position,
+            last: shift(self.last)?,
+            selling_until: shift(self.selling_until)?,
+            full_until: shift(self.full_until)?,
+        })
+    }
+}
+
+/// Takes the violation at `at` out of `list` (the oldest first) and returns
+/// the record as it would be without it: those that came after are put on it
+/// anew. `None` if the list has no such place.
+pub fn take_out(
+    list: &mut Vec<Violation>,
+    at: usize,
+    ladder: Ladder,
+) -> Result<Option<Record>, GoodsError> {
+    if at >= list.len() {
+        return Ok(None);
+    }
+    let mut record = list.remove(at).before;
+    for violation in list.iter_mut().skip(at) {
+        violation.before = record;
+        record.apply(ladder, violation.offence, violation.at)?;
+    }
+    Ok(Some(record))
+}
+
+/// The list of somebody whose record begins anew `by` later
+/// ([`Record::known_from`]).
+pub fn known_later<'a>(
+    list: impl IntoIterator<Item = &'a mut Violation>,
+    by: Duration,
+) -> Result<(), GoodsError> {
+    for violation in list {
+        violation.at = violation
+            .at
+            .checked_add(by)
+            .map_err(|_| GoodsError::Calendar)?;
+        violation.before = violation.before.later(by)?;
+    }
+    Ok(())
 }

@@ -43,6 +43,18 @@ pub struct GoodsParams {
     pub check_within: Duration,
     /// Works of one seller waiting for the check or a decision, at most.
     pub open_offers: u32,
+    /// Whether a member may report a registered work on the ledger.
+    pub reports: bool,
+    /// Reports of one finder waiting for a decision, at most.
+    pub open_reports: u32,
+    /// From this many wrong reports within [`GoodsParams::reset_after`] on,
+    /// each brings a pause of [`GoodsParams::ban_months`].
+    pub wrong_reports: u8,
+    /// How long nobody can report a work that was found to be the seller's.
+    pub report_again: Duration,
+    /// How long somebody who was judged without a word of theirs may still
+    /// object.
+    pub late_objection: Duration,
     /// Packages one seller may register, at most. They stay for good: open
     /// sales ask for them.
     pub packages: u32,
@@ -93,6 +105,16 @@ impl GoodsParams {
         }
         if self.open_offers == 0 {
             return Err(GoodsError::InvalidParams("open_offers: at least one"));
+        }
+        if self.open_reports == 0 || self.wrong_reports == 0 {
+            return Err(GoodsError::InvalidParams(
+                "open_reports, wrong_reports: at least one",
+            ));
+        }
+        if self.late_objection.is_zero() {
+            return Err(GoodsError::InvalidParams(
+                "late_objection: some time, not \"off\"",
+            ));
         }
         if self.packages > 10_000 {
             return Err(GoodsError::InvalidParams("packages: at most 10000"));

@@ -11,11 +11,46 @@
 //! | [`Stage::SameFile`] | the seller objects to „somebody registered this very file" | a violation, the ladder follows |
 //! | [`Stage::Alike`] | the seller objects to „it is much like that one" | not registered, nothing more: a machine cannot be sure |
 //! | [`Stage::Objected`] | the decider | goes on waiting |
+//!
+//! A work that is registered and found to be somebody else's takes the
+//! second half of the way (ADR 0192). It stays on sale until a person has
+//! decided: a report alone moves nothing.
+//!
+//! | Stage | What it waits for | If nothing happens |
+//! |---|---|---|
+//! | [`Stage::Reported`] | the seller answers the finder | the decider's |
+//! | [`Stage::Disputed`] | the decider | goes on waiting |
+//!
+//! And whoever was judged without having been heard may object once later:
+//!
+//! | Stage | What it waits for | If nothing happens |
+//! |---|---|---|
+//! | [`Stage::Missed`] | the seller objects after all | it stands, and the case is forgotten |
+//! | [`Stage::Late`] | the decider | goes on waiting |
 
 use crate::fingerprint::ContentHash;
 use crate::{GoodsError, GoodsParams};
 use alloc::vec::Vec;
-use capita_core::types::{AccountId, Timestamp};
+use capita_core::types::{AccountId, Amount, Timestamp};
+
+/// Who found a registered work to be somebody else's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "scale",
+    derive(
+        codec::Encode,
+        codec::Decode,
+        codec::DecodeWithMemTracking,
+        codec::MaxEncodedLen,
+        scale_info::TypeInfo
+    )
+)]
+pub struct Report {
+    /// The finder, by the first key of the account.
+    pub finder: AccountId,
+    /// What the work was sold for when it was reported; zero if never.
+    pub price: Amount,
+}
 
 /// Where an offered work stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +74,35 @@ pub enum Stage {
     Alike(ContentHash),
     /// The seller objected.
     Objected,
+    /// A registered work: somebody says that it is not the seller's.
+    Reported(Report),
+    /// The same with the decider. `heard`: the seller has answered.
+    Disputed {
+        /// Whose report it is; `None` if the decider acts on its own.
+        report: Option<Report>,
+        /// Whether the seller has answered.
+        heard: bool,
+    },
+    /// It went against the seller, who never said a word: they may object
+    /// once later.
+    Missed {
+        /// Whether it put them on the ladder.
+        punished: bool,
+    },
+    /// They did.
+    Late {
+        /// Whether it put them on the ladder.
+        punished: bool,
+    },
+}
+
+impl Stage {
+    /// The case is about a work in the registry, not about one on its way
+    /// into it.
+    #[must_use]
+    pub const fn about_registered(&self) -> bool {
+        matches!(self, Self::Reported(_) | Self::Disputed { .. })
+    }
 }
 
 /// One offered work.
@@ -120,7 +184,8 @@ pub enum Step {
     TimeUp,
 }
 
-/// What becomes of a case.
+/// What becomes of a case. `later`: the seller was not heard, and the case
+/// goes on as this one, in which they may still object.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum After {
     /// It goes on.
@@ -130,7 +195,26 @@ pub enum After {
     /// Closed without the work and without a sanction.
     Dropped,
     /// Closed with a violation of the seller (rule 28).
-    Violation,
+    Violation {
+        /// See [`After`].
+        later: Option<Case>,
+    },
+    /// The report was wrong: the work stays the seller's.
+    Stays,
+    /// The registered work is somebody else's and leaves the registry.
+    TakenDown {
+        /// It was sold on purpose: a violation (rule 28).
+        on_purpose: bool,
+        /// See [`After`].
+        later: Option<Case>,
+    },
+    /// The late objection was right: the violation is taken back.
+    Righted {
+        /// The work is the seller's; else it was an honest mistake.
+        theirs: bool,
+    },
+    /// The late objection was not right: everything stands.
+    Upheld,
 }
 
 impl Case {
@@ -156,6 +240,39 @@ impl Case {
             offered: now,
             stage,
             due: Some(now.checked_add(time)?),
+        })
+    }
+
+    /// The case of a registered work that `report` says is somebody else's.
+    /// `registered`: when `seller` offered it.
+    pub fn reported(
+        seller: AccountId,
+        item: ContentHash,
+        registered: Timestamp,
+        report: Report,
+        rules: &GoodsParams,
+        now: Timestamp,
+    ) -> Result<Self, GoodsError> {
+        Ok(Self {
+            seller,
+            item,
+            offered: registered,
+            stage: Stage::Reported(report),
+            due: Some(now.checked_add(rules.answer_time)?),
+        })
+    }
+
+    /// The same in the stage that waits for the seller's late objection.
+    fn missed(
+        &self,
+        punished: bool,
+        rules: &GoodsParams,
+        now: Timestamp,
+    ) -> Result<Self, GoodsError> {
+        Ok(Self {
+            stage: Stage::Missed { punished },
+            due: Some(now.checked_add(rules.late_objection)?),
+            ..*self
         })
     }
 
@@ -186,15 +303,78 @@ impl Case {
                 due: None,
                 ..*self
             }),
+            (Step::Object, Stage::Reported(report)) => After::Goes(Self {
+                stage: Stage::Disputed {
+                    report: Some(report),
+                    heard: true,
+                },
+                due: None,
+                ..*self
+            }),
+            // Later than asked, but nobody has decided yet.
+            (
+                Step::Object,
+                Stage::Disputed {
+                    report,
+                    heard: false,
+                },
+            ) => After::Goes(Self {
+                stage: Stage::Disputed {
+                    report,
+                    heard: true,
+                },
+                ..*self
+            }),
+            (Step::Object, Stage::Missed { .. }) if over => return Err(GoodsError::TooLate),
+            (Step::Object, Stage::Missed { punished }) => After::Goes(Self {
+                stage: Stage::Late { punished },
+                due: None,
+                ..*self
+            }),
             (Step::Decide(verdict), Stage::SameFile | Stage::Alike(_) | Stage::Objected) => {
                 match verdict {
                     Verdict::Sellers => After::Registered,
                     Verdict::Mistake => After::Dropped,
-                    Verdict::Stolen => After::Violation,
+                    Verdict::Stolen if self.stage == Stage::Objected => {
+                        After::Violation { later: None }
+                    }
+                    Verdict::Stolen => After::Violation {
+                        later: Some(self.missed(true, rules, now)?),
+                    },
                 }
             }
-            (Step::TimeUp, Stage::SameFile) if over => After::Violation,
+            (Step::Decide(verdict), Stage::Reported(_) | Stage::Disputed { .. }) => {
+                let on_purpose = match verdict {
+                    Verdict::Sellers => return Ok(After::Stays),
+                    Verdict::Mistake => false,
+                    Verdict::Stolen => true,
+                };
+                let heard = matches!(self.stage, Stage::Disputed { heard: true, .. });
+                After::TakenDown {
+                    on_purpose,
+                    later: (!heard)
+                        .then(|| self.missed(on_purpose, rules, now))
+                        .transpose()?,
+                }
+            }
+            (Step::Decide(verdict), Stage::Late { .. }) => match verdict {
+                Verdict::Sellers => After::Righted { theirs: true },
+                Verdict::Mistake => After::Righted { theirs: false },
+                Verdict::Stolen => After::Upheld,
+            },
+            (Step::TimeUp, Stage::SameFile) if over => After::Violation {
+                later: Some(self.missed(true, rules, now)?),
+            },
             (Step::TimeUp, Stage::Checking | Stage::Alike(_)) if over => After::Dropped,
+            (Step::TimeUp, Stage::Reported(report)) if over => After::Goes(Self {
+                stage: Stage::Disputed {
+                    report: Some(report),
+                    heard: false,
+                },
+                due: None,
+                ..*self
+            }),
+            (Step::TimeUp, Stage::Missed { .. }) if over => After::Upheld,
             _ => return Err(GoodsError::WrongStage),
         })
     }
