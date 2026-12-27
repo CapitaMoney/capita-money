@@ -86,4 +86,4 @@ One question per report costs cents. Recommendation: start with Mojeek and Acous
 - *One step down for a late objection:* a first theft puts somebody on step two, so an innocent would keep a warning, and of ten files uploaded at once each would count wrongly.
 
 ## Tests
-`crates/capita-goods/tests/goods.rs` (taking out one of several violations, wrong reports), `pallets/works/src/tests.rs` (reports, late objections), `pallets/market/src/tests.rs` (the finder's part, to the cent), `runtime/src/tests/deciders.rs` (board and jury on the whole ledger); in the rehearsal a finder is paid out of a thief's other sales and every account adds up; the storm reports, objects late and decides.
+`crates/capita-goods/tests/goods.rs` (taking out one of several violations, wrong reports), `pallets/works/src/tests.rs` (reports, late objections), `pallets/market/src/tests.rs` (the finder's part, to the cent), `runtime/src/tests/deciders.rs` (report, board, reward and late objection on the whole ledger); in the rehearsal a finder is paid out of a thief's other sales and every account adds up; the storm reports, objects late and decides.

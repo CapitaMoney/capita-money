@@ -380,7 +380,7 @@ fn a_finder_is_paid_and_a_late_objection_is_heard() {
             .unwrap()
             .due;
         end_block();
-        start_block(3, due.secs() - T0 + 40 * DAY);
+        start_block(3, due.secs() - T0 + 6);
         for number in [0, 1] {
             // The block hook may have been here first.
             let _ = act(BUYER, Trade::settle { number });

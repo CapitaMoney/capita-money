@@ -30,7 +30,7 @@ One key, on the test chains the public one of "Alice". It can do everything on t
 | `pallet_capita_petition` | `Authority` | answers petitions: report on law and research, words of the proposal; takes unlawful words down (off, `petition.on`) |
 | `pallet_capita_market` | `DeciderOrigin` | decides about held money of a disputed sale |
 | `pallet_capita_deciders` | `AuthorityOrigin` | names the board that decides quarrels (ADR 0191; off) |
-| `pallet_capita_works` | `DeciderOrigin` | decides about a work claimed by two people |
+| `pallet_capita_works` | `DeciderOrigin` | decides about a work claimed by two people, reported by a finder or objected to later (ADR 0192) |
 | `pallet_capita_works` | `RegistryOrigin` | lists the services that check works |
 
 Built into the parts taken from others, all only for the master key or the circle: `sudo.*` (make another master key, act as any account – **no plan of the circle can hold these**; `remove_key` before a circle is in office leaves nobody in charge), `system.set_code_without_checks`, `authorize_upgrade_without_checks`, `kill_storage`, `kill_prefix`, `set_heap_pages`, `grandpa.note_stalled`, `updates.*` (repairs of an update that converts records over many blocks, [ADR 0170](adr/0170-updates-over-many-blocks.md)), `identity.prune_item_identities_names`, `identity.fix_sufficients` (repairs of the register of persons). As long as the master key exists, it can accept and agree in the name of others. Only `hand_over` ends that.
