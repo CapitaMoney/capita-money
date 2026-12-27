@@ -918,12 +918,63 @@ fn quarrels(seed: u64, step: u32) {
 /// late (ADR 0192). With a dice of its own, like the quarrels.
 fn finders(seed: u64, step: u32) {
     use capita_goods::case::Stage;
-    use pallet_capita_works::{Cases, Works as Registry};
+    use pallet_capita_market::NextNumber;
+    use pallet_capita_works::{CaseOf, Cases, Prices, Works as Registry};
     let dice = sp_io::hashing::blake2_256(&(seed, step, "finders").encode());
     let some = |n: usize, of: usize| usize::from(dice[n]) % of.max(1);
     let by = |id: CoreId| RuntimeOrigin::signed(AccountId::from(Capita::resolve(id).0));
     let members: Vec<_> = pallet_capita::PlaceAt::<Runtime>::iter_values().collect();
-    let works: Vec<_> = Registry::<Runtime>::iter_keys().collect();
+    let works: Vec<_> = Registry::<Runtime>::iter().collect();
+    // A few works of a few sellers; the service finds nothing against them.
+    let (author, item) = (
+        members.get(some(8, members.len().min(3))),
+        ContentHash(dice),
+    );
+    if let (Some(author), true) = (author, works.len() < 12 && dice[9] < 64) {
+        let _ = Works::offer(by(*author), item);
+        if let Some(case) = CaseOf::<Runtime>::get(Market::first(author), item) {
+            let check = Check {
+                service: 0,
+                case,
+                item,
+                prints: [0; 32],
+                finding: Finding::New,
+            };
+            let signature = checker().sign(&check.bytes(&Works::audience())).0;
+            Works::found(RuntimeOrigin::none(), check, signature).unwrap();
+        }
+    }
+    // Whoever sells several works has something held when one is found stolen.
+    if let (Some(who), Some((item, work)), true) = (
+        members.get(some(3, members.len())),
+        works.get(some(4, works.len())),
+        dice[5] < 160,
+    ) {
+        let (number, seller) = (NextNumber::<Runtime>::get(), Capita::resolve(work.seller));
+        let (cents, way) = (1 + u64::from(dice[6] % 50), Delivery::Digital);
+        let cents = Amount::from_cents(cents);
+        // Refused: their own, a ban, no Capita left …
+        if Market::buy(
+            by(*who),
+            AccountId::from(seller.0),
+            item.0,
+            dice,
+            cents,
+            way,
+        )
+        .is_ok()
+        {
+            let _ = Market::sent(by(seller), number);
+        }
+    }
+    let sold: Vec<_> = Prices::<Runtime>::iter_keys()
+        .map(|(item, _)| ContentHash(item))
+        .filter(|item| Registry::<Runtime>::contains_key(item))
+        .collect();
+    let works = match works.into_iter().map(|(item, _)| item) {
+        all if sold.is_empty() || dice[7] < 64 => all.collect(),
+        _ => sold,
+    };
     if let (Some(who), Some(item)) = (
         members.get(some(0, members.len())),
         works.get(some(1, works.len())),
@@ -943,6 +994,10 @@ fn finders(seed: u64, step: u32) {
         };
         if dice[(n + 5) % 32] < speaks {
             let _ = Works::object(by(case.seller), number, dice);
+        }
+        // The authority is quicker than any board.
+        if case.stage.about_registered() && dice[(n + 11) % 32] < 24 {
+            let _ = Works::decide(RuntimeOrigin::root(), number, Work::Stolen, dice);
         }
     }
 }
@@ -1104,6 +1159,12 @@ fn nothing_is_stuck(chaos: &mut Chaos) -> Result<(), String> {
     for _ in 0..30 {
         pass(7 * DAY);
         holds()?;
+    }
+    // Tried in vain often enough, the next try may be a year away; whoever
+    // does not want to wait asks.
+    let numbers = pallet_capita_market::Purchases::<Runtime>::iter_keys();
+    for number in numbers.collect::<Vec<_>>() {
+        let _ = Market::settle(RuntimeOrigin::signed(key(0)), number);
     }
     if let Some((number, sale)) =
         pallet_capita_market::Purchases::<Runtime>::iter().find(|(_, sale)| sale.stage.open())
@@ -1292,6 +1353,7 @@ fn storm(seed: u64, steps: u32) -> std::collections::BTreeMap<String, u32> {
             use pallet_capita_works::Event as Work;
             let name = match event.event {
                 crate::RuntimeEvent::Market(Sale::Rewarded { .. }) => "a finder was paid",
+                crate::RuntimeEvent::Market(Sale::RewardDue { .. }) => "a finder is owed",
                 crate::RuntimeEvent::Works(Work::Report { .. }) => "a work was reported",
                 crate::RuntimeEvent::Works(Work::Stays { .. }) => "a report was wrong",
                 crate::RuntimeEvent::Deciders(Event::Decided {
