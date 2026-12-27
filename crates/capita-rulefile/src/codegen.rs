@@ -598,6 +598,11 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
          \x20           image_threshold: capita_core::types::Share::from_ppm({g_image}).ok()?,\n\
          \x20           check_within: capita_core::types::Duration::from_secs({g_check}),\n\
          \x20           open_offers: {g_offers},\n\
+         \x20           reports: {g_reports},\n\
+         \x20           open_reports: {g_open_reports},\n\
+         \x20           wrong_reports: {g_wrong_reports},\n\
+         \x20           report_again: capita_core::types::Duration::from_secs({g_report_again}),\n\
+         \x20           late_objection: capita_core::types::Duration::from_secs({g_late_objection}),\n\
          \x20           packages: {g_packages},\n\
          \x20           gift: {g_gift},\n\
          \x20           resale: {g_resale},\n\
@@ -648,6 +653,11 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
         g_image = goods.image_threshold.ppm(),
         g_check = goods.check_within.secs(),
         g_offers = goods.open_offers,
+        g_reports = goods.reports,
+        g_open_reports = goods.open_reports,
+        g_wrong_reports = goods.wrong_reports,
+        g_report_again = goods.report_again.secs(),
+        g_late_objection = goods.late_objection.secs(),
         g_packages = goods.packages,
         g_gift = goods.gift,
         g_resale = goods.resale,

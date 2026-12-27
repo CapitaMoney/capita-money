@@ -889,7 +889,7 @@ note = "The seller of a leaked work receives this many times the price from the 
 value = 1
 status = "default"
 source = "owner 2026-11-14, diary 28"
-note = "Whoever finds a stolen work receives this many times its price. Who pays it is open (diary 28)."
+note = "Whoever finds a stolen work receives this many times its price (OW15): only from what is still held for the thief when it is decided, once the buyers of the stolen work have theirs back. What that does not cover lapses; nothing is ever taken from the Capita of one's age (ADR 0192)."
 
 [goods.max_downloads]
 value = 8
@@ -932,6 +932,36 @@ value = 20
 status = "default"
 source = "Claude default, ADR 0058"
 note = "Works one seller can have waiting for the copyright check or for a decision at a time. The check itself takes seconds; a flood of offers would bury the people who decide."
+
+[goods.reports]
+value = false
+status = "default"
+source = "Claude default, ADR 0192"
+note = "Whether a verified member may report a registered work on the ledger as somebody else's, under their account, for the finder's reward. Off until the deciders are on (deciders.on) and the screens for it are there. Reports without a name and without a reward go another way (safety.*)."
+
+[goods.open_reports]
+value = 3
+status = "default"
+source = "Claude default, ADR 0192"
+note = "Reports of one finder waiting for a decision at a time, as many as cases one person may have opened with the deciders (deciders.open_per_person)."
+
+[goods.wrong_reports]
+value = 3
+status = "default"
+source = "owner 2026-12-17 (OW15: repeated false reports are penalised); the number is Claude's default, ADR 0192"
+note = "A report that turns out wrong earns nothing. From this many wrong ones on, without two clean years (goods.reset_after) between them, each brings a pause of one month (goods.ban_months) in which the finder reports nothing on the ledger. Nothing else is touched."
+
+[goods.report_again]
+value = "180 days"
+status = "default"
+source = "Claude default, ADR 0192"
+note = "A work found to be the seller's own cannot be reported on the ledger for this long: nobody has to answer the same reproach every week. The authority can still take it down."
+
+[goods.late_objection]
+value = "2 years"
+status = "default"
+source = "Claude default, ADR 0192"
+note = "Whoever was judged without having said a word (the message was missed) may object once within this time; then the deciders look at it, and if they agree the step on the ladder is taken back. As long as the step counts (goods.reset_after)."
 
 [goods.packages]
 value = 500

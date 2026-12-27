@@ -6,6 +6,7 @@ use capita_core::types::{AccountId as CoreId, Amount, Timestamp};
 use capita_goods::case::{Check, Finding, Stage, Verdict};
 use capita_goods::fingerprint::ContentHash;
 use capita_goods::sanction::{Action, Offence, Step};
+use capita_goods::GoodsParams;
 use frame_support::dispatch::GetDispatchInfo;
 use frame_support::pallet_prelude::{
     InvalidTransaction, TransactionSource, TransactionValidityError, ValidateUnsigned,
@@ -74,6 +75,15 @@ fn found(case: u64, item: ContentHash, finding: Finding) {
 }
 fn stage(number: u64) -> Option<Stage> {
     Cases::<Test>::get(number).map(|c| c.stage)
+}
+/// It went against the seller unheard; `finder` had reported it.
+fn missed(punished: bool, finder: Option<u8>) -> Stage {
+    let finder = finder.map(cid);
+    Stage::Missed { punished, finder }
+}
+fn late(punished: bool, finder: Option<u8>) -> Stage {
+    let finder = finder.map(cid);
+    Stage::Late { punished, finder }
 }
 fn step_of(who: u8) -> Option<Step> {
     Records::<Test>::get(cid(who)).map(|r| Step::at(r.position))
@@ -191,7 +201,11 @@ fn the_same_file_of_somebody_else_is_held_and_goes_on_the_ladder() {
         assert_eq!(stage(n), Some(Stage::SameFile));
         until(16);
         // rule 28: no warning first
-        assert_eq!((stage(n), step_of(OTHER)), (None, Some(Step::SellingBan)));
+        let unheard = Some(missed(true, None));
+        assert_eq!(
+            (stage(n), step_of(OTHER)),
+            (unheard, Some(Step::SellingBan))
+        );
         assert_noop!(Works::offer(origin(OTHER), COPY), Error::<Test>::MayNotSell);
         assert!(Works::allows(
             &cid(OTHER),
@@ -670,7 +684,16 @@ fn a_place_is_free_again_only_if_nobody_is_to_blame() {
         assert_eq!((place(7), corner(NEW, 7)), (Some(1), None));
         assert!(!sells(NEW, ContentHash([7; 32])));
         assert_ok!(Works::forgive(root(), AccountId32::new([NEW; 32])));
-        // Handed in once more and never delivered, it would come free.
+        // Never heard, they object to that instead of handing it in again.
+        assert_noop!(
+            Works::offer(origin(NEW), ContentHash([7; 32])),
+            Error::<Test>::MayObject
+        );
+        // Handed in once more after that and never delivered, it would come
+        // free.
+        crate::MissedOf::<Test>::remove(cid(NEW), ContentHash([7; 32]));
+        Cases::<Test>::remove(2);
+        let _ = DueOn::<Test>::clear(u32::MAX, None);
         assert_noop!(
             Works::offer(origin(NEW), ContentHash([7; 32])),
             Error::<Test>::HasPlace
@@ -814,5 +837,388 @@ fn violations_wait_for_the_person_and_add_up() {
         Works::known(&cid(AUTHOR));
         Works::joined(&cid(AUTHOR), &cid(NEW));
         assert_eq!(step_of(AUTHOR), None);
+    });
+}
+
+const FINDER: u8 = 3;
+
+fn report(who: u8, item: ContentHash) -> u64 {
+    let number = NextCase::<Test>::get();
+    assert_ok!(Works::report(origin(who), item, None, [9; 32]));
+    number
+}
+fn sold(who: u8, item: [u8; 32], cents: u64) {
+    Works::sent(&item, &cid(who), Amount::from_cents(cents));
+}
+fn owed() -> Vec<(CoreId, CoreId, u64, u64)> {
+    with(|s| s.owed.clone())
+}
+fn decide(number: u64, verdict: Verdict) {
+    assert_ok!(Works::decide(root(), number, verdict, [2; 32]));
+    Works::do_try_state().unwrap();
+}
+
+/// Nothing happens to a reported work until a person has decided; then the
+/// finder has one times the most it was delivered for.
+#[test]
+fn a_report_is_answered_decided_and_rewarded() {
+    run(|| {
+        found(offer(AUTHOR, BOOK), BOOK, Finding::New);
+        sold(AUTHOR, BOOK.0, 300);
+        sold(AUTHOR, BOOK.0, 200);
+        sold(OTHER, BOOK.0, 9_000);
+        let n = report(FINDER, BOOK);
+        assert!(sells(AUTHOR, BOOK));
+        assert_noop!(
+            Works::report(origin(OTHER), BOOK, None, [9; 32]),
+            Error::<Test>::LookedAt
+        );
+        // only its seller answers it
+        assert_noop!(
+            Works::object(origin(FINDER), n, [1; 32]),
+            Error::<Test>::NotYours
+        );
+        assert_ok!(Works::object(origin(AUTHOR), n, [1; 32]));
+        until(40);
+        assert!(sells(AUTHOR, BOOK) && owed().is_empty());
+        decide(n, Verdict::Stolen);
+        assert!(!sells(AUTHOR, BOOK) && Works::taken(&BOOK.0, &cid(AUTHOR)));
+        assert_eq!(owed(), vec![(cid(AUTHOR), cid(FINDER), 300, n)]);
+        // heard, so there is no second time
+        assert_eq!((stage(n), step_of(AUTHOR)), (None, Some(Step::SellingBan)));
+        assert_eq!(crate::Finders::<Test>::iter().count(), 0);
+    });
+}
+
+#[test]
+fn who_may_report_what() {
+    run(|| {
+        found(offer(AUTHOR, BOOK), BOOK, Finding::New);
+        let try_it = |who: u8, item| Works::report(origin(who), item, None, [9; 32]);
+        assert_noop!(try_it(AUTHOR, BOOK), Error::<Test>::OwnWork);
+        assert_noop!(try_it(NEW, BOOK), Error::<Test>::MayNotReport);
+        assert_noop!(try_it(FINDER, COPY), Error::<Test>::UnknownWork);
+        assert_ok!(Works::take_down(root(), BOOK, false, [2; 32]));
+        assert_noop!(try_it(FINDER, BOOK), Error::<Test>::FoundStolen);
+        owns(AUTHOR, 20..=23);
+        for item in 20..=22 {
+            report(FINDER, ContentHash([item; 32]));
+        }
+        assert_noop!(
+            try_it(FINDER, ContentHash([23; 32])),
+            Error::<Test>::TooMany
+        );
+        Rules::set(&GoodsParams {
+            reports: false,
+            ..Rules::get()
+        });
+        assert_noop!(
+            try_it(OTHER, ContentHash([23; 32])),
+            Error::<Test>::ReportsOff
+        );
+    });
+}
+
+/// A wrong report earns nothing; the third brings a pause. The work has its
+/// peace for a while.
+#[test]
+fn wrong_reports_earn_nothing_and_then_pause() {
+    run(|| {
+        owns(AUTHOR, 20..=24);
+        let item = |n: u8| ContentHash([n; 32]);
+        for n in 20..=22 {
+            sold(AUTHOR, [n; 32], 500);
+            decide(report(FINDER, item(n)), Verdict::Sellers);
+            assert!(sells(AUTHOR, item(n)));
+        }
+        assert!(owed().is_empty() && step_of(AUTHOR).is_none());
+        let again = |who: u8, n| Works::report(origin(who), item(n), None, [9; 32]);
+        assert_noop!(again(FINDER, 23), Error::<Test>::Paused);
+        assert_noop!(again(OTHER, 20), Error::<Test>::LookedAt);
+        // it stops nothing else
+        assert!(sells(FINDER, COPY) && step_of(FINDER).is_none());
+        day(32);
+        assert_ok!(again(FINDER, 23));
+        // an honest mistake of the seller is no wrong report, and no reward
+        decide(NextCase::<Test>::get() - 1, Verdict::Mistake);
+        assert!(owed().is_empty() && !sells(AUTHOR, item(23)));
+        assert_eq!(step_of(AUTHOR), None);
+        assert_eq!(crate::Finders::<Test>::get(cid(FINDER)).wrong, 3);
+        day(181);
+        assert_ok!(again(OTHER, 20));
+    });
+}
+
+/// Of a work sold in a package its share of the price counts.
+#[test]
+fn a_work_found_in_a_package() {
+    run(|| {
+        owns(AUTHOR, [20, 21, 22]);
+        assert_ok!(pack(AUTHOR, [20, 21]));
+        let package = name(AUTHOR, [20, 21]);
+        sold(AUTHOR, package, 701);
+        let within = |item: u8| {
+            Works::report(
+                origin(FINDER),
+                ContentHash([item; 32]),
+                Some(package),
+                [9; 32],
+            )
+        };
+        assert_noop!(within(22), Error::<Test>::NotAPackage);
+        assert_ok!(within(20));
+        let n = NextCase::<Test>::get() - 1;
+        // the authority takes it down: the same case ends
+        assert_ok!(Works::take_down(
+            root(),
+            ContentHash([20; 32]),
+            true,
+            [2; 32]
+        ));
+        assert_eq!(owed(), vec![(cid(AUTHOR), cid(FINDER), 350, n)]);
+        assert_eq!(stage(n), Some(missed(true, Some(FINDER))));
+        // never sold: nothing to reward
+        decide(report(FINDER, ContentHash([22; 32])), Verdict::Stolen);
+        assert_eq!(owed().len(), 1);
+    });
+}
+
+/// The message was missed, the time ran out, the ban came: one objection, and
+/// everything is as if it had never been.
+#[test]
+fn who_missed_the_message_objects_once_later() {
+    run(|| {
+        // the thief was first
+        found(offer(OTHER, BOOK), BOOK, Finding::New);
+        let n = offer(AUTHOR, BOOK);
+        until(16);
+        assert_eq!(stage(n), Some(missed(true, None)));
+        assert_noop!(
+            Works::object(origin(OTHER), n, [1; 32]),
+            Error::<Test>::NotYours
+        );
+        assert_ok!(Works::object(origin(AUTHOR), n, [1; 32]));
+        assert_eq!(stage(n), Some(late(true, None)));
+        // the ban goes on until somebody has decided
+        assert_eq!(step_of(AUTHOR), Some(Step::SellingBan));
+        decide(n, Verdict::Sellers);
+        assert_eq!((stage(n), step_of(AUTHOR)), (None, None));
+        assert!(sells(AUTHOR, BOOK) && !sells(OTHER, BOOK));
+        assert_eq!(crate::Violations::<Test>::iter().count(), 0);
+
+        // an honest mistake costs nothing either, and the work stays where it
+        // is
+        let n = offer(OTHER, BOOK);
+        until(32);
+        assert_eq!(step_of(OTHER), Some(Step::SellingBan));
+        assert_ok!(Works::object(origin(OTHER), n, [1; 32]));
+        decide(n, Verdict::Mistake);
+        assert_eq!((stage(n), step_of(OTHER)), (None, None));
+        assert!(sells(AUTHOR, BOOK) && !sells(OTHER, BOOK));
+        // a thief gains nothing by it, and has no third time
+        let n = offer(OTHER, BOOK);
+        until(48);
+        assert_ok!(Works::object(origin(OTHER), n, [1; 32]));
+        decide(n, Verdict::Stolen);
+        assert_eq!((stage(n), step_of(OTHER)), (None, Some(Step::SellingBan)));
+        assert_noop!(
+            Works::object(origin(OTHER), n, [1; 32]),
+            Error::<Test>::UnknownCase
+        );
+    });
+}
+
+/// Whoever finds an old phone does not use up the one objection.
+#[test]
+fn a_key_given_up_objects_to_nothing() {
+    run(|| {
+        found(offer(OTHER, BOOK), BOOK, Finding::New);
+        let n = offer(AUTHOR, BOOK);
+        until(16);
+        with(|s| s.first.insert(cid(50), cid(AUTHOR)));
+        assert_noop!(
+            Works::object(origin(AUTHOR), n, [1; 32]),
+            Error::<Test>::NotYours
+        );
+        assert_ok!(Works::object(origin(50), n, [1; 32]));
+    });
+}
+
+/// What the authority takes back itself ends the finder's reward too; what
+/// left the list costs one step, and does not come back with a later one.
+#[test]
+fn what_was_taken_back_does_not_return() {
+    run(|| {
+        found(offer(AUTHOR, BOOK), BOOK, Finding::New);
+        sold(AUTHOR, BOOK.0, 300);
+        let n = report(FINDER, BOOK);
+        assert_ok!(Works::object(origin(AUTHOR), n, [1; 32]));
+        decide(n, Verdict::Stolen);
+        assert_eq!(owed().len(), 1);
+        let author = || AccountId32::new([AUTHOR; 32]);
+        assert_ok!(Works::forgive(root(), author()));
+        assert!(owed().is_empty() && step_of(AUTHOR).is_none());
+
+        // more violations than the list keeps
+        owns(OTHER, 20..=40);
+        let cases: Vec<u64> = (20..=40)
+            .map(|n| {
+                let n = offer(AUTHOR, ContentHash([n; 32]));
+                assert_ok!(Works::decide(root(), n, Verdict::Stolen, [2; 32]));
+                crate::Records::<Test>::mutate(cid(AUTHOR), |r| {
+                    if let Some(r) = r {
+                        (r.selling_until, r.full_until) = (None, None);
+                    }
+                });
+                n
+            })
+            .collect();
+        let position = || Records::<Test>::get(cid(AUTHOR)).map_or(0, |r| r.position);
+        assert_eq!(position(), 22);
+        // the first is not on it any more
+        for (n, then) in [(cases[0], 21), (cases[20], 20), (cases[19], 19)] {
+            assert_ok!(Works::object(origin(AUTHOR), n, [1; 32]));
+            decide(n, Verdict::Mistake);
+            assert_eq!(position(), then);
+        }
+    });
+}
+
+/// Of several violations exactly the wrong one goes.
+#[test]
+fn only_the_wrong_step_is_taken_back() {
+    run(|| {
+        owns(AUTHOR, [20, 21, 22]);
+        let cases: Vec<u64> = (20..=22)
+            .map(|n| offer(OTHER, ContentHash([n; 32])))
+            .collect();
+        until(16);
+        let record = || Records::<Test>::get(cid(OTHER));
+        assert_eq!(record().unwrap().position, 4);
+        for n in [cases[1], cases[0]] {
+            assert_ok!(Works::object(origin(OTHER), n, [1; 32]));
+            decide(n, Verdict::Mistake);
+        }
+        // the third alone: a ban from selling, as for a first theft
+        let left = record().unwrap();
+        assert_eq!((left.position, left.full_until), (2, None));
+        // the authority takes that one back itself: nothing is left for a
+        // late objection to take back
+        assert_ok!(Works::forgive(root(), AccountId32::new([OTHER; 32])));
+        assert_eq!(record(), None);
+        assert_eq!(stage(cases[2]), Some(missed(false, None)));
+        assert_ok!(Works::sanction(
+            root(),
+            AccountId32::new([OTHER; 32]),
+            Offence::LeakedCopy,
+            [0; 32]
+        ));
+        assert_ok!(Works::object(origin(OTHER), cases[2], [1; 32]));
+        decide(cases[2], Verdict::Sellers);
+        assert_eq!(record().unwrap().position, 1);
+        assert!(sells(OTHER, ContentHash([22; 32])));
+    });
+}
+
+/// Judged on a report without a word of the seller: the same second chance.
+/// What the finder has not had yet, they do not get.
+#[test]
+fn a_silent_seller_of_a_reported_work_is_heard_later() {
+    run(|| {
+        found(offer(AUTHOR, BOOK), BOOK, Finding::New);
+        sold(AUTHOR, BOOK.0, 300);
+        let n = report(FINDER, BOOK);
+        until(16);
+        // Late, but nobody has decided: the deciders get the words. Some may
+        // have answered without them, so the later objection is not lost.
+        let waits = |n| matches!(stage(n), Some(Stage::Disputed { heard: false, .. }));
+        assert!(waits(n));
+        assert_ok!(Works::object(origin(AUTHOR), n, [1; 32]));
+        assert!(waits(n));
+        decide(n, Verdict::Sellers);
+
+        let n = {
+            day(200);
+            report(FINDER, BOOK)
+        };
+        until(216);
+        let _ = Works::settle(origin(OTHER), n);
+        assert!(waits(n));
+        assert_ok!(Works::object(origin(AUTHOR), n, [1; 32]));
+        decide(n, Verdict::Stolen);
+        assert_eq!(owed().len(), 1);
+        assert_eq!(stage(n), Some(missed(true, Some(FINDER))));
+        assert_ok!(Works::object(origin(AUTHOR), n, [1; 32]));
+        decide(n, Verdict::Sellers);
+        assert!(owed().is_empty() && sells(AUTHOR, BOOK));
+        // the report was wrong after all, and the work has its peace
+        assert_eq!(crate::Finders::<Test>::get(cid(FINDER)).wrong, 2);
+        assert_noop!(
+            Works::report(origin(OTHER), BOOK, None, [9; 32]),
+            Error::<Test>::LookedAt
+        );
+        assert!(!Works::taken(&BOOK.0, &cid(AUTHOR)));
+        assert_eq!(step_of(AUTHOR), None);
+        assert_eq!(Registry::<Test>::get(BOOK).unwrap().prints, [5; 32]);
+
+        // two years later it is over
+        decide(
+            {
+                day(400);
+                report(OTHER, BOOK)
+            },
+            Verdict::Mistake,
+        );
+        let n = NextCase::<Test>::get() - 1;
+        assert_eq!(stage(n), Some(missed(false, Some(OTHER))));
+        day(1_130);
+        assert_noop!(
+            Works::object(origin(AUTHOR), n, [1; 32]),
+            Error::<Test>::TooLate
+        );
+        assert_ok!(Works::settle(origin(OTHER), n));
+        assert_eq!(stage(n), None);
+        assert!(!sells(AUTHOR, BOOK));
+    });
+}
+
+/// The author wins the work while it is reported: the report ends, and its
+/// finder was not wrong.
+#[test]
+fn a_report_ends_when_the_work_changes_hands() {
+    run(|| {
+        found(offer(OTHER, BOOK), BOOK, Finding::New);
+        let n = report(FINDER, BOOK);
+        let mine = offer(AUTHOR, BOOK);
+        assert_ok!(Works::object(origin(AUTHOR), mine, [1; 32]));
+        decide(mine, Verdict::Sellers);
+        assert_eq!(stage(n), None);
+        assert_eq!(crate::Finders::<Test>::iter().count(), 0);
+        assert!(sells(AUTHOR, BOOK));
+    });
+}
+
+/// More violations than are kept one by one: the oldest are only counted, and
+/// one of them taken back is one step down.
+#[test]
+fn a_long_list_forgets_its_beginning() {
+    run(|| {
+        let member = || AccountId32::new([OTHER; 32]);
+        for n in 0..=u64::from(crate::MOST_KEPT) {
+            day(n);
+            assert_ok!(Works::sanction(
+                root(),
+                member(),
+                Offence::LeakedCopy,
+                [0; 32]
+            ));
+        }
+        let position = || Records::<Test>::get(cid(OTHER)).map_or(0, |r| r.position);
+        assert_eq!(position(), 21);
+        for left in (0..=20).rev() {
+            assert_ok!(Works::forgive(root(), member()));
+            Works::do_try_state().unwrap();
+            assert_eq!(position(), left);
+        }
     });
 }

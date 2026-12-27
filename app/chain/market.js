@@ -129,12 +129,13 @@ export const at = Object.freeze({
   shop: (first) => concat(prefix("Works", "Shops"), blake(bytes32(first, "account"))),
   place: (first, item) => concat(prefix("Works", "Places"), blake(bytes32(first, "account")), blake(bytes32(item, "item"))),
   work: (item) => concat(prefix("Works", "Works"), blake(bytes32(item, "item"))),
+  missedOf: (first, item) => concat(prefix("Works", "MissedOf"), blake(bytes32(first, "account")), blake(bytes32(item, "item"))),
   caseOf: (first, item) => concat(prefix("Works", "CaseOf"), blake(bytes32(first, "account")), blake(bytes32(item, "item"))),
 });
 /** The number of a sale, from its address under `at.salesOf`. */
 export const saleNumber = (address) => u64(address, address.length - 8);
 
-/** The number of a purchase or of a case, from the bytes at `at.order` or `at.caseOf`. */
+/** The number of a purchase or of a case, from the bytes at `at.order`, `at.caseOf` or `at.missedOf`. */
 export function decodeNumber(b) {
   if (b.length !== 8) throw new RangeError("order: not the bytes this app knows");
   return u64(b);
@@ -153,11 +154,13 @@ export function decodePurchase(b) {
 }
 
 /** Where an offered work stands (`capita_goods::case::Stage`). */
-export const CASE_STAGES = Object.freeze(["checking", "same-file", "alike", "objected"]);
+export const CASE_STAGES = Object.freeze(["checking", "same-file", "alike", "objected", "reported", "disputed", "missed", "late"]);
+/** Where the end of a stage begins, after what the stage itself says (who reported it, for what price). */
+const caseEnd = (b, stage) => 73 + ({ alike: 32, reported: 40, disputed: b[73] === 1 ? 42 : 2, missed: b[74] === 1 ? 34 : 2, late: b[74] === 1 ? 34 : 2 }[stage] ?? 0);
 /** A case { seller (first key, hex), item, offered, stage, like (hash of the other work, or null), due (when the stage ends by itself, or null) }, or null. */
 export function decodeCase(b) {
   if (!b) return null;
-  const stage = CASE_STAGES[b[72]], end = stage === "alike" ? 105 : 73, timed = b[end] === 1;
+  const stage = CASE_STAGES[b[72]], end = caseEnd(b, stage), timed = b[end] === 1;
   if (!stage || b[end] > 1 || b.length !== end + (timed ? 9 : 1)) throw new RangeError("case: not the bytes this app knows");
   return {
     seller: hex(b.slice(0, 32)), item: hex(b.slice(32, 64)), offered: u64(b, 64), stage,

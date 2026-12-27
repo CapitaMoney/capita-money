@@ -40,7 +40,7 @@ Status: built 2026-12-22 (task 2.7). Rules 27 and 28, concept P04.8 (OW13–OW21
 
 ## Not built
 - The board's page for objections and reports, the published decisions; the ledger takes root's word on the test chain.
-- Compensation (rule 27) and finder's reward (rule 28): amounts are there (`capita_goods::compensation`), nobody is charged. Owner 2discuss AR asks whether anything may be deducted as a punishment.
+- Compensation (rule 27): the amount is there (`capita_goods::compensation`), nobody is charged. The finder's reward (rule 28) came with [ADR 0192](0192-finders-and-late-objections.md). Owner 2discuss AR asks whether anything may be deducted as a punishment.
 - Paid outside checks after a report (OW15).
 - Files above 100 MiB.
 
@@ -49,7 +49,7 @@ A fresh-context review found nine gaps, all closed with tests: the author held a
 
 ## Offene Fragen
 - A parent under a full ban can still pay from the account of their child, and be paid there. Closing it would punish the child. What should count?
-- An honest seller who overlooks the message gets a one-month selling ban after 14 days, because rule 27 lets the ladder follow by itself. Should somebody be able to withdraw an upload in that time without a sanction?
+- An honest seller who overlooks the message gets a one-month selling ban after 14 days, because rule 27 lets the ladder follow by itself. Should somebody be able to withdraw an upload in that time without a sanction? **Answered by [ADR 0192](0192-finders-and-late-objections.md):** they may object once later, and if they are right the violation is taken out.
 - An item the registry does not know is not refused: a shop on its own site sells things nobody uploads here. The market's own pages (2.56) must offer registered works only.
 
 ## Alternatives

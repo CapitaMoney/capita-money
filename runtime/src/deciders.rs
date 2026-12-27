@@ -24,7 +24,7 @@ use alloc::vec::Vec;
 use capita_core::account::AccountStatus;
 use capita_core::escrow::{Stage as SaleStage, Verdict as SaleVerdict};
 use capita_core::types::AccountId as CoreId;
-use capita_goods::case::{Stage as WorkStage, Verdict as WorkVerdict};
+use capita_goods::case::{Case as WorkCase, Stage as WorkStage, Verdict as WorkVerdict};
 use capita_goods::sanction::Action;
 use capita_rules::alpha;
 use frame_support::dispatch::GetDispatchInfo as _;
@@ -60,6 +60,23 @@ pub fn rules() -> Rules {
     }
 }
 
+/// A case about a work: its seller, whoever has it in the registry, and
+/// whoever reported it.
+fn about(case: &WorkCase) -> Look<AccountId> {
+    let mut parties = vec![AccountId::from(case.seller.0)];
+    if let Some(work) = pallet_capita_works::Works::<Runtime>::get(case.item) {
+        if work.seller != case.seller {
+            parties.push(AccountId::from(work.seller.0));
+        }
+    }
+    parties.extend(case.stage.finder().map(|finder| AccountId::from(finder.0)));
+    Look {
+        parties,
+        answers: 3,
+        board_only: false,
+    }
+}
+
 /// What can be decided, and what follows.
 pub struct Quarrels;
 
@@ -80,17 +97,13 @@ impl pallet_capita_deciders::Subjects<AccountId> for Quarrels {
             // 0 = the seller's own, 1 = an honest mistake, 2 = stolen
             Subject::Work(number) => {
                 let case = pallet_capita_works::Cases::<Runtime>::get(number)?;
-                (case.stage == WorkStage::Objected).then(|| {
-                    let mut parties = vec![account(case.seller)];
-                    if let Some(work) = pallet_capita_works::Works::<Runtime>::get(case.item) {
-                        parties.push(account(work.seller));
-                    }
-                    Look {
-                        parties,
-                        answers: 3,
-                        board_only: false,
-                    }
-                })
+                matches!(case.stage, WorkStage::Objected | WorkStage::Disputed { .. })
+                    .then(|| about(&case))
+            }
+            // The same answers; 0 and 1 take the violation back.
+            Subject::Late(number) => {
+                let case = pallet_capita_works::Cases::<Runtime>::get(number)?;
+                matches!(case.stage, WorkStage::Late { .. }).then(|| about(&case))
             }
             // 0 = back to the old key, 1 = the move is granted. Rule 15: the
             // board, and later a second identity service; never a jury.
@@ -127,7 +140,7 @@ impl pallet_capita_deciders::Subjects<AccountId> for Quarrels {
                 };
                 Market::decide(authority(), *number, verdict, violation)
             }
-            Subject::Work(number) => {
+            Subject::Work(number) | Subject::Late(number) => {
                 let verdict = match answer {
                     0 => WorkVerdict::Sellers,
                     1 => WorkVerdict::Mistake,

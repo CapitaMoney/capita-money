@@ -88,6 +88,9 @@ impl crate::Goods for Registry {
     fn bought(item: &[u8; 32], seller: &CoreId, buyer: &CoreId, amount: Amount, _: u64) {
         with(|s| s.bought.push((*item, *seller, *buyer, amount.cents())));
     }
+    fn sent(item: &[u8; 32], _: &CoreId, amount: Amount) {
+        with(|s| s.sent.push((*item, amount.cents())));
+    }
     fn returned(_: &CoreId, _: &CoreId, sale: u64) {
         with(|s| s.returned.push(sale));
     }
@@ -118,6 +121,7 @@ pub struct State {
     pub in_hold: Vec<CoreId>,
     pub bought: Vec<([u8; 32], CoreId, CoreId, u64)>,
     pub returned: Vec<u64>,
+    pub sent: Vec<([u8; 32], u64)>,
 }
 
 thread_local! {

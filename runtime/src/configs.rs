@@ -669,8 +669,9 @@ impl pallet_capita_market::Config for Runtime {
 
 parameter_types! {
     /// The goods rules (`[goods]` of `rules/alpha.toml`), checked when
-    /// `capita-rules` was built.
-    pub GoodsRules: capita_goods::GoodsParams =
+    /// `capita-rules` was built. Kept in storage like `DecidersRules` (key
+    /// `:GoodsRules:`), so that a test chain can try them.
+    pub storage GoodsRules: capita_goods::GoodsParams =
         capita_rules::alpha::goods().expect("checked when capita-rules was built");
     pub const WorksPriority: u64 = 1 << 20;
 }
@@ -683,6 +684,7 @@ impl pallet_capita_works::Config for Runtime {
     type Paused = Paused;
     type DeciderOrigin = EnsureRoot<AccountId>;
     type RegistryOrigin = EnsureRoot<AccountId>;
+    type Rewards = crate::market::Finders;
     type Rules = GoodsRules;
     type Corner = MarketCorner;
     type UnsignedPriority = WorksPriority;

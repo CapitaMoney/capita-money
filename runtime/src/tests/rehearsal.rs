@@ -202,6 +202,15 @@ struct Human {
     cents: i64,
 }
 
+/// What a finder still gets out of a seller's sales with a number below
+/// `before`.
+struct Owed {
+    seller: usize,
+    finder: usize,
+    left: i64,
+    before: u64,
+}
+
 #[derive(Clone)]
 struct Good {
     seller: usize,
@@ -239,6 +248,7 @@ struct World {
     block: BlockNumber,
     secs: u64,
     songs: u32,
+    owed: Option<Owed>,
     seen: BTreeMap<String, u32>,
 }
 
@@ -295,6 +305,7 @@ impl World {
             block: 1,
             secs: 0,
             songs: 0,
+            owed: None,
             seen: BTreeMap::new(),
         };
         crate::configs::MarketOpen::set(&true);
@@ -465,8 +476,17 @@ impl World {
             s.end = Some(stage);
             if stage == Stage::Paid {
                 let cents = i64::try_from(s.pay.amount).unwrap();
+                // A finder first, out of the sales from before (rule 28).
+                let mut part = 0;
+                if let Some(owed) = &mut self.owed {
+                    if owed.seller == good.seller && s.number < owed.before {
+                        part = cents.min(owed.left);
+                        owed.left -= part;
+                        self.people[owed.finder].cents += part;
+                    }
+                }
                 self.people[s.buyer].cents -= cents;
-                self.people[good.seller].cents += cents;
+                self.people[good.seller].cents += cents - part;
             }
         }
     }
@@ -1279,6 +1299,60 @@ impl World {
         self.count("work taken down");
     }
 
+    /// A member finds a stolen work, the seller says nothing, the board agrees:
+    /// the buyers have theirs back, and the finder one times the price out of
+    /// what is held for the thief from other sales (ADR 0192).
+    fn a_finder(&mut self) {
+        let (seller, buyer, _) = self.a_shop();
+        // One stolen, one their own.
+        let [item, _] = [40, 60].map(|cents| {
+            let good = self.sells_work(seller, 3_000, cents);
+            let pay = self.orders(buyer, good).unwrap();
+            let sale = self.pays(buyer, good, pay, Fate::Silent);
+            self.goes_on(sale);
+            self.goods[good].id
+        });
+        let price = 40;
+        let finder = (0..self.people.len())
+            .find(|p| ![seller, buyer].contains(p))
+            .unwrap();
+        let number = pallet_capita_works::NextCase::<Runtime>::get();
+        crate::configs::GoodsRules::set(&capita_goods::GoodsParams {
+            reports: true,
+            ..crate::configs::GoodsRules::get()
+        });
+        assert_ok!(self.says(
+            finder,
+            pallet_capita_works::Call::report {
+                item: ContentHash(item),
+                within: None,
+                reason: [4; 32],
+            }
+        ));
+        let before = pallet_capita_market::NextNumber::<Runtime>::get();
+        // The board does not wait for the seller here: their time runs longer
+        // than the money is held.
+        assert_ok!(crate::Works::decide(
+            RuntimeOrigin::root(),
+            number,
+            capita_goods::case::Verdict::Stolen,
+            [0; 32]
+        ));
+        for g in &mut self.goods {
+            g.taken_down |= g.works.iter().any(|w| w.0 == item);
+        }
+        let shop = CoreId(raw(self.people[seller].n));
+        let owed = pallet_capita_market::Rewards::<Runtime>::get(shop)[0].left;
+        assert_eq!(i64::try_from(owed.cents()), Ok(price));
+        self.owed = Some(Owed {
+            seller,
+            finder,
+            left: price,
+            before,
+        });
+        self.count("finder of a stolen work");
+    }
+
     fn late_ones_cancel(&mut self) {
         let today = self.secs / DAY;
         for s in 0..self.sales.len() {
@@ -1481,6 +1555,7 @@ fn every_cent_and_every_file_is_where_it_belongs() {
             if let Ok(film @ 1..) = usize::try_from(number("CAPITA_REHEARSAL_FILM", 0)) {
                 w.a_film(film);
             }
+            w.a_finder();
             for _ in 0..QUIET_DAYS + HOLD_DAYS {
                 w.pass(DAY);
                 w.late_ones_cancel();
@@ -1488,6 +1563,7 @@ fn every_cent_and_every_file_is_where_it_belongs() {
             later(&mut w);
             w.hosts_tidy();
             w.adds_up();
+            assert_eq!(w.owed.as_ref().unwrap().left, 0, "the finder has it all");
             let sales = w.sales.len();
             println!("seed {seed}: {people} people, {days} days, {sales} sales");
             for (what, n) in &w.seen {

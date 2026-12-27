@@ -19,6 +19,13 @@
 //! decider agrees. The states are those of [`capita_goods::case`], the
 //! ladder is [`capita_goods::sanction`].
 //!
+//! A verified member may report a registered work as somebody else's
+//! ([`Pallet::report`]): the same kind of case, decided by a person, and a
+//! reward for the finder out of what is still held for the thief
+//! (`docs/adr/0192-finders-and-late-objections.md`). Whoever was judged
+//! without having been heard objects once later, through the same
+//! [`Pallet::object`].
+//!
 //! On the ledger stand hashes, sellers and times – no title, no text, no
 //! buyer.
 
@@ -36,7 +43,7 @@ mod mock;
 #[cfg(test)]
 mod tests;
 
-use capita_core::types::{AccountId as CoreId, Timestamp};
+use capita_core::types::{AccountId as CoreId, Amount, Timestamp};
 use frame_support::weights::Weight;
 
 /// What the pallet needs to know about accounts.
@@ -46,11 +53,38 @@ pub trait Accounts {
     /// The first key `account` ever had: its name in the registry, the same
     /// after every new key.
     fn first(account: &CoreId) -> CoreId;
+    /// Whether `account` is the key somebody uses now, not one they gave up:
+    /// whoever finds an old phone speaks for nobody.
+    fn current(account: &CoreId) -> bool;
     /// What `account` may sell: `None` if it is not in normal operation, or
     /// another ladder keeps it from selling.
     fn selling(account: &CoreId) -> Option<Selling>;
+    /// Whether a verified person stands behind `account`, and it is in normal
+    /// operation.
+    fn verified(account: &CoreId) -> bool;
     /// The most one of them costs.
     fn weight() -> Weight;
+}
+
+/// Who pays a finder: whoever holds the earnings of the sellers. `()`: nobody.
+pub trait Rewards {
+    /// `finder` found a stolen work of `seller` (first keys), and it was
+    /// decided so in `case`: they get up to `amount` of what is held for that
+    /// seller now, and nothing of what comes later.
+    fn owe(seller: &CoreId, finder: &CoreId, amount: Amount, case: u64);
+    /// The decision in `case` was taken back: what is not paid yet stays the
+    /// seller's.
+    fn withdraw(seller: &CoreId, case: u64);
+    /// The most one of them costs.
+    fn weight() -> Weight;
+}
+
+impl Rewards for () {
+    fn owe(_: &CoreId, _: &CoreId, _: Amount, _: u64) {}
+    fn withdraw(_: &CoreId, _: u64) {}
+    fn weight() -> Weight {
+        Weight::zero()
+    }
 }
 
 /// How somebody may sell (rule 36).
@@ -77,20 +111,27 @@ const DAYS_PER_BLOCK: u32 = 10;
 /// for each of them at every sale and every payment of the package, and all
 /// their keys have to fit into one sealed answer (`crates/capita-market`).
 pub const MOST_IN_PACKAGE: u32 = 50;
+/// Violations of one member kept one by one, so that each can be taken back
+/// by itself. Of whoever has more, the oldest are only counted.
+pub const MOST_KEPT: u32 = 20;
 /// What a package's name is made of, before the seller and the works.
 const PACKAGE_TAG: &[u8] = b"capita/package/v1";
 
 #[frame_support::pallet]
 pub mod pallet {
     use super::{
-        Accounts, Selling, DAY, DAYS_PER_BLOCK, MOST_AT_ONCE, MOST_IN_PACKAGE, PACKAGE_TAG,
-        SETTLED_PER_BLOCK,
+        Accounts, Rewards, Selling, DAY, DAYS_PER_BLOCK, MOST_AT_ONCE, MOST_IN_PACKAGE, MOST_KEPT,
+        PACKAGE_TAG, SETTLED_PER_BLOCK,
     };
     use capita_core::types::{AccountId as CoreId, Amount, Timestamp};
-    use capita_goods::case::{After, Case, Check, Finding, Stage, Step, Verdict};
+    use capita_goods::case::{After, Case, Check, Finding, Report, Stage, Step, Verdict};
+    use capita_goods::compensation::finder_reward;
     use capita_goods::corner::{CornerParams, Shop};
+    use capita_goods::finder::Finder;
     use capita_goods::fingerprint::ContentHash;
-    use capita_goods::sanction::{Action, Offence, Record, Sanction};
+    use capita_goods::sanction::{
+        known_later, take_out, Action, Offence, Record, Sanction, Violation,
+    };
     use capita_goods::{GoodsError, GoodsParams};
     use frame_support::pallet_prelude::*;
     use frame_support::storage::with_storage_layer;
@@ -114,6 +155,8 @@ pub mod pallet {
         type DeciderOrigin: EnsureOrigin<Self::RuntimeOrigin>;
         /// Who maintains the list of checking services.
         type RegistryOrigin: EnsureOrigin<Self::RuntimeOrigin>;
+        /// Who pays a finder.
+        type Rewards: Rewards;
         /// The values of rule namespace `goods` (`rules/alpha.toml`).
         type Rules: Get<GoodsParams>;
         /// The 1-cent corner (`market.corner.*`).
@@ -193,6 +236,31 @@ pub mod pallet {
     pub type CaseOf<T: Config> =
         StorageDoubleMap<_, Blake2_128Concat, CoreId, Blake2_128Concat, ContentHash, u64>;
 
+    /// Per registered work: the open case of whoever reported it.
+    #[pallet::storage]
+    pub type ReportOf<T: Config> = StorageMap<_, Blake2_128Concat, ContentHash, u64>;
+
+    /// Per seller (first key) and file: the case that went against them
+    /// without a word of theirs, and in which they may still object.
+    #[pallet::storage]
+    pub type MissedOf<T: Config> =
+        StorageDoubleMap<_, Blake2_128Concat, CoreId, Blake2_128Concat, ContentHash, u64>;
+
+    /// Works found to be the seller's own after a report: nobody reports them
+    /// again before then.
+    #[pallet::storage]
+    pub type Cleared<T: Config> = StorageMap<_, Blake2_128Concat, ContentHash, Timestamp>;
+
+    /// Per member (first key) who reports or did so wrongly.
+    #[pallet::storage]
+    pub type Finders<T: Config> = StorageMap<_, Blake2_128Concat, CoreId, Finder, ValueQuery>;
+
+    /// Per item (a work or a package) and seller (first key): the most they
+    /// delivered it for. It is what a finder's reward is measured by.
+    #[pallet::storage]
+    pub type Prices<T: Config> =
+        StorageDoubleMap<_, Blake2_128Concat, [u8; 32], Blake2_128Concat, CoreId, Amount>;
+
     /// Works the decider took from a seller (first key): what was sold of
     /// them and is not paid yet goes back to the buyers.
     #[pallet::storage]
@@ -210,6 +278,17 @@ pub mod pallet {
     /// Per member (first key): the record on the copyright ladder.
     #[pallet::storage]
     pub type Records<T: Config> = StorageMap<_, Blake2_128Concat, CoreId, Record>;
+
+    /// Per member (first key): the violations behind their record, the oldest
+    /// first, at most [`MOST_KEPT`].
+    #[pallet::storage]
+    pub type Violations<T: Config> = StorageMap<
+        _,
+        Blake2_128Concat,
+        CoreId,
+        BoundedVec<Violation, ConstU32<MOST_KEPT>>,
+        ValueQuery,
+    >;
 
     /// The checking services: number and Ed25519 key.
     #[pallet::storage]
@@ -233,8 +312,15 @@ pub mod pallet {
             sanction: Sanction,
             reason: [u8; 32],
         },
-        /// The decider took the last violation back.
+        /// A violation was taken back.
         Forgiven { member: CoreId },
+        /// Somebody says that a registered work is not the seller's; this is
+        /// the hash of what they write to the decider.
+        Report { number: u64, reason: [u8; 32] },
+        /// It is the seller's: the report was wrong.
+        Stays { number: u64, item: ContentHash },
+        /// The late objection changed nothing.
+        Upheld { number: u64, item: ContentHash },
         /// A work was taken off the registry.
         TakenDown { item: ContentHash },
         /// One work of many was not offered; `why` is what [`Pallet::offer`]
@@ -302,6 +388,19 @@ pub mod pallet {
         HasPlace,
         /// The work has no place there.
         NotInCorner,
+        /// Works cannot be reported on the ledger (`goods.reports`).
+        ReportsOff,
+        /// Only a verified member reports.
+        MayNotReport,
+        /// Too many wrong reports: a pause.
+        Paused,
+        /// One's own work.
+        OwnWork,
+        /// It is reported already, or was found to be the seller's lately.
+        LookedAt,
+        /// This file went against the seller while they were silent: they
+        /// object to that ([`Pallet::object`]) instead of offering it again.
+        MayObject,
     }
 
     impl<T> From<GoodsError> for Error<T> {
@@ -358,15 +457,16 @@ pub mod pallet {
             Self::step(check.case, case, Step::Found(step), check.prints, [0; 32])
         }
 
-        /// The seller of a held work objects. What they answer goes to the
-        /// decider outside the ledger; `reason` is its hash.
+        /// The seller of a held work objects, or answers a report, or – once –
+        /// objects late to what was decided without them. What they answer
+        /// goes to the decider outside the ledger; `reason` is its hash.
         #[pallet::call_index(2)]
         #[pallet::weight(Pallet::<T>::step_weight())]
         pub fn object(origin: OriginFor<T>, number: u64, reason: [u8; 32]) -> DispatchResult {
             let who = CoreId(ensure_signed(origin)?.into());
             let case = Cases::<T>::get(number).ok_or(Error::<T>::UnknownCase)?;
             ensure!(
-                T::Accounts::first(&who) == case.seller,
+                T::Accounts::first(&who) == case.seller && T::Accounts::current(&who),
                 Error::<T>::NotYours
             );
             Self::step(number, case, Step::Object, [0; 32], [0; 32])?;
@@ -401,17 +501,32 @@ pub mod pallet {
             reason: [u8; 32],
         ) -> DispatchResult {
             T::DeciderOrigin::ensure_origin(origin)?;
-            let mut work = Works::<T>::get(item).ok_or(Error::<T>::UnknownWork)?;
+            let work = Works::<T>::get(item).ok_or(Error::<T>::UnknownWork)?;
             ensure!(!work.stolen, Error::<T>::FoundStolen);
-            work.stolen = true;
-            let seller = work.seller;
-            Works::<T>::insert(item, work);
-            Taken::<T>::insert(item, seller, ());
-            Self::deposit_event(Event::TakenDown { item });
-            if on_purpose {
-                Self::punish(seller, Offence::StolenWork, reason)?;
-            }
-            Ok(())
+            // Somebody reported it: this is the answer to them as well.
+            let reported = ReportOf::<T>::get(item).and_then(|n| Some((n, Cases::<T>::get(n)?)));
+            let (number, case) = match reported {
+                Some(case) => case,
+                None => {
+                    let case = Case {
+                        seller: work.seller,
+                        item,
+                        offered: work.registered,
+                        stage: Stage::Disputed {
+                            report: None,
+                            heard: false,
+                        },
+                        due: None,
+                    };
+                    (Self::next_number()?, case)
+                }
+            };
+            let verdict = if on_purpose {
+                Verdict::Stolen
+            } else {
+                Verdict::Mistake
+            };
+            Self::step(number, case, Step::Decide(verdict), [0; 32], reason)
         }
 
         /// The decider records a proven violation that is not about a work
@@ -427,7 +542,8 @@ pub mod pallet {
             T::DeciderOrigin::ensure_origin(origin)?;
             // Bad goods have a ladder of their own (`pallet-capita-market`).
             ensure!(offence != Offence::NotAsDescribed, Error::<T>::WrongStage);
-            Self::punish(T::Accounts::first(&CoreId(member.into())), offence, reason)
+            let member = T::Accounts::first(&CoreId(member.into()));
+            Self::punish(member, None, offence, reason)
         }
 
         /// The decider takes a member's last violation back.
@@ -436,15 +552,9 @@ pub mod pallet {
         pub fn forgive(origin: OriginFor<T>, member: T::AccountId) -> DispatchResult {
             T::DeciderOrigin::ensure_origin(origin)?;
             let member = T::Accounts::first(&CoreId(member.into()));
-            let record = Records::<T>::get(member).ok_or(Error::<T>::NoRecord)?;
-            let record = record.forgiven();
-            if record == Record::CLEAN {
-                Records::<T>::remove(member);
-            } else {
-                Records::<T>::insert(member, record);
-            }
-            Self::deposit_event(Event::Forgiven { member });
-            Ok(())
+            ensure!(Records::<T>::contains_key(member), Error::<T>::NoRecord);
+            let last = Violations::<T>::get(member).len().checked_sub(1);
+            Self::take_back(member, last)
         }
 
         /// Settle a case whose time is over now, instead of waiting for the
@@ -576,6 +686,61 @@ pub mod pallet {
             }
             Ok(())
         }
+
+        /// A verified member says that a registered work is not its seller's.
+        /// The seller has `goods.answer_time` to answer, then the decider has
+        /// the case; until a person has decided the work stays on sale. `within`:
+        /// the package it was found in, if it is sold in one. What the finder
+        /// writes goes to the decider outside the ledger; `reason` is its hash.
+        #[pallet::call_index(13)]
+        #[pallet::weight(Pallet::<T>::step_weight())]
+        pub fn report(
+            origin: OriginFor<T>,
+            item: ContentHash,
+            within: Option<[u8; 32]>,
+            reason: [u8; 32],
+        ) -> DispatchResult {
+            let who = CoreId(ensure_signed(origin)?.into());
+            let rules = T::Rules::get();
+            ensure!(rules.reports, Error::<T>::ReportsOff);
+            ensure!(T::Accounts::verified(&who), Error::<T>::MayNotReport);
+            let (finder, now) = (T::Accounts::first(&who), T::Accounts::now());
+            let work = Works::<T>::get(item).ok_or(Error::<T>::UnknownWork)?;
+            ensure!(!work.stolen, Error::<T>::FoundStolen);
+            ensure!(work.seller != finder, Error::<T>::OwnWork);
+            ensure!(
+                !ReportOf::<T>::contains_key(item)
+                    && Cleared::<T>::get(item).is_none_or(|until| until <= now),
+                Error::<T>::LookedAt
+            );
+            let mut known = Finders::<T>::get(finder);
+            ensure!(!known.paused(now), Error::<T>::Paused);
+            ensure!(known.open < rules.open_reports, Error::<T>::TooMany);
+            let sold = |item: [u8; 32]| Prices::<T>::get(item, work.seller).unwrap_or(Amount::ZERO);
+            let price = match within {
+                None => sold(item.0),
+                Some(name) => {
+                    let package = Packages::<T>::get(name).ok_or(Error::<T>::NotAPackage)?;
+                    ensure!(
+                        package.seller == work.seller && package.works.contains(&item),
+                        Error::<T>::NotAPackage
+                    );
+                    // Sold at one price: its share of that.
+                    let works = u64::try_from(package.works.len()).unwrap_or(u64::MAX);
+                    Amount::from_cents(sold(name).cents().checked_div(works).unwrap_or(0))
+                }
+            };
+            known.open = known.open.saturating_add(1);
+            Finders::<T>::insert(finder, known);
+            Cleared::<T>::remove(item);
+            let report = Report { finder, price };
+            let case = Case::reported(work.seller, item, work.registered, report, &rules, now)
+                .map_err(Error::<T>::from)?;
+            let number = Self::next_number()?;
+            Self::write(number, None, case)?;
+            Self::deposit_event(Event::Report { number, reason });
+            Ok(())
+        }
     }
 
     #[pallet::validate_unsigned]
@@ -656,6 +821,10 @@ pub mod pallet {
                 !CaseOf::<T>::contains_key(seller, item),
                 Error::<T>::AlreadyOffered
             );
+            ensure!(
+                !MissedOf::<T>::contains_key(seller, item),
+                Error::<T>::MayObject
+            );
             let rules = T::Rules::get();
             let most = usize::try_from(rules.open_offers).unwrap_or(usize::MAX);
             ensure!(
@@ -683,10 +852,14 @@ pub mod pallet {
                 );
                 Self::take_place(seller, item)?;
             }
+            Self::write(Self::next_number()?, None, case)
+        }
+
+        /// The number of a new case.
+        fn next_number() -> Result<u64, Error<T>> {
             let number = NextCase::<T>::get();
             NextCase::<T>::put(number.checked_add(1).ok_or(Error::<T>::Overflow)?);
-            CaseOf::<T>::insert(seller, item, number);
-            Self::write(number, None, case)
+            Ok(number)
         }
 
         /// The case a finding is about, if the finding counts.
@@ -718,57 +891,197 @@ pub mod pallet {
             let after = case
                 .after(step, &T::Rules::get(), T::Accounts::now())
                 .map_err(Error::<T>::from)?;
+            let mut goes_on = None;
             match after {
                 After::Goes(next) => return Self::write(number, Some(case), next),
-                After::Registered => {
-                    if let Some(before) = Works::<T>::get(case.item) {
-                        Taken::<T>::insert(case.item, before.seller, ());
-                    }
-                    Taken::<T>::remove(case.item, case.seller);
-                    Works::<T>::insert(
-                        case.item,
-                        Work {
-                            seller: case.seller,
-                            registered: case.offered,
-                            prints,
-                            stolen: false,
-                        },
-                    );
-                    Self::deposit_event(Event::Registered {
-                        item: case.item,
-                        seller: case.seller,
-                    });
-                }
-                After::Dropped => {
-                    // Nothing came of it, and nobody is to blame.
-                    Self::free_place(case.seller, case.item);
-                    Self::deposit_event(Event::Dropped {
-                        number,
-                        item: case.item,
-                    });
-                }
+                After::Registered => Self::register(&case, prints)?,
+                After::Dropped => Self::drop_work(number, &case),
                 // The place stays taken.
-                After::Violation => {
+                After::Violation { later } => {
                     Self::deposit_event(Event::Dropped {
                         number,
                         item: case.item,
                     });
-                    Self::punish(case.seller, Offence::StolenWork, reason)?;
+                    Self::punish(case.seller, Some(number), Offence::StolenWork, reason)?;
+                    goes_on = later;
+                }
+                After::Stays => {
+                    Self::clear(case.item)?;
+                    Self::answered(&case, true)?;
+                    Self::deposit_event(Event::Stays {
+                        number,
+                        item: case.item,
+                    });
+                }
+                After::TakenDown { on_purpose, later } => {
+                    Self::take_from(&case);
+                    if on_purpose {
+                        Self::punish(case.seller, Some(number), Offence::StolenWork, reason)?;
+                        Self::reward(number, &case)?;
+                    }
+                    Self::answered(&case, false)?;
+                    goes_on = later;
+                }
+                After::Righted { theirs } => {
+                    if matches!(case.stage, Stage::Late { punished: true, .. }) {
+                        let list = Violations::<T>::get(case.seller);
+                        let at = list.iter().position(|v| v.case == Some(number));
+                        Self::take_back(case.seller, at)?;
+                    }
+                    T::Rewards::withdraw(&case.seller, number);
+                    if theirs {
+                        Self::register(&case, prints)?;
+                        // Found wrong after all.
+                        if let Some(finder) = case.stage.finder() {
+                            Self::clear(case.item)?;
+                            Self::was_wrong(finder)?;
+                        }
+                    } else {
+                        Self::drop_work(number, &case);
+                    }
+                }
+                After::Upheld => {
+                    if matches!(case.stage, Stage::Late { .. }) {
+                        Self::deposit_event(Event::Upheld {
+                            number,
+                            item: case.item,
+                        });
+                    }
                 }
             }
             Self::sort_out(number, &case)?;
             Cases::<T>::remove(number);
-            CaseOf::<T>::remove(case.seller, case.item);
+            match goes_on {
+                Some(later) => Self::write(number, None, later),
+                None => Ok(()),
+            }
+        }
+
+        /// The work is the seller's now, whoever had it before.
+        fn register(case: &Case, prints: [u8; 32]) -> DispatchResult {
+            let before = Works::<T>::get(case.item);
+            let prints = match &before {
+                // It comes back to whom it was taken from: the same file.
+                Some(work) if work.seller == case.seller => work.prints,
+                Some(work) => {
+                    Taken::<T>::insert(case.item, work.seller, ());
+                    Prices::<T>::remove(case.item.0, work.seller);
+                    // Nothing is left to decide about it: nobody was wrong.
+                    if let Some(number) = ReportOf::<T>::get(case.item) {
+                        if let Some(report) = Cases::<T>::take(number) {
+                            Self::answered(&report, false)?;
+                            Self::sort_out(number, &report)?;
+                        }
+                    }
+                    prints
+                }
+                None => prints,
+            };
+            Taken::<T>::remove(case.item, case.seller);
+            Works::<T>::insert(
+                case.item,
+                Work {
+                    seller: case.seller,
+                    registered: case.offered,
+                    prints,
+                    stolen: false,
+                },
+            );
+            Self::deposit_event(Event::Registered {
+                item: case.item,
+                seller: case.seller,
+            });
             Ok(())
         }
 
-        /// Stores a case and sorts it under its due day.
+        /// Nothing came of it, and nobody is to blame.
+        fn drop_work(number: u64, case: &Case) {
+            Self::free_place(case.seller, case.item);
+            Self::deposit_event(Event::Dropped {
+                number,
+                item: case.item,
+            });
+        }
+
+        /// A registered work turned out not to be its seller's.
+        fn take_from(case: &Case) {
+            Works::<T>::mutate(case.item, |work| {
+                if let Some(work) = work {
+                    work.stolen = true;
+                }
+            });
+            Taken::<T>::insert(case.item, case.seller, ());
+            Self::deposit_event(Event::TakenDown { item: case.item });
+        }
+
+        /// Whose report a case is.
+        fn report_in(case: &Case) -> Option<Report> {
+            match case.stage {
+                Stage::Reported(report) => Some(report),
+                Stage::Disputed { report, .. } => report,
+                _ => None,
+            }
+        }
+
+        /// The finder of a stolen work gets their reward, as far as anything
+        /// is held for its seller.
+        fn reward(number: u64, case: &Case) -> DispatchResult {
+            if let Some(Report { finder, price }) = Self::report_in(case) {
+                let reward =
+                    finder_reward(&T::Rules::get(), price).map_err(|_| Error::<T>::Overflow)?;
+                if !reward.is_zero() {
+                    T::Rewards::owe(&case.seller, &finder, reward, number);
+                }
+            }
+            Ok(())
+        }
+
+        /// The work is its seller's: nobody reports it again for a while.
+        fn clear(item: ContentHash) -> DispatchResult {
+            let until = T::Accounts::now()
+                .checked_add(T::Rules::get().report_again)
+                .map_err(|_| Error::<T>::Overflow)?;
+            Cleared::<T>::insert(item, until);
+            Ok(())
+        }
+
+        /// The finder has the answer to a report.
+        fn answered(case: &Case, wrong: bool) -> DispatchResult {
+            let Some(Report { finder, .. }) = Self::report_in(case) else {
+                return Ok(());
+            };
+            Finders::<T>::mutate(finder, |known| known.open = known.open.saturating_sub(1));
+            if wrong {
+                return Self::was_wrong(finder);
+            }
+            if Finders::<T>::get(finder) == Finder::default() {
+                Finders::<T>::remove(finder);
+            }
+            Ok(())
+        }
+
+        /// A report of `finder` was wrong.
+        fn was_wrong(finder: CoreId) -> DispatchResult {
+            let known = Finders::<T>::get(finder)
+                .was_wrong(&T::Rules::get(), T::Accounts::now())
+                .map_err(|_| Error::<T>::Overflow)?;
+            Finders::<T>::insert(finder, known);
+            Ok(())
+        }
+
+        /// Stores a case and sorts it under its due day and whoever looks for
+        /// it.
         fn write(number: u64, old: Option<Case>, new: Case) -> DispatchResult {
             if let Some(old) = old {
                 Self::sort_out(number, &old)?;
             }
             if let Some(due) = new.due {
                 DueOn::<T>::insert(Self::day_after(due)?, number, ());
+            }
+            match new.stage {
+                Stage::Missed { .. } => MissedOf::<T>::insert(new.seller, new.item, number),
+                stage if stage.about_registered() => ReportOf::<T>::insert(new.item, number),
+                _ => CaseOf::<T>::insert(new.seller, new.item, number),
             }
             Cases::<T>::insert(number, new);
             Self::deposit_event(Event::Case { number, case: new });
@@ -778,6 +1091,11 @@ pub mod pallet {
         fn sort_out(number: u64, case: &Case) -> DispatchResult {
             if let Some(due) = case.due {
                 DueOn::<T>::remove(Self::day_after(due)?, number);
+            }
+            match case.stage {
+                Stage::Missed { .. } => MissedOf::<T>::remove(case.seller, case.item),
+                stage if stage.about_registered() => ReportOf::<T>::remove(case.item),
+                _ => CaseOf::<T>::remove(case.seller, case.item),
             }
             Ok(())
         }
@@ -804,18 +1122,83 @@ pub mod pallet {
             Self::step(number, case, Step::TimeUp, [0; 32], [0; 32])
         }
 
-        /// Puts a violation on a record.
-        fn punish(member: CoreId, offence: Offence, reason: [u8; 32]) -> DispatchResult {
-            let mut record = Records::<T>::get(member).unwrap_or(Record::CLEAN);
+        /// Puts a violation on a record. `case`: where it was found.
+        fn punish(
+            member: CoreId,
+            case: Option<u64>,
+            offence: Offence,
+            reason: [u8; 32],
+        ) -> DispatchResult {
+            let before = Records::<T>::get(member).unwrap_or(Record::CLEAN);
+            let (mut record, at) = (before, T::Accounts::now());
             let sanction = record
-                .apply(T::Rules::get().ladder(), offence, T::Accounts::now())
+                .apply(T::Rules::get().ladder(), offence, at)
                 .map_err(|_| Error::<T>::Overflow)?;
             Records::<T>::insert(member, record);
+            Violations::<T>::mutate(member, |list| {
+                if list.is_full() {
+                    list.remove(0);
+                }
+                let _ = list.try_push(Violation {
+                    case,
+                    offence,
+                    at,
+                    before,
+                });
+            });
             Self::deposit_event(Event::Sanctioned {
                 member,
                 sanction,
                 reason,
             });
+            Ok(())
+        }
+
+        /// Takes one violation of a member back: the one at `at` of their
+        /// list, and the record is as if it had never been. `None`: it is not
+        /// on the list any more (more than [`MOST_KEPT`] since, or two records
+        /// became one); then one step down, no ban runs, and the list is
+        /// empty: what the others remember still counts this one.
+        fn take_back(member: CoreId, at: Option<usize>) -> DispatchResult {
+            let Some(record) = Records::<T>::get(member) else {
+                return Ok(());
+            };
+            let mut list = Violations::<T>::get(member).into_inner();
+            let gone = at.and_then(|at| list.get(at)).and_then(|v| v.case);
+            let without = match at {
+                Some(at) => take_out(&mut list, at, T::Rules::get().ladder())
+                    .map_err(|_| Error::<T>::Overflow)?,
+                None => {
+                    list.clear();
+                    None
+                }
+            };
+            let record = without.unwrap_or_else(|| record.forgiven());
+            if record == Record::CLEAN {
+                Records::<T>::remove(member);
+            } else {
+                Records::<T>::insert(member, record);
+            }
+            if list.is_empty() {
+                Violations::<T>::remove(member);
+            } else {
+                Violations::<T>::insert(member, BoundedVec::truncate_from(list));
+            }
+            // A late objection in this case has no violation left to take back,
+            // and its finder no reward to wait for.
+            if let Some(number) = gone {
+                T::Rewards::withdraw(&member, number);
+                Cases::<T>::mutate(number, |case| {
+                    if let Some(case) = case {
+                        if let Stage::Missed { punished, .. } | Stage::Late { punished, .. } =
+                            &mut case.stage
+                        {
+                            *punished = false;
+                        }
+                    }
+                });
+            }
+            Self::deposit_event(Event::Forgiven { member });
             Ok(())
         }
 
@@ -933,6 +1316,19 @@ pub mod pallet {
             });
         }
 
+        /// `seller` (first key) delivered `item` for `amount`. Only what the
+        /// seller did counts as a price: a buyer may write any amount.
+        pub fn sent(item: &[u8; 32], seller: &CoreId, amount: Amount) {
+            if !Packages::<T>::contains_key(item)
+                && Works::<T>::get(ContentHash(*item)).is_none_or(|work| work.seller != *seller)
+            {
+                return; // the registry does not know it
+            }
+            if Prices::<T>::get(item, seller).is_none_or(|most| most < amount) {
+                Prices::<T>::insert(item, seller, amount);
+            }
+        }
+
         /// The buyer has the Capita of `sale` back after all: the place it
         /// opened closes. What stands on a higher place stays; the seller
         /// only gets no new one.
@@ -967,9 +1363,21 @@ pub mod pallet {
             let Some(record) = Records::<T>::get(account) else {
                 return;
             };
-            let from = record.known_from(T::Rules::get().ladder(), T::Accounts::now());
-            if let Ok(record) = from {
-                Records::<T>::insert(account, record);
+            let now = T::Accounts::now();
+            let Ok(from) = record.known_from(T::Rules::get().ladder(), now) else {
+                return;
+            };
+            if from == record {
+                return;
+            }
+            Records::<T>::insert(account, from);
+            let late = record.last.and_then(|last| now.duration_since(last).ok());
+            let mut list = Violations::<T>::get(account);
+            // What cannot be told anew is only counted.
+            if late.is_none_or(|late| known_later(list.iter_mut(), late).is_err()) {
+                Violations::<T>::remove(account);
+            } else if !list.is_empty() {
+                Violations::<T>::insert(account, list);
             }
         }
 
@@ -981,6 +1389,8 @@ pub mod pallet {
                 return;
             };
             let (ladder, now) = (T::Rules::get().ladder(), T::Accounts::now());
+            Violations::<T>::remove(account);
+            Violations::<T>::remove(person);
             Records::<T>::mutate(person, |record| {
                 *record = Some(record.unwrap_or(Record::CLEAN).with(&more, ladder, now));
             });
@@ -988,12 +1398,17 @@ pub mod pallet {
 
         /// The most [`Pallet::known`] or [`Pallet::joined`] costs.
         pub fn known_weight() -> Weight {
-            T::DbWeight::get().reads_writes(3, 3)
+            T::DbWeight::get().reads_writes(4, 5)
         }
 
         /// What [`Pallet::bought`] costs beside [`Pallet::item_weight`].
         pub fn bought_weight() -> Weight {
             T::DbWeight::get().reads_writes(2, 2)
+        }
+
+        /// What [`Pallet::sent`] costs.
+        pub fn sent_weight() -> Weight {
+            T::DbWeight::get().reads_writes(3, 1)
         }
 
         /// The seller asked for, and each work's registration and place.
@@ -1029,12 +1444,14 @@ pub mod pallet {
 
         /// Rounded up from what was measured on the runtime
         /// (`runtime/src/costs.rs`, ADR 0082): the case, the work, the record
-        /// and the number read, up to six entries written.
+        /// and the number read, up to six entries written. A report, its
+        /// finder, the reward and the list of violations on top.
         pub fn step_weight() -> Weight {
             T::DbWeight::get()
-                .reads_writes(10, 11)
+                .reads_writes(20, 20)
                 .saturating_add(T::Accounts::weight().saturating_mul(2))
-                .saturating_add(Weight::from_parts(150_000_000, 3_648))
+                .saturating_add(T::Rewards::weight().saturating_mul(2))
+                .saturating_add(Weight::from_parts(200_000_000, 6_656))
         }
 
         /// A step, and the open cases of the seller counted.
@@ -1123,6 +1540,31 @@ pub mod pallet {
             Ok(())
         }
 
+        /// Whoever reported has as many open reports as the ledger says, and
+        /// nobody has violations without a record.
+        fn try_finders() -> Result<(), &'static str> {
+            let mut open = alloc::collections::BTreeMap::<CoreId, u32>::new();
+            for case in Cases::<T>::iter_values() {
+                if let Some(Report { finder, .. }) = Self::report_in(&case) {
+                    let many = open.entry(finder).or_default();
+                    *many = many.saturating_add(1);
+                }
+            }
+            let said: alloc::collections::BTreeMap<CoreId, u32> = Finders::<T>::iter()
+                .map(|(finder, known)| (finder, known.open))
+                .filter(|(_, open)| *open > 0)
+                .collect();
+            if said != open {
+                return Err("a finder with another number of open reports");
+            }
+            if Violations::<T>::iter()
+                .any(|(member, list)| list.is_empty() || !Records::<T>::contains_key(member))
+            {
+                return Err("violations without a record, or an empty list");
+            }
+            Ok(())
+        }
+
         /// Every case is sorted under its seller and file and under its due
         /// day, and nothing else is.
         pub fn do_try_state() -> Result<(), &'static str> {
@@ -1132,8 +1574,13 @@ pub mod pallet {
                 if number >= NextCase::<T>::get() {
                     return Err("a case with a number still to come");
                 }
-                if CaseOf::<T>::get(case.seller, case.item) != Some(number) {
-                    return Err("a case not found under its seller");
+                let found = match case.stage {
+                    Stage::Missed { .. } => MissedOf::<T>::get(case.seller, case.item),
+                    stage if stage.about_registered() => ReportOf::<T>::get(case.item),
+                    _ => CaseOf::<T>::get(case.seller, case.item),
+                };
+                if found != Some(number) {
+                    return Err("a case not found where it is looked for");
                 }
                 if let Some(at) = case.due {
                     due = due.saturating_add(1);
@@ -1155,7 +1602,12 @@ pub mod pallet {
                 return Err("a seller with another number of packages");
             }
             Self::try_places()?;
-            if CaseOf::<T>::iter().count() != cases || DueOn::<T>::iter().count() != due {
+            Self::try_finders()?;
+            let sorted = CaseOf::<T>::iter()
+                .count()
+                .saturating_add(MissedOf::<T>::iter().count())
+                .saturating_add(ReportOf::<T>::iter().count());
+            if sorted != cases || DueOn::<T>::iter().count() != due {
                 return Err("a seller or a due day without its case");
             }
             Ok(())

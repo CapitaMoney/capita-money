@@ -127,6 +127,8 @@ export const WHY = Object.freeze({
   "same-file": "Somebody else has registered the same file. If it is yours, say so.",
   alike: "This is very much like a work of somebody else. If it is yours, say so.",
   objected: "Your word is with the people who decide.",
+  missed: "The time to answer is over, and this file counts as somebody else's. If it is yours, you can still say so once.",
+  late: "Your word is with the people who decide.",
   busy: "One moment: the last step is still running.",
 });
 export const OTHER = "That did not work. Try again.";

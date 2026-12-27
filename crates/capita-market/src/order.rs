@@ -216,8 +216,13 @@ impl Slip {
             return Err(Fault::Gone);
         };
         same(offer.id == self.item, "item")?;
+        // Of a file not more either: what it was delivered for counts as its
+        // price on the ledger (`Works.sent`), and no buyer sets that.
         same(
-            amount(offer, self.delivery, rules).is_ok_and(|a| less(a, off) <= self.amount),
+            amount(offer, self.delivery, rules).is_ok_and(|a| {
+                let due = less(a, off);
+                self.amount == due || (self.delivery != Delivery::Digital && self.amount > due)
+            }),
             "price",
         )
     }

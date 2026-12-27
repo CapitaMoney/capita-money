@@ -6,10 +6,13 @@ use capita_core::types::{AccountId, Amount, Date, Duration, Share, Timestamp};
 use capita_goods::calendar::add_months;
 use capita_goods::compensation::{compensation, finder_reward};
 use capita_goods::corner::{CornerParams, Shop};
+use capita_goods::finder::Finder;
 use capita_goods::fingerprint::{word_hashes, ContentHash, Fingerprint, TextPrint, PRINT_LEN};
 use capita_goods::licence::{earnings_free_from, Licence};
 use capita_goods::registry::{judge, Decision, Match, Work};
-use capita_goods::sanction::{Action, Offence, Record, Step, Trust};
+use capita_goods::sanction::{
+    known_later, take_out, Action, Offence, Record, Step, Trust, Violation,
+};
 use capita_goods::{GoodsError, GoodsParams};
 
 fn alpha() -> GoodsParams {
@@ -260,6 +263,85 @@ fn a_seller_of_a_stolen_work_skips_the_warning() {
         .apply(p.ladder(), Offence::StolenWork, at(2026, 12, 1))
         .unwrap();
     assert_eq!(next.step, Step::SellingBan);
+}
+
+/// Puts violations on a clean record, each with the number of its place.
+fn ladder_of(all: &[(Offence, Timestamp)]) -> (Vec<Violation>, Record) {
+    let mut record = Record::CLEAN;
+    let mut list = Vec::new();
+    for (n, (offence, at)) in (0_u64..).zip(all) {
+        list.push(Violation {
+            case: Some(n),
+            offence: *offence,
+            at: *at,
+            before: record,
+        });
+        record.apply(alpha().ladder(), *offence, *at).unwrap();
+    }
+    (list, record)
+}
+
+#[test]
+fn one_violation_taken_back_leaves_the_others_as_if_it_had_never_been() {
+    let ladder = alpha().ladder();
+    let all = [
+        (Offence::LeakedCopy, at(2026, 11, 17)),
+        (Offence::StolenWork, at(2026, 11, 20)),
+        // ten files at once are ten violations of one moment
+        (Offence::StolenWork, at(2026, 12, 1)),
+        (Offence::StolenWork, at(2026, 12, 1)),
+        (Offence::LeakedCopy, at(2027, 2, 3)),
+    ];
+    for gone in 0..all.len() {
+        let (mut list, _) = ladder_of(&all);
+        let mut rest = all.to_vec();
+        rest.remove(gone);
+        let (_, expected) = ladder_of(&rest);
+        let record = take_out(&mut list, gone, ladder).unwrap();
+        assert_eq!(record, Some(expected), "without number {gone}");
+        // and all others after it, in whatever order
+        while !list.is_empty() {
+            let last = take_out(&mut list, 0, ladder).unwrap();
+            assert_eq!(last.is_some_and(|r| r == Record::CLEAN), list.is_empty());
+        }
+    }
+    let (mut list, _) = ladder_of(&all);
+    assert_eq!(take_out(&mut list, 5, ladder).unwrap(), None);
+}
+
+#[test]
+fn a_record_that_begins_later_keeps_its_list() {
+    let ladder = alpha().ladder();
+    let all = [
+        (Offence::StolenWork, at(2026, 11, 17)),
+        (Offence::StolenWork, at(2026, 11, 20)),
+    ];
+    let (mut list, record) = ladder_of(&all);
+    let now = at(2027, 3, 20);
+    let late = now.duration_since(all[1].1).unwrap();
+    known_later(&mut list, late).unwrap();
+    let begun = record.known_from(ladder, now).unwrap();
+    assert_eq!((list[1].at, begun.last), (now, Some(now)));
+    let only_the_first = take_out(&mut list, 1, ladder).unwrap().unwrap();
+    assert_eq!(only_the_first.position, 2);
+    assert!(!only_the_first.allows(Action::Sell, now));
+    assert!(only_the_first.allows(Action::Buy, now));
+}
+
+#[test]
+fn wrong_reports_bring_a_pause_from_the_third_on() {
+    let p = alpha();
+    let wrong = |f: Finder, y, m, d| f.was_wrong(&p, at(y, m, d)).unwrap();
+    let two = wrong(wrong(Finder::default(), 2027, 1, 1), 2027, 2, 1);
+    assert!(!two.paused(at(2027, 2, 1)));
+    let three = wrong(two, 2027, 3, 1);
+    assert!(three.paused(at(2027, 3, 31)) && !three.paused(at(2027, 4, 1)));
+    // the next one on top of it, and one by itself after it
+    assert!(wrong(three, 2027, 3, 1).paused(at(2027, 4, 30)));
+    assert!(wrong(three, 2027, 6, 1).paused(at(2027, 6, 30)));
+    // two clean years later it begins anew
+    let again = wrong(three, 2029, 6, 1);
+    assert!(!again.paused(at(2029, 6, 1)) && again.wrong == 1);
 }
 
 #[test]

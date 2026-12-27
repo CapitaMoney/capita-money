@@ -142,10 +142,12 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
    * Where the ledger has a work: { where, number, due, like }. `where`:
    * "yours", "taken" (somebody else's), "no", or the stage of the seller's
    * case (M.CASE_STAGES) with its number and when it ends by itself.
+   * "missed": it went against the seller without a word of theirs, and until
+   * `due` they may object once more (ADR 0192).
    */
   async function standing(item) {
     const [id, mine] = [fromHex(item), await first()];
-    const known = await D.read(M.at.caseOf(mine, id));
+    const known = await D.read(M.at.caseOf(mine, id)) ?? await D.read(M.at.missedOf(mine, id));
     if (known) {
       const number = M.decodeNumber(known);
       const { stage: where, due, like } = M.decodeCase(await D.read(M.at.works(number))) ?? { stage: "checking", due: null, like: null };
@@ -158,6 +160,7 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
   /** "yours", "checking" (or held), "taken" (somebody else's) or "no". */
   async function registered(item) {
     const { where } = await standing(item);
+    if (where === "missed") return "taken";
     return M.CASE_STAGES.includes(where) ? "checking" : where;
   }
   async function lookOver(offer) {

@@ -34,7 +34,7 @@ pub const DAY: u64 = 86_400;
 pub const T0: u64 = 1_800_000_000;
 
 parameter_types! {
-    pub Rules: GoodsParams = GoodsParams {
+    pub storage Rules: GoodsParams = GoodsParams {
         ban_months: 1,
         reset_after: Duration::from_secs(730 * DAY),
         compensation_factor: 1,
@@ -46,6 +46,11 @@ parameter_types! {
         image_threshold: Share::from_ppm(900_000).unwrap(),
         check_within: Duration::from_secs(7 * DAY),
         open_offers: 20,
+        reports: true,
+        open_reports: 3,
+        wrong_reports: 3,
+        report_again: Duration::from_secs(180 * DAY),
+        late_objection: Duration::from_secs(730 * DAY),
         packages: 3,
         gift: false,
         resale: false,
@@ -67,6 +72,7 @@ impl pallet_capita_works::Config for Test {
     type Paused = frame_support::traits::ConstBool<false>;
     type DeciderOrigin = frame_system::EnsureRoot<AccountId32>;
     type RegistryOrigin = frame_system::EnsureRoot<AccountId32>;
+    type Rewards = Book;
     type Rules = Rules;
     type Corner = Corner;
     type UnsignedPriority = frame_support::traits::ConstU64<10>;
@@ -79,6 +85,8 @@ pub struct State {
     pub now: u64,
     pub first: BTreeMap<CoreId, CoreId>,
     pub verified: Vec<CoreId>,
+    /// What is owed to finders: seller, finder, cents, case.
+    pub owed: Vec<(CoreId, CoreId, u64, u64)>,
 }
 
 thread_local! {
@@ -98,6 +106,9 @@ impl crate::Accounts for Book {
     fn first(account: &CoreId) -> CoreId {
         with(|s| s.first.get(account).copied().unwrap_or(*account))
     }
+    fn current(account: &CoreId) -> bool {
+        with(|s| !s.first.values().any(|old| old == account))
+    }
     fn selling(account: &CoreId) -> Option<Selling> {
         match account.0[0] {
             0..=99 => Some(Selling::Freely),
@@ -105,6 +116,21 @@ impl crate::Accounts for Book {
             100..=199 => Some(Selling::InCorner),
             _ => None,
         }
+    }
+    fn verified(account: &CoreId) -> bool {
+        Self::selling(account) == Some(Selling::Freely)
+    }
+    fn weight() -> Weight {
+        Weight::zero()
+    }
+}
+
+impl crate::Rewards for Book {
+    fn owe(seller: &CoreId, finder: &CoreId, amount: Amount, case: u64) {
+        with(|s| s.owed.push((*seller, *finder, amount.cents(), case)));
+    }
+    fn withdraw(seller: &CoreId, case: u64) {
+        with(|s| s.owed.retain(|o| (o.0, o.3) != (*seller, case)));
     }
     fn weight() -> Weight {
         Weight::zero()
