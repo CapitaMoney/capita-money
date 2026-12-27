@@ -32,7 +32,7 @@ use codec::Encode as _;
 
 use capita_core::escrow::{Delivery, Verdict as Sale};
 use capita_core::types::{AccountId as CoreId, Amount, Date, Timestamp};
-use capita_goods::case::{Check, Finding, Verdict};
+use capita_goods::case::{Check, Finding, Stage, Verdict};
 use capita_goods::fingerprint::ContentHash;
 use frame_benchmarking::v2::*;
 use frame_support::dispatch::DispatchResult;
@@ -684,7 +684,8 @@ mod benchmarks {
         Ok(())
     }
 
-    /// A block in which as many cases as it settles are over.
+    /// A block in which as many cases as it settles run out of time: each
+    /// seller goes on the ladder.
     #[benchmark]
     fn works_block() -> Result<(), BenchmarkError> {
         first_day();
@@ -701,8 +702,10 @@ mod benchmarks {
         {
             Works::on_initialize(1);
         }
+        // Judged by time alone: each waits on, in case the seller objects late.
         for case in cases {
-            assert!(!pallet_capita_works::Cases::<Runtime>::contains_key(case));
+            let stage = pallet_capita_works::Cases::<Runtime>::get(case).map(|case| case.stage);
+            assert!(matches!(stage, Some(Stage::Missed { punished: true, .. })));
         }
         Ok(())
     }
