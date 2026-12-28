@@ -400,7 +400,7 @@ impl<T: Transport, K: Keep> Phone<T, K> {
             // What the ledger says was bought, whatever the seller writes.
             let fits = offer.id == sale.item
                 && !offer.is_ticket()
-                && offer.check(self.catalog.rules()).is_ok()
+                && offer.check_form(self.catalog.rules()).is_ok()
                 && self.ledger.is_as_registered(&offer).await?;
             if !fits {
                 continue;

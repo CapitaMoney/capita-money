@@ -284,7 +284,7 @@ export function upload({ D, rules, ready, db, read, lookOver, act, change, told,
     title: r.title, text: r.text, lang: r.lang, price: r.price, age: r.age, declared: r.declared, corner: r.corner ?? null, ...r.locked,
   });
   /** What a work's offer is refused for goes to the work; the rest is the run's trouble. */
-  const OFFER = ["field", "banned", "not-declared", "malformed", "app"];
+  const OFFER = ["field", "banned", "not-in-country", "not-declared", "malformed", "app"];
   async function stands(r) {
     let doubt;
     try { doubt = await lookOver(offerOf(r)); } catch (e) {

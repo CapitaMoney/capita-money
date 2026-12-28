@@ -411,13 +411,26 @@ impl Offer {
         Ok(sha256(&self.to_bytes()?))
     }
 
+    /// Whether the offer may stand on a shelf: [`Offer::check_form`], and
+    /// the law of the country it names has nothing against it.
+    ///
+    /// # Errors
+    /// The first thing wrong with it.
+    pub fn check(&self, rules: &MarketRules) -> Result<(), Fault> {
+        self.check_form(rules)?;
+        match self.country {
+            None => Ok(()),
+            here => countries::check(&rules.countries, Act::Sell, self.category, here),
+        }
+    }
+
     /// Whether the offer is one: every field within the rules, fields that
     /// fit each other, nothing banned by its title. Whose it is, and whether
     /// they may sell it, is asked elsewhere ([`crate::chain`]).
     ///
     /// # Errors
     /// The first thing wrong with it.
-    pub fn check(&self, rules: &MarketRules) -> Result<(), Fault> {
+    pub fn check_form(&self, rules: &MarketRules) -> Result<(), Fault> {
         let field = |ok: bool, name| if ok { Ok(()) } else { Err(Fault::Field(name)) };
         let title = self.title.chars().count();
         field(
@@ -459,9 +472,6 @@ impl Offer {
             "place",
         )?;
         field(self.country.is_none_or(is_country), "country")?;
-        if self.country.is_some() {
-            countries::check(&rules.countries, Act::Sell, self.category, self.country)?;
-        }
         field(self.age.is_none_or(|a| rules.ages.contains(&a)), "age")?;
         let labelled = |l: u8| self.kind == Kind::Work && LABELS.iter().any(|(c, _)| *c == l);
         field(self.label.is_none_or(labelled), "label")?;

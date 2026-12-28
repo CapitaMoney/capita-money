@@ -824,7 +824,8 @@ impl<T: Transport, K: Keep> Door<T, K> {
             .offer(&bytes(seller)?, &bytes(hash)?, now)
             .ok_or(Fault::Gone)?;
         let to = country.map(|c| letters(c, "country")).transpose()?;
-        self.phone.may_buy(&found.offer, delivery_of(way)?, to)?;
+        self.phone
+            .may_buy(&found.seller, &found.offer, delivery_of(way)?, to)?;
         let price = amount(&found.offer, delivery_of(way)?, self.phone.rules())?;
         let Some(ticket) = ticket.map(bytes).transpose()? else {
             return Ok(price);

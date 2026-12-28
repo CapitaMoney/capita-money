@@ -20,15 +20,16 @@ What is banned almost everywhere is refused by its words (`market.offers.banned_
 | work done online, sold | where the seller lives | the seller's phone |
 | work done online, bought | where the buyer lives | the buyer's phone |
 
-Where somebody lives is what the settings show („Where you live"). It is never sent: no offer, no order and no question to a host has it. Somebody who has not said it is asked only if a line speaks of what they want.
+Where somebody lives is what the settings show („Where you live"): what they said, and until then what the language of the phone suggests, which they can change there. It is never sent: no offer, no order and no question to a host has it. Somebody who has not said it is asked only if a line speaks of what they want.
 
-What may not be bought where the buyer is does not show in the search. Whoever still comes to it (a link, a package) reads why it cannot be bought.
+What cannot be bought in any way does not show in the search: work where the buyer lives, a thing neither picked up where it is nor sent where they look for it. Songs that a listening ticket opens follow the same rule. Whoever still comes to it (a link, a package) reads why it cannot be bought.
 
 ## Not chosen
 
 - **The country in every offer and every order.** Then all could check everything, but everybody could read where each musician lives.
 - **The country proven by a document.** Not every document says where somebody lives, and nobody should have to show one to buy a song.
 - **The table on the ledger.** The ledger knows no categories, and must not learn who lives where.
+- **A purchase undone.** What was bought before a line came stays bought, also on a new phone.
 - **Words per country.** Can be added as a new form of line when a law needs it.
 
 ## Limits

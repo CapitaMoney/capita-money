@@ -1461,3 +1461,54 @@ async fn work_asks_only_the_phone_where_its_person_lives() {
     assert_eq!(titles(&buys, &Query::default()).len(), 1);
     assert!(buys.order(&seller.account, &hash, choice()).await.is_ok());
 }
+
+#[tokio::test]
+async fn a_package_and_a_thing_with_two_ways_are_looked_at_whole() {
+    let mut w = World::new();
+    w.rules.countries = law(&["DE/books/buy", "DE/things/buy"]);
+    let _host = w.host(101);
+    let seller = w.chain.member(1, true);
+    let (sells, buys) = (w.phone(1, &[101]), w.phone(2, &[101]));
+    let works = [[41; 32], [42; 32]];
+    for id in works {
+        w.chain.register(id, seller.account);
+    }
+    let whole = |id| Offer {
+        work: Some(FileRef { id, bytes: 9 }),
+        ..song(id)
+    };
+    let book = Offer {
+        category: 2,
+        title: "Ein Buch".into(),
+        ..whole(works[1])
+    };
+    let package = Offer {
+        parts: works.to_vec(),
+        title: "Beides".into(),
+        ..song(w.chain.pack(&works, seller.account))
+    };
+    let mut there = bike(1);
+    there.country = Some(*b"AT");
+    let put = vec![whole(works[0]), book, package, there];
+    fine(&w.publish(&sells, &seller, put, &[]).await.unwrap());
+    buys.sync().await;
+    let sorted = |country: Option<[u8; 2]>| {
+        let mut all = titles(
+            &buys,
+            &Query {
+                country,
+                ..Query::default()
+            },
+        );
+        all.sort();
+        all
+    };
+    let (bike, blues) = ("Fahrrad, 26 Zoll", "Bitcoin Blues");
+    assert_eq!(sorted(None).len(), 4);
+    buys.live_in(Some(*b"DE"));
+    // The book is banned, so the package is; the bike waits in Austria, and
+    // can be sent to a friend in France.
+    assert_eq!(sorted(None), [blues, bike]);
+    assert_eq!(sorted(Some(*b"DE")), [blues]);
+    assert_eq!(sorted(Some(*b"FR")), [blues, bike]);
+}

@@ -31,7 +31,7 @@ use crate::catalog::{Catalog, Found, Keep};
 use crate::chain::Ledger;
 use crate::countries::{self, Act, Country};
 use crate::net::{checked_offers, copy_all, copy_shelf, Asking, MarketError};
-use crate::offer::{FileRef, Offer};
+use crate::offer::{FileRef, Kind, Offer};
 use crate::order::{
     amount, keys_text, less, About, Answer, OrderLetter, Reply, Secret, Slip, WorkKey,
 };
@@ -425,25 +425,53 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         *self.home.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Whether the law where this person buys has nothing against it: where
-    /// a parcel goes (`to`), where a thing is picked up, else where they
-    /// live.
+    /// Whether the law where this person buys has nothing against it, nor
+    /// against a work of it, if it is a package: where a parcel goes (`to`),
+    /// where a thing is picked up, else where they live.
     ///
     /// # Errors
     /// [`countries::check`].
     pub fn may_buy(
         &self,
+        seller: &Account,
         offer: &Offer,
         delivery: Delivery,
         to: Option<Country>,
     ) -> Result<(), Fault> {
+        let lines = &self.catalog.rules().countries;
+        if lines.is_empty() {
+            return Ok(());
+        }
         let place = match delivery {
             Delivery::Shipping => to,
             Delivery::PickUp => offer.country,
             Delivery::Digital => self.home(),
         };
-        let lines = &self.catalog.rules().countries;
-        countries::check(lines, Act::Buy, offer.category, place)
+        countries::check(lines, Act::Buy, offer.category, place)?;
+        if offer.is_package() {
+            let shelf = self.catalog.own(seller);
+            for part in shelf.iter().filter(|o| offer.parts.contains(&o.id)) {
+                countries::check(lines, Act::Buy, part.category, place)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether there is a way to buy it, for somebody who looks for what can
+    /// be had in `there`. Where they live matters for work, and for a parcel
+    /// if they look for no other country.
+    fn within_reach(&self, found: &Found, there: Option<Country>) -> bool {
+        let offer = &found.offer;
+        let way = |delivery, to| {
+            let may = self.may_buy(&found.seller, offer, delivery, to);
+            !matches!(may, Err(Fault::NotInCountry(_)))
+        };
+        if offer.kind != Kind::Thing {
+            return way(Delivery::Digital, None);
+        }
+        let near = there.is_none() || there == offer.country;
+        (offer.ways.pick_up && near && way(Delivery::PickUp, None))
+            || (!offer.ways.post.is_empty() && way(Delivery::Shipping, there.or(self.home())))
     }
 
     /// Whether the law where this seller lives has nothing against it. A
@@ -488,10 +516,9 @@ impl<T: Transport, K: Keep> Phone<T, K> {
     /// the buyer is. Nothing leaves the phone.
     #[must_use]
     pub fn find(&self, query: &Query) -> Vec<Found> {
-        let lines = &self.catalog.rules().countries;
         let mut all = self.catalog.all(self.ledger.now());
-        if let Some(here) = query.country.or(self.home()) {
-            all.retain(|f| countries::check(lines, Act::Buy, f.offer.category, Some(here)).is_ok());
+        if !self.catalog.rules().countries.is_empty() {
+            all.retain(|f| self.within_reach(f, query.country));
         }
         query.run(all)
     }
@@ -1198,9 +1225,6 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         let shelf = self.catalog.own(seller);
         let parts = shelf.iter().filter(|o| found.parts.contains(&o.id));
         self.ledger.works(&who, parts.map(AsRef::as_ref)).await?;
-        for part in shelf.iter().filter(|o| found.parts.contains(&o.id)) {
-            self.may_buy(part, choice.delivery, choice.country)?;
-        }
         if found.is_ticket() {
             self.something_to_hear(seller, &found, &who, &shelf).await?;
         }
@@ -1216,7 +1240,7 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         {
             return Err(Fault::Field("country"));
         }
-        self.may_buy(&found, choice.delivery, choice.country)?;
+        self.may_buy(seller, &found, choice.delivery, choice.country)?;
         let secret = match &off {
             Some((ticket, _)) => ticket.secret.kept(),
             None => Secret::new()?,

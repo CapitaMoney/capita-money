@@ -499,7 +499,7 @@ export function selling(ctx) {
       // One that needs a second look goes back to its form; the rest goes on.
       const [good, look] = [[], []];
       for (const d of list) {
-        try { (await e.lookOver(offerOf(d.form, d.id)) && !sure.has(d.id) ? look : good).push(d); } catch (err) { if (!["field", "banned", "not-declared"].includes(err.code)) throw err; look.push(d); }
+        try { (await e.lookOver(offerOf(d.form, d.id)) && !sure.has(d.id) ? look : good).push(d); } catch (err) { if (!["field", "banned", "not-in-country", "not-declared"].includes(err.code)) throw err; look.push(d); }
       }
       if (good.length) await publish(e, good);
       return { good, look };

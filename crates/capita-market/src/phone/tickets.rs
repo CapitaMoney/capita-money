@@ -446,10 +446,11 @@ impl<T: Transport, K: Keep> Phone<T, K> {
     }
 
     /// The songs of the seller that this ring opens, as they stand on the
-    /// shelf today: not ended, not taken down, with this very copy.
+    /// shelf today: not ended, not taken down, with this very copy. Without
+    /// what the law bans where the listener lives.
     fn songs(&self, seller: &Account, ring: &Ring) -> Vec<Song> {
         let all = self.catalog.all(self.ledger.now()).into_iter();
-        all.filter(|f| f.seller == *seller)
+        all.filter(|f| f.seller == *seller && self.within_reach(f, None))
             .filter_map(|found| {
                 let copy = found.offer.listen?;
                 let pieces = usize::try_from(copy.bytes).ok()?.div_ceil(PIECE);
@@ -571,7 +572,11 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         shelf: &[Arc<Offer>],
     ) -> Result<(), Fault> {
         let hold = self.catalog.rules().tickets.hold;
-        let songs = shelf.iter().filter(|o| o.listen.is_some());
+        let banned = |o: &Offer| {
+            let may = self.may_buy(seller, o, Delivery::Digital, None);
+            matches!(may, Err(Fault::NotInCountry(_)))
+        };
+        let songs = shelf.iter().filter(|o| o.listen.is_some() && !banned(o));
         for offer in songs.filter(|o| self.catalog.down(seller, o).is_none()) {
             match self.ledger.heard(offer, who, hold).await {
                 Ok(()) => return self.at_a_host(ticket).await,
