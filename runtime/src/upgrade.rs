@@ -177,6 +177,68 @@ fn members_from_before_the_years_of_life_keep_what_they_have() {
     assert!(members > 5, "{members}");
 }
 
+/// Whose verification had run out before the update has a day from then on,
+/// the ledger closes nothing while the rule is off, and closes them once it
+/// is on and their time is up (ADR 0193).
+#[test]
+fn who_ran_out_before_the_update_has_a_day_after_it() {
+    use capita_core::account::AccountStatus;
+    use pallet_capita::{ClosedUntil, LapsedMembers, LapsedOn, Rested};
+    let (mut found, mut closed) = (0, 0);
+    for name in ["states/44/storm-1.state", "states/44/storm-2.state"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(name);
+        storage(&path).execute_with(|| {
+            assert_eq!(Capita::on_chain_storage_version(), StorageVersion::new(4));
+            let before: Vec<_> = LapsedMembers::<Runtime>::iter_keys().collect();
+            update();
+            assert_eq!(LapsedMembers::<Runtime>::iter().count(), before.len());
+            let last = ClosedUntil::<Runtime>::get().unwrap();
+            for id in &before {
+                let day = LapsedMembers::<Runtime>::get(id).unwrap();
+                let born = pallet_capita::Accounts::<Runtime>::get(id).unwrap().born;
+                let grown = born
+                    .and_then(|born| born.birthday(18)?.day_number())
+                    .unwrap_or(0); // before 1970
+                assert!(day <= last + 1 || day == grown, "{day} after {last}");
+                assert!(LapsedOn::<Runtime>::contains_key(day, id));
+            }
+            found += before.len();
+            chaos::pass(30 * 86_400);
+            assert_eq!(Rested::<Runtime>::iter().count(), 0, "off");
+            crate::configs::CloseAfter::set(&31);
+            for _ in 0..4 {
+                chaos::pass(30 * 86_400);
+                chaos::holds().unwrap();
+            }
+            let today = ClosedUntil::<Runtime>::get().unwrap() + 1;
+            for id in &before {
+                if Rested::<Runtime>::contains_key(id) {
+                    closed += 1;
+                    continue;
+                }
+                // Whoever is still open has a reason.
+                let state = pallet_capita::Accounts::<Runtime>::get(id).unwrap();
+                let who = crate::AccountId::from(id.0);
+                let day = LapsedMembers::<Runtime>::get(id);
+                let child = state.born.is_some_and(|born| {
+                    let last = capita_core::types::Date::from_day_number(today).unwrap();
+                    born.age_on(last) < 19
+                });
+                let held = <crate::kudos::Holders as pallet_capita::Holds>::promised(id);
+                let kept = child
+                    || held
+                    || crate::Family::leads(&who)
+                    || !matches!(
+                        state.status,
+                        AccountStatus::Active | AccountStatus::HolderFrozen
+                    );
+                assert!(kept, "{day:?} of {today}: {state:?}");
+            }
+        });
+    }
+    assert!(found > 2 && closed > 0, "{closed} of {found}");
+}
+
 // ------------------------------------------- more people than one block converts
 
 mod many {

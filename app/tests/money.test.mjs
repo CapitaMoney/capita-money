@@ -4,6 +4,8 @@
 // the runtime's own numbers in chain-read.test.mjs.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { RULES } from "../features/wallet/logic.js";
 import * as M from "../features/wallet/money.js";
 import * as D from "../core/device.js";
 
@@ -44,6 +46,26 @@ test("what may be sent is the balance", () => {
     assert.ok(M.statusNote(view({ status })).length > 0, status);
     assert.equal(M.claimableCents(view({ status }), ms(BIRTHDAY + 5)), 0, status);
   }
+});
+
+test("without a verification the account says when it closes by itself (ADR 0193)", () => {
+  const toml = readFileSync(new URL("../../rules/alpha.toml", import.meta.url), "utf8");
+  const dial = (name) => JSON.parse(toml.match(new RegExp(`\\[accounts\\.${name}\\]\\nvalue = (.+)`))[1]);
+  assert.deepEqual([RULES.closes, RULES.closesAfterYears, RULES.closesNoticeDays], [dial("closes"), dial("closes_after_years"), dial("notice_days")]);
+  const on = { ...RULES, closes: true };
+  const lapsedDay = Math.floor(Date.UTC(2027, 4, 17) / 86400000), then = Date.UTC(2027, 5, 1), end = Date.UTC(2037, 4, 16);
+  const run = (over = {}) => ({ ...view({ levelUntil: Date.UTC(2027, 4, 16) / 1000, ...over }), lapsedDay });
+  assert.equal(M.closesOn(run(), then, on), end, "3652 days: the ledger counts them");
+  assert.equal(M.closesOn(run({ status: "holder-frozen" }), then, on), end);
+  assert.equal(M.closesOn(run({ level: 0, levelUntil: null }), then, on), end, "taken back");
+  assert.equal(M.closesOn(run(), then), RULES.closes ? end : null, "off");
+  assert.equal(M.closesOn(run(), Date.UTC(2027, 4, 15), on), null, "its last day is still running");
+  assert.equal(M.closesOn({ ...run(), lapsedDay: null }, then, on), null);
+  for (const status of ["closed", "frozen", "moving", "disputed"]) assert.equal(M.closesOn(run({ status }), then, on), null, status);
+  assert.equal(M.closesSoon(run(), Date.UTC(2036, 4, 15), on), null, "nothing in the news before");
+  assert.equal(M.closesSoon(run(), Date.UTC(2036, 4, 17), on), end);
+  assert.match(M.statusNote({ ...view({ status: "closed" }), rested: true }), /Verify again/);
+  assert.doesNotMatch(M.statusNote(view({ status: "closed" })), /Verify/);
 });
 
 test("verified while the level holds and the account is active", () => {

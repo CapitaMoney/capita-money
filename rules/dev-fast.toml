@@ -689,6 +689,30 @@ status = "example"
 source = "test chain"
 note = "Most checks one internet address may leave at a front desk a day: nobody can fill it alone. A household or a school shares one address. 0: no limit. Read by identity services and front desks (ADR 0056)."
 
+[accounts.closes]
+value = false
+status = "default"
+source = "Claude's default, ADR 0193; rule 20 (owner 2026-11-16) wants it"
+note = "Whether an account closes by itself after `accounts.closes_after_years` without a verification. The days are noted in any case; until this is on nothing closes."
+
+[accounts.closes_after_years]
+value = 10
+status = "decided"
+source = "rules 14, 20 (owner 2026-11-16)"
+note = "Years without a verification after which an account closes: its Givens are destroyed, its person may come back with an empty one. Verifying again before starts the years anew."
+
+[accounts.notice_days]
+value = 365
+status = "default"
+source = "Claude's default, ADR 0193"
+note = "Days before the closing in which the app says so in News, with the date. The date itself stands in You from the day the verification ran out."
+
+[accounts.after_death_years]
+value = 10
+status = "default"
+source = "heirs: P04.3 (lawyer), ADR 0193"
+note = "Years until the closing after a death that was reported. No effect yet: nothing reports a death. The law on heirs may ask for more than for others, never for less."
+
 # --------------------------------------------------------------- children
 # A child has an account without a key: a verified parent opens and leads it
 # (pallets/family, ADR 0052). Read by identity services and the chain.

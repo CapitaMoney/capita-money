@@ -147,6 +147,30 @@ impl<T: Config> Pallet<T> {
         pending
     }
 
+    /// The position of the version in force when `account` last settled, as
+    /// [`Self::do_catch_up`] asks for it.
+    pub(crate) fn version_then(account: &CoreId) -> Result<u32, DispatchError> {
+        let state = Accounts::<T>::get(account).ok_or(Error::<T>::NoAccount)?;
+        let now = Self::now();
+        let mut versions = Versions::<T>::new()?;
+        versions.back_to(now)?;
+        let current = versions.in_force(now).ok_or(Error::<T>::NoParamsInForce)?;
+        let charging = !current.demurrage.rate.is_zero();
+        let reach = reaches_back_to(&state, true, charging, now);
+        // The versions stand in the order of their beginning.
+        let (mut low, mut high) = (0, ParamsCount::<T>::get());
+        while high.saturating_sub(low) > 1 {
+            let middle = low.midpoint(high);
+            let version = ParamsVersions::<T>::get(middle).ok_or(Error::<T>::NoParams)?;
+            if version.valid_from <= reach {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        Ok(low)
+    }
+
     /// Brings `account` forward across the versions of the rules from
     /// position `from` – the version in force at the moment it reaches back
     /// to – as far as one call may load (`capita_core::history::

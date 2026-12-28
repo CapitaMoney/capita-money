@@ -35,7 +35,7 @@ Capita is an experiment on the effect of an income that every person receives, t
 16. **Lost phone or key.** Verify again and the account moves to the new key after 7 days. During those days the old key can stop the move; then the account is locked until the board checks the person (for example by video call with the document).
 17. **Double account.** If one person turns out to have two accounts, the younger one is closed and its balance deleted. The older one stays untouched.
 18. **Selling copies of others' work, or breaking shop rules.** 1st time: a warning, and the buyer is compensated with the price. 2nd: one calendar month without selling. 3rd and later: one month without buying, selling, sending or receiving Capita and without chats – but the member keeps receiving birthday Capita, can still vote and can see everything. The count starts again after 2 years without a new case. Whoever knowingly sells a stolen work starts at the 2nd step; whoever proves it receives the price as a reward. Earnings from a new work wait 14 days before they can be spent.
-19. **Inactive accounts.** Without verification an account is frozen; nothing is lost. After 10 years without verification it closes: Capita received by age are destroyed, Capita bought with euros are kept for the community.
+19. **Inactive accounts.** Without verification an account is frozen; nothing is lost. After 10 years without verification it closes by itself and its Capita are destroyed. The app shows the day; verifying again any time before stops it. Whoever comes back later starts with an empty account, and no year of life is paid twice.
 
 ## Openness and decisions
 

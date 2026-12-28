@@ -158,6 +158,7 @@ export const parts = {
     <button class="link" data-go="history">See all</button>`,
   "you.top": `
     <p class="sub" id="verified-until"></p>
+    <p class="sub" id="closes-on" hidden></p>
     <button class="btn primary" id="you-verify" data-go="verify" hidden>Verify</button>`,
   "settings.about": `
       <label class="label" for="home-country">Where you live</label>
@@ -342,14 +343,17 @@ export function install(core) {
   bus.on("core.screen.settings", () => { $("#settings-demo").hidden = !mine() || real(); });
   bus.on("core.screen.you", () => {
     if (!mine()) {
-      $("#you-verify").hidden = true;
+      $("#you-verify").hidden = $("#closes-on").hidden = true;
       $("#verified-until").textContent = t("You are looking around. What needs an account is grey.");
       return;
     }
     const f = face();
     $("#you-verify").hidden = f.verified || !!f.held;
     const d = real() ? M.daysLeft(view(), now()) : L.daysLeft(state, now());
-    $("#verified-until").textContent = d === null ? t("Not verified yet.") : d > 0 ? t("Verified – {days} days left.", { days: d }) : t("Verification has run out.");
+    $("#verified-until").textContent = d === null && !(real() && M.isLapsed(view(), now())) ? t("Not verified yet.") : d > 0 ? t("Verified – {days} days left.", { days: d }) : t("Verification has run out.");
+    const closes = real() ? M.closesOn(view(), now()) : null;
+    $("#closes-on").hidden = closes === null;
+    if (closes !== null) $("#closes-on").textContent = t("Closes by itself on {day}. Verify again any time before, and everything stays as it is.", { day: closingText(closes) });
   });
 
   function list(ul, items) {
@@ -428,6 +432,10 @@ export function install(core) {
     }
     return t("Your {amount} {units} are created on {day} – we use the week to make sure every account is one real person.", { amount: money(f.gift), day: moveText(f.held) });
   }
+  /** The day an account closes by itself: years away, so the year belongs to it. */
+  function closingText(when) {
+    return new Date(when).toLocaleDateString(W.locale, { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+  }
   function birthdayText(when) {
     return new Date(when).toLocaleDateString(W.locale, { day: "numeric", month: "long", timeZone: "UTC" });
   }
@@ -495,7 +503,8 @@ export function install(core) {
       held: M.isHeld(v, at) ? M.heldUntil(v) : null, gift: v?.account?.carriedCents ?? 0, release: M.releases(v, at),
       // every year of life pays once (ADR 0120), while the rules have it on
       years: M.yearsOn(v, at), step: M.nextStep(v, at, offered()), past: M.nextPast(v, at), left: M.yearsLeft(v), locked: M.lockedCents(v),
-      note: note || M.statusNote(v, t) || (M.isLapsed(v, at) ? LAPSED : "") || (v && !v.account ? t("{app} opens your account when you verify.") : ""),
+      closed: v?.account?.status === "closed" && !v.rested, closes: M.closesSoon(v, at),
+      note: note || M.statusNote(v, t) || (M.isLapsed(v, at) ? (M.closesSoon(v, at) ? t("Your verification has run out. Verify again to send your {units}.") : LAPSED) : "") || (v && !v.account ? t("{app} opens your account when you verify.") : ""),
     };
   }
 
@@ -557,6 +566,14 @@ export function install(core) {
     }
     if (!f.verified) {
       // The counter of the missed (rule 5): said once, calmly, no deadline (owner O142).
+      if (f.closed) return null; // by its holder or the authority: nothing to verify for
+      if (f.closes) {
+        return {
+          kind: "step", tag: "closes", title: t("Your account closes by itself on {day}", { day: closingText(f.closes) }),
+          text: t("It has been without a verification for a long time. On that day it closes, together with the {units} in it. Verify again any time before, and everything stays as it is."),
+          do: verify(t("Verify again")),
+        };
+      }
       // Before the first verification no date of birth is known: only the gift counts.
       const counted = f.missed > 0 ? t("By now your birthdays could have brought {amount} {units}.", { amount: money(f.missed) })
         : f.waits > 0 ? t("{amount} {units} are waiting for you.", { amount: money(f.waits) }) : "";

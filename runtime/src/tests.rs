@@ -15,6 +15,7 @@
 //! transactions through every check, and identity by credentials on the two
 //! Duniter pallets.
 
+mod closing;
 mod corner;
 mod deciders;
 mod market;

@@ -16,6 +16,9 @@ export const RULES = Object.freeze({
   workingAgeLid: 18, // issuance.age_group.working.age_lid (decided); every group weight is 1
   yearlyCapCents: 24000, // issuance.gni.default = "240.00": the demo person's residence is not known
   membershipMs: 365 * 86400000, // membership 365 days: verify again once a year
+  closes: false, // accounts.closes: whether an account closes by itself without a verification (ADR 0193)
+  closesAfterYears: 10, // accounts.closes_after_years (decided)
+  closesNoticeDays: 365, // accounts.notice_days: from when on the news says so
 });
 
 // ---------------------------------------------------------------- age (ADR 0026)

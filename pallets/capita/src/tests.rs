@@ -29,14 +29,15 @@ use crate::{
     Accounts, Backed, Call, CapitaInCirculation, ClosedUntil, DayRecords, DistributionBaseline,
     DistributionBaselineChange, Error, Event, ExpectedNewMembers, LapsedMembers, LoanOffers,
     MarketRevenueLast365Days, Members, MovedTo, ParamsCount, PayoutCeiling, PersonAccount,
-    PublicTotals, TotalAgeWeight, TotalSupply, UncoveredRoom, UseOf, UseOn, VerifiedMembers,
+    PublicTotals, Rested, TotalAgeWeight, TotalSupply, UncoveredRoom, UseOf, UseOn,
+    VerifiedMembers,
 };
 use capita_core::errors::CoreError;
 use capita_core::issuance::dose::Signal;
 use capita_core::issuance::policy::PayoutPolicy;
 use capita_core::issuance::schedule::BaselineChange;
 use capita_core::issuance::years::{StepKind, StepRule, YearsParams};
-use capita_core::params::DoseParams;
+use capita_core::params::{DoseParams, Params};
 use capita_core::types::{Amount, Factor, Share, WeightedYears};
 
 fn open(n: u8) {
@@ -996,6 +997,221 @@ fn days_without_any_call_are_closed_in_order_and_sales_leave_after_365_days() {
         // window, as always.
         assert_ok!(call(signed(2), Call::claim {}));
         assert_eq!(balance(2), 100);
+        check();
+    });
+}
+
+/// Verifies member `n`, born in 1990, for `days` from now.
+fn verify_for(n: u8, days: u64) {
+    let stated = Attestation {
+        born: Some(Date::new(1990, 5, 17).unwrap()),
+        expires_at: Some(ts(Capita::now().secs() + days * DAY - T0)),
+        ..attestation(n, 1)
+    };
+    let attestation = Some(stated);
+    let account = acct(n);
+    assert_ok!(call(
+        root(),
+        Call::attest {
+            account,
+            attestation
+        }
+    ));
+}
+
+fn burning() -> Params {
+    Params {
+        closed_balance: capita_core::params::ClosedBalance::Burn,
+        ..params_schedule()
+    }
+}
+
+#[test]
+fn an_account_closes_by_itself_long_after_the_last_verification() {
+    new_test_ext(burning()).execute_with(|| {
+        CloseAfter::set(1_000);
+        let status = |n| Accounts::<Test>::get(cid(n)).unwrap().status;
+        for n in 1..=4 {
+            open(n);
+            verify_for(n, 100);
+        }
+        // Never verified: nobody's member, and nothing closes it.
+        open(5);
+        // The last day before the time is up nothing happens.
+        set_time(500 * DAY);
+        verify_for(2, 100);
+        set_time(1_100 * DAY);
+        assert_eq!(status(1), AccountStatus::Active);
+        assert_eq!(balance(1), 100);
+        check();
+        // Held back by an open purchase: 3 waits, and is looked at again.
+        HELD.with(|h| h.borrow_mut().push((cid(3), cents(1))));
+        PROMISED.with(|p| p.borrow_mut().push(cid(3)));
+        // Frozen by the authority: the same.
+        let frozen = AccountStatus::Frozen;
+        assert_ok!(Capita::do_set_status(cid(4), frozen));
+        let before = TotalSupply::<Test>::get();
+        set_time(1_101 * DAY);
+        assert_eq!(status(1), AccountStatus::Closed);
+        assert_eq!(balance(1), 0, "its Givens are destroyed");
+        assert_eq!(TotalSupply::<Test>::get(), before - 100);
+        assert_eq!(Rested::<Test>::get(cid(1)), Some(capita_day(1_101)));
+        // Verified in between: the years begin anew.
+        assert_eq!(status(2), AccountStatus::Active);
+        assert_eq!(status(3), AccountStatus::Active);
+        assert_eq!(status(4), frozen);
+        assert_eq!(status(5), AccountStatus::Active);
+        check();
+        PROMISED.with(|p| p.borrow_mut().clear());
+        assert_ok!(Capita::do_set_status(cid(4), AccountStatus::HolderFrozen));
+        set_time(1_130 * DAY);
+        assert_eq!(status(3), AccountStatus::Active);
+        set_time(1_131 * DAY);
+        assert_eq!(status(3), AccountStatus::Closed);
+        assert_eq!(status(4), AccountStatus::Closed, "locked by its holder");
+        set_time(1_601 * DAY);
+        assert_eq!(status(2), AccountStatus::Closed);
+        assert_eq!(LapsedMembers::<Test>::iter().count(), 0);
+        check();
+    });
+}
+
+#[test]
+fn asleep_across_many_versions_an_account_still_closes_on_its_day() {
+    // With a holding fee, and without one as in the rules of today.
+    for fee in [true, false] {
+        let first = Params {
+            closed_balance: capita_core::params::ClosedBalance::Burn,
+            ..params_with_demurrage()
+        };
+        new_test_ext(first.clone()).execute_with(|| {
+            let status = || Accounts::<Test>::get(cid(1)).unwrap().status;
+            CloseAfter::set(500);
+            open(1);
+            verify_for(1, 100);
+            purchase(1, 100_000);
+            enact_versions(&first, 40, 10 * DAY);
+            if !fee {
+                let mut last = first.clone();
+                last.version = ParamsVersion(first.version.0 + 41);
+                last.valid_from = ts(410 * DAY);
+                last.demurrage.rate = capita_core::types::Share::from_ppm(0).unwrap();
+                let params = Box::new(last);
+                assert_ok!(call(root(), Call::enact_params { params }));
+            }
+            set_time(600 * DAY);
+            assert_eq!(status(), AccountStatus::Active);
+            set_time(601 * DAY);
+            assert_eq!(status(), AccountStatus::Closed, "{fee}");
+            assert_eq!((balance(1), TotalSupply::<Test>::get()), (0, 0));
+            check();
+        });
+    }
+}
+
+#[test]
+fn the_years_of_a_child_begin_when_it_is_grown_up() {
+    new_test_ext(burning()).execute_with(|| {
+        CloseAfter::set(1_000);
+        open(1);
+        let born = Date::new(2012, 5, 17).unwrap();
+        let account = acct(1);
+        let attestation = Some(Attestation {
+            born: Some(born),
+            expires_at: Some(ts(100 * DAY)),
+            ..attestation(1, 1)
+        });
+        assert_ok!(call(
+            root(),
+            Call::attest {
+                account,
+                attestation
+            }
+        ));
+        set_time(1_200 * DAY);
+        assert_eq!(
+            Accounts::<Test>::get(cid(1)).unwrap().status,
+            AccountStatus::Active
+        );
+        let grown = born.birthday(18).unwrap().day_number();
+        assert_eq!(LapsedMembers::<Test>::get(cid(1)), grown);
+        check();
+    });
+}
+
+#[test]
+fn while_the_rule_is_off_nothing_closes_and_the_days_are_kept() {
+    new_test_ext(burning()).execute_with(|| {
+        let status = || Accounts::<Test>::get(cid(1)).unwrap().status;
+        open(1);
+        verify_for(1, 100);
+        set_time(3_000 * DAY);
+        assert_eq!(status(), AccountStatus::Active);
+        assert_eq!(LapsedMembers::<Test>::get(cid(1)), Some(capita_day(101)));
+        CloseAfter::set(2_900);
+        set_time(3_000 * DAY + 60);
+        assert_eq!(status(), AccountStatus::Active);
+        set_time(3_001 * DAY);
+        assert_eq!(status(), AccountStatus::Closed);
+        check();
+    });
+}
+
+#[test]
+fn who_comes_back_starts_empty_and_no_year_pays_twice() {
+    new_test_ext(burning()).execute_with(|| {
+        CloseAfter::set(1_000);
+        for n in 1..=3 {
+            open(n);
+            verify_for(n, 100);
+        }
+        // 3 leaves by its own wish: that is for good.
+        assert_ok!(call(signed(3), Call::close {}));
+        set_time(1_200 * DAY);
+        assert_eq!(VerifiedMembers::<Test>::get(), 0);
+        // Under the old key: the account opens again.
+        verify_for(1, 100);
+        assert_eq!(
+            Accounts::<Test>::get(cid(1)).unwrap().status,
+            AccountStatus::Active
+        );
+        assert_eq!(balance(1), 0, "no second welcome gift");
+        assert_ok!(call(signed(1), Call::claim {}));
+        assert_eq!(balance(1), 0, "nor the birthdays in between");
+        assert_eq!(VerifiedMembers::<Test>::get(), 1);
+        check();
+        // Under a new key: the same, and the old account stays closed.
+        open(6);
+        let stated = Attestation {
+            born: Some(Date::new(1990, 5, 17).unwrap()),
+            ..attestation(2, 1)
+        };
+        assert_ok!(Capita::do_move(cid(2), cid(6), &stated));
+        assert_eq!(balance(6), 0);
+        assert_eq!(Capita::holder_of(&PersonId([2; 32])), Some(cid(6)));
+        assert_eq!(
+            Accounts::<Test>::get(cid(2)).unwrap().status,
+            AccountStatus::Closed
+        );
+        assert_eq!(Rested::<Test>::iter().count(), 0);
+        assert_eq!(VerifiedMembers::<Test>::get(), 2);
+        assert_eq!(ExpectedNewMembers::<Test>::get(), 0);
+        check();
+        // Closed by its holder, or by the authority: no way back.
+        let attestation = Some(attestation(3, 1));
+        assert!(Capita::do_attest(cid(3), attestation).is_err());
+        assert_eq!(
+            Accounts::<Test>::get(cid(3)).unwrap().status,
+            AccountStatus::Closed
+        );
+        // The next birthday pays again, once there is something to pay out.
+        let birthday = Date::new(2030, 5, 17).unwrap().start().unwrap().secs() - T0;
+        assert!(birthday > 1_201 * DAY && birthday < 1_300 * DAY);
+        set_time(1_201 * DAY);
+        assert_ok!(sale(1, 6, 1, 5_000));
+        set_time(birthday);
+        assert_ok!(call(signed(1), Call::claim {}));
+        assert!(balance(1) > 0);
         check();
     });
 }

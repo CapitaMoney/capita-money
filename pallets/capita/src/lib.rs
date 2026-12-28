@@ -112,6 +112,10 @@ impl Watch for () {
 pub trait Dependants {
     /// Whether anybody depends on `who`.
     fn any(who: &capita_core::types::AccountId) -> bool;
+    /// What that costs at most.
+    fn weight() -> frame_support::weights::Weight {
+        frame_support::weights::Weight::zero()
+    }
 }
 
 impl Dependants for () {
@@ -248,7 +252,7 @@ pub mod pallet {
 
     /// The form of the stored records; [`crate::migrations`] brings older
     /// ones up to it.
-    pub const STORAGE_VERSION: StorageVersion = StorageVersion::new(4);
+    pub const STORAGE_VERSION: StorageVersion = StorageVersion::new(5);
 
     #[pallet::pallet]
     #[pallet::storage_version(STORAGE_VERSION)]
@@ -298,6 +302,9 @@ pub mod pallet {
         type Dependants: crate::Dependants;
         /// The moves to a new key that wait.
         type Moves: crate::Moves;
+        /// Days without a verification after which an account closes by
+        /// itself (rule 20); zero: never.
+        type CloseAfter: Get<u32>;
         /// Whether the chain stands still while an update converts its records
         /// (ADR 0170): then the close of a day waits.
         type Paused: Get<bool>;
@@ -388,9 +395,24 @@ pub mod pallet {
     #[pallet::storage]
     pub type EndsFrom<T: Config> = StorageValue<_, u32>;
 
-    /// Members whose verification ran out: open accounts, not counted.
+    /// Members whose verification ran out: open accounts, not counted. With
+    /// the first day without it, from which the years until the account
+    /// closes by itself are counted (rule 20).
     #[pallet::storage]
-    pub type LapsedMembers<T: Config> = StorageMap<_, Twox64Concat, CoreId, ()>;
+    pub type LapsedMembers<T: Config> = StorageMap<_, Twox64Concat, CoreId, u32>;
+
+    /// [`LapsedMembers`] by day.
+    #[pallet::storage]
+    pub type LapsedOn<T: Config> = StorageDoubleMap<_, Twox64Concat, u32, Twox64Concat, CoreId, ()>;
+
+    /// The day up to which [`LapsedOn`] was worked off.
+    #[pallet::storage]
+    pub type LapsedFrom<T: Config> = StorageValue<_, u32>;
+
+    /// Accounts that closed by themselves, with the day. Only their persons
+    /// may come back: the account opens again, or moves to a new key.
+    #[pallet::storage]
+    pub type Rested<T: Config> = StorageMap<_, Blake2_128Concat, CoreId, u32>;
 
     /// Unverified accounts that joined in the last 12 months.
     #[pallet::storage]
@@ -596,6 +618,12 @@ pub mod pallet {
             /// Whether it counts for the market revenue (an item counts once
             /// per buyer and seller).
             counted: bool,
+        },
+        /// An account closed by itself, long after the last verification of
+        /// its person ran out (rule 20). Verified again, the person comes back.
+        ClosedByItself {
+            /// The account.
+            account: CoreId,
         },
         /// The verification of a member ends before tomorrow begins, and no
         /// new one is there: tomorrow counts without them. Comes in the course
@@ -1133,6 +1161,9 @@ pub mod pallet {
         pub fn do_attest(account: CoreId, attestation: Option<Attestation>) -> DispatchResult {
             // The welcome gift is claimed at once: that settles the lender.
             let (now, list) = Self::context(&[account], &Self::lender_of(account))?;
+            if attestation.is_some() {
+                Self::reopen(account, &list, now)?;
+            }
             let state = Self::account(&account)?;
             let attestation = attestation.as_ref();
             let held = attestation.and_then(|a| Self::holder_of(&a.person));
@@ -1161,10 +1192,11 @@ pub mod pallet {
 
         /// What accounting costs besides the measured: the past years of
         /// life that flow in (ADR 0120), each by the numbers of its own day;
-        /// and noting when the verification of a member ends (ADR 0036).
+        /// noting when the verification of a member ends (ADR 0036), and the
+        /// days until an account closes by itself (ADR 0193).
         pub fn years_weight() -> Weight {
-            let reads = u64::from(years::MAX_YEARS_AT_ONCE).saturating_add(4);
-            T::DbWeight::get().reads_writes(reads, 5)
+            let reads = u64::from(years::MAX_YEARS_AT_ONCE).saturating_add(8);
+            T::DbWeight::get().reads_writes(reads, 9)
         }
 
         /// Records that `account` proved a verification step (ADR 0120): the
@@ -1225,6 +1257,7 @@ pub mod pallet {
         /// of the same runtime: they decide whether and when.
         pub fn do_move(from: CoreId, to: CoreId, attestation: &Attestation) -> DispatchResult {
             let (now, list) = Self::context(&[from, to], &[])?;
+            Self::reopen(from, &list, now)?;
             Self::settle(&from, &list, now)?;
             Self::settle(&to, &list, now)?;
             let (old, new) = (Self::account(&from)?, Self::account(&to)?);

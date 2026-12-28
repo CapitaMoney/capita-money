@@ -111,7 +111,11 @@ impl pallet_capita_family::Ledger<AccountId> for Ledger {
         pallet_capita::weights::SubstrateWeight::<Runtime>::open()
             .saturating_add(Claims::present())
             .saturating_add(Claims::request_move())
+            .saturating_add(Claims::complete_move())
             .saturating_add(Claims::stop_move())
+            .saturating_add(<crate::identity::CapitaRules as pallet_capita_credential::Rules<
+                AccountId,
+            >>::weight())
     }
 }
 
@@ -146,6 +150,11 @@ pub struct Dependants;
 impl pallet_capita::Dependants for Dependants {
     fn any(who: &capita_core::types::AccountId) -> bool {
         Family::leads(&AccountId::from(who.0))
+    }
+
+    /// A family of 50; whoever leads more costs the block a little more.
+    fn weight() -> Weight {
+        <Runtime as frame_system::Config>::DbWeight::get().reads(151)
     }
 }
 

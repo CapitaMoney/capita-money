@@ -505,6 +505,14 @@ pub enum ClosedBalanceRule {
 pub struct Accounts {
     /// Treatment of the balance of a closed account.
     pub closed_balance: Rule<ClosedBalanceRule>,
+    /// Whether an account closes by itself without a verification.
+    pub closes: Rule<bool>,
+    /// Years without a verification until then.
+    pub closes_after_years: Rule<u32>,
+    /// Days before in which the app says so.
+    pub notice_days: Rule<u32>,
+    /// Years after a death that was reported: nothing reports one yet.
+    pub after_death_years: Rule<u32>,
 }
 
 /// What sponsors may target.
@@ -1901,6 +1909,7 @@ impl RuleSet {
         self.check_petition()?;
         self.check_ratings()?;
         self.check_deciders()?;
+        self.check_accounts()?;
         self.check_ondevice()?;
         self.check_content()?;
         self.check_funnel()?;
@@ -2305,6 +2314,25 @@ impl RuleSet {
                 "deciders.second_service",
                 format!("one of {SECOND_SERVICES:?}: no other is connected"),
             ));
+        }
+        Ok(())
+    }
+
+    /// When an account closes by itself (ADR 0193).
+    fn check_accounts(&self) -> Result<(), Error> {
+        let a = &self.accounts;
+        for (path, years) in [
+            ("accounts.closes_after_years", a.closes_after_years.value),
+            ("accounts.after_death_years", a.after_death_years.value),
+        ] {
+            // Shorter than an expired passport may take, it would hit the ill,
+            // the imprisoned and refugees (rule 20).
+            if !(3..=100).contains(&years) {
+                return Err(Error::at(path, "from 3 to 100 years"));
+            }
+        }
+        if !(30..=1_000).contains(&a.notice_days.value) {
+            return Err(Error::at("accounts.notice_days", "from 30 to 1000"));
         }
         Ok(())
     }
@@ -3010,6 +3038,19 @@ impl RuleSet {
             ClosedBalanceRule::Burn => "burn",
         };
         lines.push(value("accounts.closed_balance", closed, written.to_owned()));
+        let a = &self.accounts;
+        lines.push(value(
+            "accounts.closes",
+            &a.closes,
+            a.closes.value.to_string(),
+        ));
+        for (path, rule) in [
+            ("accounts.closes_after_years", &a.closes_after_years),
+            ("accounts.notice_days", &a.notice_days),
+            ("accounts.after_death_years", &a.after_death_years),
+        ] {
+            lines.push(value(path, rule, rule.value.to_string()));
+        }
         let keys = &self.sponsoring.keys;
         lines.push(value("sponsoring.keys", keys, format!("{:?}", keys.value)));
         let period = &self.identity.membership_period;

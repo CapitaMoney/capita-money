@@ -384,6 +384,12 @@ export async function money() {
   const records = await Promise.all([...wanted].map(async (day) => [day, C.decodeDay(await read(C.at.dayRecord(day)))]));
   for (const [day, numbers] of records) if (numbers) view.days[day] = numbers;
   view.today = last !== null ? view.days[last] ?? null : null;
+  // Without a verification: since when, and whether it closed by itself (ADR 0193).
+  if (mine?.person) {
+    const [lapsed, rested] = await Promise.all([read(C.at.lapsed(acc)), mine.status === "closed" ? read(C.at.rested(acc)) : null]);
+    view.lapsedDay = C.decodeLapsed(lapsed);
+    view.rested = !!rested;
+  }
   // An account moving to this key (ADR 0028): when it arrives.
   const from = await read(C.at.moveOf(acc));
   view.incoming = from ? C.decodeAccount(await read(C.at.capitaAccount(from)))?.moveUntil ?? null : null;

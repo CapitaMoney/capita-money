@@ -697,6 +697,35 @@ fn request_move(to: u8, person: u8, serial: u8) -> sp_runtime::DispatchResult {
 }
 
 #[test]
+fn whose_account_closed_by_itself_comes_back_at_once() {
+    new_test_ext().execute_with(|| {
+        assert_ok!(present(1, &claim(1, 2, 1)));
+        world(|w| {
+            w.status.insert(acct(1), AccountStatus::Closed);
+            w.rested.insert(acct(1));
+        });
+        // A new key, the same person, as anybody presents a claim.
+        let mut again = claim(2, 2, 2);
+        again.subject_ref = claim(1, 2, 1).subject_ref;
+        assert_ok!(present(2, &again));
+        world(|w| assert_eq!(w.moved.get(&acct(1)), Some(&acct(2))));
+        assert_eq!(Credentials::<Test>::get(acct(1)), None);
+        assert_eq!(Credentials::<Test>::get(acct(2)), Some(again.clone()));
+        assert_noop!(present(2, &again), Error::<Test>::AlreadyPresented);
+        assert_ok!(Credential::do_try_state());
+        // Not with a key another account is moving to: that one would stay
+        // locked.
+        assert_ok!(present(3, &claim(3, 2, 3)));
+        assert_ok!(request_move(4, 3, 4));
+        world(|w| {
+            w.status.insert(acct(2), AccountStatus::Closed);
+            w.rested.insert(acct(2));
+        });
+        assert_noop!(request_move(4, 1, 5), Error::<Test>::MovePending);
+    });
+}
+
+#[test]
 fn a_lost_key_moves_the_account_after_the_waiting_time() {
     new_test_ext().execute_with(|| {
         assert_ok!(present(1, &claim(1, 1, 1)));
