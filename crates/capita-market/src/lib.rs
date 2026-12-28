@@ -22,6 +22,7 @@
 //!   with a key of their account. Create, change and end are the same act:
 //!   a new version of the shelf.
 //! - [`banned`]: what may not be sold (rule 13), as far as words show it.
+//! - [`countries`]: what the law of one country bans.
 //! - [`notice`]: an offer taken down by the team after a report.
 //! - [`report`]: somebody reports an offer; the line in which reports wait.
 //! - [`age`]: from what age an offer is fit to be seen.
@@ -51,6 +52,7 @@ pub mod banned;
 mod bytes;
 pub mod catalog;
 pub mod chain;
+pub mod countries;
 #[cfg(feature = "door")]
 pub mod door;
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
@@ -83,6 +85,8 @@ pub enum Fault {
     NotDeclared,
     /// Banned (rule 13): why, and the word that shows it.
     Banned(Reason, String),
+    /// Banned in this country (rule 13, [`countries`]).
+    NotInCountry([u8; 2]),
     /// The signature does not hold.
     BadSignature,
     /// The key that signed is not one of the account's.
@@ -123,6 +127,7 @@ impl Fault {
             Self::Field(_) => "field",
             Self::NotDeclared => "not-declared",
             Self::Banned(..) => "banned",
+            Self::NotInCountry(_) => "not-in-country",
             Self::BadSignature => "signature",
             Self::KeyNotOnAccount => "key",
             Self::Expired => "expired",
@@ -148,6 +153,7 @@ impl Fault {
                 (*w).to_owned()
             }
             Self::Banned(reason, word) => format!("{}/{word}", reason.name()),
+            Self::NotInCountry(c) => String::from_utf8_lossy(c).into_owned(),
             _ => String::new(),
         }
     }

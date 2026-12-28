@@ -1222,6 +1222,8 @@
  "Where and when a photo was taken is not passed on.": "Wo und wann ein Foto gemacht wurde, wird nicht weitergegeben.",
  "Say what it is.": "Sagen Sie, was es ist.",
  "Say in which country it is.": "Sagen Sie, in welchem Land es ist.",
+ "Say in the settings where you live: the law is not the same everywhere.": "Sagen Sie in den Einstellungen, wo Sie wohnen: Das Gesetz ist nicht überall gleich.",
+ "The law there does not allow this ({country}).": "Das Gesetz dort erlaubt das nicht ({country}).",
  "Say where it can be picked up.": "Sagen Sie, wo man es abholen kann.",
  "Look at the postage once more.": "Sehen Sie sich das Porto noch einmal an.",
  "Only a recommendation: people everywhere pay about the same share of what they have. The price is up to you.": "Nur eine Empfehlung: So zahlen Menschen überall etwa den gleichen Anteil von dem, was sie haben. Den Preis bestimmen Sie.",

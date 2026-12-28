@@ -42,7 +42,7 @@ fn text_of_rules() -> String {
         "sampleBytes": o.sample_bytes.value, "sellerFileBytes": o.seller_file_bytes.value,
         "changesPerDay": o.changes_per_day.value,
         "guards": [hex(&guard().verifying_key().to_bytes())],
-        "bannedWords": o.banned_words.value, "effortFee": 300, "ages": [0, 6, 12, 16, 18],
+        "bannedWords": o.banned_words.value, "countries": o.countries.value, "effortFee": 300, "ages": [0, 6, 12, 16, 18],
         "corner": {
             "withoutId": c.without_id.value, "places": c.places.value, "most": c.most.value,
             "step": 1, "sellerFileBytes": c.seller_file_bytes.value, "showIdWithinDays": 60,
@@ -101,6 +101,11 @@ async fn sell_find_order_and_answer_in_text() {
     let r = code(sells.look_over(&bike.to_string()));
     assert_eq!(r, ("banned".into(), "money/gutschein".into()));
     bike["title"] = "Fahrrad".into();
+    assert_eq!((sells.live_in("DE"), sells.live_in("")), (Ok(()), Ok(())));
+    assert_eq!(
+        code(sells.live_in("Germany")),
+        ("field".into(), "home".into())
+    );
     bike["country"] = "Germany".into();
     let r = code(sells.look_over(&bike.to_string()));
     assert_eq!(r, ("field".into(), "country".into()));
@@ -141,8 +146,8 @@ async fn sell_find_order_and_answer_in_text() {
     assert_eq!(buys.photo(seen.as_str().unwrap()).await.unwrap(), photo(1));
     assert_eq!(buys.find(r#"{"sort":"x"}"#).unwrap_err().code, "app");
     let hash = one["hash"].as_str().unwrap();
-    assert_eq!(buys.cost(&me, hash, "shipping", None), Ok(10_300));
-    assert_eq!(code(buys.cost(&me, hash, "digital", None)).0, "field");
+    assert_eq!(buys.cost(&me, hash, "shipping", None, None), Ok(10_300));
+    assert_eq!(code(buys.cost(&me, hash, "digital", None, None)).0, "field");
 
     let mut order = json!({
         "buyer": hex(&buyer.account), "seller": me, "hash": hash, "delivery": "shipping", "country": "FR",
@@ -327,9 +332,9 @@ async fn a_ticket_in_text() {
     );
     assert!(found["offer"]["work"]["id"].is_string(), "the ring");
     let hash = found["hash"].as_str().unwrap();
-    assert_eq!(sells.cost(&me, hash, "digital", None), Ok(10));
+    assert_eq!(sells.cost(&me, hash, "digital", None, None), Ok(10));
     let order = "07".repeat(32);
-    let unknown = sells.cost(&me, hash, "digital", Some(&order));
+    let unknown = sells.cost(&me, hash, "digital", None, Some(&order));
     assert_eq!(code(unknown).0, "gone");
     assert_eq!(code(sells.listening(&order).await).0, "gone");
     assert_eq!(code(sells.hear(&order, &id, 0, 1).await).0, "gone");

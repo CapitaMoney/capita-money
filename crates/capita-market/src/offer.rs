@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use capita_keys::encoding::sha256;
 
 use crate::bytes::{flag, put_text, text_of, u64_of, Reader};
+use crate::countries::{self, Act};
 use crate::rules::MarketRules;
 use crate::ticket::MAX_RING;
 use crate::{Fault, Hash};
@@ -410,13 +411,26 @@ impl Offer {
         Ok(sha256(&self.to_bytes()?))
     }
 
+    /// Whether the offer may stand on a shelf: [`Offer::check_form`], and
+    /// the law of the country it names has nothing against it.
+    ///
+    /// # Errors
+    /// The first thing wrong with it.
+    pub fn check(&self, rules: &MarketRules) -> Result<(), Fault> {
+        self.check_form(rules)?;
+        match self.country {
+            None => Ok(()),
+            here => countries::check(&rules.countries, Act::Sell, self.category, here),
+        }
+    }
+
     /// Whether the offer is one: every field within the rules, fields that
     /// fit each other, nothing banned by its title. Whose it is, and whether
     /// they may sell it, is asked elsewhere ([`crate::chain`]).
     ///
     /// # Errors
     /// The first thing wrong with it.
-    pub fn check(&self, rules: &MarketRules) -> Result<(), Fault> {
+    pub fn check_form(&self, rules: &MarketRules) -> Result<(), Fault> {
         let field = |ok: bool, name| if ok { Ok(()) } else { Err(Fault::Field(name)) };
         let title = self.title.chars().count();
         field(

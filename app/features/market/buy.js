@@ -233,10 +233,17 @@ export function buying(ctx) {
     toast(t("You do not see this seller any more."));
     go("market", true);
   });
-  $("#offer-buy").addEventListener("click", () => {
+  $("#offer-buy").addEventListener("click", async () => {
     if (!found) return;
+    const f = found;
     if (isMine(found)) return ctx.edit(found.offer);
     if (!found.offer.gift) return go("buy");
+    // What the law bans where the thing is, is not taken for nothing either (ADR 0194).
+    if (ctx.rules.countries.length) {
+      const no = await engine().then((e) => e.cost(f, "pick-up")).then(() => null, (e) => e);
+      if (no?.code === "not-in-country") return void L.say(no);
+      if (found !== f) return;
+    }
     // Thanks are a payment like any other: kudos, no sale (rule 45).
     bus.emit("wallet.give", { name: t("the giver"), account: found.seller, kind: "kudos", cents: found.offer.price });
   });
@@ -251,8 +258,8 @@ export function buying(ctx) {
     cost = null;
     $("#buy-go").disabled = true;
     try {
-      const e = await engine(), all = await e.cost(f, way);
-      if (found !== f || way !== wayNow()) return;
+      const e = await engine(), all = await e.cost(f, way, way === "shipping" ? cc : null);
+      if (found !== f || way !== wayNow() || cc !== $("#buy-country").value) return;
       cost = all;
       const line = (text, n, cls = "") => { const li = L.el("li", cls); li.append(L.el("span", "", text), L.el("span", "c", L.amount(n))); return li; };
       const fee = all - offer.price;
@@ -265,7 +272,13 @@ export function buying(ctx) {
       $("#buy-go").textContent = t("Buy for {amount} {units}", { amount: L.amount(all) });
       $("#buy-go").disabled = paying || (way === "shipping" && !p);
       ui.lock($("#buy-go"), lockOf(e));
-    } catch (e) { $("#buy-note").textContent = L.plain(e) ?? ""; }
+    } catch (e) {
+      if (found !== f || way !== wayNow() || cc !== $("#buy-country").value) return;
+      $("#buy-sums").replaceChildren();
+      $("#buy-cash").hidden = true;
+      $("#buy-until").textContent = "";
+      $("#buy-note").textContent = L.plain(e) ?? "";
+    }
   }
   async function paintBuy() {
     const f = found, { offer } = f;
@@ -285,8 +298,10 @@ export function buying(ctx) {
     }
     if (found === f) sums();
   }
-  $("#buy-way").addEventListener("change", sums);
-  $("#buy-country").addEventListener("change", sums);
+  // What was wrong with the last choice is not said of the new one.
+  const chosen = () => { $("#buy-note").textContent = ""; sums(); };
+  $("#buy-way").addEventListener("change", chosen);
+  $("#buy-country").addEventListener("change", chosen);
   $("#buy-form").addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const f = found, way = wayNow(), posted = way === "shipping", address = posted ? $("#buy-address").value.trim() : "";

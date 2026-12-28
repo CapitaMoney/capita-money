@@ -94,6 +94,7 @@ export const WHY = Object.freeze({
   "too-many": "Your shelf is full.",
   "not-declared": "Say first that you may sell it and that you describe it truly.",
   banned: "This cannot be offered here.",
+  "not-in-country": "The law there does not allow this ({country}).",
   doubt: "Look at your words once more: they sound like something that cannot be offered here.",
   "no-key": "The phone that put this on sale has its key. Mark it as sent there.",
   "unknown-offer": "Another phone of yours made this offer. Open the sale there.",
@@ -149,6 +150,7 @@ export const FIELDS = Object.freeze({
   gift: "What is given away is picked up; it cannot be sent.",
   ticket: "There are no songs for listening yet.",
   words: "Say in a few words what it is about.",
+  home: "Say in the settings where you live: the law is not the same everywhere.",
 });
 
 /** Where a file is on its way to the shelf (upload.js). */

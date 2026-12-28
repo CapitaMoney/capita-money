@@ -196,7 +196,7 @@ function listener(stage) {
   const there = new Set(), KEPT = "0d".repeat(32), found = { seller: OTHER, hash: id(9), offer: song(1).offer };
   const bought = [{ order: TICKET, seller: OTHER, offer: hour().offer }];
   const w = phone({ answers: {
-    cost: (seller, hash, way, ticket) => (ticket ? 40 : 50), bought: () => bought, forget: (o) => { bought.splice(bought.findIndex((b) => b.order === o), 1); },
+    cost: (seller, hash, way, country, ticket) => (ticket ? 40 : 50), bought: () => bought, forget: (o) => { bought.splice(bought.findIndex((b) => b.order === o), 1); },
     order: (t) => { const o = JSON.parse(t); if (w.no) throw oops("ticket", w.no); if (!bought.some((b) => b.order === KEPT)) bought.push({ order: KEPT, seller: OTHER, offer: found.offer }); return { seller: OTHER, item: id(1), order: KEPT, amount: o.ticket ? 40 : 50, delivery: "digital" }; },
     tryOrder: (t) => { if (w.no) throw oops("ticket", w.no); return JSON.parse(t).ticket ? 40 : 50; },
     stands: (o) => { if (o === TICKET) return { number: 7, stage: w.stage, order: o }; if (!there.has(o)) throw oops("not-bought"); return { number: 8, stage: "waiting", order: o }; },

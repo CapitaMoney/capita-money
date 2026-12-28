@@ -59,6 +59,7 @@ export function why(code, about = "") {
   if (code === "aborted") return null;
   if (code === "field" && FIELDS[about]) return [FIELDS[about]];
   if (code === "ticket" && Object.hasOwn(TICKET, about)) return [TICKET[about]];
+  if (code === "not-in-country") return [WHY[code], { country: about }];
   return [WHY[code] ?? OTHER];
 }
 

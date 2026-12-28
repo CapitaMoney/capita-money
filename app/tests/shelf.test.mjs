@@ -52,6 +52,7 @@ test("whatever can go wrong has words", () => {
   assert.equal(G.why("aborted"), null);
   assert.deepEqual(G.why("field", "price"), [N.FIELDS.price]);
   assert.deepEqual(G.why("no such code"), [N.OTHER]);
+  assert.deepEqual(G.why("not-in-country", "DE"), [N.WHY["not-in-country"], { country: "DE" }]);
   // Rule O142: nothing is lost, nothing runs out before one's eyes.
   for (const words of [N.WHY, N.FIELDS, N.STATES, N.STAGES, N.NONE].flatMap(Object.values)) assert.doesNotMatch(words, /\byou lose|you lost|hurry|last chance|only \d+ left/i);
 });

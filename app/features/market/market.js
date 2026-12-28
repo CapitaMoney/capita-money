@@ -37,7 +37,7 @@ const sha256 = async (bytes) => new Uint8Array(await crypto.subtle.digest("SHA-2
  * `D`: the device services of the core; `store`: the feature's small storage.
  * The rest is for tests.
  */
-export function market({ D, store, module = load, db: openDb = openStore, lock = alone, rules = RULES, draw, wait = D.waitFor, goods = makeGoods(), copies = makeGoods(), tastes = makeGoods(), opened = makeGoods(), send, room }) {
+export function market({ D, store, home = async () => "", module = load, db: openDb = openStore, lock = alone, rules = RULES, draw, wait = D.waitFor, goods = makeGoods(), copies = makeGoods(), tastes = makeGoods(), opened = makeGoods(), send, room }) {
   let turns = 0, opening = null, whose = null, phone = null, db = null, release = null;
 
   const kept = (k, other) => { try { return JSON.parse(store.get(k) ?? "null") ?? other; } catch { return other; } };
@@ -98,7 +98,12 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
     }
     return opening;
   }
-  const ask = async (what, ...args) => (await ready())[what](...args);
+  const ask = async (what, ...args) => {
+    const m = await ready();
+    // Where the person lives stays in this phone: it is only compared with what the law there bans.
+    if (rules.countries.length) m.liveIn(await home());
+    return m[what](...args);
+  };
   const read = async (what, ...args) => JSON.parse(await ask(what, ...args));
 
   /**
@@ -602,8 +607,8 @@ export function market({ D, store, module = load, db: openDb = openStore, lock =
 
     // ------------------------------------------------------------ buying
 
-    /** Cents of a Capita an offer costs delivered this way ("digital", "pick-up", "shipping"). */
-    cost: ({ seller, hash }, way) => ask("cost", seller, hash, way, undefined),
+    /** Cents of a Capita an offer costs delivered this way ("digital", "pick-up", "shipping" to `country`). */
+    cost: ({ seller, hash }, way, country) => ask("cost", seller, hash, way, country || undefined, undefined),
     /**
      * Buys: `choice` = { delivery, country, address, note, cost } – `cost` is
      * what the screen showed; another price is refused. The Capita are held
