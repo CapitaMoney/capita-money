@@ -192,6 +192,12 @@ impl MarketPhone {
         self.door.sample(&seller, &hash).await.map_err(problem)
     }
 
+    /// [`Door::live_in`]
+    #[wasm_bindgen(js_name = liveIn)]
+    pub fn live_in(&self, country: &str) -> Result<(), JsValue> {
+        self.door.live_in(country).map_err(problem)
+    }
+
     /// [`Door::look_over`]
     #[wasm_bindgen(js_name = lookOver)]
     pub fn look_over(&self, offer: &str) -> Result<Option<String>, JsValue> {
@@ -240,9 +246,12 @@ impl MarketPhone {
         seller: &str,
         hash: &str,
         way: &str,
+        country: Option<String>,
         ticket: Option<String>,
     ) -> Result<f64, JsValue> {
-        let cents = self.door.cost(seller, hash, way, ticket.as_deref());
+        let cents = self
+            .door
+            .cost(seller, hash, way, country.as_deref(), ticket.as_deref());
         // Below 2^53: `offer::MAX_PRICE`.
         #[allow(clippy::cast_precision_loss)]
         let cents = cents.map_err(problem)? as f64;

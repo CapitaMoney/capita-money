@@ -29,6 +29,7 @@ use crate::banned::{self, Doubt};
 use crate::bytes::{put_long, u64_of, Reader};
 use crate::catalog::{Catalog, Found, Keep};
 use crate::chain::Ledger;
+use crate::countries::{self, Act, Country};
 use crate::net::{checked_offers, copy_all, copy_shelf, Asking, MarketError};
 use crate::offer::{FileRef, Offer};
 use crate::order::{
@@ -69,6 +70,8 @@ pub struct Phone<T, K> {
     played: Mutex<Vec<FileId>>,
     /// Bought files that are on their way.
     coming: Mutex<Vec<library::Coming>>,
+    /// Where this person lives, if they said so.
+    home: Mutex<Option<Country>>,
     /// Purchases and songs the ledger said yes to, and when.
     sure: Mutex<BTreeMap<(Account, [u8; 32]), u64>>,
     /// When a song played last with each ticket, by a clock nobody can set.
@@ -408,7 +411,49 @@ impl<T: Transport, K: Keep> Phone<T, K> {
             ledger,
             branches: Mutex::default(),
             coming: Mutex::default(),
+            home: Mutex::default(),
         }
+    }
+
+    /// Where this person lives, as they said it. It stays in this phone:
+    /// only what the law there bans is compared with it.
+    pub fn live_in(&self, country: Option<Country>) {
+        *self.home.lock().unwrap_or_else(PoisonError::into_inner) = country;
+    }
+
+    fn home(&self) -> Option<Country> {
+        *self.home.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether the law where this person buys has nothing against it: where
+    /// a parcel goes (`to`), where a thing is picked up, else where they
+    /// live.
+    ///
+    /// # Errors
+    /// [`countries::check`].
+    pub fn may_buy(
+        &self,
+        offer: &Offer,
+        delivery: Delivery,
+        to: Option<Country>,
+    ) -> Result<(), Fault> {
+        let place = match delivery {
+            Delivery::Shipping => to,
+            Delivery::PickUp => offer.country,
+            Delivery::Digital => self.home(),
+        };
+        let lines = &self.catalog.rules().countries;
+        countries::check(lines, Act::Buy, offer.category, place)
+    }
+
+    /// Whether the law where this seller lives has nothing against it. A
+    /// thing says itself where it is ([`Offer::check`]).
+    fn may_offer(&self, offer: &Offer) -> Result<(), Fault> {
+        if offer.country.is_some() {
+            return Ok(());
+        }
+        let lines = &self.catalog.rules().countries;
+        countries::check(lines, Act::Sell, offer.category, self.home())
     }
 
     /// The offers this phone holds.
@@ -439,10 +484,16 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         out
     }
 
-    /// The offers that fit, in order. Nothing leaves the phone.
+    /// The offers that fit, in order, without what may not be bought where
+    /// the buyer is. Nothing leaves the phone.
     #[must_use]
     pub fn find(&self, query: &Query) -> Vec<Found> {
-        query.run(self.catalog.all(self.ledger.now()))
+        let lines = &self.catalog.rules().countries;
+        let mut all = self.catalog.all(self.ledger.now());
+        if let Some(here) = query.country.or(self.home()) {
+            all.retain(|f| countries::check(lines, Act::Buy, f.offer.category, Some(here)).is_ok());
+        }
+        query.run(all)
     }
 
     /// A photo: this phone's own, or from the first host that has it.
@@ -502,6 +553,7 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         }
         let offer = &offer;
         offer.check(self.catalog.rules())?;
+        self.may_offer(offer)?;
         banned::check(offer, &self.catalog.rules().banned)
     }
 
@@ -670,6 +722,7 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         let new: BTreeSet<[u8; 32]> = put.iter().map(|o| o.id).collect();
         for mut offer in put {
             offer.since = offers.get(&offer.id).map_or(today, |old| old.since);
+            self.may_offer(&offer)?;
             // A ticket is whole only with its ring.
             if !offer.is_ticket() {
                 offer.check(rules)?;
@@ -1145,6 +1198,9 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         let shelf = self.catalog.own(seller);
         let parts = shelf.iter().filter(|o| found.parts.contains(&o.id));
         self.ledger.works(&who, parts.map(AsRef::as_ref)).await?;
+        for part in shelf.iter().filter(|o| found.parts.contains(&o.id)) {
+            self.may_buy(part, choice.delivery, choice.country)?;
+        }
         if found.is_ticket() {
             self.something_to_hear(seller, &found, &who, &shelf).await?;
         }
@@ -1160,6 +1216,7 @@ impl<T: Transport, K: Keep> Phone<T, K> {
         {
             return Err(Fault::Field("country"));
         }
+        self.may_buy(&found, choice.delivery, choice.country)?;
         let secret = match &off {
             Some((ticket, _)) => ticket.secret.kept(),
             None => Secret::new()?,

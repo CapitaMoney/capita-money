@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use capita_keys::encoding::sha256;
 
 use crate::bytes::{flag, put_text, text_of, u64_of, Reader};
+use crate::countries::{self, Act};
 use crate::rules::MarketRules;
 use crate::ticket::MAX_RING;
 use crate::{Fault, Hash};
@@ -458,6 +459,9 @@ impl Offer {
             "place",
         )?;
         field(self.country.is_none_or(is_country), "country")?;
+        if self.country.is_some() {
+            countries::check(&rules.countries, Act::Sell, self.category, self.country)?;
+        }
         field(self.age.is_none_or(|a| rules.ages.contains(&a)), "age")?;
         let labelled = |l: u8| self.kind == Kind::Work && LABELS.iter().any(|(c, _)| *c == l);
         field(self.label.is_none_or(labelled), "label")?;

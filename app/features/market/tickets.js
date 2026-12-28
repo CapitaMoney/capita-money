@@ -180,7 +180,7 @@ export function tickets({ rules, ask, read, lookOver, change, single, kept, keep
        */
       hear: (order, item, from = 0, count = 1) => ask("hear", order, item, from, count),
       /** What „keep this song" costs with this ticket. */
-      keepCost: ({ seller, hash }, order) => ask("cost", seller, hash, "digital", order),
+      keepCost: ({ seller, hash }, order) => ask("cost", seller, hash, "digital", undefined, order),
       /**
        * „Keep this song": buys a work or a package of the ticket's seller,
        * with the ticket's price off; once per ticket, within

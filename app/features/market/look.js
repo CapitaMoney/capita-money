@@ -80,7 +80,12 @@ export function look({ words: W, ui, toast, store, engine }) {
   }
 
   const plain = (e) => {
-    if (typeof e?.code === "string") { const said = why(e.code, e.about); return said && t(...said); }
+    if (typeof e?.code === "string") { 
+      const said = why(e.code, e.about);
+      if (!said) return said;
+      const [text, vars] = said;
+      return t(text, vars?.country ? { ...vars, country: country(vars.country) } : vars);
+    }
     return ui.plain(e);
   };
   const say = (e) => { const text = plain(e); if (text) toast(text); return text; };

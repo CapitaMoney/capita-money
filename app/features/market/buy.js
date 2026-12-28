@@ -251,8 +251,8 @@ export function buying(ctx) {
     cost = null;
     $("#buy-go").disabled = true;
     try {
-      const e = await engine(), all = await e.cost(f, way);
-      if (found !== f || way !== wayNow()) return;
+      const e = await engine(), all = await e.cost(f, way, way === "shipping" ? cc : null);
+      if (found !== f || way !== wayNow() || cc !== $("#buy-country").value) return;
       cost = all;
       const line = (text, n, cls = "") => { const li = L.el("li", cls); li.append(L.el("span", "", text), L.el("span", "c", L.amount(n))); return li; };
       const fee = all - offer.price;
@@ -285,8 +285,10 @@ export function buying(ctx) {
     }
     if (found === f) sums();
   }
-  $("#buy-way").addEventListener("change", sums);
-  $("#buy-country").addEventListener("change", sums);
+  // What was wrong with the last choice is not said of the new one.
+  const chosen = () => { $("#buy-note").textContent = ""; sums(); };
+  $("#buy-way").addEventListener("change", chosen);
+  $("#buy-country").addEventListener("change", chosen);
   $("#buy-form").addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const f = found, way = wayNow(), posted = way === "shipping", address = posted ? $("#buy-address").value.trim() : "";

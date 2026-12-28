@@ -38,6 +38,7 @@ test("the rules are those of rules/alpha.toml; the market has its screens and is
   assert.deepEqual(RULES.ages, JSON.parse(value("safety.ages")));
   assert.deepEqual(RULES.bannedWords, words("market.offers.banned_words"));
   assert.ok(RULES.bannedWords.length > 50);
+  assert.deepEqual(RULES.countries, words("market.offers.countries"));
   assert.equal(`"${RULES.earningsHoldDays} days"`, value("goods.earnings_hold"));
   const c = RULES.corner, corner = (name) => value(`market.corner.${name}`);
   assert.deepEqual([c.withoutId, c.needsEmail, c.places, c.most, c.sellerFileBytes], ["without_id", "needs_email", "places", "most", "seller_file_bytes"].map((n) => JSON.parse(corner(n))));
@@ -112,7 +113,7 @@ test("a photo loses the camera's notes and gets small enough", async () => {
 const ME = "0a".repeat(32), OTHER = "0b".repeat(32), ORDER = "0c".repeat(32), ITEM = "0d".repeat(32);
 
 /** A phone with a ledger of a few entries and a module that answers what a test says. */
-function phone({ answers = {}, open = true } = {}) {
+function phone({ answers = {}, open = true, rules = {}, home } = {}) {
   for (const [k, v] of [["isSecureContext", true], ["indexedDB", {}], ["navigator", { locks: {} }]]) {
     Object.defineProperty(globalThis, k, { configurable: true, value: v });
   }
@@ -144,7 +145,7 @@ function phone({ answers = {}, open = true } = {}) {
   };
   const store = { get: (k) => box.get(k) ?? null, set: (k, v) => box.set(k, v) };
   const engine = market({
-    D, store, rules: { ...RULES, open },
+    D, store, home, rules: { ...RULES, open, ...rules },
     module: async () => ({ MarketPhone, marketCategories: () => "[]" }),
     db: async () => ({ close() {}, entries: async () => [["s-1", Uint8Array.of(1)]], step: async (s) => { steps.push(s); } }),
     lock: async () => () => {},
@@ -160,6 +161,18 @@ const sale = (stage, delivery = 2) => {
   return b;
 };
 const at7 = h(M.at.purchase(7));
+
+test("where the person lives is told to the own phone, and only once a law is in the table", async () => {
+  let asked = 0;
+  const home = async () => { asked++; return "DE"; };
+  const answers = { liveIn: "", cost: 1300 }, offer = { seller: OTHER, hash: "ff".repeat(32) };
+  const without = phone({ answers, home });
+  await without.engine.cost(offer, "shipping", "FR");
+  assert.deepEqual([asked, without.asked], [0, [["cost", OTHER, offer.hash, "shipping", "FR", undefined]]]);
+  const p = phone({ answers, home, rules: { countries: ["DE/music"] } });
+  await p.engine.cost(offer, "digital", null);
+  assert.deepEqual(p.asked, [["liveIn", "DE"], ["cost", OTHER, offer.hash, "digital", undefined, undefined]]);
+});
 
 test("it opens with the rules, the hosts and what the phone kept, once", async () => {
   const p = phone({ answers: { sync: [{ host: "aa", changed: 1 }], find: { total: 0, found: [], tiers: [] } } });

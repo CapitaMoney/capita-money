@@ -19,6 +19,7 @@ use crate::banned::Pattern;
 use crate::bytes::{put_short, Reader};
 use crate::catalog::{Found, Keep};
 use crate::chain::Ledger;
+use crate::countries::Line;
 use crate::net::MarketError;
 use crate::offer::{
     Category, FileRef, Kind, Offer, Photo, Postage, Ways, Zone, CATEGORIES, LABELS,
@@ -111,6 +112,7 @@ struct RulesText {
     changes_per_day: u32,
     guards: Vec<String>,
     banned_words: Vec<String>,
+    countries: Vec<String>,
     ages: Vec<u8>,
     effort_fee: u64,
     corner: CornerText,
@@ -146,6 +148,7 @@ struct TicketsText {
 pub fn rules(text: &str) -> Result<(MarketRules, u32, u32), Problem> {
     let r: RulesText = serde_json::from_str(text)?;
     let line = |w: &String| Pattern::read(w).ok_or_else(|| app(w));
+    let law = |l: &String| Line::read(l).ok_or_else(|| app(l));
     let rules = MarketRules {
         keep_ended: u64::from(r.keep_ended_days).saturating_mul(86_400),
         open: r.open,
@@ -161,6 +164,7 @@ pub fn rules(text: &str) -> Result<(MarketRules, u32, u32), Problem> {
         seller_file_bytes: r.seller_file_bytes,
         changes_per_day: r.changes_per_day,
         banned: r.banned_words.iter().map(line).collect::<Result<_, _>>()?,
+        countries: r.countries.iter().map(law).collect::<Result<_, _>>()?,
         guards: r
             .guards
             .iter()
@@ -713,6 +717,16 @@ impl<T: Transport, K: Keep> Door<T, K> {
         Ok(doubt.map(|d| json!({ "reason": d.reason.name(), "words": d.words }).to_string()))
     }
 
+    /// Where this person lives (two capital letters; empty: not said).
+    ///
+    /// # Errors
+    /// No country.
+    pub fn live_in(&self, country: &str) -> Result<(), Problem> {
+        let said = (!country.is_empty()).then(|| letters(country, "home"));
+        self.phone.live_in(said.transpose()?);
+        Ok(())
+    }
+
     /// The own offers, also the ones that ran out or were taken down:
     /// `[{ hash, offer, removed: reason | null }]`.
     ///
@@ -800,6 +814,7 @@ impl<T: Transport, K: Keep> Door<T, K> {
         seller: &str,
         hash: &str,
         way: &str,
+        country: Option<&str>,
         ticket: Option<&str>,
     ) -> Result<u64, Problem> {
         let now = self.ledger.now();
@@ -808,6 +823,8 @@ impl<T: Transport, K: Keep> Door<T, K> {
             .catalog()
             .offer(&bytes(seller)?, &bytes(hash)?, now)
             .ok_or(Fault::Gone)?;
+        let to = country.map(|c| letters(c, "country")).transpose()?;
+        self.phone.may_buy(&found.offer, delivery_of(way)?, to)?;
         let price = amount(&found.offer, delivery_of(way)?, self.phone.rules())?;
         let Some(ticket) = ticket.map(bytes).transpose()? else {
             return Ok(price);

@@ -4,6 +4,7 @@
 //! `rules/alpha.toml`, by the app from `features/market/rules.js`.
 
 use crate::banned::Pattern;
+use crate::countries::Line;
 
 /// The values of the 1-cent corner (`market.corner.*`, ADR 0153).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +73,8 @@ pub struct MarketRules {
     pub changes_per_day: u32,
     /// `market.offers.banned_words`.
     pub banned: Vec<Pattern>,
+    /// `market.offers.countries`.
+    pub countries: Vec<Line>,
     /// `market.offers.guards`: keys whose word takes an offer down.
     pub guards: Vec<[u8; 32]>,
     /// `safety.ages`: the age marks there are.
@@ -125,6 +128,12 @@ impl MarketRules {
                 .value
                 .iter()
                 .map(|w| Pattern::read(w).ok_or(format!("market.offers.banned_words: {w}")))
+                .collect::<Result<_, _>>()?,
+            countries: o
+                .countries
+                .value
+                .iter()
+                .map(|l| Line::read(l).ok_or(format!("market.offers.countries: {l}")))
                 .collect::<Result<_, _>>()?,
             guards: o
                 .guards

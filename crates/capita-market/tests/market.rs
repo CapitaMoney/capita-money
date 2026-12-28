@@ -22,6 +22,7 @@ use capita_core::escrow::{Blame, Delivery, Purchase, Stage};
 use capita_core::types::{AccountId, Amount, Timestamp};
 use capita_market::banned::Reason;
 use capita_market::catalog::{FolderKeep, Keep, MemoryKeep};
+use capita_market::countries::Line;
 use capita_market::net::{serve, Asking, Host, MarketError};
 use capita_market::notice::Notice;
 use capita_market::offer::{FileRef, Kind, Offer};
@@ -1358,4 +1359,105 @@ async fn a_package_stands_in_the_corner_with_all_its_works() {
             .await
             .unwrap(),
     );
+}
+
+fn law(lines: &[&str]) -> Vec<Line> {
+    lines.iter().filter_map(|l| Line::read(l)).collect()
+}
+
+#[tokio::test]
+async fn a_thing_is_not_sold_where_the_law_bans_it_nor_sent_there() {
+    let mut w = World::new();
+    w.rules.countries = law(&["DE/leisure/sell"]);
+    let _host = w.host(101);
+    let seller = w.chain.member(1, true);
+    w.chain.member(2, true);
+    let sells = w.phone(1, &[101]);
+    let refused = Err(Fault::NotInCountry(*b"DE"));
+    assert_eq!(sells.look_over(&bike(1)).map(|_| ()), refused);
+    let got = w.publish(&sells, &seller, vec![bike(1)], &[]).await;
+    assert_eq!(got.map(|_| ()), refused);
+    // The same thing from the country beside it.
+    let mut there = bike(1);
+    there.country = Some(*b"AT");
+    fine(&w.publish(&sells, &seller, vec![there], &[]).await.unwrap());
+
+    // Buyers with a newer table: not to France, which every other country
+    // still gets, and not to be picked up in Austria.
+    w.rules.countries = law(&["FR/things/buy"]);
+    let buys = w.phone(2, &[101]);
+    buys.sync().await;
+    assert_eq!(titles(&buys, &Query::default()).len(), 1);
+    let to = |c: &[u8; 2]| Query {
+        country: Some(*c),
+        ..Query::default()
+    };
+    assert_eq!(titles(&buys, &to(b"FR")).len(), 0);
+    assert_eq!(titles(&buys, &to(b"DE")).len(), 1);
+    let hash = buys.find(&Query::default())[0].hash;
+    let order = |country: &[u8; 2]| Choice {
+        country: Some(*country),
+        ..post()
+    };
+    let got = buys.try_order(&seller.account, &hash, order(b"FR")).await;
+    assert_eq!(got, Err(Fault::NotInCountry(*b"FR")));
+    assert!(buys
+        .try_order(&seller.account, &hash, order(b"DE"))
+        .await
+        .is_ok());
+
+    // Banned where it stands: no phone shows it any more.
+    w.rules.countries = law(&["AT/*/sell"]);
+    let later = w.phone(4, &[101]);
+    later.sync().await;
+    assert_eq!(titles(&later, &Query::default()).len(), 0);
+}
+
+#[tokio::test]
+async fn work_asks_only_the_phone_where_its_person_lives() {
+    let mut w = World::new();
+    w.rules.countries = law(&["DE/music", "FR/books"]);
+    let host = w.host(101);
+    let seller = w.chain.member(1, true);
+    w.chain.member(2, true);
+    let (sells, buys) = (w.phone(1, &[101]), w.phone(2, &[101]));
+    let file = [42; 32];
+    w.chain.register(file, seller.account);
+    let home = Fault::Field("home");
+    let banned = Fault::NotInCountry(*b"DE");
+    // The seller: first unknown, then banned, then fine.
+    for (lives, fault) in [(None, &home), (Some(*b"DE"), &banned)] {
+        sells.live_in(lives);
+        assert_eq!(sells.look_over(&song(file)).as_ref(), Err(fault));
+        let got = w.publish(&sells, &seller, vec![song(file)], &[]).await;
+        assert_eq!(got.as_ref().err(), Some(fault));
+    }
+    sells.live_in(Some(*b"FR"));
+    fine(
+        &w.publish(&sells, &seller, vec![song(file)], &[])
+            .await
+            .unwrap(),
+    );
+    // Nobody is told the country: the offer at the host has none.
+    let shown = host.catalog().all(NOW);
+    assert_eq!((shown.len(), shown[0].offer.country), (1, None));
+
+    buys.sync().await;
+    let hash = shown[0].hash;
+    let choice = || Choice {
+        delivery: Delivery::Digital,
+        country: None,
+        address: String::new(),
+        ..post()
+    };
+    for (lives, seen, fault) in [(None, 1, home), (Some(*b"DE"), 0, banned)] {
+        buys.live_in(lives);
+        assert_eq!(titles(&buys, &Query::default()).len(), seen);
+        let got = buys.order(&seller.account, &hash, choice()).await;
+        assert_eq!(got.err(), Some(fault));
+    }
+    assert!(buys.bought().is_empty());
+    buys.live_in(Some(*b"AT"));
+    assert_eq!(titles(&buys, &Query::default()).len(), 1);
+    assert!(buys.order(&seller.account, &hash, choice()).await.is_ok());
 }

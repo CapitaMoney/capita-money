@@ -901,6 +901,30 @@ fn the_source_of_a_rule_set_names_its_values() {
     assert!(both.0.contains("two rule sets"), "{}", both.0);
 }
 
+/// ADR 0194: the table of countries holds lines and nothing else.
+#[test]
+fn a_line_of_the_table_of_countries_has_its_form() {
+    let of = |lines: &str| {
+        fixture_with(
+            "[market.offers.countries]\nvalue = []",
+            &format!("[market.offers.countries]\nvalue = {lines}"),
+        )
+    };
+    of("[\"DE/media\", \"FR/*/buy\", \"US/works/sell\"]").unwrap();
+    for wrong in [
+        "DE",
+        "de/media",
+        "DEU/media",
+        "DE/",
+        "DE/media/",
+        "DE/media/give",
+        "DE/a/sell/b",
+    ] {
+        let problem = of(&format!("[\"{wrong}\"]")).unwrap_err();
+        assert!(problem.contains("market.offers.countries"), "{problem}");
+    }
+}
+
 /// ADR 0161: what looks switched on must be able to work.
 #[test]
 fn safety_rules_fit_together() {

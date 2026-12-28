@@ -79,6 +79,11 @@ export const RULES = Object.freeze({
   /** Seconds an account read from the ledger counts (`chat.chain_fresh_secs`, `chat.chain_stale_secs`). */
   chainFreshSecs: 60,
   chainStaleSecs: 3600,
+  /**
+   * What the law of one country bans: "country/what", or with "/sell" or
+   * "/buy" behind it (`market.offers.countries`, ADR 0194). Empty for now.
+   */
+  countries: Object.freeze([]),
   /** What may not be offered: "reason/words", * = any letters (`market.offers.banned_words`). */
   bannedWords: Object.freeze([
     "money/*gutschein*", "money/*voucher*", "money/gift card*", "money/giftcard*", "money/*geschenkkarte*", "money/*guthabenkarte*",

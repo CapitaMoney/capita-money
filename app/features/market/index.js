@@ -58,7 +58,7 @@ export function install(core) {
   let real = null, played = null;
   async function engine() {
     if (D.on()) {
-      real ??= import("./market.js").then((m) => m.market({ D, store })).catch((e) => { real = null; throw e; });
+      real ??= import("./market.js").then((m) => m.market({ D, store, home })).catch((e) => { real = null; throw e; });
       return real;
     }
     played ??= import("./play.js").then((m) => m.play({ store, lang: () => W.lang, open: open() })).catch((e) => { played = null; throw e; });

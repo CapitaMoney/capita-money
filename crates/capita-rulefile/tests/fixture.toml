@@ -1687,6 +1687,12 @@ status = "default"
 source = "rule 13 (the team removes reported offers), Claude's default"
 note = "Ed25519 keys of the team whose signed note takes an offer down on every host and phone. Empty: nobody can yet; who holds the keys is not decided."
 
+[market.offers.countries]
+value = []
+status = "decided"
+source = "rule 13 (the law of the seller's and of the buyer's country); ADR 0194"
+note = "What the law of one country bans, beyond what is banned for everybody. A line: \"DE/media\" (nobody in Germany sells or buys it), \"DE/media/sell\" or \"DE/media/buy\"; in the middle a category, \"works\", \"things\", \"services\" or \"*\". Empty: what goes in, a lawyer says (P04.3)."
+
 [market.offers.banned_words]
 value = [
     "money/*gutschein*",

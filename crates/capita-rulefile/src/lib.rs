@@ -1212,6 +1212,9 @@ pub struct OfferRules {
     pub guards: Rule<Vec<String>>,
     /// Banned goods by their words, `reason/words`.
     pub banned_words: Rule<Vec<String>>,
+    /// What the law of one country bans, `country/what` or
+    /// `country/what/sell`, `country/what/buy`.
+    pub countries: Rule<Vec<String>>,
 }
 
 /// The postage (`[market.postage]`, rule 7).
@@ -2645,6 +2648,24 @@ impl RuleSet {
                 "Ed25519 keys as 64 lower-case hex digits",
             ));
         }
+        // The names of the categories are known to the market alone.
+        let is_line = |l: &String| {
+            let parts: Vec<&str> = l.split('/').collect();
+            let (country, act) = match parts[..] {
+                [country, what] if !what.is_empty() => (country, None),
+                [country, what, act] if !what.is_empty() => (country, Some(act)),
+                _ => return false,
+            };
+            country.len() == 2
+                && country.bytes().all(|b| b.is_ascii_uppercase())
+                && act.is_none_or(|a| a == "sell" || a == "buy")
+        };
+        if let Some(line) = o.countries.value.iter().find(|l| !is_line(l)) {
+            return Err(Error::at(
+                "market.offers.countries",
+                format!("\"{line}\": country/what, country/what/sell or country/what/buy, the country by its two capital letters"),
+            ));
+        }
         Ok(())
     }
 
@@ -3878,6 +3899,11 @@ impl RuleSet {
                 "market.offers.banned_words",
                 &o.banned_words,
                 o.banned_words.value.join(" · "),
+            ),
+            value(
+                "market.offers.countries",
+                &o.countries,
+                o.countries.value.join(" · "),
             ),
             value(
                 "market.postage.effort_fee",
