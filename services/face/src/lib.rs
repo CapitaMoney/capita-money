@@ -403,7 +403,16 @@ impl FaceCheck {
             return Ok(fault(outcome::DOCUMENT_PHOTO));
         };
         let (outcome, document) =
-            self.measure_take(steps, || self.print(document, doc_face), frames)?;
+            self.measure_take(steps, |_| self.print(document, doc_face), frames)?;
+        Ok(Measured { outcome, document })
+    }
+
+    /// The same for somebody without a document (ADR 0195): nothing to
+    /// compare the take with but itself. The print is the one of its first
+    /// straight look, the likeness how much the last one is the same person.
+    pub fn measure_alone(&self, steps: &[Step], frames: &[RgbImage]) -> Result<Measured, Error> {
+        let (outcome, document) =
+            self.measure_take(steps, |first| Ok(first.clone()), frames)?;
         Ok(Measured { outcome, document })
     }
 
@@ -416,16 +425,17 @@ impl FaceCheck {
         person: &embed::Print,
         frames: &[RgbImage],
     ) -> Result<Outcome, Error> {
-        self.measure_take(steps, || Ok(person.clone()), frames)
+        self.measure_take(steps, |_| Ok(person.clone()), frames)
             .map(|(outcome, _)| outcome)
     }
 
     /// The take, and the print of the person it was compared with – made
-    /// only once the take shows somebody who followed the steps.
+    /// only once the take shows somebody who followed the steps, out of the
+    /// print of its first straight look if need be.
     fn measure_take(
         &self,
         steps: &[Step],
-        person: impl FnOnce() -> Result<embed::Print, Error>,
+        person: impl FnOnce(&embed::Print) -> Result<embed::Print, Error>,
         frames: &[RgbImage],
     ) -> Result<(Outcome, Option<embed::Print>), Error> {
         let n = frames.len();
@@ -464,8 +474,9 @@ impl FaceCheck {
                 .ok_or_else(|| Error::Picture("frame".into()))?;
             self.print(img, f)
         };
-        let person = person()?;
-        let likeness = live::likeness(&person, &pick(take.first)?, &pick(take.last)?);
+        let first = pick(take.first)?;
+        let person = person(&first)?;
+        let likeness = live::likeness(&person, &first, &pick(take.last)?);
         let outcome = Outcome {
             frames: u16::try_from(n).unwrap_or(u16::MAX),
             fault: 0,

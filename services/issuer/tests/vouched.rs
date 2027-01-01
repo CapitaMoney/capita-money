@@ -197,7 +197,7 @@ fn a_person_without_a_document_gets_a_claim_that_says_so() {
     let (status, other) = check(&app, &maker, ANN, &unit_print(4, 5));
     assert_eq!(
         (status, other["error"].as_str()),
-        (409, Some("account-of-another-person")),
+        (422, Some("account-of-another-person")),
         "{other}"
     );
 }
@@ -228,7 +228,7 @@ fn one_face_gets_one_account() {
     let (status, old) = check(&app, &maker, ANN, &face);
     assert_eq!(
         (status, old["error"].as_str()),
-        (409, Some("account-of-another-person")),
+        (422, Some("account-of-another-person")),
         "{old}"
     );
 }
@@ -302,7 +302,7 @@ fn somebody_with_a_passport_gets_no_second_account_without_it() {
     let (status, answer) = check(&app, &maker, ANN, &face);
     assert_eq!(
         (status, answer["error"].as_str()),
-        (409, Some("has-document")),
+        (422, Some("has-document")),
         "{answer}"
     );
 }
@@ -317,7 +317,7 @@ fn a_document_at_last_takes_over_the_account() {
     let (status, other) = passport(&app, &maker, ANN, &unit_print(4, 5));
     assert_eq!(
         (status, other["error"].as_str()),
-        (409, Some("account-of-another-person")),
+        (422, Some("account-of-another-person")),
         "{other}"
     );
     let (status, claim) = passport(&app, &maker, ANN, &face);

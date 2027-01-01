@@ -227,7 +227,7 @@ test("keep this song: the ticket is paid out first, then its price comes off", a
   // account that may not pay, the ledger does not count either.
   const cents = (n) => Uint8Array.of(n, 0, 0, 0, 0, 0, 0, 0), own = h(C.at.capitaAccount(fromHex(ME)));
   const waits = verified();
-  waits.set(cents(1), waits.length - 8);
+  waits.set(cents(1), waits.length - 16); // behind it: what waits because no document proves the age
   const kudos = h(C.at.reserved(fromHex(ME)));
   for (const a of [waits, inHold()]) {
     w.state.set(own, a);

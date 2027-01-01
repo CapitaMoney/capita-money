@@ -372,6 +372,8 @@ export function decodeAccount(bytes) {
   const years = {
     proven: STEPS.filter((_, i) => proven & (1 << i)), paid: [...Array(128).keys()].filter((year) => (bits[year >> 3] >> (year & 7)) & 1), until: r.option(() => r.u16()),
     since: r.u64(), lockedCents: r.u64(),
+    // what birthdays did not pay because no document proves the age (ADR 0195)
+    heldCents: r.u64(),
   };
   r.end("account");
   return { person, status, moveUntil, openedAt, level, levelUntil, country, born, welcomed, heldUntil, paidUntil, lastClaim, carriedCents, carriedRipeAt, demurrageSettledAt, moves, years };
@@ -442,10 +444,12 @@ function issuance(r) {
     steps: Array.from({ length: r.compact() }, () => ({ kind: stepName(r.u8()), years: r.u8(), open: r.u8() === 1 })),
     fullFrom: stepName(r.u8()), backPayDays: r.u16(), nextYearDays: r.u16(),
   };
+  // Below this verification level nothing proves the age: it counts up to the lid (null: as stated; ADR 0195).
+  const unprovenAge = { lid: r.option(() => r.u16()), provenFrom: r.u8() };
   return {
     minLevel, workingFromAge, pensionFromAge, kids, working, pension, gniDefaultCents, gni,
     stepCents, backingTargetPpm, ceilingStartCents, ceilingMaxCents, holdDays, seedCents,
-    policy, moneyTargetMonths, newMemberHoldDays, dose, years,
+    policy, moneyTargetMonths, newMemberHoldDays, dose, years, unprovenAge,
   };
 }
 

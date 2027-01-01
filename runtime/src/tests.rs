@@ -1777,6 +1777,7 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
                 "until": state.years.until,
                 "since": state.years.since.secs(),
                 "lockedCents": state.years.locked.cents(),
+                "heldCents": state.years.held.cents(),
             },
         })
     }
@@ -1850,6 +1851,10 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
                             "fullFrom": i.years.full_from.name(),
                             "backPayDays": i.years.back_pay_days,
                             "nextYearDays": i.years.next_year_days,
+                        },
+                        "unprovenAge": {
+                            "lid": i.unproven_age.lid,
+                            "provenFrom": i.unproven_age.proven_from.0,
                         },
                     },
                     "claimWindow": p.claim_window.secs(),
@@ -2028,6 +2033,20 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
             &list,
             &[birthday + 5],
         ));
+        // Somebody older whom others stand for: no document proves the age
+        // (ADR 0195), the birthday counts up to the lid.
+        let mut stood_for = pallet_capita::Accounts::<Runtime>::get(core_id(Charlie)).unwrap();
+        let full = due(&stood_for, &list, birthday + 5);
+        stood_for.level = VerificationLevel(1);
+        stood_for.years.held = Amount::from_cents(700);
+        let lid = due(&stood_for, &list, birthday + 5);
+        assert!(0 < lid && lid < full || list[0].issuance.age_group.working.age_lid.is_some());
+        accounts.push(json!({
+            "name": "others stand for them, no document",
+            "balance": { "bytes": hex(&capita_core::types::Balance::from_cents(700).encode()), "cents": 700 },
+            "account": { "bytes": hex(&stood_for.encode()), "view": account_view(&stood_for) },
+            "due": [{ "at": birthday + 5, "cents": lid }],
+        }));
         // The birthday: Charlie claims; the money is there, nothing is due.
         let before = balance(Charlie);
         let expected = due(
