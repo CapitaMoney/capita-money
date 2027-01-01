@@ -80,7 +80,11 @@ async function look(p, name, blank, lay = true) {
   const count = await tab.js(call("reachable")), reached = new Set();
   for (let i = 0, last = -1; i < count * 4 + 3; i++) {
     await tab.key("Tab");
-    const w = await tab.js(call("where"));
+    let w = await tab.js(call("where"));
+    if (w.i >= 0 && !w.free) { // the page may still be on its way there
+      await tab.js(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`);
+      w = await tab.js(call("where"));
+    }
     if (w.i < 0) { if (w.name) continue; break; }
     if (w.i === last) continue; // a date has a stop for day, month and year
     last = w.i;
