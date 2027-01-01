@@ -3250,8 +3250,17 @@ fn a_secret_poll_on_the_test_chain() {
             Err(pallet_capita_ballot::Error::<Runtime>::NotAPerson.into())
         );
         let level = capita_rules::alpha::DOCUMENT_LEVEL;
-        assert_ok!(run(Charlie, 3, present(claim(Charlie, level, 2, 730), None)));
-        assert_ok!(run(Charlie, 4, register.clone()));
+        // others stood for him: the document has to prove the date of birth
+        assert_eq!(
+            run(Charlie, 3, present(claim(Charlie, level, 4, 730), None)),
+            Err(pallet_capita_credential::Error::<Runtime>::NotVouched.into())
+        );
+        let proven = Claim {
+            born: Some(Date::new(1990, 5, 17).unwrap()),
+            ..claim(Charlie, level, 2, 730)
+        };
+        assert_ok!(run(Charlie, 4, present(proven, None)));
+        assert_ok!(run(Charlie, 5, register.clone()));
         // Dave stands for no person: the quota does not even let it in
         assert_eq!(
             Executive::apply_extrinsic(signed(Dave, 0, register.clone())),

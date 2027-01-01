@@ -564,14 +564,7 @@ impl FaceStore for MemoryFaceStore {
         one: Option<&str>,
         at: u64,
     ) -> Result<Option<Case>, String> {
-        Ok(lists::decide(
-            &mut self.cases,
-            &mut self.pairs,
-            id,
-            verdict,
-            one,
-            at,
-        )?)
+        lists::decide(&mut self.cases, &mut self.pairs, id, verdict, one, at)
     }
 
     fn verdict(&self, x: &str, y: &str) -> Result<Option<Verdict>, String> {
