@@ -177,7 +177,9 @@ fn next_break(
 /// year of age is paid that day (`days`), times the age weight of the age
 /// completed, at most the yearly cap – under the rules in force at that
 /// moment, if the account is verified at that moment. A birthday on which
-/// the verification had run out pays nothing, and never will.
+/// the verification had run out pays nothing, and never will. An age no
+/// document proves counts at most the lid of the rules; what the years above
+/// it would have paid is noted as held back ([`YearsOfLife::held`]).
 ///
 /// The verification of the account must not have changed between `from`
 /// and `upto` other than by running out: every such change accounts the
@@ -232,12 +234,19 @@ fn birthdays(
             continue;
         }
         let rules = &in_force_at(list, day)?.issuance;
-        if level_at(state, day) < rules.min_level || !years.birthday_pays(&rules.years, age) {
+        let level = level_at(state, day);
+        if level < rules.min_level || !years.birthday_pays(&rules.years, age) {
             continue;
         }
         let paid = days.paid_on(date).ok_or(CoreError::DayNotClosed)?;
         let residence = state.residence.map(|r| r.country);
-        let payout = rules.birthday_payout(age, residence, paid)?;
+        let counted = rules.unproven_age.counted(level, age);
+        let payout = rules.birthday_payout(counted, residence, paid)?;
+        if counted < age {
+            let proven = rules.birthday_payout(age, residence, paid)?;
+            let above = proven.checked_sub(payout).unwrap_or(Amount::ZERO);
+            years.held = years.held.checked_add(above)?;
+        }
         total = total.checked_add(payout)?;
         years.birthday_paid(age, day);
     }

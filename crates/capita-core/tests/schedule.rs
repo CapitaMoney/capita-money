@@ -110,6 +110,7 @@ fn alpha() -> IssuanceParams {
             signals: true,
         },
         years: YearsParams::off(),
+        unproven_age: IssuanceParams::off().unproven_age,
     }
 }
 

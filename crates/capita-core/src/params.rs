@@ -385,6 +385,39 @@ pub struct DoseParams {
     pub signals: bool,
 }
 
+/// What an age counts that no document proves (rule 41, owner O47 to O51;
+/// ADR 0195; rules file `issuance.unproven_age.*`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "scale",
+    derive(
+        codec::Encode,
+        codec::Decode,
+        codec::DecodeWithMemTracking,
+        codec::MaxEncodedLen,
+        scale_info::TypeInfo
+    )
+)]
+pub struct UnprovenAge {
+    /// It counts at most so many years. What is above them waits until a
+    /// document proves the age. `None`: it counts as stated.
+    pub lid: Option<u16>,
+    /// From this verification level on, a document proved the age.
+    pub proven_from: VerificationLevel,
+}
+
+impl UnprovenAge {
+    /// The years that count of `age`, stated at `level`.
+    #[must_use]
+    pub fn counted(&self, level: VerificationLevel, age: u16) -> u16 {
+        match self.lid {
+            Some(lid) if level < self.proven_from => age.min(lid),
+            _ => age,
+        }
+    }
+}
+
 /// The payout schedule (rule 4 v0.41, ADR 0036; rules file `issuance.*`):
 /// how many Capita come into being, and who receives them.
 ///
@@ -433,6 +466,8 @@ pub struct IssuanceParams {
     pub dose: DoseParams,
     /// One verification per year of life (ADR 0120).
     pub years: YearsParams,
+    /// An age no document proves (ADR 0195).
+    pub unproven_age: UnprovenAge,
 }
 
 impl IssuanceParams {
@@ -488,6 +523,10 @@ impl IssuanceParams {
                 signals: true,
             },
             years: YearsParams::off(),
+            unproven_age: UnprovenAge {
+                lid: None,
+                proven_from: VerificationLevel(0),
+            },
         }
     }
 
