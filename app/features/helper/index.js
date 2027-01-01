@@ -28,7 +28,7 @@ export const manifest = Object.freeze({
   uses: [
     "go", "toast", "words", "scan", "bus", "need", "task", "ui",
     "device.on", "device.current", "device.account", "device.fromHexAccount", "device.put", "device.waitFor", "device.vouchCode",
-    "device.read", "device.act", "device.fit",
+    "device.read", "device.act", "device.fit", "device.justMade",
   ],
   events: { on: [], emit: ["verify.for", "devices.link"] },
 });
