@@ -71,6 +71,9 @@ pub fn verify_proof<V: Verify>(
         (DeviceKey::Hardware(public), Proof::Hardware(signature)) => {
             verify_hardware(public, challenge, signature)
         }
+        (DeviceKey::Card(public), Proof::Card(signature)) => {
+            verify_hardware(public, challenge, signature)
+        }
         _ => Err(KeyError::KindMismatch),
     }
 }

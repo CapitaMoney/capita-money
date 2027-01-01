@@ -244,13 +244,13 @@ class Reader {
   end(what) { if (this.i !== this.b.length) throw new RangeError(`${what}: not the bytes this app knows`); }
 }
 
-const KEY_LENGTH = [32, 33, 33];
-const KIND = ["ed25519", "passkey", "hardware"];
+const KEY_LENGTH = [32, 33, 33, 33];
+const KIND = ["ed25519", "passkey", "hardware", "card"];
 
 /** One `DeviceKey`: { kind, raw } – raw = its SCALE bytes (the chain's name for it). */
 function deviceKey(r) {
   const tag = r.u8();
-  if (tag > 2) throw new RangeError("unknown key kind");
+  if (tag > 3) throw new RangeError("unknown key kind");
   return { kind: KIND[tag], raw: concat(Uint8Array.of(tag), r.take(KEY_LENGTH[tag])) };
 }
 

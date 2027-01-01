@@ -34,11 +34,24 @@ pub enum DeviceKey {
     /// (ADR 0024).
     #[cfg_attr(feature = "scale", codec(index = 2))]
     Hardware([u8; 33]),
+    /// A key made on a person's own card, unlocked by a PIN: P-256,
+    /// compressed SEC1 form (ADR 0195). It cannot leave the card, and acts
+    /// only through a phone that signs along
+    /// ([`crate::encoding::carry_challenge`]).
+    #[cfg_attr(feature = "scale", codec(index = 3))]
+    Card([u8; 33]),
 }
 
 impl DeviceKey {
-    /// The key as bytes: `0 ‖ key` (Ed25519), `1 ‖ key` (passkey) or
-    /// `2 ‖ key` (hardware key) – the same bytes as its SCALE encoding.
+    /// Whether the key lies on a card: then it never acts by itself.
+    #[must_use]
+    pub const fn on_card(&self) -> bool {
+        matches!(self, Self::Card(_))
+    }
+
+    /// The key as bytes: `0 ‖ key` (Ed25519), `1 ‖ key` (passkey),
+    /// `2 ‖ key` (hardware key) or `3 ‖ key` (card) – the same bytes as its
+    /// SCALE encoding.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(34);
@@ -53,6 +66,10 @@ impl DeviceKey {
             }
             Self::Hardware(key) => {
                 out.push(2);
+                out.extend_from_slice(key);
+            }
+            Self::Card(key) => {
+                out.push(3);
                 out.extend_from_slice(key);
             }
         }
@@ -103,6 +120,9 @@ pub enum Proof {
     /// of the challenge, as 64 bytes `r ‖ s`.
     #[cfg_attr(feature = "scale", codec(index = 2))]
     Hardware([u8; 64]),
+    /// A card's signature, in the form of a hardware key's.
+    #[cfg_attr(feature = "scale", codec(index = 3))]
+    Card([u8; 64]),
 }
 
 /// Who a signature is for: the hash of the first block of one chain.
