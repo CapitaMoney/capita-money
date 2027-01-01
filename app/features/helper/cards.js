@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// What a helper's phone does for the card of somebody without a phone (ADR
+// 0195). The card signs, for this phone's account alone; this phone sends it
+// on in its own name (`keys.carry`), and the ledger keeps whose phone it was.
+// No screens here; the PIN goes through to the card and is kept nowhere.
+import * as C from "../../chain/calls.js";
+import * as K from "../../chain/keys.js";
+import { at, decodeCardSpent, decodeHelper, decodeWords, vouchCall } from "./chain.js";
+import { RULES } from "./rules.js";
+
+const sha256 = async (b) => new Uint8Array(await crypto.subtle.digest("SHA-256", b));
+const fail = (code) => Object.assign(new Error(code), { code });
+
+/**
+ * `D`: the device (core/device.js); `withCard(use)`: waits for the card
+ * (native/card.js); `rules`: RULES; `now()`: seconds.
+ */
+export function cards({ D, withCard, rules = RULES, now = () => Date.now() / 1000 }) {
+  /** Whether this phone's account may pass on what a card signed. */
+  async function mayCarry() {
+    if (!rules.card.on) return false;
+    if (rules.card.carrier === "member") return ((await D.credential())?.level ?? 0) >= 2;
+    return isHelper();
+  }
+  /** Whether this phone's account is an accredited helper now. */
+  async function isHelper() {
+    const name = (await D.read(at.family(D.account()))) ?? D.account();
+    return decodeHelper(await D.read(at.helper(name))) > now();
+  }
+
+  /** The person behind a card's key: { key, id, hex } and what the ledger knows of their account. */
+  async function look(key) {
+    const id = K.accountOf(key);
+    const [balance, state, spent, credential, moving] = await Promise.all(
+      [C.at.balance(id), C.at.capitaAccount(id), at.cardSpent(id), C.at.credential(id), C.at.moveOf(id)].map(D.read));
+    const account = C.decodeAccount(state), cents = C.decodeBalance(balance), held = C.decodeCredential(credential);
+    const day = Math.floor(now() / 86400);
+    // What may be sent: nothing while the account is locked or in its first
+    // week, not what came before a document (ADR 0120).
+    const open = account?.status === "active" && account.heldUntil === null;
+    const free = open ? Math.max(0, cents - Math.max(0, account.years.lockedCents - account.carriedCents)) : 0;
+    const level = held && (held.expiresAt === null || held.expiresAt > now()) ? held.level : 0;
+    return {
+      key, id, hex: K.hex(id), account, cents, level, until: held?.expiresAt ?? null,
+      waitsCents: account?.years.heldCents ?? 0,
+      payCents: Math.min(free, Math.max(0, rules.card.dailyLimitCents - decodeCardSpent(spent, day))),
+      movesAt: moving ? C.decodeAccount(await D.read(C.at.capitaAccount(moving)))?.moveUntil ?? null : null,
+    };
+  }
+
+  /** Reads the card at the back of the phone; null: it is new. */
+  async function read() {
+    const key = await withCard((card) => card.key());
+    return key && look(key);
+  }
+
+  const nonceOf = async (id) => C.decodeNonce(await D.read(C.at.nonce(id)));
+
+  /** What the card signs so that this phone, and no other, may send `call`. */
+  const challenge = async (id, nonce, call) =>
+    sha256(K.carryChallenge(K.fromHex(D.current().audience), id, D.account(), nonce, call));
+
+  /** Sends on what the card signed. The ledger counts it only if it took it. */
+  async function send(person, nonce, call, signature, title) {
+    await D.act(K.carryCall(person.id, person.key, call, nonce, { kind: "card", signature }), title);
+    if ((await nonceOf(person.id)) === nonce) throw fail("not-carried");
+  }
+
+  /** `call` in the name of `person`, signed by their card with the PIN. Answers the person after. */
+  async function carry(person, call, pin, title) {
+    const nonce = await nonceOf(person.id);
+    const hash = await challenge(person.id, nonce, call);
+    const signature = await withCard(async (card) => {
+      const key = await card.key();
+      if (!key || K.hex(key.public) !== K.hex(person.key.public)) throw fail("other-card");
+      return card.sign(pin, hash);
+    });
+    await send(person, nonce, call, signature, title);
+    return look(person.key);
+  }
+
+  /** Makes a new card somebody's, with the PIN they chose, and opens their account – with one touch. */
+  async function begin(pin, title) {
+    const call = C.openAccount();
+    const { key, signature } = await withCard(async (card) => {
+      const made = await card.make(pin);
+      return { key: made, signature: await card.sign(pin, await challenge(K.accountOf(made), 0, call)) };
+    });
+    await send({ key, id: K.accountOf(key) }, 0, call, signature, title);
+    return look(key);
+  }
+  /** The same account once more, if the network was gone when the card was made. */
+  const open = (person, pin, title) => carry(person, C.openAccount(), pin, title);
+
+  // What an own operation did shows in the number of moves (core/device.js, moved).
+  async function moved(person, call, pin, title) {
+    const before = (await look(person.key)).account?.moves ?? 0;
+    const after = await carry(person, call, pin, title);
+    return (after.account?.moves ?? 0) > before ? after : null;
+  }
+
+  /** Pays `cents` to the account `to` (hex). */
+  async function pay(person, to, cents, pin, title) {
+    if (cents > person.payCents) throw fail("too-much");
+    await D.fit(person.id, false, title);
+    await D.fit(K.fromHex(to), false, title);
+    const after = await moved(person, C.transfer(K.fromHex(to), cents), pin, title);
+    if (!after) throw fail("not-paid");
+    return after;
+  }
+
+  /** Fetches what is due; null if nothing was. */
+  async function claim(person, pin, title) {
+    await D.fit(person.id, true, title);
+    return moved(person, C.claim(), pin, title);
+  }
+
+  /** Brings the answer of the identity service to the account of the card. */
+  async function present(person, answer, pin, title) {
+    const after = await carry(person, C.claimCall(answer), pin, title);
+    const held = C.decodeCredential(await D.read(C.at.credential(person.id)));
+    const here = held?.issuedAt === answer.claim.issuedAt;
+    if (!here && !(answer.call === "credential.requestMove" && after.movesAt)) throw fail("not-taken");
+    return after;
+  }
+
+  /** Who gave their word for `who` (hex): { helper, others, mine, done } – done: the ledger counted them with a claim. */
+  async function words(who) {
+    const id = K.fromHex(who);
+    const [said, stand, family] = await Promise.all([at.words(id), at.vouched(id), at.family(D.account())].map(D.read));
+    const list = decodeWords(said ?? stand), me = K.hex(family ?? D.account());
+    return {
+      helper: list.some((w) => w.helper), others: list.filter((w) => !w.helper).length,
+      mine: list.some((w) => w.by === me), done: !!stand,
+    };
+  }
+  const gave = async (who, before) => {
+    const after = await words(who);
+    if (after.helper === before.helper && after.others === before.others) throw fail("no-word");
+    return after;
+  };
+  /** This phone's holder gives their word for `who` (hex). */
+  async function vouch(who, title) {
+    const before = await words(who);
+    if (before.mine) return before;
+    await D.act(vouchCall(K.fromHex(who)), title);
+    return gave(who, before);
+  }
+  /** The holder of a card does. */
+  async function vouchWith(person, who, pin, title) {
+    const before = await words(who);
+    await carry(person, vouchCall(K.fromHex(who)), pin, title);
+    return gave(who, before);
+  }
+
+  return { mayCarry, isHelper, look, read, begin, open, pay, claim, present, words, vouch, vouchWith };
+}

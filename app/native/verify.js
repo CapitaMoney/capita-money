@@ -9,7 +9,7 @@ import { readChip } from "./chip.js";
 import { filmMoves } from "./film.js";
 import { faceCheck } from "./ondevice.js";
 import { askHash, faceHolds, hex as hexOf, packet } from "./desk.js";
-import { preparePhone, requestDigest, unb64 } from "./phone.js";
+import { b64, preparePhone, requestDigest, unb64 } from "./phone.js";
 
 async function post(url, body) {
   const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -194,19 +194,57 @@ export async function verifyWithDocument({ service, account, ticket, helper, key
   return documentFinish(service, session, chip, frames, await phone.prove(digest));
 }
 
+/** What a helper's account signs for one check of somebody without a document (`capita_issuer::vouched::helper_tag`). */
+export const helperTag = (session) => new TextEncoder().encode(`capita vouched check v1\0${session}`);
+
+/**
+ * The check of somebody without any document on a helper's phone (ADR 0195):
+ * the same film as with a passport, but no chip – in its place the phone signs
+ * the date of birth the person says – and no photo: the print is the one of
+ * the face before the camera. `sign(tag)`: the word of the helper's account.
+ */
+export async function verifyWithoutDocument({ service, account, ticket, helper, born, video, say, camera, trusted, sign }) {
+  const said = await serviceInfo(service);
+  const info = trusted ? await trusted(said) : said;
+  const rules = info.faceCheck;
+  if (info.queue || rules?.policy !== "phone" || !info.faceDedup || !info.checks?.includes("vouched")) {
+    throw new Error(t("This identity service takes nobody in without a document now."));
+  }
+  const way = {
+    start: () => post(new URL("/v1/vouched/start", service), { account: hex(account), helper, born, ...(ticket ? { ticket } : {}) }),
+    moves: (session) => documentMoves(service, session),
+    async finish(session, chip, dg2Digests, measured, phone, print) {
+      // Nobody followed the steps: there is no face to send.
+      if (!print) throw Object.assign(new Error(t("The face check did not succeed this time.")), { retry: true });
+      return post(new URL("/v1/vouched/finish", service), { session, outcome: measured.outcome, print, phone, signed: await sign(helperTag(session)) });
+    },
+  };
+  const chip = { sod: "", dg1: b64(new TextEncoder().encode(`capita vouched v1 ${born}`)), dg2: "", chipAuthenticated: false };
+  const face = faceCheck();
+  try {
+    return await onPhone({ service, way, chip, video, say, camera, rules, face, dedup: true, didit: false });
+  } finally {
+    face.close();
+  }
+}
+
 /**
  * The check with the face check on this phone (ADR 0038): the models are
- * fetched and checked first; the chip is read; then up to `faceCheck.tries`
- * challenges, each filmed, measured here and sent as numbers with the phone
- * key's signature. A failed try is never final (rule 35): again, or Didit.
+ * fetched and checked first; the chip is read (unless `chip` stands for it
+ * already); then up to `faceCheck.tries` challenges, each filmed, measured
+ * here and sent as numbers with the phone key's signature. A failed try is
+ * never final (rule 35): again, or Didit – which looks at documents (`didit`:
+ * false for who has none).
  */
-async function onPhone({ service, way, key, video, say, camera, rules, face, dedup, seen }) {
+async function onPhone({ service, way, key, chip, video, say, camera, rules, face, dedup, seen, didit = true }) {
   say(t("Preparing the face check … (the first time it loads about 40 MB)"), "wait");
   await face.prepare(service, rules.models);
   const { session, nonce, chipNonce } = await way.start();
   const phone = await preparePhone(unb64(nonce));
-  say(t("Hold your document to the back of the phone"), "chip");
-  const chip = await readChip(key, chipNonce);
+  if (!chip) {
+    say(t("Hold your document to the back of the phone"), "chip");
+    chip = await readChip(key, chipNonce);
+  }
   await camera?.();
   for (;;) {
     try {
@@ -221,7 +259,7 @@ async function onPhone({ service, way, key, video, say, camera, rules, face, ded
       const { digest, dg2Digests } = await face.digest(nonce, session, chip, steps, measured.outcome, print);
       return await way.finish(session, chip, dg2Digests, measured, await phone.prove(unb64(digest)), print);
     } catch (e) {
-      if (e.didit) throw Object.assign(new Error(t(DIDIT)), { code: "didit" });
+      if (e.didit && didit) throw Object.assign(new Error(t(DIDIT)), { code: "didit" });
       if (!e.retry) throw e;
       say(t("{why} Once more, please.", { why: e.message }), "again");
       await pause(3000);

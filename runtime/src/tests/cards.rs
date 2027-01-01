@@ -286,3 +286,59 @@ fn a_document_ends_the_move_asked_for_without_one() {
         end_block();
     });
 }
+
+/// `app/features/helper/chain.js` reads these bytes, written here.
+#[test]
+fn the_app_reads_cards_and_words_as_the_runtime_wrote_them() {
+    use pallet_capita_family::{FamilyOf, Helpers, Vouched, Words};
+    let hex = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
+    let mut made = serde_json::Value::Null;
+    dev().execute_with(|| {
+        start_block(1, 0);
+        VouchingOn::set(&true);
+        for n in [HELPER, MEMBER] {
+            joins(n);
+        }
+        accredit(HELPER);
+        let (who, helper, member) = (card(7).1, device(HELPER).2, device(MEMBER).2);
+        for n in [HELPER, MEMBER] {
+            assert_ok!(act(n, vouch(&who)));
+        }
+        let (day, paid) = (20_819_u32, 1_250_u64);
+        pallet_capita_keys::CardSpent::<Runtime>::insert(&who, (day, paid));
+        let words = Words::<Runtime>::get(&who);
+        let read = |key: Vec<u8>| {
+            let value = sp_io::storage::get(&key).unwrap();
+            serde_json::json!({ "key": hex(&key), "value": hex(&value) })
+        };
+        made = serde_json::json!({
+            "note": "Written by runtime/src/tests/cards.rs (the_app_reads_cards_and_words). Do not edit.",
+            "who": hex(who.as_ref()),
+            "helper": hex(helper.as_ref()),
+            "member": hex(member.as_ref()),
+            "family": read(FamilyOf::<Runtime>::hashed_key_for(&helper)),
+            "helpers": read(Helpers::<Runtime>::hashed_key_for(&helper)),
+            "until": Helpers::<Runtime>::get(&helper).unwrap(),
+            "words": read(Words::<Runtime>::hashed_key_for(&who)),
+            "said": words.iter().map(|w| serde_json::json!({
+                "by": hex(w.by.as_ref()), "at": w.at, "helper": w.helper,
+            })).collect::<Vec<_>>(),
+            "vouched": hex(&Vouched::<Runtime>::hashed_key_for(&who)),
+            "cardSpent": read(pallet_capita_keys::CardSpent::<Runtime>::hashed_key_for(&who)),
+            "spent": { "day": day, "cents": paid },
+            "vouch": hex(&RuntimeCall::from(vouch(&who)).encode()),
+        });
+    });
+    let made = serde_json::to_string_pretty(&made).unwrap() + "\n";
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../app/tests/card-vectors.json"
+    );
+    if std::env::var_os("CAPITA_WRITE_VECTORS").is_some() {
+        std::fs::write(path, &made).unwrap();
+    }
+    assert!(
+        std::fs::read_to_string(path).is_ok_and(|kept| kept == made),
+        "app/tests/card-vectors.json is not what the runtime writes now: CAPITA_WRITE_VECTORS=1 cargo test -p capita-runtime the_app_reads_cards"
+    );
+}

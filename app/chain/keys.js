@@ -40,6 +40,12 @@ export function u32le(n) {
   return b;
 }
 
+export function u64le(n) {
+  const b = new Uint8Array(8);
+  new DataView(b.buffer).setBigUint64(0, BigInt(n), true);
+  return b;
+}
+
 /** SCALE compact integer (lengths of byte strings), up to 2^30 - 1. */
 export function compact(n) {
   if (n < 0 || !Number.isInteger(n)) throw new RangeError("compact: natural number");
@@ -98,6 +104,9 @@ export const carryChallenge = (audience, account, carrier, nonce, call) =>
 
 /** What a new key signs to be linked to an account. */
 export const addChallenge = (audience, account, key) => blake2b(concat(TAG_ADD, audience, account, keyBytes(key)));
+
+/** What a key signs for the identity service: `tag` names the occasion, `at` the second (`capita_issuer::didit::challenge`). */
+export const serviceChallenge = (tag, audience, account, at) => blake2b(concat(tag, audience, account, u64le(at)));
 
 /** `Proof` in SCALE. */
 export function proofBytes(proof) {

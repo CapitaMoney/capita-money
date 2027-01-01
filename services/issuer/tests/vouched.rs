@@ -462,3 +462,16 @@ fn switched_off_it_is_not_there() {
         .unwrap()
         .contains(&json!("vouched")));
 }
+
+/// The app signs the same (`app/tests/helper.test.mjs`).
+#[test]
+fn the_word_of_a_helper_is_the_one_the_app_signs() {
+    let word = challenge(
+        &helper_tag("0123abcd"),
+        &[0xc0; 32],
+        &[0x11; 32],
+        1_830_000_000,
+    );
+    let kept: Value = serde_json::from_str(include_str!("helper-word.json")).unwrap();
+    assert_eq!(kept["challenge"], hex(&word));
+}
