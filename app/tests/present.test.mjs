@@ -14,9 +14,11 @@ const claim = { issuer: 0, serial: "0x" + "01".repeat(16), subject: "0x" + mine,
 const answer = (call) => ({ call, from: null, claim, signature: "0x" + "44".repeat(64) });
 const text = (bytes) => "0x" + K.hex(bytes);
 
-/** A chain that counts every action and then holds `after` ({ address: value }). */
-function chain(after) {
+let sent = null; // the last transaction
+/** A chain that counts every action and then holds `after` ({ address: value }); `before`: what it held all the time. */
+function chain(after, before = {}) {
   let nonce = 7;
+  sent = null;
   const kept = { node: "http://node", service: "http://service/", audience: "0x" + "c0".repeat(32), account: mine, opened: true, key };
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: () => JSON.stringify(kept), setItem() {}, removeItem() {} } });
   // Any signature does: ASN.1 of two small numbers.
@@ -24,12 +26,12 @@ function chain(after) {
   globalThis.fetch = async (url, init) => {
     const { method, params } = JSON.parse(init.body);
     let result = null;
-    if (method === "author_submitExtrinsic") { nonce++; result = "0x00"; }
+    if (method === "author_submitExtrinsic") { nonce++; sent = params[0]; result = "0x00"; }
     if (method === "state_getStorage") {
       const at = (address) => text(address) === params[0];
       if (at(C.at.nonce(K.fromHex(mine)))) result = `0x0${nonce}000000`;
       else if (at(C.at.capitaAccount(K.fromHex(mine)))) result = "0x01";
-      else if (nonce > 7) result = after[params[0]] ?? null;
+      else result = before[params[0]] ?? (nonce > 7 ? after[params[0]] ?? null : null);
     }
     return { ok: true, json: async () => ({ jsonrpc: "2.0", id: 1, result }) };
   };
@@ -40,12 +42,31 @@ const account = K.fromHex(mine);
 const held = (at) => { const b = new Uint8Array(4 + 16 + 32 + 32 + 1 + 1 + 1 + 1 + 1 + 8 + 1); b[85] = 2; new DataView(b.buffer).setBigUint64(89, BigInt(at), true); return text(b); };
 
 test("a refused move does not read as verified; one that waits or came at once does", async () => {
-  chain({});
+  const theirs = { [text(C.at.personAccount(K.fromHex("33".repeat(32))))]: "0x" + "55".repeat(32) };
+  chain({}, theirs);
   await assert.rejects(D.present(answer("credential.requestMove")), /did not accept/);
-  chain({ [text(C.at.moveOf(account))]: "0x" + "55".repeat(32) });
+  chain({ [text(C.at.moveOf(account))]: "0x" + "55".repeat(32) }, theirs);
   await D.present(answer("credential.requestMove"));
-  chain({ [text(C.at.credential(account))]: held(claim.issuedAt) });
+  chain({ [text(C.at.credential(account))]: held(claim.issuedAt) }, theirs);
   await D.present(answer("credential.requestMove"));
+});
+
+test("the ledger says whether an account moves here or a claim is presented, whatever the service believed", async () => {
+  const of = (n) => K.fromHex(n.repeat(32)), at = (n) => text(C.at.personAccount(of(n))), taken = { [text(C.at.credential(account))]: held(claim.issuedAt) };
+  const call = (name) => K.hex(C.claimCall({ ...answer(name), claim: { ...claim, replaces: "0x" + "66".repeat(32) } }));
+  const [present, move] = [call("credential.present"), call("credential.requestMove")];
+  for (const [kept, right] of [
+    [{}, present], // nobody holds the person: an earlier claim never arrived
+    [{ [at("33")]: "0x" + "55".repeat(32) }, move],
+    [{ [at("66")]: "0x" + "55".repeat(32) }, move], // known by the key of before
+    [{ [at("33")]: "0x" + mine }, present],
+    [{ [at("33")]: "0x" + "55".repeat(32), [text(C.at.movedTo(of("55")))]: "0x" + mine }, present], // it is here already
+    [{ [at("33")]: "0x" + "55".repeat(32), [text(C.at.movedTo(of("55")))]: "0x" + "77".repeat(32) }, move],
+  ]) for (const believed of ["credential.present", "credential.requestMove"]) {
+    chain(taken, kept);
+    await D.present({ ...answer(believed), claim: { ...claim, replaces: "0x" + "66".repeat(32) } });
+    assert.ok(sent.includes(right), `${believed} with ${JSON.stringify(kept)}`);
+  }
 });
 
 test("a claim counts when the chain holds this very claim for the account", async () => {

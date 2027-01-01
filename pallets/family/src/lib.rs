@@ -456,7 +456,7 @@ pub mod pallet {
         /// (rule 41, ADR 0060). A helper is verified by a document of their
         /// own. Doing it again renews the role from today.
         #[pallet::call_index(2)]
-        #[pallet::weight(T::DbWeight::get().reads_writes(4, 2))]
+        #[pallet::weight(T::DbWeight::get().reads_writes(7, 2))]
         pub fn accredit(
             origin: OriginFor<T>,
             who: T::AccountId,
@@ -489,7 +489,7 @@ pub mod pallet {
         /// by a document of their own, open the door to a claim without one.
         #[pallet::call_index(3)]
         #[pallet::weight(T::DbWeight::get()
-            .reads_writes(10, 4)
+            .reads_writes(u64::from(MAX_WORDS).saturating_add(12), 4)
             .saturating_add(Weight::from_parts(50_000_000, 0)))]
         pub fn vouch(origin: OriginFor<T>, who: T::AccountId) -> DispatchResult {
             let by = ensure_signed(origin)?;
@@ -509,7 +509,7 @@ pub mod pallet {
                 .day_number()
                 .ok_or(DispatchError::Other("clock outside the calendar"))?;
             let helper = Words::<T>::try_mutate(&who, |words| {
-                words.retain(|word| Self::fresh(word, now));
+                words.retain(|word| Self::counts(word, now));
                 ensure!(
                     words.iter().all(|word| word.by != name),
                     Error::<T>::AlreadyVouched
@@ -547,7 +547,7 @@ pub mod pallet {
         /// Whoever gave their word for somebody who is not real vouches for
         /// nobody any more, nor helps; or the board takes that back.
         #[pallet::call_index(4)]
-        #[pallet::weight(T::DbWeight::get().reads_writes(1, 3))]
+        #[pallet::weight(T::DbWeight::get().reads_writes(4, 3))]
         pub fn bar(origin: OriginFor<T>, who: T::AccountId, barred: bool) -> DispatchResult {
             T::AccreditorOrigin::ensure_origin(origin)?;
             let who = T::Ledger::today(&who);
@@ -577,22 +577,21 @@ pub mod pallet {
             Helpers::<T>::get(name).is_some_and(|until| T::Ledger::now() < until)
         }
 
-        /// Whether a word still waits for the others.
-        fn fresh(word: &Word<T::AccountId>, now: u64) -> bool {
+        /// Whether a word still waits for the others: given just now, by
+        /// somebody not barred since, and a helper's only as long as the role
+        /// runs.
+        fn counts(word: &Word<T::AccountId>, now: u64) -> bool {
             now < word.at.saturating_add(T::VouchWithin::get())
+                && !Barred::<T>::contains_key(&word.by)
+                && (!word.helper || Self::in_office(&word.by))
         }
 
-        /// The words that count for `who` now, if they are enough: a helper
-        /// in office and as many others as the rules ask for, none of them
-        /// barred since.
+        /// The words that count for `who` now, if they are enough: a helper's
+        /// and as many others' as the rules ask for.
         fn stood_for(who: &T::AccountId) -> Option<BoundedVec<Word<T::AccountId>, MaxWords>> {
             let now = T::Ledger::now();
             let mut words = Words::<T>::get(who);
-            words.retain(|word| {
-                Self::fresh(word, now)
-                    && !Barred::<T>::contains_key(&word.by)
-                    && (!word.helper || Self::in_office(&word.by))
-            });
+            words.retain(|word| Self::counts(word, now));
             let others = words.iter().filter(|word| !word.helper).count();
             let enough = T::VouchingOn::get()
                 && others < words.len()

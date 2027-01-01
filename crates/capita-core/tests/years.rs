@@ -1035,6 +1035,7 @@ fn what_waits_for_the_document_follows_to_a_new_key() {
     };
     let plan = plan_move(&l.state, l.balance, &to, &l.list, &ONE, &att, now).unwrap();
     assert_eq!(plan.to.years.held, cents(5_200));
+    assert_eq!(plan.from.years.held, Amount::ZERO);
     // Moved with a document: it comes there.
     let att = document(1, born, now, 3 * YEAR);
     let plan = plan_move(&l.state, l.balance, &to, &l.list, &ONE, &att, now).unwrap();

@@ -63,9 +63,12 @@ const talk = (p) => async (command) => {
 
 /**
  * Waits for a card at the back of the phone, does `use(card)` while it lies
- * there, and lets it go. A card taken away too early: `code` "unread".
+ * there, and lets it go. A card taken away too early: `code` "unread". Once
+ * `stop` is aborted nothing begins any more, and what the card signed by then
+ * is thrown away.
  */
-export async function withCard(kind, use) {
+export async function withCard(kind, use, stop) {
+  const halt = () => { if (stop?.aborted) throw new DOMException("stopped", "AbortError"); };
   const p = plugin();
   if (!p) throw new CardFault("no-reader", t("This device cannot read cards."));
   const program = await KINDS[kind]();
@@ -73,10 +76,13 @@ export async function withCard(kind, use) {
     hold: t("Hold the card to the phone and keep it there."),
     done: t("You can take the card away."),
   };
+  halt();
   let ok = false;
   try {
     await ask(p.open({ program: program.PROGRAM, ...words }));
+    halt();
     const answer = await use(program.card(talk(p), CardFault));
+    halt();
     ok = true;
     return answer;
   } finally {

@@ -243,6 +243,7 @@ function word(who, by, helper) {
   const had = said.get(who) ?? Uint8Array.of(0);
   said.set(who, K.concat(Uint8Array.of(had[0] + 4), had.slice(1), by, u64(secs()), Uint8Array.of(helper && !had[0] ? 1 : 0)));
   storage.set(K.hex(familyAt.words(K.fromHex(who))), () => said.get(who));
+  if (helper && !had[0]) storage.set(K.hex(familyAt.helper(by)), () => u64(secs() + 365 * DAY)); // in office, or the word would not count
 }
 
 // ---------------------------------------------------------------- polls and petitions

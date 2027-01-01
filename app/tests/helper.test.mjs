@@ -37,6 +37,7 @@ test("helpers, words and what a card paid read as the runtime wrote them", () =>
   const V = json("./card-vectors.json"), who = H(V.who), helper = H(V.helper);
   for (const [key, entry] of [[at.family(helper), V.family], [at.helper(helper), V.helpers], [at.words(who), V.words], [at.cardSpent(who), V.cardSpent]]) assert.equal(h(key), entry.key);
   assert.equal(h(at.vouched(who)), V.vouched);
+  assert.equal(h(at.barred(H(V.member))), V.barred);
   assert.equal(decodeHelper(H(V.helpers.value)), V.until);
   assert.equal(decodeHelper(null), 0);
   assert.deepEqual(decodeWords(H(V.words.value)), V.said);
@@ -79,7 +80,10 @@ function phone({ helper = true, rules = { ...RULES, card: { ...RULES.card, on: t
   const cents = (id) => C.decodeBalance(get(C.at.balance(id))) ?? 0;
   const me = H(ME);
   if (helper) put(at.helper(me), u64(NOW + 60));
+  let waits = null;
   async function carry(bytes) {
+    if (w.late) { [w.late, waits] = [false, bytes]; return; }
+    if (waits) { const first = waits; waits = null; await carry(first); }
     const [id, key] = [bytes.slice(2, 34), bytes.slice(34, 68)];
     const call = bytes.slice(68, -73), last = new DataView(bytes.buffer, bytes.byteOffset + bytes.length - 73, 8);
     const [nonce, seen] = [last.getUint32(0, true), last.getUint32(4, true)];
@@ -115,6 +119,11 @@ function phone({ helper = true, rules = { ...RULES, card: { ...RULES.card, on: t
   globalThis.Capacitor = { Plugins: { CapitaCard: softReader(async () => w.lie) } };
   const D = {
     current: () => ({ audience: "0x" + AUDIENCE }), account: () => me, read: async (key) => get(key), fit: async () => {},
+    addressed: async (id, answer) => {
+      const holder = get(C.at.personAccount(H(answer.claim.subjectRef.slice(2))));
+      const moves = holder && h(holder) !== h(id);
+      return { ...answer, call: moves ? "credential.requestMove" : "credential.present", from: moves ? "0x" + h(holder) : null };
+    },
     justMade: async () => ({ number: w.block - 1, hash: hashOf(w.block - 1) }),
     act: async (call, title) => {
       w.acts.push(title); w.sent.push(h(call));
@@ -126,7 +135,8 @@ function phone({ helper = true, rules = { ...RULES, card: { ...RULES.card, on: t
   };
   w.cents = (id, n) => (n === undefined ? cents(id) : put(C.at.balance(id), u64(n)));
   w.put = put;
-  w.shop = cards({ D, withCard: (use) => withCard("openpgp", use), rules, now: () => w.clock });
+  w.shopOf = (stop) => cards({ D, withCard: (use) => withCard("openpgp", use, stop), rules, now: () => w.clock });
+  w.shop = w.shopOf();
   return w;
 }
 
@@ -175,6 +185,34 @@ test("a payment whose answer got lost is not made twice", async () => {
   w.offline = null;
   assert.equal((await shop.pay(now, ben, 300, PIN, "Pay")).cents, 4400);
   assert.equal(w.cents(H(ben)), 600);
+});
+
+test("another payment that arrives in the place of this one is not called paid", async () => {
+  const w = phone(), { shop } = w, [ann, ben] = ["41".repeat(32), "42".repeat(32)];
+  w.lie = softCard();
+  w.cents((await shop.begin(PIN, "Open")).id, 5000);
+  const person = await shop.read();
+  w.late = true; // it waits somewhere on the way
+  await assert.rejects(shop.pay(person, ann, 1000, PIN, "Pay"), { code: "not-carried" });
+  await assert.rejects(shop.pay(person, ben, 500, PIN, "Pay"), { code: "counted" });
+  assert.deepEqual([w.cents(H(ann)), w.cents(H(ben))], [1000, 0]);
+});
+
+test("whoever leaves the screen before the card was there pays nothing", async () => {
+  const w = phone(), ben = "42".repeat(32), card = softCard();
+  w.lie = card;
+  w.cents((await w.shop.begin(PIN, "Open")).id, 5000);
+  const person = await w.shop.read(), sent = w.sent.length, seen = card.state.seen.length;
+  const gone = new AbortController();
+  gone.abort();
+  await assert.rejects(w.shopOf(gone.signal).pay(person, ben, 100, PIN, "Pay"), { name: "AbortError" });
+  assert.deepEqual([w.sent.length, card.state.seen.length], [sent, seen], "the card was not even read");
+  // Left while the card lay there: what it signed is not sent.
+  const while_ = new AbortController(), send = card.send;
+  card.send = (apdu) => { while_.abort(); return send(apdu); };
+  await assert.rejects(w.shopOf(while_.signal).pay(person, ben, 100, PIN, "Pay"), { name: "AbortError" });
+  assert.equal(w.sent.length, sent);
+  assert.equal(w.cents(H(ben)), 0);
 });
 
 test("a card whose account never opened goes on from there", async () => {
@@ -249,6 +287,11 @@ test("words for somebody without a document: from this phone, from a card, each 
   neighbour = await shop.look(neighbour.key);
   w.refuses = true;
   await assert.rejects(shop.vouchWith(neighbour, who, PIN, "Word"), { code: "not-carried" });
+  // Nor does a helper's word count once the role is over, or anybody's who is barred.
+  w.put(at.helper(H(ME)), K.u64le(NOW));
+  assert.deepEqual(await shop.words(who), { helper: false, others: 1, mine: false, done: false });
+  w.put(at.barred(neighbour.id), new Uint8Array(0));
+  assert.equal((await shop.words(who)).others, 0);
   // A day later the words count no more, and each can be said again.
   w.clock += 86400;
   assert.deepEqual(await shop.words(who), { helper: false, others: 0, mine: false, done: false });
@@ -271,12 +314,20 @@ test("a verification reaches the account of the card only if the ledger holds it
   claim.born = "1950-05-17";
   assert.notEqual(birth, claim.born);
   const sent = w.sent.length;
-  await assert.rejects(shop.present(person, answer, PIN, "Verify"), { code: "other-birthday" });
+  await assert.rejects(shop.present(person, answer, PIN, "Verify"), { code: "other-birthday", born: birth });
   assert.equal(w.sent.length, sent);
+  // The same where the account of a lost card moves here, whatever the service said of it.
+  const old = H("88".repeat(32));
+  w.put(C.at.personAccount(H("33".repeat(32))), old);
+  w.put(C.at.capitaAccount(old), account("verified, has paid"));
+  await assert.rejects(shop.present(person, answer, PIN, "Verify"), { code: "other-birthday" });
+  w.put(C.at.personAccount(H("33".repeat(32))), person.id);
   claim.born = birth;
-  person = await shop.present(person, answer, PIN, "Verify");
-  assert.equal(person.level, 2);
-  // A document corrects it.
+  assert.equal((await shop.present(person, answer, PIN, "Verify")).level, 2);
+  // A document corrects it. Presented twice, after an answer that got lost, it does no harm.
   Object.assign(claim, { born: "1950-05-17", level: 2 });
-  await shop.present(person, answer, PIN, "Verify");
+  w.offline = "after";
+  await assert.rejects(shop.present(person, answer, PIN, "Verify"), TypeError);
+  w.offline = null;
+  assert.equal((await shop.present(person, answer, PIN, "Verify")).level, 2);
 });

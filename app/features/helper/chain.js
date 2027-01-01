@@ -17,6 +17,8 @@ export const at = Object.freeze({
   helper: (name) => mapKey("Family", "Helpers", name),
   words: (who) => mapKey("Family", "Words", who),
   vouched: (who) => mapKey("Family", "Vouched", who),
+  /** Something, if this member vouches for nobody any more. */
+  barred: (name) => mapKey("Family", "Barred", name),
   cardSpent: (account) => mapKey("Keys", "CardSpent", account),
 });
 

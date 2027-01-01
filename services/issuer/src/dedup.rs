@@ -368,12 +368,20 @@ pub trait FaceStore: Send {
     /// The store failed.
     fn open_case(&mut self, case: Case) -> Result<Case, String>;
 
-    /// Closes a case with the board's verdict on every print it matched.
-    /// `None` if there is no open case of that number.
+    /// Closes a case with the board's verdict: everybody it matched is
+    /// somebody else, or `one` of them (a person key; needed if there are
+    /// several) is the same person and the others are not. `None` if there
+    /// is no open case of that number.
     ///
     /// # Errors
-    /// The store failed.
-    fn decide(&mut self, id: &str, verdict: Verdict, at: u64) -> Result<Option<Case>, String>;
+    /// The store failed, or `one` is missing or no match of the case.
+    fn decide(
+        &mut self,
+        id: &str,
+        verdict: Verdict,
+        one: Option<&str>,
+        at: u64,
+    ) -> Result<Option<Case>, String>;
 
     /// What the board decided about two person keys, if anything.
     ///
@@ -439,11 +447,33 @@ mod lists {
         pairs: &mut Vec<Pair>,
         id: &str,
         verdict: Verdict,
+        one: Option<&str>,
         at: u64,
-    ) -> Option<Case> {
-        let place = cases.iter().position(|c| c.id == id)?;
+    ) -> Result<Option<Case>, String> {
+        let Some(place) = cases.iter().position(|c| c.id == id) else {
+            return Ok(None);
+        };
+        let matches = cases.get(place).map_or(&[][..], |case| &case.matches);
+        // Nobody is two people at once: with twins, or an account too many,
+        // the board says which one it means.
+        let one = match (verdict, one, matches) {
+            (Verdict::Different, _, _) => None,
+            (Verdict::Same, Some(one), _) if matches.iter().any(|m| m.person == one) => {
+                Some(one.to_owned())
+            }
+            (Verdict::Same, None, [only]) => Some(only.person.clone()),
+            (Verdict::Same, Some(_), _) => return Err("that is no match of this case".into()),
+            (Verdict::Same, None, _) => {
+                return Err("several matches: name the account it is the same as".into())
+            }
+        };
         let case = cases.remove(place);
         for found in &case.matches {
+            let verdict = if one.as_deref() == Some(found.person.as_str()) {
+                Verdict::Same
+            } else {
+                Verdict::Different
+            };
             let (a, b) = ordered(&case.person, &found.person);
             pairs.retain(|p| !(p.a == a && p.b == b));
             pairs.push(Pair {
@@ -453,7 +483,7 @@ mod lists {
                 at,
             });
         }
-        Some(case)
+        Ok(Some(case))
     }
 
     pub fn verdict(pairs: &[Pair], x: &str, y: &str) -> Option<Verdict> {
@@ -527,14 +557,21 @@ impl FaceStore for MemoryFaceStore {
         Ok(lists::open(&mut self.cases, case))
     }
 
-    fn decide(&mut self, id: &str, verdict: Verdict, at: u64) -> Result<Option<Case>, String> {
+    fn decide(
+        &mut self,
+        id: &str,
+        verdict: Verdict,
+        one: Option<&str>,
+        at: u64,
+    ) -> Result<Option<Case>, String> {
         Ok(lists::decide(
             &mut self.cases,
             &mut self.pairs,
             id,
             verdict,
+            one,
             at,
-        ))
+        )?)
     }
 
     fn verdict(&self, x: &str, y: &str) -> Result<Option<Verdict>, String> {
@@ -791,12 +828,18 @@ impl FaceStore for FileFaceStore {
         Ok(case)
     }
 
-    fn decide(&mut self, id: &str, verdict: Verdict, at: u64) -> Result<Option<Case>, String> {
+    fn decide(
+        &mut self,
+        id: &str,
+        verdict: Verdict,
+        one: Option<&str>,
+        at: u64,
+    ) -> Result<Option<Case>, String> {
         let _lock = self.lock(true)?;
         let (cases_file, pairs_file) = (self.dir.join("cases.jsonl"), self.dir.join("pairs.jsonl"));
         let mut cases: Vec<Case> = read_lines(&cases_file)?;
         let mut pairs: Vec<Pair> = read_lines(&pairs_file)?;
-        let decided = lists::decide(&mut cases, &mut pairs, id, verdict, at);
+        let decided = lists::decide(&mut cases, &mut pairs, id, verdict, one, at)?;
         if decided.is_some() {
             // The verdict first: a power cut in between leaves the case
             // open with its verdict known, and deciding again is harmless.
@@ -936,9 +979,9 @@ impl Dedup {
         Ok(print.cosine(&kept) >= self.same_person)
     }
 
-    /// The people without a document who look like `person`, leaving out
-    /// those the board found to be somebody else: nobody is led to the
-    /// account of their twin.
+    /// The people without a document who look like `person`: the one the
+    /// board found to be them, or else all but those it found to be somebody
+    /// else. Nobody is led to the account of their twin.
     ///
     /// # Errors
     /// The store failed.
@@ -948,13 +991,17 @@ impl Dedup {
         for entry in self.store.group(&group)? {
             let theirs = self.key.open(&entry.person, &group, &entry.print)?;
             let likeness = print.cosine(&theirs);
-            if likeness >= self.same_person
-                && self.store.verdict(person, &entry.person)? != Some(Verdict::Different)
-            {
-                found.push(Match {
-                    person: entry.person,
-                    likeness,
-                });
+            if likeness < self.same_person {
+                continue;
+            }
+            let like = Match {
+                person: entry.person,
+                likeness,
+            };
+            match self.store.verdict(person, &like.person)? {
+                Some(Verdict::Different) => {}
+                Some(Verdict::Same) => return Ok(vec![like]),
+                None => found.push(like),
             }
         }
         Ok(found)
@@ -996,7 +1043,14 @@ impl Dedup {
             if likeness < self.same_person {
                 continue;
             }
-            match self.store.verdict(person, &entry.person)? {
+            // What the board said of them under the key of before counts too.
+            let mut said = self.store.verdict(person, &entry.person)?;
+            for before in earlier {
+                if said.is_none() {
+                    said = self.store.verdict(before, &entry.person)?;
+                }
+            }
+            match said {
                 Some(Verdict::Different) => {}
                 Some(Verdict::Same) => return Ok(Outcome::Double),
                 None => matches.push(Match {

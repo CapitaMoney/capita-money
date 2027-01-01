@@ -538,6 +538,24 @@ fn a_word_ends_with_the_trust_in_who_gave_it() {
     });
 }
 
+#[test]
+fn the_word_of_a_helper_whose_role_ended_makes_room_for_another_helper() {
+    new_test_ext().execute_with(|| {
+        let (was, help, ann, ben) = (helper(1), helper(2), parent(3), parent(4));
+        let old = acct(50);
+        for by in [&was, &ann, &ben] {
+            assert_ok!(vouch(by, &old));
+        }
+        assert_ok!(Family::accredit(root(), was, false));
+        assert!(!admits(&old));
+        assert_ok!(vouch(&help, &old));
+        assert!(crate::Words::<Test>::get(&old)
+            .iter()
+            .any(|word| word.by == help && word.helper));
+        assert!(admits(&old));
+    });
+}
+
 /// The board reads the account somebody had then, not the one of today.
 #[test]
 fn whoever_moved_on_is_barred_by_any_of_their_accounts() {

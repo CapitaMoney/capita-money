@@ -327,6 +327,22 @@ export async function ensureOpen() {
 }
 
 /**
+ * `answer` of the identity service with the call that is right for the account
+ * `id` now. The service does not learn whether an earlier claim ever arrived;
+ * the ledger knows: while another account holds the person, that one moves
+ * here (`from`), else the claim is presented.
+ */
+export async function addressed(id, answer) {
+  let holder = null;
+  for (const person of [answer.claim.subjectRef, answer.claim.replaces]) {
+    if (person && !holder) holder = await read(C.at.personAccount(K.fromHex(person.replace(/^0x/, ""))));
+  }
+  for (let n = 0, next; holder && n < 64 && (next = await read(C.at.movedTo(holder))); n++) holder = next;
+  const moves = !!holder && K.hex(holder) !== K.hex(id);
+  return { ...answer, call: moves ? "credential.requestMove" : "credential.present", from: moves ? "0x" + K.hex(holder) : null };
+}
+
+/**
  * Presents an identity service's claim (`credential.present` or `requestMove`).
  * `face`: what the check saw of the person, for the looks that open votes;
  * kept only when the chain took the claim for this account.
@@ -335,6 +351,7 @@ export async function present(answer, face = null, late = false) {
   // The signed name for the chat comes with the claim and stays here: no chain sees it (ADR 0032).
   if (answer.nameCard && answer.claim.subject.replace(/^0x/, "") === saved.account) { saved.nameCard = answer.nameCard.replace(/^0x/, ""); keep(); }
   await ensureOpen();
+  answer = await addressed(account(), answer);
   await act(C.claimCall(answer), "Confirm your verification");
   // `act` only knows that the chain counted the action. What the chain made
   // of it shows in its state: the claim lies with this account, or the

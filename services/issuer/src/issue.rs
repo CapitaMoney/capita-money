@@ -978,7 +978,14 @@ impl<K: KeyService, S: Store> Service<K, S> {
         let Found {
             key, tag, record, ..
         } = found;
-        let paid = record.and_then(|record| record.ticket);
+        let (paid, said) = record.map_or((None, None), |record| (record.ticket, record.replaces));
+        let replaces = match said {
+            Some(said) if replaces.is_none() => Some(
+                unhex_n::<32>(&said)
+                    .ok_or_else(|| Refusal::Store("record with a malformed person key".into()))?,
+            ),
+            _ => replaces,
+        };
         let ticket = match &self.settings.payment {
             Payment::Off => None,
             Payment::Tickets { .. } if again.is_some() => paid,
@@ -1046,6 +1053,7 @@ impl<K: KeyService, S: Store> Service<K, S> {
             namesake_tag: tag,
             ticket,
             helper,
+            replaces: replaces.map(|old| hex(&old)),
             check: check.map(|check| Done::new(check, action, replaces)),
         })?;
         let name_card = match &person {

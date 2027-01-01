@@ -394,6 +394,7 @@ fn the_app_reads_cards_and_words_as_the_runtime_wrote_them() {
             "said": words.iter().map(|w| serde_json::json!({
                 "by": hex(w.by.as_ref()), "at": w.at, "helper": w.helper,
             })).collect::<Vec<_>>(),
+            "barred": hex(&pallet_capita_family::Barred::<Runtime>::hashed_key_for(&member)),
             "vouched": hex(&Vouched::<Runtime>::hashed_key_for(&who)),
             "cardSpent": read(pallet_capita_keys::CardSpent::<Runtime>::hashed_key_for(&who)),
             "spent": { "day": day, "cents": paid },

@@ -1643,6 +1643,10 @@ fn the_apps_calls_and_storage_addresses_are_the_runtimes() {
         bytes(&at["movedTo"])
     );
     assert_eq!(
+        pallet_capita::PersonAccount::<Runtime>::hashed_key_for(PersonId(raw)),
+        bytes(&at["personAccount"])
+    );
+    assert_eq!(
         pallet_capita::ParamsCount::<Runtime>::hashed_key().to_vec(),
         bytes(&at["rulesCount"])
     );

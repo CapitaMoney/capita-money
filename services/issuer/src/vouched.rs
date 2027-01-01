@@ -157,16 +157,13 @@ impl<K: KeyService, S: Store> Service<K, S> {
         person_key(self.person_key_service(), &data, 0).map_err(Refusal::Key)
     }
 
-    /// The claim last issued for `account`, if its person is still there and
-    /// nobody but others stood for them.
+    /// The claim last issued for `account`, if nobody but others stood for
+    /// its person. They may have asked for a move since that never happened
+    /// – a card found again; whose account it is says the chain.
     fn vouched_record(&self, account: &str) -> Option<Record> {
         self.store()
             .by_account(account)
             .filter(|record| record.proof == VIA_VOUCHED)
-            .filter(|record| {
-                let last = self.store().by_person(&record.person);
-                last.is_some_and(|last| last.account == account)
-            })
     }
 
     /// Issues the claim for somebody without a document, or says why not.
@@ -244,6 +241,7 @@ impl<K: KeyService, S: Store> Service<K, S> {
             namesake_tag: None,
             ticket,
             helper: Some(ask.helper),
+            replaces: None,
             check: None,
         })?;
         Ok(Issued {

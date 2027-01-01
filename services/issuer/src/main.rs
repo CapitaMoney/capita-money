@@ -36,8 +36,8 @@
 //!                                                    the held case of the person a document names
 //! capita-issuer <configuration file> case-of 0x<account>
 //!                                                    the held case of somebody without a document (ADR 0195)
-//! capita-issuer <configuration file> decide <case> same|different
-//!                                                    the board's verdict after the video call
+//! capita-issuer <configuration file> decide <case> same [0x<account>]|different
+//!                                                    the board's verdict after the video call; of several matches, which one
 //! capita-issuer <configuration file> forget 0x<account>
 //!                                                    forget the face print of a closed account
 //! ```
@@ -63,7 +63,7 @@ use capita_issuer::store::Store;
 use capita_issuer::{hex, unhex_n};
 use capita_person_key::canonical::{Date, Name};
 
-const USAGE: &str = "usage: capita-issuer <configuration file> [key | desk | revoke 0x<serial> | trust-list <file.ml> | namesakes | namesake-of <family name> <given names> <YYYY-MM-DD> | namesake 0x<account> different|same [0x<other account>] | cases | case-of <family name> <given names> <YYYY-MM-DD> | case-of 0x<account> | decide <case> same|different | forget 0x<account>]";
+const USAGE: &str = "usage: capita-issuer <configuration file> [key | desk | revoke 0x<serial> | trust-list <file.ml> | namesakes | namesake-of <family name> <given names> <YYYY-MM-DD> | namesake 0x<account> different|same [0x<other account>] | cases | case-of <family name> <given names> <YYYY-MM-DD> | case-of 0x<account> | decide <case> same [0x<account>]|different | forget 0x<account>]";
 
 /// A day as `YYYY-MM-DD`.
 fn day(secs: u64) -> String {
@@ -388,12 +388,24 @@ fn run() -> Result<(), String> {
             let key = key.map_err(|e| e.to_string())?;
             let dedup = service.dedup().ok_or(NO_DEDUP)?;
             match dedup.store().cases()?.into_iter().find(|c| c.person == key) {
-                Some(case) => println!(
-                    "case {}  held since {}  {} match(es)",
-                    case.id,
-                    day(case.opened),
-                    case.matches.len()
-                ),
+                Some(case) => {
+                    println!(
+                        "case {}  held since {}  {} match(es)",
+                        case.id,
+                        day(case.opened),
+                        case.matches.len()
+                    );
+                    for found in case.matches {
+                        println!(
+                            "  likeness {:.3}  account {}",
+                            found.likeness,
+                            service
+                                .store()
+                                .by_person(&found.person)
+                                .map_or_else(|| "?".into(), |r| format!("0x{}", r.account))
+                        );
+                    }
+                }
                 None => println!("no verification of this person is held"),
             }
             Ok(())
@@ -404,16 +416,28 @@ fn run() -> Result<(), String> {
                 .as_deref()
                 .and_then(Verdict::from_word)
                 .ok_or(USAGE)?;
+            let one = match args.next() {
+                Some(text) => Some(
+                    service
+                        .store()
+                        .by_account(&account(Some(&text))?)
+                        .ok_or("no claim was issued for this account")?
+                        .person,
+                ),
+                None => None,
+            };
             let dedup = service.dedup_mut().ok_or(NO_DEDUP)?;
-            match dedup
-                .store_mut()
-                .decide(&case, verdict, capita_issuer::http::now())?
-            {
+            match dedup.store_mut().decide(
+                &case,
+                verdict,
+                one.as_deref(),
+                capita_issuer::http::now(),
+            )? {
                 Some(_) => println!(
                     "case {case}: {} – {}",
                     verdict.as_str(),
                     match verdict {
-                        Verdict::Same => "a new verification of this person is refused; the account that exists stays (rule 21)",
+                        Verdict::Same => "a second account is refused; who lost the first one says so at the next verification, and it moves (rule 21)",
                         Verdict::Different => "the person may verify again now; this pair is not held again",
                     }
                 ),

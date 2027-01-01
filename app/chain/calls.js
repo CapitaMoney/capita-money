@@ -200,6 +200,8 @@ export const at = Object.freeze({
   /** The Capita an account has reserved for kudos (`decodeReserved`). */
   reserved: (account) => mapKey("Kudos", "Open", account),
   movedTo: (account) => mapKey("Capita", "MovedTo", account),
+  /** The account a verified person holds, by their person key. */
+  personAccount: (person) => mapKey("Capita", "PersonAccount", person),
   // the versions of the rules: how many, and each by its position (ADR 0043)
   rulesCount: () => prefix("Capita", "ParamsCount"),
   rulesVersion: (index) => concat(prefix("Capita", "ParamsVersions"), twox64(dayBytes(index)), dayBytes(index)),

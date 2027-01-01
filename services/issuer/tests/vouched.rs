@@ -224,8 +224,13 @@ fn one_face_gets_one_account() {
     assert_eq!(moved["call"], "credential.requestMove");
     assert_eq!(moved["from"], format!("0x{}", hex(&ANN)));
     assert_eq!(moved["claim"]["subjectRef"], first["claim"]["subjectRef"]);
-    // The account they left belongs to nobody new.
+    // Back on the old card: the same person. Whether the account ever moved
+    // says the chain, which takes nobody back into an account they left.
     let (status, old) = check(&app, &maker, ANN, &face);
+    assert_eq!(status, 200, "{old}");
+    assert_eq!(old["claim"]["subjectRef"], first["claim"]["subjectRef"]);
+    // It belongs to nobody new.
+    let (status, old) = check(&app, &maker, ANN, &unit_print(4, 5));
     assert_eq!(
         (status, old["error"].as_str()),
         (422, Some("account-of-another-person")),
@@ -266,7 +271,7 @@ fn decide(app: &TestApp, verdict: Verdict) {
     app.with_service_mut(|s| {
         let store = s.dedup_mut().unwrap().store_mut();
         let case = store.cases().unwrap()[0].id.clone();
-        store.decide(&case, verdict, NOW).unwrap();
+        store.decide(&case, verdict, None, NOW).unwrap();
     });
 }
 
@@ -354,7 +359,74 @@ fn a_document_at_last_takes_over_the_account() {
     assert_eq!(prints_without_a_document(&app), 0);
     let (status, again) = passport(&app, &maker, ANN, &face);
     assert_eq!(status, 200, "{again}");
-    assert!(again["claim"]["replaces"].is_null());
+    // Said every time: the service never learns whether the first claim
+    // reached the chain.
+    assert_eq!(again["claim"]["replaces"], before["claim"]["subjectRef"]);
+}
+
+/// A claim that never reached the chain is no dead end: the next one says
+/// the same, for a move, for the document, and back on the old card.
+#[test]
+fn a_claim_that_got_lost_is_made_out_again() {
+    let maker = Maker::new();
+    let app = service(&maker, "vouched-lost-claim");
+    let face = unit_print(0, 1);
+    let (_, first) = check(&app, &maker, ANN, &face);
+    let person = &first["claim"]["subjectRef"];
+    // A new card, and back to the old one: the same person on both.
+    let (_, asked) = check(&app, &maker, BEN, &face);
+    assert_eq!(says(&app, &asked, true).1["claim"]["subjectRef"], *person);
+    for who in [BEN, ANN, BEN] {
+        let (status, again) = check(&app, &maker, who, &face);
+        assert_eq!(status, 200, "{again}");
+        assert_eq!(again["claim"]["subjectRef"], *person);
+    }
+    // A document on a third phone, and its claim is lost as well.
+    let third = [3; 32];
+    let (_, asked) = passport(&app, &maker, third, &face);
+    let (_, lost) = says(&app, &asked, true);
+    assert_eq!(lost["claim"]["replaces"], *person);
+    let (status, again) = passport(&app, &maker, third, &face);
+    assert_eq!(status, 200, "{again}");
+    assert_eq!(again["claim"]["subjectRef"], lost["claim"]["subjectRef"]);
+    assert_eq!(again["claim"]["replaces"], *person);
+}
+
+/// Of two who look alike the board names the one it is.
+#[test]
+fn a_twin_with_a_new_card_gets_their_own_account() {
+    let maker = Maker::new();
+    let app = service(&maker, "vouched-twin-moves");
+    let face = unit_print(0, 1);
+    check(&app, &maker, ANN, &face);
+    says(&app, &check(&app, &maker, BEN, &face).1, false);
+    decide(&app, Verdict::Different);
+    let (_, twin) = check(&app, &maker, BEN, &face);
+    let person = twin["claim"]["subjectRef"].as_str().unwrap().to_owned();
+    // The twin's card is lost; on the new one both fit.
+    let third = [3; 32];
+    let (_, held) = check(&app, &maker, third, &face);
+    assert_eq!(held["error"], "held", "{held}");
+    app.with_service_mut(|s| {
+        let store = s.dedup_mut().unwrap().store_mut();
+        let case = store.cases().unwrap()[0].clone();
+        assert_eq!(case.matches.len(), 2);
+        let one = person.trim_start_matches("0x");
+        // Which one: the board has to say.
+        assert!(store.decide(&case.id, Verdict::Same, None, NOW).is_err());
+        assert!(store
+            .decide(&case.id, Verdict::Same, Some("00"), NOW)
+            .is_err());
+        store
+            .decide(&case.id, Verdict::Same, Some(one), NOW)
+            .unwrap()
+            .unwrap();
+    });
+    let (_, asked) = check(&app, &maker, third, &face);
+    let (status, moved) = says(&app, &asked, true);
+    assert_eq!(status, 200, "{moved}");
+    assert_eq!(moved["call"], "credential.requestMove");
+    assert_eq!(moved["claim"]["subjectRef"], person.as_str());
 }
 
 #[test]

@@ -6,7 +6,8 @@
 //
 // Every action is signed for the turn (nonce) the account had when the person
 // was read: tried again after the network was gone it is the same turn, and
-// the ledger takes one of the two at most. Nobody pays twice.
+// the ledger takes one of the two at most. Nobody pays twice. What does no
+// harm twice – fetching, a verification – is signed for the turn of now.
 import * as C from "../../chain/calls.js";
 import * as K from "../../chain/keys.js";
 import { at, decodeCardSpent, decodeHelper, decodeWords, vouchCall } from "./chain.js";
@@ -43,15 +44,15 @@ export function cards({ D, withCard, rules = RULES, now = () => Date.now() / 100
     const [balance, state, spent, moving] = await Promise.all(
       [C.at.balance(id), C.at.capitaAccount(id), at.cardSpent(id), C.at.moveOf(id)].map(D.read));
     const account = C.decodeAccount(state), cents = C.decodeBalance(balance) ?? 0;
-    const day = Math.floor(now() / 86400);
+    const spentCents = decodeCardSpent(spent, Math.floor(now() / 86400));
     // What may be sent: nothing while the account is locked or in its first
     // week, not what came before a document (ADR 0120).
     const open = account?.status === "active" && account.heldUntil === null;
     const free = open ? Math.max(0, cents - Math.max(0, account.years.lockedCents - account.carriedCents)) : 0;
     return {
       key, id, hex: K.hex(id), nonce, account, cents, level: levelOf(account), until: account?.levelUntil ?? null,
-      waitsCents: account?.years.heldCents ?? 0,
-      payCents: Math.min(free, Math.max(0, rules.card.dailyLimitCents - decodeCardSpent(spent, day))),
+      waitsCents: account?.years.heldCents ?? 0, spentCents,
+      payCents: Math.min(free, Math.max(0, rules.card.dailyLimitCents - spentCents)),
       movesAt: moving ? C.decodeAccount(await D.read(C.at.capitaAccount(moving)))?.moveUntil ?? null : null,
     };
   }
@@ -113,9 +114,9 @@ export function cards({ D, withCard, rules = RULES, now = () => Date.now() / 100
   // What an own operation did shows in the number of moves (core/device.js,
   // moved): the person after, `came` true if it did something.
   async function moved(person, call, pin, title) {
-    const before = (await look(person.key)).account?.moves ?? 0;
+    const { account, spentCents } = await look(person.key);
     const after = await carry(person, call, pin, title);
-    return { ...after, came: (after.account?.moves ?? 0) > before };
+    return { ...after, came: (after.account?.moves ?? 0) > (account?.moves ?? 0), spentBefore: spentCents };
   }
 
   /** Pays `cents` to the account `to` (hex). */
@@ -125,23 +126,26 @@ export function cards({ D, withCard, rules = RULES, now = () => Date.now() / 100
     await D.fit(K.fromHex(to), false, title);
     const after = await moved(person, C.transfer(K.fromHex(to), cents), pin, title);
     if (!after.came) throw fail("not-paid");
+    // Another sum went out today: a payment sent before this one arrived in its place.
+    if (after.spentCents !== after.spentBefore + cents && after.spentCents !== cents) throw fail("counted");
     return after;
   }
 
   /** Fetches what is due; `came` false if nothing was. */
   async function claim(person, pin, title) {
     await D.fit(person.id, true, title);
-    return moved(person, C.claim(), pin, title);
+    return moved(await look(person.key), C.claim(), pin, title);
   }
 
   /** Brings the answer of the identity service to the account of the card. */
-  async function present(person, answer, pin, title) {
+  async function present(person, said, pin, title) {
+    const answer = await D.addressed(person.id, said);
     // Without a document the date of birth stays what it was; the ledger refuses another.
     if (answer.claim.level < 2) {
-      const was = C.decodeAccount(await D.read(C.at.capitaAccount(answer.from ? K.fromHex(answer.from.replace(/^0x/, "")) : person.id)))?.born;
-      if (was && was !== answer.claim.born) throw fail("other-birthday");
+      const born = C.decodeAccount(await D.read(C.at.capitaAccount(answer.from ? K.fromHex(answer.from.slice(2)) : person.id)))?.born;
+      if (born && born !== answer.claim.born) throw Object.assign(fail("other-birthday"), { born });
     }
-    const after = await carry(person, C.claimCall(answer), pin, title);
+    const after = await carry(await look(person.key), C.claimCall(answer), pin, title);
     const held = C.decodeCredential(await D.read(C.at.credential(person.id)));
     const here = held?.issuedAt === answer.claim.issuedAt;
     if (!here && !(answer.call === "credential.requestMove" && after.movesAt)) throw fail("not-taken");
@@ -152,8 +156,11 @@ export function cards({ D, withCard, rules = RULES, now = () => Date.now() / 100
   async function words(who) {
     const id = K.fromHex(who);
     const [said, stand, family] = await Promise.all([at.words(id), at.vouched(id), at.family(D.account())].map(D.read));
-    const waits = (w) => w.at + rules.vouching.withinSecs > now();
-    const list = stand ? decodeWords(stand) : decodeWords(said).filter(waits), me = K.hex(family ?? D.account());
+    // What counts is what the ledger will count (`Family::counts`).
+    const counts = async (w) => w.at + rules.vouching.withinSecs > now() && (await D.read(at.barred(K.fromHex(w.by)))) === null
+      && (!w.helper || decodeHelper(await D.read(at.helper(K.fromHex(w.by)))) > now());
+    const all = decodeWords(stand ?? said), good = stand ? all : await Promise.all(all.map(counts));
+    const list = all.filter((w, i) => good[i]), me = K.hex(family ?? D.account());
     return {
       helper: list.some((w) => w.helper), others: list.filter((w) => !w.helper).length,
       mine: list.some((w) => w.by === me), done: !!stand,

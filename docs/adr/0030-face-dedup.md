@@ -27,7 +27,7 @@ One line per person in the file of the birthday group: the person key, the seale
 Likeness at or above `identity.face_dedup_same_person` (a rule since ADR 0045, start 50 %): the verification is **held** – nothing is signed, no ticket is used. The person reads: „your verification needs a short check by a person before it counts; please contact …“ (HTTP 409, `held`). The person sees no number and no id (diary 16): the board finds the case from the document it is shown.
 
 The board, after a video call with both documents (as the 2nd check of diary 15):
-- `decide <case> same` – one person: the new verification is refused from then on (`double-account`), the account that exists stays (diary 21).
+- `decide <case> same [0x<account>]` – one person: the new verification is refused from then on (`double-account`), the account that exists stays (diary 21). With several matches the board names the one it is; the others count as somebody else.
 - `decide <case> different` – twins, a lookalike, an error of the model: the pair is never held for each other again; the person verifies again and passes.
 
 While a case of a person is open, that person stays held; asking again opens no second case. The board's commands run beside the service: every reading and every change of the face store takes a lock.
@@ -35,7 +35,7 @@ While a case of a person is open, that person stays held; asking again opens no 
 ```text
 capita-issuer <configuration> cases                      the verifications held, oldest first
 capita-issuer <configuration> case-of <family> <given> <YYYY-MM-DD>
-capita-issuer <configuration> decide <case> same|different
+capita-issuer <configuration> decide <case> same [0x<account>]|different
 capita-issuer <configuration> forget 0x<account>
 ```
 
