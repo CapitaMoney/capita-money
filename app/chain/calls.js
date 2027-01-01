@@ -150,6 +150,27 @@ export function claimCall(answer) {
   );
 }
 
+/** How the ledger numbers a person: by the realm of the service and the key the service gives them (`person_bytes`). */
+export const personOf = (realm, ref) => blake2b(concat(enc.encode("capita-person-v1"), Uint8Array.of(realm >>> 24, (realm >>> 16) & 255, (realm >>> 8) & 255, realm & 255), ref));
+
+/**
+ * `answer` of the identity service with the call that is right for the account
+ * `id` now. The service does not learn whether an earlier claim ever arrived;
+ * the ledger knows (`read`): while another account holds the person, that one
+ * moves here (`from`), else the claim is presented.
+ */
+export async function addressed(read, id, answer) {
+  const { claim } = answer, service = decodeIssuer(await read(at.issuer(claim.issuer)));
+  if (!service) return answer; // no service the ledger knows: it says so itself
+  let holder = null;
+  for (const ref of [claim.subjectRef, claim.replaces]) {
+    if (ref && !holder) holder = await read(at.personAccount(personOf(service.realm, fromHex(ref.replace(/^0x/, "")))));
+  }
+  for (let n = 0, next; holder && n < 64 && (next = await read(at.movedTo(holder))); n++) holder = next;
+  const moves = !!holder && hex(holder) !== hex(id);
+  return { ...answer, call: moves ? "credential.requestMove" : "credential.present", from: moves ? "0x" + hex(holder) : null };
+}
+
 /** The number that says "step proven" in a claim: 1000 + the step's number (`StepKind::attribute`). */
 export const stepAttribute = (kind) => 1000 + STEPS.indexOf(kind);
 
@@ -200,7 +221,7 @@ export const at = Object.freeze({
   /** The Capita an account has reserved for kudos (`decodeReserved`). */
   reserved: (account) => mapKey("Kudos", "Open", account),
   movedTo: (account) => mapKey("Capita", "MovedTo", account),
-  /** The account a verified person holds, by their person key. */
+  /** The account a verified person holds, by their number (`personOf`). */
   personAccount: (person) => mapKey("Capita", "PersonAccount", person),
   // the versions of the rules: how many, and each by its position (ADR 0043)
   rulesCount: () => prefix("Capita", "ParamsCount"),
@@ -266,14 +287,18 @@ export function decodeKeys(bytes) {
 /** `Keys::Nonce` (missing = 0). */
 export const decodeNonce = (bytes) => (bytes ? new Reader(bytes).u32() : 0);
 
-/** `Credential::Issuers`: the Ed25519 keys of an identity service the ledger trusts now; none if it does not. */
-export function decodeIssuerKeys(bytes) {
-  // The state is the last byte: 0 = active.
-  if (!bytes?.length || bytes[bytes.length - 1] !== 0) return [];
+/** An entry of the ledger's list of identity services (`Credential::Issuers`): { keys, realm, active }; its Ed25519 keys. */
+export function decodeIssuer(bytes) {
+  if (!bytes?.length) return null;
   const r = new Reader(bytes);
   r.take(r.compact()); // its did
-  return Array.from({ length: r.compact() }, () => ({ kind: r.u8(), key: r.take(32) })).filter((k) => k.kind === 0).map((k) => k.key);
+  const keys = Array.from({ length: r.compact() }, () => ({ kind: r.u8(), key: r.take(32) })).filter((k) => k.kind === 0).map((k) => k.key);
+  // The state is the last byte: 0 = active.
+  return { keys, realm: r.u32(), active: bytes[bytes.length - 1] === 0 };
 }
+
+/** The keys of an identity service the ledger trusts now. */
+export const decodeIssuerKeys = (bytes) => { const service = decodeIssuer(bytes); return service?.active ? service.keys : []; };
 
 /** `Keys::HomeClaim`: { key, since } (seconds), or null. */
 export function decodeHomeClaim(bytes) {

@@ -15,6 +15,10 @@
   },
   "member": "f066e136f016b80cc6b4c3594614de03a378bb9c88a4b91b86e1dd488db5946a",
   "note": "Written by runtime/src/tests/cards.rs (the_app_reads_cards_and_words). Do not edit.",
+  "person": {
+    "key": "a548bbc39eb310c0d6ddd87476ff475b01cca87f9d73f2e1ebd8a5d22c3b49eb13594e23f0218f931fa908e0f601e8e9bd37873fdd3128adb926e9204c707d089e4160efb75c3084bb3346f95ec2b60c",
+    "subjectRef": "3333333333333333333333333333333333333333333333333333333333333333"
+  },
   "said": [
     {
       "at": 1800000000,
@@ -27,6 +31,10 @@
       "helper": false
     }
   ],
+  "service": {
+    "realm": 16909060,
+    "value": "e06469643a6b65793a7a364d6b71375059316351556d425a747a364239784e58666b515255386b3131337447784e4b33555778374a694d526d04009e5968b2e95ba9b2d2ef054e0561e6c56e8b003b8abdf35bb7eb258e2fd7b3e404030201020114e803e903eb03ec03ed030000"
+  },
   "spent": {
     "cents": 1250,
     "day": 20819

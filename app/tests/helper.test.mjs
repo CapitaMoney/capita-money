@@ -33,6 +33,7 @@ test("the rules are those of rules/alpha.toml, and everything is off", () => {
   assert.deepEqual([card.on, vouching.on], [false, false]);
 });
 
+const { service } = json("./card-vectors.json"); // an identity service as the ledger lists it
 test("helpers, words and what a card paid read as the runtime wrote them", () => {
   const V = json("./card-vectors.json"), who = H(V.who), helper = H(V.helper);
   for (const [key, entry] of [[at.family(helper), V.family], [at.helper(helper), V.helpers], [at.words(who), V.words], [at.cardSpent(who), V.cardSpent]]) assert.equal(h(key), entry.key);
@@ -119,11 +120,7 @@ function phone({ helper = true, rules = { ...RULES, card: { ...RULES.card, on: t
   globalThis.Capacitor = { Plugins: { CapitaCard: softReader(async () => w.lie) } };
   const D = {
     current: () => ({ audience: "0x" + AUDIENCE }), account: () => me, read: async (key) => get(key), fit: async () => {},
-    addressed: async (id, answer) => {
-      const holder = get(C.at.personAccount(H(answer.claim.subjectRef.slice(2))));
-      const moves = holder && h(holder) !== h(id);
-      return { ...answer, call: moves ? "credential.requestMove" : "credential.present", from: moves ? "0x" + h(holder) : null };
-    },
+    addressed: (id, answer) => C.addressed(D.read, id, answer),
     justMade: async () => ({ number: w.block - 1, hash: hashOf(w.block - 1) }),
     act: async (call, title) => {
       w.acts.push(title); w.sent.push(h(call));
@@ -318,10 +315,11 @@ test("a verification reaches the account of the card only if the ledger holds it
   assert.equal(w.sent.length, sent);
   // The same where the account of a lost card moves here, whatever the service said of it.
   const old = H("88".repeat(32));
-  w.put(C.at.personAccount(H("33".repeat(32))), old);
+  w.put(C.at.issuer(0), H(service.value));
+  w.put(C.at.personAccount(C.personOf(service.realm, H("33".repeat(32)))), old);
   w.put(C.at.capitaAccount(old), account("verified, has paid"));
   await assert.rejects(shop.present(person, answer, PIN, "Verify"), { code: "other-birthday" });
-  w.put(C.at.personAccount(H("33".repeat(32))), person.id);
+  w.put(C.at.personAccount(C.personOf(service.realm, H("33".repeat(32)))), person.id);
   claim.born = birth;
   assert.equal((await shop.present(person, answer, PIN, "Verify")).level, 2);
   // A document corrects it. Presented twice, after an answer that got lost, it does no harm.

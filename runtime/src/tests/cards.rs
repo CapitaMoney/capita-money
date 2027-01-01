@@ -378,6 +378,11 @@ fn the_app_reads_cards_and_words_as_the_runtime_wrote_them() {
         let (day, paid) = (20_819_u32, 1_250_u64);
         pallet_capita_keys::CardSpent::<Runtime>::insert(&who, (day, paid));
         let words = Words::<Runtime>::get(&who);
+        let (realm, subject) = (capita_credential::types::Realm(0x0102_0304), SubjectRef([0x33; 32]));
+        let service = capita_credential::types::Issuer {
+            realm,
+            ..crate::genesis_config_presets::dev_issuer()
+        };
         let read = |key: Vec<u8>| {
             let value = sp_io::storage::get(&key).unwrap();
             serde_json::json!({ "key": hex(&key), "value": hex(&value) })
@@ -399,6 +404,14 @@ fn the_app_reads_cards_and_words_as_the_runtime_wrote_them() {
             "cardSpent": read(pallet_capita_keys::CardSpent::<Runtime>::hashed_key_for(&who)),
             "spent": { "day": day, "cents": paid },
             "vouch": hex(&RuntimeCall::from(vouch(&who)).encode()),
+            // How the ledger numbers a person, and where it says whose account it is.
+            "service": { "realm": realm.0, "value": hex(&service.encode()) },
+            "person": {
+                "subjectRef": hex(&subject.0),
+                "key": hex(&pallet_capita::PersonAccount::<Runtime>::hashed_key_for(
+                    capita_credential::check::person_id::<pallet_capita_credential::HostCrypto>(realm, &subject),
+                )),
+            },
         });
     });
     let made = serde_json::to_string_pretty(&made).unwrap() + "\n";

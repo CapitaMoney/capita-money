@@ -152,15 +152,17 @@ const half = new Date(Date.UTC(today.getUTCFullYear() - 30, today.getUTCMonth() 
 const born = half.toISOString().slice(0, 10);
 const age = ageAt(born, now * 1000);
 
-/** The identity service of the test chains verifies `who`; `who` presents the claim. */
-const verify = async (label, who) => {
+/** The identity service of the test chains verifies `who`; `who` presents the claim, or asks for a move: what the ledger needs. */
+const verify = async (label, who, subjectRef = "0x" + K.hex(crypto.getRandomValues(new Uint8Array(32)))) => {
   const claim = {
     issuer: 0, serial: "0x" + K.hex(crypto.getRandomValues(new Uint8Array(16))), subject: "0x" + K.hex(who.account),
-    subjectRef: "0x" + K.hex(crypto.getRandomValues(new Uint8Array(32))), replaces: null, level: 1, residence: null, born,
+    subjectRef, replaces: null, level: 1, residence: null, born,
     attributes: [], issuedAt: now - 30, expiresAt: now + 300 * 86400,
   };
   const answer = { call: "credential.present", claim, signature: "0x" + K.hex(new Uint8Array(signWith(null, signedBytes(claim), issuer))) };
-  await act(label, who, C.claimCall(answer));
+  const right = await C.addressed(read, who.account, answer);
+  await act(label, who, C.claimCall(right));
+  return right;
 };
 
 // the devices screen: open, verify (an account without a person links no
@@ -188,6 +190,19 @@ const verify = async (label, who) => {
   await until("no claim left", async () => C.decodeHomeClaim(await read(C.at.homeClaim(account))) === null);
   await act("the phone removes the laptop", phone, C.removeKeyRaw(laptopRaw));
   await until("one device left", async () => C.decodeKeys(await read(C.at.keys(account))).length === 1);
+}
+
+// a lost phone: the service does not know whether the first claim ever
+// arrived; the app asks the ledger who holds the person
+{
+  const phone = await device(), next = await device(), person = "0x" + "5e".repeat(32);
+  await openLedgerAccount("open the account of the phone that gets lost", phone);
+  sure("nobody holds the person: the claim is presented", (await verify("verify", phone, person)).call === "credential.present");
+  sure("presented again from the same account: still no move", (await verify("verify again", phone, person)).call === "credential.present");
+  await openLedgerAccount("open an account on the new phone", next);
+  const moved = await verify("the same person on the new phone", next, person);
+  sure("the ledger names the old account", moved.call === "credential.requestMove" && moved.from === "0x" + K.hex(phone.account));
+  await until("the old account is on its way", async () => K.hex((await read(C.at.moveOf(next.account))) ?? []) === K.hex(phone.account));
 }
 
 // the money screens (ADR 0027): a person is verified by the identity
