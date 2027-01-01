@@ -5,6 +5,8 @@
 // a rule is missing here.
 export const TOPICS = Object.freeze({
   "accredited-helpers": "Who may help with verifications",
+  "card-with-pin": "A card with a PIN for people without a phone",
+  "people-without-document": "People without an identity document",
   "one-way": "Only earned, never bought",
   "in-person": "Paying in person",
   "device-keys": "Device keys",

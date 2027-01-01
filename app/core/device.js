@@ -308,6 +308,12 @@ export async function act(call, title, last) {
   if (opening) { saved.opened = true; keep(); }
 }
 
+/** A block just made, the one before the newest: { number, hash }. Nobody knows its hash in advance (ADR 0195). */
+export async function justMade() {
+  const head = await rpc("chain_getHeader", []), number = parseInt(head.number, 16);
+  return number > 0 ? { number: number - 1, hash: K.fromHex(head.parentHash.replace(/^0x/, "")) } : { number: 0, hash: audience() };
+}
+
 /** Sends `call` as a transaction without signer (a ballot: no account, ADR 0035). */
 export async function submitBare(call) {
   await rpc("author_submitExtrinsic", ["0x" + K.hex(K.bareExtrinsic(call))]);
@@ -320,6 +326,9 @@ export async function ensureOpen() {
   if (!(await read(C.at.capitaAccount(account())))) throw new Error(t("The account was not opened."));
 }
 
+/** `C.addressed` for the ledger of this device: the call that is right for `id` now. */
+export const addressed = (id, answer) => C.addressed(read, id, answer);
+
 /**
  * Presents an identity service's claim (`credential.present` or `requestMove`).
  * `face`: what the check saw of the person, for the looks that open votes;
@@ -329,6 +338,7 @@ export async function present(answer, face = null, late = false) {
   // The signed name for the chat comes with the claim and stays here: no chain sees it (ADR 0032).
   if (answer.nameCard && answer.claim.subject.replace(/^0x/, "") === saved.account) { saved.nameCard = answer.nameCard.replace(/^0x/, ""); keep(); }
   await ensureOpen();
+  answer = await addressed(account(), answer);
   await act(C.claimCall(answer), "Confirm your verification");
   // `act` only knows that the chain counted the action. What the chain made
   // of it shows in its state: the claim lies with this account, or the
@@ -438,7 +448,7 @@ export async function rulesFor(entries) {
  * Anyone may do it for any account; nothing it is entitled to or owes
  * changes.
  */
-async function fit(id, accounted, title) {
+export async function fit(id, accounted, title) {
   for (let step = 0; step < 64; step++) {
     const state = C.decodeAccount(await read(C.at.capitaAccount(id)));
     const { list, first } = await rulesFor([{ account: state, accounted }]);
@@ -490,6 +500,21 @@ export const checkFor = (target) => ({
   helper: K.hex(target) === saved.account ? null : saved.account,
   trusted,
 });
+
+/**
+ * This account's word at the identity service, for the occasion `tag`
+ * (`Signed` of services/issuer/src/didit.rs). Only the key the account began
+ * with can give it: the service asks no chain.
+ */
+export async function wordFor(tag, title) {
+  if (saved.account !== K.hex(K.accountOf(myKey()))) throw new Error(t("Please use the device your account began on."));
+  const at = Math.floor(Date.now() / 1000);
+  const proof = await prove(K.serviceChallenge(tag, audience(), account(), at), title);
+  return {
+    key: saved.key.raw, at, signature: K.hex(proof.signature),
+    ...(proof.kind === "passkey" ? { authenticator_data: K.hex(proof.authenticatorData), client_data_json: K.hex(proof.clientDataJSON) } : {}),
+  };
+}
 
 // ---------------------------------------------------------------- the face print of this phone (ADR 0053)
 // What the last document check of this account saw: the print of the chip
@@ -566,7 +591,10 @@ export const libraryCode = (box, mark) => `capita:library?b=${box}&h=${mark}&s=$
 export const payCode = (name, cents = null) =>
   `capita:pay?a=${saved.account}&s=${encodeURIComponent(saved.service)}&n=${encodeURIComponent(name ?? "")}${cents ? `&c=${cents}` : ""}`;
 
-/** Reads a scanned code: { what: "verify"|"link"|"library"|"pay"|"demo", ... } or null. */
+/** The code of somebody without a document, for who knows them and gives their word (ADR 0195): their account (hex). */
+export const vouchCode = (who) => `capita:vouch?a=${who}&s=${encodeURIComponent(saved.service)}`;
+
+/** Reads a scanned code: { what: "verify"|"link"|"library"|"vouch"|"pay"|"demo", ... } or null. */
 export function readCode(text) {
   let u;
   try { u = new URL(text); } catch { return null; }
@@ -582,6 +610,7 @@ export function readCode(text) {
   }
   if (what === "link" && /^[0-9a-f]{32}$/.test(box)) return { what, box, sameService };
   if (what === "library" && [box, q.get("h") ?? ""].every((v) => /^[0-9a-f]{32}$/.test(v))) return { what, box, mark: q.get("h"), sameService };
+  if (what === "vouch" && /^[0-9a-f]{64}$/.test(q.get("a") ?? "")) return { what, account: q.get("a"), sameService };
   if (what === "pay" && /^[0-9a-f]{64}$/.test(q.get("a") ?? "")) {
     const cents = /^[1-9]\d{0,8}$/.test(q.get("c") ?? "") ? Number(q.get("c")) : null;
     return { what, account: q.get("a"), name: q.get("n") ?? "", cents, sameService };

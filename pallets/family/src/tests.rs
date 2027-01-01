@@ -7,7 +7,7 @@ use frame_support::{assert_noop, assert_ok};
 use sp_runtime::AccountId32;
 
 use crate::mock::*;
-use crate::{child_account, Children, Error, FamilyOf};
+use crate::{child_account, Children, Error, FamilyOf, Helpers};
 
 const SIGNATURE: Signature = Signature::Ed25519([0; 64]);
 /// Six years old in January 2027.
@@ -336,11 +336,15 @@ fn a_claim_without_a_face_check_asks_only_for_the_accounts_of_children() {
         assert_ok!(add(&mum, &kid, SIX));
         let to = child(2, 0);
         let (small, grown) = (Some(SIX), Some((1990, 1, 1)));
+        let six = capita_core::types::Date::new(SIX.0, SIX.1, SIX.2).unwrap();
+        Children::<Test>::insert(&to, (parent(2), six));
         assert!(Family::may_ask(&kid, &claim(&to, 1, small)));
         // one of six who was verified on a phone of their own before
         assert!(Family::may_ask(&acct(5), &claim(&to, 1, small)));
         assert!(!Family::may_ask(&acct(5), &claim(&to, 1, grown)));
         assert!(!Family::may_ask(&acct(5), &claim(&to, 1, None)));
+        // and only into the account of a child: nobody would stand for them
+        assert!(!Family::may_ask(&kid, &claim(&acct(6), 1, small)));
         assert!(Family::may_ask(&acct(5), &claim(&acct(6), 2, grown)));
     });
 }
@@ -378,5 +382,290 @@ fn a_child_that_is_gone_or_never_came_holds_nobody_back() {
             s.levels.remove(&kid);
         });
         assert!(!Family::leads(&mum));
+    });
+}
+
+// --------------------------------------------- helpers' terms and vouching
+
+const DAY: u64 = 86_400;
+
+fn root() -> RuntimeOrigin {
+    RuntimeOrigin::root()
+}
+
+/// A helper in office.
+fn helper(n: u8) -> AccountId32 {
+    let who = parent(n);
+    assert_ok!(Family::accredit(root(), who.clone(), true));
+    who
+}
+
+fn vouch(by: &AccountId32, who: &AccountId32) -> DispatchResult {
+    Family::vouch(origin(by), who.clone())
+}
+
+/// Whether the chain would take a claim without a document for `who`.
+fn admits(who: &AccountId32) -> bool {
+    Family::admit(who, &claim(who, 1, Some((1950, 1, 1))))
+}
+
+#[test]
+fn the_role_of_a_helper_ends_unless_it_is_renewed() {
+    new_test_ext().execute_with(|| {
+        let who = helper(1);
+        with(|s| s.now += 364 * DAY);
+        assert!(Family::is_helper(&who));
+        assert_ok!(Family::accredit(root(), who.clone(), true));
+        with(|s| s.now += 364 * DAY);
+        assert!(Family::is_helper(&who));
+        with(|s| s.now += DAY);
+        assert!(!Family::is_helper(&who));
+    });
+}
+
+#[test]
+fn a_helper_of_before_the_update_has_a_full_term() {
+    use frame_support::traits::{GetStorageVersion, OnRuntimeUpgrade, StorageVersion};
+    new_test_ext().execute_with(|| {
+        let who = helper(1);
+        let other = helper(2);
+        // As the runtime before wrote it: no value, and no version.
+        for who in [&who, &other] {
+            frame_support::storage::unhashed::put_raw(&Helpers::<Test>::hashed_key_for(who), &[]);
+        }
+        StorageVersion::new(0).put::<Family>();
+        assert!(!Family::is_helper(&who));
+        crate::migrations::Migrations::<Test>::on_runtime_upgrade();
+        assert_eq!(Family::on_chain_storage_version(), 1);
+        assert!(Family::is_helper(&who) && Family::is_helper(&other));
+        with(|s| s.now += 365 * DAY);
+        assert!(!Family::is_helper(&who));
+        // Once.
+        crate::migrations::Migrations::<Test>::on_runtime_upgrade();
+        assert!(!Family::is_helper(&who));
+    });
+}
+
+#[test]
+fn a_helper_and_two_others_open_the_door_for_somebody_without_a_document() {
+    new_test_ext().execute_with(|| {
+        let (help, ann, ben, old) = (helper(1), parent(2), parent(3), acct(50));
+        assert!(!admits(&old));
+        assert_ok!(vouch(&ann, &old));
+        assert_ok!(vouch(&ben, &old));
+        // Two who know the person, but no helper.
+        assert!(!admits(&old));
+        assert_ok!(vouch(&help, &old));
+        assert!(admits(&old));
+        // They stand for the person from now on, at every renewal.
+        let words = crate::Vouched::<Test>::get(&old).unwrap();
+        assert_eq!(words.len(), 3);
+        assert_eq!(words.iter().filter(|w| w.helper).count(), 1);
+        assert!(crate::Words::<Test>::get(&old).is_empty());
+        with(|s| s.now += 300 * DAY);
+        assert!(admits(&old));
+        // A lost card: a helper and two others give their word for the new
+        // one; then the person moves, and those who stood for them too.
+        let (new, cat) = (acct(51), parent(4));
+        let ask = claim(&new, 1, Some((1950, 1, 1)));
+        assert!(Family::may_go(&old, &ask) && !Family::may_ask(&old, &ask));
+        for by in [&help, &ben, &cat] {
+            assert!(!Family::may_ask(&old, &ask));
+            assert_ok!(vouch(by, &new));
+        }
+        assert!(Family::may_ask(&old, &ask));
+        Family::moved(&old, &new);
+        assert!(admits(&new) && !admits(&old));
+        assert_eq!(crate::Vouched::<Test>::get(&new).unwrap().len(), 4);
+        // A document frees them, if it says when the person was born.
+        assert!(!Family::admit(&new, &claim(&new, 2, None)));
+        assert!(Family::admit(&new, &claim(&new, 2, Some((1951, 1, 1)))));
+        assert!(crate::Vouched::<Test>::get(&new).is_none());
+    });
+}
+
+/// Every other age would be one more year of life to be paid.
+#[test]
+fn without_a_document_the_date_of_birth_stays() {
+    use capita_core::types::Date;
+    new_test_ext().execute_with(|| {
+        let (old, new) = (acct(50), acct(51));
+        let by = [helper(1), parent(2), parent(3)];
+        for by in &by {
+            assert_ok!(vouch(by, &old));
+        }
+        assert!(admits(&old));
+        with(|s| s.born.insert(old.clone(), Date::new(1950, 1, 1).unwrap()));
+        assert!(admits(&old));
+        for born in [None, Some((1949, 1, 1)), Some((1950, 1, 2))] {
+            assert!(!Family::admit(&old, &claim(&old, 1, born)), "{born:?}");
+        }
+        for by in &by {
+            assert_ok!(vouch(by, &new));
+        }
+        assert!(!Family::may_ask(&old, &claim(&new, 1, Some((1949, 1, 1)))));
+        assert!(Family::may_ask(&old, &claim(&new, 1, Some((1950, 1, 1)))));
+        // A passport corrects it.
+        assert!(Family::may_ask(&old, &claim(&new, 2, Some((1953, 1, 1)))));
+        // Whoever was born on a proven day is not vouched for as older.
+        with(|s| s.born.insert(new.clone(), Date::new(1953, 1, 1).unwrap()));
+        assert!(!admits(&new));
+    });
+}
+
+#[test]
+fn a_word_ends_with_the_trust_in_who_gave_it() {
+    new_test_ext().execute_with(|| {
+        let (help, ann, ben, old) = (helper(1), parent(2), parent(3), acct(50));
+        for by in [&help, &ann, &ben] {
+            assert_ok!(vouch(by, &old));
+        }
+        // Barred, and back again: each word counts as its giver does.
+        assert_ok!(Family::bar(root(), ann.clone(), true));
+        assert!(!admits(&old));
+        assert_ok!(Family::bar(root(), ann, false));
+        assert_ok!(Family::accredit(root(), help.clone(), false));
+        assert!(!admits(&old));
+        // No role for somebody barred.
+        assert_ok!(Family::bar(root(), help.clone(), true));
+        assert_noop!(
+            Family::accredit(root(), help.clone(), true),
+            Error::<Test>::Barred
+        );
+        assert_ok!(Family::bar(root(), help.clone(), false));
+        assert_ok!(Family::accredit(root(), help, true));
+        assert!(admits(&old));
+    });
+}
+
+#[test]
+fn the_word_of_a_helper_whose_role_ended_makes_room_for_another_helper() {
+    new_test_ext().execute_with(|| {
+        let (was, help, ann, ben) = (helper(1), helper(2), parent(3), parent(4));
+        let old = acct(50);
+        for by in [&was, &ann, &ben] {
+            assert_ok!(vouch(by, &old));
+        }
+        assert_ok!(Family::accredit(root(), was, false));
+        assert!(!admits(&old));
+        assert_ok!(vouch(&help, &old));
+        assert!(crate::Words::<Test>::get(&old)
+            .iter()
+            .any(|word| word.by == help && word.helper));
+        assert!(admits(&old));
+    });
+}
+
+/// The board reads the account somebody had then, not the one of today.
+#[test]
+fn whoever_moved_on_is_barred_by_any_of_their_accounts() {
+    new_test_ext().execute_with(|| {
+        let (first, second, third) = (helper(1), parent(2), parent(3));
+        for (from, to) in [(&first, &second), (&second, &third)] {
+            Family::moved(from, to);
+            with(|s| s.went.insert(from.clone(), to.clone()));
+        }
+        assert!(Family::is_helper(&third));
+        assert_ok!(Family::accredit(root(), first.clone(), false));
+        assert!(!Family::is_helper(&third));
+        assert_ok!(Family::accredit(root(), first, true));
+        assert!(Family::is_helper(&third));
+        assert_ok!(Family::bar(root(), second, true));
+        assert!(!Family::is_helper(&third));
+        assert_noop!(vouch(&third, &acct(50)), Error::<Test>::Barred);
+    });
+}
+
+#[test]
+fn two_helpers_are_a_helper_and_somebody_who_knows_the_person() {
+    new_test_ext().execute_with(|| {
+        let (one, two, ann, old) = (helper(1), helper(2), parent(3), acct(50));
+        assert_ok!(vouch(&one, &old));
+        assert_ok!(vouch(&two, &old));
+        assert!(!admits(&old));
+        assert_ok!(vouch(&ann, &old));
+        assert!(admits(&old));
+        // The second counted as a member: with their own number of the year.
+        assert_eq!(crate::VouchDays::<Test>::get(&two).len(), 1);
+        assert_eq!(crate::TakenIn::<Test>::get(&one).1, 1);
+    });
+}
+
+#[test]
+fn a_word_counts_once_and_not_for_ever() {
+    new_test_ext().execute_with(|| {
+        let (help, ann, ben, old) = (helper(1), parent(2), parent(3), acct(50));
+        assert_ok!(vouch(&ann, &old));
+        assert_noop!(vouch(&ann, &old), Error::<Test>::AlreadyVouched);
+        // Nor from a new phone of the same person.
+        let new = parent(4);
+        Family::moved(&ann, &new);
+        assert_noop!(vouch(&new, &old), Error::<Test>::AlreadyVouched);
+        with(|s| s.now += DAY);
+        assert_ok!(vouch(&ben, &old));
+        assert_ok!(vouch(&help, &old));
+        assert!(!admits(&old));
+        assert_ok!(vouch(&new, &old));
+        assert!(admits(&old));
+    });
+}
+
+#[test]
+fn who_may_vouch_and_for_whom() {
+    new_test_ext().execute_with(|| {
+        let (ann, old) = (parent(2), acct(50));
+        // Not verified by a document: nobody, or vouched for themselves.
+        assert_noop!(vouch(&acct(60), &old), Error::<Test>::ParentNotVerified);
+        with(|s| s.levels.insert(acct(61), 1));
+        assert_noop!(vouch(&acct(61), &old), Error::<Test>::ParentNotVerified);
+        // Not for oneself, a child, or somebody verified.
+        assert_noop!(vouch(&ann, &ann), Error::<Test>::NothingToVouch);
+        assert_noop!(vouch(&ann, &parent(3)), Error::<Test>::NothingToVouch);
+        assert_ok!(add(&ann, &child(2, 0), (2020, 1, 1)));
+        with(|s| s.levels.remove(&child(2, 0)));
+        assert_noop!(vouch(&ann, &child(2, 0)), Error::<Test>::NothingToVouch);
+        // A child needs nobody's word but the parent's.
+        assert!(admits(&child(2, 0)));
+        VouchingOn::set(&false);
+        assert_noop!(vouch(&ann, &old), Error::<Test>::VouchingOff);
+    });
+}
+
+#[test]
+fn so_many_a_year_and_a_helper_so_many_a_day() {
+    new_test_ext().execute_with(|| {
+        let (help, ann) = (helper(1), parent(2));
+        for n in 50..53 {
+            assert_ok!(vouch(&ann, &acct(n)));
+        }
+        assert_noop!(vouch(&ann, &acct(53)), Error::<Test>::TooManyVouched);
+        assert_ok!(vouch(&help, &acct(50)));
+        assert_ok!(vouch(&help, &acct(51)));
+        assert_noop!(vouch(&help, &acct(52)), Error::<Test>::TooManyVouched);
+        with(|s| s.now += DAY);
+        assert_ok!(vouch(&help, &acct(52)));
+        assert_noop!(vouch(&ann, &acct(53)), Error::<Test>::TooManyVouched);
+        with(|s| s.now += 364 * DAY);
+        assert_ok!(vouch(&ann, &acct(53)));
+    });
+}
+
+#[test]
+fn who_lied_never_vouches_again_nor_helps() {
+    new_test_ext().execute_with(|| {
+        let who = helper(1);
+        assert_noop!(
+            Family::bar(origin(&who), who.clone(), true),
+            sp_runtime::DispatchError::BadOrigin
+        );
+        assert_ok!(Family::bar(root(), who.clone(), true));
+        assert!(!Family::is_helper(&who));
+        assert_noop!(vouch(&who, &acct(50)), Error::<Test>::Barred);
+        // Not from a new phone either.
+        let new = parent(4);
+        Family::moved(&who, &new);
+        assert_noop!(vouch(&new, &acct(50)), Error::<Test>::Barred);
+        assert_ok!(Family::bar(root(), new.clone(), false));
+        assert_ok!(vouch(&new, &acct(50)));
     });
 }

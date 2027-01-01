@@ -46,6 +46,8 @@
 //!   there is an account. Off; no way to send a real mail is built.
 //! - [`didit`]: the backup check by a company, for people without a chip or
 //!   a checked phone (rule 26, ADR 0059).
+//! - [`vouched`]: people without any document, for whom a helper and others
+//!   give their word (ADR 0195). Off.
 //! - [`http`]: the interface for apps.
 
 #![forbid(unsafe_code)]
@@ -68,6 +70,7 @@ pub mod state_id;
 pub mod steps;
 pub mod store;
 pub mod trust;
+pub mod vouched;
 
 /// Bytes as lower-case hexadecimal text.
 #[must_use]

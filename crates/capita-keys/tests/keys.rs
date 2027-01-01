@@ -16,7 +16,7 @@
 
 use capita_keys::check::{verify_proof, Verify};
 use capita_keys::encoding::{
-    account_of, act_challenge, add_challenge, base64url, blake2_256, sha256,
+    account_of, act_challenge, add_challenge, base64url, blake2_256, carry_challenge, sha256,
 };
 use capita_keys::types::{Audience, DeviceKey, KeyError, PasskeyProof, Proof};
 use p256::ecdsa::signature::Signer;
@@ -218,6 +218,42 @@ fn hardware_keys_sign_what_the_app_signs() {
             &Proof::Hardware(signature)
         ),
         Err(KeyError::BadKey)
+    );
+}
+
+#[test]
+fn a_card_signs_through_one_phone_only() {
+    let v = vectors();
+    let audience = Audience(arr(text(&v, &["audience"])));
+    let remark = hex(text(&v, &["remark_call"]));
+    let public: [u8; 33] = arr(text(&v, &["card", "public"]));
+    let key = DeviceKey::Card(public);
+    assert!(key.on_card());
+    let account = account_of(&key);
+    assert_eq!(account.to_vec(), hex(text(&v, &["card", "account"])));
+    // The same point in a phone is another key and another account.
+    assert_ne!(account_of(&DeviceKey::Hardware(public)), account);
+
+    let carrier: [u8; 32] = arr(text(&v, &["card", "carrier"]));
+    let call = blake2_256(&remark);
+    // The first block: the chain's own name.
+    let seen = audience.0;
+    let challenge = carry_challenge(&audience, &account, &carrier, 0, &seen, &call);
+    assert_eq!(challenge.to_vec(), hex(text(&v, &["card", "challenge"])));
+    let proof = Proof::Card(arr(text(&v, &["card", "signature"])));
+    assert_eq!(check(&key, &challenge, &proof), Ok(()));
+    // Another phone, another turn, another time or the way without a phone: no.
+    for other in [
+        carry_challenge(&audience, &account, &[7; 32], 0, &seen, &call),
+        carry_challenge(&audience, &account, &carrier, 1, &seen, &call),
+        carry_challenge(&audience, &account, &carrier, 0, &[7; 32], &call),
+        act_challenge(&audience, &account, 0, &call),
+    ] {
+        assert_eq!(check(&key, &other, &proof), Err(KeyError::BadSignature));
+    }
+    assert_eq!(
+        check(&DeviceKey::Hardware(public), &challenge, &proof),
+        Err(KeyError::KindMismatch)
     );
 }
 

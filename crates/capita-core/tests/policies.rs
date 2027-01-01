@@ -95,6 +95,7 @@ fn rules(policy: Policies) -> IssuanceParams {
             signals: true,
         },
         years: YearsParams::off(),
+        unproven_age: IssuanceParams::off().unproven_age,
     }
 }
 

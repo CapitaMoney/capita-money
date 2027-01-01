@@ -23,7 +23,7 @@ export function rulesAt(rules, secs) {
 }
 
 /** The years of life of an account (ADR 0120); none in what a device kept from before. */
-const NO_YEARS = Object.freeze({ proven: [], paid: [], until: null, since: 0, lockedCents: 0 });
+const NO_YEARS = Object.freeze({ proven: [], paid: [], until: null, since: 0, lockedCents: 0, heldCents: 0 });
 const yearsOf = (account) => account?.years ?? NO_YEARS;
 const LAST_YEAR = 127;
 /** The years of life up to `upto` that were not paid yet. */
@@ -74,6 +74,15 @@ export function yearlyCap(issuance, age, country) {
   return cap === null ? gni : Math.min(cap, gni);
 }
 
+/**
+ * The age that counts at a verification `level`: as stated, or – while no
+ * document proves it (ADR 0195) – at most the lid of the rules.
+ */
+export function countedAge(issuance, level, age) {
+  const { lid, provenFrom } = issuance.unprovenAge ?? {};
+  return (lid ?? null) !== null && level < provenFrom ? Math.min(age, lid) : age;
+}
+
 /** What a birthday of `age` pays at `paidCents` per weighted year, in cents. */
 export function birthdayPayout(issuance, age, country, paidCents) {
   const cents = Number((BigInt(paidCents) * BigInt(ageWeight(issuance, age))) / PPM);
@@ -107,6 +116,9 @@ export const isLapsed = (view, now) => wasVerified(view) && levelAt(view.account
 
 /** What stays in the account until the document (ADR 0120), of what is there already. */
 export const lockedCents = (view) => Math.max(0, yearsOf(view?.account).lockedCents - (view?.account?.carriedCents ?? 0));
+
+/** What birthdays did not pay because no document proves the age: it comes with the document (ADR 0195). */
+export const waitsForDocument = (view) => yearsOf(view?.account).heldCents ?? 0;
 
 /** What may be sent: the balance without what waits for the document; nothing while the account is frozen or locked. */
 export const spendableCents = (view) => (view?.account?.status === "active" ? Math.max(0, view.cents - lockedCents(view)) : 0);
@@ -188,7 +200,7 @@ export function birthdaysDue(view, now) {
     const years = yearsOf(view.account);
     if (age > LAST_YEAR || years.paid.includes(age) || (years.until === null ? rules.years?.on : age <= years.until)) continue; // paid before, or childhood
     const paid = paidOf(numbersOf(view, dayOf(day))) ?? 0;
-    cents += birthdayPayout(rules, age, view.account.country, paid);
+    cents += birthdayPayout(rules, countedAge(rules, levelAt(view.account, day), age), view.account.country, paid);
   }
   return cents;
 }
@@ -230,7 +242,8 @@ function pastYears(view, now) {
       t = change;
       continue;
     }
-    if (levelAt(a, day) < rules.minLevel) break;
+    const level = levelAt(a, day);
+    if (level < rules.minLevel || countedAge(rules, level, left[0]) < left[0]) break; // the rest after the document
     const year = left.shift();
     due.push({ year, cents: birthdayPayout(rules, year, a.country, paidOf(numbersOf(view, dayOf(day))) ?? 0) });
     since = t = day;
@@ -260,6 +273,7 @@ export function nextPast(view, now) {
   if (!issuance.years.backPayDays) return null;
   const { until, since } = yearsOf(a);
   const [year] = unpaid(yearsOf(a), until);
+  if (countedAge(issuance, a.level, year) < year) return null; // it waits for the document
   // Members of a chain on which the years began later: not before that.
   let began = 0;
   for (const v of view.rules) if (v.validFrom * 1000 <= now) began = v.issuance.years?.on ? began || v.validFrom : 0;
@@ -330,7 +344,9 @@ export function nextBirthday(view, now) {
   const age = ageAt(a.born, now) + 1;
   const t = birthdayAt(a.born, age);
   const paid = paidOf(view.today) ?? 0;
-  return { t, age, cents: birthdayPayout(rulesAt(view.rules, t / 1000).issuance, age, a.country, paid) };
+  const { issuance } = rulesAt(view.rules, t / 1000);
+  // Without a verification now: as the next one will find it, with a document.
+  return { t, age, cents: birthdayPayout(issuance, countedAge(issuance, a.level || Infinity, age), a.country, paid) };
 }
 
 /** The birthdays since the verification ran out (or, before the first, since the account opened): [{ age, day (seconds) }]. */

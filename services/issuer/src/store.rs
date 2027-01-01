@@ -52,6 +52,11 @@ pub struct Record {
     /// count of checks per helper.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub helper: Option<String>,
+    /// The person key the claim replaced, hexadecimal. Every later claim
+    /// says it again: whether this one ever reached the chain, the service
+    /// does not learn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<String>,
     /// The check at the front desk it was for (ADR 0056), and what the
     /// holder was told to do.
     #[serde(default, skip_serializing_if = "Option::is_none")]

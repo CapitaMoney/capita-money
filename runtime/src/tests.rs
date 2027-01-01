@@ -15,6 +15,7 @@
 //! transactions through every check, and identity by credentials on the two
 //! Duniter pallets.
 
+mod cards;
 mod closing;
 mod corner;
 mod deciders;
@@ -260,6 +261,22 @@ fn claim(who: Sr25519Keyring, level: u8, serial: u8, days: u64) -> Claim {
     }
 }
 
+/// A helper and two others stand for `who`, who has no document (ADR 0195):
+/// claims of level 1 count for them.
+fn others_stand_for(who: &AccountId) {
+    use pallet_capita_family::Word;
+    let word = |n: u8| Word {
+        by: AccountId::new([n; 32]),
+        at: 0,
+        helper: n == 1,
+    };
+    let words = vec![word(1), word(2), word(3)];
+    pallet_capita_family::Vouched::<Runtime>::insert(
+        who,
+        frame_support::BoundedVec::truncate_from(words),
+    );
+}
+
 fn issuer_key() -> sp_core::ed25519::Pair {
     sp_core::ed25519::Pair::from_seed(&DEV_ISSUER_SEED)
 }
@@ -276,7 +293,7 @@ fn present(claim: Claim, name: Option<&str>) -> pallet_capita_credential::Call<R
 }
 
 /// Block 1: Bob opens an account; Charlie opens one and presents a claim
-/// of level 1 that is valid for two years – verification is not paid in
+/// of level 2 that is valid for two years – verification is not paid in
 /// Capita (rule 5 v0.33). Charlie is identity 2.
 fn charlie_is_verified() {
     start_block(1, 0);
@@ -285,7 +302,7 @@ fn charlie_is_verified() {
     assert_ok!(run(
         Charlie,
         1,
-        present(claim(Charlie, 1, 1, 730), Some("Charlie"))
+        present(claim(Charlie, 2, 1, 730), Some("Charlie"))
     ));
     end_block();
 }
@@ -708,7 +725,7 @@ fn the_rules_run_on_the_chain_from_opening_to_claim() {
         let attestation = Attestation {
             replaces: None,
             person: PersonId([7; 32]),
-            level: VerificationLevel(1),
+            level: VerificationLevel(2),
             residence: None,
             born: None,
             attributes: vec![],
@@ -779,7 +796,7 @@ fn a_person_becomes_a_member_by_presenting_a_claim() {
         // the rules know a person and a level; nothing else about Charlie
         let state = pallet_capita::Accounts::<Runtime>::get(core_id(Charlie)).unwrap();
         assert!(state.person.is_some());
-        assert_eq!(level(Charlie), 1);
+        assert_eq!(level(Charlie), 2);
 
         // the level opens the ladder step: one hour at 1 cent per minute
         start_block(2, 6);
@@ -796,11 +813,11 @@ fn a_person_becomes_a_member_by_presenting_a_claim() {
         // Dave: the claim of somebody else is of no use, …
         assert_ok!(run(Dave, 0, pallet_capita::Call::open {}));
         assert_eq!(
-            run(Dave, 1, present(claim(Charlie, 1, 2, 730), None)),
+            run(Dave, 1, present(claim(Charlie, 2, 2, 730), None)),
             Err(pallet_capita_credential::Error::<Runtime>::NotSubject.into())
         );
         // … one made out to Dave about the person Charlie is none either, …
-        let mut second = claim(Dave, 1, 3, 730);
+        let mut second = claim(Dave, 2, 3, 730);
         second.subject_ref = SubjectRef(Charlie.public().0);
         assert_eq!(
             run(Dave, 2, present(second, None)),
@@ -833,15 +850,15 @@ fn a_person_becomes_a_member_by_presenting_a_claim() {
         // such names are reserved, and a name is taken once
         let taken = String::from_utf8(derived_name(&Bob.to_account_id()).0).unwrap();
         assert_eq!(
-            run(Bob, 1, present(claim(Bob, 1, 5, 30), Some(&taken))),
+            run(Bob, 1, present(claim(Bob, 2, 5, 30), Some(&taken))),
             Err(DispatchError::Other("names starting with 0x are reserved"))
         );
         assert_eq!(
-            run(Bob, 2, present(claim(Bob, 1, 5, 30), Some("Charlie"))),
+            run(Bob, 2, present(claim(Bob, 2, 5, 30), Some("Charlie"))),
             Err(pallet_identity::Error::<Runtime>::IdtyNameAlreadyExist.into())
         );
         assert_eq!(
-            run(Bob, 3, present(claim(Bob, 1, 5, 30), Some("no spaces"))),
+            run(Bob, 3, present(claim(Bob, 2, 5, 30), Some("no spaces"))),
             Err(pallet_identity::Error::<Runtime>::IdtyNameInvalid.into())
         );
         assert_eq!(Identity::identity_index_of(Bob.to_account_id()), None);
@@ -855,7 +872,7 @@ fn a_claim_needs_an_open_account() {
     dev().execute_with(|| {
         start_block(1, 0);
         assert_eq!(
-            run(Dave, 0, present(claim(Dave, 1, 1, 30), None)),
+            run(Dave, 0, present(claim(Dave, 2, 1, 30), None)),
             Err(pallet_capita::Error::<Runtime>::NoAccount.into())
         );
         assert_eq!(Identity::identities_count(), 1);
@@ -883,7 +900,7 @@ fn a_membership_that_runs_out_takes_the_level_until_renewed() {
         assert_ok!(run(Charlie, 2, pallet_capita_credential::Call::renew {}));
         assert!(Membership::is_member(&2));
         assert_eq!(status(2), IdtyStatus::Member);
-        assert_eq!(level(Charlie), 1);
+        assert_eq!(level(Charlie), 2);
         end_block();
 
         // A renewal before the membership ran out extends it.
@@ -988,7 +1005,7 @@ fn an_identity_service_takes_a_claim_back_or_is_struck_off() {
         assert!(!Membership::is_member(&3));
         assert_eq!(level(Dave), 0);
         assert_eq!(
-            run(Charlie, 5, present(claim(Charlie, 1, 3, 30), None)),
+            run(Charlie, 5, present(claim(Charlie, 2, 3, 30), None)),
             Err(pallet_capita_credential::Error::<Runtime>::IssuerNotActive.into())
         );
         end_block();
@@ -1071,7 +1088,7 @@ fn a_revoked_identity_freezes_the_account_and_no_identity_moves_to_another_key()
         // refused. The account can move to a new key after a new
         // verification (rules diary 15).
         assert_eq!(
-            run(Charlie, 4, present(claim(Charlie, 1, 2, 30), None)),
+            run(Charlie, 4, present(claim(Charlie, 2, 2, 30), None)),
             Err(DispatchError::Other("identity revoked"))
         );
         // root can reopen the account by hand
@@ -1218,7 +1235,7 @@ fn a_refused_move_returns_the_account_to_the_old_key() {
         let state = pallet_capita::Accounts::<Runtime>::get(core_id(Charlie)).unwrap();
         assert_eq!(state.status, AccountStatus::Active);
         assert!(state.person.is_some());
-        assert_eq!(level(Charlie), 1);
+        assert_eq!(level(Charlie), 2);
         assert_eq!(level(Dave), 0);
         assert!(pallet_capita_credential::Moves::<Runtime>::get(&charlie).is_none());
         assert_ok!(run(Charlie, 3, pallet_capita::Call::claim {}));
@@ -1263,7 +1280,7 @@ fn a_taken_name_does_not_hold_a_move_up() {
 
         start_block(3, 3_606);
         assert_ok!(run(Eve, 0, pallet_capita::Call::open {}));
-        assert_ok!(run(Eve, 1, present(claim(Eve, 1, 3, 365), Some("Karla"))));
+        assert_ok!(run(Eve, 1, present(claim(Eve, 2, 3, 365), Some("Karla"))));
         end_block();
 
         skip_to(10);
@@ -1316,7 +1333,7 @@ fn a_lost_key_is_replaced_by_verifying_again() {
         assert_ok!(run(Dave, 2, request_move(again)));
         // nothing moved yet, and not before the waiting time is over
         assert_eq!(Identity::identity_index_of(&charlie), Some(2));
-        assert_eq!(level(Charlie), 1);
+        assert_eq!(level(Charlie), 2);
         assert_eq!(
             run(
                 Bob,
@@ -1626,6 +1643,10 @@ fn the_apps_calls_and_storage_addresses_are_the_runtimes() {
         bytes(&at["movedTo"])
     );
     assert_eq!(
+        pallet_capita::PersonAccount::<Runtime>::hashed_key_for(PersonId(raw)),
+        bytes(&at["personAccount"])
+    );
+    assert_eq!(
         pallet_capita::ParamsCount::<Runtime>::hashed_key().to_vec(),
         bytes(&at["rulesCount"])
     );
@@ -1760,6 +1781,7 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
                 "until": state.years.until,
                 "since": state.years.since.secs(),
                 "lockedCents": state.years.locked.cents(),
+                "heldCents": state.years.held.cents(),
             },
         })
     }
@@ -1833,6 +1855,10 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
                             "fullFrom": i.years.full_from.name(),
                             "backPayDays": i.years.back_pay_days,
                             "nextYearDays": i.years.next_year_days,
+                        },
+                        "unprovenAge": {
+                            "lid": i.unproven_age.lid,
+                            "provenFrom": i.unproven_age.proven_from.0,
                         },
                     },
                     "claimWindow": p.claim_window.secs(),
@@ -2011,6 +2037,20 @@ fn the_app_reads_the_ledger_as_the_runtime_wrote_it() {
             &list,
             &[birthday + 5],
         ));
+        // Somebody older whom others stand for: no document proves the age
+        // (ADR 0195), the birthday counts up to the lid.
+        let mut stood_for = pallet_capita::Accounts::<Runtime>::get(core_id(Charlie)).unwrap();
+        let full = due(&stood_for, &list, birthday + 5);
+        stood_for.level = VerificationLevel(1);
+        stood_for.years.held = Amount::from_cents(700);
+        let lid = due(&stood_for, &list, birthday + 5);
+        assert!(0 < lid && lid < full || list[0].issuance.age_group.working.age_lid.is_some());
+        accounts.push(json!({
+            "name": "others stand for them, no document",
+            "balance": { "bytes": hex(&capita_core::types::Balance::from_cents(700).encode()), "cents": 700 },
+            "account": { "bytes": hex(&stood_for.encode()), "view": account_view(&stood_for) },
+            "due": [{ "at": birthday + 5, "cents": lid }],
+        }));
         // The birthday: Charlie claims; the money is there, nothing is due.
         let before = balance(Charlie);
         let expected = due(
@@ -2298,7 +2338,7 @@ fn a_key_without_a_person_only_opens_an_account_and_presents_its_claim() {
         start_block(2, DAY);
         assert_eq!(Quota::left(&dave), Some(NewKeyPerDay::get()));
         let nonce = NewKeyPerDay::get();
-        assert_ok!(run(Dave, nonce, present(claim(Dave, 1, 9, 30), None)));
+        assert_ok!(run(Dave, nonce, present(claim(Dave, 2, 9, 30), None)));
         assert_eq!(Quota::left(&dave), Some(PersonPerDay::get() - 1));
         assert!(pool(signed(Dave, nonce + 1, remark())).is_ok());
         assert_ok!(run(Dave, nonce + 1, remark()));
@@ -2498,7 +2538,7 @@ fn the_quota_stands_at_the_actions_of_device_keys_too() {
             subject: id,
             subject_ref: SubjectRef([7; 32]),
             replaces: None,
-            level: VerificationLevel(1),
+            level: VerificationLevel(2),
             residence: None,
             born: None,
             attributes: vec![],
@@ -2624,7 +2664,7 @@ fn four_are_verified() {
         assert_ok!(run(
             who,
             1,
-            present(claim(who, 1, serial, 730), Some(&name))
+            present(claim(who, 2, serial, 730), Some(&name))
         ));
         end_block();
     }
@@ -3075,6 +3115,7 @@ fn a_parent_leads_the_account_of_a_child_until_its_own_check() {
     };
     dev().execute_with(|| {
         start_block(1, 0);
+        others_stand_for(&Bob.to_account_id());
         for (who, level) in [(Bob, 1), (Charlie, document)] {
             assert_ok!(run(who, 0, pallet_capita::Call::open {}));
             assert_ok!(run(who, 1, present(claim(who, level, level, 730), None)));
@@ -3197,6 +3238,8 @@ fn a_secret_poll_on_the_test_chain() {
     dev().execute_with(|| {
         charlie_is_verified();
         start_block(2, 6);
+        others_stand_for(&Charlie.to_account_id());
+        assert_ok!(run(Charlie, 2, present(claim(Charlie, 1, 3, 730), None)));
         assert!(!pallet_capita_ballot::VerifyingKey::<Runtime>::get().is_empty());
         let secret = secret_from(&[7; 64]);
         let mine = Field32::of(&commitment(&poseidon(), &secret));
@@ -3207,8 +3250,17 @@ fn a_secret_poll_on_the_test_chain() {
             Err(pallet_capita_ballot::Error::<Runtime>::NotAPerson.into())
         );
         let level = capita_rules::alpha::DOCUMENT_LEVEL;
-        assert_ok!(run(Charlie, 2, present(claim(Charlie, level, 2, 730), None)));
-        assert_ok!(run(Charlie, 3, register.clone()));
+        // others stood for him: the document has to prove the date of birth
+        assert_eq!(
+            run(Charlie, 3, present(claim(Charlie, level, 4, 730), None)),
+            Err(pallet_capita_credential::Error::<Runtime>::NotVouched.into())
+        );
+        let proven = Claim {
+            born: Some(Date::new(1990, 5, 17).unwrap()),
+            ..claim(Charlie, level, 2, 730)
+        };
+        assert_ok!(run(Charlie, 4, present(proven, None)));
+        assert_ok!(run(Charlie, 5, register.clone()));
         // Dave stands for no person: the quota does not even let it in
         assert_eq!(
             Executive::apply_extrinsic(signed(Dave, 0, register.clone())),
@@ -4054,7 +4106,7 @@ fn what_was_estimated_by_hand_is_enough() {
             claimed(
                 pallet_capita_family::Call::add_child {
                     mark: [0; 16],
-                    claim: claim(Dave, 1, 1, 730),
+                    claim: claim(Dave, 2, 1, 730),
                     signature: capita_credential::types::Signature::Ed25519([0; 64]),
                     moving,
                 }

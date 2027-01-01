@@ -44,7 +44,7 @@ use crate::errors::{ArithmeticError, CoreError};
 use crate::params::{check_sequence, in_force_at, next_change, Params};
 use crate::plan::{begin, require_active, Plan};
 use crate::ports::PayoutDays;
-use crate::types::{Amount, Date, Duration, Timestamp};
+use crate::types::{mul_div, Amount, Date, Duration, Timestamp};
 
 use super::{carry_forward, level_at, set_aside, start_hold};
 
@@ -284,6 +284,9 @@ pub struct YearsOfLife {
     /// What the steps before the full payout brought: it cannot leave the
     /// account before that step.
     pub locked: Amount,
+    /// What birthdays did not pay because no document proves the age (rule
+    /// 41, ADR 0195). Not created; it comes with the document.
+    pub held: Amount,
 }
 
 impl YearsOfLife {
@@ -368,6 +371,7 @@ impl YearsOfLife {
             until: Some(until),
             since: now,
             locked: Amount::ZERO,
+            held: Amount::ZERO,
         };
         years.pay(until.min(1));
         for year in until.saturating_add(1)..=reached.min(LAST_YEAR) {
@@ -418,7 +422,8 @@ fn year_pays(
 /// The years of childhood of `years` that flow in after `from` and not after
 /// `upto`, and what they bring. One every `back_pay_days` days while the rules are
 /// in force and the verification holds; time without one moves the rest
-/// back, nothing lapses.
+/// back, nothing lapses. Years above the lid of an age no document proves
+/// wait for the document (ADR 0195).
 pub(crate) fn flow(
     state: &AccountState,
     mut years: YearsOfLife,
@@ -443,12 +448,13 @@ pub(crate) fn flow(
         match (due, change) {
             (due, Some(change)) if due.is_none_or(|due| change <= due) => t = change,
             (Some(due), _) => {
-                if level_at(state, due) < rules.min_level {
+                let level = level_at(state, due);
+                let year = years.next();
+                if level < rules.min_level || rules.unproven_age.counted(level, year) < year {
                     // It comes one span after the next verification
-                    // ([`resume`]).
+                    // ([`resume`]), or after the document.
                     break;
                 }
-                let year = years.next();
                 total = total.checked_add(year_pays(state, params, payouts, year, due)?)?;
                 years.pay(year);
                 years.since = due;
@@ -475,9 +481,11 @@ fn claim_years(
         (None, Some(born)) => born.age_on(Date::of(now)?),
         (None, None) => u16::MAX,
     };
+    let level = level_at(state, now);
     for _ in 0..n {
         let year = state.years.next();
-        if year > lived.min(LAST_YEAR) {
+        let unproven = params.issuance.unproven_age.counted(level, year) < year;
+        if year > lived.min(LAST_YEAR) || unproven {
             break;
         }
         let amount = year_pays(state, params, payouts, year, now)?;
@@ -533,6 +541,9 @@ pub(crate) fn document(
     let Some(born) = state.born else {
         return Ok(());
     };
+    if let Some(before) = corrected {
+        state.years.held = of_held(state.years.held, params, before, born, now)?;
+    }
     // Whatever the level: `state` holds the new date from now on.
     if let (Some(until), Some(before)) = (state.years.until, corrected) {
         let today = Date::of(now)?;
@@ -553,6 +564,11 @@ pub(crate) fn document(
     if level_at(state, now) < params.issuance.min_level {
         return Ok(());
     }
+    if level_at(state, now) >= params.issuance.unproven_age.proven_from {
+        // The age is proven: what waited for that comes.
+        let held = core::mem::take(&mut state.years.held);
+        set_aside(state, params, held, now)?;
+    }
     let first = !state.years.has(StepKind::Document);
     state.years.proven |= StepKind::Document.bit();
     begin_full_payout(state, params, now)?;
@@ -566,6 +582,31 @@ pub(crate) fn document(
         Some(step) if rules.on && first => claim_years(state, params, payouts, step.years, now),
         _ => Ok(()),
     }
+}
+
+/// What of `held` ([`YearsOfLife::held`]) is due to somebody who was taken
+/// for born on `stated` and was born on `born`: as much of it as the years
+/// above the lid weigh today, compared with those stated, and never more.
+fn of_held(
+    held: Amount,
+    params: &Params,
+    stated: Date,
+    born: Date,
+    now: Timestamp,
+) -> Result<Amount, CoreError> {
+    let rules = &params.issuance;
+    let today = Date::of(now)?;
+    let above = |born: Date| -> Result<u64, CoreError> {
+        let lid = rules.weight_of_age(rules.unproven_age.lid.unwrap_or(0))?;
+        let weight = rules.weight_of_age(born.age_on(today))?;
+        Ok(weight.millionths().saturating_sub(lid.millionths()))
+    };
+    let (before, after) = (above(stated)?, above(born)?);
+    if after >= before {
+        // As old as stated, or older.
+        return Ok(held);
+    }
+    Ok(Amount::from_cents(mul_div(held.cents(), after, before)?))
 }
 
 /// The person moved from `old` to `new`: the years follow. What steps

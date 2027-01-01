@@ -376,6 +376,54 @@ impl DocumentCheck {
         self.check_phone_and_chip(nonces, &[], chip, dg2, &NO_FACE_CHECK, None, phone, now)
     }
 
+    /// Checks phone and face of somebody without a document (ADR 0195). In
+    /// place of the chip photo stands the first straight picture of this very
+    /// check, so the face is compared with itself: what counts is that a
+    /// living person moved as asked. The phone signs the same digest as after
+    /// a document check, with no chip data and `line` in place of DG1.
+    ///
+    /// # Errors
+    /// Why the check fails ([`DocumentRefusal`]); [`DocumentRefusal::Face`]
+    /// may be tried again.
+    #[allow(clippy::too_many_arguments)]
+    pub fn finish_vouched(
+        &self,
+        nonces: &Nonces<'_>,
+        steps: &[Step],
+        line: &str,
+        outcome: &Outcome,
+        print: &Print,
+        phone: &PhoneProof,
+        now: u64,
+    ) -> Result<(), DocumentRefusal> {
+        let digest = digest_v2(&DigestV2 {
+            nonce: nonces.phone,
+            session: nonces.session,
+            sod: &[],
+            dg1: line.as_bytes(),
+            dg14: None,
+            dg15: None,
+            active: None,
+            chip_authenticated: false,
+            dg2: &GroupDigests::of(&[]),
+            steps,
+            detector: &self.models.detector,
+            recogniser: &self.models.recogniser,
+            outcome,
+            print: Some(print),
+        });
+        self.phone
+            .check(phone, nonces.phone, &digest, now)
+            .map_err(DocumentRefusal::Phone)?;
+        capita_face::judge(outcome, &self.rules.settings, steps)
+            .map_err(|refusal| DocumentRefusal::Face(face_words(&refusal)))?;
+        let drawn = self.rules.draw().map_err(DocumentRefusal::System)?;
+        match self.spot.after(drawn) {
+            Spot::Go => Ok(()),
+            Spot::Hold(words) => Err(DocumentRefusal::Spot(words)),
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn finish_phone(
         &self,

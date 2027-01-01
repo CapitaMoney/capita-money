@@ -20,9 +20,10 @@ const enc = new TextEncoder();
 export const TAG_ACCOUNT = enc.encode("capita/account/v1");
 export const TAG_ACT = enc.encode("capita/act/v1");
 export const TAG_ADD = enc.encode("capita/add/v1");
+export const TAG_CARRY = enc.encode("capita/carry/v1");
 
 /** Index of `pallet-capita-keys` in the runtime and its calls. */
-export const KEYS = Object.freeze({ pallet: 24, act: 0, open: 1, addKey: 2, removeKey: 3, claimHome: 4, takeHome: 5, refuseHome: 6 });
+export const KEYS = Object.freeze({ pallet: 24, act: 0, open: 1, addKey: 2, removeKey: 3, claimHome: 4, takeHome: 5, refuseHome: 6, carry: 7 });
 
 // ---------------------------------------------------------------- bytes
 
@@ -36,6 +37,12 @@ export function concat(...parts) {
 export function u32le(n) {
   const b = new Uint8Array(4);
   new DataView(b.buffer).setUint32(0, n, true);
+  return b;
+}
+
+export function u64le(n) {
+  const b = new Uint8Array(8);
+  new DataView(b.buffer).setBigUint64(0, BigInt(n), true);
   return b;
 }
 
@@ -73,12 +80,14 @@ export function base64url(bytes) {
 
 /**
  * `DeviceKey` in SCALE: 0 ‖ Ed25519 key (32), 1 ‖ compressed P-256 passkey (33)
- * or 2 ‖ compressed P-256 hardware key of the phone shell (33, ADR 0024).
+ * 2 ‖ compressed P-256 hardware key of the phone shell (33, ADR 0024)
+ * or 3 ‖ compressed P-256 key of a card with a PIN (33, ADR 0195).
  */
 export function keyBytes(key) {
   if (key.kind === "ed25519" && key.public.length === 32) return concat(Uint8Array.of(0), key.public);
   if (key.kind === "passkey" && key.public.length === 33) return concat(Uint8Array.of(1), key.public);
   if (key.kind === "hardware" && key.public.length === 33) return concat(Uint8Array.of(2), key.public);
+  if (key.kind === "card" && key.public.length === 33) return concat(Uint8Array.of(3), key.public);
   throw new TypeError("unknown key");
 }
 
@@ -89,8 +98,15 @@ export const accountOf = (key) => blake2b(concat(TAG_ACCOUNT, keyBytes(key)));
 export const actChallenge = (audience, account, nonce, call) =>
   blake2b(concat(TAG_ACT, audience, account, u32le(nonce), blake2b(call)));
 
+/** What a card signs to act through the phone of `carrier`: the same with the carrier's account in between and `seen`, the hash of a block just made (ADR 0195). */
+export const carryChallenge = (audience, account, carrier, nonce, seen, call) =>
+  blake2b(concat(TAG_CARRY, audience, account, carrier, u32le(nonce), seen, blake2b(call)));
+
 /** What a new key signs to be linked to an account. */
 export const addChallenge = (audience, account, key) => blake2b(concat(TAG_ADD, audience, account, keyBytes(key)));
+
+/** What a key signs for the identity service: `tag` names the occasion, `at` the second (`capita_issuer::didit::challenge`). */
+export const serviceChallenge = (tag, audience, account, at) => blake2b(concat(tag, audience, account, u64le(at)));
 
 /** `Proof` in SCALE. */
 export function proofBytes(proof) {
@@ -99,6 +115,7 @@ export function proofBytes(proof) {
     return concat(Uint8Array.of(1), bytesVec(proof.authenticatorData), bytesVec(proof.clientDataJSON), proof.signature);
   }
   if (proof.kind === "hardware" && proof.signature.length === 64) return concat(Uint8Array.of(2), proof.signature);
+  if (proof.kind === "card" && proof.signature.length === 64) return concat(Uint8Array.of(3), proof.signature);
   throw new TypeError("unknown proof");
 }
 
@@ -118,6 +135,10 @@ export const addKeyCall = (key, possession, pallet = KEYS.pallet) =>
 
 /** `keys.remove_key(key)` – sent through `act`. */
 export const removeKeyCall = (key, pallet = KEYS.pallet) => concat(Uint8Array.of(pallet, KEYS.removeKey), keyBytes(key));
+
+/** `keys.carry(account, key, call, nonce, seen, proof)` – what a card does, sent through the carrier's own `act`; `seen`: the number of the block whose hash it signed. */
+export const carryCall = (account, key, call, nonce, seen, proof, pallet = KEYS.pallet) =>
+  concat(Uint8Array.of(pallet, KEYS.carry), account, keyBytes(key), call, u32le(nonce), u32le(seen), proofBytes(proof));
 
 /** A transaction without signer (format 4): compact length ‖ 0x04 ‖ call. */
 export const bareExtrinsic = (call) => concat(compact(call.length + 1), Uint8Array.of(0x04), call);

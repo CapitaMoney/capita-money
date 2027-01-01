@@ -151,6 +151,7 @@ fn service() -> Service<LocalKey, MemoryStore> {
             child_level: 1,
             own_check_from_age: 14,
             parent_check_until_age: 18,
+            vouching: false,
         },
         payment: Payment::Off,
         allow_name_change: true,

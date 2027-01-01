@@ -117,6 +117,7 @@ fn settings(face_dedup: bool, payment: Payment) -> Settings {
             child_level: 1,
             own_check_from_age: 14,
             parent_check_until_age: 18,
+            vouching: false,
         },
         payment,
         allow_name_change: true,
@@ -185,7 +186,7 @@ fn case_of(service: &Service<LocalKey, MemoryStore>, person: &Person) -> String 
 
 fn decide(service: &mut Service<LocalKey, MemoryStore>, case: &str, verdict: Verdict) {
     let store = service.dedup_mut().unwrap().store_mut();
-    assert!(store.decide(case, verdict, NOW).unwrap().is_some());
+    assert!(store.decide(case, verdict, None, NOW).unwrap().is_some());
 }
 
 fn held() -> Refusal {
@@ -505,14 +506,14 @@ fn the_file_store_is_shared_with_the_board_and_forgets_for_real() {
     assert_eq!(board.cases().unwrap(), vec![case.clone()]);
     assert_eq!(
         board
-            .decide(&case.id, Verdict::Same, NOW)
+            .decide(&case.id, Verdict::Same, None, NOW)
             .unwrap()
             .unwrap()
             .id,
         case.id
     );
     assert!(board
-        .decide(&case.id, Verdict::Same, NOW)
+        .decide(&case.id, Verdict::Same, None, NOW)
         .unwrap()
         .is_none());
     assert_eq!(

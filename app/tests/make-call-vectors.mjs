@@ -64,6 +64,7 @@ export function vectors() {
       capitaAccount: h(C.at.capitaAccount(account)),
       balance: h(C.at.balance(account)),
       movedTo: h(C.at.movedTo(account)),
+      personAccount: h(C.at.personAccount(account)),
       rulesCount: h(C.at.rulesCount()),
       rulesVersion: h(C.at.rulesVersion(3)),
       day: 20833,

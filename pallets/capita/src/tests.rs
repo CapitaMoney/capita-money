@@ -506,6 +506,11 @@ fn a_person_known_under_a_new_identifier_keeps_the_account_and_the_old_one_stays
         // stated to be who was known as person 7.
         let mut renamed = attestation(8, 1);
         renamed.replaces = Some(PersonId([7; 32]));
+        // On another account it would be a second one of the same person.
+        assert_noop!(
+            attest(2, Some(renamed.clone())),
+            Error::<Test>::DuplicatePerson
+        );
         assert_ok!(attest(1, Some(renamed.clone())));
         assert_eq!(
             Accounts::<Test>::get(cid(1)).unwrap().person,

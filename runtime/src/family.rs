@@ -18,6 +18,7 @@
 //! passing its own check, and tells it of moves.
 
 use capita_core::account::AccountStatus;
+use capita_core::types::Date;
 use capita_credential::types::{Claim, Signature};
 use frame_support::dispatch::DispatchResult;
 use frame_support::traits::Contains;
@@ -39,8 +40,16 @@ impl pallet_capita_credential::Families<AccountId> for Families {
         Family::may_ask(from, claim)
     }
 
+    fn may_go(from: &AccountId, claim: &Claim) -> bool {
+        Family::may_go(from, claim)
+    }
+
     fn moved(from: &AccountId, to: &AccountId) {
         Family::moved(from, to);
+    }
+
+    fn admits(who: &AccountId, claim: &Claim) -> bool {
+        Family::admit(who, claim)
     }
 
     fn weight() -> Weight {
@@ -76,12 +85,29 @@ impl pallet_capita_family::Ledger<AccountId> for Ledger {
         level(who)
     }
 
+    fn born(who: &AccountId) -> Option<Date> {
+        pallet_capita::Accounts::<Runtime>::get(Capita::id(who.clone()))?.born
+    }
+
     fn active(who: &AccountId) -> bool {
         active(who)
     }
 
     fn closed(who: &AccountId) -> bool {
         Capita::status_of(&Capita::id(who.clone())) == Some(AccountStatus::Closed)
+    }
+
+    fn today(who: &AccountId) -> AccountId {
+        // Every move takes its waiting time: nobody makes this many.
+        const MOST: usize = 256;
+        let mut id = Capita::id(who.clone());
+        for _ in 0..MOST {
+            match pallet_capita::MovedTo::<Runtime>::get(id) {
+                Some(to) => id = to,
+                None => break,
+            }
+        }
+        AccountId::from(id.0)
     }
 
     fn lives(who: &AccountId) -> bool {

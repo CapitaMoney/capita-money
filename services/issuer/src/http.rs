@@ -20,6 +20,7 @@
 //! | `POST /v1/challenger/start` | opens a check by code; answers with the address to send the person to |
 //! | `GET /v1/challenger/callback` | where Challenger sends the person back; answers with a claim |
 //! | `POST /v1/document/start`, `…/moves`, `…/finish` | the document check from a checked phone (ADR 0024); `helper` names the phone's own account when it checks somebody else (ADR 0022), `child` a child checked by its parent, without a face check (ADR 0052); the face check on the phone or here by `ondevice.policy` (ADR 0038) |
+//! | `POST /v1/vouched/start`, `…/finish` | the check of somebody without any document, on a helper's phone (ADR 0195): face only, the steps from `/v1/document/moves`; the chain wants the word of the helper and of others besides |
 //! | `POST /v1/didit/start`, `…/result`, `…/done` | the backup check at Didit (ADR 0059): opens it and answers the address to go to; asks how it ended and answers with a claim (202 while it runs); the phone has its claim |
 //! | `POST /v1/email/start`, `…/confirm` | the e-mail step (ADR 0181), before there is an account: sends a code to `to` and answers the session; the code of the mail |
 //! | `POST /v1/before` | the answer to „Did you have a Capita account before?“, asked (409 `ask-before`) when a finished check fits another account already (ADR 0051); answers with a claim |
@@ -53,11 +54,13 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use capita_core::types::Date as Born;
 use capita_face::embed::Print;
 use capita_face::live::Step;
 use capita_face::outcome::{print_from_bytes, Outcome};
 use capita_http::{Lane, Refused, Response, Rule, Server};
 use capita_mrtd::digests::GroupDigests;
+use capita_person_key::canonical::Date;
 use capita_person_key::KeyService;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -73,6 +76,7 @@ use crate::phone::PhoneProof;
 use crate::relay::Relay;
 use crate::state_id::{Kind, StateId, Unfit};
 use crate::store::Store;
+use crate::vouched::{self, born_line, Helpers};
 use crate::{hex, unhex_n};
 
 /// Longest request body read, in bytes.
@@ -135,6 +139,8 @@ struct Session {
     account: [u8; 32],
     /// A parent checks their child.
     child: bool,
+    /// Somebody without a document, with the date of birth they state.
+    vouched: Option<Born>,
     former: Option<Person>,
     ticket: Option<String>,
     helper: Option<String>,
@@ -173,6 +179,7 @@ pub struct App<K: KeyService, S: Store> {
     chat: Option<ChatPlace>,
     works: Option<String>,
     document: Option<DocumentCheck>,
+    helpers: Option<Helpers>,
     didit: Option<Didit>,
     state_id: Option<StateId>,
     email: Option<EmailCheck>,
@@ -180,7 +187,7 @@ pub struct App<K: KeyService, S: Store> {
     relay: Mutex<Relay>,
     /// Finished checks that wait for the person's answer
     /// ([`Refusal::AskBefore`]), by a random name, with the time.
-    asked: Mutex<BTreeMap<String, (Request, u64)>>,
+    asked: Mutex<BTreeMap<String, (Passed, u64)>>,
     /// The day, and how many document checks of an account came to their
     /// end on it.
     checks_today: Mutex<(u64, BTreeMap<[u8; 32], u32>)>,
@@ -247,6 +254,66 @@ struct EmailConfirm {
     session: String,
     /// The code of the mail.
     code: String,
+}
+
+/// A check that passed, with or without a document.
+#[derive(Clone)]
+enum Passed {
+    Document(Box<Request>),
+    Vouched(Box<vouched::Ask>),
+}
+
+impl Passed {
+    fn before(&mut self) -> &mut Option<bool> {
+        match self {
+            Self::Document(request) => &mut request.before,
+            Self::Vouched(ask) => &mut ask.before,
+        }
+    }
+}
+
+impl From<Request> for Passed {
+    fn from(request: Request) -> Self {
+        Self::Document(Box::new(request))
+    }
+}
+
+impl From<vouched::Ask> for Passed {
+    fn from(ask: vouched::Ask) -> Self {
+        Self::Vouched(Box::new(ask))
+    }
+}
+
+/// What `POST /v1/vouched/start` accepts.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VouchedStart {
+    /// The account of the person, 32 bytes in hexadecimal.
+    account: String,
+    /// The account of the helper whose phone this is.
+    helper: String,
+    /// The date of birth the person states, `YYYY-MM-DD`.
+    born: String,
+    /// A ticket that pays for the verification.
+    #[serde(default)]
+    ticket: Option<String>,
+}
+
+/// What `POST /v1/vouched/finish` accepts, binary parts in base64.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VouchedFinish {
+    /// The session `start` answered.
+    session: String,
+    /// The outcome of the face check on the phone (13 bytes).
+    outcome: String,
+    /// The print of the first straight picture (512 bytes).
+    print: String,
+    /// The phone check (ADR 0024).
+    phone: PhoneJson,
+    /// The word of the helper's account for this very check
+    /// ([`vouched::helper_tag`]).
+    signed: Signed,
 }
 
 /// What `POST /v1/before` accepts.
@@ -441,6 +508,7 @@ impl<K: KeyService, S: Store> App<K, S> {
             chat: None,
             works: None,
             document: None,
+            helpers: None,
             didit: None,
             state_id: None,
             email: None,
@@ -455,6 +523,11 @@ impl<K: KeyService, S: Store> App<K, S> {
     /// is unavailable.
     pub fn with_service<R>(&self, f: impl FnOnce(&Service<K, S>) -> R) -> Option<R> {
         self.service.lock().ok().map(|service| f(&service))
+    }
+
+    /// The same, for what the board decides while the service runs.
+    pub fn with_service_mut<R>(&self, f: impl FnOnce(&mut Service<K, S>) -> R) -> Option<R> {
+        self.service.lock().ok().map(|mut service| f(&mut service))
     }
 
     /// The service with the document check (chip + face) as well.
@@ -540,6 +613,9 @@ impl<K: KeyService, S: Store> App<K, S> {
         if self.document.is_some() {
             checks.push("document");
         }
+        if self.helpers.is_some() {
+            checks.push("vouched");
+        }
         if self.didit.is_some() {
             checks.push("didit");
         }
@@ -607,6 +683,14 @@ impl<K: KeyService, S: Store> App<K, S> {
         )
     }
 
+    /// The service for people without a document too, checked by these
+    /// helpers (ADR 0195).
+    #[must_use]
+    pub fn with_helpers(mut self, helpers: Helpers) -> Self {
+        self.helpers = Some(helpers);
+        self
+    }
+
     fn former(&self, ask: &Ask) -> Result<Option<Person>, Answer> {
         let Ok(service) = self.service.lock() else {
             return Err(refuse(500, "system", "service unavailable"));
@@ -619,26 +703,31 @@ impl<K: KeyService, S: Store> App<K, S> {
             .map_err(|e| refuse(400, "request", &format!("former: {e}")))
     }
 
-    fn issue(&self, request: Request, now: u64) -> Answer {
+    fn issue(&self, passed: impl Into<Passed>, now: u64) -> Answer {
+        let mut passed = passed.into();
         let Ok(mut service) = self.service.lock() else {
             return refuse(500, "system", "service unavailable");
         };
         // Kept only for the one question the service may have to ask.
-        let again = request.before.is_none().then(|| request.clone());
-        let why = match service.issue(request, now) {
+        let again = passed.before().is_none().then(|| passed.clone());
+        let issued = match passed {
+            Passed::Document(request) => service.issue(*request, now),
+            Passed::Vouched(ask) => service.issue_vouched(*ask, now),
+        };
+        let why = match issued {
             Ok(issued) => return (200, call_json(&issued)),
             Err(why) => why,
         };
         drop(service);
         match (why, again) {
-            (Refusal::AskBefore, Some(request)) => self.ask_before(request, now),
+            (Refusal::AskBefore, Some(passed)) => self.ask_before(passed, now),
             (why, _) => refusal(&why),
         }
     }
 
     /// Keeps a finished check until the person answered whether they had an
     /// account before (ADR 0051).
-    fn ask_before(&self, request: Request, now: u64) -> Answer {
+    fn ask_before(&self, passed: Passed, now: u64) -> Answer {
         let mut random = [0u8; 16];
         if getrandom::fill(&mut random).is_err() {
             return refuse(500, "system", "no random numbers");
@@ -651,7 +740,7 @@ impl<K: KeyService, S: Store> App<K, S> {
         if asked.len() >= MAX_SESSIONS {
             return refuse(503, "busy", "too many open checks, try later");
         }
-        asked.insert(question.clone(), (request, now));
+        asked.insert(question.clone(), (passed, now));
         let (status, mut answer) = refusal(&Refusal::AskBefore);
         if let Some(fields) = answer.as_object_mut() {
             fields.insert("question".into(), json!(question));
@@ -669,12 +758,12 @@ impl<K: KeyService, S: Store> App<K, S> {
             Ok(mut asked) => asked.remove(&word.question),
             Err(_) => return refuse(500, "system", "service unavailable"),
         };
-        let Some((mut request, _)) = kept.filter(|(_, at)| now.saturating_sub(*at) < DOCUMENT_SECS)
+        let Some((mut passed, _)) = kept.filter(|(_, at)| now.saturating_sub(*at) < DOCUMENT_SECS)
         else {
             return refuse(410, "expired", "this check is not open (any more)");
         };
-        request.before = Some(word.before);
-        self.issue(request, now)
+        *passed.before() = Some(word.before);
+        self.issue(passed, now)
     }
 
     /// Whether `account` has no document check left today
@@ -784,6 +873,7 @@ impl<K: KeyService, S: Store> App<K, S> {
             Session {
                 account,
                 child: false,
+                vouched: None,
                 former,
                 ticket: ask.ticket,
                 helper: None,
@@ -1091,7 +1181,24 @@ impl<K: KeyService, S: Store> App<K, S> {
             Ok(helper) => helper,
             Err(answer) => return answer,
         };
-        if self.no_check_left(&account, now) {
+        self.open_session(
+            Session {
+                account,
+                child: ask.child.is_some(),
+                vouched: None,
+                former,
+                ticket: ask.ticket,
+                helper,
+                opened: now,
+            },
+            now,
+        )
+    }
+
+    /// Opens a session of the document check, or of the check of somebody
+    /// without one.
+    fn open_session(&self, base: Session, now: u64) -> Answer {
+        if self.no_check_left(&base.account, now) {
             return checks_today();
         }
         let mut random = [0u8; 56];
@@ -1116,14 +1223,7 @@ impl<K: KeyService, S: Store> App<K, S> {
         sessions.insert(
             id.clone(),
             DocumentSession {
-                base: Session {
-                    account,
-                    child: ask.child.is_some(),
-                    former,
-                    ticket: ask.ticket,
-                    helper,
-                    opened: now,
-                },
+                base,
                 phone_nonce,
                 chip_nonce,
                 challenge: None,
@@ -1206,6 +1306,211 @@ impl<K: KeyService, S: Store> App<K, S> {
         }
     }
 
+    /// Takes an open session out of the list, with the steps asked for:
+    /// none for a child, whose passport is read without a face check.
+    /// `vouched`: which of the two kinds of session it must be.
+    fn take_session(
+        &self,
+        id: &str,
+        vouched: bool,
+        now: u64,
+    ) -> Result<(DocumentSession, Vec<Step>), Answer> {
+        let session = match self.documents.lock() {
+            Ok(mut sessions) => sessions.remove(id),
+            Err(_) => return Err(refuse(500, "system", "service unavailable")),
+        };
+        let Some(session) = session.filter(|s| now.saturating_sub(s.base.opened) < DOCUMENT_SECS)
+        else {
+            return Err(refuse(
+                404,
+                "session",
+                "unknown or used session; start again",
+            ));
+        };
+        if session.base.vouched.is_some() != vouched {
+            self.keep(id.to_owned(), session);
+            return Err(refuse(
+                409,
+                "session",
+                "this session is for the other kind of check",
+            ));
+        }
+        let steps = match &session.challenge {
+            _ if session.base.child => Vec::new(),
+            Some((steps, issued)) if now.saturating_sub(*issued) <= CHALLENGE_SECS => steps.clone(),
+            Some(_) => {
+                self.put_back(id.to_owned(), session);
+                return Err(refuse(
+                    409,
+                    "challenge",
+                    "the steps were asked for too long ago; ask for new ones",
+                ));
+            }
+            None => {
+                self.put_back(id.to_owned(), session);
+                return Err(refuse(409, "session", "ask for the steps first"));
+            }
+        };
+        Ok((session, steps))
+    }
+
+    /// The answer to a check that did not pass: the session stays open for
+    /// another try where one helps.
+    fn not_passed(
+        &self,
+        why: &DocumentRefusal,
+        id: &str,
+        session: DocumentSession,
+        tries: u8,
+    ) -> Answer {
+        match why {
+            DocumentRefusal::Face(words) => {
+                let left = tries.saturating_sub(session.tries);
+                if left > 0 {
+                    self.put_back(id.to_owned(), session);
+                    return (
+                        422,
+                        json!({
+                            "error": "face",
+                            "message": words,
+                            "retry": true,
+                            "triesLeft": left,
+                        }),
+                    );
+                }
+                // Didit looks at documents: no way for somebody without one.
+                if session.base.vouched.is_some() {
+                    return (
+                        422,
+                        json!({
+                            "error": "face",
+                            "message": format!("{words} – no try left in this session: start again later"),
+                            "retry": false,
+                        }),
+                    );
+                }
+                (
+                    422,
+                    json!({
+                        "error": "face",
+                        "message": format!("{words} – no try left in this session: verify with Didit"),
+                        "retry": false,
+                        "didit": true,
+                    }),
+                )
+            }
+            DocumentRefusal::Request(_) => {
+                self.keep(id.to_owned(), session);
+                refuse(400, why.code(), &why.message())
+            }
+            DocumentRefusal::Spot(_) => refuse(409, why.code(), &why.message()),
+            _ => refuse(422, why.code(), &why.message()),
+        }
+    }
+
+    fn vouched_start(&self, body: &[u8], now: u64) -> Answer {
+        let (Some(_), Some(helpers)) = (&self.document, &self.helpers) else {
+            return refuse(404, "not-found", "no such check");
+        };
+        let start: VouchedStart = match serde_json::from_slice(body) {
+            Ok(start) => start,
+            Err(e) => return refuse(400, "request", &e.to_string()),
+        };
+        let (Some(account), Some(helper)) =
+            (unhex_n::<32>(&start.account), unhex_n::<32>(&start.helper))
+        else {
+            return refuse(400, "request", "account, helper: 32 bytes in hexadecimal");
+        };
+        if helper == account {
+            return refuse(400, "request", "nobody is their own helper");
+        }
+        if !helpers.has(&helper) {
+            return refuse(403, "not-a-helper", "this account is no helper here");
+        }
+        let born = Date::parse(&start.born)
+            .ok()
+            .and_then(|day| Born::new(day.year(), day.month(), day.day()).ok());
+        let Some(born) = born else {
+            return refuse(400, "request", "born: YYYY-MM-DD");
+        };
+        self.open_session(
+            Session {
+                account,
+                child: false,
+                vouched: Some(born),
+                former: None,
+                ticket: start.ticket,
+                helper: Some(hex(&helper)),
+                opened: now,
+            },
+            now,
+        )
+    }
+
+    fn vouched_finish(&self, body: &[u8], now: u64) -> Answer {
+        let (Some(document), Some(helpers)) = (&self.document, &self.helpers) else {
+            return refuse(404, "not-found", "no such check");
+        };
+        let finish: VouchedFinish = match serde_json::from_slice(body) {
+            Ok(finish) => finish,
+            Err(e) => return refuse(400, "request", &e.to_string()),
+        };
+        let outcome = unbase64(&finish.outcome)
+            .as_deref()
+            .and_then(Outcome::from_bytes);
+        let print = unbase64(&finish.print)
+            .as_deref()
+            .and_then(print_from_bytes);
+        let (Some(outcome), Some(print), Some(phone)) = (outcome, print, finish.phone.decode())
+        else {
+            return refuse(400, "request", "outcome, print, phone: base64");
+        };
+        let audience = match self.service.lock() {
+            Ok(service) => service.settings().audience.0,
+            Err(_) => return refuse(500, "system", "service unavailable"),
+        };
+        let (mut session, steps) = match self.take_session(&finish.session, true, now) {
+            Ok(taken) => taken,
+            Err(answer) => return answer,
+        };
+        let helper = session.base.helper.as_deref().and_then(unhex_n::<32>);
+        let signed = helper.is_some_and(|helper| {
+            helpers.signed(&finish.signed, &helper, &finish.session, &audience, now)
+        });
+        let (Some(born), Some(helper), true) =
+            (session.base.vouched, session.base.helper.clone(), signed)
+        else {
+            self.keep(finish.session, session);
+            return refuse(403, "not-a-helper", "the word of the helper is missing");
+        };
+        let nonces = Nonces {
+            session: &finish.session,
+            phone: &session.phone_nonce,
+            chip: &session.chip_nonce,
+        };
+        let line = born_line(born);
+        let finished =
+            document.finish_vouched(&nonces, &steps, &line, &outcome, &print, &phone, now);
+        if counts(&finished) && !session.counted {
+            session.counted = true;
+            self.count_check(session.base.account, now);
+        }
+        if let Err(why) = finished {
+            return self.not_passed(&why, &finish.session, session, document.rules().tries);
+        }
+        self.issue(
+            vouched::Ask {
+                account: session.base.account,
+                born,
+                print,
+                helper,
+                ticket: session.base.ticket,
+                before: None,
+            },
+            now,
+        )
+    }
+
     fn document_finish(&self, body: &[u8], now: u64) -> Answer {
         let Some(document) = &self.document else {
             return refuse(404, "not-found", "no such check");
@@ -1214,31 +1519,9 @@ impl<K: KeyService, S: Store> App<K, S> {
             Ok(finish) => finish,
             Err(e) => return refuse(400, "request", &e.to_string()),
         };
-        let session = match self.documents.lock() {
-            Ok(mut sessions) => sessions.remove(&finish.session),
-            Err(_) => return refuse(500, "system", "service unavailable"),
-        };
-        let Some(mut session) =
-            session.filter(|s| now.saturating_sub(s.base.opened) < DOCUMENT_SECS)
-        else {
-            return refuse(404, "session", "unknown or used session; start again");
-        };
-        let steps = match &session.challenge {
-            // A child's passport is read without a face check.
-            _ if session.base.child => Vec::new(),
-            Some((steps, issued)) if now.saturating_sub(*issued) <= CHALLENGE_SECS => steps.clone(),
-            Some(_) => {
-                self.put_back(finish.session.clone(), session);
-                return refuse(
-                    409,
-                    "challenge",
-                    "the steps were asked for too long ago; ask for new ones",
-                );
-            }
-            None => {
-                self.put_back(finish.session.clone(), session);
-                return refuse(409, "session", "ask for the steps first");
-            }
+        let (mut session, steps) = match self.take_session(&finish.session, false, now) {
+            Ok(taken) => taken,
+            Err(answer) => return answer,
         };
         let parsed = match parse_finish(&finish) {
             Ok(parsed) => parsed,
@@ -1259,36 +1542,9 @@ impl<K: KeyService, S: Store> App<K, S> {
         }
         let checked = match finished {
             Ok(checked) => checked,
-            Err(DocumentRefusal::Face(words)) => {
-                let left = document.rules().tries.saturating_sub(session.tries);
-                if left > 0 {
-                    self.put_back(finish.session.clone(), session);
-                    return (
-                        422,
-                        json!({
-                            "error": "face",
-                            "message": words,
-                            "retry": true,
-                            "triesLeft": left,
-                        }),
-                    );
-                }
-                return (
-                    422,
-                    json!({
-                        "error": "face",
-                        "message": format!("{words} – no try left in this session: verify with Didit"),
-                        "retry": false,
-                        "didit": true,
-                    }),
-                );
+            Err(why) => {
+                return self.not_passed(&why, &finish.session, session, document.rules().tries)
             }
-            Err(why @ DocumentRefusal::Request(_)) => {
-                self.keep(finish.session.clone(), session);
-                return refuse(400, why.code(), &why.message());
-            }
-            Err(why @ DocumentRefusal::Spot(_)) => return refuse(409, why.code(), &why.message()),
-            Err(why) => return refuse(422, why.code(), &why.message()),
         };
         self.issue(
             request(session.base, checked, document.rules().policy, None),
@@ -1327,6 +1583,7 @@ impl<K: KeyService, S: Store> App<K, S> {
         let base = Session {
             account,
             child: ask.child.is_some(),
+            vouched: None,
             former,
             ticket: ask.ticket,
             helper,
@@ -1348,7 +1605,7 @@ impl<K: KeyService, S: Store> App<K, S> {
             Ok(checked) => checked,
             Err(DocumentRefusal::System(e)) => return refuse(503, "system", &e),
             Err(why) => {
-                if counts(&Err(why.clone())) {
+                if counts::<Checked>(&Err(why.clone())) {
                     self.count_check(account, now);
                 }
                 let retry = matches!(why, DocumentRefusal::Face(_));
@@ -1429,6 +1686,8 @@ impl<K: KeyService, S: Store> App<K, S> {
             ("POST", "/v1/document/start") => self.document_start(body, now),
             ("POST", "/v1/document/moves") => self.document_moves(body, now),
             ("POST", "/v1/document/finish") => self.document_finish(body, now),
+            ("POST", "/v1/vouched/start") => self.vouched_start(body, now),
+            ("POST", "/v1/vouched/finish") => self.vouched_finish(body, now),
             ("POST", "/v1/didit/start") => self.didit_step("start", body, now),
             ("POST", "/v1/didit/result") => self.didit_step("result", body, now),
             ("POST", "/v1/didit/done") => self.didit_step("done", body, now),
@@ -1504,7 +1763,7 @@ fn run(
 
 /// Whether a genuine phone brought the check to its end, so that it counts
 /// as one of the account's checks of the day.
-const fn counts(finished: &Result<Checked, DocumentRefusal>) -> bool {
+const fn counts<T>(finished: &Result<T, DocumentRefusal>) -> bool {
     !matches!(
         finished,
         Err(DocumentRefusal::Request(_) | DocumentRefusal::Phone(_) | DocumentRefusal::System(_))
@@ -1791,6 +2050,7 @@ where
         let lane = match path {
             // these ask Challenger, a mail server or the key holders, or compute for long
             "/v1/document/finish"
+            | "/v1/vouched/finish"
             | "/v1/challenger/start"
             | "/v1/challenger/callback"
             | "/v1/before"

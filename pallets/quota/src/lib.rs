@@ -129,7 +129,8 @@ pub mod pallet {
     #[pallet::storage]
     pub type Used<T: Config> = StorageMap<_, Blake2_128Concat, T::AccountId, Usage, ValueQuery>;
 
-    /// The same of answers to buyers, by sellers without an ID.
+    /// The same of answers to buyers, by sellers without an ID, and of what
+    /// helpers pass on for cards.
     #[pallet::storage]
     pub type Answered<T: Config> = StorageMap<_, Blake2_128Concat, T::AccountId, Usage, ValueQuery>;
 

@@ -132,13 +132,14 @@ pub fn who(id: &AccountId) -> Who {
     Who::from_le_bytes([id.0[0], id.0[1], id.0[2], id.0[3]])
 }
 
-/// What an identity service states about `who`.
+/// What an identity service states about `who`, who showed a document: an age
+/// without one counts only up to a lid (`issuance.unproven_age`).
 #[must_use]
 pub fn attestation(who: Who, born: Date, now: Timestamp, until: Timestamp) -> Attestation {
     Attestation {
         person: PersonId(account(who).0),
         replaces: None,
-        level: VerificationLevel(1),
+        level: VerificationLevel(2),
         residence: None,
         born: Some(born),
         attributes: Vec::new(),

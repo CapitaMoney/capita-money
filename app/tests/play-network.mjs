@@ -21,6 +21,8 @@
 //   /play/mail                           the identity service confirms e-mail addresses from now on (ADR 0181); the code comes with the answer, no mail is sent
 //   /play/years                          every year of life pays once (ADR 0120): before the first account
 //   /play/code                           the payment code of "Ben", an account that can be paid
+//   /play/turn?who=…                     that account did something elsewhere: what was signed for its next action counts no more
+//   /play/words?who=…                    a helper and two others give their word for that account (ADR 0195; only with CARDS=open)
 
 import { createServer } from "node:http";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
@@ -35,6 +37,7 @@ import * as M from "../features/wallet/money.js";
 import * as S from "../features/statistics/chain.js";
 import * as V from "../features/voting/chain.js";
 import { ageAt } from "../features/wallet/logic.js";
+import { at as familyAt } from "../features/helper/chain.js";
 
 const port = Number(process.argv[2] ?? 8000);
 const root = join(fileURLToPath(new URL(".", import.meta.url)), "..", process.argv[3] ?? ".");
@@ -92,7 +95,7 @@ function accountBytes(a) {
     Uint8Array.of(0), zero(16 + 8), // no new-member hold (ADR 0044): the gift comes at once
     zero(8 + 16 + 8), u64(a.paidUntil), u64(a.paidUntil), zero(8 + 8), zero(8 + 8), Uint8Array.of(0),
     zero(8 + 8 + 8), u64(a.moves), zero(8),
-    Uint8Array.of(0), yearBits(a.years.paid), some(a.years.until === null ? null : Uint8Array.of(a.years.until, 0)), u64(a.years.since), zero(8), // the years of life (ADR 0120)
+    Uint8Array.of(0), yearBits(a.years.paid), some(a.years.until === null ? null : Uint8Array.of(a.years.until, 0)), u64(a.years.since), zero(8 + 8), // the years of life (ADR 0120, 0195)
   );
 }
 
@@ -154,6 +157,7 @@ function open(id, keyRaw = null) {
   storage.set(K.hex(C.at.balance(id)), () => u64(a.cents));
   storage.set(K.hex(C.at.lapsed(id)), () => (a.person && a.levelUntil !== null && a.levelUntil <= secs() ? u32(Math.ceil(a.levelUntil / DAY)) : null));
   storage.set(K.hex(C.at.nonce(id)), () => u32(a.nonce));
+  if (process.env.CARDS && keyRaw) storage.set(K.hex(familyAt.helper(id)), () => u64(secs() + 365 * DAY)); // everybody with a phone helps
   if (keyRaw) {
     storage.set(K.hex(C.at.keys(id)), () => K.concat(Uint8Array.of(4), keyRaw));
     storage.set(K.hex(C.at.keyOwner(keyRaw)), () => id);
@@ -206,8 +210,15 @@ function submit(bytes) {
   i += keyRaw.length;
   const a = id ? accounts.get(K.hex(id)) : open(K.accountOf({ kind: ["ed25519", "passkey", "hardware"][keyRaw[0]], public: keyRaw.slice(1) }), keyRaw);
   if (!a) throw new Error("unknown account");
+  act(a, bytes, i);
+}
+/** The call that begins at `i`, in the name of `a`. */
+function act(a, bytes, i) {
   a.nonce++; // the first action (`keys.open`) counts too
   const [pallet, call] = [bytes[i], bytes[i + 1]];
+  // What a card signed, passed on by this phone (ADR 0195): the account, the key of 34 bytes, the call.
+  if (pallet === C.PALLETS.keys && call === K.KEYS.carry) return act(open(bytes.slice(i + 2, i + 34)), bytes, i + 68);
+  if (pallet === 29 && call === 3) return word(K.hex(bytes.slice(i + 2, i + 34)), a.id, true);
   if (pallet !== C.PALLETS.capita) return;
   if (call === C.CAPITA.claim) {
     const due = M.claimableCents(viewOf(a), Date.now());
@@ -224,6 +235,15 @@ function submit(bytes) {
     a.cents -= cents; a.moves++;
     to.cents += cents;
   }
+}
+
+// ---------------------------------------------------------------- words for somebody without a document (ADR 0195)
+const said = new Map(); // account (hex) → what stands there
+function word(who, by, helper) {
+  const had = said.get(who) ?? Uint8Array.of(0);
+  said.set(who, K.concat(Uint8Array.of(had[0] + 4), had.slice(1), by, u64(secs()), Uint8Array.of(helper && !had[0] ? 1 : 0)));
+  storage.set(K.hex(familyAt.words(K.fromHex(who))), () => said.get(who));
+  if (helper && !had[0]) storage.set(K.hex(familyAt.helper(by)), () => u64(secs() + 365 * DAY)); // in office, or the word would not count
 }
 
 // ---------------------------------------------------------------- polls and petitions
@@ -255,9 +275,14 @@ function play(path, q) {
   if (path === "mail") { checks = ["email"]; return "The identity service confirms e-mail addresses."; }
   if (path === "years") { if (!yearsAre()) yearsOn(); return "Every year of life pays once."; }
   if (path === "code") return `capita:pay?a=${K.hex(ben.id)}&s=${encodeURIComponent(origin + "/svc/")}&n=Ben`;
+  if (path === "words") {
+    for (const n of [1, 2, 3]) word(q.get("who"), new Uint8Array(32).fill(n), true);
+    return "A helper and two others gave their word.";
+  }
   const who = q.get("who") ? accounts.get(q.get("who")) : newest;
   if (!who) return q.get("who") ? null : "Open the app first and give a name: there is no account yet.";
   if (path === "name") return nameCard(who.id, q.get("name") ?? "Ada Example");
+  if (path === "turn") { who.nonce++; return "One action further."; }
   if (path === "pay") {
     const cents = Number(q.get("cents") ?? 250);
     who.cents += cents;
@@ -301,6 +326,7 @@ createServer(async (req, res) => {
       const { id, method, params } = JSON.parse(await body(req));
       const answer = (result) => json(200, { jsonrpc: "2.0", id, result });
       if (method === "chain_getBlockHash") return answer(GENESIS);
+      if (method === "chain_getHeader") return answer({ number: "0x1", parentHash: GENESIS });
       if (method === "state_getStorage") {
         const v = storage.get(params[0].slice(2))?.();
         return answer(v ? "0x" + K.hex(v) : null);
@@ -335,6 +361,9 @@ createServer(async (req, res) => {
     // (rules/app.toml app.market.play); MARKET=open: this page's app takes the market for open (rules/alpha.toml market.open).
     const market = { play: ["PLAY = false", "PLAY = true"], open: ["  open: false,", "  open: true,"] }[process.env.MARKET];
     if (market && url.pathname === "/features/market/rules.js") return send(200, TYPES[".js"], (await readFile(file, "utf8")).replace(...market));
+    // CARDS=open: this page's app and ledger take cards and people without a document (rules/alpha.toml card.on, vouching.on).
+    if (process.env.CARDS && url.pathname === "/features/helper/rules.js") return send(200, TYPES[".js"], (await readFile(file, "utf8")).replaceAll("    on: false,", "    on: true,"));
+    if (process.env.CARDS && url.pathname === "/tests/soft-card.mjs") return send(200, TYPES[".js"], await readFile(new URL("./soft-card.mjs", import.meta.url)));
     return send(200, TYPES[extname(file)] ?? "application/octet-stream", await readFile(file));
   } catch (e) {
     return send(e?.code === "ENOENT" ? 404 : 400, "text/plain", `${e?.message ?? e}\n`);

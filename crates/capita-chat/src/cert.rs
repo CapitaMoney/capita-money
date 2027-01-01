@@ -113,6 +113,8 @@ impl SignedCert {
                 out.push(2);
                 out.extend_from_slice(sig);
             }
+            // A card pays and is verified, it does not chat (ADR 0195).
+            Proof::Card(_) => return Err(ChatError::Malformed("proof kind")),
         }
         Ok(())
     }

@@ -14,6 +14,7 @@ import { rooms } from "./rooms.mjs";
 import { joining } from "./joining.mjs";
 import { market } from "./market.mjs";
 import { library } from "./library.mjs";
+import { cardsAndWords } from "./cards.mjs";
 import { quick } from "./quick.mjs";
 import { playNetwork, WHO } from "../phones/phone.mjs";
 
@@ -79,7 +80,11 @@ async function look(p, name, blank, lay = true) {
   const count = await tab.js(call("reachable")), reached = new Set();
   for (let i = 0, last = -1; i < count * 4 + 3; i++) {
     await tab.key("Tab");
-    const w = await tab.js(call("where"));
+    let w = await tab.js(call("where"));
+    if (w.i >= 0 && !w.free) { // the page may still be on its way there
+      await tab.js(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`);
+      w = await tab.js(call("where"));
+    }
     if (w.i < 0) { if (w.name) continue; break; }
     if (w.i === last) continue; // a date has a stop for day, month and year
     last = w.i;
@@ -207,7 +212,7 @@ const net = await playNetwork(PORT, {}, "www");
 const browser = await chrome();
 let said = [];
 try {
-  said = await Promise.all([walk(browser, net, "en-GB", false), walk(browser, net, "en-GB", true), walk(browser, net, "de-DE", true), visitor(browser, net), rooms(browser, net, found), joining(browser, PORT + 1, found), market(browser, PORT + 2, found, only ? null : look), library(browser, PORT + 6, found, only ? null : look)]);
+  said = await Promise.all([walk(browser, net, "en-GB", false), walk(browser, net, "en-GB", true), walk(browser, net, "de-DE", true), visitor(browser, net), rooms(browser, net, found), joining(browser, PORT + 1, found), market(browser, PORT + 2, found, only ? null : look), library(browser, PORT + 6, found, only ? null : look), cardsAndWords(browser, PORT + 8, found, only ? null : look)]);
   // These two measure time, so nothing runs beside them.
   said.push(await quick(PORT + 4, found, only ? null : look));
   said.push(await slow(browser, net, found));

@@ -323,6 +323,7 @@ pub fn app_with_faces(
             child_level: set.children.level.value,
             own_check_from_age: set.children.own_check_from_age.value,
             parent_check_until_age: set.children.parent_check_until_age.value,
+            vouching: set.vouching.on.value,
         },
         payment: Payment::Off,
         allow_name_change: false,

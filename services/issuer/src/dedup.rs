@@ -99,6 +99,16 @@ impl DedupKey {
         Ok(hex(tag.get(..GROUP_BYTES).unwrap_or(&tag)))
     }
 
+    /// The name of the group of the people without a document (ADR 0195):
+    /// they stand in no birthday group, for nothing proves their birthday.
+    ///
+    /// # Errors
+    /// If OpenSSL fails.
+    pub fn vouched_group(&self) -> Result<String, String> {
+        let tag = mac(&self.group, b"vouched")?;
+        Ok(hex(tag.get(..GROUP_BYTES).unwrap_or(&tag)))
+    }
+
     fn aad(person: &str, group: &str) -> Vec<u8> {
         let mut aad = b"capita face-dedup v1\0".to_vec();
         aad.extend_from_slice(person.as_bytes());
@@ -315,6 +325,19 @@ pub trait FaceStore: Send {
     /// The store failed.
     fn group(&self, group: &str) -> Result<Vec<Entry>, String>;
 
+    /// Every line of every group, with the name of its group.
+    ///
+    /// # Errors
+    /// The store failed.
+    fn everybody(&self) -> Result<Vec<(String, Entry)>, String>;
+
+    /// Takes the line of `person` out of `group`, and nothing else: the
+    /// person stands in another group now.
+    ///
+    /// # Errors
+    /// The store failed.
+    fn take_out(&mut self, group: &str, person: &str) -> Result<(), String>;
+
     /// Puts the line of `entry.person` into `group`: replaces that person's
     /// earlier line, and the line of `replaces` – the key the same person
     /// had before a change of name or of secret –, whose verdicts and open
@@ -345,12 +368,20 @@ pub trait FaceStore: Send {
     /// The store failed.
     fn open_case(&mut self, case: Case) -> Result<Case, String>;
 
-    /// Closes a case with the board's verdict on every print it matched.
-    /// `None` if there is no open case of that number.
+    /// Closes a case with the board's verdict: everybody it matched is
+    /// somebody else, or `one` of them (a person key; needed if there are
+    /// several) is the same person and the others are not. `None` if there
+    /// is no open case of that number.
     ///
     /// # Errors
-    /// The store failed.
-    fn decide(&mut self, id: &str, verdict: Verdict, at: u64) -> Result<Option<Case>, String>;
+    /// The store failed, or `one` is missing or no match of the case.
+    fn decide(
+        &mut self,
+        id: &str,
+        verdict: Verdict,
+        one: Option<&str>,
+        at: u64,
+    ) -> Result<Option<Case>, String>;
 
     /// What the board decided about two person keys, if anything.
     ///
@@ -416,11 +447,33 @@ mod lists {
         pairs: &mut Vec<Pair>,
         id: &str,
         verdict: Verdict,
+        one: Option<&str>,
         at: u64,
-    ) -> Option<Case> {
-        let place = cases.iter().position(|c| c.id == id)?;
+    ) -> Result<Option<Case>, String> {
+        let Some(place) = cases.iter().position(|c| c.id == id) else {
+            return Ok(None);
+        };
+        let matches = cases.get(place).map_or(&[][..], |case| &case.matches);
+        // Nobody is two people at once: with twins, or an account too many,
+        // the board says which one it means.
+        let one = match (verdict, one, matches) {
+            (Verdict::Different, _, _) => None,
+            (Verdict::Same, Some(one), _) if matches.iter().any(|m| m.person == one) => {
+                Some(one.to_owned())
+            }
+            (Verdict::Same, None, [only]) => Some(only.person.clone()),
+            (Verdict::Same, Some(_), _) => return Err("that is no match of this case".into()),
+            (Verdict::Same, None, _) => {
+                return Err("several matches: name the account it is the same as".into())
+            }
+        };
         let case = cases.remove(place);
         for found in &case.matches {
+            let verdict = if one.as_deref() == Some(found.person.as_str()) {
+                Verdict::Same
+            } else {
+                Verdict::Different
+            };
             let (a, b) = ordered(&case.person, &found.person);
             pairs.retain(|p| !(p.a == a && p.b == b));
             pairs.push(Pair {
@@ -430,7 +483,7 @@ mod lists {
                 at,
             });
         }
-        Some(case)
+        Ok(Some(case))
     }
 
     pub fn verdict(pairs: &[Pair], x: &str, y: &str) -> Option<Verdict> {
@@ -454,6 +507,22 @@ pub struct MemoryFaceStore {
 impl FaceStore for MemoryFaceStore {
     fn group(&self, group: &str) -> Result<Vec<Entry>, String> {
         Ok(self.groups.get(group).cloned().unwrap_or_default())
+    }
+
+    fn everybody(&self) -> Result<Vec<(String, Entry)>, String> {
+        let lines = self.groups.iter().flat_map(|(group, entries)| {
+            entries
+                .iter()
+                .map(move |entry| (group.clone(), entry.clone()))
+        });
+        Ok(lines.collect())
+    }
+
+    fn take_out(&mut self, group: &str, person: &str) -> Result<(), String> {
+        if let Some(entries) = self.groups.get_mut(group) {
+            entries.retain(|entry| entry.person != person);
+        }
+        Ok(())
     }
 
     fn put(&mut self, group: &str, entry: Entry, replaces: Option<&str>) -> Result<(), String> {
@@ -488,14 +557,14 @@ impl FaceStore for MemoryFaceStore {
         Ok(lists::open(&mut self.cases, case))
     }
 
-    fn decide(&mut self, id: &str, verdict: Verdict, at: u64) -> Result<Option<Case>, String> {
-        Ok(lists::decide(
-            &mut self.cases,
-            &mut self.pairs,
-            id,
-            verdict,
-            at,
-        ))
+    fn decide(
+        &mut self,
+        id: &str,
+        verdict: Verdict,
+        one: Option<&str>,
+        at: u64,
+    ) -> Result<Option<Case>, String> {
+        lists::decide(&mut self.cases, &mut self.pairs, id, verdict, one, at)
     }
 
     fn verdict(&self, x: &str, y: &str) -> Result<Option<Verdict>, String> {
@@ -530,6 +599,20 @@ impl FileFaceStore {
 
     fn groups(&self) -> PathBuf {
         self.dir.join("groups")
+    }
+
+    /// The files of all groups.
+    fn group_files(&self) -> Result<Vec<PathBuf>, String> {
+        let groups = self.groups();
+        let problem = |e: std::io::Error| format!("{}: {e}", groups.display());
+        let mut files = Vec::new();
+        for item in fs::read_dir(&groups).map_err(problem)? {
+            let path = item.map_err(problem)?.path();
+            if path.extension().and_then(|x| x.to_str()) == Some("jsonl") {
+                files.push(path);
+            }
+        }
+        Ok(files)
     }
 
     fn group_file(&self, group: &str) -> Result<PathBuf, String> {
@@ -658,6 +741,32 @@ impl FaceStore for FileFaceStore {
         read_lines(&path)
     }
 
+    fn everybody(&self) -> Result<Vec<(String, Entry)>, String> {
+        let Some(_lock) = self.lock(false)? else {
+            return Ok(Vec::new());
+        };
+        let mut lines = Vec::new();
+        for path in self.group_files()? {
+            let group = path.file_stem().and_then(|name| name.to_str());
+            let group = group.ok_or_else(|| format!("{}: no group", path.display()))?;
+            let entries: Vec<Entry> = read_lines(&path)?;
+            lines.extend(entries.into_iter().map(|entry| (group.to_owned(), entry)));
+        }
+        Ok(lines)
+    }
+
+    fn take_out(&mut self, group: &str, person: &str) -> Result<(), String> {
+        let path = self.group_file(group)?;
+        let _lock = self.lock(true)?;
+        let mut entries: Vec<Entry> = read_lines(&path)?;
+        let before = entries.len();
+        entries.retain(|entry| entry.person != person);
+        if entries.len() == before {
+            return Ok(());
+        }
+        write_lines(&path, &entries)
+    }
+
     fn put(&mut self, group: &str, entry: Entry, replaces: Option<&str>) -> Result<(), String> {
         let path = self.group_file(group)?;
         let _lock = self.lock(true)?;
@@ -678,15 +787,7 @@ impl FaceStore for FileFaceStore {
     fn forget(&mut self, person: &str) -> Result<bool, String> {
         let _lock = self.lock(true)?;
         let mut found = false;
-        let groups = self.groups();
-        let listing = fs::read_dir(&groups).map_err(|e| format!("{}: {e}", groups.display()))?;
-        for item in listing {
-            let path = item
-                .map_err(|e| format!("{}: {e}", groups.display()))?
-                .path();
-            if path.extension().and_then(|x| x.to_str()) != Some("jsonl") {
-                continue;
-            }
+        for path in self.group_files()? {
             let mut entries: Vec<Entry> = read_lines(&path)?;
             let before = entries.len();
             entries.retain(|e| e.person != person);
@@ -720,12 +821,18 @@ impl FaceStore for FileFaceStore {
         Ok(case)
     }
 
-    fn decide(&mut self, id: &str, verdict: Verdict, at: u64) -> Result<Option<Case>, String> {
+    fn decide(
+        &mut self,
+        id: &str,
+        verdict: Verdict,
+        one: Option<&str>,
+        at: u64,
+    ) -> Result<Option<Case>, String> {
         let _lock = self.lock(true)?;
         let (cases_file, pairs_file) = (self.dir.join("cases.jsonl"), self.dir.join("pairs.jsonl"));
         let mut cases: Vec<Case> = read_lines(&cases_file)?;
         let mut pairs: Vec<Pair> = read_lines(&pairs_file)?;
-        let decided = lists::decide(&mut cases, &mut pairs, id, verdict, at);
+        let decided = lists::decide(&mut cases, &mut pairs, id, verdict, one, at)?;
         if decided.is_some() {
             // The verdict first: a power cut in between leaves the case
             // open with its verdict known, and deciding again is harmless.
@@ -811,8 +918,8 @@ impl Dedup {
     }
 
     /// Compares the print of `person` with everybody of the birthday group
-    /// of `born`, except `person` itself and `earlier` (keys the same
-    /// person had before). A match the board has not decided on opens a
+    /// of `born` and everybody without a document, except `person` itself
+    /// and `earlier` (keys the same person had before). A match the board has not decided on opens a
     /// case; while a case of `person` is open, the person stays held.
     ///
     /// # Errors
@@ -826,12 +933,101 @@ impl Dedup {
         earlier: &[String],
         now: u64,
     ) -> Result<Outcome, String> {
+        let mut lines = Vec::new();
+        for group in [self.key.group(born)?, self.key.vouched_group()?] {
+            let entries = self.store.group(&group)?;
+            lines.extend(entries.into_iter().map(|entry| (group.clone(), entry)));
+        }
+        self.compare(person, print, earlier, lines, now)
+    }
+
+    /// The same for somebody without a document, with everybody there is:
+    /// the birthday they name may be another one than on a document they
+    /// keep to themselves.
+    ///
+    /// # Errors
+    /// As [`Dedup::check`].
+    pub fn check_everybody(
+        &mut self,
+        person: &str,
+        print: &Print,
+        now: u64,
+    ) -> Result<Outcome, String> {
+        let lines = self.store.everybody()?;
+        self.compare(person, print, &[], lines, now)
+    }
+
+    /// Whether the print looks like the one kept for `person`, who has no
+    /// document. False if none is kept.
+    ///
+    /// # Errors
+    /// The store failed.
+    pub fn fits(&self, person: &str, print: &Print) -> Result<bool, String> {
+        let group = self.key.vouched_group()?;
+        let entries = self.store.group(&group)?;
+        let Some(kept) = entries.into_iter().find(|entry| entry.person == person) else {
+            return Ok(false);
+        };
+        let kept = self.key.open(person, &group, &kept.print)?;
+        Ok(print.cosine(&kept) >= self.same_person)
+    }
+
+    /// The people without a document who look like `person`: the one the
+    /// board found to be them, or else all but those it found to be somebody
+    /// else. Nobody is led to the account of their twin.
+    ///
+    /// # Errors
+    /// The store failed.
+    pub fn vouched_alike(&self, person: &str, print: &Print) -> Result<Vec<Match>, String> {
+        let group = self.key.vouched_group()?;
+        let mut found = Vec::new();
+        for entry in self.store.group(&group)? {
+            let theirs = self.key.open(&entry.person, &group, &entry.print)?;
+            let likeness = print.cosine(&theirs);
+            if likeness < self.same_person {
+                continue;
+            }
+            let like = Match {
+                person: entry.person,
+                likeness,
+            };
+            match self.store.verdict(person, &like.person)? {
+                Some(Verdict::Different) => {}
+                Some(Verdict::Same) => return Ok(vec![like]),
+                None => found.push(like),
+            }
+        }
+        Ok(found)
+    }
+
+    /// Keeps the print of somebody without a document, in place of the one
+    /// before.
+    ///
+    /// # Errors
+    /// The store failed.
+    pub fn keep_vouched(&mut self, person: &str, print: &Print, now: u64) -> Result<(), String> {
+        let group = self.key.vouched_group()?;
+        let entry = Entry {
+            person: person.to_owned(),
+            print: self.key.seal(person, &group, print)?,
+            at: now,
+        };
+        self.store.put(&group, entry, None)
+    }
+
+    fn compare(
+        &mut self,
+        person: &str,
+        print: &Print,
+        earlier: &[String],
+        lines: Vec<(String, Entry)>,
+        now: u64,
+    ) -> Result<Outcome, String> {
         if let Some(case) = self.store.cases()?.into_iter().find(|c| c.person == person) {
             return Ok(Outcome::Held(case));
         }
-        let group = self.key.group(born)?;
         let mut matches = Vec::new();
-        for entry in self.store.group(&group)? {
+        for (group, entry) in lines {
             if entry.person == person || earlier.contains(&entry.person) {
                 continue;
             }
@@ -840,7 +1036,14 @@ impl Dedup {
             if likeness < self.same_person {
                 continue;
             }
-            match self.store.verdict(person, &entry.person)? {
+            // What the board said of them under the key of before counts too.
+            let mut said = self.store.verdict(person, &entry.person)?;
+            for before in earlier {
+                if said.is_none() {
+                    said = self.store.verdict(before, &entry.person)?;
+                }
+            }
+            match said {
                 Some(Verdict::Different) => {}
                 Some(Verdict::Same) => return Ok(Outcome::Double),
                 None => matches.push(Match {
@@ -887,6 +1090,11 @@ impl Dedup {
                 at: now,
             },
             replaces,
-        )
+        )?;
+        match replaces {
+            // Nobody has to stand for them any more.
+            Some(old) => self.store.take_out(&self.key.vouched_group()?, old),
+            None => Ok(()),
+        }
     }
 }

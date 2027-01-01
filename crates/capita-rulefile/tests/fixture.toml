@@ -319,6 +319,12 @@ status = "example"
 source = "fixture"
 note = "Once a year, for who stopped before the step full_from: brings the next year. From that step on the yearly check is a verification and birthdays pay."
 
+[issuance.unproven_age.lid]
+value = 18
+status = "default"
+source = "fixture"
+note = "An age no document proves – others vouched for the person – counts at most so many years: as in working age. What the years above it would have paid is held back and comes with a document. 0: every stated age counts in full."
+
 [issuance.kids.hold_until_age]
 value = 0
 status = "default"
@@ -571,6 +577,83 @@ note = "Most checks one internet address may leave at a front desk a day: nobody
 # --------------------------------------------------------------- children
 # A child has an account without a key: a verified parent opens and leads it
 # (pallets/family, ADR 0052). Read by identity services and the chain.
+
+# --------------------------------------------------------------- helpers
+# Accredited helpers, people without a document, cards with a PIN (rule 41,
+# ADR 0060, ADR 0195). Read by the chain (pallets/family, pallets/keys),
+# identity services and the app.
+
+[helpers.term]
+value = "365 days"
+status = "default"
+source = "fixture"
+note = "How long somebody is an accredited helper. Accrediting again renews the role from that day."
+
+[helpers.vouched_per_day]
+value = 20
+status = "default"
+source = "fixture"
+note = "Most people one helper takes in on a day without a document."
+
+[vouching.on]
+value = false
+status = "default"
+source = "fixture"
+note = "Whether people without any document are taken in, if a helper and others who know them vouch for them. Needs identity.face_dedup: only the face says whether somebody is there already."
+
+[vouching.vouchers]
+value = 2
+status = "default"
+source = "fixture"
+note = "How many besides the helper must know the person, each verified by a document of their own."
+
+[vouching.per_year]
+value = 10
+status = "default"
+source = "fixture"
+note = "Most people one member vouches for in 365 days."
+
+[vouching.within]
+value = "1 day"
+status = "default"
+source = "fixture"
+note = "How long a word for somebody waits for the others and for the claim."
+
+[card.on]
+value = false
+status = "default"
+source = "fixture"
+note = "Whether the chain takes what a card with a PIN signed, through the phone of somebody else."
+
+[card.carrier]
+value = "helper"
+status = "default"
+source = "fixture"
+note = "Whose phone may pass on what a card signed: 'helper' (accredited, the role not ended) or 'member' (everybody verified by a document)."
+
+[card.daily_limit]
+value = "20.00"
+status = "default"
+source = "fixture"
+note = "Most Capita a card pays in a day: what a dishonest phone could take at most before its owner notices."
+
+[card.kind]
+value = "openpgp"
+status = "default"
+source = "fixture"
+note = "The kind of card the app speaks to: 'openpgp' (OpenPGP card 3.4; free programs for it exist, several makers) is the only one so far; another needs its own file beside app/native/card-openpgp.js."
+
+[card.pin_digits]
+value = 6
+status = "default"
+source = "fixture"
+note = "Digits of the PIN the person chooses. Three wrong ones in a row lock the card."
+
+[card.signed_for]
+value = "10 minutes"
+status = "default"
+source = "fixture"
+note = "How long what a card signed may be sent. The card signs the hash of a block just made, so no phone can have it sign for later days."
 
 [children.level]
 value = 1

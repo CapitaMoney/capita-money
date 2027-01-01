@@ -34,9 +34,9 @@ fn holder(person: Sr25519Keyring) -> Option<PersonId> {
 /// A claim about Charlie, the person, for the key `subject`.
 fn about_charlie(subject: Sr25519Keyring, serial: u8, days: u64) -> Claim {
     Claim {
-        subject_ref: claim(Charlie, 1, 1, 1).subject_ref,
+        subject_ref: claim(Charlie, 2, 1, 1).subject_ref,
         born: Date::new(1990, 5, 17).ok(),
-        ..claim(subject, 1, serial, days)
+        ..claim(subject, 2, serial, days)
     }
 }
 
@@ -84,7 +84,10 @@ fn an_account_closes_by_itself_and_its_person_comes_back() {
         let person = holder(Charlie);
         assert!(person.is_some());
         // As for every new key: a check without a face is not enough.
-        let weak = about_charlie(Dave, 3, 365);
+        let weak = Claim {
+            level: VerificationLevel(1),
+            ..about_charlie(Dave, 3, 365)
+        };
         assert_eq!(
             run(Dave, 1, present(weak.clone(), None)),
             Err(pallet_capita_credential::Error::<Runtime>::LevelTooLow.into())

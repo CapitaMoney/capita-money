@@ -2183,6 +2183,7 @@ dependencies = [
  "frame-system",
  "frame-system-rpc-runtime-api",
  "frame-try-runtime",
+ "p256 0.13.2",
  "pallet-aura",
  "pallet-authorship",
  "pallet-capita",

@@ -107,6 +107,14 @@ test = false
 # daily_sessions = 200                 # most sessions a day there, of all people together: the bill
 # card_address = "https://eid-server.example.org/paos"   # only if the server does not say it
 
+# People without any document (ADR 0195): a helper films the face, and the
+# chain wants the word of the helper and of others besides. Only while the
+# rules allow it (vouching.on, identity.face_dedup), and only with the
+# document check on phones below.
+# [checks.vouched]
+# helpers = ["0x0000000000000000000000000000000000000000000000000000000000000000"]  # accounts accredited on the chain (family.accredit)
+# sites = ["https://app.example.org"]  # whose passkeys a helper may sign with
+
 # The document check: chip of a passport or ID card + filmed head movements
 # (ADR 0021), only from a checked phone (ADR 0024). Remove the comment signs
 # to switch it on.

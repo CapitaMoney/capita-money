@@ -46,7 +46,7 @@ use capita_core::issuance::years::{StepKind, StepRule, YearsParams};
 use capita_core::params::{
     AgeGroup, AgeGroups, BackingParams, BaselineParams, CapParams, ClosedBalance, CountryCap,
     CountryGni, DemurrageParams, DoseParams, GniParams, IssuanceParams, LadderStep, LoanParams,
-    Params, PayoutCeilingParams, WelcomeParams, YearlyCap,
+    Params, PayoutCeilingParams, UnprovenAge, WelcomeParams, YearlyCap,
 };
 use capita_core::types::{CountryCode, ParamsVersion, Rate, TierId, Timestamp};
 use serde::Deserialize;
@@ -411,6 +411,8 @@ pub struct Issuance {
     pub dose: DoseRules,
     /// One verification per year of life.
     pub years: YearsRules,
+    /// An age no document proves.
+    pub unproven_age: UnprovenAgeRules,
     /// The money of children.
     pub kids: Kids,
     /// How far back a claim reaches.
@@ -623,6 +625,92 @@ pub struct Children {
     pub parent_check_until_age: Rule<u16>,
     /// Most children one parent may add in 365 days; 0 = no limit.
     pub max_per_year: Rule<u32>,
+}
+
+/// `[helpers]`: accredited helpers (rule 41, ADR 0060, ADR 0195).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HelpersRules {
+    /// How long the role lasts unless it is renewed.
+    pub term: Rule<Span>,
+    /// Most people one helper takes in on a day without a document.
+    pub vouched_per_day: Rule<u32>,
+}
+
+/// `[vouching]`: people without any document (rule 41, ADR 0195).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VouchingRules {
+    /// Whether they are taken in.
+    pub on: Rule<bool>,
+    /// How many besides the helper must know the person.
+    pub vouchers: Rule<u32>,
+    /// Most people one member vouches for in 365 days.
+    pub per_year: Rule<u32>,
+    /// How long a word waits for the others and for the claim.
+    pub within: Rule<Span>,
+}
+
+/// `[card]`: cards with a PIN for people without a phone (rule 41, ADR
+/// 0195).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardRules {
+    /// Whether the chain takes what a card signed.
+    pub on: Rule<bool>,
+    /// Whose phone may pass it on.
+    pub carrier: Rule<CardCarrier>,
+    /// Most Capita a card pays in a day.
+    pub daily_limit: Rule<Money>,
+    /// The kind of card the app speaks to.
+    pub kind: Rule<String>,
+    /// Digits of the PIN.
+    pub pin_digits: Rule<u8>,
+    /// How long what a card signed may be sent.
+    pub signed_for: Rule<Span>,
+}
+
+/// Whose phone may pass on what a card signed (`card.carrier`).
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum CardCarrier {
+    /// An accredited helper's.
+    Helper,
+    /// That of everybody verified by a document.
+    Member,
+}
+
+impl CardCarrier {
+    /// The word a rules file uses for it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Helper => "helper",
+            Self::Member => "member",
+        }
+    }
+}
+
+/// A line of the printed list: a rule and its value.
+fn value<T>(path: &str, rule: &Rule<T>, written: String) -> Line {
+    Line {
+        path: path.to_owned(),
+        value: written,
+        status: rule.status,
+        source: rule.source.clone(),
+    }
+}
+
+/// The kinds of card there are (`card.kind`); `app/native/card.js` has a
+/// module for each.
+pub const CARD_KINDS: [&str; 1] = ["openpgp"];
+
+/// `[issuance.unproven_age]`: an age no document proves (ADR 0195).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnprovenAgeRules {
+    /// It counts at most so many years; 0 = as stated.
+    pub lid: Rule<u16>,
 }
 
 /// `[issuance.kids]`: the money of children.
@@ -1431,6 +1519,12 @@ pub struct RuleSet {
     pub identity: Identity,
     /// The verification of a person.
     pub verification: Verification,
+    /// Accredited helpers.
+    pub helpers: HelpersRules,
+    /// People without any document.
+    pub vouching: VouchingRules,
+    /// Cards with a PIN.
+    pub card: CardRules,
     /// Children.
     pub children: Children,
     /// Buying Capita with euro.
@@ -1598,6 +1692,10 @@ impl RuleSet {
                 signals: i.dose.signals.value,
             },
             years: self.years()?,
+            unproven_age: UnprovenAge {
+                lid: Some(i.unproven_age.lid.value).filter(|lid| *lid > 0),
+                proven_from: VerificationLevel(self.verification.document_level.value),
+            },
         })
     }
 
@@ -1633,6 +1731,78 @@ impl RuleSet {
             back_pay_days: y.back_pay_days.value,
             next_year_days: y.next_year_days.value,
         })
+    }
+
+    /// Helpers, vouching and cards (`helpers.*`, `vouching.*`, `card.*`).
+    fn check_helpers(&self) -> Result<(), Error> {
+        let (helpers, vouching, card) = (&self.helpers, &self.vouching, &self.card);
+        for (path, span) in [
+            ("helpers.term", &helpers.term),
+            ("vouching.within", &vouching.within),
+        ] {
+            if span.value.0.secs() == 0 {
+                return Err(Error::at(path, "above zero, not \"off\""));
+            }
+        }
+        if !(1..=10).contains(&vouching.vouchers.value) {
+            return Err(Error::at("vouching.vouchers", "between 1 and 10"));
+        }
+        if !(1..=1_000).contains(&vouching.per_year.value) {
+            return Err(Error::at("vouching.per_year", "between 1 and 1000"));
+        }
+        if vouching.on.value && !self.identity.face_dedup.value {
+            return Err(Error::at(
+                "vouching.on",
+                "needs \"identity.face_dedup\": only the face says whether somebody is there already",
+            ));
+        }
+        if !CARD_KINDS.contains(&card.kind.value.as_str()) {
+            return Err(Error::at(
+                "card.kind",
+                format!("unknown; known: {}", CARD_KINDS.join(", ")),
+            ));
+        }
+        if !(6..=8).contains(&card.pin_digits.value) {
+            return Err(Error::at("card.pin_digits", "between 6 and 8"));
+        }
+        if !(60..=3_600).contains(&card.signed_for.value.0.secs()) {
+            return Err(Error::at("card.signed_for", "between 1 minute and 1 hour"));
+        }
+        Ok(())
+    }
+
+    /// Helpers, vouching and cards, for the printed list.
+    fn helper_lines(&self, lines: &mut Vec<Line>) {
+        let (helpers, vouching, card) = (&self.helpers, &self.vouching, &self.card);
+        let (term, day) = (&helpers.term, &helpers.vouched_per_day);
+        lines.push(value("helpers.term", term, term.value.to_string()));
+        lines.push(value("helpers.vouched_per_day", day, day.value.to_string()));
+        let on = &vouching.on;
+        lines.push(value("vouching.on", on, on.value.to_string()));
+        for (path, count) in [
+            ("vouching.vouchers", &vouching.vouchers),
+            ("vouching.per_year", &vouching.per_year),
+        ] {
+            lines.push(value(path, count, count.value.to_string()));
+        }
+        let within = &vouching.within;
+        lines.push(value("vouching.within", within, within.value.to_string()));
+        let on = &card.on;
+        lines.push(value("card.on", on, on.value.to_string()));
+        let carrier = &card.carrier;
+        lines.push(value(
+            "card.carrier",
+            carrier,
+            carrier.value.as_str().to_owned(),
+        ));
+        let limit = &card.daily_limit;
+        lines.push(value("card.daily_limit", limit, limit.value.to_string()));
+        let kind = &card.kind;
+        lines.push(value("card.kind", kind, kind.value.clone()));
+        let digits = &card.pin_digits;
+        lines.push(value("card.pin_digits", digits, digits.value.to_string()));
+        let span = &card.signed_for;
+        lines.push(value("card.signed_for", span, span.value.to_string()));
     }
 
     /// The formulas the file names (`issuance.<formula>.policy`).
@@ -1946,6 +2116,7 @@ impl RuleSet {
                 "not before \"children.own_check_from_age\"",
             ));
         }
+        self.check_helpers()?;
         if self.verification.document_level.value == 0 {
             return Err(Error::at(
                 "verification.document_level",
@@ -2776,14 +2947,6 @@ impl RuleSet {
     /// Every rule of the set as one line, in the order of the file.
     #[must_use]
     pub fn lines(&self) -> Vec<Line> {
-        fn value<T>(path: &str, rule: &Rule<T>, written: String) -> Line {
-            Line {
-                path: path.to_owned(),
-                value: written,
-                status: rule.status,
-                source: rule.source.clone(),
-            }
-        }
         let i = &self.issuance;
         let g = &i.age_group;
         let mut lines = vec![
@@ -3164,6 +3327,7 @@ impl RuleSet {
         ] {
             lines.push(value(path, count, count.value.to_string()));
         }
+        self.helper_lines(&mut lines);
         let children = &self.children;
         let level = &children.level;
         lines.push(value("children.level", level, level.value.to_string()));
@@ -3181,6 +3345,12 @@ impl RuleSet {
         ));
         let most = &children.max_per_year;
         lines.push(value("children.max_per_year", most, most.value.to_string()));
+        let lid = &self.issuance.unproven_age.lid;
+        lines.push(value(
+            "issuance.unproven_age.lid",
+            lid,
+            lid.value.to_string(),
+        ));
         let hold = &self.issuance.kids.hold_until_age;
         lines.push(value(
             "issuance.kids.hold_until_age",

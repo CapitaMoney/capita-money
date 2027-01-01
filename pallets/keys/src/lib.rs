@@ -36,6 +36,12 @@
 //!   home key after [`Config::HomeDelay`] ([`Pallet::claim_home`],
 //!   [`Pallet::take_home`]) unless the home key acts in between.
 //!
+//! - Cards ([`Pallet::carry`], ADR 0195): the key of a person without a
+//!   phone lies on a card with a PIN and never acts by itself. The phone of
+//!   somebody else ([`Cards`]: an accredited helper) signs along and stays
+//!   named on the chain; a card does less than a phone, and only so much
+//!   money a day leaves its account ([`Config::CardDailyLimit`]).
+//!
 //! Which sites a passkey may come from – relying party ids and origins – is
 //! a list kept by [`Config::PolicyOrigin`].
 //!
@@ -100,6 +106,37 @@ impl<AccountId, Call> Gate<AccountId, Call> for () {
     }
 }
 
+/// What the rules say about cards with a PIN (ADR 0195).
+pub trait Cards<AccountId, Call> {
+    /// Whether `carrier` may pass on `call` for a card now. Answers how many
+    /// cents leave the account with it.
+    fn check(carrier: &AccountId, call: &Call) -> Result<u64, CardRefusal>;
+    /// What [`Cards::check`] costs.
+    fn weight() -> frame_support::weights::Weight;
+}
+
+/// Why an action of a card does not run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardRefusal {
+    /// The rules have no cards.
+    Off,
+    /// This account may not pass on what a card does.
+    NotACarrier,
+    /// A card cannot do this.
+    NotForCards,
+}
+
+/// No cards.
+impl<AccountId, Call> Cards<AccountId, Call> for () {
+    fn check(_: &AccountId, _: &Call) -> Result<u64, CardRefusal> {
+        Err(CardRefusal::Off)
+    }
+
+    fn weight() -> frame_support::weights::Weight {
+        frame_support::weights::Weight::zero()
+    }
+}
+
 /// The Ed25519 check of the node the runtime runs on.
 pub struct HostVerify;
 
@@ -120,15 +157,15 @@ pub mod pallet {
     use alloc::vec::Vec;
 
     use capita_keys::check::verify_proof;
-    use capita_keys::encoding::{account_of, act_challenge, add_challenge};
+    use capita_keys::encoding::{account_of, act_challenge, add_challenge, carry_challenge};
     use capita_keys::types::{Audience, DeviceKey, Proof};
     use frame_support::dispatch::{GetDispatchInfo, PostDispatchInfo};
     use frame_support::pallet_prelude::*;
     use frame_support::traits::{IsSubType, UnixTime};
     use frame_system::pallet_prelude::*;
-    use sp_runtime::traits::{Dispatchable, Zero};
+    use sp_runtime::traits::{Dispatchable, Saturating, Zero};
 
-    use super::{Gate, HostVerify, WeightInfo};
+    use super::{CardRefusal, Cards, Gate, HostVerify, WeightInfo};
 
     /// Most relying party ids on the list.
     pub type MaxRelyingParties = ConstU32<4>;
@@ -169,6 +206,16 @@ pub mod pallet {
         /// What stands in for the fee: whether an account may send a call
         /// now, and the place of the action in the pool.
         type Gate: Gate<Self::AccountId, <Self as Config>::RuntimeCall>;
+        /// Who may pass on what a card does, and what a card may do.
+        type Cards: Cards<Self::AccountId, <Self as Config>::RuntimeCall>;
+        /// Most cents that leave the account of a card in a day, UTC (rule
+        /// `card.daily_limit`).
+        type CardDailyLimit: Get<u64>;
+        /// For how many blocks after the one the phone saw last counts what
+        /// a card signed (`card.signed_for`). Below what the chain remembers
+        /// of its blocks (`BlockHashCount`).
+        #[pallet::constant]
+        type CardSignedFor: Get<u32>;
         /// Weights of the calls, measured by the benchmarks.
         type WeightInfo: WeightInfo;
         /// Readies the chain for the benchmarks.
@@ -212,6 +259,11 @@ pub mod pallet {
     /// The key whose action runs right now; empty outside an action.
     #[pallet::storage]
     pub type Acting<T: Config> = StorageValue<_, DeviceKey>;
+
+    /// What left the account of a card: the day (since 1970) and its cents.
+    #[pallet::storage]
+    pub type CardSpent<T: Config> =
+        StorageMap<_, Blake2_128Concat, T::AccountId, (u32, u64), ValueQuery>;
 
     /// The sites passkeys may come from when the chain starts.
     #[pallet::genesis_config]
@@ -295,6 +347,15 @@ pub mod pallet {
         },
         /// The list of sites passkeys may come from changed.
         PolicyChanged,
+        /// A card acted for its account through the phone of somebody else.
+        Carried {
+            /// The account of the card.
+            account: T::AccountId,
+            /// Whose phone it was.
+            carrier: T::AccountId,
+            /// The nonce the action carried.
+            nonce: u32,
+        },
     }
 
     #[pallet::error]
@@ -333,6 +394,19 @@ pub mod pallet {
         /// day are used up, or it has no verified person yet and asked for
         /// more than opening an account and presenting its claim.
         NotLetIn,
+        /// The key lies on a card: it acts through `carry` only, and is the
+        /// one key of its account.
+        OnCard,
+        /// The rules have no cards.
+        CardsOff,
+        /// This account may not pass on what a card does.
+        NotACarrier,
+        /// A card cannot do this.
+        NotForCards,
+        /// More than may leave the account of a card in a day.
+        CardDayLimit,
+        /// The block the card signed with is none of the last ones.
+        SignedTooEarly,
     }
 
     #[pallet::call]
@@ -356,7 +430,7 @@ pub mod pallet {
             Self::check_act(&account, &key, &call, nonce, &proof)?;
             T::Gate::spend(&account, &call).map_err(|_| Error::<T>::NotLetIn)?;
             Nonce::<T>::insert(&account, nonce.saturating_add(1));
-            Self::run(account, key, *call, nonce);
+            let _ = Self::run(account, key, *call, nonce);
             Ok(())
         }
 
@@ -376,16 +450,9 @@ pub mod pallet {
             ensure_none(origin)?;
             let account = Self::check_open(&key, &call, &proof)?;
             T::Gate::spend(&account, &call).map_err(|_| Error::<T>::NotLetIn)?;
-            let mut keys = BoundedVec::<DeviceKey, T::MaxKeys>::new();
-            keys.try_push(key).map_err(|_| Error::<T>::TooManyKeys)?;
-            Keys::<T>::insert(&account, keys);
-            KeyOwner::<T>::insert(key, &account);
+            Self::store_first(&account, key)?;
             Nonce::<T>::insert(&account, 1);
-            Self::deposit_event(Event::Opened {
-                account: account.clone(),
-                key,
-            });
-            Self::run(account, key, *call, 0);
+            let _ = Self::run(account, key, *call, 0);
             Ok(())
         }
 
@@ -395,6 +462,7 @@ pub mod pallet {
         #[pallet::weight(T::WeightInfo::add_key())]
         pub fn add_key(origin: OriginFor<T>, key: DeviceKey, possession: Proof) -> DispatchResult {
             let (account, _) = Self::acting(origin)?;
+            ensure!(!key.on_card(), Error::<T>::OnCard);
             ensure!(!KeyOwner::<T>::contains_key(key), Error::<T>::KeyTaken);
             let challenge = add_challenge(&Self::audience(), &account.clone().into(), &key);
             Self::verify(&key, &challenge, &possession)?;
@@ -480,6 +548,95 @@ pub mod pallet {
             Ok(())
         }
 
+        /// Run `call` for the account of a card (ADR 0195). The caller is
+        /// the account whose phone reads the card: the card signed for it
+        /// and for nobody else (`capita_keys::encoding::carry_challenge`),
+        /// so the chain says for good through whose phone it came. The first
+        /// action of a card (nonce 0) opens the account derived from it.
+        ///
+        /// The phone shows the person the amount, and the card cannot: what
+        /// a dishonest phone can take is bounded by
+        /// [`Config::CardDailyLimit`]. `seen` is the number of a block made
+        /// just before; the card signs its hash too, so the phone cannot
+        /// have it sign for the days to come ([`Config::CardSignedFor`]).
+        ///
+        /// Weight: that of `open`, with the dearer proof of a passkey, and
+        /// what the rules on cards and the money of the day read and write.
+        #[pallet::call_index(7)]
+        #[pallet::weight({
+            let inner = call.get_dispatch_info();
+            T::WeightInfo::open()
+                .saturating_add(T::Cards::weight())
+                .saturating_add(T::DbWeight::get().reads_writes(3, 1))
+                .saturating_add(inner.call_weight)
+        })]
+        pub fn carry(
+            origin: OriginFor<T>,
+            account: T::AccountId,
+            key: DeviceKey,
+            call: Box<<T as Config>::RuntimeCall>,
+            nonce: u32,
+            seen: u32,
+            proof: Proof,
+        ) -> DispatchResult {
+            let carrier = ensure_signed(origin)?;
+            ensure!(!Self::nested(&call, true), Error::<T>::NestedCall);
+            ensure!(key.on_card(), Error::<T>::UnknownKey);
+            let cents = T::Cards::check(&carrier, &call).map_err(|why| match why {
+                CardRefusal::Off => Error::<T>::CardsOff,
+                CardRefusal::NotACarrier => Error::<T>::NotACarrier,
+                CardRefusal::NotForCards => Error::<T>::NotForCards,
+            })?;
+            let first = !Keys::<T>::contains_key(&account);
+            if first {
+                ensure!(
+                    account == T::AccountId::from(account_of(&key)),
+                    Error::<T>::UnknownKey
+                );
+                ensure!(!KeyOwner::<T>::contains_key(key), Error::<T>::KeyTaken);
+            } else {
+                ensure!(
+                    KeyOwner::<T>::get(key).as_ref() == Some(&account),
+                    Error::<T>::UnknownKey
+                );
+            }
+            ensure!(Nonce::<T>::get(&account) == nonce, Error::<T>::BadNonce);
+            let challenge = carry_challenge(
+                &Self::audience(),
+                &account.clone().into(),
+                &carrier.clone().into(),
+                nonce,
+                &Self::seen_just_now(seen)?,
+                &sp_io::hashing::blake2_256(&call.encode()),
+            );
+            Self::verify(&key, &challenge, &proof)?;
+            let day = Self::day();
+            let (last, so_far) = CardSpent::<T>::get(&account);
+            let spent = if day > last { 0 } else { so_far }.saturating_add(cents);
+            ensure!(
+                cents == 0 || spent <= T::CardDailyLimit::get(),
+                Error::<T>::CardDayLimit
+            );
+            T::Gate::spend(&account, &call).map_err(|_| Error::<T>::NotLetIn)?;
+            if first {
+                Self::store_first(&account, key)?;
+            }
+            Nonce::<T>::insert(&account, nonce.saturating_add(1));
+            Self::deposit_event(Event::Carried {
+                account: account.clone(),
+                carrier,
+                nonce,
+            });
+            // The phone's own action goes on after the card's.
+            let outer = Acting::<T>::take();
+            let result = Self::run(account.clone(), key, *call, nonce);
+            Acting::<T>::set(outer);
+            if cents > 0 && result.is_ok() {
+                CardSpent::<T>::insert(&account, (day.max(last), spent));
+            }
+            Ok(())
+        }
+
         /// Replace the list of sites passkeys may come from: relying party
         /// ids (domain names) and origins.
         #[pallet::call_index(10)]
@@ -532,6 +689,41 @@ pub mod pallet {
 
         fn now() -> u64 {
             T::Time::now().as_secs()
+        }
+
+        /// The hash of block `seen`, if it was made just before this one.
+        fn seen_just_now(seen: u32) -> Result<[u8; 32], Error<T>> {
+            let (seen, now) = (
+                BlockNumberFor::<T>::from(seen),
+                frame_system::Pallet::<T>::block_number(),
+            );
+            let last = seen.saturating_add(T::CardSignedFor::get().into());
+            ensure!(seen < now && now <= last, Error::<T>::SignedTooEarly);
+            let hash = frame_system::Pallet::<T>::block_hash(seen);
+            ensure!(hash != Default::default(), Error::<T>::SignedTooEarly);
+            let mut out = [0u8; 32];
+            for (to, from) in out.iter_mut().zip(hash.as_ref()) {
+                *to = *from;
+            }
+            Ok(out)
+        }
+
+        /// The day now, in days since 1970 (UTC).
+        fn day() -> u32 {
+            u32::try_from(Self::now() / 86_400).unwrap_or(u32::MAX)
+        }
+
+        /// Lists the first key of a new account.
+        fn store_first(account: &T::AccountId, key: DeviceKey) -> DispatchResult {
+            let mut keys = BoundedVec::<DeviceKey, T::MaxKeys>::new();
+            keys.try_push(key).map_err(|_| Error::<T>::TooManyKeys)?;
+            Keys::<T>::insert(account, keys);
+            KeyOwner::<T>::insert(key, account);
+            Self::deposit_event(Event::Opened {
+                account: account.clone(),
+                key,
+            });
+            Ok(())
         }
 
         /// Whether an action would run, for the pool (`in_block` false) or
@@ -588,11 +780,14 @@ pub mod pallet {
                 .build()
         }
 
-        fn nested(call: &<T as Config>::RuntimeCall) -> bool {
-            matches!(
-                call.is_sub_type(),
-                Some(Call::act { .. } | Call::open { .. })
-            )
+        /// Whether `call` is an action itself. What a card does (`carry`)
+        /// is the action of a phone, never of a card.
+        fn nested(call: &<T as Config>::RuntimeCall, by_card: bool) -> bool {
+            match call.is_sub_type() {
+                Some(Call::act { .. } | Call::open { .. }) => true,
+                Some(Call::carry { .. }) => by_card,
+                _ => false,
+            }
         }
 
         fn verify(key: &DeviceKey, challenge: &[u8; 32], proof: &Proof) -> DispatchResult {
@@ -613,7 +808,8 @@ pub mod pallet {
             nonce: u32,
             proof: &Proof,
         ) -> DispatchResult {
-            ensure!(!Self::nested(call), Error::<T>::NestedCall);
+            ensure!(!Self::nested(call, false), Error::<T>::NestedCall);
+            ensure!(!key.on_card(), Error::<T>::OnCard);
             ensure!(
                 KeyOwner::<T>::get(key).as_ref() == Some(account),
                 Error::<T>::UnknownKey
@@ -636,7 +832,8 @@ pub mod pallet {
             call: &<T as Config>::RuntimeCall,
             proof: &Proof,
         ) -> Result<T::AccountId, DispatchError> {
-            ensure!(!Self::nested(call), Error::<T>::NestedCall);
+            ensure!(!Self::nested(call, false), Error::<T>::NestedCall);
+            ensure!(!key.on_card(), Error::<T>::OnCard);
             ensure!(!KeyOwner::<T>::contains_key(key), Error::<T>::KeyTaken);
             let raw = account_of(key);
             let account = T::AccountId::from(raw);
@@ -652,13 +849,13 @@ pub mod pallet {
 
         /// Runs a checked action. The call's failure is recorded in the
         /// event; the nonce is spent either way, so that the same action
-        /// cannot fill blocks for free.
+        /// cannot fill blocks for free. Answers what the call answered.
         fn run(
             account: T::AccountId,
             key: DeviceKey,
             call: <T as Config>::RuntimeCall,
             nonce: u32,
-        ) {
+        ) -> DispatchResult {
             if Self::is_home(&account, &key) && HomeClaim::<T>::take(&account).is_some() {
                 Self::deposit_event(Event::HomeRefused {
                     account: account.clone(),
@@ -675,6 +872,7 @@ pub mod pallet {
                 nonce,
                 result,
             });
+            result
         }
 
         /// The account and key of the action running now. Calls that change

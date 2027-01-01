@@ -8,7 +8,9 @@
 // Sends "verify.done" { onLedger } once a person is verified – the wallet
 // books the welcome gift it brought (an answer false: the demo could not verify) –
 // then shows the "verified" screen. Hears "verify.for" { account, name, box }:
-// check someone else's document on this phone (features/helper).
+// check someone else's document on this phone (features/helper). With `take`
+// the answer goes to that function instead of a box, and `back` names the
+// screen it came from; with `born` the person has no document (ADR 0195).
 //
 // Behind a front desk (ADR 0056) the answer comes later: keeps (prefixed
 // "verify.") "waiting" – the session, the key that opens the answer, when it
@@ -16,7 +18,7 @@
 // looks for the answer when it is opened; no timer, no push server.
 import { chipReader, cancelChip } from "../../native/chip.js";
 import { phoneCheckPossible } from "../../native/phone.js";
-import { answerBefore, deskAnswer, verifyWithDocument } from "../../native/verify.js";
+import { answerBefore, deskAnswer, verifyWithDocument, verifyWithoutDocument } from "../../native/verify.js";
 import { openAnswer } from "../../native/desk.js";
 import { VERIFIED_ID, ask as askNotify, canAsk, schedule } from "../../native/reminder.js";
 import { openCamera, close as closeCamera } from "../../native/film.js";
@@ -33,7 +35,7 @@ export const manifest = Object.freeze({
   uses: [
     "go", "toast", "words", "store", "need", "bus", "news", "task", "account.name", "ui",
     "device.on", "device.current", "device.account", "device.checkFor", "device.put", "device.take",
-    "device.present", "device.putFace", "device.takeFace", "device.newBox", "device.verifyCode", "device.waitFor",
+    "device.present", "device.putFace", "device.takeFace", "device.newBox", "device.verifyCode", "device.waitFor", "device.wordFor",
   ],
   events: { on: ["verify.for", "core.look"], emit: ["verify.done"] },
 });
@@ -103,7 +105,7 @@ export const html = `
     <!-- same name and birthday as an account that exists (ADR 0051) -->
     <div id="check-ask" hidden>
       <p id="ask-why">Someone with the same name and birthday has an account already.</p>
-      <p class="sub">If it was yours, its {units} move to this phone after 7 days. If not, a person of the association checks this first.</p>
+      <p class="sub">If it was yours, its {units} move here after 7 days. If not, a person of the association checks this first.</p>
     </div>
     <div class="grow"></div>
     <button class="btn primary" id="before-yes" hidden>Yes, I had one</button>
@@ -128,7 +130,7 @@ export const html = `
   <section class="screen center" data-screen="held">
     <div class="tick" aria-hidden="true">◷</div>
     <h2>A person checks this first</h2>
-    <p id="held-face">The face on this document looks like someone who has an account already. That can be twins, a lookalike or a mistake of the machine – so a person of the association looks at it, never the machine alone.</p>
+    <p id="held-face">This face looks like someone who has an account already. That can be twins, a lookalike or a mistake of the machine – so a person of the association looks at it, never the machine alone.</p>
     <p id="held-namesake" hidden>Someone with the same name and birthday has an account already. So that nobody loses theirs, a person of the association looks at your document in a short video call.</p>
     <p class="sub" id="held-contact"></p>
     <p class="fine">Nothing is lost. When the check is done, verify again.</p>
@@ -166,10 +168,13 @@ export function install(core) {
 
   // ------------------------------------------------------------ which ways this device has
   let target = null; // whom the next document check is for
+  const theirs = () => !!(target.box || target.take);
+  const origin = () => target?.back ?? (target?.box ? "helper" : "home");
   bus.on("verify.for", async (who) => {
     target = who;
+    if (who.born) { check(null); return go("check", true); }
     // A phone that reads no chip shows its code to one that does.
-    const reads = who.box || (phoneCheckPossible() && (await chipReader().catch(() => "no")) !== "no");
+    const reads = theirs() || (phoneCheckPossible() && (await chipReader().catch(() => "no")) !== "no");
     go(reads ? "doc" : "handover", true);
   });
 
@@ -265,6 +270,7 @@ export function install(core) {
     signal.addEventListener("abort", () => reject(new DOMException("stopped", "AbortError")), { once: true });
     checkView({ ask: true });
     $("#ask-why").hidden = !found;
+    if (target?.born) $("#ask-why").textContent = t("Someone who looks like this person has an account already.");
     say(t("Did you have an account before?"), "ask");
   });
   $("#before-yes").addEventListener("click", () => answered?.(true));
@@ -280,20 +286,28 @@ export function install(core) {
     go(code === "double-account" ? "double" : "held", true);
     return true;
   }
+  /** Why the service checks nobody without a document here, or not this one (ADR 0195). */
+  const WITHOUT = {
+    "no-vouching": () => t("This identity service does not check people without a document."),
+    "has-document": () => t("This account was verified with a document. Renew it with a document too."),
+    "not-a-helper": () => t("This identity service does not know you as a helper."),
+    "account-of-another-person": () => t("This account belongs to somebody who looks different."),
+  };
   async function check(key) {
     // Leaving the screen while the chip is read stops the reader too.
     const signal = task.run("check", () => cancelChip().catch(() => {}));
     const video = $("#check-video");
     let stream = null;
-    const helping = !!target.box;
+    const helping = theirs();
     let face = null; // the print of the chip photo, for the person's own phone
     $("#check-sub").textContent = helping && target.name ? t("For {name}", { name: target.name }) : "";
     checkView();
     say(t("One moment …"), "wait");
     try {
       const who = D.checkFor(target.account);
-      const answer = await verifyWithDocument({
+      const answer = await (target.born ? verifyWithoutDocument : verifyWithDocument)({
         ...who,
+        born: target.born, sign: (tag) => D.wordFor(tag, t("You filmed this person")),
         key, video, say, dedupConsent: consent,
         seen: (what) => { face = what; },
         // Only at a front desk: asked first, because its answer comes later.
@@ -312,7 +326,7 @@ export function install(core) {
       }).catch(async (e) => {
         if (e.code !== "ask-before" || !e.question) throw e;
         closeCamera(stream); stream = null;
-        const before = await askBefore(signal);
+        const before = await askBefore(signal, true);
         checkView();
         say(t("One moment …"), "wait");
         return answerBefore(who.service, e.question, before);
@@ -325,6 +339,7 @@ export function install(core) {
         return go("queued", true);
       }
       if (signal.aborted) return;
+      if (target.take) return await target.take(answer); // leads to another screen; if it fails, said below
       checkView({ cancel: false });
       if (helping) {
         say(t("Handing over …"), "wait");
@@ -345,7 +360,7 @@ export function install(core) {
       checkView({ done: true, cancel: false });
     } catch (e) {
       closeCamera(stream);
-      const why = plain(e);
+      const why = (target.born && WITHOUT[e.code]?.()) || plain(e);
       if (!why || signal.aborted) return;
       if (heldScreen(e.code, e.message)) return;
       if (e.code === "consent") { dedupShown = true; docFields(); }
@@ -354,8 +369,8 @@ export function install(core) {
       $("#check-sub").textContent = why;
     }
   }
-  $("#check-cancel").addEventListener("click", () => { cancelChip().catch(() => {}); task.stop(); go(target?.box ? "helper" : "home", true); });
-  $("#check-again").addEventListener("click", () => go("doc", true));
+  $("#check-cancel").addEventListener("click", () => { cancelChip().catch(() => {}); task.stop(); go(origin(), true); });
+  $("#check-again").addEventListener("click", () => go(target?.born ? origin() : "doc", true));
   $("#check-done").addEventListener("click", () => go("home", true));
 
   // ------------------------------------------------------------ left at the front desk (ADR 0056)
@@ -451,9 +466,9 @@ export function install(core) {
       async queued() { $("#queued-notify").hidden = !(await canAsk()); },
       doc: core.need(() => {
         if (!target) target = { account: D.account(), name: null, box: null };
-        $("#doc-title").textContent = target.box ? t("Their document") : t("Your document");
+        $("#doc-title").textContent = theirs() ? t("Their document") : t("Your document");
         $("#doc-for").hidden = !target.name;
-        $("#doc-print").hidden = !!target.box;
+        $("#doc-print").hidden = theirs();
         $("#doc-print-theirs").hidden = !target.box;
         $("#doc-for").textContent = target.name ? t("Verifying {name}", { name: target.name }) : "";
         docFields();

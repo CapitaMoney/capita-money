@@ -40,6 +40,13 @@ parameter_types! {
     pub const MaxPerYear: u32 = 3;
     /// `issuance.kids.hold_until_age`, or what a test sets.
     pub storage HoldUntilAge: u16 = 0;
+    pub const HelperTerm: u64 = 365 * 86_400;
+    pub const VouchedPerDay: u32 = 2;
+    /// `vouching.on`, or what a test sets.
+    pub storage VouchingOn: bool = true;
+    pub const Vouchers: u32 = 2;
+    pub const VouchPerYear: u32 = 3;
+    pub const VouchWithin: u64 = 86_400;
 }
 
 /// `remark` stands for claiming, `remark_with_event` for paying.
@@ -83,6 +90,12 @@ impl pallet_capita_family::Config for Test {
     type ParentCheckUntilAge = ParentCheckUntilAge;
     type MaxPerYear = MaxPerYear;
     type HoldUntilAge = HoldUntilAge;
+    type HelperTerm = HelperTerm;
+    type VouchedPerDay = VouchedPerDay;
+    type VouchingOn = VouchingOn;
+    type Vouchers = Vouchers;
+    type VouchPerYear = VouchPerYear;
+    type VouchWithin = VouchWithin;
 }
 
 /// What the stand-in holds.
@@ -90,12 +103,14 @@ impl pallet_capita_family::Config for Test {
 pub struct State {
     pub now: u64,
     pub levels: BTreeMap<AccountId32, u8>,
+    pub born: BTreeMap<AccountId32, Date>,
     pub open: BTreeSet<AccountId32>,
     pub presented: Vec<AccountId32>,
     pub moves: Vec<AccountId32>,
     pub refuse: bool,
     pub locked: BTreeSet<AccountId32>,
     pub closed: BTreeSet<AccountId32>,
+    pub went: BTreeMap<AccountId32, AccountId32>,
 }
 
 thread_local! {
@@ -115,11 +130,21 @@ impl crate::Ledger<AccountId32> for Book {
     fn level(who: &AccountId32) -> u8 {
         with(|s| s.levels.get(who).copied().unwrap_or(0))
     }
+    fn born(who: &AccountId32) -> Option<Date> {
+        with(|s| s.born.get(who).copied())
+    }
     fn active(who: &AccountId32) -> bool {
         with(|s| !s.locked.contains(who) && !s.closed.contains(who))
     }
     fn closed(who: &AccountId32) -> bool {
         with(|s| s.closed.contains(who))
+    }
+    fn today(who: &AccountId32) -> AccountId32 {
+        let mut who = who.clone();
+        while let Some(to) = with(|s| s.went.get(&who).cloned()) {
+            who = to;
+        }
+        who
     }
     fn lives(who: &AccountId32) -> bool {
         !Self::closed(who) && Self::level(who) > 0

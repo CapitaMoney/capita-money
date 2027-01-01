@@ -25,7 +25,7 @@
 //!
 //! | op | request | answer |
 //! |---|---|---|
-//! | `measure` | `steps` (words), `rules` (the `faceCheck` of `/v1/info`), `dg2`, `frames` (JPEG, also as data addresses), `print` (true: face dedup) | `outcome`, `frames`, `fault`, `likeness`, `depth`, `blinkSeen`, `print` (asked for and the chip photo shows one face) |
+//! | `measure` | `steps` (words), `rules` (the `faceCheck` of `/v1/info`), `dg2` (empty: somebody without a document, ADR 0195), `frames` (JPEG, also as data addresses), `print` (true: face dedup) | `outcome`, `frames`, `fault`, `likeness`, `depth`, `blinkSeen`, `print` (asked for and the chip photo shows one face) |
 //! | `steps` | `random` (16 bytes), `rules` | `steps`: a challenge made on the phone, for a vote (ADR 0053) |
 //! | `unlock` | `steps`, `rules`, `print` (kept on this phone from its last document check), `frames` | `passed`, `why` (a word, when not) – nothing of it leaves the phone |
 //! | `digest` | `nonce`, `session`, `sod`, `dg1`, `dg14`, `dg15`, `active`, `chipAuthenticated`, `dg2`, `steps`, `outcome`, `print` (only for face dedup) | `digest`, `dg2Digests` |
@@ -240,15 +240,20 @@ fn unlock(r: UnlockReq) -> Result<Value, String> {
 
 fn measure(r: MeasureReq) -> Result<Value, String> {
     let steps = Step::parse(&r.steps).ok_or("steps: unknown word")?;
-    let dg2 = bytes(&r.dg2)?;
-    let document = capita_face::document_photo(&dg2).map_err(|e| e.to_string())?;
+    // Without a photo: somebody without a document (ADR 0195).
+    let document = match bytes(&r.dg2)? {
+        dg2 if dg2.is_empty() => None,
+        dg2 => Some(capita_face::document_photo(&dg2).map_err(|e| e.to_string())?),
+    };
     let frames = pictures(&r.frames)?;
     let mut m = MODELS.lock().map_err(|_| "models lock")?;
     let check = m.check.as_mut().ok_or("the models are not loaded")?;
     check.settings = r.rules.settings();
-    let measured = check
-        .measure(&steps, &document, &frames)
-        .map_err(|e| e.to_string())?;
+    let measured = match document {
+        Some(document) => check.measure(&steps, &document, &frames),
+        None => check.measure_alone(&steps, &frames),
+    }
+    .map_err(|e| e.to_string())?;
     let o = measured.outcome;
     let mut answer = json!({
         "outcome": STANDARD.encode(o.to_bytes()),

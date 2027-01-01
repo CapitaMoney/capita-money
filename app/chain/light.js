@@ -6,9 +6,9 @@
 // storage value against the proof the full node sends with it. A node that
 // lies can keep silent, not invent a balance.
 //
-// The same three JSON-RPC methods the app sends to a trusted node
-// (`chain_getBlockHash`, `state_getStorage`, `author_submitExtrinsic`) go to
-// smoldot instead. The smoldot module is handed in: the browser loads the
+// The same JSON-RPC methods the app sends to a trusted node
+// (`chain_getBlockHash`, `state_getStorage`, `author_submitExtrinsic`, and
+// `chain_getHeader` for a card, ADR 0195) go to smoldot instead. The smoldot module is handed in: the browser loads the
 // copy `npm run web` puts into `vendor/smoldot/`, Node the npm package.
 
 let client = null;

@@ -12,7 +12,7 @@ const FILES = ["./", "index.html", "app.js", "opening.js",
   // the language tables (ADR 0047): read at start when the phone speaks one
   "lang/de.json",
   "chain/keys.js", "chain/ed25519.js", "chain/blake2b.js", "chain/calls.js", "chain/xxhash.js", "chain/light.js", "chain/price.js", "chain/prices.json", "chain/market.js", "chain/peers.js",
-  "native/chip.js", "native/film.js", "native/phone.js", "native/verify.js", "native/desk.js", "native/net.js", "native/reminder.js",
+  "native/chip.js", "native/card.js", "native/card-openpgp.js", "native/film.js", "native/phone.js", "native/verify.js", "native/desk.js", "native/net.js", "native/reminder.js",
   // the face check on the phone (ADR 0038); its module (11 MB) loads when a check is made
   "native/ondevice.js", "native/face-worker.js", "native/unlock.js",
   // the features (features/list.js)
@@ -31,7 +31,7 @@ const FILES = ["./", "index.html", "app.js", "opening.js",
   "features/shop/index.js", "features/shop/order.js", "features/shop/rules.js",
   // reserved kudos (ADR 0048)
   "features/kudos/chain.js", "features/kudos/rules.js", "features/kudos/reserve.js", "features/kudos/kudos.css",
-  "features/verify/index.js", "features/devices/index.js", "features/helper/index.js", "features/network/index.js",
+  "features/verify/index.js", "features/devices/index.js", "features/helper/index.js", "features/helper/cards.js", "features/helper/chain.js", "features/helper/rules.js", "features/network/index.js",
   "features/help/index.js", "features/help/help.css",
   // the voting feature; its module and key (1.7 MB) load when a vote is made
   "features/voting/index.js", "features/voting/chain.js", "features/voting/wasm.js",

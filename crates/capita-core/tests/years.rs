@@ -33,7 +33,7 @@ use capita_core::issuance::plan_claim;
 use capita_core::issuance::policy::PayoutPolicy;
 use capita_core::issuance::years::{plan_prove, StepKind, StepRule, YearsOfLife, YearsParams};
 use capita_core::lifecycle::{plan_attest, plan_set_status};
-use capita_core::params::{ClosedBalance, DemurrageParams, IssuanceParams, Params};
+use capita_core::params::{ClosedBalance, DemurrageParams, IssuanceParams, Params, UnprovenAge};
 use capita_core::plan::Plan;
 use capita_core::ports::{BurnReason, FlatPayout, LedgerOp};
 use capita_core::recovery::plan_move;
@@ -916,4 +916,150 @@ proptest! {
             prop_assert!(l.state.years.is_paid(year), "year {} of {}", year, age);
         }
     }
+}
+
+// ------------------------- an age no document proves (rule 41, ADR 0195)
+
+/// [`past_flows`], where an age counts at most 18 until a document proves it.
+fn lid_of_18() -> Params {
+    let mut p = past_flows();
+    p.issuance.unproven_age = UnprovenAge {
+        lid: Some(18),
+        proven_from: VerificationLevel(2),
+    };
+    p
+}
+
+impl Life {
+    /// Others vouched for the person: the age is what they say it is.
+    fn vouched(&mut self, born: Date, when: Timestamp, holds: u64) {
+        let att = Attestation {
+            level: VerificationLevel(1),
+            ..document(1, born, when, holds)
+        };
+        let plan = plan_attest(&self.state, &self.list, &ONE, Some(&att), None, when).unwrap();
+        self.apply(plan);
+    }
+}
+
+#[test]
+fn an_unproven_age_counts_18_and_the_rest_comes_with_the_document() {
+    let start = at(2027, 1, 4);
+    let born = date(1957, 2, 1);
+    let mut l = Life::begin(&lid_of_18(), start);
+    l.vouched(born, start, 3 * YEAR);
+    // 69 at the check. The past flows in up to year 18, then it waits.
+    l.claim(at(2027, 1, 31)).unwrap();
+    l.claim(plus(start, 52 * WEEK)).unwrap();
+    assert_eq!(l.created, sum(18) + 1_800, "the 70th birthday pays 18");
+    assert_eq!(l.state.years.held, cents(5_200));
+    l.claim(at(2028, 2, 1)).unwrap();
+    assert_eq!(l.created, sum(18) + 2 * 1_800);
+    assert_eq!(l.state.years.held, cents(5_200 + 5_300));
+    // Renewed without a document: nothing changes.
+    l.vouched(born, at(2028, 2, 2), 3 * YEAR);
+    assert_eq!(l.claim(at(2028, 2, 3)), Ok(0));
+    // The document says the same: all of it, and the past flows on.
+    let proof = at(2028, 3, 1);
+    l.verify(born, proof, 3 * YEAR).unwrap();
+    assert_eq!(l.state.years.held, Amount::ZERO);
+    assert_eq!(l.claim(proof), Ok(5_200 + 5_300));
+    l.claim(plus(proof, 55 * WEEK)).unwrap();
+    let all = sum(69) + 7_000 + 7_100 + 7_200;
+    assert_eq!(l.created, all, "as with a document from the start");
+    assert_eq!(l.state.years.left(), 0);
+}
+
+#[test]
+fn younger_than_said_gets_in_proportion_and_nobody_gets_more() {
+    let start = at(2027, 1, 4);
+    let proof = at(2027, 3, 1);
+    let held_then = |said: Date, truly: Date| {
+        let mut l = Life::begin(&lid_of_18(), start);
+        l.vouched(said, start, 3 * YEAR);
+        l.claim(at(2027, 2, 1)).unwrap();
+        let before = l.created;
+        let flowed = l.state.years.next();
+        l.verify(truly, proof, 3 * YEAR).unwrap();
+        let paid = l.state.issuance.carried.cents();
+        // What of it is the past, which flowed in since the claim.
+        let past = sum(u64::from(l.state.years.next()) - 1) - sum(u64::from(flowed) - 1);
+        assert_eq!(before, sum(4) + 1_800);
+        paid - past
+    };
+    let seventy = date(1957, 2, 1);
+    assert_eq!(held_then(seventy, seventy), 5_200);
+    // 66 instead of 70: 48 of the 52 years above 18.
+    assert_eq!(held_then(seventy, date(1961, 2, 1)), 4_800);
+    assert_eq!(held_then(seventy, date(2009, 2, 1)), 0, "18");
+    assert_eq!(held_then(seventy, date(2017, 2, 1)), 0, "a child");
+    assert_eq!(held_then(seventy, date(1940, 2, 1)), 5_200, "older");
+}
+
+#[test]
+fn saying_another_age_first_brings_nothing() {
+    let start = at(2027, 1, 4);
+    let mut l = Life::begin(&lid_of_18(), start);
+    l.vouched(date(1937, 2, 1), start, 3 * YEAR);
+    l.claim(at(2027, 2, 1)).unwrap();
+    assert_eq!(l.state.years.held, cents(7_200));
+    // 90, then 70, then a document that says 60 – or says 90 again.
+    l.vouched(date(1957, 2, 1), at(2027, 2, 2), 3 * YEAR);
+    assert_eq!(l.state.years.held, cents(5_200));
+    let mut again = Life {
+        list: l.list.clone(),
+        state: l.state.clone(),
+        ..l
+    };
+    l.vouched(date(1937, 2, 1), at(2027, 2, 3), 3 * YEAR);
+    assert_eq!(l.state.years.held, cents(5_200), "never more");
+    again
+        .verify(date(1967, 2, 1), at(2027, 2, 3), 3 * YEAR)
+        .unwrap();
+    assert_eq!(again.state.issuance.carried, cents(4_200));
+}
+
+#[test]
+fn what_waits_for_the_document_follows_to_a_new_key() {
+    let start = at(2027, 1, 4);
+    let born = date(1957, 2, 1);
+    let p = lid_of_18();
+    let mut l = Life::begin(&p, start);
+    l.vouched(born, start, 3 * YEAR);
+    l.claim(at(2027, 2, 1)).unwrap();
+    let now = at(2027, 2, 2);
+    let to = open(2, &p, now);
+    let att = Attestation {
+        level: VerificationLevel(1),
+        ..document(1, born, now, 3 * YEAR)
+    };
+    let plan = plan_move(&l.state, l.balance, &to, &l.list, &ONE, &att, now).unwrap();
+    assert_eq!(plan.to.years.held, cents(5_200));
+    assert_eq!(plan.from.years.held, Amount::ZERO);
+    // Moved with a document: it comes there.
+    let att = document(1, born, now, 3 * YEAR);
+    let plan = plan_move(&l.state, l.balance, &to, &l.list, &ONE, &att, now).unwrap();
+    assert_eq!(plan.to.years.held, Amount::ZERO);
+    assert_eq!(plan.to.issuance.carried, cents(5_200));
+}
+
+#[test]
+fn what_waits_for_the_document_ends_with_the_account() {
+    let start = at(2027, 1, 4);
+    let mut p = lid_of_18();
+    p.closed_balance = ClosedBalance::Burn;
+    let mut l = Life::begin(&p, start);
+    l.vouched(date(1957, 2, 1), start, 3 * YEAR);
+    l.claim(at(2027, 2, 1)).unwrap();
+    assert!(!l.state.years.held.is_zero());
+    let plan = plan_set_status(
+        &l.state,
+        l.balance,
+        &l.list,
+        &ONE,
+        AccountStatus::Closed,
+        at(2027, 2, 1),
+    )
+    .unwrap();
+    assert_eq!(plan.state.years.held, Amount::ZERO);
 }

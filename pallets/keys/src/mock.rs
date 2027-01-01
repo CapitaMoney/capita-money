@@ -94,6 +94,38 @@ impl crate::Gate<AccountId32, RuntimeCall> for TestGate {
     }
 }
 
+thread_local! {
+    /// Whether the test rules have cards.
+    pub static CARDS: RefCell<bool> = const { RefCell::new(true) };
+}
+
+/// Cards of the tests: the phone of key 1 carries; a remark costs as many
+/// Capita as its first byte says; `set_heap_pages` is a call for cards that
+/// fails.
+pub struct TestCards;
+
+impl crate::Cards<AccountId32, RuntimeCall> for TestCards {
+    fn check(carrier: &AccountId32, call: &RuntimeCall) -> Result<u64, crate::CardRefusal> {
+        if !CARDS.with(|c| *c.borrow()) {
+            return Err(crate::CardRefusal::Off);
+        }
+        if *carrier != AccountId32::from(account_of(&ed_key(1))) {
+            return Err(crate::CardRefusal::NotACarrier);
+        }
+        match call {
+            RuntimeCall::System(frame_system::Call::remark { remark }) => {
+                Ok(u64::from(remark.first().copied().unwrap_or(0)) * 100)
+            }
+            RuntimeCall::System(frame_system::Call::set_heap_pages { .. }) => Ok(1_900),
+            _ => Err(crate::CardRefusal::NotForCards),
+        }
+    }
+
+    fn weight() -> frame_support::weights::Weight {
+        frame_support::weights::Weight::zero()
+    }
+}
+
 /// Shuts the test gate (`None`: opens it).
 pub fn shut(reason: Option<InvalidTransaction>) {
     SHUT.with(|s| *s.borrow_mut() = reason);
@@ -111,6 +143,9 @@ impl pallet_capita_keys::Config for Test {
     type MaxKeys = ConstU32<3>;
     type HomeDelay = ConstU64<WEEK>;
     type Gate = TestGate;
+    type Cards = TestCards;
+    type CardDailyLimit = ConstU64<2_000>;
+    type CardSignedFor = ConstU32<100>;
     type WeightInfo = ();
     #[cfg(feature = "runtime-benchmarks")]
     type BenchmarkHelper = TestGate;
@@ -131,6 +166,7 @@ pub fn new_test_ext() -> sp_io::TestExternalities {
     NOW.with(|n| *n.borrow_mut() = 1_000_000);
     SHUT.with(|s| *s.borrow_mut() = None);
     BLOCK_FULL.with(|s| *s.borrow_mut() = None);
+    CARDS.with(|c| *c.borrow_mut() = true);
     SPENT.with(|s| s.borrow_mut().clear());
     let storage = RuntimeGenesisConfig {
         system: Default::default(),

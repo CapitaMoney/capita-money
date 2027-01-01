@@ -24,7 +24,7 @@ use capita_core::issuance::years::YearsParams;
 use capita_core::params::{AgeGroup, ClosedBalance, DoseParams, IssuanceParams, Params, YearlyCap};
 use capita_core::types::{Amount, Share};
 
-use crate::{Error, RuleSet};
+use crate::{CardCarrier, Error, RuleSet};
 
 /// Name of the module of a rule set: its name with `_` for `-`.
 #[must_use]
@@ -109,6 +109,10 @@ fn issuance_source(i: &IssuanceParams) -> String {
          \x20               new_member_hold_days: {new_member_hold_days},\n\
          \x20               dose: {dose},\n\
          \x20               years: {years},\n\
+         \x20               unproven_age: capita_core::params::UnprovenAge {{\n\
+         \x20                   lid: {lid:?},\n\
+         \x20                   proven_from: capita_core::attributes::VerificationLevel({proven_from}),\n\
+         \x20               }},\n\
          \x20           }}",
         min_level = i.min_level.0,
         working_from_age = i.age_group.working_from_age,
@@ -131,6 +135,8 @@ fn issuance_source(i: &IssuanceParams) -> String {
         new_member_hold_days = i.new_member_hold_days,
         dose = dose_source(&i.dose),
         years = years_source(&i.years),
+        lid = i.unproven_age.lid,
+        proven_from = i.unproven_age.proven_from.0,
     )
 }
 
@@ -359,6 +365,34 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
          \x20   /// The money of a child waits until this age\n\
          \x20   /// (`issuance.kids.hold_until_age`).\n\
          \x20   pub const KIDS_HOLD_UNTIL_AGE: u16 = {kids_hold};\n\
+         \x20   /// How long the role of a helper lasts (`helpers.term`).\n\
+         \x20   pub const HELPER_TERM: capita_core::types::Duration =\n\
+         \x20       capita_core::types::Duration::from_secs({helper_term});\n\
+         \x20   /// Most people a helper takes in on a day without a document\n\
+         \x20   /// (`helpers.vouched_per_day`).\n\
+         \x20   pub const VOUCHED_PER_DAY: u32 = {vouched_per_day};\n\
+         \x20   /// Whether people without a document are taken in (`vouching.on`).\n\
+         \x20   pub const VOUCHING_ON: bool = {vouching_on};\n\
+         \x20   /// How many besides the helper must know them\n\
+         \x20   /// (`vouching.vouchers`).\n\
+         \x20   pub const VOUCHERS: u32 = {vouchers};\n\
+         \x20   /// Most people one member vouches for in 365 days\n\
+         \x20   /// (`vouching.per_year`).\n\
+         \x20   pub const VOUCH_PER_YEAR: u32 = {vouch_per_year};\n\
+         \x20   /// How long a word waits (`vouching.within`).\n\
+         \x20   pub const VOUCH_WITHIN: capita_core::types::Duration =\n\
+         \x20       capita_core::types::Duration::from_secs({vouch_within});\n\
+         \x20   /// Whether cards with a PIN count (`card.on`).\n\
+         \x20   pub const CARD_ON: bool = {card_on};\n\
+         \x20   /// Whether every verified member may pass on what a card\n\
+         \x20   /// signed, not only helpers (`card.carrier`).\n\
+         \x20   pub const CARD_MEMBERS_CARRY: bool = {card_members};\n\
+         \x20   /// Most Capita cents a card pays in a day (`card.daily_limit`).\n\
+         \x20   pub const CARD_DAILY_LIMIT_CENTS: u64 = {card_limit};\n\
+         \x20   /// How long what a card signed may be sent\n\
+         \x20   /// (`card.signed_for`).\n\
+         \x20   pub const CARD_SIGNED_FOR: capita_core::types::Duration =\n\
+         \x20       capita_core::types::Duration::from_secs({card_signed});\n\
          \x20   /// Whether Capita can be bought at the euro door (`door.open`).\n\
          \x20   pub const DOOR_OPEN: bool = {door_open};\n\
          \x20   /// Capita cents one euro buys at the door (`door.capita_per_euro`).\n\
@@ -636,6 +670,16 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
         parent_check = set.children.parent_check_until_age.value,
         children = set.children.max_per_year.value,
         kids_hold = set.issuance.kids.hold_until_age.value,
+        helper_term = set.helpers.term.value.0.secs(),
+        vouched_per_day = set.helpers.vouched_per_day.value,
+        vouching_on = set.vouching.on.value,
+        vouchers = set.vouching.vouchers.value,
+        vouch_per_year = set.vouching.per_year.value,
+        vouch_within = set.vouching.within.value.0.secs(),
+        card_on = set.card.on.value,
+        card_members = set.card.carrier.value == CardCarrier::Member,
+        card_limit = set.card.daily_limit.value.0.cents(),
+        card_signed = set.card.signed_for.value.0.secs(),
         door_open = set.door.open.value,
         rate = set.door.capita_per_euro.value.0.cents(),
         max_payment = set.door.max_payment_eur.value.0.cents(),

@@ -252,7 +252,7 @@ pub mod pallet {
 
     /// The form of the stored records; [`crate::migrations`] brings older
     /// ones up to it.
-    pub const STORAGE_VERSION: StorageVersion = StorageVersion::new(5);
+    pub const STORAGE_VERSION: StorageVersion = StorageVersion::new(6);
 
     #[pallet::pallet]
     #[pallet::storage_version(STORAGE_VERSION)]
@@ -1166,7 +1166,11 @@ pub mod pallet {
             }
             let state = Self::account(&account)?;
             let attestation = attestation.as_ref();
-            let held = attestation.and_then(|a| Self::holder_of(&a.person));
+            // Known under another identifier before: that account is theirs,
+            // and moves here (`do_move`); a second one it does not become.
+            let held = attestation.and_then(|a| {
+                Self::holder_of(&a.person).or_else(|| a.replaces.as_ref().and_then(Self::holder_of))
+            });
             let days = ChainDays::<T>::default();
             let plan = lifecycle::plan_attest(&state, &list, &days, attestation, held, now);
             let plan = plan.map_err(Self::rule)?;

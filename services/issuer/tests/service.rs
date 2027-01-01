@@ -98,6 +98,7 @@ fn rules(basis: Basis) -> Rules {
         child_level: 1,
         own_check_from_age: 14,
         parent_check_until_age: 18,
+        vouching: false,
     }
 }
 
@@ -298,11 +299,12 @@ fn a_new_secret_or_a_new_name_keeps_the_account() {
         person_id::<Host>(Realm(1), &after.claim.subject_ref),
         person_id::<Host>(Realm(1), &before.claim.subject_ref)
     );
-    // next year nothing is replaced any more
+    // next year it is said again: whether this claim ever reached the chain,
+    // the service does not learn
     let later = service.issue(request(1, zoe()), NOW + 2 * YEAR).unwrap();
     assert_eq!(
         (later.claim.subject_ref, later.claim.replaces),
-        (after.claim.subject_ref, None)
+        (after.claim.subject_ref, Some(before.claim.subject_ref))
     );
     // verified under the old secret, key lost, back under the new one:
     // a move, and the claim names the key the old account is bound to
