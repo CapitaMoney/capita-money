@@ -47,7 +47,7 @@ The document check itself (*how* chip + selfie is checked): the phone reads the 
 *(owner)* In poorer countries one helper verifies many people: women come to a station to be verified, and take out their money by identifying each time. This answers countries where letters to women are held back.
 
 - A **helper** is anybody with the app in helper mode. The helper lends the phone; the identity service does the check. The helper cannot invent a person: the chip data carry the state's signature, and the face must move live in front of the helper's camera.
-- A person **without own phone** gets an *assisted account*: no device key at all. To pay, she shows her document and her face at any station; the identity service checks her live and signs this one payment. Nobody holds her key – not the helper, not the service, not a husband. A daily limit and the public count of each helper's checks are the brakes.
+- A person **without own phone** has a card with a PIN of their own (ADR 0195): the key lies on the card, a helper's phone reads it and passes on what it signed. Nobody else holds the key – not the helper, not the service, not a husband. A daily limit, the helper's name beside every payment and a role that ends are the brakes.
 - "Taking out money" is a payment from her account to whoever gives her goods or cash for it – often the station. Capita stays Capita; the station is a shop.
 - Offene Frage: a person whose document is taken from her cannot pay (neither can the one who took it). A second way – a face template she agrees to keep at the identity service – would break "keeps nothing"; owner decision.
 
@@ -80,7 +80,5 @@ The document check itself (*how* chip + selfie is checked): the phone reads the 
 Tests the owner does: install the APK; verify with the German passport (chip + selfie); try the Personalausweis (expected: chip photo refused → eID later); the web app on the MX Linux laptop.
 
 ## Open questions
-- Offene Frage: helper accountability – who may be a helper (anybody, or listed by an identity service), and is a helper's count of checks public per helper or only per station?
-- Offene Frage: assisted accounts – daily limit (proposal: 20 Capita), and whether a person can switch an assisted account to a phone later (proposal: yes, by verifying on the phone).
 - Offene Frage: machine-readable zone – typed by the person (alpha) or read by the camera (needs a text recogniser; Google's ML Kit is not free software, Tesseract is).
 - Offene Frage: Estonia and other national eIDs – which first, after the e.V.
