@@ -34,6 +34,8 @@
 //! capita-issuer <configuration file> cases           the verifications held, oldest first
 //! capita-issuer <configuration file> case-of <family name> <given names> <YYYY-MM-DD>
 //!                                                    the held case of the person a document names
+//! capita-issuer <configuration file> case-of 0x<account>
+//!                                                    the held case of somebody without a document (ADR 0195)
 //! capita-issuer <configuration file> decide <case> same|different
 //!                                                    the board's verdict after the video call
 //! capita-issuer <configuration file> forget 0x<account>
@@ -61,7 +63,7 @@ use capita_issuer::store::Store;
 use capita_issuer::{hex, unhex_n};
 use capita_person_key::canonical::{Date, Name};
 
-const USAGE: &str = "usage: capita-issuer <configuration file> [key | desk | revoke 0x<serial> | trust-list <file.ml> | namesakes | namesake-of <family name> <given names> <YYYY-MM-DD> | namesake 0x<account> different|same [0x<other account>] | cases | case-of <family name> <given names> <YYYY-MM-DD> | decide <case> same|different | forget 0x<account>]";
+const USAGE: &str = "usage: capita-issuer <configuration file> [key | desk | revoke 0x<serial> | trust-list <file.ml> | namesakes | namesake-of <family name> <given names> <YYYY-MM-DD> | namesake 0x<account> different|same [0x<other account>] | cases | case-of <family name> <given names> <YYYY-MM-DD> | case-of 0x<account> | decide <case> same|different | forget 0x<account>]";
 
 /// A day as `YYYY-MM-DD`.
 fn day(secs: u64) -> String {
@@ -208,6 +210,21 @@ fn run() -> Result<(), String> {
                     ids.ways().join(", ")
                 );
                 app = app.with_state_id(ids);
+            }
+            if let Some(vouched) = &config.checks.vouched {
+                let set = config.rule_set()?;
+                let on_the_phone = set.ondevice.policy.value == capita_rulefile::FacePolicy::Phone;
+                if !(set.vouching.on.value && service_dedup) {
+                    return Err("[checks.vouched]: the rules have not switched this on (vouching.on, identity.face_dedup; ADR 0195)".into());
+                }
+                if config.checks.document.is_none() || !on_the_phone {
+                    return Err("[checks.vouched] needs [checks.document] and ondevice.policy = phone (ADR 0195)".into());
+                }
+                app = app.with_helpers(capita_issuer::vouched::Helpers::load(vouched)?);
+                eprintln!(
+                    "capita-issuer: people without a document on – {} helpers",
+                    vouched.helpers.len()
+                );
             }
             if let Some(email) = config.email()? {
                 eprintln!("capita-issuer: e-mail step on – PLAYED: no mail is sent, the app gets the code. Test chains only.");
@@ -357,9 +374,12 @@ fn run() -> Result<(), String> {
             }
             Ok(())
         }
-        (Some("case-of"), Some(family)) => {
-            let person = person(family, args.next(), args.next())?;
-            let key = hex(&service.person_key_of(&person).map_err(|e| e.to_string())?);
+        (Some("case-of"), Some(first)) => {
+            let key = match unhex_n::<32>(&first) {
+                Some(account) => service.vouched_key(&account),
+                None => service.person_key_of(&person(first, args.next(), args.next())?),
+            };
+            let key = hex(&key.map_err(|e| e.to_string())?);
             let dedup = service.dedup().ok_or(NO_DEDUP)?;
             match dedup.store().cases()?.into_iter().find(|c| c.person == key) {
                 Some(case) => println!(

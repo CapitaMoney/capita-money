@@ -117,6 +117,7 @@ fn settings(face_dedup: bool, payment: Payment) -> Settings {
             child_level: 1,
             own_check_from_age: 14,
             parent_check_until_age: 18,
+            vouching: false,
         },
         payment,
         allow_name_change: true,

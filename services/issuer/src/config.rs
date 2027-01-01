@@ -240,6 +240,9 @@ pub struct Checks {
     /// The e-mail step (ADR 0181).
     #[serde(default)]
     pub email: Option<crate::email::EmailConfig>,
+    /// People without a document (ADR 0195).
+    #[serde(default)]
+    pub vouched: Option<crate::vouched::VouchedConfig>,
 }
 
 /// How verifications are paid for.

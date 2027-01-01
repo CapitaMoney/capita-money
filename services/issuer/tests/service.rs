@@ -98,6 +98,7 @@ fn rules(basis: Basis) -> Rules {
         child_level: 1,
         own_check_from_age: 14,
         parent_check_until_age: 18,
+        vouching: false,
     }
 }
 

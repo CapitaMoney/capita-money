@@ -247,6 +247,9 @@ pub struct Rules {
     /// Until this age a parent may renew the check of a child already
     /// theirs (`children.parent_check_until_age`).
     pub parent_check_until_age: u16,
+    /// Whether people without a document are checked (`vouching.on`,
+    /// [`crate::vouched`]).
+    pub vouching: bool,
 }
 
 impl Rules {
@@ -276,6 +279,7 @@ impl Rules {
             child_level: set.children.level.value,
             own_check_from_age: set.children.own_check_from_age.value,
             parent_check_until_age: set.children.parent_check_until_age.value,
+            vouching: set.vouching.on.value,
         })
     }
 
@@ -445,6 +449,11 @@ pub enum Refusal {
     FormerDataUnknown,
     /// The account is bound to another person.
     AccountOfAnotherPerson,
+    /// People without a document are not checked here.
+    NoVouching,
+    /// The account was verified by a document: a check without one does not
+    /// renew it.
+    HasDocument,
     /// No valid, unused ticket.
     NotPaid,
     /// More people with the same name and birthday than the service tells
@@ -499,6 +508,10 @@ impl std::fmt::Display for Refusal {
             }
             Self::FormerDataUnknown => f.write_str("former data does not match this account"),
             Self::AccountOfAnotherPerson => f.write_str("account belongs to another person"),
+            Self::NoVouching => f.write_str("people without a document are not checked here"),
+            Self::HasDocument => f.write_str(
+                "this account was verified by a document; it is renewed by a document",
+            ),
             Self::NotPaid => f.write_str("no valid ticket"),
             Self::TooManyNamesakes => f.write_str("too many people with the same data"),
             Self::AskBefore => f.write_str(
@@ -534,6 +547,8 @@ impl Refusal {
             Self::NeedsOwnCheck => "needs-own-check",
             Self::FormerDataUnknown => "former-data-unknown",
             Self::AccountOfAnotherPerson => "account-of-another-person",
+            Self::NoVouching => "no-vouching",
+            Self::HasDocument => "has-document",
             Self::NotPaid => "not-paid",
             Self::TooManyNamesakes => "too-many-namesakes",
             Self::Held { .. } => "held",
@@ -545,6 +560,27 @@ impl Refusal {
             Self::System(_) => "system",
         }
     }
+}
+
+/// What a claim is to say.
+pub(crate) struct Statement {
+    pub(crate) account: [u8; 32],
+    pub(crate) person: SubjectRef,
+    /// The key the same person had before.
+    pub(crate) replaces: Option<SubjectRef>,
+    pub(crate) level: VerificationLevel,
+    pub(crate) born: Option<Born>,
+    /// Ends at the latest then, if anything ends it earlier than the rules.
+    pub(crate) until: Option<u64>,
+    pub(crate) now: u64,
+}
+
+/// The day of `now`.
+pub(crate) fn today(now: u64) -> Result<Born, Refusal> {
+    u32::try_from(now / DAY)
+        .ok()
+        .and_then(|day| Born::from_day_number(day).ok())
+        .ok_or(Refusal::System("clock outside the calendar"))
 }
 
 /// The identity service without its network side.
@@ -873,10 +909,7 @@ impl<K: KeyService, S: Store> Service<K, S> {
             .transpose()
             .map_err(|_| Refusal::System("date of birth outside the calendar"))?;
         let account_hex = hex(&account);
-        let today = u32::try_from(now / DAY)
-            .ok()
-            .and_then(|day| Born::from_day_number(day).ok())
-            .ok_or(Refusal::System("clock outside the calendar"))?;
+        let today = today(now)?;
         let right_check = |holder: Option<&Record>| match born {
             Some(born) => rules.right_check(child, born.age_on(today), &account_hex, holder),
             None if child => Err(Refusal::AgeUnknown),
@@ -917,12 +950,22 @@ impl<K: KeyService, S: Store> Service<K, S> {
                         (action, Some(old.key))
                     }
                 }
-                None if self.store.by_account(&account_hex).is_some() => {
-                    return Err(Refusal::AccountOfAnotherPerson)
-                }
                 None => {
+                    // A check at Didit or with the German card moves no
+                    // account without a person of the association
+                    // (`may_move`).
+                    let here = proof != crate::didit::PROOF
+                        && proof != crate::state_id::Kind::CardPhone.proof();
+                    let stood_for = if child {
+                        None
+                    } else {
+                        self.document_at_last(&account_hex, face.as_ref(), before, here)?
+                    };
+                    if stood_for.is_none() && self.store.by_account(&account_hex).is_some() {
+                        return Err(Refusal::AccountOfAnotherPerson);
+                    }
                     right_check(None)?;
-                    (Action::Present, None)
+                    stood_for.map_or((Action::Present, None), |(action, old)| (action, Some(old)))
                 }
             },
         };
@@ -960,39 +1003,26 @@ impl<K: KeyService, S: Store> Service<K, S> {
             }
             _ => None,
         };
-        let mut serial = [0u8; 16];
-        getrandom::fill(&mut serial).map_err(|_| Refusal::System("no random numbers"))?;
-        // The chain refuses a claim from the future, and its time is that of
-        // the last block: a claim dates back by what clocks may differ.
-        let stated = now.saturating_sub(CLOCKS);
-        let mut expires = rules
-            .claim_end(born, stated)
-            .ok_or(Refusal::System("clock outside the calendar"))?;
-        if child {
-            let end = born.and_then(|born| rules.child_end(born));
-            expires = expires.min(end.ok_or(Refusal::AgeUnknown)?);
-        }
-        let claim = Claim {
-            issuer: self.settings.issuer,
-            serial: Serial(serial),
-            subject: AccountId(account),
-            subject_ref: SubjectRef(key),
+        let until = match child {
+            true => Some(
+                born.and_then(|born| rules.child_end(born))
+                    .ok_or(Refusal::AgeUnknown)?,
+            ),
+            false => None,
+        };
+        let (claim, signature) = self.state(Statement {
+            account,
+            person: SubjectRef(key),
             replaces: replaces.map(SubjectRef),
             level: VerificationLevel(if child {
                 rules.child_level
             } else {
                 rules.level
             }),
-            residence: None,
             born,
-            attributes: Vec::new(),
-            issued_at: Timestamp::from_secs(stated),
-            expires_at: Some(Timestamp::from_secs(expires)),
-        };
-        let signature = self
-            .signing
-            .sign(&claim_bytes(&self.settings.audience, &claim))
-            .to_bytes();
+            until,
+            now,
+        })?;
         if let (Some((birth, print)), Some(dedup)) = (&keep, self.dedup.as_mut()) {
             let old = replaces.map(|old| hex(&old));
             dedup
@@ -1001,19 +1031,17 @@ impl<K: KeyService, S: Store> Service<K, S> {
         }
         // Remembered before the claim leaves: a claim nobody remembers
         // could not be told from a second person later.
-        self.store
-            .record(Record {
-                person: hex(&key),
-                account: account_hex,
-                serial: hex(&serial),
-                issued_at: now,
-                proof,
-                namesake_tag: tag,
-                ticket,
-                helper,
-                check: check.map(|check| Done::new(check, action, replaces)),
-            })
-            .map_err(Refusal::Store)?;
+        self.remember(Record {
+            person: hex(&key),
+            account: account_hex,
+            serial: hex(&claim.serial.0),
+            issued_at: now,
+            proof,
+            namesake_tag: tag,
+            ticket,
+            helper,
+            check: check.map(|check| Done::new(check, action, replaces)),
+        })?;
         let name_card = match &person {
             Person::NameBirthdate { name, .. } | Person::NameAddress { name, .. } if !child => {
                 u32::try_from(now / DAY).ok().and_then(|day| {
@@ -1028,6 +1056,42 @@ impl<K: KeyService, S: Store> Service<K, S> {
             action,
             name_card,
         })
+    }
+
+    /// The claim that says so, signed.
+    pub(crate) fn state(&self, what: Statement) -> Result<(Claim, [u8; 64]), Refusal> {
+        let mut serial = [0u8; 16];
+        getrandom::fill(&mut serial).map_err(|_| Refusal::System("no random numbers"))?;
+        // The chain refuses a claim from the future, and its time is that of
+        // the last block: a claim dates back by what clocks may differ.
+        let stated = what.now.saturating_sub(CLOCKS);
+        let end = self
+            .settings
+            .rules
+            .claim_end(what.born, stated)
+            .ok_or(Refusal::System("clock outside the calendar"))?;
+        let claim = Claim {
+            issuer: self.settings.issuer,
+            serial: Serial(serial),
+            subject: AccountId(what.account),
+            subject_ref: what.person,
+            replaces: what.replaces,
+            level: what.level,
+            residence: None,
+            born: what.born,
+            attributes: Vec::new(),
+            issued_at: Timestamp::from_secs(stated),
+            expires_at: Some(Timestamp::from_secs(
+                what.until.map_or(end, |until| until.min(end)),
+            )),
+        };
+        let bytes = claim_bytes(&self.settings.audience, &claim);
+        Ok((claim, self.signing.sign(&bytes).to_bytes()))
+    }
+
+    /// Remembers a claim ([`Store::record`]).
+    pub(crate) fn remember(&mut self, record: Record) -> Result<(), Refusal> {
+        self.store.record(record).map_err(Refusal::Store)
     }
 
     /// The ticket, if this service takes one and it is good and unused.
@@ -1087,7 +1151,7 @@ impl<K: KeyService, S: Store> Service<K, S> {
         Err(Refusal::FormerDataUnknown)
     }
 
-    fn move_from(record: &Record) -> Result<Action, Refusal> {
+    pub(crate) fn move_from(record: &Record) -> Result<Action, Refusal> {
         let from = unhex_n::<32>(&record.account)
             .ok_or_else(|| Refusal::Store("record with a malformed account".into()))?;
         Ok(Action::Move { from })
