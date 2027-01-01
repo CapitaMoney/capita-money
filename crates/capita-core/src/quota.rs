@@ -39,7 +39,8 @@ pub enum Sender {
     Person,
     /// A seller without an ID who answers a purchase that waits for them
     /// (ADR 0153): the number of a person, counted apart, so that many
-    /// buyers use up nothing of what a new key has to show its ID with.
+    /// buyers use up nothing of what a new key has to show its ID with. Or
+    /// a helper who passes on what a card with a PIN signed (ADR 0195).
     Answer,
     /// A key nobody stands behind yet. It may only open an account and
     /// present its claim.

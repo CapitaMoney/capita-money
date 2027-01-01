@@ -252,7 +252,7 @@ pub mod pallet {
 
     /// The form of the stored records; [`crate::migrations`] brings older
     /// ones up to it.
-    pub const STORAGE_VERSION: StorageVersion = StorageVersion::new(5);
+    pub const STORAGE_VERSION: StorageVersion = StorageVersion::new(6);
 
     #[pallet::pallet]
     #[pallet::storage_version(STORAGE_VERSION)]

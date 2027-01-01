@@ -35,6 +35,7 @@ pub mod apis;
 pub mod ballot;
 #[cfg(feature = "runtime-benchmarks")]
 pub mod benchmarks;
+pub mod cards;
 #[cfg(test)]
 mod chaos;
 pub mod configs;
@@ -140,7 +141,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     spec_name: alloc::borrow::Cow::Borrowed("capita-test"),
     impl_name: alloc::borrow::Cow::Borrowed("capita-test"),
     authoring_version: 1,
-    spec_version: 45,
+    spec_version: 46,
     impl_version: 1,
     apis: apis::RUNTIME_API_VERSIONS,
     transaction_version: 7,
@@ -250,6 +251,7 @@ pub type Executive = frame_executive::Executive<
 pub type Migrations = (
     pallet_capita::migrations::Migrations<Runtime>,
     pallet_capita_ballot::migrations::Migrations<Runtime>,
+    pallet_capita_family::migrations::Migrations<Runtime>,
 );
 
 /// The pallets of the chain. An index never changes once a chain runs; the

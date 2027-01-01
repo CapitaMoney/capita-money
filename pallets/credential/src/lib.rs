@@ -136,12 +136,17 @@ pub trait Families<AccountId> {
     /// itself. Such a move happens at once: the old key – the parent's –
     /// cannot stop it.
     fn leaves_home(from: &AccountId, claim: &capita_credential::types::Claim) -> bool;
-    /// Whether `claim` is enough to ask for the move of `from`: the check of
-    /// a child by a parent, made without a face, asks only for children's.
+    /// Whether `claim` is enough to ask for the move of `from` to the account
+    /// it is made out to: the check of a child by a parent, made without a
+    /// face, moves a child only into an account of a child.
     fn may_ask(from: &AccountId, claim: &capita_credential::types::Claim) -> bool;
     /// The account `from` moved to `to`.
     fn moved(from: &AccountId, to: &AccountId);
-    /// What the three cost a move.
+    /// Whether the chain takes `claim` for `who`: one that says less than a
+    /// document does counts only for a child, and for somebody others
+    /// vouched for (ADR 0195). Asked right before the claim is recorded.
+    fn admits(who: &AccountId, claim: &capita_credential::types::Claim) -> bool;
+    /// What these cost a claim or a move.
     fn weight() -> frame_support::weights::Weight;
 }
 
@@ -153,6 +158,9 @@ impl<AccountId> Families<AccountId> for () {
         true
     }
     fn moved(_: &AccountId, _: &AccountId) {}
+    fn admits(_: &AccountId, _: &capita_credential::types::Claim) -> bool {
+        true
+    }
     fn weight() -> frame_support::weights::Weight {
         frame_support::weights::Weight::zero()
     }
@@ -317,6 +325,9 @@ pub mod pallet {
         /// The account it was to leave, or the one it was to go to, was
         /// closed.
         Closed,
+        /// The account it was to leave was shown a document, and the move
+        /// had been asked for without one.
+        Outdone,
     }
 
     /// What became of a claim number.
@@ -629,6 +640,9 @@ pub mod pallet {
         /// The same e-mail address, face, bank account or home address
         /// proved this step for another account.
         StepUsedElsewhere,
+        /// The claim proves no document, and nobody vouched for the person
+        /// (ADR 0195).
+        NotVouched,
     }
 
     impl<T> From<CredentialError> for Error<T> {
@@ -675,8 +689,9 @@ pub mod pallet {
         #[pallet::call_index(0)]
         #[pallet::weight(T::WeightInfo::present()
             .max(T::WeightInfo::complete_move()
-                .saturating_add(Pallet::<T>::steps_weight())
-                .saturating_add(T::Families::weight()))
+                .saturating_add(Pallet::<T>::steps_weight()))
+            .saturating_add(T::WeightInfo::stop_move())
+            .saturating_add(T::Families::weight())
             .saturating_add(T::Rules::weight()))]
         pub fn present(
             origin: OriginFor<T>,
@@ -717,7 +732,14 @@ pub mod pallet {
             if let Some(from) = Self::rested_holder(&stated).filter(|from| *from != who) {
                 return Self::come_back(&from, who, claim, name);
             }
+            ensure!(T::Families::admits(&who, &claim), Error::<T>::NotVouched);
             T::Rules::attest(&who, Some(stated))?;
+            // A document where others only stood for the person: a move asked
+            // for without one is not enough for this account any more.
+            if Moves::<T>::get(&who).is_some_and(|waits| !T::Families::may_ask(&who, &waits.claim))
+            {
+                Self::drop_move(&who, StopReason::Outdone);
+            }
             T::Memberships::grant(&who, name.as_deref())?;
             Serials::<T>::insert(
                 claim.issuer,

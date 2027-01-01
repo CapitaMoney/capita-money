@@ -48,7 +48,7 @@ fn shows_id(n: u8) {
         subject: first(n),
         subject_ref: SubjectRef([n; 32]),
         replaces: None,
-        level: VerificationLevel(1),
+        level: VerificationLevel(2),
         residence: None,
         born: None,
         attributes: vec![],

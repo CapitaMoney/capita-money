@@ -336,11 +336,15 @@ fn a_claim_without_a_face_check_asks_only_for_the_accounts_of_children() {
         assert_ok!(add(&mum, &kid, SIX));
         let to = child(2, 0);
         let (small, grown) = (Some(SIX), Some((1990, 1, 1)));
+        let six = capita_core::types::Date::new(SIX.0, SIX.1, SIX.2).unwrap();
+        Children::<Test>::insert(&to, (parent(2), six));
         assert!(Family::may_ask(&kid, &claim(&to, 1, small)));
         // one of six who was verified on a phone of their own before
         assert!(Family::may_ask(&acct(5), &claim(&to, 1, small)));
         assert!(!Family::may_ask(&acct(5), &claim(&to, 1, grown)));
         assert!(!Family::may_ask(&acct(5), &claim(&to, 1, None)));
+        // and only into the account of a child: nobody would stand for them
+        assert!(!Family::may_ask(&kid, &claim(&acct(6), 1, small)));
         assert!(Family::may_ask(&acct(5), &claim(&acct(6), 2, grown)));
     });
 }
@@ -461,7 +465,10 @@ fn a_helper_and_two_others_open_the_door_for_somebody_without_a_document() {
         with(|s| s.now += 300 * DAY);
         assert!(admits(&old));
         // A lost card: the person is asked for, and moves with them.
-        assert!(Family::may_ask(&old, &claim(&acct(51), 1, Some((1950, 1, 1)))));
+        assert!(Family::may_ask(
+            &old,
+            &claim(&acct(51), 1, Some((1950, 1, 1)))
+        ));
         Family::moved(&old, &acct(51));
         assert!(admits(&acct(51)) && !admits(&old));
         // A document frees them.

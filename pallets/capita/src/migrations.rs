@@ -31,7 +31,7 @@ use capita_core::account::{AccountState, AccountStatus, CapRamp, IssuanceState, 
 use capita_core::attributes::{AttrKey, Residence, VerificationLevel};
 use capita_core::issuance::policy::Policies;
 use capita_core::issuance::schedule::{BaselineChange, LiveNumbers};
-use capita_core::issuance::years::YearsOfLife;
+use capita_core::issuance::years::{YearsOfLife, YearsParams};
 use capita_core::params::{
     AgeGroups, BackingParams, BaselineParams, CapParams, ClosedBalance, DemurrageParams,
     DoseParams, GniParams, IssuanceParams, LadderStep, LoanParams, Params, PayoutCeilingParams,
@@ -54,11 +54,11 @@ use crate::walk::{self, Convert};
 
 /// What an update does in its first block: the few records without which the
 /// chain cannot run at all.
-pub type Migrations<T> = (ToV1<T>, RulesV2<T>);
+pub type Migrations<T> = (ToV1<T>, RulesV2<T>, RulesV6<T>);
 
 /// What follows over as many blocks as it takes ([`crate::walk`]): the
 /// records there is one of for every member.
-pub type OverBlocks<T> = (ToV2<T>, ToV3<T>, ToV4<T>, ToV5<T>);
+pub type OverBlocks<T> = (ToV2<T>, ToV3<T>, ToV4<T>, ToV5<T>, ToV6<T>);
 
 /// 0 → 1: the rule versions know the age ladder, the daily numbers its step
 /// (ADR 0050). Writes the form of today; the steps after it leave those as
@@ -85,6 +85,11 @@ pub type ToV4<T> =
 /// until the account closes by itself are counted (ADR 0193).
 pub type ToV5<T> =
     walk::OverBlocks<4, 5, Lapses<T>, Pallet<T>, <T as frame_system::Config>::DbWeight>;
+
+/// 5 → 6: the accounts know what waits for a document that proves the age
+/// (ADR 0195). The rules, which know the lid, come first ([`RulesV6`]).
+pub type ToV6<T> =
+    walk::OverBlocks<5, 6, Held<T>, Pallet<T>, <T as frame_system::Config>::DbWeight>;
 
 /// `IssuanceParams` before ADR 0050.
 #[derive(Encode, Decode)]
@@ -137,6 +142,7 @@ impl From<OldParams> for Params {
                 // in them. New numbers come with a new version of the rules.
                 dose: IssuanceParams::off().dose,
                 years: IssuanceParams::off().years,
+                unproven_age: IssuanceParams::off().unproven_age,
             },
             claim_window: old.claim_window,
             caps: old.caps,
@@ -325,6 +331,10 @@ impl AccountV1 {
             }
             _ => YearsOfLife::default(),
         };
+        self.with(years)
+    }
+
+    fn with(self, years: YearsOfLife) -> AccountState {
         AccountState {
             id: self.id,
             person: self.person,
@@ -371,6 +381,99 @@ impl<T: Config> OnRuntimeUpgrade for RulesV2<T> {
     }
 }
 
+/// `Params` before ADR 0195.
+#[derive(Encode, Decode)]
+struct ParamsV5 {
+    version: ParamsVersion,
+    valid_from: Timestamp,
+    ladder: Vec<LadderStep>,
+    // The fields up to `new_member_hold_days` are those before ADR 0050.
+    issuance: OldIssuance,
+    dose: DoseParams,
+    years: YearsParams,
+    claim_window: Duration,
+    caps: CapParams,
+    loans: LoanParams,
+    demurrage: DemurrageParams,
+    ripening: Duration,
+    sponsor_keys: Vec<AttrKey>,
+    closed_balance: ClosedBalance,
+}
+
+impl From<ParamsV5> for Params {
+    /// Every stated age counted in full until now: a running chain goes on
+    /// as before, the lid comes with a new version of the rules.
+    fn from(old: ParamsV5) -> Self {
+        let mut new = Self::from(OldParams {
+            version: old.version,
+            valid_from: old.valid_from,
+            ladder: old.ladder,
+            issuance: old.issuance,
+            claim_window: old.claim_window,
+            caps: old.caps,
+            loans: old.loans,
+            demurrage: old.demurrage,
+            ripening: old.ripening,
+            sponsor_keys: old.sponsor_keys,
+            closed_balance: old.closed_balance,
+        });
+        new.issuance.dose = old.dose;
+        new.issuance.years = old.years;
+        new
+    }
+}
+
+/// `AccountState` before ADR 0195: its last field had no `held` yet.
+#[derive(Encode, Decode)]
+struct AccountV5 {
+    rest: AccountV1,
+    proven: u8,
+    paid: u128,
+    until: Option<u16>,
+    since: Timestamp,
+    locked: Amount,
+}
+
+impl From<AccountV5> for AccountState {
+    fn from(old: AccountV5) -> Self {
+        old.rest.with(YearsOfLife {
+            proven: old.proven,
+            paid: old.paid,
+            until: old.until,
+            since: old.since,
+            locked: old.locked,
+            held: Amount::ZERO,
+        })
+    }
+}
+
+/// The record of `account` in the form of today. The steps between 2 and 6
+/// read accounts, which a chain of that time has in the form of 5.
+fn of_today<T: Config>(account: AccountId) {
+    let key = Accounts::<T>::hashed_key_for(account);
+    rewrite::<AccountV5, AccountState>(&key, Into::into);
+}
+
+/// The rule versions of versions 2 to 5 in the form of today, at once, like
+/// [`RulesV2`]. [`ToV6`] raises the version, once the accounts are done too.
+pub struct RulesV6<T>(core::marker::PhantomData<T>);
+
+impl<T: Config> OnRuntimeUpgrade for RulesV6<T> {
+    fn on_runtime_upgrade() -> Weight {
+        let db = T::DbWeight::get();
+        let at = Pallet::<T>::on_chain_storage_version();
+        if at < StorageVersion::new(2) || at > StorageVersion::new(5) {
+            return db.reads(1);
+        }
+        let rules: Vec<_> = ParamsVersions::<T>::iter_keys().collect();
+        let count = u64::try_from(rules.len()).unwrap_or(u64::MAX);
+        for at in rules {
+            rewrite::<ParamsV5, Params>(&ParamsVersions::<T>::hashed_key_for(at), Into::into);
+        }
+        db.reads_writes(count.saturating_mul(2).saturating_add(1), count)
+    }
+}
+
 /// What converting one record takes beside the database, in picoseconds. A
 /// test holds both against what was measured (`runtime/src/costs.rs`).
 const ACCOUNT_TIME: u64 = 45_000_000;
@@ -398,6 +501,26 @@ impl<T: Config> Convert for Years<T> {
     }
 }
 
+/// The work of [`ToV6`].
+pub struct Held<T>(core::marker::PhantomData<T>);
+
+impl<T: Config> Convert for Held<T> {
+    fn prefix() -> [u8; 32] {
+        Accounts::<T>::final_prefix()
+    }
+
+    fn cost() -> Weight {
+        T::DbWeight::get()
+            .reads_writes(2, 1)
+            .saturating_add(Weight::from_parts(ACCOUNT_TIME, 0))
+    }
+
+    fn convert(key: &[u8]) -> Weight {
+        rewrite::<AccountV5, AccountState>(key, Into::into);
+        Self::cost()
+    }
+}
+
 /// The work of [`ToV4`].
 pub struct PlaceEach<T>(core::marker::PhantomData<T>);
 
@@ -408,7 +531,7 @@ impl<T: Config> Convert for PlaceEach<T> {
 
     fn cost() -> Weight {
         T::DbWeight::get()
-            .reads_writes(2, 3)
+            .reads_writes(4, 4)
             .saturating_add(Weight::from_parts(PLACE_TIME, 0))
     }
 
@@ -418,6 +541,7 @@ impl<T: Config> Convert for PlaceEach<T> {
             .get(48..)
             .and_then(|mut id| AccountId::decode_all(&mut id).ok())
         {
+            of_today::<T>(account);
             Pallet::<T>::take_place(account);
         }
         Self::cost()
@@ -434,7 +558,7 @@ impl<T: Config> Convert for Lapses<T> {
 
     fn cost() -> Weight {
         T::DbWeight::get()
-            .reads_writes(5, 4)
+            .reads_writes(7, 5)
             .saturating_add(Weight::from_parts(MEMBER_TIME, 0))
     }
 
@@ -446,6 +570,7 @@ impl<T: Config> Convert for Lapses<T> {
             // Filed by the step before in the same update.
             .filter(|account| LapsedMembers::<T>::get(account).is_none())
         {
+            of_today::<T>(account);
             Pallet::<T>::file_lapsed(account);
         }
         Self::cost()
@@ -463,7 +588,7 @@ impl<T: Config> Convert for Ends<T> {
 
     fn cost() -> Weight {
         T::DbWeight::get()
-            .reads_writes(13, 13)
+            .reads_writes(15, 14)
             .saturating_add(Weight::from_parts(MEMBER_TIME, 0))
     }
 
@@ -475,6 +600,7 @@ impl<T: Config> Convert for Ends<T> {
         else {
             return Self::cost();
         };
+        of_today::<T>(account);
         let Some(state) = Accounts::<T>::get(account) else {
             return Self::cost();
         };

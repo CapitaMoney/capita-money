@@ -251,12 +251,8 @@ pub mod pallet {
     /// Who stands for a person without a document, as long as they have none:
     /// whom the board asks if the person is not real.
     #[pallet::storage]
-    pub type Vouched<T: Config> = StorageMap<
-        _,
-        Blake2_128Concat,
-        T::AccountId,
-        BoundedVec<Word<T::AccountId>, MaxWords>,
-    >;
+    pub type Vouched<T: Config> =
+        StorageMap<_, Blake2_128Concat, T::AccountId, BoundedVec<Word<T::AccountId>, MaxWords>>;
 
     /// The days (since 1970) a member vouched for somebody on, in the last
     /// 365.
@@ -525,10 +521,7 @@ pub mod pallet {
                     if today > *day {
                         (*day, *count) = (today, 0);
                     }
-                    ensure!(
-                        *count < T::VouchedPerDay::get(),
-                        Error::<T>::TooManyVouched
-                    );
+                    ensure!(*count < T::VouchedPerDay::get(), Error::<T>::TooManyVouched);
                     *count = count.saturating_add(1);
                     Ok::<_, DispatchError>(())
                 })?;
@@ -641,16 +634,18 @@ pub mod pallet {
                 && Self::today().is_ok_and(|d| born.age_on(d) >= T::OwnCheckFromAge::get())
         }
 
-        /// Whether `claim` is enough to ask for the move of `from`: a check
-        /// without a face only for the account of a child, one without a
-        /// document for that of a person others stand for.
+        /// Whether `claim` is enough to ask for the move of `from`. One that
+        /// says less than a document moves the account of a person others
+        /// stand for, and that of a child into the account of a child: on an
+        /// account of its own it would count without anybody's word.
         pub fn may_ask(from: &T::AccountId, claim: &Claim) -> bool {
             claim.level.0 >= T::ParentLevel::get()
-                || Children::<T>::contains_key(from)
                 || Vouched::<T>::contains_key(from)
-                || claim.born.is_some_and(|born| {
-                    Self::today().is_ok_and(|d| born.age_on(d) < T::OwnCheckFromAge::get())
-                })
+                || (Children::<T>::contains_key(T::AccountId::from(claim.subject.0))
+                    && (Children::<T>::contains_key(from)
+                        || claim.born.is_some_and(|born| {
+                            Self::today().is_ok_and(|d| born.age_on(d) < T::OwnCheckFromAge::get())
+                        })))
         }
 
         /// Whether `parent` leads a child: then the account stays open. A
@@ -669,7 +664,10 @@ pub mod pallet {
                 FamilyOf::<T>::insert(to, family);
             }
             if let Some(words) = Vouched::<T>::take(from) {
-                Vouched::<T>::insert(to, words);
+                // Moved with a document: nobody stands for them any more.
+                if T::Ledger::level(to) < T::ParentLevel::get() {
+                    Vouched::<T>::insert(to, words);
+                }
             }
             if let Some((family, _)) = Children::<T>::take(from) {
                 OfFamily::<T>::remove(family, from);

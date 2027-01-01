@@ -24,7 +24,7 @@
 use capita_core::quota::Sender;
 use sp_runtime::transaction_validity::{InvalidTransaction, TransactionPriority};
 
-use crate::{AccountId, Capita, Holders, Quota, Runtime, RuntimeCall};
+use crate::{AccountId, Capita, Family, Holders, Quota, Runtime, RuntimeCall};
 
 /// Who stands behind a key, and what a key without a person may send.
 pub struct WhoSends;
@@ -36,6 +36,9 @@ impl pallet_capita_quota::Senders<AccountId, RuntimeCall> for WhoSends {
     ///   person for the calls of that duty and for nothing else.
     /// - A seller without an ID who answers a purchase (ADR 0153) sends as
     ///   often as a person, counted apart.
+    /// - A helper who passes on what a card signed (ADR 0195) does so as
+    ///   often as a person, counted apart: a village does not use up what
+    ///   the helper has for themselves. The card's account is counted too.
     /// - An account bound to a person – verified once by a document check –
     ///   is that person, also while its claim has lapsed or it is locked:
     ///   one person, one quota.
@@ -53,6 +56,12 @@ impl pallet_capita_quota::Senders<AccountId, RuntimeCall> for WhoSends {
         );
         if pallet_sudo::Key::<Runtime>::get().as_ref() == Some(who) {
             Sender::Service
+        } else if matches!(
+            call,
+            Some(RuntimeCall::Keys(pallet_capita_keys::Call::carry { .. }))
+        ) && Family::is_helper(who)
+        {
+            Sender::Answer
         } else if (duty && Holders::is_known(who)) || Capita::has_person(&Capita::id(who.clone())) {
             Sender::Person
         } else if call.is_some_and(|call| answers_a_buyer(who, call)) {

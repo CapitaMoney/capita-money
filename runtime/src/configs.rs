@@ -380,6 +380,14 @@ parameter_types! {
     pub const DoorPriority: u64 = 1 << 20;
 }
 
+parameter_types! {
+    /// `card.on` of `rules/alpha.toml`, in storage like [`MarketOpen`]: root
+    /// can switch cards on on a test chain.
+    pub storage CardOn: bool = capita_rules::alpha::CARD_ON;
+    /// `card.daily_limit`, in cents.
+    pub const CardDailyLimit: u64 = capita_rules::alpha::CARD_DAILY_LIMIT_CENTS;
+}
+
 impl pallet_capita_keys::Config for Runtime {
     type RuntimeCall = RuntimeCall;
     type PolicyOrigin = EnsureRoot<AccountId>;
@@ -387,6 +395,8 @@ impl pallet_capita_keys::Config for Runtime {
     type MaxKeys = ConstU32<{ capita_rules::alpha::KEYS_MAX_KEYS }>;
     type HomeDelay = HomeDelay;
     type Gate = KeysGate;
+    type Cards = crate::cards::Cards;
+    type CardDailyLimit = CardDailyLimit;
     type WeightInfo = pallet_capita_keys::weights::SubstrateWeight<Runtime>;
     #[cfg(feature = "runtime-benchmarks")]
     type BenchmarkHelper = crate::benchmarks::Bench;
@@ -709,6 +719,14 @@ parameter_types! {
     pub const ChildrenPerYear: u32 = capita_rules::alpha::CHILDREN_PER_YEAR;
     /// `issuance.kids.hold_until_age`.
     pub const KidsHoldUntilAge: u16 = capita_rules::alpha::KIDS_HOLD_UNTIL_AGE;
+    /// `helpers.*` and `vouching.*` (ADR 0195).
+    pub const HelperTerm: u64 = capita_rules::alpha::HELPER_TERM.secs();
+    pub const VouchedPerDay: u32 = capita_rules::alpha::VOUCHED_PER_DAY;
+    /// `vouching.on`, in storage like [`MarketOpen`].
+    pub storage VouchingOn: bool = capita_rules::alpha::VOUCHING_ON;
+    pub const Vouchers: u32 = capita_rules::alpha::VOUCHERS;
+    pub const VouchPerYear: u32 = capita_rules::alpha::VOUCH_PER_YEAR;
+    pub const VouchWithin: u64 = capita_rules::alpha::VOUCH_WITHIN.secs();
 }
 
 /// Children, led by a verified parent (ADR 0052): the values of `children.*`.
@@ -724,4 +742,10 @@ impl pallet_capita_family::Config for Runtime {
     type ParentCheckUntilAge = ParentCheckUntilAge;
     type MaxPerYear = ChildrenPerYear;
     type HoldUntilAge = KidsHoldUntilAge;
+    type HelperTerm = HelperTerm;
+    type VouchedPerDay = VouchedPerDay;
+    type VouchingOn = VouchingOn;
+    type Vouchers = Vouchers;
+    type VouchPerYear = VouchPerYear;
+    type VouchWithin = VouchWithin;
 }

@@ -42,7 +42,7 @@ fn joins(n: u8) {
         subject: CoreId(raw(n)),
         subject_ref: SubjectRef([n; 32]),
         replaces: None,
-        level: VerificationLevel(1),
+        level: VerificationLevel(2),
         residence: None,
         born: Some(Date::new(1980, 5, 17).unwrap()),
         attributes: vec![],

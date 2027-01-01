@@ -145,6 +145,8 @@ impl Chaos {
             open_reports: 1_000,
             ..crate::configs::GoodsRules::get()
         });
+        // People without a document are vouched for (ADR 0195).
+        crate::configs::VouchingOn::set(&true);
         // Accounts close by themselves, soon enough to see it (ADR 0193).
         crate::configs::CloseAfter::set(&45);
         Capita::catch_up_days();
@@ -280,11 +282,11 @@ impl Chaos {
     #[allow(clippy::too_many_lines)]
     fn call(&mut self) -> (Option<AccountId>, RuntimeCall) {
         // Who can do it mostly tries it: a storm of refusals tests little.
-        let what = self.below(55);
+        let what = self.below(60);
         let who = match what {
             5..=7 | 25 | 26 | 29..=31 => self.somebody(has_money),
             36 if self.below(2) == 0 => self.somebody(sells_without_id),
-            27 | 28 | 36 | 39 | 40 | 48..=50 => self.somebody(verified),
+            27 | 28 | 36 | 39 | 40 | 48..=50 | 55..=57 => self.somebody(verified),
             41 | 42 => self.somebody(|who| {
                 let family = family_of(who);
                 pallet_capita_family::OfFamily::<Runtime>::iter_key_prefix(family)
@@ -738,6 +740,65 @@ impl Chaos {
                 let signature = signed(&claim);
                 user(pallet_capita_credential::Call::prove { claim, signature }.into())
             }
+            55..=58 => {
+                use pallet_capita_family::{Helpers, Words};
+                // Enough words for one person, now and then.
+                let waiting = Words::<Runtime>::iter()
+                    .filter(|(_, words)| !words.is_empty())
+                    .max_by_key(|(_, words)| words.len())
+                    .map(|(who, _)| who);
+                let whom = waiting.filter(|_| self.below(5) > 0).unwrap_or(to);
+                match what {
+                    58 if self.below(3) == 0 && self.below(4) == 0 => {
+                        let barred = self.below(2) == 0;
+                        (None, pallet_capita_family::Call::bar { who, barred }.into())
+                    }
+                    58 => {
+                        let who = self.somebody(verified);
+                        let accredited = self.below(4) > 0;
+                        (
+                            None,
+                            pallet_capita_family::Call::accredit { who, accredited }.into(),
+                        )
+                    }
+                    57 => {
+                        let helper = Helpers::<Runtime>::iter_keys()
+                            .find_map(|name| {
+                                pallet_capita_family::FamilyOf::<Runtime>::iter()
+                                    .find(|(who, of)| *of == name && crate::Family::is_helper(who))
+                            })
+                            .map_or(who, |(helper, _)| helper);
+                        (
+                            Some(helper),
+                            pallet_capita_family::Call::vouch { who: whom }.into(),
+                        )
+                    }
+                    _ => user(pallet_capita_family::Call::vouch { who: whom }.into()),
+                }
+            }
+            59 => {
+                // Somebody without a document, as the identity service states
+                // it – whether others stand for them or not.
+                use pallet_capita_family::{Vouched, Words};
+                let subject = Words::<Runtime>::iter()
+                    .max_by_key(|(_, words)| words.len())
+                    .map(|(who, _)| who)
+                    .filter(|_| self.below(4) > 0)
+                    .or_else(|| Vouched::<Runtime>::iter_keys().next())
+                    .unwrap_or(who);
+                let person = self.person_of(&subject);
+                let claim = self.claim(person, &subject, 1);
+                let signature = signed(&claim);
+                (
+                    Some(subject),
+                    pallet_capita_credential::Call::present {
+                        claim,
+                        signature,
+                        name: None,
+                    }
+                    .into(),
+                )
+            }
             _ if self.below(2) == 0 => {
                 // Everything that waits, as an app sends it after the ID.
                 let waits = pallet_capita_market::Purchases::<Runtime>::iter()
@@ -1086,6 +1147,23 @@ pub(crate) fn holds() -> Result<(), String> {
     Ok(())
 }
 
+/// Less than a document counts only for children, and for people others stand
+/// for (ADR 0195). Of a chain that began with that rule: older ones have
+/// members from before it, until their verification ends.
+fn somebody_stands_for_everybody() -> Result<(), String> {
+    for (id, state) in pallet_capita::Accounts::<Runtime>::iter() {
+        let who = AccountId::from(id.0);
+        let weak = state.level.0 > 0 && state.level.0 < capita_rules::alpha::DOCUMENT_LEVEL;
+        if weak
+            && !pallet_capita_family::Children::<Runtime>::contains_key(&who)
+            && !pallet_capita_family::Vouched::<Runtime>::contains_key(&who)
+        {
+            return Err(format!("nobody stands for {who:?}, who has no document"));
+        }
+    }
+    Ok(())
+}
+
 fn root(call: impl Into<RuntimeCall>) -> bool {
     call.into().dispatch(RuntimeOrigin::root()).is_ok()
 }
@@ -1133,9 +1211,16 @@ fn nothing_is_stuck(chaos: &mut Chaos) -> Result<(), String> {
         if status(&account) != Some(AccountStatus::Active) || !Capita::has_person(&id) {
             continue;
         }
+        // With a document, or as somebody others stand for.
+        let level = match pallet_capita_family::Children::<Runtime>::contains_key(&account)
+            || pallet_capita_family::Vouched::<Runtime>::contains_key(&account)
+        {
+            true => 1,
+            false => capita_rules::alpha::DOCUMENT_LEVEL,
+        };
         // The same person again: found by trying them all.
         let verified = (0..PEOPLE * chaos.generations).any(|person| {
-            let mut claim = chaos.claim(person, &account, 1);
+            let mut claim = chaos.claim(person, &account, level);
             claim.expires_at = Some(Timestamp::from_secs(claim.issued_at.secs() + 400 * DAY));
             let signature = signed(&claim);
             let call: RuntimeCall = pallet_capita_credential::Call::present {
@@ -1221,6 +1306,8 @@ const EVERYTHING: &[&str] = &[
     "Credential(Call::stop_move",
     "Family(Call::act_for",
     "Family(Call::add_child",
+    "Family(Call::bar",
+    "Family(Call::vouch",
     "Kudos(Call::claim",
     "Kudos(Call::reserve",
     "Market(Call::buy",
@@ -1236,6 +1323,7 @@ const EVERYTHING: &[&str] = &[
     "Works(Call::sanction",
     "a case lapsed",
     "a closed person came back",
+    "a person without a document was verified",
     "a finder was paid",
     "a jury decided",
     "a late objection was decided",
@@ -1338,7 +1426,7 @@ fn storm(seed: u64, steps: u32) -> std::collections::BTreeMap<String, u32> {
             if step % 3 > 0 {
                 continue;
             }
-            if let Err(broken) = holds() {
+            if let Err(broken) = holds().and_then(|()| somebody_stands_for_everybody()) {
                 panic!(
                     "seed {seed}, step {step}: {broken}\n{}",
                     chaos.log.join("\n")
@@ -1354,6 +1442,7 @@ fn storm(seed: u64, steps: u32) -> std::collections::BTreeMap<String, u32> {
         for event in frame_system::Pallet::<Runtime>::events() {
             use capita_core::ports::Event as Rule;
             use pallet_capita::Event as Money;
+            use pallet_capita_credential::Event as Claimed;
             use pallet_capita_deciders::{Event, Subject};
             use pallet_capita_market::Event as Sale;
             use pallet_capita_works::Event as Work;
@@ -1365,6 +1454,12 @@ fn storm(seed: u64, steps: u32) -> std::collections::BTreeMap<String, u32> {
                     from: AccountStatus::Closed,
                     ..
                 })) => "a closed person came back",
+                crate::RuntimeEvent::Credential(Claimed::Presented { account, level, .. })
+                    if level.0 == 1
+                        && pallet_capita_family::Vouched::<Runtime>::contains_key(&account) =>
+                {
+                    "a person without a document was verified"
+                }
                 crate::RuntimeEvent::Market(Sale::Rewarded { .. }) => "a finder was paid",
                 crate::RuntimeEvent::Market(Sale::RewardDue { .. }) => "a finder is owed",
                 crate::RuntimeEvent::Works(Work::Report { .. }) => "a work was reported",

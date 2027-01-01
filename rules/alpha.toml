@@ -33,7 +33,7 @@ title = "Alpha rules"
 diary = "rules diary v0.94 (2026-12-18): values and register checked against the 45 current rules; a rule not built yet stands in the register as planned, with its task"
 # Rises by one with every change of the monetary rules below that is to be
 # enacted on a running host.
-params_version = 5
+params_version = 6
 
 # ---------------------------------------------------------------- issuance
 
@@ -355,6 +355,12 @@ status = "default"
 source = "owner O149"
 note = "Once a year, for who stopped before the step full_from: brings the next year. From that step on the yearly check is a verification and birthdays pay."
 
+[issuance.unproven_age.lid]
+value = 18
+status = "decided"
+source = "owner O47, O50, O51 (rule 41), ADR 0195"
+note = "An age no document proves – others vouched for the person – counts at most so many years: as in working age. What the years above it would have paid is held back and comes with a document. 0: every stated age counts in full."
+
 [issuance.kids.hold_until_age]
 value = 0
 status = "default"
@@ -622,6 +628,77 @@ note = "Most checks one internet address may leave at a front desk a day: nobody
 # --------------------------------------------------------------- children
 # A child has an account without a key: a verified parent opens and leads it
 # (pallets/family, ADR 0052). Read by identity services and the chain.
+
+# --------------------------------------------------------------- helpers
+# Accredited helpers, people without a document, cards with a PIN (rule 41,
+# ADR 0060, ADR 0195). Read by the chain (pallets/family, pallets/keys),
+# identity services and the app.
+
+[helpers.term]
+value = "365 days"
+status = "default"
+source = "brief 2.9 (owner 2026-12-26, rule 41), ADR 0195"
+note = "How long somebody is an accredited helper. Accrediting again renews the role from that day."
+
+[helpers.vouched_per_day]
+value = 20
+status = "default"
+source = "Claude default, P04.2 verification §7, ADR 0195"
+note = "Most people one helper takes in on a day without a document."
+
+[vouching.on]
+value = false
+status = "default"
+source = "owner O47 to O51 (rule 41), ADR 0195"
+note = "Whether people without any document are taken in, if a helper and others who know them vouch for them. Needs identity.face_dedup: only the face says whether somebody is there already."
+
+[vouching.vouchers]
+value = 2
+status = "default"
+source = "Claude default C51 (owner may change), P04.2 verification §8"
+note = "How many besides the helper must know the person, each verified by a document of their own."
+
+[vouching.per_year]
+value = 10
+status = "default"
+source = "Claude default C51 (owner may change), P04.2 verification §8"
+note = "Most people one member vouches for in 365 days."
+
+[vouching.within]
+value = "1 day"
+status = "default"
+source = "Claude default, P04.2 verification §7 (same time and place), ADR 0195"
+note = "How long a word for somebody waits for the others and for the claim."
+
+[card.on]
+value = false
+status = "default"
+source = "owner 2026-12-26 (rule 41: a card with a PIN), ADR 0195"
+note = "Whether the chain takes what a card with a PIN signed, through the phone of somebody else."
+
+[card.carrier]
+value = "helper"
+status = "default"
+source = "rule 41 (owner O48: through a helper in person), ADR 0195"
+note = "Whose phone may pass on what a card signed: 'helper' (accredited, the role not ended) or 'member' (everybody verified by a document)."
+
+[card.daily_limit]
+value = "20.00"
+status = "default"
+source = "Claude default, ADR 0195"
+note = "Most Capita a card pays in a day: what a dishonest phone could take at most before its owner notices."
+
+[card.kind]
+value = "openpgp"
+status = "default"
+source = "Claude choice, ADR 0195"
+note = "The kind of card the app speaks to: 'openpgp' (OpenPGP card 3.4; free programs for it exist, several makers) or 'made-up' (a card that exists in the program only, for tests)."
+
+[card.pin_digits]
+value = 6
+status = "default"
+source = "Claude default, ADR 0195"
+note = "Digits of the PIN the person chooses. Three wrong ones in a row lock the card."
 
 [children.level]
 value = 1
@@ -2012,10 +2089,24 @@ note = "Whose age is not known sees only what is marked for everybody (0)."
 
 [[register]]
 id = "accredited-helpers"
-rule = "Helpers are named one by one by the accreditor, in the alpha the owner; they are verified by a document of their own and lose the role when named no longer. The brake on new children does not hold for them. Signing people up without a document is not built."
+rule = "Helpers are named one by one by the accreditor, in the alpha the owner; they are verified by a document of their own and lose the role when named no longer, or after helpers.term. The brake on new children does not hold for them."
 status = "decided"
-source = "diary 41 (O48, O49), P04.2 verification C6, ADR 0060"
+source = "diary 41 (O48, O49), P04.2 verification C6, ADR 0060, ADR 0195"
 code = ["pallets/family/src/lib.rs", "runtime/src/configs.rs"]
+
+[[register]]
+id = "people-without-document"
+rule = "Somebody without any document is taken in by an accredited helper, in person, if vouching.vouchers others who know the person give their word, each verified by a document of their own. Their age counts at most issuance.unproven_age.lid years; what the years above it bring is held back until a document proves them. Who gave their word for somebody who is not real never does again. Built, off (vouching.on); needs the comparison of faces (identity.face_dedup)."
+status = "decided"
+source = "diary 41 (O47 to O51), P04.2 verification §7, §8, ADR 0195"
+code = ["pallets/family/src/lib.rs", "crates/capita-core/src/issuance/years.rs", "services/issuer/src/vouched.rs"]
+
+[[register]]
+id = "card-with-pin"
+rule = "People without a phone have a card of their own: the key is made on it and never leaves it, they choose the PIN and type it themselves. The phone of a helper reads the card and passes on what it signed; the chain keeps whose phone it was and lets a card pay at most card.daily_limit a day. A card does not vote, sell or chat. A lost card: verify again. Built, off (card.on)."
+status = "decided"
+source = "diary 41 (owner 2026-12-26), P04.2 verification §7, §9.7 H1b, ADR 0195"
+code = ["crates/capita-keys/src/types.rs", "pallets/keys/src/lib.rs", "runtime/src/cards.rs", "app/native/card.js"]
 
 [[register]]
 id = "one-way"
