@@ -40,6 +40,13 @@ parameter_types! {
     pub const MaxPerYear: u32 = 3;
     /// `issuance.kids.hold_until_age`, or what a test sets.
     pub storage HoldUntilAge: u16 = 0;
+    pub const HelperTerm: u64 = 365 * 86_400;
+    pub const VouchedPerDay: u32 = 2;
+    /// `vouching.on`, or what a test sets.
+    pub storage VouchingOn: bool = true;
+    pub const Vouchers: u32 = 2;
+    pub const VouchPerYear: u32 = 3;
+    pub const VouchWithin: u64 = 86_400;
 }
 
 /// `remark` stands for claiming, `remark_with_event` for paying.
@@ -83,6 +90,12 @@ impl pallet_capita_family::Config for Test {
     type ParentCheckUntilAge = ParentCheckUntilAge;
     type MaxPerYear = MaxPerYear;
     type HoldUntilAge = HoldUntilAge;
+    type HelperTerm = HelperTerm;
+    type VouchedPerDay = VouchedPerDay;
+    type VouchingOn = VouchingOn;
+    type Vouchers = Vouchers;
+    type VouchPerYear = VouchPerYear;
+    type VouchWithin = VouchWithin;
 }
 
 /// What the stand-in holds.
