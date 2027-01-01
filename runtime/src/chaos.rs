@@ -30,7 +30,7 @@ use capita_core::issuance::years::StepKind;
 use capita_core::quota::Sender;
 use capita_core::types::{AccountId as CoreId, Amount, Date, Timestamp};
 use capita_credential::encoding::{claim_bytes, revocation_bytes};
-use capita_credential::types::{Claim, IssuerId, Revocation, Serial, Signature, SubjectRef};
+use capita_credential::types::{Claim, IssuerId, Realm, Revocation, Serial, Signature, SubjectRef};
 use capita_economy::people::Dice;
 use capita_goods::case::{Check, Finding, Verdict as Work};
 use capita_goods::fingerprint::ContentHash;
@@ -38,6 +38,7 @@ use capita_goods::sanction::Offence;
 use codec::{Decode as _, Encode as _};
 use frame_support::dispatch::GetDispatchInfo as _;
 use frame_support::traits::Hooks as _;
+use pallet_capita_credential::HostCrypto;
 use pallet_capita_quota::Senders as _;
 use sp_core::{ed25519, Pair as _};
 use sp_runtime::traits::Dispatchable as _;
@@ -72,6 +73,8 @@ struct Chaos {
     generations: u32,
     /// Whom each key was last verified as: mostly the same person comes back.
     was: std::collections::BTreeMap<AccountId, u32>,
+    /// What people do who stand together: one after the other.
+    next: std::collections::VecDeque<(Option<AccountId>, RuntimeCall)>,
     log: Vec<String>,
 }
 
@@ -105,6 +108,11 @@ fn has_money(who: &AccountId) -> bool {
 /// Verified with a document, now.
 fn verified(who: &AccountId) -> bool {
     Capita::level_of(&Capita::id(who.clone())).0 >= capita_rules::alpha::DOCUMENT_LEVEL
+}
+
+/// Whose account closed by itself: verified again, it opens (ADR 0193).
+fn rested(who: &AccountId) -> bool {
+    pallet_capita::Rested::<Runtime>::contains_key(Capita::id(who.clone()))
 }
 
 /// May offer works in the 1-cent corner, without an ID.
@@ -162,6 +170,7 @@ impl Chaos {
             known: (0..KEYS).map(key).collect(),
             generations: 1,
             was: std::collections::BTreeMap::new(),
+            next: std::collections::VecDeque::new(),
             log: Vec::new(),
         }
     }
@@ -250,6 +259,11 @@ impl Chaos {
         Date::new(year, 1 + u8::try_from(kind).unwrap(), 28).unwrap()
     }
 
+    /// The key the identity service gives a person.
+    fn pseudonym(person: u32) -> [u8; 32] {
+        sp_io::hashing::blake2_256(&[b"p", &person.to_le_bytes()[..]].concat())
+    }
+
     fn claim(&mut self, person: u32, subject: &AccountId, level: u8) -> Claim {
         self.serial += 1;
         let mut serial = [0; 16];
@@ -263,9 +277,7 @@ impl Chaos {
             issuer: IssuerId(0),
             serial: Serial(serial),
             subject: Capita::id(subject.clone()),
-            subject_ref: SubjectRef(sp_io::hashing::blake2_256(
-                &[b"p", &person.to_le_bytes()[..]].concat(),
-            )),
+            subject_ref: SubjectRef(Self::pseudonym(person)),
             replaces: None,
             level: VerificationLevel(level),
             residence: None,
@@ -278,13 +290,82 @@ impl Chaos {
         claim
     }
 
+    /// Somebody without a document, a helper and two others who know them,
+    /// and the identity service: in one place, one after the other (ADR
+    /// 0195). Now and then a word is missing, or the person has an account.
+    fn stand_together(&mut self) {
+        use pallet_capita_family::Call;
+        let subject = self.somebody(|who| {
+            status(who) == Some(AccountStatus::Active)
+                && !Capita::has_person(&Capita::id(who.clone()))
+        });
+        let free = |person: &u32| {
+            let subject = SubjectRef(Self::pseudonym(*person));
+            let person = capita_credential::check::person_id::<HostCrypto>(Realm(0), &subject);
+            Capita::holder_of(&person).is_none()
+        };
+        let young = (self.generations - 1) * PEOPLE;
+        let person = match (young..young + GROWN).find(free) {
+            Some(person) if self.below(5) > 0 => person,
+            _ => self.person_of(&subject),
+        };
+        let members: Vec<_> = self
+            .known
+            .iter()
+            .filter(|who| verified(who) && **who != subject)
+            .cloned()
+            .collect();
+        let (mut helpers, mut others): (Vec<_>, Vec<_>) =
+            members.into_iter().partition(crate::Family::is_helper);
+        if helpers.is_empty() {
+            if let Some(who) = others.pop() {
+                let call = Call::accredit {
+                    who: who.clone(),
+                    accredited: true,
+                };
+                self.next.push_back((None, call.into()));
+                helpers.push(who);
+            }
+        }
+        let first = self.below(8) as usize;
+        let enough = capita_rules::alpha::VOUCHERS as usize;
+        let first = first.min(others.len());
+        others.rotate_left(first);
+        for by in helpers
+            .into_iter()
+            .take(1)
+            .chain(others.into_iter().take(enough))
+        {
+            if self.below(12) > 0 {
+                let who = subject.clone();
+                self.next.push_back((Some(by), Call::vouch { who }.into()));
+            }
+        }
+        let claim = self.claim(person, &subject, 1);
+        let signature = signed(&claim);
+        self.was.insert(subject.clone(), person);
+        self.next.push_back((
+            Some(subject),
+            pallet_capita_credential::Call::present {
+                claim,
+                signature,
+                name: None,
+            }
+            .into(),
+        ));
+    }
+
     /// One call and who sends it; `None`: root.
     #[allow(clippy::too_many_lines)]
     fn call(&mut self) -> (Option<AccountId>, RuntimeCall) {
+        if let Some(next) = self.next.pop_front() {
+            return next;
+        }
         // Who can do it mostly tries it: a storm of refusals tests little.
         let what = self.below(60);
         let who = match what {
             5..=7 | 25 | 26 | 29..=31 => self.somebody(has_money),
+            13 | 14 => self.somebody(rested),
             36 if self.below(2) == 0 => self.somebody(sells_without_id),
             27 | 28 | 36 | 39 | 40 | 48..=50 | 55..=57 => self.somebody(verified),
             41 | 42 => self.somebody(|who| {
@@ -777,27 +858,11 @@ impl Chaos {
                 }
             }
             59 => {
-                // Somebody without a document, as the identity service states
-                // it – whether others stand for them or not.
-                use pallet_capita_family::{Vouched, Words};
-                let subject = Words::<Runtime>::iter()
-                    .max_by_key(|(_, words)| words.len())
-                    .map(|(who, _)| who)
-                    .filter(|_| self.below(4) > 0)
-                    .or_else(|| Vouched::<Runtime>::iter_keys().next())
-                    .unwrap_or(who);
-                let person = self.person_of(&subject);
-                let claim = self.claim(person, &subject, 1);
-                let signature = signed(&claim);
-                (
-                    Some(subject),
-                    pallet_capita_credential::Call::present {
-                        claim,
-                        signature,
-                        name: None,
-                    }
-                    .into(),
-                )
+                self.stand_together();
+                match self.next.pop_front() {
+                    Some(first) => first,
+                    None => user(pallet_capita::Call::claim {}.into()),
+                }
             }
             _ if self.below(2) == 0 => {
                 // Everything that waits, as an app sends it after the ID.

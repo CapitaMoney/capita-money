@@ -152,11 +152,13 @@ const half = new Date(Date.UTC(today.getUTCFullYear() - 30, today.getUTCMonth() 
 const born = half.toISOString().slice(0, 10);
 const age = ageAt(born, now * 1000);
 
-/** The identity service of the test chains verifies `who`; `who` presents the claim, or asks for a move: what the ledger needs. */
+// Less than a document counts only with the word of others (ADR 0195).
+const level = 2;
+/** The identity service of the test chains verifies `who`, by a document; `who` presents the claim, or asks for a move: what the ledger needs. */
 const verify = async (label, who, subjectRef = "0x" + K.hex(crypto.getRandomValues(new Uint8Array(32)))) => {
   const claim = {
     issuer: 0, serial: "0x" + K.hex(crypto.getRandomValues(new Uint8Array(16))), subject: "0x" + K.hex(who.account),
-    subjectRef, replaces: null, level: 1, residence: null, born,
+    subjectRef, replaces: null, level, residence: null, born,
     attributes: [], issuedAt: now - 30, expiresAt: now + 300 * 86400,
   };
   const answer = { call: "credential.present", claim, signature: "0x" + K.hex(new Uint8Array(signWith(null, signedBytes(claim), issuer))) };
