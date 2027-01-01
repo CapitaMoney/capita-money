@@ -19,7 +19,7 @@ import { softCard, softReader } from "./soft-card.mjs";
 const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
 const json = (p) => JSON.parse(read(p));
 const H = K.fromHex, h = K.hex;
-const PIN = "271828", ME = "11".repeat(32), AUDIENCE = "c0".repeat(32), NOW = 1_830_000_000;
+const PIN = "271828", ME = "11".repeat(32), AUDIENCE = "c0".repeat(32), NOW = 1_810_000_000;
 
 test("the rules are those of rules/alpha.toml, and everything is off", () => {
   const toml = read("../../rules/alpha.toml");
@@ -48,7 +48,7 @@ test("helpers, words and what a card paid read as the runtime wrote them", () =>
 
 test("the word of a helper for one check is the one the identity service asks for", () => {
   // The same numbers in services/issuer/tests/vouched.rs.
-  assert.equal(h(K.serviceChallenge(helperTag("0123abcd"), H(AUDIENCE), H(ME), NOW)), json("../../services/issuer/tests/helper-word.json").challenge);
+  assert.equal(h(K.serviceChallenge(helperTag("0123abcd"), H(AUDIENCE), H(ME), 1_830_000_000)), json("../../services/issuer/tests/helper-word.json").challenge);
 });
 
 test("amounts as people type them", () => {
@@ -110,7 +110,6 @@ function phone({ helper = true, rules = { ...RULES, card: { ...RULES.card, on: t
   globalThis.Capacitor = { Plugins: { CapitaCard: softReader(async () => w.lie) } };
   const D = {
     current: () => ({ audience: "0x" + AUDIENCE }), account: () => me, read: async (key) => get(key), fit: async () => {},
-    credential: async () => C.decodeCredential(get(C.at.credential(me))),
     act: async (call, title) => { w.acts.push(title); if (call[0] === K.KEYS.pallet && call[1] === K.KEYS.carry) await carry(call); else run(me, call); },
   };
   w.cents = (id, n) => (n === undefined ? cents(id) : put(C.at.balance(id), u64(n)));
@@ -157,9 +156,10 @@ test("another card than the one that was read signs nothing", async () => {
 
 test("what was fetched, what waits for a document, and what may not be paid", async () => {
   const w = phone(), { shop } = w;
-  w.lie = softCard(); w.name = "others stand for them, no document"; w.born = [800];
+  w.name = "others stand for them, no document"; w.born = [800];
+  w.lie = softCard();
   const person = await shop.begin(PIN, "Open");
-  assert.deepEqual([person.waitsCents, person.payCents], [700, 0]);
+  assert.deepEqual([person.level, person.waitsCents, person.payCents], [1, 700, 0]);
   assert.equal((await shop.claim(person, PIN, "Fetch")).cents, 800);
   assert.equal(await shop.claim(person, PIN, "Fetch"), null);
   // In the first week, and while an account moves, a card pays nothing.
@@ -206,5 +206,5 @@ test("a verification reaches the account of the card only if the ledger holds it
   const held = new Uint8Array(4 + 16 + 32 + 32 + 1 + 1 + 1 + 1 + 1 + 8 + 1);
   held[85] = 1; held.set(u64(claim.issuedAt), 89);
   w.put(C.at.credential(person.id), held);
-  assert.equal((await shop.present(person, answer, PIN, "Verify")).level, 1);
+  assert.equal((await shop.present(person, answer, PIN, "Verify")).level, 2);
 });

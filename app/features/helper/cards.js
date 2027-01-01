@@ -16,10 +16,13 @@ const fail = (code) => Object.assign(new Error(code), { code });
  * (native/card.js); `rules`: RULES; `now()`: seconds.
  */
 export function cards({ D, withCard, rules = RULES, now = () => Date.now() / 1000 }) {
+  /** The verification level that counts now: none once it has run out. */
+  const levelOf = (account) => (!account || (account.levelUntil !== null && account.levelUntil <= now()) ? 0 : account.level);
+
   /** Whether this phone's account may pass on what a card signed. */
   async function mayCarry() {
     if (!rules.card.on) return false;
-    if (rules.card.carrier === "member") return ((await D.credential())?.level ?? 0) >= 2;
+    if (rules.card.carrier === "member") return levelOf(C.decodeAccount(await D.read(C.at.capitaAccount(D.account())))) >= 2;
     return isHelper();
   }
   /** Whether this phone's account is an accredited helper now. */
@@ -31,17 +34,16 @@ export function cards({ D, withCard, rules = RULES, now = () => Date.now() / 100
   /** The person behind a card's key: { key, id, hex } and what the ledger knows of their account. */
   async function look(key) {
     const id = K.accountOf(key);
-    const [balance, state, spent, credential, moving] = await Promise.all(
-      [C.at.balance(id), C.at.capitaAccount(id), at.cardSpent(id), C.at.credential(id), C.at.moveOf(id)].map(D.read));
-    const account = C.decodeAccount(state), cents = C.decodeBalance(balance), held = C.decodeCredential(credential);
+    const [balance, state, spent, moving] = await Promise.all(
+      [C.at.balance(id), C.at.capitaAccount(id), at.cardSpent(id), C.at.moveOf(id)].map(D.read));
+    const account = C.decodeAccount(state), cents = C.decodeBalance(balance) ?? 0;
     const day = Math.floor(now() / 86400);
     // What may be sent: nothing while the account is locked or in its first
     // week, not what came before a document (ADR 0120).
     const open = account?.status === "active" && account.heldUntil === null;
     const free = open ? Math.max(0, cents - Math.max(0, account.years.lockedCents - account.carriedCents)) : 0;
-    const level = held && (held.expiresAt === null || held.expiresAt > now()) ? held.level : 0;
     return {
-      key, id, hex: K.hex(id), account, cents, level, until: held?.expiresAt ?? null,
+      key, id, hex: K.hex(id), account, cents, level: levelOf(account), until: account?.levelUntil ?? null,
       waitsCents: account?.years.heldCents ?? 0,
       payCents: Math.min(free, Math.max(0, rules.card.dailyLimitCents - decodeCardSpent(spent, day))),
       movesAt: moving ? C.decodeAccount(await D.read(C.at.capitaAccount(moving)))?.moveUntil ?? null : null,

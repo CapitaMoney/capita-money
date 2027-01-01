@@ -701,7 +701,7 @@ fn value<T>(path: &str, rule: &Rule<T>, written: String) -> Line {
 
 /// The kinds of card there are (`card.kind`); `app/native/card.js` has a
 /// module for each.
-pub const CARD_KINDS: [&str; 2] = ["openpgp", "made-up"];
+pub const CARD_KINDS: [&str; 1] = ["openpgp"];
 
 /// `[issuance.unproven_age]`: an age no document proves (ADR 0195).
 #[derive(Clone, Debug, Deserialize)]

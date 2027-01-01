@@ -28,7 +28,7 @@ export const manifest = Object.freeze({
   uses: [
     "go", "toast", "words", "scan", "bus", "need", "task", "ui",
     "device.on", "device.current", "device.account", "device.fromHexAccount", "device.put", "device.waitFor", "device.vouchCode",
-    "device.read", "device.act", "device.fit", "device.credential",
+    "device.read", "device.act", "device.fit",
   ],
   events: { on: [], emit: ["verify.for", "devices.link"] },
 });
@@ -68,7 +68,7 @@ export const html = `
   <section class="screen" data-screen="card">
     <button class="back" data-back aria-label="Back">‹</button>
     <h2>Their card</h2>
-    <p class="amount"><span id="card-cents"></span> <small>{units}</small></p>
+    <p class="amount big"><span id="card-cents"></span> <small>{units}</small></p>
     <p class="sub" id="card-state"></p>
     <p class="fine" id="card-waits" hidden></p>
     <div class="grow"></div>

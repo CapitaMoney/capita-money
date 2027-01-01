@@ -270,6 +270,7 @@ export function install(core) {
     signal.addEventListener("abort", () => reject(new DOMException("stopped", "AbortError")), { once: true });
     checkView({ ask: true });
     $("#ask-why").hidden = !found;
+    if (target?.born) $("#ask-why").textContent = t("Someone who looks like this person has an account already.");
     say(t("Did you have an account before?"), "ask");
   });
   $("#before-yes").addEventListener("click", () => answered?.(true));
@@ -285,6 +286,13 @@ export function install(core) {
     go(code === "double-account" ? "double" : "held", true);
     return true;
   }
+  /** Why the service checks nobody without a document here, or not this one (ADR 0195). */
+  const WITHOUT = {
+    "no-vouching": () => t("This identity service does not check people without a document."),
+    "has-document": () => t("This account was verified with a document. Renew it with a document too."),
+    "not-a-helper": () => t("This identity service does not know you as a helper."),
+    "account-of-another-person": () => t("This account belongs to somebody who looks different."),
+  };
   async function check(key) {
     // Leaving the screen while the chip is read stops the reader too.
     const signal = task.run("check", () => cancelChip().catch(() => {}));
@@ -318,7 +326,7 @@ export function install(core) {
       }).catch(async (e) => {
         if (e.code !== "ask-before" || !e.question) throw e;
         closeCamera(stream); stream = null;
-        const before = await askBefore(signal);
+        const before = await askBefore(signal, true);
         checkView();
         say(t("One moment …"), "wait");
         return answerBefore(who.service, e.question, before);
@@ -352,7 +360,7 @@ export function install(core) {
       checkView({ done: true, cancel: false });
     } catch (e) {
       closeCamera(stream);
-      const why = plain(e);
+      const why = (target.born && WITHOUT[e.code]?.()) || plain(e);
       if (!why || signal.aborted) return;
       if (heldScreen(e.code, e.message)) return;
       if (e.code === "consent") { dedupShown = true; docFields(); }

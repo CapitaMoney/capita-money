@@ -692,7 +692,7 @@ note = "Most Capita a card pays in a day: what a dishonest phone could take at m
 value = "openpgp"
 status = "default"
 source = "Claude choice, ADR 0195"
-note = "The kind of card the app speaks to: 'openpgp' (OpenPGP card 3.4; free programs for it exist, several makers) or 'made-up' (a card that exists in the program only, for tests)."
+note = "The kind of card the app speaks to: 'openpgp' (OpenPGP card 3.4; free programs for it exist, several makers) is the only one so far; another needs its own file beside app/native/card-openpgp.js."
 
 [card.pin_digits]
 value = 6
