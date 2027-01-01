@@ -2,17 +2,20 @@
 // Copyright (C) 2026 Capita Money contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use capita_keys::encoding::account_of;
+use capita_keys::encoding::{account_of, carry_challenge};
 use capita_keys::types::{DeviceKey, Proof};
-use codec::Decode;
-use frame_support::pallet_prelude::{InvalidTransaction, TransactionSource, ValidateUnsigned};
+use codec::{Decode, Encode};
+use frame_support::pallet_prelude::{
+    DispatchResult, InvalidTransaction, TransactionSource, ValidateUnsigned,
+};
 use frame_support::{assert_noop, assert_ok};
+use p256::ecdsa::signature::Signer;
 use sp_core::Pair;
 use sp_runtime::traits::Dispatchable;
 use sp_runtime::AccountId32;
 
 use crate::mock::*;
-use crate::{Error, Event, HomeClaim, KeyOwner, Keys as KeyList, Nonce};
+use crate::{Acting, CardSpent, Error, Event, HomeClaim, KeyOwner, Keys as KeyList, Nonce};
 
 fn keys_of(account: &AccountId32) -> Vec<DeviceKey> {
     KeyList::<Test>::get(account).into_inner()
@@ -572,5 +575,235 @@ fn a_full_block_keeps_an_action_in_the_pool() {
 
         BLOCK_FULL.with(|s| *s.borrow_mut() = None);
         assert_eq!(pre_dispatch(&call), Ok(()));
+    });
+}
+
+// ------------------------------------------------------------------ cards
+
+fn card_key(n: u8) -> DeviceKey {
+    let DeviceKey::Passkey(point) = passkey(&phone(n)) else {
+        panic!("a point");
+    };
+    DeviceKey::Card(point)
+}
+
+/// What card `n` signs for the phone of `carrier`.
+fn card_call(n: u8, carrier: &AccountId32, nonce: u32, call: RuntimeCall) -> RuntimeCall {
+    let key = card_key(n);
+    let raw = account_of(&key);
+    let challenge = carry_challenge(
+        &Keys::audience(),
+        &raw,
+        &carrier.clone().into(),
+        nonce,
+        &sp_io::hashing::blake2_256(&call.encode()),
+    );
+    let signature: p256::ecdsa::Signature = phone(n).sign(&challenge);
+    RuntimeCall::Keys(crate::Call::carry {
+        account: raw.into(),
+        key,
+        call: Box::new(call),
+        nonce,
+        proof: Proof::Card(signature.to_bytes().into()),
+    })
+}
+
+fn send(who: &AccountId32, call: RuntimeCall) -> DispatchResult {
+    call.dispatch(RuntimeOrigin::signed(who.clone()))
+        .map(|_| ())
+        .map_err(|e| e.error)
+}
+
+#[test]
+fn a_card_opens_its_account_and_acts_through_a_phone() {
+    new_test_ext().execute_with(|| {
+        let helper = open_ed(1);
+        let card = AccountId32::from(account_of(&card_key(9)));
+        // Inside the phone's own action, as the app sends it.
+        assert_ok!(act_ed(1, &helper, card_call(9, &helper, 0, remark(3))));
+        assert_eq!(last_result(), Some(Ok(())));
+        assert_eq!(keys_of(&card), vec![card_key(9)]);
+        assert_eq!(Nonce::<Test>::get(&card), 1);
+        assert_eq!(CardSpent::<Test>::get(&card), (11, 300));
+        System::assert_has_event(
+            Event::Carried {
+                account: card.clone(),
+                carrier: helper.clone(),
+                nonce: 0,
+            }
+            .into(),
+        );
+        // Both answer at the gate: the card's person and the phone's.
+        let who: Vec<_> = spent().into_iter().map(|(who, _)| who).collect();
+        assert_eq!(who, vec![helper.clone(), helper.clone(), card.clone()]);
+        assert!(Acting::<Test>::get().is_none());
+        // Once: the same action again is refused.
+        assert_noop!(
+            send(&helper, card_call(9, &helper, 0, remark(3))),
+            Error::<Test>::BadNonce
+        );
+        assert_ok!(send(&helper, card_call(9, &helper, 1, remark(1))));
+        assert_eq!(Nonce::<Test>::get(&card), 2);
+    });
+}
+
+#[test]
+fn a_card_never_acts_without_the_phone_it_signed_for() {
+    new_test_ext().execute_with(|| {
+        let helper = open_ed(1);
+        let other = open_ed(2);
+        let signed = card_call(9, &helper, 0, remark(1));
+        // Somebody who is no carrier, with the same signature.
+        assert_noop!(send(&other, signed), Error::<Test>::NotACarrier);
+        // A carrier, with what was signed for somebody else.
+        assert_noop!(
+            send(&helper, card_call(9, &other, 0, remark(1))),
+            Error::<Test>::BadProof
+        );
+        // By itself, or as a second key of a phone's account: never.
+        let key = card_key(9);
+        let account = AccountId32::from(account_of(&key));
+        let call = remark(1);
+        let signature: p256::ecdsa::Signature = phone(9).sign(&challenge(&account, 0, &call));
+        let proof = Proof::Card(signature.to_bytes().into());
+        assert_noop!(
+            Keys::open(
+                RuntimeOrigin::none(),
+                key,
+                Box::new(call.clone()),
+                proof.clone()
+            ),
+            Error::<Test>::OnCard
+        );
+        assert_ok!(send(&helper, card_call(9, &helper, 0, remark(0))));
+        let signature: p256::ecdsa::Signature = phone(9).sign(&challenge(&account, 1, &call));
+        assert_noop!(
+            Keys::act(
+                RuntimeOrigin::none(),
+                account.clone(),
+                key,
+                Box::new(call),
+                1,
+                Proof::Card(signature.to_bytes().into())
+            ),
+            Error::<Test>::OnCard
+        );
+        assert_ok!(act_ed(
+            1,
+            &helper,
+            RuntimeCall::Keys(crate::Call::add_key {
+                key: card_key(8),
+                possession: proof,
+            })
+        ));
+        assert_eq!(last_result(), Some(Err(Error::<Test>::OnCard.into())));
+    });
+}
+
+#[test]
+fn a_phone_cannot_use_its_own_kind_of_key_as_a_card() {
+    new_test_ext().execute_with(|| {
+        let helper = open_ed(1);
+        let victim = open_ed(2);
+        let call = remark(1);
+        assert_noop!(
+            Keys::carry(
+                RuntimeOrigin::signed(helper.clone()),
+                victim.clone(),
+                ed_key(2),
+                Box::new(call.clone()),
+                1,
+                sign_ed(2, &victim, 1, &call)
+            ),
+            Error::<Test>::UnknownKey
+        );
+        // A card for an account that is not its own, open or not.
+        for account in [victim, AccountId32::new([5; 32])] {
+            let RuntimeCall::Keys(crate::Call::carry { key, proof, .. }) =
+                card_call(9, &helper, 0, call.clone())
+            else {
+                panic!("a carried call");
+            };
+            assert_noop!(
+                Keys::carry(
+                    RuntimeOrigin::signed(helper.clone()),
+                    account,
+                    key,
+                    Box::new(call.clone()),
+                    0,
+                    proof
+                ),
+                Error::<Test>::UnknownKey
+            );
+        }
+    });
+}
+
+#[test]
+fn a_dishonest_phone_gets_no_more_than_the_limit_of_a_day() {
+    new_test_ext().execute_with(|| {
+        let helper = open_ed(1);
+        let card = AccountId32::from(account_of(&card_key(9)));
+        assert_ok!(send(&helper, card_call(9, &helper, 0, remark(15))));
+        assert_noop!(
+            send(&helper, card_call(9, &helper, 1, remark(6))),
+            Error::<Test>::CardDayLimit
+        );
+        assert_ok!(send(&helper, card_call(9, &helper, 1, remark(5))));
+        assert_eq!(CardSpent::<Test>::get(&card), (11, 2_000));
+        // What moves no money goes on.
+        assert_ok!(send(&helper, card_call(9, &helper, 2, remark(0))));
+        // The next day begins at zero; a payment that failed does not count.
+        advance(86_400);
+        let fails = RuntimeCall::System(frame_system::Call::set_heap_pages { pages: 1 });
+        assert_ok!(send(&helper, card_call(9, &helper, 3, fails)));
+        assert!(matches!(last_result(), Some(Err(_))));
+        assert_ok!(send(&helper, card_call(9, &helper, 4, remark(20))));
+        assert_eq!(CardSpent::<Test>::get(&card), (12, 2_000));
+    });
+}
+
+#[test]
+fn cards_off_or_a_call_not_for_cards() {
+    new_test_ext().execute_with(|| {
+        let helper = open_ed(1);
+        let no = RuntimeCall::Keys(crate::Call::claim_home {});
+        assert_noop!(
+            send(&helper, card_call(9, &helper, 0, no)),
+            Error::<Test>::NotForCards
+        );
+        // A card inside a card's action.
+        let inner = card_call(8, &helper, 0, remark(1));
+        assert_noop!(
+            send(&helper, card_call(9, &helper, 0, inner)),
+            Error::<Test>::NestedCall
+        );
+        // What the gate refuses does not run.
+        shut(Some(InvalidTransaction::Custom(1)));
+        assert_noop!(
+            send(&helper, card_call(9, &helper, 0, remark(1))),
+            Error::<Test>::NotLetIn
+        );
+        shut(None);
+        CARDS.with(|c| *c.borrow_mut() = false);
+        assert_noop!(
+            send(&helper, card_call(9, &helper, 0, remark(1))),
+            Error::<Test>::CardsOff
+        );
+    });
+}
+
+#[test]
+fn the_app_signs_the_same_for_a_card() {
+    new_test_ext().execute_with(|| {
+        // The vectors name the phone of the "hardware" part as carrier.
+        let v = vectors();
+        let call = app_call(&v, "card", "carry_call");
+        let carrier: [u8; 32] = hex(v["card"]["carrier"].as_str().unwrap())
+            .try_into()
+            .unwrap();
+        let carrier = AccountId32::new(carrier);
+        // Read as meant; the test rules let only key 1 carry.
+        assert_noop!(send(&carrier, call), Error::<Test>::NotACarrier);
     });
 }
