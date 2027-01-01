@@ -11,9 +11,9 @@
 //   sign(pin, hash)  the signature (r ‖ s) over 32 bytes, once per PIN
 // The plugin CapitaCard only carries bytes to the card and back.
 import { t } from "../core/words.js";
-import * as openpgp from "./card-openpgp.js";
 
-const KINDS = Object.freeze({ openpgp });
+/** Loaded with the first card: a phone on a weak network opens the app sooner. */
+const KINDS = Object.freeze({ openpgp: () => import("./card-openpgp.js") });
 const plugin = () => globalThis.Capacitor?.Plugins?.CapitaCard;
 const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 const bytes = (text) => Uint8Array.from(text.match(/../g) ?? [], (x) => parseInt(x, 16));
@@ -68,7 +68,7 @@ const talk = (p) => async (command) => {
 export async function withCard(kind, use) {
   const p = plugin();
   if (!p) throw new CardFault("no-reader", t("This device cannot read cards."));
-  const program = KINDS[kind];
+  const program = await KINDS[kind]();
   const words = {
     hold: t("Hold the card to the phone and keep it there."),
     done: t("You can take the card away."),

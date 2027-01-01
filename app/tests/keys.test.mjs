@@ -136,8 +136,8 @@ test("card vectors: account, what the card signs, the call (ADR 0195)", async ()
   const account = K.accountOf(key);
   assert.equal(K.hex(account), v.account);
   const call = H(V.remark_call);
-  assert.equal(K.hex(K.carryChallenge(audience, account, H(v.carrier), 0, call)), v.challenge);
+  assert.equal(K.hex(K.carryChallenge(audience, account, H(v.carrier), 0, audience, call)), v.challenge);
   const proof = { kind: "card", signature: H(v.signature) };
-  assert.equal(K.hex(K.carryCall(account, key, call, 0, proof, V.mock_keys_pallet)), v.carry_call);
+  assert.equal(K.hex(K.carryCall(account, key, call, 0, 0, proof, V.mock_keys_pallet)), v.carry_call);
   assert.throws(() => K.proofBytes({ kind: "card", signature: new Uint8Array(63) }), TypeError);
 });

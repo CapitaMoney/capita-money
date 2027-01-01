@@ -936,17 +936,21 @@ impl Dedup {
         Ok(print.cosine(&kept) >= self.same_person)
     }
 
-    /// The people without a document who look like this.
+    /// The people without a document who look like `person`, leaving out
+    /// those the board found to be somebody else: nobody is led to the
+    /// account of their twin.
     ///
     /// # Errors
     /// The store failed.
-    pub fn vouched_alike(&self, print: &Print) -> Result<Vec<Match>, String> {
+    pub fn vouched_alike(&self, person: &str, print: &Print) -> Result<Vec<Match>, String> {
         let group = self.key.vouched_group()?;
         let mut found = Vec::new();
         for entry in self.store.group(&group)? {
             let theirs = self.key.open(&entry.person, &group, &entry.print)?;
             let likeness = print.cosine(&theirs);
-            if likeness >= self.same_person {
+            if likeness >= self.same_person
+                && self.store.verdict(person, &entry.person)? != Some(Verdict::Different)
+            {
                 found.push(Match {
                     person: entry.person,
                     likeness,

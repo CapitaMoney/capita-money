@@ -68,15 +68,20 @@ test("a card taken away while it is set up can be laid down again, whenever that
   const whole = softCard();
   await on(whole, (c) => c.make(PIN));
   const steps = whole.state.seen.length;
-  for (let n = 1; n < steps; n++) {
-    const card = softCard({ tear: n });
-    await assert.rejects(on(card, (c) => c.make("111222")), { code: "unread" });
+  // `late`: the card did what it was told, and only the answer got lost.
+  for (const late of [false, true]) for (let n = 1; n < steps; n++) {
+    const card = softCard({ tear: n, late }), when = `torn ${late ? "in" : "before"} command ${n + 1} of ${steps}`;
+    await assert.rejects(on(card, (c) => c.make("111222")), { code: "unread" }, when);
     card.state.tear = Infinity;
-    // Between the new admin PIN and the mark the card is lost: then it says so, and never counts as somebody's.
-    assert.equal(await on(card, (c) => c.key()), null, `torn after ${n}`);
-    if (/^[0-9a-f]{32}$/.test(card.state.pins.admin)) {
+    const key = await on(card, (c) => c.key());
+    if (key) {
+      // The very last answer: all was done, and the card goes on with its PIN.
+      assert.ok(late && n === steps - 1, when);
+      assert.ok(await on(card, (c) => c.sign("111222", new Uint8Array(32))));
+    } else if (/^[0-9a-f]{32}$/.test(card.state.pins.admin)) {
+      // Between the new admin PIN and the mark the card is lost: then it says so, and never counts as somebody's.
       await assert.rejects(on(card, (c) => c.make(PIN)), { code: "used" });
-      assert.ok(n >= steps - 2, `only in the last two steps, not at ${n} of ${steps}`);
+      assert.ok(n >= steps - (late ? 3 : 2), `only once it has its new admin PIN, not ${when}`);
     } else {
       await on(card, (c) => c.make(PIN));
       assert.equal(card.state.pins.user, PIN);
@@ -86,10 +91,15 @@ test("a card taken away while it is set up can be laid down again, whenever that
 });
 
 test("a card somebody signs their mail with is never overwritten", async () => {
-  const card = softCard({ print: new Uint8Array(20).fill(7) });
-  card.state.secret = 5n;
-  await assert.rejects(on(card, (c) => c.make(PIN)), { code: "used" });
-  assert.equal(card.state.secret, 5n);
+  // Each of the three places for a key: to sign, to read mail, to log in.
+  for (const place of [0, 20, 40]) {
+    const print = new Uint8Array(60); print[place + 3] = 7;
+    const card = softCard({ print });
+    card.state.secret = 5n;
+    await assert.rejects(on(card, (c) => c.make(PIN)), { code: "used" }, `${place}`);
+    assert.equal(card.state.secret, 5n);
+    assert.ok(card.state.seen.every((apdu) => !apdu.startsWith("0020")), "no PIN was tried");
+  }
   // Nor one whose admin PIN somebody changed.
   const other = softCard();
   other.state.pins.admin = "87654321";

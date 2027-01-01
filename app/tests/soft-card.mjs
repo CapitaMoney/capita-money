@@ -34,12 +34,13 @@ const tlv = (tag, ...value) => { const v = value.flatMap((x) => [...x]); return 
 const OK = [0x90, 0];
 
 /**
- * One card. `tear`: it is taken away after that many commands; `brief`: it
- * hands answers over in two pieces. `state` can be looked at.
+ * One card. `tear`: it is taken away after that many commands, and with
+ * `late` it still runs the next one, whose answer is lost; `brief`: it hands
+ * answers over in two pieces. `state` can be looked at.
  */
-export function softCard({ tear = Infinity, brief = false, print = null } = {}) {
+export function softCard({ tear = Infinity, late = false, brief = false, print = null } = {}) {
   const fresh = { user: "123456", admin: "12345678" };
-  const card = { pins: { ...fresh }, tries: { user: 3, admin: 3 }, secret: null, login: new Uint8Array(0), algorithm: null, once: false, tear, brief, seen: [] };
+  const card = { pins: { ...fresh }, tries: { user: 3, admin: 3 }, secret: null, login: new Uint8Array(0), algorithm: null, once: false, tear, late, brief, seen: [] };
   let open = {}, rest = [];
   const check = (who, pin) => {
     if (card.tries[who] === 0) return [0x69, 0x83];
@@ -83,10 +84,12 @@ export function softCard({ tear = Infinity, brief = false, print = null } = {}) 
     state: card,
     laid() { open = {}; rest = []; },
     send(apdu) {
-      if (card.tear-- <= 0) throw Object.assign(new Error("gone"), { code: "lost" });
+      const gone = card.tear-- <= 0, lost = () => { throw Object.assign(new Error("gone"), { code: "lost" }); };
+      if (gone && !(card.late && card.tear === -1)) lost();
       card.seen.push(Array.from(apdu, (b) => b.toString(16).padStart(2, "0")).join(""));
       if (apdu[1] === 0xc0) { const out = rest; rest = []; return Uint8Array.from(out); }
       const out = answer(apdu);
+      if (gone) lost();
       if (!card.brief || out.length < 40) return Uint8Array.from(out);
       rest = out.slice(20);
       return Uint8Array.from([...out.slice(0, 20), 0x61, rest.length - 2]);

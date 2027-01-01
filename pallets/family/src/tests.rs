@@ -464,16 +464,97 @@ fn a_helper_and_two_others_open_the_door_for_somebody_without_a_document() {
         assert!(crate::Words::<Test>::get(&old).is_empty());
         with(|s| s.now += 300 * DAY);
         assert!(admits(&old));
-        // A lost card: the person is asked for, and moves with them.
-        assert!(Family::may_ask(
-            &old,
-            &claim(&acct(51), 1, Some((1950, 1, 1)))
-        ));
-        Family::moved(&old, &acct(51));
-        assert!(admits(&acct(51)) && !admits(&old));
-        // A document frees them.
-        assert!(Family::admit(&acct(51), &claim(&acct(51), 2, None)));
-        assert!(crate::Vouched::<Test>::get(acct(51)).is_none());
+        // A lost card: a helper and two others give their word for the new
+        // one; then the person moves, and those who stood for them too.
+        let (new, cat) = (acct(51), parent(4));
+        let ask = claim(&new, 1, Some((1950, 1, 1)));
+        assert!(Family::may_go(&old, &ask) && !Family::may_ask(&old, &ask));
+        for by in [&help, &ben, &cat] {
+            assert!(!Family::may_ask(&old, &ask));
+            assert_ok!(vouch(by, &new));
+        }
+        assert!(Family::may_ask(&old, &ask));
+        Family::moved(&old, &new);
+        assert!(admits(&new) && !admits(&old));
+        assert_eq!(crate::Vouched::<Test>::get(&new).unwrap().len(), 4);
+        // A document frees them, if it says when the person was born.
+        assert!(!Family::admit(&new, &claim(&new, 2, None)));
+        assert!(Family::admit(&new, &claim(&new, 2, Some((1951, 1, 1)))));
+        assert!(crate::Vouched::<Test>::get(&new).is_none());
+    });
+}
+
+/// Every other age would be one more year of life to be paid.
+#[test]
+fn without_a_document_the_date_of_birth_stays() {
+    use capita_core::types::Date;
+    new_test_ext().execute_with(|| {
+        let (old, new) = (acct(50), acct(51));
+        let by = [helper(1), parent(2), parent(3)];
+        for by in &by {
+            assert_ok!(vouch(by, &old));
+        }
+        assert!(admits(&old));
+        with(|s| s.born.insert(old.clone(), Date::new(1950, 1, 1).unwrap()));
+        assert!(admits(&old));
+        for born in [None, Some((1949, 1, 1)), Some((1950, 1, 2))] {
+            assert!(!Family::admit(&old, &claim(&old, 1, born)), "{born:?}");
+        }
+        for by in &by {
+            assert_ok!(vouch(by, &new));
+        }
+        assert!(!Family::may_ask(&old, &claim(&new, 1, Some((1949, 1, 1)))));
+        assert!(Family::may_ask(&old, &claim(&new, 1, Some((1950, 1, 1)))));
+        // A passport corrects it.
+        assert!(Family::may_ask(&old, &claim(&new, 2, Some((1953, 1, 1)))));
+        // Whoever was born on a proven day is not vouched for as older.
+        with(|s| s.born.insert(new.clone(), Date::new(1953, 1, 1).unwrap()));
+        assert!(!admits(&new));
+    });
+}
+
+#[test]
+fn a_word_ends_with_the_trust_in_who_gave_it() {
+    new_test_ext().execute_with(|| {
+        let (help, ann, ben, old) = (helper(1), parent(2), parent(3), acct(50));
+        for by in [&help, &ann, &ben] {
+            assert_ok!(vouch(by, &old));
+        }
+        // Barred, and back again: each word counts as its giver does.
+        assert_ok!(Family::bar(root(), ann.clone(), true));
+        assert!(!admits(&old));
+        assert_ok!(Family::bar(root(), ann, false));
+        assert_ok!(Family::accredit(root(), help.clone(), false));
+        assert!(!admits(&old));
+        // No role for somebody barred.
+        assert_ok!(Family::bar(root(), help.clone(), true));
+        assert_noop!(
+            Family::accredit(root(), help.clone(), true),
+            Error::<Test>::Barred
+        );
+        assert_ok!(Family::bar(root(), help.clone(), false));
+        assert_ok!(Family::accredit(root(), help, true));
+        assert!(admits(&old));
+    });
+}
+
+/// The board reads the account somebody had then, not the one of today.
+#[test]
+fn whoever_moved_on_is_barred_by_any_of_their_accounts() {
+    new_test_ext().execute_with(|| {
+        let (first, second, third) = (helper(1), parent(2), parent(3));
+        for (from, to) in [(&first, &second), (&second, &third)] {
+            Family::moved(from, to);
+            with(|s| s.went.insert(from.clone(), to.clone()));
+        }
+        assert!(Family::is_helper(&third));
+        assert_ok!(Family::accredit(root(), first.clone(), false));
+        assert!(!Family::is_helper(&third));
+        assert_ok!(Family::accredit(root(), first, true));
+        assert!(Family::is_helper(&third));
+        assert_ok!(Family::bar(root(), second, true));
+        assert!(!Family::is_helper(&third));
+        assert_noop!(vouch(&third, &acct(50)), Error::<Test>::Barred);
     });
 }
 

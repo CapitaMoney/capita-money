@@ -198,10 +198,13 @@ impl<K: KeyService, S: Store> Service<K, S> {
                     .ok_or(Refusal::AccountOfAnotherPerson)?;
                 (key_of(&record)?, Action::Present)
             }
-            None => match self.vouched_before(&ask.print, ask.before)? {
-                Some(record) => (key_of(&record)?, Self::move_from(&record)?),
-                None => (self.vouched_key(&ask.account)?, Action::Present),
-            },
+            None => {
+                let new = self.vouched_key(&ask.account)?;
+                match self.vouched_before(&hex(&new), &ask.print, ask.before)? {
+                    Some(record) => (key_of(&record)?, Self::move_from(&record)?),
+                    None => (new, Action::Present),
+                }
+            }
         };
         let ticket = self.paid(ask.ticket)?;
         let person = hex(&key);
@@ -251,19 +254,20 @@ impl<K: KeyService, S: Store> Service<K, S> {
         })
     }
 
-    /// The account of somebody others stood for whose face this is, if the
-    /// person says they had one. More than one such face, or a person who
+    /// The account of somebody others stood for whose face this is, if
+    /// `person` says they had one. More than one such face, or a person who
     /// says they had none, goes on to the comparison that holds the check
     /// for the board.
     fn vouched_before(
         &self,
+        person: &str,
         print: &Print,
         before: Option<bool>,
     ) -> Result<Option<Record>, Refusal> {
         let Some(faces) = self.dedup() else {
             return Ok(None);
         };
-        let alike = faces.vouched_alike(print).map_err(Refusal::Store)?;
+        let alike = faces.vouched_alike(person, print).map_err(Refusal::Store)?;
         let [one] = alike.as_slice() else {
             return Ok(None);
         };
@@ -276,9 +280,10 @@ impl<K: KeyService, S: Store> Service<K, S> {
 
     /// Somebody others stood for so far shows a document: the key their
     /// account is bound to, and what to do with the claim. `None`: nothing
-    /// of that kind.
+    /// of that kind. `person`: the key the document names.
     pub(crate) fn document_at_last(
         &self,
+        person: &str,
         account: &str,
         print: Option<&Print>,
         before: Option<bool>,
@@ -301,7 +306,7 @@ impl<K: KeyService, S: Store> Service<K, S> {
         if !may_move {
             return Ok(None);
         }
-        match self.vouched_before(print, before)? {
+        match self.vouched_before(person, print, before)? {
             Some(record) => Ok(Some((Self::move_from(&record)?, key_of(&record)?))),
             None => Ok(None),
         }

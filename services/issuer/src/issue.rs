@@ -959,7 +959,13 @@ impl<K: KeyService, S: Store> Service<K, S> {
                     let stood_for = if child {
                         None
                     } else {
-                        self.document_at_last(&account_hex, face.as_ref(), before, here)?
+                        self.document_at_last(
+                            &hex(&found.key),
+                            &account_hex,
+                            face.as_ref(),
+                            before,
+                            here,
+                        )?
                     };
                     if stood_for.is_none() && self.store.by_account(&account_hex).is_some() {
                         return Err(Refusal::AccountOfAnotherPerson);

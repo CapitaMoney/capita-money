@@ -389,6 +389,10 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
          \x20   pub const CARD_MEMBERS_CARRY: bool = {card_members};\n\
          \x20   /// Most Capita cents a card pays in a day (`card.daily_limit`).\n\
          \x20   pub const CARD_DAILY_LIMIT_CENTS: u64 = {card_limit};\n\
+         \x20   /// How long what a card signed may be sent\n\
+         \x20   /// (`card.signed_for`).\n\
+         \x20   pub const CARD_SIGNED_FOR: capita_core::types::Duration =\n\
+         \x20       capita_core::types::Duration::from_secs({card_signed});\n\
          \x20   /// Whether Capita can be bought at the euro door (`door.open`).\n\
          \x20   pub const DOOR_OPEN: bool = {door_open};\n\
          \x20   /// Capita cents one euro buys at the door (`door.capita_per_euro`).\n\
@@ -675,6 +679,7 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
         card_on = set.card.on.value,
         card_members = set.card.carrier.value == CardCarrier::Member,
         card_limit = set.card.daily_limit.value.0.cents(),
+        card_signed = set.card.signed_for.value.0.secs(),
         door_open = set.door.open.value,
         rate = set.door.capita_per_euro.value.0.cents(),
         max_payment = set.door.max_payment_eur.value.0.cents(),

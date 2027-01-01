@@ -14,7 +14,7 @@
 // nothing of them is kept on this phone.
 import { phoneCheckPossible } from "../../native/phone.js";
 import { cancelCard, cardReader, weakPin, withCard } from "../../native/card.js";
-import { cards } from "./cards.js";
+import * as C from "../../chain/calls.js";
 import { RULES } from "./rules.js";
 
 export const manifest = Object.freeze({
@@ -146,7 +146,7 @@ export const html = `
   <section class="screen" data-screen="vouch">
     <button class="back" data-back aria-label="Back">‹</button>
     <h2>Do you know this person?</h2>
-    <p>Somebody without a document stands beside you. If you know them, give your word: this is a real person, and they have no account yet.</p>
+    <p>Somebody without a document stands beside you. If you know them, give your word: this is a real person, and they have no account yet or cannot get into it any more.</p>
     <p>Your word is kept with your account. If it was not true, you can never give it again, nor help others verify.</p>
     <div class="grow"></div>
     <button class="btn primary" id="vouch-yes">I give my word</button>
@@ -165,12 +165,17 @@ export function install(core) {
   const t = W.t;
   const $ = (sel) => document.querySelector(sel);
   const { card: CARD, vouching: VOUCH } = RULES;
-  const shop = cards({ D, withCard: (use) => withCard(CARD.kind, use) });
+  // What is done for cards is loaded when somebody needs it: both are off by
+  // rule so far, and the app opens sooner without.
+  let loading = null;
+  const shop = () => (loading ??= import("./cards.js").then((m) => m.cards({ D, withCard: (use) => withCard(CARD.kind, use) })).catch((e) => { loading = null; throw e; }));
   const amount = (cents) => `${Math.floor(cents / 100)}${W.decimal}${String(cents % 100).padStart(2, "0")}`;
   const day = (secs) => new Date(secs * 1000).toLocaleDateString(W.locale, { day: "numeric", month: "long", year: "numeric" });
   /** What the ledger or the card did not do, in words. */
   const SAYS = {
     "other-card": () => t("That is another card."),
+    "counted": () => t("The network has dealt with this already. Look at what the card holds now."),
+    "other-birthday": () => t("Their account has another date of birth. Without a document it stays as it was said first: film the face again with that one."),
     "not-carried": () => t("The network did not take it from this phone. Is your time as a helper over?"),
     "not-paid": () => t("The network did not make the payment."),
     "not-taken": () => t("The network did not accept the verification."),
@@ -178,6 +183,8 @@ export function install(core) {
     "no-word": () => t("The network did not count this word. Only who was verified with a document can give it, each person once."),
   };
   const words = (e) => SAYS[e?.code]?.() ?? ui.plain(e);
+  /** After these the ledger is past it: the same once more would do nothing. */
+  const OVER = ["counted", "not-paid", "not-taken", "no-word", "other-birthday"];
   // A request nobody hears (that feature is off) is said, not swallowed.
   const ask = async (name, data, otherwise) => {
     if (!(await bus.emit(name, data)).length) { toast(otherwise); go("helper", true); }
@@ -190,7 +197,7 @@ export function install(core) {
   $("#helper-scan").addEventListener("click", () => core.scan(t("Scan their code"), t("The code on their Verify screen."), async (code) => {
     if (code.what === "verify") {
       phone = { account: D.fromHexAccount(code.account), name: code.name, box: code.box, key: code.key };
-      if (VOUCH.on && (await shop.isHelper().catch(() => false))) return go("way", true);
+      if (VOUCH.on && (await shop().then((s) => s.isHelper()).catch(() => false))) return go("way", true);
       check(phone);
     } else if (code.what === "vouch" && VOUCH.on) {
       waiting = code.account;
@@ -227,7 +234,7 @@ export function install(core) {
     const signal = held(screen);
     el.textContent = t("Hold the card to the back of the phone and keep it there.");
     try {
-      const out = await shop.read();
+      const out = await (await shop()).read();
       if (signal.aborted) return undefined;
       task.stop();
       el.textContent = "";
@@ -247,7 +254,7 @@ export function install(core) {
   $("#card-new").addEventListener("click", () => sign({
     fresh: true, title: t("A new card"), back: "helper",
     what: t("The person chooses a PIN of {n} digits that nobody else knows, not even you. Three wrong ones in a row lock the card for good.", { n: CARD.pinDigits }),
-    run: (pin) => shop.begin(pin, t("Open an account for a card")),
+    run: async (pin) => (await shop()).begin(pin, t("Open an account for a card")),
     done: () => toast(t("The card is set up. Verify the person next.")),
   }));
   $("#card-done").addEventListener("click", () => { person = null; go("helper", true); });
@@ -273,7 +280,7 @@ export function install(core) {
     $("#pin-form").hidden = on;
     $("#pin-hold").hidden = !on;
     $("#pin-say").textContent = say;
-    if (!on) $("#pin-form").reset(); // no PIN stays in a field
+    $("#pin-form").reset(); // no PIN stays in a field
   }
   $("#pin-form").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -286,14 +293,22 @@ export function install(core) {
     hold(true, t("Hold the card to the back of the phone and keep it there."));
     try {
       const after = await now.run(pin);
+      if (signal.aborted) return; // somebody else may stand there by now
       if (after) person = after;
-      if (signal.aborted) return;
       task.stop();
       job = null;
       now.done?.(after);
       go(now.then ?? "card", true);
     } catch (fault) {
       if (signal.aborted) return;
+      const fresh = OVER.includes(fault.code) && person ? await shop().then((s) => s.look(person.key)).catch(() => null) : null;
+      if (signal.aborted) return;
+      if (fresh) {
+        person = fresh; job = null;
+        task.stop();
+        toast(words(fault));
+        return go("card", true);
+      }
       hold(false, words(fault) ?? "");
       $("#pin-one").focus();
     }
@@ -316,15 +331,15 @@ export function install(core) {
     $("#card-waits").textContent = t("{amount} {units} more wait until a document proves the age.", { amount: amount(p.waitsCents) });
     if (!p.account) {
       can.push([t("Open the account"), () => sign({
-        title: t("Open the account"), what: t("The card opens its account."), run: (pin) => shop.open(p, pin, t("Open an account for a card")),
+        title: t("Open the account"), what: t("The card opens its account."), run: async (pin) => (await shop()).open(p, pin, t("Open an account for a card")),
       })]);
     } else if (!p.movesAt) {
       if (p.level) {
-        can.push([t("Pay"), () => { to = null; go("card-pay"); }]);
+        can.push([t("Pay"), () => { to = null; $("#card-pay-form").reset(); go("card-pay"); }]);
         can.push([t("Fetch what is due"), () => sign({
           title: t("Fetch what is due"), what: t("Birthdays since the last time come to this account."),
-          run: (pin) => shop.claim(p, pin, t("Fetch for a card")),
-          done: (after) => toast(after ? t("It has arrived.") : t("Nothing is due now.")),
+          run: async (pin) => (await shop()).claim(p, pin, t("Fetch for a card")),
+          done: (after) => toast(after.came ? t("It has arrived.") : t("Nothing is due now.")),
         })]);
       }
       if (phoneCheckPossible()) can.push([t("Verify with a passport"), () => check({ account: p.id, name: null, back: "card", take: bring(p) })]);
@@ -333,8 +348,8 @@ export function install(core) {
         if (code.what !== "vouch") { toast(t("That is not the code of somebody without a document.")); return go("card", true); }
         sign({
           replace: true, title: t("Their word"),
-          what: t("“I know this person. They are real and have no account yet.” If it is not true, this card can never say it again."),
-          run: async (pin) => { await shop.vouchWith(p, code.account, pin, t("Pass on somebody's word")); return shop.look(p.key); },
+          what: t("“I know this person. They are real and have no account yet, or cannot get into it any more.” If it is not true, this card can never say it again."),
+          run: async (pin) => { await (await shop()).vouchWith(p, code.account, pin, t("Pass on somebody's word")); return (await shop()).look(p.key); },
           done: () => toast(t("Their word counts.")),
         });
       }, "card")]);
@@ -344,7 +359,7 @@ export function install(core) {
   /** The answer of the identity service, for the card to sign. */
   const bring = (p) => (answer) => sign({
     replace: true, title: t("Checked"), what: t("The card takes the verification into its account."),
-    run: (pin) => shop.present(p, answer, pin, t("Verify the holder of a card")),
+    run: async (pin) => (await shop()).present(p, answer, pin, t("Verify the holder of a card")),
     done: () => toast(t("Verified.")),
   });
 
@@ -380,7 +395,7 @@ export function install(core) {
     e.target.reset();
     sign({
       replace: true, title: t("Pay"), cents, what: t("to {name}", { name: receiver.name }),
-      run: (pin) => shop.pay(payer, receiver.account, cents, pin, t("Pass on a payment")),
+      run: async (pin) => (await shop()).pay(payer, receiver.account, cents, pin, t("Pass on a payment")),
       done: () => toast(t("Paid.")),
     });
   });
@@ -394,9 +409,17 @@ export function install(core) {
     $("#vouched-lid").textContent = t("Birthdays above {lid} are paid only once a document proves the age.", { lid: RULES.unprovenAgeLid });
     $("#vouched-film").disabled = true;
     $("#vouched-words").textContent = t("One moment …");
+    // Nothing stays of the person before. Who has an account was born when it says.
+    const born = $("#vouched-born");
+    $("#vouched-form").reset();
+    born.readOnly = false;
     const signal = task.run("vouched");
+    D.read(C.at.capitaAccount(who.account)).then((bytes) => {
+      const known = C.decodeAccount(bytes)?.born;
+      if (known && !signal.aborted) { born.value = known; born.readOnly = true; }
+    }).catch(() => { /* the ledger compares it too */ });
     const enough = await D.waitFor(async () => {
-      const said = await shop.words(who.hex);
+      const said = await (await shop()).words(who.hex);
       if (signal.aborted) return false;
       $("#vouched-words").textContent = said.done ? t("They gave their word before.")
         : t("A helper: {helper} · Others: {n} of {all}", { helper: said.helper ? "✓" : "–", n: said.others, all: VOUCH.vouchers });
@@ -407,7 +430,7 @@ export function install(core) {
   }
   $("#vouched-me").addEventListener("click", async () => {
     try {
-      await shop.vouch(without.hex, t("Give your word"));
+      await (await shop()).vouch(without.hex, t("Give your word"));
       $("#vouched-me").hidden = true;
     } catch (e) { const why = words(e); if (why) toast(why); }
   });
@@ -421,7 +444,7 @@ export function install(core) {
   $("#vouch-yes").addEventListener("click", async () => {
     if (!waiting) return go("helper", true);
     try {
-      await shop.vouch(waiting, t("Give your word"));
+      await (await shop()).vouch(waiting, t("Give your word"));
       waiting = null;
       toast(t("Thank you. Your word counts."));
       go("home", true);
@@ -441,7 +464,7 @@ export function install(core) {
     const buttons = ["#card-read", "#card-new"].map($), note = $("#helper-card-note");
     for (const b of buttons) b.disabled = true;
     const reader = await cardReader().catch(() => "no");
-    const may = reader === "yes" && D.on() && (await shop.mayCarry().catch(() => false));
+    const may = reader === "yes" && D.on() && (await shop().then((s) => s.mayCarry()).catch(() => false));
     for (const b of buttons) b.disabled = !may;
     note.textContent = reader === "no" ? t("This device cannot read cards.")
       : reader === "off" ? t("Switch on NFC in the phone's settings first.")

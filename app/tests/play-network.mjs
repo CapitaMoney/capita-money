@@ -21,6 +21,7 @@
 //   /play/mail                           the identity service confirms e-mail addresses from now on (ADR 0181); the code comes with the answer, no mail is sent
 //   /play/years                          every year of life pays once (ADR 0120): before the first account
 //   /play/code                           the payment code of "Ben", an account that can be paid
+//   /play/turn?who=…                     that account did something elsewhere: what was signed for its next action counts no more
 //   /play/words?who=…                    a helper and two others give their word for that account (ADR 0195; only with CARDS=open)
 
 import { createServer } from "node:http";
@@ -280,6 +281,7 @@ function play(path, q) {
   const who = q.get("who") ? accounts.get(q.get("who")) : newest;
   if (!who) return q.get("who") ? null : "Open the app first and give a name: there is no account yet.";
   if (path === "name") return nameCard(who.id, q.get("name") ?? "Ada Example");
+  if (path === "turn") { who.nonce++; return "One action further."; }
   if (path === "pay") {
     const cents = Number(q.get("cents") ?? 250);
     who.cents += cents;
@@ -323,6 +325,7 @@ createServer(async (req, res) => {
       const { id, method, params } = JSON.parse(await body(req));
       const answer = (result) => json(200, { jsonrpc: "2.0", id, result });
       if (method === "chain_getBlockHash") return answer(GENESIS);
+      if (method === "chain_getHeader") return answer({ number: "0x1", parentHash: GENESIS });
       if (method === "state_getStorage") {
         const v = storage.get(params[0].slice(2))?.();
         return answer(v ? "0x" + K.hex(v) : null);

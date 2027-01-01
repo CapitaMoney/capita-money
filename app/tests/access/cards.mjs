@@ -103,6 +103,17 @@ async function through(browser, net, found, look, languages) {
   await pin(PIN);
   await at("card");
   await until(`document.querySelector("#card-cents").innerText !== ${J(before)}`, "the payment went out");
+  const empty = async (when) => { if (await js(`document.querySelector("#pin-one").value + document.querySelector("#pin-two").value`)) wrong(`a PIN stays in its field ${when}`); };
+  await empty("after a payment");
+
+  // ---- the ledger counted something since the card was read: nothing twice
+  await net.play("turn", who);
+  await js(`document.querySelectorAll("#card-ways button")[1].click()`);
+  await at("card-pin");
+  await pin(PIN);
+  await says("#toast", en ? "dealt with this already" : "schon erledigt", "the network is past it");
+  await at("card");
+  await empty("after a fault");
 
   // ---- somebody without a document
   await lay(1);

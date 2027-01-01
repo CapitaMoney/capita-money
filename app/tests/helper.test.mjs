@@ -28,6 +28,7 @@ test("the rules are those of rules/alpha.toml, and everything is off", () => {
   assert.deepEqual([card.on, card.carrier, card.kind, card.pinDigits], ["on", "carrier", "kind", "pin_digits"].map((n) => value(`card.${n}`)));
   assert.equal(card.dailyLimitCents, Math.round(Number(value("card.daily_limit")) * 100));
   assert.deepEqual([vouching.on, vouching.vouchers], [value("vouching.on"), value("vouching.vouchers")]);
+  assert.deepEqual([value("vouching.within"), vouching.withinSecs], ["1 day", 86400]);
   assert.equal(RULES.unprovenAgeLid, value("issuance.unproven_age.lid"));
   assert.deepEqual([card.on, vouching.on], [false, false]);
 });
@@ -69,22 +70,26 @@ function oneMore(bytes) {
   throw new Error("no moves");
 }
 
+/** The hash of block `n`. */
+const hashOf = (n) => new Uint8Array(32).fill(n + 1);
 /** A phone at whose back `lie` lies, and the ledger behind it. */
 function phone({ helper = true, rules = { ...RULES, card: { ...RULES.card, on: true } } } = {}) {
-  const store = new Map(), w = { lie: null, acts: [], store, refuses: false, name: "verified, has paid", born: [] };
+  const store = new Map(), w = { lie: null, acts: [], sent: [], store, refuses: false, offline: null, block: 7, clock: NOW, name: "verified, has paid", born: [] };
   const get = (key) => store.get(h(key)) ?? null, put = (key, value) => store.set(h(key), value);
   const cents = (id) => C.decodeBalance(get(C.at.balance(id))) ?? 0;
   const me = H(ME);
   if (helper) put(at.helper(me), u64(NOW + 60));
   async function carry(bytes) {
     const [id, key] = [bytes.slice(2, 34), bytes.slice(34, 68)];
-    const call = bytes.slice(68, -69), nonce = new DataView(bytes.buffer, bytes.byteOffset + bytes.length - 69, 4).getUint32(0, true);
+    const call = bytes.slice(68, -73), last = new DataView(bytes.buffer, bytes.byteOffset + bytes.length - 73, 8);
+    const [nonce, seen] = [last.getUint32(0, true), last.getUint32(4, true)];
+    assert.ok(seen < w.block && seen >= w.block - 2, "a block just made");
     assert.equal(bytes[bytes.length - 65], 3);
     assert.deepEqual(K.accountOf({ kind: "card", public: key.slice(1) }), id);
     if (w.refuses || C.decodeNonce(get(C.at.nonce(id))) !== nonce) return;
     const point = ECDH.convertKey(Buffer.from(key.slice(1)), "prime256v1", undefined, undefined, "uncompressed");
     const pub = await crypto.subtle.importKey("raw", point, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
-    const challenge = K.carryChallenge(H(AUDIENCE), id, me, nonce, call);
+    const challenge = K.carryChallenge(H(AUDIENCE), id, me, nonce, hashOf(seen), call);
     if (!(await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, pub, bytes.slice(-64), challenge))) return;
     put(C.at.nonce(id), u32(nonce + 1));
     run(id, call);
@@ -110,11 +115,18 @@ function phone({ helper = true, rules = { ...RULES, card: { ...RULES.card, on: t
   globalThis.Capacitor = { Plugins: { CapitaCard: softReader(async () => w.lie) } };
   const D = {
     current: () => ({ audience: "0x" + AUDIENCE }), account: () => me, read: async (key) => get(key), fit: async () => {},
-    act: async (call, title) => { w.acts.push(title); if (call[0] === K.KEYS.pallet && call[1] === K.KEYS.carry) await carry(call); else run(me, call); },
+    justMade: async () => ({ number: w.block - 1, hash: hashOf(w.block - 1) }),
+    act: async (call, title) => {
+      w.acts.push(title); w.sent.push(h(call));
+      if (w.offline === "before") throw new TypeError("Failed to fetch");
+      if (call[0] === K.KEYS.pallet && call[1] === K.KEYS.carry) await carry(call); else run(me, call);
+      w.block++;
+      if (w.offline === "after") throw new TypeError("Failed to fetch");
+    },
   };
   w.cents = (id, n) => (n === undefined ? cents(id) : put(C.at.balance(id), u64(n)));
   w.put = put;
-  w.shop = cards({ D, withCard: (use) => withCard("openpgp", use), rules, now: () => NOW });
+  w.shop = cards({ D, withCard: (use) => withCard("openpgp", use), rules, now: () => w.clock });
   return w;
 }
 
@@ -137,8 +149,48 @@ test("a new card opens an account with one touch, pays with the PIN, and no more
   await assert.rejects(shop.pay(after, ben, 100, PIN, "Pay"), { code: "not-carried" });
   assert.equal(w.cents(H(ben)), 1250);
   // No command the card got holds the key, none this phone sent the PIN.
+  const spelled = h(new TextEncoder().encode(PIN));
+  assert.ok(card.state.seen.some((apdu) => apdu.includes(spelled)), "the card alone got the PIN");
+  assert.ok(w.sent.length > 2 && w.sent.every((bytes) => !bytes.includes(spelled)));
   assert.ok(w.acts.every((title) => ["Open", "Pay"].includes(title)));
   assert.equal(card.state.tries.user, 3);
+});
+
+test("a payment whose answer got lost is not made twice", async () => {
+  const w = phone(), { shop } = w, ben = "42".repeat(32);
+  w.lie = softCard();
+  const made = await shop.begin(PIN, "Open");
+  w.cents(made.id, 5000);
+  const person = await shop.read();
+  w.offline = "after"; // it arrived, and this phone does not know
+  await assert.rejects(shop.pay(person, ben, 300, PIN, "Pay"), TypeError);
+  assert.equal(w.cents(H(ben)), 300);
+  w.offline = null;
+  await assert.rejects(shop.pay(person, ben, 300, PIN, "Pay"), { code: "counted" });
+  assert.equal(w.cents(H(ben)), 300);
+  // Never arrived: the same once more is the first time.
+  const now = await shop.look(person.key);
+  w.offline = "before";
+  await assert.rejects(shop.pay(now, ben, 300, PIN, "Pay"), TypeError);
+  w.offline = null;
+  assert.equal((await shop.pay(now, ben, 300, PIN, "Pay")).cents, 4400);
+  assert.equal(w.cents(H(ben)), 600);
+});
+
+test("a card whose account never opened goes on from there", async () => {
+  const w = phone(), { shop } = w;
+  w.lie = softCard();
+  w.offline = "before";
+  await assert.rejects(shop.begin(PIN, "Open"), TypeError);
+  const secret = w.lie.state.secret;
+  assert.ok(secret);
+  w.offline = null;
+  await assert.rejects(shop.begin("314159", "Open"), { code: "wrong-pin" });
+  const person = await shop.begin(PIN, "Open");
+  assert.equal(w.lie.state.secret, secret, "the same key");
+  assert.equal(person.account.status, "active");
+  // With an account it is somebody's.
+  await assert.rejects(shop.begin(PIN, "Open"), { code: "taken" });
 });
 
 test("another card than the one that was read signs nothing", async () => {
@@ -160,8 +212,11 @@ test("what was fetched, what waits for a document, and what may not be paid", as
   w.lie = softCard();
   const person = await shop.begin(PIN, "Open");
   assert.deepEqual([person.level, person.waitsCents, person.payCents], [1, 700, 0]);
-  assert.equal((await shop.claim(person, PIN, "Fetch")).cents, 800);
-  assert.equal(await shop.claim(person, PIN, "Fetch"), null);
+  const more = await shop.claim(person, PIN, "Fetch");
+  assert.deepEqual([more.cents, more.came], [800, true]);
+  const same = await shop.claim(more, PIN, "Fetch");
+  assert.deepEqual([same.cents, same.came], [800, false]);
+  assert.equal((await shop.claim(same, PIN, "Fetch")).came, false, "the turn goes on");
   // In the first week, and while an account moves, a card pays nothing.
   for (const name of ["verified, in the new-member hold", "moving to a new key"]) {
     w.put(C.at.capitaAccount(person.id), account(name));
@@ -189,22 +244,39 @@ test("words for somebody without a document: from this phone, from a card, each 
   await shop.vouch(who, "Word");
   assert.equal(w.acts.length, 1, "not said twice");
   w.lie = softCard();
-  const neighbour = await shop.begin(PIN, "Open");
+  let neighbour = await shop.begin(PIN, "Open");
   assert.equal((await shop.vouchWith(neighbour, who, PIN, "Word")).others, 1);
+  neighbour = await shop.look(neighbour.key);
   w.refuses = true;
   await assert.rejects(shop.vouchWith(neighbour, who, PIN, "Word"), { code: "not-carried" });
+  // A day later the words count no more, and each can be said again.
+  w.clock += 86400;
+  assert.deepEqual(await shop.words(who), { helper: false, others: 0, mine: false, done: false });
 });
 
 test("a verification reaches the account of the card only if the ledger holds it", async () => {
   const w = phone(), { shop } = w;
   w.lie = softCard();
-  const person = await shop.begin(PIN, "Open");
+  let person = await shop.begin(PIN, "Open");
+  const birth = C.decodeAccount(w.store.get(h(C.at.capitaAccount(person.id)))).born;
   const claim = { issuer: 0, serial: "0x" + "01".repeat(16), subject: "0x" + person.hex, subjectRef: "0x" + "33".repeat(32), replaces: null, level: 1,
-    residence: null, born: "1950-05-17", attributes: [], issuedAt: 1800000000, expiresAt: 1831536000 };
+    residence: null, born: birth, attributes: [], issuedAt: 1800000000, expiresAt: 1831536000 };
   const answer = { call: "credential.present", from: null, claim, signature: "0x" + "44".repeat(64) };
   await assert.rejects(shop.present(person, answer, PIN, "Verify"), { code: "not-taken" });
+  person = await shop.look(person.key);
   const held = new Uint8Array(4 + 16 + 32 + 32 + 1 + 1 + 1 + 1 + 1 + 8 + 1);
   held[85] = 1; held.set(u64(claim.issuedAt), 89);
   w.put(C.at.credential(person.id), held);
-  assert.equal((await shop.present(person, answer, PIN, "Verify")).level, 2);
+  // Without a document nobody gets older all at once.
+  claim.born = "1950-05-17";
+  assert.notEqual(birth, claim.born);
+  const sent = w.sent.length;
+  await assert.rejects(shop.present(person, answer, PIN, "Verify"), { code: "other-birthday" });
+  assert.equal(w.sent.length, sent);
+  claim.born = birth;
+  person = await shop.present(person, answer, PIN, "Verify");
+  assert.equal(person.level, 2);
+  // A document corrects it.
+  Object.assign(claim, { born: "1950-05-17", level: 2 });
+  await shop.present(person, answer, PIN, "Verify");
 });

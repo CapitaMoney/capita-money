@@ -163,7 +163,7 @@ pub mod pallet {
     use frame_support::pallet_prelude::*;
     use frame_support::traits::{IsSubType, UnixTime};
     use frame_system::pallet_prelude::*;
-    use sp_runtime::traits::{Dispatchable, Zero};
+    use sp_runtime::traits::{Dispatchable, Saturating, Zero};
 
     use super::{CardRefusal, Cards, Gate, HostVerify, WeightInfo};
 
@@ -211,6 +211,11 @@ pub mod pallet {
         /// Most cents that leave the account of a card in a day, UTC (rule
         /// `card.daily_limit`).
         type CardDailyLimit: Get<u64>;
+        /// For how many blocks after the one the phone saw last counts what
+        /// a card signed (`card.signed_for`). Below what the chain remembers
+        /// of its blocks (`BlockHashCount`).
+        #[pallet::constant]
+        type CardSignedFor: Get<u32>;
         /// Weights of the calls, measured by the benchmarks.
         type WeightInfo: WeightInfo;
         /// Readies the chain for the benchmarks.
@@ -400,6 +405,8 @@ pub mod pallet {
         NotForCards,
         /// More than may leave the account of a card in a day.
         CardDayLimit,
+        /// The block the card signed with is none of the last ones.
+        SignedTooEarly,
     }
 
     #[pallet::call]
@@ -549,7 +556,9 @@ pub mod pallet {
         ///
         /// The phone shows the person the amount, and the card cannot: what
         /// a dishonest phone can take is bounded by
-        /// [`Config::CardDailyLimit`].
+        /// [`Config::CardDailyLimit`]. `seen` is the number of a block made
+        /// just before; the card signs its hash too, so the phone cannot
+        /// have it sign for the days to come ([`Config::CardSignedFor`]).
         ///
         /// Weight: that of `open`, with the dearer proof of a passkey, and
         /// what the rules on cards and the money of the day read and write.
@@ -567,6 +576,7 @@ pub mod pallet {
             key: DeviceKey,
             call: Box<<T as Config>::RuntimeCall>,
             nonce: u32,
+            seen: u32,
             proof: Proof,
         ) -> DispatchResult {
             let carrier = ensure_signed(origin)?;
@@ -596,6 +606,7 @@ pub mod pallet {
                 &account.clone().into(),
                 &carrier.clone().into(),
                 nonce,
+                &Self::seen_just_now(seen)?,
                 &sp_io::hashing::blake2_256(&call.encode()),
             );
             Self::verify(&key, &challenge, &proof)?;
@@ -678,6 +689,23 @@ pub mod pallet {
 
         fn now() -> u64 {
             T::Time::now().as_secs()
+        }
+
+        /// The hash of block `seen`, if it was made just before this one.
+        fn seen_just_now(seen: u32) -> Result<[u8; 32], Error<T>> {
+            let (seen, now) = (
+                BlockNumberFor::<T>::from(seen),
+                frame_system::Pallet::<T>::block_number(),
+            );
+            let last = seen.saturating_add(T::CardSignedFor::get().into());
+            ensure!(seen < now && now <= last, Error::<T>::SignedTooEarly);
+            let hash = frame_system::Pallet::<T>::block_hash(seen);
+            ensure!(hash != Default::default(), Error::<T>::SignedTooEarly);
+            let mut out = [0u8; 32];
+            for (to, from) in out.iter_mut().zip(hash.as_ref()) {
+                *to = *from;
+            }
+            Ok(out)
         }
 
         /// The day now, in days since 1970 (UTC).

@@ -68,13 +68,15 @@ export function card(send, Fault) {
   }
 
   async function make(pin) {
-    if (await key()) throw new Fault("taken", t("This card belongs to somebody already. Take a new one."));
+    if (await key()) throw new Fault("taken", t("This card belongs to somebody already. Read it, or take a new one."));
     // A card somebody signs their mail with has a fingerprint beside its key: theirs is never overwritten.
+    // Three places, for signing, for secret mail and for logging in; a card that does not say is left alone.
     const prints = find(await about(), 0xc5);
-    const used = prints?.slice(0, 20).some((b) => b !== 0);
+    const used = !prints || prints.some((b) => b !== 0);
     const admin = used ? null : await send(command(0x20, 0, 0x83, enc.encode(ADMIN)));
     if (admin?.sw !== 0x9000) throw new Fault("used", t("This card was used for something else. Take a new one."));
-    await must(0xda, 0, 0xc1, P256);
+    const curve = await send(command(0xda, 0, 0xc1, P256));
+    if (curve.sw !== 0x9000) throw new Fault("no-program", t("That is not a card {app} can use."));
     await must(0xda, 0, 0xc4, [0]); // the PIN again for every signature
     const made = keyOf(await must(0x47, 0x80, 0, SIGNS, true));
     if (!made) throw new Fault("no-program", t("That is not a card {app} can use."));

@@ -261,27 +261,53 @@ fn who_says_there_was_no_account_waits_for_the_board() {
     assert_eq!(cases[0].person, person, "the board finds it by the account");
 }
 
+/// The board decides the one open case, as its command does.
+fn decide(app: &TestApp, verdict: Verdict) {
+    app.with_service_mut(|s| {
+        let store = s.dedup_mut().unwrap().store_mut();
+        let case = store.cases().unwrap()[0].id.clone();
+        store.decide(&case, verdict, NOW).unwrap();
+    });
+}
+
+/// What the service answers to somebody it asked for an account of earlier.
+fn says(app: &TestApp, asked: &Value, before: bool) -> (u16, Value) {
+    assert_eq!(asked["error"], "ask-before", "{asked}");
+    let word = json!({ "question": asked["question"], "before": before });
+    post(app, "/v1/before", &word)
+}
+
 #[test]
 fn twins_pass_after_the_board_and_a_known_double_never() {
     let maker = Maker::new();
-    for (verdict, code) in [(Verdict::Different, 200), (Verdict::Same, 409)] {
-        let app = service(&maker, "vouched-board");
-        let face = unit_print(0, 1);
-        check(&app, &maker, ANN, &face);
-        let held = |app: &TestApp| {
-            let asked = check(app, &maker, BEN, &face).1;
-            let word = json!({ "question": asked["question"], "before": false });
-            post(app, "/v1/before", &word)
+    let face = unit_print(0, 1);
+    for with_passport in [false, true] {
+        let asks = |app: &TestApp| {
+            if with_passport {
+                passport(app, &maker, BEN, &face)
+            } else {
+                check(app, &maker, BEN, &face)
+            }
         };
-        held(&app);
-        // The board decides, as its command does.
-        app.with_service_mut(|s| {
-            let store = s.dedup_mut().unwrap().store_mut();
-            let case = store.cases().unwrap()[0].id.clone();
-            store.decide(&case, verdict, NOW).unwrap();
-        });
-        let (status, answer) = held(&app);
-        assert_eq!(status, code, "{verdict:?}: {answer}");
+        for verdict in [Verdict::Different, Verdict::Same] {
+            let app = service(&maker, "vouched-board");
+            let (_, twin) = check(&app, &maker, ANN, &face);
+            let (_, held) = says(&app, &asks(&app).1, false);
+            assert_eq!(held["error"], "held", "{held}");
+            decide(&app, verdict);
+            let (status, answer) = asks(&app);
+            if verdict == Verdict::Same {
+                let (status, answer) = says(&app, &answer, false);
+                assert_eq!(status, 409, "{answer}");
+                continue;
+            }
+            // Nobody asks the twin any more, so no word of theirs leads to
+            // the account of the other one.
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["call"], "credential.present");
+            assert!(answer["claim"]["replaces"].is_null());
+            assert_ne!(answer["claim"]["subjectRef"], twin["claim"]["subjectRef"]);
+        }
     }
 }
 
@@ -461,6 +487,22 @@ fn switched_off_it_is_not_there() {
         .as_array()
         .unwrap()
         .contains(&json!("vouched")));
+}
+
+/// The list of helpers alone switches nothing on.
+#[test]
+fn helpers_without_the_rule_take_nobody_in() {
+    let maker = Maker::new();
+    let app = app(&maker, &rule_set(&|s| s), "vouched-rule-off").with_helpers(
+        Helpers::load(&VouchedConfig {
+            helpers: vec![account(HELPER)],
+            sites: vec![],
+        })
+        .unwrap(),
+    );
+    let (status, answer) = check(&app, &maker, ANN, &unit_print(0, 1));
+    assert!((400..500).contains(&status), "{status} {answer}");
+    assert_eq!(answer["error"], "no-vouching", "{answer}");
 }
 
 /// The app signs the same (`app/tests/helper.test.mjs`).

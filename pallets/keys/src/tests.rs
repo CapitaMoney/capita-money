@@ -589,6 +589,17 @@ fn card_key(n: u8) -> DeviceKey {
 
 /// What card `n` signs for the phone of `carrier`.
 fn card_call(n: u8, carrier: &AccountId32, nonce: u32, call: RuntimeCall) -> RuntimeCall {
+    card_call_seen(n, carrier, nonce, 0, call)
+}
+
+/// The same, signed when `seen` was the last block.
+fn card_call_seen(
+    n: u8,
+    carrier: &AccountId32,
+    nonce: u32,
+    seen: u32,
+    call: RuntimeCall,
+) -> RuntimeCall {
     let key = card_key(n);
     let raw = account_of(&key);
     let challenge = carry_challenge(
@@ -596,6 +607,7 @@ fn card_call(n: u8, carrier: &AccountId32, nonce: u32, call: RuntimeCall) -> Run
         &raw,
         &carrier.clone().into(),
         nonce,
+        System::block_hash(u64::from(seen)).as_fixed_bytes(),
         &sp_io::hashing::blake2_256(&call.encode()),
     );
     let signature: p256::ecdsa::Signature = phone(n).sign(&challenge);
@@ -604,6 +616,7 @@ fn card_call(n: u8, carrier: &AccountId32, nonce: u32, call: RuntimeCall) -> Run
         key,
         call: Box::new(call),
         nonce,
+        seen,
         proof: Proof::Card(signature.to_bytes().into()),
     })
 }
@@ -713,6 +726,7 @@ fn a_phone_cannot_use_its_own_kind_of_key_as_a_card() {
                 ed_key(2),
                 Box::new(call.clone()),
                 1,
+                0,
                 sign_ed(2, &victim, 1, &call)
             ),
             Error::<Test>::UnknownKey
@@ -730,6 +744,7 @@ fn a_phone_cannot_use_its_own_kind_of_key_as_a_card() {
                     account,
                     key,
                     Box::new(call.clone()),
+                    0,
                     0,
                     proof
                 ),
@@ -760,6 +775,53 @@ fn a_dishonest_phone_gets_no_more_than_the_limit_of_a_day() {
         assert!(matches!(last_result(), Some(Err(_))));
         assert_ok!(send(&helper, card_call(9, &helper, 4, remark(20))));
         assert_eq!(CardSpent::<Test>::get(&card), (12, 2_000));
+    });
+}
+
+#[test]
+fn what_a_card_signed_counts_for_the_next_blocks_only() {
+    new_test_ext().execute_with(|| {
+        let helper = open_ed(1);
+        // Made ready for a day to come, or with a block nobody has seen.
+        System::set_block_number(200);
+        for seen in [0, 99, 150, 200, 201, u32::MAX] {
+            let call = card_call_seen(9, &helper, 0, seen, remark(1));
+            assert_noop!(send(&helper, call), Error::<Test>::SignedTooEarly);
+        }
+        let seen = sp_core::H256::repeat_byte(3);
+        for block in [99, 100, 199] {
+            frame_system::BlockHash::<Test>::insert(block, seen);
+        }
+        let call = card_call_seen(9, &helper, 0, 99, remark(1));
+        assert_noop!(send(&helper, call), Error::<Test>::SignedTooEarly);
+        let call = card_call_seen(9, &helper, 0, 100, remark(1));
+        // The number of another block beside the signature: no.
+        let RuntimeCall::Keys(crate::Call::carry {
+            account,
+            key,
+            call: inner,
+            nonce,
+            proof,
+            ..
+        }) = call.clone()
+        else {
+            panic!("a carried call");
+        };
+        frame_system::BlockHash::<Test>::insert(150, sp_core::H256::repeat_byte(4));
+        assert_noop!(
+            Keys::carry(
+                RuntimeOrigin::signed(helper.clone()),
+                account,
+                key,
+                inner,
+                nonce,
+                150,
+                proof
+            ),
+            Error::<Test>::BadProof
+        );
+        assert_ok!(send(&helper, call));
+        assert_ok!(send(&helper, card_call_seen(9, &helper, 1, 199, remark(1))));
     });
 }
 

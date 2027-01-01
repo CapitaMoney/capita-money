@@ -171,10 +171,7 @@ fn models_load_from_their_bytes_and_their_pins_are_the_script_s() {
     assert_eq!(m.document, None);
     // somebody without a document: the pictures themselves show no face
     let alone = fc
-        .measure_alone(
-            &[Step::Move(Pose::Left), Step::Blink],
-            &vec![drawing(0); 6],
-        )
+        .measure_alone(&[Step::Move(Pose::Left), Step::Blink], &vec![drawing(0); 6])
         .unwrap_or_else(|e| panic!("{e}"));
     assert!(![0, capita_face::outcome::DOCUMENT_PHOTO].contains(&alone.outcome.fault));
     assert_eq!(alone.outcome.likeness, None);

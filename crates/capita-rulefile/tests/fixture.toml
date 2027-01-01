@@ -649,6 +649,12 @@ status = "default"
 source = "fixture"
 note = "Digits of the PIN the person chooses. Three wrong ones in a row lock the card."
 
+[card.signed_for]
+value = "10 minutes"
+status = "default"
+source = "fixture"
+note = "How long what a card signed may be sent. The card signs the hash of a block just made, so no phone can have it sign for later days."
+
 [children.level]
 value = 1
 status = "default"

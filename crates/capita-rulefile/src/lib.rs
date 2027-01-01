@@ -666,6 +666,8 @@ pub struct CardRules {
     pub kind: Rule<String>,
     /// Digits of the PIN.
     pub pin_digits: Rule<u8>,
+    /// How long what a card signed may be sent.
+    pub signed_for: Rule<Span>,
 }
 
 /// Whose phone may pass on what a card signed (`card.carrier`).
@@ -1763,6 +1765,9 @@ impl RuleSet {
         if !(6..=8).contains(&card.pin_digits.value) {
             return Err(Error::at("card.pin_digits", "between 6 and 8"));
         }
+        if !(60..=3_600).contains(&card.signed_for.value.0.secs()) {
+            return Err(Error::at("card.signed_for", "between 1 minute and 1 hour"));
+        }
         Ok(())
     }
 
@@ -1796,6 +1801,8 @@ impl RuleSet {
         lines.push(value("card.kind", kind, kind.value.clone()));
         let digits = &card.pin_digits;
         lines.push(value("card.pin_digits", digits, digits.value.to_string()));
+        let span = &card.signed_for;
+        lines.push(value("card.signed_for", span, span.value.to_string()));
     }
 
     /// The formulas the file names (`issuance.<formula>.policy`).

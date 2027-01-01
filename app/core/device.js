@@ -308,6 +308,12 @@ export async function act(call, title, last) {
   if (opening) { saved.opened = true; keep(); }
 }
 
+/** A block just made, the one before the newest: { number, hash }. Nobody knows its hash in advance (ADR 0195). */
+export async function justMade() {
+  const head = await rpc("chain_getHeader", []), number = parseInt(head.number, 16);
+  return number > 0 ? { number: number - 1, hash: K.fromHex(head.parentHash.replace(/^0x/, "")) } : { number: 0, hash: audience() };
+}
+
 /** Sends `call` as a transaction without signer (a ballot: no account, ADR 0035). */
 export async function submitBare(call) {
   await rpc("author_submitExtrinsic", ["0x" + K.hex(K.bareExtrinsic(call))]);

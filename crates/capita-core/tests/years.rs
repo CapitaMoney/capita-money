@@ -1041,3 +1041,24 @@ fn what_waits_for_the_document_follows_to_a_new_key() {
     assert_eq!(plan.to.years.held, Amount::ZERO);
     assert_eq!(plan.to.issuance.carried, cents(5_200));
 }
+
+#[test]
+fn what_waits_for_the_document_ends_with_the_account() {
+    let start = at(2027, 1, 4);
+    let mut p = lid_of_18();
+    p.closed_balance = ClosedBalance::Burn;
+    let mut l = Life::begin(&p, start);
+    l.vouched(date(1957, 2, 1), start, 3 * YEAR);
+    l.claim(at(2027, 2, 1)).unwrap();
+    assert!(!l.state.years.held.is_zero());
+    let plan = plan_set_status(
+        &l.state,
+        l.balance,
+        &l.list,
+        &ONE,
+        AccountStatus::Closed,
+        at(2027, 2, 1),
+    )
+    .unwrap();
+    assert_eq!(plan.state.years.held, Amount::ZERO);
+}

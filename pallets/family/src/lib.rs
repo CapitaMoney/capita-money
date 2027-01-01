@@ -51,6 +51,7 @@ mod tests;
 
 use alloc::vec::Vec;
 
+use capita_core::types::Date;
 use capita_credential::types::{Claim, Signature};
 use frame_support::dispatch::DispatchResult;
 use frame_support::weights::Weight;
@@ -62,11 +63,15 @@ pub trait Ledger<AccountId> {
     fn now() -> u64;
     /// The verification level the account has now.
     fn level(who: &AccountId) -> u8;
+    /// The date of birth the account counts by, if one was stated.
+    fn born(who: &AccountId) -> Option<Date>;
     /// Whether the account is in normal operation: not locked by the move of
     /// a lost key, not frozen, not closed.
     fn active(who: &AccountId) -> bool;
     /// Whether the account is closed for good.
     fn closed(who: &AccountId) -> bool;
+    /// The account the person of `who` has now: `who`, or the one it moved to.
+    fn today(who: &AccountId) -> AccountId;
     /// Whether the account is open and a verified person stands behind it.
     fn lives(who: &AccountId) -> bool;
     /// Opens the account, if it is not open.
@@ -119,7 +124,8 @@ pub mod pallet {
     const YEAR_DAYS: u32 = 365;
 
     /// Most words for one person that wait for the claim.
-    pub type MaxWords = ConstU32<16>;
+    pub type MaxWords = ConstU32<MAX_WORDS>;
+    const MAX_WORDS: u32 = 16;
 
     /// Version 1: the role of a helper has an end (ADR 0195).
     pub const STORAGE_VERSION: StorageVersion = StorageVersion::new(1);
@@ -457,8 +463,10 @@ pub mod pallet {
             accredited: bool,
         ) -> DispatchResult {
             T::AccreditorOrigin::ensure_origin(origin)?;
+            let who = T::Ledger::today(&who);
             let family = FamilyOf::<T>::get(&who).unwrap_or_else(|| who.clone());
             if accredited {
+                ensure!(!Barred::<T>::contains_key(&family), Error::<T>::Barred);
                 ensure!(
                     T::Ledger::level(&who) >= T::ParentLevel::get(),
                     Error::<T>::ParentNotVerified
@@ -542,6 +550,7 @@ pub mod pallet {
         #[pallet::weight(T::DbWeight::get().reads_writes(1, 3))]
         pub fn bar(origin: OriginFor<T>, who: T::AccountId, barred: bool) -> DispatchResult {
             T::AccreditorOrigin::ensure_origin(origin)?;
+            let who = T::Ledger::today(&who);
             let name = FamilyOf::<T>::get(&who).unwrap_or_else(|| who.clone());
             if barred {
                 Helpers::<T>::remove(&name);
@@ -573,32 +582,62 @@ pub mod pallet {
             now < word.at.saturating_add(T::VouchWithin::get())
         }
 
-        /// Whether the chain takes `claim` for `who`. One that says less than
-        /// a document counts for a child, for a person others stand for
-        /// already, and for one a helper and enough others gave their word
-        /// for just now. With a document nobody stands for the person any
-        /// more.
-        pub fn admit(who: &T::AccountId, claim: &Claim) -> bool {
-            if claim.level.0 >= T::ParentLevel::get() {
-                Vouched::<T>::remove(who);
-                Words::<T>::remove(who);
-                return true;
-            }
-            if Children::<T>::contains_key(who) || Vouched::<T>::contains_key(who) {
-                return true;
-            }
+        /// The words that count for `who` now, if they are enough: a helper
+        /// in office and as many others as the rules ask for, none of them
+        /// barred since.
+        fn stood_for(who: &T::AccountId) -> Option<BoundedVec<Word<T::AccountId>, MaxWords>> {
             let now = T::Ledger::now();
             let mut words = Words::<T>::get(who);
-            words.retain(|word| Self::fresh(word, now));
+            words.retain(|word| {
+                Self::fresh(word, now)
+                    && !Barred::<T>::contains_key(&word.by)
+                    && (!word.helper || Self::in_office(&word.by))
+            });
             let others = words.iter().filter(|word| !word.helper).count();
             let enough = T::VouchingOn::get()
                 && others < words.len()
                 && u32::try_from(others).is_ok_and(|others| others >= T::Vouchers::get());
-            if enough {
+            enough.then_some(words)
+        }
+
+        /// Whether `claim` names the date of birth `who` counts by, or the
+        /// first one. Without a document nobody corrects it: every new age
+        /// would be another year of life to be paid.
+        fn same_birth(who: &T::AccountId, claim: &Claim) -> bool {
+            T::Ledger::born(who).is_none_or(|born| claim.born == Some(born))
+        }
+
+        /// Whether the chain takes `claim` for `who`. One that says less than
+        /// a document counts for a child, for a person others stand for
+        /// already, and for one a helper and enough others gave their word
+        /// for just now; for the last two always with the same date of birth.
+        /// With a document that proves that date nobody stands for the person
+        /// any more.
+        pub fn admit(who: &T::AccountId, claim: &Claim) -> bool {
+            let vouched = Vouched::<T>::contains_key(who);
+            if claim.level.0 >= T::ParentLevel::get() {
+                if vouched && claim.born.is_none() {
+                    return false;
+                }
+                Vouched::<T>::remove(who);
+                Words::<T>::remove(who);
+                return true;
+            }
+            if Children::<T>::contains_key(who) {
+                return true;
+            }
+            if !Self::same_birth(who, claim) {
+                return false;
+            }
+            if vouched {
+                return true;
+            }
+            let words = Self::stood_for(who);
+            if let Some(words) = &words {
                 Words::<T>::remove(who);
                 Vouched::<T>::insert(who, words);
             }
-            enough
+            words.is_some()
         }
 
         fn today() -> Result<Date, DispatchError> {
@@ -634,13 +673,31 @@ pub mod pallet {
                 && Self::today().is_ok_and(|d| born.age_on(d) >= T::OwnCheckFromAge::get())
         }
 
-        /// Whether `claim` is enough to ask for the move of `from`. One that
-        /// says less than a document moves the account of a person others
-        /// stand for, and that of a child into the account of a child: on an
-        /// account of its own it would count without anybody's word.
+        /// Whether `claim` is enough to ask for the move of `from`: enough for
+        /// the move ([`Pallet::may_go`]), and where others stand for the
+        /// person, a helper and others gave their word for the new account
+        /// too.
         pub fn may_ask(from: &T::AccountId, claim: &Claim) -> bool {
+            Self::may_go(from, claim)
+                && (claim.level.0 >= T::ParentLevel::get()
+                    || !Vouched::<T>::contains_key(from)
+                    || Self::stood_for(&T::AccountId::from(claim.subject.0)).is_some())
+        }
+
+        /// Whether the account `from` may move under `claim`, now and as long
+        /// as the move waits. One that says less than a document moves the
+        /// account of a person others stand for, with the same date of birth,
+        /// and that of a child into the account of a child: on an account of
+        /// its own it would count without anybody's word.
+        pub fn may_go(from: &T::AccountId, claim: &Claim) -> bool {
+            if Vouched::<T>::contains_key(from) {
+                return if claim.level.0 >= T::ParentLevel::get() {
+                    claim.born.is_some()
+                } else {
+                    Self::same_birth(from, claim)
+                };
+            }
             claim.level.0 >= T::ParentLevel::get()
-                || Vouched::<T>::contains_key(from)
                 || (Children::<T>::contains_key(T::AccountId::from(claim.subject.0))
                     && (Children::<T>::contains_key(from)
                         || claim.born.is_some_and(|born| {
@@ -663,9 +720,17 @@ pub mod pallet {
             if let Some(family) = FamilyOf::<T>::take(from) {
                 FamilyOf::<T>::insert(to, family);
             }
-            if let Some(words) = Vouched::<T>::take(from) {
-                // Moved with a document: nobody stands for them any more.
+            if let Some(before) = Vouched::<T>::take(from) {
+                // Who stood for the new account, then who did for the old
+                // one, as many as find room. Moved with a document: nobody
+                // stands for them any more.
+                let mut words = Words::<T>::take(to);
                 if T::Ledger::level(to) < T::ParentLevel::get() {
+                    for word in before {
+                        if words.iter().all(|new| new.by != word.by) {
+                            let _ = words.try_push(word);
+                        }
+                    }
                     Vouched::<T>::insert(to, words);
                 }
             }
@@ -679,10 +744,12 @@ pub mod pallet {
         }
 
         /// What [`Pallet::moved`], [`Pallet::leaves_home`],
-        /// [`Pallet::may_ask`] and [`Pallet::admit`] cost a claim or a move.
+        /// [`Pallet::may_ask`], [`Pallet::may_go`] and [`Pallet::admit`] cost
+        /// a claim or a move: for every word whether its giver is barred, for
+        /// the helper's whether the role runs.
         #[must_use]
         pub fn weight() -> Weight {
-            T::DbWeight::get().reads_writes(8, 8)
+            T::DbWeight::get().reads_writes(u64::from(MAX_WORDS).saturating_add(12), 9)
         }
     }
 }

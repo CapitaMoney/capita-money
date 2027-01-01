@@ -236,14 +236,17 @@ fn a_card_signs_through_one_phone_only() {
 
     let carrier: [u8; 32] = arr(text(&v, &["card", "carrier"]));
     let call = blake2_256(&remark);
-    let challenge = carry_challenge(&audience, &account, &carrier, 0, &call);
+    // The first block: the chain's own name.
+    let seen = audience.0;
+    let challenge = carry_challenge(&audience, &account, &carrier, 0, &seen, &call);
     assert_eq!(challenge.to_vec(), hex(text(&v, &["card", "challenge"])));
     let proof = Proof::Card(arr(text(&v, &["card", "signature"])));
     assert_eq!(check(&key, &challenge, &proof), Ok(()));
-    // Another phone, another turn or the way without a phone: no.
+    // Another phone, another turn, another time or the way without a phone: no.
     for other in [
-        carry_challenge(&audience, &account, &[7; 32], 0, &call),
-        carry_challenge(&audience, &account, &carrier, 1, &call),
+        carry_challenge(&audience, &account, &[7; 32], 0, &seen, &call),
+        carry_challenge(&audience, &account, &carrier, 1, &seen, &call),
+        carry_challenge(&audience, &account, &carrier, 0, &[7; 32], &call),
         act_challenge(&audience, &account, 0, &call),
     ] {
         assert_eq!(check(&key, &other, &proof), Err(KeyError::BadSignature));

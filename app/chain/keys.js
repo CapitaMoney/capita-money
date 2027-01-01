@@ -98,9 +98,9 @@ export const accountOf = (key) => blake2b(concat(TAG_ACCOUNT, keyBytes(key)));
 export const actChallenge = (audience, account, nonce, call) =>
   blake2b(concat(TAG_ACT, audience, account, u32le(nonce), blake2b(call)));
 
-/** What a card signs to act through the phone of `carrier`: the same with the carrier's account in between (ADR 0195). */
-export const carryChallenge = (audience, account, carrier, nonce, call) =>
-  blake2b(concat(TAG_CARRY, audience, account, carrier, u32le(nonce), blake2b(call)));
+/** What a card signs to act through the phone of `carrier`: the same with the carrier's account in between and `seen`, the hash of a block just made (ADR 0195). */
+export const carryChallenge = (audience, account, carrier, nonce, seen, call) =>
+  blake2b(concat(TAG_CARRY, audience, account, carrier, u32le(nonce), seen, blake2b(call)));
 
 /** What a new key signs to be linked to an account. */
 export const addChallenge = (audience, account, key) => blake2b(concat(TAG_ADD, audience, account, keyBytes(key)));
@@ -136,9 +136,9 @@ export const addKeyCall = (key, possession, pallet = KEYS.pallet) =>
 /** `keys.remove_key(key)` – sent through `act`. */
 export const removeKeyCall = (key, pallet = KEYS.pallet) => concat(Uint8Array.of(pallet, KEYS.removeKey), keyBytes(key));
 
-/** `keys.carry(account, key, call, nonce, proof)` – what a card does, sent through the carrier's own `act`. */
-export const carryCall = (account, key, call, nonce, proof, pallet = KEYS.pallet) =>
-  concat(Uint8Array.of(pallet, KEYS.carry), account, keyBytes(key), call, u32le(nonce), proofBytes(proof));
+/** `keys.carry(account, key, call, nonce, seen, proof)` – what a card does, sent through the carrier's own `act`; `seen`: the number of the block whose hash it signed. */
+export const carryCall = (account, key, call, nonce, seen, proof, pallet = KEYS.pallet) =>
+  concat(Uint8Array.of(pallet, KEYS.carry), account, keyBytes(key), call, u32le(nonce), u32le(seen), proofBytes(proof));
 
 /** A transaction without signer (format 4): compact length ‖ 0x04 ‖ call. */
 export const bareExtrinsic = (call) => concat(compact(call.length + 1), Uint8Array.of(0x04), call);

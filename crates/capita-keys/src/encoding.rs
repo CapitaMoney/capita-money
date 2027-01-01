@@ -71,23 +71,27 @@ pub fn act_challenge(
 }
 
 /// What a card signs to act for `account` through the phone of `carrier`:
-/// `BLAKE2b-256(CARRY_TAG ‖ audience ‖ account ‖ carrier ‖ nonce ‖
+/// `BLAKE2b-256(CARRY_TAG ‖ audience ‖ account ‖ carrier ‖ nonce ‖ seen ‖
 /// call_hash)`. The carrier is in the signed bytes, so nobody else can send
-/// the action, and the chain says whose phone it was (ADR 0195).
+/// the action, and the chain says whose phone it was (ADR 0195). `seen` is
+/// the hash of a block just made: nobody knows it in advance, so no phone
+/// can have a card sign today what it sends tomorrow.
 #[must_use]
 pub fn carry_challenge(
     audience: &Audience,
     account: &AccountBytes,
     carrier: &AccountBytes,
     nonce: u32,
+    seen: &[u8; 32],
     call_hash: &[u8; 32],
 ) -> [u8; 32] {
-    let mut message = Vec::with_capacity(147);
+    let mut message = Vec::with_capacity(180);
     message.extend_from_slice(CARRY_TAG);
     message.extend_from_slice(&audience.0);
     message.extend_from_slice(account);
     message.extend_from_slice(carrier);
     message.extend_from_slice(&nonce.to_le_bytes());
+    message.extend_from_slice(seen);
     message.extend_from_slice(call_hash);
     blake2_256(&message)
 }

@@ -386,6 +386,16 @@ parameter_types! {
     pub storage CardOn: bool = capita_rules::alpha::CARD_ON;
     /// `card.daily_limit`, in cents.
     pub const CardDailyLimit: u64 = capita_rules::alpha::CARD_DAILY_LIMIT_CENTS;
+    /// `card.signed_for`, in blocks.
+    pub const CardSignedFor: u32 = blocks_of(capita_rules::alpha::CARD_SIGNED_FOR);
+}
+
+/// How many blocks `span` takes at the least, if every one comes.
+const fn blocks_of(span: capita_core::types::Duration) -> u32 {
+    let blocks = span.secs() * 1_000 / SLOT_DURATION;
+    // The chain forgets older ones: nothing would count any more.
+    assert!(blocks > 0 && blocks < 2_400);
+    blocks as u32
 }
 
 impl pallet_capita_keys::Config for Runtime {
@@ -397,6 +407,7 @@ impl pallet_capita_keys::Config for Runtime {
     type Gate = KeysGate;
     type Cards = crate::cards::Cards;
     type CardDailyLimit = CardDailyLimit;
+    type CardSignedFor = CardSignedFor;
     type WeightInfo = pallet_capita_keys::weights::SubstrateWeight<Runtime>;
     #[cfg(feature = "runtime-benchmarks")]
     type BenchmarkHelper = crate::benchmarks::Bench;

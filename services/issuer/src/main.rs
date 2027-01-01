@@ -376,10 +376,16 @@ fn run() -> Result<(), String> {
         }
         (Some("case-of"), Some(first)) => {
             let key = match unhex_n::<32>(&first) {
-                Some(account) => service.vouched_key(&account),
-                None => service.person_key_of(&person(first, args.next(), args.next())?),
+                // Whoever moved to this account keeps the key of the first one.
+                Some(account) => match service.store().by_account(&hex(&account)) {
+                    Some(record) => Ok(record.person),
+                    None => service.vouched_key(&account).map(|key| hex(&key)),
+                },
+                None => service
+                    .person_key_of(&person(first, args.next(), args.next())?)
+                    .map(|key| hex(&key)),
             };
-            let key = hex(&key.map_err(|e| e.to_string())?);
+            let key = key.map_err(|e| e.to_string())?;
             let dedup = service.dedup().ok_or(NO_DEDUP)?;
             match dedup.store().cases()?.into_iter().find(|c| c.person == key) {
                 Some(case) => println!(

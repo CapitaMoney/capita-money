@@ -140,6 +140,9 @@ pub trait Families<AccountId> {
     /// it is made out to: the check of a child by a parent, made without a
     /// face, moves a child only into an account of a child.
     fn may_ask(from: &AccountId, claim: &capita_credential::types::Claim) -> bool;
+    /// Whether the move of `from` that waits under `claim` may still happen,
+    /// after `from` took a claim of its own.
+    fn may_go(from: &AccountId, claim: &capita_credential::types::Claim) -> bool;
     /// The account `from` moved to `to`.
     fn moved(from: &AccountId, to: &AccountId);
     /// Whether the chain takes `claim` for `who`: one that says less than a
@@ -155,6 +158,9 @@ impl<AccountId> Families<AccountId> for () {
         false
     }
     fn may_ask(_: &AccountId, _: &capita_credential::types::Claim) -> bool {
+        true
+    }
+    fn may_go(_: &AccountId, _: &capita_credential::types::Claim) -> bool {
         true
     }
     fn moved(_: &AccountId, _: &AccountId) {}
@@ -736,8 +742,7 @@ pub mod pallet {
             T::Rules::attest(&who, Some(stated))?;
             // A document where others only stood for the person: a move asked
             // for without one is not enough for this account any more.
-            if Moves::<T>::get(&who).is_some_and(|waits| !T::Families::may_ask(&who, &waits.claim))
-            {
+            if Moves::<T>::get(&who).is_some_and(|waits| !T::Families::may_go(&who, &waits.claim)) {
                 Self::drop_move(&who, StopReason::Outdone);
             }
             T::Memberships::grant(&who, name.as_deref())?;

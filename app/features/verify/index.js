@@ -339,7 +339,7 @@ export function install(core) {
         return go("queued", true);
       }
       if (signal.aborted) return;
-      if (target.take) { task.stop(); return target.take(answer); }
+      if (target.take) return await target.take(answer); // leads to another screen; if it fails, said below
       checkView({ cancel: false });
       if (helping) {
         say(t("Handing over …"), "wait");

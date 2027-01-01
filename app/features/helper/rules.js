@@ -20,6 +20,8 @@ export const RULES = Object.freeze({
     on: false,
     /** How many besides the helper give their word (`vouching.vouchers`). */
     vouchers: 2,
+    /** How long a word waits for the others, in seconds (`vouching.within`). */
+    withinSecs: 86400,
   }),
   /** Above this age nothing is paid before a document proves it (`issuance.unproven_age.lid`). */
   unprovenAgeLid: 18,

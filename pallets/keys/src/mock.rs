@@ -145,6 +145,7 @@ impl pallet_capita_keys::Config for Test {
     type Gate = TestGate;
     type Cards = TestCards;
     type CardDailyLimit = ConstU64<2_000>;
+    type CardSignedFor = ConstU32<100>;
     type WeightInfo = ();
     #[cfg(feature = "runtime-benchmarks")]
     type BenchmarkHelper = TestGate;

@@ -15,7 +15,7 @@ const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256
 const key = { kind: "card", public: K.compressP256(new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey))) };
 const account = K.accountOf(key);
 const call = K.fromHex(V.remark_call);
-const challenge = K.carryChallenge(K.fromHex(V.audience), account, K.fromHex(V.hardware.account), 0, call);
+const challenge = K.carryChallenge(K.fromHex(V.audience), account, K.fromHex(V.hardware.account), 0, K.fromHex(V.audience), call); // seen: the first block
 const signature = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, challenge));
 
 V.card = {
@@ -24,6 +24,6 @@ V.card = {
   carrier: V.hardware.account,
   challenge: K.hex(challenge),
   signature: K.hex(signature),
-  carry_call: K.hex(K.carryCall(account, key, call, 0, { kind: "card", signature }, V.mock_keys_pallet)),
+  carry_call: K.hex(K.carryCall(account, key, call, 0, 0, { kind: "card", signature }, V.mock_keys_pallet)),
 };
 writeFileSync(file, JSON.stringify(V, null, 2) + "\n");

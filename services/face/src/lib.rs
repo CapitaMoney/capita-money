@@ -411,8 +411,7 @@ impl FaceCheck {
     /// compare the take with but itself. The print is the one of its first
     /// straight look, the likeness how much the last one is the same person.
     pub fn measure_alone(&self, steps: &[Step], frames: &[RgbImage]) -> Result<Measured, Error> {
-        let (outcome, document) =
-            self.measure_take(steps, |first| Ok(first.clone()), frames)?;
+        let (outcome, document) = self.measure_take(steps, |first| Ok(first.clone()), frames)?;
         Ok(Measured { outcome, document })
     }
 

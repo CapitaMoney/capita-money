@@ -33,27 +33,47 @@ fn card(n: u8) -> (DeviceKey, AccountId) {
 
 /// Card `n` signs `call` for the phone of `carrier`, whose person sends it.
 fn carried(carrier: u8, n: u8, call: impl Into<RuntimeCall>) -> sp_runtime::DispatchResult {
+    let call = signed(carrier, n, 0, call);
+    send_signed(carrier, n, call)
+}
+
+/// What card `n` signs now for its `ahead`-th action from here.
+fn signed(
+    carrier: u8,
+    n: u8,
+    ahead: u32,
+    call: impl Into<RuntimeCall>,
+) -> pallet_capita_keys::Call<Runtime> {
     let call = call.into();
     let (key, account) = card(n);
-    let nonce = pallet_capita_keys::Nonce::<Runtime>::get(&account);
+    let nonce = pallet_capita_keys::Nonce::<Runtime>::get(&account) + ahead;
+    let seen = System::block_number() - 1;
     let challenge = carry_challenge(
         &Keys::audience(),
         &account.clone().into(),
         &device(carrier).2.into(),
         nonce,
+        System::block_hash(seen).as_fixed_bytes(),
         &sp_io::hashing::blake2_256(&call.encode()),
     );
     let signature: p256::ecdsa::Signature = chip(n).sign(&challenge);
-    act(
-        carrier,
-        pallet_capita_keys::Call::carry {
-            account: account.clone(),
-            key,
-            call: Box::new(call),
-            nonce,
-            proof: Proof::Card(signature.to_bytes().into()),
-        },
-    )?;
+    pallet_capita_keys::Call::carry {
+        account,
+        key,
+        call: Box::new(call),
+        nonce,
+        seen,
+        proof: Proof::Card(signature.to_bytes().into()),
+    }
+}
+
+fn send_signed(
+    carrier: u8,
+    n: u8,
+    call: pallet_capita_keys::Call<Runtime>,
+) -> sp_runtime::DispatchResult {
+    let (_, account) = card(n);
+    act(carrier, call)?;
     let last = System::events()
         .into_iter()
         .rev()
@@ -176,6 +196,43 @@ fn a_person_with_a_card_joins_and_pays_through_a_helpers_phone() {
     });
 }
 
+/// A phone that knows the PIN cannot have the card sign for other days.
+#[test]
+fn what_a_card_signs_counts_for_minutes() {
+    dev().execute_with(|| {
+        start_block(1, 0);
+        CardOn::set(&true);
+        joins(HELPER);
+        joins(MEMBER);
+        accredit(HELPER);
+        let holder = card(7).1;
+        assert_ok!(carried(HELPER, 7, pallet_capita::Call::open {}));
+        let passport = Claim {
+            level: VerificationLevel(capita_rules::alpha::DOCUMENT_LEVEL),
+            ..weak(&holder, 7)
+        };
+        assert_ok!(carried(HELPER, 7, present(passport, None)));
+        root(pallet_capita::Call::purchase {
+            account: holder,
+            amount: Amount::from_cents(5_000),
+        });
+        let to = device(MEMBER).2;
+        let [now, later] = [0, 1].map(|ahead| signed(HELPER, 7, ahead, pay(&to, 100)));
+        assert_ok!(send_signed(HELPER, 7, now));
+        end_block();
+        let late = 1 + crate::configs::CardSignedFor::get();
+        System::set_block_number(late - 1);
+        start_block(late, DAY);
+        let had = cents_of(MEMBER);
+        assert_eq!(
+            send_signed(HELPER, 7, later),
+            Err(KeysError::<Runtime>::SignedTooEarly.into())
+        );
+        assert_eq!(cents_of(MEMBER), had);
+        assert_ok!(carried(HELPER, 7, pay(&to, 100)));
+    });
+}
+
 #[test]
 fn a_person_without_a_document_joins_when_others_stand_for_them() {
     dev().execute_with(|| {
@@ -202,7 +259,17 @@ fn a_person_without_a_document_joins_when_others_stand_for_them() {
         assert_ok!(act(OTHER, vouch(&holder)));
         assert_ok!(carried(HELPER, 7, present(weak(&holder, 7), None)));
         assert_eq!(crate::family::level(&holder), 1);
-        // The next check asks nobody again; another person key is refused.
+        // The next check asks nobody again; another person key is refused,
+        // and so is being a year older all at once.
+        let older = Claim {
+            serial: Serial([10; 16]),
+            born: Date::new(1959, 1, 1).ok(),
+            ..weak(&holder, 7)
+        };
+        assert_eq!(
+            carried(HELPER, 7, present(older, None)),
+            Err(pallet_capita_credential::Error::<Runtime>::NotVouched.into())
+        );
         assert!(carried(HELPER, 7, present(weak(&holder, 8), None)).is_err());
         let next = Claim {
             serial: Serial([9; 16]),
@@ -236,6 +303,10 @@ fn a_new_card_is_asked_for() -> (AccountId, AccountId) {
         serial: Serial([9; 16]),
         ..weak(&new, 7)
     };
+    // Others stand for the person with the new card again.
+    for n in [HELPER, MEMBER, OTHER] {
+        assert_ok!(act(n, vouch(&new)));
+    }
     let bytes = claim_bytes(&Credential::audience(), &again);
     let signature = capita_credential::types::Signature::Ed25519(issuer_key().sign(&bytes).0);
     let ask = pallet_capita_credential::Call::request_move {
