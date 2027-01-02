@@ -714,6 +714,21 @@ export function market({ D, store, home = async () => "", module = load, db: ope
       const sale = await act(M.complain(number, reason), "Complain", until(number, ["complained"]));
       return { ...sale, reason: hex(reason), text };
     },
+    /** What the buyer wrote then, or "". */
+    async complaint(order) {
+      await ready();
+      const [, bytes] = (await db.entries()).find(([name]) => name === WORDS + order) ?? [];
+      return bytes ? JSON.parse(new TextDecoder().decode(bytes)).words : "";
+    },
+    /**
+     * Words about a quarrel, for those who decide (ADR 0196, features/cases;
+     * crates/capita-market/src/door.rs says what each answers).
+     */
+    hearing: Object.freeze({
+      desk: () => read("hearingDesk", me()),
+      write: (w) => ask("writeWords", me(), JSON.stringify(w)),
+      look: (subject) => read("hearing", me(), JSON.stringify(subject)),
+    }),
     /** Not sent in time: the Capita are free again. */
     async cancel(order, known = null) {
       const number = await numberOf(order, known);

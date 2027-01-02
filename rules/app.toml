@@ -89,6 +89,18 @@ status = "default"
 source = "ADR 0130 (point 6), ADR 0188"
 note = "Whether the switch on the screen „Pass files on to others" works. false: the screen explains it and the switch stays off; nothing is wired to it. Offene Frage: offer it when the market opens? Recommendation: later, when many people load the same files and a review has looked at what a stranger learns about the phone (its address, and which files it has); then off until somebody switches it on, on Wi-Fi and power only."
 
+[app.cases.wait_for_words]
+value = 2
+status = "default"
+source = "ADR 0196"
+note = "Days for which who decides a quarrel is told that it is fair to wait, while one side has not written yet. Only words on the screen: an answer counts at any time. Offene Frage: make it a rule of the ledger, so that no answer counts before both sides wrote or the days are over? Recommendation: yes, before the first jury sits."
+
+[app.cases.keep]
+value = 30
+status = "default"
+source = "ADR 0196"
+note = "Days a decided case stays on the list of who was part of it, on their phone alone."
+
 [app.tour.on]
 value = true
 status = "default"

@@ -581,7 +581,7 @@ export function upload({ D, rules, ready, db, read, lookOver, act, change, told,
      * seller may `object` –, or „objected". „missed": that time went by, and
      * they may object once later, until `due`; then „late".
      */
-    held: r.held ?? null, due: r.held ? r.due ?? null : null,
+    held: r.held ?? null, number: r.number ?? null, words: r.words ?? "", due: r.held ? r.due ?? null : null,
     /** Its place in the 1-cent corner, and what was asked before the place set the price; else null. */
     corner: r.corner ?? null, lowered: r.lowered ?? null,
     /** The seller has to pick the file again (`again`). */

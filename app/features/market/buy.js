@@ -423,6 +423,9 @@ export function buying(ctx) {
     $("#order-more").textContent = more;
     // A seller's buttons wait until the buyer's letter was looked for: none may change under the finger.
     const { main, other } = s.number === null || fits === null ? {} : can(s, Date.now() / 1000);
+    ctx.quarrel($("#order-case"), s.stage === "complained" ? { kind: "sale", id: s.number } : null, {
+      title: titleOf(s), about: { order: s.order }, text: async () => (s.mine === "bought" ? (await engine()).complaint(s.order) : ""),
+    }, () => sale === s && s.stage === "complained");
     const does = [main === "sent" && fits !== true ? null : main, other];
     [$("#order-main"), $("#order-other")].forEach((b, i) => { b.hidden = !does[i]; b.dataset.does = does[i] ?? ""; b.dataset.sure = ""; if (does[i]) b.textContent = DOES[does[i]](); });
     const seller = s.mine === "sold", under = ["waiting", "sent", "complained"].includes(s.stage);

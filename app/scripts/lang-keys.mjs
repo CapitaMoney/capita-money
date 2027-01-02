@@ -16,6 +16,7 @@ import { STEP, FAULT } from "../features/voting/trustee.js";
 import * as MARKET from "../features/market/names.js";
 import { STATES_OF_THINGS, THINGS } from "../features/market/things.js";
 import { SURE } from "../features/market/logic.js";
+import * as CASES from "../features/cases/names.js";
 import { TOPICS } from "../features/voting/topics.js";
 import { WORDS as STATISTICS_WORDS } from "../features/statistics/page.js";
 import { KIND_NAMES } from "../features/chat/rules.js";
@@ -65,7 +66,8 @@ export async function allKeys() {
     ...Object.values(STEP), ...Object.values(FAULT), ...Object.values(TOPICS), ...Object.values(ASK), DIDIT, ...Object.values(WHY),
     ...Object.values(MARKET.CATEGORIES).map(([, name]) => name), ...MARKET.DOORS.map(([, name]) => name), MARKET.OTHER,
     ...Object.values(THINGS).flat(), ...STATES_OF_THINGS,
-    ...[MARKET.NONE, MARKET.LABELS, MARKET.WHY, MARKET.FIELDS, MARKET.STATES, MARKET.STAGES, MARKET.FILE_KINDS, MARKET.TICKET, MARKET.AGE_WORDS, SURE].flatMap(Object.values),
+    ...[MARKET.NONE, MARKET.LABELS, MARKET.WHY, MARKET.FIELDS, MARKET.STATES, MARKET.STAGES, MARKET.FILE_KINDS, MARKET.TICKET, MARKET.AGE_WORDS, MARKET.CASE, SURE].flatMap(Object.values),
+    ...[CASES.ABOUT, CASES.ANSWERS, CASES.SIDES].flatMap(Object.values).flat(), ...Object.values(CASES.OUTCOMES), CASES.BOARD,
     refusalWords({ data: "Custom error: 32" }), refusalWords({ data: "Custom error: 33" }), refusalWords({ data: "Custom error: 34" }), refusalWords({}),
   ];
   return [...new Set(keys)];

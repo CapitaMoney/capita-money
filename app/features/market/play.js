@@ -212,6 +212,7 @@ export function play({ store, lang, open = false, now = () => Math.floor(Date.no
     // The number of the sale, which the real one takes for a purchase of another phone, is not needed here.
     received: async (order) => set(order, { stage: "paid" }),
     async complain(order, words, parts = []) { return { ...set(order, { stage: "complained", due: now() + 60 * DAY }), reason: "", text: JSON.stringify({ order, words, works: parts }) }; },
+    complaint: async () => "",
     cancel: async (order) => set(order, { stage: "refunded" }),
     sent: async (order) => set(order, { stage: "sent" }),
     reply: async () => [],
