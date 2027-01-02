@@ -94,8 +94,9 @@ pub const MOST_TRUSTEES: u32 = 32;
 pub const ANSWERED: u8 = u8::MAX;
 
 /// What the proofs of one sealed answer, or of one trustee's part of the sum,
-/// cost beside the storage.
-const SEAL_WEIGHT: Weight = Weight::from_parts(90_000_000_000, 0);
+/// cost beside the storage: rounded up from what was measured on the runtime
+/// (`runtime/src/costs.rs`) for three possible answers, to [`MOST_ANSWERS`].
+const SEAL_WEIGHT: Weight = Weight::from_parts(40_000_000_000, 0);
 
 /// Prefix of the bytes a lot is the hash of.
 const LOT_DOMAIN: &[u8; 19] = b"capita/deciders/lot";
@@ -876,7 +877,8 @@ pub mod pallet {
         }
 
         /// What one call costs at most: the case, its times, each seat, and
-        /// what is carried out. Counted by hand (ADR 0191).
+        /// what is carried out. Counted by hand, and more than was measured
+        /// on the runtime (`runtime/src/costs.rs`, ADR 0191).
         fn step_weight() -> Weight {
             T::DbWeight::get()
                 .reads_writes(58, 52)

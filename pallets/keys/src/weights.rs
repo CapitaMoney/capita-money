@@ -12,6 +12,7 @@
 //! WORST CASE MAP SIZE: `1000000`
 //! CPU: `Intel(R) Celeron(R) 7305` (the reference machine: docs/adr/0035-secret-ballot.md)
 //! WASM-EXECUTION: `Compiled`, CHAIN: `Some("dev")`, DB CACHE: `1024`
+//! Later: two more reads of `open` and of `act` (ADR 0196).
 
 // Executed Command:
 // ./capita-node
@@ -104,7 +105,7 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		//  Estimated: `5064`
 		// Minimum execution time: 8_463_866_000 picoseconds.
 		Weight::from_parts(8_596_684_000, 5064)
-			.saturating_add(T::DbWeight::get().reads(16_u64))
+			.saturating_add(T::DbWeight::get().reads(18_u64))
 			.saturating_add(T::DbWeight::get().writes(6_u64))
 	}
 	/// Storage: `Keys::KeyOwner` (r:1 w:0)
@@ -149,7 +150,7 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		//  Estimated: `5607`
 		// Minimum execution time: 8_472_276_000 picoseconds.
 		Weight::from_parts(8_611_342_000, 5607)
-			.saturating_add(T::DbWeight::get().reads(17_u64))
+			.saturating_add(T::DbWeight::get().reads(19_u64))
 			.saturating_add(T::DbWeight::get().writes(5_u64))
 	}
 	/// Storage: `Keys::Acting` (r:1 w:0)
@@ -302,7 +303,7 @@ impl WeightInfo for () {
 		//  Estimated: `5064`
 		// Minimum execution time: 8_463_866_000 picoseconds.
 		Weight::from_parts(8_596_684_000, 5064)
-			.saturating_add(RocksDbWeight::get().reads(16_u64))
+			.saturating_add(RocksDbWeight::get().reads(18_u64))
 			.saturating_add(RocksDbWeight::get().writes(6_u64))
 	}
 	/// Storage: `Keys::KeyOwner` (r:1 w:0)
@@ -347,7 +348,7 @@ impl WeightInfo for () {
 		//  Estimated: `5607`
 		// Minimum execution time: 8_472_276_000 picoseconds.
 		Weight::from_parts(8_611_342_000, 5607)
-			.saturating_add(RocksDbWeight::get().reads(17_u64))
+			.saturating_add(RocksDbWeight::get().reads(19_u64))
 			.saturating_add(RocksDbWeight::get().writes(5_u64))
 	}
 	/// Storage: `Keys::Acting` (r:1 w:0)

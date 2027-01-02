@@ -12,6 +12,8 @@
 //! WORST CASE MAP SIZE: `1000000`
 //! CPU: `Intel(R) Celeron(R) 7305` (the reference machine: docs/adr/0035-secret-ballot.md)
 //! WASM-EXECUTION: `Compiled`, CHAIN: `Some("dev")`, DB CACHE: `1024`
+//! Later, by what ADR 0191 and 0196 added (`runtime/src/measured.rs`): `heartbeat`,
+//! `punish`, and the writes of `leave`, `blacklist` and `plan`.
 
 // Executed Command:
 // ./capita-node
@@ -117,7 +119,7 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Minimum execution time: 187_888_000 picoseconds.
 		Weight::from_parts(199_655_000, 4652)
 			.saturating_add(T::DbWeight::get().reads(7_u64))
-			.saturating_add(T::DbWeight::get().writes(7_u64))
+			.saturating_add(T::DbWeight::get().writes(8_u64))
 	}
 	/// Storage: `Writers::CurrentShift` (r:1 w:0)
 	/// Proof: `Writers::CurrentShift` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
@@ -125,11 +127,12 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Proof: `Writers::Candidates` (`max_values`: None, `max_size`: Some(97), added: 2572, mode: `MaxEncodedLen`)
 	fn heartbeat() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `256`
+		//  Measured:  `422`
 		//  Estimated: `3562`
-		// Minimum execution time: 322_383_000 picoseconds.
-		// ADR 0191: `Writers::Seals` and `Writers::ChanceNow` (r:1 w:1 each) and
-		// three short hashes, added by hand until the next measurement.
+		// Measured again with the seals of ADR 0191 (also `Writers::Seals` and
+		// `Writers::ChanceNow`, r:1 w:1 each), on the computer and by the factor
+		// named in `runtime/src/measured.rs`.
+		// Minimum execution time: 304_116_000 picoseconds.
 		Weight::from_parts(372_072_000, 3562)
 			.saturating_add(T::DbWeight::get().reads(4_u64))
 			.saturating_add(T::DbWeight::get().writes(3_u64))
@@ -177,7 +180,7 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Minimum execution time: 139_391_000 picoseconds.
 		Weight::from_parts(148_574_000, 4060)
 			.saturating_add(T::DbWeight::get().reads(4_u64))
-			.saturating_add(T::DbWeight::get().writes(8_u64))
+			.saturating_add(T::DbWeight::get().writes(9_u64))
 	}
 	/// Storage: `Writers::Blacklist` (r:1 w:1)
 	/// Proof: `Writers::Blacklist` (`max_values`: None, `max_size`: Some(12), added: 2487, mode: `MaxEncodedLen`)
@@ -228,7 +231,7 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 			.saturating_add(T::DbWeight::get().reads((4_u64).saturating_mul(o.into())))
 			.saturating_add(T::DbWeight::get().reads((4_u64).saturating_mul(g.into())))
 			.saturating_add(T::DbWeight::get().writes(2_u64))
-			.saturating_add(T::DbWeight::get().writes((6_u64).saturating_mul(g.into())))
+			.saturating_add(T::DbWeight::get().writes((7_u64).saturating_mul(g.into())))
 			.saturating_add(Weight::from_parts(0, 2572).saturating_mul(g.into()))
 			.saturating_add(Weight::from_parts(0, 2572).saturating_mul(o.into()))
 	}
@@ -251,7 +254,7 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	fn punish() -> Weight {
 		Weight::from_parts(270_000_000, 6_627)
 			.saturating_add(T::DbWeight::get().reads(6_u64))
-			.saturating_add(T::DbWeight::get().writes(8_u64))
+			.saturating_add(T::DbWeight::get().writes(9_u64))
 	}
 }
 
@@ -309,7 +312,7 @@ impl WeightInfo for () {
 		// Minimum execution time: 187_888_000 picoseconds.
 		Weight::from_parts(199_655_000, 4652)
 			.saturating_add(RocksDbWeight::get().reads(7_u64))
-			.saturating_add(RocksDbWeight::get().writes(7_u64))
+			.saturating_add(RocksDbWeight::get().writes(8_u64))
 	}
 	/// Storage: `Writers::CurrentShift` (r:1 w:0)
 	/// Proof: `Writers::CurrentShift` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
@@ -317,11 +320,12 @@ impl WeightInfo for () {
 	/// Proof: `Writers::Candidates` (`max_values`: None, `max_size`: Some(97), added: 2572, mode: `MaxEncodedLen`)
 	fn heartbeat() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `256`
+		//  Measured:  `422`
 		//  Estimated: `3562`
-		// Minimum execution time: 322_383_000 picoseconds.
-		// ADR 0191: `Writers::Seals` and `Writers::ChanceNow` (r:1 w:1 each) and
-		// three short hashes, added by hand until the next measurement.
+		// Measured again with the seals of ADR 0191 (also `Writers::Seals` and
+		// `Writers::ChanceNow`, r:1 w:1 each), on the computer and by the factor
+		// named in `runtime/src/measured.rs`.
+		// Minimum execution time: 304_116_000 picoseconds.
 		Weight::from_parts(372_072_000, 3562)
 			.saturating_add(RocksDbWeight::get().reads(4_u64))
 			.saturating_add(RocksDbWeight::get().writes(3_u64))
@@ -369,7 +373,7 @@ impl WeightInfo for () {
 		// Minimum execution time: 139_391_000 picoseconds.
 		Weight::from_parts(148_574_000, 4060)
 			.saturating_add(RocksDbWeight::get().reads(4_u64))
-			.saturating_add(RocksDbWeight::get().writes(8_u64))
+			.saturating_add(RocksDbWeight::get().writes(9_u64))
 	}
 	/// Storage: `Writers::Blacklist` (r:1 w:1)
 	/// Proof: `Writers::Blacklist` (`max_values`: None, `max_size`: Some(12), added: 2487, mode: `MaxEncodedLen`)
@@ -420,7 +424,7 @@ impl WeightInfo for () {
 			.saturating_add(RocksDbWeight::get().reads((4_u64).saturating_mul(o.into())))
 			.saturating_add(RocksDbWeight::get().reads((4_u64).saturating_mul(g.into())))
 			.saturating_add(RocksDbWeight::get().writes(2_u64))
-			.saturating_add(RocksDbWeight::get().writes((6_u64).saturating_mul(g.into())))
+			.saturating_add(RocksDbWeight::get().writes((7_u64).saturating_mul(g.into())))
 			.saturating_add(Weight::from_parts(0, 2572).saturating_mul(g.into()))
 			.saturating_add(Weight::from_parts(0, 2572).saturating_mul(o.into()))
 	}
@@ -443,6 +447,6 @@ impl WeightInfo for () {
 	fn punish() -> Weight {
 		Weight::from_parts(270_000_000, 6_627)
 			.saturating_add(RocksDbWeight::get().reads(6_u64))
-			.saturating_add(RocksDbWeight::get().writes(8_u64))
+			.saturating_add(RocksDbWeight::get().writes(9_u64))
 	}
 }

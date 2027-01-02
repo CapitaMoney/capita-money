@@ -12,8 +12,8 @@
 // for more details: <https://www.gnu.org/licenses/>.
 
 //! What the calls cost whose pallets estimate it by hand – market, works,
-//! kudos, family, holders (tasks 2.13, 2.14, 2.33, 2.49) – measured on this
-//! runtime, with the ledger, the claims and the holds they really work
+//! kudos, family, holders, deciders (tasks 2.13, 2.14, 2.33, 2.49, 2.97) –
+//! measured on this runtime, with the ledger, the claims and the holds they really work
 //! with. A pallet of its own would have to imitate all of that.
 //!
 //! Also what a writer's misbehaviour costs, in the largest shift and with
@@ -28,7 +28,12 @@
 //! call catches up on; the purse is full, the lists are as long as they get.
 
 use alloc::vec::Vec;
+use capita_ballot::jury::{make, JuryContext};
+use capita_ballot::trustee::{side::partials, Partial};
+use capita_ballot::Point;
 use codec::Encode as _;
+use curve25519_dalek::constants::RISTRETTO_BASEPOINT_POINT as G;
+use curve25519_dalek::scalar::Scalar;
 
 use capita_core::escrow::{Delivery, Verdict as Sale};
 use capita_core::types::{AccountId as CoreId, Amount, Date, Timestamp};
@@ -39,16 +44,20 @@ use frame_support::dispatch::DispatchResult;
 use frame_support::traits::{Get, Hooks, KeyOwnerProofSystem as _};
 use frame_support::BoundedVec;
 use pallet_capita::benchmarking::{later, member, setup};
-use pallet_capita::migrations::{Ends, Years};
+use pallet_capita::migrations::{Ends, PlaceEach, Years};
 use pallet_capita::walk::Convert;
 use pallet_capita_credential::benchmarking::{claim, listed, sign};
+use pallet_capita_deciders::{Cases as Quarrels, Subject};
+use pallet_capita_writers::{Chance, OnChance as _};
+use rand_chacha::rand_core::SeedableRng as _;
+use rand_chacha::ChaCha20Rng;
 use sp_core::crypto::KeyTypeId;
 use sp_runtime::traits::Dispatchable;
 use sp_runtime::RuntimeAppPublic as _;
 
 use crate::{
-    AccountId, Capita, Credential, Family, Historical, Holders, Identity, Kudos, Market, Runtime,
-    RuntimeCall, RuntimeOrigin, System, Works, Writers,
+    AccountId, Capita, Credential, Deciders, Family, Historical, Holders, Identity, Kudos, Market,
+    Runtime, RuntimeCall, RuntimeOrigin, System, Works, Writers,
 };
 
 /// Not a pallet of the chain: the place of these benchmarks.
@@ -355,6 +364,159 @@ fn vote(
         &finality_grandpa::Message::Prevote(vote.clone()),
     );
     Some((vote, key.sign(&said)?))
+}
+
+/// A board of the most members, each with an account; the rules on, and a
+/// jury however few members there are.
+fn board() -> Result<Vec<AccountId>, BenchmarkError> {
+    crate::configs::DecidersRules::set(&pallet_capita_deciders::Rules {
+        on: true,
+        jury_from: 0,
+        ..crate::deciders::rules()
+    });
+    let all: Vec<AccountId> = (0..pallet_capita_deciders::MOST_SEATS)
+        .map(|n| account("board", n, 0))
+        .collect();
+    for who in &all {
+        Capita::open(by(who))?;
+    }
+    Deciders::set_board(
+        RuntimeOrigin::root(),
+        BoundedVec::truncate_from(all.clone()),
+    )?;
+    Ok(all)
+}
+
+/// A complaint about sale `n`, as the ledger names it, and who complained.
+fn complained(n: u8) -> Result<(Subject<AccountId>, AccountId), BenchmarkError> {
+    let (number, buyer, _) = sent(n, Delivery::Shipping)?;
+    Market::complain(by(&buyer), number, [0; 32])?;
+    Ok((Subject::Sale(number), buyer))
+}
+
+fn opens(who: &AccountId, subject: &Subject<AccountId>) -> DispatchResult {
+    Deciders::open(by(who), subject.clone(), [1; 32], BoundedVec::new())
+}
+
+/// The share of trustee `number`: on a line, or whatever curve the number of
+/// those who are needed asks for.
+fn share(number: u16) -> Scalar {
+    let x = Scalar::from(u64::from(number));
+    // scalars of the group: no overflow
+    #[allow(clippy::arithmetic_side_effects)]
+    (0..capita_rules::alpha::VOTING_THRESHOLD).fold(Scalar::ZERO, |sum, n| {
+        sum * x + Scalar::from(u64::from(n) + 3)
+    })
+}
+
+/// A full council of trustees that stands ready.
+fn trustees() -> Vec<AccountId> {
+    // scalar times point in the group: no overflow
+    #[allow(clippy::arithmetic_side_effects)]
+    let public = |secret: Scalar| Point::of(&(secret * G));
+    let most = capita_rules::alpha::VOTING_TRUSTEES;
+    let all: Vec<AccountId> = (0..u32::from(most))
+        .map(|n| account("trustee", n, 0))
+        .collect();
+    let flags = BoundedVec::truncate_from(alloc::vec![true; usize::from(most)]);
+    pallet_capita_ballot::Councils::<Runtime>::insert(
+        0,
+        pallet_capita_ballot::Council {
+            trustees: BoundedVec::truncate_from(all.clone()),
+            threshold: capita_rules::alpha::VOTING_THRESHOLD,
+            box_keys: BoundedVec::truncate_from(
+                alloc::vec![Some(public(Scalar::ONE)); usize::from(most)],
+            ),
+            dealt: flags.clone(),
+            checked: flags,
+            out: BoundedVec::truncate_from(alloc::vec![None; usize::from(most)]),
+            state: pallet_capita_ballot::CouncilState::Ready,
+            step_ends: 0,
+            key: Some(public(share(0))),
+        },
+    );
+    pallet_capita_ballot::NextCouncil::<Runtime>::put(1);
+    for number in 1..=most {
+        pallet_capita_ballot::ShareKeys::<Runtime>::insert(0, number, public(share(number)));
+    }
+    all
+}
+
+fn dice() -> ChaCha20Rng {
+    ChaCha20Rng::seed_from_u64(0x00ca_5e97)
+}
+
+/// Five people drawn for the open case.
+fn drawn(subject: &Subject<AccountId>) -> Result<Vec<AccountId>, BenchmarkError> {
+    let people: Vec<AccountId> = (0..u32::from(crate::deciders::rules().seats))
+        .map(|n| account("juror", n, 0))
+        .collect();
+    for who in &people {
+        Capita::open(by(who))?;
+        pallet_capita_deciders::Sits::<Runtime>::insert(who, subject);
+    }
+    Quarrels::<Runtime>::mutate(subject, |case| {
+        if let Some(case) = case {
+            case.votes =
+                BoundedVec::truncate_from(people.iter().map(|who| (who.clone(), None)).collect());
+        }
+    });
+    Ok(people)
+}
+
+/// What the phone of somebody drawn makes of the answer „refund".
+fn sealed_answer(
+    who: &AccountId,
+    subject: &Subject<AccountId>,
+) -> Result<capita_ballot::jury::SecretAnswer, BenchmarkError> {
+    let case = Quarrels::<Runtime>::get(subject).ok_or("no case")?;
+    let ballot = pallet_capita_deciders::Ballots::<Runtime>::get(subject).ok_or("no jury")?;
+    let juror = who.encode();
+    let context = JuryContext {
+        scope: Deciders::scope(subject, &case),
+        key: ballot.key,
+        answers: case.answers,
+        juror: &juror,
+    };
+    make::answer(&context, 2, &mut dice()).map_err(|_| BenchmarkError::Stop("no answer"))
+}
+
+/// The part of the sum trustee `number` opens.
+fn part(
+    number: u16,
+    subject: &Subject<AccountId>,
+) -> Result<BoundedVec<Partial, frame_support::traits::ConstU32<8>>, BenchmarkError> {
+    let case = Quarrels::<Runtime>::get(subject).ok_or("no case")?;
+    let ballot = pallet_capita_deciders::Ballots::<Runtime>::get(subject).ok_or("no jury")?;
+    let scope = Deciders::scope(subject, &case);
+    partials(&scope, number, &share(number), &ballot.sum, &mut dice())
+        .map(BoundedVec::truncate_from)
+        .map_err(|_| BenchmarkError::Stop("no part"))
+}
+
+/// A reported work of a full package, its seller and who found it.
+fn reported() -> Result<(u64, AccountId, AccountId, ContentHash), BenchmarkError> {
+    crate::configs::GoodsRules::set(&capita_goods::GoodsParams {
+        reports: true,
+        ..crate::configs::GoodsRules::get()
+    });
+    let seller = member::<Runtime>("seller", 1);
+    let finder = member::<Runtime>("finder", 2);
+    let works = many(1, &seller)?;
+    let item = *works.last().ok_or("an empty package")?;
+    let package = Works::package_name(&id(&seller), &works);
+    Works::pack(by(&seller), works)?;
+    later::<Runtime>();
+    let number = pallet_capita_works::NextCase::<Runtime>::get();
+    Works::report(by(&finder), item, Some(package), [0; 32])?;
+    Ok((number, seller, finder, item))
+}
+
+/// Somebody the helper named, whose role runs, verified.
+fn helper() -> Result<AccountId, BenchmarkError> {
+    let helper = member::<Runtime>("helper", 1);
+    Family::accredit(RuntimeOrigin::root(), helper.clone(), true)?;
+    Ok(helper)
 }
 
 /// The barred one is off the list, without keys.
@@ -1031,6 +1193,269 @@ mod benchmarks {
         {
             Capita::do_attest(account, Some(statement))?;
         }
+        Ok(())
+    }
+
+    /// The last one of a full board answers, and it is carried out: the buyer
+    /// has the money back, and it stands on the seller's record.
+    #[benchmark]
+    fn deciders_answer() -> Result<(), BenchmarkError> {
+        first_day();
+        let board = board()?;
+        let (subject, _) = complained(0)?;
+        opens(&board[0], &subject)?;
+        for (who, said) in board.iter().skip(1).zip([0, 2].into_iter().cycle()) {
+            Deciders::answer(by(who), subject.clone(), Some(said))?;
+        }
+        assert!(Quarrels::<Runtime>::contains_key(&subject));
+        later::<Runtime>();
+        #[block]
+        {
+            Deciders::answer(by(&board[0]), subject.clone(), Some(2))?;
+        }
+        assert!(!Quarrels::<Runtime>::contains_key(&subject));
+        Ok(())
+    }
+
+    /// A buyer opens a case for a jury, where one that is settled stood.
+    #[benchmark]
+    fn deciders_open() -> Result<(), BenchmarkError> {
+        first_day();
+        board()?;
+        trustees();
+        let (subject, buyer) = complained(0)?;
+        opens(&buyer, &subject)?;
+        drawn(&subject)?;
+        // Somebody else is party to it now: the case of before is over.
+        Quarrels::<Runtime>::mutate(&subject, |case| {
+            if let Some(case) = case {
+                case.parties = BoundedVec::truncate_from(alloc::vec![buyer.clone()]);
+            }
+        });
+        #[block]
+        {
+            opens(&buyer, &subject)?;
+        }
+        assert!(Quarrels::<Runtime>::get(&subject)
+            .is_some_and(|case| case.seats > 0 && case.votes.is_empty()));
+        Ok(())
+    }
+
+    /// The last one drawn answers, sealed: the proofs are checked.
+    #[benchmark]
+    fn deciders_answer_sealed() -> Result<(), BenchmarkError> {
+        first_day();
+        board()?;
+        trustees();
+        let (subject, buyer) = complained(0)?;
+        opens(&buyer, &subject)?;
+        let people = drawn(&subject)?;
+        let (last, others) = people.split_last().ok_or("nobody drawn")?;
+        for who in others {
+            let answer = sealed_answer(who, &subject)?;
+            Deciders::answer_sealed(by(who), subject.clone(), answer)?;
+        }
+        let answer = sealed_answer(last, &subject)?;
+        #[block]
+        {
+            Deciders::answer_sealed(by(last), subject.clone(), answer)?;
+        }
+        assert!(part(1, &subject).is_ok());
+        Ok(())
+    }
+
+    /// The last trustee who is needed opens the sum, and the answer is
+    /// carried out.
+    #[benchmark]
+    fn deciders_count() -> Result<(), BenchmarkError> {
+        first_day();
+        board()?;
+        let council = trustees();
+        let (subject, buyer) = complained(0)?;
+        opens(&buyer, &subject)?;
+        for who in drawn(&subject)? {
+            let answer = sealed_answer(&who, &subject)?;
+            Deciders::answer_sealed(by(&who), subject.clone(), answer)?;
+        }
+        let needed = capita_rules::alpha::VOTING_THRESHOLD;
+        for (number, who) in (1..needed).zip(&council) {
+            Deciders::count(by(who), subject.clone(), part(number, &subject)?)?;
+        }
+        let last = part(needed, &subject)?;
+        let who = council.get(usize::from(needed) - 1).ok_or("no trustee")?;
+        later::<Runtime>();
+        #[block]
+        {
+            Deciders::count(by(who), subject.clone(), last)?;
+        }
+        assert!(!Quarrels::<Runtime>::contains_key(&subject));
+        Ok(())
+    }
+
+    /// A shift ends, and five cases at once get a jury. Anybody has a place
+    /// among the members but is unfit: every try is made.
+    #[benchmark]
+    fn deciders_lots() -> Result<(), BenchmarkError> {
+        first_day();
+        board()?;
+        trustees();
+        for n in 0..5 {
+            let (subject, buyer) = complained(n)?;
+            opens(&buyer, &subject)?;
+        }
+        let rules = crate::deciders::rules();
+        let now = pallet_capita_writers::CurrentShift::<Runtime>::get().saturating_add(1);
+        #[block]
+        {
+            Deciders::on_chance(&Chance {
+                shift: now,
+                opened: rules.min_secrets,
+                mix: [7; 32],
+            });
+        }
+        assert_eq!(Quarrels::<Runtime>::iter().count(), 5);
+        Ok(())
+    }
+
+    /// A finder reports one work of a full package.
+    #[benchmark]
+    fn works_report() -> Result<(), BenchmarkError> {
+        first_day();
+        let (number, _, finder, item) = reported()?;
+        // once more, as if nobody had
+        pallet_capita_works::Cases::<Runtime>::remove(number);
+        pallet_capita_works::ReportOf::<Runtime>::remove(item);
+        let package = pallet_capita_works::Packages::<Runtime>::iter_keys().next();
+        #[block]
+        {
+            Works::report(by(&finder), item, package, [0; 32])?;
+        }
+        assert!(pallet_capita_works::ReportOf::<Runtime>::contains_key(item));
+        Ok(())
+    }
+
+    /// The seller answers it.
+    #[benchmark]
+    fn works_object() -> Result<(), BenchmarkError> {
+        first_day();
+        let (number, seller, _, _) = reported()?;
+        #[block]
+        {
+            Works::object(by(&seller), number, [0; 32])?;
+        }
+        let case = pallet_capita_works::Cases::<Runtime>::get(number);
+        assert!(matches!(
+            case.map(|case| case.stage),
+            Some(Stage::Disputed { .. })
+        ));
+        Ok(())
+    }
+
+    /// The decider: stolen. The seller goes on the ladder, the finder gets
+    /// a share of what the seller earns next.
+    #[benchmark]
+    fn works_decide_report() -> Result<(), BenchmarkError> {
+        first_day();
+        let (number, seller, _, item) = reported()?;
+        Works::object(by(&seller), number, [0; 32])?;
+        #[block]
+        {
+            Works::decide(RuntimeOrigin::root(), number, Verdict::Stolen, [0; 32])?;
+        }
+        assert!(pallet_capita_works::Works::<Runtime>::get(item).is_some_and(|work| work.stolen));
+        Ok(())
+    }
+
+    /// The phone of a helper passes on what a card signed: a payment.
+    #[benchmark]
+    fn keys_carry() -> Result<(), BenchmarkError> {
+        use p256::ecdsa::signature::Signer as _;
+        first_day();
+        crate::configs::CardOn::set(&true);
+        let helper = helper()?;
+        let chip = p256::ecdsa::SigningKey::from_slice(&[7; 32])
+            .map_err(|_| BenchmarkError::Stop("no key"))?;
+        let point = chip.verifying_key().to_encoded_point(true);
+        let key = capita_keys::types::DeviceKey::Card(
+            point
+                .as_bytes()
+                .try_into()
+                .map_err(|_| BenchmarkError::Stop("33 bytes"))?,
+        );
+        let holder = AccountId::from(capita_keys::encoding::account_of(&key));
+        let call: RuntimeCall = pallet_capita::Call::open {}.into();
+        let seen = System::block_number();
+        System::set_block_number(seen + 1);
+        frame_system::BlockHash::<Runtime>::insert(seen, crate::Hash::repeat_byte(5));
+        let challenge = capita_keys::encoding::carry_challenge(
+            &crate::Keys::audience(),
+            &holder.clone().into(),
+            &helper.clone().into(),
+            0,
+            &[5; 32],
+            &sp_io::hashing::blake2_256(&call.encode()),
+        );
+        let signature: p256::ecdsa::Signature = chip.sign(&challenge);
+        let proof = capita_keys::types::Proof::Card(signature.to_bytes().into());
+        let call = alloc::boxed::Box::new(call);
+        #[block]
+        {
+            crate::Keys::carry(by(&helper), holder.clone(), key, call, 0, seen, proof)?;
+        }
+        assert!(Capita::status_of(&id(&holder)).is_some());
+        Ok(())
+    }
+
+    /// The last word for somebody without a document: a helper's.
+    #[benchmark]
+    fn family_vouch() -> Result<(), BenchmarkError> {
+        first_day();
+        crate::configs::VouchingOn::set(&true);
+        let helper = helper()?;
+        let who: AccountId = account("newcomer", 0, 0);
+        Capita::open(by(&who))?;
+        for n in 0..4 {
+            let other = member::<Runtime>(BUYERS[usize::from(n)], 10 + n);
+            Family::vouch(by(&other), who.clone())?;
+        }
+        #[block]
+        {
+            Family::vouch(by(&helper), who.clone())?;
+        }
+        assert_eq!(pallet_capita_family::Words::<Runtime>::get(&who).len(), 5);
+        Ok(())
+    }
+
+    /// A helper whose word was false vouches for nobody any more.
+    #[benchmark]
+    fn family_bar() -> Result<(), BenchmarkError> {
+        first_day();
+        let helper = helper()?;
+        #[block]
+        {
+            Family::bar(RuntimeOrigin::root(), helper.clone(), true)?;
+        }
+        assert!(!Family::is_helper(&helper));
+        Ok(())
+    }
+
+    /// An update gives a member of before a place in the lot (ADR 0191).
+    #[benchmark]
+    fn update_place() -> Result<(), BenchmarkError> {
+        setup::<Runtime>();
+        let who = id(&member::<Runtime>("member", 1));
+        let key = pallet_capita::Members::<Runtime>::hashed_key_for(who);
+        let places = pallet_capita::Places::<Runtime>::get();
+        for place in 0..places {
+            pallet_capita::PlaceAt::<Runtime>::remove(place);
+        }
+        pallet_capita::PlaceOf::<Runtime>::remove(who);
+        pallet_capita::Places::<Runtime>::put(0);
+        #[block]
+        {
+            <PlaceEach<Runtime> as Convert>::convert(&key);
+        }
+        assert_eq!(pallet_capita::Places::<Runtime>::get(), 1);
         Ok(())
     }
 

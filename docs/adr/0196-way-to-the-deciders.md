@@ -1,6 +1,6 @@
 # ADR 0196 – The way to the deciders: sealed words, desks, reports, a jury's secret
 
-Status: being built since 2027-01-02 (task 2.97), one part after the other; each part says below whether it stands. Everything stays switched off (`deciders.on`, `goods.reports`, `market.open`). Rules 15, 27, 28, 42. Completes [ADR 0191](0191-deciders-and-jury.md) (who decides) and [ADR 0192](0192-finders-and-late-objections.md) (finders, late objections); builds on [ADR 0039](0039-chat-network.md) (sealed letters), [ADR 0090](0090-market-offers.md) (hosts), [ADR 0035](0035-secret-ballot.md) (secret ballot).
+Status: built 2027-01-02 (task 2.97). Everything stays switched off (`deciders.on`, `goods.reports`, `market.open`). Rules 15, 27, 28, 42. Completes [ADR 0191](0191-deciders-and-jury.md) (who decides) and [ADR 0192](0192-finders-and-late-objections.md) (finders, late objections); builds on [ADR 0039](0039-chat-network.md) (sealed letters), [ADR 0090](0090-market-offers.md) (hosts), [ADR 0035](0035-secret-ballot.md) (secret ballot).
 
 ## Context
 The ledger knows who decides a quarrel, and of what both sides wrote only the hash. Nobody who decides could read a word, there was no screen, and reports waited on phones.
@@ -79,6 +79,25 @@ Limits:
 - A trustee's phone looks at 200 juries at most; the board has those that nobody counts.
 
 A review with fresh eyes before the merge found no way through the cryptography or the ledger, and one in the app: if a case went to the board while a juror looked at it, the phone sent the answer in the open. Now it sends nothing unless the case is still what the screen showed.
+
+## 6. What it costs (measured)
+Everything counted by hand in ADR 0191, 0192 and 0195 is measured on the real runtime (`runtime/src/costs.rs`), and the test that compares claims with measurements knows it. Times for the reference machine, in milliseconds:
+
+| Call | Claims | Takes |
+|---|---|---|
+| open a case | 28.2 | 1.2 |
+| the board's last answer, carried out | 28.2 | 1.2 |
+| one sealed answer of a jury (three possible answers) | 68.2 | 13.1 |
+| one trustee's part, and the decision carried out | 68.2 | 10.1 |
+| a work reported / the seller's answer / the decision | 1.7 | 0.7 / 0.3 / 0.6 |
+| a card's action carried by a phone | 9.8 | 5.3 |
+| one's word for somebody / barring a helper | 0.7 / 0.3 | 0.5 / 0.3 |
+
+- **Too low were** vouching, barring, the purchase of a full package out of the 1-cent corner, and one or two entries read or written by a writer's leaving, blacklisting, punishment and choice and by every action with a key. All are raised.
+- The proofs of a sealed answer claimed 90 ms by guess and now 40, enough for eight possible answers.
+- Drawing the lots of an hour for five cases takes 14 ms in a block that belongs to the change of shift anyway.
+- A case claims far more than it takes, because it may be carried out in the dearest way there is. That is the safe side: a block still takes some fifty of them.
+- The laptop's processor ran slower than in December. Calls that did not change since the reference machine measured them took 0.51 to 0.65 of its time, so the factor is 2 this time (ADR 0082: 3).
 
 ## Offene Fragen
 - **A seller who changes one letter is back.** The offer has to be reported and decided again. Recommendation: whoever had three offers taken down in a year goes one step up the ladder (rule 36), on the ledger; to be decided before `market.open`.

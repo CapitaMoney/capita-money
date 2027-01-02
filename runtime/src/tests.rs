@@ -4115,6 +4115,43 @@ fn what_was_estimated_by_hand_is_enough() {
         };
         let objection: RuntimeCall = pallet_capita_credential::Call::stop_move {}.into();
         let inner = claimed(objection.clone());
+        let sale = || pallet_capita_deciders::Subject::Sale(0);
+        let decides = |n: u8| -> RuntimeCall {
+            use pallet_capita_deciders::Call;
+            match n {
+                0 => Call::open {
+                    subject: sale(),
+                    file: [0; 32],
+                    others: Default::default(),
+                },
+                1 => Call::answer {
+                    subject: sale(),
+                    answer: None,
+                },
+                2 => Call::answer_sealed {
+                    subject: sale(),
+                    answer: capita_ballot::jury::SecretAnswer {
+                        choices: vec![],
+                        option_proofs: vec![],
+                        sum_proof: capita_ballot::proofs::OneOfProof { parts: vec![] },
+                    },
+                },
+                _ => Call::count {
+                    subject: sale(),
+                    partials: Default::default(),
+                },
+            }
+            .into()
+        };
+        let carry: RuntimeCall = pallet_capita_keys::Call::carry {
+            account: Dave.to_account_id(),
+            key: DeviceKey::Card([2; 33]),
+            call: Box::new(pallet_capita::Call::open {}.into()),
+            nonce: 0,
+            seen: 0,
+            proof: Proof::Card([0; 64]),
+        }
+        .into();
         let offer = pallet_capita_works::Call::offer {
             item: capita_goods::fingerprint::ContentHash([0; 32]),
         };
@@ -4130,6 +4167,7 @@ fn what_was_estimated_by_hand_is_enough() {
             step.saturating_mul(most.into())
                 .saturating_add(<Runtime as frame_system::Config>::DbWeight::get().reads(2))
         };
+        let mut short = vec![];
         for (what, claimed, measured) in [
             ("market.buy", Market::buy_weight(), Measured::market_buy()),
             (
@@ -4267,6 +4305,71 @@ fn what_was_estimated_by_hand_is_enough() {
                 .saturating_sub(inner),
                 Measured::family_act_for(),
             ),
+            // The way to the deciders (ADR 0196).
+            (
+                "deciders.open",
+                claimed(decides(0)),
+                Measured::deciders_open(),
+            ),
+            (
+                "deciders.answer",
+                claimed(decides(1)),
+                Measured::deciders_answer(),
+            ),
+            (
+                "deciders.answerSealed",
+                claimed(decides(2)),
+                Measured::deciders_answer_sealed(),
+            ),
+            (
+                "deciders.count",
+                claimed(decides(3)),
+                Measured::deciders_count(),
+            ),
+            (
+                // A change of shift has a block of its own (`pallet-session`).
+                "deciders, the lots of a shift, and the writers'",
+                <Runtime as frame_system::Config>::BlockWeights::get().max_block,
+                Measured::deciders_lots().saturating_add(WritersCost::plan(1_000, 1_000)),
+            ),
+            (
+                "works.report",
+                Works::step_weight(),
+                Measured::works_report(),
+            ),
+            (
+                "works.object",
+                Works::step_weight(),
+                Measured::works_object(),
+            ),
+            (
+                "works.decide, a report",
+                Works::step_weight(),
+                Measured::works_decide_report(),
+            ),
+            // Cards and people without a document (ADR 0195).
+            ("keys.carry", claimed(carry), Measured::keys_carry()),
+            (
+                "family.vouch",
+                claimed(
+                    pallet_capita_family::Call::vouch {
+                        who: Dave.to_account_id(),
+                    }
+                    .into(),
+                ),
+                Measured::family_vouch(),
+            ),
+            (
+                "family.bar",
+                claimed(
+                    pallet_capita_family::Call::bar {
+                        who: Dave.to_account_id(),
+                        barred: true,
+                    }
+                    .into(),
+                ),
+                Measured::family_bar(),
+            ),
             // What a writer's misbehaviour costs (ADR 0171).
             (
                 "writers.reportBlock",
@@ -4319,11 +4422,11 @@ fn what_was_estimated_by_hand_is_enough() {
                 claimed.ref_time() / 1_000_000,
                 measured.ref_time() / 1_000_000
             );
-            assert!(
-                claimed.all_gte(measured.set_proof_size(0)),
-                "{what} claims {claimed:?} and takes {measured:?}"
-            );
+            if !claimed.all_gte(measured.set_proof_size(0)) {
+                short.push(what);
+            }
         }
+        assert!(short.is_empty(), "claim less than they take: {short:?}");
     });
 }
 

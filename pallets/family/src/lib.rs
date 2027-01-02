@@ -490,7 +490,7 @@ pub mod pallet {
         #[pallet::call_index(3)]
         #[pallet::weight(T::DbWeight::get()
             .reads_writes(u64::from(MAX_WORDS).saturating_add(12), 4)
-            .saturating_add(Weight::from_parts(50_000_000, 0)))]
+            .saturating_add(Weight::from_parts(300_000_000, 0)))]
         pub fn vouch(origin: OriginFor<T>, who: T::AccountId) -> DispatchResult {
             let by = ensure_signed(origin)?;
             ensure!(T::VouchingOn::get(), Error::<T>::VouchingOff);
@@ -547,7 +547,9 @@ pub mod pallet {
         /// Whoever gave their word for somebody who is not real vouches for
         /// nobody any more, nor helps; or the board takes that back.
         #[pallet::call_index(4)]
-        #[pallet::weight(T::DbWeight::get().reads_writes(4, 3))]
+        #[pallet::weight(T::DbWeight::get()
+            .reads_writes(4, 3)
+            .saturating_add(Weight::from_parts(120_000_000, 0)))]
         pub fn bar(origin: OriginFor<T>, who: T::AccountId, barred: bool) -> DispatchResult {
             T::AccreditorOrigin::ensure_origin(origin)?;
             let who = T::Ledger::today(&who);
