@@ -297,8 +297,8 @@ mod tests {
         let mut rng = ChaCha20Rng::seed_from_u64(1);
         let (key, shares) = council(&mut rng);
         let mut sum = empty(3);
-        for (n, said) in [2, 0, 1, 1, 2].into_iter().enumerate() {
-            let juror = [n as u8; 32];
+        for (n, said) in (0..).zip([2, 0, 1, 1, 2]) {
+            let juror = [n; 32];
             let answer = make::answer(&ctx(key, &juror), said, &mut rng).unwrap();
             assert_eq!(answer.verify(&ctx(key, &juror)), Ok(()));
             sum = add(&sum, &answer).unwrap();
