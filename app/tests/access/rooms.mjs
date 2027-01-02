@@ -17,8 +17,11 @@ export async function rooms(browser, net, found) {
     return false;
   };
   const at = (name) => until(`document.querySelector(".screen.on")?.dataset.screen === ${J(name)}`, `screen "${name}"`);
-  const tap = (sel) => js(`document.querySelector(${J(sel)}).click()`);
-  const see = (sel) => js(`!!document.querySelector(${J(sel)})?.checkVisibility({ visibilityProperty: true })`);
+  const visible = (sel) => `!!document.querySelector(${J(sel)})?.checkVisibility({ visibilityProperty: true })`;
+  const see = (sel) => js(visible(sel));
+  /** What comes a moment later on a busy computer: a fault only if it never does. */
+  const comes = (sel, what) => until(visible(sel), what);
+  const tap = async (sel) => { if (await until(`!!document.querySelector(${J(sel)})`, `"${sel}"`)) await js(`document.querySelector(${J(sel)}).click()`); };
   const text = (sel) => js(`document.querySelector(${J(sel)})?.innerText ?? ""`);
 
   // A link of a website: its door stands on the first screen, and the address is clean again.
@@ -107,8 +110,7 @@ export async function rooms(browser, net, found) {
   await js(`location.hash = "history"`);
   await at("history");
   const box = (sel) => js(`(({ left, right, top, width }) => ({ left, right, top, width }))(document.querySelector(${J(sel)}).getBoundingClientRect())`);
-  if (!(await see('.screen.beside[data-screen="home"]'))) wrong("no list beside the open item on a wide screen");
-  else {
+  if (await comes('.screen.beside[data-screen="home"]', "the list beside the open item on a wide screen")) {
     const [bar, list, item] = [await box("#rooms"), await box(".screen.beside"), await box(".screen.on")];
     if (!(bar.right <= list.left && list.right <= item.left)) wrong("bar, list and open item do not stand side by side");
   }
@@ -119,7 +121,7 @@ export async function rooms(browser, net, found) {
   if (await see(".screen.beside")) wrong("a front screen has something beside it");
   await tap('.screen.on [data-go="settings"]');
   await at("settings");
-  if (!(await see('.screen.beside[data-screen="you"]'))) wrong("You does not stand beside the settings");
+  await comes('.screen.beside[data-screen="you"]', "You beside the settings");
   await tab.resize([375, 812]);
   if (await see(".screen.beside")) wrong("two screens on a phone");
 
