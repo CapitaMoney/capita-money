@@ -25,8 +25,18 @@ Limits:
 - No pictures: strangers' pictures would have to be checked for everybody who decides first (ADR 0161).
 - The other side does not read the words either; see the open questions.
 
+## 2. Screens (built, off with `deciders.on`)
+1. **A feature of its own, `app/features/cases`.** One list („Cases", in the room You, there only while somebody has one): what one was asked to decide, one's own quarrels, what was decided. One screen for a case, whatever it is about and on whichever side one stands. Buttons beside a quarrel (a purchase with a complaint, a work that is held, a stopped move) ask the feature whether and how to lead there; so no other feature knows who decides.
+2. **Who decides reads first.** Without a desk there is a button that makes one; the answers show only when the words can be read. Each side's words stand under „The seller", „The buyer", „The old phone" and never under a name. Somebody drawn may decline, without a reason.
+3. **While one side is silent, the screen asks to wait** (`app.cases.wait_for_words`, 2 days). It is a request, not a rule of the ledger; see the open questions.
+4. **What was decided stands in News**, read from what the case was about, because the ledger forgets a case. Nobody is named; the book of past cases stays on the phone (`app.cases.keep`, 30 days).
+5. **Words that could not be handed on are handed on at the next look**, so a host that is away for an hour does not silence anybody.
+6. The demo makes up one case to decide and one of one's own; both are examples of nobody.
+
 ## Offene Fragen
 - **Should each side read what the other wrote?** Built: no, only those who decide (as the task says). Recommendation: yes before the first real case, as a switch: a fair hearing means knowing the reproach. What speaks against it: a buyer's words may hold things the seller should not know; the screen would have to say so beforehand.
+
+- **Should the wait for the other side be a rule of the ledger?** Recommendation: yes, before the first jury sits: no answer counts before both sides have written or `app.cases.wait_for_words` is over.
 
 ## Alternatives
 - *One key for each case, held by the board:* a jury's cases would be open to the board too.
@@ -36,3 +46,4 @@ Limits:
 
 ## Tests
 `pallets/deciders/src/tests.rs` (words once, desks, locked keys, parties find their case, settled cases go), `crates/capita-market/tests/hearing.rs` (both sides reach those drawn and nobody else, a seat filled anew, a new phone, the board after the jury, false letters refused, copied hashes and desks, a node that lags behind, a silent host, all forgotten at the end), `runtime/src/tests/deciders.rs` (hosts read a case as the ledger writes it; a stopped move: both keys are heard, and the desks go with the move).
+`app/tests/cases.test.mjs` with `app/tests/cases-vectors.json` (the app reads what the ledger writes), `app/tests/access/cases.mjs` (every screen clicked through, English and German, small phones, large letters, keyboard, screen reader).
