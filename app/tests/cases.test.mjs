@@ -224,18 +224,28 @@ test("the answer of somebody drawn goes sealed, that of the board and a no as th
   const asked = [], seal = async (r) => { asked.push(r); return V.sealed; };
   const put = { [V.subjects[0].at]: fromHex(V.case), [V.at.ballot]: fromHex(V.ballot), [hex(Q.at.sits(key(6)))]: fromHex(V.subjects[0].bytes) };
   const drawn = phone(key(6), put, { seal });
-  await assert.rejects(drawn.s.answer(SALE, 1), { code: "refused" }); // this ledger never changes
+  await assert.rejects(drawn.s.answer(SALE, 1, true), { code: "refused" }); // this ledger never changes
   const { key: sealedTo } = Q.decodeBallot(fromHex(V.ballot));
   assert.deepEqual(asked, [{ genesis: "0x" + key(5), subject: V.subjects[0].bytes, opened: 300, key: sealedTo, answers: 3, juror: key(6), said: 1 }]);
   assert.deepEqual(drawn.sent, [V.sealed]);
   // Nothing to seal to: nothing is sent, least of all in the open.
   const bare = phone(key(6), { [V.subjects[0].at]: fromHex(V.case) }, { seal });
-  await assert.rejects(bare.s.answer(SALE, 1), { code: "refused" });
+  await assert.rejects(bare.s.answer(SALE, 1, true), { code: "refused" });
   assert.deepEqual(bare.sent, []);
-  await assert.rejects(drawn.s.answer(SALE, null), { code: "refused" });
+  await assert.rejects(drawn.s.answer(SALE, null, true), { code: "refused" });
   assert.equal(drawn.sent[1], V.calls.decline);
-  const board = phone(key(10), { [V.subjects[0].at]: fromHex(V.boards) }, { seal });
-  await assert.rejects(board.s.answer(SALE, 2), { code: "refused" });
+  // Over, or with the board, since the screen asked; or asked by somebody who was not drawn.
+  for (const there of [{}, { [V.subjects[0].at]: fromHex(V.boards) }]) {
+    const late = phone(key(6), { ...put, [V.subjects[0].at]: undefined, ...there }, { seal });
+    for (const said of [2, null]) await assert.rejects(late.s.answer(SALE, said, true), { code: "refused" });
+    assert.deepEqual(late.sent, []);
+  }
+  const other = phone(key(0x33), put, { seal });
+  for (const jury of [true, false]) await assert.rejects(other.s.answer(SALE, 1, jury), { code: "refused" });
+  assert.deepEqual(other.sent, []);
+  const ours = { [V.subjects[0].at]: fromHex(V.boards), [V.at.board]: fromHex(V.board) };
+  const board = phone(key(1), ours, { seal });
+  await assert.rejects(board.s.answer(SALE, 2, false), { code: "refused" });
   assert.deepEqual(board.sent, [V.calls.answer]);
   assert.equal(asked.length, 1);
 });

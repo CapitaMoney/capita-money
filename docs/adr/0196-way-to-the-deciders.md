@@ -73,7 +73,12 @@ Limits:
 - **Three trustees together could open a single answer,** out of an old block. That is the trust the secret ballot rests on too.
 - **A juror can prove their answer** by showing the randomness their phone used, with an app of their own making. In a poll changing one's vote helps against that; a jury's answer is given once. Nobody can be forced before they are drawn, and a case lasts a week.
 - A trustee's phone believes its node that all have answered, as with polls. A node that lies to three trustees at once could have them open less than the whole sum.
-- The last trustee to count sees the outcome a moment before the others and can keep silent; any other trustee can take their place.
+- The last trustee to count sees the outcome a moment before the others and can keep silent; any other trustee can take their place. They can also warn a seller, who then gives the money back before the decision stands on their record. That way is open to a seller at any time before.
+- **A juror's own node could name a key of its own** instead of the trustees', and read what is sealed to it. The ledger refuses such an answer, but it is out. The app's own light client checks what it reads; whoever sets another node in Settings trusts that node.
+- Trustees read the newest block, not the finalized one. If two branches of the chain had two different last jurors and three trustees counted on both, the two sums would differ by those two answers.
+- A trustee's phone looks at 200 juries at most; the board has those that nobody counts.
+
+A review with fresh eyes before the merge found no way through the cryptography or the ledger, and one in the app: if a case went to the board while a juror looked at it, the phone sent the answer in the open. Now it sends nothing unless the case is still what the screen showed.
 
 ## Offene Fragen
 - **A seller who changes one letter is back.** The offer has to be reported and decided again. Recommendation: whoever had three offers taken down in a year goes one step up the ladder (rule 36), on the ledger; to be decided before `market.open`.

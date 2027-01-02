@@ -18,7 +18,7 @@
 mod cards;
 mod closing;
 mod corner;
-mod deciders;
+pub(crate) mod deciders;
 mod market;
 mod petition;
 mod ratings;

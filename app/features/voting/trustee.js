@@ -107,7 +107,7 @@ export function installTrustee(core, wasm) {
   const net = () => (D.current()?.audience ?? "").replace(/^0x/, "").slice(0, 16);
   const keyOf = (n) => `trustee.${net()}.${n}`;
   const load = (n) => { try { return JSON.parse(store.get(keyOf(n)) ?? "null"); } catch { return null; } };
-  const keep = (n, value) => { store.set(keyOf(n), JSON.stringify(value)); store.set("trustee.here", "1"); };
+  const keep = (n, value) => store.set(keyOf(n), JSON.stringify(value));
   const bytes = (h) => Uint8Array.from(h.match(/../g), (x) => parseInt(x, 16));
   const u32 = (raw) => (raw ? new DataView(raw.buffer, raw.byteOffset).getUint32(0, true) : 0);
   const when = (secs) => new Date(secs * 1000).toLocaleString(W.locale, { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
@@ -117,12 +117,16 @@ export function installTrustee(core, wasm) {
     const raw = await D.read(V.at.now());
     return raw ? V.decodeNow(raw) : Math.floor(Date.now() / 1000);
   }
+  /** The numbers of the last councils, newest first. */
+  async function numbers() {
+    const next = u32(await D.read(V.at.nextCouncil()));
+    return Array.from({ length: Math.min(next, 10) }, (_, i) => next - 1 - i);
+  }
   /** The councils that name this device's account, newest first. */
   async function councils() {
     const me = hex(D.account());
-    const next = u32(await D.read(V.at.nextCouncil()));
     const out = [];
-    for (let n = next - 1; n >= 0 && n >= next - 10; n--) {
+    for (const n of await numbers()) {
       const raw = await D.read(V.at.council(n));
       if (!raw) continue;
       const c = V.decodeCouncil(raw);
@@ -192,6 +196,8 @@ export function installTrustee(core, wasm) {
     // the secrets first: a call sent without them would be lost
     if (answer.secrets) keep(n, { ...kept, secrets: answer.secrets, ...(step === "join" ? { joinCall: answer.call } : {}) });
     if (answer.call) await D.act(bytes(answer.call), title);
+    // Sent is not yet taken: in it, or the case decided with it.
+    if (poll?.kind && !await D.waitFor(async () => !!await D.read(Q.at.opened(poll, j)) || !await D.read(Q.at.case(poll)), 30)) throw new Error("the part was refused");
     return answer;
   }
 
@@ -293,9 +299,11 @@ export function installTrustee(core, wasm) {
   let told = 0;
   /** A jury's answers wait only for a few days: whoever holds a part of the key hears of it. */
   async function tell() {
-    if (!D.ready() || !store.get("trustee.here")) return news("count", null);
+    if (!D.ready()) return news("count", null);
     if (Date.now() - told < 600000) return;
     told = Date.now();
+    // Most phones hold no part of a key: one read, and no more.
+    if (!(await numbers()).some((n) => load(n)?.secrets)) return news("count", null);
     let some = 0;
     for (const { n, c, j } of await councils()) if (c.state === "ready" && !c.out[j - 1] && load(n)) some += (await juries(n, j)).length;
     news("count", some ? {

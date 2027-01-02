@@ -112,7 +112,7 @@ fn share(number: u16) -> Scalar {
     Scalar::from(5_u64) + Scalar::from(7_u64) * x + Scalar::from(11_u64) * x * x
 }
 
-fn a_council_stands() {
+pub(crate) fn a_council_stands() {
     let public = |secret: Scalar| Point::of(&(secret * G));
     let all: Vec<AccountId> = TRUSTEES.map(|n| AccountId::from([n; 32])).collect();
     let flags = BoundedVec::truncate_from(vec![true; 5]);
@@ -143,8 +143,12 @@ fn dice() -> rand_chacha::ChaCha20Rng {
 
 /// What the phone of somebody drawn sends.
 fn sealed(n: u8, subject: &Subject<AccountId>, said: u8) -> Call<Runtime> {
+    sealed_by(raw(n), subject, said)
+}
+
+/// The same for whoever was drawn by the name `juror`.
+pub(crate) fn sealed_by(juror: [u8; 32], subject: &Subject<AccountId>, said: u8) -> Call<Runtime> {
     let case = Cases::<Runtime>::get(subject).unwrap();
-    let juror = raw(n);
     let context = JuryContext {
         scope: Deciders::scope(subject, &case),
         key: Ballots::<Runtime>::get(subject).unwrap().key,
@@ -158,7 +162,7 @@ fn sealed(n: u8, subject: &Subject<AccountId>, said: u8) -> Call<Runtime> {
 }
 
 /// A trustee opens their part of the sum.
-fn counts(number: u16, subject: &Subject<AccountId>) -> sp_runtime::DispatchResult {
+pub(crate) fn counts(number: u16, subject: &Subject<AccountId>) -> sp_runtime::DispatchResult {
     let case = Cases::<Runtime>::get(subject).unwrap();
     let parts = partials(
         &Deciders::scope(subject, &case),

@@ -289,7 +289,7 @@ export function casework(core, { words: hearing, seal, asked, ask, any }) {
     }, t("Sent. What is decided stands in News."));
   });
   const both = [$("#case-answer-go"), $("#case-decline")];
-  const answer = (said, words) => step(both, (of) => source().answer(of.subject, said), words).then((done) => { if (done && asked() && !shows("cases")) go("cases", true); });
+  const answer = (said, words) => step(both, (of) => source().answer(of.subject, said, of.jury), words).then((done) => { if (done && asked() && !shows("cases")) go("cases", true); });
   $("#case-answer").addEventListener("submit", (e) => {
     e.preventDefault();
     const said = document.querySelector('input[name="case-answer"]:checked')?.value;

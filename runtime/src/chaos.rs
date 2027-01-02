@@ -147,6 +147,8 @@ impl Chaos {
             open_per_person: 1_000,
             ..crate::deciders::rules()
         });
+        // What a jury said in secret, trustees open (ADR 0196).
+        crate::tests::deciders::a_council_stands();
         // And every registered work be reported (ADR 0192).
         crate::configs::GoodsRules::set(&capita_goods::GoodsParams {
             reports: true,
@@ -1049,8 +1051,17 @@ fn quarrels(seed: u64, step: u32) {
             }
         }
         for (m, who) in asked.into_iter().enumerate() {
-            let who = now(who);
+            let (juror, who) = (who.clone().into(), now(who));
             let lot = dice[(5 + n * 3 + m) % 32];
+            if case.seats > 0 && lot % 18 > 8 {
+                let sealed = crate::tests::deciders::sealed_by(juror, &subject, lot % case.answers);
+                let done = RuntimeCall::from(sealed).dispatch(RuntimeOrigin::signed(who));
+                // Refused to somebody who said it before or whose account is
+                // locked, never for the proofs.
+                let bad = pallet_capita_deciders::Error::<Runtime>::BadSeal.into();
+                assert!(done.map_err(|e| e.error) != Err(bad), "{subject:?}");
+                continue;
+            }
             let answer = match lot % 18 {
                 0..=2 => Some(lot % case.answers),
                 3 => None,
@@ -1058,6 +1069,13 @@ fn quarrels(seed: u64, step: u32) {
             };
             // Refused: answered already, a party, or it is decided.
             let _ = crate::Deciders::answer(RuntimeOrigin::signed(who), subject.clone(), answer);
+        }
+        // The trustees, each when they like; refused until all have answered.
+        for number in (1..=5).filter(|m| dice[(n + m) % 32].is_multiple_of(3)) {
+            if pallet_capita_deciders::Ballots::<Runtime>::contains_key(&subject) {
+                let number = u16::try_from(number).unwrap();
+                let _ = crate::tests::deciders::counts(number, &subject);
+            }
         }
     }
 }

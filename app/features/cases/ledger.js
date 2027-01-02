@@ -181,11 +181,18 @@ export function onLedger({ D, words, seal, wait = D.waitFor }) {
       await this.makeReady();
       await w.look(subject).catch(() => {}); // the next look hands them on
     },
-    /** `said`: the number of the answer, or null: rather not. */
-    async answer(subject, said) {
-      const me = await person(), c = said === null ? null : await caseOf(subject);
+    /**
+     * `said`: the number of the answer, or null: rather not. `jury`: whether
+     * the screen asked for it as one of those drawn. Meanwhile the case may be
+     * over, or the board's: then nothing is sent, for even a refused call
+     * stands in a block for good, and with it an answer that was to be secret.
+     */
+    async answer(subject, said, jury) {
+      const me = await person(), c = await caseOf(subject);
+      const board = async () => Q.decodeBoard(await D.read(Q.at.board())).includes(me);
+      if (!c || c.jury !== jury || !(jury ? c.votes.some((v) => v.by === me) : await board())) throw fail("refused");
       let call = Q.answer(subject, said);
-      if (c?.jury) {
+      if (jury && said !== null) {
         const ballot = Q.decodeBallot(await D.read(Q.at.ballot(subject)));
         if (!ballot) throw fail("refused");
         call = fromHex(await seal({ genesis: D.current().audience, subject: Q.nameOf(subject), opened: c.opened, key: ballot.key, answers: c.answers, juror: me, said }));
