@@ -58,9 +58,12 @@ mod tests;
 
 use alloc::vec;
 use alloc::vec::Vec;
+use capita_ballot::jury::{self, JuryContext, SecretAnswer, MOST_ANSWERS};
+use capita_ballot::trustee::{verify_partials, Partial};
+use capita_ballot::{Ciphertext, Point};
 use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use frame_support::dispatch::DispatchResult;
-use frame_support::traits::Get;
+use frame_support::traits::{ConstU32, Get};
 use frame_support::weights::Weight;
 use frame_support::BoundedVec;
 use pallet_capita_writers::{Chance, OnChance};
@@ -82,6 +85,17 @@ pub const MOST_WORDS: u32 = MOST_PARTIES + 1;
 /// Most places looked at for one free seat: with one member in two unfit,
 /// one draw in a million finds nobody.
 const TRIES: u32 = 20;
+
+/// Most trustees whose parts of a count are kept: more than a council has.
+pub const MOST_TRUSTEES: u32 = 32;
+
+/// Stands in [`Case::votes`] for the answer of a juror: that they answered,
+/// not what. What they said lies sealed in [`Sealed::sum`].
+pub const ANSWERED: u8 = u8::MAX;
+
+/// What the proofs of one sealed answer, or of one trustee's part of the sum,
+/// cost beside the storage.
+const SEAL_WEIGHT: Weight = Weight::from_parts(90_000_000_000, 0);
 
 /// Prefix of the bytes a lot is the hash of.
 const LOT_DOMAIN: &[u8; 19] = b"capita/deciders/lot";
@@ -166,6 +180,19 @@ pub trait Members<AccountId> {
     fn speaks(account: &AccountId) -> bool;
 }
 
+/// The trustees who open the sum of a jury's answers, and nothing else: the
+/// standing council of the secret ballot (ADR 0035, 0196).
+pub trait Trustees<AccountId> {
+    /// The hash of the chain's first block: part of every proof.
+    fn chain() -> [u8; 32];
+    /// The newest council that stands ready, and its election key.
+    fn ready() -> Option<(u32, Point)>;
+    /// How many of a council are needed; `None`: it opens nothing any more.
+    fn needed(council: u32) -> Option<u16>;
+    /// The number and the public share of a trustee, unless left out.
+    fn trustee(council: u32, who: &AccountId) -> Option<(u16, Point)>;
+}
+
 /// The values of `deciders.*`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Encode, Decode, TypeInfo)]
 pub struct Rules {
@@ -179,6 +206,8 @@ pub struct Rules {
     pub answer_within: Shift,
     /// Shifts a free seat may wait for a lot before the board takes over.
     pub wait_for_lot: Shift,
+    /// Shifts the trustees have to open the sum of a jury's answers.
+    pub count_within: Shift,
     /// Rounds in which silent members are replaced.
     pub redraws: u8,
     /// Secrets that must have been opened in a shift for a lot.
@@ -219,8 +248,8 @@ pub struct Case<AccountId, P: Get<u32>, S: Get<u32>> {
     pub seats: u8,
     /// Rounds in which silent members were replaced.
     pub round: u8,
-    /// Who sits on it, or the members of the board who answered, and what
-    /// they said.
+    /// Who sits on it, and whether they have answered ([`ANSWERED`]); or the
+    /// members of the board who answered, and what they said.
     pub votes: BoundedVec<(AccountId, Option<u8>), S>,
     /// The shift since which a seat is free: only the chance of a later one
     /// fills it.
@@ -232,6 +261,17 @@ pub struct Case<AccountId, P: Get<u32>, S: Get<u32>> {
     pub last: Shift,
     /// Whose open cases it counts among; `None`: the board's.
     pub by: Option<AccountId>,
+}
+
+/// The sealed answers of a jury.
+#[derive(Encode, Decode, Clone, PartialEq, Eq, Debug, TypeInfo, MaxEncodedLen)]
+pub struct Sealed {
+    /// The council whose trustees open the sum.
+    pub council: u32,
+    /// Its election key: answers are sealed to it.
+    pub key: Point,
+    /// The sum of the answers so far, one ciphertext per possible answer.
+    pub sum: BoundedVec<Ciphertext, ConstU32<{ MOST_ANSWERS as u32 }>>,
 }
 
 /// The decision, as soon as no answer still to come can change it: the
@@ -285,6 +325,8 @@ pub mod pallet {
         type Subjects: Subjects<Self::AccountId>;
         /// Among whom lots are drawn.
         type Members: Members<Self::AccountId>;
+        /// Who opens the sum of a jury's answers.
+        type Trustees: Trustees<Self::AccountId>;
         /// The shift now.
         type ShiftNow: Get<Shift>;
         /// Who names the board.
@@ -350,6 +392,21 @@ pub mod pallet {
     #[pallet::storage]
     pub type Offers<T: Config> = StorageMap<_, Twox64Concat, [u8; 32], u8>;
 
+    /// The sealed answers of each jury, from the opening of its case on.
+    #[pallet::storage]
+    pub type Ballots<T: Config> = StorageMap<_, Blake2_128Concat, SubjectOf<T>, Sealed>;
+
+    /// What trustees have opened of the sum of a jury that has answered.
+    #[pallet::storage]
+    pub type Opened<T: Config> = StorageDoubleMap<
+        _,
+        Blake2_128Concat,
+        SubjectOf<T>,
+        Twox64Concat,
+        u16,
+        BoundedVec<Partial, ConstU32<{ MOST_ANSWERS as u32 }>>,
+    >;
+
     #[pallet::event]
     #[pallet::generate_deposit(pub(super) fn deposit_event)]
     pub enum Event<T: Config> {
@@ -371,6 +428,8 @@ pub mod pallet {
         },
         /// The subject was settled in another way: nothing left to decide.
         Lapsed { subject: SubjectOf<T> },
+        /// Everybody on the jury has answered: the trustees may open the sum.
+        ToCount { subject: SubjectOf<T>, council: u32 },
         /// One more side has written about it.
         Heard { subject: SubjectOf<T> },
     }
@@ -405,6 +464,16 @@ pub mod pallet {
         StillOpen,
         /// You have said your word on this.
         SaidAlready,
+        /// The answer of a jury is given sealed.
+        OnlySealed,
+        /// A sealed answer that does not hold.
+        BadSeal,
+        /// Not everybody on the jury has answered.
+        NotYet,
+        /// You are no trustee of this case's council.
+        NotATrustee,
+        /// What you opened does not hold.
+        WrongCount,
         /// Words that are none.
         NoWords,
         /// The account is locked: its key may be in other hands.
@@ -469,7 +538,14 @@ pub mod pallet {
                 Error::<T>::NotYours
             );
             let places = T::Members::count();
-            let jury = !look.board_only && places >= rules.jury_from;
+            // A jury answers in secret or not at all: without trustees who
+            // open the sum the board decides.
+            let council = T::Trustees::ready().filter(|_| {
+                !look.board_only
+                    && places >= rules.jury_from
+                    && (2..=MOST_ANSWERS).contains(&look.answers)
+            });
+            let jury = council.is_some();
             // the board stands behind every jury
             ensure!(!board.is_empty(), Error::<T>::NoDeciders);
             let mut parties = look.parties;
@@ -505,8 +581,10 @@ pub mod pallet {
             for party in &case.parties {
                 PartyTo::<T>::insert(party, &subject, ());
             }
-            if jury {
+            if let Some((council, key)) = council {
                 Waiting::<T>::insert(now, &subject, ());
+                let sum = BoundedVec::truncate_from(jury::empty(case.answers));
+                Ballots::<T>::insert(&subject, Sealed { council, key, sum });
             }
             if file != [0; 32] {
                 Said::<T>::insert(&subject, BoundedVec::truncate_from(vec![(who, file)]));
@@ -516,8 +594,9 @@ pub mod pallet {
             Ok(())
         }
 
-        /// Answer a case you were drawn for, or as a member of the board.
-        /// `None`: you would rather not; somebody else is drawn.
+        /// Answer a case as a member of the board. Who was drawn answers
+        /// sealed ([`Pallet::answer_sealed`]), and here only says `None`:
+        /// you would rather not; somebody else is drawn.
         #[pallet::call_index(2)]
         #[pallet::weight(Pallet::<T>::step_weight())]
         pub fn answer(
@@ -549,19 +628,16 @@ pub mod pallet {
                 }
             } else {
                 let seat = seat.ok_or(Error::<T>::NotAsked)?;
-                let (_, said) = case.votes.get_mut(seat).ok_or(Error::<T>::NotAsked)?;
+                let (_, said) = case.votes.get(seat).ok_or(Error::<T>::NotAsked)?;
                 ensure!(said.is_none(), Error::<T>::AnsweredAlready);
-                if answer.is_some() {
-                    *said = answer;
-                } else {
-                    case.votes.remove(seat);
-                    Sits::<T>::remove(&who);
-                    let now = T::ShiftNow::get();
-                    Self::seat_free(&subject, &mut case, now);
-                    let wait = T::Rules::get().wait_for_lot.max(1);
-                    let due = case.due.max(now.saturating_add(wait)).min(case.last);
-                    Self::due_in(&subject, &mut case, due);
-                }
+                ensure!(answer.is_none(), Error::<T>::OnlySealed);
+                case.votes.remove(seat);
+                Sits::<T>::remove(&who);
+                let now = T::ShiftNow::get();
+                Self::seat_free(&subject, &mut case, now);
+                let wait = T::Rules::get().wait_for_lot.max(1);
+                let due = case.due.max(now.saturating_add(wait)).min(case.last);
+                Self::due_in(&subject, &mut case, due);
             }
             Self::finish(subject, case)
         }
@@ -620,6 +696,92 @@ pub mod pallet {
             Desks::<T>::insert(who, desk);
             Ok(())
         }
+
+        /// Answer a case you were drawn for. Everybody sees that you
+        /// answered; what, nobody does: only the sum of all answers is ever
+        /// opened ([`Pallet::count`]).
+        #[pallet::call_index(6)]
+        #[pallet::weight(Pallet::<T>::step_weight().saturating_add(SEAL_WEIGHT))]
+        pub fn answer_sealed(
+            origin: OriginFor<T>,
+            subject: SubjectOf<T>,
+            answer: SecretAnswer,
+        ) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            ensure!(T::Members::speaks(&who), Error::<T>::Locked);
+            let who = T::Members::person(&who);
+            let mut case = Cases::<T>::get(&subject).ok_or(Error::<T>::UnknownCase)?;
+            ensure!(case.seats > 0, Error::<T>::NotAsked);
+            let seat = case.votes.iter_mut().find(|(member, _)| *member == who);
+            let (_, said) = seat.ok_or(Error::<T>::NotAsked)?;
+            ensure!(said.is_none(), Error::<T>::AnsweredAlready);
+            *said = Some(ANSWERED);
+            let mut ballot = Ballots::<T>::get(&subject).ok_or(Error::<T>::UnknownCase)?;
+            let juror = who.encode();
+            let context = JuryContext {
+                scope: Self::scope(&subject, &case),
+                key: ballot.key,
+                answers: case.answers,
+                juror: &juror,
+            };
+            answer.verify(&context).map_err(|_| Error::<T>::BadSeal)?;
+            let sum = jury::add(&ballot.sum, &answer).map_err(|_| Error::<T>::BadSeal)?;
+            ballot.sum = BoundedVec::truncate_from(sum);
+            if Self::all_answered(&case) {
+                let within = T::Rules::get().count_within.max(1);
+                let due = T::ShiftNow::get().saturating_add(within);
+                Self::due_in(&subject, &mut case, due);
+                Self::deposit_event(Event::ToCount {
+                    subject: subject.clone(),
+                    council: ballot.council,
+                });
+            }
+            Ballots::<T>::insert(&subject, ballot);
+            Self::finish(subject, case)
+        }
+
+        /// A trustee opens their part of the sum of a jury's answers. With
+        /// the last part that is needed the case is decided.
+        #[pallet::call_index(7)]
+        #[pallet::weight(Pallet::<T>::step_weight().saturating_add(SEAL_WEIGHT))]
+        pub fn count(
+            origin: OriginFor<T>,
+            subject: SubjectOf<T>,
+            partials: BoundedVec<Partial, ConstU32<{ MOST_ANSWERS as u32 }>>,
+        ) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            let case = Cases::<T>::get(&subject).ok_or(Error::<T>::UnknownCase)?;
+            let ballot = Ballots::<T>::get(&subject).ok_or(Error::<T>::UnknownCase)?;
+            ensure!(Self::all_answered(&case), Error::<T>::NotYet);
+            let (number, share) =
+                T::Trustees::trustee(ballot.council, &who).ok_or(Error::<T>::NotATrustee)?;
+            let needed = T::Trustees::needed(ballot.council).ok_or(Error::<T>::NotATrustee)?;
+            let scope = Self::scope(&subject, &case);
+            verify_partials(&scope, number, &share, &ballot.sum, &partials)
+                .map_err(|_| Error::<T>::WrongCount)?;
+            Opened::<T>::insert(&subject, number, partials);
+            let all: Vec<_> = Opened::<T>::iter_prefix(&subject).collect();
+            if all.len() < usize::from(needed) {
+                return Ok(());
+            }
+            if !Self::still(&subject, &case) {
+                Self::lapsed(&subject, &case);
+                return Ok(());
+            }
+            let by: Vec<_> = all
+                .iter()
+                .map(|(n, parts)| (*n, parts.as_slice()))
+                .collect();
+            let counts = jury::counts(&ballot.sum, &by, needed, case.seats)
+                .map_err(|_| Error::<T>::WrongCount)?;
+            let votes: Vec<u8> = (0..case.answers)
+                .zip(counts)
+                .flat_map(|(answer, n)| core::iter::repeat_n(answer, usize::from(n)))
+                .collect();
+            let seats = usize::from(case.seats);
+            let answer = tally(&votes, seats, case.answers).ok_or(Error::<T>::WrongCount)?;
+            Self::decided(subject, &case, answer, &votes, seats)
+        }
     }
 
     #[pallet::hooks]
@@ -646,6 +808,9 @@ pub mod pallet {
                 let free = case.votes.len() < usize::from(case.seats);
                 if free != Waiting::<T>::contains_key(case.free_since, &subject) {
                     return Err("a free seat is noted wrongly");
+                }
+                if Ballots::<T>::contains_key(&subject) != (case.seats > 0) {
+                    return Err("a jury without a place for its answers, or the board with one");
                 }
                 if case.seats > 0 {
                     for (member, _) in &case.votes {
@@ -676,10 +841,32 @@ pub mod pallet {
             {
                 return Err("something points to a case that is gone");
             }
+            if Ballots::<T>::iter_keys().any(|subject| !Cases::<T>::contains_key(subject)) {
+                return Err("answers are kept about a case that is gone");
+            }
+            if Opened::<T>::iter_keys().any(|(subject, _)| {
+                !Cases::<T>::get(subject).is_some_and(|case| Self::all_answered(&case))
+            }) {
+                return Err("a sum was opened before everybody had answered");
+            }
             if Said::<T>::iter_keys().any(|subject| !Cases::<T>::contains_key(subject)) {
                 return Err("words are kept about a case that is gone");
             }
             Ok(())
+        }
+
+        /// The case, as part of every proof about its answers.
+        pub fn scope(subject: &SubjectOf<T>, case: &CaseOf<T>) -> [u8; 32] {
+            jury::scope(&T::Trustees::chain(), &subject.encode(), case.opened)
+        }
+
+        /// A jury of which nobody is missing and nobody silent: only now the
+        /// sum is opened. Opened twice, before and after one answer, it would
+        /// show that answer.
+        fn all_answered(case: &CaseOf<T>) -> bool {
+            case.seats > 0
+                && case.votes.len() >= usize::from(case.seats)
+                && case.votes.iter().all(|(_, said)| said.is_some())
         }
 
         fn seats(rules: &Rules) -> u8 {
@@ -749,6 +936,7 @@ pub mod pallet {
         /// Takes a case off the ledger, with everything that points to it.
         fn close(subject: &SubjectOf<T>, case: &CaseOf<T>) {
             Cases::<T>::remove(subject);
+            Self::forget_answers(subject);
             Said::<T>::remove(subject);
             for party in &case.parties {
                 PartyTo::<T>::remove(party, subject);
@@ -761,6 +949,12 @@ pub mod pallet {
                     *open = open.and_then(|n| n.checked_sub(1)).filter(|n| *n > 0);
                 });
             }
+        }
+
+        fn forget_answers(subject: &SubjectOf<T>) {
+            Ballots::<T>::remove(subject);
+            // as many as there are trustees at most
+            let _ = Opened::<T>::clear_prefix(subject, MOST_TRUSTEES, None);
         }
 
         /// The account of a person is gone for good, or has gone to another
@@ -781,6 +975,7 @@ pub mod pallet {
         /// The board decides from here on, anew.
         fn to_board(rules: &Rules, now: Shift, subject: SubjectOf<T>, mut case: CaseOf<T>) {
             Self::free(&case);
+            Self::forget_answers(&subject);
             Waiting::<T>::remove(case.free_since, &subject);
             Self::look_again(rules, now, &subject, &mut case);
             case.seats = 0;
@@ -810,34 +1005,42 @@ pub mod pallet {
                 Self::lapsed(&subject, &case);
                 return Ok(());
             }
-            let jury = case.seats > 0;
-            let (votes, seats): (Vec<u8>, usize) = if jury {
-                (
-                    case.votes.iter().filter_map(|(_, said)| *said).collect(),
-                    usize::from(case.seats),
-                )
+            // who is party to it does not count, nor who left the board
+            let board: Vec<_> = Board::<T>::get()
+                .into_iter()
+                .filter(|member| !case.parties.contains(member))
+                .collect();
+            let votes: Vec<u8> = case
+                .votes
+                .iter()
+                .filter(|(member, _)| board.contains(member))
+                .filter_map(|(_, said)| *said)
+                .collect();
+            // What a jury says shows when its trustees count.
+            let answer = if case.seats > 0 {
+                None
             } else {
-                // who is party to it does not count, nor who left the board
-                let board: Vec<_> = Board::<T>::get()
-                    .into_iter()
-                    .filter(|member| !case.parties.contains(member))
-                    .collect();
-                let votes = case
-                    .votes
-                    .iter()
-                    .filter(|(member, _)| board.contains(member))
-                    .filter_map(|(_, said)| *said)
-                    .collect();
-                (votes, board.len())
+                tally(&votes, board.len(), case.answers)
             };
-            let Some(answer) = tally(&votes, seats, case.answers) else {
+            let Some(answer) = answer else {
                 Cases::<T>::insert(&subject, case);
                 return Ok(());
             };
+            Self::decided(subject, &case, answer, &votes, board.len())
+        }
+
+        /// Carries the decision out; the case is over.
+        fn decided(
+            subject: SubjectOf<T>,
+            case: &CaseOf<T>,
+            answer: u8,
+            votes: &[u8],
+            seats: usize,
+        ) -> DispatchResult {
             // Refused, for example while the ledger catches up after a halt:
             // the answer is not taken, and whoever gave it sends it again.
             T::Subjects::carry_out(&subject, answer, case.file)?;
-            Self::close(&subject, &case);
+            Self::close(&subject, case);
             if let Subject::Offer(hash) = &subject {
                 Offers::<T>::insert(hash, answer);
             }
@@ -857,7 +1060,7 @@ pub mod pallet {
                 answer,
                 along: u32::try_from(along).unwrap_or(u32::MAX),
                 seats: u32::try_from(seats).unwrap_or(u32::MAX),
-                jury,
+                jury: case.seats > 0,
             });
             Ok(())
         }
@@ -900,7 +1103,9 @@ pub mod pallet {
                 Cases::<T>::insert(&subject, case);
                 return;
             }
-            if case.votes.len() < usize::from(case.seats)
+            // Also when everybody answered and the trustees opened nothing.
+            if Self::all_answered(&case)
+                || case.votes.len() < usize::from(case.seats)
                 || case.round >= rules.redraws
                 || now >= case.last
             {

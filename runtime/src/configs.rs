@@ -602,6 +602,7 @@ impl pallet_capita_deciders::Config for Runtime {
     type Rules = DecidersRules;
     type Subjects = crate::deciders::Quarrels;
     type Members = crate::deciders::Jurors;
+    type Trustees = crate::deciders::SecretBallot;
     type ShiftNow = crate::deciders::ShiftNow;
     /// Offene Frage: E1 – who governs; root on the test chains.
     type AuthorityOrigin = EnsureRoot<AccountId>;

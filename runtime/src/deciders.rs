@@ -21,6 +21,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
+use capita_ballot::Point;
 use capita_core::account::AccountStatus;
 use capita_core::escrow::{Stage as SaleStage, Verdict as SaleVerdict};
 use capita_core::types::AccountId as CoreId;
@@ -30,12 +31,13 @@ use capita_rules::alpha;
 use frame_support::dispatch::GetDispatchInfo as _;
 use frame_support::weights::Weight;
 use frame_system::RawOrigin;
+use pallet_capita_ballot::CouncilState;
 use pallet_capita_deciders::{Look, Rules, Shift, Subject};
 use sp_runtime::{DispatchError, DispatchResult};
 
 use crate::configs::ShiftBlocks;
 use crate::{
-    AccountId, Capita, Credential, Deciders, Market, Runtime, RuntimeCall, RuntimeOrigin, Works,
+    AccountId, Ballot, Capita, Credential, Deciders, Market, Runtime, RuntimeCall, RuntimeOrigin, Works,
     SLOT_DURATION,
 };
 
@@ -54,6 +56,7 @@ pub fn rules() -> Rules {
         seats: alpha::DECIDERS_JURY_SEATS,
         answer_within: shifts(alpha::DECIDERS_ANSWER_WITHIN.secs()),
         wait_for_lot: shifts(alpha::DECIDERS_WAIT_FOR_LOT.secs()),
+        count_within: shifts(alpha::DECIDERS_COUNT_WITHIN.secs()),
         redraws: alpha::DECIDERS_REDRAWS,
         min_secrets: alpha::DECIDERS_FEWEST_SECRETS,
         draws_per_shift: alpha::DECIDERS_DRAWS_PER_SHIFT,
@@ -231,6 +234,39 @@ pub fn quarrels(who: &AccountId, call: &RuntimeCall) -> bool {
                     .is_some_and(|look| look.parties.iter().any(|p| Jurors::person(p) == person))
         }
         _ => false,
+    }
+}
+
+/// The trustees of the secret ballot open the sum of a jury's answers too
+/// (ADR 0196): the council standing ready when the case was opened.
+pub struct SecretBallot;
+
+impl pallet_capita_deciders::Trustees<AccountId> for SecretBallot {
+    fn chain() -> [u8; 32] {
+        Ballot::chain()
+    }
+
+    fn ready() -> Option<(u32, Point)> {
+        let council = Ballot::ready_council()?;
+        let key = pallet_capita_ballot::Councils::<Runtime>::get(council)?.key?;
+        Some((council, key))
+    }
+
+    fn needed(council: u32) -> Option<u16> {
+        pallet_capita_ballot::Councils::<Runtime>::get(council)
+            .filter(|c| c.state == CouncilState::Ready)
+            .map(|c| c.threshold)
+    }
+
+    fn trustee(council: u32, who: &AccountId) -> Option<(u16, Point)> {
+        let c = pallet_capita_ballot::Councils::<Runtime>::get(council)?;
+        let slot = c.trustees.iter().position(|trustee| trustee == who)?;
+        let number = u16::try_from(slot).ok()?.checked_add(1)?;
+        if !Ballot::left_in(&c).contains(&number) {
+            return None;
+        }
+        let share = pallet_capita_ballot::ShareKeys::<Runtime>::get(council, number)?;
+        Some((number, share))
     }
 }
 

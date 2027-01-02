@@ -948,6 +948,8 @@ pub struct DecidersRules {
     pub answer_within: Rule<Span>,
     /// How long a free seat waits for a lot.
     pub wait_for_lot: Rule<Span>,
+    /// How long the trustees have to open the sum of a jury's answers.
+    pub count_within: Rule<Span>,
     /// Rounds in which silent members are replaced.
     pub redraws: Rule<u8>,
     /// Secrets opened in a shift that make a lot.
@@ -2447,6 +2449,7 @@ impl RuleSet {
         let times = [
             ("deciders.answer_within", d.answer_within.value.0.secs()),
             ("deciders.wait_for_lot", d.wait_for_lot.value.0.secs()),
+            ("deciders.count_within", d.count_within.value.0.secs()),
         ];
         for (key, secs) in times {
             if !(6 * 3600..=60 * 86_400).contains(&secs) {
@@ -2455,11 +2458,12 @@ impl RuleSet {
         }
         // A complaint nobody decided goes back to the buyer: the last round
         // must end before, and leave the board a week.
-        let round = times
-            .iter()
-            .fold(0_u64, |sum, (_, secs)| sum.saturating_add(*secs));
-        let all = round
+        // The trustees count once, after the last round.
+        let [answer, lot, count] = times.map(|(_, secs)| secs);
+        let all = answer
+            .saturating_add(lot)
             .saturating_mul(u64::from(d.redraws.value).saturating_add(1))
+            .saturating_add(count)
             .saturating_add(7 * 86_400);
         // Also while it is off: a chain looks as far back at every shift.
         if all > 90 * 86_400 {
@@ -3855,6 +3859,11 @@ impl RuleSet {
                 "deciders.wait_for_lot",
                 &d.wait_for_lot,
                 d.wait_for_lot.value.to_string(),
+            ),
+            value(
+                "deciders.count_within",
+                &d.count_within,
+                d.count_within.value.to_string(),
             ),
             value("deciders.redraws", &d.redraws, d.redraws.value.to_string()),
             value(
