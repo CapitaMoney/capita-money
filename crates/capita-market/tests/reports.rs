@@ -338,10 +338,7 @@ async fn false_reports_are_refused() {
     let (to, key) = (dora.member.account, desk.box_key);
     let bad = |code: &str| Err(code.to_owned());
     // another hand than the slip names
-    assert_eq!(
-        put(signed(NOW), [5; 32], to, key).await,
-        bad("signature")
-    );
+    assert_eq!(put(signed(NOW), [5; 32], to, key).await, bad("signature"));
     // somebody who decides nothing; a desk that is not theirs
     assert_eq!(
         put(signed(NOW), [6; 32], account(1), key).await,
@@ -354,22 +351,13 @@ async fn false_reports_are_refused() {
     // not signed by the account
     let mut false_slip = signed(NOW);
     false_slip.by = account(2);
-    assert_eq!(
-        put(false_slip, [6; 32], to, key).await,
-        bad("key")
-    );
+    assert_eq!(put(false_slip, [6; 32], to, key).await, bad("key"));
     let mut false_slip = signed(NOW);
     false_slip.digest = [8; 32];
-    assert_eq!(
-        put(false_slip, [6; 32], to, key).await,
-        bad("signature")
-    );
+    assert_eq!(put(false_slip, [6; 32], to, key).await, bad("signature"));
     let mut false_slip = signed(NOW);
     false_slip.proof = Some(Proof::Ed25519(hand.sign(b"no").to_bytes()));
-    assert_eq!(
-        put(false_slip, [6; 32], to, key).await,
-        bad("signature")
-    );
+    assert_eq!(put(false_slip, [6; 32], to, key).await, bad("signature"));
     // too old, or from tomorrow
     let old = signed(NOW - 91 * DAY);
     assert_eq!(put(old, [6; 32], to, key).await, bad("expired"));
