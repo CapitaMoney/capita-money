@@ -42,7 +42,7 @@ impl Draft {
         Slip {
             at: self.at,
             by: self.by,
-            signer: self.signer.clone(),
+            signer: self.signer,
             hand: SigningKey::from_bytes(&self.hand)
                 .verifying_key()
                 .to_bytes(),

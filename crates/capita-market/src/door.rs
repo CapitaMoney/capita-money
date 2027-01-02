@@ -1554,7 +1554,7 @@ fn about_text(about: &report::Subject) -> Value {
 fn hex_of(text: &str) -> Result<Vec<u8>, Problem> {
     let bad = || app("not bytes");
     let text = text.trim_start_matches("0x");
-    if text.len() % 2 != 0 || !text.is_ascii() {
+    if !text.len().is_multiple_of(2) || !text.is_ascii() {
         return Err(bad());
     }
     let digits = text.as_bytes().chunks_exact(2);

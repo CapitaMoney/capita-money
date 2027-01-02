@@ -85,14 +85,17 @@ pub struct Phone<T, K> {
     /// Words about a quarrel this phone has given to a host since it was
     /// opened, and when.
     handed: Mutex<BTreeMap<Handed, u64>>,
-    /// Reports this phone has given to a host since it was opened: the host,
-    /// the report, for whom, and the box it is sealed to.
-    told: Mutex<BTreeSet<([u8; 32], Hash, Account, [u8; 32])>>,
+    /// Reports this phone has given to a host since it was opened.
+    told: Mutex<BTreeSet<Told>>,
 }
 
 /// Which words went where: host, case, words, for whom, and the box they are
 /// sealed to.
 type Handed = ([u8; 32], crate::hearing::Subject, Hash, Account, [u8; 32]);
+
+/// Which report went where: host, report, for whom, and the box it is sealed
+/// to.
+type Told = ([u8; 32], Hash, Account, [u8; 32]);
 
 fn lock_it<V>(m: &Mutex<V>) -> std::sync::MutexGuard<'_, V> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
