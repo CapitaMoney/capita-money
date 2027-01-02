@@ -44,6 +44,8 @@ pub const MAX_PASSED: usize = MAX_WORDS + 1024;
 pub const MOST_PASSED: usize = 7 * 15;
 
 /// What is to be decided, as `pallet-capita-deciders` writes it.
+// the derived encoding casts the variant's index to a byte
+#[allow(clippy::cast_possible_truncation)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Encode, Decode)]
 pub enum Subject {
     /// The complaint about a sale.
