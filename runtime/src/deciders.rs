@@ -37,8 +37,8 @@ use sp_runtime::{DispatchError, DispatchResult};
 
 use crate::configs::ShiftBlocks;
 use crate::{
-    AccountId, Ballot, Capita, Credential, Deciders, Market, Runtime, RuntimeCall, RuntimeOrigin, Works,
-    SLOT_DURATION,
+    AccountId, Ballot, Capita, Credential, Deciders, Market, Runtime, RuntimeCall, RuntimeOrigin,
+    Works, SLOT_DURATION,
 };
 
 /// The rules of `deciders.*` in `rules/alpha.toml`; times in whole shifts.

@@ -14,10 +14,15 @@
 //! Who decides, on the whole ledger (ADR 0191): a jury drawn with the
 //! secrets the writers' nodes really sent, and the board.
 
+use capita_ballot::jury::{make, JuryContext};
+use capita_ballot::trustee::side::partials;
+use capita_ballot::Point;
 use capita_core::escrow::{Delivery, Stage};
 use capita_core::types::{Amount, Date};
+use curve25519_dalek::constants::RISTRETTO_BASEPOINT_POINT as G;
+use curve25519_dalek::scalar::Scalar;
 use frame_support::BoundedVec;
-use pallet_capita_deciders::{Call, Cases, Rules, Sits, Subject};
+use pallet_capita_deciders::{Ballots, Call, Cases, Rules, Sits, Subject};
 use pallet_capita_market::Call as Trade;
 
 use super::market::{act, cents_of, raw, spendable};
@@ -98,6 +103,79 @@ fn shift(n: u32) {
     Deciders::do_try_state().unwrap();
 }
 
+/// Trustees of the secret ballot, as if they had just made their key: three
+/// of five open a sum. How they make it: `tests.rs`, the secret ballot.
+const TRUSTEES: core::ops::RangeInclusive<u8> = 101..=105;
+
+fn share(number: u16) -> Scalar {
+    let x = Scalar::from(u64::from(number));
+    Scalar::from(5_u64) + Scalar::from(7_u64) * x + Scalar::from(11_u64) * x * x
+}
+
+fn a_council_stands() {
+    let public = |secret: Scalar| Point::of(&(secret * G));
+    let all: Vec<AccountId> = TRUSTEES.map(|n| AccountId::from([n; 32])).collect();
+    let flags = BoundedVec::truncate_from(vec![true; 5]);
+    pallet_capita_ballot::Councils::<Runtime>::insert(
+        0,
+        pallet_capita_ballot::Council {
+            trustees: BoundedVec::truncate_from(all),
+            threshold: 3,
+            box_keys: BoundedVec::truncate_from(vec![None; 5]),
+            dealt: flags.clone(),
+            checked: flags,
+            out: BoundedVec::truncate_from(vec![None; 5]),
+            state: pallet_capita_ballot::CouncilState::Ready,
+            step_ends: 0,
+            key: Some(public(Scalar::from(5_u64))),
+        },
+    );
+    pallet_capita_ballot::NextCouncil::<Runtime>::put(1);
+    for number in 1..=5 {
+        pallet_capita_ballot::ShareKeys::<Runtime>::insert(0, number, public(share(number)));
+    }
+}
+
+/// Fixed, so that a test that fails fails again.
+fn dice() -> rand_chacha::ChaCha20Rng {
+    rand_chacha::rand_core::SeedableRng::seed_from_u64(97)
+}
+
+/// What the phone of somebody drawn sends.
+fn sealed(n: u8, subject: &Subject<AccountId>, said: u8) -> Call<Runtime> {
+    let case = Cases::<Runtime>::get(subject).unwrap();
+    let juror = raw(n);
+    let context = JuryContext {
+        scope: Deciders::scope(subject, &case),
+        key: Ballots::<Runtime>::get(subject).unwrap().key,
+        answers: case.answers,
+        juror: &juror,
+    };
+    Call::answer_sealed {
+        subject: subject.clone(),
+        answer: make::answer(&context, said, &mut dice()).unwrap(),
+    }
+}
+
+/// A trustee opens their part of the sum.
+fn counts(number: u16, subject: &Subject<AccountId>) -> DispatchResult {
+    let case = Cases::<Runtime>::get(subject).unwrap();
+    let parts = partials(
+        &Deciders::scope(subject, &case),
+        number,
+        &share(number),
+        &Ballots::<Runtime>::get(subject).unwrap().sum,
+        &mut dice(),
+    )
+    .unwrap();
+    let who = AccountId::from([100 + u8::try_from(number).unwrap(); 32]);
+    Deciders::count(
+        RuntimeOrigin::signed(who),
+        subject.clone(),
+        BoundedVec::truncate_from(parts),
+    )
+}
+
 fn who_sits(subject: &Subject<AccountId>) -> Vec<u8> {
     let case = Cases::<Runtime>::get(subject).expect("the case is open");
     let of = |who: &AccountId| PEOPLE.into_iter().find(|n| device(*n).2 == *who);
@@ -142,6 +220,7 @@ fn a_jury_drawn_from_the_members_decides_a_complaint() {
         assert!(act(BUYER, open()).is_err());
         let board = vec![Alice.to_account_id()].try_into().unwrap();
         assert_ok!(Deciders::set_board(RuntimeOrigin::root(), board));
+        a_council_stands();
         // a stranger opens nothing
         assert!(act(23, open()).is_err());
         assert_ok!(act(BUYER, open()));
@@ -161,16 +240,25 @@ fn a_jury_drawn_from_the_members_decides_a_complaint() {
 
         let number = 2 * HOURS + 2;
         start_block(number, u64::from(number) * 6);
-        let say = |answer| Call::answer {
+        assert!(act(BUYER, sealed(BUYER, &sale, 1)).is_err());
+        let open = Call::answer {
             subject: sale.clone(),
-            answer: Some(answer),
+            answer: Some(1),
         };
-        assert!(act(BUYER, say(1)).is_err());
-        assert_ok!(act(five[0], say(2)));
-        assert_ok!(act(five[1], say(0)));
-        assert_ok!(act(five[2], say(1)));
+        assert!(act(five[0], open).is_err());
+        for (n, said) in five.iter().zip([2, 0, 1, 1, 1]) {
+            assert_ok!(act(*n, sealed(*n, &sale, said)));
+        }
+        // Everybody has answered, and nobody knows what.
+        let case = Cases::<Runtime>::get(&sale).unwrap();
+        assert!(case
+            .votes
+            .iter()
+            .all(|(_, said)| *said == Some(pallet_capita_deciders::ANSWERED)));
+        assert_ok!(counts(1, &sale));
+        assert_ok!(counts(4, &sale));
         assert_eq!(spendable(BUYER), mine - 100);
-        assert_ok!(act(five[3], say(1)));
+        assert_ok!(counts(5, &sale));
         // the buyer has it back, and nothing stands on the seller's record
         assert_eq!(spendable(BUYER), mine);
         let sale = pallet_capita_market::Purchases::<Runtime>::get(0).unwrap();
@@ -476,6 +564,7 @@ fn the_rules_of_the_alpha_open_no_case() {
         assert!(!alpha.on);
         assert_eq!((alpha.jury_from, alpha.seats), (1_000, 5));
         assert_eq!((alpha.answer_within, alpha.wait_for_lot), (168, 48));
+        assert_eq!(alpha.count_within, 72);
         start_block(1, 6);
         assert_noop!(
             Deciders::open(
@@ -584,7 +673,12 @@ fn the_app_reads_cases_as_the_ledger_writes_them() {
         answers: 3,
         seats: 5,
         round: 1,
-        votes: vec![(who(6), None), (who(7), Some(2))].try_into().unwrap(),
+        votes: vec![
+            (who(6), None),
+            (who(7), Some(pallet_capita_deciders::ANSWERED)),
+        ]
+        .try_into()
+        .unwrap(),
         free_since: 6,
         due: 400,
         last: 500,
@@ -595,6 +689,11 @@ fn the_app_reads_cases_as_the_ledger_writes_them() {
         votes: BoundedVec::new(),
         by: None,
         ..case.clone()
+    };
+    let ballot = pallet_capita_deciders::Sealed {
+        council: 300,
+        key: Point::of(&G),
+        sum: BoundedVec::truncate_from(capita_ballot::jury::empty(3)),
     };
     let list = |n: &[u8]| n.iter().map(|n| who(*n)).collect::<Vec<_>>();
     let made = json!({
@@ -614,12 +713,16 @@ fn the_app_reads_cases_as_the_ledger_writes_them() {
         },
         "case": hex(&case.encode()),
         "boards": hex(&boards.encode()),
+        "ballot": hex(&ballot.encode()),
         "said": hex(&vec![(who(1), [3_u8; 32])].encode()),
         "board": hex(&list(&[1, 2]).encode()),
         "at": {
             "board": hex(&Board::<Runtime>::hashed_key()),
             "sits": hex(&Sits::<Runtime>::hashed_key_for(who(1))),
             "said": hex(&Said::<Runtime>::hashed_key_for(&sale)),
+            "ballots": hex(&frame_support::storage::storage_prefix(b"Deciders", b"Ballots")),
+            "ballot": hex(&Ballots::<Runtime>::hashed_key_for(&sale)),
+            "opened": hex(&pallet_capita_deciders::Opened::<Runtime>::hashed_key_for(&sale, 300)),
             "offer": hex(&Offers::<Runtime>::hashed_key_for([5; 32])),
             "shift": hex(&pallet_capita_writers::CurrentShift::<Runtime>::hashed_key()),
         },

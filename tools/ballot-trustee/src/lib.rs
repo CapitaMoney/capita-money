@@ -207,6 +207,28 @@ pub mod at {
         .concat()
     }
 
+    /// `Deciders::Cases(subject)`
+    #[must_use]
+    pub fn case(subject: &[u8]) -> Vec<u8> {
+        [
+            twox128(b"Deciders"),
+            twox128(b"Cases"),
+            blake2_128_concat(subject),
+        ]
+        .concat()
+    }
+
+    /// `Deciders::Ballots(subject)`: the sealed answers of a jury.
+    #[must_use]
+    pub fn jury_ballot(subject: &[u8]) -> Vec<u8> {
+        [
+            twox128(b"Deciders"),
+            twox128(b"Ballots"),
+            blake2_128_concat(subject),
+        ]
+        .concat()
+    }
+
     /// `Timestamp::Now`: the chain's clock, in milliseconds.
     #[must_use]
     pub fn now() -> Vec<u8> {
@@ -730,6 +752,60 @@ pub fn count(
     };
     let data = call(calls::DECRYPT, (poll, digest, mine, counts.clone()));
     Ok((me, data, counts))
+}
+
+/// Index of the pallet of those who decide quarrels, and of its call
+/// `count(subject, partials)`.
+pub const DECIDERS: u8 = 43;
+/// See [`DECIDERS`].
+pub const COUNT_JURY: u8 = 7;
+
+/// A case as far as the trustees need it (`pallet_capita_deciders::Case`).
+#[derive(Clone, Debug, Decode, PartialEq, Eq)]
+struct JuryCase {
+    opened: u32,
+    places: u32,
+    file: [u8; 32],
+    parties: Vec<[u8; 32]>,
+    answers: u8,
+    seats: u8,
+    round: u8,
+    votes: Vec<([u8; 32], Option<u8>)>,
+}
+
+/// This trustee's part of the sum of a jury's answers (ADR 0196); `subject`
+/// as the ledger writes it. Answers the secrets (with the share) and the
+/// call data.
+///
+/// Only once everybody on the jury has answered: the sum of fewer, or that of
+/// one, would show what somebody said, and a part once made works for
+/// whoever gets hold of it, also if the ledger refuses the call.
+pub fn jury(
+    chain: &dyn Chain,
+    me: &Secrets,
+    subject: &[u8],
+    rng: &mut (impl rand_core::RngCore + rand_core::CryptoRng),
+) -> Result<(Secrets, Vec<u8>), Fail> {
+    let case: JuryCase = read(chain, &at::case(subject), "case")?;
+    if case.seats == 0
+        || case.votes.len() != usize::from(case.seats)
+        || case.votes.iter().any(|(_, said)| said.is_none())
+    {
+        return Err("not everybody on this jury has answered".into());
+    }
+    let (council, _key, sum): (u32, Point, Vec<Ciphertext>) =
+        read(chain, &at::jury_ballot(subject), "answers of this jury")?;
+    if council != me.council {
+        return Err("this jury belongs to another council".into());
+    }
+    let me = share(chain, me)?;
+    let x = me.share.ok_or("no share")?.decode().map_err(fail)?;
+    let scope = capita_ballot::jury::scope(&chain.genesis()?, subject, case.opened);
+    let mine = side::partials(&scope, me.index, &x, &sum, rng).map_err(fail)?;
+    let mut out = vec![DECIDERS, COUNT_JURY];
+    out.extend_from_slice(subject);
+    mine.encode_to(&mut out);
+    Ok((me, out))
 }
 
 /// Where a council stands, in lines for the trustee.

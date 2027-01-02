@@ -311,7 +311,7 @@ pub mod pallet {
 
     /// The form of the stored records; [`crate::migrations`] brings older
     /// ones to it.
-    pub const STORAGE_VERSION: StorageVersion = StorageVersion::new(1);
+    pub const STORAGE_VERSION: StorageVersion = StorageVersion::new(2);
 
     #[pallet::pallet]
     #[pallet::storage_version(STORAGE_VERSION)]
@@ -973,7 +973,12 @@ pub mod pallet {
         }
 
         /// The board decides from here on, anew.
-        fn to_board(rules: &Rules, now: Shift, subject: SubjectOf<T>, mut case: CaseOf<T>) {
+        pub(crate) fn to_board(
+            rules: &Rules,
+            now: Shift,
+            subject: SubjectOf<T>,
+            mut case: CaseOf<T>,
+        ) {
             Self::free(&case);
             Self::forget_answers(&subject);
             Waiting::<T>::remove(case.free_since, &subject);

@@ -422,6 +422,26 @@ fn without_trustees_there_is_no_jury_and_when_they_open_nothing_the_board_decide
 }
 
 #[test]
+fn a_jury_of_before_the_secret_gives_way_to_the_board() {
+    use frame_support::traits::UncheckedOnRuntimeUpgrade as _;
+    run(|| {
+        assert_ok!(open(BUYER, &SALE));
+        shifts(2);
+        let drawn = jury();
+        // as it stood before: one has answered, for everybody to read
+        Cases::<Test>::mutate(SALE, |case| case.as_mut().unwrap().votes[0].1 = Some(2));
+        Ballots::<Test>::remove(SALE);
+        crate::migrations::NoOpenJury::<Test>::on_runtime_upgrade();
+        let case = Cases::<Test>::get(SALE).unwrap();
+        assert_eq!((case.seats, case.votes.len()), (0, 0));
+        assert!(drawn.iter().all(|who| !Sits::<Test>::contains_key(who)));
+        assert_ok!(answer(51, Some(0)));
+        assert_ok!(answer(52, Some(0)));
+        assert_eq!(done(), vec![(SALE, 0)]);
+    });
+}
+
+#[test]
 fn without_a_chance_the_board_takes_over() {
     run(|| {
         assert_ok!(open(BUYER, &SALE));

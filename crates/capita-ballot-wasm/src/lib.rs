@@ -32,11 +32,13 @@
 //! | `petition` | the same, and `root`, `leaves`, `topic`, `title`, `text` (to open), `random` (32 bytes) | `nullifier`, `call` (bytes of `petition.open` or `petition.sign`) |
 //! | `ratings` | `genesis`, `month`, `report` (hex, from the chat's `ratingsDue`), `secret`, `root`, `leaves`, `random` (32 bytes) | `nullifier`, `call` (bytes of `ratings.report`), ADR 0173 |
 //! | `verify` | `context`, `ballot`, `previous`, `key` | `true` |
+//! | `jury` | `genesis`, `subject` (as the ledger writes it, hex), `opened`, `key`, `answers`, `juror` (32 bytes), `said`, `random` (32 bytes) | `call` (bytes of `deciders.answer_sealed`): the secret answer of somebody drawn, ADR 0196 |
 //! | `trustee` | `step`, `genesis`, `store`, `secrets`, `council`, `index`, `poll`, `random` (32 bytes) | `secrets`, `call`, `complaints`, `counts` |
 //!
 //! `trustee` runs one step of a trustee of a council (`capita-trustee`, the
 //! same code as the command line tool): `join`, `deal`, `check`, `answer`,
-//! `close`, `share`, `count`. `store` is the chain as the app read it –
+//! `close`, `share`, `count`, and `jury` (with `subject`): the part of the sum
+//! of a jury's answers. `store` is the chain as the app read it –
 //! storage values by address, hex – and `genesis` the first block's hash;
 //! `secrets` is what the trustee keeps (the answer's `secrets` replaces
 //! it). `call` is null when there is nothing to send (`answer` without an
@@ -53,10 +55,11 @@ use std::sync::Mutex;
 
 use capita_ballot::ballot::make::{ballot, nullifier_of, Vote, Voter};
 use capita_ballot::census::{commitment, nullifier, path_and_root, poseidon, secret_from};
+use capita_ballot::jury;
 use capita_ballot::petition;
 use capita_ballot::ratings;
 use capita_ballot::snark::prove::proving_key;
-use capita_ballot::{Ballot, Ciphertext, Field32, Groth16Poseidon, PollContext};
+use capita_ballot::{Ballot, Ciphertext, Field32, Groth16Poseidon, Point, PollContext};
 use codec::Encode;
 use rand_chacha::rand_core::SeedableRng;
 use serde::Deserialize;
@@ -72,6 +75,11 @@ pub const CAST: u8 = 7;
 pub const PETITIONS: u8 = 32;
 /// Index of the pallet of the ratings; its call `report` is 0.
 pub const RATINGS: u8 = 42;
+/// Index of the pallet of those who decide quarrels, and of its call
+/// `answer_sealed`.
+pub const DECIDERS: u8 = 43;
+/// See [`DECIDERS`].
+pub const ANSWER_SEALED: u8 = 6;
 /// Bytes of a report (`capita_ratings::REPORT_BYTES`).
 const REPORT: usize = 72;
 /// Depth of the census of the keys this module is built for.
@@ -276,6 +284,36 @@ fn ratings_call(r: RatingsReq) -> Result<Value, String> {
     Ok(json!({ "nullifier": nullifier, "call": hex(&call) }))
 }
 
+/// To answer as somebody drawn.
+#[derive(Deserialize)]
+struct JuryReq {
+    genesis: String,
+    subject: String,
+    opened: u32,
+    key: Point,
+    answers: u8,
+    juror: String,
+    said: u8,
+    random: String,
+}
+
+fn jury_call(r: &JuryReq) -> Result<Value, String> {
+    let subject = capita_trustee::unhex(&r.subject)?;
+    let juror = unhex::<32>(&r.juror)?;
+    let context = jury::JuryContext {
+        scope: jury::scope(&unhex::<32>(&r.genesis)?, &subject, r.opened),
+        key: r.key,
+        answers: r.answers,
+        juror: &juror,
+    };
+    let mut rng = rand_chacha::ChaCha20Rng::from_seed(unhex::<32>(&r.random)?);
+    let answer = jury::make::answer(&context, r.said, &mut rng).map_err(|e| format!("{e:?}"))?;
+    let mut call = vec![DECIDERS, ANSWER_SEALED];
+    call.extend_from_slice(&subject);
+    answer.encode_to(&mut call);
+    Ok(json!({ "call": hex(&call) }))
+}
+
 #[derive(Deserialize)]
 struct CastReq {
     poll: u32,
@@ -296,6 +334,9 @@ struct TrusteeReq {
     index: u16,
     #[serde(default)]
     poll: u32,
+    /// What the case of a jury is about, as the ledger writes it.
+    #[serde(default)]
+    subject: String,
     #[serde(default)]
     random: Option<String>,
 }
@@ -313,7 +354,7 @@ fn trustee(r: TrusteeReq) -> Result<Value, String> {
     let mut rng = rand_chacha::ChaCha20Rng::from_seed(unhex::<32>(
         r.random.as_deref().unwrap_or(&"00".repeat(32)),
     )?);
-    if r.random.is_none() && matches!(r.step.as_str(), "join" | "deal" | "count") {
+    if r.random.is_none() && matches!(r.step.as_str(), "join" | "deal" | "count" | "jury") {
         return Err("this step needs 32 random bytes".into());
     }
     let me = || r.secrets.clone().ok_or("no secrets of this trustee");
@@ -340,6 +381,10 @@ fn trustee(r: TrusteeReq) -> Result<Value, String> {
         "count" => {
             let (secrets, c, counts) = t::count(&chain, &me()?, r.poll, &mut rng)?;
             json!({ "secrets": secrets, "call": call(&c), "counts": counts })
+        }
+        "jury" => {
+            let (secrets, c) = t::jury(&chain, &me()?, &t::unhex(&r.subject)?, &mut rng)?;
+            json!({ "secrets": secrets, "call": call(&c) })
         }
         other => return Err(format!("unknown trustee step {other}")),
     })
@@ -379,6 +424,7 @@ fn op(name: &str, request: &str) -> Result<Value, String> {
             r.commitment.encode_to(&mut call);
             Ok(json!({ "call": hex(&call) }))
         }
+        "jury" => jury_call(&serde_json::from_str(request).map_err(parse)?),
         "nullifier" => {
             let r: NullifierReq = serde_json::from_str(request).map_err(parse)?;
             let secret = r.secret.decode().map_err(|e| format!("{e:?}"))?;
