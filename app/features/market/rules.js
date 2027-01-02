@@ -47,6 +47,8 @@ export const RULES = Object.freeze({
   guards: Object.freeze([]),
   /** From what age an offer is fit to be seen: the marks there are (`safety.ages`). */
   ages: Object.freeze([0, 6, 12, 16, 18]),
+  /** Reports (`safety.report*`): the longest explanation, a day, kept by a host, days they can be read. */
+  reports: Object.freeze({ chars: 1000, perDay: 5, waiting: 10000, days: 90 }),
   /** Paid on top of the price for packing and posting, in cents (`market.postage.effort_fee`). */
   effortFee: 300,
   /** The 1-cent corner (`market.corner.*`, ADR 0153): place n costs at most n steps. */

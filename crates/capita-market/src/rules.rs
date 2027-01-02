@@ -5,6 +5,7 @@
 
 use crate::banned::Pattern;
 use crate::countries::Line;
+use crate::report::ReportRules;
 
 /// The values of the 1-cent corner (`market.corner.*`, ADR 0153).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +87,8 @@ pub struct MarketRules {
     pub corner: CornerRules,
     /// `market.tickets.*`.
     pub tickets: TicketRules,
+    /// `safety.report*`.
+    pub reports: ReportRules,
     /// `market.escrow.keep_ended`: so many seconds after its end the ledger
     /// forgets a sale, but for one that was given back: that one at once.
     pub keep_ended: u64,
@@ -149,6 +152,7 @@ impl MarketRules {
                 step: m.corner.step.value.0.cents(),
                 seller_file_bytes: u64::from(m.corner.seller_file_bytes.value),
             },
+            reports: ReportRules::read(set),
             keep_ended: m.escrow.keep_ended.value.0.secs(),
             tickets: TicketRules {
                 longest: u16::try_from(longest).map_err(|e| e.to_string())?,

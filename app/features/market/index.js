@@ -100,7 +100,8 @@ export function install(core) {
     button.onclick = async () => { const { title, about, text } = what; bus.emit("cases.open", { subject, title, about, text: await text?.().catch(() => "") ?? "" }).catch(() => {}); };
   }
   // The words about a quarrel, sealed to those who decide (ADR 0196): the module does it, features/cases asks.
-  bus.on("market.hearing", async () => ({ ...(await engine()).hearing, plain: ctx.look.plain }));
+  // So it is with reports for the board (features/report).
+  bus.on("market.hearing", async () => { const e = await engine(); return { ...e.hearing, reports: e.reports, plain: ctx.look.plain }; });
   const ctx = {
     hidden, reportMenu, quarrel,
     core, engine, home, open, level,

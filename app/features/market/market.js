@@ -10,10 +10,11 @@
 // "unknown-offer" (another phone of the seller made it), "no-key" (another phone of the seller has the key of the work), "elsewhere" (another window has the market open), "no-place" (nobody says
 // where the offers are), "no-id" and "no-email" (what the seller has to show first), "in-corner" (only who has shown an ID takes a work out of the corner) and "refused" (the ledger did not do it).
 import * as C from "../../chain/calls.js";
-import { fromHex, hex, proofBytes } from "../../chain/keys.js";
+import { concat, fromHex, hex, proofBytes } from "../../chain/keys.js";
 import * as P from "../../chain/price.js";
 import { alone, module as load } from "../../chain/peers.js";
 import * as M from "../../chain/market.js";
+import * as Q from "../../chain/deciders.js";
 import { RULES } from "./rules.js";
 import { dropMarkets, openStore } from "./store.js";
 import { small } from "./photo.js";
@@ -728,6 +729,39 @@ export function market({ D, store, home = async () => "", module = load, db: ope
       desk: () => read("hearingDesk", me()),
       write: (w) => ask("writeWords", me(), JSON.stringify(w)),
       look: (subject) => read("hearing", me(), JSON.stringify(subject)),
+      /** What the own offer of this item (or any offer one sees) is called, or null. */
+      title: async (item) => (await read("own", me())).find((o) => o.offer.id === item)?.offer.title ?? null,
+    }),
+    /** Reports on their way to the board (ADR 0196; features/report writes them, features/cases reads them). */
+    reports: Object.freeze({
+      /** So many members the board has; without any, nobody reads a report. */
+      board: async () => Q.decodeBoard(await D.read(Q.at.board())).length,
+      /** { draft, challenge }: what the account's key has to sign. `r`: { about, cause, words }. */
+      write: async (r) => JSON.parse(await ask("writeReport", me(), JSON.stringify(r), hex(D.keyRaw()))),
+      /** { board, noDesk, reached }: to whom it came. May be repeated. */
+      tell: (draft, proof) => read("tellReport", draft, proof),
+      /** For a member of the board: what was reported, the most pressing first. */
+      all: () => read("reports", me()),
+      /** What the board decided about an offer: 1 taken down, 0 it stays, null nothing. */
+      decided: async (hash) => Q.decodeOutcome(await D.read(Q.at.offer(hash))),
+      /** A registered work: { seller, stolen, number (of the open report), held } or null. */
+      async work(item) {
+        const [w, n] = await Promise.all([D.read(M.at.work(fromHex(item))).then(M.decodeWork), D.read(M.at.reportOf(fromHex(item)))]);
+        const number = n ? M.decodeNumber(n) : null;
+        return w && { ...w, number, held: number === null ? null : M.decodeCase(await D.read(M.at.works(number))) };
+      },
+      /** Says on the ledger that a registered work is not its seller's. Answers the number of the case. */
+      async steal(item, words) {
+        const salt = crypto.getRandomValues(new Uint8Array(32));
+        const reason = new Uint8Array(await crypto.subtle.digest("SHA-256", concat(salt, enc.encode(words))));
+        const mine = await D.read(M.at.first(fromHex(me()))).then((b) => (b ? hex(b) : me()));
+        return act(M.report(fromHex(item), null, reason), "Report", async () => { const w = await this.work(item); return w?.held?.finder === mine ? { number: w.number, due: w.held.due } : null; });
+      },
+      /** What a finder still gets for a case: { left (cents), full (others may have pushed it out) }, left null: nothing there. */
+      async reward(seller, number) {
+        const all = M.decodeRewards(await D.read(M.at.rewards(fromHex(seller))));
+        return { left: all.find((r) => r.case === number)?.left ?? null, full: all.length >= M.MOST_REWARDS };
+      },
     }),
     /** Not sent in time: the Capita are free again. */
     async cancel(order, known = null) {

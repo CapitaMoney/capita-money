@@ -1221,14 +1221,14 @@ pub struct SafetyRules {
     pub outside_alike: Rule<Percent>,
     /// Most questions a second.
     pub outside_per_second: Rule<u32>,
-    /// Who decides about reported offers: `none`, `guards`.
-    pub deciders: Rule<String>,
     /// Longest explanation in a report.
     pub report_chars: Rule<u32>,
     /// Reports one person may send a day.
     pub reports_per_day: Rule<u32>,
-    /// Offers that may wait for a decision.
+    /// Reports a host keeps for the board at a time.
     pub reports_waiting: Rule<u32>,
+    /// Days a report may be read.
+    pub report_days: Rule<u32>,
     /// Age marks there are, in years.
     pub ages: Rule<Vec<u8>>,
     /// Minors do not see an offer without a mark.
@@ -2649,7 +2649,7 @@ impl RuleSet {
             return Err(Error::at("marks.handover", ways.join(" or ")));
         }
         let s = &self.safety;
-        let names: [(_, _, &[&str]); 5] = [
+        let names: [(_, _, &[&str]); 4] = [
             (
                 "safety.forbidden_list",
                 &s.forbidden_list,
@@ -2662,7 +2662,6 @@ impl RuleSet {
             ),
             ("safety.outside_pictures", &s.outside_pictures, &["none"]),
             ("safety.outside_texts", &s.outside_texts, &["none"]),
-            ("safety.deciders", &s.deciders, &["none", "guards"]),
         ];
         for (path, name, known) in names {
             if !known.contains(&name.value.as_str()) {
@@ -2678,6 +2677,7 @@ impl RuleSet {
             ("safety.report_chars", &s.report_chars, 0, 2_000),
             ("safety.reports_per_day", &s.reports_per_day, 1, 1_000),
             ("safety.reports_waiting", &s.reports_waiting, 1, 1_000_000),
+            ("safety.report_days", &s.report_days, 7, 365),
         ] {
             if !(least..=most).contains(&number.value) {
                 return Err(Error::at(path, format!("between {least} and {most}")));
@@ -2690,12 +2690,6 @@ impl RuleSet {
             return Err(Error::at(
                 "safety.ages",
                 "from 0 upwards to chat.adult_age, each once",
-            ));
-        }
-        if s.deciders.value == "guards" && self.market.offers.guards.value.is_empty() {
-            return Err(Error::at(
-                "safety.deciders",
-                "guards need keys in market.offers.guards",
             ));
         }
         if s.forbidden_list.value != "none" && !s.check_works.value {
@@ -4036,7 +4030,6 @@ impl RuleSet {
             ("safety.outside_sound", &s.outside_sound),
             ("safety.outside_pictures", &s.outside_pictures),
             ("safety.outside_texts", &s.outside_texts),
-            ("safety.deciders", &s.deciders),
         ] {
             lines.push(value(path, name, name.value.clone()));
         }
@@ -4056,6 +4049,7 @@ impl RuleSet {
             ("safety.report_chars", &s.report_chars),
             ("safety.reports_per_day", &s.reports_per_day),
             ("safety.reports_waiting", &s.reports_waiting),
+            ("safety.report_days", &s.report_days),
         ] {
             lines.push(value(path, number, number.value.to_string()));
         }

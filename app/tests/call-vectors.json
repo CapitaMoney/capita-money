@@ -128,6 +128,17 @@
       "reason": "0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
       "call": "0x1f022c01000000000000cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
     },
+    "worksReport": {
+      "item": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "reason": "0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "call": "0x1f0daaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa00cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    },
+    "worksReportIn": {
+      "item": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "within": "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "reason": "0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "call": "0x1f0daaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa01bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    },
     "worksPack": {
       "works": [
         "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",

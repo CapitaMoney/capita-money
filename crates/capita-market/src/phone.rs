@@ -43,9 +43,11 @@ use crate::{Account, Fault, Hash};
 mod hearing;
 mod library;
 mod moving;
+mod reports;
 mod tickets;
 pub use hearing::Heard;
 pub use moving::{Bag, Bring, Came, MAX_BAG};
+pub use reports::{Draft, Reached};
 pub use tickets::{Listening, Song};
 
 /// Days a version of an own offer is remembered after it was changed or
@@ -83,6 +85,9 @@ pub struct Phone<T, K> {
     /// Words about a quarrel this phone has given to a host since it was
     /// opened, and when.
     handed: Mutex<BTreeMap<Handed, u64>>,
+    /// Reports this phone has given to a host since it was opened: the host,
+    /// the report, for whom, and the box it is sealed to.
+    told: Mutex<BTreeSet<([u8; 32], Hash, Account, [u8; 32])>>,
 }
 
 /// Which words went where: host, case, words, for whom, and the box they are
@@ -418,6 +423,7 @@ impl<T: Transport, K: Keep> Phone<T, K> {
             ran: Mutex::default(),
             devices: AtomicBool::new(false),
             handed: Mutex::default(),
+            told: Mutex::default(),
             transport,
             hosts,
             catalog: Catalog::open(keep.clone(), rules, audience),

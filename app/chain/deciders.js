@@ -76,8 +76,11 @@ function reader(b) {
 // ---------------------------------------------------------------- calls
 
 const call = (at, ...rest) => concat(Uint8Array.of(DECIDERS, at), ...rest);
-/** `deciders.open(subject, file, [])`: a party opens the case; `file`: the hash of their words. */
-export const open = (subject, file) => call(1, subjectBytes(subject), bytes32(file, "file"), Uint8Array.of(0));
+/** `deciders.open(subject, file, others)`: a party opens the case; `file`: the hash of their words. Only the board names `others`, at most two: whom a reported offer is about, and who must not decide. */
+export const open = (subject, file, others = []) => {
+  if (others.length > 2) throw new TypeError("others: two at most");
+  return call(1, subjectBytes(subject), bytes32(file, "file"), Uint8Array.of(others.length << 2), ...others.map((o) => bytes32(o, "other")));
+};
 /** `deciders.answer(subject, answer)`: from 0 = the mildest; null: rather not. */
 export const answer = (subject, said) => call(2, subjectBytes(subject), said === null ? Uint8Array.of(0) : Uint8Array.of(1, said));
 /** `deciders.say(subject, words)`: the hash of the other side's words, once. */

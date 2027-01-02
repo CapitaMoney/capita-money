@@ -1,41 +1,44 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Somebody reports an offer (rule 13), a person, a room or a message, and
-//! the line in which reports wait for those who decide
-//! (`docs/adr/0161-safety-of-files.md`, `0184-tour-statistics-report.md`).
+//! the way of the report to the board
+//! (`docs/adr/0161-safety-of-files.md`, `0184-tour-statistics-report.md`,
+//! `0196-way-to-the-deciders.md`).
 //!
-//! A report is a signed note: who, about what, why. It accuses somebody,
-//! so it is no news for everybody: it goes sealed to those who decide, and
-//! only their [`Notice`] is public. A report by itself changes nothing, however
-//! many come: else ten friends could close any shop.
+//! A report accuses somebody, so it is no news for everybody: what it says
+//! ([`Content`]) goes sealed to each member of the board ([`Sent`]). Outside
+//! stands a [`Slip`] with who reports and when, signed by a key of their
+//! account over the hash of what is inside: a host can tell a person from a
+//! crowd of made-up senders, learns nothing about whom it accuses, and hands
+//! on only the sealed part.
 //!
-//! Who decides is not settled yet. The door for it is [`Deciders`], picked
-//! by name (`safety.deciders`); „none" takes reports and lets them wait. A
-//! [`Notice`] ends the cases about offers; who ends the others, and how, is
-//! open with it.
-//!
-//! The app writes the same bytes (`app/features/report/note.js`); both are
-//! checked against `app/tests/report-vectors.json`.
+//! A report by itself changes nothing, however many come: else ten friends
+//! could close any shop. The board puts an offer to the vote on the ledger
+//! (`pallet-capita-deciders`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use capita_chat::chain::Trusted;
-use capita_chat::check::Dalek;
-use capita_keys::check::verify_proof;
-use capita_keys::encoding::{blake2_256, sha256};
+use capita_chat::seal::{Letter, LetterKind};
+use capita_keys::encoding::blake2_256;
 use capita_keys::types::{Audience, DeviceKey, Proof};
 use codec::{DecodeAll as _, Encode as _};
+use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
 
 use crate::banned::Reason;
-use crate::bytes::{put_short, put_text, text_of, u64_of, Reader};
-use crate::notice::Notice;
-use crate::rules::MarketRules;
+use crate::bytes::{put_long, put_short, put_text, text_of, u64_of, Reader};
+use crate::hearing::{steers, DeskKeys};
 use crate::{Account, Fault, Hash};
 
 /// Domain tag of what somebody who reports signs.
-pub const REPORT_TAG: &[u8] = b"capita/market-report/v2";
-const VERSION: u8 = 2;
-/// The largest report as bytes.
-pub const MAX_REPORT: usize = 8 * 1024;
+pub const REPORT_TAG: &[u8] = b"capita/market-report/v3";
+const CONTENT_TAG: &[u8] = b"capita/market-report-content/v3";
+const SENT_TAG: &[u8] = b"capita/market-report-sent/v3";
+const VERSION: u8 = 3;
+/// The kind of the sealed letter ([`LetterKind`]).
+const REPORT_LETTER: u8 = 68;
+/// The largest content as bytes.
+const MAX_CONTENT: usize = 15 * 1024;
+/// The largest report on its way, as bytes.
+pub const MAX_SENT: usize = MAX_CONTENT + 8 * 1024;
 /// The most of a room's name that goes with its report, in characters.
 pub const TITLE_CHARS: usize = 100;
 /// The most of a message that goes with its report, in characters.
@@ -123,8 +126,10 @@ pub struct ReportRules {
     pub chars: usize,
     /// `safety.reports_per_day`: how many one person may send a day.
     pub per_day: usize,
-    /// `safety.reports_waiting`: how many offers may wait at a time.
+    /// `safety.reports_waiting`: how many reports a host keeps at a time.
     pub waiting: usize,
+    /// `safety.report_days`: how long a report may be read.
+    pub days: u64,
 }
 
 impl ReportRules {
@@ -138,6 +143,7 @@ impl ReportRules {
             chars: size(s.report_chars.value),
             per_day: size(s.reports_per_day.value),
             waiting: size(s.reports_waiting.value),
+            days: u64::from(s.report_days.value),
         }
     }
 }
@@ -213,16 +219,9 @@ impl Subject {
         }
     }
 
-    /// The offer as it was seen.
-    fn seen(&self) -> Option<Hash> {
-        match self {
-            Self::Offer { seen, .. } => Some(*seen),
-            _ => None,
-        }
-    }
-
     /// Whose it is, as far as the report says.
-    fn whose(&self) -> Option<Account> {
+    #[must_use]
+    pub fn whose(&self) -> Option<Account> {
         match self {
             Self::Offer { seller, .. } => Some(*seller),
             Self::Person { account, .. } | Self::Message { account, .. } => Some(*account),
@@ -290,33 +289,123 @@ impl Subject {
     }
 }
 
-/// What somebody says about a thing or a person.
+/// What a report says. Only the board reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Report {
+pub struct Content {
+    /// So that nobody finds out what it says by trying.
+    pub salt: [u8; 32],
     /// About what.
     pub about: Subject,
     /// Why.
     pub cause: Cause,
     /// In their own words; may be empty.
     pub words: String,
+}
+
+/// A text without what steers it or hides in it, and not too long.
+fn fits(text: &str, most: usize) -> bool {
+    text.chars().count() <= most && !text.chars().any(steers)
+}
+
+impl Content {
+    /// A text as it may go: no signs that turn the writing round, no control
+    /// characters but the new line, at most so many characters.
+    #[must_use]
+    pub fn clean(text: &str, most: usize) -> String {
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let text: String = text
+            .chars()
+            .map(|c| if steers(c) { ' ' } else { c })
+            .collect();
+        text.trim().chars().take(most).collect()
+    }
+
+    /// Whether somebody may say this.
+    ///
+    /// # Errors
+    /// [`Fault::Field`]: too long, or with signs that steer a text.
+    pub fn check(&self, rules: &ReportRules) -> Result<(), Fault> {
+        if !fits(&self.words, rules.chars) {
+            return Err(Fault::Field("words"));
+        }
+        match &self.about {
+            Subject::Room { title, .. } if !fits(title, TITLE_CHARS) => Err(Fault::Field("title")),
+            Subject::Message { text, .. } if !fits(text, QUOTE_CHARS) => Err(Fault::Field("text")),
+            _ => Ok(()),
+        }
+    }
+
+    /// The content as bytes.
+    ///
+    /// # Errors
+    /// Longer than the format counts.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, Fault> {
+        let mut out = vec![VERSION];
+        out.extend_from_slice(&self.salt);
+        self.about.put(&mut out)?;
+        out.push(self.cause.byte());
+        put_text(&mut out, &self.words, "words")?;
+        if out.len() > MAX_CONTENT {
+            return Err(Fault::TooMuch);
+        }
+        Ok(out)
+    }
+
+    /// Reads what [`Content::to_bytes`] wrote.
+    ///
+    /// # Errors
+    /// Bytes that are none.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, Fault> {
+        if bytes.len() > MAX_CONTENT {
+            return Err(Fault::TooMuch);
+        }
+        let mut r = Reader::new(bytes);
+        if r.u8("report version")? != VERSION {
+            return Err(Fault::Malformed("report version"));
+        }
+        let out = Self {
+            salt: r.array("salt")?,
+            about: Subject::take(&mut r)?,
+            cause: Cause::of(r.u8("cause")?).ok_or(Fault::Malformed("cause"))?,
+            words: text_of(&mut r, "words")?,
+        };
+        r.end("report")?;
+        Ok(out)
+    }
+}
+
+/// The hash of the bytes of a [`Content`], as its slip names it.
+#[must_use]
+pub fn digest(content: &[u8], audience: &Audience) -> Hash {
+    blake2_256(&[CONTENT_TAG, &audience.0, content].concat())
+}
+
+/// The outside of a report: who reports, when, and the hash of the inside.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Slip {
     /// When (seconds since 1970-01-01).
     pub at: u64,
     /// Whoever reports.
     pub by: Account,
     /// The key of their account that signs.
     pub signer: DeviceKey,
-    /// The signature over [`Report::challenge`].
+    /// The key made for this report alone that signs each letter of it: so
+    /// the phone can send it to a new member of the board without asking its
+    /// owner for the money key again, and nobody else can send one.
+    pub hand: [u8; 32],
+    /// [`digest`] of the content.
+    pub digest: Hash,
+    /// The signature over [`Slip::challenge`].
     pub proof: Option<Proof>,
 }
 
-impl Report {
+impl Slip {
     fn body(&self) -> Result<Vec<u8>, Fault> {
         let mut out = vec![VERSION];
-        self.about.put(&mut out)?;
-        out.push(self.cause.byte());
-        put_text(&mut out, &self.words, "words")?;
         out.extend_from_slice(&self.at.to_le_bytes());
-        out.extend_from_slice(&self.by);
+        for part in [&self.by, &self.hand, &self.digest] {
+            out.extend_from_slice(part);
+        }
         put_short(&mut out, &self.signer.encode(), "signer")?;
         Ok(out)
     }
@@ -324,14 +413,14 @@ impl Report {
     /// The 32 bytes the key signs.
     ///
     /// # Errors
-    /// Words longer than the format counts.
+    /// The signer is longer than the format counts.
     pub fn challenge(&self, audience: &Audience) -> Result<[u8; 32], Fault> {
         Ok(blake2_256(
             &[REPORT_TAG, &audience.0, &self.body()?].concat(),
         ))
     }
 
-    /// The signed report as bytes.
+    /// The signed slip as bytes.
     ///
     /// # Errors
     /// It is not signed, or longer than the format counts.
@@ -342,364 +431,248 @@ impl Report {
         Ok(out)
     }
 
-    /// Reads what [`Report::to_bytes`] wrote.
-    ///
-    /// # Errors
-    /// Bytes that are no report.
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, Fault> {
-        if bytes.len() > MAX_REPORT {
-            return Err(Fault::Malformed("report too long"));
+    fn take(r: &mut Reader<'_>) -> Result<Self, Fault> {
+        if r.u8("slip version")? != VERSION {
+            return Err(Fault::Malformed("slip version"));
         }
-        let mut r = Reader::new(bytes);
-        if r.u8("report version")? != VERSION {
-            return Err(Fault::Malformed("report version"));
-        }
-        let about = Subject::take(&mut r)?;
-        let cause = Cause::of(r.u8("cause")?).ok_or(Fault::Malformed("cause"))?;
-        let words = text_of(&mut r, "words")?;
-        let at = u64_of(&mut r, "at")?;
-        let by = r.array("reporter")?;
+        let at = u64_of(r, "at")?;
+        let (by, hand) = (r.array("reporter")?, r.array("hand")?);
+        let digest = r.array("digest")?;
         let signer = DeviceKey::decode_all(&mut r.short("signer")?);
-        let out = Self {
-            about,
-            cause,
-            words,
+        let proof = Proof::decode_all(&mut r.short("proof")?);
+        Ok(Self {
             at,
             by,
             signer: signer.map_err(|_| Fault::Malformed("signer"))?,
-            proof: Some(
-                Proof::decode_all(&mut r.short("proof")?).map_err(|_| Fault::Malformed("proof"))?,
-            ),
-        };
-        r.end("report")?;
+            hand,
+            digest,
+            proof: Some(proof.map_err(|_| Fault::Malformed("proof"))?),
+        })
+    }
+
+    /// Reads what [`Slip::to_bytes`] wrote.
+    ///
+    /// # Errors
+    /// Bytes that are none.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, Fault> {
+        let mut r = Reader::new(bytes);
+        let out = Self::take(&mut r)?;
+        r.end("slip")?;
         Ok(out)
     }
 
-    /// Whether the report holds: its words, its time, its signature (by a
-    /// passkey: at one of the trusted places). Whether the key is one of the
-    /// account's is asked of the ledger ([`Standing`]).
+    /// Whether it may still be read at this hour.
     ///
     /// # Errors
-    /// The first thing wrong with it.
-    pub fn verify(
-        &self,
-        rules: &ReportRules,
-        audience: &Audience,
-        trusted: &Trusted,
-        now: u64,
-    ) -> Result<(), Fault> {
-        if self.at > now.saturating_add(AHEAD) || self.at.saturating_add(DAY) < now {
+    /// [`Fault::Expired`].
+    pub fn in_time(&self, rules: &ReportRules, now: u64) -> Result<(), Fault> {
+        let end = self.at.saturating_add(rules.days.saturating_mul(DAY));
+        if self.at > now.saturating_add(AHEAD) || end < now {
             return Err(Fault::Expired);
         }
-        self.holds(rules, audience, trusted)
+        Ok(())
     }
 
-    /// The same without its time, which counted when it came.
-    fn holds(
-        &self,
-        rules: &ReportRules,
-        audience: &Audience,
-        trusted: &Trusted,
-    ) -> Result<(), Fault> {
-        let steers = |c: char| {
-            (c.is_control() && c != '\n')
-                || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        };
-        let fits =
-            |text: &str, most: usize| text.chars().count() <= most && !text.chars().any(steers);
-        if !fits(&self.words, rules.chars) {
-            return Err(Fault::Field("words"));
-        }
-        match &self.about {
-            Subject::Room { title, .. } if !fits(title, TITLE_CHARS) => {
-                return Err(Fault::Field("title"))
-            }
-            Subject::Message { text, .. } if !fits(text, QUOTE_CHARS) => {
-                return Err(Fault::Field("text"))
-            }
-            _ => {}
-        }
-        let proof = self.proof.as_ref().ok_or(Fault::BadSignature)?;
-        let challenge = self.challenge(audience)?;
-        verify_proof::<Dalek>(
-            &self.signer,
-            &challenge,
-            proof,
-            &trusted.relying_parties,
-            |o| trusted.origins.iter().any(|t| t.as_slice() == o),
-        )
-        .map_err(|_| Fault::BadSignature)
+    /// The day it counts for (`safety.reports_per_day`).
+    #[must_use]
+    pub fn day(&self) -> u64 {
+        self.at.checked_div(DAY).unwrap_or(0)
+    }
+
+    /// What a host calls it: the same content twice is two reports.
+    #[must_use]
+    pub fn name(&self) -> Hash {
+        let body = self.body().unwrap_or_default();
+        blake2_256(&body)
     }
 }
 
-/// What the ledger says about whoever reports.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Standing {
-    /// The key is one of the account's.
-    pub key_holds: bool,
+/// A report on its way to one member of the board, as hosts keep it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sent {
+    /// The outside.
+    pub slip: Slip,
+    /// For whom (the first key of their account).
+    pub to: Account,
+    /// The desk of `to` it is sealed to ([`crate::hearing::Desk::box_key`]).
+    pub box_key: [u8; 32],
+    /// The sealed slip and [`Content`]. Hosts give out nothing but this: who
+    /// reports is nobody's business but the board's.
+    pub sealed: Vec<u8>,
+    /// The signature of [`Slip::hand`] over everything.
+    pub signature: [u8; 64],
+}
+
+impl Sent {
+    /// Seals the bytes of a content for `to`, whose desk has `box_key`.
+    /// `hand`: the secret of [`Slip::hand`].
+    ///
+    /// # Errors
+    /// A desk that is none; a slip without a signature.
+    pub fn write(
+        slip: &Slip,
+        content: &[u8],
+        hand: &[u8; 32],
+        (to, box_key): (Account, [u8; 32]),
+        audience: &Audience,
+    ) -> Result<Self, Fault> {
+        let mut inside = Vec::new();
+        put_short(&mut inside, &slip.to_bytes()?, "slip")?;
+        inside.extend_from_slice(content);
+        let letter = Letter::new(LetterKind::Other(REPORT_LETTER), inside);
+        let mut out = Self {
+            slip: slip.clone(),
+            to,
+            box_key,
+            sealed: letter.seal(&box_key)?,
+            signature: [0; 64],
+        };
+        let hand = SigningKey::from_bytes(hand);
+        out.signature = hand.sign(&out.signed(audience)?).to_bytes();
+        Ok(out)
+    }
+
+    fn body(&self) -> Result<Vec<u8>, Fault> {
+        let mut out = self.slip.to_bytes()?;
+        out.extend_from_slice(&self.to);
+        out.extend_from_slice(&self.box_key);
+        put_long(&mut out, &self.sealed, "sealed report")?;
+        Ok(out)
+    }
+
+    fn signed(&self, audience: &Audience) -> Result<Vec<u8>, Fault> {
+        Ok([SENT_TAG, &audience.0, &self.body()?].concat())
+    }
+
+    /// The letter as bytes.
+    ///
+    /// # Errors
+    /// Longer than the format counts.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, Fault> {
+        let mut out = self.body()?;
+        out.extend_from_slice(&self.signature);
+        Ok(out)
+    }
+
+    /// Reads what [`Sent::to_bytes`] wrote.
+    ///
+    /// # Errors
+    /// Bytes that are none.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, Fault> {
+        if bytes.len() > MAX_SENT {
+            return Err(Fault::TooMuch);
+        }
+        let mut r = Reader::new(bytes);
+        let out = Self {
+            slip: Slip::take(&mut r)?,
+            to: r.array("to")?,
+            box_key: r.array("box key")?,
+            sealed: r.long("sealed report")?.to_vec(),
+            signature: r.array("signature")?,
+        };
+        r.end("letter")?;
+        Ok(out)
+    }
+
+    /// Whether whoever wrote the slip sent this letter.
+    ///
+    /// # Errors
+    /// [`Fault::BadSignature`].
+    pub fn is_sent(&self, audience: &Audience) -> Result<(), Fault> {
+        let key = VerifyingKey::from_bytes(&self.slip.hand).map_err(|_| Fault::BadSignature)?;
+        let signature = Signature::from_bytes(&self.signature);
+        key.verify_strict(&self.signed(audience)?, &signature)
+            .map_err(|_| Fault::BadSignature)
+    }
+}
+
+/// Opens the sealed part of a [`Sent`], for the one it is for: who reports
+/// (whether they really do, tells the ledger: [`crate::chain::Ledger::reporter`]),
+/// and what.
+///
+/// # Errors
+/// It is not for this desk, or the inside is not what the slip names.
+pub fn open(
+    sealed: &[u8],
+    desk: &DeskKeys,
+    rules: &ReportRules,
+    audience: &Audience,
+) -> Result<(Slip, Content), Fault> {
+    let letter = desk.open(sealed)?;
+    if letter.kind != LetterKind::Other(REPORT_LETTER) {
+        return Err(Fault::Malformed("report"));
+    }
+    let mut r = Reader::new(&letter.body);
+    let slip = Slip::from_bytes(r.short("slip")?)?;
+    let content = r.take(r.remaining(), "report")?;
+    if digest(content, audience) != slip.digest {
+        return Err(Fault::Malformed("report"));
+    }
+    let content = Content::from_bytes(content)?;
+    content.check(rules)?;
+    Ok((slip, content))
+}
+
+/// A report a member of the board has read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Report {
+    /// Who, and when.
+    pub slip: Slip,
+    /// What.
+    pub content: Content,
     /// A verified person stands behind the account.
     pub verified: bool,
 }
 
-/// Those whose word ends a case.
-pub trait Deciders {
-    /// Whether this notice counts.
-    ///
-    /// # Errors
-    /// Why it does not.
-    fn counts(&self, notice: &Notice, audience: &Audience, now: u64) -> Result<(), Fault>;
-}
-
-/// Nobody yet (`safety.deciders = "none"`): reports are taken and wait.
-#[derive(Clone, Copy, Debug)]
-pub struct Nobody;
-
-impl Deciders for Nobody {
-    fn counts(&self, _: &Notice, _: &Audience, _: u64) -> Result<(), Fault> {
-        Err(Fault::BadSignature)
-    }
-}
-
-/// The team (`safety.deciders = "guards"`): the keys of
-/// `market.offers.guards`, whose notes hosts and phones obey already.
-#[derive(Clone, Debug)]
-pub struct Guards(pub MarketRules);
-
-impl Deciders for Guards {
-    fn counts(&self, notice: &Notice, audience: &Audience, now: u64) -> Result<(), Fault> {
-        notice.verify(&self.0, audience, now)
-    }
-}
-
-/// The deciders of a name in the rules file.
-#[must_use]
-pub fn deciders(name: &str, rules: &MarketRules) -> Option<Box<dyn Deciders + Send + Sync>> {
-    match name {
-        "none" => Some(Box::new(Nobody)),
-        "guards" => Some(Box::new(Guards(rules.clone()))),
-        _ => None,
-    }
-}
-
-/// One thing that waits for a decision.
+/// What several people may have reported.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Case {
-    /// What was said, by whom: one report of each person, the last one.
+    /// One report of each person, the last one.
     pub reports: BTreeMap<Account, Report>,
-    /// When each of them came, by the clock of the line: the time in a
-    /// report is only its writer's word.
-    pub came: BTreeMap<Account, u64>,
-    /// Those of them who are verified.
-    pub verified: BTreeSet<Account>,
 }
 
 impl Case {
-    /// When it began to wait.
+    /// When it began to wait, as the first of them says.
     #[must_use]
     pub fn since(&self) -> u64 {
-        self.came.values().min().copied().unwrap_or(0)
-    }
-
-    /// Puts a report in, unless its person has a newer one here.
-    fn put(&mut self, report: Report, verified: bool, came: u64) {
-        let by = report.by;
-        if verified {
-            self.verified.insert(by);
-        } else {
-            self.verified.remove(&by);
-        }
-        let old = self.reports.get(&by);
-        // the very same one again keeps its place
-        if old.is_none_or(|old| old.at <= report.at && *old != report) {
-            self.reports.insert(by, report);
-            self.came.insert(by, came);
-        }
+        let all = self.reports.values();
+        all.map(|r| r.slip.at).min().unwrap_or(0)
     }
 
     /// Its place in the line, the smallest first: urgent ones (only the
     /// word of verified people makes them so), then those many verified
     /// people reported, then the oldest.
     fn place(&self) -> (bool, usize, u64) {
-        let urgent = self
-            .reports
-            .values()
-            .any(|r| r.cause.is_urgent() && self.verified.contains(&r.by));
+        let verified = || self.reports.values().filter(|r| r.verified);
         (
-            !urgent,
-            usize::MAX.saturating_sub(self.verified.len()),
+            !verified().any(|r| r.content.cause.is_urgent()),
+            usize::MAX.saturating_sub(verified().count()),
             self.since(),
         )
     }
 }
 
-/// The reports that wait. A keeper that wants to remember them writes each
-/// report down as it is taken, with its hour and what the ledger said, and
-/// each decision; after a restart it plays them back in the same order
-/// ([`Line::restore`], [`Line::decide`]).
-#[derive(Clone, Debug, Default)]
-pub struct Line {
-    cases: BTreeMap<Name, Case>,
-    /// Decided: when, and the hash of the offer that was looked at.
-    done: BTreeMap<Name, (u64, BTreeSet<Hash>)>,
-    /// Reports of each person today, by their content.
-    today: BTreeMap<Account, (u64, BTreeSet<Hash>)>,
-}
-
-impl Line {
-    /// Takes a report. `true` if it waits now, `false` if the very same
-    /// offer was looked at already. `trusted`: where a passkey may have signed.
-    ///
-    /// # Errors
-    /// A report that does not hold, too many from one person, a full line.
-    pub fn take(
-        &mut self,
-        report: Report,
-        standing: Standing,
-        rules: &ReportRules,
-        audience: &Audience,
-        trusted: &Trusted,
-        now: u64,
-    ) -> Result<bool, Fault> {
-        report.verify(rules, audience, trusted, now)?;
-        if !standing.key_holds {
-            return Err(Fault::KeyNotOnAccount);
+/// The reports as the board reads them: those about one thing together, the
+/// most pressing first. Nobody's report about what is their own counts.
+#[must_use]
+pub fn in_line(reports: impl IntoIterator<Item = Report>) -> Vec<(Name, Case)> {
+    let mut cases: BTreeMap<Name, Case> = BTreeMap::new();
+    let mut known = BTreeSet::new();
+    for report in reports {
+        let (by, about) = (report.slip.by, &report.content.about);
+        if about.whose() == Some(by) || !known.insert(report.slip.digest) {
+            continue;
         }
-        if report.about.whose() == Some(report.by) {
-            return Err(Fault::Field("own"));
+        let case = cases.entry(about.name()).or_default();
+        if case
+            .reports
+            .get(&by)
+            .is_none_or(|old| old.slip.at <= report.slip.at)
+        {
+            case.reports.insert(by, report);
         }
-        let name = report.about.name();
-        let day = now.checked_div(DAY).unwrap_or(0);
-        self.today.retain(|_, (d, _)| *d == day);
-        let content = sha256(&report.body()?);
-        let sent = self.today.get(&report.by).map_or(0, |(_, s)| s.len());
-        let again = self
-            .today
-            .get(&report.by)
-            .is_some_and(|(_, s)| s.contains(&content));
-        if !again && sent >= rules.per_day {
-            return Err(Fault::TooMuch);
-        }
-        if !self.cases.contains_key(&name) && self.cases.len() >= rules.waiting {
-            // whoever is verified takes the place of the last one nobody
-            // verified stands behind
-            if !(standing.verified && self.drop_last(report.cause.is_urgent())) {
-                return Err(Fault::Full);
-            }
-        }
-        self.today
-            .entry(report.by)
-            .or_insert_with(|| (day, BTreeSet::new()))
-            .1
-            .insert(content);
-        Ok(self.put(report, standing.verified, now))
     }
-
-    /// Takes a report again that was taken at the hour `came`. Its age, the
-    /// limit of the day and the length of the line counted then.
-    ///
-    /// # Errors
-    /// A report that was changed since.
-    pub fn restore(
-        &mut self,
-        report: Report,
-        verified: bool,
-        came: u64,
-        rules: &ReportRules,
-        audience: &Audience,
-        trusted: &Trusted,
-    ) -> Result<bool, Fault> {
-        report.holds(rules, audience, trusted)?;
-        Ok(self.put(report, verified, came))
-    }
-
-    fn put(&mut self, report: Report, verified: bool, came: u64) -> bool {
-        let name = report.about.name();
-        let looked_at = report.about.seen().is_some_and(|hash| {
-            self.done
-                .get(&name)
-                .is_some_and(|(_, seen)| seen.contains(&hash))
-        });
-        if !looked_at {
-            let case = self.cases.entry(name).or_default();
-            case.put(report, verified, came);
-        }
-        !looked_at
-    }
-
-    /// Drops the case at the end of the line if no verified person stands
-    /// behind it; for an `urgent` one also if it is not urgent itself.
-    fn drop_last(&mut self, urgent: bool) -> bool {
-        let last = self
-            .cases
-            .iter()
-            .max_by_key(|(_, c)| c.place())
-            .filter(|(_, c)| c.verified.is_empty() || (urgent && c.place().0))
-            .map(|(name, _)| *name);
-        last.is_some_and(|name| self.cases.remove(&name).is_some())
-    }
-
-    /// What waits, the most pressing first.
-    #[must_use]
-    pub fn waiting(&self) -> Vec<(&Name, &Case)> {
-        let mut out: Vec<_> = self.cases.iter().collect();
-        out.sort_by_key(|(_, case)| case.place());
-        out
-    }
-
-    /// Ends a case with the notice of those who decide: taken down, or
-    /// looked at and left. The case, for whoever wants to answer the people
-    /// who reported.
-    ///
-    /// `looked_at` is the offer as those who decide saw it
-    /// ([`crate::offer::Offer::hash`]), not what a report says: whoever
-    /// reports could name a version that comes only later, and nobody could
-    /// report that one any more.
-    ///
-    /// # Errors
-    /// A notice that does not count, or nothing waits about this offer.
-    pub fn decide(
-        &mut self,
-        notice: &Notice,
-        looked_at: Hash,
-        deciders: &dyn Deciders,
-        audience: &Audience,
-        now: u64,
-    ) -> Result<Case, Fault> {
-        deciders.counts(notice, audience, now)?;
-        let name = Name::Offer(notice.account, notice.offer);
-        // a notice older than a report did not look at what it says
-        let known = self.cases.get(&name).ok_or(Fault::Gone)?;
-        if known.since() > notice.at {
-            return Err(Fault::Outdated);
-        }
-        let case = self.cases.remove(&name).ok_or(Fault::Gone)?;
-        let (mut ended, mut waits) = (Case::default(), Case::default());
-        for (by, report) in case.reports {
-            let came = case.came.get(&by).copied().unwrap_or(0);
-            let to = if came <= notice.at {
-                &mut ended
-            } else {
-                &mut waits
-            };
-            to.put(report, case.verified.contains(&by), came);
-        }
-        let done = self.done.entry(name).or_default();
-        done.0 = notice.at;
-        done.1.insert(looked_at);
-        if !waits.reports.is_empty() {
-            self.cases.insert(name, waits);
-        }
-        Ok(ended)
-    }
-
-    /// Forgets decided cases older than `before`: who reported whom is
-    /// nobody's business for ever. So are cases about people, rooms and
-    /// messages that nothing came to since then: no notice ends them yet, and
-    /// they would hold their places in the line for ever.
-    pub fn forget(&mut self, before: u64) {
-        self.done.retain(|_, (at, _)| *at >= before);
-        self.cases.retain(|name, case| {
-            matches!(name, Name::Offer(..)) || case.came.values().any(|at| *at >= before)
-        });
-    }
+    let mut out: Vec<_> = cases.into_iter().collect();
+    out.sort_by_key(|(_, case)| case.place());
+    out
 }

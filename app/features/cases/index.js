@@ -15,7 +15,7 @@ export const manifest = Object.freeze({
   id: "cases",
   title: "Cases",
   room: "you",
-  screens: ["cases", "case"],
+  screens: ["cases", "case", "reported"],
   entries: [{ room: "you", label: "Cases", go: "cases" }],
   parts: [],
   rules: ["deciders"],
@@ -38,10 +38,28 @@ export const html = `
       <h3 class="section">Yours</h3>
       <ul class="list pick" id="cases-own"></ul>
     </div>
+    <div class="card" id="cases-key" hidden>
+      <p>Reports come sealed to the board. Your phone needs a key of its own to read them.</p>
+      <button class="btn primary" id="cases-key-go">Get the key</button>
+    </div>
+    <div id="cases-reported-box" hidden>
+      <h3 class="section">Reported to the board</h3>
+      <ul class="list pick" id="cases-reported"></ul>
+    </div>
     <div id="cases-past-box" hidden>
       <h3 class="section">Decided</h3>
       <ul class="list" id="cases-past"></ul>
     </div>
+  </section>
+  <section class="screen" data-screen="reported">
+    <button class="back" data-back aria-label="Back">‹</button>
+    <h2 id="reported-title"></h2>
+    <p class="fine" id="reported-what"></p>
+    <div id="reported-words"></div>
+    <p class="fine" id="reported-note"></p>
+    <button class="btn primary" id="reported-case" hidden>Let the board decide</button>
+    <button class="btn" id="reported-done">I have seen to it</button>
+    <p class="fine">This takes it off your list. The others on the board still see it.</p>
   </section>
   <section class="screen" data-screen="case">
     <button class="back" data-back aria-label="Back">‹</button>
@@ -95,14 +113,14 @@ export function install(core) {
   const forget = () => {
     asked = null;
     there = false;
-    for (const n of ["drawn", "board", "say", "stopped", ...kept(store).map((k) => `came-${k.name}`)]) news(n, null);
-    for (const n of ["book", "demo"]) store.del(n);
+    for (const n of ["drawn", "board", "say", "stopped", "asked", "reported", ...kept(store).map((k) => `came-${k.name}`)]) news(n, null);
+    for (const n of ["book", "demo", "done"]) store.del(n);
     loading?.then((x) => x.forget(), () => {});
   };
   bus.on("core.account.gone", forget);
   bus.on("core.network.left", forget);
   return {
-    render: { cases: () => { with_((x) => x.list()); }, case: () => { with_((x) => x.one()); } },
+    render: { cases: () => { with_((x) => x.list()); }, case: () => { with_((x) => x.one()); }, reported: () => { with_((x) => x.report()); } },
     entries: [{ room: "you", label: "Cases", go: "cases", visible: () => on() && (there || kept(store).length > 0) }],
   };
 }

@@ -1,49 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The report note (tasks 2.85, 2.16; ADR 0161, 0184): its bytes are those of
-// `capita_market::report::Report` (both sides check report-vectors.json), its
-// values those of rules/alpha.toml, and what it hides. The screens:
-// tests/access/market.mjs.
+// Reports (tasks 2.85, 2.16, 2.97; ADR 0161, 0184, 0196): the values are those
+// of rules/alpha.toml, what a report hides, and what becomes of it. Its bytes:
+// crates/capita-market/tests/reports.rs; the screens: tests/access/market.mjs.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { CAUSES, QUOTE_CHARS, body, challenge, clean, note } from "../features/report/note.js";
-import { keysOf, mayReport } from "../features/report/report.js";
+import { keysOf, mayReport, rewarded } from "../features/report/report.js";
 import { kept } from "../features/report/index.js";
 import { RULES } from "../features/report/rules.js";
-import { fromHex, hex } from "../chain/keys.js";
 
 const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
-const VECTORS = JSON.parse(read("report-vectors.json"));
 const alpha = (name) => Number(read("../../rules/alpha.toml").match(new RegExp(`\\[safety\\.${name}\\]\\nvalue = (\\d+)`))[1]);
-const of = (v) => ({ about: v.about, cause: v.cause, words: v.words, at: v.at, by: v.by, signer: fromHex(v.signer) });
 
 test("the values are those of rules/alpha.toml", () => {
-  assert.deepEqual(RULES, { chars: alpha("report_chars"), perDay: alpha("reports_per_day") });
-});
-
-test("the bytes are the ones the Rust side reads", () => {
-  assert.deepEqual(VECTORS.map((v) => v.about.kind), ["offer", "person", "room", "message"]);
-  for (const v of VECTORS) {
-    const bytes = body(of(v));
-    assert.equal(hex(bytes), v.body, v.about.kind);
-    assert.equal(hex(challenge(bytes, VECTORS[0].audience)), v.challenge, v.about.kind);
-    // The proof goes after it, with its length.
-    assert.equal(note(bytes, { kind: "ed25519", signature: new Uint8Array(64) }), `${v.body}4100${"00".repeat(65)}`);
-  }
-});
-
-test("another chain signs something else; a cause or a thing that is none is refused", () => {
-  const bytes = body(of(VECTORS[0]));
-  assert.notEqual(hex(challenge(bytes, "22".repeat(32))), VECTORS[0].challenge);
-  assert.throws(() => body({ ...of(VECTORS[0]), cause: "constructor" }), /cause/);
-  assert.throws(() => body({ ...of(VECTORS[0]), about: { kind: "cellar" } }), /about/);
-  assert.throws(() => body({ ...of(VECTORS[0]), about: { kind: "room", room: "01", title: "" } }), /32 bytes/);
-  assert.equal(new Set(Object.values(CAUSES)).size, Object.keys(CAUSES).length);
-});
-
-test("words lose what turns the writing round, and are cut", () => {
-  assert.equal(clean(" a\u202eb\r\nc\u0007 ", 100), "a b\nc");
-  assert.equal(clean("x".repeat(QUOTE_CHARS + 5), QUOTE_CHARS).length, QUOTE_CHARS);
+  assert.deepEqual(RULES, { chars: alpha("report_chars"), perDay: alpha("reports_per_day"), days: alpha("report_days"), works: false });
+  assert.match(read("../../rules/alpha.toml"), /\[goods\.reports\]\nvalue = false/);
 });
 
 test("what a report hides", () => {
@@ -66,4 +37,17 @@ test("so many a day and no more", () => {
 test("a kept book that is broken hides nothing", () => {
   assert.deepEqual(kept({ get: () => "{" }), []);
   assert.deepEqual(kept({ get: () => null }), []);
+});
+
+test("what a finder got is counted from what is still to come", () => {
+  const start = { left: null, paid: 0 };
+  let r = rewarded(start, { left: 256, full: false });
+  assert.deepEqual(r, { left: 256, paid: 0 });
+  r = rewarded(r, { left: 100, full: false });
+  assert.deepEqual(r, { left: 100, paid: 156 });
+  assert.deepEqual(rewarded(r, { left: null, full: false }), { left: 0, paid: 256 });
+  // Others found more of this seller: whether the rest was paid is not known, so nobody says so.
+  assert.deepEqual(rewarded(r, { left: null, full: true }), { left: 0, paid: 156 });
+  // Never seen waiting: nothing is claimed.
+  assert.deepEqual(rewarded(start, { left: null, full: false }), { left: 0, paid: 0 });
 });

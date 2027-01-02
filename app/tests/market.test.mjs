@@ -35,6 +35,7 @@ test("the rules are those of rules/alpha.toml; the market has its screens and is
   assert.equal(RULES.chainStaleSecs, Number(value("chat.chain_stale_secs")));
   const words = (name) => [...value(name).matchAll(/"([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(RULES.guards, words("market.offers.guards"));
+  assert.deepEqual({ ...RULES.reports }, { chars: Number(value("safety.report_chars")), perDay: Number(value("safety.reports_per_day")), waiting: Number(value("safety.reports_waiting")), days: Number(value("safety.report_days")) });
   assert.deepEqual(RULES.ages, JSON.parse(value("safety.ages")));
   assert.deepEqual(RULES.bannedWords, words("market.offers.banned_words"));
   assert.ok(RULES.bannedWords.length > 50);
@@ -65,12 +66,22 @@ test("purchases, works and their places are read as the runtime wrote them", () 
   assert.deepEqual(cases.map((c) => c.stage), M.CASE_STAGES.flatMap((s) => (s === "disputed" ? [s, s] : [s])));
   assert.deepEqual(cases.map((c) => [c.like, c.due]), [[null, 1801209600], [null, 1801209600], ["07".repeat(32), 1801209600], [null, null],
     [null, 1801209600], [null, null], [null, null], [null, 1801209600], [null, null]]);
+  // Who reported it: in „reported", in the first „disputed" and in „missed".
+  assert.deepEqual(cases.map((c) => c.finder), [null, null, null, null, "01".repeat(32), "01".repeat(32), null, "01".repeat(32), null]);
+  const rewards = M.decodeRewards(bytes(vectors.rewards));
+  assert.deepEqual(rewards, [{ finder: "01".repeat(32), left: 256, case: 300 }, { finder: "04".repeat(32), left: 1, case: 7 }]);
+  assert.deepEqual(M.decodeRewards(null), []);
+  assert.throws(() => M.decodeRewards(bytes(vectors.rewards + "00")), /not the bytes/);
+  assert.equal(M.MOST_REWARDS, Number(/MOST_REWARDS: u32 = (\d+)/.exec(read("../../pallets/market/src/lib.rs"))[1]));
   assert.deepEqual([cases[0].seller, cases[0].item, cases[0].offered], ["05".repeat(32), "03".repeat(32), 1800000000]);
   assert.equal(M.decodeCase(null), null);
   for (const c of vectors.cases) assert.throws(() => M.decodeCase(bytes(c + "00")), /not the bytes/);
   const { at } = vectors;
   assert.equal(h(M.at.works(300)), at.case300);
   assert.equal(h(M.at.purchase(300)), at.purchase300);
+  assert.equal(h(M.at.reportOf(new Uint8Array(32).fill(3))), at.reportOf);
+  assert.equal(h(M.at.rewards(first)), at.rewards);
+  assert.ok(at.missedOf.startsWith(h(M.at.missed(first))));
   assert.equal(h(M.at.unpaid(300)), at.unpaid300);
   assert.ok(at.salesOf300.startsWith(h(M.at.salesOf(account))));
   assert.equal(M.saleNumber(bytes(at.salesOf300)), 300);

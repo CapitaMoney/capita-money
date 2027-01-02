@@ -43,6 +43,7 @@ fn text_of_rules() -> String {
         "changesPerDay": o.changes_per_day.value,
         "guards": [hex(&guard().verifying_key().to_bytes())],
         "bannedWords": o.banned_words.value, "countries": o.countries.value, "effortFee": 300, "ages": [0, 6, 12, 16, 18],
+        "reports": { "chars": 1000, "perDay": 5, "waiting": 10000, "days": 90 },
         "corner": {
             "withoutId": c.without_id.value, "places": c.places.value, "most": c.most.value,
             "step": 1, "sellerFileBytes": c.seller_file_bytes.value, "showIdWithinDays": 60,

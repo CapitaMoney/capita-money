@@ -728,6 +728,19 @@ fn the_app_reads_purchases_and_works_as_the_runtime_wrote_them() {
         taken: 0b1_0000_0111,
         buyers: 300,
     };
+    let rewards: frame_support::BoundedVec<
+        _,
+        frame_support::traits::ConstU32<{ pallet_capita_market::MOST_REWARDS }>,
+    > = [(1_u8, 256, 300), (4, 1, 7)]
+        .map(|(finder, left, case)| pallet_capita_market::Reward {
+            finder: CoreId([finder; 32]),
+            left: Amount::from_cents(left),
+            decided: day(1),
+            case,
+        })
+        .to_vec()
+        .try_into()
+        .unwrap();
     let made = json!({
         "note": "Written by runtime/src/tests/market.rs. Do not edit.",
         "package": {
@@ -748,6 +761,7 @@ fn the_app_reads_purchases_and_works_as_the_runtime_wrote_them() {
         "purchases": purchases,
         "work": hex(&work.encode()),
         "cases": cases,
+        "rewards": hex(&rewards.encode()),
         "at": {
             "purchase300": hex(&Purchases::<Runtime>::hashed_key_for(300)),
             "unpaid300": hex(&pallet_capita_market::Unpaid::<Runtime>::hashed_key_for(300)),
@@ -759,6 +773,8 @@ fn the_app_reads_purchases_and_works_as_the_runtime_wrote_them() {
             "work": hex(&Works::<Runtime>::hashed_key_for(item)),
             "case300": hex(&Cases::<Runtime>::hashed_key_for(300)),
             "caseOf": hex(&CaseOf::<Runtime>::hashed_key_for(first, item)),
+            "reportOf": hex(&pallet_capita_works::ReportOf::<Runtime>::hashed_key_for(item)),
+            "rewards": hex(&pallet_capita_market::Rewards::<Runtime>::hashed_key_for(first)),
             "missedOf": hex(&MissedOf::<Runtime>::hashed_key_for(first, item)),
         },
     });
@@ -786,7 +802,7 @@ fn the_apps_calls_of_the_market_are_the_runtimes() {
     let v = &v["calls"];
     let account: [u8; 32] = core::array::from_fn(|i| u8::try_from(i).unwrap());
     let number = 300;
-    let calls: [(&Value, RuntimeCall); 14] = [
+    let calls: [(&Value, RuntimeCall); 16] = [
         (
             &v["marketBuy"]["call"],
             Call::buy {
@@ -845,6 +861,24 @@ fn the_apps_calls_of_the_market_are_the_runtimes() {
             &v["worksObject"]["call"],
             pallet_capita_works::Call::object {
                 number,
+                reason: [0xcc; 32],
+            }
+            .into(),
+        ),
+        (
+            &v["worksReport"]["call"],
+            pallet_capita_works::Call::report {
+                item: ContentHash([0xaa; 32]),
+                within: None,
+                reason: [0xcc; 32],
+            }
+            .into(),
+        ),
+        (
+            &v["worksReportIn"]["call"],
+            pallet_capita_works::Call::report {
+                item: ContentHash([0xaa; 32]),
+                within: Some([0xbb; 32]),
                 reason: [0xcc; 32],
             }
             .into(),
