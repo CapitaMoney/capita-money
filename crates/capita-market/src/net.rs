@@ -217,6 +217,9 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// By the case and for whom: which words, from whom.
+type PassedOn = BTreeMap<(Subject, Account), BTreeSet<(Hash, Account)>>;
+
 /// An always-on device that keeps shelves, photos and order letters.
 pub struct Host<K> {
     catalog: Catalog<K>,
@@ -228,7 +231,7 @@ pub struct Host<K> {
     /// Orders with a letter: the seller, and the answers so far.
     letters: Mutex<BTreeMap<[u8; 32], Kept>>,
     /// Sealed words by the case and for whom: which words, from whom.
-    passed: Mutex<BTreeMap<(Subject, Account), BTreeSet<(Hash, Account)>>>,
+    passed: Mutex<PassedOn>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -270,7 +273,7 @@ impl<K: Keep> Host<K> {
         max_sellers: usize,
     ) -> Self {
         let mut letters: BTreeMap<[u8; 32], Kept> = BTreeMap::new();
-        let mut passed: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+        let mut passed = PassedOn::new();
         for name in keep.names() {
             let Some(bytes) = keep.get(&name) else {
                 continue;

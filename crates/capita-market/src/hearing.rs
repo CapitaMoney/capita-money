@@ -47,14 +47,19 @@ pub const MOST_PASSED: usize = 7 * 15;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Encode, Decode)]
 pub enum Subject {
     /// The complaint about a sale.
+    #[codec(index = 0)]
     Sale(u64),
     /// The objection or the report about a work, by its case.
+    #[codec(index = 1)]
     Work(u64),
     /// A stopped move to a new key, by the old account.
+    #[codec(index = 2)]
     Move(Account),
     /// A reported offer, by its hash.
+    #[codec(index = 3)]
     Offer(Hash),
     /// A late objection, by its case.
+    #[codec(index = 4)]
     Late(u64),
 }
 
