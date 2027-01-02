@@ -252,6 +252,7 @@ pub type Migrations = (
     pallet_capita::migrations::Migrations<Runtime>,
     pallet_capita_ballot::migrations::Migrations<Runtime>,
     pallet_capita_family::migrations::Migrations<Runtime>,
+    pallet_capita_deciders::migrations::Migrations<Runtime>,
 );
 
 /// The pallets of the chain. An index never changes once a chain runs; the

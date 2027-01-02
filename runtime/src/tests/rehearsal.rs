@@ -315,7 +315,7 @@ impl World {
             on: true,
             ..crate::deciders::rules()
         });
-        let board = [Alice, Bob, Eve].map(|who| who.to_account_id()).to_vec();
+        let board = super::deciders::members_of_the_board();
         assert_ok!(crate::Deciders::set_board(
             RuntimeOrigin::root(),
             board.try_into().unwrap()

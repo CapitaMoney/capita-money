@@ -49,6 +49,8 @@ extern crate alloc;
 
 pub use pallet::*;
 
+pub mod migrations;
+
 #[cfg(test)]
 mod mock;
 #[cfg(test)]
@@ -267,7 +269,12 @@ pub mod pallet {
     /// A subject of this ledger.
     pub type SubjectOf<T> = Subject<<T as frame_system::Config>::AccountId>;
 
+    /// The form of the stored records; [`crate::migrations`] brings older
+    /// ones to it.
+    pub const STORAGE_VERSION: StorageVersion = StorageVersion::new(1);
+
     #[pallet::pallet]
+    #[pallet::storage_version(STORAGE_VERSION)]
     pub struct Pallet<T>(_);
 
     #[pallet::config]
@@ -784,7 +791,12 @@ pub mod pallet {
 
         /// The board has all the time it needs; but a case whose subject was
         /// settled in another way goes, and the words about it with it.
-        fn look_again(rules: &Rules, now: Shift, subject: &SubjectOf<T>, case: &mut CaseOf<T>) {
+        pub(crate) fn look_again(
+            rules: &Rules,
+            now: Shift,
+            subject: &SubjectOf<T>,
+            case: &mut CaseOf<T>,
+        ) {
             Self::due_in(
                 subject,
                 case,

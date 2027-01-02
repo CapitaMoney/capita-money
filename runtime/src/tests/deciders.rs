@@ -196,7 +196,7 @@ fn the_board_decides_a_stopped_key_move_whatever_the_number_of_members() {
         again.subject_ref = SubjectRef(Charlie.public().0);
         assert_ok!(run(Dave, 1, request_move(again)));
         let subject = Subject::Move(Charlie.to_account_id());
-        let board: Vec<AccountId> = [Alice, Bob, Eve].map(|w| w.to_account_id()).to_vec();
+        let board = members_of_the_board();
         assert_ok!(Deciders::set_board(
             RuntimeOrigin::root(),
             board.try_into().unwrap()
@@ -272,6 +272,17 @@ fn the_board_decides_a_stopped_key_move_whatever_the_number_of_members() {
     });
 }
 
+/// Three with an account: nobody else speaks.
+pub(super) fn members_of_the_board() -> Vec<AccountId> {
+    let all = [Alice, Bob, Eve].map(|w| w.to_account_id()).to_vec();
+    for who in &all {
+        if pallet_capita::Accounts::<Runtime>::get(CoreId(who.clone().into())).is_none() {
+            assert_ok!(Capita::open(RuntimeOrigin::signed(who.clone())));
+        }
+    }
+    all
+}
+
 /// Rules 27 and 28 (ADR 0192): the board says a reported song is stolen, and
 /// its finder is paid out of the thief's other sale. Of a second song nobody
 /// asked the seller; they say so later, and the board takes that back.
@@ -305,7 +316,7 @@ fn a_finder_is_paid_and_a_late_objection_is_heard() {
                 },
             );
         }
-        let board: Vec<AccountId> = [Alice, Bob, Eve].map(|w| w.to_account_id()).to_vec();
+        let board = members_of_the_board();
         assert_ok!(Deciders::set_board(
             RuntimeOrigin::root(),
             board.try_into().unwrap()
