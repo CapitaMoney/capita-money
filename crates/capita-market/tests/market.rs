@@ -24,7 +24,7 @@ use capita_market::banned::Reason;
 use capita_market::catalog::{FolderKeep, Keep, MemoryKeep};
 use capita_market::countries::Line;
 use capita_market::net::{serve, Asking, Host, MarketError};
-use capita_market::notice::Notice;
+use capita_market::notice::{Down, Notice};
 use capita_market::offer::{FileRef, Kind, Offer};
 use capita_market::order::{About, Reply};
 use capita_market::phone::{Choice, Payment, PerHost, Phone};
@@ -472,11 +472,87 @@ async fn the_team_takes_an_offer_down_everywhere() {
     assert_eq!(h1.catalog().all(NOW).len(), 1);
     sells.sync().await;
     let why = sells.catalog().removed(&seller.account, &[1; 32]).unwrap();
-    assert_eq!(why.reason, Reason::Junk);
+    assert_eq!(why, Down::Guard(Reason::Junk));
     assert_eq!(sells.catalog().own(&seller.account).len(), 2);
     // Taken back.
     let back = Notice::sign(&guard(), &AUDIENCE, at, false, Reason::Junk, NOW + 1);
     ask.put_notice(&back).await.unwrap();
+    assert_eq!(h1.catalog().all(NOW).len(), 2);
+}
+
+#[tokio::test]
+async fn what_the_board_took_down_is_shown_nowhere() {
+    let w = World::new();
+    let (h1, h2) = (w.host(101), w.host(102));
+    let (seller, buyer) = (w.chain.member(1, true), w.chain.member(2, true));
+    let (sells, buys) = (w.phone(1, &[101]), w.phone(2, &[102]));
+    let offers = vec![bike(1), bike(2), bike(3)];
+    fine(&w.publish(&sells, &seller, offers, &[]).await.unwrap());
+    let hash = |n| {
+        h1.catalog()
+            .by_id(&seller.account, &[n; 32], NOW)
+            .unwrap()
+            .hash
+    };
+    let hashes = [hash(1), hash(2)];
+    let t = w.net.transport([103; 32]);
+    h2.copy_from(&t, &Hop::key([101; 32])).await.unwrap();
+    buys.sync().await;
+    assert_eq!(buys.find(&Query::default()).len(), 3);
+
+    // One is taken down, one stays; about the third nobody has asked.
+    let says = |offer: &[u8; 32], answer: u8| {
+        let at = capita_chat_net::live::twox64_entry("Deciders", "Offers", offer);
+        w.chain.put(at, vec![answer]);
+    };
+    says(&hashes[0], 1);
+    says(&hashes[1], 0);
+    // A buyer's phone that has not heard of it sells nothing of it.
+    let choice = Choice {
+        delivery: Delivery::PickUp,
+        country: None,
+        address: String::new(),
+        note: String::new(),
+        buyer: buyer.account,
+        ticket: None,
+    };
+    let order = buys.order(&seller.account, &hashes[0], choice);
+    assert_eq!(order.await.map(|_| ()), Err(Fault::Gone));
+    // Each host asks for itself; phones hear it from their host and ask too.
+    w.chain.down.store(true, Ordering::SeqCst);
+    h1.tend().await;
+    assert_eq!(h1.catalog().all(NOW).len(), 3, "no answer changes nothing");
+    w.chain.down.store(false, Ordering::SeqCst);
+    for host in [&h1, &h2] {
+        host.tend().await;
+        assert_eq!(host.catalog().all(NOW).len(), 2);
+    }
+    buys.sync().await;
+    assert_eq!(buys.find(&Query::default()).len(), 2);
+    // The seller sees it, and who it was.
+    sells.sync().await;
+    let down = |phone: &capita_market::phone::Phone<_, _>| {
+        phone.catalog().removed(&seller.account, &[1; 32])
+    };
+    assert_eq!(down(&sells), Some(Down::Board));
+    assert_eq!(sells.catalog().own(&seller.account).len(), 3);
+    // Who comes later does not get it either.
+    let h3 = w.host(104);
+    h3.copy_from(&t, &Hop::key([101; 32])).await.unwrap();
+    assert_eq!(h3.catalog().all(NOW).len(), 2);
+
+    // A changed offer is another one, for the seller and for everybody.
+    let mut other = bike(1);
+    other.text = "Ohne das, was nicht sein darf".into();
+    fine(&w.publish(&sells, &seller, vec![other], &[]).await.unwrap());
+    assert_eq!(h1.catalog().all(NOW).len(), 3);
+    assert_eq!(down(&sells), None);
+    // The first one does not come back by being offered once more.
+    fine(
+        &w.publish(&sells, &seller, vec![bike(1)], &[])
+            .await
+            .unwrap(),
+    );
     assert_eq!(h1.catalog().all(NOW).len(), 2);
 }
 

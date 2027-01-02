@@ -22,6 +22,7 @@ use crate::chain::Ledger;
 use crate::countries::Line;
 use crate::hearing::Subject;
 use crate::net::MarketError;
+use crate::notice::Down;
 use crate::offer::{
     Category, FileRef, Kind, Offer, Photo, Postage, Ways, Zone, CATEGORIES, LABELS,
 };
@@ -758,7 +759,7 @@ impl<T: Transport, K: Keep> Door<T, K> {
             json!({
                 "hash": o.hash().map(|h| hex(&h)).ok(),
                 "offer": offer(o),
-                "removed": removed.map(|n| n.reason.name()),
+                "removed": removed.map(Down::name),
             })
         };
         let own = self.phone.catalog().own(&me);
