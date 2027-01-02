@@ -939,8 +939,7 @@ fn safety_rules_fit_together() {
         ("ages", "[0, 6, 12, 16, 18]", "[0, 21]"),
         ("ages", "[0, 6, 12, 16, 18]", "[6, 18]"),
         ("ages", "[0, 6, 12, 16, 18]", "[0, 12, 12, 18]"),
-        ("deciders", "\"none\"", "\"guards\""),
-        ("deciders", "\"none\"", "\"everybody\""),
+        ("report_days", "90", "3"),
         ("forbidden_list", "\"none\"", "\"some\""),
         ("reports_per_day", "5", "0"),
     ] {

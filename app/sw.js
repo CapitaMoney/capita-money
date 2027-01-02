@@ -40,7 +40,7 @@ const FILES = ["./", "index.html", "app.js", "opening.js",
   "features/funnel/index.js", "features/funnel/chain.js", "features/funnel/rules.js",
   // the guided tour and reporting (ADR 0184): all but their index loads late
   "features/tour/index.js", "features/tour/rules.js", "features/tour/stops.js", "features/tour/tour.js",
-  "features/report/index.js", "features/report/rules.js", "features/report/report.js", "features/report/note.js",
+  "features/report/index.js", "features/report/rules.js", "features/report/report.js",
   // who decides a quarrel (ADR 0196): all but its index loads late
   "features/cases/index.js", "features/cases/rules.js", "features/cases/cases.js", "features/cases/ledger.js", "features/cases/names.js", "features/cases/demo.js",
   "features/statistics/index.js", "features/statistics/chain.js", "features/statistics/logic.js", "features/statistics/page.js", "features/statistics/rules.js",

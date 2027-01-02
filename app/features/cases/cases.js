@@ -6,7 +6,7 @@
 // came), read }]: the ledger forgets a case once it is decided, and the
 // outcome is read from what it was about.
 import { nameOf } from "../../chain/deciders.js";
-import { ABOUT, ANSWERS, BOARD, OUTCOMES, SIDES } from "./names.js";
+import { ABOUT, ANSWERS, BEFORE, BOARD, CAUSES, OUTCOMES, REPORTED, SIDES } from "./names.js";
 import { RULES } from "./rules.js";
 import { kept } from "./index.js";
 import { onLedger } from "./ledger.js";
@@ -34,12 +34,19 @@ export function casework(core, { words: hearing, asked, ask, any }) {
   const day = (secs) => new Date(secs * 1000).toLocaleDateString(W.locale, { day: "numeric", month: "long" });
   const why = (code) => ({ refused: t("The ledger did not take it. Look at it once more."), "no-market": t("This works only together with the market.") })[code];
   const plain = async (e) => (why(e?.code) ? why(e.code) : e?.code ? (await hearing().catch(() => null))?.plain(e) ?? null : ui.plain(e));
-  let real = null, made = null, shown = null;
+  let real = null, made = null, shown = null, report = null;
+  /** Reports this member of the board has seen to, by their names. */
+  const done = () => { try { return JSON.parse(store.get("done") ?? "[]"); } catch { return []; } };
+  /** What was reported to the board, as far as this member has not seen to it; null for everybody else. */
+  async function reported() {
+    const r = await source().reported(), seen = done();
+    return r && { ...r, all: r.all.filter((x) => !seen.includes(x.name)) };
+  }
 
   /** All open cases of this person; the book takes in the new ones and notes what came of those that are gone. */
   async function open() {
     const s = source(), all = await s.all(), book = kept(store);
-    for (const c of all) {
+    for (const c of all.filter((x) => !x.before)) {
       const at = book.findIndex((k) => k.name === c.name), old = at < 0 ? null : book[at];
       if (old && !old.came) continue;
       const { item, seller } = await s.facts(c);
@@ -65,14 +72,29 @@ export function casework(core, { words: hearing, asked, ask, any }) {
     const all = await open();
     const tag = (list) => list.map((c) => c.name).sort().join();
     const see = [{ label: t("Look at it"), go: "cases" }];
-    const drawn = waiting(all).filter((c) => c.jury), board = waiting(all).filter((c) => !c.jury), say = all.filter((c) => c.role === "party" && !c.spoke);
+    const drawn = waiting(all).filter((c) => c.jury), board = waiting(all).filter((c) => !c.jury), say = all.filter((c) => c.role === "party" && !c.spoke && !c.before);
+    const before = all.filter((c) => c.before);
     news("drawn", drawn.length ? { kind: "person", tag: tag(drawn), title: t("You were drawn to help decide"), text: t("Two people do not agree. {n} members drawn by chance say who is right, and you are one of them.", { n: drawn[0].seats }), do: see } : null);
     news("board", board.length ? { kind: "person", tag: tag(board), title: board.length === 1 ? t("A case waits for the board") : t("{n} cases wait for the board", { n: board.length }), text: t("Both sides can be read there."), do: see } : null);
     news("say", say.length ? { kind: "person", tag: tag(say), title: t("Others decide about something of yours"), text: t("Say your side, so that they know both."), do: see } : null);
+    if (before.length) {
+      const [c] = before, name = await nameFor(c);
+      news("asked", {
+        kind: "person", tag: tag(before), title: t("Somebody says a work of yours is not yours"),
+        text: c.until ? t("„{title}“: you can answer until {day}.", { title: name, day: day(c.until) }) : t("„{title}“: say your side, and others decide.", { title: name }), do: see,
+      });
+    } else news("asked", null);
     await stopped(all);
+    const some = await reported().catch((e) => { console.warn("cases", e); return null; });
+    any(all.length > 0 || some !== null);
+    news("reported", some && (some.all.length || !some.key) ? {
+      kind: "person", tag: some.key ? some.all.map((r) => r.name).join() : "key",
+      title: !some.key ? t("You are on the board") : some.all.length === 1 ? t("Something was reported to the board") : t("{n} things were reported to the board", { n: some.all.length }),
+      text: some.key ? t("Look at it, and let the board decide where it is needed.") : t("Reports come sealed to the board. Your phone needs a key of its own to read them."), do: see,
+    } : null);
     for (const k of kept(store)) if (k.came && !k.read) news(`came-${k.name}`, { kind: "arrived", quiet: true, tag: k.came, title: t("It is decided"), text: `${titleOf(k)}: ${t(OUTCOMES[k.came])}`, do: see });
     if (!D.on()) return;
-    for (const c of all) if (c.spoke || c.role !== "party") await source().papers(c.subject).catch((e) => console.warn("cases", e));
+    for (const c of all) if (!c.before && (c.spoke || c.role !== "party")) await source().papers(c.subject).catch((e) => console.warn("cases", e));
   }
 
   /** The own account is locked since its move to another phone was stopped: others decide, once somebody asks them. */
@@ -87,20 +109,32 @@ export function casework(core, { words: hearing, asked, ask, any }) {
   }
 
   const titleOf = (c) => (c.title ?? kept(store).find((k) => k.name === c.name)?.title) || t(ABOUT[c.subject.kind][0]);
+  /** What a work of this person is called, which nobody opened a case about yet. */
+  const nameFor = async (c) => (await hearing().then((h) => h.title(c.item)).catch(() => null)) ?? titleOf(c);
   const seenBy = (c) => (c.role === "party" ? (c.spoke ? t("You have said your side.") : t("You have not said your side yet.")) : c.mine !== null ? t("You have answered.") : c.until ? t("Your answer counts until {day}.", { day: day(c.until) }) : t("Waits for your answer."));
 
   async function list() {
     const all = await open().catch(async (e) => { $("#cases-note").textContent = await plain(e) ?? ""; return null; });
     if (!all || !shows("cases")) return;
-    const row = (c) => {
+    const row = async (c) => {
+      const title = c.before ? await nameFor(c) : titleOf(c);
       const words = make("span", "words");
-      words.append(make("span", "name", titleOf(c)), make("span", "when", seenBy(c)));
-      return ui.row(() => { ask({ subject: c.subject }); go("case"); }, words);
+      words.append(make("span", "name", title), make("span", "when", c.before ? t(BEFORE[c.before], { day: c.until ? day(c.until) : "" }) : seenBy(c)));
+      return ui.row(() => { ask(c.before ? { subject: c.subject, title, about: { seller: c.seller, item: c.item } } : { subject: c.subject }); go("case"); }, words);
     };
     const past = kept(store).filter((k) => k.came).sort((a, b) => b.at - a.at);
     const fill = (id, rows) => { $(`#cases-${id}-box`).hidden = !rows.length; $(`#cases-${id}`).replaceChildren(...rows); };
-    fill("duty", all.filter((c) => c.role !== "party").map(row));
-    fill("own", all.filter((c) => c.role === "party").map(row));
+    const [duty, own] = await Promise.all([(c) => c.role !== "party", (c) => c.role === "party"].map((f) => Promise.all(all.filter(f).map(row))));
+    fill("duty", duty);
+    fill("own", own);
+    reported().then((some) => {
+      $("#cases-key").hidden = !some || some.key;
+      fill("reported", (some?.all ?? []).map((r) => {
+        const words = make("span", "words");
+        words.append(make("span", "name", titleFor(r)), make("span", "when", `${causesOf(r)} · ${day(r.since)}`));
+        return ui.row(() => { report = r; go("reported"); }, words);
+      }));
+    }).catch(async (e) => { $("#cases-note").textContent = await plain(e) ?? ""; });
     fill("past", past.map((k) => {
       const li = make("li"), words = make("span", "words");
       words.append(make("span", "name", titleOf(k)), make("span", "when", `${t(OUTCOMES[k.came])} · ${day(k.at)}`));
@@ -110,6 +144,46 @@ export function casework(core, { words: hearing, asked, ask, any }) {
     $("#cases-note").textContent = all.length || past.length ? "" : t("There is no case of yours.");
     for (const k of past) if (!k.read) { note(k.name, { read: true }); news(`came-${k.name}`, null); }
   }
+
+  // ------------------------------------------- what was reported to the board
+  const titleFor = (r) => r.title || t(REPORTED[r.about.kind]);
+  const causesOf = (r) => [...new Set(r.reports.map((x) => t(CAUSES[x.cause] ?? CAUSES.other)))].join(", ");
+  /** One of them: what is said, and for an offer the way to a decision. */
+  function one_report() {
+    if (!report) return go("cases", true);
+    const r = report;
+    $("#reported-title").textContent = titleFor(r);
+    $("#reported-what").textContent = `${t(REPORTED[r.about.kind])} · ${r.reports.length === 1 ? t("One person reported it.") : t("{n} people reported it.", { n: r.reports.length })}`;
+    const all = r.reports.map((x) => {
+      const box = make("div", "fields");
+      box.append(make("h3", "section", t(CAUSES[x.cause] ?? CAUSES.other)), make("p", "fine", `${day(x.at)} · ${x.verified ? t("A verified person") : t("Somebody who has not shown an ID")}`));
+      if (x.words) box.append(make("p", "long", x.words));
+      return box;
+    });
+    if (r.about.kind === "message" && r.about.text) { const quote = make("div", "card"); quote.append(make("p", "label", t("The message, as the person who reported it copied it")), make("p", "long", r.about.text)); all.unshift(quote); }
+    if (r.offer) all.unshift(offerOf(r.offer));
+    $("#reported-words").replaceChildren(...all);
+    $("#reported-case").hidden = !r.hash;
+    $("#reported-note").textContent = r.hash ? t("If the board takes it down, no phone shows it any more.") : r.about.kind === "offer" ? t("This offer is not for sale any more.") : t("The board can read this. People, rooms and messages it cannot take away yet.");
+  }
+  $("#reported-case").addEventListener("click", () => {
+    const r = report;
+    const said = r.reports.map((x) => [t(CAUSES[x.cause] ?? CAUSES.other), x.words].filter(Boolean).join(": ")).join("\n\n");
+    ask({ subject: { kind: "offer", id: r.hash }, title: titleFor(r), about: { seller: r.about.seller, item: r.about.id }, text: said.slice(0, 4000), others: r.others });
+    go("case");
+  });
+  $("#reported-done").addEventListener("click", () => {
+    store.set("done", JSON.stringify([...done(), report.name].slice(-500)));
+    report = null;
+    go("cases", true);
+    look();
+  });
+  $("#cases-key-go").addEventListener("click", async () => {
+    const b = $("#cases-key-go");
+    b.disabled = true;
+    $("#cases-note").textContent = t("One moment …");
+    try { await source().makeReady(); await list(); } catch (e) { $("#cases-note").textContent = await plain(e) ?? ""; } finally { b.disabled = false; }
+  });
 
   /** What a button beside a quarrel may say: "none" (nobody opened a case), "say" (the own side is missing), "open". */
   async function state(subject) {
@@ -206,7 +280,7 @@ export function casework(core, { words: hearing, asked, ask, any }) {
     const text = $("#case-text").value.trim();
     if (!text) return $("#case-text").focus();
     step([$("#case-say-go")], async (of) => {
-      await source().speak(of.subject, text, of.about);
+      await source().speak(of.subject, text, of.about, of.others);
       $("#case-text").value = "";
       await open();
       if (of.title) note(nameOf(of.subject), { title: of.title });
@@ -222,9 +296,9 @@ export function casework(core, { words: hearing, asked, ask, any }) {
   $("#case-decline").addEventListener("click", () => answer(null, t("Somebody else is drawn.")));
 
   return {
-    look, list, one, state,
+    look, list, one, state, report: one_report,
     forget() {
-      shown = real = made = null;
+      shown = real = made = report = null;
       $("#case-text").value = "";
       $("#case-words").replaceChildren();
     },

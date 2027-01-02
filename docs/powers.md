@@ -50,6 +50,7 @@ Each is one key on one computer. The chain lists several services of a kind side
 | trustees of a vote | see how somebody voted, only if enough of them join | one vote | **built:** k of n (ADR 0035) |
 | setup of the secret vote, made by one person | forge “I am a member” and vote more than once | every vote with this setup | a joint ceremony with many people is needed before real votes (ADR 0035): not built |
 | store of faces (off) | read the faces kept to find doubles | one service | no; off until the law is clear |
+| the desk of a board member or of somebody drawn (off, `deciders.on`, [ADR 0196](adr/0196-way-to-the-deciders.md)) | read what both sides of a case wrote, and on the board every report | the cases and reports sealed to this desk while they are open; it decides nothing – answers need the account's key | no; a new desk takes its place, and it goes when the account moves |
 | a helper's phone, while it reads somebody's card (off, `card.on`, [ADR 0195](adr/0195-card-with-pin.md)) | show one amount and have another signed; learn the PIN | that card, while it lies there; at most `card.daily_limit` (20.00) a day; the chain names the phone's account for good | no; the helper's role ends after a year or at once |
 | a helper and two others who know somebody (off, `vouching.on`) | bring in a person without a document who does not exist or has an account | needs a living face that looks like no member's; at most 10 people a year per voucher, and the years above 18 wait for a document | **built:** three people and the identity service |
 

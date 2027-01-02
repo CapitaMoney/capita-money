@@ -24,12 +24,18 @@ export function demo({ store, t, now = () => Math.floor(Date.now() / 1000) }) {
     { side: 0, mine: false, words: { text: t("The bicycle came without the lamp that is in the picture. I wrote twice and heard nothing."), at: now() - DAY, offer: { title: t("Bicycle, hardly used"), text: t("With lamp and lock."), price: 4500 } } },
     { side: 1, mine: false, words: { text: t("The lamp was in the parcel, in the small bag. I had no time to answer earlier."), at: now() - DAY / 2, offer: null } },
   ];
+  const madeUp = () => [
+    { name: "a", about: { kind: "offer", seller: "00", id: "00" }, since: now() - 2 * DAY, title: t("Bicycle, hardly used"), hash: "ab".repeat(32), offer: { title: t("Bicycle, hardly used"), text: t("With lamp and lock."), price: 4500 }, others: [], reports: [{ cause: "junk", words: "", at: now() - 2 * DAY, verified: true }] },
+    { name: "b", about: { kind: "room", title: "" }, since: now() - DAY, title: null, hash: null, offer: null, others: [], reports: [{ cause: "harm", words: "", at: now() - DAY, verified: false }] },
+  ];
   return Object.freeze({
     isDemo: true,
     async all() { if (!kept().since) keep({}); return cases(); },
     one: async (s) => cases().find((c) => c.name === nameOf(s)) ?? null,
     facts: async () => ({ purchase: { amount: 4500 } }),
     cameOf: async () => "paid",
+    // Only the walk through the screens puts somebody on the board (tests/access/cases.mjs).
+    reported: async () => (kept().board ? { key: !!kept().desk, all: madeUp() } : null),
     ready: async () => !!kept().desk,
     async makeReady() { keep({ desk: true }); },
     async papers(s) {

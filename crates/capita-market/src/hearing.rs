@@ -102,6 +102,11 @@ impl DeskKeys {
             sign_key: self.sign.verifying_key().to_bytes(),
         }
     }
+
+    /// Opens what is sealed to this desk.
+    pub(crate) fn open(&self, sealed: &[u8]) -> Result<Letter, Fault> {
+        Ok(self.open.open(sealed)?)
+    }
 }
 
 /// An open case, as far as the words need it. People are named by the first
@@ -154,7 +159,7 @@ pub struct Words {
 }
 
 /// Signs that steer a text, or hide in it.
-fn steers(c: char) -> bool {
+pub(crate) fn steers(c: char) -> bool {
     (c.is_control() && c != '\n') || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
@@ -357,7 +362,7 @@ impl Passed {
         hearing: &Hearing,
         audience: &Audience,
     ) -> Result<(Words, Vec<u8>), Fault> {
-        let letter = desk.open.open(&self.sealed)?;
+        let letter = desk.open(&self.sealed)?;
         if letter.kind != LetterKind::Other(WORDS_LETTER)
             || hash(&letter.body, audience) != self.words
         {

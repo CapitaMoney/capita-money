@@ -11,7 +11,7 @@ use capita_chat_net::content::hex;
 use capita_chat_net::Transport;
 use capita_core::escrow::{Blame, Delivery, Purchase, Stage};
 use capita_keys::types::{Audience, DeviceKey, Proof};
-use codec::DecodeAll as _;
+use codec::{DecodeAll as _, Encode as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -26,7 +26,8 @@ use crate::offer::{
     Category, FileRef, Kind, Offer, Photo, Postage, Ways, Zone, CATEGORIES, LABELS,
 };
 use crate::order::{amount, less, only_way, About, Reply, Secret};
-use crate::phone::{Bag, Bring, Choice, PerHost, Phone};
+use crate::phone::{Bag, Bring, Choice, Draft, PerHost, Phone};
+use crate::report::{self, Cause, ReportRules};
 use crate::rules::{CornerRules, TicketRules};
 use crate::search::{tiers, Query, Sort};
 use crate::shelf::Shelf;
@@ -119,8 +120,19 @@ struct RulesText {
     corner: CornerText,
     tickets: TicketsText,
     earnings_hold_days: u32,
+    reports: ReportsText,
     chain_fresh_secs: u32,
     chain_stale_secs: u32,
+}
+
+/// `safety.report*`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReportsText {
+    chars: usize,
+    per_day: usize,
+    waiting: usize,
+    days: u64,
 }
 
 /// `market.corner.*`; the app has more of it for its screens.
@@ -172,6 +184,12 @@ pub fn rules(text: &str) -> Result<(MarketRules, u32, u32), Problem> {
             .map(|g| bytes(g))
             .collect::<Result<_, _>>()?,
         ages: r.ages,
+        reports: ReportRules {
+            chars: r.reports.chars,
+            per_day: r.reports.per_day,
+            waiting: r.reports.waiting,
+            days: r.reports.days,
+        },
         effort_fee: r.effort_fee,
         corner: CornerRules {
             without_id: r.corner.without_id,
@@ -1369,12 +1387,183 @@ impl<T: Transport, K: Keep> Door<T, K> {
         .to_string())
     }
 
+    /// Writes a report: `{ about: { kind: "offer", seller, id, seen } |
+    /// { kind: "person", account, phone } | { kind: "room", room, title } |
+    /// { kind: "message", phone, account, id, text }, cause, words }`, where
+    /// what is not known stays away. `signer`: the key of the account as the
+    /// ledger writes it. Answers `{ draft, challenge }`; the app lets the key
+    /// sign the challenge, and keeps the draft and the proof.
+    ///
+    /// # Errors
+    /// No such kind or cause.
+    pub fn write_report(&self, me: &str, text: &str, signer: &str) -> Result<String, Problem> {
+        #[derive(Deserialize)]
+        struct ReportText {
+            about: AboutText,
+            cause: String,
+            words: String,
+        }
+        let r: ReportText = serde_json::from_str(text)?;
+        let cause = Cause::named(&r.cause).ok_or_else(|| app("cause"))?;
+        let signer = DeviceKey::decode_all(&mut hex_of(signer)?.as_slice());
+        let signer = signer.map_err(|_| app("signer"))?;
+        let about = r.about.subject()?;
+        let me = bytes(me)?;
+        let draft = self
+            .phone
+            .write_report(&me, about, cause, &r.words, signer)?;
+        let audience = self.phone.catalog().audience();
+        let challenge = draft.slip(audience).challenge(audience)?;
+        Ok(json!({ "draft": hex(&draft.encode()), "challenge": hex(&challenge) }).to_string())
+    }
+
+    /// Gives a report to the hosts for the board: `{ board, noDesk, reached }`,
+    /// so many members there are, without a desk, and reached. May be
+    /// repeated. `proof`: as the ledger writes it.
+    ///
+    /// # Errors
+    /// As [`Phone::tell_report`].
+    pub async fn tell_report(&self, draft: &str, proof: &str) -> Result<String, Problem> {
+        let mut draft = Draft::from_bytes(&hex_of(draft)?)?;
+        let proof = Proof::decode_all(&mut hex_of(proof)?.as_slice());
+        draft.proof = Some(proof.map_err(|_| app("proof"))?);
+        let r = self.phone.tell_report(&draft).await?;
+        let all = json!({ "board": r.board, "noDesk": r.no_desk, "reached": r.reached });
+        Ok(all.to_string())
+    }
+
+    /// What was reported, for a member of the board, the most pressing first:
+    /// `[{ about, since, offer: found | null, reports: [{ name, by, cause,
+    /// words, at, verified }] }]`, `about` as in [`Door::write_report`] and
+    /// as the last one says. The offer: as it is for sale now.
+    ///
+    /// # Errors
+    /// As [`Phone::reports`].
+    pub async fn reports(&self, me: &str) -> Result<String, Problem> {
+        let now = self.ledger.now();
+        let shown = |about: &report::Subject| match about {
+            report::Subject::Offer { seller, id, .. } => {
+                let f = self.phone.catalog().by_id(seller, id, now);
+                f.map_or(Value::Null, |f| found(&f))
+            }
+            _ => Value::Null,
+        };
+        let case = |(_, case): (report::Name, report::Case)| {
+            let last = case.reports.values().max_by_key(|r| r.slip.at)?;
+            let one = |r: &report::Report| {
+                json!({
+                    "name": hex(&r.slip.name()),
+                    "by": hex(&r.slip.by),
+                    "cause": r.content.cause.name(),
+                    "words": r.content.words,
+                    "at": r.slip.at,
+                    "verified": r.verified,
+                })
+            };
+            Some(json!({
+                "about": about_text(&last.content.about),
+                "since": case.since(),
+                "offer": shown(&last.content.about),
+                "reports": case.reports.values().map(one).collect::<Value>(),
+            }))
+        };
+        let all = self.phone.reports(&bytes(me)?).await?;
+        Ok(all
+            .into_iter()
+            .filter_map(case)
+            .collect::<Value>()
+            .to_string())
+    }
+
     /// The cases this phone has words about, to look after: `[subject]`.
     #[must_use]
     pub fn hearings(&self) -> String {
         let all = self.phone.hearings();
         all.iter().map(subject_text).collect::<Value>().to_string()
     }
+}
+
+/// What a report is about, as the app writes it.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct AboutText {
+    kind: String,
+    seller: String,
+    id: String,
+    seen: String,
+    account: String,
+    phone: String,
+    room: String,
+    title: String,
+    text: String,
+}
+
+impl AboutText {
+    fn subject(self) -> Result<report::Subject, Problem> {
+        let known = |text: &str| match text {
+            "" => Ok([0; 32]),
+            text => bytes(text),
+        };
+        Ok(match self.kind.as_str() {
+            "offer" => report::Subject::Offer {
+                seller: bytes(&self.seller)?,
+                id: bytes(&self.id)?,
+                seen: known(&self.seen)?,
+            },
+            "person" => report::Subject::Person {
+                account: known(&self.account)?,
+                phone: known(&self.phone)?,
+            },
+            "room" => report::Subject::Room {
+                id: bytes(&self.room)?,
+                title: self.title,
+            },
+            "message" => report::Subject::Message {
+                phone: known(&self.phone)?,
+                account: known(&self.account)?,
+                id: bytes(&self.id)?,
+                text: self.text,
+            },
+            _ => return Err(app("kind")),
+        })
+    }
+}
+
+fn about_text(about: &report::Subject) -> Value {
+    use report::Subject::{Message, Offer, Person, Room};
+    match about {
+        Offer { seller, id, seen } => json!({
+            "kind": "offer", "seller": hex(seller), "id": hex(id), "seen": hex(seen),
+        }),
+        Person { account, phone } => json!({
+            "kind": "person", "account": hex(account), "phone": hex(phone),
+        }),
+        Room { id, title } => json!({ "kind": "room", "room": hex(id), "title": title }),
+        Message {
+            phone,
+            account,
+            id,
+            text,
+        } => json!({
+            "kind": "message", "phone": hex(phone), "account": hex(account),
+            "id": hex(id), "text": text,
+        }),
+    }
+}
+
+fn hex_of(text: &str) -> Result<Vec<u8>, Problem> {
+    let bad = || app("not bytes");
+    let text = text.trim_start_matches("0x");
+    if !text.len().is_multiple_of(2) || !text.is_ascii() {
+        return Err(bad());
+    }
+    let digits = text.as_bytes().chunks_exact(2);
+    digits
+        .map(|two| {
+            let two = core::str::from_utf8(two).map_err(|_| bad())?;
+            u8::from_str_radix(two, 16).map_err(|_| bad())
+        })
+        .collect()
 }
 
 /// `{ kind, id }` as the app names a case.

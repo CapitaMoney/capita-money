@@ -52,6 +52,8 @@ export function vectors() {
       worksLeave: h(M.leave([new Uint8Array(32).fill(0xaa)])),
       worksOffer: { item: fill(32, "aa"), call: h(M.register(new Uint8Array(32).fill(0xaa))) },
       worksObject: { reason: fill(32, "cc"), call: h(M.object(300, new Uint8Array(32).fill(0xcc))) },
+      worksReport: { item: fill(32, "aa"), reason: fill(32, "cc"), call: h(M.report(new Uint8Array(32).fill(0xaa), null, new Uint8Array(32).fill(0xcc))) },
+      worksReportIn: { item: fill(32, "aa"), within: fill(32, "bb"), reason: fill(32, "cc"), call: h(M.report(new Uint8Array(32).fill(0xaa), new Uint8Array(32).fill(0xbb), new Uint8Array(32).fill(0xcc))) },
       worksPack: { works: [fill(32, "aa"), fill(32, "bb")], call: h(M.pack([new Uint8Array(32).fill(0xbb), new Uint8Array(32).fill(0xaa)])) },
       worksOfferMany: { items: [fill(32, "aa"), fill(32, "bb")], call: h(M.registerMany([new Uint8Array(32).fill(0xaa), new Uint8Array(32).fill(0xbb)])) },
     },

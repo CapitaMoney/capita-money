@@ -31,6 +31,7 @@ use crate::hearing::{Passed, Subject, MAX_PASSED, MOST_PASSED};
 use crate::notice::{Notice, NOTICE_BYTES};
 use crate::offer::{Offer, Photo, MAX_OFFER};
 use crate::order::{Answer, OrderLetter, MAX_ANSWER_BYTES, MAX_LETTER};
+use crate::report::{Sent, MAX_SENT};
 use crate::rules::MarketRules;
 use crate::shelf::{Head, SignedShelf};
 use crate::word::{Again, MAX_AGAIN};
@@ -105,6 +106,10 @@ const PUT_AGAIN: u8 = 15;
 const ASK_AGAIN: u8 = 16;
 const PUT_PASSED: u8 = 17;
 const ASK_PASSED: u8 = 18;
+const PUT_REPORT: u8 = 19;
+const ASK_REPORTS: u8 = 20;
+/// Reports in one answer.
+const REPORTS: usize = 50;
 
 const HAVE_NOT: u8 = 0;
 const HAVE: u8 = 1;
@@ -206,6 +211,7 @@ fn body_max(kind: u8, rules: &MarketRules) -> Option<usize> {
         PUT_ANSWER => Some(MAX_ANSWER_BYTES),
         PUT_AGAIN => Some(MAX_AGAIN),
         PUT_PASSED => Some(MAX_PASSED),
+        PUT_REPORT => Some(MAX_SENT),
         PUT_NOTICE => Some(NOTICE_BYTES),
         _ => None,
     }
@@ -232,6 +238,19 @@ pub struct Host<K> {
     letters: Mutex<BTreeMap<[u8; 32], Kept>>,
     /// Sealed words by the case and for whom: which words, from whom.
     passed: Mutex<PassedOn>,
+    /// Reports for the board, by [`crate::report::Slip::name`].
+    reports: Mutex<BTreeMap<Hash, Told>>,
+}
+
+/// A report a host keeps.
+#[derive(Clone, Debug)]
+struct Told {
+    by: Account,
+    day: u64,
+    /// A verified person stands behind it.
+    verified: bool,
+    /// For whom it is here.
+    to: BTreeSet<Account>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -258,8 +277,32 @@ fn passed_name(subject: &Subject, to: &Account, words: &Hash, from: &Account) ->
     let all = [&subject.encode()[..], to, words, from].concat();
     format!("c-{}", hex(&capita_keys::encoding::blake2_256(&all)))
 }
+fn report_name(slip: &Hash, to: &Account) -> String {
+    format!(
+        "j-{}",
+        hex(&capita_keys::encoding::blake2_256(&[*slip, *to].concat()))
+    )
+}
 fn answer_name(order: &[u8; 32], n: usize) -> String {
     format!("a-{}{n:02x}", hex(order))
+}
+
+impl Told {
+    fn of(sent: &Sent, verified: bool) -> Self {
+        Self {
+            by: sent.slip.by,
+            day: sent.slip.day(),
+            verified,
+            to: BTreeSet::new(),
+        }
+    }
+}
+
+/// A report as a host keeps it: whether a verified person stands behind it,
+/// and the letter.
+fn report_kept(bytes: &[u8]) -> Option<(Sent, bool)> {
+    let (verified, sent) = bytes.split_first()?;
+    Some((Sent::from_bytes(sent).ok()?, *verified == 1))
 }
 
 impl<K: Keep> Host<K> {
@@ -274,6 +317,7 @@ impl<K: Keep> Host<K> {
     ) -> Self {
         let mut letters: BTreeMap<[u8; 32], Kept> = BTreeMap::new();
         let mut passed = PassedOn::new();
+        let mut reports: BTreeMap<Hash, Told> = BTreeMap::new();
         for name in keep.names() {
             let Some(bytes) = keep.get(&name) else {
                 continue;
@@ -293,6 +337,14 @@ impl<K: Keep> Host<K> {
                     let to = passed.entry((p.subject, p.to)).or_default();
                     to.insert((p.words, p.from));
                 }
+            } else if name.starts_with("j-") {
+                if let Some((sent, verified)) = report_kept(&bytes) {
+                    reports
+                        .entry(sent.slip.name())
+                        .or_insert_with(|| Told::of(&sent, verified))
+                        .to
+                        .insert(sent.to);
+                }
             } else if name.starts_with("q-") {
                 if let Ok(a) = Again::from_bytes(&bytes) {
                     let kept = letters.entry(a.order).or_default();
@@ -309,6 +361,7 @@ impl<K: Keep> Host<K> {
             changes: Mutex::default(),
             letters: Mutex::new(letters),
             passed: Mutex::new(passed),
+            reports: Mutex::new(reports),
         }
     }
 
@@ -427,6 +480,15 @@ impl<K: Keep> Host<K> {
                 let subject =
                     Subject::decode_all(&mut subject).map_err(|_| Fault::Malformed("subject"))?;
                 Some(self.passed(&subject, &to)?)
+            }
+            PUT_REPORT => {
+                self.put_report(body, now).await?;
+                Some(Vec::new())
+            }
+            ASK_REPORTS => {
+                let to: Account = r.array("to")?;
+                let after = (r.remaining() > 0).then(|| r.array("after")).transpose()?;
+                Some(self.reports(&to, after)?)
             }
             _ => return Err(Fault::Malformed("question")),
         })
@@ -644,6 +706,115 @@ impl<K: Keep> Host<K> {
         list(all.iter().map(Vec::as_slice))
     }
 
+    /// A report for a member of the board. What it says nobody here can read;
+    /// who sent it has to be a person of the ledger, and not too often.
+    async fn put_report(&self, body: &[u8], now: u64) -> Result<(), Fault> {
+        let sent = Sent::from_bytes(body)?;
+        let (rules, audience) = (&self.catalog.rules().reports, self.catalog.audience());
+        let (slip, name) = (&sent.slip, sent.slip.name());
+        let file = report_name(&name, &sent.to);
+        if self
+            .keep
+            .get(&file)
+            .is_some_and(|b| b.get(1..) == Some(body))
+        {
+            return Ok(());
+        }
+        slip.in_time(rules, now)?;
+        sent.is_sent(audience)?;
+        if !self.ledger.board().await?.contains(&sent.to) {
+            return Err(Fault::Gone);
+        }
+        let desk = self.ledger.desk(&sent.to).await?;
+        if desk.is_none_or(|d| d.box_key != sent.box_key) {
+            return Err(Fault::Outdated);
+        }
+        let held = lock(&self.reports).get(&name).map(|told| told.verified);
+        let verified = match held {
+            Some(verified) => verified,
+            None => {
+                let (in_use, verified) = self.ledger.reporter(slip, audience).await?;
+                if !in_use {
+                    return Err(Fault::KeyNotOnAccount);
+                }
+                verified
+            }
+        };
+        let mut all = lock(&self.reports);
+        if !all.contains_key(&name) {
+            let told = all.values();
+            let (today, others) = told.fold((0_usize, 0_usize), |(today, others), t| {
+                (
+                    today.saturating_add(usize::from(t.by == slip.by && t.day == slip.day())),
+                    others.saturating_add(usize::from(!t.verified)),
+                )
+            });
+            if today >= rules.per_day {
+                return Err(Fault::TooMuch);
+            }
+            // People without an ID never keep a verified person's away.
+            let half = rules.waiting.checked_div(2).unwrap_or(0);
+            if all.len() >= rules.waiting || (!verified && others >= half) {
+                return Err(Fault::Full);
+            }
+        }
+        let bytes = [&[u8::from(verified)], body].concat();
+        self.keep.put(&file, &bytes).map_err(|_| Fault::NotNow)?;
+        all.entry(name)
+            .or_insert_with(|| Told::of(&sent, verified))
+            .to
+            .insert(sent.to);
+        Ok(())
+    }
+
+    /// The reports for a member of the board, sealed, some at a time in the
+    /// order of their names.
+    fn reports(&self, to: &Account, after: Option<Hash>) -> Result<Vec<u8>, Fault> {
+        let names: Vec<Hash> = lock(&self.reports)
+            .iter()
+            .filter(|(name, told)| Some(**name) > after && told.to.contains(to))
+            .map(|(name, _)| *name)
+            .take(REPORTS)
+            .collect();
+        let sealed = names.iter().filter_map(|name| {
+            let (sent, _) = report_kept(&self.keep.get(&report_name(name, to))?)?;
+            Some([name.as_slice(), &sent.sealed].concat())
+        });
+        let sealed: Vec<Vec<u8>> = sealed.collect();
+        list(sealed.iter().map(Vec::as_slice))
+    }
+
+    /// Reports nobody can read any more: too old, or for somebody who left
+    /// the board or has another desk now.
+    async fn tend_reports(&self, now: u64) {
+        let Ok(board) = self.ledger.board().await else {
+            return;
+        };
+        let mut desks = BTreeMap::new();
+        for who in &board {
+            let Ok(desk) = self.ledger.desk(who).await else {
+                return;
+            };
+            desks.insert(*who, desk.map(|d| d.box_key));
+        }
+        let rules = self.catalog.rules().reports;
+        lock(&self.reports).retain(|name, told| {
+            told.to.retain(|to| {
+                let file = report_name(name, to);
+                let kept = self.keep.get(&file).and_then(|b| report_kept(&b));
+                let stays = kept.is_some_and(|(sent, _)| {
+                    sent.slip.in_time(&rules, now).is_ok()
+                        && desks.get(to) == Some(&Some(sent.box_key))
+                });
+                if !stays {
+                    self.keep.remove(&file);
+                }
+                stays
+            });
+            !told.to.is_empty()
+        });
+    }
+
     /// Words nobody waits for any more: the case is over, or somebody else
     /// decides now.
     async fn tend_passed(&self) {
@@ -696,6 +867,7 @@ impl<K: Keep> Host<K> {
             }
         }
         self.tend_passed().await;
+        self.tend_reports(now).await;
         let kept: Vec<_> = lock(&self.letters)
             .iter()
             .map(|(order, k)| (*order, k.clone()))
@@ -1116,6 +1288,47 @@ impl<C: Connection> Asking<C> {
             .collect();
         all.retain(|p| p.subject == *subject && p.to == *to);
         Ok(all)
+    }
+
+    /// Gives it a report for a member of the board.
+    ///
+    /// # Errors
+    /// It is not there, or refused.
+    pub async fn put_report(&self, sent: &[u8]) -> Result<(), MarketError> {
+        self.put(&[PUT_REPORT], sent).await
+    }
+
+    /// The sealed reports for a member of the board, by their names, unchecked
+    /// ([`crate::report::open`]), at most `most`.
+    ///
+    /// # Errors
+    /// It stopped answering.
+    pub async fn reports(
+        &self,
+        to: &Account,
+        most: usize,
+    ) -> Result<Vec<(Hash, Vec<u8>)>, MarketError> {
+        let max = MAX_SENT.saturating_add(4).saturating_mul(REPORTS);
+        let (mut out, mut after) = (Vec::new(), None::<Hash>);
+        while out.len() < most {
+            let mut ask = [&[ASK_REPORTS], to.as_slice()].concat();
+            ask.extend(after.iter().flatten());
+            let page = items(&self.ask(&ask, None, max).await?.unwrap_or_default())?;
+            let was = after;
+            for bytes in &page {
+                let Some((name, sealed)) = bytes.split_first_chunk::<32>() else {
+                    continue;
+                };
+                if Some(*name) > after {
+                    after = Some(*name);
+                    out.push((*name, sealed.to_vec()));
+                }
+            }
+            if page.len() < REPORTS || after == was {
+                break;
+            }
+        }
+        Ok(out)
     }
 
     /// Gives it a question for a key again.

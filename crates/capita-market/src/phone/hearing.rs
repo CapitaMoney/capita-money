@@ -57,7 +57,7 @@ fn seed_name(me: &Account) -> String {
 }
 
 impl<T: Transport, K: Keep> Phone<T, K> {
-    fn hearing_keys(&self, me: &Account) -> Result<DeskKeys, Fault> {
+    pub(super) fn hearing_keys(&self, me: &Account) -> Result<DeskKeys, Fault> {
         let name = seed_name(me);
         let kept = self.keep.get(&name).and_then(|b| b.try_into().ok());
         let secret: [u8; 32] = match kept {

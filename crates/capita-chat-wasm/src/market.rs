@@ -523,6 +523,31 @@ impl MarketPhone {
         self.done(done).await
     }
 
+    /// [`Door::write_report`]
+    #[wasm_bindgen(js_name = writeReport)]
+    pub async fn write_report(
+        &self,
+        me: String,
+        text: String,
+        signer: String,
+    ) -> Result<String, JsValue> {
+        let done = self.door.write_report(&me, &text, &signer);
+        self.done(done).await
+    }
+
+    /// [`Door::tell_report`]
+    #[wasm_bindgen(js_name = tellReport)]
+    pub async fn tell_report(&self, draft: String, proof: String) -> Result<String, JsValue> {
+        let done = self.door.tell_report(&draft, &proof).await;
+        self.done(done).await
+    }
+
+    /// [`Door::reports`]
+    pub async fn reports(&self, me: String) -> Result<String, JsValue> {
+        let done = self.door.reports(&me).await;
+        self.done(done).await
+    }
+
     /// [`Door::hearings`]
     pub async fn hearings(&self) -> Result<String, JsValue> {
         let all = self.door.hearings();

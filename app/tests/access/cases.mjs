@@ -82,6 +82,27 @@ async function through(browser, net, found, look, languages) {
   await until(`document.querySelector("#case-say").hidden`, "it is open");
   await p.go("cases");
   await until(`document.querySelectorAll("#cases-own li").length === 2`, "the new case");
+  // ---- on the board: what was reported, and the way to a decision
+  await js(`localStorage.setItem("cases.demo", JSON.stringify({ ...JSON.parse(localStorage.getItem("cases.demo")), board: true })), true`);
+  await p.go("news");
+  await until(`document.querySelector('.screen.on').innerText.includes(${J(en ? "2 things were reported to the board" : "Dem Vorstand wurden 2 Dinge gemeldet")})`, "the news for the board");
+  await p.go("cases");
+  await until(`document.querySelectorAll("#cases-reported li").length === 2`, "the reports");
+  await looked("cases with reports");
+  await tap("#cases-reported li:nth-child(2) button");
+  await at("reported");
+  if (await see("#reported-case")) wrong("a room can be put to the vote");
+  await looked("reported room");
+  await tap("#reported-done");
+  await at("cases");
+  await until(`document.querySelectorAll("#cases-reported li").length === 1`, "one report less");
+  await tap("#cases-reported button");
+  await at("reported");
+  await looked("reported offer");
+  await tap("#reported-case");
+  await at("case");
+  await until(`!document.querySelector("#case-say").hidden && !!document.querySelector("#case-text").value`, "the words of the report are there to go on with");
+  await looked("case about a reported offer");
   found(p.who, tab.errors.map((e) => `error: ${e.split("\n").slice(0, 2).join(" ")}`));
   await tab.close();
   await blank?.close();

@@ -29,6 +29,19 @@ export const SIDES = Object.freeze({
   move: ["The old phone", "The new phone"],
   offer: ["The seller", "Who reported it"],
 });
+/** A work somebody reported, before others decide: what its seller sees. */
+export const BEFORE = Object.freeze({
+  reported: "Somebody says it is not yours. You can answer until {day}.",
+  disputed: "Somebody says it is not yours. Say your side, and others decide.",
+  missed: "It was decided without your word. You can still say it until {day}.",
+  late: "You have said your side. Others can decide now.",
+});
+/** What was reported to the board. */
+export const REPORTED = Object.freeze({ offer: "An offer", person: "A person", room: "A room", message: "A message" });
+/** Why, as the report names it (crates/capita-market/src/report.rs `Cause::name`). */
+export const CAUSES = Object.freeze({
+  copies: "It is somebody else's work", law: "It is a forbidden thing", child: "It harms a child", harm: "It harms somebody", junk: "Cheating", other: "Something else",
+});
 export const BOARD = "The board";
 
 /** What came of a case. Nobody is named. */

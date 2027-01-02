@@ -98,6 +98,9 @@ export const packageName = (first, works) => blake2b(concat(enc.encode("capita/p
 /** `works.object(number, reason)`: the seller objects in a held case; `reason`: hash of the words. */
 export const object = (number, reason) => concat(Uint8Array.of(WORKS, 2), u64le(whole(number, "number")), bytes32(reason, "reason"));
 
+/** `works.report(item, within, reason)`: a registered work is not its seller's; `within`: the package it is sold in, or null; `reason`: hash of the words. */
+export const report = (item, within, reason) => concat(Uint8Array.of(WORKS, 13), bytes32(item, "item"), within ? concat(Uint8Array.of(1), bytes32(within, "within")) : Uint8Array.of(0), bytes32(reason, "reason"));
+
 // ---------------------------------------------------------------- storage
 
 const prefix = (pallet, item) => concat(twox128(enc.encode(pallet)), twox128(enc.encode(item)));
@@ -129,6 +132,12 @@ export const at = Object.freeze({
   shop: (first) => concat(prefix("Works", "Shops"), blake(bytes32(first, "account"))),
   place: (first, item) => concat(prefix("Works", "Places"), blake(bytes32(first, "account")), blake(bytes32(item, "item"))),
   work: (item) => concat(prefix("Works", "Works"), blake(bytes32(item, "item"))),
+  /** The number of the open case about a reported work (`decodeNumber`). */
+  reportOf: (item) => concat(prefix("Works", "ReportOf"), blake(bytes32(item, "item"))),
+  /** What finders are still to get out of a seller's sales (`decodeRewards`). */
+  rewards: (first) => concat(prefix("Market", "Rewards"), blake(bytes32(first, "account"))),
+  /** Under it, one entry per work that was decided without a word of the seller. */
+  missed: (first) => concat(prefix("Works", "MissedOf"), blake(bytes32(first, "account"))),
   missedOf: (first, item) => concat(prefix("Works", "MissedOf"), blake(bytes32(first, "account")), blake(bytes32(item, "item"))),
   caseOf: (first, item) => concat(prefix("Works", "CaseOf"), blake(bytes32(first, "account")), blake(bytes32(item, "item"))),
 });
@@ -157,16 +166,29 @@ export function decodePurchase(b) {
 export const CASE_STAGES = Object.freeze(["checking", "same-file", "alike", "objected", "reported", "disputed", "missed", "late"]);
 /** Where the end of a stage begins, after what the stage itself says (who reported it, for what price). */
 const caseEnd = (b, stage) => 73 + ({ alike: 32, reported: 40, disputed: b[73] === 1 ? 42 : 2, missed: b[74] === 1 ? 34 : 2, late: b[74] === 1 ? 34 : 2 }[stage] ?? 0);
-/** A case { seller (first key, hex), item, offered, stage, like (hash of the other work, or null), due (when the stage ends by itself, or null) }, or null. */
+/** Where a stage names who reported the work: [the byte that says whether, the key]; for „reported" always. */
+const FINDER = Object.freeze({ reported: [0, 73], disputed: [73, 74], missed: [74, 75], late: [74, 75] });
+/** A case { seller (first key, hex), item, offered, stage, like (hash of the other work, or null), finder (who reported it, or null), due (when the stage ends by itself, or null) }, or null. */
 export function decodeCase(b) {
   if (!b) return null;
   const stage = CASE_STAGES[b[72]], end = caseEnd(b, stage), timed = b[end] === 1;
   if (!stage || b[end] > 1 || b.length !== end + (timed ? 9 : 1)) throw new RangeError("case: not the bytes this app knows");
   return {
     seller: hex(b.slice(0, 32)), item: hex(b.slice(32, 64)), offered: u64(b, 64), stage,
-    like: stage === "alike" ? hex(b.slice(73, 105)) : null, due: timed ? u64(b, end + 1) : null,
+    like: stage === "alike" ? hex(b.slice(73, 105)) : null,
+    finder: FINDER[stage] && (stage === "reported" || b[FINDER[stage][0]] === 1) ? hex(b.slice(FINDER[stage][1], FINDER[stage][1] + 32)) : null, due: timed ? u64(b, end + 1) : null,
   };
 }
+
+/** What finders are still to get: [{ finder (first key, hex), left (cents), case }]. */
+export function decodeRewards(b) {
+  if (!b) return [];
+  const n = b[0] >> 2;
+  if (b[0] & 3 || b.length !== 1 + 56 * n) throw new RangeError("rewards: not the bytes this app knows");
+  return Array.from({ length: n }, (_, i) => { const from = 1 + 56 * i; return { finder: hex(b.slice(from, from + 32)), left: u64(b, from + 32), case: u64(b, from + 48) }; });
+}
+/** So many finders can wait for one seller (`MOST_REWARDS`); then the oldest gives way. */
+export const MOST_REWARDS = 20;
 
 /** A package { seller (first key, hex), works (hex, in ascending order) }, or null. */
 export function decodePackage(b) {

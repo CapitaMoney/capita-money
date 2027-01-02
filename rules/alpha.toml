@@ -2045,12 +2045,6 @@ status = "default"
 source = "AcoustID's own limit (2026-12-25), ADR 0162"
 note = "Most questions a second to a collection of others. Paid contracts of AcoustID have no limit."
 
-[safety.deciders]
-value = "none"
-status = "default"
-source = "Claude's default, ADR 0161"
-note = "Who decides about reported offers: none = reports are taken and wait; guards = the keys of market.offers.guards. Open: a role chosen by the members."
-
 [safety.report_chars]
 value = 1000
 status = "default"
@@ -2067,7 +2061,13 @@ note = "Reports one person may send a day: enough for an honest finder, too few 
 value = 10000
 status = "default"
 source = "Claude's default, ADR 0161"
-note = "Offers that may wait for a decision in one line. When it is full, the report of a verified person takes the place of the last one nobody verified stands behind."
+note = "Reports a host keeps for the board at a time. Those of people without an ID may take half of it, so that they never keep a verified person's away."
+
+[safety.report_days]
+value = 90
+status = "default"
+source = "Claude's default, ADR 0196"
+note = "So many days a report can be read by the board; then hosts forget it. Who reported whom is nobody's business for ever."
 
 [safety.ages]
 value = [0, 6, 12, 16, 18]

@@ -1,267 +1,480 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Reports, and the line in which they wait.
+//! Reports on their way to the board (ADR 0161, 0196), and age marks.
 #![allow(
     clippy::unwrap_used,
+    clippy::expect_used,
     clippy::arithmetic_side_effects,
-    clippy::indexing_slicing
+    clippy::indexing_slicing,
+    missing_docs
 )]
 
 mod common;
 
-use capita_chat::chain::Trusted;
-use capita_keys::types::{Audience, DeviceKey, Proof};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+
+use capita_chat_net::live::{entry, value};
+use capita_chat_net::memory::{MemoryNet, MemoryTransport};
+use capita_chat_net::Transport as _;
+use capita_core::account::AccountStatus;
+use capita_keys::types::{DeviceKey, Proof};
 use capita_market::age::AgeRules;
 use capita_market::banned::Reason;
-use capita_market::notice::Notice;
+use capita_market::catalog::{Keep as _, MemoryKeep};
+use capita_market::door::Door;
+use capita_market::net::{Asking, Host, MarketError};
 use capita_market::offer::Offer;
+use capita_market::phone::{Draft, Phone, Reached};
 use capita_market::report::{
-    deciders, Cause, Line, Name, Report, ReportRules, Standing, Subject, QUOTE_CHARS, TITLE_CHARS,
+    in_line, Cause, Content, Name, Report, ReportRules, Sent, Slip, Subject, QUOTE_CHARS,
+    TITLE_CHARS,
 };
-use capita_market::Fault;
-use common::{guard, rules, song, AUDIENCE, NOW};
+use capita_market::{Account, Fault};
+use codec::Encode as _;
+use common::*;
 use ed25519_dalek::{Signer as _, SigningKey};
 
-const RULES: ReportRules = ReportRules {
-    chars: 100,
-    per_day: 3,
-    waiting: 3,
-};
-const VERIFIED: Standing = Standing {
-    key_holds: true,
-    verified: true,
-};
-const GUEST: Standing = Standing {
-    key_holds: true,
-    verified: false,
-};
-
-fn person(n: u8) -> SigningKey {
-    SigningKey::from_bytes(&[n; 32])
-}
-
-/// Signs, with the key that `signer` is then.
-fn sign(mut r: Report, key: &SigningKey) -> Report {
-    r.signer = DeviceKey::Ed25519(key.verifying_key().to_bytes());
-    let challenge = r.challenge(&AUDIENCE).unwrap();
-    r.proof = Some(Proof::Ed25519(key.sign(&challenge).to_bytes()));
-    r
-}
-
-fn about(by: u8, subject: Subject, cause: Cause, at: u64) -> Report {
-    let key = person(by);
-    let unsigned = Report {
-        about: subject,
-        cause,
-        words: "look at page 3\nplease".into(),
-        at,
-        by: key.verifying_key().to_bytes(),
-        signer: DeviceKey::Ed25519([0; 32]),
-        proof: None,
-    };
-    sign(unsigned, &key)
-}
-
-fn offer_seen(offer: u8, seen: u8) -> Subject {
-    Subject::Offer {
-        seller: [200; 32],
-        id: [offer; 32],
-        seen: [seen; 32],
-    }
-}
-
-fn report(by: u8, offer: u8, cause: Cause, at: u64) -> Report {
-    about(by, offer_seen(offer, offer), cause, at)
-}
-
-fn offer_of(name: &Name) -> u8 {
-    match name {
-        Name::Offer(_, id) => id[0],
-        _ => 0,
-    }
-}
-
-fn nowhere() -> Trusted {
-    Trusted::default()
-}
-
+type P = Phone<MemoryTransport, MemoryKeep>;
+const DAY: u64 = 86_400;
 const JUNK: Cause = Cause::Banned(Reason::Junk);
 
-fn notice(offer: u8, removed: bool, at: u64) -> Notice {
-    let about = ([200; 32], [offer; 32]);
-    Notice::sign(&guard(), &AUDIENCE, about, removed, Reason::Junk, at)
+fn offer_seen(offer: u8) -> Subject {
+    Subject::Offer {
+        seller: account(200),
+        id: [offer; 32],
+        seen: [offer; 32],
+    }
+}
+fn message(text: &str) -> Subject {
+    Subject::Message {
+        phone: [3; 32],
+        account: [0; 32],
+        id: [4; 32],
+        text: text.into(),
+    }
+}
+fn room(title: &str) -> Subject {
+    Subject::Room {
+        id: [5; 32],
+        title: title.into(),
+    }
+}
+fn content(about: Subject, cause: Cause, words: &str) -> Content {
+    Content {
+        salt: [1; 32],
+        about,
+        cause,
+        words: words.into(),
+    }
 }
 
 #[test]
-fn a_report_holds_only_as_signed() {
-    let good = report(1, 1, Cause::Child, NOW);
-    let bytes = good.to_bytes().unwrap();
-    assert_eq!(Report::from_bytes(&bytes).unwrap(), good);
-    good.verify(&RULES, &AUDIENCE, &nowhere(), NOW).unwrap();
-    for at in 0..bytes.len() {
-        let mut bad = bytes.clone();
-        bad[at] ^= 1;
-        if let Ok(bad) = Report::from_bytes(&bad) {
-            assert!(
-                bad.verify(&RULES, &AUDIENCE, &nowhere(), NOW).is_err(),
-                "byte {at}"
-            );
+fn a_report_says_what_was_written() {
+    let person = Subject::Person {
+        account: account(2),
+        phone: [8; 32],
+    };
+    for about in [offer_seen(1), person, room("Garden"), message("hello")] {
+        for cause in Cause::all() {
+            let one = content(about.clone(), cause, "look at page 3\nplease");
+            one.check(&rules().reports).unwrap();
+            let bytes = one.to_bytes().unwrap();
+            assert_eq!(Content::from_bytes(&bytes).unwrap(), one);
+            for n in 0..bytes.len() {
+                assert!(Content::from_bytes(&bytes[..n]).is_err());
+            }
+            assert!(Content::from_bytes(&[&bytes[..], &[0]].concat()).is_err());
         }
     }
-    let other = Audience([1; 32]);
-    assert_eq!(
-        good.verify(&RULES, &other, &nowhere(), NOW),
-        Err(Fault::BadSignature)
-    );
-    assert_eq!(
-        good.verify(&RULES, &AUDIENCE, &nowhere(), NOW + 90_000),
-        Err(Fault::Expired)
-    );
-    assert_eq!(
-        good.verify(&RULES, &AUDIENCE, &nowhere(), NOW - 90_000),
-        Err(Fault::Expired)
-    );
-    let words = |text: &str| {
-        let mut r = good.clone();
-        r.words = text.into();
-        sign(r, &person(1))
-    };
-    for text in ["x".repeat(101), "a\u{202e}b".into(), "\u{1b}[2J".into()] {
-        assert_eq!(
-            words(&text).verify(&RULES, &AUDIENCE, &nowhere(), NOW),
-            Err(Fault::Field("words"))
-        );
+    let long = "w".repeat(rules().reports.chars + 1);
+    for (about, words, field) in [
+        (room(&"t".repeat(TITLE_CHARS + 1)), "", "title"),
+        (message(&"m".repeat(QUOTE_CHARS + 1)), "", "text"),
+        (message("\u{202e}"), "", "text"),
+        (offer_seen(1), &*long, "words"),
+        (offer_seen(1), "a\u{2066}b", "words"),
+    ] {
+        let bad = content(about, Cause::Other, words);
+        assert_eq!(bad.check(&rules().reports), Err(Fault::Field(field)));
     }
-    for cause in Cause::all() {
-        assert_eq!(Cause::named(cause.name()), Some(cause));
-        let r = report(1, 1, cause, NOW);
-        assert_eq!(
-            Report::from_bytes(&r.to_bytes().unwrap()).unwrap().cause,
-            cause
-        );
+    assert_eq!(Content::clean(" a\u{202e}b\r\nc\u{7} ", 100), "a b\nc");
+    assert_eq!(Content::clean("xxxx", 2), "xx");
+}
+
+#[test]
+fn no_bytes_break_the_reader() {
+    let mut x: u32 = 7;
+    for n in 0..4_000 {
+        let bytes: Vec<u8> = (0..n % 300)
+            .map(|_| {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                x.to_le_bytes()[3]
+            })
+            .collect();
+        let bytes = [&[3][..], &bytes].concat();
+        let _ = (Content::from_bytes(&bytes), Slip::from_bytes(&bytes));
+        let _ = (Sent::from_bytes(&bytes), Draft::from_bytes(&bytes));
     }
 }
 
+/// Urgent first, if a verified person says so; then what most verified
+/// people reported; then the oldest. One voice a person, and none about
+/// oneself.
 #[test]
 fn the_line_is_fair() {
-    let mut line = Line::default();
-    let take = |line: &mut Line, r: Report, s| line.take(r, s, &RULES, &AUDIENCE, &nowhere(), NOW);
-    // a crowd without verified people is one old case, not a pressing one
-    for by in 10..40 {
-        assert_eq!(
-            take(&mut line, report(by, 1, Cause::Child, NOW - 9), GUEST),
-            Ok(true)
-        );
-    }
-    take(&mut line, report(1, 2, JUNK, NOW - 5), VERIFIED).unwrap();
-    take(&mut line, report(2, 3, Cause::Child, NOW - 1), VERIFIED).unwrap();
+    let of = |by: u8, about: Subject, cause, at, verified| Report {
+        slip: Slip {
+            at,
+            by: account(by),
+            signer: DeviceKey::Ed25519([0; 32]),
+            hand: [0; 32],
+            digest: [by ^ u8::try_from(at % 251).unwrap(); 32],
+            proof: None,
+        },
+        content: content(about, cause, ""),
+        verified,
+    };
+    let all = vec![
+        of(1, offer_seen(1), JUNK, 10, true),
+        of(2, offer_seen(2), JUNK, 20, true),
+        of(3, offer_seen(2), JUNK, 21, true),
+        of(3, offer_seen(2), Cause::Other, 22, true),
+        of(4, offer_seen(3), Cause::Child, 30, false),
+        of(5, offer_seen(3), JUNK, 31, false),
+        of(6, offer_seen(4), Cause::Child, 40, true),
+        of(200, offer_seen(5), Cause::Child, 50, true),
+    ];
+    let line = in_line(all);
     let order: Vec<u8> = line
-        .waiting()
         .iter()
-        .map(|(name, _)| offer_of(name))
+        .map(|(name, _)| match name {
+            Name::Offer(_, id) => id[0],
+            _ => 0,
+        })
         .collect();
-    assert_eq!(order, [3, 2, 1]);
-    // the line is full; one of a verified person gets in
-    assert_eq!(
-        take(&mut line, report(3, 4, Cause::Child, NOW), GUEST),
-        Err(Fault::Full)
-    );
-    assert_eq!(take(&mut line, report(3, 4, JUNK, NOW), VERIFIED), Ok(true));
-    assert!(line.waiting().iter().all(|(name, _)| offer_of(name) != 1));
-    // everybody in it is there for a reason; what presses goes before the
-    // last one that does not
-    assert_eq!(
-        take(&mut line, report(4, 5, JUNK, NOW), VERIFIED),
-        Err(Fault::Full)
-    );
-    for (by, about) in [(4, 5), (5, 6)] {
-        let child = report(by, about, Cause::Child, NOW);
-        assert_eq!(take(&mut line, child, VERIFIED), Ok(true));
-    }
-    let child = report(6, 7, Cause::Child, NOW);
-    assert_eq!(take(&mut line, child, VERIFIED), Err(Fault::Full));
-
-    // one person: once an offer, so many a day; the same one again is free
-    let mut line = Line::default();
-    for _ in 0..5 {
-        take(&mut line, report(1, 1, JUNK, NOW), VERIFIED).unwrap();
-    }
-    take(&mut line, report(1, 1, Cause::Age, NOW + 1), VERIFIED).unwrap();
-    assert_eq!(line.waiting()[0].1.reports.len(), 1);
-    take(&mut line, report(1, 2, JUNK, NOW), VERIFIED).unwrap();
-    assert_eq!(
-        take(&mut line, report(1, 3, JUNK, NOW), VERIFIED),
-        Err(Fault::TooMuch)
-    );
-    let tomorrow = NOW + 86_400;
-    assert!(line
-        .take(
-            report(1, 3, JUNK, tomorrow),
-            VERIFIED,
-            &RULES,
-            &AUDIENCE,
-            &nowhere(),
-            tomorrow
-        )
-        .is_ok());
-
-    // a stranger's key, and the own shop
-    let nobody = Standing {
-        key_holds: false,
-        verified: true,
-    };
-    assert_eq!(
-        take(&mut line, report(5, 1, JUNK, NOW), nobody),
-        Err(Fault::KeyNotOnAccount)
-    );
-    let own = Subject::Offer {
-        seller: person(6).verifying_key().to_bytes(),
-        id: [1; 32],
-        seen: [1; 32],
-    };
-    let own = about(6, own, JUNK, NOW);
-    assert_eq!(take(&mut line, own, VERIFIED), Err(Fault::Field("own")));
+    assert_eq!(order, [4, 2, 1, 3]);
+    let second = &line[1].1;
+    assert_eq!((second.reports.len(), second.since()), (2, 20));
+    assert_eq!(second.reports[&account(3)].content.cause, Cause::Other);
 }
 
-#[test]
-fn only_those_who_decide_end_a_case() {
-    let market = rules();
-    let nobody = deciders("none", &market).unwrap();
-    let guards = deciders("guards", &market).unwrap();
-    assert!(deciders("everybody", &market).is_none());
-    let mut line = Line::default();
-    let first = report(1, 1, JUNK, NOW - 10);
-    line.take(first, VERIFIED, &RULES, &AUDIENCE, &nowhere(), NOW - 10)
-        .unwrap();
-    let second = report(2, 1, JUNK, NOW);
-    line.take(second, VERIFIED, &RULES, &AUDIENCE, &nowhere(), NOW)
-        .unwrap();
-    let end = |line: &mut Line, n: &Notice, who: &dyn capita_market::report::Deciders| {
-        line.decide(n, [n.offer[0]; 32], who, &AUDIENCE, NOW)
+// --------------------------------------------------------------- the way
+
+struct World {
+    net: MemoryNet,
+    chain: Arc<Chain>,
+    host: Arc<Host<MemoryKeep>>,
+    held: Arc<MemoryKeep>,
+    hop: capita_chat::reach::Hop,
+}
+
+struct One {
+    member: Member,
+    phone: P,
+}
+
+impl World {
+    /// A host, a board of two with desks, and somebody on it without one.
+    async fn new() -> (Self, One, One) {
+        let (net, chain) = (MemoryNet::new(), Chain::new());
+        let held = Arc::new(MemoryKeep::default());
+        let host = Host::new(held.clone(), rules(), AUDIENCE, chain.ledger(), 100);
+        let host = Arc::new(host);
+        let t = net.transport([100; 32]);
+        tokio::spawn(capita_market::net::serve(t.clone(), host.clone()));
+        let hop = t.hop();
+        let w = Self {
+            net,
+            chain,
+            host,
+            held,
+            hop,
+        };
+        let (dora, emil) = (w.one(11, true), w.one(12, true));
+        w.desk(&dora).await;
+        w.desk(&emil).await;
+        w.board(&[11, 12, 13]);
+        (w, dora, emil)
+    }
+    fn one(&self, seed: u8, verified: bool) -> One {
+        let member = self.chain.member(seed, verified);
+        let (t, at) = (self.net.transport([seed; 32]), vec![self.hop.clone()]);
+        let keep = Arc::new(MemoryKeep::default());
+        let phone = Phone::new(t, at, keep, rules(), AUDIENCE, self.chain.ledger());
+        One { member, phone }
+    }
+    async fn desk(&self, one: &One) {
+        let (desk, _) = one.phone.hearing_desk(&one.member.account).await.unwrap();
+        let at = entry("Deciders", "Desks", &one.member.account);
+        self.chain.put(at, desk.encode());
+    }
+    fn board(&self, seeds: &[u8]) {
+        let board: Vec<Account> = seeds.iter().map(|n| account(*n)).collect();
+        self.chain.put(value("Deciders", "Board"), board.encode());
+    }
+    fn later(&self, secs: u64) {
+        self.chain.now.fetch_add(secs, Ordering::SeqCst);
+    }
+    fn letters(&self) -> usize {
+        let names = self.held.names();
+        names.iter().filter(|n| n.starts_with("j-")).count()
+    }
+}
+
+impl One {
+    fn draft(&self, about: Subject, words: &str) -> Draft {
+        let (me, signer) = (&self.member.account, self.member.device());
+        let mut draft = self
+            .phone
+            .write_report(me, about, JUNK, words, signer)
+            .unwrap();
+        let challenge = draft.slip(&AUDIENCE).challenge(&AUDIENCE).unwrap();
+        draft.proof = Some(self.member.sign(&challenge));
+        draft
+    }
+    async fn reads(&self) -> Vec<String> {
+        let all = self.phone.reports(&self.member.account).await.unwrap();
+        let reports = all.into_iter().flat_map(|(_, c)| c.reports.into_values());
+        reports.map(|r| r.content.words).collect()
+    }
+}
+
+fn refused(e: MarketError) -> String {
+    match e {
+        MarketError::Refused { code, .. } => code,
+        other => format!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_report_reaches_the_board_and_nobody_else() {
+    let (w, dora, emil) = World::new().await;
+    let (ada, other) = (w.one(1, true), w.one(2, true));
+    let draft = ada.draft(offer_seen(1), "It is mine");
+    let kept = Draft::from_bytes(&draft.encode()).unwrap();
+    assert_eq!(kept, draft);
+    let got = ada.phone.tell_report(&draft).await.unwrap();
+    let want = Reached {
+        board: 3,
+        no_desk: 1,
+        reached: 2,
     };
-    let good = notice(1, true, NOW - 5);
-    assert!(end(&mut line, &good, nobody.as_ref()).is_err());
-    let mut forged = good;
-    forged.guard = person(1).verifying_key().to_bytes();
-    assert!(end(&mut line, &forged, guards.as_ref()).is_err());
+    assert_eq!(got, want);
+    for one in [&dora, &emil] {
+        assert_eq!(one.reads().await, ["It is mine"]);
+    }
+    assert!(other.reads().await.is_empty());
+    // Whoever asks the host learns neither what is said nor who says it.
+    let t = w.net.transport([50; 32]);
+    let asked = Asking::from(&t, &w.hop).await.unwrap();
+    let all = asked.reports(&account(11), 10).await.unwrap();
+    assert_eq!(all.len(), 1);
+    let has = |what: &[u8]| all[0].1.windows(what.len()).any(|w| w == what);
+    assert!(!has(&account(1)) && !has(&account(200)) && !has(b"It is mine"));
+    asked.close();
+    // Twice is once.
+    ada.phone.tell_report(&draft).await.unwrap();
+    assert_eq!(w.letters(), 2);
+
+    // Somebody new on the board gets it without another signature, and who
+    // left reads nothing new.
+    let fred = w.one(14, true);
+    w.desk(&fred).await;
+    w.board(&[12, 14]);
+    let got = ada.phone.tell_report(&kept).await.unwrap();
+    assert_eq!((got.board, got.reached), (2, 2));
+    assert_eq!(fred.reads().await, ["It is mine"]);
+    w.host.tend().await;
+    assert_eq!(w.letters(), 2);
+    assert!(dora.reads().await.is_empty());
+
+    // A host that starts anew has them still; after their days they go.
+    let again = Host::new(w.held.clone(), rules(), AUDIENCE, w.chain.ledger(), 100);
+    w.later(rules().reports.days * DAY - 10);
+    again.tend().await;
+    assert_eq!(w.letters(), 2);
+    w.later(20);
+    again.tend().await;
+    assert_eq!(w.letters(), 0);
+    assert!(emil.reads().await.is_empty());
+    let late = ada.phone.tell_report(&draft).await;
+    assert_eq!(late, Err(MarketError::Fault(Fault::Expired)));
+}
+
+#[tokio::test]
+async fn false_reports_are_refused() {
+    let (w, dora, emil) = World::new().await;
+    let (ada, guest) = (w.one(1, true), w.one(2, false));
+    let good = ada.draft(offer_seen(1), "x");
+    let t = w.net.transport([50; 32]);
+    let host = Asking::from(&t, &w.hop).await.unwrap();
+    let desk = dora
+        .phone
+        .hearing_desk(&dora.member.account)
+        .await
+        .unwrap()
+        .0;
+    let put = |slip: Slip, hand: [u8; 32], to: Account, box_key: [u8; 32]| {
+        let sent = Sent::write(&slip, b"inside", &hand, (to, box_key), &AUDIENCE);
+        let bytes = sent.unwrap().to_bytes().unwrap();
+        let host = &host;
+        async move { host.put_report(&bytes).await.map_err(refused) }
+    };
+    let hand = SigningKey::from_bytes(&[6; 32]);
+    // Signed by Ada, with this hand.
+    let signed = |at: u64| {
+        let mut slip = Slip {
+            at,
+            by: account(1),
+            signer: ada.member.device(),
+            hand: hand.verifying_key().to_bytes(),
+            digest: [7; 32],
+            proof: None,
+        };
+        let challenge = slip.challenge(&AUDIENCE).unwrap();
+        slip.proof = Some(ada.member.sign(&challenge));
+        slip
+    };
+    let (to, key) = (dora.member.account, desk.box_key);
+    let bad = |code: &str| Err(code.to_owned());
+    // another hand than the slip names
+    assert_eq!(put(signed(NOW), [5; 32], to, key).await, bad("signature"));
+    // somebody who decides nothing; a desk that is not theirs
     assert_eq!(
-        end(&mut line, &notice(9, true, NOW), guards.as_ref()),
-        Err(Fault::Gone)
+        put(signed(NOW), [6; 32], account(1), key).await,
+        bad("gone")
     );
     assert_eq!(
-        end(&mut line, &notice(1, true, NOW - 11), guards.as_ref()),
-        Err(Fault::Outdated)
+        put(signed(NOW), [6; 32], to, [9; 32]).await,
+        bad("outdated")
     );
-    // what came after the decision still waits
-    let looked_at = end(&mut line, &good, guards.as_ref()).unwrap();
-    assert_eq!(looked_at.reports.len(), 1);
-    assert_eq!(line.waiting()[0].1.reports.len(), 1);
-    end(&mut line, &notice(1, false, NOW), guards.as_ref()).unwrap();
-    assert!(line.waiting().is_empty());
-    // the very same offer was looked at; a changed one was not
-    let take = |line: &mut Line, r| line.take(r, VERIFIED, &RULES, &AUDIENCE, &nowhere(), NOW);
-    assert_eq!(take(&mut line, report(3, 1, JUNK, NOW)), Ok(false));
-    let changed = about(3, offer_seen(1, 99), JUNK, NOW);
-    assert_eq!(take(&mut line, changed), Ok(true));
+    // not signed by the account
+    let mut false_slip = signed(NOW);
+    false_slip.by = account(2);
+    assert_eq!(put(false_slip, [6; 32], to, key).await, bad("key"));
+    let mut false_slip = signed(NOW);
+    false_slip.digest = [8; 32];
+    assert_eq!(put(false_slip, [6; 32], to, key).await, bad("signature"));
+    let mut false_slip = signed(NOW);
+    false_slip.proof = Some(Proof::Ed25519(hand.sign(b"no").to_bytes()));
+    assert_eq!(put(false_slip, [6; 32], to, key).await, bad("signature"));
+    // too old, or from tomorrow
+    let old = signed(NOW - 91 * DAY);
+    assert_eq!(put(old, [6; 32], to, key).await, bad("expired"));
+    assert_eq!(
+        put(signed(NOW + DAY), [6; 32], to, key).await,
+        bad("expired")
+    );
+    assert_eq!(w.letters(), 0);
+    // What the slip does not name is thrown away by the reader.
+    assert_eq!(put(signed(NOW), [6; 32], to, key).await, Ok(()));
+    assert!(dora.reads().await.is_empty());
+
+    // So many a day, counted by the host.
+    for n in 1..rules().reports.per_day {
+        let n = u8::try_from(n).unwrap();
+        ada.phone
+            .tell_report(&ada.draft(offer_seen(n), "x"))
+            .await
+            .unwrap();
+    }
+    let more = ada.phone.tell_report(&good).await.unwrap_err();
+    assert_eq!(refused(more), "too-much");
+    w.later(DAY);
+    let next = ada.draft(offer_seen(9), "next");
+    ada.phone.tell_report(&next).await.unwrap();
+
+    // The key of a locked account says nothing; nobody has to have an ID.
+    w.chain.status(&account(1), AccountStatus::HolderFrozen);
+    w.later(DAY);
+    let locked = ada.draft(offer_seen(8), "x");
+    let no = ada.phone.tell_report(&locked).await.unwrap_err();
+    assert_eq!(refused(no), "key");
+    guest
+        .phone
+        .tell_report(&guest.draft(room("Cellar"), "guest"))
+        .await
+        .unwrap();
+    // What a locked account said before counts as that of somebody unknown.
+    let all = emil.phone.reports(&emil.member.account).await.unwrap();
+    assert!(all
+        .iter()
+        .all(|(_, c)| c.reports.values().all(|r| !r.verified)));
+    assert!(emil.reads().await.contains(&"guest".to_owned()));
+}
+
+/// People without an ID never keep a verified person's reports away.
+#[tokio::test]
+async fn a_crowd_without_an_id_fills_half() {
+    let (net, chain) = (MemoryNet::new(), Chain::new());
+    let mut few = rules();
+    few.reports.waiting = 4;
+    let held = Arc::new(MemoryKeep::default());
+    let host = Arc::new(Host::new(held, few, AUDIENCE, chain.ledger(), 100));
+    let t = net.transport([100; 32]);
+    tokio::spawn(capita_market::net::serve(t.clone(), host));
+    let w = World {
+        net,
+        hop: t.hop(),
+        host: Arc::new(Host::new(
+            Arc::new(MemoryKeep::default()),
+            rules(),
+            AUDIENCE,
+            chain.ledger(),
+            1,
+        )),
+        held: Arc::new(MemoryKeep::default()),
+        chain,
+    };
+    let dora = w.one(11, true);
+    w.desk(&dora).await;
+    w.board(&[11]);
+    let mut came = Vec::new();
+    for n in 1..=7 {
+        let one = w.one(n, n > 3);
+        let told = one.phone.tell_report(&one.draft(offer_seen(n), "x")).await;
+        came.push(told.map(|r| r.reached).map_err(refused));
+    }
+    let full = || Err("full".to_owned());
+    assert_eq!(came, [Ok(1), Ok(1), full(), Ok(1), Ok(1), full(), full()]);
+}
+
+#[tokio::test]
+async fn the_app_reports_and_reads_as_text() {
+    let (w, dora, _) = World::new().await;
+    let ada = w.chain.member(1, true);
+    let door = |seed: u8| {
+        let (t, at) = (w.net.transport([seed; 32]), vec![w.hop.clone()]);
+        let keep = Arc::new(MemoryKeep::default());
+        Door::new(t, at, keep, rules(), AUDIENCE, w.chain.ledger())
+    };
+    let hex = |b: &[u8]| capita_chat_net::content::hex(b);
+    let app = door(1);
+    let text = serde_json::json!({
+        "about": { "kind": "offer", "seller": hex(&account(200)), "id": hex(&[1; 32]), "title": "Song", "then": "market" },
+        "cause": "copies", "words": " my song ",
+    });
+    let (me, signer) = (hex(&ada.account), hex(&ada.device().encode()));
+    let written = app.write_report(&me, &text.to_string(), &signer).unwrap();
+    let written: serde_json::Value = serde_json::from_str(&written).unwrap();
+    let challenge = capita_chat_net::content::unhex::<32>(written["challenge"].as_str().unwrap());
+    let proof = hex(&ada.sign(&challenge.unwrap()).encode());
+    let told = app
+        .tell_report(written["draft"].as_str().unwrap(), &proof)
+        .await;
+    let told: serde_json::Value = serde_json::from_str(&told.unwrap()).unwrap();
+    assert_eq!(
+        told,
+        serde_json::json!({ "board": 3, "noDesk": 1, "reached": 2 })
+    );
+    let all = dora.phone.reports(&dora.member.account).await.unwrap();
+    assert_eq!(all.len(), 1);
+    let report = all[0].1.reports.values().next().unwrap();
+    assert_eq!(report.content.words, "my song");
+    assert!(report.verified);
+    assert!(app.write_report(&me, "{}", &signer).is_err());
+    assert!(app.tell_report("00", &proof).await.is_err());
+    assert_eq!(app.reports(&me).await.unwrap(), "[]");
 }
 
 #[test]
@@ -291,224 +504,4 @@ fn offers_carry_an_age_mark() {
     assert_eq!(ages.shown(&all, Some(16)).count(), 2);
     assert_eq!(ages.shown(&all, Some(18)).count(), 3);
     assert_eq!(ages.shown(&all, None).count(), 1);
-}
-
-#[test]
-fn no_report_breaks_the_reader() {
-    let good = report(1, 1, Cause::Child, NOW).to_bytes().unwrap();
-    capita_hostile::feed("report", &[good], capita_hostile::rounds(20_000), |bytes| {
-        if let Ok(r) = Report::from_bytes(bytes) {
-            let _ = r.verify(&RULES, &AUDIENCE, &nowhere(), NOW);
-        }
-    });
-}
-
-/// Whoever reports cannot say what was looked at, nor since when it waits;
-/// and the line outlives a restart.
-#[test]
-fn the_line_believes_its_own_clock() {
-    let market = rules();
-    let guards = deciders("guards", &market).unwrap();
-    let mut line = Line::default();
-    // a report that names a version yet to come
-    let ahead = about(1, offer_seen(1, 77), JUNK, NOW);
-    line.take(ahead.clone(), VERIFIED, &RULES, &AUDIENCE, &nowhere(), NOW)
-        .unwrap();
-    line.decide(
-        &notice(1, false, NOW),
-        [1; 32],
-        guards.as_ref(),
-        &AUDIENCE,
-        NOW,
-    )
-    .unwrap();
-    let again = about(2, offer_seen(1, 77), JUNK, NOW + 5);
-    assert_eq!(
-        line.take(again, VERIFIED, &RULES, &AUDIENCE, &nowhere(), NOW + 5),
-        Ok(true)
-    );
-
-    // dated back: neither older in the line nor under an earlier decision
-    let mut line = Line::default();
-    for (by, at, came) in [(1, NOW - 50, NOW - 40), (2, NOW - 5_000, NOW)] {
-        let dated = report(by, by, JUNK, at);
-        line.take(dated, VERIFIED, &RULES, &AUDIENCE, &nowhere(), came)
-            .unwrap();
-    }
-    let order: Vec<u8> = line
-        .waiting()
-        .iter()
-        .map(|(name, _)| offer_of(name))
-        .collect();
-    assert_eq!(order, [1, 2]);
-    assert_eq!(
-        line.decide(
-            &notice(2, true, NOW - 1),
-            [2; 32],
-            guards.as_ref(),
-            &AUDIENCE,
-            NOW
-        ),
-        Err(Fault::Outdated)
-    );
-
-    // days later, after a restart
-    let mut restored = Line::default();
-    for (_, case) in line.waiting() {
-        for (by, r) in &case.reports {
-            let verified = case.verified.contains(by);
-            restored
-                .restore(
-                    r.clone(),
-                    verified,
-                    case.came[by],
-                    &RULES,
-                    &AUDIENCE,
-                    &nowhere(),
-                )
-                .unwrap();
-        }
-    }
-    assert_eq!(restored.waiting(), line.waiting());
-    let mut forged = ahead;
-    forged.cause = Cause::Child;
-    assert_eq!(
-        restored.restore(forged, true, NOW, &RULES, &AUDIENCE, &nowhere()),
-        Err(Fault::BadSignature)
-    );
-}
-
-/// People, rooms and messages wait in the same line; no notice about an offer
-/// ends their cases.
-#[test]
-fn not_only_offers_are_reported() {
-    let market = rules();
-    let guards = deciders("guards", &market).unwrap();
-    let mut line = Line::default();
-    let room = |title: &str| Subject::Room {
-        id: [3; 32],
-        title: title.into(),
-    };
-    let message = |text: String| Subject::Message {
-        phone: [4; 32],
-        account: [0; 32],
-        id: [5; 32],
-        text,
-    };
-    let unknown = Subject::Person {
-        account: [0; 32],
-        phone: [6; 32],
-    };
-    for subject in [room("Garden"), message("you".into()), unknown.clone()] {
-        let r = about(1, subject, Cause::Harm, NOW);
-        assert_eq!(Report::from_bytes(&r.to_bytes().unwrap()).unwrap(), r);
-        let taken = line.take(r, VERIFIED, &RULES, &AUDIENCE, &nowhere(), NOW);
-        assert_eq!(taken, Ok(true));
-    }
-    assert_eq!(unknown.name(), Name::Person([6; 32]));
-    assert_eq!(line.waiting().len(), 3);
-    // no notice ends these: they go once nothing came to them for long
-    let mut later = line.clone();
-    later.forget(NOW);
-    assert_eq!(later.waiting().len(), 3);
-    later.forget(NOW + 1);
-    assert!(later.waiting().is_empty());
-    assert_eq!(
-        line.decide(
-            &notice(3, true, NOW),
-            [3; 32],
-            guards.as_ref(),
-            &AUDIENCE,
-            NOW
-        ),
-        Err(Fault::Gone)
-    );
-
-    let myself = Subject::Person {
-        account: person(2).verifying_key().to_bytes(),
-        phone: [6; 32],
-    };
-    let own = about(2, myself, Cause::Other, NOW);
-    assert_eq!(
-        line.take(own, VERIFIED, &RULES, &AUDIENCE, &nowhere(), NOW),
-        Err(Fault::Field("own"))
-    );
-    for (subject, field) in [
-        (room(&"t".repeat(TITLE_CHARS + 1)), "title"),
-        (message("m".repeat(QUOTE_CHARS + 1)), "text"),
-        (message("\u{202e}".into()), "text"),
-    ] {
-        assert_eq!(
-            about(1, subject, Cause::Other, NOW).verify(&RULES, &AUDIENCE, &nowhere(), NOW),
-            Err(Fault::Field(field))
-        );
-    }
-}
-
-/// The app writes the same bytes (app/tests/report.test.mjs).
-#[test]
-fn the_app_writes_these_bytes() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../app/tests/report-vectors.json");
-    let vectors: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    let bytes = |v: &serde_json::Value| -> Vec<u8> {
-        let hex = v.as_str().unwrap();
-        (0..hex.len())
-            .step_by(2)
-            .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
-            .collect()
-    };
-    let array = |v: &serde_json::Value| <[u8; 32]>::try_from(bytes(v)).unwrap();
-    let text = |v: &serde_json::Value| v.as_str().unwrap().to_owned();
-    let audience = Audience(array(&vectors[0]["audience"]));
-    let vectors = vectors.as_array().unwrap();
-    assert_eq!(vectors.len(), 4);
-    for v in vectors {
-        let a = &v["about"];
-        let about = match a["kind"].as_str().unwrap() {
-            "offer" => Subject::Offer {
-                seller: array(&a["seller"]),
-                id: array(&a["id"]),
-                seen: array(&a["seen"]),
-            },
-            "person" => Subject::Person {
-                account: array(&a["account"]),
-                phone: array(&a["phone"]),
-            },
-            "room" => Subject::Room {
-                id: array(&a["room"]),
-                title: text(&a["title"]),
-            },
-            _ => Subject::Message {
-                phone: array(&a["phone"]),
-                account: array(&a["account"]),
-                id: array(&a["id"]),
-                text: text(&a["text"]),
-            },
-        };
-        let r = Report {
-            about,
-            cause: Cause::named(v["cause"].as_str().unwrap()).unwrap(),
-            words: text(&v["words"]),
-            at: v["at"].as_u64().unwrap(),
-            by: array(&v["by"]),
-            signer: DeviceKey::Ed25519(array(&serde_json::Value::from(
-                &v["signer"].as_str().unwrap()[2..],
-            ))),
-            proof: Some(Proof::Ed25519([0; 64])),
-        };
-        let note = r.to_bytes().unwrap();
-        // what follows the signed part: the proof and its length
-        assert_eq!(
-            note[..note.len() - 67],
-            bytes(&v["body"]),
-            "{about:?}",
-            about = r.about
-        );
-        assert_eq!(
-            r.challenge(&audience).unwrap().to_vec(),
-            bytes(&v["challenge"])
-        );
-        assert_eq!(Report::from_bytes(&note).unwrap(), r);
-    }
 }

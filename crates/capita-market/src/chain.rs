@@ -22,6 +22,7 @@ use codec::{Decode, Encode};
 
 use crate::hearing::{Desk, Hearing, Subject};
 use crate::offer::{Kind, Offer};
+use crate::report::Slip;
 use crate::rules::MarketRules;
 use crate::shelf::SignedShelf;
 use crate::word::{Says, Word};
@@ -434,6 +435,24 @@ impl Ledger {
     /// [`Fault::NotNow`].
     pub async fn desk(&self, person: &Account) -> Result<Option<Desk>, Fault> {
         asked(read(&*self.source, entry("Deciders", "Desks", person)).await)
+    }
+
+    /// Who reports: signed by a key of their account? Answers whether the
+    /// account is in use – the key of a locked one says nothing new – and
+    /// whether a verified person stands behind it.
+    ///
+    /// # Errors
+    /// [`Fault::KeyNotOnAccount`], [`Fault::BadSignature`], [`Fault::NotNow`].
+    pub async fn reporter(&self, slip: &Slip, audience: &Audience) -> Result<(bool, bool), Fault> {
+        self.chain.refresh(slip.by).await;
+        if !self.chain.knows(&slip.by) {
+            return Err(Fault::NotNow);
+        }
+        let info = self.chain.account(&slip.by);
+        let info = info.ok_or(Fault::KeyNotOnAccount)?;
+        let proof = slip.proof.as_ref().ok_or(Fault::BadSignature)?;
+        self.signed(&info.keys, &slip.signer, &slip.challenge(audience)?, proof)?;
+        Ok((info.active, info.active && info.verified))
     }
 
     /// Everything a buyer's phone asks before it offers „buy": the shelf

@@ -7,7 +7,9 @@
 // A case for the screens: { subject, name, role ("party", "juror", "board"),
 // jury, seats, answered (how many), mine (the own answer, or null), spoke
 // (whether the own words are there), silent (parties without words), opened,
-// until (seconds; null: no end), facts }.
+// until (seconds; null: no end), facts }. What is not with those who decide
+// yet – a work somebody reported, its seller may answer – is one too, with
+// `before`: "reported", "disputed", "missed" or "late", and no role but "party".
 import * as Q from "../../chain/deciders.js";
 import * as M from "../../chain/market.js";
 import { fromHex, hex } from "../../chain/keys.js";
@@ -64,6 +66,18 @@ export function onLedger({ D, words, wait = D.waitFor }) {
       opened: at(c.opened), until: role === "juror" ? at(c.due) : null,
     };
   }
+  /** Works of this seller somebody reported, as far as nobody opened a case. */
+  async function ofWorks(me, open) {
+    const under = await Promise.all([M.at.casesOf, M.at.missed].map((at) => D.under(at(fromHex(me)))));
+    const all = await Promise.all(under.flat().map(async (a) => {
+      const number = M.decodeNumber(await D.read(a)), c = M.decodeCase(await D.read(M.at.works(number)));
+      if (!c?.finder || !["reported", "disputed", "missed", "late"].includes(c.stage)) return null;
+      const subject = { kind: ["missed", "late"].includes(c.stage) ? "late" : "work", id: number }, name = Q.nameOf(subject);
+      if (open.some((o) => o.name === name)) return null;
+      return { subject, name, role: "party", before: c.stage, jury: false, seats: 0, answered: 0, mine: null, spoke: false, silent: 0, opened: c.offered, until: c.due, item: c.item, seller: c.seller };
+    }));
+    return all.filter(Boolean);
+  }
   /** Who is who of the parties, in the order of `SIDES`: [person]. */
   async function sides(subject, parties) {
     if (!["work", "late"].includes(subject.kind)) return parties;
@@ -80,7 +94,38 @@ export function onLedger({ D, words, wait = D.waitFor }) {
       const onBoard = board.includes(me), open = Q.at.cases();
       const some = [...partyTo.map((a) => Q.subjectAt(a, mine)), ...(sits ? [sits] : []), ...(onBoard ? (await D.under(open, MOST)).map((a) => Q.subjectAt(a, open)) : [])];
       const once = [...new Map(some.map((s) => [Q.nameOf(s), s])).values()];
-      return (await Promise.all(once.map((s) => view(s, me, onBoard, shift)))).filter(Boolean);
+      const all = (await Promise.all(once.map((s) => view(s, me, onBoard, shift)))).filter(Boolean);
+      return [...all, ...await ofWorks(me, all)];
+    },
+    /**
+     * For a member of the board: { key (whether reports can be sealed to this
+     * phone), all: [{ name, about, since, title, hash (of the offer as it was
+     * seen, or as it is now), offer, reports: [{ cause, words, at, verified }],
+     * others (whom a case names) }] }; null for everybody else. What is put to
+     * the vote or decided is not there any more.
+     */
+    async reported() {
+      const me = await person(), board = Q.decodeBoard(await D.read(Q.at.board()));
+      if (!board.includes(me)) return null;
+      const w = await words(), key = (await w.desk()).there;
+      if (!key) return { key, all: [] };
+      const all = await Promise.all((await w.reports.all()).map(async (r) => {
+        const hash = r.about.kind !== "offer" ? null : /^0+$/.test(r.about.seen) ? r.offer?.hash ?? null : r.about.seen;
+        if (hash) {
+          const subject = { kind: "offer", id: hash };
+          const [open, said] = await Promise.all([D.read(Q.at.case(subject)), D.read(Q.at.offer(hash))]);
+          if (open || said) return null;
+        }
+        // Who reported it is not named on the ledger – but must not decide it either.
+        const first = async (a) => hex(await D.read(M.at.first(fromHex(a))) ?? fromHex(a));
+        const own = (await Promise.all(r.reports.map((x) => first(x.by)))).find((p) => board.includes(p));
+        return {
+          name: r.reports.map((x) => x.name).sort().join(), about: r.about, since: r.since, hash, offer: r.offer?.offer ?? null,
+          title: r.offer?.offer.title ?? r.about.title ?? null, reports: r.reports.map(({ cause, words: text, at, verified }) => ({ cause, words: text, at, verified })),
+          others: r.about.kind === "offer" ? [r.about.seller, ...(own ? [own] : [])] : [],
+        };
+      }));
+      return { key, all: all.filter(Boolean) };
     },
     /** One case, or null: nobody opened it, or it is not this person's. */
     async one(subject) {
@@ -110,12 +155,25 @@ export function onLedger({ D, words, wait = D.waitFor }) {
       const who = await sides(subject, h.parties);
       return h.said.map(({ by, mine, words: w }) => { const side = who.indexOf(by); return { side: side < 0 ? null : side, mine, words: w }; });
     },
-    /** The own words about it: opens the case, or answers the one that is open. `about`: what the market's module needs to add the offer. */
-    async speak(subject, text, about = {}) {
+    /**
+     * The own words about it: opens the case, or answers the one that is
+     * open. `about`: what the market's module needs to add the offer. A
+     * seller whose work was reported first tells the registry that they
+     * answer. `others`: whom the board names.
+     */
+    async speak(subject, text, about = {}, others = []) {
       // First what must be quick and cannot be done twice; the desk only
       // sends the words, which this phone has kept by then.
       const w = await words(), name = await w.write({ case: subject, text, ...about }), me = await person();
-      await D.act(await caseOf(subject) ? Q.say(subject, name) : Q.open(subject, name), "Say your side");
+      if (["work", "late"].includes(subject.kind)) {
+        const stage = async () => M.decodeCase(await D.read(M.at.works(subject.id)));
+        const c = await stage();
+        if (c?.seller === me && ["reported", "missed"].includes(c.stage)) {
+          await D.act(M.object(subject.id, fromHex(name)), "Say your side");
+          if (!await wait(async () => (await stage())?.stage !== c.stage, 30)) throw fail("refused");
+        }
+      }
+      await D.act(await caseOf(subject) ? Q.say(subject, name) : Q.open(subject, name, others), "Say your side");
       if (!await wait(async () => Q.decodeSaid(await D.read(Q.at.said(subject))).some((s) => s.by === me), 30)) throw fail("refused");
       await this.makeReady();
       await w.look(subject).catch(() => {}); // the next look hands them on
