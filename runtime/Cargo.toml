@@ -45,6 +45,11 @@ pallet-membership = { workspace = true }
 sp-membership = { workspace = true }
 
 finality-grandpa = { version = "0.16.3", default-features = false, features = ["derive-codec"], optional = true }
+# For the benchmarks only (src/costs.rs).
+capita-keys = { workspace = true, features = ["scale"], optional = true }
+curve25519-dalek = { version = "4.1.3", default-features = false, optional = true }
+p256 = { version = "0.13.2", default-features = false, features = ["ecdsa"], optional = true }
+rand_chacha = { version = "0.3", default-features = false, optional = true }
 frame-benchmarking = { workspace = true, optional = true }
 frame-executive = { workspace = true }
 frame-support = { workspace = true, features = ["experimental"] }
@@ -168,6 +173,11 @@ std = [
 # The benchmarks inside the runtime: for `capita-node benchmark pallet` only,
 # never for a chain (scripts/benchmark-pallet.sh).
 runtime-benchmarks = [
+    "capita-ballot/trustee",
+    "dep:capita-keys",
+    "dep:curve25519-dalek",
+    "dep:p256",
+    "dep:rand_chacha",
     "dep:finality-grandpa",
     "dep:sp-io",
     "frame-benchmarking/runtime-benchmarks",
