@@ -44,7 +44,8 @@ The app is a small core and features it loads from one list, `features/list.js`.
 | `network` | network | joining and leaving a test network |
 | `statistics` | statistics | what the ledger counts itself: three numbers, what people got, curves, members by age (ADR 0184); `page.js` loads with the page |
 | `tour` | tour (+ one card a day on Money) | the guided tour: stops as data in `stops.js`, what was seen stays on the phone (ADR 0184) |
-| `report` | report, reports | reporting an offer, a work, a message, a room or a person: `note.js` writes the signed note, others say „report.about" and ask „report.hidden" (ADR 0184) |
+| `cases` | cases, case, reported | quarrels others decide: saying one's side, reading and answering as a member of the board or a jury, the board's reports; others say „cases.open" and ask „cases.state" (ADR 0196). Off with `deciders.on` |
+| `report` | report, reports | reporting an offer, a work, a message, a room or a person: the market's module seals it for the board, a stolen registered work goes on the ledger; others say „report.about" and ask „report.hidden" (ADR 0184, 0196) |
 | `voting` | polls, poll, ratings (handing in the month's ratings of the chat, ADR 0173) | secret polls on the test network (ADR 0035) |
 
 ## Files

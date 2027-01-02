@@ -33,7 +33,25 @@ Limits:
 5. **Words that could not be handed on are handed on at the next look**, so a host that is away for an hour does not silence anybody.
 6. The demo makes up one case to decide and one of one's own; both are examples of nobody.
 
+## 3. Reports (built; to the board as soon as one is named, on the ledger off with `goods.reports`)
+1. **Two kinds.** A report that a registered work is stolen goes on the ledger (`Works.report`): the seller is asked, and who found it gets a reward (rule 28). Every other report – about an offer, a person, a room, a message – goes sealed to the members of the board, by the same way as the words of a quarrel.
+2. **The accused learn nothing, and neither do the hosts.** What is signed is an envelope: who sends, when, and the hash of the content with 32 random bytes. Hosts check on it that a key of the account signed and that nobody sends too many; about whom it is, why, and who sent it stand inside the seal. They hand a receiver only the sealed part (`capita_market::report`, version 3; versions 1 and 2 never left a phone).
+3. **One signature, however many members.** The envelope names a key made for this one report; with it the phone seals the report again for somebody who joins the board later, without asking its owner once more. A report is read for `safety.report_days` (90).
+4. **Hosts are not filled up:** `safety.reports_per_day` for each sender, and reports of people without an ID take at most half of `safety.reports_waiting`, so that they never crowd out the others.
+5. **Reports that waited are signed anew, by their owner.** When there is a board, News says so once, and a button sends them. They are not sent by themselves: somebody may have changed their mind in the meantime.
+6. **The board's desk** lists what was reported, the most pressing first, with the reasons and whether a verified person stands behind it, never with a name. For an offer a button lets the board decide (`Subject::Offer`). The case names the seller and, where a member of the board reported it themself, this member too, so that they do not decide it. Any other person who reported is not named on the ledger.
+7. **The seller of a reported work** sees it in News with the last day for an answer. One text does both steps: the registry hears that they answer (`Works.object`), those who decide get the words.
+8. **Who found it sees what they got.** The app reads no events, so the phone watches what is still to come out of the seller's sales (`Market.Rewards`); what goes from there was paid. Where others may have pushed the entry out, it says nothing rather than something wrong.
+
+`safety.deciders` (ADR 0161: „none" or „guards") is gone: `deciders.on` and the board on the ledger take its place.
+
+Limits:
+- Reports about a person, a room or a message can only be read. There is no measure for them on the ledger; see the open questions.
+- A host sees who sends a report to the board, not about what.
+- „I have seen to it" is noted on the phone of one member; the others still see the report.
+
 ## Offene Fragen
+- **What can the board do about a person, a room or a message?** Nothing yet. Recommendation: for a message and a room the chat's posting ban that exists (rule 23), as a subject of its own; to be talked about before the chat opens to strangers.
 - **Should each side read what the other wrote?** Built: no, only those who decide (as the task says). Recommendation: yes before the first real case, as a switch: a fair hearing means knowing the reproach. What speaks against it: a buyer's words may hold things the seller should not know; the screen would have to say so beforehand.
 
 - **Should the wait for the other side be a rule of the ledger?** Recommendation: yes, before the first jury sits: no answer counts before both sides have written or `app.cases.wait_for_words` is over.
@@ -47,3 +65,4 @@ Limits:
 ## Tests
 `pallets/deciders/src/tests.rs` (words once, desks, locked keys, parties find their case, settled cases go), `crates/capita-market/tests/hearing.rs` (both sides reach those drawn and nobody else, a seat filled anew, a new phone, the board after the jury, false letters refused, copied hashes and desks, a node that lags behind, a silent host, all forgotten at the end), `runtime/src/tests/deciders.rs` (hosts read a case as the ledger writes it; a stopped move: both keys are heard, and the desks go with the move).
 `app/tests/cases.test.mjs` with `app/tests/cases-vectors.json` (the app reads what the ledger writes), `app/tests/access/cases.mjs` (every screen clicked through, English and German, small phones, large letters, keyboard, screen reader).
+`crates/capita-market/tests/reports.rs` (sealed to the board, hosts learn nothing, later members, limits, false ones), `app/tests/report.test.mjs`, the board's desk in `app/tests/access/cases.mjs`.
