@@ -11,7 +11,7 @@ const FILES = ["./", "index.html", "app.js", "opening.js",
   "doors/list.js", "doors/oneness.json", "doors/merchants.json", "doors/birthday.json", "doors/research.json", "doors/revolution.json",
   // the language tables (ADR 0047): read at start when the phone speaks one
   "lang/de.json",
-  "chain/keys.js", "chain/ed25519.js", "chain/blake2b.js", "chain/calls.js", "chain/xxhash.js", "chain/light.js", "chain/price.js", "chain/prices.json", "chain/market.js", "chain/peers.js",
+  "chain/keys.js", "chain/ed25519.js", "chain/blake2b.js", "chain/calls.js", "chain/xxhash.js", "chain/light.js", "chain/price.js", "chain/prices.json", "chain/market.js", "chain/deciders.js", "chain/peers.js",
   "native/chip.js", "native/card.js", "native/card-openpgp.js", "native/film.js", "native/phone.js", "native/verify.js", "native/desk.js", "native/net.js", "native/reminder.js",
   // the face check on the phone (ADR 0038); its module (11 MB) loads when a check is made
   "native/ondevice.js", "native/face-worker.js", "native/unlock.js",
@@ -41,6 +41,8 @@ const FILES = ["./", "index.html", "app.js", "opening.js",
   // the guided tour and reporting (ADR 0184): all but their index loads late
   "features/tour/index.js", "features/tour/rules.js", "features/tour/stops.js", "features/tour/tour.js",
   "features/report/index.js", "features/report/rules.js", "features/report/report.js", "features/report/note.js",
+  // who decides a quarrel (ADR 0196): all but its index loads late
+  "features/cases/index.js", "features/cases/rules.js", "features/cases/cases.js", "features/cases/ledger.js", "features/cases/names.js", "features/cases/demo.js",
   "features/statistics/index.js", "features/statistics/chain.js", "features/statistics/logic.js", "features/statistics/page.js", "features/statistics/rules.js",
   // the chat (ADR 0070); its module (a few MB) loads when somebody chats
   "features/chat/index.js", "features/chat/phone.js", "features/chat/texts.js", "features/chat/call.js", "features/chat/store.js", "features/chat/rules.js", "features/chat/chat.css",

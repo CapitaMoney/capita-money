@@ -84,6 +84,11 @@ export function files(ctx) {
       more.append(text);
       add(t("It is mine"), async () => { if (!text.value.trim()) { text.focus(); return false; } return e.upload.object(r.n, text.value.trim()); });
     }
+    if (["objected", "late"].includes(r.held)) {
+      const b = L.make("button", { type: "button", className: "btn small", hidden: true });
+      more.append(b);
+      ctx.quarrel(b, { kind: r.held === "late" ? "late" : "work", id: r.number }, { title: r.title, about: { seller: ctx.me(), item: r.item }, text: async () => r.words }, () => true);
+    }
     if (r.state === "done" || r.state === "refused") add(t("Off this list"), async () => { await e.upload.remove(r.n); return true; });
     li.append(top, more);
     return li;

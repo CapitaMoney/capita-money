@@ -143,6 +143,7 @@ const buying = `
     </div>
     <button class="btn" id="order-open" hidden>Open it in your library</button>
     <ul class="notes" id="order-answers"></ul>
+    <button class="btn" id="order-case" hidden></button>
     <div class="fields" id="order-say" hidden>
       <label class="label" for="order-text" id="order-text-label"></label>
       <textarea class="field small" id="order-text" rows="2" maxlength="500"></textarea>

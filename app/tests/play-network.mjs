@@ -361,6 +361,8 @@ createServer(async (req, res) => {
     // (rules/app.toml app.market.play); MARKET=open: this page's app takes the market for open (rules/alpha.toml market.open).
     const market = { play: ["PLAY = false", "PLAY = true"], open: ["  open: false,", "  open: true,"] }[process.env.MARKET];
     if (market && url.pathname === "/features/market/rules.js") return send(200, TYPES[".js"], (await readFile(file, "utf8")).replace(...market));
+    // CASES=open: this page's app lets others decide quarrels (rules/alpha.toml deciders.on).
+    if (process.env.CASES && url.pathname === "/features/cases/rules.js") return send(200, TYPES[".js"], (await readFile(file, "utf8")).replace("  on: false,", "  on: true,"));
     // CARDS=open: this page's app and ledger take cards and people without a document (rules/alpha.toml card.on, vouching.on).
     if (process.env.CARDS && url.pathname === "/features/helper/rules.js") return send(200, TYPES[".js"], (await readFile(file, "utf8")).replaceAll("    on: false,", "    on: true,"));
     if (process.env.CARDS && url.pathname === "/tests/soft-card.mjs") return send(200, TYPES[".js"], await readFile(new URL("./soft-card.mjs", import.meta.url)));

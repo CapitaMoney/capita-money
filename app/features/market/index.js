@@ -18,6 +18,7 @@ import { lookAt, quick } from "./quick.js";
 import { lookup, played as madeUp, silent } from "./lookup.js";
 import { drafts, dropDrafts } from "./drafts.js";
 import { categoriesOf } from "./logic.js";
+import { CASE } from "./names.js";
 import { LOOK, LOOKUP, PLAY, RULES, SHARE } from "./rules.js";
 import * as P from "../../chain/price.js";
 
@@ -41,7 +42,7 @@ export const manifest = Object.freeze({
     "device.on", "device.ready", "device.current", "device.keyRaw", "device.read", "device.under", "device.prove", "device.act",
     "device.waitFor", "device.newBox", "device.put", "device.take", "device.libraryCode", "device.serviceInfo", "device.onForget",
   ],
-  events: { on: ["core.look", "core.account.gone", "core.network.left"], emit: ["wallet.give", "wallet.country", "report.about", "report.hidden"] },
+  events: { on: ["market.hearing", "core.look", "core.account.gone", "core.network.left"], emit: ["wallet.give", "wallet.country", "report.about", "report.hidden", "cases.state", "cases.open"] },
   styles: ["market.css"],
 });
 
@@ -84,8 +85,24 @@ export function install(core) {
     menu.open = false;
     document.querySelector(`#${id}-report`).onclick = subject && (() => { menu.open = false; bus.emit("report.about", subject()).catch(() => {}); });
   }
+  /**
+   * Beside a quarrel, a button that lets others decide (features/cases): it
+   * stays hidden while nobody can. `what`: { title, about, text() }, for the
+   * module that seals the words; `still()`: whether it is this thing still.
+   */
+  async function quarrel(button, subject, what, still) {
+    button.hidden = true;
+    if (!subject) return;
+    const [state] = await bus.emit("cases.state", subject).catch(() => []);
+    if (!state || !still()) return;
+    button.textContent = t(CASE[state]);
+    button.hidden = false;
+    button.onclick = async () => { const { title, about, text } = what; bus.emit("cases.open", { subject, title, about, text: await text?.().catch(() => "") ?? "" }).catch(() => {}); };
+  }
+  // The words about a quarrel, sealed to those who decide (ADR 0196): the module does it, features/cases asks.
+  bus.on("market.hearing", async () => ({ ...(await engine()).hearing, plain: ctx.look.plain }));
   const ctx = {
-    hidden, reportMenu,
+    hidden, reportMenu, quarrel,
     core, engine, home, open, level,
     rules: RULES,
     effortFee: RULES.effortFee,

@@ -158,6 +158,8 @@ export const STATES = Object.freeze({
   waiting: "Waiting", ready: "Ready", checking: "Being compared with other works", registered: "Registered as yours", locked: "Locked for buyers",
   "on-shelf": "On the shelf, on its way to the buyers", done: "On sale", refused: "Not taken",
 });
+/** What the button beside a quarrel says (features/cases): nobody asked the others yet, the own side is missing, or it is under way. */
+export const CASE = Object.freeze({ none: "Let others decide", say: "Others decide: say your side", open: "See how it stands" });
 /** Where a purchase stands, in a word. */
 export const STAGES = Object.freeze({
   waiting: "Paid and held", sent: "On its way", complained: "Something is wrong", accepted: "Received", paid: "Done", refunded: "Given back", unseen: "Not on the ledger yet",

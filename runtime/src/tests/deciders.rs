@@ -557,3 +557,84 @@ fn hosts_read_a_case_as_the_ledger_writes_it() {
         assert_eq!(read, [raw(1)]);
     });
 }
+
+/// The app's side of the cases (`app/chain/deciders.js`): the calls it makes,
+/// where it reads, and what stands there.
+#[test]
+fn the_app_reads_cases_as_the_ledger_writes_them() {
+    use pallet_capita_deciders::{Board, Case, Desk, Offers, PartyTo, Said};
+    use serde_json::json;
+
+    let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let who = |n: u8| AccountId::from([n; 32]);
+    let subjects = [
+        ("sale", Subject::Sale(300)),
+        ("work", Subject::Work(300)),
+        ("move", Subject::Move(who(4))),
+        ("offer", Subject::Offer([5; 32])),
+        ("late", Subject::Late(300)),
+    ];
+    let call = |c: Call<Runtime>| hex(&RuntimeCall::from(c).encode());
+    let sale = Subject::Sale(300);
+    let case: pallet_capita_deciders::pallet::CaseOf<Runtime> = Case {
+        opened: 300,
+        places: 2,
+        file: [3; 32],
+        parties: vec![who(1), who(2)].try_into().unwrap(),
+        answers: 3,
+        seats: 5,
+        round: 1,
+        votes: vec![(who(6), None), (who(7), Some(2))].try_into().unwrap(),
+        free_since: 6,
+        due: 400,
+        last: 500,
+        by: Some(who(1)),
+    };
+    let boards: pallet_capita_deciders::pallet::CaseOf<Runtime> = Case {
+        seats: 0,
+        votes: BoundedVec::new(),
+        by: None,
+        ..case.clone()
+    };
+    let list = |n: &[u8]| n.iter().map(|n| who(*n)).collect::<Vec<_>>();
+    let made = json!({
+        "note": "Written by runtime/src/tests/deciders.rs. Do not edit.",
+        "subjects": subjects.iter().map(|(kind, s)| json!({
+            "kind": kind,
+            "bytes": hex(&s.encode()),
+            "at": hex(&Cases::<Runtime>::hashed_key_for(s)),
+            "partyTo": hex(&PartyTo::<Runtime>::hashed_key_for(who(1), s)),
+        })).collect::<Vec<_>>(),
+        "calls": {
+            "open": call(Call::open { subject: sale.clone(), file: [3; 32], others: BoundedVec::new() }),
+            "answer": call(Call::answer { subject: sale.clone(), answer: Some(2) }),
+            "decline": call(Call::answer { subject: sale.clone(), answer: None }),
+            "say": call(Call::say { subject: sale.clone(), words: [3; 32] }),
+            "setDesk": call(Call::set_desk { desk: Desk { box_key: [8; 32], sign_key: [9; 32] } }),
+        },
+        "case": hex(&case.encode()),
+        "boards": hex(&boards.encode()),
+        "said": hex(&vec![(who(1), [3_u8; 32])].encode()),
+        "board": hex(&list(&[1, 2]).encode()),
+        "at": {
+            "board": hex(&Board::<Runtime>::hashed_key()),
+            "sits": hex(&Sits::<Runtime>::hashed_key_for(who(1))),
+            "said": hex(&Said::<Runtime>::hashed_key_for(&sale)),
+            "offer": hex(&Offers::<Runtime>::hashed_key_for([5; 32])),
+            "shift": hex(&pallet_capita_writers::CurrentShift::<Runtime>::hashed_key()),
+        },
+    });
+    let made = serde_json::to_string_pretty(&made).unwrap() + "\n";
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../app/tests/cases-vectors.json"
+    );
+    if std::env::var_os("CAPITA_WRITE_VECTORS").is_some() {
+        std::fs::write(path, &made).unwrap();
+    }
+    assert!(
+        std::fs::read_to_string(path).unwrap_or_default() == made,
+        "app/tests/cases-vectors.json is not what the runtime writes now: \
+         CAPITA_WRITE_VECTORS=1 cargo test -p capita-runtime the_app_reads_cases"
+    );
+}
