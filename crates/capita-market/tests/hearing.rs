@@ -12,16 +12,17 @@
 
 mod common;
 
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use capita_chat::reach::Hop;
 use capita_chat_net::live::{entry, value};
 use capita_chat_net::memory::{MemoryNet, MemoryTransport};
-use capita_chat_net::Transport as _;
+use capita_chat_net::{Public, Transport as _};
 use capita_market::catalog::{Keep as _, MemoryKeep};
 use capita_market::chain::Case;
 use capita_market::door::Door;
-use capita_market::hearing::{hash, Desk, DeskKeys, Passed, Subject, Words, WORDS_CHARS};
+use capita_market::hearing::{hash, Desk, DeskKeys, Hearing, Passed, Subject, Words, WORDS_CHARS};
 use capita_market::net::{Asking, Host, MarketError};
 use capita_market::phone::{Heard, Phone};
 use capita_market::{Account, Fault};
@@ -114,6 +115,10 @@ impl World {
             self.chain.remove(&entry("Deciders", item, &key));
         }
     }
+
+    fn later(&self, secs: u64) {
+        self.chain.now.fetch_add(secs, Ordering::SeqCst);
+    }
 }
 
 impl One {
@@ -140,9 +145,11 @@ async fn both_sides_reach_those_drawn_and_nobody_else() {
     offer.text = "Like new".into();
     let b = buyer
         .phone
-        .write_words(&buyer.me, "  It is rusty ", Some(offer.clone()));
+        .write_words(&buyer.me, &SALE, "  It is rusty ", Some(offer.clone()));
     let b = b.await.unwrap();
-    let s = seller.phone.write_words(&seller.me, "It was not", None);
+    let s = seller
+        .phone
+        .write_words(&seller.me, &SALE, "It was not", None);
     let s = s.await.unwrap();
     w.open(5, &[ann.me, bob.me], &[(buyer.me, b), (seller.me, s)]);
 
@@ -169,13 +176,19 @@ async fn both_sides_reach_those_drawn_and_nobody_else() {
         let bytes = p.to_bytes().unwrap();
         assert!(!bytes.windows(5).any(|w| w == b"rusty"));
         let other = DeskKeys::of(&[1; 32]).unwrap();
-        assert!(p.open(&other, &buyer.me, &AUDIENCE).is_err());
+        let hearing = heard.hearing.clone();
+        assert!(p.open(&other, &hearing, &AUDIENCE).is_err());
     }
 
     // Decided: hosts and phones forget it.
     w.close();
     w.host.tend().await;
     assert!(w.held.names().iter().all(|n| !n.starts_with("c-")));
+    for one in [&buyer, &seller, &ann, &bob] {
+        assert!(one.look().await.is_none());
+        assert!(one.kept() > 0);
+    }
+    w.later(86_401);
     for one in [&buyer, &seller, &ann, &bob] {
         assert!(one.look().await.is_none());
         assert_eq!(one.kept(), 0);
@@ -187,12 +200,21 @@ async fn a_seat_filled_anew_gets_the_words_from_the_others() {
     let w = World::new();
     let buyer = w.one(1, true).await;
     let (ann, bob) = (w.one(11, true).await, w.one(12, true).await);
-    let b = buyer.phone.write_words(&buyer.me, "It is rusty", None);
+    let b = buyer
+        .phone
+        .write_words(&buyer.me, &SALE, "It is rusty", None);
     let said = [(buyer.me, b.await.unwrap())];
     w.open(5, &[ann.me, bob.me], &said);
     buyer.look().await.unwrap();
     assert_eq!(ann.texts().await.len(), 1);
     assert_eq!(bob.texts().await.len(), 1);
+
+    let bob_words = bob.look().await.unwrap().words[0].1.to_bytes().unwrap();
+    let seed = bob
+        .keep
+        .get(&format!("h-{}", capita_chat_net::content::hex(&bob.me)));
+    let bob_keys = DeskKeys::of(&seed.unwrap().try_into().unwrap()).unwrap();
+    let ann_desk = ann.phone.hearing_desk(&ann.me).await.unwrap().0;
 
     // Bob said nothing for a week: Cleo is drawn, and has no desk yet. The
     // buyer's phone is off from here on.
@@ -213,6 +235,17 @@ async fn a_seat_filled_anew_gets_the_words_from_the_others() {
     let to = Asking::from(&w.net.transport([50; 32]), &w.hop)
         .await
         .unwrap();
+    let of_bob = Passed::write(
+        &bob_words,
+        SALE,
+        (bob.me, &bob_keys),
+        (ann.me, ann_desk.box_key),
+        &AUDIENCE,
+    );
+    let refused = to.put_passed(&of_bob.unwrap().to_bytes().unwrap()).await;
+    assert!(
+        matches!(refused, Err(MarketError::Refused { code, .. }) if code == Fault::KeyNotOnAccount.code())
+    );
     assert!(to.passed(&SALE, &bob.me).await.unwrap().is_empty());
     assert!(!to.passed(&SALE, &cleo.me).await.unwrap().is_empty());
 
@@ -232,7 +265,9 @@ async fn a_new_phone_of_who_decides_gets_the_words_again() {
     let w = World::new();
     let buyer = w.one(1, true).await;
     let ann = w.one(11, true).await;
-    let b = buyer.phone.write_words(&buyer.me, "It is rusty", None);
+    let b = buyer
+        .phone
+        .write_words(&buyer.me, &SALE, "It is rusty", None);
     w.open(5, &[ann.me], &[(buyer.me, b.await.unwrap())]);
     buyer.look().await.unwrap();
     assert_eq!(ann.texts().await.len(), 1);
@@ -324,17 +359,151 @@ async fn hosts_take_words_only_from_whom_they_come_and_for_whom_they_are() {
 
     // A host that lies about the letters deceives nobody.
     let p = good();
-    assert!(p.open(&keys(2), &buyer.me, &AUDIENCE).is_ok());
-    assert!(p.open(&keys(2), &curious.me, &AUDIENCE).is_err());
+    let said = |by: &One| Hearing {
+        said: vec![(by.me, mark)],
+        ..Hearing::default()
+    };
+    assert!(p.open(&keys(2), &said(&buyer), &AUDIENCE).is_ok());
+    assert!(p.open(&keys(2), &said(&curious), &AUDIENCE).is_err());
     let mut other = write(b"other", SALE, (&buyer, 1), (&ann, 2));
     other.words = mark;
-    assert!(other.open(&keys(2), &buyer.me, &AUDIENCE).is_err());
+    assert!(other.open(&keys(2), &said(&buyer), &AUDIENCE).is_err());
     assert_eq!(Passed::from_bytes(&p.to_bytes().unwrap()), Ok(p));
     // After a new start it still has them.
     let again = Host::new(w.held.clone(), rules(), AUDIENCE, w.chain.ledger(), 100);
     w.close();
     again.tend().await;
     assert!(w.held.names().iter().all(|n| !n.starts_with("c-")));
+}
+
+#[tokio::test]
+async fn nobody_silences_the_other_side_by_copying() {
+    let w = World::new();
+    let (buyer, seller) = (w.one(1, true).await, w.one(2, true).await);
+    let (ann, mean) = (w.one(11, true).await, w.one(10, true).await);
+    let b = buyer
+        .phone
+        .write_words(&buyer.me, &SALE, "It is rusty", None);
+    let b = b.await.unwrap();
+    // The seller puts the hash of the buyer there first, as their own; and a
+    // member drawn has copied the desk of another.
+    let desk = ann.phone.hearing_desk(&ann.me).await.unwrap().0;
+    let at = entry("Deciders", "Desks", &mean.me);
+    w.chain.put(at, desk.encode());
+    let said = [(seller.me, b), (buyer.me, b)];
+    w.open(5, &[mean.me, ann.me], &said);
+    assert_eq!(buyer.look().await.unwrap().reached, 2);
+    assert_eq!(ann.texts().await, ["It is rusty"]);
+    let heard = ann.look().await.unwrap();
+    assert_eq!(heard.words[0].1.by, buyer.me);
+}
+
+#[tokio::test]
+async fn words_outlive_a_node_that_lags_behind() {
+    let w = World::new();
+    let (buyer, ann) = (w.one(1, true).await, w.one(11, true).await);
+    let b = buyer
+        .phone
+        .write_words(&buyer.me, &SALE, "It is rusty", None);
+    let said = [(buyer.me, b.await.unwrap())];
+    // Written and not on the ledger yet: the phone knows what it is for.
+    assert_eq!(buyer.phone.hearings(), [SALE]);
+    assert!(buyer.look().await.is_none());
+    w.later(2 * 86_400);
+    assert!(buyer.look().await.is_none());
+    assert_eq!(buyer.kept(), 1);
+    w.open(5, &[], &said);
+    buyer.look().await.unwrap();
+    // gone for a moment, then there again
+    w.close();
+    assert!(buyer.look().await.is_none());
+    w.later(3600);
+    w.open(5, &[ann.me], &said);
+    assert_eq!(buyer.look().await.unwrap().reached, 1);
+    w.later(2 * 86_400);
+    assert_eq!(buyer.texts().await, ["It is rusty"]);
+    assert_eq!(ann.texts().await, ["It is rusty"]);
+    // The same quarrel anew, with other words: the old ones go.
+    w.open(5, &[ann.me], &[]);
+    buyer.look().await.unwrap();
+    w.later(86_401);
+    buyer.look().await.unwrap();
+    assert_eq!(buyer.kept(), 0);
+}
+
+#[tokio::test]
+async fn who_decides_again_gets_the_words_again() {
+    let w = World::new();
+    let buyer = w.one(1, true).await;
+    let (ann, bob) = (w.one(11, true).await, w.one(12, true).await);
+    let b = buyer
+        .phone
+        .write_words(&buyer.me, &SALE, "It is rusty", None);
+    let said = [(buyer.me, b.await.unwrap())];
+    w.open(5, &[bob.me], &said);
+    buyer.look().await.unwrap();
+    // somebody else meanwhile, and the host tidies
+    w.open(5, &[ann.me], &said);
+    buyer.look().await.unwrap();
+    w.host.tend().await;
+    w.open(5, &[bob.me], &said);
+    buyer.look().await.unwrap();
+    assert_eq!(bob.texts().await, ["It is rusty"]);
+    // A host that lost everything gets it again in time.
+    let lost: Vec<String> = w.held.names().into_iter().collect();
+    for name in lost.iter().filter(|n| n.starts_with("c-")) {
+        w.held.remove(name);
+    }
+    let new = w.one(12, true).await;
+    let at = entry("Deciders", "Desks", &new.me);
+    w.chain.put(
+        at,
+        bob.phone.hearing_desk(&bob.me).await.unwrap().0.encode(),
+    );
+    for name in bob.keep.names() {
+        if name.starts_with("z-") {
+            bob.keep.remove(&name);
+        }
+    }
+    buyer.look().await.unwrap();
+    assert!(bob.texts().await.is_empty());
+    w.later(7 * 3600);
+    buyer.look().await.unwrap();
+    assert_eq!(bob.texts().await, ["It is rusty"]);
+}
+
+#[tokio::test]
+async fn a_host_that_is_silent_holds_up_nobody() {
+    let w = World::new();
+    let (buyer, ann) = (w.one(1, true).await, w.one(11, true).await);
+    // It takes the connection and never answers.
+    let mute = w.net.transport([101; 32]);
+    let hop = mute.hop();
+    tokio::spawn(async move {
+        let mut all = Vec::new();
+        while let Some(conn) = mute.incoming_public(Public::Market).await {
+            all.push(conn);
+        }
+    });
+    let phone = Phone::new(
+        w.net.transport([71; 32]),
+        vec![hop, w.hop.clone()],
+        buyer.keep.clone(),
+        rules(),
+        AUDIENCE,
+        w.chain.ledger(),
+    );
+    let b = phone.write_words(&buyer.me, &SALE, "It is rusty", None);
+    let others = [ann.me, w.one(12, true).await.me, w.one(13, true).await.me];
+    w.open(5, &others, &[(buyer.me, b.await.unwrap())]);
+    tokio::time::pause();
+    let since = tokio::time::Instant::now();
+    let heard = phone.hearing(&buyer.me, &SALE).await.unwrap().unwrap();
+    assert_eq!(heard.reached, 3);
+    // once its time, not once for each letter
+    assert!(since.elapsed().as_secs() < 130);
+    tokio::time::resume();
+    assert_eq!(ann.texts().await, ["It is rusty"]);
 }
 
 #[test]
@@ -355,6 +524,16 @@ fn words_that_are_none_are_refused() {
     ] {
         assert!(words(bad).to_bytes().is_err(), "{bad}");
     }
+    // nor may the offer beside them turn the writing round
+    let mut offer = bike(3);
+    offer.title = "a\u{202e}b".into();
+    let about = Some(offer);
+    assert!(Words {
+        about,
+        ..words("It is rusty")
+    }
+    .to_bytes()
+    .is_err());
     let most = words(&"\u{1f600}".repeat(WORDS_CHARS));
     let bytes = most.to_bytes().unwrap();
     assert_eq!(Words::from_bytes(&bytes), Ok(most));
@@ -377,7 +556,10 @@ async fn the_app_speaks_of_cases_in_json() {
     let (b, a) = (door(&buyer, 61), door(&ann, 62));
     let me = hex(&buyer.me);
     let mark = b
-        .write_words(&me, r#"{"text":"It is rusty"}"#)
+        .write_words(
+            &me,
+            r#"{"case":{"kind":"sale","id":7},"text":"It is rusty"}"#,
+        )
         .await
         .unwrap();
     let raw: Vec<u8> = (0..32)

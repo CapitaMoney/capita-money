@@ -60,6 +60,8 @@ thread_local! {
     /// New keys, and the first one of the same person.
     pub static KEYS: RefCell<BTreeMap<u64, u64>> = const { RefCell::new(BTreeMap::new()) };
     pub static FAILS: RefCell<bool> = const { RefCell::new(false) };
+    /// Accounts that are locked.
+    pub static LOCKED: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
 }
 
 pub struct TheRules;
@@ -94,6 +96,9 @@ impl crate::Members<u64> for People {
     fn person(account: &u64) -> u64 {
         KEYS.with(|k| k.borrow().get(account).copied())
             .unwrap_or(*account)
+    }
+    fn speaks(account: &u64) -> bool {
+        !LOCKED.with(|l| l.borrow().contains(account))
     }
 }
 pub struct Things;

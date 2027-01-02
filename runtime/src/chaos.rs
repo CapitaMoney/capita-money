@@ -1008,7 +1008,9 @@ fn quarrels(seed: u64, step: u32) {
             continue;
         };
         let board = Board::<Runtime>::get();
-        let who = look.parties.first().or(board.first()).unwrap().clone();
+        // parties are named by their first key, and act with the one they have
+        let now = |who: &AccountId| AccountId::from(Capita::resolve(CoreId(who.clone().into())).0);
+        let who = now(look.parties.first().or(board.first()).unwrap());
         // Only the board says who else is party to it: the owner of an offer.
         let others = match subject {
             Subject::Offer(_) => vec![some(5)],
@@ -1020,7 +1022,11 @@ fn quarrels(seed: u64, step: u32) {
             dice,
             others.try_into().unwrap(),
         );
-        assert!(opened.is_ok() || opened == Err(already()), "{opened:?}");
+        let locked = pallet_capita_deciders::Error::<Runtime>::Locked;
+        assert!(
+            opened.is_ok() || opened == Err(already()) || opened == Err(locked.into()),
+            "{opened:?}"
+        );
     }
     let open: Vec<_> = Cases::<Runtime>::iter().collect();
     for (n, (subject, case)) in open.into_iter().enumerate() {
@@ -1029,7 +1035,21 @@ fn quarrels(seed: u64, step: u32) {
         } else {
             case.votes.iter().map(|(who, _)| who.clone()).collect()
         };
+        let now = |who: AccountId| AccountId::from(Capita::resolve(CoreId(who.into())).0);
+        // The sides say their word, and everybody names a desk (ADR 0196).
+        for (m, who) in case.parties.iter().chain(&asked).enumerate() {
+            let who = RuntimeOrigin::signed(now(who.clone()));
+            let _ = crate::Deciders::say(who.clone(), subject.clone(), dice);
+            if dice[(9 + m) % 32].is_multiple_of(2) {
+                let desk = pallet_capita_deciders::Desk {
+                    box_key: dice,
+                    sign_key: dice,
+                };
+                let _ = crate::Deciders::set_desk(who, desk);
+            }
+        }
         for (m, who) in asked.into_iter().enumerate() {
+            let who = now(who);
             let lot = dice[(5 + n * 3 + m) % 32];
             let answer = match lot % 18 {
                 0..=2 => Some(lot % case.answers),

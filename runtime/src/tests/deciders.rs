@@ -216,7 +216,32 @@ fn the_board_decides_a_stopped_key_move_whatever_the_number_of_members() {
             2,
             pallet_capita_credential::Call::stop_move {}
         ));
+        // A new key has no quota of its own, and no quarrel yet either.
+        let words = |n: u8| Call::say {
+            subject: subject.clone(),
+            words: [n; 32],
+        };
+        let desk = |n: u8| pallet_capita_deciders::Desk {
+            box_key: [n; 32],
+            sign_key: [n; 32],
+        };
+        assert_eq!(
+            Executive::apply_extrinsic(signed(Dave, 2, words(4).into())),
+            Err(not_let_in(pallet_capita_quota::NOT_FOR_NEW_KEYS))
+        );
         assert_ok!(open(Bob));
+        // Both keys are heard (ADR 0196), though one is locked and behind the
+        // other stands nobody.
+        assert_ok!(run(Dave, 2, words(4)));
+        assert_ok!(run(Dave, 3, Call::set_desk { desk: desk(4) }));
+        assert_ok!(run(Charlie, 3, words(3)));
+        assert_ok!(run(Charlie, 4, Call::set_desk { desk: desk(3) }));
+        let desks = || pallet_capita_deciders::Desks::<Runtime>::iter().count();
+        assert_eq!(
+            pallet_capita_deciders::Said::<Runtime>::get(&subject).len(),
+            3
+        );
+        assert_eq!(desks(), 2);
         let say = |who: Sr25519Keyring, answer| {
             Deciders::answer(
                 RuntimeOrigin::signed(who.to_account_id()),
@@ -231,6 +256,18 @@ fn the_board_decides_a_stopped_key_move_whatever_the_number_of_members() {
         assert_ok!(say(Eve, 1));
         assert_eq!(level(Dave), capita_rules::alpha::DOCUMENT_LEVEL);
         assert_eq!(Cases::<Runtime>::iter().count(), 0);
+        // Whoever has the old phone reads nothing with it any more.
+        assert_eq!(desks(), 0);
+        // And with an account that is gone its desk is.
+        assert_ok!(Deciders::set_desk(
+            RuntimeOrigin::signed(Dave.to_account_id()),
+            desk(5)
+        ));
+        assert_eq!(desks(), 1);
+        <crate::identity::WaitingMoves as pallet_capita::Moves>::closed(&CoreId(
+            Dave.to_account_id().into(),
+        ));
+        assert_eq!(desks(), 0);
         end_block();
     });
 }

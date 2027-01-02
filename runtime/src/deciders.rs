@@ -35,7 +35,8 @@ use sp_runtime::{DispatchError, DispatchResult};
 
 use crate::configs::ShiftBlocks;
 use crate::{
-    AccountId, Capita, Credential, Deciders, Market, Runtime, RuntimeOrigin, Works, SLOT_DURATION,
+    AccountId, Capita, Credential, Deciders, Market, Runtime, RuntimeCall, RuntimeOrigin, Works,
+    SLOT_DURATION,
 };
 
 /// The rules of `deciders.*` in `rules/alpha.toml`; times in whole shifts.
@@ -200,6 +201,36 @@ impl pallet_capita_deciders::Members<AccountId> for Jurors {
 
     fn person(account: &AccountId) -> AccountId {
         AccountId::from(Market::first(&CoreId(account.clone().into())).0)
+    }
+
+    fn speaks(account: &AccountId) -> bool {
+        Capita::status_of(&CoreId(account.clone().into())) == Some(AccountStatus::Active)
+    }
+}
+
+/// Whether `call` is the part of `who` in a quarrel: their words, where they
+/// are sent from, or the case itself. Somebody else is in it with them, so a
+/// key nobody stands behind – a seller without an ID, the new key of a
+/// stopped move – is heard as well.
+pub fn quarrels(who: &AccountId, call: &RuntimeCall) -> bool {
+    use pallet_capita_deciders::{Call, Cases, Members as _, PartyTo};
+    let RuntimeCall::Deciders(call) = call else {
+        return false;
+    };
+    let person = Jurors::person(who);
+    match call {
+        Call::say { subject, .. } => {
+            Cases::<Runtime>::get(subject).is_some_and(|case| case.parties.contains(&person))
+        }
+        Call::set_desk { .. } => PartyTo::<Runtime>::iter_key_prefix(&person)
+            .next()
+            .is_some(),
+        Call::open { subject, .. } => {
+            !Cases::<Runtime>::contains_key(subject)
+                && <Quarrels as pallet_capita_deciders::Subjects<AccountId>>::look(subject)
+                    .is_some_and(|look| look.parties.iter().any(|p| Jurors::person(p) == person))
+        }
+        _ => false,
     }
 }
 

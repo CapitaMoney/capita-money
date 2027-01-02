@@ -153,6 +153,8 @@ impl pallet_capita_credential::Rules<AccountId> for CapitaRules {
             .saturating_add(Capita::years_weight())
             .saturating_add(crate::Works::known_weight())
             .saturating_add(crate::Market::known_weight())
+            // the desks of both keys (ADR 0196)
+            .saturating_add(<Runtime as frame_system::Config>::DbWeight::get().reads_writes(2, 2))
     }
 
     fn prove(who: &AccountId, step: StepKind) -> DispatchResult {
@@ -191,6 +193,9 @@ impl pallet_capita_credential::Rules<AccountId> for CapitaRules {
 
     fn move_account(from: &AccountId, to: &AccountId, attestation: &Attestation) -> DispatchResult {
         let before = Capita::known_person(&Capita::id(from.clone()));
+        // Sealed words went to the old phone: whoever has it reads no more.
+        crate::Deciders::forget(from);
+        crate::Deciders::forget(to);
         Capita::do_move(
             Capita::id(from.clone()),
             Capita::id(to.clone()),

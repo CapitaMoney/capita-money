@@ -112,21 +112,22 @@ pub struct Hearing {
 }
 
 impl Hearing {
-    /// Who wrote these words.
+    /// Whether the ledger has these words as those of `by`. Two may have put
+    /// the same hash there: the second copied it, and has no words to it.
     #[must_use]
-    pub fn writer(&self, words: &Hash) -> Option<Account> {
-        let one = self.said.iter().find(|(_, hash)| hash == words);
-        one.map(|(by, _)| *by)
+    pub fn wrote(&self, by: &Account, words: &Hash) -> bool {
+        self.said
+            .iter()
+            .any(|(who, hash)| who == by && hash == words)
     }
 
     /// Whether `from` may hand these words to `to`: the writer may, and
     /// whoever decides too; to somebody who decides, and nobody else.
     #[must_use]
     pub fn may_pass(&self, words: &Hash, from: &Account, to: &Account) -> bool {
+        let said = self.said.iter().any(|(_, hash)| hash == words);
         self.readers.contains(to)
-            && self
-                .writer(words)
-                .is_some_and(|by| by == *from || self.readers.contains(from))
+            && (self.wrote(from, words) || (said && self.readers.contains(from)))
     }
 }
 
@@ -155,6 +156,11 @@ impl Words {
         let long = self.text.chars().count() > WORDS_CHARS;
         if long || self.text.trim().is_empty() || self.text.chars().any(steers) {
             return Err(Fault::Field("words"));
+        }
+        // A text that turns round what stands beside it deceives those who
+        // decide, also in the offer.
+        if !self.about.as_ref().is_none_or(Offer::reads_straight) {
+            return Err(Fault::Field("about"));
         }
         Ok(())
     }
@@ -333,15 +339,15 @@ impl Passed {
             .map_err(|_| Fault::BadSignature)
     }
 
-    /// The bytes of the words, if they are those on the ledger and `by` is
-    /// who wrote them there.
+    /// The bytes of the words, if they are those on the ledger and whoever
+    /// wrote them put them there.
     ///
     /// # Errors
     /// Not for this desk, or other words.
     pub fn open(
         &self,
         desk: &DeskKeys,
-        by: &Account,
+        hearing: &Hearing,
         audience: &Audience,
     ) -> Result<(Words, Vec<u8>), Fault> {
         let letter = desk.open.open(&self.sealed)?;
@@ -351,7 +357,7 @@ impl Passed {
             return Err(Fault::Malformed("sealed words"));
         }
         let words = Words::from_bytes(&letter.body)?;
-        if words.by != *by {
+        if !hearing.wrote(&words.by, &self.words) {
             return Err(Fault::Malformed("writer"));
         }
         Ok((words, letter.body))

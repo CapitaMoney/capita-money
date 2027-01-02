@@ -81,11 +81,13 @@ pub struct Phone<T, K> {
     /// Whether other devices are asked for songs.
     devices: AtomicBool,
     /// Words about a quarrel this phone has given to a host since it was
-    /// opened: host, case, words, and the box they are sealed to.
-    handed: Mutex<BTreeSet<Handed>>,
+    /// opened, and when.
+    handed: Mutex<BTreeMap<Handed, u64>>,
 }
 
-type Handed = ([u8; 32], crate::hearing::Subject, Hash, [u8; 32]);
+/// Which words went where: host, case, words, for whom, and the box they are
+/// sealed to.
+type Handed = ([u8; 32], crate::hearing::Subject, Hash, Account, [u8; 32]);
 
 fn lock_it<V>(m: &Mutex<V>) -> std::sync::MutexGuard<'_, V> {
     m.lock().unwrap_or_else(PoisonError::into_inner)

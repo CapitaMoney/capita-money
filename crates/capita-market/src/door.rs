@@ -1283,8 +1283,8 @@ impl<T: Transport, K: Keep> Door<T, K> {
         Ok(json!({ "box": open, "sign": sign, "there": there }).to_string())
     }
 
-    /// Keeps what somebody writes about a quarrel: `{ text, order | { seller,
-    /// item } }`, the offer it is about goes with it if this phone has it.
+    /// Keeps what somebody writes about a quarrel: `{ case: { kind, id },
+    /// text, order | { seller, item } }`, the offer it is about goes with it if this phone has it.
     /// Answers the hash for the ledger.
     ///
     /// # Errors
@@ -1293,6 +1293,7 @@ impl<T: Transport, K: Keep> Door<T, K> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct WordsText {
+            case: Value,
             text: String,
             #[serde(default)]
             order: Option<String>,
@@ -1303,6 +1304,7 @@ impl<T: Transport, K: Keep> Door<T, K> {
         }
         let me: Account = bytes(me)?;
         let w: WordsText = serde_json::from_str(words)?;
+        let subject = subject_of(&w.case)?;
         let about = match (w.order, w.seller, w.item) {
             (Some(order), _, _) => self.phone.offer_of_order(&me, &bytes(&order)?).await,
             (None, Some(seller), Some(item)) => {
@@ -1315,7 +1317,10 @@ impl<T: Transport, K: Keep> Door<T, K> {
             }
             _ => None,
         };
-        Ok(hex(&self.phone.write_words(&me, &w.text, about).await?))
+        Ok(hex(&self
+            .phone
+            .write_words(&me, &subject, &w.text, about)
+            .await?))
     }
 
     /// Looks at an open case, fetches what this person may read of it and
@@ -1332,15 +1337,22 @@ impl<T: Transport, K: Keep> Door<T, K> {
         let Some(h) = self.phone.hearing(&me, &subject).await? else {
             return Ok(Value::Null.to_string());
         };
+        // Without the photos: nothing is loaded from elsewhere because one
+        // side named it.
+        let shown = |o: &Offer| {
+            let mut o = o.clone();
+            o.photos.clear();
+            offer(&o)
+        };
         let one = |(by, hash): &(Account, [u8; 32])| {
-            let words = h.words.iter().find(|(name, _)| name == hash);
+            let words = h.words.iter().find(|(name, w)| name == hash && w.by == *by);
             json!({
                 "by": hex(by),
                 "mine": *by == h.me,
                 "words": words.map(|(_, w)| json!({
                     "text": w.text,
                     "at": w.at,
-                    "offer": w.about.as_ref().map(offer),
+                    "offer": w.about.as_ref().map(shown),
                 })),
             })
         };

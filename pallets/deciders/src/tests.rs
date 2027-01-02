@@ -18,7 +18,8 @@ use pallet_capita_writers::{Chance, OnChance};
 
 use crate::mock::*;
 use crate::{
-    tally, Board, Cases, Desk, Desks, Error, Event, Offers, OpenedBy, Said, Sits, Subject, Waiting,
+    tally, Board, Cases, Desk, Desks, Error, Event, Offers, OpenedBy, PartyTo, Said, Sits, Subject,
+    Waiting,
 };
 
 const SALE: Subject<u64> = Subject::Sale(7);
@@ -575,5 +576,65 @@ fn a_desk_belongs_to_the_person_and_is_forgotten_with_the_account() {
         );
         Deciders::forget(&22);
         assert_eq!(Desks::<Test>::iter().count(), 0);
+    });
+}
+
+#[test]
+fn parties_find_their_case_and_the_board_keeps_none_that_is_settled() {
+    run(|| {
+        MEMBERS.with(|m| *m.borrow_mut() = 999);
+        assert_ok!(open(BUYER, &SALE));
+        let of = |who| PartyTo::<Test>::iter_key_prefix(who).collect::<Vec<_>>();
+        assert_eq!(of(BUYER), vec![SALE]);
+        assert_eq!(of(SELLER), vec![SALE]);
+        assert!(of(51).is_empty());
+        // the board has all the time it needs
+        shifts(200);
+        assert!(Cases::<Test>::contains_key(SALE));
+        // settled in another way: nothing more is said, and it goes by itself
+        settle(&SALE);
+        assert_noop!(
+            Deciders::say(RuntimeOrigin::signed(SELLER), SALE, [3; 32]),
+            Error::<Test>::NothingToDecide
+        );
+        shifts(200);
+        assert!(!Cases::<Test>::contains_key(SALE));
+        assert_eq!(Said::<Test>::iter().count(), 0);
+        assert_eq!(PartyTo::<Test>::iter().count(), 0);
+    });
+}
+
+#[test]
+fn the_key_of_a_locked_account_says_nothing_and_turns_no_words_another_way() {
+    run(|| {
+        let desk = Desk {
+            box_key: [1; 32],
+            sign_key: [1; 32],
+        };
+        let set = |who| Deciders::set_desk(RuntimeOrigin::signed(who), desk);
+        let say = |who, of| Deciders::say(RuntimeOrigin::signed(who), of, [3; 32]);
+        MEMBERS.with(|m| *m.borrow_mut() = 999);
+        LOCKED.with(|l| l.borrow_mut().extend([SELLER, 51]));
+        assert_noop!(open(SELLER, &SALE), Error::<Test>::Locked);
+        assert_ok!(open(BUYER, &SALE));
+        assert_noop!(say(SELLER, SALE), Error::<Test>::Locked);
+        assert_noop!(answer(51, Some(0)), Error::<Test>::Locked);
+        assert_noop!(set(SELLER), Error::<Test>::Locked);
+        assert_noop!(set(51), Error::<Test>::Locked);
+        // About the account itself both keys are heard, and can send words:
+        // but not with the seat of somebody who decides.
+        let of = Subject::Move(SELLER);
+        quarrel(&of, &[SELLER, 51], 2, true);
+        assert_ok!(open(SELLER, &of));
+        assert_ok!(say(51, of.clone()));
+        assert_ok!(set(SELLER));
+        assert_noop!(set(51), Error::<Test>::Locked);
+        // words that are none use up no turn
+        assert_noop!(
+            Deciders::say(RuntimeOrigin::signed(BUYER), SALE, [0; 32]),
+            Error::<Test>::NoWords
+        );
+        RULES.with(|r| r.borrow_mut().on = false);
+        assert_noop!(set(BUYER), Error::<Test>::Off);
     });
 }
