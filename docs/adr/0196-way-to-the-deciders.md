@@ -1,6 +1,6 @@
 # ADR 0196 – The way to the deciders: sealed words, desks, reports, a jury's secret
 
-Status: being built since 2027-01-02 (task 2.97), one part after the other; each part says below whether it stands. Everything stays switched off (`deciders.on`, `goods.reports`, `market.open`). Rules 15, 27, 28, 42. Completes [ADR 0191](0191-deciders-and-jury.md) (who decides) and [ADR 0192](0192-finders-and-late-objections.md) (finders, late objections); builds on [ADR 0039](0039-chat-network.md) (sealed letters), [ADR 0090](0090-market-offers.md) (hosts), [ADR 0035](0035-secret-ballot.md) (secret ballot).
+Status: built 2027-01-02 (task 2.97). Everything stays switched off (`deciders.on`, `goods.reports`, `market.open`). Rules 15, 27, 28, 42. Completes [ADR 0191](0191-deciders-and-jury.md) (who decides) and [ADR 0192](0192-finders-and-late-objections.md) (finders, late objections); builds on [ADR 0039](0039-chat-network.md) (sealed letters), [ADR 0090](0090-market-offers.md) (hosts), [ADR 0035](0035-secret-ballot.md) (secret ballot).
 
 ## Context
 The ledger knows who decides a quarrel, and of what both sides wrote only the hash. Nobody who decides could read a word, there was no screen, and reports waited on phones.
