@@ -62,7 +62,7 @@ test("calls are those of the ledger", () => {
 
 test("a case is read as the ledger wrote it, and nothing else is", () => {
   const c = Q.decodeCase(fromHex(V.case));
-  assert.deepEqual(c, { opened: 300, parties: [key(1), key(2)], answers: 3, jury: true, seats: 5, votes: [{ by: key(6), answer: null }, { by: key(7), answer: 2 }], due: 400, last: 500 });
+  assert.deepEqual(c, { opened: 300, parties: [key(1), key(2)], answers: 3, jury: true, seats: 5, votes: [{ by: key(6), answer: null }, { by: key(7), answer: 255 }], all: false, due: 400, last: 500 });
   assert.equal(Q.decodeCase(fromHex(V.boards)).jury, false);
   assert.deepEqual(Q.decodeSaid(fromHex(V.said)), [{ by: key(1), words: key(3) }]);
   assert.deepEqual(Q.decodeBoard(fromHex(V.board)), [key(1), key(2)]);
@@ -108,11 +108,11 @@ test("who decides is told to wait for the other side, a while and never beyond t
 });
 
 /** A ledger in memory and the market's module, for one phone with the key `me`. */
-function phone(me, put = {}, { reports = async () => [], there = false } = {}) {
+function phone(me, put = {}, { reports = async () => [], there = false, seal } = {}) {
   const at = new Map(Object.entries(put)), sent = [], handed = [];
   let desk = there;
   const D = {
-    current: () => ({ account: me }),
+    current: () => ({ account: me, audience: "0x" + key(5) }),
     read: async (a) => at.get(hex(a)) ?? null,
     under: async (p) => [...at.keys()].filter((k) => k.startsWith(hex(p))).map(fromHex),
     async act(call) {
@@ -128,7 +128,7 @@ function phone(me, put = {}, { reports = async () => [], there = false } = {}) {
     look: async () => ({ parties: [key(1), key(2)], said: [{ by: key(1), mine: false, words: { text: "a", at: 1, offer: null } }, { by: key(9), mine: false, words: null }] }),
     reports: { all: reports },
   });
-  return { at, sent, handed, D, s: onLedger({ D, words }) };
+  return { at, sent, handed, D, s: onLedger({ D, words, seal }) };
 }
 const shift = (n) => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, n, true); return b; };
 
@@ -218,6 +218,47 @@ test("the board reads what was reported, and nobody else; who reported is named 
   assert.deepEqual(offered, Object.keys(CAUSES));
   const known = read("../../crates/capita-market/src/report.rs") + read("../../crates/capita-market/src/banned.rs");
   for (const c of offered) assert.match(known, new RegExp(`=> "${c}"`));
+});
+
+test("the answer of somebody drawn goes sealed, that of the board and a no as they are", async () => {
+  const asked = [], seal = async (r) => { asked.push(r); return V.sealed; };
+  const put = { [V.subjects[0].at]: fromHex(V.case), [V.at.ballot]: fromHex(V.ballot), [hex(Q.at.sits(key(6)))]: fromHex(V.subjects[0].bytes) };
+  const drawn = phone(key(6), put, { seal });
+  await assert.rejects(drawn.s.answer(SALE, 1, true), { code: "refused" }); // this ledger never changes
+  const { key: sealedTo } = Q.decodeBallot(fromHex(V.ballot));
+  assert.deepEqual(asked, [{ genesis: "0x" + key(5), subject: V.subjects[0].bytes, opened: 300, key: sealedTo, answers: 3, juror: key(6), said: 1 }]);
+  assert.deepEqual(drawn.sent, [V.sealed]);
+  // Nothing to seal to: nothing is sent, least of all in the open.
+  const bare = phone(key(6), { [V.subjects[0].at]: fromHex(V.case) }, { seal });
+  await assert.rejects(bare.s.answer(SALE, 1, true), { code: "refused" });
+  assert.deepEqual(bare.sent, []);
+  await assert.rejects(drawn.s.answer(SALE, null, true), { code: "refused" });
+  assert.equal(drawn.sent[1], V.calls.decline);
+  // Over, or with the board, since the screen asked; or asked by somebody who was not drawn.
+  for (const there of [{}, { [V.subjects[0].at]: fromHex(V.boards) }]) {
+    const late = phone(key(6), { ...put, [V.subjects[0].at]: undefined, ...there }, { seal });
+    for (const said of [2, null]) await assert.rejects(late.s.answer(SALE, said, true), { code: "refused" });
+    assert.deepEqual(late.sent, []);
+  }
+  const other = phone(key(0x33), put, { seal });
+  for (const jury of [true, false]) await assert.rejects(other.s.answer(SALE, 1, jury), { code: "refused" });
+  assert.deepEqual(other.sent, []);
+  const ours = { [V.subjects[0].at]: fromHex(V.boards), [V.at.board]: fromHex(V.board) };
+  const board = phone(key(1), ours, { seal });
+  await assert.rejects(board.s.answer(SALE, 2, false), { code: "refused" });
+  assert.deepEqual(board.sent, [V.calls.answer]);
+  assert.equal(asked.length, 1);
+});
+
+test("where the sealed answers of a jury stand", () => {
+  assert.equal(hex(Q.at.ballots()), V.at.ballots);
+  assert.equal(hex(Q.at.ballot(SALE)), V.at.ballot);
+  assert.equal(hex(Q.at.opened(SALE, 300)), V.at.opened);
+  assert.deepEqual(Q.subjectAt(Q.at.ballot(SALE), Q.at.ballots()), SALE);
+  assert.equal(Q.decodeBallot(fromHex(V.ballot)).council, 300);
+  // everybody has answered: a 255 each, and nothing about what
+  const c = Q.decodeCase(fromHex(V.case));
+  assert.equal(c.all, false);
 });
 
 test("the demo answers what the ledger's cases do, and makes nothing up while it is off", async () => {

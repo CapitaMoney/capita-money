@@ -7,8 +7,8 @@
 // Others ask "cases.state" with a subject ({ kind, id }, chain/deciders.js)
 // for what a button beside it may say, and send "cases.open" with { subject,
 // title, text, about, back } when it is pressed. The words of both sides go
-// through the market's module: "market.hearing" answers it. While
-// `deciders.on` is off, nothing of it shows.
+// through the market's module: "market.hearing" answers it; "voting.seal" seals the
+// answer of somebody drawn. While `deciders.on` is off, nothing of it shows.
 import { RULES, WORDS_CHARS } from "./rules.js";
 
 export const manifest = Object.freeze({
@@ -21,7 +21,7 @@ export const manifest = Object.freeze({
   rules: ["deciders"],
   uses: ["go", "toast", "words", "store", "news", "shows", "bus", "account.exists", "ui.plain", "ui.button", "ui.row", "ui.para",
     "device.on", "device.current", "device.read", "device.under", "device.act", "device.waitFor"],
-  events: { on: ["cases.state", "cases.open", "core.look", "core.account.gone", "core.network.left"], emit: ["market.hearing"] },
+  events: { on: ["cases.state", "cases.open", "core.look", "core.account.gone", "core.network.left"], emit: ["market.hearing", "voting.seal"] },
 });
 
 export const html = `
@@ -105,7 +105,12 @@ export function install(core) {
     if (!h) throw Object.assign(new Error("cases: no market"), { code: "no-market" });
     return h;
   };
-  const desk = () => (loading ??= import("./cases.js").then((m) => m.casework(core, { words, asked: () => asked, ask: (a) => { asked = a; }, any: (yes) => { there = yes; } })).catch((e) => { loading = null; throw e; }));
+  const seal = async (answer) => {
+    const [call] = await bus.emit("voting.seal", answer);
+    if (!call) throw Object.assign(new Error("cases: no voting"), { code: "refused" });
+    return call;
+  };
+  const desk = () => (loading ??= import("./cases.js").then((m) => m.casework(core, { words, seal, asked: () => asked, ask: (a) => { asked = a; }, any: (yes) => { there = yes; } })).catch((e) => { loading = null; throw e; }));
   const with_ = (f) => desk().then(f).catch((e) => console.warn("cases", e));
   bus.on("cases.state", async (subject) => (on() ? (await desk()).state(subject) : null));
   bus.on("cases.open", (what) => { asked = what; go("case"); });

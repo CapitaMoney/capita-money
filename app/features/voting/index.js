@@ -51,8 +51,8 @@ export const manifest = Object.freeze({
   ],
   parts: [],
   rules: ["voting"],
-  uses: ["go", "toast", "store", "words", "bus", "news", "task", "ui.row", "device.face", "device.checkedWithin", "device.useCheck", "device.ready", "device.on", "device.read", "device.act", "device.submitBare", "device.waitFor", "device.account", "device.current"],
-  events: { on: ["core.look", "core.network.left"], emit: ["verify.for", "chat.ratings-due", "chat.ratings-handed"] },
+  uses: ["go", "toast", "store", "words", "bus", "news", "task", "ui.row", "device.face", "device.checkedWithin", "device.useCheck", "device.ready", "device.on", "device.read", "device.under", "device.act", "device.submitBare", "device.waitFor", "device.account", "device.current"],
+  events: { on: ["voting.seal", "core.look", "core.network.left"], emit: ["verify.for", "chat.ratings-due", "chat.ratings-handed"] },
   styles: ["voting.css"],
 });
 
@@ -153,6 +153,9 @@ export function install(core) {
     module = await openWasm(bytes);
     return module;
   }
+  // The answer of somebody drawn to decide a quarrel (ADR 0196), sealed like a
+  // vote: the bytes of the call, hex.
+  bus.on("voting.seal", async (answer) => (await wasm()).run("jury", { ...answer, random: randomHex(32) }).call);
   let keyLoaded = false;
   async function withKey() {
     const m = await wasm();
@@ -642,6 +645,7 @@ export function install(core) {
     } : null);
   }
   bus.on("core.look", () => paintEnding().catch(() => { asked = 0; }));
+  bus.on("core.look", () => tellTrustee().catch((e) => console.warn("trustee", e)));
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) { away = now(); return; }
     // Phones keep the app in memory for days: coming back counts as a start.
@@ -718,7 +722,7 @@ export function install(core) {
     }
   }
 
-  const paintTrustee = installTrustee(core, wasm);
+  const { paint: paintTrustee, tell: tellTrustee } = installTrustee(core, wasm);
   const door = installPetition(core, {
     withKey, keys, pages, opened, passport, wait, paintBasis,
     showPoll: (n) => { chosenPoll = n; go("poll"); },

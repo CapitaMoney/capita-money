@@ -147,6 +147,8 @@ impl Chaos {
             open_per_person: 1_000,
             ..crate::deciders::rules()
         });
+        // What a jury said in secret, trustees open (ADR 0196).
+        crate::tests::deciders::a_council_stands();
         // And every registered work be reported (ADR 0192).
         crate::configs::GoodsRules::set(&capita_goods::GoodsParams {
             reports: true,
@@ -975,7 +977,7 @@ fn shifts(to: u32) {
 /// Somebody opens a case about whatever is there to decide, everybody asked
 /// answers or not, and the board changes now and then (ADR 0191). With a
 /// dice of its own: the storm around it stays the same.
-fn quarrels(seed: u64, step: u32) {
+fn quarrels(seed: u64, step: u32, done: &mut std::collections::BTreeMap<String, u32>) {
     use pallet_capita_deciders::{Board, Cases, Subject, Subjects};
     let dice = sp_io::hashing::blake2_256(&(seed, step).encode());
     let members: Vec<AccountId> = pallet_capita::PlaceAt::<Runtime>::iter_values()
@@ -1049,8 +1051,22 @@ fn quarrels(seed: u64, step: u32) {
             }
         }
         for (m, who) in asked.into_iter().enumerate() {
-            let who = now(who);
+            let (juror, who) = (who.clone().into(), now(who));
             let lot = dice[(5 + n * 3 + m) % 32];
+            if case.seats > 0 && lot % 18 > 3 {
+                let sealed = crate::tests::deciders::sealed_by(juror, &subject, lot % case.answers);
+                let said = RuntimeCall::from(sealed).dispatch(RuntimeOrigin::signed(who));
+                // Refused to somebody who said it before or whose account is
+                // locked, never for the proofs.
+                let bad = pallet_capita_deciders::Error::<Runtime>::BadSeal.into();
+                assert!(said.map_err(|e| e.error) != Err(bad), "{subject:?}");
+                if said.is_ok() {
+                    *done
+                        .entry("Deciders(Call::answer_sealed".into())
+                        .or_default() += 1;
+                }
+                continue;
+            }
             let answer = match lot % 18 {
                 0..=2 => Some(lot % case.answers),
                 3 => None,
@@ -1058,6 +1074,16 @@ fn quarrels(seed: u64, step: u32) {
             };
             // Refused: answered already, a party, or it is decided.
             let _ = crate::Deciders::answer(RuntimeOrigin::signed(who), subject.clone(), answer);
+        }
+        // The trustees, each when they like; refused until all have answered.
+        for number in (1..=5).filter(|m| !dice[(n + m) % 32].is_multiple_of(3)) {
+            if pallet_capita_deciders::Ballots::<Runtime>::contains_key(&subject) {
+                let number = u16::try_from(number).unwrap();
+                let _ = crate::tests::deciders::counts(number, &subject);
+                if !Cases::<Runtime>::contains_key(&subject) {
+                    *done.entry("Deciders(Call::count".into()).or_default() += 1;
+                }
+            }
         }
     }
 }
@@ -1389,6 +1415,8 @@ const EVERYTHING: &[&str] = &[
     "Credential(Call::request_move",
     "Credential(Call::revoke",
     "Credential(Call::stop_move",
+    "Deciders(Call::answer_sealed",
+    "Deciders(Call::count",
     "Family(Call::act_for",
     "Family(Call::add_child",
     "Family(Call::bar",
@@ -1504,7 +1532,7 @@ fn storm(seed: u64, steps: u32) -> std::collections::BTreeMap<String, u32> {
                 chaos.say(format!("{who:?}: {name}\n      {result:?}"));
             }
             if step % 4 == 0 {
-                quarrels(seed, step);
+                quarrels(seed, step, &mut done);
                 finders(seed, step);
             }
             // Looking at everything costs most of the time.

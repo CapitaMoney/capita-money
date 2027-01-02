@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use capita_trustee::{
-    answer, check, close, count, deal, hex, index_of, join, status, unhex, Fail, Rpc, Secrets,
+    answer, check, close, count, deal, hex, index_of, join, jury, status, unhex, Fail, Rpc, Secrets,
 };
 use clap::{Parser, Subcommand};
 use rand::rngs::OsRng;
@@ -90,6 +90,16 @@ enum Step {
         /// The poll.
         #[arg(long)]
         poll: u32,
+    },
+    /// Open the own part of the sum of a jury's answers, once everybody on it
+    /// has answered (ADR 0196).
+    Jury {
+        /// The council.
+        #[arg(long)]
+        council: u32,
+        /// What the case is about, as the ledger writes it (hex).
+        #[arg(long)]
+        subject: String,
     },
     /// Where a council stands: step, trustees left out, complaints.
     Status {
@@ -221,6 +231,15 @@ fn run(cli: Cli) -> Result<(), Fail> {
             match counts {
                 Some(c) => println!("Counts of poll {poll}: {c:?} – this call publishes them."),
                 None => println!("Too few trustees decrypted yet: this call adds the own part."),
+            }
+            send(&call);
+        }
+        Step::Jury { council, subject } => {
+            let me = load(&cli.dir, council)?;
+            let (with_share, call) = jury(&chain, &me, &unhex(&subject)?, &mut OsRng)?;
+            if with_share != me {
+                save(&cli.dir, &with_share)?;
+                println!("The share of the election key matches the chain; it is kept.");
             }
             send(&call);
         }

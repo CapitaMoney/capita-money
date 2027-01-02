@@ -63,6 +63,7 @@ pub mod ballot;
 pub mod census;
 pub mod count;
 pub mod elgamal;
+pub mod jury;
 pub mod petition;
 pub mod proofs;
 pub mod ratings;

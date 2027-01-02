@@ -574,6 +574,9 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
          \x20   /// How long a free seat waits for a lot (`deciders.wait_for_lot`).\n\
          \x20   pub const DECIDERS_WAIT_FOR_LOT: capita_core::types::Duration =\n\
          \x20       capita_core::types::Duration::from_secs({de_wait});\n\
+         \x20   /// How long the trustees have to open a jury's sum (`deciders.count_within`).\n\
+         \x20   pub const DECIDERS_COUNT_WITHIN: capita_core::types::Duration =\n\
+         \x20       capita_core::types::Duration::from_secs({de_count});\n\
          \x20   /// Rounds in which silent members are replaced (`deciders.redraws`).\n\
          \x20   pub const DECIDERS_REDRAWS: u8 = {de_redraws};\n\
          \x20   /// Secrets opened in a shift that make a lot (`deciders.fewest_secrets`).\n\
@@ -772,6 +775,7 @@ pub fn module(set: &RuleSet) -> Result<String, Error> {
         de_seats = set.deciders.jury_seats.value,
         de_answer = set.deciders.answer_within.value.0.secs(),
         de_wait = set.deciders.wait_for_lot.value.0.secs(),
+        de_count = set.deciders.count_within.value.0.secs(),
         de_redraws = set.deciders.redraws.value,
         de_secrets = set.deciders.fewest_secrets.value,
         de_draws = set.deciders.draws_per_shift.value,

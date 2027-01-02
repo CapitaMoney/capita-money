@@ -2,7 +2,7 @@
 // The trustee's screen of the voting feature (ADR 0035): a trustee's steps
 // in its councils – join, deal, check the shares (and complain), answer the
 // complaints against its own deal, end a step whose time is over, count a
-// closed poll. Replaces the command line tool and polkadot.js for trustees;
+// closed poll or the answers of a jury (ADR 0196). Replaces the command line tool and polkadot.js for trustees;
 // the tool stays (tools/ballot-trustee).
 //
 // Every step is the tool's own code: the screen reads what the step needs
@@ -16,6 +16,7 @@
 // feature's own prefix ("voting.trustee.<network>.<council>"). Test
 // networks only (stage 2): no backup, no second device.
 import * as V from "./chain.js";
+import * as Q from "../../chain/deciders.js";
 import { hex } from "../../chain/keys.js";
 import { randomHex } from "./wasm.js";
 import { RULES } from "./rules.js";
@@ -29,6 +30,9 @@ export const html = `
     <p class="sub" id="trustee-status" role="status"></p>
     <p class="fine">Test network. Your trustee secrets stay on this device.</p>
   </section>`;
+
+/** Juries a trustee's phone looks through. */
+const MOST_JURIES = 200;
 
 /** The council's state in words (the screen puts them into the language). */
 export const STEP = Object.freeze({
@@ -95,9 +99,9 @@ export function nextStep(c, j, mine, against, now, t = english) {
   }
 }
 
-/** Installs the screen; `wasm` opens the module. Answers its render function. */
+/** Installs the screen; `wasm` opens the module. Answers { paint (its render function), tell (says in News what there is to count) }. */
 export function installTrustee(core, wasm) {
-  const { toast, store, words: W, device: D } = core;
+  const { toast, store, news, words: W, device: D } = core;
   const t = W.t;
   const $ = (sel) => document.querySelector(sel);
   const net = () => (D.current()?.audience ?? "").replace(/^0x/, "").slice(0, 16);
@@ -113,12 +117,16 @@ export function installTrustee(core, wasm) {
     const raw = await D.read(V.at.now());
     return raw ? V.decodeNow(raw) : Math.floor(Date.now() / 1000);
   }
+  /** The numbers of the last councils, newest first. */
+  async function numbers() {
+    const next = u32(await D.read(V.at.nextCouncil()));
+    return Array.from({ length: Math.min(next, 10) }, (_, i) => next - 1 - i);
+  }
   /** The councils that name this device's account, newest first. */
   async function councils() {
     const me = hex(D.account());
-    const next = u32(await D.read(V.at.nextCouncil()));
     const out = [];
-    for (let n = next - 1; n >= 0 && n >= next - 10; n--) {
+    for (const n of await numbers()) {
       const raw = await D.read(V.at.council(n));
       if (!raw) continue;
       const c = V.decodeCouncil(raw);
@@ -146,11 +154,22 @@ export function installTrustee(core, wasm) {
     }
     return out;
   }
-  /** What a step reads: storage values by address, for the module. */
+  /** Juries of council `n` that have answered, and whose sum this trustee has not opened yet: subjects. */
+  async function juries(n, j) {
+    const under = Q.at.ballots();
+    const all = await Promise.all((await D.under(under, MOST_JURIES)).map(async (address) => {
+      const subject = Q.subjectAt(address, under);
+      const [ballot, c] = await Promise.all([D.read(address).then(Q.decodeBallot), D.read(Q.at.case(subject)).then(Q.decodeCase)]);
+      return ballot?.council === n && c?.all && !await D.read(Q.at.opened(subject, j)) ? subject : null;
+    }));
+    return all.filter(Boolean);
+  }
+  /** What a step reads: storage values by address, for the module. `poll`: a number, or the subject of a jury's case. */
   async function snapshot(n, c, poll = null) {
     const reads = [V.at.now(), V.at.council(n)];
     for (let i = 1; i <= c.trustees.length; i++) reads.push(V.at.deal(n, i), V.at.complaints(n, i), V.at.shareKey(n, i));
-    if (poll !== null) {
+    if (poll?.kind) reads.push(Q.at.case(poll), Q.at.ballot(poll));
+    else if (poll !== null) {
       reads.push(V.at.poll(poll), V.at.tally(poll));
       for (let i = 1; i <= c.trustees.length; i++) reads.push(V.at.partials(poll, i));
     }
@@ -169,7 +188,7 @@ export function installTrustee(core, wasm) {
     const kept = load(n);
     const request = {
       step, genesis: D.current().audience, store: await snapshot(n, c, poll),
-      secrets: kept?.secrets ?? null, council: n, index: j, poll: poll ?? 0, random: randomHex(32),
+      secrets: kept?.secrets ?? null, council: n, index: j, ...(poll?.kind ? { subject: Q.nameOf(poll) } : { poll: poll ?? 0 }), random: randomHex(32),
     };
     let answer;
     if (step === "join" && kept?.joinCall) answer = { secrets: kept.secrets, call: kept.joinCall };
@@ -177,6 +196,8 @@ export function installTrustee(core, wasm) {
     // the secrets first: a call sent without them would be lost
     if (answer.secrets) keep(n, { ...kept, secrets: answer.secrets, ...(step === "join" ? { joinCall: answer.call } : {}) });
     if (answer.call) await D.act(bytes(answer.call), title);
+    // Sent is not yet taken: in it, or the case decided with it.
+    if (poll?.kind && !await D.waitFor(async () => !!await D.read(Q.at.opened(poll, j)) || !await D.read(Q.at.case(poll)), 30)) throw new Error("the part was refused");
     return answer;
   }
 
@@ -195,6 +216,7 @@ export function installTrustee(core, wasm) {
         answer: answer.call ? t("Your answers are in. The network checked them.") : t("Nothing to answer."),
         close: t("The step is closed."),
         count: answer.counts ? t("The count is published.") : t("Your part of the count is in."),
+        jury: t("Your part of the count is in."),
       }[step];
     } catch (e) {
       status.textContent = words(e);
@@ -266,9 +288,29 @@ export function installTrustee(core, wasm) {
       for (const poll of await countable(n, j, clock).catch(() => [])) {
         button(t("Count “{question}”", { question: poll.question }), true, () => act("count", council, t("Count the poll"), poll.n));
       }
+      for (const subject of await juries(n, j).catch(() => [])) {
+        button(t("Count the answers of those drawn"), true, () => act("jury", council, t("Count the answers of those drawn"), subject));
+      }
     }
     return el;
   }
 
-  return paint;
+  // ------------------------------------------------------------ news
+  let told = 0;
+  /** A jury's answers wait only for a few days: whoever holds a part of the key hears of it. */
+  async function tell() {
+    if (!D.ready()) return news("count", null);
+    if (Date.now() - told < 600000) return;
+    told = Date.now();
+    // Most phones hold no part of a key: one read, and no more.
+    if (!(await numbers()).some((n) => load(n)?.secrets)) return news("count", null);
+    let some = 0;
+    for (const { n, c, j } of await councils()) if (c.state === "ready" && !c.out[j - 1] && load(n)) some += (await juries(n, j)).length;
+    news("count", some ? {
+      kind: "vote", tag: some, title: some === 1 ? t("Members drawn by chance have answered") : t("In {n} cases members drawn by chance have answered", { n: some }),
+      text: t("You are a trustee: only together can you count what was said."), do: [{ label: t("Count them"), go: "trustee" }],
+    } : null);
+  }
+
+  return { paint, tell };
 }

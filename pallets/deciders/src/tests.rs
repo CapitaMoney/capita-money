@@ -13,13 +13,15 @@
 
 use std::collections::BTreeMap;
 
+use capita_ballot::jury::{make, JuryContext, SecretAnswer};
+use capita_ballot::trustee::side::partials;
 use frame_support::{assert_noop, assert_ok, BoundedVec};
 use pallet_capita_writers::{Chance, OnChance};
 
 use crate::mock::*;
 use crate::{
-    tally, Board, Cases, Desk, Desks, Error, Event, Offers, OpenedBy, PartyTo, Said, Sits, Subject,
-    Waiting,
+    tally, Ballots, Board, Cases, Desk, Desks, Error, Event, Offers, Opened, OpenedBy, PartyTo,
+    Said, Sits, Subject, Waiting,
 };
 
 const SALE: Subject<u64> = Subject::Sale(7);
@@ -47,6 +49,60 @@ fn open(who: u64, subject: &Subject<u64>) -> frame_support::dispatch::DispatchRe
         [9; 32],
         BoundedVec::new(),
     )
+}
+
+/// What the phone of somebody drawn makes of their answer.
+fn sealed(who: u64, subject: &Subject<u64>, said: u8) -> SecretAnswer {
+    let case = Cases::<Test>::get(subject).unwrap();
+    let juror = codec::Encode::encode(&who);
+    let context = JuryContext {
+        scope: Deciders::scope(subject, &case),
+        key: Ballots::<Test>::get(subject).unwrap().key,
+        answers: case.answers,
+        juror: &juror,
+    };
+    make::answer(&context, said, &mut rand::thread_rng()).unwrap()
+}
+
+fn say_about(
+    who: u64,
+    subject: &Subject<u64>,
+    said: u8,
+) -> frame_support::dispatch::DispatchResult {
+    let answer = sealed(who, subject, said);
+    Deciders::answer_sealed(RuntimeOrigin::signed(who), subject.clone(), answer)
+}
+
+fn say(who: u64, said: u8) -> frame_support::dispatch::DispatchResult {
+    say_about(who, &SALE, said)
+}
+
+/// The trustee with this number opens their part of the sum.
+fn count(number: u16, subject: &Subject<u64>) -> frame_support::dispatch::DispatchResult {
+    let case = Cases::<Test>::get(subject).unwrap();
+    let parts = partials(
+        &Deciders::scope(subject, &case),
+        number,
+        &share(number),
+        &Ballots::<Test>::get(subject).unwrap().sum,
+        &mut rand::thread_rng(),
+    )
+    .unwrap();
+    Deciders::count(
+        RuntimeOrigin::signed(TRUSTEES[usize::from(number) - 1]),
+        subject.clone(),
+        parts.try_into().unwrap(),
+    )
+}
+
+/// Everybody on the jury gives their answer, and two trustees count.
+fn all_say(subject: &Subject<u64>, said: &[u8]) {
+    let case = Cases::<Test>::get(subject).unwrap();
+    for ((who, _), said) in case.votes.iter().zip(said) {
+        assert_ok!(say_about(*who, subject, *said));
+    }
+    assert_ok!(count(1, subject));
+    assert_ok!(count(3, subject));
 }
 
 fn answer(who: u64, said: Option<u8>) -> frame_support::dispatch::DispatchResult {
@@ -178,14 +234,69 @@ fn five_members_are_drawn_and_three_are_enough() {
         }
         // the board has no say now
         assert_noop!(answer(51, Some(1)), Error::<Test>::NotAsked);
-        assert_noop!(answer(five[0], Some(3)), Error::<Test>::NoSuchAnswer);
-        assert_ok!(answer(five[0], Some(1)));
-        assert_noop!(answer(five[0], Some(0)), Error::<Test>::AnsweredAlready);
-        assert_ok!(answer(five[1], Some(1)));
-        assert_ok!(answer(five[2], Some(2)));
+        // an answer everybody could read is none
+        assert_noop!(answer(five[0], Some(1)), Error::<Test>::OnlySealed);
+        assert_noop!(say(51, 1), Error::<Test>::NotAsked);
+        // somebody else's does not count for one
+        let theirs = sealed(five[1], &SALE, 1);
+        assert_noop!(
+            Deciders::answer_sealed(RuntimeOrigin::signed(five[0]), SALE, theirs),
+            Error::<Test>::BadSeal
+        );
+        assert_ok!(say(five[0], 1));
+        assert_noop!(say(five[0], 0), Error::<Test>::AnsweredAlready);
+        assert_noop!(answer(five[0], None), Error::<Test>::AnsweredAlready);
+        for (who, said) in five[1..4].iter().zip([1, 2, 0]) {
+            assert_ok!(say(*who, said));
+        }
+        // What was said so far is nobody's business, and the trustees open
+        // nothing before the last one has answered.
+        let case = Cases::<Test>::get(SALE).unwrap();
+        let shown: Vec<_> = case.votes.iter().map(|(_, said)| *said).collect();
+        assert_eq!(shown[..4], [Some(crate::ANSWERED); 4]);
+        assert_noop!(count(1, &SALE), Error::<Test>::NotYet);
+        assert_ok!(say(five[4], 2));
+        System::assert_last_event(
+            Event::ToCount {
+                subject: SALE,
+                council: 4,
+            }
+            .into(),
+        );
+        assert_noop!(
+            Deciders::count(
+                RuntimeOrigin::signed(51),
+                SALE,
+                BoundedVec::truncate_from(vec![])
+            ),
+            Error::<Test>::NotATrustee
+        );
+        assert_noop!(
+            Deciders::count(
+                RuntimeOrigin::signed(TRUSTEES[0]),
+                SALE,
+                BoundedVec::truncate_from(vec![])
+            ),
+            Error::<Test>::WrongCount
+        );
+        assert_ok!(count(3, &SALE));
+        // the same one twice is not two
+        assert_ok!(count(3, &SALE));
         assert_eq!(done(), vec![]);
-        assert_ok!(answer(five[3], Some(0)));
+        assert_ok!(count(2, &SALE));
         assert_eq!(done(), vec![(SALE, 1)]);
+        System::assert_last_event(
+            Event::Decided {
+                subject: SALE,
+                answer: 1,
+                along: 4,
+                seats: 5,
+                jury: true,
+            }
+            .into(),
+        );
+        assert_eq!(Ballots::<Test>::iter().count(), 0);
+        assert_eq!(Opened::<Test>::iter().count(), 0);
         assert_eq!(Sits::<Test>::iter().count(), 0);
     });
 }
@@ -220,13 +331,8 @@ fn the_lot_follows_the_chance_and_nobody_is_favoured() {
             for (who, _) in &case.votes {
                 *times.entry(*who).or_default() += 1;
             }
-            for (who, _) in case.votes.iter().take(3) {
-                assert_ok!(Deciders::answer(
-                    RuntimeOrigin::signed(*who),
-                    subject.clone(),
-                    Some(1)
-                ));
-            }
+            settle(&subject);
+            assert_ok!(Deciders::clear(RuntimeOrigin::signed(1), subject));
         }
         assert_eq!(times.len(), 10);
         assert!(times.values().all(|n| (70..130).contains(n)), "{times:?}");
@@ -250,9 +356,7 @@ fn a_party_never_sits_on_its_case_and_nobody_on_two() {
         assert_ok!(open(1001, &other));
         shifts(5);
         assert_eq!(Cases::<Test>::get(&other).unwrap().votes.len(), 0);
-        for member in &five[..3] {
-            assert_ok!(answer(*member, Some(0)));
-        }
+        all_say(&SALE, &[0; 5]);
         shifts(1);
         assert_eq!(Cases::<Test>::get(&other).unwrap().votes.len(), 5);
     });
@@ -264,7 +368,7 @@ fn who_is_silent_or_declines_makes_room_and_at_last_the_board_decides() {
         assert_ok!(open(BUYER, &SALE));
         shifts(2);
         let first = jury();
-        assert_ok!(answer(first[0], Some(1)));
+        assert_ok!(say(first[0], 1));
         // declines: replaced, but not with a chance that was half known
         assert_ok!(answer(first[1], None));
         shift_ends(5, 1);
@@ -285,6 +389,52 @@ fn who_is_silent_or_declines_makes_room_and_at_last_the_board_decides() {
         let case = Cases::<Test>::get(SALE).unwrap();
         assert_eq!((case.seats, case.votes.len()), (0, 0));
         assert_eq!(Sits::<Test>::iter().count(), 0);
+        assert_ok!(answer(51, Some(0)));
+        assert_ok!(answer(52, Some(0)));
+        assert_eq!(done(), vec![(SALE, 0)]);
+    });
+}
+
+#[test]
+fn without_trustees_there_is_no_jury_and_when_they_open_nothing_the_board_decides() {
+    run(|| {
+        COUNCIL.with(|c| *c.borrow_mut() = false);
+        assert_ok!(open(BUYER, &SALE));
+        assert_eq!(Cases::<Test>::get(SALE).unwrap().seats, 0);
+        assert_eq!(Ballots::<Test>::iter().count(), 0);
+        COUNCIL.with(|c| *c.borrow_mut() = true);
+        let other = Subject::Sale(8);
+        quarrel(&other, &[BUYER, SELLER], 2, false);
+        assert_ok!(open(SELLER, &other));
+        shifts(2);
+        let five = Cases::<Test>::get(&other).unwrap().votes;
+        for (who, _) in &five {
+            assert_ok!(say_about(*who, &other, 1));
+        }
+        assert_ok!(count(1, &other));
+        shifts(72);
+        let case = Cases::<Test>::get(&other).unwrap();
+        assert_eq!((case.seats, case.votes.len()), (0, 0));
+        assert_eq!(Ballots::<Test>::iter().count(), 0);
+        assert_eq!(Opened::<Test>::iter().count(), 0);
+        assert_eq!(Sits::<Test>::iter().count(), 0);
+    });
+}
+
+#[test]
+fn a_jury_of_before_the_secret_gives_way_to_the_board() {
+    use frame_support::traits::UncheckedOnRuntimeUpgrade as _;
+    run(|| {
+        assert_ok!(open(BUYER, &SALE));
+        shifts(2);
+        let drawn = jury();
+        // as it stood before: one has answered, for everybody to read
+        Cases::<Test>::mutate(SALE, |case| case.as_mut().unwrap().votes[0].1 = Some(2));
+        Ballots::<Test>::remove(SALE);
+        crate::migrations::NoOpenJury::<Test>::on_runtime_upgrade();
+        let case = Cases::<Test>::get(SALE).unwrap();
+        assert_eq!((case.seats, case.votes.len()), (0, 0));
+        assert!(drawn.iter().all(|who| !Sits::<Test>::contains_key(who)));
         assert_ok!(answer(51, Some(0)));
         assert_ok!(answer(52, Some(0)));
         assert_eq!(done(), vec![(SALE, 0)]);
@@ -322,13 +472,7 @@ fn a_stopped_key_move_is_the_boards_and_only_the_board_brings_offers() {
         shifts(2);
         let case = Cases::<Test>::get(&offer).unwrap();
         assert!(case.parties.contains(&SELLER));
-        for (member, _) in case.votes.iter().take(3) {
-            assert_ok!(Deciders::answer(
-                RuntimeOrigin::signed(*member),
-                offer.clone(),
-                Some(1)
-            ));
-        }
+        all_say(&offer, &[1, 1, 0, 1, 0]);
         assert_eq!(Offers::<Test>::get([3; 32]), Some(1));
     });
 }
@@ -359,8 +503,13 @@ fn nothing_opens_while_it_is_off_or_there_is_nothing_to_decide() {
         // settled between the two: the case goes at the next answer
         shifts(2);
         let five = jury();
+        let last = sealed(five[0], &SALE, 1);
         settle(&SALE);
-        assert_ok!(answer(five[0], Some(1)));
+        assert_ok!(Deciders::answer_sealed(
+            RuntimeOrigin::signed(five[0]),
+            SALE,
+            last
+        ));
         assert_eq!(done(), vec![]);
         System::assert_last_event(Event::Lapsed { subject: SALE }.into());
         // without a board nobody stands behind a jury
@@ -386,14 +535,15 @@ fn a_settled_subject_and_a_failed_outcome_leave_nothing_behind() {
         assert_ok!(open(BUYER, &SALE));
         shifts(2);
         FAILS.with(|f| *f.borrow_mut() = true);
-        let three = jury();
-        assert_ok!(answer(three[0], Some(1)));
-        assert_ok!(answer(three[1], Some(1)));
-        // refused for the moment: nothing is lost, the last one tries again
-        assert!(answer(three[2], Some(1)).is_err());
+        for (who, said) in jury().into_iter().zip([1, 1, 0, 0, 1]) {
+            assert_ok!(say(who, said));
+        }
+        assert_ok!(count(1, &SALE));
+        // refused for the moment: nothing is lost, the last trustee tries again
+        frame_support::storage::with_storage_layer(|| count(2, &SALE)).unwrap_err();
         assert_eq!(jury().len(), 5);
         FAILS.with(|f| *f.borrow_mut() = false);
-        assert_ok!(answer(three[2], Some(1)));
+        assert_ok!(count(2, &SALE));
         assert_eq!(done(), vec![(SALE, 1)]);
     });
 }
@@ -413,7 +563,7 @@ fn a_new_key_is_the_same_person() {
         assert_noop!(answer(77, Some(0)), Error::<Test>::NotAsked);
         // who moves to a new key on a jury keeps the seat, and has one voice
         let one = jury()[0];
-        assert_ok!(answer(one, Some(1)));
+        assert_ok!(say(one, 1));
         KEYS.with(|k| k.borrow_mut().insert(78, one));
         assert_noop!(answer(78, Some(1)), Error::<Test>::AnsweredAlready);
         // on the board as well

@@ -9762,10 +9762,13 @@ dependencies = [
 name = "pallet-capita-deciders"
 version = "0.1.0"
 dependencies = [
+ "capita-ballot",
+ "curve25519-dalek 4.1.3",
  "frame-support",
  "frame-system",
  "pallet-capita-writers",
  "parity-scale-codec",
+ "rand 0.8.8",
  "scale-info",
  "sp-io",
  "sp-runtime",

@@ -33,7 +33,7 @@ A lot needs a chance nobody can steer. The ledger had none: whoever writes a blo
 - **Nothing in the ledger limits the sums a jury decides about.** A limit belongs to the circle-made chance, see the first point.
 
 ## Offene Fragen
-- Should answers of a jury be secret for good? Recommendation: yes, before the first jury sits; until 1,000 members the board decides anyway.
+- ~~Should answers of a jury be secret for good?~~ Yes, sealed like a secret ballot: [ADR 0196](0196-way-to-the-deciders.md), section 5.
 - Who is on the board, and may its members see who reported? Recommendation: the board of the Verein, at least three; reporters stay unnamed also to the board unless they agree.
 - May the chance come from the writers' nodes alone? Recommendation: yes for the start; before juries decide about large sums, a chance made by a circle.
 

@@ -868,6 +868,12 @@ status = "default"
 source = "Claude's default, ADR 0191"
 note = "So long a free seat waits for a lot; then the board decides. A lot needs a shift in which enough nodes opened their secrets."
 
+[deciders.count_within]
+value = "3 days"
+status = "default"
+source = "Claude's default, ADR 0196"
+note = "So long the trustees of the secret ballot have to open the sum of a jury's answers, once everybody has answered; then the board decides."
+
 [deciders.redraws]
 value = 2
 status = "default"

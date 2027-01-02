@@ -56,6 +56,30 @@ Limits:
 3. **An offer taken down is treated like one a guard removed:** nobody is shown it, a package that contains it goes with it, its photos are deleted at the hosts. It stays on the seller's own list, with the words that it was taken down by those who decide.
 4. **The decision is about this version.** A changed offer is another one (ADR 0191), and the seller may change it.
 
+## 5. A jury answers in secret (built)
+Who sits on a jury is drawn by name, and the ledger keeps the names. With open answers a seller would know which of five neighbours decided against them, and whoever answers last would know what the others said. So a jury answers like a secret ballot (ADR 0035), with the code of the ballot and nothing new:
+
+1. **The answer is sealed on the phone** (`Deciders.answer_sealed`): one ciphertext per possible answer under the election key of the standing council of trustees, holding 1 at the answer given and 0 elsewhere; a proof per ciphertext that it is 0 or 1, and one that together they are 1 (`capita_ballot::jury`). The chain, the case, when it was opened, the election key and the juror are part of every proof: nobody can hand in somebody else's answer, or a part of it, as their own.
+2. **Only the sum is kept and opened.** The ledger adds the ciphertexts up and throws the single ones away. Everybody sees who has answered – silence has to have a consequence –, nobody what.
+3. **The trustees open the sum once all seats have answered, and not before** (`Deciders.count`). Opened twice, before and after one answer, it would show that answer. So a jury no longer ends as soon as three agree; it waits for all five, or for those drawn instead. The ledger finds the counts itself (at most five each), and out of them the middle answer as before.
+4. **No trustees, no jury.** Without a council that stands ready when the case is opened, the board decides. The same when the trustees open nothing within `deciders.count_within` (3 days), or too many of them were left out meanwhile: their help is needed, but nobody can hold up a case.
+5. **Whoever declines says so openly,** as before: somebody else has to be drawn.
+6. **The board's answers stay open until the case is decided.** They are three to fifteen people the community named for this; they can think again while a case is open, and each answers for what they do. What ADR 0191 says about it stays.
+7. Juries drawn before this update (none outside of tests) give way to the board (`migrations::NoOpenJury`): what they said so far stood open.
+8. The phone asks the voting part of the app to seal („voting.seal"), and trustees find the juries waiting for them beside the polls; their phone tells them in News.
+
+Limits:
+- **When all five agree, everybody knows what each of them said.** With five people no technique hides that: the decision itself says it. When four agree, each of them is known with four to one.
+- **Three trustees together could open a single answer,** out of an old block. That is the trust the secret ballot rests on too.
+- **A juror can prove their answer** by showing the randomness their phone used, with an app of their own making. In a poll changing one's vote helps against that; a jury's answer is given once. Nobody can be forced before they are drawn, and a case lasts a week.
+- A trustee's phone believes its node that all have answered, as with polls. A node that lies to three trustees at once could have them open less than the whole sum.
+- The last trustee to count sees the outcome a moment before the others and can keep silent; any other trustee can take their place. They can also warn a seller, who then gives the money back before the decision stands on their record. That way is open to a seller at any time before.
+- **A juror's own node could name a key of its own** instead of the trustees', and read what is sealed to it. The ledger refuses such an answer, but it is out. The app's own light client checks what it reads; whoever sets another node in Settings trusts that node.
+- Trustees read the newest block, not the finalized one. If two branches of the chain had two different last jurors and three trustees counted on both, the two sums would differ by those two answers.
+- A trustee's phone looks at 200 juries at most; the board has those that nobody counts.
+
+A review with fresh eyes before the merge found no way through the cryptography or the ledger, and one in the app: if a case went to the board while a juror looked at it, the phone sent the answer in the open. Now it sends nothing unless the case is still what the screen showed.
+
 ## Offene Fragen
 - **A seller who changes one letter is back.** The offer has to be reported and decided again. Recommendation: whoever had three offers taken down in a year goes one step up the ladder (rule 36), on the ledger; to be decided before `market.open`.
 - **What can the board do about a person, a room or a message?** Nothing yet. Recommendation: for a message and a room the chat's posting ban that exists (rule 23), as a subject of its own; to be talked about before the chat opens to strangers.
@@ -74,3 +98,4 @@ Limits:
 `app/tests/cases.test.mjs` with `app/tests/cases-vectors.json` (the app reads what the ledger writes), `app/tests/access/cases.mjs` (every screen clicked through, English and German, small phones, large letters, keyboard, screen reader).
 `crates/capita-market/tests/reports.rs` (sealed to the board, hosts learn nothing, later members, limits, false ones), `app/tests/report.test.mjs`, the board's desk in `app/tests/access/cases.mjs`.
 `crates/capita-market/tests/market.rs` (`what_the_board_took_down_is_shown_nowhere`).
+`crates/capita-ballot/src/jury.rs` (any three of five trustees find the counts, two do not; an answer holds for its juror, case, key and number of answers only), `pallets/deciders/src/tests.rs` (nothing opened before the last answer, no trustees, trustees who open nothing, a jury of before), `tools/ballot-trustee/tests/trustee.rs`, `crates/capita-ballot-wasm`, `runtime/src/tests/deciders.rs` (a jury on the whole ledger, from the lot to the money).

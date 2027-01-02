@@ -47,7 +47,7 @@ Each is one key on one computer. The chain lists several services of a kind side
 | secret behind the person keys | find out whether a known person is a member; make a person count twice | everybody | **built:** shared among holders, 3 of 5 (ADR 0038) |
 | euro door, signing key | mint Capita without a payment | closed today (`door.open`); once open: any number of payments of up to 100 euros each, until the door is struck off the list. A limit per day: not built | several doors; a second signature per voucher: not built |
 | copyright check, signing key | block a work, or let a copy pass | a decision of a person overrides it | several services |
-| trustees of a vote | see how somebody voted, only if enough of them join | one vote | **built:** k of n (ADR 0035) |
+| trustees of a vote and of a jury's answers | see how somebody voted or answered, only if enough of them join | one vote, one case | **built:** k of n (ADR 0035, [0196](adr/0196-way-to-the-deciders.md)) |
 | setup of the secret vote, made by one person | forge “I am a member” and vote more than once | every vote with this setup | a joint ceremony with many people is needed before real votes (ADR 0035): not built |
 | store of faces (off) | read the faces kept to find doubles | one service | no; off until the law is clear |
 | the desk of a board member or of somebody drawn (off, `deciders.on`, [ADR 0196](adr/0196-way-to-the-deciders.md)) | read what both sides of a case wrote, and on the board every report | the cases and reports sealed to this desk while they are open; it decides nothing – answers need the account's key | no; a new desk takes its place, and it goes when the account moves |

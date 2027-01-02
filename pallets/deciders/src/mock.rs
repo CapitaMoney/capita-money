@@ -14,6 +14,9 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
+use capita_ballot::Point;
+use curve25519_dalek::constants::RISTRETTO_BASEPOINT_POINT as G;
+use curve25519_dalek::scalar::Scalar;
 use frame_support::derive_impl;
 use frame_support::dispatch::DispatchResult;
 use frame_support::traits::Get;
@@ -43,6 +46,7 @@ pub fn alpha() -> Rules {
         seats: 5,
         answer_within: 168,
         wait_for_lot: 48,
+        count_within: 72,
         redraws: 2,
         min_secrets: 5,
         draws_per_shift: 10,
@@ -60,6 +64,8 @@ thread_local! {
     /// New keys, and the first one of the same person.
     pub static KEYS: RefCell<BTreeMap<u64, u64>> = const { RefCell::new(BTreeMap::new()) };
     pub static FAILS: RefCell<bool> = const { RefCell::new(false) };
+    /// Whether a council of trustees stands.
+    pub static COUNCIL: RefCell<bool> = const { RefCell::new(true) };
     /// Accounts that are locked.
     pub static LOCKED: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
 }
@@ -101,6 +107,32 @@ impl crate::Members<u64> for People {
         !LOCKED.with(|l| l.borrow().contains(account))
     }
 }
+/// Three trustees, of whom two open a sum.
+pub const TRUSTEES: [u64; 3] = [61, 62, 63];
+/// The share of a trustee: on the line 5 + 7·x.
+pub fn share(number: u16) -> Scalar {
+    Scalar::from(5_u64 + 7 * u64::from(number))
+}
+fn public(secret: Scalar) -> Point {
+    Point::of(&(secret * G))
+}
+pub struct Council;
+impl crate::Trustees<u64> for Council {
+    fn chain() -> [u8; 32] {
+        [1; 32]
+    }
+    fn ready() -> Option<(u32, Point)> {
+        COUNCIL.with(|c| c.borrow().then(|| (4, public(Scalar::from(5_u64)))))
+    }
+    fn needed(council: u32) -> Option<u16> {
+        (council == 4 && COUNCIL.with(|c| *c.borrow())).then_some(2)
+    }
+    fn trustee(council: u32, who: &u64) -> Option<(u16, Point)> {
+        let at = TRUSTEES.iter().position(|t| t == who)?;
+        let number = u16::try_from(at).ok()? + 1;
+        (council == 4).then(|| (number, public(share(number))))
+    }
+}
 pub struct Things;
 impl crate::Subjects<u64> for Things {
     fn look(subject: &Subject<u64>) -> Option<Look<u64>> {
@@ -138,6 +170,7 @@ impl pallet_capita_deciders::Config for Test {
     type Rules = TheRules;
     type Subjects = Things;
     type Members = People;
+    type Trustees = Council;
     type ShiftNow = ShiftNow;
     type AuthorityOrigin = frame_system::EnsureRoot<u64>;
 }
