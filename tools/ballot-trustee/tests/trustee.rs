@@ -628,3 +628,73 @@ fn the_secrets_file_round_trips() {
     );
     assert_eq!(serde_json::from_str::<Secrets>(&old).unwrap(), s);
 }
+
+/// A jury of five (ADR 0196): nothing is opened before the last one has
+/// answered; then any three trustees find the counts.
+#[test]
+fn the_answers_of_a_jury_are_opened_together_and_not_before_all_are_in() {
+    use capita_ballot::jury;
+    let mut rng = StdRng::seed_from_u64(41);
+    let (chain, mut secrets) = dealt(&mut rng);
+    checks(&chain, &mut secrets);
+    chain.set(|c| c.state = state::ANSWERING);
+    let call = answer(&chain, &secrets[1]).unwrap().unwrap();
+    let (_, shares): (u32, Vec<(u16, Scalar32)>) = args(&call, calls::ANSWER);
+    let mut list = chain.complaints(2);
+    for (k, (_, s)) in list.iter_mut().zip(&shares) {
+        k.answer = Some(*s);
+    }
+    chain.put(at::complaints(C, 2), &list);
+    chain.finish();
+    let key = chain.council().key.unwrap();
+
+    let subject = [vec![0], 7_u64.encode()].concat();
+    let scope = jury::scope(&[42; 32], &subject, 300);
+    let mut sum = jury::empty(3);
+    let mut votes: Vec<([u8; 32], Option<u8>)> = Vec::new();
+    for (n, said) in (11_u8..).zip([2_u8, 0, 1, 1, 1]) {
+        let case = |votes: &Vec<([u8; 32], Option<u8>)>| {
+            let parties = vec![[1_u8; 32], [2; 32]];
+            let rest = (6_u32, 400_u32, 500_u32, None::<[u8; 32]>);
+            let first = (300_u32, 12_u32, [3_u8; 32], parties, 3_u8, 5_u8, 0_u8);
+            (first, votes.clone(), rest)
+        };
+        // drawn, but silent so far
+        let waits = [votes.clone(), vec![([n; 32], None)]].concat();
+        chain.put(at::case(&subject), &case(&waits));
+        chain.put(at::jury_ballot(&subject), &(C, key, sum.clone()));
+        assert!(capita_trustee::jury(&chain, &secrets[0], &subject, &mut rng).is_err());
+        votes.push(([n; 32], Some(255)));
+        chain.put(at::case(&subject), &case(&votes));
+        let juror = [n; 32];
+        let context = jury::JuryContext {
+            scope,
+            key,
+            answers: 3,
+            juror: &juror,
+        };
+        let sealed = jury::make::answer(&context, said, &mut rng).unwrap();
+        sealed.verify(&context).unwrap();
+        sum = jury::add(&sum, &sealed).unwrap();
+    }
+    chain.put(at::jury_ballot(&subject), &(C, key, sum.clone()));
+    let parts: Vec<(u16, Vec<Partial>)> = [1_u16, 4, 5]
+        .into_iter()
+        .map(|j| {
+            let me = &secrets[usize::from(j) - 1];
+            let (_, call) = capita_trustee::jury(&chain, me, &subject, &mut rng).unwrap();
+            let head = [vec![43, 7], subject.clone()].concat();
+            assert_eq!(call[..head.len()], head);
+            let parts = Vec::<Partial>::decode(&mut &call[head.len()..]).unwrap();
+            let public: Point = chain.take(&at::share_key(C, j));
+            trustee::verify_partials(&scope, j, &public, &sum, &parts).unwrap();
+            (j, parts)
+        })
+        .collect();
+    let by: Vec<(u16, &[Partial])> = parts.iter().map(|(j, p)| (*j, p.as_slice())).collect();
+    assert_eq!(jury::counts(&sum, &by, 3, 5), Ok(vec![1, 3, 1]));
+
+    // another council's jury is none of theirs
+    chain.put(at::jury_ballot(&subject), &(C + 1, key, sum));
+    assert!(capita_trustee::jury(&chain, &secrets[0], &subject, &mut rng).is_err());
+}

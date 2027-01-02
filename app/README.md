@@ -46,7 +46,7 @@ The app is a small core and features it loads from one list, `features/list.js`.
 | `tour` | tour (+ one card a day on Money) | the guided tour: stops as data in `stops.js`, what was seen stays on the phone (ADR 0184) |
 | `cases` | cases, case, reported | quarrels others decide: saying one's side, reading and answering as a member of the board or a jury, the board's reports; others say „cases.open" and ask „cases.state" (ADR 0196). Off with `deciders.on` |
 | `report` | report, reports | reporting an offer, a work, a message, a room or a person: the market's module seals it for the board, a stolen registered work goes on the ledger; others say „report.about" and ask „report.hidden" (ADR 0184, 0196) |
-| `voting` | polls, poll, ratings (handing in the month's ratings of the chat, ADR 0173) | secret polls on the test network (ADR 0035) |
+| `voting` | polls, poll, ratings (handing in the month's ratings of the chat, ADR 0173), trustee (making the key, counting polls and the answers of juries); „voting.seal" seals the answer of somebody drawn (ADR 0196) | secret polls on the test network (ADR 0035) |
 
 ## Files
 | File | What |

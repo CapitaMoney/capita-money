@@ -81,7 +81,7 @@ export const open = (subject, file, others = []) => {
   if (others.length > 2) throw new TypeError("others: two at most");
   return call(1, subjectBytes(subject), bytes32(file, "file"), Uint8Array.of(others.length << 2), ...others.map((o) => bytes32(o, "other")));
 };
-/** `deciders.answer(subject, answer)`: from 0 = the mildest; null: rather not. */
+/** `deciders.answer(subject, answer)`: from 0 = the mildest; null: rather not. Who was drawn only says null this way: their answer goes sealed (`deciders.answer_sealed`, made by the voting module, see `decodeBallot`). */
 export const answer = (subject, said) => call(2, subjectBytes(subject), said === null ? Uint8Array.of(0) : Uint8Array.of(1, said));
 /** `deciders.say(subject, words)`: the hash of the other side's words, once. */
 export const say = (subject, words) => call(4, subjectBytes(subject), bytes32(words, "words"));
@@ -102,6 +102,12 @@ export const at = Object.freeze({
   partyTo: (person) => concat(prefix("PartyTo"), blake(bytes32(person, "person"))),
   /** The case a person is asked to decide (`decodeSubject`). */
   sits: (person) => concat(prefix("Sits"), blake(bytes32(person, "person"))),
+  /** Under it, the sealed answers of each jury (`subjectAt`). */
+  ballots: () => prefix("Ballots"),
+  /** The sealed answers of one jury (`decodeBallot`). */
+  ballot: (subject) => concat(prefix("Ballots"), blake(subjectBytes(subject))),
+  /** What a trustee, by their number, opened of the sum. */
+  opened: (subject, trustee) => { const b = Uint8Array.of(trustee & 255, trustee >> 8); return concat(prefix("Opened"), blake(subjectBytes(subject)), twox64(b), b); },
   /** What was said about a case, by whom (`decodeSaid`). */
   said: (subject) => concat(prefix("Said"), blake(subjectBytes(subject))),
   /** What was decided about a reported offer (`decodeOutcome`). */
@@ -117,6 +123,8 @@ export function subjectAt(address, under) {
 
 export const decodeBoard = (b) => { if (!b) return []; const r = reader(b); return r.end(r.list(r.key)); };
 export const decodeSubject = (b) => { if (!b) return null; const r = reader(b); return r.end(r.subject()); };
+/** { council, key }: whose trustees open the sum of a jury's answers, and what answers are sealed to; or null. The sum itself stays with the module. */
+export const decodeBallot = (b) => { if (!b) return null; const r = reader(b); return { council: r.u32(), key: r.key() }; };
 /** [{ by, words (the hash) }] */
 export const decodeSaid = (b) => { if (!b) return []; const r = reader(b); return r.end(r.list(() => ({ by: r.key(), words: r.key() }))); };
 export const decodeShift = (b) => { if (!b) return 0; const r = reader(b); return r.end(r.u32()); };
@@ -125,7 +133,8 @@ export const decodeOutcome = (b) => { if (!b) return null; const r = reader(b); 
 /**
  * A case { opened, parties, answers, jury, seats, votes: [{ by, answer }],
  * due, last } – times in shifts –, or null. Without a jury (`jury`) the board
- * decides, and `votes` are those who answered.
+ * decides, and `votes` are those who answered. Of a jury the ledger only says
+ * that somebody answered, not what (`answer`: 255); `all`: everybody has.
  */
 export function decodeCase(b) {
   if (!b) return null;
@@ -138,5 +147,6 @@ export function decodeCase(b) {
   r.u32(); // free since
   const due = r.u32(), last = r.u32();
   r.option(r.key); // whose open cases it counts among
-  return r.end({ opened, parties, answers, jury: seats > 0, seats, votes, due, last });
+  const all = seats > 0 && votes.length >= seats && votes.every((v) => v.answer !== null);
+  return r.end({ opened, parties, answers, jury: seats > 0, seats, votes, all, due, last });
 }

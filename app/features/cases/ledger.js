@@ -5,7 +5,9 @@
 // (`words`, the bus's "market.hearing"). demo.js answers the same calls.
 //
 // A case for the screens: { subject, name, role ("party", "juror", "board"),
-// jury, seats, answered (how many), mine (the own answer, or null), spoke
+// jury, seats, answered (how many), counting (a jury has answered, its
+// answers are being counted), mine (the own answer, or null; on a jury only
+// that there is one), spoke
 // (whether the own words are there), silent (parties without words), opened,
 // until (seconds; null: no end), facts }. What is not with those who decide
 // yet – a work somebody reported, its seller may answer – is one too, with
@@ -34,7 +36,8 @@ export function cameOf(subject, { purchase, held, work, offer, seller }) {
   }
 }
 
-export function onLedger({ D, words, wait = D.waitFor }) {
+/** `seal`: seals the answer of somebody drawn and answers the call (the voting feature, bus "voting.seal"). */
+export function onLedger({ D, words, seal, wait = D.waitFor }) {
   const person = async () => hex(await D.read(M.at.first(fromHex(D.current().account))) ?? fromHex(D.current().account));
   const caseOf = async (subject) => Q.decodeCase(await D.read(Q.at.case(subject)));
   const read = {
@@ -61,9 +64,9 @@ export function onLedger({ D, words, wait = D.waitFor }) {
     const own = c.votes.find((v) => v.by === me);
     return {
       subject, name: Q.nameOf(subject), role, jury: c.jury, seats: c.seats,
-      answered: c.votes.filter((v) => v.answer !== null).length, mine: own?.answer ?? null,
+      answered: c.votes.filter((v) => v.answer !== null).length, counting: c.all, mine: own?.answer ?? null,
       spoke: said.some((s) => s.by === me), silent: c.parties.filter((p) => !said.some((s) => s.by === p)).length,
-      opened: at(c.opened), until: role === "juror" ? at(c.due) : null,
+      opened: at(c.opened), until: role === "juror" && !c.all ? at(c.due) : null,
     };
   }
   /** Works of this seller somebody reported, as far as nobody opened a case. */
@@ -74,7 +77,7 @@ export function onLedger({ D, words, wait = D.waitFor }) {
       if (!c?.finder || !["reported", "disputed", "missed", "late"].includes(c.stage)) return null;
       const subject = { kind: ["missed", "late"].includes(c.stage) ? "late" : "work", id: number }, name = Q.nameOf(subject);
       if (open.some((o) => o.name === name)) return null;
-      return { subject, name, role: "party", before: c.stage, jury: false, seats: 0, answered: 0, mine: null, spoke: false, silent: 0, opened: c.offered, until: c.due, item: c.item, seller: c.seller };
+      return { subject, name, role: "party", before: c.stage, jury: false, seats: 0, answered: 0, counting: false, mine: null, spoke: false, silent: 0, opened: c.offered, until: c.due, item: c.item, seller: c.seller };
     }));
     return all.filter(Boolean);
   }
@@ -180,8 +183,14 @@ export function onLedger({ D, words, wait = D.waitFor }) {
     },
     /** `said`: the number of the answer, or null: rather not. */
     async answer(subject, said) {
-      const me = await person();
-      await D.act(Q.answer(subject, said), said === null ? "Rather not" : "Your answer");
+      const me = await person(), c = said === null ? null : await caseOf(subject);
+      let call = Q.answer(subject, said);
+      if (c?.jury) {
+        const ballot = Q.decodeBallot(await D.read(Q.at.ballot(subject)));
+        if (!ballot) throw fail("refused");
+        call = fromHex(await seal({ genesis: D.current().audience, subject: Q.nameOf(subject), opened: c.opened, key: ballot.key, answers: c.answers, juror: me, said }));
+      }
+      await D.act(call, said === null ? "Rather not" : "Your answer");
       const seen = async () => {
         const c = await caseOf(subject), own = c?.votes.find((v) => v.by === me);
         return !c || (said === null ? !own : own?.answer !== null && own?.answer !== undefined);

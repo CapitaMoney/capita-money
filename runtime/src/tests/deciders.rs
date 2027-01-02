@@ -158,7 +158,7 @@ fn sealed(n: u8, subject: &Subject<AccountId>, said: u8) -> Call<Runtime> {
 }
 
 /// A trustee opens their part of the sum.
-fn counts(number: u16, subject: &Subject<AccountId>) -> DispatchResult {
+fn counts(number: u16, subject: &Subject<AccountId>) -> sp_runtime::DispatchResult {
     let case = Cases::<Runtime>::get(subject).unwrap();
     let parts = partials(
         &Deciders::scope(subject, &case),
@@ -695,6 +695,32 @@ fn the_app_reads_cases_as_the_ledger_writes_them() {
         key: Point::of(&G),
         sum: BoundedVec::truncate_from(capita_ballot::jury::empty(3)),
     };
+    let juror = raw(1);
+    let context = JuryContext {
+        scope: [0; 32],
+        key: ballot.key,
+        answers: 3,
+        juror: &juror,
+    };
+    let answer = make::answer(&context, 1, &mut dice()).unwrap();
+    let sealed_call = Call::<Runtime>::answer_sealed {
+        subject: sale.clone(),
+        answer: answer.clone(),
+    };
+    // The call is its number, the subject and the answer, nothing between.
+    assert_eq!(
+        RuntimeCall::from(sealed_call.clone()).encode(),
+        [vec![43, 6], sale.encode(), answer.encode()].concat()
+    );
+    let parts = partials(&[0; 32], 1, &share(1), &ballot.sum, &mut dice()).unwrap();
+    let count_call = Call::<Runtime>::count {
+        subject: sale.clone(),
+        partials: BoundedVec::truncate_from(parts.clone()),
+    };
+    assert_eq!(
+        RuntimeCall::from(count_call.clone()).encode(),
+        [vec![43, 7], sale.encode(), parts.encode()].concat()
+    );
     let list = |n: &[u8]| n.iter().map(|n| who(*n)).collect::<Vec<_>>();
     let made = json!({
         "note": "Written by runtime/src/tests/deciders.rs. Do not edit.",
@@ -711,6 +737,9 @@ fn the_app_reads_cases_as_the_ledger_writes_them() {
             "say": call(Call::say { subject: sale.clone(), words: [3; 32] }),
             "setDesk": call(Call::set_desk { desk: Desk { box_key: [8; 32], sign_key: [9; 32] } }),
         },
+        // The voting module writes these two (crates/capita-ballot-wasm).
+        "sealed": hex(&[RuntimeCall::from(sealed_call).encode()[..2].to_vec(), sale.encode()].concat()),
+        "count": hex(&[RuntimeCall::from(count_call).encode()[..2].to_vec(), sale.encode()].concat()),
         "case": hex(&case.encode()),
         "boards": hex(&boards.encode()),
         "ballot": hex(&ballot.encode()),

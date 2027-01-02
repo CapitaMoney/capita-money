@@ -23,12 +23,12 @@ export const waitsUntil = (c, at = now()) => {
   return c.silent > 0 && at < until && (c.until === null || until < c.until) ? until : null;
 };
 
-export function casework(core, { words: hearing, asked, ask, any }) {
+export function casework(core, { words: hearing, seal, asked, ask, any }) {
   const { go, toast, words: W, store, news, device: D, ui, shows } = core;
   const t = W.t;
   const $ = (sel) => document.querySelector(sel);
   const make = (tag, cls, text) => Object.assign(document.createElement(tag), { className: cls ?? "", textContent: text ?? "" });
-  const source = () => (D.on() ? (real ??= onLedger({ D, words: hearing })) : (made ??= demo({ store, t })));
+  const source = () => (D.on() ? (real ??= onLedger({ D, words: hearing, seal })) : (made ??= demo({ store, t })));
   const keep = (book) => store.set("book", JSON.stringify(book));
   const note = (name, more) => keep(kept(store).map((k) => (k.name === name ? { ...k, ...more } : k)));
   const day = (secs) => new Date(secs * 1000).toLocaleDateString(W.locale, { day: "numeric", month: "long" });
@@ -111,7 +111,7 @@ export function casework(core, { words: hearing, asked, ask, any }) {
   const titleOf = (c) => (c.title ?? kept(store).find((k) => k.name === c.name)?.title) || t(ABOUT[c.subject.kind][0]);
   /** What a work of this person is called, which nobody opened a case about yet. */
   const nameFor = async (c) => (await hearing().then((h) => h.title(c.item)).catch(() => null)) ?? titleOf(c);
-  const seenBy = (c) => (c.role === "party" ? (c.spoke ? t("You have said your side.") : t("You have not said your side yet.")) : c.mine !== null ? t("You have answered.") : c.until ? t("Your answer counts until {day}.", { day: day(c.until) }) : t("Waits for your answer."));
+  const seenBy = (c) => (c.role === "party" ? (c.spoke ? t("You have said your side.") : t("You have not said your side yet.")) : c.counting ? t("All have answered. Their answers are being counted.") : c.mine !== null ? t("You have answered.") : c.until ? t("Your answer counts until {day}.", { day: day(c.until) }) : t("Waits for your answer."));
 
   async function list() {
     const all = await open().catch(async (e) => { $("#cases-note").textContent = await plain(e) ?? ""; return null; });
@@ -226,6 +226,7 @@ export function casework(core, { words: hearing, asked, ask, any }) {
       if (!still()) return;
       const decides = !!c && c.role !== "party";
       $("#case-who").textContent = !c ? t("A board of the community decides, or {n} members drawn by chance. No names are shown.", { n: RULES.seats })
+        : c.counting ? t("{n} members drawn by chance have answered. Their answers are being counted.", { n: c.seats })
         : c.jury ? t("{n} members drawn by chance decide. {done} have answered.", { n: c.seats, done: c.answered }) : t("The board decides. {done} have answered.", { done: c.answered });
       $("#case-say").hidden = decides || !!c?.spoke;
       $("#case-say-go").textContent = c ? t("Send my side") : t("Let others decide");
@@ -247,7 +248,8 @@ export function casework(core, { words: hearing, asked, ask, any }) {
       const wait = decides && c.mine === null ? waitsUntil(c) : null;
       $("#case-rule").textContent = [
         wait ? t("One side has not written yet. It is fair to wait until {day}.", { day: day(wait) }) : "",
-        t("The answer in the middle counts. What you say stands on the ledger until it is decided, without your name."),
+        c.jury ? t("The answer in the middle counts. Yours stays secret: only the sum of all answers is opened, once everybody has answered. It cannot be changed.")
+          : t("The answer in the middle counts. What you say stands on the ledger until it is decided, without your name."),
       ].filter(Boolean).join(" ");
       if (!ready) return;
       const papers = await s.papers(c.subject);

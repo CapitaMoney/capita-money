@@ -11,7 +11,7 @@ export function demo({ store, t, now = () => Math.floor(Date.now() / 1000) }) {
   const subject = (id) => ({ kind: "sale", id });
   function cases() {
     const k = kept(), since = k.since ?? now();
-    const one = (id, more) => ({ subject: subject(id), name: nameOf(subject(id)), jury: true, seats: 5, answered: 2, mine: null, spoke: false, silent: 0, opened: since - DAY, until: null, ...more });
+    const one = (id, more) => ({ subject: subject(id), name: nameOf(subject(id)), jury: true, seats: 5, answered: 2, counting: false, mine: null, spoke: false, silent: 0, opened: since - DAY, until: null, ...more });
     return [
       ...(k.answered === undefined ? [one(1, { role: "juror", until: since + 6 * DAY })] : []),
       ...[subject(2), ...Object.values(k.said ?? {}).map((s) => s.subject)].filter((s, i, all) => all.findIndex((o) => nameOf(o) === nameOf(s)) === i).map((s) => {

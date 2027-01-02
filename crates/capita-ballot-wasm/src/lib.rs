@@ -573,4 +573,33 @@ mod tests {
         let e: Value = serde_json::from_str(&run("ballot", "{}")).unwrap();
         assert!(e["error"].is_string());
     }
+
+    #[test]
+    fn the_answer_of_somebody_drawn_holds_where_it_was_made_for() {
+        // a key of which nobody knows the secret is good enough to seal to
+        let key = "8c9240b456a9e6dc65c377a1048d745f94a08cdb7f44cbcd7b46f34048871134";
+        let request = |said: u8| {
+            json!({
+                "genesis": format!("0x{}", "2a".repeat(32)), "subject": "000700000000000000",
+                "opened": 300, "key": key, "answers": 3, "juror": "0b".repeat(32),
+                "said": said, "random": "05".repeat(32),
+            })
+            .to_string()
+        };
+        let a: Value = serde_json::from_str(&run("jury", &request(1))).unwrap();
+        let call = capita_trustee::unhex(a["ok"]["call"].as_str().unwrap()).unwrap();
+        assert_eq!(call[..11], [43, 6, 0, 7, 0, 0, 0, 0, 0, 0, 0]);
+        let answer: jury::SecretAnswer = codec::DecodeAll::decode_all(&mut &call[11..]).unwrap();
+        let mut context = jury::JuryContext {
+            scope: jury::scope(&[42; 32], &call[2..11], 300),
+            key: Point(unhex(key).unwrap()),
+            answers: 3,
+            juror: &[11; 32],
+        };
+        assert_eq!(answer.verify(&context), Ok(()));
+        context.scope = jury::scope(&[42; 32], &call[2..11], 301);
+        assert!(answer.verify(&context).is_err());
+        let e: Value = serde_json::from_str(&run("jury", &request(3))).unwrap();
+        assert!(e["error"].is_string());
+    }
 }
