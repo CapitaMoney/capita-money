@@ -40,9 +40,11 @@ use crate::search::Query;
 use crate::shelf::{Desk, Head, Listed, Shelf, SignedShelf, MAX_DESKS, MAX_TRAIL};
 use crate::{Account, Fault, Hash};
 
+mod hearing;
 mod library;
 mod moving;
 mod tickets;
+pub use hearing::Heard;
 pub use moving::{Bag, Bring, Came, MAX_BAG};
 pub use tickets::{Listening, Song};
 
@@ -78,6 +80,15 @@ pub struct Phone<T, K> {
     ran: Mutex<BTreeMap<[u8; 32], Instant>>,
     /// Whether other devices are asked for songs.
     devices: AtomicBool,
+    /// Words about a quarrel this phone has given to a host since it was
+    /// opened: host, case, words, and the box they are sealed to.
+    handed: Mutex<BTreeSet<Handed>>,
+}
+
+type Handed = ([u8; 32], crate::hearing::Subject, Hash, [u8; 32]);
+
+fn lock_it<V>(m: &Mutex<V>) -> std::sync::MutexGuard<'_, V> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The offers of a list: the hash by id.
@@ -404,6 +415,7 @@ impl<T: Transport, K: Keep> Phone<T, K> {
             sure: Mutex::default(),
             ran: Mutex::default(),
             devices: AtomicBool::new(false),
+            handed: Mutex::default(),
             transport,
             hosts,
             catalog: Catalog::open(keep.clone(), rules, audience),

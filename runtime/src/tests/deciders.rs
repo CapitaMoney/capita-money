@@ -440,3 +440,72 @@ fn the_rules_of_the_alpha_open_no_case() {
         );
     });
 }
+
+/// Hosts and phones read cases, words and desks as `capita-market` has them
+/// (ADR 0196).
+#[test]
+fn hosts_read_a_case_as_the_ledger_writes_it() {
+    use capita_market::{chain, hearing};
+    use pallet_capita_deciders::{Board, Desk, Desks, Said};
+
+    dev().execute_with(|| {
+        let who = |n: u8| device(n).2;
+        let subjects = [
+            (Subject::Sale(7), hearing::Subject::Sale(7)),
+            (Subject::Work(8), hearing::Subject::Work(8)),
+            (Subject::Move(who(3)), hearing::Subject::Move(raw(3))),
+            (Subject::Offer([4; 32]), hearing::Subject::Offer([4; 32])),
+            (Subject::Late(9), hearing::Subject::Late(9)),
+        ];
+        for (ours, theirs) in subjects {
+            assert_eq!(ours.encode(), theirs.encode());
+        }
+        let case = pallet_capita_deciders::Case {
+            opened: 1,
+            places: 2,
+            file: [3; 32],
+            parties: vec![who(1), who(2)].try_into().unwrap(),
+            answers: 3,
+            seats: 5,
+            round: 1,
+            votes: vec![(who(4), None), (who(5), Some(2))].try_into().unwrap(),
+            free_since: 6,
+            due: 7,
+            last: 8,
+            by: Some(who(1)),
+        };
+        let sale = Subject::Sale(7);
+        Cases::<Runtime>::insert(&sale, case);
+        Said::<Runtime>::insert(
+            &sale,
+            frame_support::BoundedVec::truncate_from(vec![(who(1), [3; 32])]),
+        );
+        let desk = Desk {
+            box_key: [1; 32],
+            sign_key: [2; 32],
+        };
+        Desks::<Runtime>::insert(who(4), desk);
+        Board::<Runtime>::put(frame_support::BoundedVec::truncate_from(vec![who(1)]));
+        let kept = |key: Vec<u8>| sp_io::storage::get(&key).unwrap().to_vec();
+        let read: chain::Case =
+            codec::DecodeAll::decode_all(&mut &kept(Cases::<Runtime>::hashed_key_for(&sale))[..])
+                .unwrap();
+        assert_eq!(read.parties, [raw(1), raw(2)]);
+        assert_eq!(read.votes, [(raw(4), None), (raw(5), Some(2))]);
+        assert_eq!((read.seats, read.by), (5, Some(raw(1))));
+        let ledger = capita_chat_net::live::entry("Deciders", "Cases", &sale.encode());
+        assert_eq!(ledger, Cases::<Runtime>::hashed_key_for(&sale));
+        let read: hearing::Desk =
+            codec::DecodeAll::decode_all(&mut &kept(Desks::<Runtime>::hashed_key_for(who(4)))[..])
+                .unwrap();
+        assert_eq!((read.box_key, read.sign_key), ([1; 32], [2; 32]));
+        let read: Vec<([u8; 32], [u8; 32])> =
+            codec::DecodeAll::decode_all(&mut &kept(Said::<Runtime>::hashed_key_for(&sale))[..])
+                .unwrap();
+        assert_eq!(read, [(raw(1), [3; 32])]);
+        let read: Vec<[u8; 32]> =
+            codec::DecodeAll::decode_all(&mut &kept(Board::<Runtime>::hashed_key().to_vec())[..])
+                .unwrap();
+        assert_eq!(read, [raw(1)]);
+    });
+}

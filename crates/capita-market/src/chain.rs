@@ -8,7 +8,9 @@ use std::sync::Arc;
 use capita_chat::chain::ChainView as _;
 use capita_chat::check::Dalek;
 use capita_chat::Denied;
-use capita_chat_net::live::{entry, entry2, read, twox64_entry, LiveChain, ReadRules, Source};
+use capita_chat_net::live::{
+    entry, entry2, read, twox64_entry, value, LiveChain, ReadRules, Source,
+};
 use capita_chat_net::Clock;
 use capita_core::account::{AccountState, AccountStatus};
 use capita_core::escrow::Purchase;
@@ -18,6 +20,7 @@ use capita_keys::check::verify_proof;
 use capita_keys::types::{Audience, DeviceKey, Proof};
 use codec::{Decode, Encode};
 
+use crate::hearing::{Desk, Hearing, Subject};
 use crate::offer::{Kind, Offer};
 use crate::rules::MarketRules;
 use crate::shelf::SignedShelf;
@@ -44,6 +47,36 @@ pub struct Package {
     pub seller: Account,
     /// The works, in ascending order.
     pub works: Vec<[u8; 32]>,
+}
+
+/// A case, as `pallet-capita-deciders` writes it. People are named by the
+/// first key their account ever had.
+#[derive(Clone, Debug, PartialEq, Eq, Decode, Encode)]
+pub struct Case {
+    /// The shift it was opened in.
+    pub opened: u32,
+    /// Verified members then.
+    pub places: u32,
+    /// The hash of what whoever opened it wrote.
+    pub file: [u8; 32],
+    /// Who never decides it.
+    pub parties: Vec<Account>,
+    /// How many answers there are.
+    pub answers: u8,
+    /// Seats of the jury; 0 = the board decides.
+    pub seats: u8,
+    /// Rounds in which silent members were replaced.
+    pub round: u8,
+    /// Who was drawn, or who of the board answered, and what they said.
+    pub votes: Vec<(Account, Option<u8>)>,
+    /// The shift since which a seat is free.
+    pub free_since: u32,
+    /// The shift something happens in by itself.
+    pub due: u32,
+    /// The shift in which the board takes over at the latest.
+    pub last: u32,
+    /// Whose open cases it counts among.
+    pub by: Option<Account>,
 }
 
 /// Who sells, as [`Ledger::seller`] answers.
@@ -358,6 +391,49 @@ impl Ledger {
         let at = twox64_entry("Market", "Purchases", &number.to_le_bytes());
         let sale: Option<Purchase> = asked(read(&*self.source, at).await)?;
         Ok(sale.map(|s| (number, s)))
+    }
+
+    /// An open case: who quarrels, who decides, and what was written.
+    ///
+    /// # Errors
+    /// [`Fault::NotNow`].
+    pub async fn hearing(&self, subject: &Subject) -> Result<Option<Hearing>, Fault> {
+        let key = subject.encode();
+        let case: Option<Case> =
+            asked(read(&*self.source, entry("Deciders", "Cases", &key)).await)?;
+        let Some(case) = case else { return Ok(None) };
+        let said = asked(read(&*self.source, entry("Deciders", "Said", &key)).await)?;
+        let jury = case.seats > 0;
+        let readers = if jury {
+            case.votes.iter().map(|(who, _)| *who).collect()
+        } else {
+            let mut board = self.board().await?;
+            board.retain(|who| !case.parties.contains(who));
+            board
+        };
+        Ok(Some(Hearing {
+            parties: case.parties,
+            readers,
+            jury,
+            said: said.unwrap_or_default(),
+        }))
+    }
+
+    /// The members of the board.
+    ///
+    /// # Errors
+    /// [`Fault::NotNow`].
+    pub async fn board(&self) -> Result<Vec<Account>, Fault> {
+        let board = asked(read(&*self.source, value("Deciders", "Board")).await)?;
+        Ok(board.unwrap_or_default())
+    }
+
+    /// The desk of a person (the first key of their account).
+    ///
+    /// # Errors
+    /// [`Fault::NotNow`].
+    pub async fn desk(&self, person: &Account) -> Result<Option<Desk>, Fault> {
+        asked(read(&*self.source, entry("Deciders", "Desks", person)).await)
     }
 
     /// Everything a buyer's phone asks before it offers „buy": the shelf

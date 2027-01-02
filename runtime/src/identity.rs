@@ -220,6 +220,7 @@ impl pallet_capita::Moves for WaitingMoves {
         let who = AccountId::from(who.0);
         crate::Credential::account_closed(&who);
         crate::ballot::no_voter_any_more(&who);
+        crate::Deciders::forget(&who);
     }
 
     fn weight() -> frame_support::weights::Weight {
@@ -227,6 +228,8 @@ impl pallet_capita::Moves for WaitingMoves {
         <pallet_capita_credential::weights::SubstrateWeight<Runtime> as pallet_capita_credential::WeightInfo>::stop_move()
             .saturating_mul(2)
             .saturating_add(crate::Ballot::leaving_weight())
+            // the desk of somebody who took part in a case (ADR 0196)
+            .saturating_add(<Runtime as frame_system::Config>::DbWeight::get().reads_writes(1, 1))
     }
 }
 

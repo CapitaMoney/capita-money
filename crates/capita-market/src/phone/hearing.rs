@@ -1,0 +1,285 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The words of both sides of a quarrel, on the phones of those who wrote
+//! them and of those who decide (ADR 0196, [`crate::hearing`]).
+
+use capita_chat::seal::seed;
+use capita_chat_net::content::hex;
+use capita_chat_net::Transport;
+use codec::{Decode, DecodeAll as _, Encode};
+
+use super::{lock_it, Phone, DAY, REMEMBER_DAYS};
+use crate::catalog::Keep;
+use crate::hearing::{hash, Desk, DeskKeys, Hearing, Passed, Subject, Words};
+use crate::net::Asking;
+use crate::offer::Offer;
+use crate::{Account, Fault, Hash};
+
+/// Words this phone keeps.
+#[derive(Clone, Debug, Encode, Decode)]
+struct Held {
+    /// The case, once the ledger has shown them there.
+    subject: Option<Subject>,
+    /// Since when.
+    at: u64,
+    words: Vec<u8>,
+}
+
+/// An open case as this phone sees it.
+#[derive(Clone, Debug)]
+pub struct Heard {
+    /// The case.
+    pub hearing: Hearing,
+    /// This person, by the first key of their account.
+    pub me: Account,
+    /// The words that are here, by their hash.
+    pub words: Vec<(Hash, Words)>,
+    /// Who decides and has named no desk yet: nothing can be sealed to them.
+    pub no_desk: usize,
+    /// Who of them has got words of this phone at one host at least.
+    pub reached: usize,
+}
+
+fn held_name(words: &Hash) -> String {
+    format!("z-{}", hex(words))
+}
+fn seed_name(me: &Account) -> String {
+    format!("h-{}", hex(me))
+}
+
+impl<T: Transport, K: Keep> Phone<T, K> {
+    fn hearing_keys(&self, me: &Account) -> Result<DeskKeys, Fault> {
+        let name = seed_name(me);
+        let kept = self.keep.get(&name).and_then(|b| b.try_into().ok());
+        let secret: [u8; 32] = match kept {
+            Some(secret) => secret,
+            None => {
+                let secret = seed()?;
+                self.keep.put(&name, &secret).map_err(|_| Fault::NotNow)?;
+                secret
+            }
+        };
+        DeskKeys::of(&secret)
+    }
+
+    /// This phone's desk, and whether the ledger has it. If not, the app puts
+    /// it there (`Deciders::set_desk`) once it has kept its store.
+    ///
+    /// # Errors
+    /// No randomness, no ledger.
+    pub async fn hearing_desk(&self, me: &Account) -> Result<(Desk, bool), Fault> {
+        let desk = self.hearing_keys(me)?.public();
+        let person = self.ledger.first(me).await?;
+        let there = self.ledger.desk(&person).await? == Some(desk);
+        Ok((desk, there))
+    }
+
+    /// Keeps what this person writes about a quarrel; the hash goes on the
+    /// ledger once the app has kept its store.
+    ///
+    /// # Errors
+    /// Words that are none, or too long.
+    pub async fn write_words(
+        &self,
+        me: &Account,
+        text: &str,
+        about: Option<Offer>,
+    ) -> Result<Hash, Fault> {
+        let at = self.ledger.now();
+        let mut words = Words {
+            salt: seed()?,
+            by: self.ledger.first(me).await?,
+            at,
+            text: text.trim().to_owned(),
+            about,
+        };
+        let bytes = match words.to_bytes() {
+            // without an offer that is too large
+            Err(Fault::TooMuch) => {
+                words.about = None;
+                words.to_bytes()?
+            }
+            bytes => bytes?,
+        };
+        let name = hash(&bytes, self.catalog.audience());
+        self.hold(&name, None, bytes)?;
+        Ok(name)
+    }
+
+    fn hold(&self, name: &Hash, subject: Option<Subject>, words: Vec<u8>) -> Result<(), Fault> {
+        let held = Held {
+            subject,
+            at: self.ledger.now(),
+            words,
+        };
+        let kept = self.keep.put(&held_name(name), &held.encode());
+        kept.map_err(|_| Fault::NotNow)
+    }
+
+    fn held(&self, name: &Hash) -> Option<Held> {
+        Held::decode_all(&mut self.keep.get(&held_name(name))?.as_slice()).ok()
+    }
+
+    /// The cases this phone has words about, to look after them
+    /// ([`Phone::hearing`]). Words that never came to a case are forgotten
+    /// after a while.
+    pub fn hearings(&self) -> Vec<Subject> {
+        let old = self
+            .ledger
+            .now()
+            .saturating_sub(REMEMBER_DAYS.saturating_mul(DAY));
+        let mut out = Vec::new();
+        for name in self.keep.names() {
+            if !name.starts_with("z-") {
+                continue;
+            }
+            let bytes = self.keep.get(&name).unwrap_or_default();
+            match Held::decode_all(&mut bytes.as_slice()) {
+                Ok(Held {
+                    subject: Some(subject),
+                    ..
+                }) => out.push(subject),
+                Ok(held) if held.at >= old => {}
+                _ => self.keep.remove(&name),
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// Looks at a case: fetches the words this person may read, and hands on
+    /// those that are here to everybody who decides. May be repeated; to be
+    /// repeated now and then while the case is open, since a seat may be
+    /// filled anew. `None`: there is no such case any more, and its words are
+    /// forgotten here.
+    ///
+    /// # Errors
+    /// No ledger. A host that is not there is none.
+    pub async fn hearing(&self, me: &Account, subject: &Subject) -> Result<Option<Heard>, Fault> {
+        let person = self.ledger.first(me).await?;
+        let Some(hearing) = self.ledger.hearing(subject).await? else {
+            self.forget_words(|held| held.subject == Some(*subject));
+            return Ok(None);
+        };
+        let keys = self.hearing_keys(me)?;
+        let reads = hearing.readers.contains(&person);
+        let audience = self.catalog.audience();
+        let mut hosts = Vec::new();
+        for host in &self.hosts {
+            if let Ok(to) = Asking::from(&self.transport, host).await {
+                hosts.push((host.key, to));
+            }
+        }
+        if reads {
+            for (_, from) in &hosts {
+                if hearing.said.iter().all(|(_, w)| self.held(w).is_some()) {
+                    break;
+                }
+                for passed in from.passed(subject, &person).await.unwrap_or_default() {
+                    let Some(by) = hearing.writer(&passed.words) else {
+                        continue;
+                    };
+                    if self.held(&passed.words).is_some() {
+                        continue;
+                    }
+                    if let Ok((_, bytes)) = passed.open(&keys, &by, audience) {
+                        self.hold(&passed.words, Some(*subject), bytes)?;
+                    }
+                }
+            }
+        }
+        // What is here and stands on the ledger.
+        let mut here = Vec::new();
+        for (by, name) in &hearing.said {
+            let Some(held) = self.held(name) else {
+                continue;
+            };
+            let Ok(words) = Words::from_bytes(&held.words) else {
+                continue;
+            };
+            if words.by != *by || (*by != person && !reads) {
+                continue;
+            }
+            if held.subject.is_none() {
+                self.hold(name, Some(*subject), held.words.clone())?;
+            }
+            here.push((*name, words, held.words));
+        }
+        let (mut no_desk, mut reached) = (0_usize, 0_usize);
+        for to in hearing.readers.iter().filter(|to| **to != person) {
+            let Some(desk) = self.ledger.desk(to).await? else {
+                no_desk = no_desk.saturating_add(1);
+                continue;
+            };
+            let mut got = false;
+            for (name, _, bytes) in &here {
+                let mark = |host: &[u8; 32]| (*host, *subject, *name, desk.box_key);
+                let missing = |(host, _): &&([u8; 32], Asking<T::Conn>)| {
+                    !lock_it(&self.handed).contains(&mark(host))
+                };
+                let wanted: Vec<_> = hosts.iter().filter(missing).collect();
+                got |= wanted.len() < hosts.len();
+                if wanted.is_empty() {
+                    continue;
+                }
+                let sealed = Passed::write(
+                    bytes,
+                    *subject,
+                    (person, &keys),
+                    (*to, desk.box_key),
+                    audience,
+                );
+                // A desk that is none keeps the others from nothing.
+                let Ok(sealed) = sealed.and_then(|p| p.to_bytes()) else {
+                    continue;
+                };
+                for (host, at) in wanted {
+                    if at.put_passed(&sealed).await.is_ok() {
+                        lock_it(&self.handed).insert(mark(host));
+                        got = true;
+                    }
+                }
+            }
+            reached = reached.saturating_add(usize::from(got));
+        }
+        for (_, host) in &hosts {
+            host.close();
+        }
+        // What somebody reads who no longer decides, they need no more.
+        if !reads {
+            let mine = |name: &Hash| here.iter().any(|(n, _, _)| n == name);
+            for (_, name) in hearing.said.iter().filter(|(_, n)| !mine(n)) {
+                self.keep.remove(&held_name(name));
+            }
+        }
+        Ok(Some(Heard {
+            hearing,
+            me: person,
+            words: here.into_iter().map(|(n, w, _)| (n, w)).collect(),
+            no_desk,
+            reached,
+        }))
+    }
+
+    fn forget_words(&self, which: impl Fn(&Held) -> bool) {
+        for name in self.keep.names() {
+            if !name.starts_with("z-") {
+                continue;
+            }
+            let held = self.keep.get(&name);
+            let held = held.and_then(|b| Held::decode_all(&mut b.as_slice()).ok());
+            if held.is_some_and(|h| which(&h)) {
+                self.keep.remove(&name);
+            }
+        }
+    }
+
+    /// The offer of a purchase, bought here or sold by this person, as far as
+    /// this phone has it: what goes with the words about it.
+    pub async fn offer_of_order(&self, me: &Account, order: &[u8; 32]) -> Option<Offer> {
+        if let Ok(bought) = self.one_bought(order) {
+            return Some(bought.offer);
+        }
+        self.ordered(me, order).await.ok()?.offer
+    }
+}

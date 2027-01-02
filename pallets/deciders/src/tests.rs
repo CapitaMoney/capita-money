@@ -17,7 +17,9 @@ use frame_support::{assert_noop, assert_ok, BoundedVec};
 use pallet_capita_writers::{Chance, OnChance};
 
 use crate::mock::*;
-use crate::{tally, Board, Cases, Error, Event, Offers, OpenedBy, Sits, Subject, Waiting};
+use crate::{
+    tally, Board, Cases, Desk, Desks, Error, Event, Offers, OpenedBy, Said, Sits, Subject, Waiting,
+};
 
 const SALE: Subject<u64> = Subject::Sale(7);
 const BUYER: u64 = 1;
@@ -509,5 +511,69 @@ fn an_offer_has_an_owner() {
         let offer = Subject::Offer([3; 32]);
         quarrel(&offer, &[], 2, false);
         assert_noop!(open(51, &offer), Error::<Test>::NobodysOffer);
+    });
+}
+
+#[test]
+fn each_side_says_its_word_once() {
+    run(|| {
+        let say = |who, words: u8| Deciders::say(RuntimeOrigin::signed(who), SALE, [words; 32]);
+        assert_noop!(say(SELLER, 1), Error::<Test>::UnknownCase);
+        assert_ok!(open(BUYER, &SALE));
+        // the word of whoever opened it came with the case
+        assert_eq!(Said::<Test>::get(SALE).to_vec(), vec![(BUYER, [9; 32])]);
+        assert_noop!(say(BUYER, 2), Error::<Test>::SaidAlready);
+        assert_noop!(say(1000, 2), Error::<Test>::NotYours);
+        assert_noop!(say(51, 2), Error::<Test>::NotYours);
+        // with a new key it is still the same seller
+        KEYS.with(|k| k.borrow_mut().insert(22, SELLER));
+        assert_ok!(say(22, 3));
+        assert_noop!(say(SELLER, 4), Error::<Test>::SaidAlready);
+        assert_eq!(
+            Said::<Test>::get(SALE).to_vec(),
+            vec![(BUYER, [9; 32]), (SELLER, [3; 32])]
+        );
+        // settled in another way: the words go with the case
+        settle(&SALE);
+        assert_ok!(Deciders::clear(RuntimeOrigin::signed(1000), SALE));
+        assert_eq!(Said::<Test>::iter().count(), 0);
+    });
+}
+
+#[test]
+fn a_case_without_words_has_none() {
+    run(|| {
+        MEMBERS.with(|m| *m.borrow_mut() = 999);
+        assert_ok!(Deciders::open(
+            RuntimeOrigin::signed(51),
+            SALE,
+            [0; 32],
+            BoundedVec::new()
+        ));
+        assert!(Said::<Test>::get(SALE).is_empty());
+        assert_ok!(Deciders::say(RuntimeOrigin::signed(BUYER), SALE, [1; 32]));
+        assert_ok!(answer(51, Some(0)));
+        assert_ok!(answer(52, Some(0)));
+        // decided: nothing of it stays
+        assert_eq!(Said::<Test>::iter().count(), 0);
+    });
+}
+
+#[test]
+fn a_desk_belongs_to_the_person_and_is_forgotten_with_the_account() {
+    run(|| {
+        let desk = |n| Desk {
+            box_key: [n; 32],
+            sign_key: [n; 32],
+        };
+        assert_ok!(Deciders::set_desk(RuntimeOrigin::signed(SELLER), desk(1)));
+        KEYS.with(|k| k.borrow_mut().insert(22, SELLER));
+        assert_ok!(Deciders::set_desk(RuntimeOrigin::signed(22), desk(2)));
+        assert_eq!(
+            Desks::<Test>::iter().collect::<Vec<_>>(),
+            vec![(SELLER, desk(2))]
+        );
+        Deciders::forget(&22);
+        assert_eq!(Desks::<Test>::iter().count(), 0);
     });
 }

@@ -11,7 +11,7 @@
 //! - **Hosts are not asked what somebody looks for.** They give whole
 //!   shelves; the search runs on the phone ([`crate::search`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -20,12 +20,14 @@ use capita_chat_net::content::hex;
 use capita_chat_net::transport::{finish, read_frame, write_frame, Connection, Public, Transport};
 use capita_chat_net::{NetError, NetKey};
 use capita_core::escrow::Stage;
+use codec::{DecodeAll as _, Encode as _};
 use n0_future::time::timeout;
 use tokio::sync::Semaphore;
 
 use crate::bytes::{put_long, u64_of, Reader};
 use crate::catalog::{Catalog, Keep};
 use crate::chain::{Ledger, Seller};
+use crate::hearing::{Passed, Subject, MAX_PASSED, MOST_PASSED};
 use crate::notice::{Notice, NOTICE_BYTES};
 use crate::offer::{Offer, Photo, MAX_OFFER};
 use crate::order::{Answer, OrderLetter, MAX_ANSWER_BYTES, MAX_LETTER};
@@ -101,6 +103,8 @@ const PUT_ANSWER: u8 = 13;
 const ASK_ANSWERS: u8 = 14;
 const PUT_AGAIN: u8 = 15;
 const ASK_AGAIN: u8 = 16;
+const PUT_PASSED: u8 = 17;
+const ASK_PASSED: u8 = 18;
 
 const HAVE_NOT: u8 = 0;
 const HAVE: u8 = 1;
@@ -201,6 +205,7 @@ fn body_max(kind: u8, rules: &MarketRules) -> Option<usize> {
         PUT_LETTER => Some(MAX_LETTER),
         PUT_ANSWER => Some(MAX_ANSWER_BYTES),
         PUT_AGAIN => Some(MAX_AGAIN),
+        PUT_PASSED => Some(MAX_PASSED),
         PUT_NOTICE => Some(NOTICE_BYTES),
         _ => None,
     }
@@ -222,6 +227,8 @@ pub struct Host<K> {
     changes: Mutex<BTreeMap<Account, (u64, u32)>>,
     /// Orders with a letter: the seller, and the answers so far.
     letters: Mutex<BTreeMap<[u8; 32], Kept>>,
+    /// Sealed words by the case and for whom: which words, from whom.
+    passed: Mutex<BTreeMap<(Subject, Account), BTreeSet<(Hash, Account)>>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -244,6 +251,10 @@ fn letter_name(order: &[u8; 32]) -> String {
 fn again_name(order: &[u8; 32]) -> String {
     format!("q-{}", hex(order))
 }
+fn passed_name(subject: &Subject, to: &Account, words: &Hash, from: &Account) -> String {
+    let all = [&subject.encode()[..], to, words, from].concat();
+    format!("c-{}", hex(&capita_keys::encoding::blake2_256(&all)))
+}
 fn answer_name(order: &[u8; 32], n: usize) -> String {
     format!("a-{}{n:02x}", hex(order))
 }
@@ -259,6 +270,7 @@ impl<K: Keep> Host<K> {
         max_sellers: usize,
     ) -> Self {
         let mut letters: BTreeMap<[u8; 32], Kept> = BTreeMap::new();
+        let mut passed: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
         for name in keep.names() {
             let Some(bytes) = keep.get(&name) else {
                 continue;
@@ -272,6 +284,11 @@ impl<K: Keep> Host<K> {
                     let kept = letters.entry(a.order).or_default();
                     kept.seller = Some(a.seller);
                     kept.answers = kept.answers.saturating_add(1);
+                }
+            } else if name.starts_with("c-") {
+                if let Ok(p) = Passed::from_bytes(&bytes) {
+                    let to = passed.entry((p.subject, p.to)).or_default();
+                    to.insert((p.words, p.from));
                 }
             } else if name.starts_with("q-") {
                 if let Ok(a) = Again::from_bytes(&bytes) {
@@ -288,6 +305,7 @@ impl<K: Keep> Host<K> {
             max_sellers,
             changes: Mutex::default(),
             letters: Mutex::new(letters),
+            passed: Mutex::new(passed),
         }
     }
 
@@ -395,6 +413,17 @@ impl<K: Keep> Host<K> {
                     .filter_map(|order| self.keep.get(&again_name(order)))
                     .collect();
                 Some(list(all.iter().map(Vec::as_slice))?)
+            }
+            PUT_PASSED => {
+                self.put_passed(body).await?;
+                Some(Vec::new())
+            }
+            ASK_PASSED => {
+                let to: Account = r.array("to")?;
+                let mut subject = r.take(r.remaining(), "subject")?;
+                let subject =
+                    Subject::decode_all(&mut subject).map_err(|_| Fault::Malformed("subject"))?;
+                Some(self.passed(&subject, &to)?)
             }
             _ => return Err(Fault::Malformed("question")),
         })
@@ -567,6 +596,79 @@ impl<K: Keep> Host<K> {
         Ok(())
     }
 
+    /// Sealed words for somebody who decides: kept if the ledger says that
+    /// whoever hands them on may, and that they are sealed to the desk of who
+    /// they are for. One of each person who hands them on, the newest.
+    async fn put_passed(&self, body: &[u8]) -> Result<(), Fault> {
+        let passed = Passed::from_bytes(body)?;
+        let Passed {
+            subject,
+            words,
+            to,
+            from,
+            ..
+        } = &passed;
+        let name = passed_name(subject, to, words, from);
+        if self.keep.get(&name).as_deref() == Some(body) {
+            return Ok(());
+        }
+        let hearing = self.ledger.hearing(subject).await?.ok_or(Fault::Gone)?;
+        if !hearing.may_pass(words, from, to) {
+            return Err(Fault::KeyNotOnAccount);
+        }
+        let desk = self.ledger.desk(from).await?.ok_or(Fault::BadSignature)?;
+        passed.is_from(&desk, self.catalog.audience())?;
+        let desk = self.ledger.desk(to).await?;
+        if desk.is_none_or(|d| d.box_key != passed.box_key) {
+            return Err(Fault::Outdated);
+        }
+        let mut all = lock(&self.passed);
+        self.keep.put(&name, body).map_err(|_| Fault::NotNow)?;
+        all.entry((*subject, *to))
+            .or_default()
+            .insert((*words, *from));
+        Ok(())
+    }
+
+    /// The sealed words about a case for somebody.
+    fn passed(&self, subject: &Subject, to: &Account) -> Result<Vec<u8>, Fault> {
+        let names = lock(&self.passed).get(&(*subject, *to)).cloned();
+        let all: Vec<Vec<u8>> = names
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|(words, from)| self.keep.get(&passed_name(subject, to, words, from)))
+            .collect();
+        list(all.iter().map(Vec::as_slice))
+    }
+
+    /// Words nobody waits for any more: the case is over, or somebody else
+    /// decides now.
+    async fn tend_passed(&self) {
+        let cases: BTreeSet<Subject> = lock(&self.passed).keys().map(|(s, _)| *s).collect();
+        for subject in cases {
+            let Ok(hearing) = self.ledger.hearing(&subject).await else {
+                continue;
+            };
+            let waits = |to: &Account, (words, from): &(Hash, Account)| {
+                hearing
+                    .as_ref()
+                    .is_some_and(|h| h.may_pass(words, from, to))
+            };
+            lock(&self.passed).retain(|(of, to), held| {
+                if *of == subject {
+                    held.retain(|one| {
+                        let stays = waits(to, one);
+                        if !stays {
+                            self.keep.remove(&passed_name(of, to, &one.0, &one.1));
+                        }
+                        stays
+                    });
+                }
+                !held.is_empty()
+            });
+        }
+    }
+
     /// The housekeeping, once in a while: shelves that ran out, sellers who
     /// may not sell any more, letters of sales the ledger has forgotten.
     /// What cannot be asked just now stays.
@@ -590,6 +692,7 @@ impl<K: Keep> Host<K> {
                 }
             }
         }
+        self.tend_passed().await;
         let kept: Vec<_> = lock(&self.letters)
             .iter()
             .map(|(order, k)| (*order, k.clone()))
@@ -983,6 +1086,35 @@ impl<C: Connection> Asking<C> {
             &self.ask(&ask, None, max).await?.unwrap_or_default(),
         )?)
     }
+
+    /// Gives it sealed words for somebody who decides.
+    ///
+    /// # Errors
+    /// It is not there, or refused.
+    pub async fn put_passed(&self, passed: &[u8]) -> Result<(), MarketError> {
+        self.put(&[PUT_PASSED], passed).await
+    }
+
+    /// The sealed words about a case for somebody, unchecked.
+    ///
+    /// # Errors
+    /// It stopped answering.
+    pub async fn passed(
+        &self,
+        subject: &Subject,
+        to: &Account,
+    ) -> Result<Vec<Passed>, MarketError> {
+        let ask = [&[ASK_PASSED], to.as_slice(), &subject.encode()].concat();
+        let max = MAX_PASSED.saturating_add(4).saturating_mul(MOST_PASSED);
+        let all = items(&self.ask(&ask, None, max).await?.unwrap_or_default())?;
+        let mut all: Vec<Passed> = all
+            .iter()
+            .filter_map(|bytes| Passed::from_bytes(bytes).ok())
+            .collect();
+        all.retain(|p| p.subject == *subject && p.to == *to);
+        Ok(all)
+    }
+
     /// Gives it a question for a key again.
     ///
     /// # Errors
