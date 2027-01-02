@@ -501,4 +501,31 @@ impl MarketPhone {
         let done = self.door.answer(&me, &order, &kind, &text).await;
         self.done(done).await
     }
+
+    /// [`Door::hearing_desk`]. Its secret is in the phone's store when it
+    /// answers.
+    #[wasm_bindgen(js_name = hearingDesk)]
+    pub async fn hearing_desk(&self, me: String) -> Result<String, JsValue> {
+        let done = self.door.hearing_desk(&me).await;
+        self.done(done).await
+    }
+
+    /// [`Door::write_words`]. In the phone's store when it answers.
+    #[wasm_bindgen(js_name = writeWords)]
+    pub async fn write_words(&self, me: String, words: String) -> Result<String, JsValue> {
+        let done = self.door.write_words(&me, &words).await;
+        self.done(done).await
+    }
+
+    /// [`Door::hearing`]
+    pub async fn hearing(&self, me: String, subject: String) -> Result<String, JsValue> {
+        let done = self.door.hearing(&me, &subject).await;
+        self.done(done).await
+    }
+
+    /// [`Door::hearings`]
+    pub async fn hearings(&self) -> Result<String, JsValue> {
+        let all = self.door.hearings();
+        self.done(Ok(all)).await
+    }
 }

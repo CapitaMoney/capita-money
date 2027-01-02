@@ -141,7 +141,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     spec_name: alloc::borrow::Cow::Borrowed("capita-test"),
     impl_name: alloc::borrow::Cow::Borrowed("capita-test"),
     authoring_version: 1,
-    spec_version: 46,
+    spec_version: 47,
     impl_version: 1,
     apis: apis::RUNTIME_API_VERSIONS,
     transaction_version: 7,
@@ -252,6 +252,7 @@ pub type Migrations = (
     pallet_capita::migrations::Migrations<Runtime>,
     pallet_capita_ballot::migrations::Migrations<Runtime>,
     pallet_capita_family::migrations::Migrations<Runtime>,
+    pallet_capita_deciders::migrations::Migrations<Runtime>,
 );
 
 /// The pallets of the chain. An index never changes once a chain runs; the

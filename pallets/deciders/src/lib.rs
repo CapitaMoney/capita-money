@@ -33,6 +33,11 @@
 //! - The pallet knows nothing of sales, works or keys. The runtime says what
 //!   may be decided and carries the outcome out ([`Subjects`]).
 //!
+//! The words of the parties are not here, only their hashes ([`Said`]), and
+//! for everybody who takes part the keys words are sealed to ([`Desks`];
+//! ADR 0196). Who gets them is read from the case: those who sit on it, or
+//! the board.
+//!
 //! Times are counted in shifts of the writers (an hour on the alpha chain).
 //! With [`Rules::on`] = false nothing can be opened, and the authority
 //! decides everything itself, as before.
@@ -44,11 +49,14 @@ extern crate alloc;
 
 pub use pallet::*;
 
+pub mod migrations;
+
 #[cfg(test)]
 mod mock;
 #[cfg(test)]
 mod tests;
 
+use alloc::vec;
 use alloc::vec::Vec;
 use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use frame_support::dispatch::DispatchResult;
@@ -67,12 +75,39 @@ pub const MOST_SEATS: u32 = 15;
 /// Most accounts that are party to one case.
 pub const MOST_PARTIES: u32 = 6;
 
+/// Most words kept with one case: one of each party, and one of a member of
+/// the board who opened it.
+pub const MOST_WORDS: u32 = MOST_PARTIES + 1;
+
 /// Most places looked at for one free seat: with one member in two unfit,
 /// one draw in a million finds nobody.
 const TRIES: u32 = 20;
 
 /// Prefix of the bytes a lot is the hash of.
 const LOT_DOMAIN: &[u8; 19] = b"capita/deciders/lot";
+
+/// Where somebody who takes part in a case gets sealed words, and what they
+/// sign those with that they hand on. Both keys are made on the phone for
+/// this alone.
+#[derive(
+    Encode,
+    Decode,
+    DecodeWithMemTracking,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Debug,
+    TypeInfo,
+    MaxEncodedLen,
+)]
+pub struct Desk {
+    /// Words are sealed to it (X25519).
+    pub box_key: [u8; 32],
+    /// Signs the sealed words (Ed25519), so that hosts take them from nobody
+    /// else.
+    pub sign_key: [u8; 32],
+}
 
 /// What is to be decided.
 #[derive(
@@ -126,6 +161,9 @@ pub trait Members<AccountId> {
     /// their account ever had. Parties, seats and answers are noted under
     /// it, so that nobody gets around them with a new key.
     fn person(account: &AccountId) -> AccountId;
+    /// Whether the key may speak for its person now: not while the account
+    /// is locked or quarrelled about, when somebody else may have the key.
+    fn speaks(account: &AccountId) -> bool;
 }
 
 /// The values of `deciders.*`.
@@ -187,7 +225,8 @@ pub struct Case<AccountId, P: Get<u32>, S: Get<u32>> {
     /// The shift since which a seat is free: only the chance of a later one
     /// fills it.
     pub free_since: Shift,
-    /// The shift something happens in by itself. The board has no deadline.
+    /// The shift something happens in by itself. The board has no deadline:
+    /// then the ledger only looks whether there is still something to decide.
     pub due: Shift,
     /// The shift in which the board takes over at the latest.
     pub last: Shift,
@@ -230,7 +269,12 @@ pub mod pallet {
     /// A subject of this ledger.
     pub type SubjectOf<T> = Subject<<T as frame_system::Config>::AccountId>;
 
+    /// The form of the stored records; [`crate::migrations`] brings older
+    /// ones to it.
+    pub const STORAGE_VERSION: StorageVersion = StorageVersion::new(1);
+
     #[pallet::pallet]
+    #[pallet::storage_version(STORAGE_VERSION)]
     pub struct Pallet<T>(_);
 
     #[pallet::config]
@@ -266,7 +310,7 @@ pub mod pallet {
     #[pallet::storage]
     pub type OpenedBy<T: Config> = StorageMap<_, Blake2_128Concat, T::AccountId, u32, ValueQuery>;
 
-    /// The cases of juries by the shift in which something happens by itself.
+    /// The open cases by the shift in which something happens by itself.
     #[pallet::storage]
     pub type DueOn<T: Config> =
         StorageDoubleMap<_, Twox64Concat, Shift, Blake2_128Concat, SubjectOf<T>, ()>;
@@ -279,6 +323,28 @@ pub mod pallet {
     /// time.
     #[pallet::storage]
     pub type Sits<T: Config> = StorageMap<_, Blake2_128Concat, T::AccountId, SubjectOf<T>>;
+
+    /// The open cases a person ([`Members::person`]) is party to, so that
+    /// their phone finds them.
+    #[pallet::storage]
+    pub type PartyTo<T: Config> =
+        StorageDoubleMap<_, Blake2_128Concat, T::AccountId, Blake2_128Concat, SubjectOf<T>, ()>;
+
+    /// The desk of a person ([`Members::person`]), from the first time they
+    /// took part in a case.
+    #[pallet::storage]
+    pub type Desks<T: Config> = StorageMap<_, Blake2_128Concat, T::AccountId, Desk>;
+
+    /// The hashes of what was written about an open case, and by whom: once
+    /// each, so that nobody changes their words after others have read them.
+    #[pallet::storage]
+    pub type Said<T: Config> = StorageMap<
+        _,
+        Blake2_128Concat,
+        SubjectOf<T>,
+        BoundedVec<(T::AccountId, [u8; 32]), ConstU32<MOST_WORDS>>,
+        ValueQuery,
+    >;
 
     /// What was decided about reported offers, for the hosts.
     #[pallet::storage]
@@ -305,6 +371,8 @@ pub mod pallet {
         },
         /// The subject was settled in another way: nothing left to decide.
         Lapsed { subject: SubjectOf<T> },
+        /// One more side has written about it.
+        Heard { subject: SubjectOf<T> },
     }
 
     #[pallet::error]
@@ -335,6 +403,12 @@ pub mod pallet {
         NobodysOffer,
         /// The case still waits for a decision.
         StillOpen,
+        /// You have said your word on this.
+        SaidAlready,
+        /// Words that are none.
+        NoWords,
+        /// The account is locked: its key may be in other hands.
+        Locked,
     }
 
     #[pallet::call]
@@ -379,9 +453,9 @@ pub mod pallet {
             file: [u8; 32],
             others: BoundedVec<T::AccountId, ConstU32<2>>,
         ) -> DispatchResult {
-            let who = T::Members::person(&ensure_signed(origin)?);
             let rules = T::Rules::get();
             ensure!(rules.on, Error::<T>::Off);
+            let who = Self::speaker(&ensure_signed(origin)?, &subject)?;
             if let Some(case) = Cases::<T>::get(&subject) {
                 // The subject was settled and quarrelled about anew.
                 ensure!(!Self::still(&subject, &case), Error::<T>::OpenAlready);
@@ -401,7 +475,7 @@ pub mod pallet {
             let mut parties = look.parties;
             parties.extend(others.iter().map(T::Members::person));
             ensure!(!parties.is_empty(), Error::<T>::NobodysOffer);
-            let by = (!of_board).then_some(who);
+            let by = (!of_board).then(|| who.clone());
             if let Some(who) = &by {
                 OpenedBy::<T>::try_mutate(who, |open| {
                     ensure!(*open < rules.open_per_person, Error::<T>::TooManyOpen);
@@ -427,9 +501,15 @@ pub mod pallet {
             if DueFrom::<T>::get() == 0 {
                 DueFrom::<T>::put(now);
             }
+            DueOn::<T>::insert(case.due, &subject, ());
+            for party in &case.parties {
+                PartyTo::<T>::insert(party, &subject, ());
+            }
             if jury {
-                DueOn::<T>::insert(case.due, &subject, ());
                 Waiting::<T>::insert(now, &subject, ());
+            }
+            if file != [0; 32] {
+                Said::<T>::insert(&subject, BoundedVec::truncate_from(vec![(who, file)]));
             }
             Cases::<T>::insert(&subject, case);
             Self::deposit_event(Event::Opened { subject, jury });
@@ -445,7 +525,9 @@ pub mod pallet {
             subject: SubjectOf<T>,
             answer: Option<u8>,
         ) -> DispatchResult {
-            let who = T::Members::person(&ensure_signed(origin)?);
+            let who = ensure_signed(origin)?;
+            ensure!(T::Members::speaks(&who), Error::<T>::Locked);
+            let who = T::Members::person(&who);
             let mut case = Cases::<T>::get(&subject).ok_or(Error::<T>::UnknownCase)?;
             ensure!(
                 answer.is_none_or(|a| a < case.answers),
@@ -495,6 +577,49 @@ pub mod pallet {
             Self::lapsed(&subject, &case);
             Ok(())
         }
+
+        /// Put the hash of your words to an open case you are party to, once.
+        /// The words go sealed to those who decide.
+        #[pallet::call_index(4)]
+        #[pallet::weight(T::DbWeight::get().reads_writes(12, 1))]
+        pub fn say(origin: OriginFor<T>, subject: SubjectOf<T>, words: [u8; 32]) -> DispatchResult {
+            let who = Self::speaker(&ensure_signed(origin)?, &subject)?;
+            ensure!(words != [0; 32], Error::<T>::NoWords);
+            let case = Cases::<T>::get(&subject).ok_or(Error::<T>::UnknownCase)?;
+            ensure!(case.parties.contains(&who), Error::<T>::NotYours);
+            ensure!(Self::still(&subject, &case), Error::<T>::NothingToDecide);
+            Said::<T>::try_mutate(&subject, |said| {
+                ensure!(
+                    !said.iter().any(|(by, _)| *by == who),
+                    Error::<T>::SaidAlready
+                );
+                // one place for each party
+                said.try_push((who, words))
+                    .map_err(|_| Error::<T>::SaidAlready)
+            })?;
+            Self::deposit_event(Event::Heard { subject });
+            Ok(())
+        }
+
+        /// Name the desk sealed words are sent to, or change it: with a new
+        /// phone the keys are new ones. With the key of a locked account
+        /// nobody turns the words another way; only who quarrels about that
+        /// very account, and decides nothing, names one to send their own.
+        #[pallet::call_index(5)]
+        #[pallet::weight(T::DbWeight::get().reads_writes(12, 1))]
+        pub fn set_desk(origin: OriginFor<T>, desk: Desk) -> DispatchResult {
+            let key = ensure_signed(origin)?;
+            ensure!(T::Rules::get().on, Error::<T>::Off);
+            let who = T::Members::person(&key);
+            let only_party = || {
+                PartyTo::<T>::iter_key_prefix(&who).any(|s| matches!(s, Subject::Move(_)))
+                    && !Sits::<T>::contains_key(&who)
+                    && !Board::<T>::get().contains(&who)
+            };
+            ensure!(T::Members::speaks(&key) || only_party(), Error::<T>::Locked);
+            Desks::<T>::insert(who, desk);
+            Ok(())
+        }
     }
 
     #[pallet::hooks]
@@ -510,8 +635,13 @@ pub mod pallet {
         pub fn do_try_state() -> Result<(), &'static str> {
             let mut sitting = 0_usize;
             for (subject, case) in Cases::<T>::iter() {
-                if (case.seats > 0) != DueOn::<T>::contains_key(case.due, &subject) {
+                if !DueOn::<T>::contains_key(case.due, &subject) {
                     return Err("a case has no time noted");
+                }
+                for party in &case.parties {
+                    if !PartyTo::<T>::contains_key(party, &subject) {
+                        return Err("a party does not find its case");
+                    }
                 }
                 let free = case.votes.len() < usize::from(case.seats);
                 if free != Waiting::<T>::contains_key(case.free_since, &subject) {
@@ -531,13 +661,23 @@ pub mod pallet {
             }
             let count = |of: fn(&CaseOf<T>) -> bool| Cases::<T>::iter_values().filter(of).count();
             let opened: u32 = OpenedBy::<T>::iter_values().sum();
-            if DueOn::<T>::iter_keys().count() != count(|case| case.seats > 0)
+            let parties = |case: CaseOf<T>| {
+                let all: alloc::collections::BTreeSet<_> =
+                    case.parties.iter().map(Encode::encode).collect();
+                all.len()
+            };
+            let party_to: usize = Cases::<T>::iter_values().map(parties).sum();
+            if DueOn::<T>::iter_keys().count() != Cases::<T>::iter_keys().count()
+                || PartyTo::<T>::iter_keys().count() != party_to
                 || Sits::<T>::iter_keys().count() != sitting
                 || Waiting::<T>::iter_keys().count()
                     != count(|case| case.votes.len() < usize::from(case.seats))
                 || usize::try_from(opened).ok() != Some(count(|case| case.by.is_some()))
             {
                 return Err("something points to a case that is gone");
+            }
+            if Said::<T>::iter_keys().any(|subject| !Cases::<T>::contains_key(subject)) {
+                return Err("words are kept about a case that is gone");
             }
             Ok(())
         }
@@ -552,9 +692,20 @@ pub mod pallet {
         /// what is carried out. Counted by hand (ADR 0191).
         fn step_weight() -> Weight {
             T::DbWeight::get()
-                .reads_writes(45, 45)
+                .reads_writes(58, 52)
                 .saturating_add(Weight::from_parts(400_000_000, 0))
                 .saturating_add(T::Subjects::weight())
+        }
+
+        /// Who speaks with this key about the subject. In a quarrel about the
+        /// account itself both keys are heard; else the key of a locked
+        /// account says nothing.
+        fn speaker(key: &T::AccountId, subject: &SubjectOf<T>) -> Result<T::AccountId, Error<T>> {
+            ensure!(
+                matches!(subject, Subject::Move(_)) || T::Members::speaks(key),
+                Error::<T>::Locked
+            );
+            Ok(T::Members::person(key))
         }
 
         /// The subject, with its parties by their one name.
@@ -598,6 +749,10 @@ pub mod pallet {
         /// Takes a case off the ledger, with everything that points to it.
         fn close(subject: &SubjectOf<T>, case: &CaseOf<T>) {
             Cases::<T>::remove(subject);
+            Said::<T>::remove(subject);
+            for party in &case.parties {
+                PartyTo::<T>::remove(party, subject);
+            }
             Waiting::<T>::remove(case.free_since, subject);
             DueOn::<T>::remove(case.due, subject);
             Self::free(case);
@@ -606,6 +761,12 @@ pub mod pallet {
                     *open = open.and_then(|n| n.checked_sub(1)).filter(|n| *n > 0);
                 });
             }
+        }
+
+        /// The account of a person is gone for good, or has gone to another
+        /// phone: whoever has the old one reads nothing with it any more.
+        pub fn forget(who: &T::AccountId) {
+            Desks::<T>::remove(T::Members::person(who));
         }
 
         /// The members of its jury may be drawn again.
@@ -618,14 +779,29 @@ pub mod pallet {
         }
 
         /// The board decides from here on, anew.
-        fn to_board(subject: SubjectOf<T>, mut case: CaseOf<T>) {
+        fn to_board(rules: &Rules, now: Shift, subject: SubjectOf<T>, mut case: CaseOf<T>) {
             Self::free(&case);
             Waiting::<T>::remove(case.free_since, &subject);
-            DueOn::<T>::remove(case.due, &subject);
+            Self::look_again(rules, now, &subject, &mut case);
             case.seats = 0;
             case.votes = BoundedVec::new();
             Cases::<T>::insert(&subject, case);
             Self::deposit_event(Event::ToBoard { subject });
+        }
+
+        /// The board has all the time it needs; but a case whose subject was
+        /// settled in another way goes, and the words about it with it.
+        pub(crate) fn look_again(
+            rules: &Rules,
+            now: Shift,
+            subject: &SubjectOf<T>,
+            case: &mut CaseOf<T>,
+        ) {
+            Self::due_in(
+                subject,
+                case,
+                now.saturating_add(rules.answer_within.max(1)),
+            );
         }
 
         /// Carries the decision out if there is one; else keeps the case.
@@ -719,11 +895,16 @@ pub mod pallet {
                 Self::lapsed(&subject, &case);
                 return;
             }
+            if case.seats == 0 {
+                Self::look_again(rules, now, &subject, &mut case);
+                Cases::<T>::insert(&subject, case);
+                return;
+            }
             if case.votes.len() < usize::from(case.seats)
                 || case.round >= rules.redraws
                 || now >= case.last
             {
-                Self::to_board(subject, case);
+                Self::to_board(rules, now, subject, case);
                 return;
             }
             case.round = case.round.saturating_add(1);

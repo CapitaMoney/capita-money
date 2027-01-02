@@ -242,6 +242,16 @@ fn is_readable(text: &str, lines: bool) -> bool {
 }
 
 impl Offer {
+    /// Whether nothing in its words steers a text. All that
+    /// [`Offer::from_bytes`] takes may still be shown to people.
+    #[must_use]
+    pub fn reads_straight(&self) -> bool {
+        is_readable(&self.title, false)
+            && is_readable(&self.text, true)
+            && is_readable(&self.place, false)
+            && is_lang(&self.lang)
+    }
+
     /// The offer as bytes.
     ///
     /// # Errors

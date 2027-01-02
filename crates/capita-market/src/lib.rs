@@ -39,6 +39,8 @@
 //! - [`net`]: hosts and phones exchanging all this.
 //! - [`ticket`]: listening for a time (ADR 0154): the ring of keys a ticket
 //!   opens, and the time that is left.
+//! - [`hearing`]: the words of both sides of a quarrel, sealed to those who
+//!   decide it (ADR 0196).
 //! - [`phone`]: one phone's market, for the screens.
 //! - `door`: the same with text in and out, for the app.
 //!
@@ -57,6 +59,7 @@ pub mod countries;
 pub mod door;
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
 pub mod files;
+pub mod hearing;
 pub mod net;
 pub mod notice;
 pub mod offer;

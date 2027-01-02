@@ -36,6 +36,7 @@ impl pallet_capita_quota::Senders<AccountId, RuntimeCall> for WhoSends {
     ///   person for the calls of that duty and for nothing else.
     /// - A seller without an ID who answers a purchase (ADR 0153) sends as
     ///   often as a person, counted apart.
+    ///   So does who takes part in a quarrel (ADR 0196).
     /// - A helper who passes on what a card signed (ADR 0195) does so as
     ///   often as a person, counted apart: a village does not use up what
     ///   the helper has for themselves. The card's account is counted too.
@@ -64,7 +65,9 @@ impl pallet_capita_quota::Senders<AccountId, RuntimeCall> for WhoSends {
             Sender::Answer
         } else if (duty && Holders::is_known(who)) || Capita::has_person(&Capita::id(who.clone())) {
             Sender::Person
-        } else if call.is_some_and(|call| answers_a_buyer(who, call)) {
+        } else if call
+            .is_some_and(|call| answers_a_buyer(who, call) || crate::deciders::quarrels(who, call))
+        {
             Sender::Answer
         } else {
             Sender::NewKey

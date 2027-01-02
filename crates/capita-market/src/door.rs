@@ -20,6 +20,7 @@ use crate::bytes::{put_short, Reader};
 use crate::catalog::{Found, Keep};
 use crate::chain::Ledger;
 use crate::countries::Line;
+use crate::hearing::Subject;
 use crate::net::MarketError;
 use crate::offer::{
     Category, FileRef, Kind, Offer, Photo, Postage, Ways, Zone, CATEGORIES, LABELS,
@@ -1269,5 +1270,134 @@ impl<T: Transport, K: Keep> Door<T, K> {
         let (me, order) = (bytes(me)?, bytes(order)?);
         let done = self.phone.answer(&me, &order, &reply).await?;
         Ok(per_host(done, |()| None))
+    }
+
+    /// This phone's desk for quarrels: `{ box, sign, there }`; `there`: the
+    /// ledger has it. If not, the app puts it there (`Deciders::set_desk`).
+    ///
+    /// # Errors
+    /// As [`Phone::hearing_desk`].
+    pub async fn hearing_desk(&self, me: &str) -> Result<String, Problem> {
+        let (desk, there) = self.phone.hearing_desk(&bytes(me)?).await?;
+        let (open, sign) = (hex(&desk.box_key), hex(&desk.sign_key));
+        Ok(json!({ "box": open, "sign": sign, "there": there }).to_string())
+    }
+
+    /// Keeps what somebody writes about a quarrel: `{ case: { kind, id },
+    /// text, order | { seller, item } }`, the offer it is about goes with it if this phone has it.
+    /// Answers the hash for the ledger.
+    ///
+    /// # Errors
+    /// As [`Phone::write_words`].
+    pub async fn write_words(&self, me: &str, words: &str) -> Result<String, Problem> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct WordsText {
+            case: Value,
+            text: String,
+            #[serde(default)]
+            order: Option<String>,
+            #[serde(default)]
+            seller: Option<String>,
+            #[serde(default)]
+            item: Option<String>,
+        }
+        let me: Account = bytes(me)?;
+        let w: WordsText = serde_json::from_str(words)?;
+        let subject = subject_of(&w.case)?;
+        let about = match (w.order, w.seller, w.item) {
+            (Some(order), _, _) => self.phone.offer_of_order(&me, &bytes(&order)?).await,
+            (None, Some(seller), Some(item)) => {
+                let (seller, item) = (bytes(&seller)?, bytes(&item)?);
+                let catalog = self.phone.catalog();
+                let shown = catalog.by_id(&seller, &item, self.ledger.now());
+                let own = || catalog.own(&me).into_iter().find(|o| o.id == item);
+                let offer = shown.map(|f| f.offer).or_else(own);
+                offer.map(Arc::unwrap_or_clone)
+            }
+            _ => None,
+        };
+        Ok(hex(&self
+            .phone
+            .write_words(&me, &subject, &w.text, about)
+            .await?))
+    }
+
+    /// Looks at an open case, fetches what this person may read of it and
+    /// hands on what is here: `{ jury, decides, party, said: [{ by, mine,
+    /// words: { text, at, offer } | null }], deciders, noDesk, reached }`;
+    /// „null" when it is over. `subject`: `{ kind: "sale" | "work" | "late" |
+    /// "move" | "offer", id }`, a number or 32 bytes as hex.
+    ///
+    /// # Errors
+    /// No such kind; no ledger.
+    pub async fn hearing(&self, me: &str, subject: &str) -> Result<String, Problem> {
+        let me: Account = bytes(me)?;
+        let subject = subject_of(&serde_json::from_str(subject)?)?;
+        let Some(h) = self.phone.hearing(&me, &subject).await? else {
+            return Ok(Value::Null.to_string());
+        };
+        // Without the photos: nothing is loaded from elsewhere because one
+        // side named it.
+        let shown = |o: &Offer| {
+            let mut o = o.clone();
+            o.photos.clear();
+            offer(&o)
+        };
+        let one = |(by, hash): &(Account, [u8; 32])| {
+            let words = h.words.iter().find(|(name, w)| name == hash && w.by == *by);
+            json!({
+                "by": hex(by),
+                "mine": *by == h.me,
+                "words": words.map(|(_, w)| json!({
+                    "text": w.text,
+                    "at": w.at,
+                    "offer": w.about.as_ref().map(shown),
+                })),
+            })
+        };
+        Ok(json!({
+            "jury": h.hearing.jury,
+            "decides": h.hearing.readers.contains(&h.me),
+            "party": h.hearing.parties.contains(&h.me),
+            "parties": h.hearing.parties.iter().map(|p| hex(p)).collect::<Value>(),
+            "said": h.hearing.said.iter().map(one).collect::<Value>(),
+            "deciders": h.hearing.readers.len(),
+            "noDesk": h.no_desk,
+            "reached": h.reached,
+        })
+        .to_string())
+    }
+
+    /// The cases this phone has words about, to look after: `[subject]`.
+    #[must_use]
+    pub fn hearings(&self) -> String {
+        let all = self.phone.hearings();
+        all.iter().map(subject_text).collect::<Value>().to_string()
+    }
+}
+
+/// `{ kind, id }` as the app names a case.
+fn subject_of(v: &Value) -> Result<Subject, Problem> {
+    let id = v.get("id");
+    let number = || id.and_then(Value::as_u64).ok_or_else(|| app("id"));
+    let key = || bytes(id.and_then(Value::as_str).unwrap_or_default());
+    Ok(match v.get("kind").and_then(Value::as_str) {
+        Some("sale") => Subject::Sale(number()?),
+        Some("work") => Subject::Work(number()?),
+        Some("late") => Subject::Late(number()?),
+        Some("move") => Subject::Move(key()?),
+        Some("offer") => Subject::Offer(key()?),
+        _ => return Err(app("kind")),
+    })
+}
+
+fn subject_text(subject: &Subject) -> Value {
+    match subject {
+        Subject::Sale(n) => json!({ "kind": "sale", "id": n }),
+        Subject::Work(n) => json!({ "kind": "work", "id": n }),
+        Subject::Late(n) => json!({ "kind": "late", "id": n }),
+        Subject::Move(key) => json!({ "kind": "move", "id": hex(key) }),
+        Subject::Offer(key) => json!({ "kind": "offer", "id": hex(key) }),
     }
 }
