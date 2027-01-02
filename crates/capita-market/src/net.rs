@@ -108,6 +108,7 @@ const PUT_PASSED: u8 = 17;
 const ASK_PASSED: u8 = 18;
 const PUT_REPORT: u8 = 19;
 const ASK_REPORTS: u8 = 20;
+const ASK_STRUCK: u8 = 21;
 /// Reports in one answer.
 const REPORTS: usize = 50;
 
@@ -410,6 +411,13 @@ impl<K: Keep> Host<K> {
                 let notices = self.catalog.notices(after, PAGE);
                 Some(notices.iter().flat_map(Notice::to_bytes).collect())
             }
+            ASK_STRUCK => {
+                let after = (r.remaining() > 0)
+                    .then(|| Ok::<_, Fault>((r.array("after")?, r.array("after")?)))
+                    .transpose()?;
+                let struck = self.catalog.struck(after, PAGE);
+                Some(struck.iter().flat_map(|(s, h)| [*s, *h].concat()).collect())
+            }
             ASK_MISSING => {
                 let signed = SignedShelf::from_bytes(body)?;
                 self.may_come(&signed, now)?;
@@ -547,7 +555,9 @@ impl<K: Keep> Host<K> {
             offer.check(self.catalog.rules())?;
             self.ledger.work(&offer, &seller).await?;
         }
-        self.catalog.put(signed, &offers, true, &seller, now)
+        self.catalog.put(signed, &offers, true, &seller, now)?;
+        obey(&self.catalog, &self.ledger, Some(&account)).await;
+        Ok(())
     }
 
     fn count_change(&self, account: Account, now: u64) -> Result<(), Fault> {
@@ -849,6 +859,7 @@ impl<K: Keep> Host<K> {
     pub async fn tend(&self) {
         let now = self.ledger.now();
         self.catalog.expire(now, GRACE_DAYS, |_| false);
+        obey(&self.catalog, &self.ledger, None).await;
         self.catalog.clear_removed();
         for account in self.catalog.sellers() {
             let Some(signed) = self.catalog.shelf(&account, now) else {
@@ -1145,6 +1156,34 @@ impl<C: Connection> Asking<C> {
         Ok(Some(bytes))
     }
 
+    /// The offers (seller, hash) the host says were taken down by those who
+    /// decide, after `after`: at most [`PAGE`], unchecked.
+    async fn struck(
+        &self,
+        after: Option<(Account, Hash)>,
+    ) -> Result<Vec<(Account, Hash)>, MarketError> {
+        let mut ask = vec![ASK_STRUCK];
+        if let Some((seller, offer)) = &after {
+            ask.extend_from_slice(seller);
+            ask.extend_from_slice(offer);
+        }
+        let bytes = self.ask(&ask, None, PAGE.saturating_mul(64)).await?;
+        let bytes = bytes.unwrap_or_default();
+        let mut r = Reader::new(&bytes);
+        let mut page = Vec::new();
+        let mut last = after;
+        while r.remaining() > 0 {
+            let at = Some((r.array("seller")?, r.array("offer")?));
+            // In order, or it could go on for ever.
+            if at <= last {
+                return Err(Fault::Malformed("struck").into());
+            }
+            page.extend(at);
+            last = at;
+        }
+        Ok(page)
+    }
+
     /// The guards' notes after `after`: at most [`PAGE`], unchecked.
     async fn notices(
         &self,
@@ -1407,6 +1446,7 @@ pub async fn copy_all<C: Connection, K: Keep>(
     }
     let end = ledger.now().saturating_add(COPY_SECS);
     copy_notices(from, catalog, ledger, end).await?;
+    copy_struck(from, catalog, ledger, end).await?;
     let mut changed: usize = 0;
     let mut after: Option<Account> = None;
     loop {
@@ -1489,7 +1529,12 @@ pub async fn copy_shelf<C: Connection, K: Keep>(
         return Err(Fault::Outdated.into());
     }
     let (offers, seller) = checked_offers(from, catalog, ledger, &signed).await?;
-    Ok(catalog.put(signed, &offers, false, &seller, ledger.now())?)
+    let new = !offers.is_empty();
+    catalog.put(signed, &offers, false, &seller, ledger.now())?;
+    if new {
+        obey(catalog, ledger, Some(account)).await;
+    }
+    Ok(())
 }
 
 /// Checks a shelf that came from a host against clock, rules and ledger, and
@@ -1552,6 +1597,52 @@ async fn copy_notices<C: Connection, K: Keep>(
             return Ok(());
         }
     }
+}
+
+/// Asks the ledger which offers held here those who decide took down, of one
+/// seller or of all. What cannot be asked just now is asked the next time.
+pub(crate) async fn obey<K: Keep>(catalog: &Catalog<K>, ledger: &Ledger, seller: Option<&Account>) {
+    strike(catalog, ledger, &catalog.standing(seller)).await;
+}
+
+async fn strike<K: Keep>(catalog: &Catalog<K>, ledger: &Ledger, offers: &[(Account, Hash)]) {
+    for some in offers.chunks(CHECKS_AT_ONCE) {
+        let asked = some.iter().map(|(_, hash)| ledger.struck(hash));
+        for ((seller, hash), said) in some.iter().zip(n0_future::join_all(asked).await) {
+            if said == Ok(true) {
+                if let Err(e) = catalog.strike(seller, hash) {
+                    tracing::warn!("a decision about an offer was not noted: {e}");
+                }
+            }
+        }
+    }
+}
+
+/// Hears from a host which offers were taken down since they were copied,
+/// and asks the ledger about those held here: the host's word alone takes
+/// nothing down.
+async fn copy_struck<C: Connection, K: Keep>(
+    from: &Asking<C>,
+    catalog: &Catalog<K>,
+    ledger: &Ledger,
+    end: u64,
+) -> Result<(), MarketError> {
+    let held: BTreeSet<_> = catalog.standing(None).into_iter().collect();
+    let mut after = None;
+    while !held.is_empty() && ledger.now() <= end {
+        let page = match from.struck(after).await {
+            // A host that does not know the question yet.
+            Err(MarketError::Fault(_)) => return Ok(()),
+            page => page?,
+        };
+        let mine: Vec<_> = page.iter().filter(|o| held.contains(*o)).copied().collect();
+        strike(catalog, ledger, &mine).await;
+        after = page.last().copied();
+        if page.len() < PAGE {
+            break;
+        }
+    }
+    Ok(())
 }
 
 async fn copy_photos<C: Connection, K: Keep>(

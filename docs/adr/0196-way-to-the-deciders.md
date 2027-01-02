@@ -50,7 +50,14 @@ Limits:
 - A host sees who sends a report to the board, not about what.
 - „I have seen to it" is noted on the phone of one member; the others still see the report.
 
+## 4. Hosts obey (built)
+1. **Hosts and phones ask the ledger themselves** whether an offer was taken down (`Deciders.Offers`): a host when a list arrives and at each round of its housekeeping, a phone when it copies a list and before it buys. So a host that looks away changes nothing for a buyer.
+2. **Phones hear it from their host and check it.** A phone holds thousands of offers and cannot ask about each. The host names the ones that were taken down (question 21); the phone asks the ledger about those it holds. The host's word alone takes nothing down.
+3. **An offer taken down is treated like one a guard removed:** nobody is shown it, a package that contains it goes with it, its photos are deleted at the hosts. It stays on the seller's own list, with the words that it was taken down by those who decide.
+4. **The decision is about this version.** A changed offer is another one (ADR 0191), and the seller may change it.
+
 ## Offene Fragen
+- **A seller who changes one letter is back.** The offer has to be reported and decided again. Recommendation: whoever had three offers taken down in a year goes one step up the ladder (rule 36), on the ledger; to be decided before `market.open`.
 - **What can the board do about a person, a room or a message?** Nothing yet. Recommendation: for a message and a room the chat's posting ban that exists (rule 23), as a subject of its own; to be talked about before the chat opens to strangers.
 - **Should each side read what the other wrote?** Built: no, only those who decide (as the task says). Recommendation: yes before the first real case, as a switch: a fair hearing means knowing the reproach. What speaks against it: a buyer's words may hold things the seller should not know; the screen would have to say so beforehand.
 
@@ -66,3 +73,4 @@ Limits:
 `pallets/deciders/src/tests.rs` (words once, desks, locked keys, parties find their case, settled cases go), `crates/capita-market/tests/hearing.rs` (both sides reach those drawn and nobody else, a seat filled anew, a new phone, the board after the jury, false letters refused, copied hashes and desks, a node that lags behind, a silent host, all forgotten at the end), `runtime/src/tests/deciders.rs` (hosts read a case as the ledger writes it; a stopped move: both keys are heard, and the desks go with the move).
 `app/tests/cases.test.mjs` with `app/tests/cases-vectors.json` (the app reads what the ledger writes), `app/tests/access/cases.mjs` (every screen clicked through, English and German, small phones, large letters, keyboard, screen reader).
 `crates/capita-market/tests/reports.rs` (sealed to the board, hosts learn nothing, later members, limits, false ones), `app/tests/report.test.mjs`, the board's desk in `app/tests/access/cases.mjs`.
+`crates/capita-market/tests/market.rs` (`what_the_board_took_down_is_shown_nowhere`).

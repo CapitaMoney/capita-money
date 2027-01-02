@@ -15,7 +15,7 @@ use capita_keys::types::Audience;
 
 use crate::bytes::{u64_of, Reader};
 use crate::chain::Seller;
-use crate::notice::Notice;
+use crate::notice::{Down, Notice};
 use crate::offer::Offer;
 use crate::rules::MarketRules;
 use crate::shelf::{Desk, Head, SignedShelf};
@@ -183,6 +183,9 @@ fn photo_name(photo: &Hash) -> String {
 fn floor_name(account: &Account) -> String {
     format!("f-{}", hex(account))
 }
+fn struck_name(seller: &Account, offer: &[u8; 32]) -> String {
+    format!("i-{}{}", hex(seller), hex(offer))
+}
 fn notice_name(account: &Account, offer: &[u8; 32]) -> String {
     format!("n-{}{}", hex(account), hex(offer))
 }
@@ -202,6 +205,9 @@ type Naming = BTreeMap<(Account, [u8; 32]), Arc<Offer>>;
 struct State {
     stands: BTreeMap<Account, Stand>,
     notices: BTreeMap<(Account, [u8; 32]), Notice>,
+    /// Offers on the shelves (seller, id) those who decide took down, and
+    /// the version they mean. A changed offer is another one.
+    struck: BTreeMap<(Account, [u8; 32]), Hash>,
     /// Which offers name a photo (seller, id); without any it is dropped.
     photos: BTreeMap<Hash, Naming>,
     /// Which offers name a large file (seller, id), and how large they say
@@ -289,6 +295,21 @@ impl<K: Keep> Catalog<K> {
         for name in names.iter().filter(|n| n.starts_with("n-")) {
             if let Some(n) = keep.get(name).and_then(|b| Notice::from_bytes(&b).ok()) {
                 state.notices.insert((n.account, n.offer), n);
+            }
+        }
+        for name in names.iter().filter(|n| n.starts_with("i-")) {
+            let read = |bytes: Vec<u8>| {
+                let mut r = Reader::new(&bytes);
+                let (seller, hash): (Account, Hash) =
+                    (r.array("seller").ok()?, r.array("offer").ok()?);
+                let id = state.stands.get(&seller)?.offers.get(&hash)?.id;
+                (struck_name(&seller, &id) == *name).then_some(((seller, id), hash))
+            };
+            match keep.get(name).and_then(read) {
+                Some((at, hash)) => {
+                    state.struck.insert(at, hash);
+                }
+                None => keep.remove(name),
             }
         }
         let wanted: BTreeSet<String> = state
@@ -432,6 +453,7 @@ impl<K: Keep> Catalog<K> {
         if let Some(old) = state.stands.remove(account) {
             state.count(&old, false);
             self.keep.remove(&shelf_name(account));
+            self.forget_struck(state, account);
             self.sweep(state, &old);
         }
     }
@@ -552,6 +574,7 @@ impl<K: Keep> Catalog<K> {
         }
         state.count(&stand, true);
         state.stands.insert(account, stand);
+        self.forget_struck(&mut state, &account);
         if let Some(old) = old {
             self.sweep(&mut state, &old);
         }
@@ -675,6 +698,72 @@ impl<K: Keep> Catalog<K> {
         Ok(true)
     }
 
+    /// Those who decide took this version of an offer down: nobody is shown
+    /// it any more. The caller has asked the ledger. Answers whether it is
+    /// news.
+    ///
+    /// # Errors
+    /// [`Fault::NotNow`]: it could not be written.
+    pub fn strike(&self, seller: &Account, hash: &Hash) -> Result<bool, Fault> {
+        let mut state = lock(&self.state);
+        let stand = state.stands.get(seller);
+        let Some(id) = stand.and_then(|s| s.offers.get(hash)).map(|o| o.id) else {
+            return Ok(false);
+        };
+        if state.struck.get(&(*seller, id)) == Some(hash) {
+            return Ok(false);
+        }
+        self.keep
+            .put(
+                &struck_name(seller, &id),
+                &[seller.as_slice(), hash].concat(),
+            )
+            .map_err(|_| Fault::NotNow)?;
+        state.struck.insert((*seller, id), *hash);
+        Ok(true)
+    }
+
+    /// What was struck of a seller and does not stand there any more: gone,
+    /// or changed.
+    fn forget_struck(&self, state: &mut State, seller: &Account) {
+        let State { stands, struck, .. } = state;
+        let stand = stands.get(seller);
+        struck.retain(|(who, id), hash| {
+            let stays = who != seller || stand.is_some_and(|s| s.offers.contains_key(hash));
+            if !stays {
+                self.keep.remove(&struck_name(who, id));
+            }
+            stays
+        });
+    }
+
+    /// The offers that were struck (seller, hash), after `after` in this
+    /// order.
+    #[must_use]
+    pub fn struck(&self, after: Option<(Account, Hash)>, most: usize) -> Vec<(Account, Hash)> {
+        let state = lock(&self.state);
+        let all: BTreeSet<_> = state.struck.iter().map(|((s, _), h)| (*s, *h)).collect();
+        all.into_iter()
+            .filter(|at| Some(*at) > after)
+            .take(most)
+            .collect()
+    }
+
+    /// The offers on the shelves that were not struck, of one seller or of
+    /// all: (seller, hash).
+    #[must_use]
+    pub fn standing(&self, seller: Option<&Account>) -> Vec<(Account, Hash)> {
+        let state = lock(&self.state);
+        state
+            .stands
+            .iter()
+            .filter(|(who, _)| seller.is_none_or(|s| s == *who))
+            .flat_map(|(who, s)| s.offers.iter().map(move |(h, o)| (*who, *h, o.id)))
+            .filter(|(who, h, id)| state.struck.get(&(*who, *id)) != Some(h))
+            .map(|(who, h, _)| (who, h))
+            .collect()
+    }
+
     /// Deletes the photos that only offers taken down name. For hosts: what
     /// was taken down is not kept. (The seller's phone keeps its own: a note
     /// can be taken back.)
@@ -697,17 +786,16 @@ impl<K: Keep> Catalog<K> {
             .collect()
     }
 
-    /// The note that takes an own offer down, or for a package one of the
-    /// works in it.
+    /// Who took an offer down, or for a package one of the works in it.
     #[must_use]
-    pub fn down(&self, seller: &Account, offer: &Offer) -> Option<Notice> {
-        lock(&self.state).down(seller, offer).copied()
+    pub fn down(&self, seller: &Account, offer: &Offer) -> Option<Down> {
+        lock(&self.state).down(seller, offer)
     }
 
-    /// The note that takes an offer down, if there is one.
+    /// Who took the offer with this id down, if anybody did.
     #[must_use]
-    pub fn removed(&self, seller: &Account, offer: &[u8; 32]) -> Option<Notice> {
-        lock(&self.state).removed(seller, offer).copied()
+    pub fn removed(&self, seller: &Account, offer: &[u8; 32]) -> Option<Down> {
+        lock(&self.state).removed(seller, offer)
     }
 
     /// The bytes of an offer on a shelf, also of one that was taken down:
@@ -886,13 +974,17 @@ fn sizes<'a>(offers: impl Iterator<Item = &'a Offer>) -> BTreeMap<Hash, u32> {
 }
 
 impl State {
-    fn removed(&self, seller: &Account, offer: &[u8; 32]) -> Option<&Notice> {
-        self.notices.get(&(*seller, *offer)).filter(|n| n.removed)
+    fn removed(&self, seller: &Account, offer: &[u8; 32]) -> Option<Down> {
+        let at = (*seller, *offer);
+        match self.notices.get(&at).filter(|n| n.removed) {
+            Some(n) => Some(Down::Guard(n.reason)),
+            None => self.struck.contains_key(&at).then_some(Down::Board),
+        }
     }
 
     /// A package goes with any of its works: nobody gets around a note by
     /// selling the same work in a package.
-    fn down(&self, seller: &Account, offer: &Offer) -> Option<&Notice> {
+    fn down(&self, seller: &Account, offer: &Offer) -> Option<Down> {
         let ids = core::iter::once(&offer.id).chain(&offer.parts);
         ids.into_iter().find_map(|id| self.removed(seller, id))
     }

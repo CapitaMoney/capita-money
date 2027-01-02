@@ -427,13 +427,14 @@ export function selling(ctx) {
   function ownRow(o, { sold, corner, selling: how }) {
     const { offer, removed } = o, li = L.el("li"), words = L.el("span", "words"), tags = L.el("span", "when", L.line(offer));
     words.append(L.el("span", "name", offer.title), tags);
-    if (removed) words.append(L.el("span", "when warn", t("Taken down by the team. Nobody sees it.")));
+    if (removed) words.append(L.el("span", "when warn", removed === "board" ? t("Taken down by those who decide. Nobody sees it. You can change it.") : t("Taken down by the team. Nobody sees it.")));
     if (sold.has(offer.id) && offer.kind === "thing") words.append(L.el("span", "when", t("Sold")));
     const more = L.el("div", "row");
     const add = (w, run) => { const b = button(w, run); b.setAttribute("aria-label", `${w}: ${offer.title}`); more.append(b); };
     const note = $("#shelf-note"), run = (job, done) => async (b) => { if (await L.step(b, note, job)) { toast(done); shelf(); } };
     const end = async () => { const e = await engine(); await e.end([offer.id, ...(await e.packagesWith(offer.id)).map((p) => p.offer.id)]); };
-    if (!removed) add(t("Change"), () => edit(offer));
+    // A decision is about the offer as it was; a changed one is another.
+    if (!removed || removed === "board") add(t("Change"), () => edit(offer));
     // Things may go to somebody for nothing any time: one tap, and it is off the shelf.
     if (offer.kind === "thing") add(t("Given away"), run(end, t("Taken down. Thank you for giving.")));
     add(t("Take down"), run(end, t("Taken down.")));

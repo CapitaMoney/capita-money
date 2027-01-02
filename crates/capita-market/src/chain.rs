@@ -26,7 +26,11 @@ use crate::report::Slip;
 use crate::rules::MarketRules;
 use crate::shelf::SignedShelf;
 use crate::word::{Says, Word};
-use crate::{Account, Fault};
+use crate::{Account, Fault, Hash};
+
+/// The answer about a reported offer that takes it down
+/// (`runtime/src/deciders.rs`, `Quarrels`).
+const TAKEN_DOWN: u8 = 1;
 
 /// A work in the registry, as `pallet-capita-works` writes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Decode, Encode)]
@@ -361,16 +365,35 @@ impl Ledger {
         Ok(())
     }
 
+    /// Whether those who decide took this version of an offer down. It is
+    /// final: the ledger hears no second case about it.
+    ///
+    /// # Errors
+    /// [`Fault::NotNow`].
+    pub async fn struck(&self, offer: &Hash) -> Result<bool, Fault> {
+        let at = twox64_entry("Deciders", "Offers", offer);
+        let said: Option<u8> = asked(read(&*self.source, at).await)?;
+        Ok(said == Some(TAKEN_DOWN))
+    }
+
+    /// The registry agrees with an offer, and nobody took it down.
+    async fn stands(&self, offer: &Offer, seller: &Seller) -> Result<(), Fault> {
+        if self.struck(&offer.hash()?).await? {
+            return Err(Fault::Gone);
+        }
+        self.work(offer, seller).await
+    }
+
     /// The same for several offers of one seller, all asked at once.
     ///
     /// # Errors
-    /// As [`Ledger::work`].
+    /// As [`Ledger::work`]; [`Fault::Gone`].
     pub async fn works(
         &self,
         seller: &Seller,
         offers: impl Iterator<Item = &Offer>,
     ) -> Result<(), Fault> {
-        let asked = offers.map(|o| self.work(o, seller));
+        let asked = offers.map(|o| self.stands(o, seller));
         n0_future::try_join_all(asked).await.map(|_| ())
     }
 
@@ -456,7 +479,8 @@ impl Ledger {
     }
 
     /// Everything a buyer's phone asks before it offers „buy": the shelf
-    /// holds, the seller may sell, the offer holds, the registry agrees.
+    /// holds, the seller may sell, the offer holds, the registry agrees,
+    /// and nobody took it down.
     /// (The ledger asks most of it again at the purchase.) Answers who
     /// sells.
     ///
@@ -475,7 +499,7 @@ impl Ledger {
         signed.shelf.check(rules, self.now())?;
         offer.check(rules)?;
         let seller = self.shelf(signed, rules, audience).await?;
-        self.work(offer, &seller).await?;
+        self.stands(offer, &seller).await?;
         Ok(seller)
     }
 }

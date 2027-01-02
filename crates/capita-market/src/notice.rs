@@ -26,6 +26,26 @@ const VERSION: u8 = 1;
 /// How far ahead of the clock a note may be dated.
 const AHEAD_SECS: u64 = 86_400;
 
+/// Who took an offer down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Down {
+    /// A guard, and why: every version of it.
+    Guard(Reason),
+    /// Those who decide, on the ledger (`Deciders.Offers`): this version.
+    Board,
+}
+
+impl Down {
+    /// The name; the app has the words.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Guard(reason) => reason.name(),
+            Self::Board => "board",
+        }
+    }
+}
+
 /// A note about one offer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Notice {
