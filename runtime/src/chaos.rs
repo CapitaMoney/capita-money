@@ -1053,7 +1053,7 @@ fn quarrels(seed: u64, step: u32, done: &mut std::collections::BTreeMap<String, 
         for (m, who) in asked.into_iter().enumerate() {
             let (juror, who) = (who.clone().into(), now(who));
             let lot = dice[(5 + n * 3 + m) % 32];
-            if case.seats > 0 && lot % 18 > 8 {
+            if case.seats > 0 && lot % 18 > 3 {
                 let sealed = crate::tests::deciders::sealed_by(juror, &subject, lot % case.answers);
                 let said = RuntimeCall::from(sealed).dispatch(RuntimeOrigin::signed(who));
                 // Refused to somebody who said it before or whose account is
@@ -1076,7 +1076,7 @@ fn quarrels(seed: u64, step: u32, done: &mut std::collections::BTreeMap<String, 
             let _ = crate::Deciders::answer(RuntimeOrigin::signed(who), subject.clone(), answer);
         }
         // The trustees, each when they like; refused until all have answered.
-        for number in (1..=5).filter(|m| dice[(n + m) % 32].is_multiple_of(3)) {
+        for number in (1..=5).filter(|m| !dice[(n + m) % 32].is_multiple_of(3)) {
             if pallet_capita_deciders::Ballots::<Runtime>::contains_key(&subject) {
                 let number = u16::try_from(number).unwrap();
                 let _ = crate::tests::deciders::counts(number, &subject);
