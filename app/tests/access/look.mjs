@@ -125,9 +125,15 @@ export function tools() {
     document.getElementById("__bare")?.remove();
     if (!on) document.head.append(Object.assign(document.createElement("style"), { id: "__bare", textContent: "*,*::before,*::after,::placeholder{color:transparent!important;text-shadow:none!important;caret-color:transparent!important;transition:none!important}.toast{display:none!important}" }));
   }
-  /** As if the words were a third longer (other languages): every second word twice as long. */
-  function longer() {
-    for (const { node } of texts()) if (/\p{L}{3}/u.test(node.data) && !node.parentElement.closest(".kopf,.raeume,textarea")) node.data = node.data.replace(/(\p{L}{3,}\s+)?(\p{L}{3,})/gu, "$1$2$2");
+  /** As if the words were a third longer (other languages): every second word twice as long; and back, or a screen that is looked at often grows each time. */
+  const was = [];
+  function longer(on) {
+    if (!on) { for (const [node, before, after] of was.splice(0)) if (node.data === after) node.data = before; return; }
+    for (const { node } of texts()) if (/\p{L}{3}/u.test(node.data) && !node.parentElement.closest(".kopf,.raeume,textarea")) {
+      const before = node.data;
+      node.data = before.replace(/(\p{L}{3,}\s+)?(\p{L}{3,})/gu, "$1$2$2");
+      was.push([node, before, node.data]);
+    }
   }
   return { layout, hands, reachable, where, colours, flat, letters, longer };
 }

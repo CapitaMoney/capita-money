@@ -111,10 +111,11 @@ async function look(p, name, blank, lay = true) {
   for (const w of WAYS) {
     await tab.resize(w.size);
     await tab.js(`document.documentElement.dir = ${JSON.stringify(w.dir ?? "ltr")}, document.documentElement.style.setProperty("--groesse", ${w.letters ?? 1})`);
-    if (w.longer) await tab.js(call("longer"));
+    if (w.longer) await tab.js(call("longer", true));
     found(say(w.name), await tab.js(call("layout")));
     if (shots && (w.dir || w.letters)) writeFileSync(`shots/${p.who.replace(/\W+/g, "-")}-${name}-${w.name.replace(/\W+/g, "-")}.png`, Buffer.from(await tab.picture(), "base64"));
   }
+  await tab.js(call("longer", false));
   await tab.js(`document.documentElement.dir = "ltr", document.documentElement.style.setProperty("--groesse", 1)`);
   await tab.resize([360, 740]);
 }

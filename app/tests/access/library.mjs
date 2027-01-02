@@ -138,6 +138,7 @@ async function through(browser, net, found, look, languages, shots) {
   await open(6);
   await reads("Ada");
   await named();
+  await until(`${page}.querySelector("img").naturalWidth === 800`, "the drawing in the book, again"); // without it the page fits the screen
   // (How long the page is depends on the letters of this computer.)
   const paper = `document.querySelector("#viewer-shown iframe").contentDocument.scrollingElement`;
   const stopped = await js(`(() => { const s = ${paper}; s.scrollTop = (s.scrollHeight - s.clientHeight) / 2; return s.scrollTop; })()`);
